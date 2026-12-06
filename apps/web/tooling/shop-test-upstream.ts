@@ -48,7 +48,11 @@ export function shopTestUpstream(
       },
     });
   if (method === "tools/list") return result({ tools: [] });
-  if (params.name === "get_product")
+  if (
+    params.name === "get_product" ||
+    (params.name === "get_order" &&
+      params.arguments?.id === "rate-limited-order")
+  )
     return new Response(null, {
       status: 429,
       headers: { "retry-after": "30" },

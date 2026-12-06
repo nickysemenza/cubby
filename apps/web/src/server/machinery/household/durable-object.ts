@@ -57,6 +57,7 @@ import {
   createFairShareState,
   type FairShareBucket,
 } from "~/server/kernel/fair-share";
+import { STALE_RUN_CHECK_INTERVAL_MS } from "~/server/machinery/schedule-descriptors";
 
 import { initializeHouseholdMachinery } from "./initialization";
 import { kernelWakeOfferWins, type KernelWakeMarker } from "./kernel-wake";
@@ -103,13 +104,11 @@ const DURATION_HISTORY_LIMIT = 12;
 const DIRTY_ROW_ID = 1;
 const SCHEDULE_STATE_ROW_ID = 1;
 const PASS_CLAIM_LEASE_MS = 180_000;
-const DUE_PASS_CANDIDATE_LIMIT = 200;
 const FAILED_EPHEMERAL_PRUNE_AGE_MS = 7 * 86_400_000;
 const DEFAULT_MAX_ATTEMPTS = 5;
 const PASS_TRANSIENT_FAILURES_PER_ATTEMPT = 5;
 const BACKOFF_BASE_MS = 30_000;
 const BACKOFF_MAX_MS = 60 * 60_000;
-const STALE_RUN_CHECK_INTERVAL_MS = 15 * 60_000;
 const STALE_RUN_GRACE_MS = 15 * 60_000;
 const RECOVERY_GRACE_MS = 60_000;
 const RECOVERY_MAX_BACKOFF_MS = 5 * 60_000;
@@ -610,7 +609,7 @@ export class HouseholdMachineryDurableObject
   ): Promise<ActiveRunSummary[]> {
     await this.ensureInitialized();
     const includeFinished = options.includeFinished ?? true;
-    const limit = Math.max(1, Math.min(200, options.limit ?? 100));
+    const limit = Math.max(1, Math.min(201, options.limit ?? 100));
     const rows = includeFinished
       ? await this.db
           .select()
@@ -737,6 +736,7 @@ export class HouseholdMachineryDurableObject
         lastDrainedAtMs: now,
         immediateDirty,
         routineDirty,
+        dirtySeq: exhausted ? current.dirtySeq + 1 : current.dirtySeq,
         nextImmediateWakeAtMs,
         nextRoutineWakeAtMs,
       })
@@ -2911,37 +2911,43 @@ export class HouseholdMachineryDurableObject
       DISPATCH_PASS_BATCH_SIZE - activeRunningRows.length,
     );
 
-    const candidatePassRows =
-      passClaimCapacity > 0
-        ? await this.db
-            .select()
-            .from(scheduledPasses)
-            .where(
-              and(
-                ne(scheduledPasses.name, CALENDAR_INVALIDATE_PASS),
-                inArray(scheduledPasses.state, ["due", "waiting"]),
-                isNotNull(scheduledPasses.nextDueAtMs),
-                lte(scheduledPasses.nextDueAtMs, now),
-                isNull(scheduledPasses.claimToken),
-                ...(inQuiet
-                  ? [
-                      or(
-                        eq(scheduledPasses.routine, 0),
-                        isNotNull(scheduledPasses.admittedAtMs),
-                      ),
-                    ]
-                  : []),
+    const candidatePassRows: (typeof scheduledPasses.$inferSelect)[] = [];
+    if (passClaimCapacity > 0) {
+      const duePassWhere = and(
+        ne(scheduledPasses.name, CALENDAR_INVALIDATE_PASS),
+        inArray(scheduledPasses.state, ["due", "waiting"]),
+        isNotNull(scheduledPasses.nextDueAtMs),
+        lte(scheduledPasses.nextDueAtMs, now),
+        isNull(scheduledPasses.claimToken),
+        ...(inQuiet
+          ? [
+              or(
+                eq(scheduledPasses.routine, 0),
+                isNotNull(scheduledPasses.admittedAtMs),
               ),
-            )
-            .orderBy(
-              asc(scheduledPasses.routine),
-              desc(scheduledPasses.priority),
-              asc(scheduledPasses.nextDueAtMs),
-              asc(scheduledPasses.name),
-              asc(scheduledPasses.key),
-            )
-            .limit(DUE_PASS_CANDIDATE_LIMIT)
-        : [];
+            ]
+          : []),
+      );
+      const dueNames = await this.db
+        .selectDistinct({ name: scheduledPasses.name })
+        .from(scheduledPasses)
+        .where(duePassWhere)
+        .orderBy(asc(scheduledPasses.name));
+      for (const { name } of dueNames) {
+        const rows = await this.db
+          .select()
+          .from(scheduledPasses)
+          .where(and(duePassWhere, eq(scheduledPasses.name, name)))
+          .orderBy(
+            asc(scheduledPasses.routine),
+            desc(scheduledPasses.priority),
+            asc(scheduledPasses.nextDueAtMs),
+            asc(scheduledPasses.key),
+          )
+          .limit(passClaimCapacity);
+        candidatePassRows.push(...rows);
+      }
+    }
     const duePassRows = this.selectFairDuePasses(
       candidatePassRows,
       passClaimCapacity,
@@ -3020,21 +3026,36 @@ export class HouseholdMachineryDurableObject
           this.enqueueFailures = 0;
           dispatched = true;
           if (needsDrainScopes) {
-            await this.db
-              .update(dirtySignal)
-              .set({
-                immediateDirty: 0,
-                routineDirty: 0,
-                ...(dirty.nextImmediateWakeAtMs !== null &&
+            const clearFields: Partial<typeof dirtySignal.$inferInsert> = {};
+            if (immediateDirtyDue) {
+              clearFields.immediateDirty = 0;
+              if (
+                dirty.nextImmediateWakeAtMs !== null &&
                 dirty.nextImmediateWakeAtMs <= now
-                  ? { nextImmediateWakeAtMs: null }
-                  : {}),
-                ...(dirty.nextRoutineWakeAtMs !== null &&
+              ) {
+                clearFields.nextImmediateWakeAtMs = null;
+              }
+            }
+            if (routineDirtyDue) {
+              clearFields.routineDirty = 0;
+              if (
+                dirty.nextRoutineWakeAtMs !== null &&
                 dirty.nextRoutineWakeAtMs <= now
-                  ? { nextRoutineWakeAtMs: null }
-                  : {}),
-              })
-              .where(eq(dirtySignal.id, DIRTY_ROW_ID));
+              ) {
+                clearFields.nextRoutineWakeAtMs = null;
+              }
+            }
+            if (Object.keys(clearFields).length > 0) {
+              await this.db
+                .update(dirtySignal)
+                .set(clearFields)
+                .where(
+                  and(
+                    eq(dirtySignal.id, DIRTY_ROW_ID),
+                    eq(dirtySignal.dirtySeq, dirty.dirtySeq),
+                  ),
+                );
+            }
           }
         } catch (error) {
           // Roll back reserved claims so they can be retried after backoff

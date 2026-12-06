@@ -152,7 +152,6 @@ async function parkOnAiGatewayGate(
           priority: options.priority,
           respectQuietHours: !host.meta.memberRequested,
           readyAtMs: options.readyAtMs,
-          host: "run",
         }),
       { maxAttempts: 2 },
     ).catch(() => {

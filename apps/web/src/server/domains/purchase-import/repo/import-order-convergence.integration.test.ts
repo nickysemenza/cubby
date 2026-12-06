@@ -707,9 +707,13 @@ describe("import order convergence", { timeout: 30_000 }, () => {
         ),
       );
     if (!owner) throw new Error("Synthetic aggregate has no booking owner");
-    // Anchor all synthetic observation/snapshot/payment timestamps strictly
-    // relative to capture.createdAt so ordering never races wall-clock `now()`.
-    const captureBase = capture.createdAt;
+    // Anchor all synthetic observation/snapshot/payment timestamps to a fixed
+    // past epoch so ordering is deterministic and never races wall-clock `now()`.
+    const captureBase = new Date("2026-04-01T12:00:00.000Z");
+    await q
+      .update(schema.sourceOrderObservation)
+      .set({ createdAt: captureBase })
+      .where(eq(schema.sourceOrderObservation.id, capture.id));
     const [snapshot] = await q
       .insert(manualEntry)
       .values({

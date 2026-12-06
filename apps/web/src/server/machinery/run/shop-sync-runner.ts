@@ -129,6 +129,13 @@ const shopWindowCountsSchema = z.object({
 
 type ShopWindowCounts = z.infer<typeof shopWindowCountsSchema>;
 
+const skippedShopDaySchema = z.object({
+  day: z.iso.date(),
+  detail: z.string().nullable(),
+});
+
+type SkippedShopDay = z.infer<typeof skippedShopDaySchema>;
+
 const shopSyncCursorSchema = z.object({
   from: z.iso.date(),
   to: z.iso.date(),
@@ -137,6 +144,8 @@ const shopSyncCursorSchema = z.object({
   cursor: z.string().optional(),
   counts: shopWindowCountsSchema.optional(),
   windowOrderIds: z.array(z.string()).optional(),
+  skippedDays: z.array(skippedShopDaySchema).optional(),
+  lastCoveredTo: z.iso.date().optional(),
   lastRateLimit: z
     .object({
       at: z.string(),
@@ -202,6 +211,8 @@ const shopPageCommitPayloadSchema = z.object({
   windowOrderIds: z.array(z.string()),
   counts: shopWindowCountsSchema,
   completeRun: z.boolean(),
+  skippedDays: z.array(skippedShopDaySchema).default([]),
+  provenCoveredThrough: z.iso.date().nullable().optional(),
   nextFollowUp: shopPageFollowUpSchema,
 });
 
@@ -262,12 +273,13 @@ function getShopAccountStub(env: Env, partyId: string): ShopAccountStub | null {
 async function cancelShopPendingFetchBestEffort(
   account: ShopAccountStub | null,
   runId: string,
+  generation?: number,
 ): Promise<void> {
   if (!account) return;
   try {
     await retryDoCall(
       async () => {
-        await account.cancelPendingFetch(runId);
+        await account.cancelPendingFetch(runId, generation);
       },
       {
         maxAttempts: 2,
@@ -304,7 +316,6 @@ async function scheduleShopWait(input: {
           mode: input.mode,
           request: input.request,
           readyAt,
-          host: "run",
         });
       },
       { maxAttempts: 2 },
@@ -358,10 +369,16 @@ async function scheduleBackfillOrContinue(input: {
   };
 }
 
+const shopCompletePayloadSchema = z.object({
+  skippedDays: z.array(skippedShopDaySchema).default([]),
+  provenCoveredThrough: z.iso.date().nullable().optional(),
+});
+
 function parsePendingPayload(
   record: PendingCommitRecord,
 ): ShopPageCommitPayload {
   if (record.kind === "shop_complete") {
+    const meta = shopCompletePayloadSchema.safeParse(record.payload).data;
     return {
       orders: [],
       shipments: [],
@@ -372,6 +389,8 @@ function parsePendingPayload(
       windowOrderIds: [],
       counts: shopWindowCountsSchema.parse({}),
       completeRun: true,
+      skippedDays: meta?.skippedDays ?? [],
+      provenCoveredThrough: meta?.provenCoveredThrough ?? null,
       nextFollowUp: { kind: "completed" },
     };
   }
@@ -501,14 +520,25 @@ async function runFencedShopPageTransaction(
         }
 
         // S7: Mirror host.meta.generation to progress.attempt and write
-        // terminal completion when finishing the final window.
+        // terminal completion (including durable skipped-day coverage receipts)
+        // when finishing the final window.
         if (payload.completeRun) {
+          const progressPatch = {
+            attempt: generation,
+            partialCoverage: payload.skippedDays.length > 0,
+            ...(payload.skippedDays.length > 0
+              ? { skippedDays: payload.skippedDays }
+              : {}),
+            ...(payload.provenCoveredThrough !== undefined
+              ? { provenCoveredThrough: payload.provenCoveredThrough }
+              : {}),
+          };
           const [completed] = await q
             .update(run)
             .set({
               status: "completed",
               endedAt: new Date(),
-              progress: sql`coalesce(${run.progress}, '{}'::jsonb) || jsonb_build_object('attempt', ${generation}::int)`,
+              progress: sql`coalesce(${run.progress}, '{}'::jsonb) || ${JSON.stringify(progressPatch)}::jsonb`,
             })
             .where(and(eq(run.id, runId), eq(run.status, "running")))
             .returning({
@@ -619,7 +649,7 @@ async function drainPendingCommit(
   } catch (error) {
     if (error instanceof WorkflowInterruptedError) {
       host.markCommitFencedOut(record.seq);
-      await cancelShopPendingFetchBestEffort(account, runId);
+      await cancelShopPendingFetchBestEffort(account, runId, generation);
       return {
         kind: "terminal",
         status: "cancelled",
@@ -646,7 +676,7 @@ async function drainPendingCommit(
   }
 
   if (commitOutcome.kind === "stopped" || commitOutcome.kind === "superseded") {
-    await cancelShopPendingFetchBestEffort(account, runId);
+    await cancelShopPendingFetchBestEffort(account, runId, generation);
     return {
       kind: "terminal",
       status: "cancelled",
@@ -663,7 +693,7 @@ async function drainPendingCommit(
   }
 
   if (payload.completeRun || payload.nextFollowUp.kind === "completed") {
-    await cancelShopPendingFetchBestEffort(account, runId);
+    await cancelShopPendingFetchBestEffort(account, runId, generation);
     return {
       kind: "terminal",
       status: "completed",
@@ -734,8 +764,11 @@ async function fetchOrLoadBufferedPage(params: {
       };
     }
   }
+  const generation = host.meta.generation;
   const prefetched = await retryDoCall<ShopRead<ShopOrders> | null>(
-    async () => (await account.consumePrefetchedOrders(runId, request)) ?? null,
+    async () =>
+      (await account.consumePrefetchedOrders(runId, request, generation)) ??
+      null,
     { maxAttempts: 2 },
   );
   if (prefetched) {
@@ -745,13 +778,26 @@ async function fetchOrLoadBufferedPage(params: {
     return { kind: "response", response: prefetched };
   }
   const fetched = await retryDoCall<ShopRead<ShopOrders>>(
-    async () => await account.searchOrders(request),
+    async () =>
+      input.mode === "backfill"
+        ? await account.searchOrders(request, { paced: true })
+        : await account.searchOrders(request),
     { maxAttempts: 2 },
   );
   if (fetched.ok) {
     host.writeFetchBuffer(FETCH_BUFFER_SEQ, requestKey, fetched);
   }
   return { kind: "response", response: fetched };
+}
+
+function carryCoverageFields(
+  page: Pick<ShopSyncCursor, "recent" | "skippedDays" | "lastCoveredTo">,
+): Pick<ShopSyncCursor, "recent" | "skippedDays" | "lastCoveredTo"> {
+  return {
+    ...(page.recent ? { recent: true } : {}),
+    ...(page.skippedDays?.length ? { skippedDays: page.skippedDays } : {}),
+    ...(page.lastCoveredTo ? { lastCoveredTo: page.lastCoveredTo } : {}),
+  };
 }
 
 async function handleRejectedPage(params: {
@@ -772,6 +818,8 @@ async function handleRejectedPage(params: {
       from: page.from,
       to: page.to,
       recent: true,
+      ...(page.skippedDays?.length ? { skippedDays: page.skippedDays } : {}),
+      ...(page.lastCoveredTo ? { lastCoveredTo: page.lastCoveredTo } : {}),
     };
     host.writeCursor(STEP_KEY, nextCursor);
     host.clearFetchBuffer(FETCH_BUFFER_SEQ);
@@ -779,7 +827,11 @@ async function handleRejectedPage(params: {
   }
   if (page.from < page.to) {
     const mid = midpointPlainDate(page.from, page.to);
-    const nextCursor: ShopSyncCursor = { from: page.from, to: mid };
+    const nextCursor: ShopSyncCursor = {
+      from: page.from,
+      to: mid,
+      ...carryCoverageFields(page),
+    };
     host.writeCursor(STEP_KEY, nextCursor);
     host.clearFetchBuffer(FETCH_BUFFER_SEQ);
     return scheduleBackfillOrContinue({
@@ -797,6 +849,7 @@ async function handleRejectedPage(params: {
       from: page.from,
       to: page.to,
       rejectedOnce: true,
+      ...carryCoverageFields(page),
     };
     host.writeCursor(STEP_KEY, nextCursor);
     host.clearFetchBuffer(FETCH_BUFFER_SEQ);
@@ -822,11 +875,18 @@ async function handleRejectedPage(params: {
     day: page.from,
     detail: detail ?? null,
   });
+  const skippedDays: SkippedShopDay[] = [
+    ...(page.skippedDays ?? []),
+    { day: page.from, detail: detail ?? null },
+  ];
   if (page.to < input.to) {
     const nextFrom = shiftPlainDate(page.to, 1);
     const nextCursor: ShopSyncCursor = {
       from: nextFrom,
       to: windowEndDate(input.mode, nextFrom, input.to),
+      ...(page.recent ? { recent: true } : {}),
+      skippedDays,
+      ...(page.lastCoveredTo ? { lastCoveredTo: page.lastCoveredTo } : {}),
     };
     host.writeCursor(STEP_KEY, nextCursor);
     host.clearFetchBuffer(FETCH_BUFFER_SEQ);
@@ -841,13 +901,17 @@ async function handleRejectedPage(params: {
     });
   }
 
-  // Final day skipped: stage terminal completion and drain immediately.
+  // Final day skipped: stage terminal completion with durable skipped-day receipt.
+  const completePayload = {
+    skippedDays,
+    provenCoveredThrough: page.lastCoveredTo ?? null,
+  };
   const staged = host.stageCommit({
     kind: "shop_complete",
-    payload: {},
+    payload: completePayload,
     cursorUpdate: {
       stepKey: STEP_KEY,
-      cursor: { ...page, done: true } satisfies ShopSyncCursor,
+      cursor: { ...page, skippedDays, done: true } satisfies ShopSyncCursor,
     },
   });
   host.clearFetchBuffer(FETCH_BUFFER_SEQ);
@@ -860,7 +924,7 @@ async function handleRejectedPage(params: {
     {
       seq: staged.seq,
       kind: "shop_complete",
-      payload: {},
+      payload: completePayload,
       state: "pending",
       attempts: 0,
       appendedAtMs: Date.now(),
@@ -978,16 +1042,35 @@ function planPageTransition(params: {
     return {
       writeReceipt: false,
       completeRun: false,
-      nextCursor: { from: activePage.from, to: activePage.to, recent: true },
+      nextCursor: {
+        from: activePage.from,
+        to: activePage.to,
+        recent: true,
+        ...(activePage.skippedDays?.length
+          ? { skippedDays: activePage.skippedDays }
+          : {}),
+        ...(activePage.lastCoveredTo
+          ? { lastCoveredTo: activePage.lastCoveredTo }
+          : {}),
+      },
       nextFollowUp: { kind: "continue" },
     };
   }
+
+  const nextLastCoveredTo = activePage.skippedDays?.length
+    ? activePage.lastCoveredTo
+    : activePage.to;
 
   if (activePage.to < input.to) {
     const nextFrom = shiftPlainDate(activePage.to, 1);
     const nextCursor: ShopSyncCursor = {
       from: nextFrom,
       to: windowEndDate(input.mode, nextFrom, input.to),
+      ...(activePage.recent ? { recent: true } : {}),
+      ...(activePage.skippedDays?.length
+        ? { skippedDays: activePage.skippedDays }
+        : {}),
+      ...(nextLastCoveredTo ? { lastCoveredTo: nextLastCoveredTo } : {}),
     };
     const nextFollowUp: ShopPageFollowUp =
       input.mode === "backfill"
@@ -1010,6 +1093,7 @@ function planPageTransition(params: {
     completeRun: true,
     nextCursor: {
       ...activePage,
+      ...(nextLastCoveredTo ? { lastCoveredTo: nextLastCoveredTo } : {}),
       counts,
       windowOrderIds,
       done: true,
@@ -1090,6 +1174,12 @@ async function stageAndDrainFetchedPage(params: {
   // transaction so a 10-order page never hits the 20s connection/transaction
   // ceiling or holds the household money write gate across an entire page.
   const emptyCounts = shopWindowCountsSchema.parse({});
+  const skippedDays = activePage.skippedDays ?? [];
+  const provenCoveredThrough = transition.completeRun
+    ? skippedDays.length > 0
+      ? (activePage.lastCoveredTo ?? null)
+      : activePage.to
+    : undefined;
   const stagedPayloads: Array<{
     payload: ShopPageCommitPayload;
     preMappedRecords: MappedShopOrder[];
@@ -1108,6 +1198,10 @@ async function stageAndDrainFetchedPage(params: {
               windowOrderIds: transition.writeReceipt ? windowOrderIds : [],
               counts,
               completeRun: transition.completeRun,
+              skippedDays: transition.completeRun ? skippedDays : [],
+              ...(provenCoveredThrough !== undefined
+                ? { provenCoveredThrough }
+                : {}),
               nextFollowUp: transition.nextFollowUp,
             },
             preMappedRecords: [],
@@ -1128,6 +1222,10 @@ async function stageAndDrainFetchedPage(params: {
                 isLast && transition.writeReceipt ? windowOrderIds : [],
               counts: isLast ? counts : emptyCounts,
               completeRun: isLast ? transition.completeRun : false,
+              skippedDays: isLast && transition.completeRun ? skippedDays : [],
+              ...(isLast && provenCoveredThrough !== undefined
+                ? { provenCoveredThrough }
+                : {}),
               nextFollowUp: isLast
                 ? transition.nextFollowUp
                 : { kind: "continue" },
@@ -1205,7 +1303,11 @@ export async function executeShopSyncTurn(
   const account = getShopAccountStub(host.env, input.ledgerPartyId);
 
   if (host.isCancelled()) {
-    await cancelShopPendingFetchBestEffort(account, runId);
+    await cancelShopPendingFetchBestEffort(
+      account,
+      runId,
+      host.meta.generation,
+    );
     return { kind: "terminal", status: "cancelled", detail: "cancelled" };
   }
 
@@ -1231,7 +1333,11 @@ export async function executeShopSyncTurn(
     },
   );
   if (page.done) {
-    await cancelShopPendingFetchBestEffort(account, runId);
+    await cancelShopPendingFetchBestEffort(
+      account,
+      runId,
+      host.meta.generation,
+    );
     return {
       kind: "terminal",
       status: "completed",

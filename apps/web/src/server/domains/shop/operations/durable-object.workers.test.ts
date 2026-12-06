@@ -40,6 +40,25 @@ it("isolates member state, retains rotated credentials and gates rate limits thr
       data: { orders: [], shipments: [] },
     })),
   );
+  expect(await first.getOrder("rate-limited-order")).toMatchObject({
+    ok: false,
+    code: "shop_rate_limited",
+    retryAfterMs: expect.any(Number),
+  });
+  // A gated authenticated read reaches neither refresh nor the MCP server.
+  expect(await first.searchOrders({})).toMatchObject({
+    ok: false,
+    code: "shop_rate_limited",
+  });
+  expect(await first.gateState()).toEqual({
+    connected: true,
+    retryAt: expect.any(String),
+    upstream429Count: 1,
+    localDeferralCount: 1,
+  });
+  expect((await first.status()).retryAfterMs).toBeGreaterThan(0);
+  expect((await second.status()).retryAfterMs).toBe(0);
+  await first.clearRateLimit();
   await runInDurableObject(first, async (_instance, ctx) => {
     const account = await ctx.storage.get<ShopAccount>("account");
     expect(account?.credential?.refreshToken).toBe("rejected-registration");
@@ -49,31 +68,13 @@ it("isolates member state, retains rotated credentials and gates rate limits thr
       credential: { ...account.credential, expiresAt: 0 },
     });
   });
-  await expect(Promise.resolve(first.getAccount())).rejects.toThrow(
+  await expect(Promise.resolve(first.searchOrders({}))).rejects.toThrow(
     "invalid_client",
   );
   expect(await first.status()).toMatchObject({
     connected: false,
     issue: expect.stringContaining("Connect again"),
   });
-  expect(await first.getProduct("synthetic-product")).toMatchObject({
-    ok: false,
-    code: "shop_rate_limited",
-    retryAfterMs: expect.any(Number),
-  });
-  // A gated authenticated read reaches neither refresh nor the MCP server.
-  expect(await first.getAccount()).toMatchObject({
-    ok: false,
-    code: "shop_rate_limited",
-  });
-  expect(await first.gateState()).toEqual({
-    connected: false,
-    retryAt: expect.any(String),
-    upstream429Count: 1,
-    localDeferralCount: 1,
-  });
-  expect((await first.status()).retryAfterMs).toBeGreaterThan(0);
-  expect((await second.status()).retryAfterMs).toBe(0);
 });
 it("disconnects a connected member cleanly", async () => {
   const account = env.SHOP_ACCOUNT.getByName(crypto.randomUUID());
@@ -92,7 +93,7 @@ it("disconnects a connected member cleanly", async () => {
     authMode: "device",
     device: null,
   });
-  expect(await account.getAccount()).toMatchObject({ ok: true });
+  expect(await account.searchOrders({})).toMatchObject({ ok: true });
   expect(await account.disconnect()).toMatchObject({
     connected: false,
     issue: null,
@@ -153,11 +154,74 @@ it("fetches pending Shop orders inside the DO alarm and caches the result before
       delete holder[clock];
     }
   });
-  const prefetched = await account.consumePrefetchedOrders(runId, request);
+  const prefetched = await account.consumePrefetchedOrders(runId, request, 1);
   expect(prefetched).toEqual({
     ok: true,
     data: { orders: [], shipments: [] },
   });
   // Consumed once and removed.
-  expect(await account.consumePrefetchedOrders(runId, request)).toBeNull();
+  expect(await account.consumePrefetchedOrders(runId, request, 1)).toBeNull();
+});
+
+it("fences prefetch scheduling, consumption, and cancellation by attempt generation", async () => {
+  const account = env.SHOP_ACCOUNT.getByName(crypto.randomUUID());
+  await account.startDevice();
+  await runInDurableObject(account, async (_instance, ctx) => {
+    const stored = await ctx.storage.get<ShopAccount>("account");
+    if (stored?.pending?.kind !== "device")
+      throw new Error("Missing test device code");
+    await ctx.storage.put("account", {
+      ...stored,
+      pending: { ...stored.pending, nextPollAt: 0 },
+    });
+  });
+  expect((await account.pollDevice()).connected).toBe(true);
+  const runId = crypto.randomUUID();
+  const request = {
+    filters: {
+      status: "all" as const,
+      date: { from: "2026-02-01", to: "2026-02-02" },
+    },
+    pagination: { limit: 10 },
+  };
+  await account.schedulePendingFetch({
+    runId,
+    generation: 2,
+    mode: "backfill",
+    request,
+    readyAt: Date.now() + 1_000,
+  });
+  // An older generation cannot overwrite or cancel generation 2's pending fetch.
+  await account.schedulePendingFetch({
+    runId,
+    generation: 1,
+    mode: "backfill",
+    request,
+    readyAt: Date.now() + 1_000,
+  });
+  await account.cancelPendingFetch(runId, 1);
+
+  await runInDurableObject(account, async (instance, ctx) => {
+    const clock = Symbol.for("cubby.test.admission-clock-offset");
+    const holder = globalThis as { [clock]?: number };
+    const key = `pendingFetch:${runId}`;
+    const entry = await ctx.storage.get<{ generation: number }>(key);
+    expect(entry?.generation).toBe(2);
+    await ctx.storage.put(key, { ...entry, readyAt: 0 });
+    holder[clock] =
+      householdDateTime(householdLocalDate(), 12 * 60).getTime() - Date.now();
+    try {
+      await instance.alarm();
+    } finally {
+      delete holder[clock];
+    }
+  });
+
+  // Generation 1 cannot consume or delete generation 2's prefetched result.
+  expect(await account.consumePrefetchedOrders(runId, request, 1)).toBeNull();
+  // Generation 2 still consumes its cached response cleanly.
+  expect(await account.consumePrefetchedOrders(runId, request, 2)).toEqual({
+    ok: true,
+    data: { orders: [], shipments: [] },
+  });
 });

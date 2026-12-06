@@ -2457,6 +2457,7 @@ export async function completeImageProcessingJob(
           model: model.success ? model.data : null,
         },
         {
+          mode: "member",
           validate: async (tx, input) => {
             const current = await getDb(tx).execute<{ id: string }>(
               sql`SELECT j.id FROM "ImageProcessingJob" j JOIN "Image" i ON i.id=j."imageId" WHERE j.id=${row.receiptId}::uuid AND i.sha256=${input.sourceContentHash} AND j."sourceContentHash"=i.sha256 AND i.status=${ImageStatus.enum.UPLOADED} AND j."processorRevision"=${input.processorRevision} AND (j."supersededAt" IS NULL OR j."processorRevision"=${IMAGE_APPLE_DESCRIPTION_PROCESSOR_REVISION}) AND j.state=${"pending"} AND j."attemptId"=${reported.result.attemptId}::uuid AND j."leaseUntil" IS NOT NULL AND ${notDeleted("i")} FOR UPDATE OF j,i`,

@@ -260,10 +260,103 @@ const runsStepCursor = z
   })
   .nullable();
 
+type RunsStepState = NonNullable<z.infer<typeof runsStepCursor>>;
+
+function runsStepMeta(state: RunsStepState) {
+  return detail({
+    expired: state.expired,
+    reconciled: state.reconciled,
+    asksPruned: state.asksPruned,
+    answersPruned: state.answersPruned,
+    aiUsageRolledUp: state.aiUsageRolledUp,
+    runInputsStripped: state.runInputsStripped,
+    runProgressCompacted: state.runProgressCompacted,
+  });
+}
+
+/**
+ * Maintain live/stale Run lifecycle history (expiring stale Runs and
+ * reconciling orphaned hosted Runs) independently of retention paging so a
+ * history failure never blocks retention compaction.
+ */
+async function maintainRunHistory(
+  db: Database,
+  state: RunsStepState,
+): Promise<{
+  done: number;
+  errors: RunStepError[];
+  nextState: RunsStepState;
+}> {
+  if (state.phase === "expire") {
+    try {
+      const { expireStaleRunsPageForMaintenance } =
+        await import("~/server/workflows/runs/lifecycle");
+      const expirePage = await expireStaleRunsPageForMaintenance(
+        db,
+        new Date(),
+        { after: state.expireAfter },
+      );
+      const errors = expirePage.failures.map((entry) =>
+        failure(
+          `Stale Run could not be moved to review: ${entry.error}`,
+          `run:${entry.runId}`,
+        ),
+      );
+      return {
+        done: expirePage.expired,
+        errors,
+        nextState: {
+          ...state,
+          phase: expirePage.more ? "expire" : "reconcile",
+          expireAfter: expirePage.more ? expirePage.nextAfter : null,
+          expired: state.expired + expirePage.expired,
+        },
+      };
+    } catch (error) {
+      return {
+        done: 0,
+        errors: failuresOf(error),
+        nextState: {
+          ...state,
+          phase: "reconcile",
+          expireAfter: null,
+        },
+      };
+    }
+  }
+  try {
+    const { reconcileOrphanedHostedRuns } =
+      await import("~/server/workflows/catch-up");
+    const count = await reconcileOrphanedHostedRuns(db);
+    return {
+      done: count,
+      errors: [],
+      nextState: {
+        ...state,
+        phase: "retention",
+        expireAfter: null,
+        reconciled: state.reconciled + count,
+      },
+    };
+  } catch (error) {
+    return {
+      done: 0,
+      errors: failuresOf(error),
+      nextState: {
+        ...state,
+        phase: "retention",
+        expireAfter: null,
+      },
+    };
+  }
+}
+
 function runsStep(): StepDriver {
   return {
     page: async ({ db, step }) => {
-      const state = runsStepCursor.parse(step.cursor ?? null) ?? {
+      const state: RunsStepState = runsStepCursor.parse(
+        step.cursor ?? null,
+      ) ?? {
         phase: "expire" as const,
         expireAfter: null,
         expired: 0,
@@ -274,82 +367,27 @@ function runsStep(): StepDriver {
         runInputsStripped: 0,
         runProgressCompacted: 0,
       };
+      if (state.phase === "expire" || state.phase === "reconcile") {
+        const history = await maintainRunHistory(db, state);
+        return {
+          kind: "progress",
+          delta: {
+            done: history.done,
+            failed: history.errors.length,
+          },
+          ...(history.errors.length && { errors: history.errors }),
+          cursor: history.nextState,
+          meta: runsStepMeta(history.nextState),
+          done: false,
+        };
+      }
       try {
-        if (state.phase === "expire") {
-          const { expireStaleRunsPageForMaintenance } =
-            await import("~/server/workflows/runs/lifecycle");
-          const expirePage = await expireStaleRunsPageForMaintenance(
-            db,
-            new Date(),
-            { after: state.expireAfter },
-          );
-          const expired = state.expired + expirePage.expired;
-          const errors = expirePage.failures.map((entry) =>
-            failure(
-              `Stale Run could not be moved to review: ${entry.error}`,
-              `run:${entry.runId}`,
-            ),
-          );
-          const nextState = {
-            ...state,
-            phase: expirePage.more
-              ? ("expire" as const)
-              : ("reconcile" as const),
-            expireAfter: expirePage.more ? expirePage.nextAfter : null,
-            expired,
-          };
-          return {
-            kind: "progress",
-            delta: {
-              done: expirePage.expired,
-              failed: errors.length,
-            },
-            ...(errors.length && { errors }),
-            cursor: nextState,
-            meta: detail({
-              expired: nextState.expired,
-              reconciled: nextState.reconciled,
-              asksPruned: nextState.asksPruned,
-              answersPruned: nextState.answersPruned,
-              aiUsageRolledUp: nextState.aiUsageRolledUp,
-              runInputsStripped: nextState.runInputsStripped,
-              runProgressCompacted: nextState.runProgressCompacted,
-            }),
-            done: false,
-          };
-        }
-        if (state.phase === "reconcile") {
-          const { reconcileOrphanedHostedRuns } =
-            await import("~/server/workflows/catch-up");
-          const count = await reconcileOrphanedHostedRuns(db);
-          const nextState = {
-            ...state,
-            phase: "retention" as const,
-            expireAfter: null,
-            reconciled: state.reconciled + count,
-          };
-          return {
-            kind: "progress",
-            delta: { done: count },
-            cursor: nextState,
-            meta: detail({
-              expired: nextState.expired,
-              reconciled: nextState.reconciled,
-              asksPruned: nextState.asksPruned,
-              answersPruned: nextState.answersPruned,
-              aiUsageRolledUp: nextState.aiUsageRolledUp,
-              runInputsStripped: nextState.runInputsStripped,
-              runProgressCompacted: nextState.runProgressCompacted,
-            }),
-            done: false,
-          };
-        }
         const { runMachineryRetentionPage } =
           await import("~/server/domains/maintenance/repo/machinery-retention");
         const retention = await runMachineryRetentionPage(db);
-        const nextState = {
+        const nextState: RunsStepState = {
           ...state,
-          phase: "retention" as const,
+          phase: "retention",
           asksPruned: state.asksPruned + retention.asksPruned,
           answersPruned: state.answersPruned + retention.answersPruned,
           aiUsageRolledUp: state.aiUsageRolledUp + retention.aiUsageRolledUp,
@@ -369,15 +407,7 @@ function runsStep(): StepDriver {
               retention.runProgressCompacted,
           },
           cursor: retention.more ? nextState : null,
-          meta: detail({
-            expired: nextState.expired,
-            reconciled: nextState.reconciled,
-            asksPruned: nextState.asksPruned,
-            answersPruned: nextState.answersPruned,
-            aiUsageRolledUp: nextState.aiUsageRolledUp,
-            runInputsStripped: nextState.runInputsStripped,
-            runProgressCompacted: nextState.runProgressCompacted,
-          }),
+          meta: runsStepMeta(nextState),
           done: !retention.more,
         };
       } catch (error) {
@@ -386,6 +416,7 @@ function runsStep(): StepDriver {
           kind: "progress",
           delta: { failed: errors.length },
           errors,
+          meta: runsStepMeta(state),
           done: true,
         };
       }

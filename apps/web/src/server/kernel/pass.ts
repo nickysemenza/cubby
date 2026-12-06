@@ -309,6 +309,34 @@ async function publishPassPage<T>(
 }
 
 /**
+ * Execute a pass page's `publish(tx)` with an atomic Neon receipt when
+ * `effectKey` is provided so a crash between Neon commit and DO checkpoint or
+ * settlement acknowledgment cannot double-apply non-idempotent effects.
+ */
+async function runIdempotentPassEffect(
+  tx: Database,
+  passName: string,
+  passKey: string,
+  effectKey: string | undefined,
+  publish: (tx: Database) => Promise<void>,
+): Promise<boolean> {
+  if (!effectKey) {
+    await publish(tx);
+    return true;
+  }
+  const receiptKey = `pass-effect:${passName}:${passKey}:${effectKey}`;
+  const { rows } = await repositoryQueries(tx).execute<{ key: string }>(sql`
+    INSERT INTO "KeyRev" (key, rev)
+    VALUES (${receiptKey}, 1)
+    ON CONFLICT (key) DO NOTHING
+    RETURNING key
+  `);
+  if (rows.length === 0) return false;
+  await publish(tx);
+  return true;
+}
+
+/**
  * Run pages of one claim until a page finishes, waits or skips items, or the
  * claim nears its transaction deadline. Each page but the last publishes with
  * its cursor in its own fenced transaction; the kernel settles the last as for
@@ -331,7 +359,15 @@ export async function runClaimedPages(
     const settled = result;
     await publishPassPage(settled, () =>
       claim.fenced(async (tx) => {
-        await settled.publish?.(tx);
+        if (settled.publish) {
+          await runIdempotentPassEffect(
+            tx,
+            claim.name,
+            claim.key,
+            settled.effectKey,
+            settled.publish,
+          );
+        }
         await claim.checkpoint(tx, settled.cursor);
       }),
     );
@@ -438,7 +474,15 @@ export async function runDispatchedPass(
               withPassPage(
                 claim.workClass === "routine",
                 entry.transientFailures,
-                () => publishPage(tx),
+                async () => {
+                  await runIdempotentPassEffect(
+                    tx,
+                    entry.name,
+                    entry.key,
+                    result.effectKey,
+                    publishPage,
+                  );
+                },
                 sizing,
               ),
             ),

@@ -2555,6 +2555,7 @@ async function redirectMergedScopes(
   registry: KernelRegistry,
   reconciler: Reconciler,
   claimed: readonly ClaimedScope[],
+  mode: WriteMode,
 ): Promise<Map<string, Outcome>> {
   const ended = new Map<string, Outcome>();
   if (!claimed.length) return ended;
@@ -2566,30 +2567,48 @@ async function redirectMergedScopes(
     WHERE "scopeKind" = ${reconciler.scope} AND "mergedIntoKey" IS NOT NULL
       AND "scopeKey" IN (SELECT value FROM jsonb_array_elements_text(${JSON.stringify(claimed.map((scope) => scope.key))}::jsonb))`);
   if (!rows.rows.length) return ended;
-  await repositoryTransactionDatabase(db, async (tx) => {
-    const q = repositoryQueries(tx);
-    await markDirty(q, registry, {
-      keys: [],
-      discovers: rows.rows.map((row) => ({
-        kind: reconciler.scope,
-        key: row.into,
-      })),
-      reason: `merged:${reconciler.scope}`,
-      routine: false,
+  const absorbed = rows.rows.map((row) =>
+    claimed.find((entry) => entry.key === row.key)!,
+  );
+  try {
+    await repositoryTransactionDatabase(db, async (tx) => {
+      const q = repositoryQueries(tx);
+      await markDirty(q, registry, {
+        keys: [],
+        discovers: rows.rows.map((row) => ({
+          kind: reconciler.scope,
+          key: row.into,
+        })),
+        reason: `merged:${reconciler.scope}`,
+        routine: false,
+      });
+      await q.execute(sql`
+        DELETE FROM "ScopeDirty" d USING unnest(${orderedTextArrayParam(absorbed.map((scope) => scope.kind))}, ${orderedTextArrayParam(absorbed.map((scope) => scope.key))}, ${orderedTextArrayParam(absorbed.map((scope) => scope.token))}) AS wanted(kind, key, token)
+        WHERE d."scopeKind" = wanted.kind AND d."scopeKey" = wanted.key AND d."claimToken" = wanted.token::uuid`);
+      for (const row of rows.rows)
+        ended.set(
+          row.key,
+          outcome({ kind: reconciler.scope, key: row.key }, "clean"),
+        );
+      await wakeAfterCommit(tx);
     });
-    const absorbed = rows.rows.map((row) =>
-      claimed.find((entry) => entry.key === row.key)!,
-    );
-    await q.execute(sql`
-      DELETE FROM "ScopeDirty" d USING unnest(${orderedTextArrayParam(absorbed.map((scope) => scope.kind))}, ${orderedTextArrayParam(absorbed.map((scope) => scope.key))}, ${orderedTextArrayParam(absorbed.map((scope) => scope.token))}) AS wanted(kind, key, token)
-      WHERE d."scopeKind" = wanted.kind AND d."scopeKey" = wanted.key AND d."claimToken" = wanted.token::uuid`);
-    for (const row of rows.rows)
-      ended.set(
-        row.key,
-        outcome({ kind: reconciler.scope, key: row.key }, "clean"),
+  } catch (error) {
+    if (error instanceof HouseholdWriteBusyError && mode !== "member") {
+      await releaseClaims(
+        repositoryQueries(db),
+        absorbed,
+        "unlock",
+        HOUSEHOLD_GATE_RETRY_MS,
       );
-    await wakeAfterCommit(tx);
-  });
+      for (const row of rows.rows)
+        ended.set(
+          row.key,
+          outcome({ kind: reconciler.scope, key: row.key }, "conflict"),
+        );
+      return ended;
+    }
+    throw error;
+  }
   return ended;
 }
 
@@ -2673,6 +2692,7 @@ async function runHeldScopes(
     registry,
     reconciler,
     claimedScopes,
+    options.mode,
   );
   const claimed = claimedScopes.filter((scope) => !ended.has(scope.key));
   const locked = claimed.filter(

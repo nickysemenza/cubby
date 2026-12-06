@@ -4,7 +4,7 @@ import { drainProgress } from "./background-work";
 
 const isoInstant = z.iso.datetime();
 
-const schedulerGateLane = z.enum(["money", "catalog", "mail"]);
+const schedulerGateLane = z.enum(["money", "catalog", "mail", "media"]);
 export type SchedulerGateLane = z.infer<typeof schedulerGateLane>;
 
 const schedulerLaneSummary = z.object({

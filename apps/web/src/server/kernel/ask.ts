@@ -2464,15 +2464,17 @@ async function settleUnavailableRoute(
   const changed = sql`id = ${claim.id}::uuid AND state = ${ASK.queued} AND "claimToken" = ${claim.token}::uuid
     AND "claimDeadline" > clock_timestamp() AND "cancelledAt" IS NULL
     AND "includedRoute" IS NOT NULL AND "includedRoute" IS DISTINCT FROM ${route}`;
-  const held = await repositoryQueries(db).execute<{ exists: number }>(
-    sql`SELECT 1 AS exists FROM "Ask" WHERE ${changed}`,
+  const held = await repositoryQueries(db).execute<{ feature: string }>(
+    sql`SELECT feature FROM "Ask" WHERE ${changed}`,
   );
-  if (!held.rows.length) return null;
+  if (!held.rows[0]) return null;
   const kinds =
     registry ?? (await (await import("./kernel")).productionKernel()).registry;
+  const registered = kinds.asks.get(held.rows[0].feature);
+  const lane: GateLane = registered ? askGateLane(kinds, registered) : "money";
   return runInBatchGate(() =>
     repositoryTransactionDatabase(db, async (tx) => {
-      await enterHouseholdGate(tx);
+      await enterHouseholdGate(tx, "member", undefined, lane);
       const { rows } = await repositoryQueries(tx).execute<{
         inputHash: string;
       }>(sql`UPDATE "Ask" SET "includedRoute" = NULL, executor = NULL
@@ -2606,18 +2608,22 @@ export async function settleExternalAsk<I, O>(
     validate(tx: Database, input: I): Promise<boolean>;
     evidence(tx: Database, output: O): Promise<readonly EvidenceRow[]>;
     runId?: string | null;
+    mode?: WriteMode;
   },
 ): Promise<
   { status: "settled" | "replayed"; output: O } | { status: "refused" }
 > {
-  return runInBatchGate(() =>
+  const mode = options.mode ?? "background";
+  const execute = (): Promise<
+    { status: "settled" | "replayed"; output: O } | { status: "refused" }
+  > =>
     repositoryTransactionDatabase(db, async (tx) => {
       const q = repositoryQueries(tx);
       const lane = askGateLane(registry, kind);
       // The gate precedes the Ask row: commitAnswer and batch filing take the
       // gate before they touch Ask rows.
       if (!anyGateHeld(q)) {
-        await enterHouseholdGate(tx, "background", undefined, lane);
+        await enterHouseholdGate(tx, mode, undefined, lane);
       }
       const result = await q.execute<{
         inputHash: string;
@@ -2664,12 +2670,12 @@ export async function settleExternalAsk<I, O>(
         { id: claim.id, inputHash: row.inputHash },
         { ...produced, output },
         options.runId ?? null,
-        "background",
+        mode,
       );
       await q.execute(
         sql`UPDATE "Answer" SET "claimToken"=${claim.token}::uuid,executor=${claim.executor} WHERE "inputHash"=${row.inputHash}`,
       );
       return { status: "settled", output };
-    }),
-  );
+    });
+  return runInBatchGate(execute);
 }

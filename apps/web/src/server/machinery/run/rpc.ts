@@ -79,10 +79,18 @@ export interface RunEnqueueEventOptions {
   runAfterMs?: number;
 }
 
+export interface RunWakeOptions {
+  generation?: number;
+}
+
 export interface RunActorRpc {
   start(input: RunStartInput): Promise<RunActorState>;
   confirm(generation?: number): Promise<RunActorState>;
-  wake(reason?: string, runAfterMs?: number): Promise<RunActorState>;
+  wake(
+    reason?: string,
+    runAfterMs?: number,
+    options?: RunWakeOptions,
+  ): Promise<RunActorState>;
   pause(reason?: string): Promise<RunActorState>;
   resume(input: RunResumeInput): Promise<RunActorState>;
   cancel(input?: RunCancelInput): Promise<RunActorState>;

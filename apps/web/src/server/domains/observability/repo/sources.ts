@@ -28,46 +28,44 @@ export async function shopTimeline(
   gate: (id: string) => ReturnType<ShopAccountRpc["gateState"]>,
 ) {
   const q = repositoryQueries(db);
-  const [members, windows] = await Promise.all([
-    q
-      .select({ id: ledgerParty.id })
-      .from(ledgerParty)
-      .where(
-        and(
-          isNull(ledgerParty.deletedAt),
-          eq(ledgerParty.kind, ledgerPartyKind.enum.member),
-          isNotNull(ledgerParty.userId),
-        ),
+  const members = await q
+    .select({ id: ledgerParty.id })
+    .from(ledgerParty)
+    .where(
+      and(
+        isNull(ledgerParty.deletedAt),
+        eq(ledgerParty.kind, ledgerPartyKind.enum.member),
+        isNotNull(ledgerParty.userId),
       ),
-    q
-      .select({
-        runId: run.shortcode,
-        ledgerPartyId: ledgerParty.shortcode,
-        mode: shopSyncWindowReceipt.mode,
-        windowFrom: shopSyncWindowReceipt.windowFrom,
-        windowTo: shopSyncWindowReceipt.windowTo,
-        nativeOrders: shopSyncWindowReceipt.nativeOrders,
-        emailOrders: shopSyncWindowReceipt.emailOrders,
-        standaloneShipments: shopSyncWindowReceipt.standaloneShipments,
-        linkedPurchases: shopSyncWindowReceipt.linkedPurchases,
-        pagesFetched: shopSyncWindowReceipt.pagesFetched,
-        upstream429Count: shopSyncWindowReceipt.upstream429Count,
-        localDeferralCount: shopSyncWindowReceipt.localDeferralCount,
-        completedAt: shopSyncWindowReceipt.completedAt,
-      })
-      .from(shopSyncWindowReceipt)
-      // Public shortcodes stand in for the receipt's storage-only UUIDs.
-      .innerJoin(
-        ledgerParty,
-        eq(ledgerParty.id, shopSyncWindowReceipt.ledgerPartyId),
-      )
-      .leftJoin(run, eq(run.id, shopSyncWindowReceipt.runId))
-      .orderBy(
-        desc(shopSyncWindowReceipt.completedAt),
-        desc(shopSyncWindowReceipt.id),
-      )
-      .limit(30),
-  ]);
+    );
+  const windows = await q
+    .select({
+      runId: run.shortcode,
+      ledgerPartyId: ledgerParty.shortcode,
+      mode: shopSyncWindowReceipt.mode,
+      windowFrom: shopSyncWindowReceipt.windowFrom,
+      windowTo: shopSyncWindowReceipt.windowTo,
+      nativeOrders: shopSyncWindowReceipt.nativeOrders,
+      emailOrders: shopSyncWindowReceipt.emailOrders,
+      standaloneShipments: shopSyncWindowReceipt.standaloneShipments,
+      linkedPurchases: shopSyncWindowReceipt.linkedPurchases,
+      pagesFetched: shopSyncWindowReceipt.pagesFetched,
+      upstream429Count: shopSyncWindowReceipt.upstream429Count,
+      localDeferralCount: shopSyncWindowReceipt.localDeferralCount,
+      completedAt: shopSyncWindowReceipt.completedAt,
+    })
+    .from(shopSyncWindowReceipt)
+    // Public shortcodes stand in for the receipt's storage-only UUIDs.
+    .innerJoin(
+      ledgerParty,
+      eq(ledgerParty.id, shopSyncWindowReceipt.ledgerPartyId),
+    )
+    .leftJoin(run, eq(run.id, shopSyncWindowReceipt.runId))
+    .orderBy(
+      desc(shopSyncWindowReceipt.completedAt),
+      desc(shopSyncWindowReceipt.id),
+    )
+    .limit(30);
   const gates = await Promise.all(members.map((m) => gate(m.id)));
   return sourcesOverviewData.shape.shopTimeline.parse({
     connectedMembers: gates.filter((g) => g.connected).length,
@@ -94,25 +92,19 @@ export async function readSourcesOverview(
   gate: (id: string) => ReturnType<ShopAccountRpc["gateState"]>,
   readProviderGates?: () => Promise<ProviderGateState[]>,
 ): Promise<NonNullable<SourcesOverview["data"]>> {
-  const [
-    email,
-    coverageCalendar,
-    shop,
-    providerGates,
-    purchaseConvergence,
-    orderRecoveryInbox,
-    bankBalanceSheet,
-    attachmentSearch,
-  ] = await Promise.all([
-    readEmailFunnels(db),
-    readCoverageCalendar(db),
-    shopTimeline(db, gate),
-    readProviderGates ? readProviderGates() : Promise.resolve([]),
-    readConvergence(db),
-    readRecovery(db),
-    readBankBalanceSheet(db),
-    readAttachmentSearch(db),
-  ]);
+  // Run Neon queries sequentially so MCP's 1-connection bounded-stale pool
+  // never queues parallel scans into acquire timeouts; overlap DO gate RPCs.
+  const providerGatesPromise = readProviderGates
+    ? readProviderGates()
+    : Promise.resolve([]);
+  const email = await readEmailFunnels(db);
+  const coverageCalendar = await readCoverageCalendar(db);
+  const shop = await shopTimeline(db, gate);
+  const purchaseConvergence = await readConvergence(db);
+  const orderRecoveryInbox = await readRecovery(db);
+  const bankBalanceSheet = await readBankBalanceSheet(db);
+  const attachmentSearch = await readAttachmentSearch(db);
+  const providerGates = await providerGatesPromise;
   return {
     ...email,
     coverageCalendar,

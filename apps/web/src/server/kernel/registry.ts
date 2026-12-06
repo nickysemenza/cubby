@@ -70,7 +70,10 @@ export function askGateLane(
   }
   if (sawMail) return "mail";
   if (sawCatalog) return "catalog";
-  if (kind.producer === "image" || kind.producer === "embedding") {
+  if (kind.producer === "image") {
+    return "media";
+  }
+  if (kind.producer === "embedding") {
     return "catalog";
   }
   return "money";

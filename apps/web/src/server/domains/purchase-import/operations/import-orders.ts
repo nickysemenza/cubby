@@ -2760,7 +2760,18 @@ export async function purchaseImportOperationStatus(
     runId: scope.runId,
     operationId: input._runExecution.operationId,
   });
-  if (!operation) throw new Error("Purchase import operation was not found");
+  if (!operation) {
+    return importOperationStatusOut.parse({
+      runId: scope.shortcode,
+      operationId: input._runExecution.operationId,
+      kind: null,
+      state: "not_found",
+      result: null,
+      error: "Purchase import operation was not found.",
+      startedAt: null,
+      completedAt: null,
+    });
+  }
   return importOperationStatusOut.parse({
     runId: scope.shortcode,
     operationId: input._runExecution.operationId,

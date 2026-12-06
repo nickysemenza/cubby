@@ -6,9 +6,11 @@ import {
   expenseLineKindSchema,
 } from "@cubby/schemas/expense-line-kind";
 import {
+  parseEntityId,
   parseShortcodeFor,
   type LedgerPartyId,
   type PurchaseId,
+  type ShopOrderId,
   type VendorId,
   type RunId,
 } from "@cubby/schemas/identifiers";
@@ -16,12 +18,16 @@ import { moneyToMinor } from "@cubby/shared";
 import { sha256Hex } from "@cubby/shared/sha256";
 import {
   and,
+  asc,
   between,
   count,
   eq,
   exists,
+  gt,
+  inArray,
   isNotNull,
   isNull,
+  ne,
   notExists,
   or,
   sql,
@@ -32,6 +38,7 @@ import { householdLocalDate, shiftPlainDate } from "~/lib/household-date";
 import type { Database } from "~/server/db";
 import { getDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
+import { recordKey } from "~/server/db/kernel-schema";
 import {
   shopOrder,
   entityExternalId,
@@ -59,7 +66,12 @@ import { recordChange } from "~/server/generic/changes/repo/change";
 import { ensureExternalSources } from "~/server/generic/entity-links/repo/entity-external-ids";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
 import { insertWithShortcode } from "~/server/generic/shortcode/repo/shortcode-utils";
-import { householdWrite } from "~/server/kernel/api";
+import {
+  HouseholdWriteBusyError,
+  householdWrite,
+  type Claim,
+} from "~/server/kernel/api";
+import { passPageLimit } from "~/server/kernel/context";
 
 import type { MappedShopOrder } from "../policy/order";
 import { shopShipmentCaptures } from "../policy/shipments";
@@ -159,7 +171,10 @@ async function orderVendor(
 
 async function emailPurchase(
   db: Database,
-  row: MappedShopOrder["row"],
+  row: Pick<
+    MappedShopOrder["row"],
+    "orderStatusToken" | "placedAt" | "total" | "currency"
+  >,
   vendorId: VendorId | null,
   member: LedgerPartyId,
 ) {
@@ -187,11 +202,15 @@ async function emailPurchase(
     .where(
       and(
         notDeleted(purchase),
-        sql`coalesce(${purchase.purchaserOverrideId},${vendorAccount.ledgerPartyId},${member}::uuid)=${member}::uuid`,
         alias
-          ? sql`${purchase.id}=${alias}::uuid`
+          ? and(
+              sql`${purchase.id}=${alias}::uuid`,
+              sql`coalesce(${purchase.purchaserOverrideId},${vendorAccount.ledgerPartyId},${member}::uuid)=${member}::uuid`,
+            )
           : and(
               vendorId ? eq(purchase.vendorId, vendorId) : undefined,
+              // Heuristic vendor/date/total matching requires positive owner evidence.
+              sql`coalesce(${purchase.purchaserOverrideId},${vendorAccount.ledgerPartyId})=${member}::uuid`,
               sql`${purchase.date} BETWEEN ${day}::date - 2 AND ${day}::date + 2`,
               row.total === null
                 ? undefined
@@ -205,7 +224,7 @@ async function emailPurchase(
 
 async function legacyMailPurchase(
   db: Database,
-  row: MappedShopOrder["row"],
+  row: Pick<MappedShopOrder["row"], "placedAt" | "total" | "currency">,
   vendorId: VendorId,
   member: LedgerPartyId,
   aliases: NonNullable<MappedShopOrder["candidate"]>["orderAliases"],
@@ -235,7 +254,8 @@ async function legacyMailPurchase(
         isNotNull(purchase.orderId),
         isNull(entityExternalId.id),
         eq(purchase.statedTotal, row.total),
-        sql`coalesce(${purchase.purchaserOverrideId},${vendorAccount.ledgerPartyId},${member}::uuid)=${member}::uuid`,
+        // Never coalesce unknown owners to the Shop member on heuristic matches.
+        sql`coalesce(${purchase.purchaserOverrideId},${vendorAccount.ledgerPartyId})=${member}::uuid`,
         sql`${purchase.date} BETWEEN ${day}::date - 2 AND ${day}::date + 2`,
       ),
     )
@@ -255,7 +275,7 @@ const statementLumpLine = alias(expense, "shop_lump_line");
  */
 async function matchingStatementLumpPurchase(
   db: Database,
-  row: MappedShopOrder["row"],
+  row: Pick<MappedShopOrder["row"], "placedAt" | "total" | "currency">,
   vendorId: VendorId,
   member: LedgerPartyId,
   aliases: NonNullable<MappedShopOrder["candidate"]>["orderAliases"],
@@ -356,6 +376,7 @@ async function healUnlinkedShopLines(
   actor: ActorContext,
   vendorId: VendorId,
   purchaseId: PurchaseId,
+  shopOrderShortcode: string,
   candidate: NonNullable<MappedShopOrder["candidate"]>,
 ) {
   const q = getDb(tx);
@@ -376,29 +397,94 @@ async function healUnlinkedShopLines(
       ),
     );
   if (!unlinked.length) return;
-  const available = candidate.lines.filter(
-    (line) => line.lineKind === "principal" && Boolean(line.sku),
-  );
-  if (!available.length) return;
+  const indexedLines = candidate.lines
+    .map((line, index) => ({
+      line,
+      index,
+      stableId: `${shopOrderShortcode}:${index}`,
+    }))
+    .filter(({ line }) => line.lineKind === "principal" && Boolean(line.sku));
+  if (!indexedLines.length) return;
 
-  const used = new Set<number>();
+  // Prefer stable RecordKey line identity (`line:<shopShortcode>:<index>`) so
+  // equal-price/same-title variants never attach to the wrong Expense.
+  const keyRows = await q
+    .select({
+      entityId: recordKey.entityId,
+      naturalKey: recordKey.naturalKey,
+    })
+    .from(recordKey)
+    .where(
+      and(
+        eq(recordKey.entity, "expense"),
+        eq(recordKey.scopeKind, "purchaseEvent"),
+        isNull(recordKey.mergedAt),
+        isNull(recordKey.rejectedAt),
+        inArray(
+          recordKey.entityId,
+          unlinked.map((row) => row.id),
+        ),
+      ),
+    );
+  const stableIdByExpense = new Map<string, string>();
+  for (const row of keyRows) {
+    if (row.naturalKey.startsWith("line:")) {
+      stableIdByExpense.set(row.entityId, row.naturalKey.slice("line:".length));
+    }
+  }
+
+  const usedLineIndices = new Set<number>();
+  const pairedExpenseIds = new Set<string>();
   const paired: Array<{
     expenseRow: (typeof unlinked)[number];
-    line: (typeof available)[number];
+    line: (typeof indexedLines)[number]["line"];
   }> = [];
+
   for (const expenseRow of unlinked) {
-    const title = normalizeLineTitle(expenseRow.name);
-    const matchIndex = available.findIndex(
-      (line, index) =>
-        !used.has(index) &&
-        normalizeLineTitle(line.title) === title &&
-        (expenseRow.cost === null ||
-          line.amount === null ||
-          expenseRow.cost === moneyToMinor(line.amount)),
+    const stableId = stableIdByExpense.get(expenseRow.id);
+    if (!stableId) continue;
+    const match = indexedLines.find(
+      (entry) =>
+        !usedLineIndices.has(entry.index) && entry.stableId === stableId,
     );
-    if (matchIndex < 0) continue;
-    used.add(matchIndex);
-    paired.push({ expenseRow, line: available[matchIndex]! });
+    if (!match) continue;
+    usedLineIndices.add(match.index);
+    pairedExpenseIds.add(expenseRow.id);
+    paired.push({ expenseRow, line: match.line });
+  }
+
+  // Fallback for legacy Expenses without stable line keys: require both a known
+  // cost and a strictly unique 1-to-1 `(normalizedTitle, minorCost)` match.
+  const remainingExpenses = unlinked.filter(
+    (row) => !pairedExpenseIds.has(row.id) && row.cost !== null,
+  );
+  const remainingLines = indexedLines.filter(
+    (entry) => !usedLineIndices.has(entry.index) && entry.line.amount !== null,
+  );
+  if (remainingExpenses.length && remainingLines.length) {
+    const expenseGroups = new Map<string, (typeof unlinked)[number][]>();
+    for (const row of remainingExpenses) {
+      const key = `${normalizeLineTitle(row.name)}\u0000${row.cost}`;
+      const bucket = expenseGroups.get(key);
+      if (bucket) bucket.push(row);
+      else expenseGroups.set(key, [row]);
+    }
+    const lineGroups = new Map<string, (typeof indexedLines)[number][]>();
+    for (const entry of remainingLines) {
+      const key = `${normalizeLineTitle(entry.line.title)}\u0000${moneyToMinor(entry.line.amount!)}`;
+      const bucket = lineGroups.get(key);
+      if (bucket) bucket.push(entry);
+      else lineGroups.set(key, [entry]);
+    }
+    for (const [key, expBucket] of expenseGroups) {
+      const lineBucket = lineGroups.get(key);
+      if (expBucket.length === 1 && lineBucket?.length === 1) {
+        paired.push({
+          expenseRow: expBucket[0]!,
+          line: lineBucket[0]!.line,
+        });
+      }
+    }
   }
   if (!paired.length) return;
 
@@ -532,6 +618,7 @@ export function intakeShopOrder(
           actorInRun(actor, runId),
           vendorId,
           previous.linkedPurchaseId,
+          saved.shortcode,
           candidate,
         );
       } else {
@@ -646,4 +733,191 @@ export function intakeShopOrder(
     await recordChange(tx, { kind: "source", categories: ["shopOrder"] });
     return { purchaseId: shipmentPurchaseId };
   });
+}
+
+/**
+ * Re-evaluate unlinked durable ShopOrder records against late-arriving Email
+ * and bank/Purchase evidence in bounded pages so orders imported before their
+ * email or statement settlement converge automatically.
+ */
+export async function relinkUnlinkedShopOrdersPage(
+  db: Database,
+  after: ShopOrderId | null,
+  claim?: Pick<Claim, "deadline">,
+): Promise<ShopOrderId | null> {
+  const size = passPageLimit(25);
+  const page = await getDb(db)
+    .select({
+      id: shopOrder.id,
+      shortcode: shopOrder.shortcode,
+      shopOrderId: shopOrder.shopOrderId,
+      ledgerPartyId: shopOrder.ledgerPartyId,
+      vendorId: shopOrder.vendorId,
+      source: shopOrder.source,
+      displayName: shopOrder.displayName,
+      sellerName: shopOrder.sellerName,
+      sellerDomain: shopOrder.sellerDomain,
+      myshopifyDomain: shopOrder.myshopifyDomain,
+      shopifyShopId: shopOrder.shopifyShopId,
+      orderStatusToken: shopOrder.orderStatusToken,
+      placedAt: shopOrder.placedAt,
+      total: shopOrder.total,
+      currency: shopOrder.currency,
+      rawPayload: shopOrder.rawPayload,
+    })
+    .from(shopOrder)
+    .where(
+      and(
+        notDeleted(shopOrder),
+        isNull(shopOrder.linkedPurchaseId),
+        ne(shopOrder.source, "shipment"),
+        after ? gt(shopOrder.id, after) : undefined,
+      ),
+    )
+    .orderBy(asc(shopOrder.id))
+    .limit(size);
+
+  let lastProcessedId: ShopOrderId | null = null;
+  for (const order of page) {
+    if (claim && Date.now() >= claim.deadline.getTime()) {
+      return lastProcessedId ?? after;
+    }
+    const candidateAliases: Array<{
+      source: "shopify";
+      kind: "platform_order_id" | "order_status_token";
+      value: string;
+    }> = [
+      {
+        source: "shopify",
+        kind: "platform_order_id",
+        value: order.shopOrderId,
+      },
+      ...(order.orderStatusToken
+        ? [
+            {
+              source: "shopify" as const,
+              kind: "order_status_token" as const,
+              value: order.orderStatusToken,
+            },
+          ]
+        : []),
+    ];
+    let matchedPurchaseId: PurchaseId | null = null;
+    if (order.source === "email") {
+      matchedPurchaseId =
+        (await emailPurchase(db, order, order.vendorId, order.ledgerPartyId)) ??
+        (await findPurchaseForShopOrderViaEmails(db, {
+          ledgerPartyId: order.ledgerPartyId,
+          vendorId: order.vendorId,
+          source: order.source,
+          displayName: order.displayName,
+          sellerName: order.sellerName,
+          sellerDomain: order.sellerDomain,
+          placedAt: order.placedAt,
+          rawPayload: order.rawPayload,
+        }));
+    } else {
+      const aliased = await purchaseForOrderAliases(db, candidateAliases);
+      if (aliased) {
+        matchedPurchaseId = parseEntityId("purchase", aliased);
+      } else if (order.vendorId) {
+        const legacy = await legacyMailPurchase(
+          db,
+          order,
+          order.vendorId,
+          order.ledgerPartyId,
+          candidateAliases,
+        );
+        if (legacy) matchedPurchaseId = legacy.id;
+      }
+    }
+    if (!matchedPurchaseId) {
+      lastProcessedId = order.id;
+      continue;
+    }
+    try {
+      await householdWrite(
+        db,
+        async (tx) => {
+          const q = getDb(tx);
+          const [current] = await q
+            .select({ id: shopOrder.id })
+            .from(shopOrder)
+            .where(
+              and(
+                eq(shopOrder.id, order.id),
+                notDeleted(shopOrder),
+                isNull(shopOrder.linkedPurchaseId),
+              ),
+            )
+            .limit(1);
+          if (!current) return;
+
+          let resolvedPurchaseId: PurchaseId | null = null;
+          let retainAliases = false;
+          if (order.source === "email") {
+            resolvedPurchaseId =
+              (await emailPurchase(
+                tx,
+                order,
+                order.vendorId,
+                order.ledgerPartyId,
+              )) ??
+              (await findPurchaseForShopOrderViaEmails(tx, {
+                ledgerPartyId: order.ledgerPartyId,
+                vendorId: order.vendorId,
+                source: order.source,
+                displayName: order.displayName,
+                sellerName: order.sellerName,
+                sellerDomain: order.sellerDomain,
+                placedAt: order.placedAt,
+                rawPayload: order.rawPayload,
+              }));
+          } else {
+            const aliased = await purchaseForOrderAliases(tx, candidateAliases);
+            if (aliased) {
+              resolvedPurchaseId = parseEntityId("purchase", aliased);
+            } else if (order.vendorId) {
+              // Only direct-link matches that need no itemization booking.
+              // Statement lump matches stay unlinked until intakeShopOrder books
+              // and itemizes their lines through bookConnectedOrder.
+              const legacy = await legacyMailPurchase(
+                tx,
+                order,
+                order.vendorId,
+                order.ledgerPartyId,
+                candidateAliases,
+              );
+              if (legacy) {
+                resolvedPurchaseId = legacy.id;
+                retainAliases = true;
+              }
+            }
+          }
+          if (!resolvedPurchaseId) return;
+          if (retainAliases) {
+            await retainOrderAliases(tx, resolvedPurchaseId, candidateAliases);
+          }
+          await q
+            .update(shopOrder)
+            .set({ linkedPurchaseId: resolvedPurchaseId })
+            .where(
+              and(
+                eq(shopOrder.id, order.id),
+                isNull(shopOrder.linkedPurchaseId),
+              ),
+            );
+          await recordChange(tx, { kind: "source", categories: ["shopOrder"] });
+        },
+        { mode: "background" },
+      );
+    } catch (error) {
+      if (error instanceof HouseholdWriteBusyError) {
+        return lastProcessedId ?? after;
+      }
+      throw error;
+    }
+    lastProcessedId = order.id;
+  }
+  return page.length === size ? page.at(-1)!.id : null;
 }

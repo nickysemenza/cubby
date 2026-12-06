@@ -219,7 +219,6 @@ it("parks a limited page on RunDO and hands retries to the Shop DO", async () =>
   expect(schedulePendingFetch).toHaveBeenCalledExactlyOnceWith({
     runId: id,
     generation: 1,
-    host: "run",
     mode: "incremental",
     request: {
       filters: { status: "in_progress" },
@@ -331,7 +330,6 @@ it("slices backfill by inclusive placement date and retains the next slice on a 
   expect(schedulePendingFetch).toHaveBeenCalledWith(
     expect.objectContaining({
       runId: id,
-      host: "run",
       mode: "backfill",
       request: {
         filters: { status: "all", date: { from: shiftPlainDate(to, -1), to } },

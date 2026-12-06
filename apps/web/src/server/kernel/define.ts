@@ -924,6 +924,12 @@ export type PassResult = {
   durationSample?: { ms: number; at: string };
   /** For derived.snapshot: preserve cycle history into a pending restart cursor. */
   restartCursorOverride?: Json | null;
+  /**
+   * Optional stable idempotency key for non-idempotent `publish(tx)` effects.
+   * Committed in Neon alongside `publish(tx)` so a crash between Neon commit
+   * and DO checkpoint/settlement ack never replays the domain write.
+   */
+  effectKey?: string;
   /** Publish prepared output in the same fenced transaction as the cursor. */
   publish?(tx: Database): Promise<void>;
   /** Refund preparation bookkeeping when a transient publication failure retains the cursor. */

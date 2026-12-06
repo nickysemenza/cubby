@@ -55,7 +55,11 @@ import {
   createFairShareState,
   type FairShareState,
 } from "./fair-share";
-import { householdWrite, type WriteMode } from "./gate";
+import {
+  HouseholdWriteBusyError,
+  householdWrite,
+  type WriteMode,
+} from "./gate";
 import {
   CUBBY_DRIFT_CHECK_INPUT,
   DRIFT_GAP_INPUTS,
@@ -772,50 +776,189 @@ async function approveOne(
 ): Promise<ApprovalOutcome> {
   const of = { scope, proposalHash };
   try {
-    return await householdWrite(db, async (tx): Promise<ApprovalOutcome> => {
-      const writes = repositoryQueries(tx);
-      const [current] = await writes
-        .select()
-        .from(drift)
-        .where(
-          sql`${drift.scopeKind} = ${scope.kind} AND ${drift.scopeKey} = ${scope.key}`,
+    return await householdWrite(
+      db,
+      async (tx): Promise<ApprovalOutcome> => {
+        const writes = repositoryQueries(tx);
+        const [current] = await writes
+          .select()
+          .from(drift)
+          .where(
+            sql`${drift.scopeKind} = ${scope.kind} AND ${drift.scopeKey} = ${scope.key}`,
+          );
+        if (!current)
+          return options.reviewed
+            ? { ...of, status: "superseded", reason: "retired", current: null }
+            : { ...of, status: "missing" };
+        const reconciler = registry.reconcilers.get(scope.kind)!;
+        // Ownership and liveness are implicit inputs to publication. Load them
+        // under the same gate as the write, including rows the reconciler never reads.
+        const [pair] = await computeDriftPairs(tx, registry, reconciler, [
+          scope,
+        ]);
+        if (!pair?.visible.desired || !pair.hidden.desired)
+          return {
+            ...of,
+            status: "refused",
+            reason: "no-derivation",
+            detail: null,
+          };
+        let plan = driftPlan(pair.visible, pair.hidden);
+        const candidate = await proposalOf(writes, plan);
+        const superseded = supersededBy(
+          current,
+          { rules: reconciler.rules, proposalHash },
+          { proposalHash: candidate.proposalHash, plan },
+          options,
         );
-      if (!current)
-        return options.reviewed
-          ? { ...of, status: "superseded", reason: "retired", current: null }
-          : { ...of, status: "missing" };
-      const reconciler = registry.reconcilers.get(scope.kind)!;
-      // Ownership and liveness are implicit inputs to publication. Load them
-      // under the same gate as the write, including rows the reconciler never reads.
-      const [pair] = await computeDriftPairs(tx, registry, reconciler, [scope]);
-      if (!pair?.visible.desired || !pair.hidden.desired)
-        return {
-          ...of,
-          status: "refused",
-          reason: "no-derivation",
-          detail: null,
-        };
-      let plan = driftPlan(pair.visible, pair.hidden);
-      const candidate = await proposalOf(writes, plan);
-      const superseded = supersededBy(
-        current,
-        { rules: reconciler.rules, proposalHash },
-        { proposalHash: candidate.proposalHash, plan },
-        options,
-      );
-      if (superseded)
-        return {
-          ...of,
-          status: "superseded",
-          reason: superseded,
-          current: await refreshProposal(tx, registry, scope, plan),
-        };
-      if (options.keepRecorded) {
-        const queued = await writes.execute<{ active: boolean }>(sql`
+        if (superseded)
+          return {
+            ...of,
+            status: "superseded",
+            reason: superseded,
+            current: await refreshProposal(tx, registry, scope, plan),
+          };
+        if (options.keepRecorded) {
+          const queued = await writes.execute<{ active: boolean }>(sql`
           SELECT coalesce("claimDeadline" > clock_timestamp(), false) AND "claimToken" IS NOT NULL AS active
           FROM "ScopeDirty" WHERE ("scopeKind", "scopeKey") = (${scope.kind}, ${scope.key})
           FOR UPDATE`);
-        if (queued.rows[0]?.active) return { ...of, status: "busy" };
+          if (queued.rows[0]?.active) return { ...of, status: "busy" };
+          await decide(tx, registry, actor, [
+            {
+              channel: "assignment",
+              kind: "set",
+              subject: driftSubject(scope),
+              field: "approval",
+              value: {
+                proposalHash,
+                scope: options.approvalScope,
+                keepRecorded: true,
+              },
+              proposalHash,
+            },
+          ]);
+          await retireProposal(
+            writes,
+            scope,
+            acceptanceBasis(pair.visible),
+            workItemConsumers(registry),
+          );
+          return { ...of, status: "kept" };
+        }
+        if (
+          disagreementsOf(current.difference).length ||
+          plan.ruling === "disagreement"
+        )
+          return {
+            ...of,
+            status: "refused",
+            reason: "disagreement",
+            detail: null,
+          };
+        if (options.guard && plan.ruling !== "rewrite") {
+          await recordDrifts(
+            writes,
+            [
+              {
+                ...plan,
+                ruling: "hold",
+              },
+            ],
+            { hold: true, consumers: workItemConsumers(registry) },
+          );
+          return {
+            ...of,
+            status: "refused",
+            reason: "needs-member",
+            detail: null,
+          };
+        }
+        // A reviewed first booking (from an empty baseline or a Sweep) carries
+        // the reconciler's own authority Decision, recorded before re-deriving.
+        const firstBooking = reconciler.drift?.firstBooking;
+        const deferredDecision =
+          options.reviewed &&
+          firstBooking?.applies({
+            scope,
+            diff: plan.diff,
+            storedBindings: pair.visible.storedBindings,
+          })
+            ? firstBooking
+            : null;
+        if (deferredDecision) {
+          await decide(tx, registry, actor, [
+            {
+              channel: "assignment",
+              kind: "set",
+              ...deferredDecision.authority(scope),
+              value: true,
+              proposalHash,
+              scopes: [scope],
+            },
+          ]);
+          const [authorized] = await computeDriftPairs(
+            tx,
+            registry,
+            reconciler,
+            [scope],
+          );
+          if (!authorized?.visible.desired || !authorized.hidden.desired)
+            throw refused("first-booking-underived");
+          const accepted = driftPlan(authorized.visible, authorized.hidden);
+          const replay =
+            deferredDecision.replay?.(plan.diff, accepted) ?? accepted;
+          if ((await proposalOf(writes, replay)).proposalHash !== proposalHash)
+            throw refused("first-booking-changed");
+          plan = accepted;
+        }
+        const claimed = await claimForApproval(writes, registry, scope);
+        if (!claimed) {
+          // The claim is unavailable; the deferred Decision rolls back with it.
+          if (deferredDecision) throw new RefusedApproval({ status: "busy" });
+          return { ...of, status: "busy" };
+        }
+        const [outcome] = await applyComputed(
+          tx,
+          registry,
+          reconciler,
+          [plan.computed],
+          [claimed],
+          {
+            approval: plan,
+            releaseBaseline: plan.releaseBaseline,
+            mode: options.mode,
+            guard: async (database, computed, difference) => {
+              const readBack = await options.guard?.(
+                database,
+                computed,
+                difference,
+              );
+              return async () => {
+                await verifyPublishedValues(database, difference);
+                await readBack?.();
+              };
+            },
+          },
+        );
+        if (outcome?.status === "conflict") {
+          const conflict = publicationConflict(outcome.cause);
+          // A retryable database conflict propagates so the caller's
+          // serialization recovery retries the whole approval.
+          if (conflict === "retry") throw outcome.cause;
+          if (conflict === "busy")
+            throw new RefusedApproval({ status: "busy" });
+          throw refused("publication", rawError(outcome.cause));
+        }
+        if (outcome?.cause instanceof ClaimLapsedError)
+          throw refused("lease-lapsed");
+        if (outcome?.status !== "applied" && outcome?.status !== "waiting")
+          throw refused("publication", outcome?.error ?? null);
+        const lease = await writes.execute<{ live: boolean }>(
+          sql`SELECT clock_timestamp() < ${claimed.deadline.toISOString()}::timestamptz AS live`,
+        );
+        if (!lease.rows[0]?.live) throw refused("lease-lapsed");
+        const rule = options.rule?.(plan) ?? null;
         await decide(tx, registry, actor, [
           {
             channel: "assignment",
@@ -825,146 +968,20 @@ async function approveOne(
             value: {
               proposalHash,
               scope: options.approvalScope,
-              keepRecorded: true,
+              ...(rule ? { rule } : {}),
             },
             proposalHash,
           },
         ]);
-        await retireProposal(
-          writes,
-          scope,
-          acceptanceBasis(pair.visible),
-          workItemConsumers(registry),
-        );
-        return { ...of, status: "kept" };
-      }
-      if (
-        disagreementsOf(current.difference).length ||
-        plan.ruling === "disagreement"
-      )
-        return {
-          ...of,
-          status: "refused",
-          reason: "disagreement",
-          detail: null,
-        };
-      if (options.guard && plan.ruling !== "rewrite") {
-        await recordDrifts(
-          writes,
-          [
-            {
-              ...plan,
-              ruling: "hold",
-            },
-          ],
-          { hold: true, consumers: workItemConsumers(registry) },
-        );
-        return {
-          ...of,
-          status: "refused",
-          reason: "needs-member",
-          detail: null,
-        };
-      }
-      // A reviewed first booking (from an empty baseline or a Sweep) carries
-      // the reconciler's own authority Decision, recorded before re-deriving.
-      const firstBooking = reconciler.drift?.firstBooking;
-      const deferredDecision =
-        options.reviewed &&
-        firstBooking?.applies({
-          scope,
-          diff: plan.diff,
-          storedBindings: pair.visible.storedBindings,
-        })
-          ? firstBooking
-          : null;
-      if (deferredDecision) {
-        await decide(tx, registry, actor, [
-          {
-            channel: "assignment",
-            kind: "set",
-            ...deferredDecision.authority(scope),
-            value: true,
-            proposalHash,
-            scopes: [scope],
-          },
-        ]);
-        const [authorized] = await computeDriftPairs(tx, registry, reconciler, [
-          scope,
-        ]);
-        if (!authorized?.visible.desired || !authorized.hidden.desired)
-          throw refused("first-booking-underived");
-        const accepted = driftPlan(authorized.visible, authorized.hidden);
-        const replay =
-          deferredDecision.replay?.(plan.diff, accepted) ?? accepted;
-        if ((await proposalOf(writes, replay)).proposalHash !== proposalHash)
-          throw refused("first-booking-changed");
-        plan = accepted;
-      }
-      const claimed = await claimForApproval(writes, registry, scope);
-      if (!claimed) {
-        // The claim is unavailable; the deferred Decision rolls back with it.
-        if (deferredDecision) throw new RefusedApproval({ status: "busy" });
-        return { ...of, status: "busy" };
-      }
-      const [outcome] = await applyComputed(
-        tx,
-        registry,
-        reconciler,
-        [plan.computed],
-        [claimed],
-        {
-          approval: plan,
-          releaseBaseline: plan.releaseBaseline,
-          mode: options.mode,
-          guard: async (database, computed, difference) => {
-            const readBack = await options.guard?.(
-              database,
-              computed,
-              difference,
-            );
-            return async () => {
-              await verifyPublishedValues(database, difference);
-              await readBack?.();
-            };
-          },
-        },
-      );
-      if (outcome?.status === "conflict") {
-        const conflict = publicationConflict(outcome.cause);
-        // A retryable database conflict propagates so the caller's
-        // serialization recovery retries the whole approval.
-        if (conflict === "retry") throw outcome.cause;
-        if (conflict === "busy") throw new RefusedApproval({ status: "busy" });
-        throw refused("publication", rawError(outcome.cause));
-      }
-      if (outcome?.cause instanceof ClaimLapsedError)
-        throw refused("lease-lapsed");
-      if (outcome?.status !== "applied" && outcome?.status !== "waiting")
-        throw refused("publication", outcome?.error ?? null);
-      const lease = await writes.execute<{ live: boolean }>(
-        sql`SELECT clock_timestamp() < ${claimed.deadline.toISOString()}::timestamptz AS live`,
-      );
-      if (!lease.rows[0]?.live) throw refused("lease-lapsed");
-      const rule = options.rule?.(plan) ?? null;
-      await decide(tx, registry, actor, [
-        {
-          channel: "assignment",
-          kind: "set",
-          subject: driftSubject(scope),
-          field: "approval",
-          value: {
-            proposalHash,
-            scope: options.approvalScope,
-            ...(rule ? { rule } : {}),
-          },
-          proposalHash,
-        },
-      ]);
-      return { ...of, status: "applied", rule };
-    });
+        return { ...of, status: "applied", rule };
+      },
+      { mode: options.mode },
+    );
   } catch (error) {
     if (error instanceof RefusedApproval) return { ...of, ...error.outcome };
+    if (error instanceof HouseholdWriteBusyError && options.mode !== "member") {
+      return { ...of, status: "busy" };
+    }
     throw error;
   }
 }
@@ -1039,27 +1056,45 @@ export async function approveByCubby(
   // Only a proposal still waiting on Cubby's check becomes a Member hold;
   // the scope's other gaps stay. The write gate orders it with any refresh,
   // so it never names a hash a refresh has replaced.
-  const held = await householdWrite(db, async (tx) => {
-    const [stored] = (
-      await repositoryQueries(tx).execute<{ difference: unknown }>(sql`
-      SELECT difference FROM "Drift" WHERE "scopeKind" = ${scope.kind}
-        AND "scopeKey" = ${scope.key} AND "proposalHash" = ${proposalHash}`)
-    ).rows;
-    if (!stored) return { rows: [] };
-    const gaps = [heldBaselineGap(scope, proposalHash, stored.difference)];
-    const updated = await repositoryQueries(tx).execute<{ found: number }>(sql`
-    UPDATE "ScopeState" s SET gaps = ${JSON.stringify(gaps)}::jsonb || ${otherGaps(sql`s.gaps`)},
-      stage = ${resolveStage({ ended: false, stuck: false, working: false, gaps })},
-      "nextActor" = ${nextActor(gaps)}, "firstGap" = ${gaps[0]!.input}
-    WHERE s."scopeKind" = ${scope.kind} AND s."scopeKey" = ${scope.key}
-      AND s."firstGap" = ${CUBBY_DRIFT_CHECK_INPUT}
-      AND EXISTS (SELECT 1 FROM "Drift" p WHERE p."scopeKind" = s."scopeKind"
-        AND p."scopeKey" = s."scopeKey" AND p."proposalHash" = ${proposalHash})
-    RETURNING 1 AS found`);
-    if (updated.rows.length)
-      await syncWorkItemsForScopes(tx, [scope], workItemConsumers(registry));
-    return updated;
-  });
+  let held: { rows: { found: number }[] };
+  try {
+    held = await householdWrite(
+      db,
+      async (tx) => {
+        const [stored] = (
+          await repositoryQueries(tx).execute<{ difference: unknown }>(sql`
+          SELECT difference FROM "Drift" WHERE "scopeKind" = ${scope.kind}
+            AND "scopeKey" = ${scope.key} AND "proposalHash" = ${proposalHash}`)
+        ).rows;
+        if (!stored) return { rows: [] };
+        const gaps = [heldBaselineGap(scope, proposalHash, stored.difference)];
+        const updated = await repositoryQueries(tx).execute<{
+          found: number;
+        }>(sql`
+        UPDATE "ScopeState" s SET gaps = ${JSON.stringify(gaps)}::jsonb || ${otherGaps(sql`s.gaps`)},
+          stage = ${resolveStage({ ended: false, stuck: false, working: false, gaps })},
+          "nextActor" = ${nextActor(gaps)}, "firstGap" = ${gaps[0]!.input}
+        WHERE s."scopeKind" = ${scope.kind} AND s."scopeKey" = ${scope.key}
+          AND s."firstGap" = ${CUBBY_DRIFT_CHECK_INPUT}
+          AND EXISTS (SELECT 1 FROM "Drift" p WHERE p."scopeKind" = s."scopeKind"
+            AND p."scopeKey" = s."scopeKey" AND p."proposalHash" = ${proposalHash})
+        RETURNING 1 AS found`);
+        if (updated.rows.length)
+          await syncWorkItemsForScopes(
+            tx,
+            [scope],
+            workItemConsumers(registry),
+          );
+        return updated;
+      },
+      { mode: "background" },
+    );
+  } catch (error) {
+    if (error instanceof HouseholdWriteBusyError) {
+      return { scope, proposalHash, status: "busy" };
+    }
+    throw error;
+  }
   return held.rows.length ? "held" : outcome;
 }
 

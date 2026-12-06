@@ -120,9 +120,6 @@ export const purchaseAssociatedEmailsSql = (purchaseId: SQL): SQL => sql`
  WHERE account."ledgerPartyId" IS NULL OR account."ledgerPartyId"="Email"."ledgerPartyId"
 `;
 
-export const emailSourceClaimCandidateSql = sql`EXISTS (
- SELECT 1 FROM "SourceOrderObservation" accepted WHERE accepted."emailId"="Email".id
-)`;
 export const purchaseMailPartiesSql = (purchases: SQL): SQL => sql`
  SELECT DISTINCT source."purchaseId", "Email"."ledgerPartyId"
  FROM (${purchaseEmailSourcesSql(sql`SELECT requested.id FROM (${purchases}) requested WHERE ${notDeleted("requested")}`)}) source

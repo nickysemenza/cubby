@@ -37,7 +37,7 @@ type Q = Pick<RepositoryQueryClient, "execute">;
 
 export type WriteMode = "background" | "member" | "queued";
 export type WriteBudget = "atomic" | "page" | "scope";
-export type GateLane = KernelLane | "mail";
+export type GateLane = KernelLane | "mail" | "media";
 
 const MONEY_GATE_ENTITIES = new Set<string>([
   "expense",
@@ -68,6 +68,7 @@ const GATE_KEY: Record<GateLane, string> = {
   money: "cubby:household-write",
   mail: "cubby:mail-write",
   catalog: "cubby:catalog-write",
+  media: "cubby:media-write",
 };
 
 const gateLockSql = (lane: GateLane): SQL => {
@@ -237,7 +238,7 @@ export const holdsGate = (lane: GateLane = "money") => sql`EXISTS (
 /** Whether this transaction holds any lane's write gate. */
 export const holdsAnyGate = sql`EXISTS (
   SELECT 1 FROM pg_locks WHERE pid = pg_backend_pid() AND (
-    (${gateLockSql("money")}) OR (${gateLockSql("mail")}) OR (${gateLockSql("catalog")})
+    (${gateLockSql("money")}) OR (${gateLockSql("mail")}) OR (${gateLockSql("catalog")}) OR (${gateLockSql("media")})
   ) AND granted
 )`;
 

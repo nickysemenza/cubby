@@ -257,7 +257,6 @@ describe("RunDurableObject in workerd", () => {
       runId,
       priority: 100,
       respectQuietHours: false,
-      host: "run",
       now: past,
     });
     expect(parked.ok).toBe(false);
@@ -269,6 +268,16 @@ describe("RunDurableObject in workerd", () => {
     expect(woken.status).toBe("running");
     expect(woken.waitCause).toBeNull();
     expect((await gate.gateState()).waitingRunCount).toBe(0);
+
+    // Stale-generation wakes and shop_prefetch wakes on a manually paused run are ignored.
+    await runStub.pause("manual_pause");
+    await runStub.wake("shop_prefetch", undefined, { generation: 1 });
+    expect((await runStub.state()).status).toBe("parked");
+
+    await runStub.resume({ generation: 2, memberRequested: true });
+    await runStub.pause("paused_gen2");
+    await runStub.wake("provider_gate", undefined, { generation: 1 });
+    expect((await runStub.state()).status).toBe("parked");
   });
 
   it("auto-cleans an unconfirmed starting Run once confirmDeadlineMs passes", async () => {

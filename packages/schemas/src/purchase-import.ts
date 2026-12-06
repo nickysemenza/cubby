@@ -1124,11 +1124,11 @@ export const importOperationStatusInput = z.object({
 export const importOperationStatusOut = z.object({
   runId: runShortcode,
   operationId: importOperationId,
-  kind: z.string(),
-  state: z.enum(["started", "completed", "failed"]),
+  kind: z.string().nullable(),
+  state: z.enum(["started", "completed", "failed", "not_found"]),
   result: z.json().nullable(),
   error: z.string().nullable(),
-  startedAt: z.iso.datetime(),
+  startedAt: z.iso.datetime().nullable(),
   completedAt: z.iso.datetime().nullable(),
 });
 
