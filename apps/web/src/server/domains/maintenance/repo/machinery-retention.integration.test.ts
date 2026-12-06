@@ -407,7 +407,7 @@ describe("machinery retention", () => {
       .insert(aiUsage)
       .values([
         {
-          feature: "mailbox-triage",
+          feature: "field-suggestion",
           provider: "openai",
           model: "gpt-synthetic",
           operation: "generate",
@@ -438,7 +438,7 @@ describe("machinery retention", () => {
           createdAt: oldDate,
         },
         {
-          feature: "mailbox-triage",
+          feature: "field-suggestion",
           provider: "openai",
           model: "gpt-synthetic",
           operation: "generate",

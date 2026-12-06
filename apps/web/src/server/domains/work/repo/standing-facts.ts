@@ -268,7 +268,7 @@ export function standingFactKey<K extends StandingFactKind>(
 }
 
 /** The read index holding one kind's standing facts. */
-export function standingFactIndex(
+function standingFactIndex(
   kind: "statementAccountAlias" | "vendorMerchant" | "mailPurchaser",
 ): ReadIndex {
   return declarations[kind].index()!;

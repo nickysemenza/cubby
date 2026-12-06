@@ -301,4 +301,32 @@ describe("node-postgres tracing adapters", () => {
     ).rejects.toMatchObject({ code: "57014" });
     expect(hangingRelease).toHaveBeenCalledWith(true);
   });
+
+  it("wraps bounded standalone reads with SET LOCAL statement_timeout when origin has no timeout", async () => {
+    const executed = vi.fn(async () => queryResult());
+    const release = vi.fn();
+    const client = fromPartial<pg.PoolClient>({
+      query: executed,
+      release,
+      getTransactionStatus: () => "I",
+    });
+    const pool = tracePool(
+      fromPartial<pg.Pool>({
+        query: executed,
+        connect: vi.fn(async () => client),
+      }),
+      "strong",
+      0,
+    );
+
+    await withOperationReadBudget(true, 2_000, () => pool.query("SELECT 1"));
+    expect(executed.mock.calls.map(([statement]) => statement)).toEqual([
+      expect.stringMatching(
+        /^BEGIN; SELECT set_config\('statement_timeout', '\d+', true\)$/,
+      ),
+      "SELECT 1",
+      "COMMIT",
+    ]);
+    expect(release).toHaveBeenCalledWith();
+  });
 });
