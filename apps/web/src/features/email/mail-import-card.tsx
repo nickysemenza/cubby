@@ -4,10 +4,21 @@ import { Link } from "@tanstack/react-router";
 import { entityListHref } from "~/entity/entity-list-href";
 import { useActionMutation } from "~/entity/hooks/use-action-mutation";
 import { entityMetadataQueryOptions } from "~/entity/metadata";
+import {
+  SourceSyncStrip,
+  type SourceSyncState,
+} from "~/features/account/source-sync-strip";
+import { observability } from "~/integrations/tanstack-query/generated/domains/observability.gen";
 import { purchaseImport } from "~/integrations/tanstack-query/generated/domains/purchaseImport.gen";
+import { formatCompactRelative, formatInstant } from "~/lib/date-format";
+import { formatCount } from "~/lib/number-format";
 import { ErrorDisplay } from "~/ui/feedback/error-display";
+import { useDisplayNow } from "~/ui/hooks/use-display-now";
+import { Row } from "~/ui/layout/row";
 import { Stack } from "~/ui/layout/stack";
+import { Button } from "~/ui/primitives/button";
 import { Switch } from "~/ui/primitives/switch";
+import type { Fact } from "~/ui/records/facts";
 import { Description } from "~/ui/text/description";
 import { StatusText } from "~/ui/text/status-text";
 
@@ -25,9 +36,9 @@ function NeedsYouLink() {
       to={entityListHref(queryClient, "email", {
         filters: [{ id: "importOutcome", value: ["needs_member"] }],
       })}
-      className="text-sm underline"
+      className="text-xs underline underline-offset-2"
     >
-      Mail imports that need you
+      Mail needing review
     </Link>
   );
 }
@@ -35,15 +46,17 @@ function NeedsYouLink() {
 /** Discovery spends within the household AI funding budgets. */
 export function MailImportSettings() {
   const queryClient = useQueryClient();
+  const displayNow = useDisplayNow();
   const status = useQuery({
     ...purchaseImport.mailImport.queryOptions({}),
     refetchOnMount: true,
     refetchOnWindowFocus: true,
   });
+  const pulse = useQuery(observability.householdPulse.queryOptions({}));
   const toggle = useActionMutation({
     mutationFn: () => purchaseImport.setMailImport.mutationOptions(),
-    success: "Mail import updated",
-    error: "Couldn't update Mail import",
+    success: "Daily mail import updated",
+    error: "Couldn't update daily mail import",
     onSuccess: (data) => {
       queryClient.setQueryData(
         purchaseImport.mailImport.queryOptions({}).queryKey,
@@ -53,8 +66,8 @@ export function MailImportSettings() {
   });
   const historicalToggle = useActionMutation({
     mutationFn: () => purchaseImport.setMailHistory.mutationOptions(),
-    success: "Historical mailbox import updated",
-    error: "Couldn't update historical mailbox import",
+    success: "Continuous history crawl updated",
+    error: "Couldn't update history crawl",
     onSuccess: (data) => {
       queryClient.setQueryData(
         purchaseImport.mailImport.queryOptions({}).queryKey,
@@ -62,42 +75,94 @@ export function MailImportSettings() {
       );
     },
   });
-  const mailboxes = status.data?.mailboxes ?? [];
-  return (
-    <div className="space-y-3">
-      <Description size="xs">
-        At 7 a.m. and 7 p.m. Pacific, Mail import checks for new mail.
-        Unambiguous purchases are imported. Uncertain new mail waits in the{" "}
-        <Link
-          to="/system/pipelines"
-          search={{ pane: "queue" }}
-          className="underline"
-        >
-          work queue
-        </Link>
-        . Turning this off prevents new automatic imports; previously admitted
-        work may finish. Inventory is never received automatically.
-      </Description>
+  const syncNow = useActionMutation({
+    mutationFn: () => purchaseImport.discoverMail.mutationOptions(),
+    success: "Started Gmail sync",
+    error: "Couldn't start Gmail sync",
+  });
+  const advanceBackfill = useActionMutation({
+    mutationFn: () => purchaseImport.advanceMailBackfill.mutationOptions(),
+    success: "Started Gmail backfill step",
+    error: "Couldn't advance Gmail backfill",
+  });
 
-      <Stack gap="md">
-        {status.isLoading ? (
-          <StatusText>Loading connected mailboxes…</StatusText>
-        ) : null}
-        {status.error ? <ErrorDisplay error={status.error} /> : null}
-        {status.data && mailboxes.length === 0 ? (
-          <Description>
-            Connect Google &amp; Gmail above to turn on Mail import.
-          </Description>
-        ) : null}
-        {mailboxes.map((mailbox) => {
-          const id = `mail-import-${mailbox.mailboxId}`;
-          return (
-            <div key={mailbox.mailboxId}>
+  const mailboxes = status.data?.mailboxes ?? [];
+  const gmailHeartbeat = pulse.data?.data?.sourceHeartbeats.find(
+    (h) => h.key === "gmail",
+  );
+
+  return (
+    <Stack gap="md">
+      {status.isLoading ? (
+        <StatusText>Loading connected mailboxes…</StatusText>
+      ) : null}
+      {status.error ? <ErrorDisplay error={status.error} /> : null}
+      {status.data && mailboxes.length === 0 ? (
+        <Description size="xs">
+          Connect Google &amp; Gmail above to turn on Mail import.
+        </Description>
+      ) : null}
+
+      {mailboxes.map((mailbox) => {
+        const id = `mail-import-${mailbox.mailboxId}`;
+        const stripStatus: SourceSyncState = !mailbox.enabled
+          ? { label: "Paused", stage: "ended", reason: "daily polling off" }
+          : gmailHeartbeat?.status === "quiet"
+            ? {
+                label: "Quiet",
+                stage: "waiting",
+                reason: gmailHeartbeat.detail,
+              }
+            : { label: "Active", stage: "done" };
+
+        const facts: Fact[] = [];
+        if (gmailHeartbeat?.lastSeenAt) {
+          facts.push({
+            label: "Last checked",
+            value:
+              displayNow === undefined
+                ? formatInstant(gmailHeartbeat.lastSeenAt, "monthDayTime")
+                : formatCompactRelative(gmailHeartbeat.lastSeenAt, displayNow),
+            title: formatInstant(gmailHeartbeat.lastSeenAt, "timestampExact"),
+            className: "font-mono tabular-nums",
+          });
+        }
+        facts.push({
+          label: "Vendor backfill",
+          value: `${formatCount(mailbox.searches.vendors.completed)} / ${formatCount(mailbox.searches.vendors.total)}`,
+          className: "font-mono tabular-nums",
+        });
+        facts.push({
+          label: "Charge searches",
+          value: `${formatCount(mailbox.searches.charges.completed)} / ${formatCount(mailbox.searches.charges.total)}`,
+          className: "font-mono tabular-nums",
+        });
+        if (mailbox.searches.inProgress) {
+          facts.push({
+            label: "Current query",
+            value: mailbox.searches.inProgress.query,
+            className: "font-mono",
+          });
+        }
+
+        const remainingSearches =
+          mailbox.searches.vendors.total -
+          mailbox.searches.vendors.completed +
+          (mailbox.searches.charges.total - mailbox.searches.charges.completed);
+
+        return (
+          <Stack key={mailbox.mailboxId} gap="sm">
+            <div>
               <label
                 htmlFor={id}
                 className="flex min-h-11 items-center justify-between gap-4 text-sm"
               >
-                <span className="min-w-0 truncate">{mailbox.label}</span>
+                <span className="min-w-0">
+                  <span className="block font-medium">Daily mail import</span>
+                  <span className="block text-xs text-muted-foreground">
+                    {mailbox.label} · checks new mail at 7 a.m. and 7 p.m. PT
+                  </span>
+                </span>
                 <Switch
                   id={id}
                   checked={mailbox.enabled}
@@ -108,40 +173,85 @@ export function MailImportSettings() {
                 />
               </label>
             </div>
-          );
-        })}
-        {status.data ? (
-          <div>
-            <label
-              htmlFor="historical-mail-import"
-              className="flex min-h-11 items-center justify-between gap-4 text-sm"
-            >
-              <span>Historical mailbox import</span>
-              <Switch
-                id="historical-mail-import"
-                checked={status.data.historicalEnabled}
-                disabled={historicalToggle.isPending}
-                onCheckedChange={(enabled) =>
-                  historicalToggle.mutate({ enabled })
-                }
-              />
-            </label>
-            <Description size="xs">
-              Runs the whole-mailbox crawl and automatic historical searches.
-              Turning this off keeps their progress. Vendor and Vendor Account
-              history imports remain available.
-            </Description>
-          </div>
-        ) : null}
-        {mailboxes.length > 0 ? <NeedsYouLink /> : null}
-        <Link
-          to="/system/sources"
-          search={{}}
-          className="self-start text-sm underline"
-        >
-          View Mail coverage and import a Vendor
-        </Link>
-      </Stack>
-    </div>
+
+            <SourceSyncStrip
+              status={stripStatus}
+              facts={facts}
+              sourcesLinkLabel="Mail coverage & vendors"
+              actions={
+                <>
+                  <Button
+                    size="sm"
+                    disabled={syncNow.isPending}
+                    onClick={() =>
+                      syncNow.mutate({ mailboxId: mailbox.mailboxId })
+                    }
+                  >
+                    {syncNow.isPending ? "Syncing…" : "Sync now"}
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    disabled={
+                      advanceBackfill.isPending || remainingSearches <= 0
+                    }
+                    onClick={() =>
+                      advanceBackfill.mutate({
+                        mailboxId: mailbox.mailboxId,
+                        maxQueries: 1,
+                      })
+                    }
+                  >
+                    {advanceBackfill.isPending
+                      ? "Advancing…"
+                      : "Advance backfill"}
+                  </Button>
+                </>
+              }
+            />
+          </Stack>
+        );
+      })}
+
+      {status.data ? (
+        <div className="border-t border-border/60 pt-3">
+          <label
+            htmlFor="historical-mail-import"
+            className="flex min-h-11 items-center justify-between gap-4 text-sm"
+          >
+            <span className="min-w-0">
+              <span className="block font-medium">
+                Continuous history crawl
+              </span>
+              <span className="block text-xs text-muted-foreground">
+                Automatically crawls older mailbox history in the background.
+                Progress is saved when off.
+              </span>
+            </span>
+            <Switch
+              id="historical-mail-import"
+              checked={status.data.historicalEnabled}
+              disabled={historicalToggle.isPending}
+              onCheckedChange={(enabled) =>
+                historicalToggle.mutate({ enabled })
+              }
+            />
+          </label>
+        </div>
+      ) : null}
+
+      {mailboxes.length > 0 ? (
+        <Row align="center" gap="md" wrap>
+          <NeedsYouLink />
+          <Link
+            to="/system/pipelines"
+            search={{ pane: "queue" }}
+            className="text-xs underline underline-offset-2"
+          >
+            Work queue
+          </Link>
+        </Row>
+      ) : null}
+    </Stack>
   );
 }

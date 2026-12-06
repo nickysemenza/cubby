@@ -257,6 +257,8 @@ export const mailboxDiscoveryInput = z.object({
   scopedQueries: z.array(mailboxScopedQuery),
   /** A member-selected Vendor uses only its searches and never the history lane. */
   controlled: controlledMailDateRange.optional(),
+  /** A bounded member-triggered backfill step runs even when continuous history crawl is off. */
+  backfillStep: z.literal(true).optional(),
 });
 /** A missing scope on retained work owns the whole mailbox until it is readmitted. */
 export const HISTORICAL_MAIL_IMPORT_OFF = "historical_mail_import_off";

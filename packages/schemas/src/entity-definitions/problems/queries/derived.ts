@@ -333,6 +333,38 @@ export const derivedProblemQueries = [
     },
   }),
   defineProblem({
+    key: "shipmentFulfillmentAnomalies",
+    problemClass: PROBLEM_CLASS.shipmentFulfillmentAnomalies,
+    executionLane: "fast",
+    continuation: {
+      kind: "none",
+      reason:
+        "Each result is a shipment, ShopOrder, or delivery-email link anomaly.",
+    },
+    freshness: { kind: "live" },
+    title: "Shipment and order fulfillment anomalies",
+    description:
+      "Open shipments with linked delivery emails, phantom untracked shipments beside tracked packages, duplicate tracking numbers, and unlinked Shop orders matching a live Purchase.",
+    emptyMessage: "No shipment or order fulfillment anomalies found.",
+    source: {
+      kind: "derived",
+      diagnostic: "shipment-fulfillment-anomalies",
+      grain: "group",
+      operations: [
+        { label: "Check open shipments on Purchases with delivered emails" },
+        {
+          label:
+            "Check untracked shipments on Purchases that also hold tracked shipments",
+        },
+        { label: "Check duplicate tracking numbers across live Shipments" },
+        {
+          label:
+            "Check unlinked ShopOrders sharing a Vendor and tracking or date/total with a live Purchase",
+        },
+      ],
+    },
+  }),
+  defineProblem({
     key: "cancellationConservationViolations",
     problemClass: PROBLEM_CLASS.cancellationConservationViolations,
     executionLane: "fast",

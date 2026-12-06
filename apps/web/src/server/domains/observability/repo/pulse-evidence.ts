@@ -200,7 +200,7 @@ export async function readArrivals(
       WHERE ${notDeleted("e")} AND e."purchaseId" IS NOT NULL AND e."lineKind" IN (${lineKind.principal},${lineKind.unclassified})
       GROUP BY e."purchaseId")
     SELECT s.id::text AS "shipmentId",s.shortcode AS "shipmentShortcode",p.shortcode AS "purchaseShortcode",coalesce(v.name,s.name,${"Unknown seller"}) AS "vendorName",
-      carrier.name AS carrier,coalesce(t.status,${event.unknown}) AS status,coalesce(t.status=${event.out_for_delivery} AND t."statusDay">=${today}-2,false) AS "outForDelivery",t.eta::text AS "etaDate",
+      carrier.name AS carrier,s."trackingNumber" AS "trackingNumber",coalesce(t.status,${event.unknown}) AS status,t."statusDay"::text AS "statusDay",coalesce(t.status=${event.out_for_delivery} AND t."statusDay">=${today}-2,false) AS "outForDelivery",t.eta::text AS "etaDate",
       coalesce(it."itemCount",0)::int AS "itemCount",it."topItem",p."displayLabel" AS "purchaseLabel",
       jsonb_build_object('hasEmail',coalesce(t.mail,false) OR EXISTS(SELECT FROM (${purchaseAssociatedEmailsSql(sql`p.id`)}) m WHERE m."ledgerPartyId"=${member}::uuid),
         'hasShop',coalesce(t.shop,false) OR EXISTS(SELECT FROM "ShopOrder" so WHERE so."linkedPurchaseId"=p.id AND so."ledgerPartyId"=${member}::uuid AND so.source<>${shopOrderSource.enum.shipment} AND ${notDeleted("so")}),

@@ -84,6 +84,12 @@ import {
   type ProblemItem,
 } from "@cubby/schemas/problems-raw-read";
 import { purchaseLifecycleDisposition } from "@cubby/schemas/purchase-fields";
+import {
+  shipmentEventKind,
+  shipmentTimeBasis,
+} from "@cubby/schemas/shipment-evidence";
+import { shipmentPurpose } from "@cubby/schemas/shipment-fields";
+import { shopOrderSource } from "@cubby/schemas/shop-fields";
 import { sourceOccurrenceIdentityKind } from "@cubby/schemas/source-occurrence-fields";
 import { sourceTransactionRecordDisposition } from "@cubby/schemas/source-transaction-record-fields";
 import { getColumnTable } from "drizzle-orm";
@@ -1146,6 +1152,204 @@ export async function findCookbookSourceCoverageGaps(
         cookbookName: cb.name,
         ...summary,
         description: `Cookbook ${cookbookId} (${cb.name}): ${parts.join(", ")}.`,
+      }),
+    );
+  }
+  return findings;
+}
+
+type DeliveredEmailOpenShipmentRow = {
+  purchaseCode: string;
+  emailCode: string;
+  shipmentCodes: string[];
+};
+
+type PhantomUntrackedShipmentRow = {
+  purchaseCode: string;
+  untrackedCodes: string[];
+  trackedCodes: string[];
+};
+
+type DuplicateTrackingRow = {
+  trackingKey: string;
+  trackingNumber: string;
+  shipmentCodes: string[];
+};
+
+type UnlinkedShopOrderRow = {
+  shopOrderCode: string;
+  purchaseCode: string;
+  shipmentCode: string | null;
+};
+
+/**
+ * Cross-checks Shipments, ShopOrders, Purchases, and delivery Emails for:
+ * 1. Open non-terminal Shipments on Purchases with a linked delivery Email.
+ * 2. Phantom untracked Shipments on Purchases that already hold tracked Shipments.
+ * 3. Duplicate normalized tracking numbers across live Shipments.
+ * 4. Unlinked ShopOrders that share a Shipment with a linked live Purchase.
+ */
+export async function findShipmentFulfillmentAnomalies(
+  db: Database,
+): Promise<ProblemItem<"shipmentFulfillmentAnomalies">[]> {
+  const database = getDb(db);
+  const event = shipmentEventKind.enum;
+  const linkedDecision = "linked";
+  const deliveredMailEvent = "delivered";
+  const [deliveredOpen, phantomUntracked, duplicateTracking, unlinkedShop] =
+    await Promise.all([
+      database.execute<DeliveredEmailOpenShipmentRow>(sql`
+        WITH open_shipments AS (
+          SELECT s.id, s.shortcode, s."purchaseId"
+          FROM "Shipment" s
+          WHERE ${notDeleted("s")}
+            AND s."purchaseId" IS NOT NULL
+            AND s.purpose <> ${shipmentPurpose.enum.outgoing}
+            AND NOT EXISTS (
+              SELECT 1 FROM "ShipmentObservation" o
+              WHERE o."shipmentId" = s.id
+                AND o."supersededById" IS NULL
+                AND coalesce(o.event->>'timeBasis', '') <> ${shipmentTimeBasis.enum.estimate}
+                AND o.event->>'kind' IN (${event.delivered}, ${event.cancelled}, ${event.returned})
+            )
+        ),
+        delivered_mail AS (
+          SELECT DISTINCT ON (d."purchaseId")
+            d."purchaseId",
+            e.shortcode AS "emailCode"
+          FROM "EmailPurchaseDecision" d
+          JOIN "OrderMailEvent" ome ON ome.id = d."eventId"
+          JOIN "Email" e ON e."orderMailId" = ome."orderMailId" AND ${notDeleted("e")}
+          WHERE d.active = true
+            AND d.decision = ${linkedDecision}
+            AND ome."supersededAt" IS NULL
+            AND ome.event = ${deliveredMailEvent}
+          ORDER BY d."purchaseId", e."receivedAt" DESC NULLS LAST, e.shortcode
+        )
+        SELECT
+          p.shortcode AS "purchaseCode",
+          dm."emailCode",
+          array_agg(os.shortcode ORDER BY os.shortcode) AS "shipmentCodes"
+        FROM open_shipments os
+        JOIN "Purchase" p ON p.id = os."purchaseId" AND ${notDeleted("p")}
+        JOIN delivered_mail dm ON dm."purchaseId" = p.id
+        GROUP BY p.shortcode, dm."emailCode"
+        ORDER BY p.shortcode
+        LIMIT ${ROW_CAP}
+      `),
+      database.execute<PhantomUntrackedShipmentRow>(sql`
+        SELECT
+          p.shortcode AS "purchaseCode",
+          array_agg(s.shortcode ORDER BY s.shortcode) FILTER (WHERE s."trackingNumber" IS NULL) AS "untrackedCodes",
+          array_agg(s.shortcode ORDER BY s.shortcode) FILTER (WHERE s."trackingNumber" IS NOT NULL) AS "trackedCodes"
+        FROM "Shipment" s
+        JOIN "Purchase" p ON p.id = s."purchaseId" AND ${notDeleted("p")}
+        WHERE ${notDeleted("s")}
+        GROUP BY p.shortcode
+        HAVING count(*) FILTER (WHERE s."trackingNumber" IS NULL) > 0
+          AND count(*) FILTER (WHERE s."trackingNumber" IS NOT NULL) > 0
+        ORDER BY p.shortcode
+        LIMIT ${ROW_CAP}
+      `),
+      database.execute<DuplicateTrackingRow>(sql`
+        SELECT
+          shipment_tracking_key(s."trackingNumber") AS "trackingKey",
+          min(s."trackingNumber") AS "trackingNumber",
+          array_agg(s.shortcode ORDER BY s.shortcode) AS "shipmentCodes"
+        FROM "Shipment" s
+        WHERE ${notDeleted("s")}
+          AND s."trackingNumber" IS NOT NULL
+          AND btrim(s."trackingNumber") <> ''
+        GROUP BY shipment_tracking_key(s."trackingNumber"), coalesce(s."carrierId"::text, '')
+        HAVING count(*) > 1
+        ORDER BY "trackingKey"
+        LIMIT ${ROW_CAP}
+      `),
+      database.execute<UnlinkedShopOrderRow>(sql`
+        SELECT DISTINCT ON (so.shortcode)
+          so.shortcode AS "shopOrderCode",
+          p.shortcode AS "purchaseCode",
+          s.shortcode AS "shipmentCode"
+        FROM "ShopOrder" so
+        JOIN "ShipmentSourceCapture" ssc ON ssc."shopOrderId" = so.id
+        JOIN "ShipmentObservation" o ON o."sourceCaptureId" = ssc.id AND o."supersededById" IS NULL
+        JOIN "Shipment" s ON s.id = o."shipmentId" AND ${notDeleted("s")}
+        JOIN "Purchase" p ON p.id = s."purchaseId" AND ${notDeleted("p")}
+        WHERE ${notDeleted("so")}
+          AND so."linkedPurchaseId" IS NULL
+          AND so.source <> ${shopOrderSource.enum.shipment}
+        ORDER BY so.shortcode, p.shortcode
+        LIMIT ${ROW_CAP}
+      `),
+    ]);
+
+  const findings: ProblemItem<"shipmentFulfillmentAnomalies">[] = [];
+  for (const row of deliveredOpen.rows) {
+    const purchaseId = parseShortcodeFor("purchase", row.purchaseCode);
+    const emailId = parseShortcodeFor("email", row.emailCode);
+    const shipmentIds = row.shipmentCodes.map((code) =>
+      parseShortcodeFor("shipment", code),
+    );
+    findings.push(
+      problemDetectors.shipmentFulfillmentAnomalies.item.parse({
+        kind: "delivered_email_open_shipment",
+        shipmentIds,
+        purchaseId,
+        shopOrderId: null,
+        emailId,
+        trackingNumber: null,
+        description: `${purchaseId} has delivery email ${emailId}, but ${shipmentIds.join(", ")} is still open.`,
+      }),
+    );
+  }
+  for (const row of phantomUntracked.rows) {
+    const purchaseId = parseShortcodeFor("purchase", row.purchaseCode);
+    const shipmentIds = row.untrackedCodes.map((code) =>
+      parseShortcodeFor("shipment", code),
+    );
+    findings.push(
+      problemDetectors.shipmentFulfillmentAnomalies.item.parse({
+        kind: "phantom_untracked_shipment",
+        shipmentIds,
+        purchaseId,
+        shopOrderId: null,
+        emailId: null,
+        trackingNumber: null,
+        description: `${purchaseId} has untracked shipment ${shipmentIds.join(", ")} beside tracked ${row.trackedCodes.join(", ")}.`,
+      }),
+    );
+  }
+  for (const row of duplicateTracking.rows) {
+    const shipmentIds = row.shipmentCodes.map((code) =>
+      parseShortcodeFor("shipment", code),
+    );
+    findings.push(
+      problemDetectors.shipmentFulfillmentAnomalies.item.parse({
+        kind: "duplicate_tracking_number",
+        shipmentIds,
+        purchaseId: null,
+        shopOrderId: null,
+        emailId: null,
+        trackingNumber: row.trackingNumber,
+        description: `Tracking number ${row.trackingNumber} appears on ${shipmentIds.length} live Shipments: ${shipmentIds.join(", ")}.`,
+      }),
+    );
+  }
+  for (const row of unlinkedShop.rows) {
+    const shopOrderId = parseShortcodeFor("shopOrder", row.shopOrderCode);
+    const purchaseId = parseShortcodeFor("purchase", row.purchaseCode);
+    const shipmentIds = row.shipmentCode
+      ? [parseShortcodeFor("shipment", row.shipmentCode)]
+      : [];
+    findings.push(
+      problemDetectors.shipmentFulfillmentAnomalies.item.parse({
+        kind: "unlinked_shop_order_match",
+        shipmentIds,
+        purchaseId,
+        shopOrderId,
+        emailId: null,
+        trackingNumber: null,
+        description: `Unlinked Shop order ${shopOrderId} shares shipment ${shipmentIds.join(", ")} with ${purchaseId}.`,
       }),
     );
   }

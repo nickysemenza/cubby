@@ -398,7 +398,14 @@ async function createDiscoveryPasses(
       }
     }
     let { coverage } = await loadGmailCursor(tx, { ...identity, lock: true });
-    if (coverage && input.planning && historyEnabledAt) {
+    const allowHistoryQueries = Boolean(
+      historyEnabledAt || input.frozen.backfillStep,
+    );
+    if (
+      coverage &&
+      (input.planning || input.frozen.backfillStep) &&
+      allowHistoryQueries
+    ) {
       const merged = mergeMailboxQueries(coverage, input.frozen.scopedQueries);
       if (JSON.stringify(merged) !== JSON.stringify(coverage)) {
         if (
@@ -425,7 +432,7 @@ async function createDiscoveryPasses(
       input,
       coverage,
       Boolean(broadOwner),
-      Boolean(historyEnabledAt),
+      allowHistoryQueries,
     );
     const scheduled: RunId[] = [];
     for (const scope of scopes) {
@@ -799,6 +806,87 @@ export async function startMailDiscovery(
     else running += 1;
   }
   return { started, running };
+}
+
+/**
+ * Advances Gmail historical backfill by up to `maxQueries` pending vendor or
+ * charge searches, even when continuous Historical mailbox import is off.
+ */
+export async function advanceMailBackfill(
+  db: Database,
+  options: {
+    target: Pick<GmailSyncTarget, "ledgerPartyId" | "userId" | "mailboxId">;
+    requestedBy: ActorContext;
+    maxQueries?: number;
+  },
+): Promise<MailboxDiscoveryStartOutput & { selectedQueries: string[] }> {
+  const limit = Math.max(1, Math.min(5, options.maxQueries ?? 1));
+  const target = (await listGmailSyncTargets(db)).find(
+    (row) =>
+      row.ledgerPartyId === options.target.ledgerPartyId &&
+      row.userId === options.target.userId &&
+      row.mailboxId === options.target.mailboxId,
+  );
+  if (!target) {
+    throw new Error(
+      "Selected backfill mailbox is not connected to this member.",
+    );
+  }
+  const { coverage } = await loadGmailCursor(db, {
+    ledgerPartyId: target.ledgerPartyId,
+    mailboxId: target.mailboxId,
+  });
+  const merged = coverage
+    ? mergeMailboxQueries(coverage, target.scopedQueries)
+    : null;
+  const completedKeys = new Set(
+    (merged?.scoped ?? []).filter((q) => q.completed).map((q) => q.key),
+  );
+  const inProgressKeys = new Set(
+    (merged?.scoped ?? [])
+      .filter((q) => !q.completed && q.pageToken !== null)
+      .map((q) => q.key),
+  );
+  const pending = target.scopedQueries.filter((q) => !completedKeys.has(q.key));
+  const ordered = [
+    ...pending.filter((q) => inProgressKeys.has(q.key)),
+    ...pending.filter((q) => !inProgressKeys.has(q.key)),
+  ];
+  const chosen = ordered.slice(0, limit);
+  if (chosen.length === 0) {
+    return { started: 0, running: 0, selectedQueries: [] };
+  }
+  if (await findControlledMailImport(db, target.mailboxId)) {
+    await launchQueuedControlledMailImport(db, target.mailboxId);
+    return {
+      started: 0,
+      running: 1,
+      selectedQueries: chosen.map((q) => q.query),
+    };
+  }
+  const runIds = await createDiscoveryPasses(db, {
+    ledgerPartyId: target.ledgerPartyId,
+    actor: { ...options.requestedBy, runId: null },
+    trigger: "manual",
+    cause: "member_request",
+    notes: "Member-requested Gmail backfill step",
+    planning: false,
+    memberRequested: true,
+    frozen: {
+      emailAuditVersion: 1 as const,
+      mailboxId: target.mailboxId,
+      scopedQueries: chosen,
+      backfillStep: true,
+      executionPolicy: (await mailImportEnabled(db, target.mailboxId))
+        ? "import"
+        : "classification_only",
+    },
+  });
+  return {
+    started: runIds.length,
+    running: runIds.length ? 0 : 1,
+    selectedQueries: chosen.map((q) => q.query),
+  };
 }
 
 /** Reconcile policy before the mailbox planner fills the released slots. */

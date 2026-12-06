@@ -18,7 +18,7 @@ export function MaintenanceSettings() {
       <Section
         headingAs="h3"
         title="Daily maintenance"
-        caption="Daily at 7 a.m. America/Los_Angeles, following daylight saving time. Each step is recorded in a Run."
+        caption="Runs daily at 7 a.m. PT. Each run is logged."
       >
         <Stack gap="md">
           <WorkEffects explanation={RUN_KINDS.maintenance.explanation} />
@@ -31,7 +31,7 @@ export function MaintenanceSettings() {
       <Section
         headingAs="h3"
         title="Repair tools"
-        caption="Occasional repairs. Each command owns its scope and effects; previews inspect current candidates."
+        caption="Run targeted repairs and preview affected records first."
       >
         <MaintenanceTools />
       </Section>

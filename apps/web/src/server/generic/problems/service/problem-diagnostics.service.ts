@@ -279,6 +279,9 @@ export const diagnosticAdapters = {
   "duplicate-issuer-order-ids": listed(async (db) =>
     (await loadIntegrityDetectors()).findDuplicateIssuerOrderIds(db),
   ),
+  "shipment-fulfillment-anomalies": listed(async (db) =>
+    (await loadIntegrityDetectors()).findShipmentFulfillmentAnomalies(db),
+  ),
   "cancellation-conservation-violations": listed(async (db) =>
     (await loadIntegrityDetectors()).findCancellationConservationViolations(db),
   ),
