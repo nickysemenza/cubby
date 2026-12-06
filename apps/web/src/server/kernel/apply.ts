@@ -50,7 +50,10 @@ import {
 } from "~/server/db/repository-access.boundary";
 import { isShortcodeEntity } from "~/server/entity-kernel/repo/entity-identity";
 import { isEntityShortcodeCollision } from "~/server/entity-kernel/repo/entity-identity-writer";
-import { findPgError } from "~/server/errors/db-errors";
+import {
+  findPgError,
+  isTransientConnectionError,
+} from "~/server/errors/db-errors";
 import { recordChange } from "~/server/generic/changes/repo/change";
 import { classifyWorkFailure } from "~/server/kernel/failure";
 import { int8, decodeRows } from "~/server/kernel/sql-scalars";
@@ -1673,6 +1676,9 @@ async function applyBatch(
     fenced.active.every(({ computed }) => computed.error === first.error) &&
     classifyWorkFailure(first.error).kind === "transient"
   ) {
+    // Never write back onto a transaction whose underlying connection dropped:
+    // the dead client cannot settle or commit and must abort cleanly.
+    if (isTransientConnectionError(first.error)) throw first.error;
     return [
       ...outcomes,
       ...(await settleTransientBatch(
@@ -2532,6 +2538,13 @@ async function settleBatchFailure(
     mode === "member" && findPgError(error)?.code === "55P03"
       ? new HouseholdWriteBusyError(error)
       : error;
+  // When running inside a caller's transaction whose connection dropped,
+  // rethrow so the outer transaction aborts instead of querying a dead client.
+  if (
+    repositoryParentDatabase(db) !== undefined &&
+    isTransientConnectionError(surfaced)
+  )
+    throw surfaced;
   const q = repositoryQueries(db);
   if (classifyWorkFailure(surfaced).kind === "transient")
     return settleTransientBatch(q, reconciler, claimed, surfaced);

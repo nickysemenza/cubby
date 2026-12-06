@@ -905,8 +905,11 @@ async function loadDecisions(
     SELECT DISTINCT ON (d.subject, d.channel, d.slot)
       d.id, d.channel, d.subject, d.slot, d.other, d.kind, d.value, d."actorKind",
       ${isoText(sql`d.at`)} AS "atText"
-    FROM "Decision" d
-    WHERE d.subject = ANY(${textArrayParam(subjects)}) OR d.other = ANY(${textArrayParam(subjects)})
+    FROM (
+      SELECT d.* FROM "Decision" d WHERE d.subject = ANY(${textArrayParam(subjects)})
+      UNION
+      SELECT d.* FROM "Decision" d WHERE d.other = ANY(${textArrayParam(subjects)})
+    ) d
     ORDER BY d.subject, d.channel, d.slot, d.at DESC, d.id DESC`;
   type Row = Omit<DecisionRow, "at"> & { other: string | null; atText: string };
   // Unlocked, one statement reads the revisions and the decisions; see `selectWithRevisions`.

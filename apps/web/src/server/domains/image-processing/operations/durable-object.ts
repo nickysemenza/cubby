@@ -4,6 +4,7 @@ import type {
 } from "@cloudflare/workers-types";
 import { COMPANION_DEVICE_SYNC_MS } from "@cubby/shared/client-constants";
 
+import { quietHoursEnd } from "~/lib/household-date";
 import { SqlDurableObject } from "~/server/durable-sql-object";
 import {
   acceptDoorbell,
@@ -63,8 +64,17 @@ async function readWork(storage: Storage): Promise<WorkState> {
   );
 }
 
-const drained = (work: WorkState, kind: CompanionWorkKind, now: number) =>
-  (work.drainedUntilByKind[kind] ?? 0) > now;
+const drained = (
+  work: WorkState,
+  kind: CompanionWorkKind,
+  now: number,
+  quiet: boolean,
+) => {
+  const until = work.drainedUntilByKind[kind] ?? 0;
+  // During quiet hours, a previously drained kind stays drained until morning
+  // unless a ring deletes its entry, so idle reconnects leave Neon asleep.
+  return quiet ? until > 0 : until > now;
+};
 
 /**
  * Owner of the `imageProcessing.work` doorbell. Postgres job state and leases
@@ -82,10 +92,13 @@ export class ImageProcessingDurableObject
   async fetch(request: Request): Promise<Response> {
     const work = await readWork(this.ctx.storage);
     const now = Date.now();
+    const quiet = quietHoursEnd(new Date(now)) !== null;
     // Parked device work waits for any device: unless every kind drained
-    // recently, a new connection pulls at once.
+    // recently (or stayed drained into quiet hours), a new connection pulls.
     return acceptDoorbell(this.ctx, request, {
-      type: COMPANION_WORK_KINDS.every((kind) => drained(work, kind, now))
+      type: COMPANION_WORK_KINDS.every((kind) =>
+        drained(work, kind, now, quiet),
+      )
         ? "ready"
         : "ring",
       topic: "imageProcessing.work",
@@ -112,6 +125,7 @@ export class ImageProcessingDurableObject
     input: Parameters<ImageProcessingCompanionRpc["checkIdlePull"]>[0],
   ): Promise<CompanionIdlePull> {
     const now = input.nowMs ?? Date.now();
+    const quiet = quietHoursEnd(new Date(now)) !== null;
     const storage = this.ctx.storage;
     const work = await readWork(storage);
     const generation = (await storage.get<number>(DEVICE_GENERATION_KEY)) ?? 0;
@@ -122,10 +136,10 @@ export class ImageProcessingDurableObject
       cached &&
       cached.generation === generation &&
       cached.fingerprint === input.fingerprint &&
-      now - cached.lastSyncedAtMs < COMPANION_DEVICE_SYNC_MS &&
+      (quiet || now - cached.lastSyncedAtMs < COMPANION_DEVICE_SYNC_MS) &&
       (!input.automaticWork ||
         cached.remotePaused ||
-        input.capableKinds.every((kind) => drained(work, kind, now)))
+        input.capableKinds.every((kind) => drained(work, kind, now, quiet)))
     )
       return { skip: true, remotePaused: cached.remotePaused };
     return {

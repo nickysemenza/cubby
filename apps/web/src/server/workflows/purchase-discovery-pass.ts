@@ -13,7 +13,7 @@ import {
 import { discoverPurchases } from "./catch-up";
 
 const log = createLogger("catch-up");
-const PURCHASE_CENSUS_RESTART_FLOOR_MS = 15 * 60_000;
+const PURCHASE_CENSUS_RESTART_FLOOR_MS = 24 * 60 * 60_000;
 
 /** Review retained findings in bounded pages on routine wakes. */
 export const recordedOrderHistoryPass = definePass({

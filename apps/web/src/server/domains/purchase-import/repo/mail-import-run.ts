@@ -1676,7 +1676,8 @@ export async function importPendingEmails(
       RETAINED_PAGE_TRANSACTION_MS,
     );
   const size = options.resume ? 50 : passPageLimit(50);
-  // includes-deleted: the UUID cursor advances past every row before eligibility checks.
+  // Walk only live related emails with retained content that can still be
+  // admitted or rechecked (backed by `Email_discovery_candidate_idx`).
   const page = await transaction((tx) =>
     getDb(tx)
       .select({
@@ -1689,6 +1690,13 @@ export async function importPendingEmails(
       .from(emailTable)
       .where(
         and(
+          notDeleted(emailTable),
+          isNotNull(emailTable.orderMailId),
+          eq(emailTable.classification, "related"),
+          or(
+            notInArray(emailTable.status, ["completed", "excluded", "deleted"]),
+            isNull(emailTable.runId),
+          ),
           options.after
             ? gt(emailTable.id, emailId.parse(options.after))
             : undefined,
@@ -1765,17 +1773,22 @@ export async function importPendingEmails(
   };
 
   try {
-    const knownAttributions = await transaction((tx) =>
-      readSenderAttributions(tx, [
-        ...new Set(
-          page.flatMap(({ sender }) => {
-            const address = senderAddress(sender);
-            return address ? [address] : [];
-          }),
-        ),
-      ]),
-    );
-    if (options.learnSenders && checkpoint.mailbox === null)
+    const pageSenders = [
+      ...new Set(
+        page.flatMap(({ sender }) => {
+          const address = senderAddress(sender);
+          return address ? [address] : [];
+        }),
+      ),
+    ];
+    const knownAttributions = pageSenders.length
+      ? await transaction((tx) => readSenderAttributions(tx, pageSenders))
+      : [];
+    if (
+      options.learnSenders &&
+      checkpoint.mailbox === null &&
+      knownAttributions.length > 0
+    )
       await transaction((tx) =>
         learnAcceptedSenders(tx, systemActor(), knownAttributions),
       );

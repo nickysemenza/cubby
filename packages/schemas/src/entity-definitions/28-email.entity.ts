@@ -1018,6 +1018,14 @@ export const { definition, readSchemas } = defineEntityModel({
         ],
         where: "{deletedAt} IS NULL",
       },
+      {
+        // Bounded discovery sweep (`importPendingEmails`) walks only live related
+        // emails with retained content that still need admission or recheck.
+        name: "Email_discovery_candidate_idx",
+        on: ["id"],
+        where:
+          "{deletedAt} IS NULL AND {orderMailId} IS NOT NULL AND {classification} = 'related' AND ({status} NOT IN ('completed', 'excluded', 'deleted') OR {runId} IS NULL)",
+      },
     ],
     checks: [
       {

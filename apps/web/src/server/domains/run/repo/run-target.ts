@@ -65,29 +65,58 @@ function runSummaryQuery(
   ledgerPartyId: EntityId<"ledgerParty">,
   where: SQL | undefined,
 ) {
-  const query = getDb(db)
+  const client = getDb(db);
+  // Select and bound the target Run rows before aggregating AiUsage (600k+ rows)
+  // so `AiUsage_run_idx` only reads costs for the returned runs.
+  const targetRuns = client.$with("target_runs").as(
+    (() => {
+      const base = client
+        .select({
+          id: runTable.id,
+          shortcode: runTable.shortcode,
+          vendorAccountId: runTable.vendorAccountId,
+          trigger: runTable.trigger,
+          purpose: runTable.purpose,
+          status: runTable.status,
+          startedAt: runTable.startedAt,
+          endedAt: runTable.endedAt,
+          ordersSeen: runTable.ordersSeen,
+          imported: runTable.imported,
+          updated: runTable.updated,
+          skipped: runTable.skipped,
+          failureCode: runTable.failureCode,
+        })
+        .from(runTable)
+        .where(and(eq(runTable.ledgerPartyId, ledgerPartyId), where))
+        .orderBy(desc(runTable.startedAt));
+      return where ? base : base.limit(20);
+    })(),
+  );
+
+  return client
+    .with(targetRuns)
     .select({
-      id: runTable.id,
-      publicId: runTable.shortcode,
+      id: targetRuns.id,
+      publicId: targetRuns.shortcode,
       vendorAccountLabel: sql<string | null>`${vendorAccountLabelSql}`,
       vendorName: vendor.name,
-      trigger: runTable.trigger,
-      purpose: runTable.purpose,
-      status: runTable.status,
-      startedAt: runTable.startedAt,
-      endedAt: runTable.endedAt,
-      ordersSeen: runTable.ordersSeen,
-      imported: runTable.imported,
-      updated: runTable.updated,
-      skipped: runTable.skipped,
-      failureCode: runTable.failureCode,
+      trigger: targetRuns.trigger,
+      purpose: targetRuns.purpose,
+      status: targetRuns.status,
+      startedAt: targetRuns.startedAt,
+      endedAt: targetRuns.endedAt,
+      ordersSeen: targetRuns.ordersSeen,
+      imported: targetRuns.imported,
+      updated: targetRuns.updated,
+      skipped: targetRuns.skipped,
+      failureCode: targetRuns.failureCode,
       ...aiCostSummarySql(),
     })
-    .from(runTable)
+    .from(targetRuns)
     .leftJoin(
       vendorAccount,
       and(
-        eq(vendorAccount.id, runTable.vendorAccountId),
+        eq(vendorAccount.id, targetRuns.vendorAccountId),
         notDeleted(vendorAccount),
       ),
     )
@@ -95,12 +124,25 @@ function runSummaryQuery(
       vendor,
       and(eq(vendor.id, vendorAccount.vendorId), notDeleted(vendor)),
     )
-    .leftJoin(aiUsage, and(eq(aiUsage.runId, runTable.id)))
-    .where(and(eq(runTable.ledgerPartyId, ledgerPartyId), where))
-    .groupBy(runTable.id, vendorAccount.id, vendor.name)
-    .orderBy(desc(runTable.startedAt));
-
-  return where ? query : query.limit(20);
+    .leftJoin(aiUsage, and(eq(aiUsage.runId, targetRuns.id)))
+    .groupBy(
+      targetRuns.id,
+      targetRuns.shortcode,
+      targetRuns.vendorAccountId,
+      targetRuns.trigger,
+      targetRuns.purpose,
+      targetRuns.status,
+      targetRuns.startedAt,
+      targetRuns.endedAt,
+      targetRuns.ordersSeen,
+      targetRuns.imported,
+      targetRuns.updated,
+      targetRuns.skipped,
+      targetRuns.failureCode,
+      vendorAccount.id,
+      vendor.name,
+    )
+    .orderBy(desc(targetRuns.startedAt));
 }
 
 export type RunTargetOutcome = Pick<
