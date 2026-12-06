@@ -22,6 +22,13 @@ import {
 } from "~/server/domains/run/repo/ai-work-state";
 import { pendingFundingResumeAt } from "~/server/domains/run/repo/execution-context";
 import {
+  withHostedStepState,
+  type HostedStepCursorEntry,
+  type HostedStepPauseState,
+  type HostedStepStatePort,
+} from "~/server/domains/run/repo/hosted-step-state";
+import {
+  flushRunStepCursor,
   listRunSteps,
   scheduledSweepAhead,
   wakeNextScheduledSweep,
@@ -62,9 +69,98 @@ const progressAttemptSchema = z.object({
   attempt: z.number().int().nonnegative(),
 });
 
+const STEP_CURSOR_PREFIX = "step:";
+const STEP_PAUSE_CURSOR_KEY = "step_pause";
+const STEP_DIRTY_KEYS_CURSOR_KEY = "step_dirty_keys";
+
+function createDoHostedStepState(host: RunActorHost): HostedStepStatePort {
+  const readDirtyKeys = (): string[] => {
+    const raw = host.readCursor<unknown>(STEP_DIRTY_KEYS_CURSOR_KEY);
+    return Array.isArray(raw)
+      ? raw.filter((v): v is string => typeof v === "string")
+      : [];
+  };
+  const writeDirtyKeys = (keys: readonly string[]) => {
+    host.writeCursor(STEP_DIRTY_KEYS_CURSOR_KEY, [...new Set(keys)]);
+  };
+  return {
+    readStepCursor(stepKey) {
+      const raw = host.readCursor<HostedStepCursorEntry>(
+        `${STEP_CURSOR_PREFIX}${stepKey}`,
+      );
+      if (!raw || typeof raw !== "object" || !("pendingPages" in raw)) {
+        return null;
+      }
+      return raw;
+    },
+    writeStepCursor(stepKey, entry) {
+      host.writeCursor(`${STEP_CURSOR_PREFIX}${stepKey}`, entry);
+      const dirtyKeys = readDirtyKeys();
+      if (entry.dirty) {
+        if (!dirtyKeys.includes(stepKey)) {
+          writeDirtyKeys([...dirtyKeys, stepKey]);
+        }
+      } else if (dirtyKeys.includes(stepKey)) {
+        writeDirtyKeys(dirtyKeys.filter((k) => k !== stepKey));
+      }
+    },
+    clearStepCursor(stepKey) {
+      host.writeCursor(`${STEP_CURSOR_PREFIX}${stepKey}`, null);
+      const dirtyKeys = readDirtyKeys();
+      if (dirtyKeys.includes(stepKey)) {
+        writeDirtyKeys(dirtyKeys.filter((k) => k !== stepKey));
+      }
+    },
+    listDirtyCursors() {
+      const result: Array<{ stepKey: string; entry: HostedStepCursorEntry }> =
+        [];
+      for (const stepKey of readDirtyKeys()) {
+        const entry = this.readStepCursor(stepKey);
+        if (entry?.dirty) result.push({ stepKey, entry });
+      }
+      return result;
+    },
+    readPause() {
+      const raw = host.readCursor<HostedStepPauseState | null>(
+        STEP_PAUSE_CURSOR_KEY,
+      );
+      if (!raw || typeof raw !== "object" || typeof raw.stepKey !== "string") {
+        return null;
+      }
+      return raw;
+    },
+    writePause(pause) {
+      host.writeCursor(STEP_PAUSE_CURSOR_KEY, pause);
+    },
+  };
+}
+
+async function flushDirtyStepCursors(
+  db: Database,
+  runId: RunId,
+  stepState: HostedStepStatePort,
+): Promise<void> {
+  const dirty = stepState.listDirtyCursors();
+  for (const { stepKey, entry } of dirty) {
+    await flushRunStepCursor(
+      db,
+      runId,
+      stepKey,
+      entry.cursor,
+      entry.pendingPages,
+    ).catch(() => false);
+    stepState.writeStepCursor(stepKey, {
+      ...entry,
+      pendingPages: 0,
+      dirty: false,
+    });
+  }
+}
+
 interface StepTurnContext {
   db: Database;
   host: RunActorHost;
+  stepState: HostedStepStatePort;
   runId: RunId;
   purpose: StepRunnerPurpose;
   generation: number;
@@ -295,9 +391,6 @@ async function resolvePreAdvanceWaitOrResume(
     before.failureCode === "execution_limit"
   ) {
     const pending = await pendingFundingResumeAt(ctx.db, ctx.runId);
-    const pausedStep = (await listRunSteps(ctx.db, ctx.runId)).find(
-      (step) => step.state === "paused",
-    );
     const now = Date.now();
     if (pending && pending.getTime() > now) {
       return parkOnProviderGate(ctx.host, AI_GATEWAY_KEY, {
@@ -307,14 +400,35 @@ async function resolvePreAdvanceWaitOrResume(
         detail: before.dispatchError,
       });
     }
-    if (pausedStep?.pausedUntil && pausedStep.pausedUntil.getTime() > now) {
-      return {
-        kind: "wait",
-        cause: "provider_capacity",
-        retryAtMs: pausedStep.pausedUntil.getTime(),
-        detail: pausedStep.pausedReason ?? before.dispatchError,
-      };
+    const hostedPause = ctx.stepState.readPause();
+    if (hostedPause) {
+      if (hostedPause.untilMs !== null && hostedPause.untilMs > now) {
+        return {
+          kind: "wait",
+          cause: "provider_capacity",
+          retryAtMs: hostedPause.untilMs,
+          detail: hostedPause.reason ?? before.dispatchError,
+        };
+      }
+    } else {
+      const pausedStep = (await listRunSteps(ctx.db, ctx.runId)).find(
+        (step) => step.state === "paused",
+      );
+      if (pausedStep?.pausedUntil && pausedStep.pausedUntil.getTime() > now) {
+        ctx.stepState.writePause({
+          stepKey: pausedStep.key,
+          reason: pausedStep.pausedReason ?? before.dispatchError ?? "paused",
+          untilMs: pausedStep.pausedUntil.getTime(),
+        });
+        return {
+          kind: "wait",
+          cause: "provider_capacity",
+          retryAtMs: pausedStep.pausedUntil.getTime(),
+          detail: pausedStep.pausedReason ?? before.dispatchError,
+        };
+      }
     }
+    ctx.stepState.writePause(null);
     await resumeClaimedWorkflowRun(ctx.db, ctx.params, "funding_ready");
   }
 
@@ -325,8 +439,10 @@ async function resolveFinishedOrLostOutcome(
   ctx: StepTurnContext,
   kind: "finished" | "lost",
 ): Promise<RunTurnOutcome> {
+  await flushDirtyStepCursors(ctx.db, ctx.runId, ctx.stepState);
   const after = await readRun(ctx.db, ctx.runId);
   if (!after || after.deletedAt || after.retiredAt) {
+    ctx.stepState.writePause(null);
     await wakeNextSweepIfNeeded(ctx.db, ctx.purpose, ctx.runId);
     return {
       kind: "terminal",
@@ -336,6 +452,7 @@ async function resolveFinishedOrLostOutcome(
   }
   const terminal = mapTerminalStatus(after);
   if (terminal) {
+    ctx.stepState.writePause(null);
     await wakeNextSweepIfNeeded(ctx.db, ctx.purpose, ctx.runId);
     return terminal;
   }
@@ -472,6 +589,7 @@ async function handleTurnError(
   ctx: StepTurnContext,
   error: unknown,
 ): Promise<RunTurnOutcome> {
+  await flushDirtyStepCursors(ctx.db, ctx.runId, ctx.stepState);
   if (isWorkflowInterrupted(error)) {
     await wakeNextSweepIfNeeded(ctx.db, ctx.purpose, ctx.runId).catch(
       () => undefined,
@@ -647,9 +765,11 @@ export async function executeStepRunTurn(
       };
     }
 
+    const stepState = createDoHostedStepState(host);
     const ctx: StepTurnContext = {
       db,
       host,
+      stepState,
       runId,
       purpose,
       generation,
@@ -665,116 +785,113 @@ export async function executeStepRunTurn(
         attempts: host.meta.attempts,
         isCancelled: () => host.isCancelled(),
       },
-      async (): Promise<RunTurnOutcome> => {
-        try {
-          const preOutcome = await resolvePreAdvanceWaitOrResume(ctx, before);
-          if (preOutcome) return preOutcome;
+      async (): Promise<RunTurnOutcome> =>
+        withHostedStepState(stepState, async (): Promise<RunTurnOutcome> => {
+          try {
+            const preOutcome = await resolvePreAdvanceWaitOrResume(ctx, before);
+            if (preOutcome) return preOutcome;
 
-          if (purpose === "sweep" && (await scheduledSweepAhead(db, runId))) {
-            return {
-              kind: "wait",
-              cause: "sweep_turn",
-              retryAtMs: Date.now() + SWEEP_TURN_RETRY_MS,
-              detail: "waiting_for_earlier_sweep",
-            };
-          }
-
-          const latestOwner =
-            purpose === "sweep" || before.status !== "running"
-              ? await readRun(db, runId)
-              : before;
-          const liveOwner =
-            latestOwner &&
-            latestOwner.status === "running" &&
-            !latestOwner.deletedAt &&
-            !latestOwner.retiredAt
-              ? latestOwner
-              : undefined;
-          const next = liveOwner
-            ? await withHostedRunInputSnapshot(runId, liveOwner.input, () =>
-                advanceHostedStepRun(db, params, liveOwner),
-              )
-            : await advanceHostedStepRun(db, params, undefined);
-
-          if (next.kind === "finished" || next.kind === "lost") {
-            return resolveFinishedOrLostOutcome(ctx, next.kind);
-          }
-
-          if (next.kind === "paused") {
-            const paused = (await listRunSteps(db, runId)).find(
-              (step) => step.state === "paused",
-            );
-            await wakeNextSweepIfNeeded(db, purpose, runId);
-            if (paused?.pausedUntil) {
-              if (!next.waitReason) {
-                return {
-                  kind: "paused",
-                  retryAtMs: paused.pausedUntil.getTime(),
-                  detail: paused.pausedReason ?? null,
-                };
-              }
-              const cause = mapWaitReason(next.waitReason);
-              if (cause === "funding") {
-                const pausedUntil = paused.pausedUntil;
-                await getDb(db)
-                  .update(runTable)
-                  .set({
-                    progress: sql`coalesce(${runTable.progress}, '{}'::jsonb) || jsonb_build_object('fundingWaitUntil', ${pausedUntil.toISOString()}::text)`,
-                  })
-                  .where(eq(runTable.id, runId));
-                return parkOnProviderGate(host, AI_GATEWAY_KEY, {
-                  priority,
-                  readyAtMs: pausedUntil.getTime(),
-                  cause: "funding",
-                  detail: paused.pausedReason ?? null,
-                });
-              }
+            if (purpose === "sweep" && (await scheduledSweepAhead(db, runId))) {
               return {
                 kind: "wait",
-                cause,
-                retryAtMs: paused.pausedUntil.getTime(),
-                detail: paused.pausedReason ?? null,
+                cause: "sweep_turn",
+                retryAtMs: Date.now() + SWEEP_TURN_RETRY_MS,
+                detail: "waiting_for_earlier_sweep",
               };
             }
-            await holdStepRunForMember(db, runId, paused?.pausedReason ?? null);
-            return {
-              kind: "paused",
-              retryAtMs: null,
-              detail: paused?.pausedReason ?? null,
-            };
-          }
 
-          const seconds = next.waitSeconds ?? 0;
-          if (next.awaitsAnswers && seconds > 0) {
-            const recoveryMs = Math.max(
-              ANSWER_WAIT_RECOVERY_MS,
-              seconds * 1000,
-            );
-            const recoveryAt = new Date(Date.now() + recoveryMs);
-            await wakeNextSweepIfNeeded(db, purpose, runId);
-            return {
-              kind: "wait",
-              cause: "in_flight",
-              retryAtMs: recoveryAt.getTime(),
-              detail: "awaiting_answers",
-            };
-          }
+            const latestOwner =
+              purpose === "sweep" || before.status !== "running"
+                ? await readRun(db, runId)
+                : before;
+            const liveOwner =
+              latestOwner &&
+              latestOwner.status === "running" &&
+              !latestOwner.deletedAt &&
+              !latestOwner.retiredAt
+                ? latestOwner
+                : undefined;
+            const next = liveOwner
+              ? await withHostedRunInputSnapshot(runId, liveOwner.input, () =>
+                  advanceHostedStepRun(db, params, liveOwner),
+                )
+              : await advanceHostedStepRun(db, params, undefined);
 
-          if (seconds > 0) {
-            await wakeNextSweepIfNeeded(db, purpose, runId);
-            return {
-              kind: "wait",
-              cause: "provider_capacity",
-              retryAtMs: Date.now() + seconds * 1000,
-              detail: "step_wait",
-            };
-          }
+            if (next.kind === "finished" || next.kind === "lost") {
+              return resolveFinishedOrLostOutcome(ctx, next.kind);
+            }
 
-          return { kind: "continue", delayMs: 50 };
-        } catch (error) {
-          return handleTurnError(ctx, error);
-        }
-      },
+            if (next.kind === "paused") {
+              await wakeNextSweepIfNeeded(db, purpose, runId);
+              if (next.until) {
+                if (!next.waitReason) {
+                  return {
+                    kind: "paused",
+                    retryAtMs: next.until.getTime(),
+                    detail: next.reason ?? null,
+                  };
+                }
+                const cause = mapWaitReason(next.waitReason);
+                if (cause === "funding") {
+                  await getDb(db)
+                    .update(runTable)
+                    .set({
+                      progress: sql`coalesce(${runTable.progress}, '{}'::jsonb) || jsonb_build_object('fundingWaitUntil', ${next.until.toISOString()}::text)`,
+                    })
+                    .where(eq(runTable.id, runId));
+                  return parkOnProviderGate(host, AI_GATEWAY_KEY, {
+                    priority,
+                    readyAtMs: next.until.getTime(),
+                    cause: "funding",
+                    detail: next.reason ?? null,
+                  });
+                }
+                return {
+                  kind: "wait",
+                  cause,
+                  retryAtMs: next.until.getTime(),
+                  detail: next.reason ?? null,
+                };
+              }
+              await holdStepRunForMember(db, runId, next.reason ?? null);
+              return {
+                kind: "paused",
+                retryAtMs: null,
+                detail: next.reason ?? null,
+              };
+            }
+
+            const seconds = next.waitSeconds ?? 0;
+            if (next.awaitsAnswers && seconds > 0) {
+              const recoveryMs = Math.max(
+                ANSWER_WAIT_RECOVERY_MS,
+                seconds * 1000,
+              );
+              const recoveryAt = new Date(Date.now() + recoveryMs);
+              await wakeNextSweepIfNeeded(db, purpose, runId);
+              return {
+                kind: "wait",
+                cause: "in_flight",
+                retryAtMs: recoveryAt.getTime(),
+                detail: "awaiting_answers",
+              };
+            }
+
+            if (seconds > 0) {
+              await wakeNextSweepIfNeeded(db, purpose, runId);
+              return {
+                kind: "wait",
+                cause: "provider_capacity",
+                retryAtMs: Date.now() + seconds * 1000,
+                detail: "step_wait",
+              };
+            }
+
+            return { kind: "continue", delayMs: 50 };
+          } catch (error) {
+            return handleTurnError(ctx, error);
+          }
+        }),
     );
   });
 }

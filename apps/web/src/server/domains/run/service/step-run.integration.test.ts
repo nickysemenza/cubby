@@ -915,6 +915,153 @@ describe("step-ledger Runs", () => {
     expect(stepRow?.state).toBe("running");
   });
 
+  it("keeps intermediate step cursors and pause state in hosted RunDO state and skips zero-delta cursor-only Neon writes", async () => {
+    const { withDatabaseOperationMetrics } =
+      await import("~/server/db/db-observability");
+    const { withHostedStepState } = await import("../repo/hosted-step-state");
+    const { id, params } = await startRun();
+    const cursors = new Map<
+      string,
+      { cursor: unknown; pendingPages: number; dirty: boolean }
+    >();
+    let pauseState: {
+      stepKey: string;
+      reason: string;
+      untilMs: number | null;
+      waitReason?:
+        | "provider_capacity"
+        | "ai_funding_window"
+        | "device"
+        | "rate_limit";
+    } | null = null;
+    const port = {
+      readStepCursor: (key: string) => cursors.get(key) ?? null,
+      writeStepCursor: (
+        key: string,
+        entry: { cursor: unknown; pendingPages: number; dirty: boolean },
+      ) => {
+        cursors.set(key, entry);
+      },
+      clearStepCursor: (key: string) => {
+        cursors.delete(key);
+      },
+      listDirtyCursors: () =>
+        [...cursors.entries()]
+          .filter(([, entry]) => entry.dirty)
+          .map(([stepKey, entry]) => ({ stepKey, entry })),
+      readPause: () => pauseState,
+      writePause: (next: typeof pauseState) => {
+        pauseState = next;
+      },
+    };
+
+    const resumeAt = new Date(Date.now() + 60_000);
+    const seenCursors: unknown[] = [];
+    const scan = scripted("scan", [
+      { kind: "progress", cursor: "p1", done: false },
+      { kind: "progress", cursor: "p2", done: false },
+      { kind: "progress", delta: { done: 1 }, cursor: "p3", done: false },
+      {
+        kind: "paused",
+        reason: "Rate limited",
+        until: resumeAt,
+        waitReason: "rate_limit",
+        cursor: "p4",
+      },
+      { kind: "progress", delta: { done: 1 }, cursor: "p5", done: true },
+    ]);
+    const origPage = scan.entry.driver.page;
+    scan.entry.driver.page = async (stepCtx) => {
+      seenCursors.push(stepCtx.step.cursor);
+      return origPage(stepCtx);
+    };
+
+    // Page 1 starts the step (writes startRunStep) then defers the zero-delta cursor advance into DO state.
+    await withHostedStepState(port, () =>
+      advanceStepRun(ctx.db, params, [scan.entry]),
+    );
+    expect(cursors.get("scan")).toEqual({
+      cursor: "p1",
+      pendingPages: 1,
+      dirty: true,
+    });
+    const prefetched = await readRun(id);
+
+    // Page 2 (zero-delta cursor advance) sees "p1" from DO state and performs ONLY listRunSteps (1 query, zero Neon writes).
+    const page2 = await withHostedStepState(port, () =>
+      withTestRunExecution(ctx.db, id, () =>
+        withDatabaseOperationMetrics(async (metrics) => {
+          const result = await advanceStepRunImplementation(
+            ctx.db,
+            params,
+            [scan.entry],
+            prefetched,
+          );
+          return { result, queries: metrics.queryCount };
+        }),
+      ),
+    );
+    expect(page2.result).toEqual({ kind: "continue" });
+    expect(page2.queries).toBe(1);
+    expect(cursors.get("scan")).toEqual({
+      cursor: "p2",
+      pendingPages: 2,
+      dirty: true,
+    });
+
+    // Page 3 has a delta: flushes pages (+3 total: 2 buffered + 1 current) while keeping cursor in DO.
+    await withHostedStepState(port, () =>
+      advanceStepRun(ctx.db, params, [scan.entry], prefetched),
+    );
+    const [afterPage3] = await readRunSteps(ctx.db, id);
+    expect(afterPage3?.pages).toBe(3);
+    expect(afterPage3?.done).toBe(1);
+    expect(afterPage3?.cursor).toBeNull();
+    expect(cursors.get("scan")).toEqual({
+      cursor: "p3",
+      pendingPages: 0,
+      dirty: true,
+    });
+
+    // Page 4 pauses: returns pause payload directly, stores DO pause state, and flushes cursor + pause fields to Neon.
+    const paused = await withHostedStepState(port, () =>
+      advanceStepRun(ctx.db, params, [scan.entry], prefetched),
+    );
+    expect(paused).toEqual({
+      kind: "paused",
+      stepKey: "scan",
+      reason: "Rate limited",
+      until: resumeAt,
+      waitReason: "rate_limit",
+    });
+    expect(pauseState).toEqual({
+      stepKey: "scan",
+      reason: "Rate limited",
+      untilMs: resumeAt.getTime(),
+      waitReason: "rate_limit",
+    });
+    const [afterPause] = await readRunSteps(ctx.db, id);
+    expect(afterPause?.state).toBe("paused");
+    expect(afterPause?.cursor).toBe("p4");
+    expect(afterPause?.pausedReason).toBe("Rate limited");
+
+    // Resume Run in Neon, run page 5: clears DO state and flushes final cursor.
+    await getDb(ctx.db)
+      .update(run)
+      .set({ status: "running", failureCode: null, dispatchError: null })
+      .where(eq(run.id, id));
+    await withHostedStepState(port, () =>
+      advanceStepRun(ctx.db, params, [scan.entry]),
+    );
+    expect(cursors.size).toBe(0);
+    expect(pauseState).toBeNull();
+    expect(seenCursors).toEqual([null, "p1", "p2", "p3", "p4"]);
+    const [finalRow] = await readRunSteps(ctx.db, id);
+    expect(finalRow?.state).toBe("done");
+    expect(finalRow?.cursor).toBe("p5");
+    expect(finalRow?.pages).toBe(5);
+  });
+
   it("matches runWork ask counts in one statement via runAskSummary", async () => {
     const { withDatabaseOperationMetrics } =
       await import("~/server/db/db-observability");

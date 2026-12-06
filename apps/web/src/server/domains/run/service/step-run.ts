@@ -32,6 +32,10 @@ import {
 } from "~/server/workflows/runs/lifecycle";
 
 import {
+  currentHostedStepState,
+  type HostedStepStatePort,
+} from "../repo/hosted-step-state";
+import {
   ensureRunSteps,
   finishStepRunRow,
   isTerminalStep,
@@ -184,10 +188,18 @@ async function planForRun(
  * Initial recovery interval for a page with runnable Asks. Their settlement can wake it sooner.
  */
 const ANSWER_WAIT_RECOVERY_SECONDS = 15 * 60;
+/** Flush a lightweight page-count heartbeat to Neon every N empty DO-hosted cursor pages. */
+const HOSTED_STEP_HEARTBEAT_PAGES = 10;
 
 export type StepAdvance =
   | { kind: "continue"; waitSeconds?: number; awaitsAnswers?: true }
-  | { kind: "paused"; waitReason?: ExecutionWaitReason }
+  | {
+      kind: "paused";
+      stepKey: string;
+      reason: string;
+      until: Date | null;
+      waitReason?: ExecutionWaitReason;
+    }
   | { kind: "finished" }
   | { kind: "lost" };
 
@@ -341,10 +353,19 @@ export async function advanceStepRun(
       waitSeconds,
       ...(entry.driver.awaitsAnswers && { awaitsAnswers: true }),
     };
+  const hosted = currentHostedStepState();
+  const hostedEntry = hosted?.readStepCursor(next.key) ?? null;
+  const effectiveNext: RunStepRow = hostedEntry
+    ? {
+        ...next,
+        cursor: hostedEntry.cursor,
+        pages: next.pages + hostedEntry.pendingPages,
+      }
+    : next;
   // Retained failures can predate committed pages; reopening records their retry separately.
   const retrying =
-    next.state === "queued" &&
-    (next.pages > 0 || (next.meta?.retriedFailures ?? 0) > 0);
+    effectiveNext.state === "queued" &&
+    (effectiveNext.pages > 0 || (effectiveNext.meta?.retriedFailures ?? 0) > 0);
   const context = (step: RunStepRow): StepContext => ({
     db,
     run: owner,
@@ -354,14 +375,21 @@ export async function advanceStepRun(
     retrying,
     boundary: step.meta?.input?.boundary ?? null,
   });
-  let step = next;
-  if (next.state === "queued" || next.state === "paused") {
-    const frozen = next.meta?.input
+  let step = effectiveNext;
+  if (effectiveNext.state === "queued" || effectiveNext.state === "paused") {
+    const frozen = effectiveNext.meta?.input
       ? null
-      : await freezeStepInput(context(next), entry.driver);
-    const started = await startRunStep(db, owner.id, next.key, frozen);
+      : await freezeStepInput(context(effectiveNext), entry.driver);
+    const started = await startRunStep(db, owner.id, effectiveNext.key, frozen);
     if (!started) return { kind: "lost" };
-    step = started;
+    hosted?.writePause(null);
+    step = hostedEntry
+      ? {
+          ...started,
+          cursor: hostedEntry.cursor,
+          pages: started.pages + hostedEntry.pendingPages,
+        }
+      : started;
     await recordRunProgress(
       db,
       owner.id,
@@ -397,29 +425,83 @@ export async function advanceStepRun(
     : recorded;
 }
 
-/** Folds one page into its step: counts, tallies, `removed`, meta and events. */
-async function recordStepPage(
-  db: Database,
-  owner: RunRow,
+function canDeferHostedStepPageWrite(
+  page: StepPage,
+  ending: boolean,
+  needsSqlCursor: boolean,
+  pendingPages: number,
+): boolean {
+  if (needsSqlCursor || ending || page.kind === "paused") return false;
+  if (page.cursor === undefined) return false;
+  if (pendingPages + 1 >= HOSTED_STEP_HEARTBEAT_PAGES) return false;
+  const hasDelta =
+    (page.delta?.done ?? 0) !== 0 ||
+    (page.delta?.skipped ?? 0) !== 0 ||
+    (page.delta?.failed ?? 0) !== 0;
+  if (hasDelta || page.errors?.length) return false;
+  const hasVisibleMeta =
+    Boolean(page.tallies && Object.values(page.tallies).some(Boolean)) ||
+    Boolean(page.reasons && Object.values(page.reasons).some(Boolean)) ||
+    page.meta !== undefined ||
+    page.action !== undefined ||
+    page.estimate !== undefined ||
+    Boolean(page.waitSeconds);
+  return !hasVisibleMeta;
+}
+
+function syncHostedStepCursorAfterWrite(
+  hosted: HostedStepStatePort,
+  stepKey: string,
+  page: StepPage,
+  options: {
+    ending: boolean;
+    needsSqlCursor: boolean;
+    nextCursor: unknown;
+    pendingPages: number;
+  },
+): void {
+  if (options.ending) {
+    hosted.clearStepCursor(stepKey);
+    hosted.writePause(null);
+    return;
+  }
+  if (page.kind === "paused") {
+    hosted.writeStepCursor(stepKey, {
+      cursor: options.nextCursor,
+      pendingPages: 0,
+      dirty: false,
+    });
+    hosted.writePause({
+      stepKey,
+      reason: page.reason,
+      untilMs: page.until?.getTime() ?? null,
+      waitReason: page.waitReason,
+    });
+    return;
+  }
+  if (page.cursor !== undefined || options.pendingPages > 0) {
+    hosted.writeStepCursor(stepKey, {
+      cursor: page.cursor !== undefined ? page.cursor : options.nextCursor,
+      pendingPages: 0,
+      dirty: !options.needsSqlCursor,
+    });
+  }
+}
+
+function buildStepPageMeta(
   step: RunStepRow,
+  counts: Omit<RunStepCounts, "found">,
+  ending: boolean,
   input: {
     declaration: RunStepDeclaration;
     page: StepPage;
     sample: RunStepMeta["page"] | null;
     started: number;
     retrying: boolean;
-    attempt: number;
-    stamp: { attempt: number; sequence: number };
   },
-): Promise<StepAdvance> {
-  const { page, started, retrying, stamp } = input;
+): RunStepMeta {
+  const { page, started, retrying } = input;
   const elapsed = Date.now() - started;
-  const counts = {
-    done: step.done + (page.delta?.done ?? 0),
-    skipped: step.skipped + (page.delta?.skipped ?? 0),
-    failed: step.failed + (page.delta?.failed ?? 0),
-  };
-  const ending = page.kind === "progress" && page.done;
   const absolute = page.kind === "progress" && page.absolute;
   let tallies = absolute
     ? page.tallies
@@ -473,14 +555,78 @@ async function recordStepPage(
   if (meta.work)
     meta.work.current.activity =
       page.kind === "progress" && page.waitSeconds ? "capacity" : "publishing";
+  return meta;
+}
+
+/** Folds one page into its step: counts, tallies, `removed`, meta and events. */
+async function recordStepPage(
+  db: Database,
+  owner: RunRow,
+  step: RunStepRow,
+  input: {
+    declaration: RunStepDeclaration;
+    page: StepPage;
+    sample: RunStepMeta["page"] | null;
+    started: number;
+    retrying: boolean;
+    attempt: number;
+    stamp: { attempt: number; sequence: number };
+  },
+): Promise<StepAdvance> {
+  const { page, stamp } = input;
+  const counts = {
+    done: step.done + (page.delta?.done ?? 0),
+    skipped: step.skipped + (page.delta?.skipped ?? 0),
+    failed: step.failed + (page.delta?.failed ?? 0),
+  };
+  const ending = page.kind === "progress" && page.done;
+  const hosted = currentHostedStepState();
+  // Manual reconciliation sweeps read `RunStep.cursor` directly in `kernel/apply.ts` SQL.
+  const needsSqlCursor =
+    owner.purpose === "sweep" &&
+    owner.trigger === "manual" &&
+    step.key === "reconcile_records";
+  const isPaused = page.kind === "paused";
+  const pendingPages = hosted?.readStepCursor(step.key)?.pendingPages ?? 0;
+
+  if (
+    hosted &&
+    canDeferHostedStepPageWrite(page, ending, needsSqlCursor, pendingPages)
+  ) {
+    hosted.writeStepCursor(step.key, {
+      cursor: page.cursor,
+      pendingPages: pendingPages + 1,
+      dirty: true,
+    });
+    return { kind: "continue" };
+  }
+
+  const meta = buildStepPageMeta(step, counts, ending, input);
+  const nextCursor = page.cursor !== undefined ? page.cursor : step.cursor;
+  const shouldWriteCursorToNeon =
+    !hosted || needsSqlCursor || ending || isPaused;
+  const neonCursor = shouldWriteCursorToNeon
+    ? page.cursor !== undefined
+      ? page.cursor
+      : pendingPages > 0 || ending || isPaused
+        ? nextCursor
+        : undefined
+    : undefined;
+
   let written: boolean;
   try {
     written = await recordRunStepPage(db, owner.id, step.key, {
       ...(page.delta && { delta: page.delta }),
       ...(page.errors && { errors: page.errors }),
-      ...(page.cursor !== undefined && { cursor: page.cursor }),
+      ...(neonCursor !== undefined && { cursor: neonCursor }),
       meta,
+      pageIncrement: 1 + pendingPages,
       ...(ending && { state: counts.failed > 0 ? "failed" : "done" }),
+      ...(isPaused && {
+        state: "paused",
+        pausedReason: page.reason,
+        pausedUntil: page.until,
+      }),
       requireRunning: true,
     });
   } catch (error) {
@@ -488,9 +634,25 @@ async function recordStepPage(
     throw error;
   }
   if (!written) return lostAfterPage(db, owner);
-  if (page.kind === "paused") {
+
+  if (hosted) {
+    syncHostedStepCursorAfterWrite(hosted, step.key, page, {
+      ending,
+      needsSqlCursor,
+      nextCursor,
+      pendingPages,
+    });
+  }
+
+  if (isPaused) {
     await pauseStep(db, owner, step, page.reason, page.until, input.attempt);
-    return { kind: "paused", waitReason: page.waitReason };
+    return {
+      kind: "paused",
+      stepKey: step.key,
+      reason: page.reason,
+      until: page.until,
+      waitReason: page.waitReason,
+    };
   }
   if (ending) await stepEnded(db, owner, step, counts, stamp);
   return {
@@ -552,11 +714,6 @@ async function pauseStep(
   until: Date | null,
   attempt: number,
 ) {
-  await recordRunStepPage(db, owner.id, step.key, {
-    state: "paused",
-    pausedReason: reason,
-    pausedUntil: until,
-  });
   const paused = await pauseStepRun(db, owner.id, attempt, reason);
   if (!paused) return;
   await recordRunProgress(
