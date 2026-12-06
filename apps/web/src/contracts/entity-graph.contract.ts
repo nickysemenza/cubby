@@ -83,7 +83,7 @@ export const entityGraphContract = defineContract(
     graph: query({
       exposure: "capability",
       description:
-        "Declared relations of up to 25 records, one hop per relation: `roots` are `{entityKind, entityId}` shortcodes, `relationshipKeys` narrows to the relations the kind declares, and `cursor`/`pageSize` page each branch. A relation an entity declares needs no other tool.",
+        "Declared relations of up to 25 records, one hop per relation: `roots` are `{entity, id}` shortcodes, `relationshipKeys` narrows to the relations the kind declares, and `cursor`/`pageSize` page each branch. A relation an entity declares needs no other tool.",
       input: entityGraphInputSchema,
       output: entityGraphOutputSchema,
       cache: { tags: [["relatedData"], ...ENTITY_ROOT_TAGS] },

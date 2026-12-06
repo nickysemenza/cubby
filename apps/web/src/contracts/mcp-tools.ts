@@ -2,12 +2,19 @@ import {
   productMcpOut as productTopLevelMcpEntityOut,
   productMcpDetailOut as productWithFoodMcpEntityOut,
 } from "@cubby/schemas/entities/product";
+import { entitySchema } from "@cubby/schemas/entity";
+import { entityConnectionsInput } from "@cubby/schemas/entity-connections";
+import { entityGraphInputSchema } from "@cubby/schemas/entity-graph";
+import { shortcodeEntities } from "@cubby/schemas/entity-manifest";
+import { fieldExplanationInput } from "@cubby/schemas/field-explanation";
+import { anyShortcodeSchema } from "@cubby/schemas/identifiers";
 import {
   mcpUsdaFoodListItemOut,
   recipeAvailabilityMcpOut,
   usdaFoodMcpListOut,
   usdaFoodMcpOut,
 } from "@cubby/schemas/mcp";
+import { traceInput } from "@cubby/schemas/observability";
 import {
   photoGroupProposal,
   photoGroupProposalList,
@@ -28,6 +35,7 @@ import { z } from "zod";
 
 import { auditLogContract } from "~/contracts/audit-log.contract";
 import { entityGraphContract } from "~/contracts/entity-graph.contract";
+import { fieldExplanationContract } from "~/contracts/field-explanation.contract";
 import { imageUploadContract } from "~/contracts/image-upload.contract";
 import { imageContract } from "~/contracts/image.contract";
 import { ingredientContract } from "~/contracts/ingredient.contract";
@@ -65,6 +73,112 @@ const usdaFoodLookupOut = z.object({ food: usdaFoodMcpOut });
 const usdaFood = (output: {
   food: Parameters<typeof slimUsdaFood>[0] | null;
 }) => ({ food: output.food ? slimUsdaFood(output.food) : null });
+
+const shortcodeEntitySchema = z.enum(shortcodeEntities);
+const anyEntityShortcodeSchema = anyShortcodeSchema(shortcodeEntities);
+
+/** Uniform `{ entity, id }` selector for MCP graph roots and field explanations. */
+const mcpShortcodeEntityRef = z
+  .strictObject({
+    entity: shortcodeEntitySchema,
+    id: z.string().meta({
+      pattern: z.toJSONSchema(anyEntityShortcodeSchema).pattern,
+    }),
+  })
+  .superRefine((ref, ctx) => {
+    const parsed = parseShortcode(ref.id);
+    if (!parsed || parsed.type !== ref.entity) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["id"],
+        message: "expected a shortcode for the declared entity",
+      });
+    }
+  });
+
+const mcpExplainEntityRef = z
+  .strictObject({
+    entity: entitySchema,
+    id: z.string().min(1),
+  })
+  .superRefine((ref, ctx) => {
+    if (ref.entity === "usda-food") return;
+    const parsed = parseShortcode(ref.id);
+    if (!parsed || parsed.type !== ref.entity) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["id"],
+        message: "expected a shortcode for the declared entity",
+      });
+    }
+  });
+
+const mcpEntityGraphInput = entityGraphInputSchema
+  .omit({ roots: true })
+  .extend({
+    roots: z.array(mcpShortcodeEntityRef).min(1).max(25),
+  });
+
+const mcpEntityConnectionsInput = entityConnectionsInput
+  .extend({
+    entity: shortcodeEntitySchema
+      .optional()
+      .describe(
+        "Optional entity kind matching the shortcode prefix of `id`, for uniform `{ entity, id }` calls.",
+      ),
+  })
+  .superRefine((value, ctx) => {
+    if (!value.entity) return;
+    const parsed = parseShortcode(value.id);
+    if (!parsed || parsed.type !== value.entity) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["id"],
+        message: "expected a shortcode for the declared entity",
+      });
+    }
+  });
+
+const mcpTraceInput = traceInput
+  .extend({
+    entity: shortcodeEntitySchema
+      .optional()
+      .describe(
+        "Optional entity kind matching the shortcode prefix of `id`, for uniform `{ entity, id }` calls.",
+      ),
+  })
+  .superRefine((value, ctx) => {
+    if (!value.entity) return;
+    const parsed = parseShortcode(value.id);
+    if (parsed && parsed.type !== value.entity) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["id"],
+        message: "expected a shortcode for the declared entity",
+      });
+    }
+  });
+
+const mcpFieldExplanationInput = z
+  .strictObject({
+    entity: entitySchema,
+    id: z.string().min(1),
+    field: fieldExplanationInput.shape.field,
+    displayedResult: fieldExplanationInput.shape.displayedResult,
+    scope: mcpExplainEntityRef.optional(),
+    surface: fieldExplanationInput.shape.surface,
+  })
+  .superRefine((value, ctx) => {
+    if (value.entity === "usda-food") return;
+    const parsed = parseShortcode(value.id);
+    if (!parsed || parsed.type !== value.entity) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["id"],
+        message: "expected a shortcode for the declared entity",
+      });
+    }
+  });
 
 /** MCP-only metadata: kernel verbs, tool descriptions, and schema/output shaping. */
 export const MCP_TOOL_DESCRIPTIONS = {
@@ -130,7 +244,7 @@ export const MCP_TOOL_DESCRIPTIONS = {
   },
   work: {
     description:
-      "Read prioritized household work shortlists, including retailers with unitemized Purchases awaiting order capture.",
+      "Read prioritized household work shortlists, set-based bulk retailer order previews, and compact capture-to-settlement convergence receipts.",
   },
   maintenance: {
     description:
@@ -217,8 +331,51 @@ export const MCP_ACTION_OVERRIDES = {
     { page: { items: "retailers" } },
   ),
   "entity.graph": mcpActionOverride(entityGraphContract.ops.graph, {
+    input: mcpEntityGraphInput,
+    mapInput: ({ roots, ...rest }) => ({
+      ...rest,
+      roots: roots.map(({ entity, id }) => ({
+        entityKind: entity,
+        entityId: id,
+      })),
+    }),
     page: { items: "nodes", refetch: true },
+    telemetryEntity: (input) => input.roots[0]?.entity,
   }),
+  "entity.connections": mcpActionOverride(entityGraphContract.ops.connections, {
+    input: mcpEntityConnectionsInput,
+    mapInput: ({ entity: _entity, ...rest }) => rest,
+    telemetryEntity: (input) => input.entity ?? parseShortcode(input.id)?.type,
+  }),
+  "entity.trace": mcpActionOverride(entityGraphContract.ops.trace, {
+    input: mcpTraceInput,
+    mapInput: ({ id }) => ({ id }),
+    telemetryEntity: (input) => input.entity ?? parseShortcode(input.id)?.type,
+  }),
+  "fieldExplanation.explain": mcpActionOverride(
+    fieldExplanationContract.ops.explain,
+    {
+      input: mcpFieldExplanationInput,
+      mapInput: ({ entity, id, scope, ...rest }) => ({
+        ...rest,
+        entityKind: entity,
+        entityId: id,
+        ...(scope
+          ? { scope: { entityKind: scope.entity, entityId: scope.id } }
+          : {}),
+      }),
+    },
+  ),
+  "fieldExplanation.imageChain": mcpActionOverride(
+    fieldExplanationContract.ops.imageChain,
+    {
+      input: mcpShortcodeEntityRef,
+      mapInput: ({ entity, id }) => ({
+        entityKind: entity,
+        entityId: id,
+      }),
+    },
+  ),
   "mcp.usageActivity": mcpActionOverride(mcpContract.ops.usageActivity, {
     page: { items: "entries" },
   }),

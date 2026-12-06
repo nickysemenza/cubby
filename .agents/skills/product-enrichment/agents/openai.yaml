@@ -1,4 +1,4 @@
 interface:
   display_name: "Product Enrichment"
   short_description: "Burn down Cubby's Research queue"
-  default_prompt: "Use $product-enrichment to work Cubby's Research queue: enrich Products with verified identifiers, metadata, Sources and cover images using your browser."
+  default_prompt: "Use $product-enrichment to work Cubby's Research queue in compact batches: use bulk candidate reads and fetch_page_markdown first, escalating to signed-in Chrome only when login is required."

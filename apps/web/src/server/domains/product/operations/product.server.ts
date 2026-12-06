@@ -38,6 +38,7 @@ import {
   getCategoryDistribution,
   getProductExternalIdSourceOptions,
 } from "~/server/domains/product/repo/analytics";
+import { lookupBulkProductCandidates } from "~/server/domains/product/repo/bulk-candidates";
 import { createProductWithInventory } from "~/server/domains/product/repo/capture";
 import {
   getProductPickerItemsByIds,
@@ -539,6 +540,8 @@ export const productHandlers = implementOperationDomain(productContract, {
     productExternalIdCollisionsOut.parse(
       await findProductExternalIdCollisions(context.db, input),
     ),
+  bulkProductCandidates: (context, input) =>
+    lookupBulkProductCandidates(context.db, input),
   fetchPageMarkdown: async (context, input) => {
     const options = { useBrowserFallback: input.useBrowserFallback };
     if (input.url) {

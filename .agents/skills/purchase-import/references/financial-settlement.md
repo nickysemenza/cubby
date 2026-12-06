@@ -19,11 +19,13 @@ they must not create Purchase spending. Exact aggregate-to-itemized replacement
 uses the reconciliation writer and refreshes the automatic booking fingerprint.
 
 1. Read the committed Purchase, its allocations, and existing
-   FinancialTransactions. Search Source transaction records with `entity_read.list` or
-   `entity_read.search` (`entity: "sourceTransactionRecord"`) by the vendor's known
-   descriptors, then verify amount, posted date, account identity, and source
-   references. Include matched and ignored rows: a prior disposition or source
-   category is a judgment to verify, not proof that the charge is unrelated.
+   FinancialTransactions (or check a capture batch first via
+   `work.capture_convergence`). Search Source transaction records with
+   `entity_read` (`{ action: "list", input: { entity: "sourceTransactionRecord", ... } }`)
+   by the vendor's known descriptors, then verify amount, posted date, account
+   identity, and source references. Include matched and ignored rows: a prior
+   disposition or source category is a judgment to verify, not proof that the
+   charge is unrelated.
 2. Reuse the existing transaction when its evidence agrees. Read every
    allocation and source reference before proposing a missing Purchase link or
    additional reference; preserve unrelated allocations and references. Check
@@ -399,11 +401,15 @@ candidate for review, never a settlement.
 An expected refund that never arrives, a cancelled order, and gift-card tender
 all present identically in statement data — an amount that will not reconcile.
 Only the vendor account distinguishes them. A cancelled order is not a return:
-the goods never arrived, so the fix is an offsetting `— cancelled` Expense
-credit to zero the spend (keeping `productQuantity` clear on the charge lines so
-no phantom unit enters the derived-price sample), with the outstanding money as
+the goods never arrived, so retain the stable Purchase with
+`lifecycleDisposition: "cancelled"` and record product-linked signed
+`— cancelled` Expense offsets to the original `Product` so net spend is `$0.00`
+and net quantity is `0` (keeping `productQuantity` conserved with no phantom
+stock or doubled Product spend), with any outstanding charged money tracked as
 `status: "expected"` refunds per funding account, and a matching posted draw for
-any gift-card leg. A stored-value refund may come back on a different card than
+any gift-card leg. For full or partial refunds, preserve the original gross
+lines and actual tender and offset only the refunded lines against their
+original Products. A stored-value refund may come back on a different card than
 the one debited; keep one stored-value account per vendor **per owner**, with
 `providerVendorId` set to the vendor and `ledgerPartyId` to the member whose
 balance it is (null only for a card the household shares), and record each

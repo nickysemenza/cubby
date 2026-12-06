@@ -409,9 +409,11 @@ describe("statement row ledger", () => {
       "entity_read",
       {
         action: "list",
-        entity: "sourceOccurrence",
-        filters: { ids: [closure.root] },
-        fields: ["closure"],
+        input: {
+          entity: "sourceOccurrence",
+          filters: { ids: [closure.root] },
+          fields: ["closure"],
+        },
       },
       kernelRequestContext(reader),
       { entityKernel: reader },
@@ -447,8 +449,10 @@ describe("statement row ledger", () => {
       "entity_read",
       {
         action: "get",
-        entity: "sourceOccurrence",
-        id: closure.root,
+        input: {
+          entity: "sourceOccurrence",
+          id: closure.root,
+        },
       },
       kernelRequestContext(reader),
       { entityKernel: reader },
@@ -1798,9 +1802,11 @@ describe("statement row ledger", () => {
       "entity_read",
       {
         action: "get",
-        entity: "sourceTransactionRecord",
-        id: row.id,
-        fields: ["fields.accountId", "fields.supersededByRowId"],
+        input: {
+          entity: "sourceTransactionRecord",
+          id: row.id,
+          fields: ["fields.accountId", "fields.supersededByRowId"],
+        },
       },
       kernelRequestContext(kernel),
       { entityKernel: kernel },
@@ -2399,10 +2405,12 @@ describe("statement row ledger", () => {
         "entity_read",
         {
           action: "list",
-          entity: "sourceOccurrence",
-          filters: {
-            ids: [source.shortcode],
-            supersededByOccurrenceIdPresenceFilter: "none",
+          input: {
+            entity: "sourceOccurrence",
+            filters: {
+              ids: [source.shortcode],
+              supersededByOccurrenceIdPresenceFilter: "none",
+            },
           },
         },
         kernelRequestContext(reader),

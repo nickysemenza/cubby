@@ -20,26 +20,22 @@ grouping, ownership, and location rules.
    when `boundaryReviewRequired` is present; continue the uncovered photos.
    External sessions keep ordinary full-scan pagination, passing `nextCursor`
    as `cursor` until null and holding the last group across page boundaries.
-2. For each distinct item, call `run_read.product_candidates` with its
-   observed name and brand text (`brandName`), working within the current page.
-   Compare the physical variant to the returned
-   Products. Prefer a matching Product with no own-item photo or earlier photo
-   import, whether or not it has a vendor import or purchase. Read labels in
-   context: fit text and a separate size marker can mean different things.
-   Select the existing Product when the exact variant is proved. Record competing
-   variants in the evidence.
-   For ordinary owned items, use the Run's receive intent and location; retain
-   explicit reference, historical and already-counted exceptions. If the batch
-   has no destination, propose receive without inventory and let the member
-   choose the location once on web. Do not downgrade it to reference or turn
-   the missing shared destination into a repeated identity concern.
-3. Cover every pending image exactly once with `run.propose_groups` using `resultDetail: "compact"`. Include
-   `_runExecution: { run: "{{runId}}", operationId: <stable proposal id> }` on
-   the mutation in an external member session (the hosted runtime supplies its
-   private execution identity). Include each group's structured `review`
-   decision. Read `run_read.proposals` with `resultDetail: "compact"` to find
-   conflicts and uncovered photos. When the member requested direct commit,
-   use `run.commit_group` for resolved groups.
+2. Prefetch exact-ID and title matches per page via
+   `product_enrichment_read.bulk_product_candidates`, then call
+   `run_read.product_candidates` when purchase, photo, or stock evidence is
+   needed. Compare the physical variant to returned Products. Prefer a match
+   with no own photo or prior photo import, regardless of vendor import. Read
+   labels in context: fit text and size markers can differ. Select an existing
+   Product when the exact variant is proved; record competing variants in
+   evidence. Use the Run's receive intent and location for owned items while
+   keeping explicit reference, historical, and counted exceptions. Without a
+   destination, propose receive without inventory so the member picks once on
+   web instead of downgrading to reference.
+3. Cover every pending image once with `run.propose_groups` (`resultDetail: "compact"`).
+   In external sessions include `_runExecution: { run: "{{runId}}", operationId }`
+   and structured `review` decisions. Read `run_read.proposals` (`resultDetail: "compact"`)
+   for conflicts and uncovered photos; use `run.commit_group` only when direct
+   commit was requested.
 4. Account for every pending photo. Read back saved proposals or committed
    groups. If the hosted Run cannot proceed, call `stop_import_run_for_review`
    with the exact open question.

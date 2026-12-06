@@ -381,6 +381,7 @@ describe("fetchPageMarkdownWithBrowserFallback", () => {
     );
 
     expect(result).toMatchObject({
+      outcome: "ok",
       url: "https://shop.example.test/funnel",
       finalUrl: "https://shop.example.test/p/funnel",
       title: "Synthetic Brass Funnel & Strainer",
@@ -389,6 +390,7 @@ describe("fetchPageMarkdownWithBrowserFallback", () => {
       truncated: false,
       browserMsUsed: null,
     });
+    if (result.outcome !== "ok") return;
     expect(result.markdown).toContain("# Synthetic Brass Funnel");
     expect(result.markdown).toContain("- SKU: SYN-FUNNEL-42");
     expect(result.markdown).toContain(
@@ -414,6 +416,8 @@ describe("fetchPageMarkdownWithBrowserFallback", () => {
       { fetchResponse, browser: browser.binding },
     );
 
+    expect(result.outcome).toBe("ok");
+    if (result.outcome !== "ok") return;
     expect(result.source).toBe("fetch");
     expect(result.markdown).toBe("# Synthetic Product\n\nModel: SYN-100");
     expect(browser.quickAction).not.toHaveBeenCalled();
@@ -453,6 +457,7 @@ describe("fetchPageMarkdownWithBrowserFallback", () => {
     );
 
     expect(blockedResult).toEqual({
+      outcome: "ok",
       url: "https://shop.example.test/mix-900",
       finalUrl: "https://shop.example.test/p/mix-900",
       title: "Synthetic Mixer",
@@ -462,6 +467,8 @@ describe("fetchPageMarkdownWithBrowserFallback", () => {
       status: 200,
       browserMsUsed: 980,
     });
+    expect(shellResult.outcome).toBe("ok");
+    if (shellResult.outcome !== "ok") return;
     expect(shellResult.source).toBe("browser_run");
     expect(browser.quickAction).toHaveBeenCalledTimes(2);
     expect(browser.quickAction).toHaveBeenCalledWith(
@@ -472,7 +479,7 @@ describe("fetchPageMarkdownWithBrowserFallback", () => {
     );
   });
 
-  it("respects useBrowserFallback: false and reports both failures when Browser Run fails", async () => {
+  it("returns typed unavailable outcomes for bot blocks, JS shells, HTTP errors, and timeouts without throwing", async () => {
     const fetchResponse = vi.fn(async () => htmlResponse("Too Many", 429));
     const browser = createBrowserMock(() =>
       browserJsonResponse(
@@ -484,23 +491,73 @@ describe("fetchPageMarkdownWithBrowserFallback", () => {
       ),
     );
 
-    await expect(
-      fetchPageMarkdownWithBrowserFallback("https://shop.example.test/item", {
+    const disabledFallback = await fetchPageMarkdownWithBrowserFallback(
+      "https://shop.example.test/item",
+      {
         fetchResponse,
         browser: browser.binding,
         useBrowserFallback: false,
-      }),
-    ).rejects.toThrow(/Browser Run fallback is disabled/u);
+      },
+    );
+    expect(disabledFallback).toMatchObject({
+      outcome: "unavailable",
+      reason: "bot_blocked",
+      status: 429,
+      nextAction: "use_signed_in_chrome",
+      browserFallbackAttempted: false,
+      detail: expect.stringMatching(/Browser Run fallback is disabled/u),
+    });
     expect(browser.quickAction).not.toHaveBeenCalled();
 
-    await expect(
-      fetchPageMarkdownWithBrowserFallback("https://shop.example.test/item", {
+    const timedOutFallback = await fetchPageMarkdownWithBrowserFallback(
+      "https://shop.example.test/item",
+      {
         fetchResponse,
         browser: browser.binding,
-      }),
-    ).rejects.toThrow(
-      /direct fetch failed \(HTTP 429\); Browser Run fallback failed \(Browser Run markdown failed \(Navigation timeout\)\)/u,
+      },
     );
+    expect(timedOutFallback).toMatchObject({
+      outcome: "unavailable",
+      reason: "timeout",
+      status: 429,
+      nextAction: "retry_later",
+      browserFallbackAttempted: true,
+      detail: expect.stringMatching(
+        /direct fetch failed \(HTTP 429\); Browser Run fallback failed \(Browser Run markdown failed \(Navigation timeout\)\)/u,
+      ),
+    });
+
+    const notFound = await fetchPageMarkdownWithBrowserFallback(
+      "https://shop.example.test/missing",
+      {
+        fetchResponse: async () => htmlResponse("Not Found", 404),
+        browser: browser.binding,
+      },
+    );
+    expect(notFound).toMatchObject({
+      outcome: "unavailable",
+      reason: "http_error",
+      status: 404,
+      nextAction: "verify_url",
+      browserFallbackAttempted: false,
+    });
+
+    const jsShell = await fetchPageMarkdownWithBrowserFallback(
+      "https://shop.example.test/shell",
+      {
+        fetchResponse: async () =>
+          htmlResponse(
+            "<html><body><script src='/bundle.js'></script></body></html>",
+          ),
+        browser: null,
+      },
+    );
+    expect(jsShell).toMatchObject({
+      outcome: "unavailable",
+      reason: "js_shell_or_empty",
+      nextAction: "use_signed_in_chrome",
+      browserFallbackAttempted: false,
+    });
   });
 
   it("rejects SSRF URLs before calling fetch or Browser Run", async () => {

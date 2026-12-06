@@ -19,6 +19,10 @@ export function PrefillFromUrl({ form }: { form: UseFormReturn<FieldValues> }) {
       const page = await client.fetchQuery(
         product.fetchPageMarkdown.queryOptions({ url: url.trim() }),
       );
+      if (page.outcome !== "ok") {
+        setMessage(page.detail);
+        return;
+      }
       if (page.status >= 400 || !page.markdown.trim())
         throw new Error("The page has no readable product details.");
       const name =

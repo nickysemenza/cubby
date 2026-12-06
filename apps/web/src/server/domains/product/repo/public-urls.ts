@@ -7,6 +7,8 @@ import {
   shopifyVariantId,
   type ProductFetchPageMarkdownOut,
 } from "@cubby/schemas/product";
+import { getErrorMessage } from "@cubby/shared";
+import { ExternalFetchError } from "@cubby/shared/external-fetch";
 import { and, asc, desc, eq, sql } from "drizzle-orm";
 
 import type { Database } from "~/server/db";
@@ -146,19 +148,55 @@ export async function fetchProductPageMarkdownForProduct(
     await loadProductIdentifiers(db, productId),
   );
   if (!urls.length) {
-    throw new Error(
-      "No public product URL is recorded on this Product; inspect the retailer order page in signed-in Chrome if needed.",
-    );
+    return {
+      outcome: "unavailable",
+      reason: "missing_public_url",
+      url: null,
+      finalUrl: null,
+      status: null,
+      detail:
+        "No public product URL is recorded on this Product; inspect the retailer order page in signed-in Chrome if needed.",
+      nextAction: "use_signed_in_chrome",
+      browserFallbackAttempted: false,
+      attemptedUrls: [],
+    };
   }
-  let lastError: unknown;
+  let lastUnavailable: Extract<
+    ProductFetchPageMarkdownOut,
+    { outcome: "unavailable" }
+  > | null = null;
   for (const url of urls) {
     try {
-      return await fetchMarkdown(url, options);
+      const outcome = await fetchMarkdown(url, options);
+      if (outcome.outcome === "ok") return outcome;
+      lastUnavailable = outcome;
     } catch (error) {
-      lastError = error;
+      if (error instanceof ExternalFetchError && error.code === "blocked-url") {
+        throw error;
+      }
+      lastUnavailable = {
+        outcome: "unavailable",
+        reason: "network_error",
+        url,
+        finalUrl: null,
+        status: null,
+        detail: getErrorMessage(error),
+        nextAction: "use_signed_in_chrome",
+        browserFallbackAttempted: false,
+      };
     }
   }
-  throw lastError instanceof Error
-    ? lastError
-    : new Error("Failed to fetch public product page markdown.");
+  return {
+    ...(lastUnavailable ?? {
+      outcome: "unavailable" as const,
+      reason: "network_error" as const,
+      url: urls.at(-1) ?? null,
+      finalUrl: null,
+      status: null,
+      detail: "Failed to fetch public product page markdown.",
+      nextAction: "use_signed_in_chrome" as const,
+      browserFallbackAttempted: false,
+    }),
+    attemptedUrls: urls,
+  };
 }

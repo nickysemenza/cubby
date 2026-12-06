@@ -178,7 +178,7 @@ describe("MCP catalog", () => {
         {
           action: "graph",
           input: {
-            roots: [{ entityKind: "product", entityId: product.id }],
+            roots: [{ entity: "product", id: product.id }],
             relationshipKeys: ["inventory"],
             pageSize: 2,
             ...(cursor && { cursor }),
@@ -271,7 +271,7 @@ describe("MCP catalog", () => {
       callMcpTool(
         createMcpServer(),
         "entity_read",
-        { action: "list", entity },
+        { action: "list", input: { entity } },
         kernelRequestContext(kernel),
         {
           entityKernel: kernel,
@@ -737,9 +737,11 @@ describe("MCP catalog", () => {
       "entity_read",
       {
         action: "get",
-        entity: "expense",
-        id: expense.id,
-        resultDetail: "full",
+        input: {
+          entity: "expense",
+          id: expense.id,
+          resultDetail: "full",
+        },
       },
       kernelRequestContext(kernel),
       { entityKernel: kernel },

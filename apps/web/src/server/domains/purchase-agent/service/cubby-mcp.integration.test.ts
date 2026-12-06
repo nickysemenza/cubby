@@ -84,8 +84,10 @@ describe("purchase agent Cubby MCP client", () => {
     // A mounted read answers.
     const read = await call("entity_read", {
       action: "resolve",
-      entity: "product",
-      names: ["Synthetic nonexistent material"],
+      input: {
+        entity: "product",
+        names: ["Synthetic nonexistent material"],
+      },
     });
     expect(read.isError).toBe(false);
 

@@ -566,15 +566,15 @@ describe("MCP catalog schemas", () => {
       "entity.commands[].data.unitMappings[].id",
       // Product resolve lines carry retailer/catalog identifiers (ASIN, SKU),
       // not Cubby entity ids.
-      "entity_read.lines[].externalIds[].id",
-      "entity_read.filters.mailboxId",
+      "entity_read.resolve.lines[].externalIds[].id",
+      "entity_read.list.filters.mailboxId",
       // An Image job joins image-processing submissions by their `IPS-` public
       // id; a submission is a child row, not a shortcode entity.
-      "entity_read.filters.submissionId",
+      "entity_read.list.filters.submissionId",
       // Jobs have no shortcode: a Job set filter names execution rows by id.
       // A tree list's children scope names a parent of the listed entity's own
       // kind, so no single prefix pattern fits.
-      "entity_read.nesting.parentId",
+      "entity_read.list.nesting.parentId",
       // Agent-facing operation inputs preserve opaque row, idempotency and
       // source-evidence handles; entity references remain self-describing where
       // the operation has a single entity kind. Polymorphic references use a
@@ -585,9 +585,8 @@ describe("MCP catalog schemas", () => {
       "purchase_import.review_import_evidence.id",
       "ai.apply_finance_category_suggestion.entityId",
       "ai_read.suggest_fields.entityId",
-      "field_explanation.explain.entityId",
-      "field_explanation.explain.scope.entityId",
-      "field_explanation.image_chain.entityId",
+      "field_explanation.explain.id",
+      "field_explanation.explain.scope.id",
       "maintenance.classify_image_provenance.afterId",
       // Background Work returns an opaque handle for each work row.
       "machinery_read.background_work.itemId",

@@ -305,7 +305,7 @@ describe("MCP protocol smoke", () => {
     const result = await callMcpTool(
       server,
       "entity_read",
-      { action: "list", entity: "expense" },
+      { action: "list", input: { entity: "expense" } },
       {},
       { entityKernel },
     );
@@ -363,7 +363,7 @@ describe("MCP protocol smoke", () => {
     const result = await callMcpTool(
       kernelServer(runEntity),
       "entity_read",
-      { action: "get", entity: "product", id: product.id },
+      { action: "get", input: { entity: "product", id: product.id } },
       {},
       nullKernel,
     );
@@ -404,7 +404,7 @@ describe("MCP protocol smoke", () => {
       callMcpTool(
         kernelServer(runEntity),
         "entity_read",
-        { action: "get", entity: "product", id: product.id },
+        { action: "get", input: { entity: "product", id: product.id } },
         {},
         nullKernel,
       ),
@@ -413,9 +413,11 @@ describe("MCP protocol smoke", () => {
         "entity_read",
         {
           action: "get",
-          entity: "product",
-          id: product.id,
-          resultDetail: "full",
+          input: {
+            entity: "product",
+            id: product.id,
+            resultDetail: "full",
+          },
         },
         {},
         nullKernel,
@@ -459,7 +461,7 @@ describe("MCP protocol smoke", () => {
     const result = await callMcpTool(
       kernelServer(runEntity),
       "entity_read",
-      { action: "list", entity: "meal", resultDetail: "full" },
+      { action: "list", input: { entity: "meal", resultDetail: "full" } },
       {},
       nullKernel,
     );
@@ -553,9 +555,11 @@ describe("MCP protocol smoke", () => {
       "entity_read",
       {
         action: "get",
-        entity: "product",
-        id: product.id,
-        resultDetail: "full",
+        input: {
+          entity: "product",
+          id: product.id,
+          resultDetail: "full",
+        },
       },
       {},
       nullKernel,
@@ -565,9 +569,11 @@ describe("MCP protocol smoke", () => {
       "entity_read",
       {
         action: "get",
-        entity: "ingredient",
-        id: ingredient.id,
-        resultDetail: "full",
+        input: {
+          entity: "ingredient",
+          id: ingredient.id,
+          resultDetail: "full",
+        },
       },
       {},
       nullKernel,

@@ -5,7 +5,7 @@ description: Investigate missing mail, Shop orders, bank imports or calendar upd
 
 # Diagnose a silent feed
 
-1. Read `machinery_read.health_digest`. Check `meta.computedAt` and `meta.quietHoursActive`. From 11 PM to 7 AM Pacific, report the retained observation time and the next daytime check. A null snapshot means there is no retained reading.
-2. During daytime, compare the source’s last observation with its expected cadence. Inbound mail and calendar changes arrive on demand. At `/system/sources`, check the affected mailbox, Shop window or bank import for evidence covering the missing date. A completed empty window and a gap in coverage have different meanings.
-3. If evidence arrived, trace its shortcode with `entity_graph_read.trace`. Identify the last recorded step and the expected link that is missing. For CalDAV, report the publication time. Device receipt requires evidence from the device.
-4. Check `/system/pipelines` for a running import, a scheduled retry or a request for member input. Report the affected source, last confirmed observation, next check or action, and who can take it.
+1. Read `machinery_read.health_digest` and `machinery_read.scheduler_status` (batched via Code Mode or `cubby call --batch`). Check `meta.computedAt`, `meta.quietHoursActive`, daytime cadence windows, and provider gate wait reasons. From 11 PM to 7 AM Pacific, report the retained observation time and next daytime check; null means no retained reading.
+2. During daytime, compare the last observation with expected cadence via `observability_read.sources_overview` and `/system/sources`. Distinguish a paused mailbox, completed empty window, rate-limited Shop window, and true coverage gap. Inbound mail and calendar updates arrive on demand.
+3. Separate retained evidence from reconciliation: trace arrived evidence via `entity_graph_read({ action: "trace", input: { entity, id } })` (or `work.capture_convergence` for retailer waves). Identify the last recorded step, `lifecycleDisposition` (e.g. `cancelled`), and missing link. For CalDAV, report publication time; device receipt needs device evidence.
+4. Check `machinery_read.background_work`, `machinery_read.needs_you`, and `/system/pipelines` for active Runs, queued scopes, retries, or member requests. Report the source, last observation, wait reason, next action, and owner.

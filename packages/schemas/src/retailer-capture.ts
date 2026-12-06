@@ -1,7 +1,9 @@
 import { z } from "zod";
 
 import { plainDate } from "./base-entity";
+import { externalIdKind, externalIdSource } from "./external-id";
 import {
+  financialTransactionShortcode,
   imageShortcode,
   productShortcode,
   projectShortcode,
@@ -179,3 +181,182 @@ export const ingestRetailerCaptureOut = z.object({
   items: z.array(ingestRetailerCaptureItemOut),
 });
 export type IngestRetailerCaptureOut = z.infer<typeof ingestRetailerCaptureOut>;
+
+const retailerPreviewLineInput = z.strictObject({
+  title: z.string().trim().min(1).max(500),
+  brandName: z.string().trim().min(1).max(200).optional(),
+  amount: z.number().finite().nullable().optional(),
+  quantity: z.number().finite().positive().nullable().optional(),
+  externalIds: z
+    .array(
+      z.strictObject({
+        source: externalIdSource,
+        kind: externalIdKind.optional(),
+        externalId: z.string().trim().min(1),
+      }),
+    )
+    .max(10)
+    .optional(),
+});
+
+const retailerPreviewOrderInput = z.strictObject({
+  vendorId: vendorShortcode,
+  vendorAccountId: vendorAccountShortcode.nullable().optional(),
+  orderId: z.string().trim().min(1).max(300).nullable().optional(),
+  externalKey: z.string().trim().min(1).max(512).optional(),
+  orderedAt: plainDate.nullable().optional(),
+  totalAmount: z.number().finite().nullable().optional(),
+  targetPurchaseId: purchaseShortcode.nullable().optional(),
+  lines: z.array(retailerPreviewLineInput).max(100).optional(),
+});
+
+/** Set-based bulk preview across multiple retailer orders in one read. */
+export const retailerPreviewInput = z.strictObject({
+  orders: z.array(retailerPreviewOrderInput).min(1).max(100),
+  dateWindowDays: z.number().int().min(0).max(30).default(7),
+});
+export type RetailerPreviewInput = z.infer<typeof retailerPreviewInput>;
+
+const retailerPreviewUnknownReason = z.enum([
+  "missing_order_id",
+  "missing_date",
+  "missing_total",
+  "vendor_account_mismatch",
+  "multiple_purchase_candidates",
+  "no_payment_candidate",
+]);
+
+const retailerPreviewPurchaseCandidate = z.object({
+  purchaseId: purchaseShortcode,
+  orderId: z.string().nullable(),
+  date: plainDate.nullable(),
+  amount: z.number(),
+  itemized: z.boolean(),
+  lifecycleDisposition: z.string().nullable(),
+  matchBasis: z.enum(["target", "order_id", "date_amount"]),
+});
+
+const retailerPreviewPaymentCandidate = z.object({
+  transactionId: financialTransactionShortcode,
+  date: plainDate.nullable(),
+  amount: z.number(),
+  merchant: z.string().nullable(),
+  matchBasis: z.enum(["linked_purchase", "date_amount"]),
+});
+
+const retailerPreviewLineMatch = z.object({
+  lineIndex: z.number().int().nonnegative(),
+  dedupKey: z.string(),
+  exactProductId: productShortcode.nullable(),
+  candidateCount: z.number().int().nonnegative(),
+});
+
+const retailerPreviewOrderOut = z.object({
+  index: z.number().int().nonnegative(),
+  vendorId: vendorShortcode,
+  vendorName: z.string(),
+  orderId: z.string().nullable(),
+  externalKey: z.string().nullable(),
+  status: z.enum([
+    "already_captured",
+    "matched_purchase",
+    "matched_payment_candidate",
+    "new_order",
+    "ambiguous",
+    "unknown",
+  ]),
+  unknownReasons: z.array(retailerPreviewUnknownReason),
+  existingObservation: z
+    .object({
+      externalKey: z.string(),
+      checksum: z.string(),
+      observedAt: z.iso.datetime(),
+    })
+    .nullable(),
+  purchaseCandidates: z.array(retailerPreviewPurchaseCandidate),
+  paymentCandidates: z.array(retailerPreviewPaymentCandidate),
+  lineMatches: z.array(retailerPreviewLineMatch),
+});
+
+const retailerPreviewDistinctCandidate = z.object({
+  dedupKey: z.string(),
+  name: z.string(),
+  exactProductIds: z.array(productShortcode),
+  candidateIds: z.array(productShortcode),
+});
+
+export const retailerPreviewOut = z.object({
+  summary: z.object({
+    totalOrders: z.number().int().nonnegative(),
+    alreadyCaptured: z.number().int().nonnegative(),
+    matchedPurchase: z.number().int().nonnegative(),
+    matchedPaymentOnly: z.number().int().nonnegative(),
+    newOrders: z.number().int().nonnegative(),
+    ambiguous: z.number().int().nonnegative(),
+    unknown: z.number().int().nonnegative(),
+    totalLines: z.number().int().nonnegative(),
+    distinctLines: z.number().int().nonnegative(),
+  }),
+  orders: z.array(retailerPreviewOrderOut),
+  distinctProductCandidates: z.array(retailerPreviewDistinctCandidate),
+});
+export type RetailerPreviewOut = z.infer<typeof retailerPreviewOut>;
+
+/** Compact capture-to-settlement convergence readback keyed by Run or capture externalKeys. */
+export const captureConvergenceInput = z
+  .strictObject({
+    runId: runShortcode.optional(),
+    externalKeys: z
+      .array(z.string().trim().min(1).max(512))
+      .min(1)
+      .max(100)
+      .optional(),
+    vendorId: vendorShortcode.optional(),
+    includeItems: z.boolean().default(false),
+  })
+  .refine(
+    (value) => Boolean(value.runId || value.externalKeys?.length),
+    "Provide runId or externalKeys.",
+  );
+export type CaptureConvergenceInput = z.infer<typeof captureConvergenceInput>;
+
+const captureConvergenceItemOut = z.object({
+  externalKey: z.string(),
+  orderId: z.string().nullable(),
+  checksum: z.string(),
+  status: z.enum([
+    "pending_reconcile",
+    "materialized_unsettled",
+    "converged_settled",
+    "cancelled_zero_net",
+    "needs_review",
+  ]),
+  purchaseId: purchaseShortcode.nullable(),
+  lifecycleDisposition: z.string().nullable(),
+  itemized: z.boolean(),
+  expenseCount: z.number().int().nonnegative(),
+  netSpend: z.number(),
+  settledAmount: z.number(),
+  openGapCount: z.number().int().nonnegative(),
+  reasons: z.array(z.string()),
+});
+export type CaptureConvergenceItemOut = z.infer<
+  typeof captureConvergenceItemOut
+>;
+
+export const captureConvergenceOut = z.object({
+  runId: runShortcode.nullable(),
+  totals: z.object({
+    captured: z.number().int().nonnegative(),
+    pendingReconcile: z.number().int().nonnegative(),
+    materialized: z.number().int().nonnegative(),
+    itemized: z.number().int().nonnegative(),
+    settled: z.number().int().nonnegative(),
+    cancelledZeroNet: z.number().int().nonnegative(),
+    unresolved: z.number().int().nonnegative(),
+  }),
+  converged: z.boolean(),
+  unresolvedExternalKeys: z.array(z.string()),
+  items: z.array(captureConvergenceItemOut).optional(),
+});
+export type CaptureConvergenceOut = z.infer<typeof captureConvergenceOut>;

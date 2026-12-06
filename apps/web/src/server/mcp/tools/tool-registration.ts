@@ -80,10 +80,10 @@ import { safeToJsonSchema } from "./tool-json-schema";
 
 /**
  * The MCP SDK adapter registers every generated tool binding
- * (`server/mcp/tool-bindings.ts`). Capability groups publish compact
- * `{ action, input }` schemas with a `describe` action; the entity-kernel tools
- * keep detailed schemas. Every action runs through the shared runner
- * (`executeOperation`): an operation action by id through
+ * (`server/mcp/tool-bindings.ts`). Capability groups and `entity_read` publish
+ * compact `{ action, input }` schemas with a `describe` action; the `entity`
+ * write kernel tool keeps detailed schemas. Every action runs through the
+ * shared runner (`executeOperation`): an operation action by id through
  * `dispatchOperation`, a kernel verb as an ad hoc runner operation named
  * by its tool action. The runner owns read policy, the per-principal deadline,
  * calendar and freshness bookkeeping; this adapter owns tool grouping,
@@ -471,6 +471,21 @@ const firstItem = (input: ActionValue) =>
   batchItems.safeParse(input).data?.items[0] ??
   commandItems.safeParse(input).data?.commands[0];
 
+/** Strip a kernel verb's fixed `action` literal from the schema published inside `input`. */
+function omitKernelVerbAction(schema: z.ZodType): z.ZodType {
+  if (schema instanceof z.ZodObject && "action" in schema.shape)
+    return schema.omit({ action: true });
+  if (schema instanceof z.ZodUnion) {
+    const options = schema.options.map((option) =>
+      option instanceof z.ZodType ? omitKernelVerbAction(option) : option,
+    );
+    if (options.every((option, index) => option === schema.options[index]))
+      return schema;
+    return z.union([options[0]!, options[1]!, ...options.slice(2)]);
+  }
+  return schema;
+}
+
 /** The tool reserves `action`; a member's discriminator uses `operationAction`. */
 function publishMemberAction<T extends z.core.$ZodType>(
   input: T,
@@ -543,15 +558,26 @@ function compileAction(
             kernel.run(input, principal, name, execution),
           );
     };
+    const strictInput = strictSchema(toolAction, lists.schema);
+    const publishedInput = kernel.verb
+      ? omitKernelVerbAction(strictInput)
+      : undefined;
     return {
       name: toolAction,
       kind,
       spec,
       keepsRunExecution: false,
-      input: strictSchema(toolAction, lists.schema),
+      input: strictInput,
+      ...(publishedInput ? { publishedInput } : {}),
       prepareInput: (args) => {
         const listed = lists.normalize(args);
-        return kernel.verb ? { ...listed, action: kernel.verb } : listed;
+        if (!kernel.verb) return listed;
+        if ("action" in listed)
+          throw inputRefusal(
+            ["input", "action"],
+            "Pass action at the top level, not inside input.",
+          );
+        return { ...listed, action: kernel.verb };
       },
       output: paged?.output ?? kernel.output,
       parsesOutput: !kernel.composite,
@@ -576,14 +602,18 @@ function compileAction(
 
   const operation = memberSchemas.parse(spec.op);
   const operationId = binding.operation;
-  const { object, toMember } = memberInput(toolAction, operation.input);
+  const effectiveInput = spec.input ?? operation.input;
+  const { object, toMember } = memberInput(toolAction, effectiveInput);
   const published = strictSchema(toolAction, object);
   const memberOutput = spec.output ?? operation.output;
   // The runner parses the member's own input and output from the raw tool
   // arguments; the published parse here only names fields, refuses unknown
   // keys, and feeds telemetry and the purchase-agent fingerprint.
   const runMember = async (raw: ActionValue, call: ActionCall) => {
-    const member = toMember(z.looseObject({}).parse(raw ?? {}));
+    const parsedMcp = toMember(z.looseObject({}).parse(raw ?? {}));
+    const member = spec.mapInput
+      ? spec.mapInput(spec.input ? spec.input.parse(parsedMcp) : parsedMcp)
+      : parsedMcp;
     const dispatched = await (
       call.runtime.dispatchOperation ?? dispatchOperation
     )(
@@ -827,9 +857,9 @@ class CompiledTool implements ToolListing {
     this.declaration = declaration;
     this.annotations = annotationsFor(binding);
     this.actionNames = Object.keys(binding.actions);
-    this.compact = !Object.values(binding.actions).some(
-      (action) => "kernel" in action,
-    );
+    this.compact =
+      name === "entity_read" ||
+      !Object.values(binding.actions).some((action) => "kernel" in action);
     const uiResources = [
       ...new Set(
         Object.values(binding.actions).flatMap(({ spec }) =>
@@ -972,9 +1002,10 @@ const inputRefusal = (path: string[], message: string): z.ZodError =>
     .safeParse(undefined).error!;
 
 /**
- * The one reading of a tool call. Compact tools nest the action's fields
- * under `input` (`describe` included); the `entity` and `entity_read` kernel
- * tools keep `{action, ...fields}` flat.
+ * The one reading of a tool call. Compact tools (including `entity_read`,
+ * `entity_graph_read`, and `field_explanation`) nest the action's fields
+ * under `input` (`describe` included); the `entity` write kernel tool keeps
+ * `{action, ...fields}` flat.
  */
 function toolCall(tool: CompiledTool, params: ToolArguments): ToolCall {
   const name = actionName.safeParse(params).data?.action;

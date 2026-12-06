@@ -810,9 +810,11 @@ describe("purchaser filter", () => {
       "entity_read",
       {
         action: "list",
-        entity: "purchase",
-        filters: { purchaserId: [CURRENT_MEMBER_FILTER] },
-        fields: ["id"],
+        input: {
+          entity: "purchase",
+          filters: { purchaserId: [CURRENT_MEMBER_FILTER] },
+          fields: ["id"],
+        },
       },
       kernelRequestContext(entityKernel),
       { entityKernel },
