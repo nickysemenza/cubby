@@ -21,6 +21,11 @@ import { readEmailFinancialAssociations } from "~/server/domains/email/repo/emai
 import { decideEmailFinancialAssociation } from "~/server/domains/email/repo/email-financial-decisions";
 import { emailReviewReport } from "~/server/domains/email/repo/report-email";
 import { updateBankTransactionsWhere } from "~/server/domains/financial-transaction/repo/bank.fixtures";
+import {
+  orderMailContentKey,
+  productionOrderMailContentStorage,
+  putOrderMailContent,
+} from "~/server/domains/mail/repo/order-mail-content-storage";
 import { readRetainedMail } from "~/server/domains/mail/repo/retained-mail";
 import { clearUnrelatedOriginal } from "~/server/domains/purchase-import/repo/gmail/persistence";
 import { getConnectedRecords } from "~/server/generic/entity-links/repo/connected-records";
@@ -41,17 +46,28 @@ describe("reviewed Email financial evidence", () => {
       mailboxId: "synthetic-financial-mailbox",
       messageId: "synthetic-refund-message",
     };
+    const originalId = crypto.randomUUID();
+    const contentObjectKey = orderMailContentKey(
+      originalId,
+      crypto.randomUUID(),
+    );
+    await putOrderMailContent(
+      productionOrderMailContentStorage,
+      contentObjectKey,
+      {
+        snippet: null,
+        bodyText: "Synthetic refund evidence",
+        bodyHtml: null,
+        headers: {},
+      },
+    );
     const [original] = await getDb(ctx.db)
       .insert(orderMail)
       .values({
+        id: originalId,
         ledgerPartyId: party.id,
         rawChecksum: "a".repeat(64),
-        content: {
-          snippet: null,
-          bodyText: "Synthetic refund evidence",
-          bodyHtml: null,
-          headers: {},
-        },
+        contentObjectKey,
         hasRetainedText: true,
         hasRetainedBody: true,
       })

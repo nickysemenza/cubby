@@ -2058,7 +2058,6 @@ describe("public mail tool", () => {
           .select({
             id: orderMail.id,
             checksum: orderMail.rawChecksum,
-            content: orderMail.content,
             contentObjectKey: orderMail.contentObjectKey,
             hasRetainedText: orderMail.hasRetainedText,
             hasRetainedBody: orderMail.hasRetainedBody,
@@ -2069,7 +2068,6 @@ describe("public mail tool", () => {
         {
           id: first.id,
           checksum: first.rawChecksum,
-          content: null,
           contentObjectKey: null,
           hasRetainedText: false,
           hasRetainedBody: false,

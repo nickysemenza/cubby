@@ -90,36 +90,22 @@ describe("order-mail-content-storage", () => {
       bodyHtml: null,
     });
 
-    // R2 wins over legacy inline PG content when contentObjectKey is present.
+    // R2 content is resolved when contentObjectKey is present.
     expect(
       await resolveOrderMailContent(
         {
           contentObjectKey: key,
-          content: { snippet: "pg", bodyText: "pg-body", bodyHtml: null },
           headers: { from: "a@b.example" },
         },
         storage,
       ),
     ).toEqual({ snippet: "r2", bodyText: "r2-body", bodyHtml: null });
 
-    // Pre-backfill rows without contentObjectKey fall back to inline PG content.
-    expect(
-      await resolveOrderMailContent(
-        {
-          contentObjectKey: null,
-          content: { snippet: "pg", bodyText: "pg-body", bodyHtml: null },
-          headers: null,
-        },
-        storage,
-      ),
-    ).toEqual({ snippet: "pg", bodyText: "pg-body", bodyHtml: null });
-
     // Disposed rows return an empty body shell with inline attribution headers.
     expect(
       await resolveOrderMailContent(
         {
           contentObjectKey: null,
-          content: null,
           headers: { from: "orders@vendor.example" },
         },
         storage,

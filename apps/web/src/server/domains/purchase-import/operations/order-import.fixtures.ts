@@ -263,7 +263,6 @@ export async function retainedMailFixture(
       ledgerPartyId: input.ledgerPartyId,
       vendorId: input.vendorId,
       rawChecksum: input.checksum,
-      content: null,
       contentObjectKey,
       hasRetainedText: hasRetainedMailText(resolvedContent),
       hasRetainedBody: hasRetainedMailBody(resolvedContent),

@@ -1,0 +1,1 @@
+ALTER TABLE "OrderMail" DROP COLUMN "content";

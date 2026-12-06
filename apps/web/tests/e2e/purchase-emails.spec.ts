@@ -10,10 +10,12 @@ import { expect, test } from "./support/e2e-test";
 
 test("reviews an Email's Purchase link from the Purchase's Emails section", async ({
   page,
+  e2eRuntime,
 }) => {
   const seed = await seedVendorMailReviewPrerequisite(
     page,
     `Synthetic Outfitters ${Date.now()}`,
+    e2eRuntime.objectStorageUrl,
   );
   await gotoAuthenticatedPage(
     page,

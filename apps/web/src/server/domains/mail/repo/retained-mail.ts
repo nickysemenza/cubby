@@ -34,7 +34,6 @@ export const retainedMailRowProjection = {
   ledgerPartyId: orderMail.ledgerPartyId,
   vendorId: orderMail.vendorId,
   rawChecksum: orderMail.rawChecksum,
-  content: orderMail.content,
   contentObjectKey: orderMail.contentObjectKey,
   hasRetainedText: orderMail.hasRetainedText,
   hasRetainedBody: orderMail.hasRetainedBody,
@@ -98,14 +97,12 @@ const retainedMailCondition = (input: RetainedMailFilter) =>
 
 type OrderMailContentColumns = {
   contentObjectKey: string | null;
-  content: RetainedMailContent | null;
   headers: Record<string, string> | null;
 };
 
 /**
  * Load an `OrderMail`'s full `RetainedMailContent` from R2 (`contentObjectKey`),
- * falling back to inline PG `content` during the prod backfill window, or to an
- * empty shell with inline attribution `headers` after disposal.
+ * or return an empty shell with inline attribution `headers` after disposal.
  */
 export async function resolveOrderMailContent(
   row: OrderMailContentColumns,
@@ -113,9 +110,6 @@ export async function resolveOrderMailContent(
 ): Promise<RetainedMailContent> {
   if (row.contentObjectKey !== null) {
     return getOrderMailContent(storage, row.contentObjectKey);
-  }
-  if (row.content !== null) {
-    return row.content;
   }
   return row.headers
     ? { ...EMPTY_RETAINED_MAIL_CONTENT, headers: row.headers }
@@ -127,7 +121,7 @@ const HYDRATION_CONCURRENCY = 8;
 export async function hydrateRetainedMailRow<T extends OrderMailContentColumns>(
   row: T,
   storage: OrderMailContentStorage = productionOrderMailContentStorage,
-): Promise<Omit<T, "content"> & { content: RetainedMailContent }> {
+): Promise<T & { content: RetainedMailContent }> {
   const content = await resolveOrderMailContent(row, storage);
   return { ...row, content };
 }
@@ -137,7 +131,7 @@ export async function hydrateRetainedMailRows<
 >(
   rows: readonly T[],
   storage: OrderMailContentStorage = productionOrderMailContentStorage,
-): Promise<(Omit<T, "content"> & { content: RetainedMailContent })[]> {
+): Promise<(T & { content: RetainedMailContent })[]> {
   if (rows.length === 0) return [];
   const keys = [
     ...new Set(
@@ -162,11 +156,9 @@ export async function hydrateRetainedMailRows<
     const content =
       row.contentObjectKey !== null
         ? fetched.get(row.contentObjectKey)!
-        : row.content !== null
-          ? row.content
-          : row.headers
-            ? { ...EMPTY_RETAINED_MAIL_CONTENT, headers: row.headers }
-            : EMPTY_RETAINED_MAIL_CONTENT;
+        : row.headers
+          ? { ...EMPTY_RETAINED_MAIL_CONTENT, headers: row.headers }
+          : EMPTY_RETAINED_MAIL_CONTENT;
     return { ...row, content };
   });
 }

@@ -1073,7 +1073,6 @@ describe("caller-driven purchase import", () => {
     expect(cleared).toMatchObject({
       id: newsletter.id,
       rawChecksum: newsletter.rawChecksum,
-      content: null,
       contentObjectKey: null,
       hasRetainedText: false,
       hasRetainedBody: false,

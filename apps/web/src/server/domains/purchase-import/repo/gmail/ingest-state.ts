@@ -91,7 +91,6 @@ export async function prepareRestoredOrderMailBody(
       id: orderMail.id,
       rawChecksum: orderMail.rawChecksum,
       contentObjectKey: orderMail.contentObjectKey,
-      content: orderMail.content,
       headers: orderMail.headers,
       hasRetainedBody: orderMail.hasRetainedBody,
     })
@@ -169,7 +168,6 @@ export async function restoreMissingOrderMailBody(
     const [restored] = await tx
       .update(orderMail)
       .set({
-        content: null,
         contentObjectKey: input.staged.key,
         hasRetainedText: input.staged.hasRetainedText,
         hasRetainedBody: input.staged.hasRetainedBody,

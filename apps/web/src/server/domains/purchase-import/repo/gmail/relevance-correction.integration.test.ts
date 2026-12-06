@@ -595,7 +595,6 @@ describe("member-only exact original relevance correction", () => {
       expect(after.originals).toHaveLength(1);
       expect(after.originals[0]).toMatchObject({
         rawChecksum: f.input.reviewedChecksum,
-        content: null,
         hasRetainedText: true,
         hasRetainedBody: true,
       });
@@ -715,11 +714,6 @@ describe("member-only exact original relevance correction", () => {
           .values({
             ledgerPartyId: f.party.id,
             rawChecksum: f.email.checksum,
-            content: {
-              snippet: null,
-              bodyText: "Synthetic frozen accepted evidence",
-              bodyHtml: null,
-            },
             hasRetainedText: true,
             hasRetainedBody: true,
           })
@@ -789,7 +783,6 @@ describe("member-only exact original relevance correction", () => {
       .values({
         ledgerPartyId: f.party.id,
         rawChecksum: f.email.checksum,
-        content: { snippet: null, bodyText: null, bodyHtml: null },
       })
       .returning();
     if (!shell) throw new Error("Synthetic correction shell missing");

@@ -545,12 +545,6 @@ describe("settlement from retained order evidence", () => {
       .values({
         ledgerPartyId: setup.party.id,
         rawChecksum: checksum,
-        content: {
-          snippet: null,
-          bodyText: "Synthetic orders",
-          bodyHtml: null,
-          headers: {},
-        },
         hasRetainedText: true,
         hasRetainedBody: true,
       })
@@ -673,12 +667,6 @@ describe("settlement from retained order evidence", () => {
       .values({
         ledgerPartyId: setup.party.id,
         rawChecksum: checksum,
-        content: {
-          snippet: null,
-          bodyText: "Synthetic orders",
-          bodyHtml: null,
-          headers: {},
-        },
         hasRetainedText: true,
         hasRetainedBody: true,
       })
