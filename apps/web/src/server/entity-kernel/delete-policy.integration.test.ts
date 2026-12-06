@@ -88,7 +88,10 @@ import {
   entityExternalId,
   email as emailTable,
   emailFinancialAssociation,
+  entityHiddenImage,
+  entityImagePreference,
   entityLink,
+  imageSubject,
   run as runTable,
   importPreparedOrder,
   importSourceClaim,
@@ -1344,6 +1347,24 @@ async function seedImageProcessingRows(db: Database, ids: StagingIds) {
     sourceContentHash: "delete-policy-hash",
     processorRevision: 1,
   }).catch(() => undefined);
+  if (ids.productId) {
+    await insertAndReturn(db, entityImagePreference, {
+      entityId: ids.productId,
+      entityKind: "product",
+      coverMode: "pinned",
+      coverImageId: ids.imageId,
+    }).catch(() => undefined);
+    await insertAndReturn(db, entityHiddenImage, {
+      entityId: ids.productId,
+      entityKind: "product",
+      imageId: ids.imageId,
+    }).catch(() => undefined);
+    await insertAndReturn(db, imageSubject, {
+      imageId: ids.imageId,
+      subjectEntityId: ids.productId,
+      subjectEntityKind: "product",
+    }).catch(() => undefined);
+  }
 }
 
 /**

@@ -51,11 +51,6 @@ export type ImageIngressRoute = {
 };
 
 import type { BorrowedImageDisplaySourceClass } from "./image-summary";
-export {
-  imageDisplaySourceClassValues,
-  type BorrowedImageDisplaySourceClass,
-  type ImageDisplaySourceClass,
-} from "./image-summary";
 
 export type ImageDisplayBinding = {
   readonly ruleId: string;

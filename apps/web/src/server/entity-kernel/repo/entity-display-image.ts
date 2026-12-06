@@ -439,8 +439,8 @@ const directStorageBranch = (
                NULL::text AS "viaKind",
                NULL::uuid AS "viaId",
                ARRAY[]::uuid[] AS "hopIds",
-               ${imageDisplaySourceClass.enum.own}::text AS "sourceClass",
-               ${imageDisplaySourceClass.enum.own}::text AS "ruleId",
+               ${sqlEnumConstant(imageDisplaySourceClass, "own")}::text AS "sourceClass",
+               ${sqlEnumConstant(imageDisplaySourceClass, "own")}::text AS "ruleId",
                true AS "galleryEligible",
                ${meta.observedAt} AS "observedAt",
                ${meta.caption} AS caption
@@ -460,13 +460,13 @@ const shipmentParcelItemsBranch = (root: BranchRoot = requestedRoot): SQL => {
                ${displayGroupColumns([{ createdAt: sql`si."createdAt"`, id: sql`p.id` }])},
                0::integer AS "subjectMatchRank",
                ea."sortOrder" AS "sortOrder", ea."createdAt" AS "createdAt", i.id AS "imageId",
-               ${entitySchema.enum.product}::text AS "ownerKind",
+               ${sqlEnumConstant(entitySchema, "product")}::text AS "ownerKind",
                p.id AS "ownerId",
                ${meta.ownerLabel} AS "ownerLabel",
                NULL::text AS "viaKind",
                NULL::uuid AS "viaId",
                ARRAY[p.id]::uuid[] AS "hopIds",
-               ${imageDisplaySourceClass.enum["catalog-reference"]}::text AS "sourceClass",
+               ${sqlEnumConstant(imageDisplaySourceClass, "catalog-reference")}::text AS "sourceClass",
                'shipment.items'::text AS "ruleId",
                false AS "galleryEligible",
                ${meta.observedAt} AS "observedAt",
@@ -476,7 +476,7 @@ const shipmentParcelItemsBranch = (root: BranchRoot = requestedRoot): SQL => {
         JOIN "Product" p ON p.id = si."productId" AND ${notDeleted("p")}
         JOIN "EntityAttachment" ea
           ON ea."entityId" = p.id
-         AND ea."entityKind" = ${entitySchema.enum.product}
+         AND ea."entityKind" = ${sqlEnumConstant(entitySchema, "product")}
          AND ${notDeleted("ea")}
          AND ${displayAttachmentCondition("product", "ea")}
         JOIN "Image" i ON i.id = ea."imageId" AND ${notDeleted("i")}
@@ -855,9 +855,9 @@ export const entityDisplayImagePresenceSql = (entity: Entity, id: SQL): SQL => {
   if (entity === "image")
     branches.push(sql`
     SELECT i.key, i.shortcode, 0 AS priority, ${displayGroupColumns([])}, 0::integer AS "subjectMatchRank", 0 AS "sortOrder", i."createdAt", i.id AS "imageId",
-           ${entitySchema.enum.image}::text AS "ownerKind", i.id AS "ownerId", i.filename::text AS "ownerLabel",
+           ${sqlEnumConstant(entitySchema, "image")}::text AS "ownerKind", i.id AS "ownerId", i.filename::text AS "ownerLabel",
            NULL::text AS "viaKind", NULL::uuid AS "viaId", ARRAY[]::uuid[] AS "hopIds",
-           ${imageDisplaySourceClass.enum.own}::text AS "sourceClass", ${imageDisplaySourceClass.enum.own}::text AS "ruleId", true AS "galleryEligible",
+           ${sqlEnumConstant(imageDisplaySourceClass, "own")}::text AS "sourceClass", ${sqlEnumConstant(imageDisplaySourceClass, "own")}::text AS "ruleId", true AS "galleryEligible",
            i."capturedAt"::text AS "observedAt", NULL::text AS caption
     FROM "Image" i WHERE i.id = refs."entityId" AND ${notDeleted("i")}
       AND ${displayableImageSql("i")}`);
@@ -872,7 +872,7 @@ export const entityDisplayImagePresenceSql = (entity: Entity, id: SQL): SQL => {
     JOIN LATERAL (
       ${sql.join(branches, sql` UNION ALL `)}
     ) candidates ON true
-    WHERE COALESCE(pref."coverMode", ${entityImageCoverMode.enum.auto}) <> ${entityImageCoverMode.enum.none}
+    WHERE COALESCE(pref."coverMode", ${sqlEnumConstant(entityImageCoverMode, "auto")}) <> ${sqlEnumConstant(entityImageCoverMode, "none")}
       AND NOT EXISTS (
         SELECT 1 FROM "EntityHiddenImage" hidden
         WHERE hidden."entityId" = refs."entityId"
@@ -1143,9 +1143,9 @@ async function resolveRankedDisplayMedia(
         SELECT i.key, i.shortcode, 0 AS priority, ${displayGroupColumns([])},
                0::integer AS "subjectMatchRank",
                0 AS "sortOrder", i."createdAt", i.id AS "imageId",
-               ${entitySchema.enum.image}::text AS "ownerKind", i.id AS "ownerId", i.filename::text AS "ownerLabel",
+               ${sqlEnumConstant(entitySchema, "image")}::text AS "ownerKind", i.id AS "ownerId", i.filename::text AS "ownerLabel",
                NULL::text AS "viaKind", NULL::uuid AS "viaId", ARRAY[]::uuid[] AS "hopIds",
-               ${imageDisplaySourceClass.enum.own}::text AS "sourceClass", ${imageDisplaySourceClass.enum.own}::text AS "ruleId", true AS "galleryEligible",
+               ${sqlEnumConstant(imageDisplaySourceClass, "own")}::text AS "sourceClass", ${sqlEnumConstant(imageDisplaySourceClass, "own")}::text AS "ruleId", true AS "galleryEligible",
                i."capturedAt"::text AS "observedAt", NULL::text AS caption
         FROM "Image" i
         WHERE refs."entityKind" = ${imageEntity} AND i.id = refs."entityId"
@@ -1157,7 +1157,7 @@ async function resolveRankedDisplayMedia(
                  raw_candidates."subjectMatchRank",
                  raw_candidates."sortOrder", raw_candidates."createdAt"
   `;
-  const isPinnedExpr = sql`(COALESCE(pref."coverMode", ${entityImageCoverMode.enum.auto}) = ${entityImageCoverMode.enum.pinned} AND pref."coverImageId" = candidates."imageId" AND hidden."imageId" IS NULL)`;
+  const isPinnedExpr = sql`(COALESCE(pref."coverMode", ${sqlEnumConstant(entityImageCoverMode, "auto")}) = ${sqlEnumConstant(entityImageCoverMode, "pinned")} AND pref."coverImageId" = candidates."imageId" AND hidden."imageId" IS NULL)`;
   const order = sql`CASE WHEN ${isPinnedExpr} THEN 0 ELSE 1 END,
                     CASE WHEN candidates."galleryEligible" THEN 0 ELSE 1 END,
                     candidates.priority, ${displayGroupOrder("candidates")},
@@ -1207,7 +1207,7 @@ async function resolveRankedDisplayMedia(
       ? sql`COALESCE((
         SELECT json_build_object(
           ${"image"}::text,
-          CASE WHEN COALESCE(pref."coverMode", ${entityImageCoverMode.enum.auto}) = ${entityImageCoverMode.enum.none} THEN NULL ELSE ${imageJson} END,
+          CASE WHEN COALESCE(pref."coverMode", ${sqlEnumConstant(entityImageCoverMode, "auto")}) = ${sqlEnumConstant(entityImageCoverMode, "none")} THEN NULL ELSE ${imageJson} END,
           ${"count"}::text,
           candidates.gallery_total
         )
@@ -1244,7 +1244,7 @@ async function resolveRankedDisplayMedia(
     ${expenseProjectRelation}
     ${sharedProjectMedia.ctes}
     SELECT refs."entityKind", refs."entityId"::text AS "entityId", refs."refKey",
-           COALESCE(pref."coverMode", ${entityImageCoverMode.enum.auto})::text AS "coverMode",
+           COALESCE(pref."coverMode", ${sqlEnumConstant(entityImageCoverMode, "auto")})::text AS "coverMode",
     ${selectedMedia} ${
       includeAttachments
         ? sql`, (

@@ -28,7 +28,7 @@ import {
 
 const ctx = withTestDb();
 describe("retained classification evidence", () => {
-  it("schedules subject lift for item and label images and reuses shared jobs", async () => {
+  it("schedules automatic subject lift for item images, skips label-only images, and admits shared originals once used as an item", async () => {
     const product = await insertWithShortcode(ctx.db, "product", {
       name: "Synthetic item",
       brandId: await findOrCreateVendor(ctx.db, "Example"),
@@ -62,20 +62,24 @@ describe("retained classification evidence", () => {
       automatic: true,
     });
     expect(itemJobs.jobIds).toHaveLength(1);
-    expect(labelJobs.jobIds).toHaveLength(2);
-    for (const source of [item, label]) {
-      const jobs = await getDb(ctx.db)
-        .select({ kind: imageProcessingJob.kind })
-        .from(imageProcessingJob)
-        .where(
-          eq(imageProcessingJob.imageId, parseEntityId("image", source.id)),
-        );
-      expect(jobs.map((row) => row.kind).sort()).toEqual([
-        "describe_image",
-        "identify_image",
-        "subject_lift",
-      ]);
-    }
+    expect(labelJobs.jobIds).toHaveLength(1);
+    const itemQueued = await getDb(ctx.db)
+      .select({ kind: imageProcessingJob.kind })
+      .from(imageProcessingJob)
+      .where(eq(imageProcessingJob.imageId, parseEntityId("image", item.id)));
+    expect(itemQueued.map((row) => row.kind).sort()).toEqual([
+      "describe_image",
+      "identify_image",
+      "subject_lift",
+    ]);
+    const labelQueued = await getDb(ctx.db)
+      .select({ kind: imageProcessingJob.kind })
+      .from(imageProcessingJob)
+      .where(eq(imageProcessingJob.imageId, parseEntityId("image", label.id)));
+    expect(labelQueued.map((row) => row.kind).sort()).toEqual([
+      "describe_image",
+      "identify_image",
+    ]);
     // Purpose belongs to the attachment. A second Product may legitimately
     // use the same original as an item; that use still permits a rendition.
     const secondProduct = await insertWithShortcode(ctx.db, "product", {
@@ -93,7 +97,13 @@ describe("retained classification evidence", () => {
       automatic: true,
     });
     expect(sharedJobs.jobIds).toHaveLength(1);
-    expect(labelJobs.jobIds).toContain(sharedJobs.jobIds[0]);
+    expect(labelJobs.jobIds).not.toContain(sharedJobs.jobIds[0]);
+    const repeatedSharedJobs = await persistImageProcessingSubmission(ctx.db, {
+      id: label.shortcode,
+      kinds: ["subject_lift"],
+      automatic: true,
+    });
+    expect(repeatedSharedJobs.jobIds).toEqual(sharedJobs.jobIds);
   });
 
   it("uses original descriptions and confirmed label corrections, refreshes taxonomy evidence, and never schedules vision on read", async () => {

@@ -1183,7 +1183,6 @@ describe("durable image representations", () => {
         outcome: {
           kind: "subject_lift",
           status: "completed",
-          key: lease!.derivativeKey!,
           contentType: "image/png",
           sha256: "e".repeat(64),
           width: 200,

@@ -44,7 +44,7 @@ const PROCESSORS = {
  * images attached to a catalog item entity (Product item, Ingredient, Device, Cookbook).
  * Unattached images, product labels, documents, and outdoor/scene entities skip auto-lift.
  */
-export async function isImageEligibleForAutomaticSubjectLift(
+async function isImageEligibleForAutomaticSubjectLift(
   db: Database | DrizzleTransaction,
   imageId: ImageId,
 ): Promise<boolean> {

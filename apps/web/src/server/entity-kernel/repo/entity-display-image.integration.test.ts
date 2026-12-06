@@ -2116,21 +2116,24 @@ describe("entity display image resolver", () => {
       ).toEqual({ image: null, count: 0, coverMode: "auto" });
 
       // Plant prefers household plantings.entries photos over catalog products.
+      const cropAId = parseEntityId(
+        "plant",
+        (await resolveLiveShortcode(ctx.db, cropA.id, "plant"))!,
+      );
       const catalogSeed = await createProductIdentityFixture(
         ctx.db,
-        makeProductInput({ name: "Synthetic catalog seed", plantId: cropA.id }),
+        makeProductInput({ name: "Synthetic catalog seed" }),
         ctx.actor,
       );
+      await setFieldsFixture(ctx.db, "product", catalogSeed.entityId, {
+        plantId: cropAId,
+      });
       const catalogPhoto = await makeImage();
       await insertEntityAttachments(ctx.db, {
         entityId: catalogSeed.entityId,
         imageId: catalogPhoto.id,
         sortOrder: 0,
       });
-      const cropAId = parseEntityId(
-        "plant",
-        (await resolveLiveShortcode(ctx.db, cropA.id, "plant"))!,
-      );
       const plantMedia = await resolveEntityDisplayMedia(ctx.db, [
         { entityKind: "plant", entityId: cropAId },
       ]);
@@ -2439,9 +2442,11 @@ describe("entity display image resolver", () => {
       });
 
       const explained = await explainImageChain(
-        createTestRequestContext(ctx.db, {
-          auth: { userId: ctx.actor.userId },
-        }),
+        entityKernelContextSchema.parse(
+          createTestRequestContext(ctx.db, {
+            auth: { userId: ctx.actor.userId },
+          }),
+        ),
         {
           entityKind: "sourceTransactionRecord",
           entityId: record.shortcode,

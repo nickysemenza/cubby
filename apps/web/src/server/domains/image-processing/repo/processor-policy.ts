@@ -119,7 +119,7 @@ export const compatibleSubjectLiftOutputs = [
 ];
 
 /** Catalog item entity kinds eligible for automatic subject lifting. */
-export const AUTOMATIC_SUBJECT_LIFT_ENTITIES: ReadonlySet<Entity> = new Set([
+const AUTOMATIC_SUBJECT_LIFT_ENTITIES: ReadonlySet<Entity> = new Set([
   "product",
   "ingredient",
   "device",
