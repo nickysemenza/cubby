@@ -785,7 +785,10 @@ export const executionMetrics = z.object({
     }),
   ),
   laneContention: z.array(
-    z.object({ lane: z.enum(["money", "catalog", "mail"]), count: z.number() }),
+    z.object({
+      lane: z.enum(["money", "catalog", "mail", "media"]),
+      count: z.number(),
+    }),
   ),
   asks: z.array(
     z.object({
