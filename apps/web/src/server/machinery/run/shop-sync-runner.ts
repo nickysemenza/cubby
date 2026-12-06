@@ -1069,24 +1069,100 @@ async function stageAndDrainFetchedPage(params: {
     nextToken,
   });
 
-  const payload: ShopPageCommitPayload = {
-    orders: rawOrders,
-    shipments: rawShipments,
-    windowFrom: activePage.from,
-    windowTo: activePage.to,
-    bounded,
-    writeReceipt: transition.writeReceipt,
-    windowOrderIds: transition.writeReceipt ? windowOrderIds : [],
-    counts,
-    completeRun: transition.completeRun,
-    nextFollowUp: transition.nextFollowUp,
-  };
+  const itemCommits: Array<{
+    orders: ShopRecord[];
+    shipments: ShopRecord[];
+    record: MappedShopOrder;
+  }> = [
+    ...rawOrders.map((raw, idx) => ({
+      orders: [raw],
+      shipments: [],
+      record: records[idx]!,
+    })),
+    ...rawShipments.map((raw, idx) => ({
+      orders: [],
+      shipments: [raw],
+      record: records[rawOrders.length + idx]!,
+    })),
+  ];
 
-  const staged = host.stageCommit({
-    kind: "shop_page",
-    payload,
-    cursorUpdate: { stepKey: STEP_KEY, cursor: transition.nextCursor },
-  });
+  // Stage at most one order or standalone shipment per fenced Postgres
+  // transaction so a 10-order page never hits the 20s connection/transaction
+  // ceiling or holds the household money write gate across an entire page.
+  const emptyCounts = shopWindowCountsSchema.parse({});
+  const stagedPayloads: Array<{
+    payload: ShopPageCommitPayload;
+    preMappedRecords: MappedShopOrder[];
+    cursorUpdate?: { stepKey: string; cursor: ShopSyncCursor };
+  }> =
+    itemCommits.length === 0
+      ? [
+          {
+            payload: {
+              orders: [],
+              shipments: [],
+              windowFrom: activePage.from,
+              windowTo: activePage.to,
+              bounded,
+              writeReceipt: transition.writeReceipt,
+              windowOrderIds: transition.writeReceipt ? windowOrderIds : [],
+              counts,
+              completeRun: transition.completeRun,
+              nextFollowUp: transition.nextFollowUp,
+            },
+            preMappedRecords: [],
+            cursorUpdate: { stepKey: STEP_KEY, cursor: transition.nextCursor },
+          },
+        ]
+      : itemCommits.map((item, idx) => {
+          const isLast = idx === itemCommits.length - 1;
+          return {
+            payload: {
+              orders: item.orders,
+              shipments: item.shipments,
+              windowFrom: activePage.from,
+              windowTo: activePage.to,
+              bounded,
+              writeReceipt: isLast ? transition.writeReceipt : false,
+              windowOrderIds:
+                isLast && transition.writeReceipt ? windowOrderIds : [],
+              counts: isLast ? counts : emptyCounts,
+              completeRun: isLast ? transition.completeRun : false,
+              nextFollowUp: isLast
+                ? transition.nextFollowUp
+                : { kind: "continue" },
+            },
+            preMappedRecords: [item.record],
+            ...(isLast
+              ? {
+                  cursorUpdate: {
+                    stepKey: STEP_KEY,
+                    cursor: transition.nextCursor,
+                  },
+                }
+              : {}),
+          };
+        });
+
+  let firstStaged: {
+    seq: number;
+    payload: ShopPageCommitPayload;
+    preMappedRecords: MappedShopOrder[];
+  } | null = null;
+  for (const entry of stagedPayloads) {
+    const staged = host.stageCommit({
+      kind: "shop_page",
+      payload: entry.payload,
+      ...(entry.cursorUpdate ? { cursorUpdate: entry.cursorUpdate } : {}),
+    });
+    if (!firstStaged) {
+      firstStaged = {
+        seq: staged.seq,
+        payload: entry.payload,
+        preMappedRecords: entry.preMappedRecords,
+      };
+    }
+  }
   host.clearFetchBuffer(FETCH_BUFFER_SEQ);
 
   return drainPendingCommit(
@@ -1096,16 +1172,19 @@ async function stageAndDrainFetchedPage(params: {
     account,
     gateKey,
     {
-      seq: staged.seq,
+      seq: firstStaged!.seq,
       kind: "shop_page",
-      payload,
+      payload: firstStaged!.payload,
       state: "pending",
       attempts: 0,
       appendedAtMs: Date.now(),
       committedAtMs: null,
       result: null,
     },
-    { hasMorePending: false, preMappedRecords: records },
+    {
+      hasMorePending: stagedPayloads.length > 1,
+      preMappedRecords: firstStaged!.preMappedRecords,
+    },
   );
 }
 

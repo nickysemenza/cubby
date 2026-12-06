@@ -429,4 +429,71 @@ describe("executeShopSyncTurn (Ship 2 RunDO runner)", () => {
     expect(t.withDatabase).toHaveBeenCalledTimes(1);
     expect(t.cancelPendingFetch).toHaveBeenCalledWith(RUN_ID);
   });
+
+  it("stages one fenced commit per order/shipment in a page so each transaction stays short", async () => {
+    registerShopSyncDomainPorts({
+      intakeShopOrder: async () => ({ purchaseId: null }),
+      attachShopOrderLineThumbnails: async () => {},
+    });
+
+    const t = createTestHost({
+      mode: "backfill",
+      from: "2026-09-01",
+      to: "2026-09-01",
+      account: {
+        searchOrders: async () => ({
+          ok: true,
+          data: {
+            orders: [
+              { id: "synthetic-order-1", source: "email", label: "Order 1" },
+              { id: "synthetic-order-2", source: "email", label: "Order 2" },
+            ],
+            shipments: [{ id: "synthetic-shipment-1", label: "USPS" }],
+            pagination: { has_next_page: false },
+          },
+        }),
+      },
+    });
+    t.withDatabase.mockImplementation(async () => {
+      const next = t.pending.find((p) => p.state === "pending");
+      if (next) t.host.markCommitLanded(next.seq, { outcome: "advanced" });
+      return { kind: "advanced" as const, thumbnailTasks: [] } as never;
+    });
+
+    const first = await executeShopSyncTurn(t.host);
+    expect(first).toEqual({
+      kind: "continue",
+      detail: "drain_next_pending_commit",
+    });
+    expect(t.pending).toHaveLength(3);
+    expect(t.pending.map((p) => p.state)).toEqual([
+      "committed",
+      "pending",
+      "pending",
+    ]);
+    expect(t.pending[0]?.payload).toMatchObject({
+      writeReceipt: false,
+      completeRun: false,
+    });
+    expect(t.pending[2]?.payload).toMatchObject({
+      writeReceipt: true,
+      completeRun: true,
+    });
+
+    const second = await executeShopSyncTurn(t.host);
+    expect(second).toEqual({
+      kind: "continue",
+      detail: "drain_next_pending_commit",
+    });
+    expect(t.searchOrders).toHaveBeenCalledTimes(1);
+
+    const third = await executeShopSyncTurn(t.host);
+    expect(third).toEqual({
+      kind: "terminal",
+      status: "completed",
+      neonTerminalConfirmed: true,
+    });
+    expect(t.searchOrders).toHaveBeenCalledTimes(1);
+    expect(t.withDatabase).toHaveBeenCalledTimes(3);
+  });
 });
