@@ -6639,4 +6639,258 @@ describe("evidence-facts kernel", () => {
       )?.merchant,
     ).toBe("SYNTHETIC GROCER");
   });
+
+  it("fair-shares Ask claims across features and partitions and prioritizes immediate over routine asks", async () => {
+    const { createFairShareState } = await import("./fair-share");
+    const bulkA = defineAsk({
+      feature: "synthetic.bulk-a",
+      producer: "model",
+      promptVersion: "1",
+      input: z.object({ id: z.string() }),
+      output: z.object({ ok: z.boolean() }),
+      produce: async () => ({ output: { ok: true } }),
+    });
+    const urgentB = defineAsk({
+      feature: "synthetic.urgent-b",
+      producer: "model",
+      promptVersion: "1",
+      schedulingWeight: 2,
+      input: z.object({ id: z.string() }),
+      output: z.object({ ok: z.boolean() }),
+      produce: async () => ({ output: { ok: true } }),
+    });
+    const partitionedImage = defineAsk({
+      feature: "synthetic.partitioned-image",
+      producer: "image",
+      gateLane: "catalog",
+      promptVersion: "1",
+      claimLimit: { partition: "image.ai", slots: 8 },
+      schedulingWeight: 3,
+      input: z.object({ id: z.string() }),
+      output: z.object({ ok: z.boolean() }),
+      produce: async () => ({ output: { ok: true } }),
+    });
+    const kinds = [partitionedImage, bulkA, urgentB];
+
+    // Queue 8 older routine bulk-a asks (attached to a scheduled background Run),
+    // 6 partitioned image asks, and 1 newer immediate urgent-b ask.
+    const routineRunId = await ensureRun(ctx.db, ctx.actor, {
+      purpose: "background",
+      trigger: "scheduled",
+      cause: "scheduled",
+    });
+    for (let i = 0; i < 8; i++) {
+      await queueAsk(
+        ctx.db,
+        bulkA,
+        { id: `bulk-routine-${i}` },
+        { runId: routineRunId },
+      );
+    }
+    await queueAsk(
+      ctx.db,
+      bulkA,
+      { id: "bulk-immediate-0" },
+      { record: { entity: "image", id: crypto.randomUUID() } },
+    );
+    for (let i = 0; i < 6; i++) {
+      await queueAsk(
+        ctx.db,
+        partitionedImage,
+        { id: `img-${i}` },
+        { record: { entity: "image", id: crypto.randomUUID() } },
+      );
+    }
+    await queueAsk(
+      ctx.db,
+      urgentB,
+      { id: "urgent-0" },
+      { record: { entity: "image", id: crypto.randomUUID() } },
+    );
+
+    const fairState = createFairShareState();
+    const first = await claimAsks(ctx.db, kinds, 4, { fairState });
+    expect(first).toHaveLength(4);
+    const firstFeatures = first.map((row) => row.feature);
+    // All three features make progress in a single 4-slot claim despite 6 partitioned image asks
+    // and 9 bulk-a asks.
+    expect(firstFeatures).toContain("synthetic.partitioned-image");
+    expect(firstFeatures).toContain("synthetic.urgent-b");
+    expect(firstFeatures).toContain("synthetic.bulk-a");
+
+    // Within bulk-a, the immediate ask jumped ahead of the 8 older routine asks.
+    const bulkClaim = first.find((row) => row.feature === "synthetic.bulk-a");
+    expect((bulkClaim?.input as { input?: { id?: string } })?.input?.id).toBe(
+      "bulk-immediate-0",
+    );
+  });
+
+  it("lets catalog-lane external and queued Asks settle while the money write gate is held", async () => {
+    const externalCatalogAsk = defineAsk({
+      feature: "synthetic.catalog-external",
+      producer: "image",
+      gateLane: "catalog",
+      promptVersion: "1",
+      input: z.object({ key: z.string() }),
+      output: z.object({ label: z.string() }),
+    });
+    const queuedCatalogAsk = defineAsk({
+      feature: "synthetic.catalog-queued",
+      producer: "image",
+      gateLane: "catalog",
+      promptVersion: "1",
+      input: z.object({ key: z.string() }),
+      output: z.object({ label: z.string() }),
+      produce: async () => ({ output: { label: "synthetic-ok" } }),
+    });
+    const kernel = createKernel([
+      defineModule({
+        name: "catalogGateIsolation",
+        asks: [externalCatalogAsk, queuedCatalogAsk],
+      }),
+    ]);
+
+    const extId = await queueAsk(
+      ctx.db,
+      externalCatalogAsk,
+      { key: "img-ext-1" },
+      { record: { entity: "image", id: crypto.randomUUID() } },
+    );
+    const extClaim = await claimExternalAsk(ctx.db, externalCatalogAsk, {
+      id: extId,
+      executor: "synthetic-cloud",
+      leaseMs: 60_000,
+    });
+    if (!extClaim) throw new Error("Expected external claim");
+    await queueAsk(
+      ctx.db,
+      queuedCatalogAsk,
+      { key: "img-q-1" },
+      { record: { entity: "image", id: crypto.randomUUID() } },
+    );
+
+    const held = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const moneyHolder = householdWrite(
+      ctx.db,
+      async (tx) => {
+        await repositoryQueries(tx).execute(sql`
+          SET LOCAL transaction_timeout = 0;
+          SET LOCAL transaction_timeout = '10s';
+          SET LOCAL idle_in_transaction_session_timeout = '10s'
+        `);
+        held.resolve();
+        await release.promise;
+      },
+      { mode: "background" },
+    );
+    await held.promise;
+    try {
+      const settled = await settleExternalAsk(
+        ctx.db,
+        kernel.registry,
+        externalCatalogAsk,
+        extClaim,
+        { output: { label: "synthetic-vision" } },
+        { validate: async () => true, evidence: async () => [] },
+      );
+      expect(settled).toEqual({
+        status: "settled",
+        output: { label: "synthetic-vision" },
+      });
+
+      // Queued catalog Ask also commits its Answer without contending on the money gate.
+      expect(await runQueuedAsks(ctx.db, kernel.registry, 4)).toBe(1);
+    } finally {
+      release.resolve();
+      await moneyHolder;
+    }
+  });
+
+  it("prevents an immediate scope backlog from starving queued Asks and routine scopes in runKernel", async () => {
+    const order: string[] = [];
+    const fastAsk = defineAsk({
+      feature: "synthetic.anti-starve-ask",
+      producer: "image",
+      gateLane: "catalog",
+      promptVersion: "1",
+      input: z.object({ id: z.string() }),
+      output: z.object({ ok: z.boolean() }),
+      produce: async (input) => {
+        order.push(`ask:${input.id}`);
+        return { output: { ok: true } };
+      },
+    });
+    const heavyScope = defineReconciler<string>({
+      scope: "fixture.heavy-immediate",
+      lane: "money",
+      version: 1,
+      reads: [],
+      writes: [],
+      async load(_reads, keys) {
+        return new Map(keys.map((key) => [key, key]));
+      },
+      reconcile(key, c) {
+        order.push(`heavy:${key}`);
+        return c.done();
+      },
+    });
+    const routineScope = defineReconciler<string>({
+      scope: "fixture.routine-sibling",
+      lane: "catalog",
+      version: 1,
+      reads: [],
+      writes: [],
+      async load(_reads, keys) {
+        return new Map(keys.map((key) => [key, key]));
+      },
+      reconcile(key, c) {
+        order.push(`routine:${key}`);
+        return c.done();
+      },
+    });
+    const kernel = createKernel([
+      defineModule({
+        name: "antiStarvationRunner",
+        reconcilers: [heavyScope, routineScope],
+        asks: [fastAsk],
+      }),
+    ]);
+
+    // Seed 5 batches (160) of immediate money scopes, 2 routine catalog scopes, and 1 queued Ask.
+    await markDirty(repositoryQueries(ctx.db), kernel.registry, {
+      keys: [],
+      discovers: Array.from({ length: 160 }, (_, i) => ({
+        kind: heavyScope.scope,
+        key: `h-${String(i).padStart(3, "0")}`,
+      })),
+      reason: "synthetic-backlog",
+      routine: false,
+    });
+    await markDirty(repositoryQueries(ctx.db), kernel.registry, {
+      keys: [],
+      discovers: [
+        { kind: routineScope.scope, key: "r-0" },
+        { kind: routineScope.scope, key: "r-1" },
+      ],
+      reason: "synthetic-routine",
+      routine: true,
+    });
+    await queueAsk(
+      ctx.db,
+      fastAsk,
+      { id: "first" },
+      { record: { entity: "image", id: crypto.randomUUID() }, routine: false },
+    );
+
+    const res = await kernel.run(ctx.db, { budgetMs: 15_000, routine: true });
+    expect(res.exhausted).toBe(false);
+    // The queued Ask ran before the first heavy scope batch.
+    expect(order[0]).toBe("ask:first");
+    // Routine scopes made progress BEFORE all 160 immediate scopes finished (weighted 4:1
+    // class share runs a routine batch no later than round 4).
+    const firstRoutineIdx = order.findIndex((e) => e.startsWith("routine:"));
+    expect(firstRoutineIdx).toBeGreaterThan(-1);
+    expect(firstRoutineIdx).toBeLessThan(160);
+  });
 });

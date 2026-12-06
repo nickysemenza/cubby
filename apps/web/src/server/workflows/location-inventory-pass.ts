@@ -10,6 +10,7 @@ const input = z.object({ locationId, runId: runEntityId.optional() });
 export const locationInventoryPass = definePass({
   name: "location.inventory",
   ephemeral: true,
+  gateLane: "catalog",
   async run(db, cursor, claim) {
     const task = input.parse(cursor);
     const vision = await import("~/server/ai/enrichment/location-vision");

@@ -128,16 +128,19 @@ import type {
 } from "./define";
 import { markDirty } from "./dirty";
 import { askEnvelope, inputHashOf, type AskEnvelope } from "./envelope";
+import type { FairShareState } from "./fair-share";
 import {
+  anyGateHeld,
   enterHouseholdGate,
   enterWriteTransaction,
   HouseholdWriteBusyError,
+  type GateLane,
   type WriteMode,
 } from "./gate";
 import { answerKey } from "./keys";
 import { rejectsContent, runProduce } from "./produce-ledger";
 import { KernelContractError } from "./reads";
-import type { KernelRegistry } from "./registry";
+import { askGateLane, type KernelRegistry } from "./registry";
 import {
   noCostAskRoute,
   ASK,
@@ -818,8 +821,10 @@ async function commitAnswer(
   lateHosted = false,
 ): Promise<{ output: Json } | null> {
   return repositoryTransactionDatabase(db, async (tx) => {
+    const q = repositoryQueries(tx);
+    const lane = askGateLane(registry, kind);
     try {
-      await enterHouseholdGate(tx, mode);
+      if (!anyGateHeld(q)) await enterHouseholdGate(tx, mode, undefined, lane);
       if (kind.canPublish && !(await kind.canPublish(tx, ask.id))) return null;
     } catch (error) {
       // Marked, not wrapped: every caller still observes the error it threw.
@@ -830,7 +835,6 @@ async function commitAnswer(
         gateRefusals.add(error);
       throw error;
     }
-    const q = repositoryQueries(tx);
     // Fence cancellation on every publication, and the live claim when supplied.
     const held = await q.execute<{ held: number }>(sql`
       SELECT 1 AS held FROM "Ask" WHERE id = ${ask.id}::uuid AND "cancelledAt" IS NULL
@@ -1030,8 +1034,17 @@ async function settleSent(
   const final = !stale && !hosted && rejectsContent(rejected);
   await repositoryTransactionDatabase(db, async (tx) => {
     const q = repositoryQueries(tx);
-    if (stale || final || (!unsent && !rejected))
-      await enterHouseholdGate(tx, hosted ? "background" : "member");
+    const registered = registry.asks.get(ask.feature);
+    const lane: GateLane = registered
+      ? askGateLane(registry, registered)
+      : "money";
+    if ((stale || final || (!unsent && !rejected)) && !anyGateHeld(q))
+      await enterHouseholdGate(
+        tx,
+        hosted ? "background" : "member",
+        undefined,
+        lane,
+      );
     if (unsent || rejected) {
       const requeued = await q.execute<{ id: string }>(sql`
         UPDATE "Ask" SET state = ${ASK.queued}, "sentAt" = NULL, "includedRoute" = ${retryRouteAfterRefusal}
@@ -1734,8 +1747,11 @@ export async function runQueuedAsks(
   db: Database,
   registry: KernelRegistry,
   limit: number,
+  fairState?: FairShareState,
 ): Promise<number> {
-  const claimed = await claimAsks(db, runnerAskKinds(registry), limit);
+  const claimed = await claimAsks(db, runnerAskKinds(registry), limit, {
+    fairState,
+  });
   if (!claimed.length) return 0;
   const entries: ClaimedEntry[] = [];
   const claimedProducers: (() => Promise<void>)[] = [];
@@ -1831,7 +1847,8 @@ export async function runQueuedAsks(
       }
       await askResponseClaims.release(ask.inputHash, cached.token);
       const moved = await repositoryTransactionDatabase(db, async (tx) => {
-        await enterHouseholdGate(tx);
+        const lane = askGateLane(registry, kind);
+        await enterHouseholdGate(tx, "member", undefined, lane);
         const q = repositoryQueries(tx);
         const retired = await q.execute<{ id: string }>(sql`
           UPDATE "Ask" SET "cancelledAt" = now(), "claimToken" = NULL, "claimDeadline" = NULL,
@@ -2297,42 +2314,60 @@ export async function expireAsks(
       );
     }
   }
-  const expired =
-    inspected.length || work?.expiredPinned
-      ? await repositoryTransactionDatabase(db, async (tx) => {
-          await enterHouseholdGate(tx, "background");
-          return settleUncertainSends(
-            tx,
-            registry,
-            sql`NOT (${terminalAskRecovery(sql`a`, recovery)}) AND (
-              (a.id = ANY(${uuidArrayParam(inspected.map(({ id }) => id))})
-                AND a.state = ${ASK.sent} AND a."claimDeadline" <= now())
-              OR (${expiredPinned})
-            )`,
-            LAPSED_SEND_ERROR,
-          );
-        }).catch(async (error: UnparsedError) => {
-          if (!isHouseholdGateRefusal(error)) throw error;
-          const hosted = inspected.filter((row) => row.hosted);
-          if (!hosted.length) return false;
-          await mapConcurrently(hosted, 4, async (row) => {
-            await deferAnswerRecovery(
-              db,
-              row,
-              error,
-              row.waitCause === kernelWaitCause.enum.in_flight
-                ? "cached"
-                : "unknown",
-              true,
-            ).catch((failure: UnparsedError) => {
-              log.error("Ask recovery could not record its retry", {
-                error: rawError(failure),
-              });
-            });
+  const inspectedByLane = new Map<GateLane, typeof inspected>();
+  for (const row of inspected) {
+    const kind = registry.asks.get(row.feature);
+    const lane: GateLane = kind ? askGateLane(registry, kind) : "money";
+    const group = inspectedByLane.get(lane) ?? [];
+    group.push(row);
+    inspectedByLane.set(lane, group);
+  }
+  if (work?.expiredPinned && !inspectedByLane.has("money")) {
+    inspectedByLane.set("money", []);
+  }
+  let expired = false;
+  for (const [lane, laneRows] of inspectedByLane) {
+    const includePinned = lane === "money" && Boolean(work?.expiredPinned);
+    if (!laneRows.length && !includePinned) continue;
+    const laneSettled = await repositoryTransactionDatabase(db, async (tx) => {
+      await enterHouseholdGate(tx, "background", undefined, lane);
+      return settleUncertainSends(
+        tx,
+        registry,
+        sql`NOT (${terminalAskRecovery(sql`a`, recovery)}) AND (
+          ${
+            laneRows.length
+              ? sql`(a.id = ANY(${uuidArrayParam(laneRows.map(({ id }) => id))})
+                  AND a.state = ${ASK.sent} AND a."claimDeadline" <= now())`
+              : sql`false`
+          }
+          ${includePinned ? sql`OR (${expiredPinned})` : sql``}
+        )`,
+        LAPSED_SEND_ERROR,
+      );
+    }).catch(async (error: UnparsedError) => {
+      if (!isHouseholdGateRefusal(error)) throw error;
+      const hosted = laneRows.filter((row) => row.hosted);
+      if (!hosted.length) return false;
+      await mapConcurrently(hosted, 4, async (row) => {
+        await deferAnswerRecovery(
+          db,
+          row,
+          error,
+          row.waitCause === kernelWaitCause.enum.in_flight
+            ? "cached"
+            : "unknown",
+          true,
+        ).catch((failure: UnparsedError) => {
+          log.error("Ask recovery could not record its retry", {
+            error: rawError(failure),
           });
-          return false;
-        })
-      : false;
+        });
+      });
+      return false;
+    });
+    expired ||= laneSettled;
+  }
   if (work?.retryCandidates)
     await publishUnknownAsks(
       db,
@@ -2577,10 +2612,13 @@ export async function settleExternalAsk<I, O>(
 > {
   return runInBatchGate(() =>
     repositoryTransactionDatabase(db, async (tx) => {
+      const q = repositoryQueries(tx);
+      const lane = askGateLane(registry, kind);
       // The gate precedes the Ask row: commitAnswer and batch filing take the
       // gate before they touch Ask rows.
-      await enterHouseholdGate(tx, "background");
-      const q = repositoryQueries(tx);
+      if (!anyGateHeld(q)) {
+        await enterHouseholdGate(tx, "background", undefined, lane);
+      }
       const result = await q.execute<{
         inputHash: string;
         input: unknown;

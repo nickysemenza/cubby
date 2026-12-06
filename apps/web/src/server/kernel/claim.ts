@@ -74,6 +74,12 @@ import {
 
 import { touchDrainWork, touchedDrainWork } from "./context";
 import type { AskKind, ClaimLimit, Reconciler } from "./define";
+import {
+  allocateFairSlots,
+  createFairShareState,
+  type FairShareBucket,
+  type FairShareState,
+} from "./fair-share";
 import type { KernelRegistry } from "./registry";
 import { ASK, UNREGISTERED_ASK_KIND } from "./vocab";
 import { wakeAfterCommit, wakeClaimRecovery } from "./wake";
@@ -492,7 +498,11 @@ export async function claimScopeBatch(
   kinds: readonly Reconciler[],
   limit: number,
   only?: readonly { kind: string; key: string }[],
-  options: { onLapse?: (kind: string) => void; revive?: boolean } = {},
+  options: {
+    onLapse?: (kind: string) => void;
+    revive?: boolean;
+    preferRoutine?: boolean;
+  } = {},
 ): Promise<ClaimedScope[]> {
   if (!kinds.length) return [];
   const token = crypto.randomUUID();
@@ -516,9 +526,12 @@ export async function claimScopeBatch(
     d."claimToken" IS NOT NULL
       AND coalesce(d."claimDeadline" <= now(), false) AS lapsed`;
   const release = sql`picked.lapsed AND NOT ${!!options.revive}`;
+  const classOrder = options.preferRoutine
+    ? sql`(true, 0), (false, 1)`
+    : sql`(false, 0), (true, 1)`;
   const result = await q.execute(sql`
     WITH kinds (kind, lane, position) AS (VALUES ${order}),
-    classes (routine) AS (VALUES (false), (true)),
+    classes (routine, class_pos) AS (VALUES ${classOrder}),
     chosen AS MATERIALIZED (
       SELECT kinds.kind, kinds.lane, classes.routine, head.retry FROM kinds CROSS JOIN classes
       CROSS JOIN LATERAL (
@@ -526,7 +539,7 @@ export async function claimScopeBatch(
         WHERE d.lane = kinds.lane AND d."scopeKind" = kinds.kind AND (d."admittedAt" IS NULL) = classes.routine
           AND ${claimableScope(sql`d`)} ${eligible} ${restrict(sql`d`)}
         ORDER BY d."availableAt", d.seq LIMIT 1
-      ) head ORDER BY classes.routine, kinds.position LIMIT 1
+      ) head ORDER BY classes.class_pos, kinds.position LIMIT 1
     ), picked_batch AS (
       SELECT ${pick} FROM "ScopeDirty" d
       WHERE d.lane = (SELECT lane FROM chosen) AND d."scopeKind" = (SELECT kind FROM chosen)
@@ -769,26 +782,62 @@ export type ClaimedAsk = {
   deadline: Date;
 };
 
-/** Claim queued asks whose producer this runtime can run. */
+const defaultAskFairState = createFairShareState(
+  Math.floor(Math.random() * 1024),
+);
+
+type FeatureQuota = { readonly feature: string; readonly quota: number };
+
+function capFeatureQuotas(
+  quotas: readonly FeatureQuota[],
+  available: number,
+): FeatureQuota[] {
+  const total = quotas.reduce((sum, entry) => sum + entry.quota, 0);
+  if (total <= available) return [...quotas];
+  // Preserve breadth across features when partition capacity is tighter than
+  // requested quotas: distribute 1 slot per feature in order until filled.
+  const counts = new Map<string, number>();
+  let remaining = available;
+  while (remaining > 0) {
+    let progressed = false;
+    for (const entry of quotas) {
+      if (remaining <= 0) break;
+      const used = counts.get(entry.feature) ?? 0;
+      if (used < entry.quota) {
+        counts.set(entry.feature, used + 1);
+        remaining -= 1;
+        progressed = true;
+      }
+    }
+    if (!progressed) break;
+  }
+  return quotas
+    .map((entry) => ({
+      feature: entry.feature,
+      quota: counts.get(entry.feature) ?? 0,
+    }))
+    .filter((entry) => entry.quota > 0);
+}
+
+/** Claim queued asks whose producer this runtime can run using fair-share WDRR across features and partitions. */
 export async function claimAsks(
   db: Database,
   kinds: readonly AskKind[],
   limit: number,
+  options: { fairState?: FairShareState } = {},
 ): Promise<ClaimedAsk[]> {
+  if (!kinds.length || limit <= 0) return [];
   const recovery = askRecoveryPolicies(kinds);
-  const groups = new Map<
-    string,
-    { features: string[]; limit: ClaimLimit | undefined }
-  >();
+  const partitionLimits = new Map<string, ClaimLimit | undefined>();
   for (const kind of kinds) {
     const key = kind.claimLimit?.partition ?? "";
-    const group = groups.get(key) ?? { features: [], limit: kind.claimLimit };
-    if (group.limit?.slots !== kind.claimLimit?.slots)
-      throw new Error("Claim partition has inconsistent slot counts");
-    group.features.push(kind.feature);
-    groups.set(key, group);
+    if (partitionLimits.has(key)) {
+      if (partitionLimits.get(key)?.slots !== kind.claimLimit?.slots)
+        throw new Error("Claim partition has inconsistent slot counts");
+    } else {
+      partitionLimits.set(key, kind.claimLimit);
+    }
   }
-  if (!groups.size) return [];
   const { rows } = await repositoryQueries(db).execute<{ feature: string }>(
     sql`SELECT DISTINCT feature FROM "Ask"
     WHERE ${runnerAsk(
@@ -799,38 +848,118 @@ export async function claimAsks(
       AND ${coalesceAskAvailability(sql`"Ask"`)} <= now() AND ${firstStartAllowed(askRoutineSql(sql`"Ask"`))}`,
   );
   const due = new Set(rows.map(({ feature }) => feature));
+  const dueKinds = kinds.filter((kind) => due.has(kind.feature));
+  if (!dueKinds.length) return [];
+
+  const fairState = options.fairState ?? defaultAskFairState;
+  const exhaustedFeatures = new Set<string>();
+  const fullPartitions = new Set<string>();
   const claimed: ClaimedAsk[] = [];
-  for (const group of groups.values()) {
-    if (claimed.length >= limit) break;
-    const features = group.features.filter((feature) => due.has(feature));
-    if (!features.length) continue;
-    const page = await claimAskGroup(
-      db,
-      features,
-      limit - claimed.length,
-      group.limit,
-      recovery,
-    );
-    if (page[0]) await wakeClaimRecovery(page[0].deadline, db);
-    for (const row of page) touchDrainWork("ask", "", row.id);
-    claimed.push(...page);
+
+  // Pass 0 allocates fair-share quotas across all due features; Pass 1 is a
+  // work-conserving refill when a feature had fewer rows than its quota or a
+  // partition reached its slot cap.
+  for (let pass = 0; pass < 2 && claimed.length < limit; pass++) {
+    const remaining = limit - claimed.length;
+    const buckets: FairShareBucket<AskKind>[] = dueKinds
+      .filter(
+        (kind) =>
+          !exhaustedFeatures.has(kind.feature) &&
+          !fullPartitions.has(kind.claimLimit?.partition ?? ""),
+      )
+      .map((kind) => ({
+        id: kind.feature,
+        item: kind,
+        weight: kind.schedulingWeight ?? 1,
+        maxSlots: kind.claimLimit?.slots,
+      }));
+    if (!buckets.length) break;
+
+    const allocations = allocateFairSlots(buckets, remaining, fairState);
+    if (!allocations.length) break;
+
+    const byPartition = new Map<
+      string,
+      {
+        limit: ClaimLimit | undefined;
+        quotas: FeatureQuota[];
+      }
+    >();
+    for (const allocation of allocations) {
+      const partitionKey = allocation.item.claimLimit?.partition ?? "";
+      const group = byPartition.get(partitionKey) ?? {
+        limit: allocation.item.claimLimit,
+        quotas: [],
+      };
+      group.quotas.push({
+        feature: allocation.item.feature,
+        quota: allocation.slots,
+      });
+      byPartition.set(partitionKey, group);
+    }
+
+    let claimedThisPass = 0;
+    for (const [partitionKey, group] of byPartition) {
+      if (claimed.length >= limit) break;
+      const { rows: page, partitionFull } = await claimAskGroup(
+        db,
+        group.quotas,
+        group.limit,
+        recovery,
+      );
+      if (partitionFull) {
+        fullPartitions.add(partitionKey);
+      }
+      if (page[0]) await wakeClaimRecovery(page[0].deadline, db);
+      const countByFeature = new Map<string, number>();
+      for (const row of page) {
+        touchDrainWork("ask", "", row.id);
+        countByFeature.set(
+          row.feature,
+          (countByFeature.get(row.feature) ?? 0) + 1,
+        );
+      }
+      for (const { feature, quota } of group.quotas) {
+        if ((countByFeature.get(feature) ?? 0) < quota) {
+          exhaustedFeatures.add(feature);
+        }
+      }
+      claimed.push(...page);
+      claimedThisPass += page.length;
+    }
+
+    if (claimedThisPass === 0 && !fullPartitions.size) break;
   }
+
   return claimed;
 }
 
 async function claimAskGroup(
   db: Database,
-  features: readonly string[],
-  count: number,
+  requestedQuotas: readonly FeatureQuota[],
   partition: ClaimLimit | undefined,
   recovery: AskRecoveryPolicies,
-): Promise<ClaimedAsk[]> {
-  return withPartition<ClaimedAsk[]>(
+): Promise<{ rows: ClaimedAsk[]; partitionFull: boolean }> {
+  const allFeatures = requestedQuotas.map((entry) => entry.feature);
+  let partitionFull = false;
+  const rows = await withPartition<ClaimedAsk[]>(
     db,
     partition,
     [],
     async (q, available) => {
-      const limit = Math.min(count, available);
+      const quotas = capFeatureQuotas(requestedQuotas, available);
+      if (!quotas.length) {
+        partitionFull = true;
+        return [];
+      }
+      const quotaValues = sql.join(
+        quotas.map(
+          (entry, position) =>
+            sql`(${entry.feature}::text, ${entry.quota}::int, ${position}::int)`,
+        ),
+        sql`, `,
+      );
+      const features = quotas.map((entry) => entry.feature);
       const result = await q.execute<{
         id: string;
         wakeVersion: number;
@@ -841,30 +970,43 @@ async function claimAskGroup(
         deadline: string;
         token: string;
       }>(sql`
-    WITH picked AS (
-      SELECT id FROM "Ask"
-      WHERE ${runnerAsk(sql`"Ask"`, features, recovery)} AND ${coalesceAskAvailability(sql`"Ask"`)} <= now() AND ${firstStartAllowed(askRoutineSql(sql`"Ask"`))}
-      ORDER BY "availableAt", "createdAt" LIMIT ${limit}
-      FOR UPDATE SKIP LOCKED
+    WITH quotas (feature, quota, pos) AS (VALUES ${quotaValues}),
+    picked AS (
+      SELECT p.id FROM quotas q
+      CROSS JOIN LATERAL (
+        SELECT a.id FROM "Ask" a
+        WHERE a.feature = q.feature
+          AND ${runnerAsk(sql`a`, features, recovery)}
+          AND ${coalesceAskAvailability(sql`a`)} <= now()
+          AND ${firstStartAllowed(askRoutineSql(sql`a`))}
+        ORDER BY (${askRoutineSql(sql`a`)}) ASC, a."availableAt" ASC, a."createdAt" ASC
+        LIMIT q.quota
+        FOR UPDATE SKIP LOCKED
+      ) p
     )
     UPDATE "Ask" a SET "waitCause" = CASE WHEN a."waitCause" NOT IN (${kernelWaitCause.enum.quiet_hours},${kernelWaitCause.enum.gate_contention}) THEN a."waitCause" END, "admittedAt" = CASE WHEN ${drainAdmitsOvernight()} THEN a."admittedAt"
       ELSE coalesce(a."admittedAt", now()) END, "claimToken" = gen_random_uuid(), "claimPartition" = ${partition?.partition ?? null},
       "claimDeadline" = now() + ${leaseInterval(CLAIM_LEASE_MS)}
     FROM picked WHERE a.id = picked.id
     RETURNING a.id, a."wakeVersion", a."inputHash", a.feature, a.input, a.attempts, a."claimToken" AS token, ${isoText(sql`a."claimDeadline"`)} AS deadline`);
+      if (partition && result.rows.length >= available) {
+        partitionFull = true;
+      }
       return result.rows.map((row) => ({
         ...row,
         deadline: new Date(row.deadline),
       }));
     },
     async (q) => {
+      partitionFull = true;
       return parkPartition(
         q,
-        sql`feature = ANY(${textArrayParam(features)})`,
+        sql`feature = ANY(${textArrayParam(allFeatures)})`,
         partition,
       );
     },
   );
+  return { rows, partitionFull };
 }
 
 /**

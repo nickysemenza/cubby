@@ -110,9 +110,26 @@ const MAIL_EVIDENCE_KINDS = new Set([
   "emailLinkEvent",
 ]);
 
+const CATALOG_EVIDENCE_KINDS = new Set([
+  "image.execution",
+  "image.observation",
+]);
+
 function appendGateLane(kinds: Iterable<string>): GateLane {
-  for (const kind of kinds) if (!MAIL_EVIDENCE_KINDS.has(kind)) return "money";
-  return "mail";
+  let sawMail = false;
+  let sawCatalog = false;
+  for (const kind of kinds) {
+    if (MAIL_EVIDENCE_KINDS.has(kind)) {
+      sawMail = true;
+    } else if (CATALOG_EVIDENCE_KINDS.has(kind)) {
+      sawCatalog = true;
+    } else {
+      return "money";
+    }
+  }
+  if (sawMail && !sawCatalog) return "mail";
+  if (sawCatalog && !sawMail) return "catalog";
+  return "money";
 }
 
 export async function append(

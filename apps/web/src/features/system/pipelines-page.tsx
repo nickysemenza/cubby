@@ -11,11 +11,13 @@ import { Picker } from "~/ui/combobox/picker";
 import { useDisplayNow } from "~/ui/hooks/use-display-now";
 import { Stack } from "~/ui/layout/stack";
 
+import { QueueSchedulerPage } from "./queue-scheduler-page";
 import { ScheduledJobsSection } from "./scheduled-jobs";
 import { HealthLine, StuckWork } from "./stuck-work";
 
 const PANES = [
   { value: "overview", label: "Overview" },
+  { value: "scheduler", label: "Scheduler" },
   { value: "background", label: "Background" },
   { value: "queue", label: "Queue" },
 ] as const satisfies readonly { value: PipelinesPane; label: string }[];
@@ -50,6 +52,10 @@ export function PipelinesPage({
   );
   if (pane === "queue")
     return <WorkQueuePage search={search} paneSwitcher={switcher} />;
+  if (pane === "scheduler")
+    return (
+      <QueueSchedulerPage paneSwitcher={switcher} renderedAt={renderedAt} />
+    );
   if (pane === "background")
     return <BackgroundWorkPage paneSwitcher={switcher} />;
   return <PipelinesOverview switcher={switcher} renderedAt={renderedAt} />;

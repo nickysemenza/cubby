@@ -163,6 +163,8 @@ export const uncertainMailAsk = defineAsk({
   input: askInput,
   output: retainedMailDecision,
   claimLimit: { partition: "uncertain-mail", slots: 4 },
+  gateLane: "mail",
+  schedulingWeight: 2,
   runOwner: "retained_mail",
   stopAfterAutomaticRetry: true,
   async admitRoute(db, { owner }, { runId, inputHash }) {

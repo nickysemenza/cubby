@@ -50,6 +50,11 @@ import {
   type DriftRuling,
   type ProofCorrection,
 } from "./drift-ruling";
+import {
+  allocateFairSlots,
+  createFairShareState,
+  type FairShareState,
+} from "./fair-share";
 import { householdWrite, type WriteMode } from "./gate";
 import {
   CUBBY_DRIFT_CHECK_INPUT,
@@ -73,30 +78,74 @@ import { scopeGapRecordsSql } from "./work";
 type Q = Pick<RepositoryQueryClient, "execute" | "insert" | "select">;
 
 const CUBBY_DRIFT_BATCH = 20;
+const defaultDriftFairState = createFairShareState(0);
 
 /**
  * Drain pending Cubby-checked rewrite approvals (`Drift` rows whose
  * `ScopeState."firstGap"` is `CUBBY_DRIFT_CHECK_INPUT`) directly from the
- * kernel runner without scheduling a separate Pass.
+ * kernel runner without scheduling a separate Pass, distributing batch slots
+ * fairly across due scope kinds.
  */
 export async function drainCubbyDriftChecks(
   db: Database,
   registry: KernelRegistry,
   limit = CUBBY_DRIFT_BATCH,
+  fairState: FairShareState = defaultDriftFairState,
 ): Promise<number> {
-  const pending = await repositoryQueries(db).execute<{
-    kind: string;
-    key: string;
-    proposalHash: string;
-  }>(sql`
-    SELECT p."scopeKind" AS kind, p."scopeKey" AS key, p."proposalHash"
+  const q = repositoryQueries(db);
+  const { rows: dueKinds } = await q.execute<{ kind: string }>(sql`
+    SELECT DISTINCT p."scopeKind" AS kind
     FROM "Drift" p
     JOIN "ScopeState" s USING ("scopeKind", "scopeKey")
     WHERE ${cubbyDriftCheckWhere(sql`s."firstGap"`)}
-    ORDER BY p."scopeKind", p."scopeKey"
-    LIMIT ${limit}`);
+    ORDER BY p."scopeKind"`);
+  if (!dueKinds.length) return 0;
+
+  let pendingRows: { kind: string; key: string; proposalHash: string }[];
+  if (dueKinds.length === 1) {
+    pendingRows = (
+      await q.execute<{ kind: string; key: string; proposalHash: string }>(sql`
+        SELECT p."scopeKind" AS kind, p."scopeKey" AS key, p."proposalHash"
+        FROM "Drift" p
+        JOIN "ScopeState" s USING ("scopeKind", "scopeKey")
+        WHERE p."scopeKind" = ${dueKinds[0]!.kind}
+          AND ${cubbyDriftCheckWhere(sql`s."firstGap"`)}
+        ORDER BY p."scopeKey"
+        LIMIT ${limit}`)
+    ).rows;
+  } else {
+    const allocations = allocateFairSlots(
+      dueKinds.map(({ kind }) => ({ id: kind, item: kind, weight: 1 })),
+      limit,
+      fairState,
+    );
+    if (!allocations.length) return 0;
+    const quotaValues = sql.join(
+      allocations.map(
+        (entry, position) =>
+          sql`(${entry.item}::text, ${entry.slots}::int, ${position}::int)`,
+      ),
+      sql`, `,
+    );
+    pendingRows = (
+      await q.execute<{ kind: string; key: string; proposalHash: string }>(sql`
+        WITH quotas (kind, quota, pos) AS (VALUES ${quotaValues})
+        SELECT picked.kind, picked.key, picked."proposalHash"
+        FROM quotas q
+        CROSS JOIN LATERAL (
+          SELECT p."scopeKind" AS kind, p."scopeKey" AS key, p."proposalHash"
+          FROM "Drift" p
+          JOIN "ScopeState" s USING ("scopeKind", "scopeKey")
+          WHERE p."scopeKind" = q.kind
+            AND ${cubbyDriftCheckWhere(sql`s."firstGap"`)}
+          ORDER BY p."scopeKey"
+          LIMIT q.quota
+        ) picked
+        ORDER BY q.pos, picked.key`)
+    ).rows;
+  }
   let processed = 0;
-  for (const row of pending.rows) {
+  for (const row of pendingRows) {
     if (kernelSliceExpired()) break;
     const outcome = await approveByCubby(
       db,
