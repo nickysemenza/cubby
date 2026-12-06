@@ -88,3 +88,7 @@ export const isR2ObjectCreateAction = (
   action === "PutObject" ||
   action === "CopyObject" ||
   action === "CompleteMultipartUpload";
+
+export const isR2ObjectDeleteAction = (
+  action: R2EventNotification["action"],
+): boolean => action === "DeleteObject" || action === "LifecycleDeletion";

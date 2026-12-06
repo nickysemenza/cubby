@@ -1,5 +1,6 @@
 import {
   isR2ObjectCreateAction,
+  isR2ObjectDeleteAction,
   type R2EventNotification,
 } from "@cubby/schemas/queue-messages";
 
@@ -8,6 +9,7 @@ import type { Database } from "~/server/db";
 import { getImageForR2EventByKey } from "~/server/domains/image/repo/image";
 import { publishImageMetadataExtraction } from "~/server/domains/image/repo/image-metadata-tasks";
 import { verifyImageRows } from "~/server/domains/image/service/image-verification.service";
+import { triggerDocumentSearchSync } from "~/server/generic/search/service/document-search.service";
 import type { BackgroundQueueBatch } from "~/server/workflows/background-queue-types";
 
 export interface R2EventMessageEntry {
@@ -25,12 +27,14 @@ export interface R2EventHandlerPorts {
   readonly getImageForR2EventByKey: typeof getImageForR2EventByKey;
   readonly verifyImageRows: typeof verifyImageRows;
   readonly publishImageMetadataExtraction: typeof publishImageMetadataExtraction;
+  readonly triggerDocumentSearchSync?: typeof triggerDocumentSearchSync;
 }
 
 const productionPorts: R2EventHandlerPorts = {
   getImageForR2EventByKey,
   verifyImageRows,
   publishImageMetadataExtraction,
+  triggerDocumentSearchSync,
 };
 
 /**
@@ -47,10 +51,13 @@ function pendingRetryDelaySeconds(attempts: number | undefined): number | null {
   return PENDING_RETRY_BASE_DELAY_SECONDS * 2 ** (delivered - 1);
 }
 
+function isDocumentKey(key: string, keyPrefix: string): boolean {
+  return key.startsWith(`${keyPrefix}/documents/`);
+}
+
 function isTrackedMediaKey(key: string, keyPrefix: string): boolean {
   return (
-    key.startsWith(`${keyPrefix}/images/`) ||
-    key.startsWith(`${keyPrefix}/documents/`)
+    key.startsWith(`${keyPrefix}/images/`) || isDocumentKey(key, keyPrefix)
   );
 }
 
@@ -62,7 +69,9 @@ function isTrackedMediaKey(key: string, keyPrefix: string): boolean {
  * still-PENDING row is redelivered with bounded backoff (up to
  * `PENDING_RETRY_ATTEMPTS`) before it is acked. For already-UPLOADED rows whose
  * bytes are still unverified (or previously marked missing), this verifies
- * integrity and schedules EXIF metadata extraction idempotently.
+ * integrity and schedules EXIF metadata extraction idempotently. Document
+ * creates and deletes under `{keyPrefix}/documents/` also coalesce into one
+ * best-effort Cloudflare AI Search sync trigger per batch.
  */
 export async function handleR2EventNotifications(
   db: Database,
@@ -71,9 +80,21 @@ export async function handleR2EventNotifications(
   ports: R2EventHandlerPorts = productionPorts,
 ): Promise<boolean> {
   let wroteDatabase = false;
+  let shouldSyncDocuments = false;
   for (const { event, message } of entries) {
+    if (event.bucket !== options.bucketName) {
+      message.ack();
+      continue;
+    }
+
+    const docKey = isDocumentKey(event.object.key, options.keyPrefix);
+    if (isR2ObjectDeleteAction(event.action)) {
+      if (docKey) shouldSyncDocuments = true;
+      message.ack();
+      continue;
+    }
+
     if (
-      event.bucket !== options.bucketName ||
       !isR2ObjectCreateAction(event.action) ||
       !isTrackedMediaKey(event.object.key, options.keyPrefix)
     ) {
@@ -89,11 +110,12 @@ export async function handleR2EventNotifications(
         else message.retry({ delaySeconds });
         continue;
       }
-      if (
-        !row ||
-        row.status !== "UPLOADED" ||
-        (row.verifiedAt !== null && row.storageStatus !== "missing")
-      ) {
+      if (!row || row.status !== "UPLOADED") {
+        message.ack();
+        continue;
+      }
+      if (docKey) shouldSyncDocuments = true;
+      if (row.verifiedAt !== null && row.storageStatus !== "missing") {
         message.ack();
         continue;
       }
@@ -111,6 +133,10 @@ export async function handleR2EventNotifications(
       options.captureException(error);
       message.retry();
     }
+  }
+
+  if (shouldSyncDocuments && ports.triggerDocumentSearchSync) {
+    await ports.triggerDocumentSearchSync("r2.documents");
   }
   return wroteDatabase;
 }
