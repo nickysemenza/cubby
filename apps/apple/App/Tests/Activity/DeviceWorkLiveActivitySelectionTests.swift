@@ -149,8 +149,9 @@ struct DeviceWorkLiveActivitySelectionTests {
                     imageURL: "https://media.example.invalid/item-\(index).jpg",
                     hasEmail: true, hasShop: false, hasCharge: true, delivered: false)
             }
+            let firstKey = try #require(items[0].thumbnailKey)
             let thumbStore = HouseholdPulseThumbnailStore.inMemory([
-                "SHIP-0001": Data([9, 9]), "STALE": Data([1]),
+                firstKey: Data([9, 9]), "STALE": Data([1]),
             ])
             let fetched = Mutex<[String]>([])
             let synced = await HouseholdPulseCoordinator.syncThumbnails(for: items, store: thumbStore) {
@@ -159,7 +160,8 @@ struct DeviceWorkLiveActivitySelectionTests {
                 return Data([7, 8])
             }
             #expect(synced.changed)
-            #expect(synced.keys == ["SHIP-0001", "SHIP-0002", "SHIP-0003"])
+            #expect(Set(synced.keys.keys) == ["SHIP-0001", "SHIP-0002", "SHIP-0003"])
+            #expect(synced.keys["SHIP-0001"] == firstKey)
             #expect(fetched.withLock { $0 } == ["item-2.jpg", "item-3.jpg"])
             #expect(thumbStore.load()["STALE"] == nil)
 
@@ -171,6 +173,32 @@ struct DeviceWorkLiveActivitySelectionTests {
             #expect(state.overflowCount == 2)
             let encoded = try JSONEncoder().encode(state)
             #expect(encoded.count < 2_048)
+
+            // Replacing a cover URL or removing a cover must invalidate cached bytes and change
+            // ActivityKit redraw identity (`thumbnailKey`) rather than reusing bytes by shortcode.
+            var updatedItems = items
+            updatedItems[0].imageURL = "https://media.example.invalid/item-1-v2.jpg"
+            updatedItems[1].imageURL = nil
+            let refetched = Mutex<[String]>([])
+            let resynced = await HouseholdPulseCoordinator.syncThumbnails(
+                for: updatedItems, store: thumbStore
+            ) { url in
+                refetched.withLock { $0.append(url.lastPathComponent) }
+                return Data([4, 5])
+            }
+            #expect(resynced.changed)
+            #expect(refetched.withLock { $0 } == ["item-1-v2.jpg"])
+            #expect(resynced.keys["SHIP-0001"] != firstKey)
+            #expect(resynced.keys["SHIP-0002"] == nil)
+            #expect(resynced.keys["SHIP-0003"] == synced.keys["SHIP-0003"])
+            #expect(thumbStore.load()[firstKey] == nil)
+            let updatedState = DeliveryActivityAttributes.ContentState(
+                DeliveryActivityPlan.Summary(items: updatedItems, totalCount: 5, allDelivered: false),
+                thumbnailKeys: resynced.keys, now: .now)
+            #expect(updatedState != state)
+            #expect(updatedState.items[0].thumbnailKey != state.items[0].thumbnailKey)
+            #expect(updatedState.items[1].thumbnailKey == nil)
+            #expect(updatedState.items[1].hasThumbnail == false)
 
             let seenMainThread = Mutex(false)
             let quotaError = await HouseholdPulseCoordinator.startActivity(

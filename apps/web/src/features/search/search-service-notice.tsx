@@ -1,0 +1,56 @@
+import { ErrorDisplay } from "~/ui/feedback/error-display";
+import { Disclosure } from "~/ui/layout/disclosure";
+import { Row } from "~/ui/layout/row";
+import { Description } from "~/ui/text/description";
+
+export function SearchServiceNotice({
+  visible,
+  title,
+  error,
+  status,
+  reason,
+  detail,
+  onRetry,
+}: {
+  visible: boolean;
+  title: string;
+  error: unknown;
+  status?: "ready" | "unavailable";
+  reason?: string;
+  detail?: string;
+  onRetry: () => void;
+}) {
+  if (!visible) return null;
+  if (error) {
+    return <ErrorDisplay error={error} title={title} onRetry={onRetry} />;
+  }
+  if (status === "unavailable") {
+    return (
+      <div className="rounded-sm border border-border/80 bg-muted/20 px-3 py-2">
+        <Row align="center" justify="between" gap="sm">
+          <Description size="xs">
+            {title} is temporarily unavailable
+            {reason ? ` (${reason})` : ""}.
+          </Description>
+          <button
+            type="button"
+            onClick={onRetry}
+            className="shrink-0 text-xs font-medium text-primary hover:underline"
+          >
+            Retry
+          </button>
+        </Row>
+        {detail ? (
+          <Disclosure
+            trace
+            summary="Technical details"
+            className="text-xs text-muted-foreground"
+          >
+            <pre className="break-words whitespace-pre-wrap">{detail}</pre>
+          </Disclosure>
+        ) : null}
+      </div>
+    );
+  }
+  return null;
+}

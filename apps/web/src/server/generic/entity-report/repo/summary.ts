@@ -158,6 +158,55 @@ export async function readProductSummaryRow(
   return productSummaryRowSchema.parse(result.data[0]);
 }
 
+export function buildProductStockSummaryBlocks({
+  code,
+  onHandUnits,
+  primaryPlacement,
+  locations,
+}: {
+  code: string;
+  onHandUnits: number | null;
+  primaryPlacement: z.infer<typeof productPrimaryPlacement> | null;
+  locations: ConnectedRecordsOutput;
+}): ReportBlock[] {
+  // Do not repeat the standalone primary placement note when the connected
+  // Stocked locations block already displays that exact single location.
+  const primaryShownAsSingleLocation =
+    primaryPlacement !== null &&
+    locations.totalCount === 1 &&
+    locations.items.some(
+      (item) =>
+        item.target.entityKind === "location" &&
+        (item.target.entityId === primaryPlacement.locationId ||
+          item.target.label.trim() === primaryPlacement.path.trim()),
+    );
+  return [
+    ...(primaryPlacement && !primaryShownAsSingleLocation
+      ? [{ kind: "note" as const, text: primaryPlacement.path }]
+      : []),
+    {
+      kind: "stats",
+      figures: [
+        {
+          label: "Estimated units on hand",
+          value: onHandUnits,
+          format: "count",
+        },
+      ],
+    },
+    connectedBlock(
+      "Stocked locations",
+      locations,
+      { entityKind: "product", entityId: code },
+      "relation:locations",
+    ),
+    {
+      kind: "note",
+      text: "Inventory is approximate; unknown quantities remain unknown.",
+    },
+  ];
+}
+
 export async function productStockSummary(
   db: Database,
   code: string,
@@ -186,31 +235,12 @@ export async function productStockSummary(
     viewKey: "relation:locations",
     limit: 3,
   });
-  return [
-    ...(product.primaryPlacement
-      ? [{ kind: "note" as const, text: product.primaryPlacement.path }]
-      : []),
-    {
-      kind: "stats",
-      figures: [
-        {
-          label: "Estimated units on hand",
-          value: product.onHandUnits,
-          format: "count",
-        },
-      ],
-    },
-    connectedBlock(
-      "Stocked locations",
-      locations,
-      { entityKind: "product", entityId: code },
-      "relation:locations",
-    ),
-    {
-      kind: "note",
-      text: "Inventory is approximate; unknown quantities remain unknown.",
-    },
-  ];
+  return buildProductStockSummaryBlocks({
+    code,
+    onHandUnits: product.onHandUnits,
+    primaryPlacement: product.primaryPlacement,
+    locations,
+  });
 }
 
 export async function productContextSummary(

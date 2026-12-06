@@ -68,13 +68,7 @@ final class DeviceWorkLiveActivityCoordinator {
                 guard !Task.isCancelled else { break }
                 guard model?.phase == .signedIn else { break }
                 let hasWork = !(model?.backgroundActivity.visibleActivities.isEmpty ?? true)
-                let hasLiveActivity =
-                    Activity<DeviceWorkAttributes>.activities.contains {
-                        $0.activityState == .active || $0.activityState == .stale
-                    }
-                    || Activity<PhotoRunActivityAttributes>.activities.contains {
-                        $0.activityState == .active || $0.activityState == .stale
-                    }
+                let hasLiveActivity = await Self.hasRunningWorkOrImportActivity()
                 let hasImports = model?.hasPendingPhotoImports ?? false
                 if !hasWork && !hasLiveActivity && !hasImports { break }
                 try? await Task.sleep(for: .seconds(5))
@@ -91,17 +85,12 @@ final class DeviceWorkLiveActivityCoordinator {
 
     private func reconcileLocalWork(model: AppModel) async {
         guard model.phase == .signedIn else {
-            for activity in Activity<DeviceWorkAttributes>.activities {
-                await activity.end(nil, dismissalPolicy: .immediate)
-            }
+            await Self.endAllLocalActivities()
             lastPublished = nil
             progressETA.record(nil, at: .now)
             return
         }
-        let uploadsWithRunActivity = Set(
-            Activity<PhotoRunActivityAttributes>.activities.filter {
-                $0.activityState == .active || $0.activityState == .stale
-            }.map { $0.attributes.runId })
+        let uploadsWithRunActivity = await Self.activePhotoRunIDs()
         let handledLocally = Set(
             model.photoImportFlows.filter {
                 $0.session.runID.map(uploadsWithRunActivity.contains) ?? false
@@ -109,9 +98,7 @@ final class DeviceWorkLiveActivityCoordinator {
         let snapshot = DeviceWorkLiveSelection.select(
             model.backgroundActivity.visibleActivities.filter { !handledLocally.contains($0.id) }, at: .now)
         progressETA.record(snapshot, at: .now)
-        let activityIDs = Activity<DeviceWorkAttributes>.activities.filter {
-            $0.activityState == .active || $0.activityState == .stale
-        }.map(\.id)
+        let activityIDs = await Self.activeLocalActivityIDs()
         for id in activityIDs.dropFirst() { await Self.endLocalActivity(id) }
         guard let snapshot else {
             if let id = activityIDs.first { await Self.endLocalActivity(id) }
@@ -129,14 +116,13 @@ final class DeviceWorkLiveActivityCoordinator {
             guard changedTask || (due && state != lastPublished) else { return }
             await Self.updateLocalActivity(id, state: state)
         } else {
-            guard foreground, ActivityAuthorizationInfo().areActivitiesEnabled else { return }
-            do {
-                _ = try Activity.request(
-                    attributes: DeviceWorkAttributes(sessionID: UUID().uuidString),
-                    content: ActivityContent(
-                        state: state, staleDate: Date.now.addingTimeInterval(90)),
-                    pushType: nil)
-            } catch {
+            guard foreground else { return }
+            switch await Self.startLocalActivity(state: state) {
+            case .started:
+                break
+            case .disabled:
+                return
+            case .failed(let error):
                 Diagnostics.report(error, context: "deviceWork.liveActivity.start")
                 return
             }
@@ -154,18 +140,14 @@ final class DeviceWorkLiveActivityCoordinator {
             startedBatches.removeAll()
             activityBatches.removeAll()
             UserDefaults.standard.removeObject(forKey: "photoRunActivityBatches")
-            for activity in Activity<PhotoRunActivityAttributes>.activities {
-                await activity.end(nil, dismissalPolicy: .immediate)
-            }
+            await Self.endAllPhotoRunActivities()
             return
         }
         let flows = model.latestPhotoImportFlows
         defer { UserDefaults.standard.set(activityBatches, forKey: "photoRunActivityBatches") }
-        let active = Activity<PhotoRunActivityAttributes>.activities
+        var active = await Self.activePhotoRunActivities()
         for (runID, id) in trackedActivities {
-            if !active.contains(where: {
-                $0.id == id && ($0.activityState == .active || $0.activityState == .stale)
-            }) {
+            if !active.contains(where: { $0.id == id }) {
                 tokenTasks.removeValue(forKey: runID)?.cancel()
                 trackedActivities.removeValue(forKey: runID)
                 lastStates.removeValue(forKey: runID)
@@ -173,9 +155,8 @@ final class DeviceWorkLiveActivityCoordinator {
             }
         }
         if foreground {
-            for activity in Activity<PhotoRunActivityAttributes>.activities
-            where activity.activityState == .active || activity.activityState == .stale {
-                let runID = activity.attributes.runId
+            for activity in active {
+                let runID = activity.runID
                 if let latest = flows.first(where: { $0.session.runID == runID }),
                     activityBatches[activity.id] != latest.liveActivityBatchID
                 {
@@ -205,13 +186,14 @@ final class DeviceWorkLiveActivityCoordinator {
                         completed: lifecycle.describedImageCount, total: lifecycle.finalizedImageCount,
                         needsAttention: phase == .needsAttention)
                     if state.shouldEnd {
-                        await end(activity, state: state, client: model.client)
+                        await end(activityID: activity.id, runID: runID, state: state, client: model.client)
                     } else if lastStates[runID] != state {
                         await Self.updateActivity(activity.id, state: state)
                         lastStates[runID] = state
                     }
                 } catch { Diagnostics.report(error, context: "photos.import.liveActivity.refresh") }
             }
+            active = await Self.activePhotoRunActivities()
         }
         for flow in flows {
             guard let runID = flow.session.runID else { continue }
@@ -226,11 +208,9 @@ final class DeviceWorkLiveActivityCoordinator {
                     detail: "Open Cubby for import details",
                     completed: progress.transferred, total: progress.total,
                     needsAttention: flow.needsAttention)
-                for activity in Activity<PhotoRunActivityAttributes>.activities
-                where activity.attributes.runId == runID && ownedActivityIDs.contains(activity.id)
-                    && (activity.activityState == .active || activity.activityState == .stale)
-                {
-                    await end(activity, state: state, client: model.client)
+                for activity in active
+                where activity.runID == runID && ownedActivityIDs.contains(activity.id) {
+                    await end(activityID: activity.id, runID: runID, state: state, client: model.client)
                     // Only an explicit retry may create another Activity for this failed batch.
                     startedBatches.remove(batchID)
                 }
@@ -247,36 +227,34 @@ final class DeviceWorkLiveActivityCoordinator {
                 completed: progress.transferred, total: progress.total, needsAttention: false)
             // An active prior batch can still receive its late APNs end. Give this batch
             // a distinct Activity/token and never let a retained older flow update it.
-            for previous in Activity<PhotoRunActivityAttributes>.activities
-            where
-                previous.attributes.runId == runID && activityBatches[previous.id] != flow.liveActivityBatchID
-            {
-                await previous.end(nil, dismissalPolicy: .immediate)
+            let allForRun = await Self.allPhotoRunActivities(for: runID)
+            for previous in allForRun
+            where activityBatches[previous.id] != flow.liveActivityBatchID {
+                await Self.endRunActivityImmediate(previous.id)
                 tokenTasks.removeValue(forKey: runID)?.cancel()
                 trackedActivities.removeValue(forKey: runID)
                 lastStates.removeValue(forKey: runID)
                 activityBatches.removeValue(forKey: previous.id)
+                active.removeAll { $0.id == previous.id }
             }
             let activityID: String
-            if let existing = Activity<PhotoRunActivityAttributes>.activities.first(where: {
-                $0.attributes.runId == runID
-                    && ownedActivityIDs.contains($0.id)
-                    && ($0.activityState == .active || $0.activityState == .stale)
+            if let existing = active.first(where: {
+                $0.runID == runID && ownedActivityIDs.contains($0.id)
             }) {
                 activityID = existing.id
                 if uploading, lastStates[runID] != state {
                     await Self.updateActivity(existing.id, state: state)
                 }
             } else {
-                guard foreground, flow.isBusy, uploading, !startedBatches.contains(flow.liveActivityBatchID),
-                    ActivityAuthorizationInfo().areActivitiesEnabled
+                guard foreground, flow.isBusy, uploading, !startedBatches.contains(flow.liveActivityBatchID)
                 else { continue }
-                do {
-                    let activity = try Activity.request(
-                        attributes: PhotoRunActivityAttributes(runId: runID),
-                        content: ActivityContent(state: state, staleDate: nil), pushType: .token)
-                    activityID = activity.id
-                } catch {
+                switch await Self.startPhotoRunActivity(runID: runID, state: state) {
+                case .started(let newID):
+                    activityID = newID
+                    active.append((id: newID, runID: runID))
+                case .disabled:
+                    continue
+                case .failed(let error):
                     Diagnostics.report(error, context: "photos.import.liveActivity.start")
                     continue
                 }
@@ -289,49 +267,145 @@ final class DeviceWorkLiveActivityCoordinator {
             if tokenTasks[runID] == nil {
                 let client = model.client
                 tokenTasks[runID] = Task {
-                    guard
-                        let activity = Activity<PhotoRunActivityAttributes>.activities.first(where: {
-                            $0.id == activityID
-                        })
-                    else { return }
-                    for await token in activity.pushTokenUpdates {
-                        guard !Task.isCancelled else { break }
-                        do {
-                            var input = PhotoRunLiveActivityRegisterInput(
-                                runId: runID, pushToken: token.map { String(format: "%02x", $0) }.joined(),
-                                apnsEnvironment: .production,
-                                appIdentity: AppleAppIdentity.current == .development
-                                    ? .development : .production)
-                            #if DEBUG
-                                input.apnsEnvironment = .development
-                            #endif
-                            _ = try await client.registerPhotoRunLiveActivity(input)
-                        } catch {
-                            Diagnostics.report(error, context: "photos.import.liveActivity.register")
-                        }
-                    }
+                    await Self.observePhotoRunPushTokens(activityID: activityID, runID: runID, client: client)
                 }
             }
         }
     }
+
     private func end(
-        _ activity: Activity<PhotoRunActivityAttributes>,
+        activityID: String, runID: String,
         state: PhotoRunActivityAttributes.ContentState, client: CubbyClient
     ) async {
-        let runID = activity.attributes.runId
         tokenTasks.removeValue(forKey: runID)?.cancel()
         trackedActivities.removeValue(forKey: runID)
         lastStates.removeValue(forKey: runID)
-        activityBatches.removeValue(forKey: activity.id)
-        await Self.endRunActivity(activity.id, state: state)
+        activityBatches.removeValue(forKey: activityID)
+        await Self.endRunActivity(activityID, state: state)
         do { _ = try await client.endPhotoRunLiveActivity(.init(runId: runID)) } catch {
             Diagnostics.report(error, context: "photos.import.liveActivity.end")
         }
     }
 
-    // ActivityKit's Activity handles are not Sendable. Resolve each handle in the
-    // nonisolated operation instead of sending an actor-owned handle across executors.
-    nonisolated private static func endLocalActivity(_ id: String) async {
+    private enum LocalStartOutcome: Sendable {
+        case started
+        case disabled
+        case failed(any Error)
+    }
+
+    private enum PhotoRunStartOutcome: Sendable {
+        case started(String)
+        case disabled
+        case failed(any Error)
+    }
+
+    // ActivityKit's synchronous XPC calls (`activities`, `areActivitiesEnabled`, `request`) and
+    // non-Sendable `Activity` handles stay off the main actor so a slow daemon reply never blocks UI.
+    @concurrent private static func hasRunningWorkOrImportActivity() async -> Bool {
+        Activity<DeviceWorkAttributes>.activities.contains {
+            $0.activityState == .active || $0.activityState == .stale
+        }
+            || Activity<PhotoRunActivityAttributes>.activities.contains {
+                $0.activityState == .active || $0.activityState == .stale
+            }
+    }
+
+    @concurrent private static func activeLocalActivityIDs() async -> [String] {
+        Activity<DeviceWorkAttributes>.activities
+            .filter { $0.activityState == .active || $0.activityState == .stale }
+            .map(\.id)
+    }
+
+    @concurrent private static func endAllLocalActivities() async {
+        for activity in Activity<DeviceWorkAttributes>.activities {
+            await activity.end(nil, dismissalPolicy: .immediate)
+        }
+    }
+
+    @concurrent private static func startLocalActivity(
+        state: DeviceWorkAttributes.ContentState
+    ) async -> LocalStartOutcome {
+        guard ActivityAuthorizationInfo().areActivitiesEnabled else { return .disabled }
+        do {
+            _ = try Activity.request(
+                attributes: DeviceWorkAttributes(sessionID: UUID().uuidString),
+                content: ActivityContent(
+                    state: state, staleDate: Date.now.addingTimeInterval(90)),
+                pushType: nil)
+            return .started
+        } catch {
+            return .failed(error)
+        }
+    }
+
+    @concurrent private static func activePhotoRunIDs() async -> Set<String> {
+        Set(
+            Activity<PhotoRunActivityAttributes>.activities
+                .filter { $0.activityState == .active || $0.activityState == .stale }
+                .map { $0.attributes.runId })
+    }
+
+    @concurrent private static func activePhotoRunActivities() async -> [(id: String, runID: String)] {
+        Activity<PhotoRunActivityAttributes>.activities
+            .filter { $0.activityState == .active || $0.activityState == .stale }
+            .map { (id: $0.id, runID: $0.attributes.runId) }
+    }
+
+    @concurrent private static func allPhotoRunActivities(
+        for runID: String
+    ) async -> [(id: String, runID: String)] {
+        Activity<PhotoRunActivityAttributes>.activities
+            .filter { $0.attributes.runId == runID }
+            .map { (id: $0.id, runID: $0.attributes.runId) }
+    }
+
+    @concurrent private static func endAllPhotoRunActivities() async {
+        for activity in Activity<PhotoRunActivityAttributes>.activities {
+            await activity.end(nil, dismissalPolicy: .immediate)
+        }
+    }
+
+    @concurrent private static func startPhotoRunActivity(
+        runID: String, state: PhotoRunActivityAttributes.ContentState
+    ) async -> PhotoRunStartOutcome {
+        guard ActivityAuthorizationInfo().areActivitiesEnabled else { return .disabled }
+        do {
+            let activity = try Activity.request(
+                attributes: PhotoRunActivityAttributes(runId: runID),
+                content: ActivityContent(state: state, staleDate: nil), pushType: .token)
+            return .started(activity.id)
+        } catch {
+            return .failed(error)
+        }
+    }
+
+    @concurrent private static func observePhotoRunPushTokens(
+        activityID: String, runID: String, client: CubbyClient
+    ) async {
+        guard
+            let activity = Activity<PhotoRunActivityAttributes>.activities.first(where: {
+                $0.id == activityID
+            })
+        else { return }
+        for await token in activity.pushTokenUpdates {
+            guard !Task.isCancelled else { break }
+            do {
+                var input = PhotoRunLiveActivityRegisterInput(
+                    runId: runID, pushToken: token.map { String(format: "%02x", $0) }.joined(),
+                    apnsEnvironment: .production,
+                    appIdentity: AppleAppIdentity.current == .development
+                        ? .development : .production)
+                #if DEBUG
+                    input.apnsEnvironment = .development
+                #endif
+                _ = try await client.registerPhotoRunLiveActivity(input)
+            } catch {
+                Diagnostics.report(error, context: "photos.import.liveActivity.register")
+            }
+        }
+    }
+
+    @concurrent private static func endLocalActivity(_ id: String) async {
         guard let activity = Activity<DeviceWorkAttributes>.activities.first(where: { $0.id == id })
         else { return }
         await activity.end(
@@ -339,7 +413,7 @@ final class DeviceWorkLiveActivityCoordinator {
             dismissalPolicy: .immediate)
     }
 
-    nonisolated private static func updateLocalActivity(
+    @concurrent private static func updateLocalActivity(
         _ id: String, state: DeviceWorkAttributes.ContentState
     ) async {
         guard let activity = Activity<DeviceWorkAttributes>.activities.first(where: { $0.id == id })
@@ -347,7 +421,7 @@ final class DeviceWorkLiveActivityCoordinator {
         await activity.update(ActivityContent(state: state, staleDate: Date.now.addingTimeInterval(90)))
     }
 
-    nonisolated private static func endRunActivity(
+    @concurrent private static func endRunActivity(
         _ id: String, state: PhotoRunActivityAttributes.ContentState
     ) async {
         guard let activity = Activity<PhotoRunActivityAttributes>.activities.first(where: { $0.id == id })
@@ -357,7 +431,13 @@ final class DeviceWorkLiveActivityCoordinator {
             dismissalPolicy: .after(state.dismissalDate(at: .now)))
     }
 
-    nonisolated private static func updateActivity(
+    @concurrent private static func endRunActivityImmediate(_ id: String) async {
+        guard let activity = Activity<PhotoRunActivityAttributes>.activities.first(where: { $0.id == id })
+        else { return }
+        await activity.end(nil, dismissalPolicy: .immediate)
+    }
+
+    @concurrent private static func updateActivity(
         _ id: String, state: PhotoRunActivityAttributes.ContentState
     ) async {
         guard let activity = Activity<PhotoRunActivityAttributes>.activities.first(where: { $0.id == id })

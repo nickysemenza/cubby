@@ -36,14 +36,12 @@ import { search } from "~/integrations/tanstack-query/generated/domains/search.g
 import { ErrorDisplay } from "~/ui/feedback/error-display";
 import { useLocalStorage } from "~/ui/hooks/use-local-storage";
 import { useMachineryLens } from "~/ui/hooks/use-machinery-lens";
-import { Disclosure } from "~/ui/layout/disclosure";
 import { Row } from "~/ui/layout/row";
 import { Stack } from "~/ui/layout/stack";
 import { Button } from "~/ui/primitives/button";
 import { Input } from "~/ui/primitives/input";
 import { Kbd } from "~/ui/primitives/kbd";
 import { Skeleton } from "~/ui/primitives/skeleton";
-import { Description } from "~/ui/text/description";
 import { splitHighlightTerms } from "~/ui/text/highlight-match";
 
 import {
@@ -75,6 +73,7 @@ import {
 import { SearchDiagnosticsBar, SearchScoreChips } from "./search-diagnostics";
 import { SearchInspectorPane } from "./search-inspector-pane";
 import { searchScopeCounts, SearchScopeStrip } from "./search-scope-strip";
+import { SearchServiceNotice } from "./search-service-notice";
 import { useMediaSearch } from "./use-media-search";
 import {
   useSearchLaneTiming,
@@ -1065,58 +1064,6 @@ function PhotoSearchSection({
       </div>
     </section>
   );
-}
-
-function SearchServiceNotice({
-  visible,
-  title,
-  error,
-  status,
-  reason,
-  detail,
-  onRetry,
-}: {
-  visible: boolean;
-  title: string;
-  error: unknown;
-  status?: "ready" | "unavailable";
-  reason?: string;
-  detail?: string;
-  onRetry: () => void;
-}) {
-  if (!visible) return null;
-  if (error) {
-    return <ErrorDisplay error={error} title={title} onRetry={onRetry} />;
-  }
-  if (status === "unavailable") {
-    return (
-      <div className="rounded-sm border border-border/80 bg-muted/20 px-3 py-2">
-        <Row align="center" justify="between" gap="sm">
-          <Description size="xs">
-            {title} is temporarily unavailable
-            {reason ? ` (${reason})` : ""}.
-          </Description>
-          <button
-            type="button"
-            onClick={onRetry}
-            className="shrink-0 text-xs font-medium text-primary hover:underline"
-          >
-            Retry
-          </button>
-        </Row>
-        {detail ? (
-          <Disclosure
-            trace
-            summary="Technical details"
-            className="text-xs text-muted-foreground"
-          >
-            <pre className="break-words whitespace-pre-wrap">{detail}</pre>
-          </Disclosure>
-        ) : null}
-      </div>
-    );
-  }
-  return null;
 }
 
 function RelatedStatusNotice({

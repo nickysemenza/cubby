@@ -72,7 +72,7 @@ struct EntityShelfView: View {
                 ForEach(sections) { section in
                     let actions = sectionActions?(section) ?? .init()
                     Section {
-                        if !actions.collapsed { cards(section.rows) }
+                        if !section.isParentGroup, !actions.collapsed { cards(section.rows) }
                     } header: {
                         EntityListSectionHeader(section: section, entity: descriptor.key, actions: actions)
                     }

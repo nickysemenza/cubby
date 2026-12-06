@@ -21,7 +21,7 @@ struct PhotoMatchStoreTests {
                 possibleDirectOwnerShortcodes: [owner], hasKnownResult: true, isPending: false,
                 indexIsComplete: true, serverError: nil)
             #expect(
-                state.ownerBadgeText == PhotoGridBadge.prefix(owner) + (confidence == .possible ? "?" : ""))
+                state.ownerBadgeText == (confidence == .possible ? "1?" : "1"))
         }
     }
 
@@ -35,7 +35,7 @@ struct PhotoMatchStoreTests {
         let query = HashQuery(perceptualHash: .init(value: 0), aspectRatio: 1)
         await store.registerBatch(["cached-asset": query])
         let box = store.cellStateBox(for: "cached-asset")
-        #expect(box.state.ownerBadgeText == "PRD")
+        #expect(box.state.ownerBadgeText == "1")
         let revision = store.revision
         await store.register(id: "cached-asset", query: query)
         #expect(store.revision == revision)
@@ -98,12 +98,19 @@ struct PhotoMatchStoreTests {
         store.reset()
     }
 
-    @Test func ownerBadgeUsesDeterministicPrimaryAndOverflowCount() {
-        #expect(PhotoGridBadge.text(for: ["MEAL-9", "PRJ-2", "TASK-2", "MEAL-9"]) == "MEAL+2")
-        #expect(PhotoGridBadge.text(for: ["TASK-2"]) == "TASK")
+    @Test func ownerBadgeUsesCompactCountsAndNamedOwnersWithoutRawShortcodes() {
+        #expect(PhotoGridBadge.text(for: ["MEAL-9", "PRJ-2", "TASK-2", "MEAL-9"]) == "3")
+        #expect(PhotoGridBadge.text(for: ["TASK-2"]) == "1")
         #expect(PhotoGridBadge.text(for: ["", ""]) == nil)
-        #expect(PhotoGridBadge.possibleText(for: ["MEAL-9", "PRJ-2", "MEAL-9"]) == "MEAL+1?")
-        #expect(PhotoGridBadge.accessibilityDescription(for: ["LOC-4K7M"]) == "Owned by LOC-4K7M")
+        #expect(PhotoGridBadge.possibleText(for: ["MEAL-9", "PRJ-2", "MEAL-9"]) == "2?")
+        #expect(PhotoGridBadge.ownerSummary(for: ["TASK-2"]) == "Task")
+        #expect(PhotoGridBadge.ownerSummary(for: ["MEAL-9", "PRJ-2", "TASK-2", "MEAL-9"]) == "Meal +2")
+        #expect(PhotoGridBadge.ownerCountLabel(for: ["LOC-4K7M"]) == "Linked to Location")
+        #expect(PhotoGridBadge.ownerCountLabel(for: ["LOC-4K7M", "PRD-2345"]) == "Linked to 2 records")
+        #expect(PhotoGridBadge.accessibilityDescription(for: ["LOC-4K7M"]) == "Linked to Location")
+        #expect(
+            PhotoGridBadge.accessibilityDescription(for: ["MEAL-9", "PRJ-2"])
+                == "Linked to 2 records (Meal, Project)")
     }
 
     // MARK: - markAnalysis revision coalescing
@@ -142,7 +149,7 @@ struct PhotoMatchStoreTests {
         #expect(!state.possibleMatch)
         #expect(state.known)
         #expect(state.badgeText == "PRJ")
-        #expect(state.accessibilityStatus == "Owned by PRJ-2")
+        #expect(state.accessibilityStatus == "Linked to Project")
 
         let ownerless = PhotoGridCellState.derive(
             storedCandidates: [candidate], strongDirectOwnerShortcodes: [], hasKnownResult: true,
@@ -159,8 +166,8 @@ struct PhotoMatchStoreTests {
             isPending: false, indexIsComplete: true, serverError: nil)
         #expect(!state.represented)
         #expect(state.possibleMatch)
-        #expect(state.ownerBadgeText == "MEAL+1?")
-        #expect(state.accessibilityStatus == "Possible Cubby match with MEAL-9, PRJ-2")
+        #expect(state.ownerBadgeText == "2?")
+        #expect(state.accessibilityStatus == "Possible Cubby match with 2 records (Meal, Project)")
     }
 
     @Test func cellStateWithNoCandidatesReadsKnownOrUncheckedFromChecked() {
@@ -210,7 +217,7 @@ struct PhotoMatchStoreTests {
             possibleDirectOwnerShortcodes: ["PRJ-2"], hasKnownResult: true,
             isPending: false, indexIsComplete: true, serverError: nil)
         #expect(state.matchState == .strong)
-        #expect(state.ownerBadgeText == "MEAL+1")
+        #expect(state.ownerBadgeText == "2")
     }
 
     @Test func perIDBoxPublishesCheckingAndFailureWithoutTouchingOtherBoxes() async throws {

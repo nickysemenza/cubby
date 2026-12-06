@@ -8,8 +8,9 @@ struct EntityListSectionsTests {
     private let inventory = EntityCatalog[.inventory]
 
     // Overlapping paths must show the same canonical row in each membership,
-    // even when a page has fewer distinct records than membership slots.
-    @Test func sectionsUseExplicitMembershipPaths() {
+    // even when a page has fewer distinct records than membership slots, while
+    // preserving parent and child headers without flattening ancestor labels with slashes.
+    @Test func sectionsPreserveHierarchicalParentAndChildHeaders() {
         let alpha = Self.row("Alpha one")
         let beta = Self.row("Beta one")
         let sections = EntityListSection.sections(
@@ -18,14 +19,27 @@ struct EntityListSectionsTests {
                 (key: "[\"A\"]", path: ["A"], label: "A", count: 2, subtree: false),
                 (key: "[\"A\",\"x\"]", path: ["A", "x"], label: "X", count: 1, subtree: false),
                 (key: "[\"A\",\"y\"]", path: ["A", "y"], label: "Y", count: 2, subtree: false),
+                (key: "[\"Empty\"]", path: ["Empty"], label: "Empty", count: 0, subtree: false),
+                (key: "[\"Empty\",\"z\"]", path: ["Empty", "z"], label: "Z", count: 0, subtree: false),
             ],
             memberships: [
                 (id: alpha.id, path: ["A", "x"]), (id: alpha.id, path: ["A", "y"]),
                 (id: beta.id, path: ["A", "y"]),
+            ],
+            sums: [
+                ["A"]: ["quantity": 5],
+                ["A", "x"]: ["quantity": 2],
+                ["A", "y"]: ["quantity": 3],
             ])
-        #expect(sections.map(\.path) == [["A", "x"], ["A", "y"]])
-        #expect(sections.map { $0.rows.map(\.id) } == [[alpha.id], [alpha.id, beta.id]])
-        #expect(sections.map(\.label) == ["A / X", "A / Y"])
+        #expect(sections.map(\.path) == [["A"], ["A", "x"], ["A", "y"]])
+        #expect(sections.map(\.label) == ["A", "X", "Y"])
+        #expect(sections.map(\.depth) == [0, 1, 1])
+        #expect(sections.map(\.isParentGroup) == [true, false, false])
+        #expect(sections.map(\.ancestorLabels) == [[], ["A"], ["A"]])
+        #expect(sections.map(\.fullLabel) == ["A", "A › X", "A › Y"])
+        #expect(sections.map(\.count) == [2, 1, 2])
+        #expect(sections.map { $0.sums["quantity"] } == [5, 2, 3])
+        #expect(sections.map { $0.rows.map(\.id) } == [[], [alpha.id], [alpha.id, beta.id]])
     }
 
     @Test func filteringToASectionIncludesOnlyItsOwnValue() throws {

@@ -20,11 +20,31 @@ extension JSONValue {
     }
 
     /// A selected cover or the first full-gallery image, in its preferred representation.
+    /// Respects explicit `displayCover` (`coverMode == .none` or `image: null`) without
+    /// falling back to `displayImages`.
     public var displayCoverURL: URL? {
-        guard
-            let first = recordValue("displayCover")?["image"]
-                ?? recordValue("displayImages")?.arrayValue?.first
-        else { return nil }
+        if let rawCover = recordValue("displayCover"), rawCover != .null {
+            if let cover = try? rawCover.decoded(DisplayCoverField.self) {
+                guard cover.coverMode != EntityImageCoverMode.none, let image = cover.image else {
+                    return nil
+                }
+                return image.preferredURL
+            }
+            if rawCover["coverMode"]?.stringValue == "none" || rawCover["image"] == .null {
+                return nil
+            }
+            if let image = rawCover["image"] {
+                let value =
+                    image["representations"]?["preferred"]?.stringValue
+                    ?? image["url"]?.stringValue
+                return value.flatMap(URL.init(string:))
+            }
+            return nil
+        }
+        guard let first = recordValue("displayImages")?.arrayValue?.first else { return nil }
+        if let summary = try? first.decoded(DisplayImageSummary.self) {
+            return summary.preferredURL
+        }
         let value =
             first["representations"]?["preferred"]?.stringValue
             ?? first["url"]?.stringValue

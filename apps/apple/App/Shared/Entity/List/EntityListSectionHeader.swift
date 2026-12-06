@@ -63,10 +63,22 @@ struct EntityListSectionHeader: View {
         // A list section header dims its content's hierarchical styles, and a Menu label (unlike
         // a Button's) does not reset them; anchor the hierarchy so the label reads as primary.
         .foregroundStyle(Color.primary)
-        .padding(.horizontal, FieldGuideTokens.Space.md)
+        .padding(.leading, FieldGuideTokens.Space.md + CGFloat(section.depth) * FieldGuideTokens.Space.md)
+        .padding(.trailing, FieldGuideTokens.Space.md)
         .padding(.vertical, FieldGuideTokens.Space.xs)
         .frame(maxWidth: .infinity, minHeight: minHeight, alignment: .leading)
-        .background(.bar)
+        .background {
+            if section.depth > 0 {
+                FieldGuideTokens.inset
+            } else {
+                Rectangle().fill(.bar)
+            }
+        }
+        .overlay(alignment: .bottom) {
+            if section.isParentGroup {
+                FieldGuideTokens.hairline.frame(height: FieldGuideTokens.hairlineWidth)
+            }
+        }
         // The rest of the band toggles too; its buttons keep their own taps.
         .contentShape(Rectangle())
         .onTapGesture { actions.toggle?() }
@@ -82,13 +94,18 @@ struct EntityListSectionHeader: View {
                     .accessibilityHidden(true)
             }
             Text(section.label)
-                .font(.subheadline.weight(.semibold))
+                .font(
+                    section.isParentGroup
+                        ? .subheadline.weight(.bold)
+                        : section.depth > 0 ? .subheadline.weight(.medium) : .subheadline.weight(.semibold)
+                )
                 .foregroundStyle(Color.primary)
             Text(ValueFormat.count(section.count))
                 .font(.caption)
                 .monospacedDigit()
                 .foregroundStyle(Color.secondary)
         }
+        .accessibilityLabel("\(section.fullLabel), \(ValueFormat.count(section.count))")
     }
 
     private var menu: some View {
@@ -112,7 +129,7 @@ struct EntityListSectionHeader: View {
         .buttonStyle(.borderless)
         .menuIndicator(.hidden)
         .fixedSize()
-        .accessibilityLabel("Actions for \(section.label)")
+        .accessibilityLabel("Actions for \(section.fullLabel)")
         .accessibilityHint("Filters to or hides this section")
         .accessibilityIdentifier("\(identifier).actions")
     }

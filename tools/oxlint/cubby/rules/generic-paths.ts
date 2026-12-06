@@ -1,3 +1,6 @@
+import { readFileSync, readdirSync } from "node:fs";
+import { dirname, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import { defineRule } from "@oxlint/plugins";
 
 import type { ESTree } from "@oxlint/plugins";
@@ -714,11 +717,114 @@ export const noPlaceholderEntityRefNameRule = defineRule({
   },
 });
 
-const RAW_SHORTCODE_IDENT_RE =
-  /^(?:shortcode|shortCode|[a-z][A-Za-z0-9]*Shortcode|runId|parentRunId|purchaseId|replacesPurchaseIds|productId|expenseId|vendorId|vendorAccountId|emailId|shipmentId|shopOrderId|imageId|taskId|projectId|locationId|recipeId|ingredientId|plantId|plantingId|mealId|memberId|deviceId|cookbookId|inventoryId|wishId|financialAccountId|financialTransactionId|ledgerPartyId|partyId|ledgerTransferId|gardenEntryId|imageSightingId|productCategoryId|spendingCategoryId|collectionId|forkedFromRecipeId)$/;
+const REPO_ROOT = resolve(
+  dirname(fileURLToPath(import.meta.url)),
+  "../../../..",
+);
+const ENTITY_DEFINITIONS_DIR = resolve(
+  REPO_ROOT,
+  "packages/schemas/src/entity-definitions",
+);
 
-const ENTITY_HREF_RE =
-  /\/(?:runs|purchases|products|expenses|vendors|emails|shipments|shop-orders|images|tasks|projects|locations|recipes|ingredients|plants|plantings|meals|members|devices|cookbooks|inventory|wishes|collections)\//;
+const EXTRA_SHORTCODE_ID_FIELDS = [
+  "parentRunId",
+  "replacesPurchaseIds",
+  "partyId",
+  "memberId",
+  "wishId",
+  "collectionId",
+  "imageSightingId",
+  "forkedFromRecipeId",
+] as const;
+
+const EXTRA_ENTITY_ROUTE_SEGMENTS = [
+  "expenses",
+  "plants",
+  "plantings",
+  "members",
+  "wishes",
+  "collections",
+] as const;
+
+function escapeRegexLiteral(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+function defaultBasePathForKey(entityKey: string): string {
+  const singular = entityKey.replace(/([a-z])([A-Z])/g, "$1-$2").toLowerCase();
+  return singular.endsWith("y")
+    ? `${singular.slice(0, -1)}ies`
+    : /(?:s|x|z|ch|sh)$/.test(singular)
+      ? `${singular}es`
+      : `${singular}s`;
+}
+
+/**
+ * Derive entity identifier fields and browser route bases directly from
+ * `packages/schemas/src/entity-definitions/*.entity.ts` so financial accounts,
+ * financial transactions, ledger parties, and future entities cannot drift.
+ */
+export function buildEntityLintPatterns(
+  definitions: readonly { key: string; basePath?: string | null }[],
+): { rawShortcodeIdentRe: RegExp; entityHrefRe: RegExp } {
+  const idFields = new Set<string>(EXTRA_SHORTCODE_ID_FIELDS);
+  const routeBases = new Set<string>(EXTRA_ENTITY_ROUTE_SEGMENTS);
+
+  for (const def of definitions) {
+    if (/^[a-z][A-Za-z0-9]*$/.test(def.key)) {
+      idFields.add(`${def.key}Id`);
+    }
+    const base = (def.basePath ?? defaultBasePathForKey(def.key)).replace(
+      /^\/+|\/+$/g,
+      "",
+    );
+    if (base) routeBases.add(base);
+  }
+
+  const sortedIds = [...idFields].sort().map(escapeRegexLiteral);
+  const sortedRoutes = [...routeBases]
+    .sort((a, b) => b.length - a.length || a.localeCompare(b))
+    .map(escapeRegexLiteral);
+
+  return {
+    rawShortcodeIdentRe: new RegExp(
+      `^(?:shortcode|shortCode|[a-z][A-Za-z0-9]*Shortcode|${sortedIds.join("|")})$`,
+    ),
+    entityHrefRe: new RegExp(`/(?:${sortedRoutes.join("|")})/`),
+  };
+}
+
+function loadSchemaEntityMetadata(): {
+  key: string;
+  basePath: string | null;
+}[] {
+  return readdirSync(ENTITY_DEFINITIONS_DIR)
+    .filter((name) => name.endsWith(".entity.ts"))
+    .map((name) => {
+      const source = readFileSync(
+        resolve(ENTITY_DEFINITIONS_DIR, name),
+        "utf8",
+      );
+      const key = /defineEntityModel\s*\(\s*\{\s*key:\s*["']([^"']+)["']/.exec(
+        source,
+      )?.[1];
+      if (!key) throw new Error(`Missing entity key in ${name}`);
+      const basePath =
+        /\broute:\s*\{[^}]*?\bbasePath:\s*["']([^"']+)["']/s.exec(
+          source,
+        )?.[1] ??
+        /\bbasePath:\s*["']([^"']+)["']/.exec(source)?.[1] ??
+        null;
+      return { key, basePath };
+    });
+}
+
+const {
+  rawShortcodeIdentRe: RAW_SHORTCODE_IDENT_RE,
+  entityHrefRe: ENTITY_HREF_RE,
+} = buildEntityLintPatterns(loadSchemaEntityMetadata());
+
+export { ENTITY_HREF_RE, RAW_SHORTCODE_IDENT_RE };
 
 function rawShortcodeExprName(node: ESTree.Node): string | null {
   const expr = unwrapExpression(node);

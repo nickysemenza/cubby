@@ -206,9 +206,35 @@ private struct PhotoMatchInputSection: View {
 private struct PhotoMatchEntryView: View {
     let evaluation: PhotoMatchDiagnosticReport.EntryEvaluation
 
+    private var owners: [String] {
+        PhotoGridBadge.owners(for: evaluation.entry.directOwnerShortcodes)
+    }
+
     var body: some View {
         DiagnosticStoredPhotoPreview(id: evaluation.entry.id)
         DisclosureGroup {
+            if !owners.isEmpty {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Linked records")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                    ForEach(owners, id: \.self) { owner in
+                        if let descriptor = EntityCatalog.descriptor(forShortcode: owner) {
+                            NavigationLink {
+                                EntityDetailView(key: descriptor.key, id: owner)
+                            } label: {
+                                Label(descriptor.singular, systemImage: descriptor.sfSymbol)
+                                    .font(.subheadline)
+                            }
+                            .accessibilityLabel("Open \(descriptor.singular)")
+                        } else {
+                            Label("Linked record", systemImage: "link")
+                                .font(.subheadline)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                }
+            }
             comparison("Registered content → stored content", evaluation.registeredQueryToContent)
             comparison("Registered source → stored content", evaluation.registeredSourceToContent)
             comparison("Registered source → stored source", evaluation.registeredSourceToSource)
@@ -218,12 +244,14 @@ private struct PhotoMatchEntryView: View {
             comparison("Materialized → stored content", evaluation.materializedToContent)
             comparison("Materialized → stored source", evaluation.materializedToSource)
         } label: {
-            VStack(alignment: .leading) {
-                Text(evaluation.entry.id.rawValue).font(.body.monospaced())
+            VStack(alignment: .leading, spacing: 2) {
                 Text(evaluation.indexSource == .loaded ? "Grid index snapshot" : "Fresh server index")
-                    .font(.caption).foregroundStyle(.secondary)
-                Text(Set(evaluation.entry.directOwnerShortcodes).sorted().joined(separator: ", "))
-                    .font(.caption.monospaced())
+                    .font(.subheadline.weight(.medium))
+                if let summary = PhotoGridBadge.ownerCountLabel(for: owners) {
+                    Text(summary)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
                 if evaluation.selectedBecauseExpectedOwner {
                     Text("Included by expected owner").font(.caption).foregroundStyle(.secondary)
                 }

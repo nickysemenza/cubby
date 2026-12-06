@@ -208,8 +208,24 @@ public final class GenericEntityListModel {
         collapsedSections.contains(section.path)
     }
 
-    /// Collapses or expands a section. Only its rows are hidden: the loaded pages, the section's
-    /// count and the query stay as they are.
+    /// True when any ancestor group header above `section` is collapsed.
+    public func isHiddenByAncestor(_ section: EntityListSection) -> Bool {
+        guard section.path.count > 1 else { return false }
+        for length in 1..<section.path.count {
+            if collapsedSections.contains(Array(section.path.prefix(length))) {
+                return true
+            }
+        }
+        return false
+    }
+
+    /// Sections currently visible after parent-group collapses.
+    public var visibleSections: [EntityListSection]? {
+        sections?.filter { !isHiddenByAncestor($0) }
+    }
+
+    /// Collapses or expands a section. Only its rows (or descendant sections) are hidden: the
+    /// loaded pages, the section's count and the query stay as they are.
     public func toggle(section: EntityListSection) {
         if collapsedSections.remove(section.path) == nil { collapsedSections.insert(section.path) }
     }
@@ -219,12 +235,16 @@ public final class GenericEntityListModel {
         guard !collapsedSections.isEmpty, let sections else { return [] }
         var hidden = Set<String>()
         var shown = Set<String>()
-        for section in sections {
+        for section in sections where !section.isParentGroup {
             let ids =
                 nests
                 ? treeNodes(roots: section.rows, batches: rootBatches(in: section)).map(\.id)
                 : section.rows.map(\.id)
-            if isCollapsed(section) { hidden.formUnion(ids) } else { shown.formUnion(ids) }
+            if isCollapsed(section) || isHiddenByAncestor(section) {
+                hidden.formUnion(ids)
+            } else {
+                shown.formUnion(ids)
+            }
         }
         return hidden.subtracting(shown)
     }

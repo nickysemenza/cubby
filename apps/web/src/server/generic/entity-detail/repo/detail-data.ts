@@ -32,9 +32,9 @@ import type { Database } from "~/server/db";
 import { unwrapDb } from "~/server/db/helpers/core";
 import { notDeleted, actualExpenseSql } from "~/server/db/helpers/predicates";
 import { expenseMonthlySummary } from "~/server/domains/expense/repo/analytics";
-import { resolvePublicEntityDisplayImages } from "~/server/entity-kernel/repo/entity-display-image";
 import { labelSql } from "~/server/generic/entity-graph/repo/record-label";
 import { compiledConnectedRoutes } from "~/server/generic/entity-links/repo/connected-records";
+import { resolvePublicEntityDisplayImagesWithAvatars } from "~/server/generic/entity-links/repo/entity-media";
 import { createTraversalScope } from "~/server/generic/relatedness/repo/traversal";
 import { jsonCursor } from "~/server/lib/json-cursor";
 
@@ -240,7 +240,7 @@ export async function getDetailActivity(
   const covers: ReadonlyMap<string, ImageUrlSummary> =
     recordRefs.length === 0
       ? new Map()
-      : await resolvePublicEntityDisplayImages(db, recordRefs);
+      : await resolvePublicEntityDisplayImagesWithAvatars(db, recordRefs);
   const last = items.at(-1);
   return detailActivityOutputSchema.parse({
     items: items.map((item) => {

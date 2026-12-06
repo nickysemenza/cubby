@@ -14,12 +14,14 @@ import { PROJECT_STATUS_LABELS } from "@cubby/schemas/project-fields";
 import type { ProductCategory } from "@cubby/shared";
 import { getMiscDisplayName, isMiscProduct, capitalize } from "@cubby/shared";
 import type { DataType } from "@cubby/usda";
+import type { ReactNode } from "react";
 import { match } from "ts-pattern";
 import { z } from "zod";
 
 import { usdaRouteId } from "~/entity/entity-query";
 import { formatCalendarDay } from "~/lib/date-format";
 import { purchaseLabel, purchaseLabelUsedVendor } from "~/lib/purchase-label";
+import type { RecordPillFact } from "~/ui/records/record-pill";
 
 import { recordFact, recordQualifier } from "../record-pill-identity";
 import { ChipRefLink } from "./leaf";
@@ -44,6 +46,11 @@ export type InlineRefLinkProps = {
   replaced?: string | null;
   /** Canonical backend-resolved cover; the shared context fills absent images. */
   displayImage?: ImageUrlSummary | null;
+  parent?: string | null;
+  qualifier?: string | null;
+  fact?: RecordPillFact | null;
+  emoji?: string | null;
+  fallback?: ReactNode;
 } & (
   | { entity: "ingredient"; data: MinimalEntityData }
   | {
@@ -225,31 +232,34 @@ export function InlineRefLink(props: InlineRefLinkProps) {
   const emoji = z
     .object({ emoji: z.string().nullish() })
     .parse(props.data).emoji;
+  const derivedQualifier =
+    [
+      props.context,
+      props.entity === "usda-food"
+        ? null
+        : (recordQualifier(props.entity, props.data) ?? metadata),
+    ]
+      .filter(Boolean)
+      .join(" · ") || null;
   return (
     <ChipRefLink
       entity={props.entity}
       id={id}
       name={name}
+      parent={props.parent}
       displayImage={props.displayImage}
-      emoji={emoji}
+      emoji={props.emoji ?? emoji}
+      fallback={props.fallback}
       bare={props.bare}
       className={props.className}
       openInNewTab={props.openInNewTab}
       replaced={props.replaced}
-      qualifier={
-        [
-          props.context,
-          props.entity === "usda-food"
-            ? null
-            : (recordQualifier(props.entity, props.data) ?? metadata),
-        ]
-          .filter(Boolean)
-          .join(" · ") || null
-      }
+      qualifier={props.qualifier ?? derivedQualifier}
       fact={
-        props.entity === "usda-food"
+        props.fact ??
+        (props.entity === "usda-food"
           ? null
-          : recordFact(props.entity, props.data)
+          : recordFact(props.entity, props.data))
       }
     />
   );

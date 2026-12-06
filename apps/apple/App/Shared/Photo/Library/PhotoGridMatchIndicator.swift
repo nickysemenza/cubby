@@ -7,7 +7,7 @@ struct PhotoGridMatchIndicator: View {
     var body: some View {
         Group {
             if let text = state.ownerBadgeText {
-                Text(text).font(.caption2.weight(.semibold).monospaced())
+                Text(text).font(.caption2.weight(.semibold)).monospacedDigit()
                     .lineLimit(1).minimumScaleFactor(0.75)
             } else if state.matchState == .checking {
                 ProgressView().controlSize(.mini)

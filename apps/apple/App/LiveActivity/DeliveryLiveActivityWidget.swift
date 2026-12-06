@@ -37,7 +37,7 @@ struct DeliveryLiveActivityWidget: Widget {
                         ForEach(state.items) { item in
                             DeliveryRowLink(
                                 item: item,
-                                thumbnail: thumbnails[item.shipmentShortcode],
+                                thumbnail: item.thumbnailKey.flatMap { thumbnails[$0] },
                                 thumbSize: 28,
                                 singleLine: true)
                         }
@@ -88,7 +88,8 @@ private struct DeliveryLockScreenView: View {
                 }
                 HStack(alignment: .center, spacing: 12) {
                     DeliveryThumbnailView(
-                        data: thumbnails[item.shipmentShortcode], delivered: item.delivered, size: 44)
+                        data: item.thumbnailKey.flatMap { thumbnails[$0] },
+                        delivered: item.delivered, size: 44)
                     VStack(alignment: .leading, spacing: 2) {
                         Text(item.title)
                             .font(.subheadline.weight(.semibold))
@@ -121,7 +122,7 @@ private struct DeliveryLockScreenView: View {
                     ForEach(state.items) { item in
                         DeliveryRowLink(
                             item: item,
-                            thumbnail: thumbnails[item.shipmentShortcode],
+                            thumbnail: item.thumbnailKey.flatMap { thumbnails[$0] },
                             thumbSize: 32,
                             singleLine: true)
                     }
@@ -189,18 +190,16 @@ struct DeliveryThumbnailView: View {
     let size: CGFloat
 
     var body: some View {
-        Group {
+        ZStack {
+            Color.secondary.opacity(0.14)
             if let data, let image = UIImage(data: data) {
                 Image(uiImage: image)
                     .resizable()
-                    .scaledToFill()
+                    .scaledToFit()
             } else {
-                ZStack {
-                    Color.secondary.opacity(0.14)
-                    Image(systemName: delivered ? "checkmark.circle.fill" : "shippingbox.fill")
-                        .font(.system(size: size * 0.42))
-                        .foregroundStyle(delivered ? Color.green : Color("Interaction"))
-                }
+                Image(systemName: delivered ? "checkmark.circle.fill" : "shippingbox.fill")
+                    .font(.system(size: size * 0.42))
+                    .foregroundStyle(delivered ? Color.green : Color("Interaction"))
             }
         }
         .frame(width: size, height: size)

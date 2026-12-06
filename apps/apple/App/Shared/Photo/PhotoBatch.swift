@@ -33,6 +33,14 @@ struct PhotoAttachment: Identifiable {
         originalURL != nil && transparentURL != nil
     }
 
+    var ownerRoute: Route? {
+        guard let ownerEntity, let ownerID else { return nil }
+        if let subjectEntity, let subjectID, ownerEntity == subjectEntity, ownerID == subjectID {
+            return nil
+        }
+        return .entityDetail(ownerEntity, id: ownerID)
+    }
+
     var primaryMetadataLine: String {
         let who: String =
             if isBorrowed {
@@ -420,8 +428,8 @@ struct PhotoPreview: View {
                 Task { await toggleUseOriginal(imageID: imageID, useOriginal: !photo.useOriginal) }
             }
         }
-        if let ownerEntity = photo.ownerEntity, let ownerID = photo.ownerID {
-            NavigationLink(value: Route.entityDetail(ownerEntity, id: ownerID)) {
+        if let ownerRoute = photo.ownerRoute {
+            NavigationLink(value: ownerRoute) {
                 Label("Open owner", systemImage: "arrow.up.right.square")
             }
         }

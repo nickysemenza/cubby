@@ -207,28 +207,35 @@ final class HouseholdPulseCoordinator {
         if !store.load().isEmpty { store.save([:]) }
     }
 
-    /// Keeps cached 88px JPEG thumbnails for the visible delivery items in `store`, reusing
-    /// already-cached bytes and pruning any shipments no longer shown.
+    /// Keeps cached 88px JPEG thumbnails for the visible delivery items in `store`, keyed by
+    /// shipment shortcode + cover URL identity so cover edits or removals invalidate stale bytes
+    /// and prune shipments no longer shown.
     @concurrent static func syncThumbnails(
         for items: [HouseholdPulseSnapshot.Delivery],
         store: HouseholdPulseThumbnailStore,
         fetch: @Sendable (URL) async -> Data? = HouseholdPulseCoordinator.fetchThumbnailData
-    ) async -> (keys: Set<String>, changed: Bool) {
+    ) async -> (keys: [String: String], changed: Bool) {
         let existing = store.load()
         var next: [String: Data] = [:]
+        var keysByShipment: [String: String] = [:]
         for item in items {
-            if let cached = existing[item.shipmentShortcode], !cached.isEmpty {
-                next[item.shipmentShortcode] = cached
+            guard let raw = item.imageURL, !raw.isEmpty,
+                let url = URL(string: raw),
+                let cacheKey = item.thumbnailKey
+            else { continue }
+            if let cached = existing[cacheKey], !cached.isEmpty {
+                next[cacheKey] = cached
+                keysByShipment[item.shipmentShortcode] = cacheKey
                 continue
             }
-            guard let raw = item.imageURL, let url = URL(string: raw) else { continue }
             if let data = await fetch(url), !data.isEmpty {
-                next[item.shipmentShortcode] = data
+                next[cacheKey] = data
+                keysByShipment[item.shipmentShortcode] = cacheKey
             }
         }
         let changed = next != existing
         if changed { store.save(next) }
-        return (Set(next.keys), changed)
+        return (keysByShipment, changed)
     }
 
     /// Fetches the public cover image (Cloudflare-transformed rung first, canonical URL fallback)
@@ -329,11 +336,11 @@ final class HouseholdPulseCoordinator {
 }
 
 nonisolated extension DeliveryActivityAttributes.ContentState {
-    init(_ summary: DeliveryActivityPlan.Summary, thumbnailKeys: Set<String>, now: Date) {
+    init(_ summary: DeliveryActivityPlan.Summary, thumbnailKeys: [String: String], now: Date) {
         self.init(
             items: summary.items.map { item in
                 DeliveryActivityAttributes.Item(
-                    item, hasThumbnail: thumbnailKeys.contains(item.shipmentShortcode), now: now)
+                    item, thumbnailKey: thumbnailKeys[item.shipmentShortcode], now: now)
             },
             totalCount: summary.totalCount,
             allDelivered: summary.allDelivered)
@@ -342,7 +349,7 @@ nonisolated extension DeliveryActivityAttributes.ContentState {
 
 nonisolated extension DeliveryActivityAttributes.Item {
     /// Out for delivery means today, so only a different expected day is worth a label.
-    init(_ item: HouseholdPulseSnapshot.Delivery, hasThumbnail: Bool, now: Date) {
+    init(_ item: HouseholdPulseSnapshot.Delivery, thumbnailKey: String?, now: Date) {
         let eta = item.etaDate.flatMap { day -> String? in
             guard day != HouseholdDay.string(for: now), let date = HouseholdDay.date(from: day) else {
                 return nil
@@ -362,7 +369,7 @@ nonisolated extension DeliveryActivityAttributes.Item {
             title: item.displayTitle,
             subtitle: parts.isEmpty ? nil : parts.joined(separator: " · "),
             delivered: item.delivered,
-            hasThumbnail: hasThumbnail,
+            thumbnailKey: thumbnailKey,
             destination: CubbyLink.entity(.shipment, id: item.shipmentShortcode).url.absoluteString)
     }
 }

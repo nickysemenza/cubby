@@ -2,10 +2,13 @@ import type { Entity } from "@cubby/schemas/entity";
 import type { BrowserRoutedEntity } from "@cubby/schemas/entity-manifest";
 import { entityRoster } from "@cubby/schemas/entity-roster";
 import { shortcodeSchema } from "@cubby/schemas/identifiers";
-import { imageUrlSummary } from "@cubby/schemas/image-summary";
+import {
+  imageUrlSummary,
+  type ImageUrlSummary,
+} from "@cubby/schemas/image-summary";
 import { skipToken, useQuery } from "@tanstack/react-query";
 import { cn } from "cn";
-import { useMemo } from "react";
+import { useMemo, type ReactNode } from "react";
 import { z } from "zod";
 
 import { entityLabel, isBrowserRoutedEntity } from "~/entity/entities";
@@ -16,6 +19,7 @@ import {
 import { readRecordField } from "~/entity/entity-references";
 import type { DetailEntity } from "~/entity/model/detail-contracts";
 import { useHydrated } from "~/ui/hooks/use-hydrated";
+import type { RecordPillFact } from "~/ui/records/record-pill";
 
 import { recordFact, recordQualifier } from "../record-pill-identity";
 import { InlineRefLink } from "./inline";
@@ -61,9 +65,74 @@ type ByIdRefLinkProps = {
   entityKind: Entity;
   entityId: string;
   name?: string | null;
+  parent?: string | null;
+  qualifier?: string | null;
+  fact?: RecordPillFact | null;
+  displayImage?: ImageUrlSummary | null;
+  emoji?: string | null;
+  fallback?: ReactNode;
   bare?: boolean;
   className?: string;
 };
+
+function renderNamedRecordChip({
+  entityKind,
+  entityId,
+  data,
+  parent,
+  qualifier,
+  fact,
+  displayImage,
+  emoji,
+  fallback,
+  bare,
+  className,
+}: Omit<ByIdRefLinkProps, "name"> & {
+  entityKind: DetailEntity & BrowserRoutedEntity;
+  data: unknown;
+}) {
+  const record = namedRecordSchema.safeParse(data);
+  const survivor = survivorOf(entityId, data);
+  const fetchedImage = record.success
+    ? readRecordField(
+        record.data,
+        "displayImages",
+        z.array(imageUrlSummary).nullish(),
+      )?.[0]
+    : undefined;
+  return (
+    <ChipRefLink
+      entity={entityKind}
+      id={survivor ?? entityId}
+      replaced={survivor ? entityId : null}
+      parent={parent}
+      bare={bare}
+      className={className}
+      fallback={fallback}
+      emoji={emoji ?? (record.success ? record.data.emoji : undefined)}
+      qualifier={
+        qualifier ??
+        (record.success ? recordQualifier(entityKind, record.data) : null)
+      }
+      fact={
+        fact ?? (record.success ? recordFact(entityKind, record.data) : null)
+      }
+      deleted={!record.success}
+      name={
+        record.success
+          ? readRecordField(
+              record.data,
+              entityRoster[entityKind].titleField,
+              z.string().catch(""),
+            ) || `Untitled ${entityLabel(entityKind).toLowerCase()}`
+          : entityId
+      }
+      // Preserve caller-supplied image; otherwise fall back to fetched cover
+      // or `undefined` so the chip reads the surrounding display-image provider.
+      displayImage={displayImage !== undefined ? displayImage : fetchedImage}
+    />
+  );
+}
 
 /**
  * A "smart" link that fetches entity data by ID and renders the appropriate
@@ -74,6 +143,12 @@ export function ByIdRefLink({
   entityKind,
   entityId,
   name,
+  parent,
+  qualifier,
+  fact,
+  displayImage,
+  emoji,
+  fallback,
   bare,
   className,
 }: ByIdRefLinkProps) {
@@ -140,6 +215,12 @@ export function ByIdRefLink({
         entity={entityKind}
         id={entityId}
         name={name}
+        parent={parent}
+        qualifier={qualifier}
+        fact={fact}
+        displayImage={displayImage}
+        emoji={emoji}
+        fallback={fallback}
         bare={bare}
         className={className}
       />
@@ -173,11 +254,14 @@ export function ByIdRefLink({
       <ChipRefLink
         entity={titled}
         id={entityId}
+        parent={parent}
         bare={bare}
         className={className}
-        emoji={label?.emoji ?? undefined}
-        qualifier={label?.qualifier}
-        fact={label?.fact}
+        displayImage={displayImage}
+        fallback={fallback}
+        emoji={emoji ?? label?.emoji ?? undefined}
+        qualifier={qualifier ?? label?.qualifier}
+        fact={fact ?? label?.fact}
         deleted={label === null}
         // A deleted record keeps its code: nothing else still names it.
         name={
@@ -190,45 +274,19 @@ export function ByIdRefLink({
   }
 
   if (!isFetchableEntity(entityKind) && isNamedEntity(entityKind)) {
-    // Every other generated entity names itself through its manifest
-    // `titleField`; a bare shortcode link (`PRJ-4UMD`) says nothing to a reader.
-    const record = namedRecordSchema.safeParse(query.data);
-    const survivor = survivorOf(entityId, query.data);
-    return (
-      <ChipRefLink
-        entity={entityKind}
-        id={survivor ?? entityId}
-        replaced={survivor ? entityId : null}
-        bare={bare}
-        className={className}
-        emoji={record.success ? record.data.emoji : undefined}
-        qualifier={
-          record.success ? recordQualifier(entityKind, record.data) : null
-        }
-        fact={record.success ? recordFact(entityKind, record.data) : null}
-        deleted={!record.success}
-        name={
-          record.success
-            ? readRecordField(
-                record.data,
-                entityRoster[entityKind].titleField,
-                z.string().catch(""),
-              ) || `Untitled ${entityLabel(entityKind).toLowerCase()}`
-            : entityId
-        }
-        // Absent stays `undefined` so the chip falls back to the surrounding
-        // display-image provider's cover.
-        displayImage={
-          record.success
-            ? readRecordField(
-                record.data,
-                "displayImages",
-                z.array(imageUrlSummary).nullish(),
-              )?.[0]
-            : undefined
-        }
-      />
-    );
+    return renderNamedRecordChip({
+      entityKind,
+      entityId,
+      data: query.data,
+      parent,
+      qualifier,
+      fact,
+      displayImage,
+      emoji,
+      fallback,
+      bare,
+      className,
+    });
   }
 
   if (isFetchableEntity(entityKind) && query.data) {
@@ -239,7 +297,14 @@ export function ByIdRefLink({
     )?.[0];
     return (
       <InlineRefLink
-        displayImage={cover ?? null}
+        displayImage={
+          displayImage !== undefined ? displayImage : (cover ?? null)
+        }
+        parent={parent}
+        qualifier={qualifier}
+        fact={fact}
+        emoji={emoji}
+        fallback={fallback}
         entity={entityKind}
         // SAFETY: the preview query options and this discriminant are selected
         // by the same fetchable entity guard above.
@@ -258,6 +323,13 @@ export function ByIdRefLink({
         entity={entityKind}
         id={entityId}
         name={entityId}
+        parent={parent}
+        qualifier={qualifier}
+        fact={fact}
+        displayImage={displayImage}
+        emoji={emoji}
+        fallback={fallback}
+        bare={bare}
         className={className}
         deleted
       />

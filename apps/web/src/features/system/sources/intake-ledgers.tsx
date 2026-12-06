@@ -90,6 +90,13 @@ function BankBalanceSheet({ bank }: { bank: Bank }) {
 
 /** How much attached evidence search can reach: photo vectors, PDF text, record text vectors. */
 function AttachmentSearch({ attachments: a }: { attachments: Attachments }) {
+  // Match Architecture NOC's eligible-photo denominator so uploaded PDFs and
+  // non-photo rows in `totalImages` are never counted as queued photos.
+  const photoTotal =
+    a.photoVectorsReady +
+    a.photoVectorsPending +
+    a.photoVectorsBackingOff +
+    a.photoVectorsParked;
   const textTotal =
     a.textVectorsReady + a.textVectorsStale + a.textVectorsMissing;
   return (
@@ -106,15 +113,8 @@ function AttachmentSearch({ attachments: a }: { attachments: Attachments }) {
                   failed: a.photoVectorsParked,
                   active: a.photoVectorsPending,
                   stalled: a.photoVectorsBackingOff,
-                  queued: Math.max(
-                    0,
-                    a.totalImages -
-                      a.photoVectorsReady -
-                      a.photoVectorsParked -
-                      a.photoVectorsPending -
-                      a.photoVectorsBackingOff,
-                  ),
-                  total: a.totalImages,
+                  queued: 0,
+                  total: photoTotal,
                   unit: "photos embedded",
                 }}
                 note={`${formatCount(a.photoVectorsPending)} pending · ${formatCount(a.photoVectorsBackingOff)} backing off · ${formatCount(a.photoVectorsParked)} parked`}

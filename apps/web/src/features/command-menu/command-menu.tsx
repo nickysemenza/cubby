@@ -30,6 +30,7 @@ import {
   SearchFacts,
   SearchShortcode,
 } from "~/entity/presentation/search-facts";
+import { SearchServiceNotice } from "~/features/search/search-service-notice";
 import { ErrorDisplay } from "~/ui/feedback/error-display";
 import { useDebug } from "~/ui/hooks/use-debug";
 import { useLocalStorage } from "~/ui/hooks/use-local-storage";
@@ -576,7 +577,19 @@ export function GlobalCommandMenu({
                   </output>
                 ) : null}
 
-                {media.photos.length > 0 && (
+                {media.photosError || media.photosStatus === "unavailable" ? (
+                  <div className="px-2 py-1.5">
+                    <SearchServiceNotice
+                      visible
+                      title="Photo search"
+                      error={media.photosError}
+                      status={media.photosStatus}
+                      reason={media.photosReason}
+                      detail={media.photosDetail}
+                      onRetry={media.refetchPhotos}
+                    />
+                  </div>
+                ) : media.photos.length > 0 ? (
                   <CommandGroup heading="Photos">
                     {media.photos.map((photo) => (
                       <CommandItem
@@ -592,9 +605,21 @@ export function GlobalCommandMenu({
                       </CommandItem>
                     ))}
                   </CommandGroup>
-                )}
+                ) : null}
 
-                {media.documents.length > 0 && (
+                {media.documentsError ||
+                media.documentsStatus === "unavailable" ? (
+                  <div className="px-2 py-1.5">
+                    <SearchServiceNotice
+                      visible
+                      title="PDF document search"
+                      error={media.documentsError}
+                      status={media.documentsStatus}
+                      detail={media.documentsDetail}
+                      onRetry={media.refetchDocuments}
+                    />
+                  </div>
+                ) : media.documents.length > 0 ? (
                   <CommandGroup heading="Documents">
                     {media.documents.map((doc) => (
                       <CommandItem
@@ -613,7 +638,7 @@ export function GlobalCommandMenu({
                       </CommandItem>
                     ))}
                   </CommandGroup>
-                )}
+                ) : null}
 
                 <MatchingQuickActions
                   actions={filteredActions}

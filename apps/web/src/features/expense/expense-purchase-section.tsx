@@ -101,10 +101,22 @@ export const ExpensePurchaseSection: FC<ExpensePurchaseSectionProps> = ({
       ...(data?.purchase
         ? [{ entityKind: "purchase" as const, entityId: data.purchase.id }]
         : []),
-      ...others.map((line) => ({
-        entityKind: "expense" as const,
-        entityId: line.id,
-      })),
+      ...(data?.purchase.purchaserId
+        ? [
+            {
+              entityKind: "ledgerParty" as const,
+              entityId: data.purchase.purchaserId,
+            },
+          ]
+        : []),
+      ...others.flatMap((line) => [
+        { entityKind: "expense" as const, entityId: line.id },
+        ...beneficiaryParties(line).flatMap((party) =>
+          party.partyId
+            ? [{ entityKind: "ledgerParty" as const, entityId: party.partyId }]
+            : [],
+        ),
+      ]),
     ],
     [data?.purchase, others],
   );
@@ -173,7 +185,14 @@ export const ExpensePurchaseSection: FC<ExpensePurchaseSectionProps> = ({
                 entity="ledgerParty"
                 id={purchaserId}
                 name={data.purchase.purchaserName ?? purchaserId}
-                displayImage={null}
+                displayImage={
+                  displayImages[
+                    entityDisplayImageKey({
+                      entityKind: "ledgerParty",
+                      entityId: purchaserId,
+                    })
+                  ] ?? null
+                }
                 size="compact"
               />
               <span>{data.purchase.purchaserName ?? purchaserId}</span>
@@ -238,7 +257,13 @@ const beneficiaryParties = (line: ExpenseOut) =>
     readRecordField(line, "effectiveBeneficiaries", beneficiaryPortions) ?? []
   ).flatMap((portion) =>
     portion.partyName
-      ? [{ id: portion.partyId ?? portion.partyName, name: portion.partyName }]
+      ? [
+          {
+            id: portion.partyId ?? portion.partyName,
+            partyId: portion.partyId ?? null,
+            name: portion.partyName,
+          },
+        ]
       : [],
   );
 
@@ -283,7 +308,16 @@ function SiblingExpenses({
                       entity="ledgerParty"
                       id={party.id}
                       name={party.name}
-                      displayImage={null}
+                      displayImage={
+                        party.partyId
+                          ? (displayImages[
+                              entityDisplayImageKey({
+                                entityKind: "ledgerParty",
+                                entityId: party.partyId,
+                              })
+                            ] ?? null)
+                          : null
+                      }
                       size="compact"
                     />
                     <span>{party.name}</span>

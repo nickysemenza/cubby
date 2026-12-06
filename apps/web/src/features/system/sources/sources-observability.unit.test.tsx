@@ -167,7 +167,7 @@ const populated: SourcesOverview = {
       unmatchedCount: 6,
     },
     attachmentSearch: {
-      totalImages: 50,
+      totalImages: 60,
       photoVectorsReady: 40,
       photoVectorsPending: 5,
       photoVectorsBackingOff: 3,
@@ -281,9 +281,11 @@ describe("SourcesObservability", () => {
     expect(
       screen.getByRole("table", { name: "Bank import balance sheet" }),
     ).toHaveTextContent("Declared CSV rows");
-    expect(
-      screen.getByRole("heading", { name: "Attachment search" }),
-    ).toBeInTheDocument();
+    const attachmentSearch = screen
+      .getByRole("heading", { name: "Attachment search" })
+      .closest("section");
+    expect(attachmentSearch).toHaveTextContent("40 of 50 photos embedded");
+    expect(attachmentSearch).not.toHaveTextContent("of 60 photos embedded");
   });
 
   it("keeps Mail coverage and explains the cold night when no snapshot exists", async () => {

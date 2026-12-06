@@ -839,7 +839,7 @@ final class PhotoImportManifest {
     func duplicateLabel(_ candidate: DedupCandidate) -> String {
         let owners = duplicateOwnerShortcodes[candidate.id.rawValue] ?? []
         return owners.isEmpty
-            ? candidate.id.rawValue : (PhotoGridBadge.text(for: owners) ?? candidate.id.rawValue)
+            ? "existing image" : (PhotoGridBadge.ownerSummary(for: owners) ?? "existing image")
     }
 
     /// Marks the selected photos to commit directly as unattached `Image` records.
