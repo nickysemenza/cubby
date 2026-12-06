@@ -1073,7 +1073,10 @@ describe("caller-driven purchase import", () => {
     expect(cleared).toMatchObject({
       id: newsletter.id,
       rawChecksum: newsletter.rawChecksum,
-      content: { snippet: null, bodyText: null, bodyHtml: null },
+      content: null,
+      contentObjectKey: null,
+      hasRetainedText: false,
+      hasRetainedBody: false,
     });
     const [message] = await getDb(ctx.db)
       .select({
