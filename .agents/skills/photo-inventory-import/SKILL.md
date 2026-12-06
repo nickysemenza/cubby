@@ -64,23 +64,7 @@ attach as extra `item` images on the same group, never as a second Product or
 a quantity increase. Videos are unsupported: flag them as a skip; never treat
 one as imported.
 
-Name and match per [product identity](../product-enrichment/references/product-identity.md)
-— its either-side-first contract governs every photo Product: `Brand Model —
-Color, Size`, one Product per exact variant. Before creating, prefetch existing
-matches in one batch for all distinct items on the current page via
-`product_enrichment_read.bulk_product_candidates` (deduplicating repeated titles
-and label barcodes/SKUs across the page), and call `run_read.product_candidates`
-when purchase, own-photo, earlier photo-import, and inventory evidence is needed
-for a candidate. Compare exact variant facts yourself; rank and absence of an
-own photo are useful leads, not proof. Use `entity_read({ action: "resolve", input: { entity: "product", ... } })` or `search_read.similar` only
-when the candidate response leaves a concrete identity question unanswered;
-avoid repeating broad catalog reads for every photo of the same item. A
-purchase-created Product without an own photo deserves close inspection even
-when it came from a vendor import. An exact-variant identifier read off a label or box (UPC or a
-per-variant SKU) that matches a candidate supports `existingId`; a style or
-model number shared across sizes or colors only ranks candidates. Visible
-brand, features, color and size can establish a variant together. Record
-competing variants as unresolved. Create a Product when the catalog has no fit.
+Name and match per [product identity](../product-enrichment/references/product-identity.md): `Brand Model — Color, Size`, one Product per exact variant. Prefetch page matches once via `product_enrichment_read.bulk_product_candidates` (deduplicating repeated titles and label IDs), then call `run_read.product_candidates` when purchase, own-photo, or inventory evidence is needed. Compare exact variant facts yourself; rank and missing own photos are leads, not proof. Use `entity_read` (`action: "resolve"`, `entity: "product"`) or `search_read.similar` only for concrete unanswered questions. Inspect purchase-created Products without own photos closely. A matching exact-variant UPC or per-variant SKU supports `existingId`; shared style/model numbers only rank candidates. Visible brand, features, color, and size can establish a variant together. Record competing variants as unresolved; create a Product when nothing fits.
 
 For apparel, use existing types under root `Apparel` (never create a new root,
 group, or type; report unlisted types as gaps):

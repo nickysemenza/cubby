@@ -17,7 +17,7 @@ gaps with `pageSize` and `cursor`; `machinery_read.read` shows a record's comple
 evidence and actions. Research backlog uses the entity's `research-queue` saved
 view. Use the [open work rules](../../../docs/guide/work-queue.md#open-work) for unsettled facts.
 
-Use supplied `PRD-` identifiers regardless of inventory. Enrichment never decides whether an import line becomes a Product, never receives inventory, and never invents a price or date (unknown cost is an Expense with `cost: null` and no `date`). Every read tool (`entity_read`, `entity_graph_read`, `field_explanation`) takes uniform `{ action, input }` with `{ entity, id }` selectors and supports `action: "describe"`. For a backlog, call `entity_read` with `{ action: "list", input: { entity: "product", sort: [{ orderBy: "dataQuality", direction: "asc" }], resultDetail: "compact", pageSize: 25 } }` so records with the most missing checks appear first. Filter by `filters.dataGap` (`product_brand`, `product_external_id`, `product_category`, `product_price`, `product_image`, `amazon_asin`) to prioritize identity over photos. Lead with distinct Product IDs, use `product_enrichment_read.bulk_product_candidates` to deduplicate repeated titles/SKUs across a batch (with per-target `targetProductId` ownership and Vendor issuer info), and use `cubby call --batch` or Cloudflare Code Mode (`codemode`) to collapse repeated reads before writing. Start with compact/summary reads and fetch full records only for active candidates. Any nonblank `model` or live external ID satisfies `product_external_id`, so do not chase a second identifier just because the other field is empty.
+Use supplied `PRD-` IDs regardless of stock. Enrichment never turns import lines into Products, receives stock, or invents prices or dates (unknown cost is an Expense with `cost: null` and no `date`). Pass `{ action, input }` with `{ entity, id }` selectors to `entity_read`, `entity_graph_read`, and `field_explanation` (discover schemas with `action: "describe"`). Page backlogs with `entity_read` (`action: "list"`, `entity: "product"`, `sort: [{ orderBy: "dataQuality", direction: "asc" }]`, `resultDetail: "compact"`, `pageSize: 25`), filtering `filters.dataGap` (`product_brand`, `product_external_id`, `product_category`, `product_price`, `product_image`, `amazon_asin`) to prioritize identity over photos. Deduplicate batch lookups via `product_enrichment_read.bulk_product_candidates` (with per-target `targetProductId`), `cubby call --batch`, or Code Mode. Fetch full records only for active candidates. Any nonblank `model` or live external ID satisfies `product_external_id`.
 
 A Product with `commodity: true` is interchangeable goods bought from any seller
 with no single listing (loose produce, bulk meat or fish, herb bunches); the
@@ -45,7 +45,7 @@ adding another image; skip redundant catalog views.
 
 ## Research and identity
 
-Search uploaded manuals with `search_read.documents` (verify filename, Product, and quote) and call `image_read.read_document_text` on the `IMG-` code for up to 30,000 characters. For public manufacturer or retailer URLs, call `product_enrichment_read.fetch_page_markdown` (`{ productId }` or `{ url }`) first — it returns a typed `{ outcome: "ok", markdown, ... }` or `{ outcome: "unavailable", reason, nextAction }` workflow outcome without throwing on expected blocks (`missing_public_url`, `bot_blocked`, `js_shell_or_empty`, `timeout`). Verify the final URL and variant when `outcome === "ok"`, and escalate to signed-in Chrome when `nextAction === "use_signed_in_chrome"` or key evidence is missing.
+Search uploaded manuals via `search_read.documents` (verify filename, Product, and quote) and read details with `image_read.read_document_text` (up to 30,000 chars). For public URLs, call `product_enrichment_read.fetch_page_markdown` (`{ productId }` or `{ url }`) first; it returns `{ outcome: "ok", markdown, ... }` or `{ outcome: "unavailable", reason, nextAction }` instead of throwing (`missing_public_url`, `bot_blocked`, `js_shell_or_empty`, `timeout`). Verify final URL and variant on `ok`; escalate to signed-in Chrome when `nextAction === "use_signed_in_chrome"` or evidence is missing.
 
 Park last. Attach any proved image and write the sourced facts before recording a research wait.
 An image attached after parking reopens the check.
@@ -69,21 +69,7 @@ null and report the gap. Resolve a proven brand against Vendor names and aliases
 reuse an unambiguous identity or create the missing Vendor, then write its code
 to `brandId`. A related corporate identity or shared website does not prove a match.
 
-Start with recorded public URLs (`product_enrichment_read.fetch_page_markdown` with `{productId}` or `{url}`) before signed-in Chrome. When order history, purchaser proof, or login is needed, recover the original order Email via
-[purchase mail](../purchase-import/references/order-mail.md#recover-an-original-for-interactive-research),
-follow its order-line links, and follow
-[retailer browser evidence](../record-work/references/retailer-browser-evidence.md)
-in the member's Google Chrome (preferring persistent CDP over `127.0.0.1:9222`,
-falling back to computer use) for exact order history,
-order detail, and the retailer's own search and listings. Check signed-in state
-live: verify order history loads when signed in, or ask the member to sign in
-and wait when signed out instead of attempting login, bypassing a CAPTCHA, or
-pivoting to general search. Keep a signed-out retailer and an unavailable
-browser host distinct from an unavailable exception, and preserve source/tool
-rules in worker briefs. For receipt-titled items, retain the Purchase shortcode
-and verbatim line in notes, then add the image and identifiers from the retailer
-page. Use general public search only as fallback after the first-party route is
-checked or the member changes scope.
+Start with `product_enrichment_read.fetch_page_markdown` before signed-in Chrome. When order history or login is needed, recover the order Email via [purchase mail](../purchase-import/references/order-mail.md#recover-an-original-for-interactive-research), follow its links, and use [retailer browser evidence](../record-work/references/retailer-browser-evidence.md) (persistent Chrome CDP on `127.0.0.1:9222`, computer use fallback). Verify signed-in state live; ask the member to sign in when signed out instead of logging in, bypassing CAPTCHA, or pivoting to general search. Keep signed-out retailers and unavailable browsers distinct from unavailable exceptions. For receipt-titled items, keep the Purchase shortcode and verbatim line in notes, then add images and IDs from the retailer page. Use general search only as fallback.
 
 Prove the exact variant before writing: exact retailer order detail and listing,
 accepted purchased-item or existing external-ID URL, deterministic UPC lookup,
@@ -143,8 +129,7 @@ Set `kind` (`consumable` or `durable`) only when the published product or the
 order context makes it clear; never guess, and leave it unset when uncertain. It
 only informs project suggestions and is independent of `stockTracked`.
 
-Change identifier slots with `entity.update product` collection patches on
-`externalIds` (`{op: "add"|"replace"|"remove", key, value?, expect?}`) to preserve unrelated IDs; a full `externalIds` array replaces everything. Check `product_enrichment_read.external_id_collisions` (or `product_enrichment_read.bulk_product_candidates` with per-item `targetProductId` for a batch) before each new ID. Brand renaming never relabels an existing identifier tuple. Use the [identity merge proof](references/product-identity.md#either-side-first) for collisions and preserve the current owner until that proof passes. Note that `product_enrichment.verify_images` verifies R2 storage integrity independently of visual fit.
+Patch `externalIds` with `entity.update product` (`{op: "add"|"replace"|"remove", key, value?, expect?}`) so unrelated IDs stay intact. Check `product_enrichment_read.external_id_collisions` or `product_enrichment_read.bulk_product_candidates` (`targetProductId`) before adding an ID. Brand renaming never relabels an existing tuple; follow [identity merge proof](references/product-identity.md#either-side-first) for collisions. `product_enrichment.verify_images` checks R2 storage integrity independently of visual fit.
 
 Research individually, then batch settled writes: collision checks up to 100,
 metadata/identifier/image writes up to 50, image verification up to 20. Each

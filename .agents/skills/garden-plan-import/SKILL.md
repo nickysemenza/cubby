@@ -58,59 +58,15 @@ Location (bed/planter/area) ──< Planting >── Plant (cultivar/species; ga
 
 ## Default workflow
 
-1. Every read tool (`entity_read`, `entity_graph_read`, `field_explanation`) uses uniform `{ action, input }` with `{ entity, id }` selectors and supports `action: "describe"` (`input: { actions: [...] }`). Read the action schema via `describe` when a required field is uncertain; consult `entities://catalog` only if needed. Use `cubby call --batch` or Code Mode to batch reads across stages.
-2. Read the whole plan document before writing anything. Note every bed
-   name, every dated heading, every shopping line, and every plant-index
-   entry (variety, source, seed stock) — a partial read produces a partial
-   import that reads as complete.
-3. Resolve Locations. Search existing Locations by name before creating any
-   (`entity_read({ action: "list", input: { entity: "location", filters: { search: "..." } } })` or
-   `search_read.global`). Create only what's missing (batch independent creates
-   via `entity.commands`): beds `type: "bed"`, pots/
-   containers `type: "planter"`, open ground `type: "area"`. Set `type`
-   whether or not the Location links a Product (a bought raised bed still
-   carries `type: "bed"`) — the Product supplies identity and price, `type`
-   states the form factor; the two are independent. Soil/condition notes
-   from the plan go on `Location.notes`.
-4. Reuse the garden year's `Project` (`kind: "garden"`, `dates` Sept 1–Aug 31)
-   if one exists; otherwise create it. Append watering schedules, lessons, and
-   skip-lists in `notes` only when not already present (avoid duplicating notes
-   on replay or plan revision).
-5. Snapshot the Project's existing Tasks once (`entity_read({ action: "list", input: { entity: "task", filters: { projectId } } })`)
-   for replay matching by normalized name and due date before creating new
-   rows, so retrying or revising a plan updates or reuses existing Tasks instead
-   of minting duplicates. Batch independent Task creates/updates per stage via
-   `entity.commands` (up to 50). Put heading dates on `Task.due` (calendar
-   headings like November use a date inside that window).
-   Resolve `subjectProductId` with `entity_read({ action: "resolve", input: { entity: "product", ... } })`
-   (or `product_enrichment_read.bulk_product_candidates`) when a matching
-   Product already exists; never create one for a not-yet-bought line.
-6. Resolve cultivars in one batch with `entity.resolve`
-   (`{ entity: "plant", plants: { name, gardenGuideKey?, ingredientName? }[] }`). `gardenGuideKey` must be
-   an existing key in `packages/schemas/src/garden-guide.ts`
-   (`gardenCropKeys`) — never invent one. Then batch Plant updates via
-   `entity.commands` with what the plan states: `verdict` from its grow/maybe/skip lists (reason in
-   `notes`), and `daysFromSowMin/Max` or `daysFromTransplantMin/Max` only
-   from a packet or vendor listing the plan cites (URL in `notes`) — crop
-   estimates already live in `apps/web/src/lib/garden-practice.ts`.
-7. Snapshot existing Plantings for the Project's Tasks before creating planned
-   Plantings so replays match by `(taskId, plantId, locationId, plannedWindow)`
-   instead of duplicating rows. Batch independent Planting creates via
-   `entity.commands`: `status: "planned"`, `locationId` (`null` if
-   unassigned), `plantId`, `quantity` (text, as stated — never parsed),
-   `plannedWindow` (text, as stated), `taskId` pointing at the Task from step 5,
-   and `sourceProductId` only when the seed Product already exists. Leave
-   `season` and `transplantedOn` unset at import time. No planned Planting
-   carries photos — planting has no photo gallery.
-8. Create or reuse one end-of-season Task in the Project, "Review outcomes and
-   verdicts", due at the season's end (match by title in the step 5 snapshot so
-   replays never create a second review Task): it sets each Planting's
-   `outcome` (`succeeded` if it yielded anything, else `failed`, reason in
-   `notes`), `status: finished`, ends `season`, and updates Plant verdicts.
-9. Verify in batches: list Plantings with the created `taskId` filters and
-   Tasks with the Project filter (`entity_read` with `action: "list"`), then
-   compare counts and named rows to the plan. Do not make one verification read
-   per row.
+1. Read tools (`entity_read`, `entity_graph_read`, `field_explanation`) take `{ action, input }` with `{ entity, id }` selectors and support `action: "describe"`. Inspect unfamiliar action schemas via `describe` before consulting `entities://catalog`; batch reads via `cubby call --batch` or Code Mode.
+2. Read the entire plan first: every bed, dated heading, shopping line, and plant entry.
+3. Resolve Locations (`entity_read` `{ action: "list", input: { entity: "location", filters: { search } } }` or `search_read.global`), then batch missing creates via `entity.commands`: beds `type: "bed"`, containers `type: "planter"`, open ground `type: "area"`. Set `type` even when linked to a Product; put soil notes in `Location.notes`.
+4. Reuse or create the garden year's `Project` (`kind: "garden"`, `dates` Sept 1–Aug 31). Append watering, lessons, and skip-lists to `notes` only when absent so replays stay idempotent.
+5. Snapshot existing Project Tasks once (`entity_read` `action: "list"`, `entity: "task"`, `filters: { projectId }`) and match replays by normalized name and due date before creating new rows. Batch Task writes (up to 50) via `entity.commands`; put heading dates on `Task.due`. Resolve existing `subjectProductId` via `entity_read` (`action: "resolve"`, `entity: "product"`) or `product_enrichment_read.bulk_product_candidates`; never create a Product for unbought lines.
+6. Resolve cultivars in one `entity.resolve` (`{ entity: "plant", plants: { name, gardenGuideKey?, ingredientName? }[] }`), using only existing `gardenCropKeys` from `packages/schemas/src/garden-guide.ts`. Batch Plant updates via `entity.commands` for stated `verdict` (`notes` for reasoning) and packet/vendor maturity windows (`daysFromSowMin/Max`, `daysFromTransplantMin/Max`); crop defaults live in `apps/web/src/lib/garden-practice.ts`.
+7. Snapshot existing Plantings for those Tasks and match replays by `(taskId, plantId, locationId, plannedWindow)`. Batch creates via `entity.commands`: `status: "planned"`, `locationId` (nullable), `plantId`, raw `quantity` and `plannedWindow` text, `taskId`, and existing `sourceProductId` only. Leave `season` and `transplantedOn` unset; Plantings carry no photos.
+8. Create or reuse one season-end Task ("Review outcomes and verdicts") matched by title in the step 5 snapshot: it later sets `outcome`, `status: finished`, ends `season`, and updates Plant verdicts.
+9. Verify in batches (`entity_read` `action: "list"` for Plantings by `taskId` and Tasks by `projectId`), comparing counts and named rows to the plan instead of reading row by row.
 
 ## What NOT to import
 
