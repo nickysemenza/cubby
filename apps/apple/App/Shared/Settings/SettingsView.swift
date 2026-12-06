@@ -1,4 +1,5 @@
 import CubbyKit
+import FoundationModels
 import SwiftUI
 
 #if os(macOS)
@@ -206,6 +207,8 @@ private struct ServerSettingsSection: View {
                         #endif
                     }
                 }
+                // The window's interaction tint overrides the destructive role's red.
+                .foregroundStyle(FieldGuideTokens.destructive)
                 .settingsRowHeight()
             }
         } header: {
@@ -253,6 +256,23 @@ private struct ServerSettingsSection: View {
 /// analysis is ready, and the way into Dev.
 private struct AdvancedSettingsSection: View {
     let openDeveloperTools: () -> Void
+
+    /// The on-device model's availability in words, not the raw `SystemLanguageModel` enum.
+    static var appleDescriptionStatus: String {
+        let model = SystemLanguageModel.default
+        switch model.availability {
+        case .available:
+            return model.capabilities.contains(.vision) ? "Available" : "This model can't read images"
+        case .unavailable(let reason):
+            switch reason {
+            case .deviceNotEligible: return "This device doesn't support Apple Intelligence"
+            case .appleIntelligenceNotEnabled: return "Apple Intelligence is turned off"
+            case .modelNotReady: return "The model is still downloading"
+            @unknown default: return "Unavailable"
+            }
+        }
+    }
+
     @Environment(AppModel.self) private var model
     @AppStorage("photoAnalysisPaused") private var photoAnalysisPaused = false
 
@@ -271,8 +291,8 @@ private struct AdvancedSettingsSection: View {
             }
             ImageWorkConcurrencyRow()
             LabeledContent("Apple image descriptions") {
-                Text(FoundationModelsImageDescriber().unavailableReason() ?? "Available")
-                    .textSelection(.enabled)
+                Text(Self.appleDescriptionStatus)
+                    .foregroundStyle(.secondary)
             }
             if model.photoAnalysisStore != nil {
                 Toggle("Pause analysis", isOn: pausedBinding)

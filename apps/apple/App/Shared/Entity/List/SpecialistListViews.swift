@@ -36,6 +36,24 @@ private final class SpecialistLoader<Value> {
         await load(filters: filters, fetch: fetch)
     }
 
+    /// Re-fetches behind what is shown: a ready screen stays up until the new value lands.
+    func refreshInPlace() async {
+        guard let fetch else { return }
+        guard case .ready = phase else { return await reload() }
+        do {
+            phase = .ready(try await fetch(filters))
+        } catch  where error.isCancellation {
+        } catch {
+            Diagnostics.report(error, context: "Refresh specialist view")
+            phase = .failed(error.userMessage)
+        }
+    }
+
+    var isReady: Bool {
+        if case .ready = phase { return true }
+        return false
+    }
+
     /// Runs a mutation, then re-fetches; a failure replaces the screen with the raw error.
     func perform(_ action: @MainActor () async throws -> Void) async {
         do {
@@ -62,8 +80,11 @@ enum ListSlotRegistry {
     }
 }
 
+/// Loads once per host, filters and `reloadKey`, and keeps the value across a push and pop:
+/// returning from a record re-fetches only when a mutation since touched `refreshKeys`.
 private struct SpecialistLoadView<Value, Content: View>: View {
     private struct ReloadKey: Hashable {
+        let host: String
         let filters: EntityFilterState
         let extra: AnyHashable
     }
@@ -71,9 +92,18 @@ private struct SpecialistLoadView<Value, Content: View>: View {
     let loadingLabel: String
     let filters: EntityFilterState
     var reloadKey: AnyHashable = 0
+    /// The entities whose mutation makes the shown value stale.
+    var refreshKeys: Set<EntityKey> = []
     let fetch: @MainActor (EntityFilterState) async throws -> Value
     @ViewBuilder let content: (Value, SpecialistLoader<Value>) -> Content
+    @Environment(AppModel.self) private var appModel
     @State private var loader = SpecialistLoader<Value>()
+    @State private var loadedKey: ReloadKey?
+    @State private var seenRevision = 0
+
+    private var key: ReloadKey {
+        ReloadKey(host: appModel.host, filters: filters, extra: reloadKey)
+    }
 
     var body: some View {
         Group {
@@ -86,8 +116,18 @@ private struct SpecialistLoadView<Value, Content: View>: View {
                 content(value, loader)
             }
         }
-        .task(id: ReloadKey(filters: filters, extra: reloadKey)) {
+        .task(id: key) {
+            if loadedKey == key, loader.isReady { return }
+            loadedKey = key
+            seenRevision = appModel.entityMutationRevision
             await loader.load(filters: filters, fetch: fetch)
+        }
+        .task(id: appModel.entityMutationRevision) {
+            let revision = appModel.entityMutationRevision
+            guard revision > seenRevision else { return }
+            seenRevision = revision
+            guard loadedKey == key, !refreshKeys.isDisjoint(with: appModel.entityMutationKeys) else { return }
+            await loader.refreshInPlace()
         }
         .refreshControl { await loader.reload() }
     }
@@ -126,12 +166,12 @@ struct MealCalendarListView: View {
     let filters: EntityFilterState
     @State private var month =
         Calendar.current.date(from: Calendar.current.dateComponents([.year, .month], from: .now)) ?? .now
-    @State private var selectedDay = 1
+    @State private var selectedDay = Calendar.current.component(.day, from: .now)
 
     var body: some View {
         let month = month
         SpecialistLoadView(
-            loadingLabel: "Loading calendar", filters: filters, reloadKey: month,
+            loadingLabel: "Loading calendar", filters: filters, reloadKey: month, refreshKeys: [.meal],
             fetch: { filters in try await Self.meals(client: client, month: month, filters: filters) }
         ) { data, _ in
             ScrollView {
@@ -163,7 +203,13 @@ struct MealCalendarListView: View {
                 .padding(FieldGuideTokens.Space.lg)
             }
         }
-        .onChange(of: month) { selectedDay = 1 }
+        // Today when the shown month holds it, else the first.
+        .onChange(of: month) { _, shown in
+            let calendar = Calendar.current
+            selectedDay =
+                calendar.isDate(shown, equalTo: .now, toGranularity: .month)
+                ? calendar.component(.day, from: .now) : 1
+        }
     }
 
     private static func meals(
@@ -252,7 +298,7 @@ struct LocationGalleryListView: View {
 
     var body: some View {
         SpecialistLoadView(
-            loadingLabel: "Loading locations", filters: filters,
+            loadingLabel: "Loading locations", filters: filters, refreshKeys: [.location],
             fetch: { filters in
                 let tree = try await client.locationTree()
                 var nodes: [LocationTreeNode] = []

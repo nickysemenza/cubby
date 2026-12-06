@@ -22,7 +22,8 @@ public struct RunSnapshot: Codable, Sendable {
             throw reader.malformed("status", expected: "a Run status")
         }
         self.status = status
-        for finding in try reader.array("findings") { _ = try finding.string("id") }
+        // CUBBY-APPLE-F: a Run with no findings yet sends `findings` absent or null.
+        for finding in try reader.optionalArray("findings") { _ = try finding.string("id") }
         operationErrors = try reader.array("operations").compactMap { operation in
             guard operation.value.objectValue != nil else {
                 throw operation.malformed("", expected: "an operation object")

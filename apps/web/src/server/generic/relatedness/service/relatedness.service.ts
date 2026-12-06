@@ -6,6 +6,7 @@ import type { RelatednessInput } from "~/contracts/relatedness.contract";
 import type { Database } from "~/server/db";
 import { readSearchDocumentContexts } from "~/server/generic/embedding/repo/entity-embedding";
 import { findSemanticNeighbours } from "~/server/generic/embedding/service/semantic-similarity";
+import { RELATEDNESS_MIN_SCORE } from "~/server/generic/embedding/service/semantic/constants";
 import { rerankContexts } from "~/server/generic/embedding/service/semantic/reranker";
 import { readScalarOverlaps } from "~/server/generic/relatedness/repo/scalar-overlap";
 import { hydrateSearchHitRefs } from "~/server/generic/search/service/search.service";
@@ -184,5 +185,10 @@ export async function getEntityRelatedness(
     }
   }
 
-  return { status, items: items.slice(0, Math.max(semanticLimit, 12)) };
+  return {
+    status,
+    items: items
+      .filter((item) => item.score >= RELATEDNESS_MIN_SCORE)
+      .slice(0, Math.max(semanticLimit, 12)),
+  };
 }

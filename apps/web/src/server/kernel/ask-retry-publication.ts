@@ -20,6 +20,7 @@ import { askRetryTarget, readAskRetryWork } from "~/server/kernel/ask-gap";
 import { askStuckSql } from "~/server/kernel/ask-rejection";
 import type { KernelRegistry } from "~/server/kernel/registry";
 import { ASK, STAGE } from "~/server/kernel/vocab";
+import { claimWork } from "~/server/kernel/work-state";
 
 const scopeKind = "askRetry";
 const unassignedParty = "unassigned";
@@ -123,7 +124,7 @@ export const memberAskRetryGaps = (memberPartyId: string | null) => sql`
         SELECT 1 FROM "Ask" a
         CROSS JOIN LATERAL (${askRetryTarget(sql`a.id`, memberPartyId)}) target
         WHERE a."inputHash" = item.hash AND target.id = item.id AND ${askStuckSql(sql`a`)}
-          AND NOT coalesce(a."claimDeadline" > now(), false)
+          AND ${claimWork.unleased.sql(sql`a`)}
       )
     )
 `;

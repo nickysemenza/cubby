@@ -11,8 +11,8 @@ import {
 import {
   calendarEntityFilterSpecs,
   calendarFilterKey,
-  calendarKinds,
 } from "./calendar-filter-specs";
+import { calendarKinds } from "./calendar-search";
 
 export type CalendarFilters = CalendarFiltersInput;
 

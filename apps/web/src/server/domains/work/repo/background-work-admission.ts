@@ -3,6 +3,7 @@ import { runStatus } from "@cubby/schemas/run-fields";
 import { sql, type SQL } from "drizzle-orm";
 
 import { MAX_SCOPE_ATTEMPTS } from "~/server/kernel/claim";
+import { passWork } from "~/server/kernel/work-state";
 import type { ScheduledPassEntry } from "~/server/machinery/household/rpc";
 
 // Callers pass the database's now(): Work's display and its promotion judge
@@ -23,15 +24,9 @@ export function scheduledPassCanRunNow(
   nowMs: number,
 ): boolean {
   if (pass.state !== "due" && pass.state !== "waiting") return false;
-  if (pass.attempts >= pass.maxAttempts) return false;
-  if (
-    pass.claimToken !== null &&
-    pass.claimDeadline !== null &&
-    Date.parse(pass.claimDeadline) > nowMs
-  ) {
-    return false;
-  }
-  if (!pass.routine || pass.admittedAt !== null) return false;
+  if (passWork.exhausted(pass)) return false;
+  if (passWork.leased(pass, nowMs)) return false;
+  if (!passWork.routine(pass)) return false;
   if (pass.waitCause !== null && pass.waitCause !== "quiet_hours") return false;
   return pass.nextDueAt !== null;
 }

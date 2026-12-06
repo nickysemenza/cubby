@@ -33,6 +33,7 @@ export const accountAliases = defineReadIndex(financialAccount, {
   name: "financialAccount.statementAlias",
   sharedLookup: true,
   standing: true,
+  routesUntilAccepted: "financialTransaction",
   values: (account) =>
     account.deletedAt
       ? []

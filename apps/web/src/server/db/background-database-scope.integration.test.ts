@@ -249,8 +249,8 @@ it("returns PostgreSQL's statement timeout to an interactive caller and keeps ba
       });
       await withDatabaseOperationMetrics(async (metrics) => {
         const shorter = await withOperationReadBudget(true, 2_000, read);
-        expect(shorter.rows).toEqual([{ autocommit: false }]);
-        expect(metrics.queryCount).toBe(3);
+        expect(shorter.rows).toEqual([{ autocommit: true }]);
+        expect(metrics.queryCount).toBe(1);
       });
       await expect(
         withOperationReadBudget(true, 1_100, () =>

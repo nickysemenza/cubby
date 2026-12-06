@@ -4,7 +4,7 @@ import { act, fireEvent, render, screen } from "@testing-library/react";
 import { expect, it, vi } from "vitest";
 
 import { search } from "~/integrations/tanstack-query/generated/domains/search.gen";
-import { snapshot } from "~/lib/perf/perf-store";
+import { setPaused, snapshot } from "~/lib/perf/perf-store";
 
 import { SearchDiagnosticsBar } from "./search-diagnostics";
 import {
@@ -14,6 +14,8 @@ import {
 } from "./use-search-lane-timing";
 
 it("separates a delayed lane's client RTT from its queue time and cached reopens", async () => {
+  // The store records only for the perf overlay; this case reads it.
+  setPaused(false);
   const client = new QueryClient();
   let now = 100;
   const clock = vi.spyOn(performance, "now").mockImplementation(() => now);

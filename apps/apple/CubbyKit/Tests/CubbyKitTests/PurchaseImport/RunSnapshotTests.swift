@@ -29,6 +29,17 @@ struct RunSnapshotTests {
         #expect(throws: (any Error).self) { try RunSnapshot(.object(raw)) }
     }
 
+    // CUBBY-APPLE-F: a Run without findings yet must still open.
+    @Test func absentOrNullFindingsReadAsEmpty() throws {
+        var raw = try #require(snapshot().raw.objectValue)
+        raw["findings"] = nil
+        #expect(try RunSnapshot(.object(raw)).runID == "RUN-2345")
+        raw["findings"] = .null
+        #expect(try RunSnapshot(.object(raw)).runID == "RUN-2345")
+        raw["findings"] = 42
+        #expect(throws: (any Error).self) { try RunSnapshot(.object(raw)) }
+    }
+
     @Test func malformedMetadataAndSuccessorKeepDiagnostics() throws {
         var raw = try #require(snapshot().raw.objectValue)
         raw["status"] = 42

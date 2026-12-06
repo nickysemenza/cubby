@@ -4,7 +4,6 @@ import {
 } from "@cubby/schemas/data-quality";
 import { entityQualityCheckState } from "@cubby/schemas/data-quality-shape";
 import { entityInspectorMetadata } from "@cubby/schemas/entity-manifest";
-import { gapWorkClass } from "@cubby/schemas/kernel/stage";
 import { qualityOverviewData } from "@cubby/schemas/observability";
 import { sql } from "drizzle-orm";
 
@@ -13,6 +12,7 @@ import type { Database } from "~/server/db/database";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { storedEntryFor } from "~/server/generic/data-quality/repo/entry";
+import { workItemWork } from "~/server/kernel/work-state";
 
 import { reportRows } from "./query";
 const shape = qualityOverviewData.shape;
@@ -49,9 +49,9 @@ export async function readCohorts(db: Database) {
  sum("unassessedCount")::int AS unassessed
  FROM "QualitySnapshotCohort" WHERE "cohortDate"=${day} GROUP BY 1),
  records AS (SELECT kind, count(*)::int AS n FROM "Entity" WHERE ${notDeleted("Entity")} GROUP BY kind),
- work AS (SELECT entity,count(*) FILTER(WHERE "workClass"=${gapWorkClass.enum.agent_work}) AS automated,
- count(*) FILTER(WHERE "workClass"=${gapWorkClass.enum.member_hold}) AS member,
- count(*) FILTER(WHERE "workClass"=${gapWorkClass.enum.evidence_wait}) AS waiting FROM "WorkItem" WHERE "isPublishedQuality" GROUP BY entity)
+ work AS (SELECT w.entity,count(*) FILTER(WHERE ${workItemWork.agentWork.sql(sql`w`)}) AS automated,
+ count(*) FILTER(WHERE ${workItemWork.held.sql(sql`w`)}) AS member,
+ count(*) FILTER(WHERE ${workItemWork.evidenceWait.sql(sql`w`)}) AS waiting FROM "WorkItem" w WHERE w."isPublishedQuality" GROUP BY w.entity)
  SELECT "entityType",(CAST(${JSON.stringify(Object.fromEntries(scoredEntities.map((kind) => [kind, entityInspectorMetadata[kind].singular])))} AS jsonb)->>"entityType") AS label,coalesce(records.n,0) AS "totalRecords",open,satisfied,excepted,unassessed,
  round(100.0*satisfied/nullif(open+satisfied,0),1)::float8 AS "completenessPct",
  jsonb_build_object('autoEnrichable',coalesce(automated,0),'needsYou',coalesce(member,0),'waitingEvidence',coalesce(waiting,0),'terminalExempt',excepted) AS blockers

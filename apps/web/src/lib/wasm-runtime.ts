@@ -96,43 +96,53 @@ const primitiveCacheKey = (
   return key;
 };
 
+type WasmWrapper = (...args: WasmParameters) => WasmResult;
+
 /** Cache and trace both typed capability surfaces with the same policy. */
 export function instrumentWasm<T extends WasmType>(instance: T): T {
   /**
    * WASM module with execution timing and a result cache for pure methods.
    * The Worker initializes WASM on first use. Most methods are synchronous;
    * driver methods measure completion when their returned Promise settles.
+   * Each method's wrapper is built once, on first access: hot render paths
+   * read `wasm.method` on every call.
    */
+  const wrappers = new Map<string | symbol, WasmWrapper>();
   return new Proxy(instance, {
     get(target, prop) {
+      const cached = wrappers.get(prop);
+      if (cached) return cached;
       // SAFETY: Proxy keys come from the exact imported module target; symbol or
       // absent lookups produce undefined and take the non-function branch below.
       const method = target[prop as keyof WasmType];
       if (!isWasmFunction(method)) {
         return method;
       }
-      const name = String(prop);
       // SAFETY: The proxy forwards arguments and results unchanged; these
       // unions only describe its internal cache. The returned proxy retains
       // T, including Worker-only signatures the common interface omits.
-      const fn = method as (...args: WasmParameters) => WasmResult;
-      if (!cacheableMethods.has(name)) {
-        return (...args: WasmParameters) => executeWasm(name, fn, args);
-      }
-      return (...args: WasmParameters) => {
-        const key = primitiveCacheKey(name, args);
-        if (key === undefined) return executeWasm(name, fn, args);
-        const cached = resultCache.get(key); // updates recency on hit
-        if (cached !== undefined) {
-          if (FLAGS.perfOverlay) recordWasmCache(name, true, resultCache.size);
-          return cached;
-        }
-        const result = executeWasm(name, fn, args);
-        if (result !== null && result !== undefined)
-          resultCache.set(key, result);
-        if (FLAGS.perfOverlay) recordWasmCache(name, false, resultCache.size);
-        return result;
-      };
+      const wrapper = wrapMethod(String(prop), method as WasmWrapper);
+      wrappers.set(prop, wrapper);
+      return wrapper;
     },
   });
+}
+
+function wrapMethod(name: string, fn: WasmWrapper): WasmWrapper {
+  if (!cacheableMethods.has(name)) {
+    return (...args) => executeWasm(name, fn, args);
+  }
+  return (...args) => {
+    const key = primitiveCacheKey(name, args);
+    if (key === undefined) return executeWasm(name, fn, args);
+    const cached = resultCache.get(key); // updates recency on hit
+    if (cached !== undefined) {
+      if (FLAGS.perfOverlay) recordWasmCache(name, true, resultCache.size);
+      return cached;
+    }
+    const result = executeWasm(name, fn, args);
+    if (result !== null && result !== undefined) resultCache.set(key, result);
+    if (FLAGS.perfOverlay) recordWasmCache(name, false, resultCache.size);
+    return result;
+  };
 }

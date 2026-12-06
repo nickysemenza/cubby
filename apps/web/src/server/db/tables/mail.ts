@@ -120,6 +120,12 @@ export const emailCandidateObservation = pgTable(
       foreignColumns: [run.id],
     }),
     index("EmailCandidateObservation_email_idx").on(table.emailId),
+    // The latest candidate observation per Email.
+    index("EmailCandidateObservation_email_created_idx").on(
+      table.emailId,
+      table.createdAt.desc(),
+      table.id.desc(),
+    ),
   ],
 );
 
@@ -194,6 +200,10 @@ export const emailClassificationObservation = pgTable(
       foreignColumns: [aiUsage.id],
     }).onDelete("set null"),
     index("EmailClassificationObservation_email_idx").on(table.emailId),
+    // A Run's classification observations in creation order.
+    index("EmailClassificationObservation_runId_createdAt_idx")
+      .on(table.runId, table.createdAt, table.id)
+      .where(sql`${table.runId} IS NOT NULL`),
     index("EmailClassificationObservation_evaluation_idx").on(
       table.evaluationId,
     ),

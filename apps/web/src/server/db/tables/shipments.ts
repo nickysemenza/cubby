@@ -234,11 +234,6 @@ export const shipmentObservation = pgTable(
       columns: [table.supersededById],
       foreignColumns: [shipmentObservation.id],
     }),
-    index("ShipmentObservation_source_fingerprint_idx").on(
-      table.shipmentId,
-      table.sourceKey,
-      table.fingerprint,
-    ),
     index("ShipmentObservation_shipment_idx").on(table.shipmentId),
   ],
 );
@@ -321,6 +316,5 @@ export const shipmentItem = pgTable(
       table.shipmentId,
       table.productId,
     ),
-    index("ShipmentItem_shipment_idx").on(table.shipmentId),
   ],
 );

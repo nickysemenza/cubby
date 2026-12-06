@@ -75,6 +75,7 @@ import { evidenceVisibleTo } from "~/server/kernel/define";
 import { productionKernel } from "~/server/kernel/kernel";
 import type { KernelRegistry } from "~/server/kernel/registry";
 import { isoText } from "~/server/kernel/sql-time";
+import { askWork, passWork } from "~/server/kernel/work-state";
 import { retryDoCall } from "~/server/lib/do-retry";
 import { jsonCursor } from "~/server/lib/json-cursor";
 import { getHouseholdMachineryStub } from "~/server/machinery/client";
@@ -339,15 +340,12 @@ function buildScheduledPassRows(
     const retryExhausted = Boolean(
       registry.passes.get(pass.name)?.retryExhausted,
     );
-    const isRoutine = pass.routine && pass.admittedAt === null;
+    const isRoutine = passWork.routine(pass);
     const workClass: "routine" | "immediate" = isRoutine
       ? "routine"
       : "immediate";
-    const claimActive =
-      pass.claimToken !== null &&
-      pass.claimDeadline !== null &&
-      Date.parse(pass.claimDeadline) > nowMs;
-    const exhausted = pass.attempts >= pass.maxAttempts;
+    const claimActive = passWork.leased(pass, nowMs);
+    const exhausted = passWork.exhausted(pass);
     const passesAttemptGate = !exhausted || retryExhausted;
     const dueMs = pass.nextDueAt ? Date.parse(pass.nextDueAt) : null;
     const state: BackgroundWorkItem["state"] = claimActive
@@ -1069,8 +1067,7 @@ export async function readBackgroundWork(
               AND j."processorRevision" = ${IMAGE_APPLE_DESCRIPTION_PROCESSOR_REVISION}
             ))
             AND NOT EXISTS (SELECT 1 FROM "Ask" a
-              WHERE a.id = j."askId" AND a."cancelledAt" IS NULL
-                AND a.state <> ${askState.enum.answered})
+              WHERE a.id = j."askId" AND ${askWork.open.sql(sql`a`)})
         )`
         } AS "imagesWaitingForDevice",
         (SELECT ${isoText(sql`min(at)`)} FROM (

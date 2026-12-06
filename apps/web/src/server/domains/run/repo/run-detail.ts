@@ -54,6 +54,7 @@ import {
   readRunHealthRows,
 } from "~/server/domains/run/repo/run-health";
 import { DEBUG_EVENT_KIND } from "~/server/domains/run/repo/run-operation";
+import { sanitizeRunErrorText } from "~/server/domains/run/run-phrases";
 import { usageModelTier } from "~/server/observability/execution-tier";
 import { runPurposeLifecycle } from "~/server/workflows/runs/run-purposes";
 
@@ -536,7 +537,9 @@ export async function loadRunDetail(
         : header.dispatchError
           ? "failed"
           : "pending",
-      error: header.dispatchError,
+      error: header.dispatchError
+        ? sanitizeRunErrorText(header.dispatchError)
+        : null,
       coordinatorStartedAt: iso(header.coordinatorStartedAt),
     },
     predecessorRunPublicId: header.predecessorRunId
@@ -701,7 +704,9 @@ function operationLogEntry(
     state: operation.state,
     ...emptyLogMetadata,
     operationId: operation.operationId,
-    error: operation.error?.slice(0, 300) ?? null,
+    error: operation.error
+      ? sanitizeRunErrorText(operation.error).slice(0, 300)
+      : null,
   };
 }
 

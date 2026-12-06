@@ -35,13 +35,49 @@ struct NativeHTTPTransport: Sendable {
         nullInput: Bool = false,
         idempotencyKey: String? = nil
     ) async throws -> Data {
+        let (data, status) = try await exchange(
+            operationID: operationID, body: body, nullInput: nullInput, idempotencyKey: idempotencyKey)
+        return try Self.payload(of: data, status: status, operationID: operationID)
+    }
+
+    /// `send` decoded in one pass: the envelope and its `data` straight from the response bytes
+    /// with the shared decoder, instead of a JSONSerialization tree, a re-encode, and a second
+    /// parse. A response that doesn't fit falls back to the two-step path, so a refusal or a
+    /// malformed body throws exactly the error it always did.
+    func send<Output: Decodable & Sendable>(
+        operationID: String, body: Data? = nil, nullInput: Bool = false, decoding: Output.Type
+    ) async throws -> Output {
+        let (data, status) = try await exchange(
+            operationID: operationID, body: body, nullInput: nullInput, idempotencyKey: nil)
+        try Task.checkCancellation()
+        if let envelope = try? Self.decoder.decode(SuccessEnvelope<Output>.self, from: data), envelope.ok {
+            return envelope.data
+        }
+        let payload = try Self.payload(of: data, status: status, operationID: operationID)
+        return try Self.decoder.decode(Output.self, from: payload)
+    }
+
+    private func exchange(
+        operationID: String, body: Data?, nullInput: Bool, idempotencyKey: String?
+    ) async throws -> (Data, Int) {
         try Task.checkCancellation()
         let requestBody = try JSONSerialization.data(
             withJSONObject: Self.envelope(operationID: operationID, body: body, nullInput: nullInput),
             options: [.fragmentsAllowed, .sortedKeys])
-        let (data, status) = try await post(
+        return try await post(
             path: Self.encodedID(operationID), body: requestBody, accept: "application/json",
             operationName: operationID, idempotencyKey: idempotencyKey)
+    }
+
+    /// One wire decoder for every typed response; `JSONDecoder` is safe to share once configured.
+    static let decoder = JSONDecoder.cubby()
+
+    private struct SuccessEnvelope<Output: Decodable>: Decodable {
+        let ok: Bool
+        let data: Output
+    }
+
+    private static func payload(of data: Data, status: Int, operationID: String) throws -> Data {
         do {
             guard
                 let envelope = try JSONSerialization.jsonObject(
@@ -317,16 +353,16 @@ extension CubbyClient {
         try await decodeResponse(operation: operation, body: JSONEncoder.cubby().encode(body))
     }
 
-    private func decodeResponse<Output: Decodable & Sendable>(
+    /// Nonisolated so decoding a large response runs off the client actor, concurrently with
+    /// other requests, instead of queueing every response behind one serial executor.
+    nonisolated private func decodeResponse<Output: Decodable & Sendable>(
         operation: String, body: Data? = nil, nullInput: Bool = false
     ) async throws -> Output {
         guard OperationCatalog.all.contains(operation) else {
             throw NativeRequestError.unknownOperation(operation)
         }
-        let data = try await nativeTransport.send(
-            operationID: operation, body: body, nullInput: nullInput)
-        try Task.checkCancellation()
-        return try JSONDecoder.cubby().decode(Output.self, from: data)
+        return try await nativeTransport.send(
+            operationID: operation, body: body, nullInput: nullInput, decoding: Output.self)
     }
 }
 

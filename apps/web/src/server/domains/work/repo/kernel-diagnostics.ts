@@ -11,7 +11,6 @@ import { quietHoursEnd } from "~/lib/household-date";
 import type { Database } from "~/server/db/database";
 import { textArrayParam } from "~/server/db/helpers/array-param";
 import { notDeleted } from "~/server/db/helpers/predicates";
-import { openAskWorkWhere } from "~/server/db/kernel-schema";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import {
   askRecoveryPolicies,
@@ -20,7 +19,6 @@ import {
   settledWithoutAnswerSql,
 } from "~/server/kernel/ask-rejection";
 import {
-  askHasLiveWaiter,
   askRoutineSql,
   runnerAsk,
   runnerAskKinds,
@@ -34,6 +32,7 @@ import { productionKernel } from "~/server/kernel/kernel";
 import type { KernelRegistry } from "~/server/kernel/registry";
 import { isoText } from "~/server/kernel/sql-time";
 import { ASK } from "~/server/kernel/vocab";
+import { askWork, claimWork, passWork } from "~/server/kernel/work-state";
 import { retryDoCall } from "~/server/lib/do-retry";
 import { getHouseholdMachineryStub } from "~/server/machinery/client";
 import type {
@@ -78,7 +77,7 @@ export function kernelWorkRows(
       a.state, a.hosted, a.executor, a."claimPartition", NULL, NULL, NULL, a."cancelledAt", 0,
       ${askRoutineSql(sql`a`)}, ${runnerAsk(sql`a`, features, recovery)},
       (${askRejectedSql(sql`a`)} OR ${settledWithoutAnswerSql(sql`a`)}), a."includedRoute"
-    FROM "Ask" a WHERE ${openAskWorkWhere(sql`a.state`, sql`a."cancelledAt"`)}
+    FROM "Ask" a WHERE ${askWork.open.sql(sql`a`)}
       ${target(sql`${"ask"}::text`, sql`a.feature`, sql`a.id::text`)}`;
 }
 
@@ -138,7 +137,7 @@ function stuckReasonForPass(
 ): StuckPassReason | null {
   if (pass.state === "idle") return null;
   if (pass.state === "failed") return "attempt_limit";
-  if (pass.attempts >= pass.maxAttempts) {
+  if (passWork.exhausted(pass)) {
     return registry.passes.get(pass.name)?.retryExhausted
       ? "attempt_limit_retrying"
       : "attempt_limit";
@@ -195,11 +194,9 @@ function earliestWaitingPassAt(
       registry.passes.has(pass.name) || pass.name === "calendar.invalidate";
     if (!registered) continue;
     const retryExhausted = registry.passes.get(pass.name)?.retryExhausted;
-    if (pass.attempts >= pass.maxAttempts && !retryExhausted) continue;
-    if (pass.claimDeadline && Date.parse(pass.claimDeadline) > minuteMs) {
-      continue;
-    }
-    const isRoutine = pass.routine && pass.admittedAt === null;
+    if (passWork.exhausted(pass) && !retryExhausted) continue;
+    if (passWork.leased(pass, minuteMs)) continue;
+    const isRoutine = passWork.routine(pass);
     if (isRoutine && inQuietHours) continue;
     if (!pass.nextDueAt) continue;
     const dueMs = Date.parse(pass.nextDueAt);
@@ -224,7 +221,7 @@ async function workQueueSql(registry: KernelRegistry) {
       THEN 0 ELSE "maxAttempts" END AS max
     FROM (${rows}) w WHERE type <> ${"ask"} OR (NOT settled
       AND (state = ${ASK.unknown} OR attempts >= "maxAttempts" OR hosted OR executor IS NOT NULL
-        OR ${askHasLiveWaiter(sql`w`)}))`;
+        OR ${askWork.waitedOn.sql(sql`w`)}))`;
 }
 
 /** Household totals contain aggregate metadata only, including for private or unlinked work. */
@@ -467,12 +464,7 @@ export async function readKernelDiagnostics(
   });
 }
 
-/**
- * Not actively claimed: no token, or a token whose deadline passed or was
- * cleared. An expired external Ask keeps its executor's token with no
- * deadline, and is retryable like any other lapsed claim.
- */
-const free = sql`("claimToken" IS NULL OR NOT coalesce("claimDeadline" > now(), false))`;
+const free = claimWork.unleased.sql(sql`"Ask"`);
 
 /** One atomic refusal fence: completed or actively claimed work cannot be reset. */
 export async function retryKernelWork(
@@ -507,11 +499,7 @@ export async function retryKernelWork(
     { maxAttempts: 2 },
   );
   if (!current || current.state === "idle") return { retried: false };
-  const activelyClaimed =
-    current.claimToken !== null &&
-    current.claimDeadline !== null &&
-    Date.parse(current.claimDeadline) > Date.now();
-  if (activelyClaimed) return { retried: false };
+  if (passWork.leased(current, Date.now())) return { retried: false };
   if (current.state !== "failed" && current.attempts < current.maxAttempts) {
     return { retried: false };
   }

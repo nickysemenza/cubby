@@ -46,6 +46,8 @@ struct RootSplitView: View {
         } detail: {
             if usesContentColumn {
                 recordDetail
+                    .navigationSplitViewColumnWidth(
+                        min: SplitColumnCollapse.detailMinimum, ideal: 560)
             }
         }
         .navigationSplitViewStyle(.balanced)
@@ -183,15 +185,22 @@ struct RootSplitView: View {
                                     model.navigator.openActivity(activity.link)
                                 } label: {
                                     HStack(spacing: 8) {
+                                        // Circular in both cases: a linear bar in a 200pt sidebar
+                                        // row crowds the title down to a few characters.
                                         if let progress = activity.progress {
-                                            ProgressView(value: progress).controlSize(.small)
+                                            ProgressView(value: progress)
+                                                .progressViewStyle(.circular)
+                                                .controlSize(.small)
                                         } else {
-                                            ProgressView().controlSize(.small)
+                                            ProgressView()
+                                                .progressViewStyle(.circular)
+                                                .controlSize(.small)
                                         }
-                                        Text(activity.title)
+                                        Text(activity.title).lineLimit(1)
                                     }
                                 }
                                 .buttonStyle(.plain)
+                                .help(activity.title)
                                 .accessibilityHint("Opens Activity")
                             }
                         }
@@ -351,9 +360,19 @@ final class NativeBrowserSession {
 /// SwiftUI visibility can hide the sidebar or content, but cannot keep sidebar + content while
 /// hiding detail. Collapse only the owned root split's items through AppKit for that layout and
 /// for single-column workspaces; the NavigationSplitView and sidebar retain identity.
+///
+/// A single-column workspace (Today, Photos, Graph) lets the content column grow to the whole
+/// window. Returning to a list re-expands detail beside that wide column, which crushed Detail
+/// to its 180pt floor; the probe remembers the content width from before the collapse and puts
+/// it back, never past what leaves Detail its minimum.
 private struct SplitColumnCollapse: NSViewRepresentable {
     var contentCollapsed: Bool
     var detailCollapsed: Bool
+
+    /// The narrowest a record detail column may be beside a list.
+    static let detailMinimum: CGFloat = 360
+    /// The content width used when none was seen before the first collapse.
+    static let contentFallback: CGFloat = 460
 
     func makeNSView(context: Context) -> ColumnProbe { ColumnProbe() }
 
@@ -366,6 +385,8 @@ private struct SplitColumnCollapse: NSViewRepresentable {
     final class ColumnProbe: NSView {
         var contentCollapsed = false
         var detailCollapsed = false
+        /// The content column's width while detail was last visible beside it.
+        private var savedContentWidth: CGFloat?
 
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
@@ -386,16 +407,35 @@ private struct SplitColumnCollapse: NSViewRepresentable {
                         let detail = controller.splitViewItems[2]
                         content.canCollapse = true
                         detail.canCollapse = true
+                        let reopensDetail = detail.isCollapsed && !self.detailCollapsed
+                        if self.detailCollapsed && !detail.isCollapsed && !content.isCollapsed {
+                            self.savedContentWidth = content.viewController.view.frame.width
+                        }
                         // Expand the destination before collapsing the old column.
                         if !self.contentCollapsed { content.isCollapsed = false }
                         if !self.detailCollapsed { detail.isCollapsed = false }
                         if self.contentCollapsed { content.isCollapsed = true }
                         if self.detailCollapsed { detail.isCollapsed = true }
+                        if reopensDetail && !self.contentCollapsed {
+                            self.restoreContentWidth(split: split, content: content)
+                        }
                         return
                     }
                     ancestor = view.superview
                 }
             }
+        }
+
+        /// Puts the content column back to its width from before the collapse, capped so detail
+        /// keeps `detailMinimum`.
+        private func restoreContentWidth(split: NSSplitView, content: NSSplitViewItem) {
+            split.layoutSubtreeIfNeeded()
+            let start = content.viewController.view.frame.minX
+            let room =
+                split.bounds.width - start - split.dividerThickness - SplitColumnCollapse.detailMinimum
+            let width = min(savedContentWidth ?? SplitColumnCollapse.contentFallback, room)
+            guard width >= content.minimumThickness else { return }
+            split.setPosition(start + width, ofDividerAt: 1)
         }
     }
 }

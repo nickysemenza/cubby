@@ -92,22 +92,21 @@ function currentValue(entity: SQL, field: SQL, id: SQL) {
 const formattedTime = (value: SQL) =>
   sql`to_char(${value}::timestamp, 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')`;
 
+/**
+ * A pending suggestion is an Answer the fields scope used whose proposal a
+ * decision gap offers. The suggestion id is the Answer's Ask id; the field is
+ * the gap action's. An answered Ask may be pruned, so its input only
+ * cross-checks the field while it survives.
+ */
 function pendingFieldCandidates(scope: FieldScope, withCurrent: boolean) {
   const entity = entityPart(sql`s."scopeKey"`);
-  const field = sql`k.input->${"input"}->>${"field"}`;
+  const field = sql`action.value->>${"field"}`;
   const proposal = sql`a.output->'proposal'`;
   const scopes = scope.records?.map(subjectKey);
-  const askJoin =
-    scope.ids || scope.runId
-      ? sql`
-    JOIN "Ask" k ON s."scopeKey" = (k.input->${"input"}->>'entity') || ':' || (k.input->${"input"}->>'recordId')
-      AND s.inputs @> jsonb_build_array(jsonb_build_object('inputHash', k."inputHash"))
-    JOIN "Answer" a ON a."inputHash"=k."inputHash" AND a."askId"=k.id
-  `
-      : sql`
+  const answerJoin = sql`
     CROSS JOIN LATERAL jsonb_array_elements(s.inputs) used
-    JOIN "Answer" a ON a."inputHash"=used->>'inputHash'
-    JOIN "Ask" k ON k.id=a."askId"
+    JOIN "Answer" a ON a."inputHash"=used->>'inputHash' AND a."askId" IS NOT NULL
+    LEFT JOIN "Ask" k ON k.id=a."askId"
   `;
   const endpointKeys = scope.endpoints?.map(subjectKey);
   const targetMatches =
@@ -133,7 +132,7 @@ function pendingFieldCandidates(scope: FieldScope, withCurrent: boolean) {
       })`
     : sql``;
   return sql`
-    SELECT DISTINCT k.id, a."inputHash", ${entity} AS entity,
+    SELECT DISTINCT a."askId" AS id, a."inputHash", ${entity} AS entity,
       e.id AS "recordId", e.shortcode AS code,
       ${field} AS field, a.model, a."createdAt", ${proposal} AS proposal,
       ${withCurrent ? currentValue(entity, field, sql`e.id`) : sql`NULL::jsonb`} AS "currentValue"
@@ -149,21 +148,22 @@ function pendingFieldCandidates(scope: FieldScope, withCurrent: boolean) {
     ) s
     JOIN "Entity" e ON e.id = ${entityIdPart(sql`s."scopeKey"`)}
     CROSS JOIN LATERAL jsonb_array_elements(s.gap->'actions') action
-    ${askJoin}
+    ${answerJoin}
     WHERE a.feature = ANY(${textArrayParam(FIELD_ANSWER_FEATURES)})
       AND jsonb_typeof(${proposal})='object'
       AND NOT ${emptyFieldProposalSql(sql`${proposal}->'value'`)}
-      AND action.value->>${"field"}=${field}
+      AND ${field} IS NOT NULL
+      AND (k.id IS NULL OR k.input->${"input"}->>${"field"}=${field})
       AND action.value->'value'=${proposal}->'value'
       AND ${fieldMembership(entity, field)}
       ${matchingAction}
       ${scope.relations ? sql`AND (${entity} || '.' || (${field})) = ANY(${textArrayParam([...scope.relations.keys()])})` : sql``}
-      ${scope.ids ? sql`AND k.id = ANY(${uuidArrayParam(scope.ids)})` : sql``}
+      ${scope.ids ? sql`AND a."askId" = ANY(${uuidArrayParam(scope.ids)})` : sql``}
       ${
         scope.runId
           ? sql`AND EXISTS (
         SELECT 1 FROM "AskScope" receipt JOIN "Run" owner ON owner.id=receipt."runId"
-        WHERE receipt."askId"=k.id AND owner.shortcode=${scope.runId} AND ${notDeleted("owner")}
+        WHERE receipt."askId"=a."askId" AND owner.shortcode=${scope.runId} AND ${notDeleted("owner")}
       )`
           : sql``
       }`;

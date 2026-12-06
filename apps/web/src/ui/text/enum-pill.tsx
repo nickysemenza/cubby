@@ -31,6 +31,26 @@ const STAGE_TONES = {
   done: "text-foreground",
 } satisfies Record<KernelStage, string>;
 
+/**
+ * An explicit condition tone on a status pill with no declared stage. Known
+ * semantic tones use their surface pair; any other color tints the chip.
+ */
+const STATUS_TONES: Record<string, string> = {
+  "var(--warning)": "bg-warning-surface text-warning-ink",
+  "var(--destructive)": "bg-destructive-surface text-destructive",
+  "var(--positive)": "bg-positive-surface text-positive",
+  "var(--info)": "bg-info-surface text-info",
+  "var(--neutral-status)": STAGE_TONES.waiting,
+};
+
+function statusTone(stage: KernelStage | undefined, color: string | undefined) {
+  if (stage) return { className: STAGE_TONES[stage] };
+  if (color === undefined) return { className: STAGE_TONES.waiting };
+  const known = STATUS_TONES[color];
+  if (known) return { className: known };
+  return { className: "", color, backgroundColor: optionTint(color) };
+}
+
 function optionTint(color: string) {
   return `color-mix(in srgb, ${color} 12%, var(--background))`;
 }
@@ -77,27 +97,45 @@ export function EnumPill({
   optionRole = "category",
   stage,
   value: _value,
-  color = "var(--neutral-status)",
+  color: explicitColor,
   glyph,
   icon,
   description,
   children,
   className,
 }: ValueProps & { optionRole?: string | null; value?: string }) {
-  const tone =
-    optionRole === "status" ? STAGE_TONES[stage ?? "waiting"] : undefined;
+  const color = explicitColor ?? "var(--neutral-status)";
+  const status = optionRole === "status";
+  // A declared stage wins; else an explicit tone; grey only when neither is given.
+  const tone = status ? statusTone(stage, explicitColor) : undefined;
   const exception =
-    optionRole === "status" && (stage === "stuck" || stage === "needs_you");
+    status &&
+    (stage === "stuck" ||
+      stage === "needs_you" ||
+      (!stage &&
+        (explicitColor === "var(--warning)" ||
+          explicitColor === "var(--destructive)")));
   return withDescription(
     <Pill
       data-enum-role={optionRole ?? "category"}
       data-enum-tone={exception ? "exception" : "quiet"}
-      className={cn(CHIP, tone ?? "text-foreground", className)}
+      className={cn(CHIP, tone ? tone.className : "text-foreground", className)}
       // SAFETY: CSSProperties has no index signature for the --enum-color custom property.
       style={
         {
-          "--enum-color": optionRole === "status" ? "currentColor" : color,
-          ...(tone ? {} : { backgroundColor: optionTint(color) }),
+          // A quiet table cell draws this as its dot: an explicit tone keeps it.
+          "--enum-color":
+            status && (stage || explicitColor === undefined)
+              ? "currentColor"
+              : color,
+          ...(tone
+            ? {
+                ...(tone.color ? { color: tone.color } : {}),
+                ...(tone.backgroundColor
+                  ? { backgroundColor: tone.backgroundColor }
+                  : {}),
+              }
+            : { backgroundColor: optionTint(color) }),
         } as CSSProperties
       }
     >
@@ -105,7 +143,7 @@ export function EnumPill({
         <Lead
           glyph={glyph}
           icon={icon}
-          color={optionRole === "status" ? "currentColor" : color}
+          color={status ? "currentColor" : color}
         />
       </span>
       <span className="min-w-0 truncate">{children}</span>

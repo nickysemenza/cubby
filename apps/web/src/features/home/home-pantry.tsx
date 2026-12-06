@@ -22,7 +22,7 @@ export function usePantryValue() {
 export function HomePantry() {
   return (
     <Section
-      title="Pantry by location"
+      title="Inventory by location"
       headingAs="h2"
       ruled
       actions={<Link to="/inventory">Inventory</Link>}

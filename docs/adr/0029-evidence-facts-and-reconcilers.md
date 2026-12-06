@@ -95,6 +95,13 @@ execution. PostgreSQL holds the authoritative work and answers required for
 recovery. [Scopes, Asks and Passes](../guide/work-queue.md#scopes-asks-run-actors-and-scheduled-passes) owns retries, unknown
 sends, cost, settlement wakes and quiet-hour admission.
 
+`Ask` is a work queue, not history. An `Answer` carries its request identity
+(SHA-256 of canonical `[feature, input]`) and the envelope's output revision,
+so scope history reuses a retained Answer without its Ask. Retention prunes an
+answered Ask once no scope with an open gap links or used it, no linked scope
+has yet to reconcile past the Answer and no live Run waits on it. A feature
+whose history readers still need the Ask input keeps it.
+
 ### Identity, merge and delete
 
 Retain stable record keys separately from mutable content. An external

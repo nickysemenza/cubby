@@ -1,6 +1,5 @@
 import { MoonStarsIcon } from "@phosphor-icons/react/dist/csr/MoonStars";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { z } from "zod";
 
 import { EntityIntegrityTab } from "~/entity/platform/entity-integrity-tab";
 import { observability } from "~/integrations/tanstack-query/generated/domains/observability.gen";
@@ -14,16 +13,9 @@ import { Skeleton } from "~/ui/primitives/skeleton";
 import { ExternalIdsPane } from "./external-ids-pane";
 import { FreshnessStrip } from "./freshness-strip";
 import { LineagePane } from "./lineage-pane";
+import type { QualityView } from "./quality-search";
 import { ScorecardPane } from "./scorecard-pane";
 import type { QualityData } from "./shared";
-
-export const qualityView = z.enum([
-  "scorecard",
-  "external-ids",
-  "lineage",
-  "integrity",
-]);
-type QualityView = z.infer<typeof qualityView>;
 
 const VIEWS = [
   { value: "scorecard", label: "Scorecard" },

@@ -1,5 +1,4 @@
 import { drainProgress } from "@cubby/schemas/kernel/background-work";
-import { askState } from "@cubby/schemas/kernel/machinery";
 import {
   schedulerStatus,
   type SchedulerAskQueue,
@@ -11,7 +10,6 @@ import {
   type SchedulerScopeQueue,
   type SchedulerStatus,
 } from "@cubby/schemas/kernel/scheduler-status";
-import { kernelStage } from "@cubby/schemas/kernel/stage";
 import type {
   ActiveRunSummary,
   MachineryDirtyStatus,
@@ -29,15 +27,14 @@ import {
   DERIVED_SNAPSHOT_PASS,
   snapshotCursor,
 } from "~/server/generic/derived/repo/snapshot-state";
-import { askHasLiveWaiter, scopeClaimOrder } from "~/server/kernel/claim";
+import { scopeClaimOrder } from "~/server/kernel/claim";
 import {
   allocateFairSlots,
   createFairShareState,
 } from "~/server/kernel/fair-share";
 import { productionKernel } from "~/server/kernel/kernel";
-import { askRoutineSql } from "~/server/kernel/pass-timing";
 import { askGateLane, type KernelRegistry } from "~/server/kernel/registry";
-import { isoText } from "~/server/kernel/sql-time";
+import { readWorkBacklog } from "~/server/kernel/work-state-read";
 import { retryDoCall } from "~/server/lib/do-retry";
 import { getHouseholdMachineryStub } from "~/server/machinery/client";
 import type {
@@ -57,29 +54,6 @@ const SCOPE_BATCH_SIZE = 32;
 const PASS_CAPACITY = 8;
 const COORDINATOR_CAPACITY = 4;
 const RECENT_PASS_LIMIT = 20;
-
-interface ScopeAggregateRow {
-  kind: string;
-  immediateReady: number;
-  routineReady: number;
-  claimed: number;
-  waiting: number;
-  oldestReadyAt: string | null;
-}
-
-interface StuckScopeRow {
-  kind: string;
-  stuck: number;
-}
-
-interface AskAggregateRow {
-  feature: string;
-  immediateQueued: number;
-  routineQueued: number;
-  claimed: number;
-  external: number;
-  oldestQueuedAt: string | null;
-}
 
 interface DriftAggregateRow {
   kind: string;
@@ -308,94 +282,21 @@ export async function readSchedulerStatus(
   const now = new Date();
   const q = repositoryQueries(db);
 
-  const [{ registry }, machinery, scopeRows, stuckRows, askRows, driftRows] =
-    await Promise.all([
-      productionKernel(),
-      readMachineryState(),
-      q.execute<ScopeAggregateRow>(sql`
-      SELECT
-        "scopeKind" AS kind,
-        count(*) FILTER (
-          WHERE ("claimToken" IS NULL OR "claimDeadline" <= now())
-            AND "availableAt" <= now()
-            AND "admittedAt" IS NOT NULL
-        )::int AS "immediateReady",
-        count(*) FILTER (
-          WHERE ("claimToken" IS NULL OR "claimDeadline" <= now())
-            AND "availableAt" <= now()
-            AND "admittedAt" IS NULL
-        )::int AS "routineReady",
-        count(*) FILTER (
-          WHERE "claimToken" IS NOT NULL AND "claimDeadline" > now()
-        )::int AS claimed,
-        count(*) FILTER (
-          WHERE ("claimToken" IS NULL OR "claimDeadline" <= now())
-            AND "availableAt" > now()
-        )::int AS waiting,
-        ${isoText(sql`min("availableAt") FILTER (WHERE ("claimToken" IS NULL OR "claimDeadline" <= now()) AND "availableAt" <= now())`)} AS "oldestReadyAt"
-      FROM "ScopeDirty"
-      GROUP BY "scopeKind"
-    `),
-      q.execute<StuckScopeRow>(sql`
-      SELECT "scopeKind" AS kind, count(*)::int AS stuck
-      FROM "ScopeState"
-      WHERE stage = ${kernelStage.enum.stuck}
-      GROUP BY "scopeKind"
-    `),
-      q.execute<AskAggregateRow>(sql`
-      SELECT
-        a.feature,
-        count(*) FILTER (
-          WHERE a.state = ${askState.enum.queued}
-            AND a."cancelledAt" IS NULL
-            AND a.executor IS NULL
-            AND NOT a.hosted
-            AND a.attempts < a."maxAttempts"
-            AND ${askHasLiveWaiter(sql`a`)}
-            AND a."availableAt" <= now()
-            AND (a."claimToken" IS NULL OR a."claimDeadline" <= now())
-            AND NOT (${askRoutineSql(sql`a`)})
-        )::int AS "immediateQueued",
-        count(*) FILTER (
-          WHERE a.state = ${askState.enum.queued}
-            AND a."cancelledAt" IS NULL
-            AND a.executor IS NULL
-            AND NOT a.hosted
-            AND a.attempts < a."maxAttempts"
-            AND ${askHasLiveWaiter(sql`a`)}
-            AND a."availableAt" <= now()
-            AND (a."claimToken" IS NULL OR a."claimDeadline" <= now())
-            AND (${askRoutineSql(sql`a`)})
-        )::int AS "routineQueued",
-        count(*) FILTER (
-          WHERE a."cancelledAt" IS NULL
-            AND a."claimToken" IS NOT NULL
-            AND a."claimDeadline" > now()
-            AND a.state IN (${askState.enum.queued}, ${askState.enum.sent})
-        )::int AS claimed,
-        count(*) FILTER (
-          WHERE a.state = ${askState.enum.queued}
-            AND a."cancelledAt" IS NULL
-            AND (a.executor IS NOT NULL OR a.hosted)
-        )::int AS external,
-        ${isoText(sql`min(a."availableAt") FILTER (WHERE a.state = ${askState.enum.queued} AND a."cancelledAt" IS NULL AND a.attempts < a."maxAttempts" AND ${askHasLiveWaiter(sql`a`)} AND a."availableAt" <= now() AND (a."claimToken" IS NULL OR a."claimDeadline" <= now()))`)} AS "oldestQueuedAt"
-      FROM "Ask" a
-      WHERE a.state IN (${askState.enum.queued}, ${askState.enum.sent})
-        AND a."cancelledAt" IS NULL
-      GROUP BY a.feature
-    `),
-      q.execute<DriftAggregateRow>(sql`
+  const [{ registry }, machinery, backlog, driftRows] = await Promise.all([
+    productionKernel(),
+    readMachineryState(),
+    readWorkBacklog(db),
+    q.execute<DriftAggregateRow>(sql`
       SELECT p."scopeKind" AS kind, count(*)::int AS pending
       FROM "Drift" p
       JOIN "ScopeState" s USING ("scopeKind", "scopeKey")
       WHERE ${cubbyDriftCheckWhere(sql`s."firstGap"`)}
       GROUP BY p."scopeKind"
     `),
-    ]);
+  ]);
 
-  const scopeAggByKind = new Map(scopeRows.rows.map((r) => [r.kind, r]));
-  const stuckByKind = new Map(stuckRows.rows.map((r) => [r.kind, r.stuck]));
-  const askAggByFeature = new Map(askRows.rows.map((r) => [r.feature, r]));
+  const scopeAggByKind = new Map(backlog.scopes.map((r) => [r.kind, r]));
+  const askAggByFeature = new Map(backlog.asks.map((r) => [r.feature, r]));
 
   const orderedReconcilers = scopeClaimOrder(registry);
   const scopes: SchedulerScopeQueue[] = orderedReconcilers.map((reconciler) => {
@@ -408,7 +309,7 @@ export async function readSchedulerStatus(
       routineReady: agg?.routineReady ?? 0,
       claimed: agg?.claimed ?? 0,
       waiting: agg?.waiting ?? 0,
-      stuck: stuckByKind.get(reconciler.scope) ?? 0,
+      stuck: agg?.stuck ?? 0,
       oldestReadyAt: agg?.oldestReadyAt ?? null,
     };
   });

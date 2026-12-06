@@ -97,17 +97,13 @@ struct RecordHeaderFacts: View {
     private func lineValue(_ field: FieldDescriptor, text: String) -> some View {
         let value = field.surfaceValue(in: row.raw, surface: "detail")
         if let reference = EntityFieldValue.reference(in: row.raw, field: field) {
-            NavigationLink(value: Route.entityDetail(reference.entity, id: reference.id)) {
-                Text(text).foregroundStyle(.tint)
-            }
-            .buttonStyle(.plain)
+            RecordReferenceLink(
+                ref: RecordReference(
+                    entity: reference.entity, id: reference.id, title: text, emoji: reference.emoji))
         } else if let entity = value?["entity"]?.stringValue.flatMap(EntityKey.init(rawValue:)),
             let id = value?["id"]?.stringValue
         {
-            NavigationLink(value: Route.entityDetail(entity, id: id)) {
-                Text(text).foregroundStyle(.tint).multilineTextAlignment(.leading)
-            }
-            .buttonStyle(.plain)
+            RecordReferenceLink(ref: RecordReference(entity: entity, id: id, title: text))
         } else {
             Text(text).textSelection(.enabled)
         }

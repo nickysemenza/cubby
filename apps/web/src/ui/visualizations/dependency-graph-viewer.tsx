@@ -47,6 +47,16 @@ function graphNodeFacts(node: GraphNode, inCycle: boolean): Fact[] {
   ];
 }
 
+/** An unlabelled kind reads as itself: `shopping_list` → "Shopping list". */
+function kindFallbackLabel(kind: string) {
+  const words = kind
+    .replaceAll(/[_-]+/g, " ")
+    .replaceAll(/([a-z])([A-Z])/g, "$1 $2")
+    .toLowerCase()
+    .trim();
+  return words.charAt(0).toUpperCase() + words.slice(1);
+}
+
 const LayoutLoading = () => <output>Loading graph…</output>;
 
 // React Flow runs in the browser; keep it out of Worker SSR bundles.
@@ -91,7 +101,10 @@ export function DependencyGraphViewer({
           .filter((node): node is GraphNode & { kind: string } =>
             Boolean(node.kind),
           )
-          .map((node) => [node.kind, node.kindLabel ?? "Other"]),
+          .map((node) => [
+            node.kind,
+            node.kindLabel ?? kindFallbackLabel(node.kind),
+          ]),
       ).entries(),
     ],
     [graph.nodes],

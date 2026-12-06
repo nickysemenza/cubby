@@ -1,13 +1,16 @@
 /**
  * In-memory performance metrics, accumulated by cheap `record*` calls and read
  * by the perf overlay on a poll interval (so recording never triggers React
- * work). Query and mutation lifecycle recording is always available so opening
- * the overlay does not erase the history that explains the current cache. The
- * heavier runtime/vitals collectors remain controlled by the overlay.
+ * work). Nothing records while the compile-time `perfOverlay` flag is off; with
+ * it on, query and mutation lifecycle recording starts at boot so opening the
+ * overlay shows the history that explains the current cache. The heavier
+ * runtime/vitals collectors remain controlled by the overlay.
  *
  * `web-vitals` is imported dynamically (browser-only) inside `startCollectors`
  * so this module stays safe to import in the SSR/CF-worker bundle (via wasm.ts).
  */
+
+import { FLAGS } from "~/lib/flags";
 
 interface WasmStat {
   executions: number;
@@ -141,7 +144,9 @@ const navigation: NavigationStat = {
 const commandSearch: CommandSearchStat = { records: [] };
 const slowLog: SlowEvent[] = [];
 let cacheSize = 0;
-let paused = false;
+// Only the perf overlay reads this store, and the flag is a compile-time
+// constant: with it off, every `record*` call returns before doing any work.
+let paused = !FLAGS.perfOverlay;
 
 function emptyWasm(): WasmStat {
   return {

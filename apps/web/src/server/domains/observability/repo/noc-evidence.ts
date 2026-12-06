@@ -1,6 +1,6 @@
 import { entityQualityCheckState } from "@cubby/schemas/data-quality-shape";
 import { entitySchema } from "@cubby/schemas/entity";
-import { askState, kernelWaitCause } from "@cubby/schemas/kernel/machinery";
+import { kernelWaitCause } from "@cubby/schemas/kernel/machinery";
 import { gapWorkClass } from "@cubby/schemas/kernel/stage";
 import { mailboxClassification } from "@cubby/schemas/mailbox-research";
 import {
@@ -15,9 +15,11 @@ import { z } from "zod";
 
 import type { Database } from "~/server/db/database";
 import { notDeleted } from "~/server/db/helpers/predicates";
+import { acceptedOrderPurchasesSql } from "~/server/domains/purchase-import/repo/accepted-order-read";
 import { runStalledSql } from "~/server/domains/run/repo/run-rollup";
 import { productionKernel } from "~/server/kernel/kernel";
 import { scopeGapRecordsSql } from "~/server/kernel/work";
+import { askWork, passWork, scopeWork } from "~/server/kernel/work-state";
 import { retryDoCall } from "~/server/lib/do-retry";
 import { getHouseholdMachineryStub } from "~/server/machinery/client";
 import type { ScheduledPassEntry } from "~/server/machinery/household/rpc";
@@ -92,7 +94,6 @@ export async function readNocEvidence(
   const kind = entitySchema.enum;
   const householdKinds = sql`(${kind.inventory},${kind.recipe},${kind.planting},${kind.project})`;
   const scopedIds = sql`SELECT id FROM selected`;
-  const quietHeld = sql`"waitCause"=${kernelWaitCause.enum.quiet_hours} AND "availableAt">now() AND "claimToken" IS NULL`;
   const registry = (await productionKernel()).registry;
   const needsYou = scopeGapRecordsSql(registry, {
     workClass: gapWorkClass.enum.member_hold,
@@ -106,10 +107,26 @@ export async function readNocEvidence(
     all_purchases AS MATERIALIZED (
       SELECT p.id,p."vendorId",p."defaultProjectId",p."runId" FROM "Purchase" p
       WHERE ${notDeleted("p")} ${period(sql`p."createdAt"`)}
-    ), vendor_activity AS (
+    ), ${
+      vendorId
+        ? sql`all_vendor_emails AS (
+      SELECT e.id, original."vendorId"
+      FROM base_emails e
+      JOIN "OrderMail" original ON original.id = e."orderMailId"
+        AND original."ledgerPartyId" = e."ledgerPartyId"
+      WHERE original."vendorId" IS NOT NULL
+      UNION
+      SELECT e.id, p."vendorId"
+      FROM ${acceptedOrderPurchasesSql} accepted
+      JOIN base_emails e ON e.id = accepted."emailId" AND e."ledgerPartyId" = accepted."ledgerPartyId"
+      JOIN "Purchase" p ON p.id = accepted."boundPurchaseId" AND ${notDeleted("p")}
+      WHERE accepted."emailId" IS NOT NULL AND p."vendorId" IS NOT NULL
+    ), `
+        : sql``
+    }vendor_activity AS (
       SELECT v.shortcode,v.name,coalesce(m.n,0) AS "emailCount",coalesce(p.n,0) AS "purchaseCount"
       FROM "Vendor" v
-      LEFT JOIN (SELECT "vendorId",count(*)::int AS n FROM attribution GROUP BY 1) m ON m."vendorId"=v.id
+      LEFT JOIN (SELECT "vendorId",count(*)::int AS n FROM ${vendorId ? sql`all_vendor_emails` : sql`attribution`} GROUP BY 1) m ON m."vendorId"=v.id
       LEFT JOIN (SELECT "vendorId",count(*)::int AS n FROM all_purchases GROUP BY 1) p ON p."vendorId"=v.id
       WHERE ${notDeleted("v")} AND v."systemKey" IS NULL AND (m.n>0 OR p.n>0)
       ORDER BY coalesce(m.n,0)+coalesce(p.n,0) DESC,v.name,v.shortcode LIMIT 30
@@ -158,8 +175,8 @@ export async function readNocEvidence(
       WHERE ${notDeleted("Run")} AND "Run"."retiredAt" IS NULL AND "Run".status=${runStatus.enum.running}
       ${vendor(sql`coalesce("Run"."vendorId",account."vendorId")`)}
     ), quiet_holds AS (
-      SELECT 1 FROM "ScopeDirty" WHERE ${quietHeld} ${vendorId ? sql`AND "scopeKey" IN (SELECT id::text FROM selected)` : sql``}
-      UNION ALL SELECT 1 FROM "Ask" WHERE ${quietHeld} AND state=${askState.enum.queued} AND "cancelledAt" IS NULL
+      SELECT 1 FROM "ScopeDirty" WHERE ${scopeWork.quietHeld.sql(sql`"ScopeDirty"`)} ${vendorId ? sql`AND "scopeKey" IN (SELECT id::text FROM selected)` : sql``}
+      UNION ALL SELECT 1 FROM "Ask" WHERE ${askWork.quietHeld.sql(sql`"Ask"`)}
         ${
           vendorId
             ? sql`AND id IN (SELECT "askId" FROM "AskScope" WHERE "cancelledAt" IS NULL
@@ -197,16 +214,7 @@ export async function readNocEvidence(
   ).length;
   const quietHeldPasses = vendorId
     ? 0
-    : machinery.passes.filter(
-        (pass) =>
-          pass.state !== "idle" &&
-          pass.state !== "running" &&
-          pass.claimToken === null &&
-          (pass.yieldedToDaylight ||
-            (pass.waitCause === kernelWaitCause.enum.quiet_hours &&
-              pass.nextDueAt !== null &&
-              Date.parse(pass.nextDueAt) > nowMs)),
-      ).length;
+    : machinery.passes.filter((pass) => passWork.quietHeld(pass, nowMs)).length;
 
   const { activeRunIds: _activeRunIds, ...evidence } = row;
   return {

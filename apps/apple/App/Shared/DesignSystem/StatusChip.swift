@@ -68,7 +68,7 @@ struct StatusChip: View {
 extension StatusChip {
     /// A declared option's chip, or nil when its color has no adaptive asset.
     init?(text: String, option: LabeledOption) {
-        guard let color = FieldGuideMetrics.optionColor(option.color) else { return nil }
+        guard let color = FieldGuideTokens.optionColor(option.color) else { return nil }
         self.init(
             text: text, color: color, symbol: option.glyph?.sfSymbol,
             category: option.role == "category")

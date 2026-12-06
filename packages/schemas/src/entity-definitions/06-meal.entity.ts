@@ -168,10 +168,12 @@ export const { definition, readSchemas } = defineEntityModel(
             viewKey: "relation:eaters",
           },
           {
+            // The known kilocalories, like a recipe's glance; the Nutrition
+            // section owns the full structured totals.
             kind: "fields",
             id: "nutrition",
-            title: "Nutrition",
-            fields: ["totals"],
+            title: "Calories",
+            fields: ["calories"],
           },
           {
             kind: "fields",
@@ -197,7 +199,9 @@ export const { definition, readSchemas } = defineEntityModel(
           recipes:
             "The composition slot renders served recipes with their portions.",
         },
-        hero: { when: { field: "date", label: "Eaten" } },
+        hero: {
+          when: { field: "date", label: "Eaten", futureLabel: "Planned" },
+        },
         sections: [
           {
             kind: "fields",

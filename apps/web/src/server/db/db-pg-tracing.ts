@@ -373,6 +373,11 @@ const setLocalStatementTimeout = (ms: number) =>
 // Small MCP deadline changes fit within the time reserved for the diagnostic.
 const STATEMENT_TIMEOUT_REFRESH_MS = 250;
 
+const statementTimeoutError = () =>
+  Object.assign(new Error("canceling statement due to statement timeout"), {
+    code: "57014",
+  });
+
 const budgetClientQuery = (
   client: pg.PoolClient,
   query: QueryBridge,
@@ -415,6 +420,39 @@ const budgetClientQuery = (
     // Preserve Hyperdrive caching when the origin login already caps the read.
     if (originStatementTimeoutMs > 0 && originStatementTimeoutMs <= timeoutMs)
       return query(...args);
+    // When the origin login enforces a server-side timeout (Hyperdrive), run
+    // shorter standalone reads as one autocommit query instead of wrapping them
+    // in BEGIN/set_config/COMMIT (which triples round trips and disables
+    // Hyperdrive caching). Enforce the shorter deadline client-side and evict
+    // the connection with release(true) if it overruns; the origin timeout
+    // still caps the Postgres backend server-side.
+    if (originStatementTimeoutMs > 0) {
+      return (async () => {
+        const pending = query(...args);
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        let timedOut = false;
+        const timeout = new Promise<never>((_resolve, reject) => {
+          timer = setTimeout(() => {
+            timedOut = true;
+            const release = client.release;
+            client.release = () => release.call(client, true);
+            reject(statementTimeoutError());
+          }, timeoutMs);
+        });
+        try {
+          return await Promise.race([pending, timeout]);
+        } finally {
+          clearTimeout(timer);
+          if (timedOut) {
+            // SILENT: the abandoned query settles after the connection is evicted.
+            void pending.catch(() => undefined);
+          }
+        }
+      })();
+    }
+    // Without an origin login timeout (local/CI Postgres), wrap standalone
+    // reads so PostgreSQL enforces statement_timeout server-side and cancels
+    // overrunning queries cleanly without leaving active backend sessions.
     return (async () => {
       try {
         await query(`BEGIN; ${setLocalStatementTimeout(timeoutMs)}`);
@@ -427,7 +465,7 @@ const budgetClientQuery = (
         } catch {
           // SILENT: discard the unusable lease and return the original error.
           const release = client.release;
-          client.release = () => release(true);
+          client.release = () => release.call(client, true);
         }
         throw error;
       }

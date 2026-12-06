@@ -6,7 +6,7 @@ import { Fragment } from "react";
 import { EntityAuditLink } from "~/entity/components/entity-ref-link";
 import { EntityDisplayImagesProvider } from "~/entity/entity-media/entity-display-images";
 import { formatInstant } from "~/lib/date-format";
-import { householdLocalDate } from "~/lib/household-date";
+import { householdDateTime, householdLocalDate } from "~/lib/household-date";
 import { formatCurrency } from "~/lib/number-format";
 import { useHydrated } from "~/ui/hooks/use-hydrated";
 import {
@@ -20,10 +20,27 @@ import { DateDisplay } from "~/ui/values/date-display";
 import { AuditLogList } from "../audit-log/audit-log-list";
 import { useDetailActivity } from "./use-detail-data";
 
-function activityDay(event: DetailActivityEvent) {
-  return event.allDay
+type ActivityDate = Pick<DetailActivityEvent, "date" | "allDay">;
+
+/**
+ * A calendar-date event (`allDay`, read back as UTC midnight) or a bare
+ * `YYYY-MM-DD` is a day, not an instant: `new Date()` would read it as UTC
+ * midnight and shift it a day back west of UTC.
+ */
+const isCalendarDay = (event: ActivityDate) =>
+  event.allDay || /^\d{4}-\d{2}-\d{2}$/.test(event.date);
+
+export function activityDay(event: ActivityDate) {
+  return isCalendarDay(event)
     ? event.date.slice(0, 10)
     : householdLocalDate(new Date(event.date));
+}
+
+/** The instant an event sorts at: a calendar day sits at household midnight. */
+export function activityInstant(event: ActivityDate) {
+  return isCalendarDay(event)
+    ? householdDateTime(event.date.slice(0, 10))
+    : new Date(event.date);
 }
 
 function groupActivityByDay(events: readonly DetailActivityEvent[]) {
@@ -63,7 +80,7 @@ function ActivityRecordRow({ event }: { event: DetailActivityEvent }) {
           <span className="font-mono text-foreground-strong tabular-nums">
             {formatCurrency(event.amountCents / 100)}
           </span>
-        ) : event.allDay ? undefined : (
+        ) : isCalendarDay(event) ? undefined : (
           <time
             dateTime={event.date}
             className="font-mono text-xs text-muted-foreground tabular-nums"
@@ -125,7 +142,7 @@ export function DetailActivity({ entity, id }: { entity: Entity; id: string }) {
           extra={{
             rows: records.map((event) => ({
               id: event.id,
-              at: new Date(event.date),
+              at: activityInstant(event),
               node: <ActivityRecordRow event={event} />,
             })),
             pending: activity.isPending && !activity.isError,

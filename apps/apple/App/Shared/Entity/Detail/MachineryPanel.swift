@@ -17,6 +17,7 @@ final class MachineryModel {
     }
 
     func load(_ app: AppModel, subject: EntityRef, field: String? = nil) async {
+        guard subject.entity.hasRecordMachinery else { return }
         error = nil
         do {
             let output = try await app.client.readMachinery(

@@ -85,6 +85,7 @@ import {
   WorkEvidenceObsoleteError,
   WorkRetryableError,
 } from "~/server/kernel/work-errors";
+import { claimWork } from "~/server/kernel/work-state";
 import { retryDoCall } from "~/server/lib/do-retry";
 import { call, leased, runEffect } from "~/server/lib/effect-runtime";
 import {
@@ -127,7 +128,12 @@ import type {
   EvidenceRow,
 } from "./define";
 import { markDirty } from "./dirty";
-import { askEnvelope, inputHashOf, type AskEnvelope } from "./envelope";
+import {
+  answerRequestColumns,
+  askEnvelope,
+  inputHashOf,
+  type AskEnvelope,
+} from "./envelope";
 import type { FairShareState } from "./fair-share";
 import {
   anyGateHeld,
@@ -754,7 +760,7 @@ export async function settleAskOutcome(
             AND (a.feature <> ${PURCHASE_AGENT_TURN_FEATURE} OR (p."cancelledAt" IS NULL AND NOT ${hostedTurnRetiringSql(sql`a.id`)}))
             AND (state = ${ASK.unknown} OR (state = ${ASK.queued}
               AND (p."cancelledAt" IS NOT NULL OR attempts >= "maxAttempts" OR ${settledWithoutAnswerSql(sql`a`)})))
-            AND NOT coalesce("claimDeadline" > now(), false)
+            AND ${claimWork.unleased.sql(sql`a`)}
             AND (NOT (${askFeatureIn(sql`a`, recovery.runOwned)}) OR (NOT ${askRunPaused(sql`a`, askRunOwnerMode(sql`a`, recovery))}
               AND (${actor !== "system"} OR NOT ${askRunFinished(sql`a`)})))
           RETURNING a.id, p."cancelledAt"
@@ -836,8 +842,8 @@ async function commitAnswer(
       throw error;
     }
     // Fence cancellation on every publication, and the live claim when supplied.
-    const held = await q.execute<{ held: number }>(sql`
-      SELECT 1 AS held FROM "Ask" WHERE id = ${ask.id}::uuid AND "cancelledAt" IS NULL
+    const held = await q.execute<{ held: number; input: unknown }>(sql`
+      SELECT 1 AS held, input FROM "Ask" WHERE id = ${ask.id}::uuid AND "cancelledAt" IS NULL
       ${
         holder
           ? lateHosted
@@ -848,6 +854,7 @@ async function commitAnswer(
       FOR UPDATE`);
     if (!held.rows.length) return null;
     const output = kernelJson.parse(produced.output);
+    const request = answerRequestColumns(kind.feature, held.rows[0]?.input);
     const inserted = await q
       .insert(answer)
       .values({
@@ -862,6 +869,7 @@ async function commitAnswer(
         raw: capRaw(produced.raw),
         askId: ask.id,
         runId,
+        ...request,
       })
       .onConflictDoNothing()
       .returning({ inputHash: answer.inputHash });
@@ -2221,7 +2229,7 @@ export async function expireAsks(
 ): Promise<boolean> {
   const recovery = askRecoveryPolicies(registry.asks.values());
   const expiredPinned = sql`a.state = ${ASK.unknown} AND a."includedRoute" IS NOT NULL
-    AND NOT coalesce(a."claimDeadline" > now(), false)`;
+    AND ${claimWork.unleased.sql(sql`a`)}`;
   const [work] = (
     await repositoryQueries(db).execute<{
       lapsed: {
@@ -2255,7 +2263,7 @@ export async function expireAsks(
     EXISTS (SELECT FROM "Ask" a WHERE (${askStuckSql(sql`a`)})
       AND a."includedRoute" IS NULL
       AND NOT (${terminalAskRecovery(sql`a`, recovery)} AND ${terminalAskRecoveryAt(sql`a`)} <= now())
-      AND NOT coalesce(a."claimDeadline" > now(), false)) AS "retryCandidates"`)
+      AND ${claimWork.unleased.sql(sql`a`)}) AS "retryCandidates"`)
   ).rows;
   const retired = await recoverTerminalAsks(
     db,

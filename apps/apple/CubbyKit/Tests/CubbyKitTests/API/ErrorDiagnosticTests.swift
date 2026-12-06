@@ -167,6 +167,18 @@ struct ErrorDiagnosticTests {
         #expect(!result.copyableReport.contains("synthetic-private"))
     }
 
+    // CUBBY-APPLE-AF: a megabyte error body with an unterminated quote must scrub in bounded
+    // time, keep redacting, and drop the tail rather than show it unscrubbed.
+    @Test func largeUnterminatedBodyScrubsBounded() {
+        let body =
+            "password=synthetic-private \"" + String(repeating: #"a\"b "#, count: 200_000)
+            + " token=synthetic-tail-secret"
+        let clean = DiagnosticScrubber.scrubDiagnosticText(body)
+        #expect(!clean.contains("synthetic-private"))
+        #expect(!clean.contains("synthetic-tail-secret"))
+        #expect(clean.utf8.count < DiagnosticScrubber.patternInputLimit + 100)
+    }
+
     @Test func multilineEchoIsRedactedWithoutLosingFollowingEvidence() {
         let diagnostic = ErrorDiagnostic.from(
             message: """

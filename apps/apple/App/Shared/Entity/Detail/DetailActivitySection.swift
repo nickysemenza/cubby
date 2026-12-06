@@ -99,6 +99,9 @@ struct DetailActivitySection: View {
                 }
                 .buttonStyle(.plain)
                 .navigationLinkIndicatorVisibility(.hidden)
+                .modifier(
+                    RecordReferenceMenu(
+                        ref: RecordReference(entity: event.entity, id: shortcode, title: event.title)))
             } else {
                 activityContent(event)
             }

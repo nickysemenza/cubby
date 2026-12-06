@@ -47,10 +47,10 @@ struct SourceStackView<Content: View>: View {
         let emphasis: Font = level.status == .deciding ? .callout.weight(.semibold) : .callout
         HStack(alignment: .firstTextBaseline, spacing: FieldGuideTokens.Space.xs) {
             if let target = level.target {
-                NavigationLink(value: Route.entityDetail(target.entity, id: target.id)) {
-                    Text(level.title).font(emphasis).multilineTextAlignment(.leading)
-                }
-                .buttonStyle(.borderless)
+                RecordReferenceLink(
+                    ref: RecordReference(entity: target.entity, id: target.id, title: level.title)
+                )
+                .font(emphasis)
             } else {
                 Text(level.title).font(emphasis)
                     .foregroundStyle(level.status == .deciding ? .primary : .secondary)

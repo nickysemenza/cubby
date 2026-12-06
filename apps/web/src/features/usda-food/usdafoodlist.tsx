@@ -257,17 +257,21 @@ export function USDAFoodList({
           columnHelper.accessor("nutritionInfo", {
             header: "Nutrition",
             meta: {
-              className: "w-56",
+              // Badges stay on one line: a wrapped second row is cut off by
+              // the fixed table row height.
+              className: "w-56 min-w-56",
             },
             cell: (info) => {
               const nutritionInfo = info.getValue();
               const total = nutrientCount(nutritionInfo.nutrientsPer100);
               if (total === 0) return <NoneValue />;
               return (
-                <Row align="center" gap="sm">
-                  <CoreNutrientCoverage
-                    nutrients={nutritionInfo.nutrientsPer100}
-                  />
+                <Row align="center" gap="sm" className="flex-nowrap">
+                  <div className="shrink-0">
+                    <CoreNutrientCoverage
+                      nutrients={nutritionInfo.nutrientsPer100}
+                    />
+                  </div>
                   <Description
                     as="span"
                     size="2xs"

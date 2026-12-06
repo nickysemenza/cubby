@@ -635,7 +635,7 @@ struct EntityFilterSheet: View {
     @ViewBuilder
     private func sideToggle(_ filter: FilterDescriptor) -> some View {
         if filter.excludeParam != nil {
-            Picker(
+            ChoiceStrip(
                 "Condition",
                 selection: Binding(
                     get: { side(filter) },
@@ -645,13 +645,9 @@ struct EntityFilterSheet: View {
                         } else {
                             excluding.remove(filter.columnId)
                         }
-                    })
-            ) {
-                Text("is").tag(EntityFilterDraft.Side.include)
-                Text("is not").tag(EntityFilterDraft.Side.exclude)
-            }
-            .pickerStyle(.segmented)
-            .labelsHidden()
+                    }),
+                options: [(EntityFilterDraft.Side.include, "is"), (.exclude, "is not")]
+            )
             .accessibilityIdentifier("filter.\(filter.columnId).side")
         }
     }
@@ -683,16 +679,12 @@ struct EntityFilterSheet: View {
     @ViewBuilder
     private func valueModes(_ filter: FilterDescriptor) -> some View {
         if filter.matchParam != nil {
-            Picker(
+            ChoiceStrip(
                 "Match",
                 selection: Binding(
-                    get: { draft.matchesAll(filter) }, set: { draft.setMatchesAll($0, for: filter) })
-            ) {
-                Text("Match any").tag(false)
-                Text("Match all").tag(true)
-            }
-            .pickerStyle(.segmented)
-            .labelsHidden()
+                    get: { draft.matchesAll(filter) }, set: { draft.setMatchesAll($0, for: filter) }),
+                options: [(false, "Match any"), (true, "Match all")]
+            )
             .accessibilityIdentifier("filter.\(filter.columnId).matchAll")
         }
         if filter.presenceParam != nil {
@@ -832,13 +824,9 @@ struct EntityFilterSheet: View {
     private func threeState(_ filter: FilterDescriptor, on: (String, String), off: (String, String))
         -> some View
     {
-        Picker(EntityFilterDraft.label(for: filter, in: descriptor), selection: valueBinding(filter)) {
-            Text("Any").tag("")
-            Text(on.1).tag(on.0)
-            Text(off.1).tag(off.0)
-        }
-        .pickerStyle(.segmented)
-        .labelsHidden()
+        ChoiceStrip(
+            EntityFilterDraft.label(for: filter, in: descriptor), selection: valueBinding(filter),
+            options: [("", "Any"), on, off])
     }
 
     @ViewBuilder
@@ -850,12 +838,9 @@ struct EntityFilterSheet: View {
             return false
         }()
         if hasPresence {
-            Picker("Presence", selection: rangeBinding(\.presence, for: filter)) {
-                Text("Any").tag("")
-                Text("Has").tag("has")
-                Text("None").tag("none")
-            }
-            .pickerStyle(.segmented)
+            ChoiceStrip(
+                "Presence", selection: rangeBinding(\.presence, for: filter),
+                options: [("", "Any"), ("has", "Has"), ("none", "None")], showsTitle: true)
         }
         if EntityFilterDraft.rangeIsDates(filter, in: descriptor) {
             dateBound("From", value: from.wrappedValue) { from.wrappedValue = $0 }
@@ -898,7 +883,7 @@ struct EntityFilterSheet: View {
     private func dateBound(_ label: String, value: String, set: @escaping (String) -> Void) -> some View {
         let days = RelativeDate.offset(value)
         let mode: DateBoundMode = value.isEmpty ? .any : days == nil ? .date : .relative
-        Picker(
+        ChoiceStrip(
             label,
             selection: Binding(
                 get: { mode },
@@ -908,13 +893,9 @@ struct EntityFilterSheet: View {
                     case .date: set(PlainDate(.now).rawValue)
                     case .relative: set(RelativeDate.token(0))
                     }
-                })
-        ) {
-            Text("Any").tag(DateBoundMode.any)
-            Text("Date").tag(DateBoundMode.date)
-            Text("Relative").tag(DateBoundMode.relative)
-        }
-        .pickerStyle(.segmented)
+                }),
+            options: [(DateBoundMode.any, "Any"), (.date, "Date"), (.relative, "Relative")],
+            showsTitle: true)
         switch mode {
         case .any:
             EmptyView()

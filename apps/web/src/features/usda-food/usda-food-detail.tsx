@@ -1,5 +1,6 @@
 import { fieldValueOf } from "@cubby/schemas/field-envelope";
 import type { FoodSummaryWithLinkedProducts } from "@cubby/schemas/usda";
+import { dataTypeLabel } from "@cubby/usda";
 import { useMemo } from "react";
 
 import { ListRefLink } from "~/entity/components/ref-link/list";
@@ -13,6 +14,7 @@ import {
 } from "~/lib/unit-mapping-utils";
 import type { IndexedSection } from "~/ui/data-table/indexed-sections";
 import { StaticTable } from "~/ui/data-table/static-table";
+import { domainWayfinding } from "~/ui/navigation/domain-wayfinding";
 import { type Fact, Facts } from "~/ui/records/facts";
 
 import { EntityActionButtons } from "../../entity/actions/entity-actions";
@@ -22,6 +24,11 @@ import { NutrientDensityStats } from "../nutrition/nutrient-density-stats";
 import { NutritionLabel } from "../nutrition/nutrition-label";
 import { UnitMappingDisplay } from "../units/unit-mapping-display";
 import { UsdaFoodActions } from "./usda-food-actions";
+
+const COOK_WAYFINDING = {
+  label: domainWayfinding("cook").label,
+  domain: "cook",
+} as const;
 
 function FoodNutrientDensity({
   food,
@@ -255,7 +262,11 @@ export const USDAFoodDetail: React.FC<{
       value: String(fdc_id),
       className: "font-mono tabular-nums",
     },
-    { id: "data-type", label: "Data type", value: foodInfo.data_type },
+    {
+      id: "data-type",
+      label: "Data type",
+      value: dataTypeLabel(foodInfo.data_type),
+    },
     ...(legacyFoodInfo
       ? [
           {
@@ -279,6 +290,9 @@ export const USDAFoodDetail: React.FC<{
       variant="detail"
       workspace
       entity="usda-food"
+      // USDA foods are browsed from the Cook section (sidebar), though the
+      // entity's own domain is Pantry; lead the breadcrumb with Cook.
+      wayfinding={COOK_WAYFINDING}
       title={foodInfo.description || "Unnamed Food"}
       rawData={food}
       heroActions={{
@@ -315,7 +329,7 @@ export const USDAFoodDetail: React.FC<{
           <span className="text-muted-foreground">
             USDA FoodData Central ·{" "}
             <span className="font-mono tabular-nums">FDC {fdc_id}</span> ·{" "}
-            {foodInfo.data_type}
+            {dataTypeLabel(foodInfo.data_type)}
           </span>
         }
       />

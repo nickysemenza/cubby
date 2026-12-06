@@ -155,11 +155,13 @@ export const compileEntityTable = (
     };
   });
 
-  // Only a full (non-partial) index serves the FK's lookups on every row.
+  // An FK lookup probes a non-null value, so a full index or one partial only
+  // on that column being non-null serves it; any other predicate can miss rows.
   const leadingColumns = new Set(
     indexes.flatMap(({ on, where }) => {
       const first = on[0];
-      return where === null && first !== undefined && "column" in first
+      if (first === undefined || !("column" in first)) return [];
+      return where === null || where.trim() === `{${first.column}} IS NOT NULL`
         ? [first.column]
         : [];
     }),

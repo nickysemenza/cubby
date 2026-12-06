@@ -24,6 +24,40 @@ const amount = <const K extends string>(
     ...(display ? { display } : {}),
   });
 
+/**
+ * Shop's free-text delivery states, labelled for people. A state Shop adds
+ * later still reads as its raw value until it is named here.
+ */
+const deliveryStatusOptions = [
+  { value: "pending", label: "Pending" },
+  { value: "confirmed", label: "Confirmed" },
+  { value: "unfulfilled", label: "Not shipped" },
+  { value: "partially_fulfilled", label: "Partially shipped" },
+  { value: "fulfilled", label: "Shipped" },
+  { value: "label_created", label: "Label created" },
+  { value: "label_printed", label: "Label printed" },
+  { value: "label_purchased", label: "Label purchased" },
+  { value: "ready_for_pickup", label: "Ready for pickup" },
+  { value: "picked_up", label: "Picked up" },
+  { value: "carrier_picked_up", label: "Carrier picked up" },
+  { value: "in_transit", label: "In transit" },
+  { value: "out_for_delivery", label: "Out for delivery" },
+  { value: "attempted_delivery", label: "Delivery attempted" },
+  { value: "delivery_attempt", label: "Delivery attempted" },
+  { value: "delivered", label: "Delivered" },
+  { value: "delivered_partially", label: "Partially delivered" },
+  { value: "partially_delivered", label: "Partially delivered" },
+  { value: "delayed", label: "Delayed" },
+  { value: "on_hold", label: "On hold" },
+  { value: "exception", label: "Exception" },
+  { value: "failure", label: "Failed" },
+  { value: "not_delivered", label: "Not delivered" },
+  { value: "returned", label: "Returned" },
+  { value: "cancelled", label: "Cancelled" },
+  { value: "canceled", label: "Cancelled" },
+  { value: "unknown", label: "Unknown" },
+];
+
 /** @public Parsed by the entity generator. */
 export const { definition, readSchemas } = defineEntityModel({
   key: "shopOrder",
@@ -132,6 +166,7 @@ export const { definition, readSchemas } = defineEntityModel({
         },
       ],
       rail: [{ field: "placedAt" }],
+      primarySearch: { key: "q", placeholder: "Search orders or sellers..." },
     },
     detail: {
       summary: [
@@ -269,10 +304,20 @@ export const { definition, readSchemas } = defineEntityModel({
         nullable: true,
         display: { listOrder: 1, columnLabel: "Placed", format: "timestamp" },
       }),
-      nullableText("status", { listOrder: 10, columnLabel: "Status" }),
+      // Shop's order status mostly repeats Delivery; the Display menu keeps it.
+      nullableText("status", {
+        listOrder: 10,
+        columnLabel: "Status",
+        listHidden: true,
+      }),
       nullableText("deliveryStatus", {
         listOrder: 5,
         columnLabel: "Delivery",
+        // Read through its own path so the free text takes the roster's labels.
+        readPath: "deliveryStatus",
+        optionRole: "status",
+        optionColor: "neutral-status",
+        valueOptions: deliveryStatusOptions,
       }),
       nullableText("paymentStatus", { listHidden: true }),
       nullableText("currency", { listHidden: true }),
@@ -363,6 +408,15 @@ export const { definition, readSchemas } = defineEntityModel({
   filters: {
     audit: true,
     descriptors: [
+      {
+        columnId: "q",
+        field: "search",
+        kind: "text",
+        label: "Search",
+        placeholder: "Search orders or sellers...",
+        deriveSchema: true,
+        anyOf: ["displayName", "sellerName", "shopOrderId"],
+      },
       {
         columnId: "ledgerPartyId",
         kind: "idMulti",

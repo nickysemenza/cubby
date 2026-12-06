@@ -7,18 +7,22 @@ import type { RepositoryQueryClient } from "~/server/db/repository-access.bounda
 
 import type { Computed } from "./compute";
 import type { Binding, Key, ScopeRef } from "./define";
-import type { AskEnvelope } from "./envelope";
+import { requestIdentityOf, type AskEnvelope } from "./envelope";
 import { DRIFT_GAP_INPUTS } from "./held-gap";
-import { canonicalJson, scopeDecisionKey } from "./keys";
+import { scopeDecisionKey } from "./keys";
 import { acceptedContentKey, type KeyLedger } from "./reads";
 import { int8Map } from "./sql-scalars";
 
 type Basis = NonNullable<typeof scopeState.$inferSelect.reconciliationBasis>;
-type RetainedRequest = {
+type StoredRequest = {
   inputHash: string;
-  envelope: AskEnvelope;
+  /** The live Ask's envelope; absent once the Answer carries the identity. */
+  envelope: AskEnvelope | null;
+  identity: string | null;
+  outputRevision: string;
   pending: boolean;
 };
+type RetainedRequest = Omit<StoredRequest, "identity"> & { identity: string };
 type History = {
   key: string;
   basis: Basis | null;
@@ -45,13 +49,20 @@ export function hasAcceptedOutput(
   );
 }
 
-/** Only the scope's previous inputs and live Ask links can supply a retained Answer. */
+/**
+ * Only the scope's previous inputs and live Ask links can supply a retained
+ * Answer. An Answer carries its request identity and output revision, so an
+ * answered Ask may be pruned; one written before those columns reads its Ask.
+ */
 export async function readScopeHistory(
   q: Pick<RepositoryQueryClient, "execute">,
   scopes: readonly ScopeRef[],
 ) {
   const result = await q.execute<
-    Omit<History, "revisions"> & { revisions: unknown }
+    Omit<History, "revisions" | "requests"> & {
+      revisions: unknown;
+      requests: StoredRequest[];
+    }
   >(sql`
     SELECT wanted.key, s."reconciliationBasis" AS basis,
       coalesce((
@@ -90,13 +101,18 @@ export async function readScopeHistory(
     )}::jsonb) AS wanted(kind text, key text, "decisionKey" text)
     LEFT JOIN "ScopeState" s ON (s."scopeKind", s."scopeKey") = (wanted.kind, wanted.key)
     LEFT JOIN LATERAL (
-      SELECT jsonb_agg(jsonb_build_object('inputHash', a."inputHash", 'envelope', a.input,
+      SELECT jsonb_agg(jsonb_build_object('inputHash', used.hash, 'envelope', a.input,
+                'identity', result."requestIdentity",
+                'outputRevision', coalesce(result."outputRevision", a.input->>'outputRevision'),
                 'pending', result."inputHash" IS NULL)
-                ORDER BY (result."inputHash" IS NULL), used.priority, a."createdAt" DESC)
-               FILTER (WHERE a.input ? 'outputRevision'
+                ORDER BY (result."inputHash" IS NULL), used.priority,
+                  coalesce(result."createdAt", a."createdAt") DESC)
+               FILTER (WHERE coalesce(result."outputRevision", a.input->>'outputRevision') IS NOT NULL
+                 AND (result."requestIdentity" IS NOT NULL OR a.id IS NOT NULL)
                  AND (result."inputHash" IS NOT NULL OR (used.linked AND a."cancelledAt" IS NULL))) AS envelopes,
-        array_agg(a."inputHash") FILTER (
+        array_agg(used.hash) FILTER (
           WHERE used.missing AND result."inputHash" IS NOT NULL
+            AND (result."requestIdentity" IS NOT NULL OR a.id IS NOT NULL)
         ) AS answered
       FROM (
         SELECT accepted.hash, 0 AS priority, false AS linked, false AS missing
@@ -116,28 +132,34 @@ export async function readScopeHistory(
         WHERE (l."scopeKind", l."scopeKey") = (wanted.kind, wanted.key)
           AND l."cancelledAt" IS NULL
       ) used
-      JOIN "Ask" a ON a."inputHash" = used.hash
       LEFT JOIN "Answer" result ON result."inputHash" = used.hash
+      -- An Answer with its own identity needs no Ask; a pending request does.
+      LEFT JOIN "Ask" a ON a."inputHash" = used.hash AND result."requestIdentity" IS NULL
     ) requests ON true`);
   return new Map(
     result.rows.map((row): [string, History] => [
       row.key,
-      { ...row, revisions: int8Map.parse(row.revisions) },
+      {
+        ...row,
+        requests: row.requests.flatMap(({ identity, ...request }) => {
+          const known =
+            identity ??
+            (request.envelope && requestIdentityOf(request.envelope));
+          return known ? [{ ...request, identity: known }] : [];
+        }),
+        revisions: int8Map.parse(row.revisions),
+      },
     ]),
   );
 }
-
-const requestIdentity = ({ feature, input }: AskEnvelope) =>
-  canonicalJson([feature, input]);
 
 export function retainedRequest(
   history: History | undefined,
   envelope: AskEnvelope,
 ) {
-  const identity = requestIdentity(envelope);
-  return history?.requests.find(
-    (request) => requestIdentity(request.envelope) === identity,
-  );
+  if (!history?.requests.length) return undefined;
+  const identity = requestIdentityOf(envelope);
+  return history.requests.find((request) => request.identity === identity);
 }
 
 const exactInput = (key: Key) =>

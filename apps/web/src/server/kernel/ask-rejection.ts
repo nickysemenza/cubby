@@ -13,8 +13,8 @@ import { z } from "zod";
 
 import { textArrayParam } from "~/server/db/helpers/array-param";
 import { notDeleted } from "~/server/db/helpers/predicates";
-import { openAskWorkWhere } from "~/server/db/kernel-schema";
 import { sqlEnumConstant } from "~/server/db/sql-enum";
+import { askWork } from "~/server/kernel/work-state";
 
 /**
  * Rejections of the request's own content (malformed, too large, an
@@ -178,21 +178,17 @@ export const finalAskRetry = (a: SQL, policies: AskRecoveryPolicies) => sql`
   (${askFeatureIn(a, policies.finalRetry)} AND ${askAutomaticRetryRecorded(a)}
     AND (${a}.state IN (${askState.enum.sent}, ${askState.enum.unknown}) OR ${a}.attempts >= ${a}."maxAttempts"))`;
 
-const liveWaiter = (a: SQL) => sql`EXISTS (
-  SELECT 1 FROM "AskScope" s WHERE s."askId" = ${a}.id AND s."cancelledAt" IS NULL
-)`;
-
 /** The recovery queue checks retained answers and settles orphaned attempts without sending. */
 export const terminalAskRecovery = (
   a: SQL,
   policies: AskRecoveryPolicies,
 ) => sql`
   NOT ${a}.hosted AND ${askFeatureIn(a, policies.known)}
-  AND ${openAskWorkWhere(sql`${a}.state`, sql`${a}."cancelledAt"`)}
+  AND ${askWork.open.sql(a)}
   AND NOT ${settledWithoutAnswerSql(a)} AND NOT ${askRejectedSql(a)}
-  AND NOT (${a}.executor IS NOT NULL AND ${a}."claimToken" IS NOT NULL AND ${liveWaiter(a)})
+  AND NOT (${a}.executor IS NOT NULL AND ${a}."claimToken" IS NOT NULL AND ${askWork.waitedOn.sql(a)})
   AND (${ownerEnded(a, policies)} OR ${finalAskRetry(a, policies)}
-    OR (NOT ${liveWaiter(a)} AND (
+    OR (NOT ${askWork.waitedOn.sql(a)} AND (
       (${a}.state = ${askState.enum.unknown} AND ${a}."includedRoute" IS NULL)
       OR (${a}.state = ${askState.enum.queued} AND ${a}.attempts >= ${a}."maxAttempts"))))`;
 

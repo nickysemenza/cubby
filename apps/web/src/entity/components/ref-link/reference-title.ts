@@ -4,6 +4,7 @@ import { chunk } from "es-toolkit";
 import { z } from "zod";
 
 import { entityListFor } from "~/entity/entity-list";
+import { readRecordField } from "~/entity/entity-references";
 import { listEntities, type ListEntity } from "~/entity/model/list-contracts";
 import type { RecordPillFact } from "~/ui/records/record-pill";
 
@@ -79,9 +80,11 @@ async function readTitles(
       const row = rows.get(id);
       const value: ReferenceTitle | null = row
         ? {
-            title: text.parse(row[titleField]) ?? null,
+            // A derived title (a Vendor Account's `<Vendor> · <member>`)
+            // arrives as a field envelope, not a top-level column.
+            title: readRecordField(row, titleField, text) ?? null,
             emoji: recordEmojiField
-              ? (text.parse(row[recordEmojiField]) ?? null)
+              ? (readRecordField(row, recordEmojiField, text) ?? null)
               : null,
             qualifier: recordQualifier(entity, row),
             fact: recordFact(entity, row),

@@ -888,8 +888,7 @@ async function loadAnswers(
       prior &&
       output !== undefined &&
       output !== null &&
-      (prior.envelope.outputRevision ===
-        entry.request.envelope.outputRevision ||
+      (prior.outputRevision === entry.request.envelope.outputRevision ||
         entry.request.kind.output.safeParse(output).success);
     const carried = compatible || prior?.pending;
     const hash = carried ? prior!.inputHash : entry.inputHash;
@@ -898,7 +897,7 @@ async function loadAnswers(
       inputHash: hash,
       output: saved?.output ?? null,
       createdAt: saved?.createdAt?.getTime() ?? null,
-      ...(carried && { envelope: prior!.envelope }),
+      ...(carried && prior!.envelope && { envelope: prior!.envelope }),
     });
     for (const scope of entry.request.scopes)
       ledger.record(scope, revs, [answerKey(hash)]);

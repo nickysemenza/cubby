@@ -41,12 +41,15 @@ export async function getEntityGraphPaths(
       await tx.execute(
         sql`SELECT set_config('statement_timeout', ${String(DEADLINE_MS)}, true)`,
       );
+      let appliedTimeoutMs = DEADLINE_MS;
       const beforeQuery = async () => {
         const remaining = deadline - Date.now();
         if (remaining <= 0) throw new GraphPathDeadlineError();
+        if (appliedTimeoutMs - remaining < 500) return;
         await tx.execute(
           sql`SELECT set_config('statement_timeout', ${String(remaining)}, true)`,
         );
+        appliedTimeoutMs = remaining;
       };
       const result = await searchEntityGraphPaths(
         input.start,

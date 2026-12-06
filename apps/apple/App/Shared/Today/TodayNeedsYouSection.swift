@@ -11,8 +11,18 @@ struct TodayNeedsYouRows: View {
                 Button {
                     destination = ReviewDestination(cluster: group.key)
                 } label: {
-                    LabeledContent(group.firstGap, value: group.count.formatted())
+                    LabeledContent {
+                        Text(group.count.formatted()).monospacedDigit()
+                    } label: {
+                        // Several clusters share a gap ("Needs a photo"); the entity tells them apart.
+                        Text(Self.sentenceCase(group.firstGap))
+                        if let entity = EntityKey(rawValue: group.entity) {
+                            Text(EntityCatalog[entity].plural)
+                        }
+                    }
+                    .contentShape(Rectangle())
                 }
+                .buttonStyle(.plain)
                 .accessibilityIdentifier("today.needsYou.\(group.key)")
             }
             if digest.count == 0 {
@@ -21,21 +31,28 @@ struct TodayNeedsYouRows: View {
             Button(digest.count == 0 ? "Open Work" : "Open Work · \(digest.count.formatted())") {
                 destination = ReviewDestination(cluster: nil)
             }
-        } else if model.error == nil {
-            ProgressView("Loading Needs you")
-        }
-        if let error = model.error {
-            Text(error).foregroundStyle(.secondary)
-            Button("Retry") { Task { await model.refresh() } }
-        }
-        // Attach the presentation to a stable node across loading and refresh.
-        Color.clear.frame(height: 0)
+            .buttonStyle(.plain)
+            .foregroundStyle(FieldGuideTokens.interaction)
+            // Every control that sets `destination` exists only while the digest does, and the
+            // digest is never cleared once loaded, so this row is a stable presenter. A separate
+            // zero-height presenter drew a phantom 44pt List cell.
             .sheet(item: $destination, onDismiss: { Task { await model.refresh() } }) { target in
                 NavigationStack {
                     HostedWorkspaceView(surface: .work(cluster: target.cluster), title: "Work")
                 }
             }
-            .accessibilityHidden(true)
+        } else if model.error == nil {
+            LoadingIndicator(label: "Loading Needs you")
+        }
+        if let error = model.error {
+            InlineLoadFailure(message: error) { await model.refresh() }
+        }
+    }
+
+    /// Gap labels arrive as written by each reconciler; rows read in sentence case.
+    static func sentenceCase(_ text: String) -> String {
+        guard let first = text.first else { return text }
+        return first.uppercased() + text.dropFirst()
     }
 
     private struct ReviewDestination: Identifiable {

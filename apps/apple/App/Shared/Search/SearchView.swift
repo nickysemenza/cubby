@@ -194,23 +194,25 @@ struct SearchContent: View {
 
     @ViewBuilder
     private var presentationPicker: some View {
-        ViewThatFits(in: .horizontal) {
-            if !dynamicTypeSize.isAccessibilitySize {
-                Picker("View", selection: $presentation) {
-                    ForEach(ListPresentationChoice.allCases, id: \.self) { choice in
-                        Text(choice.label).tag(choice)
-                    }
+        // A plain choice, not ViewThatFits: a toolbar item proposes unbounded width, so
+        // ViewThatFits sized its pill to the widest candidate and drew a wide blank capsule.
+        if !dynamicTypeSize.isAccessibilitySize {
+            Picker("View", selection: $presentation) {
+                ForEach(ListPresentationChoice.allCases, id: \.self) { choice in
+                    Text(choice.label).tag(choice)
                 }
-                .pickerStyle(.segmented)
-                .fixedSize(horizontal: true, vertical: false)
-                .accessibilityLabel("View")
             }
+            .pickerStyle(.segmented)
+            .fixedSize()
+            .accessibilityLabel("View")
+        } else {
             Picker("View", selection: $presentation) {
                 ForEach(ListPresentationChoice.allCases, id: \.self) { choice in
                     Label(choice.label, systemImage: choice.symbol).tag(choice)
                 }
             }
             .pickerStyle(.menu)
+            .fixedSize()
             .accessibilityLabel("View")
         }
     }

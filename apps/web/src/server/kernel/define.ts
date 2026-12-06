@@ -288,6 +288,12 @@ export type ReadIndex = {
    */
   project?(row: ColumnValues, value: string): string | null;
   readonly standing?: true;
+  /**
+   * The index only routes a new record of this entity: once the reading
+   * scope owns an accepted one, its publication drops the subscription so a
+   * later edit to the index cannot reroute (wake) it.
+   */
+  readonly routesUntilAccepted?: string;
   /** Shared lookup changes do not reopen an accepted record. */
   readonly sharedLookup?: true;
   /** Compare accepted memberships and their declared projection by content. */
@@ -311,6 +317,7 @@ export function defineReadIndex<T extends KeyedTable>(
     values(row: InferSelectModel<T>): string[];
     project?(row: InferSelectModel<T>, value: string): string | null;
     standing?: true;
+    routesUntilAccepted?: string;
     sharedLookup?: true;
     acceptedProjection?: number;
     where(values: readonly string[]): SQL;

@@ -50,7 +50,7 @@ function dependenciesFor(
 }
 
 describe("getEntityRelatedness", () => {
-  it("retains flat merged evidence and scalar-only records", async () => {
+  it("retains merged evidence for relevant matches and filters score-0 or below-threshold items", async () => {
     const dependencies = dependenciesFor({
       findSemanticNeighbours: async (): Promise<SimilarEntitiesOut> => ({
         source: { entityKind: "recipe", entityId: sourceId },
@@ -59,6 +59,13 @@ describe("getEntityRelatedness", () => {
           {
             similarity: 0.9,
             entity: searchHit(scoreId, "Scored recipe"),
+          },
+          {
+            similarity: 0.05,
+            entity: searchHit(
+              testShortcode("recipe", "noise"),
+              "Unrelated noise",
+            ),
           },
         ],
       }),
@@ -92,8 +99,71 @@ describe("getEntityRelatedness", () => {
           score: 0.9,
           evidence: [{ signal: "Similar meaning" }, { signal: "Shared tag" }],
         },
-        { shortcode: hiddenId, score: 0, evidence: [{ signal: "Shared tag" }] },
       ],
     });
+  });
+
+  it("drops unrelated items whose reranker score falls below the similarity floor", async () => {
+    const wokId = testShortcode("recipe", "wok");
+    const flankId = testShortcode("recipe", "flank");
+    const dependencies = dependenciesFor({
+      resolveOrThrow: async (_db, entity, code) =>
+        testEntityId(entity, code === sourceId ? "source" : code),
+      findSemanticNeighbours: async (): Promise<SimilarEntitiesOut> => ({
+        source: { entityKind: "recipe", entityId: sourceId },
+        status: "ready",
+        results: [
+          { similarity: 0.85, entity: searchHit(wokId, "Carbon steel wok") },
+          { similarity: 0.55, entity: searchHit(flankId, "Flank steak") },
+        ],
+      }),
+      readSearchDocumentContexts: async () =>
+        new Map([
+          [
+            `recipe:${testEntityId("recipe", "source")}`,
+            {
+              entityKind: "recipe" as const,
+              entityId: testEntityId("recipe", "source"),
+              title: "Cast iron wok",
+              subtitle: null,
+              body: "Cookware",
+              imageText: "",
+            },
+          ],
+          [
+            `recipe:${testEntityId("recipe", wokId)}`,
+            {
+              entityKind: "recipe" as const,
+              entityId: testEntityId("recipe", wokId),
+              title: "Carbon steel wok",
+              subtitle: null,
+              body: "Cookware",
+              imageText: "",
+            },
+          ],
+          [
+            `recipe:${testEntityId("recipe", flankId)}`,
+            {
+              entityKind: "recipe" as const,
+              entityId: testEntityId("recipe", flankId),
+              title: "Flank steak",
+              subtitle: null,
+              body: "Beef cut",
+              imageText: "",
+            },
+          ],
+        ]),
+      rerankContexts: async () => [
+        { index: 0, score: 0.91 },
+        { index: 1, score: 0.01 },
+      ],
+    });
+
+    const result = await getEntityRelatedness(
+      dependencyOnlyDatabase,
+      { entity: "recipe", id: sourceId },
+      dependencies,
+    );
+    expect(result.items.map((item) => item.shortcode)).toEqual([wokId]);
   });
 });

@@ -366,15 +366,14 @@ extension FieldEnvelopePresentation {
 
     /// A list row's machinery in one line. A record waiting on evidence says what it waits for and
     /// a record held for a member says it is their call, in place of the stage's own name.
+    /// The whole gap reads; the row's own line limit truncates it with an ellipsis rather than a
+    /// word cap that cut "Cubby's answer to the open question" into "Cubby's answer to the open".
     public static func listLine(_ read: MachineryListFields) -> String {
-        let gap = read.firstGap.map {
-            $0.split(whereSeparator: \.isWhitespace).prefix(6).joined(separator: " ")
-        }
+        let gap = read.firstGap
         switch read.stage {
         case .waiting:
             if let gap {
-                let source = read.nextActor.map { " from \(actorLabel($0))" } ?? ""
-                return "Waiting for \(gap)\(source)"
+                return "Waiting for " + sourced(gap, actor: read.nextActor)
             }
         case .needsYou where read.nextActor == nil || read.nextActor == "you":
             return [memberHoldLabel, gap].compactMap { $0 }.joined(separator: " · ")
@@ -392,13 +391,25 @@ extension FieldEnvelopePresentation {
         let base =
             switch read.stage {
             case .needsYou where actor == "you": "\(memberHoldLabel) · \(gap.input)"
-            case .waiting: "Waiting for \(gap.input) from \(actorLabel(actor))"
-            case .working: "\(stage) · working for \(gap.input) from \(actorLabel(actor))"
-            default: "\(stage) · waiting for \(gap.input) from \(actorLabel(actor))"
+            case .waiting: "Waiting for " + sourced(gap.input, actor: actor)
+            case .working: "\(stage) · working for " + sourced(gap.input, actor: actor)
+            default: "\(stage) · waiting for " + sourced(gap.input, actor: actor)
             }
         guard actor != "you", let queue = gap.queue else { return base }
         let position = "\(queue.position) of \(queue.of) in line"
         return queue.eta.map { "\(base) · \(position) · \(etaLabel(instant($0)))" } ?? "\(base) · \(position)"
+    }
+
+    /// "<input> from <actor>", unless the input already names the actor: "Cubby's answer", not
+    /// "Cubby's answer from Cubby".
+    static func sourced(_ input: String, actor: String?) -> String {
+        guard let actor else { return input }
+        let label = actorLabel(actor)
+        let words = Set(input.lowercased().split(whereSeparator: { !$0.isLetter && !$0.isNumber }))
+        if let name = label.lowercased().split(separator: " ").last, words.contains(name) {
+            return input
+        }
+        return "\(input) from \(label)"
     }
 
     public static func gapStatus(_ gap: MachineryGapsItemsItem) -> String {

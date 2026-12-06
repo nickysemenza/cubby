@@ -103,7 +103,8 @@ export const { definition, readSchemas } = defineEntityModel(
             kind: "fields",
             id: "ownership",
             title: "Ownership",
-            fields: ["effectiveOwnership"],
+            // The resolved owner (or Household/Unknown), not the raw trace.
+            fields: ["ownerLedgerPartyId"],
           },
           {
             kind: "records",

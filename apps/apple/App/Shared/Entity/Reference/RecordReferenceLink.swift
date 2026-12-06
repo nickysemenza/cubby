@@ -1,0 +1,127 @@
+import CubbyKit
+import SwiftUI
+
+/// The one way a screen names another record: tinted and openable while the record is live,
+/// plain for the record already on screen, struck through once deleted, and pointed at the
+/// survivor once merged. `.inline` sits in prose and value columns; `.chip` adds the mark and
+/// pill chrome. Every reference carries Open, Copy link, Copy shortcode and Share, and on iOS a
+/// long press peeks at the record.
+struct RecordReferenceLink: View {
+    enum Style { case inline, chip }
+
+    let ref: RecordReference
+    var style: Style = .inline
+    /// Draws the mark before an `.inline` reference too; a `.chip` always has one.
+    var showsMark = false
+    var alignment: TextAlignment = .leading
+    /// False inside a row that already owns a context menu (a detail field's Explain menu): a
+    /// nested menu would mask the row's on iOS, so the row adds `RecordReferenceMenuItems` itself.
+    var hasMenu = true
+
+    var body: some View {
+        let link = Group {
+            if ref.opens {
+                NavigationLink(value: ref.route) { RecordReferenceLabel(ref: ref, chrome: chrome) }
+                    .buttonStyle(.plain)
+            } else {
+                RecordReferenceLabel(ref: ref, chrome: chrome)
+            }
+        }
+        .multilineTextAlignment(alignment)
+        if hasMenu {
+            link.modifier(RecordReferenceMenu(ref: ref))
+        } else {
+            link
+        }
+    }
+
+    private var chrome: RecordReferenceLabel.Chrome {
+        switch style {
+        case .chip: .chip
+        case .inline: showsMark ? .markedInline : .inline
+        }
+    }
+}
+
+/// The reference's face without any action: mark, label and muted qualifier.
+struct RecordReferenceLabel: View {
+    enum Chrome { case inline, markedInline, chip }
+
+    let ref: RecordReference
+    var chrome: Chrome = .inline
+
+    var body: some View {
+        let face = HStack(spacing: FieldGuideTokens.Space.xs) {
+            if chrome != .inline { RecordMark(ref: ref) }
+            title
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(ref.accessibilityLabel)
+        .accessibilityAddTraits(ref.opens ? .isLink : [])
+        if chrome == .chip {
+            face.lineLimit(1).chipChrome()
+        } else {
+            face
+        }
+    }
+
+    private var title: Text {
+        var name = Text(ref.label).foregroundStyle(tint)
+        if ref.state == .deleted { name = name.strikethrough() }
+        guard let qualifier = ref.shownQualifier else { return name }
+        return Text("\(name) \(Text("· \(qualifier)").foregroundStyle(.secondary))")
+    }
+
+    private var tint: Color {
+        switch ref.state {
+        case .live, .merged: FieldGuideTokens.interaction
+        case .current: FieldGuideTokens.graphite
+        case .deleted: FieldGuideTokens.graphiteSecondary
+        }
+    }
+}
+
+/// Open / Copy link / Copy shortcode / Share for any reference, with the iOS peek preview.
+struct RecordReferenceMenu: ViewModifier {
+    let ref: RecordReference
+    @Environment(AppModel.self) private var appModel
+
+    func body(content: Content) -> some View {
+        #if os(iOS)
+            content.contextMenu {
+                RecordReferenceMenuItems(ref: ref)
+            } preview: {
+                RecordPeek(ref: ref).environment(appModel)
+            }
+        #else
+            content.contextMenu { RecordReferenceMenuItems(ref: ref) }
+        #endif
+    }
+}
+
+/// A reference's menu items, for a row whose own context menu also names the record.
+struct RecordReferenceMenuItems: View {
+    let ref: RecordReference
+    @Environment(AppModel.self) private var appModel
+
+    var body: some View {
+        let url = appModel.webHandoff.url(.record(key: ref.entity, id: ref.targetID))
+        if ref.opens {
+            Button("Open", systemImage: "arrow.right.circle") {
+                appModel.navigator.openRecord(RecordSelection(key: ref.entity, id: ref.targetID))
+            }
+            #if os(macOS)
+                OpenInNewWindowButton(record: RecordSelection(key: ref.entity, id: ref.targetID))
+            #endif
+        }
+        Section {
+            Button("Copy link", systemImage: "link") { Clipboard.copy(url.absoluteString) }
+            if let shortcode = ref.shortcode {
+                Button("Copy shortcode", systemImage: "number") { Clipboard.copy(shortcode) }
+            }
+            ShareLink(item: url, subject: Text(ref.label)) {
+                Label("Share", systemImage: "square.and.arrow.up")
+            }
+        }
+    }
+}

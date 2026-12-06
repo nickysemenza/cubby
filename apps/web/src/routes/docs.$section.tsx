@@ -21,11 +21,11 @@ export const Route = createFileRoute("/docs/$section")({
   component: DocsSectionRoute,
 });
 
-export interface DocsSectionLoaderArgs {
+interface DocsSectionLoaderArgs {
   params: { section: string };
 }
 
-export function loadDocsSection({ params }: DocsSectionLoaderArgs): void {
+function loadDocsSection({ params }: DocsSectionLoaderArgs): void {
   if (!getDocSection(params.section)) throw notFound();
 }
 

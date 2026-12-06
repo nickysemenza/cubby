@@ -8,7 +8,6 @@ import {
   STALE_STATEMENT_ACCOUNT,
   STALE_STATEMENT_OBSERVATION,
 } from "@cubby/schemas/kernel/background-work";
-import { GROUP_ANSWER_FIELD } from "@cubby/schemas/kernel/stage";
 import type { KernelGapAction } from "@cubby/schemas/kernel/stage";
 import {
   sourceOccurrenceIdentityKind,
@@ -51,8 +50,6 @@ import {
 } from "~/server/domains/financial-transaction/policy/settlement-window";
 import {
   canonicalDescriptor,
-  externalAlias,
-  descriptionAlias,
   descriptorLast4,
   matchStatementAccount,
 } from "~/server/domains/financial-transaction/policy/statement-account";
@@ -98,11 +95,15 @@ import {
   occurrenceEvidence,
   statementEvidence,
 } from "~/server/domains/transaction-import/repo/statement-evidence";
+import {
+  offerStandingFact,
+  standingFactKey,
+  standingFactRef,
+} from "~/server/domains/work/repo/standing-facts";
 import type { Reads } from "~/server/kernel/api";
 import {
   defineReconciler,
   defineReadIndex,
-  indexKey,
   type ScopeReads,
   policyRemoval,
   recordSubject,
@@ -113,7 +114,6 @@ import type { Pure } from "~/server/kernel/api";
 import { rowKey } from "~/server/kernel/keys";
 import {
   decisionKey,
-  groupAnswerFor,
   recordIdentity,
   scopeOwnerKey,
 } from "~/server/kernel/keys";
@@ -393,6 +393,7 @@ const statementCards = defineReadIndex(financialAccount, {
 
 const transferNames = defineReadIndex(financialAccount, {
   name: "financialAccount.transferName",
+  routesUntilAccepted: "financialTransaction",
   values: (row) =>
     !row.deletedAt &&
     (row.identity.kind === "bank_account" ||
@@ -687,9 +688,7 @@ const statementRow = (
 });
 
 const observationAliasKey = (row: ReturnType<typeof statementRow>) =>
-  row.providerAccountId
-    ? externalAlias(row.source, row.providerAccountId)
-    : descriptionAlias(row.source, row.descriptor);
+  standingFactKey("statementAccountAlias", row);
 
 async function matchingAccounts(
   scoped: ScopeReads,
@@ -700,7 +699,7 @@ async function matchingAccounts(
     scoped.lookup(
       financialAccount,
       accountAliases,
-      current ? [observationAliasKey(current)] : [],
+      current ? [observationAliasKey(current) ?? []].flat() : [],
     ),
     scoped.lookup(financialAccount, statementCards, lastFour ? [lastFour] : []),
   ]);
@@ -2043,7 +2042,7 @@ export function createBankEvent({
         match?.kind === "matched" && match.aliasKey
           ? {
               account: match.account,
-              ref: indexKey(accountAliases.name, match.aliasKey),
+              ref: standingFactRef("statementAccountAlias", match.aliasKey),
             }
           : null;
       const storedAccount = accepted
@@ -2087,11 +2086,7 @@ export function createBankEvent({
       const offered = match?.kind === "ambiguous" ? match.candidates : [];
       const accountGap = (inputName = "the financial account") => {
         const row = observation ? statementRow(observation) : null;
-        const key = row?.providerAccountId
-          ? externalAlias(row.source, row.providerAccountId)
-          : row?.descriptor.trim()
-            ? descriptionAlias(row.source, row.descriptor)
-            : null;
+        const key = row ? observationAliasKey(row) : null;
         const choices = [
           ...offered,
           ...input.choices.filter(
@@ -2115,17 +2110,16 @@ export function createBankEvent({
             };
             return key && observation && !accepted
               ? [
-                  {
-                    ...exact,
-                    field: GROUP_ANSWER_FIELD,
-                    value: groupAnswerFor(
-                      "financialAccount",
-                      key,
-                      account.shortcode,
-                      observation.id,
-                    ),
-                    label: `Use ${account.name} for this source account`,
-                  },
+                  offerStandingFact(
+                    "statementAccountAlias",
+                    key,
+                    account.shortcode,
+                    { observationId: observation.id },
+                    {
+                      subject,
+                      label: `Use ${account.name} for this source account`,
+                    },
+                  ),
                   ...(!row?.providerAccountId ? [exact] : []),
                 ]
               : [exact];

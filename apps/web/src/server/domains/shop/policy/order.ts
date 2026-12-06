@@ -53,6 +53,10 @@ const lineMinor = (entry: z.infer<typeof items>[number]) =>
     entry.totals?.find((row) => row.type === "total")?.amount ??
       entry.item.price * entry.quantity.total,
   );
+const normalizeStatus = (value?: string | null) => {
+  const trimmed = value?.trim().toLowerCase();
+  return trimmed ? trimmed : null;
+};
 const validDomain = (value?: string | null) =>
   value && /^(?:[a-z0-9-]+\.)+[a-z0-9-]+$/iu.test(value)
     ? value.toLowerCase()
@@ -80,6 +84,7 @@ export async function mapShopOrder(
   const myshopifyDomain = validDomain(order.seller?.myshopify_domain);
   const shopifyShopId =
     order.shopify_shop_id ?? order.seller?.shopify_shop_id ?? null;
+  const status = normalizeStatus(order.status);
   const row = {
     source: order.source,
     shopOrderId: order.id,
@@ -91,9 +96,12 @@ export async function mapShopOrder(
     shopifyOrderId: order.shopify_order_id ?? null,
     orderStatusToken,
     placedAt,
-    status: order.status ?? null,
-    deliveryStatus: order.delivery_status ?? null,
-    paymentStatus: order.payment_status ?? null,
+    status,
+    // A standalone shipment's own status is its delivery status.
+    deliveryStatus:
+      normalizeStatus(order.delivery_status) ??
+      (order.source === "shipment" ? status : null),
+    paymentStatus: normalizeStatus(order.payment_status),
     currency: order.currency ?? null,
     total: total === undefined ? null : BigInt(total),
     rawPayload,

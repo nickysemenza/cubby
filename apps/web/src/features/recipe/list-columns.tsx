@@ -71,7 +71,16 @@ export const recipeListOverride = defineListOverride<
             items={tags.map((tag) => ({
               key: tag,
               label: tag,
-              node: <RecipeTag tag={tag} size="sm" />,
+              // The badge never shrinks by default, so a long tag overran
+              // its chip slot and the cell clipped both pill edges; let it
+              // shrink to the slot and ellipsize its label instead.
+              node: (
+                <RecipeTag
+                  tag={tag}
+                  size="sm"
+                  className="max-w-full min-w-0 shrink"
+                />
+              ),
             }))}
           />
         );

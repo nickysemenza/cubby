@@ -9,10 +9,15 @@ public struct LenientISO8601DateTranscoder: Sendable {
 
     public func encode(_ date: Date) throws -> String {
         // FormatStyle truncates floating-point fractions, changing some revision timestamps by 1ms.
+        Self.formatter.string(from: date)
+    }
+
+    /// Built once: an `ISO8601DateFormatter` is costly to create and thread-safe to use.
+    nonisolated(unsafe) private static let formatter: ISO8601DateFormatter = {
         let formatter = ISO8601DateFormatter()
         formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        return formatter.string(from: date)
-    }
+        return formatter
+    }()
 
     public func decode(_ dateString: String) throws -> Date {
         if let date = try? fractional.parse(dateString) { return date }

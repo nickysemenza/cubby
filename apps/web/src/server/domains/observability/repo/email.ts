@@ -55,7 +55,10 @@ export function emailEvidenceCtes(since?: string, vendorId?: string) {
   const period = since
     ? sql`AND "Email"."receivedAt" >= ${since}::timestamp`
     : sql``;
-  return sql`scoped_emails AS MATERIALIZED (
+  const vendorPurchaseFilter = vendorId
+    ? sql`AND p."vendorId"::text = ${vendorId}`
+    : sql``;
+  return sql`base_emails AS NOT MATERIALIZED (
     SELECT "Email".id, "Email"."receivedAt", "Email"."orderMailId", "Email"."ledgerPartyId",
       "Email".classification, "Email".status, "Email".checksum, "Email"."contentClearedAt"
     FROM "Email" WHERE ${notDeleted("Email")} ${period}
@@ -73,8 +76,8 @@ export function emailEvidenceCtes(since?: string, vendorId?: string) {
   ), accepted_evidence AS MATERIALIZED (
     SELECT e.id AS "emailId", p."vendorId"
     FROM ${acceptedOrderPurchasesSql} accepted
-    JOIN scoped_emails e ON e.id = accepted."emailId" AND e."ledgerPartyId" = accepted."ledgerPartyId"
-    JOIN "Purchase" p ON p.id = accepted."boundPurchaseId" AND ${notDeleted("p")}
+    JOIN base_emails e ON e.id = accepted."emailId" AND e."ledgerPartyId" = accepted."ledgerPartyId"
+    JOIN "Purchase" p ON p.id = accepted."boundPurchaseId" AND ${notDeleted("p")} ${vendorPurchaseFilter}
     LEFT JOIN "VendorAccount" account ON account.id = p."vendorAccountId" AND ${notDeleted("account")}
     WHERE accepted."emailId" IS NOT NULL
       AND (account."ledgerPartyId" IS NULL OR account."ledgerPartyId" = e."ledgerPartyId")
@@ -83,8 +86,8 @@ export function emailEvidenceCtes(since?: string, vendorId?: string) {
     UNION
     SELECT e.id, p."vendorId"
     FROM link_decisions decision
-    JOIN scoped_emails e ON e.id = decision."emailId"
-    JOIN "Purchase" p ON p.id = decision."purchaseId" AND ${notDeleted("p")}
+    JOIN base_emails e ON e.id = decision."emailId"
+    JOIN "Purchase" p ON p.id = decision."purchaseId" AND ${notDeleted("p")} ${vendorPurchaseFilter}
     LEFT JOIN "VendorAccount" account ON account.id = p."vendorAccountId" AND ${notDeleted("account")}
     WHERE decision.active
       AND decision.decision = ${emailPurchaseLinkState.enum.linked}
@@ -93,11 +96,11 @@ export function emailEvidenceCtes(since?: string, vendorId?: string) {
     SELECT e.id, p."vendorId"
     FROM email_event_bindings binding
     JOIN "OrderMailEvent" event ON event.id = binding."eventId" AND event."supersededAt" IS NULL
-    JOIN scoped_emails e ON e.id = binding."emailId"
+    JOIN base_emails e ON e.id = binding."emailId"
       AND e."orderMailId" = event."orderMailId"
       AND e.checksum = binding.checksum
     JOIN "Entity" target ON target.id = binding."targetId"
-    JOIN "Purchase" p ON p.id = coalesce(target."mergedIntoId", target.id) AND ${notDeleted("p")}
+    JOIN "Purchase" p ON p.id = coalesce(target."mergedIntoId", target.id) AND ${notDeleted("p")} ${vendorPurchaseFilter}
     LEFT JOIN "VendorAccount" account ON account.id = p."vendorAccountId" AND ${notDeleted("account")}
     WHERE (account."ledgerPartyId" IS NULL OR account."ledgerPartyId" = e."ledgerPartyId")
       AND NOT EXISTS (
@@ -109,12 +112,23 @@ export function emailEvidenceCtes(since?: string, vendorId?: string) {
             OR ((choice."eventId" IS NULL OR choice."eventId" = event.id) AND choice."purchaseId" = p.id)
           )
       )
+  ), scoped_emails AS NOT MATERIALIZED (
+    ${
+      vendorId
+        ? sql`SELECT e.* FROM base_emails e
+            WHERE EXISTS (
+              SELECT 1 FROM "OrderMail" om
+              WHERE om.id = e."orderMailId"
+                AND om."ledgerPartyId" = e."ledgerPartyId"
+                AND om."vendorId"::text = ${vendorId}
+            )
+            OR e.id IN (SELECT id FROM linked_vendors)`
+        : sql`SELECT * FROM base_emails`
+    }
   ), accepted_ids AS MATERIALIZED (
     SELECT DISTINCT "emailId" AS id FROM accepted_evidence
-    ${vendorId ? sql`WHERE "vendorId"::text=${vendorId}` : sql``}
   ), linked_ids AS MATERIALIZED (
     SELECT DISTINCT id FROM linked_vendors
-    ${vendorId ? sql`WHERE "vendorId"::text=${vendorId}` : sql``}
   ), latest_preview AS MATERIALIZED (
     SELECT DISTINCT ON (o."emailId") o."emailId", o.preview->>'status' AS state
     FROM "EmailCandidateObservation" o

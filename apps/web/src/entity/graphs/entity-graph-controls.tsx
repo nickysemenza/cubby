@@ -113,14 +113,23 @@ export function EntityGraphControls({
         }),
     [data.nodes, filters.workKind, filters.location, filters.focus, search],
   );
+  // One compact row of fixed-width controls; it wraps only on narrow screens,
+  // and the toggles sit on their own line below.
   return (
     <Stack gap="sm">
-      <Row wrap gap="sm">
+      <Row
+        wrap
+        align="center"
+        gap="sm"
+        aria-label="Graph filters"
+        className="text-sm"
+      >
         {!recipes && (
           <Picker
             mode="choose"
             compact
             label="Record types"
+            className="w-40 max-w-full min-w-0"
             options={WORK_KIND_OPTIONS}
             value={filters.workKind ?? "all"}
             onValueChange={(value) => {
@@ -130,15 +139,15 @@ export function EntityGraphControls({
           />
         )}
         {!recipes && (
-          <Row align="center" gap="sm" className="max-w-full min-w-0">
-            <span>Location</span>
+          <Row align="center" gap="xs" className="max-w-full min-w-0">
+            <span className="text-muted-foreground">Location</span>
             <Picker
               mode={
                 locationOptions.length > CHOOSE_MODE_MAX ? "search" : "choose"
               }
               compact
               label="Location"
-              className="min-w-0"
+              className="w-44 max-w-full min-w-0"
               options={locationOptions}
               value={
                 filters.location === undefined
@@ -158,49 +167,14 @@ export function EntityGraphControls({
             />
           </Row>
         )}
-        <Input
-          aria-label="Find graph record"
-          placeholder="Find a record by name or code…"
-          value={search}
-          onChange={(event) => onSearch(event.target.value)}
-          className="max-w-sm"
-        />
-        <Picker
-          compact
-          label="Focus record"
-          className="w-56 max-w-full"
-          placeholder="All records"
-          clearable
-          items={focusItems}
-          value={focusItems.find((item) => item.id === filters.focus) ?? null}
-          setValue={(item) => onChange({ focus: item?.id })}
-        />
-        <Picker
-          mode="choose"
-          compact
-          label="Dependency direction"
-          className="max-w-full"
-          options={recipes ? RECIPE_DIRECTION_OPTIONS : WORK_DIRECTION_OPTIONS}
-          value={filters.direction}
-          onValueChange={(value) => {
-            if (
-              value === "all" ||
-              value === "upstream" ||
-              value === "downstream"
-            )
-              onChange({ direction: value });
-          }}
-        />
-      </Row>
-      <Row wrap gap="md">
         {!recipes && (
-          <Row align="center" gap="sm" className="max-w-full min-w-0">
-            <span>Group by</span>
+          <Row align="center" gap="xs" className="max-w-full min-w-0">
+            <span className="text-muted-foreground">Group by</span>
             <Picker
               mode="choose"
               compact
               label="Group by"
-              className="min-w-0"
+              className="w-44 max-w-full min-w-0"
               options={GROUP_BY_OPTIONS}
               value={
                 filters.groupByLocation
@@ -220,6 +194,41 @@ export function EntityGraphControls({
             />
           </Row>
         )}
+        <Picker
+          mode="choose"
+          compact
+          label="Dependency direction"
+          className="w-44 max-w-full min-w-0"
+          options={recipes ? RECIPE_DIRECTION_OPTIONS : WORK_DIRECTION_OPTIONS}
+          value={filters.direction}
+          onValueChange={(value) => {
+            if (
+              value === "all" ||
+              value === "upstream" ||
+              value === "downstream"
+            )
+              onChange({ direction: value });
+          }}
+        />
+        <Input
+          aria-label="Find graph record"
+          placeholder="Find by name or code…"
+          value={search}
+          onChange={(event) => onSearch(event.target.value)}
+          className="w-56 max-w-full min-w-0"
+        />
+        <Picker
+          compact
+          label="Focus record"
+          className="w-56 max-w-full min-w-0"
+          placeholder="All records"
+          clearable
+          items={focusItems}
+          value={focusItems.find((item) => item.id === filters.focus) ?? null}
+          setValue={(item) => onChange({ focus: item?.id })}
+        />
+      </Row>
+      <Row wrap gap="md">
         {(
           [
             { key: "grouped", label: "Group by cookbook" },

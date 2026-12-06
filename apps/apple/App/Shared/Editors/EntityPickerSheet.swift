@@ -319,7 +319,7 @@ struct EntityPickerSheet: View {
                             Text(status.text)
                         }
                         .foregroundStyle(
-                            FieldGuideMetrics.optionColor(status.option?.color) ?? .secondary
+                            FieldGuideTokens.optionColor(status.option?.color) ?? .secondary
                         )
                         .fixedSize()
                     }

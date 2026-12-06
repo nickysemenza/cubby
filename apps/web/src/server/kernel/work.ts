@@ -6,6 +6,7 @@ import {
   GROUP_ANSWER_FIELD,
   gapWorkClass,
   kernelGap,
+  kernelStage,
 } from "@cubby/schemas/kernel/stage";
 import {
   needsYouPage,
@@ -101,14 +102,14 @@ export async function loadRunPasses(_q: Q, runId: string): Promise<PassWork[]> {
   if (!summary) return [];
   const stage =
     summary.status === "completed"
-      ? STAGE.done
+      ? kernelStage.enum.done
       : summary.status === "cancelled" || summary.status === "cancelling"
-        ? STAGE.ended
+        ? kernelStage.enum.ended
         : summary.status === "failed"
-          ? STAGE.stuck
+          ? kernelStage.enum.stuck
           : summary.status === "running"
-            ? STAGE.working
-            : STAGE.waiting;
+            ? kernelStage.enum.working
+            : kernelStage.enum.waiting;
   return [
     passWork.parse({
       name: summary.purpose,

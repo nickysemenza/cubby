@@ -93,19 +93,10 @@ struct RecipeWorkflowView: View {
 
     private var scaleControls: some View {
         VStack(alignment: .leading, spacing: FieldGuideTokens.Space.sm) {
-            Picker("Scale", selection: presetSelection) {
-                ForEach(Self.presets, id: \.factor) { preset in
-                    Text(preset.label).tag(Optional(preset.factor))
-                }
-                if !Self.presets.contains(where: { $0.factor == factor }) {
-                    Text(ValueFormat.number(factor) + "×").tag(Optional(factor))
-                }
-            }
-            .pickerStyle(.segmented)
-            #if os(macOS)
-                .fixedSize()
-            #endif
-            .accessibilityIdentifier("recipe.workflow.scale")
+            // Plain buttons on Mac: a segmented NSSegmentedControl inside this List row froze
+            // AttributeGraph in a permanent layout loop.
+            ChoiceStrip("Scale", selection: presetSelection, options: scaleOptions)
+                .accessibilityIdentifier("recipe.workflow.scale")
             if customOpen {
                 HStack {
                     TextField("Multiplier, such as 1.5", text: $customText)
@@ -169,6 +160,14 @@ struct RecipeWorkflowView: View {
         factor = RecipeScaling.factor(
             forTotalWeight: target, scaledWeight: baseWeight * factor, currentFactor: factor)
         weightText = ""
+    }
+
+    private var scaleOptions: [(value: Double?, label: String)] {
+        var options: [(value: Double?, label: String)] = Self.presets.map { (Optional($0.factor), $0.label) }
+        if !Self.presets.contains(where: { $0.factor == factor }) {
+            options.append((Optional(factor), ValueFormat.number(factor) + "×"))
+        }
+        return options
     }
 
     private var presetSelection: Binding<Double?> {

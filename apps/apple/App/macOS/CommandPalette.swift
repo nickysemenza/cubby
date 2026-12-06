@@ -34,26 +34,36 @@ struct CommandPalette: View {
                 .focused($fieldFocused)
                 .onKeyPress(.downArrow) { move(1) }
                 .onKeyPress(.upArrow) { move(-1) }
+                // The field holds focus the whole time, so Escape reaches it before the sheet.
+                .onKeyPress(.escape) {
+                    dismiss()
+                    return .handled
+                }
                 .onKeyPress(keys: [.return]) { press in
                     open(selectedItem, inNewWindow: press.modifiers.contains(.command))
                     return .handled
                 }
                 .accessibilityIdentifier("palette.field")
             Divider()
-            List(selection: $selected) {
-                if !goItems.isEmpty {
-                    Section("Go to") { ForEach(goItems) { row($0) } }
+            ScrollViewReader { proxy in
+                List(selection: $selected) {
+                    if !goItems.isEmpty {
+                        Section("Go to") { ForEach(goItems) { row($0) } }
+                    }
+                    if !recordItems.isEmpty {
+                        Section(query.isEmpty ? "Recent" : "Records") { ForEach(recordItems) { row($0) } }
+                    }
+                    if case .failed(let message) = search?.phase {
+                        Text(message).foregroundStyle(.secondary)
+                    } else if search?.phase == .searching, recordItems.isEmpty {
+                        LoadingIndicator(label: "Searching")
+                    }
                 }
-                if !recordItems.isEmpty {
-                    Section(query.isEmpty ? "Recent" : "Records") { ForEach(recordItems) { row($0) } }
-                }
-                if case .failed(let message) = search?.phase {
-                    Text(message).foregroundStyle(.secondary)
-                } else if search?.phase == .searching, recordItems.isEmpty {
-                    LoadingIndicator(label: "Searching")
+                .listStyle(.inset)
+                .onChange(of: selected) { _, id in
+                    if let id { proxy.scrollTo(id) }
                 }
             }
-            .listStyle(.inset)
             .contextMenu(forSelectionType: Item.ID.self) { ids in
                 if let item = items.first(where: { ids.contains($0.id) }), case .record = item {
                     Button("Open in New Window") { open(item, inNewWindow: true) }
@@ -63,6 +73,7 @@ struct CommandPalette: View {
             }
         }
         .frame(width: 560, height: 440)
+        .onExitCommand { dismiss() }
         .task {
             let search = search ?? SearchModel(client: model.client)
             self.search = search
@@ -94,6 +105,15 @@ struct CommandPalette: View {
             }
         }
         .tag(item.id)
+        .id(item.id)
+        // The field keeps keyboard focus, so the List draws its selection unemphasized (nearly
+        // invisible); the row Return opens is marked here instead.
+        .listRowBackground(
+            RoundedRectangle(cornerRadius: FieldGuideTokens.radiusControl)
+                .fill(item.id == selectedItem?.id ? FieldGuideTokens.interaction.opacity(0.18) : .clear)
+                .padding(.horizontal, FieldGuideTokens.Space.xs)
+        )
+        .accessibilityAddTraits(item.id == selectedItem?.id ? .isSelected : [])
     }
 
     private var items: [Item] { goItems + recordItems }
@@ -102,17 +122,22 @@ struct CommandPalette: View {
         items.first { $0.id == selected } ?? items.first
     }
 
+    /// Sidebar order: the unlabeled top section, then Scan & count, Photos and Search (which the
+    /// sidebar lists inside that top section), then each domain.
     private var goItems: [Item] {
-        let manifest: [Item] = SidebarManifest.sections.flatMap(\.destinations).compactMap { destination in
-            guard let native = destination.nativeDestination else { return nil }
-            let symbol =
-                destination.entity.map { EntityCatalog[$0].sfSymbol } ?? destination.sfSymbol ?? "link"
-            return .go(label: destination.label, symbol: symbol, destination: native)
-        }
         let native: [Item] = [AppSection.capture, .photos, .search].map {
             .go(label: $0.title, symbol: $0.symbol, destination: .section($0))
         }
-        let all = manifest + native
+        let ordered: [Item] = SidebarManifest.sections.flatMap { section -> [Item] in
+            let rows: [Item] = section.destinations.compactMap { destination in
+                guard let native = destination.nativeDestination else { return nil }
+                let symbol =
+                    destination.entity.map { EntityCatalog[$0].sfSymbol } ?? destination.sfSymbol ?? "link"
+                return .go(label: destination.label, symbol: symbol, destination: native)
+            }
+            return section.label.isEmpty ? rows + native : rows
+        }
+        let all = SidebarManifest.sections.contains { $0.label.isEmpty } ? ordered : ordered + native
         let needle = query.trimmingCharacters(in: .whitespaces)
         guard !needle.isEmpty else { return all }
         return all.filter {

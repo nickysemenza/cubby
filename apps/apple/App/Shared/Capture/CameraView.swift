@@ -331,7 +331,7 @@ private struct CameraModeSwitcher: View {
                             maxWidth: overCamera ? nil : .infinity,
                             minHeight: FieldGuideTokens.touchTarget - 6
                         )
-                        .foregroundStyle(selected ? Color.white : Color.primary)
+                        .foregroundStyle(selected ? FieldGuideTokens.onInteraction : Color.primary)
                         .background(selected ? FieldGuideTokens.interaction : .clear, in: Capsule())
                         .contentShape(Capsule())
                 }

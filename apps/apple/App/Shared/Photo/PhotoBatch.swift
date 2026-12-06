@@ -89,7 +89,7 @@ struct PhotoCornerPill: View {
     var body: some View {
         Text(text)
             .font(.caption2.weight(.semibold))
-            .foregroundStyle(prominent ? Color.white : Color.primary)
+            .foregroundStyle(prominent ? FieldGuideTokens.onInteraction : Color.primary)
             .padding(.horizontal, 6)
             .padding(.vertical, 2)
             .background(
@@ -483,7 +483,8 @@ struct PhotoPreview: View {
         do {
             let patch = EntityPatch(values: ["useOriginal": .bool(useOriginal)])
             try await appModel.client.update(EntityCatalog[.image], id: imageID, patch: patch)
-            appModel.recordEntityMutation(keys: Set(EntityKey.allCases))
+            // Only Image rows changed; broadcasting every key refetched every open screen.
+            appModel.recordEntityMutation(keys: [.image])
             mutationNotice = useOriginal ? "Saved: always use original" : "Saved: allow cutout"
         } catch {
             mutationNotice = error.localizedDescription

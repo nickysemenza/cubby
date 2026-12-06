@@ -4,8 +4,11 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+// Ink (`interaction`) is the primary-control accent; `link` is the shared
+// link/interaction blue that web `--link` and native `Interaction` both use.
 const assetRoles = {
   AccentColor: "interaction",
+  Interaction: "link",
   Signal: "signal",
   ActionCreate: "action-create",
   ActionCreateSurface: "action-create-surface",
@@ -40,6 +43,15 @@ const assetRoles = {
   Category6: "category-6",
   Category7: "category-7",
   Category8: "category-8",
+  WorkNeedsInk: "work-needs-ink",
+  WorkRunning: "work-running",
+  WorkDone: "work-done",
+  WorkFailed: "work-failed",
+  WorkStalled: "work-stalled",
+  WorkStalledMark: "work-stalled-mark",
+  WorkQueued: "work-queued",
+  WorkPaused: "work-paused",
+  WorkProgressDone: "work-progress-done",
 } as const;
 
 type ColorRole = typeof tokens.colors.signal;
@@ -157,6 +169,7 @@ export function renderMetricsSwift(values: Record<string, string>) {
     "radius-control",
     "radius-panel",
     "radius-chip",
+    "radius-pill",
     "space-1",
     "space-2",
     "space-3",
@@ -196,10 +209,14 @@ export function renderMetricsSwift(values: Record<string, string>) {
     "        switch token {",
     // Option colors describe condition or category; pending actions use their assets directly.
     // Domain hues belong to navigation; domain-tinted options remain neutral chips.
+    // Link and work-state colors are not option tokens.
     ...Object.entries(assetRoles)
       .filter(
         ([, role]) =>
-          !role.startsWith("action-") && !role.startsWith("domain-"),
+          !role.startsWith("action-") &&
+          !role.startsWith("domain-") &&
+          !role.startsWith("work-") &&
+          role !== "link",
       )
       .map(
         ([asset, role]) =>

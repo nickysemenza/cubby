@@ -137,7 +137,10 @@ struct DetailNeedsRow: View {
     @ViewBuilder private var items: some View {
         ForEach(Array(needs.enumerated()), id: \.offset) { _, item in
             if let entity = item.entity, let id = item.id {
-                NavigationLink(value: Route.entityDetail(entity, id: id)) { needLabel(item) }
+                let ref = RecordReference(entity: entity, id: id, title: item.title)
+                NavigationLink(value: ref.route) { needLabel(item, linked: true) }
+                    .buttonStyle(.plain)
+                    .modifier(RecordReferenceMenu(ref: ref))
             } else {
                 needLabel(item)
             }
@@ -171,9 +174,10 @@ struct DetailNeedsRow: View {
         }
     }
 
-    private func needLabel(_ item: DetailDisplayRow) -> some View {
+    private func needLabel(_ item: DetailDisplayRow, linked: Bool = false) -> some View {
         VStack(alignment: .leading, spacing: 2) {
             Text(item.title).font(.subheadline)
+                .foregroundStyle(linked ? FieldGuideTokens.interaction : FieldGuideTokens.graphite)
             if let subtitle = item.subtitle, !subtitle.isEmpty {
                 Text(subtitle).font(.caption).foregroundStyle(.secondary)
             }

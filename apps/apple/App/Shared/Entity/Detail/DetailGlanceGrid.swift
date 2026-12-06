@@ -169,12 +169,18 @@ struct GlanceFigure: View {
     let figure: String
     var context: String? = nil
     var muted = false
+    /// A figure that opens a record reads in the link colour.
+    var linked = false
 
     var body: some View {
         Text(figure)
             .font(.title3.weight(.semibold))
             .monospacedDigit()
-            .foregroundStyle(muted ? .secondary : .primary)
+            .foregroundStyle(
+                muted
+                    ? AnyShapeStyle(.secondary)
+                    : linked ? AnyShapeStyle(FieldGuideTokens.interaction) : AnyShapeStyle(.primary)
+            )
             .lineLimit(2)
             .minimumScaleFactor(0.8)
             .fixedSize(horizontal: false, vertical: true)
@@ -195,6 +201,10 @@ private struct GlanceFieldCell: View {
     let row: EntityRow
     let subject: EntityRef
 
+    private var reference: RecordReference? {
+        EntityFieldValue.reference(in: row.raw, field: field).map { RecordReference($0) }
+    }
+
     private var text: String? {
         FieldEnvelopePresentation.allocatedReferenceLabel(in: row.raw, field: field)
             ?? EntityFieldValue.text(in: row.raw, field: field, surface: "detail")
@@ -206,24 +216,26 @@ private struct GlanceFieldCell: View {
                 GlanceFigure(figure: "—", muted: true)
                     .help(reason)
                     .accessibilityLabel("\(field.label): Not applicable. \(reason)")
-            } else if let reference = EntityFieldValue.reference(in: row.raw, field: field) {
-                NavigationLink(value: Route.entityDetail(reference.entity, id: reference.id)) {
+            } else if let reference {
+                NavigationLink(value: reference.route) {
                     VStack(alignment: .leading, spacing: 2) {
-                        GlanceFigure(
-                            figure: reference.name ?? EntityCatalog[reference.entity].linkedRecordLabel)
+                        GlanceFigure(figure: reference.label, linked: true)
                     }
                     .frame(minHeight: FieldGuideTokens.touchTarget, alignment: .topLeading)
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .foregroundStyle(.tint)
             } else {
                 GlanceFigure(figure: text ?? "Unknown", muted: text == nil)
                     .textSelection(.enabled)
             }
         }
         .accessibilityElement(children: .combine)
-        .modifier(FieldExplanationPresenter(field: field, subject: subject))
+        .modifier(
+            FieldExplanationPresenter(
+                field: field, subject: subject,
+                menuActions: reference.map { ref in AnyView(Section { RecordReferenceMenuItems(ref: ref) }) })
+        )
     }
 }
 
@@ -257,9 +269,10 @@ private struct GlanceRecordsCell: View {
                 if page.totalCount == 0 {
                     GlanceFigure(figure: "None", muted: true)
                 } else if page.totalCount == 1, let only = others.first {
-                    link(.entityDetail(only.target.entityKind, id: only.target.entityId)) {
-                        GlanceFigure(figure: only.target.label)
-                    }
+                    let ref = RecordReference(
+                        entity: only.target.entityKind, id: only.target.entityId, title: only.target.label)
+                    link(ref.route) { GlanceFigure(figure: ref.label, linked: true) }
+                        .modifier(RecordReferenceMenu(ref: ref))
                 } else {
                     link(.connectedRecords(source, viewKey: viewKey)) {
                         GlanceFigure(
@@ -273,9 +286,25 @@ private struct GlanceRecordsCell: View {
                 LoadingIndicator(label: "Loading \(label)")
             }
         }
-        .task(id: "\(source.stableKey)|\(viewKey)|\(appModel.entityMutationRevision)|\(detailRefreshToken)") {
+        .task(id: "\(source.stableKey)|\(viewKey)|\(detailRefreshToken)") { await load() }
+        // A1: refetch only for a mutation of the record or the view's target entity, not every
+        // write anywhere in the household.
+        .task(id: appModel.entityMutationRevision) {
+            guard page != nil || failure != nil, appModel.entityMutationRevision > 0,
+                !appModel.entityMutationKeys.isDisjoint(with: relevantKeys)
+            else { return }
             await load()
         }
+    }
+
+    private var relevantKeys: Set<EntityKey> {
+        var keys: Set<EntityKey> = [source.entity]
+        if let target = EntityCatalog[source.entity].presentation.connectedViews
+            .first(where: { $0.key == viewKey })?.target
+        {
+            keys.insert(target)
+        }
+        return keys
     }
 
     private func link<Label: View>(_ route: Route, @ViewBuilder label: () -> Label) -> some View {
@@ -331,7 +360,14 @@ private struct GlanceSpendCell: View {
             }
         }
         .accessibilityElement(children: .combine)
-        .task(id: "\(source.stableKey)|\(viewKey)|\(appModel.entityMutationRevision)") { await load() }
+        .task(id: "\(source.stableKey)|\(viewKey)") { await load() }
+        // A1: monthly Expense spend changes only when an Expense or the record itself does.
+        .task(id: appModel.entityMutationRevision) {
+            guard points != nil || failure != nil, appModel.entityMutationRevision > 0,
+                !appModel.entityMutationKeys.isDisjoint(with: [source.entity, .expense])
+            else { return }
+            await load()
+        }
     }
 
     private func load() async {

@@ -523,6 +523,7 @@ export function PendingImageUpload({
         </Button>
         <Input
           type="url"
+          aria-label="Photo URL"
           placeholder="Paste a URL — or ⌘V an image"
           value={imageUrl}
           onChange={(e) => setImageUrl(e.target.value)}

@@ -37,6 +37,7 @@ struct ReportDetailSlot: View {
     @Environment(AppModel.self) private var appModel
     @Environment(\.reportBatchStore) private var batchStore
     @State private var model: ReportSlotModel?
+    @State private var seenRevision: Int?
 
     var body: some View {
         Group {
@@ -70,8 +71,13 @@ struct ReportDetailSlot: View {
             model?.restartPolling()
         }
         // A write elsewhere on this screen (a verb, an edit) re-reads what the slot shows.
+        // Only a revision newer than the one the model last saw: a lazy row scrolling back in or a
+        // pop back to the screen re-runs this task with the same revision. A slot reads across
+        // entities (a project's tasks, a run's changes), so the keys don't narrow it further.
         .task(id: appModel.entityMutationRevision) {
-            guard appModel.entityMutationRevision > 0 else { return }
+            let revision = appModel.entityMutationRevision
+            defer { seenRevision = revision }
+            guard let seen = seenRevision, revision > seen else { return }
             await model?.refresh()
         }
     }

@@ -185,11 +185,35 @@ struct EntityListView: View {
                 case .board, .slot:
                     [
                         PresentationChoice(
-                            id: view.id, label: view.label, symbol: "rectangle.dashed", view: view,
+                            id: view.id, label: view.label, symbol: Self.symbol(for: view), view: view,
                             density: nil, browsePresentation: nil)
                     ]
                 }
             }
+    }
+
+    /// A real glyph for a board or a declared list slot, by what the slot shows.
+    static func symbol(for view: ListView) -> String {
+        switch view {
+        case .table: return "tablecells"
+        case .shelf: return "rectangle.grid.2x2"
+        case .timeline: return "calendar.day.timeline.left"
+        case .board: return "rectangle.split.3x1"
+        case .slot(let id, _, _):
+            let kind = id.split(separator: ".").last.map(String.init) ?? id
+            switch kind {
+            case "calendar": return "calendar"
+            case "analytics": return "chart.bar.xaxis"
+            case "gallery": return "square.grid.2x2"
+            case "visualizations": return "chart.pie"
+            case "nutrition": return "chart.bar.doc.horizontal"
+            case "schedule": return "calendar.day.timeline.left"
+            case "overview": return "list.bullet.indent"
+            case "agenda": return "checklist"
+            case "maintenance": return "wrench.and.screwdriver"
+            default: return "list.bullet.rectangle"
+            }
+        }
     }
 
     var body: some View {
@@ -206,12 +230,10 @@ struct EntityListView: View {
             VStack(spacing: 0) {
                 resultMembershipStatus
                 // Both platforms show what is filtering the list; Mac otherwise hides it in View.
-                if let model {
-                    EntityFilterChipBar(
-                        descriptor: descriptor, filters: model.filters, onEdit: { showingFilters = true }
-                    ) { filters in
-                        Task { await model.apply(filters: filters) }
-                    }
+                // Over a scrolling list on iOS the chips ride in the list itself instead: iOS 27's
+                // search bar covers a top inset.
+                if let model, !showsChipsInContent(model) {
+                    filterChipBar(model)
                 }
             }
         }
@@ -822,6 +844,32 @@ struct EntityListView: View {
         return filters
     }
 
+    private func filterChipBar(_ model: GenericEntityListModel) -> some View {
+        EntityFilterChipBar(
+            descriptor: descriptor, filters: model.filters, onEdit: { showingFilters = true }
+        ) { filters in
+            Task { await model.apply(filters: filters) }
+        }
+    }
+
+    /// Whether `content` is a row list or card grid that draws the filter chips as its own first
+    /// row (iOS only); mirrors `content`'s branches.
+    private func showsChipsInContent(_ model: GenericEntityListModel) -> Bool {
+        #if os(iOS)
+            switch model.view {
+            case .board, .slot: return false
+            case .timeline where !model.isSearching: return false
+            default: break
+            }
+            let hasRows =
+                model.isSearching ? !(model.searchModel?.rows.isEmpty ?? true) : !model.rows.isEmpty
+            guard hasRows else { return false }
+            return model.view == .shelf || !(browsePresentation == .table && offersNativeTable)
+        #else
+            return false
+        #endif
+    }
+
     @ViewBuilder
     private func presentationPicker(_ model: GenericEntityListModel) -> some View {
         let selection = Binding(
@@ -833,19 +881,20 @@ struct EntityListView: View {
                 }
             },
             set: { id in selectPresentation(id, model: model) })
-        ViewThatFits(in: .horizontal) {
-            if !dynamicTypeSize.isAccessibilitySize && presentationChoices.count <= 3 {
-                Picker("View", selection: selection) {
-                    ForEach(presentationChoices) { choice in
-                        Text(choice.label)
-                            .tag(choice.id)
-                            .accessibilityIdentifier("browse.\(key.rawValue).view.\(choice.id)")
-                    }
+        // A plain choice, not ViewThatFits: a toolbar item proposes unbounded width, so
+        // ViewThatFits sized its pill to the widest candidate and drew a wide blank capsule.
+        if !dynamicTypeSize.isAccessibilitySize && presentationChoices.count <= 3 {
+            Picker("View", selection: selection) {
+                ForEach(presentationChoices) { choice in
+                    Text(choice.label)
+                        .tag(choice.id)
+                        .accessibilityIdentifier("browse.\(key.rawValue).view.\(choice.id)")
                 }
-                .pickerStyle(.segmented)
-                .fixedSize(horizontal: true, vertical: false)
-                .accessibilityLabel("View")
             }
+            .pickerStyle(.segmented)
+            .fixedSize()
+            .accessibilityLabel("View")
+        } else {
             Picker("View", selection: selection) {
                 ForEach(presentationChoices) { choice in
                     Label(choice.label, systemImage: choice.symbol)
@@ -854,6 +903,7 @@ struct EntityListView: View {
                 }
             }
             .pickerStyle(.menu)
+            .fixedSize()
             .accessibilityLabel("View")
         }
     }
@@ -969,6 +1019,7 @@ struct EntityListView: View {
     ) -> some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 0) {
+                if showsChipsInContent(model) { filterChipBar(model) }
                 if hasBanner(model) { banner(model).padding(.horizontal) }
                 #if !os(macOS)
                     if let meta {
@@ -1732,6 +1783,11 @@ struct EntityListView: View {
 
     @ViewBuilder
     private func rows(_ model: GenericEntityListModel) -> some View {
+        if showsChipsInContent(model), !model.filters.isEmpty {
+            filterChipBar(model)
+                .listRowInsets(EdgeInsets())
+                .listRowSeparator(.hidden)
+        }
         if hasBanner(model) { Section { banner(model) } }
         #if !os(macOS)
             if let meta = model.visibleSummary {

@@ -28,6 +28,14 @@ struct EntityDetailView: View {
     /// Pull-to-refresh. Summary record cells and activity load on their own
     /// tasks, so a pull has to change something they watch.
     @State private var detailRefreshToken = 0
+    /// The last mutation revision this screen has seen. A pop back to this screen re-runs every
+    /// `.task(id:)`; only a revision newer than this one, naming this entity, refetches.
+    @State private var handledMutationRevision: Int?
+    /// Bumped only by a mutation that names this entity, so unrelated writes leave machinery be.
+    @State private var machineryRevision = 0
+    @State private var loadedMachinery: MachineryTarget?
+    /// The record `setup` finished for; a re-appearance skips the side loads.
+    @State private var setUpID: String?
     #if os(iOS)
         @State private var showingConnections = false
     #endif
@@ -76,8 +84,8 @@ struct EntityDetailView: View {
     }
 
     private var machineryTarget: MachineryTarget? {
-        guard model?.row != nil else { return nil }
-        return MachineryTarget(subject: .init(entity: key, id: id), revision: appModel.entityMutationRevision)
+        guard model?.row != nil, key.hasRecordMachinery else { return nil }
+        return MachineryTarget(subject: .init(entity: key, id: id), revision: machineryRevision)
     }
 
     /// Extracted so `body` stays under the project's 200ms type-check budget: the load/refresh
@@ -85,19 +93,24 @@ struct EntityDetailView: View {
     private func lifecycle<V: View>(on view: V, model: GenericEntityDetailModel?) -> some View {
         view
             .task(id: machineryTarget) {
-                guard let target = machineryTarget else { return }
+                guard let target = machineryTarget, loadedMachinery != target || machinery.output == nil
+                else { return }
                 if machinerySubject != target.subject {
                     machinery = MachineryModel()
                     machinerySubject = target.subject
                 }
                 await machinery.load(appModel, subject: target.subject)
+                if !Task.isCancelled { loadedMachinery = target }
             }
             .task(id: id) { await setup() }
             .task(id: appModel.entityMutationRevision) {
-                guard appModel.entityMutationRevision > 0,
+                let revision = appModel.entityMutationRevision
+                defer { handledMutationRevision = revision }
+                guard let handled = handledMutationRevision, revision > handled,
                     appModel.entityMutationKeys.contains(key),
                     model?.phase == .loaded
                 else { return }
+                machineryRevision += 1
                 await refresh()
             }
             .refreshControl {
@@ -380,6 +393,7 @@ struct EntityDetailView: View {
     }
 
     private func setup() async {
+        guard setUpID != id || model?.row == nil else { return }
         if model == nil { model = GenericEntityDetailModel(descriptor: descriptor, client: appModel.client) }
         if actions == nil { actions = RecordActionPresenter(entity: key) }
         guard let model else { return }
@@ -406,6 +420,7 @@ struct EntityDetailView: View {
         await connectedRecords?.loadInitial()
         await suggestions?.load()
         await quality?.load(row: row)
+        if !Task.isCancelled { setUpID = id }
     }
 
     /// Pull-to-refresh is a `@Sendable` closure, so the token bump stays on the

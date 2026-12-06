@@ -112,8 +112,11 @@ const estimateColumn =
                   />
                 );
               const perItem = getServingBasis(recipe);
+              // A flex gap plus a visible separator keep the total and the
+              // per-serving figure apart in every cell layout and in the
+              // cell's text ("$12.40 · $3.10 ea", never "$12.40$3.10 ea").
               return (
-                <span className="whitespace-nowrap">
+                <span className="inline-flex items-baseline gap-1.5 whitespace-nowrap">
                   <span
                     title={
                       hasKnownEstimate(estimate)
@@ -124,7 +127,8 @@ const estimateColumn =
                     {fieldValueOf(recipe.fields[labelKey])}
                   </span>
                   {perItem && hasKnownEstimate(estimate) && (
-                    <span className="ml-1.5 text-2xs text-muted-foreground">
+                    <span className="text-2xs text-muted-foreground">
+                      <span aria-hidden>· </span>
                       {formatEstimate(
                         scaleEstimate(estimate, 1 / perItem.divisor),
                         metric,

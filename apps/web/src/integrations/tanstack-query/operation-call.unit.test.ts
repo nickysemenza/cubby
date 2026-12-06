@@ -3,7 +3,7 @@ import { z } from "zod";
 
 import { OperationError } from "~/lib/operation-error";
 import type { OperationResult } from "~/lib/operation-result";
-import { reset, snapshot } from "~/lib/perf/perf-store";
+import { reset, setPaused, snapshot } from "~/lib/perf/perf-store";
 
 import {
   beginOperationCall,
@@ -12,7 +12,11 @@ import {
 } from "./operation-call";
 
 let restore = () => {};
-beforeEach(reset);
+beforeEach(() => {
+  // The store records only for the perf overlay; these cases read it.
+  setPaused(false);
+  reset();
+});
 afterEach(() => restore());
 
 const ok = <T>(data: T): OperationResult<T> => ({ ok: true, data });

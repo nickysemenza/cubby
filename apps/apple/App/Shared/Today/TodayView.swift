@@ -195,6 +195,8 @@ struct TodayView: View {
     @State private var highlights = WorkHighlightsModel()
     @State private var browseCounts = BrowseCountsModel()
     @State private var needsYou: TodayNeedsYouModel?
+    /// The host `today`, `nutrition` and `needsYou` were built for.
+    @State private var loadedHost: String?
     @State private var householdDay = HouseholdDay.string(for: .now)
     @State private var creation: TodayCreation?
 
@@ -290,10 +292,16 @@ struct TodayView: View {
             }
         #endif
         .task(id: model.host) {
-            today = nil
-            nutrition = nil
-            needsYou = nil
-            await synchronizeDay(forceRefresh: true)
+            // A tab switch re-runs this task with the same host: keep what is on screen and
+            // refresh it only if the minute pulse would have. A new host starts clean.
+            let hostChanged = loadedHost != model.host
+            if hostChanged {
+                today = nil
+                nutrition = nil
+                needsYou = nil
+                loadedHost = model.host
+            }
+            await synchronizeDay(forceRefresh: hostChanged)
             while !Task.isCancelled {
                 do {
                     try await Task.sleep(for: .seconds(60))

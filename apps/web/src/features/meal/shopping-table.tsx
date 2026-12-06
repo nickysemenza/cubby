@@ -211,8 +211,11 @@ export function ShoppingTable({
             header: "Ingredient",
             size: 320,
             meta: attachCubbyColumnMeta<ShoppingRow>({}),
+            // The column fits its first rows, so a longer name later in the
+            // list ends in an ellipsis (full name on hover) instead of being
+            // cut off at the cell edge.
             cell: ({ row: { original: row } }) => (
-              <span className="inline-flex items-center gap-1.5">
+              <span className="flex max-w-full min-w-0 items-center gap-1.5">
                 <button
                   type="button"
                   disabled={!hydrated}
@@ -221,7 +224,7 @@ export function ShoppingTable({
                   onClick={() =>
                     setExpanded((current) => toggleInSet(current, row.key))
                   }
-                  className="flex min-h-8 items-center text-muted-foreground"
+                  className="flex min-h-8 shrink-0 items-center text-muted-foreground"
                 >
                   {expanded.has(row.key) ? (
                     <CaretDownIcon className="size-3.5" />
@@ -232,15 +235,22 @@ export function ShoppingTable({
                 {row.item.ingredientId ? (
                   <Link
                     {...entityDetailLink("ingredient", row.item.ingredientId)}
+                    title={row.item.name}
                     className={cn(
-                      "font-medium hover:underline",
+                      "min-w-0 truncate font-medium hover:underline",
                       row.isChecked && "line-through",
                     )}
                   >
                     {row.item.name}
                   </Link>
                 ) : (
-                  <span className={cn(row.isChecked && "line-through")}>
+                  <span
+                    title={row.item.name}
+                    className={cn(
+                      "min-w-0 truncate",
+                      row.isChecked && "line-through",
+                    )}
+                  >
                     {row.item.name}
                   </span>
                 )}

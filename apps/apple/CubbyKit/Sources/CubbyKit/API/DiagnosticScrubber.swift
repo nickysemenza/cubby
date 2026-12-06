@@ -56,7 +56,31 @@ public enum DiagnosticScrubber {
         return value
     }
 
+    /// The longest text the pattern pass reads. A server error can be a megabyte HTML page; the
+    /// patterns are linear but run a dozen times, once more per embedded JSON string, and this
+    /// runs on the main thread when an error is shown (CUBBY-APPLE-AF). The remainder is
+    /// dropped, never shown unscrubbed.
+    static let patternInputLimit = 16_384
+    /// How deep a JSON string embedded in a JSON string is decoded and scrubbed again.
+    private static let embeddedDepthLimit = 2
+
     public static func scrubDiagnosticText(_ text: String, preservingResponseFields: Bool = false) -> String {
+        scrubDiagnosticText(text, preservingResponseFields: preservingResponseFields, depth: 0)
+    }
+
+    /// Cuts at the last whitespace before the limit, so a credential is never split into a
+    /// fragment too short for its pattern to recognise.
+    static func bounded(_ text: String) -> String {
+        guard text.utf8.count > patternInputLimit else { return text }
+        var head = String(decoding: text.utf8.prefix(patternInputLimit), as: UTF8.self)
+        if let space = head.lastIndex(where: \.isWhitespace) { head = String(head[..<space]) }
+        let dropped = text.utf8.count - head.utf8.count
+        return head + "\n… [\(dropped) more bytes not shown]"
+    }
+
+    private static func scrubDiagnosticText(
+        _ text: String, preservingResponseFields: Bool, depth: Int
+    ) -> String {
         // Decode complete and embedded JSON strings before matching credentials, including
         // escaped property names and strings containing another JSON-encoded diagnostic.
         if let parsed = try? JSONSerialization.jsonObject(with: Data(text.utf8)),
@@ -68,13 +92,22 @@ public enum DiagnosticScrubber {
         {
             return String(decoding: scrubbed, as: UTF8.self)
         }
-        let decoded = replacingDiagnosticMatches(text, pattern: #""(?:[^"\\]|\\[\s\S])*""#) { encoded in
-            guard let value = try? JSONDecoder().decode(String.self, from: Data(encoded.utf8))
-            else { return encoded }
-            let scrubbed = scrubDiagnosticText(value, preservingResponseFields: preservingResponseFields)
-            guard scrubbed != value, let data = try? JSONEncoder().encode(scrubbed) else { return encoded }
-            return String(decoding: data, as: UTF8.self)
-        }
+        let text = bounded(text)
+        // Possessive quantifiers: an unterminated quote in a long body otherwise backtracks
+        // through every later character at every quote.
+        let decoded =
+            depth >= embeddedDepthLimit
+            ? text
+            : replacingDiagnosticMatches(text, pattern: #""(?:[^"\\]++|\\[\s\S])*+""#) { encoded in
+                guard let value = try? JSONDecoder().decode(String.self, from: Data(encoded.utf8))
+                else { return encoded }
+                let scrubbed = scrubDiagnosticText(
+                    value, preservingResponseFields: preservingResponseFields, depth: depth + 1)
+                guard scrubbed != value, let data = try? JSONEncoder().encode(scrubbed) else {
+                    return encoded
+                }
+                return String(decoding: data, as: UTF8.self)
+            }
         // Keep these credential families aligned with worker-tracing/scrub-error-message.ts.
         let paginationToken =
             #"[\w-]*(?:page|next|prev|previous|continuation|pagination|sync|cursor)[_-]?token"#
@@ -99,7 +132,8 @@ public enum DiagnosticScrubber {
                 "[REDACTED]"
             ),
             (
-                #"(?i)(?<![\w-])("# + labels + #"["']?\s*[:=]\s*)(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')"#,
+                #"(?i)(?<![\w-])("# + labels
+                    + #"["']?\s*[:=]\s*)(?:"(?:\\.|[^"\\]++)*+"|'(?:\\.|[^'\\]++)*+')"#,
                 "$1[REDACTED]"
             ),
             (

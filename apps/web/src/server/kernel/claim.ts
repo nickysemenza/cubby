@@ -71,6 +71,7 @@ import {
   syncWorkItemsForScopes,
   workItemConsumers,
 } from "~/server/kernel/work-item-projection";
+import { askWork, claimWork, scopeWork } from "~/server/kernel/work-state";
 
 import { touchDrainWork, touchedDrainWork } from "./context";
 import type { AskKind, ClaimLimit, Reconciler } from "./define";
@@ -408,14 +409,6 @@ export type ClaimedScope = {
   reason?: string;
 };
 
-// A held claim without a deadline survives an old Worker's scheduling and
-// dirty upserts. A Worker with the new question owner can take the handoff.
-const questionHandoff = (d: SQL): SQL =>
-  sql`(${d}."scopeKind" = 'emailState' OR
-    (${d}."scopeKind" IN ('bankEvent', 'purchaseEvent') AND starts_with(${d}."scopeKey", 'work:')))
-    AND ${d}."claimDeadline" IS NULL
-    AND ${d}."claimToken" = 'ffffffff-ffff-4fff-bfff-ffffffffffff'::uuid`;
-
 // A bank revision can leave an interim split until its settlement owner
 // applies the same input. Publish the integrity verdict after that visit.
 const allocationWaitsForSettlement = (d: SQL, included: SQL): SQL => sql`(
@@ -429,16 +422,14 @@ const allocationWaitsForSettlement = (d: SQL, included: SQL): SQL => sql`(
 )`;
 
 /** Dirty rows a runner may claim now. */
-const claimableScope = (d: SQL): SQL =>
-  sql`${d}."availableAt" <= now()
-    AND (${d}."claimToken" IS NULL OR ${d}."claimDeadline" <= now() OR (${questionHandoff(d)}))`;
+const claimableScope = scopeWork.claimable.sql;
 
 const scopeRetryVisit = (d: SQL): SQL =>
   sql`(${d}.attempts >= ${MAX_SCOPE_ATTEMPTS} OR (${d}."lastError" IS NOT NULL AND ${d}."waitCause" IS NULL))`;
 
 const scopeEligibleAt = (d: SQL): SQL =>
   firstStartAtSql(
-    sql`CASE WHEN ${questionHandoff(d)} THEN ${d}."availableAt" ELSE ${freeAt(d)} END`,
+    sql`CASE WHEN ${scopeWork.handoff.sql(d)} THEN ${d}."availableAt" ELSE ${freeAt(d)} END`,
     sql`${d}."admittedAt" IS NULL`,
   );
 
@@ -458,12 +449,8 @@ export const runnerAsk = (
 ): SQL =>
   sql`${a}.state = ${ASK.queued} AND NOT ${a}.hosted AND (${a}.executor IS NULL OR ${a}.executor = ${RUNNER_ASK_EXECUTOR} OR (${a}."claimToken" IS NOT NULL AND ${a}."claimDeadline" IS NULL)) AND ${a}."cancelledAt" IS NULL
     AND ${a}.attempts < ${a}."maxAttempts" AND ${a}.feature = ANY(${textArrayParam(features)})
-    AND ${askHasLiveWaiter(a)} AND (NOT (${askFeatureIn(a, recovery.runOwned)}) OR ${hasEligibleAskRun(a, askRunOwnerMode(a, recovery))})
+    AND ${askWork.waitedOn.sql(a)} AND (NOT (${askFeatureIn(a, recovery.runOwned)}) OR ${hasEligibleAskRun(a, askRunOwnerMode(a, recovery))})
     AND NOT ${settledWithoutAnswerSql(a)}`;
-
-/** A scope or Run still waits on the Ask: one link that is not cancelled. */
-export const askHasLiveWaiter = (a: SQL): SQL =>
-  sql`EXISTS (SELECT 1 FROM "AskScope" s WHERE s."askId" = ${a}.id AND s."cancelledAt" IS NULL)`;
 
 /** The Ask kinds the background runner produces. */
 export const runnerAskKinds = (registry: KernelRegistry): AskKind[] =>
@@ -659,9 +646,7 @@ async function parkPartition(
   }>(sql`UPDATE "Ask" SET "claimPartition" = ${limit?.partition ?? null},
     "waitCause" = ${kernelWaitCause.enum.provider_capacity}, "lastError" = NULL,
     "availableAt" = now() + ${contentionBackoff(sql`"Ask"`)}, "updatedAt" = now()
-    WHERE ${match} AND "cancelledAt" IS NULL AND "availableAt" <= now()
-      AND attempts < "maxAttempts"
-      AND state = ${ASK.queued} AND ("claimToken" IS NULL OR "claimDeadline" <= now())
+    WHERE ${match} AND ${askWork.claimable.sql(sql`"Ask"`)}
     RETURNING id::text AS key`);
   for (const row of result.rows) touchDrainWork("ask", "", row.key);
   return result.rows.length > 0;
@@ -699,8 +684,7 @@ export async function claimAsk(
       }>(sql`
       UPDATE "Ask" SET "admittedAt" = coalesce("admittedAt", now()), "claimToken" = ${token}::uuid, "claimPartition" = ${limit?.partition ?? null},
         "claimDeadline" = now() + ${leaseInterval(CLAIM_LEASE_MS)}
-      WHERE id = ${id}::uuid AND state = ${ASK.queued} AND "cancelledAt" IS NULL
-        AND "availableAt" <= now() AND attempts < "maxAttempts" AND ("claimToken" IS NULL OR "claimDeadline" <= now())
+      WHERE id = ${id}::uuid AND ${askWork.claimable.sql(sql`"Ask"`)}
         AND ${eligible}
         AND NOT ${settledWithoutAnswerSql(sql`"Ask"`)}
       RETURNING attempts, "wakeVersion", ${isoText(sql`"claimDeadline"`)} AS deadline`);
@@ -1103,12 +1087,12 @@ export async function stopUnregisteredWork(
         "lastError" = ${UNREGISTERED_RECONCILER} || "scopeKind"
       WHERE NOT ("scopeKind" = ANY(${textArrayParam([...registry.reconcilers.keys()])})) AND attempts < ${MAX_SCOPE_ATTEMPTS}
         AND "lastError" IS DISTINCT FROM ${UNREGISTERED_RECONCILER} || "scopeKind"
-        AND ("claimToken" IS NULL OR "claimDeadline" <= now()) RETURNING "scopeKind", "scopeKey", "lastError"
+        AND ${claimWork.free.sql(sql`"ScopeDirty"`)} RETURNING "scopeKind", "scopeKey", "lastError"
     ), asks AS (
       UPDATE "Ask" SET attempts = "maxAttempts", "lastError" = ${UNREGISTERED_ASK_KIND} || feature,
         "claimToken" = NULL, "claimDeadline" = NULL
       WHERE NOT (feature = ANY(${textArrayParam([...registry.asks.keys()])})) AND attempts < "maxAttempts"
-        AND state IN (${ASK.queued}, ${ASK.sent}) AND ("claimToken" IS NULL OR "claimDeadline" <= now())
+        AND state IN (${ASK.queued}, ${ASK.sent}) AND ${claimWork.free.sql(sql`"Ask"`)}
     ) INSERT INTO "ScopeState" ("scopeKind", "scopeKey", version, rules, stage, "errorClass", error)
       SELECT "scopeKind", "scopeKey", 0, 'unregistered', ${"stuck"}, ${"failed"}, "lastError" FROM scopes
       ON CONFLICT ("scopeKind", "scopeKey") DO UPDATE SET stage = ${"stuck"}, "errorClass" = ${"failed"}, error = excluded.error

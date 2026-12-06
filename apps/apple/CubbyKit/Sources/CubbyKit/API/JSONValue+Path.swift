@@ -68,7 +68,12 @@ extension JSONValue {
         switch value {
         case .string(let string): text = string
         case .number(let number):
-            text = number == number.rounded() && abs(number) < 1e15 ? String(Int(number)) : String(number)
+            // Whole numbers stay ungrouped: this text also matches policy values, GTINs and years.
+            // Fractions drop binary noise and exponent spelling ("0.30000000000000004", "1e-05").
+            text =
+                number == number.rounded() && abs(number) < 1e15
+                ? String(Int(number))
+                : number.formatted(Self.fractionStyle)
         case .bool(let flag): text = flag ? "true" : "false"
         case .array(let items):
             text = items.compactMap { $0.pathText("") }.joined(separator: ", ")
@@ -77,6 +82,12 @@ extension JSONValue {
         guard let text, !text.isEmpty else { return nil }
         return text
     }
+
+    private static let fractionStyle = FloatingPointFormatStyle<Double>(
+        locale: Locale(identifier: "en_US_POSIX")
+    )
+    .grouping(.never)
+    .precision(.fractionLength(0...6))
 
     private enum PathStep: Equatable {
         case key(String)

@@ -99,7 +99,6 @@ function edgeOf(view: ConnectedView, routes: readonly ConnectionRoute[]) {
   if (!shortest) return undefined;
   const steps = relationSteps(shortest);
   const through = steps.at(-2);
-  const step = steps.at(-1)?.via?.label;
   const source = shortest[0]?.entityKind;
   // An inverse step is named for the record's own kind ("Purchases" on a
   // Purchase's Accounts); it says nothing the row does not.
@@ -108,10 +107,23 @@ function edgeOf(view: ConnectedView, routes: readonly ConnectionRoute[]) {
     entityPluralLabel(view.targetEntity),
     source ? entityPluralLabel(source) : view.title,
   ].map((name) => name.toLocaleLowerCase());
+  // Every direct relationship the row's records arrive by, in route order. A
+  // kind reached both ways (a Location's parent and its children) names each
+  // side; naming only the first route's step labelled a parent "Child
+  // locations".
+  const directSteps = [
+    ...new Set(
+      routes.flatMap((route) => {
+        const routeSteps = relationSteps(route);
+        const label = routeSteps.at(-1)?.via?.label;
+        return routeSteps.length === 1 && label ? [label] : [];
+      }),
+    ),
+  ].filter((label) => !named.includes(label.toLocaleLowerCase()));
   const lead = through
     ? `via ${entityPluralLabel(through.entityKind)}`
-    : step && !named.includes(step.toLocaleLowerCase())
-      ? `as ${step}`
+    : directSteps.length > 0
+      ? `as ${directSteps.join(" / ")}`
       : undefined;
   const parts = [
     ...(lead ? [lead] : []),

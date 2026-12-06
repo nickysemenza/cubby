@@ -2,6 +2,7 @@ import { entityRefKey, entitySchema } from "@cubby/schemas/entity";
 import { shortcodeEntities } from "@cubby/schemas/entity-manifest";
 import { parseEntityRef, type LedgerPartyId } from "@cubby/schemas/identifiers";
 import { recordTrace, type RecordTrace } from "@cubby/schemas/observability";
+import { parseShortcode } from "@cubby/shared";
 import { sql } from "drizzle-orm";
 import { z } from "zod";
 
@@ -51,6 +52,17 @@ export async function readRecordTrace(
   reference: string,
   member: LedgerPartyId | null,
 ): Promise<RecordTrace> {
+  const isUuid = z.guid().safeParse(reference).success;
+  const isShortcode = !isUuid && parseShortcode(reference) !== null;
+  const rootQuery = isUuid
+    ? sql`SELECT e.id FROM visible e WHERE e.id=${reference}::uuid`
+    : isShortcode
+      ? sql`SELECT e.id FROM visible e WHERE e.shortcode=upper(${reference})`
+      : sql`
+      SELECT e.id FROM visible e WHERE e.shortcode=upper(${reference})
+      UNION
+      SELECT e.id FROM visible e JOIN "Email" m ON m.id=e.id
+      WHERE e.kind=${kind.email} AND ${notDeleted("m")} AND m."messageId"=${reference} AND m."ledgerPartyId"=${member}::uuid`;
   const rows = await reportRows(
     db,
     recordTrace.shape.steps.element.extend({
@@ -62,37 +74,97 @@ export async function readRecordTrace(
       AND (e.kind<>${kind.email} OR EXISTS(SELECT FROM "Email" m WHERE ${notDeleted("m")} AND m.id=e.id AND m."ledgerPartyId"=${member}::uuid))
       AND (e.kind<>${kind.shopOrder} OR EXISTS(SELECT FROM "ShopOrder" o WHERE ${notDeleted("o")} AND o.id=e.id AND o."ledgerPartyId"=${member}::uuid))
       AND (e.kind<>${kind.run} OR EXISTS(SELECT FROM "Run" r WHERE ${notDeleted("r")} AND r.id=e.id AND (r."ledgerPartyId" IS NULL OR r."ledgerPartyId"=${member}::uuid)))),
-    root AS (SELECT e.id FROM visible e WHERE e.shortcode=upper(${reference}) OR e.id=${z.guid().safeParse(reference).success ? reference : null}::uuid
-      OR (e.kind=${kind.email} AND EXISTS(SELECT FROM "Email" m WHERE ${notDeleted("m")} AND m.id=e.id AND m."messageId"=${reference} AND m."ledgerPartyId"=${member}::uuid))),
-    seed_mail AS (SELECT m.id FROM "Email" m WHERE ${notDeleted("m")} AND m."ledgerPartyId"=${member}::uuid
-      AND (m.id IN (SELECT id FROM root) OR m."runId" IN (SELECT id FROM root))),
-    seed_rows AS (SELECT r.* FROM "SourceTransactionRecord" r WHERE ${notDeleted("r")} AND
-      (r.id IN (SELECT id FROM root) OR r."batchId" IN (SELECT id FROM root) OR r.id IN (SELECT "statementRowId" FROM "TransactionImportRecord" WHERE "importId" IN (SELECT id FROM root)))),
-    seed_occ AS (SELECT o.* FROM "SourceOccurrence" o WHERE ${notDeleted("o")} AND (o.id IN (SELECT id FROM root) OR o.id IN (SELECT "occurrenceId" FROM seed_rows))),
-    seed_tx AS (SELECT t.id FROM "FinancialTransaction" t WHERE ${notDeleted("t")} AND (t.id IN (SELECT id FROM root) OR t.id IN (SELECT "acceptedTransactionId" FROM seed_occ))),
+    root AS (${rootQuery}),
+    seed_mail AS (
+      SELECT m.id FROM "Email" m JOIN root r ON r.id=m.id WHERE ${notDeleted("m")} AND m."ledgerPartyId"=${member}::uuid
+      UNION
+      SELECT m.id FROM "Email" m JOIN root r ON r.id=m."runId" WHERE ${notDeleted("m")} AND m."ledgerPartyId"=${member}::uuid
+    ),
+    seed_rows AS (
+      SELECT r.id, r."occurrenceId" FROM "SourceTransactionRecord" r JOIN root rt ON rt.id=r.id WHERE ${notDeleted("r")}
+      UNION
+      SELECT r.id, r."occurrenceId" FROM "SourceTransactionRecord" r JOIN root rt ON rt.id=r."batchId" WHERE ${notDeleted("r")}
+      UNION
+      SELECT r.id, r."occurrenceId" FROM "SourceTransactionRecord" r
+      JOIN "TransactionImportRecord" tir ON tir."statementRowId"=r.id
+      JOIN root rt ON rt.id=tir."importId" WHERE ${notDeleted("r")}
+    ),
+    seed_occ AS (
+      SELECT o.id, o."acceptedTransactionId" FROM "SourceOccurrence" o JOIN root r ON r.id=o.id WHERE ${notDeleted("o")}
+      UNION
+      SELECT o.id, o."acceptedTransactionId" FROM "SourceOccurrence" o JOIN seed_rows sr ON sr."occurrenceId"=o.id WHERE ${notDeleted("o")}
+    ),
+    seed_tx AS (
+      SELECT t.id FROM "FinancialTransaction" t JOIN root r ON r.id=t.id WHERE ${notDeleted("t")}
+      UNION
+      SELECT t.id FROM "FinancialTransaction" t JOIN seed_occ o ON o."acceptedTransactionId"=t.id WHERE ${notDeleted("t")}
+    ),
     capture_edges AS NOT MATERIALIZED (
       SELECT o."shipmentId",c."emailId",c."shopOrderId" FROM "ShipmentObservation" o
       JOIN "ShipmentSourceCapture" c ON c.id=o."sourceCaptureId" WHERE o."supersededById" IS NULL
-    ), seed_ship AS (SELECT id FROM root UNION SELECT "shipmentId" FROM capture_edges
-      WHERE "emailId" IN (SELECT id FROM seed_mail) OR "shopOrderId" IN (SELECT id FROM root)),
+    ), seed_ship AS (
+      SELECT id FROM root
+      UNION
+      SELECT c."shipmentId" FROM capture_edges c JOIN seed_mail m ON m.id=c."emailId"
+      UNION
+      SELECT c."shipmentId" FROM capture_edges c JOIN root r ON r.id=c."shopOrderId"
+    ),
     run_lines AS (SELECT a."entityId" AS id FROM "AuditLog" a WHERE a."runId" IN (SELECT id FROM root) AND a."entityKind"=${kind.expense}),
-    orders AS (SELECT p.* FROM "Purchase" p WHERE ${notDeleted("p")} AND (
-      p.id IN (SELECT id FROM root) OR p."runId" IN (SELECT id FROM root)
-      OR p.id IN (SELECT "purchaseId" FROM "Expense" e WHERE ${notDeleted("e")} AND (e.id IN (SELECT id FROM root) OR e."productId" IN (SELECT id FROM root) OR e.id IN (SELECT id FROM run_lines)))
-      OR p.id IN (SELECT "purchaseId" FROM "Shipment" s WHERE ${notDeleted("s")} AND s.id IN (SELECT id FROM seed_ship))
-      OR p.id IN (SELECT "linkedPurchaseId" FROM "ShopOrder" o WHERE o.id IN (SELECT id FROM root))
-      OR p.id IN (SELECT assoc."purchaseId" FROM "Email" CROSS JOIN LATERAL (${emailPurchaseAssociationsSql()}) assoc WHERE "Email".id IN (SELECT id FROM seed_mail))
-      OR p.id IN (SELECT "purchaseId" FROM "FinancialTransactionAllocation" a WHERE ${notDeleted("a")} AND a."transactionId" IN (SELECT id FROM seed_tx)))),
+    orders AS (
+      SELECT p.id, p."runId" FROM "Purchase" p JOIN root r ON r.id=p.id WHERE ${notDeleted("p")}
+      UNION
+      SELECT p.id, p."runId" FROM "Purchase" p JOIN root r ON r.id=p."runId" WHERE ${notDeleted("p")}
+      UNION
+      SELECT p.id, p."runId" FROM "Purchase" p JOIN "Expense" e ON e."purchaseId"=p.id JOIN root r ON r.id=e.id WHERE ${notDeleted("p")} AND ${notDeleted("e")}
+      UNION
+      SELECT p.id, p."runId" FROM "Purchase" p JOIN "Expense" e ON e."purchaseId"=p.id JOIN root r ON r.id=e."productId" WHERE ${notDeleted("p")} AND ${notDeleted("e")}
+      UNION
+      SELECT p.id, p."runId" FROM "Purchase" p JOIN "Expense" e ON e."purchaseId"=p.id JOIN run_lines rl ON rl.id=e.id WHERE ${notDeleted("p")} AND ${notDeleted("e")}
+      UNION
+      SELECT p.id, p."runId" FROM "Purchase" p JOIN "Shipment" s ON s."purchaseId"=p.id JOIN seed_ship ss ON ss.id=s.id WHERE ${notDeleted("p")} AND ${notDeleted("s")}
+      UNION
+      SELECT p.id, p."runId" FROM "Purchase" p JOIN "ShopOrder" o ON o."linkedPurchaseId"=p.id JOIN root r ON r.id=o.id WHERE ${notDeleted("p")}
+      UNION
+      SELECT p.id, p."runId" FROM "Purchase" p
+      JOIN (SELECT assoc."purchaseId" FROM "Email" JOIN seed_mail sm ON sm.id="Email".id CROSS JOIN LATERAL (${emailPurchaseAssociationsSql()}) assoc) a ON a."purchaseId"=p.id
+      WHERE ${notDeleted("p")}
+      UNION
+      SELECT p.id, p."runId" FROM "Purchase" p JOIN "FinancialTransactionAllocation" a ON a."purchaseId"=p.id JOIN seed_tx st ON st.id=a."transactionId" WHERE ${notDeleted("p")} AND ${notDeleted("a")}
+    ),
     charges AS (SELECT id FROM seed_tx UNION SELECT "transactionId" FROM "FinancialTransactionAllocation" a WHERE ${notDeleted("a")} AND a."purchaseId" IN (SELECT id FROM orders)
       UNION SELECT t.id FROM "FinancialTransaction" t JOIN "Expense" e ON e."bookingTransactionCode"=t.shortcode WHERE ${notDeleted("t")} AND ${notDeleted("e")} AND e.id IN (SELECT id FROM root)),
     occ AS (SELECT id FROM seed_occ UNION SELECT id FROM "SourceOccurrence" o WHERE ${notDeleted("o")} AND o."acceptedTransactionId" IN (SELECT id FROM charges)),
-    observations AS (SELECT r.id,r."batchId" FROM "SourceTransactionRecord" r WHERE ${notDeleted("r")} AND (r.id IN (SELECT id FROM seed_rows) OR r."occurrenceId" IN (SELECT id FROM occ))),
-    lines AS (SELECT e.id,e."productId" FROM "Expense" e WHERE ${notDeleted("e")} AND (e."purchaseId" IN (SELECT id FROM orders) OR e.id IN (SELECT id FROM root)
-      OR e."productId" IN (SELECT id FROM root) OR e.id IN (SELECT id FROM run_lines) OR e."bookingTransactionCode" IN (SELECT shortcode FROM "FinancialTransaction" WHERE id IN (SELECT id FROM charges)))),
-    shipments AS (SELECT s.id FROM "Shipment" s WHERE ${notDeleted("s")} AND (s.id IN (SELECT id FROM seed_ship) OR s."purchaseId" IN (SELECT id FROM orders))),
+    observations AS (
+      SELECT r.id, r."batchId" FROM "SourceTransactionRecord" r JOIN seed_rows sr ON sr.id=r.id WHERE ${notDeleted("r")}
+      UNION
+      SELECT r.id, r."batchId" FROM "SourceTransactionRecord" r JOIN occ o ON o.id=r."occurrenceId" WHERE ${notDeleted("r")}
+    ),
+    lines AS (
+      SELECT e.id, e."productId" FROM "Expense" e JOIN orders o ON o.id=e."purchaseId" WHERE ${notDeleted("e")}
+      UNION
+      SELECT e.id, e."productId" FROM "Expense" e JOIN root r ON r.id=e.id WHERE ${notDeleted("e")}
+      UNION
+      SELECT e.id, e."productId" FROM "Expense" e JOIN root r ON r.id=e."productId" WHERE ${notDeleted("e")}
+      UNION
+      SELECT e.id, e."productId" FROM "Expense" e JOIN run_lines rl ON rl.id=e.id WHERE ${notDeleted("e")}
+      UNION
+      SELECT e.id, e."productId" FROM "Expense" e JOIN "FinancialTransaction" t ON t.shortcode=e."bookingTransactionCode" JOIN charges c ON c.id=t.id WHERE ${notDeleted("e")}
+    ),
+    shipments AS (
+      SELECT s.id FROM "Shipment" s JOIN seed_ship ss ON ss.id=s.id WHERE ${notDeleted("s")}
+      UNION
+      SELECT s.id FROM "Shipment" s JOIN orders o ON o.id=s."purchaseId" WHERE ${notDeleted("s")}
+    ),
     captures AS (SELECT c.* FROM capture_edges c JOIN shipments s ON s.id=c."shipmentId"),
-    mail AS (SELECT m.id,m."runId" FROM orders p CROSS JOIN LATERAL (${purchaseAssociatedEmailsSql(sql`p.id`)}) m WHERE m."ledgerPartyId"=${member}::uuid
-      UNION SELECT id,"runId" FROM "Email" WHERE ${notDeleted("Email")} AND "ledgerPartyId"=${member}::uuid AND (id IN (SELECT id FROM root) OR id IN (SELECT "emailId" FROM captures) OR "runId" IN (SELECT id FROM root))),
+    mail AS (
+      SELECT m.id, m."runId" FROM orders p CROSS JOIN LATERAL (${purchaseAssociatedEmailsSql(sql`p.id`)}) m WHERE m."ledgerPartyId"=${member}::uuid
+      UNION
+      SELECT m.id, m."runId" FROM "Email" m JOIN root r ON r.id=m.id WHERE ${notDeleted("m")} AND m."ledgerPartyId"=${member}::uuid
+      UNION
+      SELECT m.id, m."runId" FROM "Email" m JOIN captures c ON c."emailId"=m.id WHERE ${notDeleted("m")} AND m."ledgerPartyId"=${member}::uuid
+      UNION
+      SELECT m.id, m."runId" FROM "Email" m JOIN root r ON r.id=m."runId" WHERE ${notDeleted("m")} AND m."ledgerPartyId"=${member}::uuid
+    ),
     linked AS (SELECT id FROM root UNION SELECT id FROM orders UNION SELECT id FROM charges UNION SELECT id FROM occ UNION SELECT id FROM observations
       UNION SELECT "batchId" FROM observations UNION SELECT "importId" FROM "TransactionImportRecord" WHERE "statementRowId" IN (SELECT id FROM observations)
       UNION SELECT id FROM lines UNION SELECT "productId" FROM lines UNION SELECT id FROM mail UNION SELECT "runId" FROM mail UNION SELECT "runId" FROM orders

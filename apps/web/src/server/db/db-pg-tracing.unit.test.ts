@@ -12,6 +12,7 @@ import {
   type PgPoolConnectImplementation,
   type PgQueryImplementation,
 } from "./db-pg-tracing";
+import { withOperationReadBudget } from "./interactive-read-budget";
 
 const queryResult = (): pg.QueryResult => ({
   command: "SELECT",
@@ -254,5 +255,76 @@ describe("node-postgres tracing adapters", () => {
     } finally {
       setOwnedWriteGuard(null);
     }
+  });
+
+  it("runs bounded standalone reads in one autocommit query and evicts on timeout", async () => {
+    const executed = vi.fn(async () => queryResult());
+    const release = vi.fn();
+    const client = fromPartial<pg.PoolClient>({
+      query: executed,
+      release,
+      getTransactionStatus: () => "I",
+    });
+    const pool = tracePool(
+      fromPartial<pg.Pool>({
+        query: executed,
+        connect: vi.fn(async () => client),
+      }),
+      "strong",
+      30_000,
+    );
+
+    await withOperationReadBudget(true, 2_000, () => pool.query("SELECT 1"));
+    expect(executed).toHaveBeenCalledTimes(1);
+    expect(executed).toHaveBeenCalledWith("SELECT 1");
+    expect(release).toHaveBeenCalledWith();
+
+    const hangingRelease = vi.fn();
+    const hangingClient = fromPartial<pg.PoolClient>({
+      query: vi.fn(() => new Promise<pg.QueryResult>(() => undefined)),
+      release: hangingRelease,
+      getTransactionStatus: () => "I",
+    });
+    const hangingPool = tracePool(
+      fromPartial<pg.Pool>({
+        query: vi.fn(),
+        connect: vi.fn(async () => hangingClient),
+      }),
+      "strong",
+      30_000,
+    );
+
+    await expect(
+      withOperationReadBudget(true, 1_020, () =>
+        hangingPool.query("SELECT pg_sleep(1)"),
+      ),
+    ).rejects.toMatchObject({ code: "57014" });
+    expect(hangingRelease).toHaveBeenCalledWith(true);
+  });
+
+  it("wraps bounded standalone reads with SET LOCAL statement_timeout when origin has no timeout", async () => {
+    const executed = vi.fn(async (_statement?: unknown) => queryResult());
+    const release = vi.fn();
+    const client = fromPartial<pg.PoolClient>({
+      query: executed,
+      release,
+      getTransactionStatus: () => "I",
+    });
+    const pool = tracePool(
+      fromPartial<pg.Pool>({
+        query: executed,
+        connect: vi.fn(async () => client),
+      }),
+      "strong",
+      0,
+    );
+
+    await withOperationReadBudget(true, 2_000, () => pool.query("SELECT 1"));
+    expect(executed.mock.calls.map(([statement]) => statement)).toEqual([
+      expect.stringMatching(/^BEGIN; SELECT set_config\('statement_timeout',/),
+      "SELECT 1",
+      "COMMIT",
+    ]);
+    expect(release).toHaveBeenCalledWith();
   });
 });

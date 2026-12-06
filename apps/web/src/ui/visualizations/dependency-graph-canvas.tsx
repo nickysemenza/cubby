@@ -69,6 +69,12 @@ import "./dependency-graph.css";
 
 const MIN_ZOOM = 0.15;
 const MAX_ZOOM = 2.5;
+/**
+ * The automatic first view never opens below this: a large graph fitted to
+ * 15% is unreadable, so it opens legible around the centre and "Fit all" or
+ * zoom out reaches the rest.
+ */
+const INITIAL_FIT_MIN_ZOOM = 0.4;
 const CARD_WIDTH = 248;
 const CARD_HEIGHT = 136;
 const LAYER_COL_GAP = 104;
@@ -2058,7 +2064,7 @@ export function DependencyGraphCanvas({
               } else {
                 void instance.fitView({
                   padding: 0.14,
-                  minZoom: MIN_ZOOM,
+                  minZoom: INITIAL_FIT_MIN_ZOOM,
                   maxZoom: 1.1,
                   duration: 0,
                 });
@@ -2090,7 +2096,11 @@ export function DependencyGraphCanvas({
           zoomOnScroll
           zoomOnPinch
           fitView
-          fitViewOptions={{ padding: 0.14, minZoom: MIN_ZOOM, maxZoom: 1.1 }}
+          fitViewOptions={{
+            padding: 0.14,
+            minZoom: INITIAL_FIT_MIN_ZOOM,
+            maxZoom: 1.1,
+          }}
           proOptions={{ hideAttribution: true }}
         >
           <Background variant={BackgroundVariant.Dots} gap={24} size={1.25} />

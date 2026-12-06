@@ -58,14 +58,13 @@ struct RecordListRow<Context: View, Rail: View, Supplement: View>: View {
                         }
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    VStack(alignment: textSize.isAccessibilitySize ? .leading : .trailing, spacing: 1) {
-                        if Rail.self != EmptyView.self { rail() }
-                    }
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .multilineTextAlignment(textSize.isAccessibilitySize ? .leading : .trailing)
-                    .fixedSize(horizontal: false, vertical: true)
+                    // Each rail line is its own layout subview, so `RecordRowColumns` can align
+                    // the lines trailing beside the title and leading once stacked under it.
+                    if Rail.self != EmptyView.self { rail() }
                 }
+                // Only the rail lines take these: the identity column sets its own styles.
+                .font(.caption)
+                .foregroundStyle(.secondary)
                 if Supplement.self != EmptyView.self {
                     supplement()
                         .font(.caption)
@@ -249,32 +248,46 @@ struct RecordRailColumns: View {
     }
 }
 
-/// Bound the rail during layout rather than updating state from the resulting geometry.
+/// Bound the rail during layout rather than updating state from the resulting geometry. The first
+/// subview is the identity column; every later subview is one rail line, stacked with 1pt
+/// spacing, aligned trailing beside the identity and leading when stacked under it.
 private struct RecordRowColumns: Layout {
     let spacing: CGFloat
     let minimumIdentityWidth: CGFloat
+    private let lineSpacing: CGFloat = 1
+    /// The most the rail takes beside the title. Above the old 42% so a money column stays whole;
+    /// the identity column still keeps `minimumIdentityWidth` or the rail stacks.
+    private let railShare: CGFloat = 0.6
+
+    private func railLines(_ subviews: Subviews) -> Subviews.SubSequence { subviews.dropFirst() }
 
     private func widths(proposal: ProposedViewSize, subviews: Subviews) -> (
         identity: CGFloat, rail: CGFloat, stacked: Bool
     ) {
-        let railIdeal = subviews[1].sizeThatFits(.unspecified).width
+        let railIdeal = railLines(subviews).map { $0.sizeThatFits(.unspecified).width }.max() ?? 0
         let ideal = subviews[0].sizeThatFits(.unspecified).width + (railIdeal > 0 ? spacing : 0) + railIdeal
         let width = max(0, proposal.width.flatMap { $0.isFinite ? $0 : nil } ?? ideal)
         guard railIdeal > 0 else { return (width, 0, false) }
         // Move facts below identity only when keeping them beside the title would crush names.
         let stacked = width - spacing - railIdeal < minimumIdentityWidth
-        let rail = min(railIdeal, stacked ? width : width * 0.42)
+        let rail = min(railIdeal, stacked ? width : width * railShare)
         return (stacked ? width : max(0, width - spacing - rail), rail, stacked)
+    }
+
+    private func railHeight(_ subviews: Subviews, width: CGFloat) -> CGFloat {
+        let lines = railLines(subviews)
+        let heights = lines.map { $0.sizeThatFits(.init(width: width, height: nil)).height }
+        return heights.reduce(0, +) + lineSpacing * CGFloat(max(0, heights.count - 1))
     }
 
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
         let (identityWidth, railWidth, stacked) = widths(proposal: proposal, subviews: subviews)
         let identity = subviews[0].sizeThatFits(.init(width: identityWidth, height: nil))
         guard railWidth > 0 else { return CGSize(width: identityWidth, height: identity.height) }
-        let rail = subviews[1].sizeThatFits(.init(width: railWidth, height: nil))
+        let rail = railHeight(subviews, width: railWidth)
         return CGSize(
             width: stacked ? identityWidth : identityWidth + spacing + railWidth,
-            height: stacked ? identity.height + 2 + rail.height : max(identity.height, rail.height))
+            height: stacked ? identity.height + 2 + rail : max(identity.height, rail))
     }
 
     func placeSubviews(
@@ -286,18 +299,22 @@ private struct RecordRowColumns: Layout {
             at: bounds.origin, anchor: .topLeading,
             proposal: .init(width: identityWidth, height: nil))
         guard railWidth > 0 else {
-            subviews[1].place(at: bounds.origin, anchor: .topLeading, proposal: .zero)
+            for line in railLines(subviews) {
+                line.place(at: bounds.origin, anchor: .topLeading, proposal: .zero)
+            }
             return
         }
+        var y = bounds.minY
         if stacked {
-            let identity = subviews[0].sizeThatFits(.init(width: identityWidth, height: nil))
-            subviews[1].place(
-                at: CGPoint(x: bounds.minX, y: bounds.minY + identity.height + 2), anchor: .topLeading,
-                proposal: .init(width: railWidth, height: nil))
-        } else {
-            subviews[1].place(
-                at: CGPoint(x: bounds.maxX, y: bounds.minY), anchor: .topTrailing,
-                proposal: .init(width: railWidth, height: nil))
+            y += subviews[0].sizeThatFits(.init(width: identityWidth, height: nil)).height + 2
+        }
+        let proposal = ProposedViewSize(width: railWidth, height: nil)
+        for line in railLines(subviews) {
+            let height = line.sizeThatFits(proposal).height
+            line.place(
+                at: CGPoint(x: stacked ? bounds.minX : bounds.maxX, y: y),
+                anchor: stacked ? .topLeading : .topTrailing, proposal: proposal)
+            y += height + lineSpacing
         }
     }
 }

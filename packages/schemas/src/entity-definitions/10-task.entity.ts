@@ -1174,6 +1174,8 @@ export const { definition, readSchemas } = defineEntityModel({
     delete: { mode: "soft", bulk: true },
     merge: false,
     dataQuality: {
+      // A task is work, not a thing to picture.
+      displayImage: false,
       inputs: [
         {
           table: "Purchase",

@@ -71,14 +71,11 @@ struct InlineLoadFailure: View {
     let diagnostic: ErrorDiagnostic
     var isRetrying = false
     let retry: @MainActor () async -> Void
-    @Environment(\.dynamicTypeSize) private var textSize
 
+    // Retry sits below the message, never beside it: side by side, a long server message in a
+    // narrow column squeezed Retry into a one-character vertical strip.
     var body: some View {
-        let layout =
-            textSize.isAccessibilitySize
-            ? AnyLayout(VStackLayout(alignment: .leading, spacing: FieldGuideTokens.Space.sm))
-            : AnyLayout(HStackLayout(alignment: .top, spacing: FieldGuideTokens.Space.sm))
-        layout {
+        VStack(alignment: .leading, spacing: FieldGuideTokens.Space.xs) {
             Label {
                 DiagnosticMessage(diagnostic: diagnostic)
             } icon: {
@@ -95,6 +92,7 @@ struct InlineLoadFailure: View {
                     Task { await retry() }
                 } label: {
                     Label("Retry", systemImage: "arrow.clockwise")
+                        .lineLimit(1)
                         .frame(
                             minWidth: retryTarget,
                             minHeight: retryTarget
@@ -104,18 +102,13 @@ struct InlineLoadFailure: View {
                 .buttonStyle(.borderless)
                 .disabled(isRetrying)
                 .fixedSize()
+                .layoutPriority(1)
                 if isRetrying { LoadingIndicator(label: "Retrying") }
             }
         }
     }
 
-    private var retryTarget: CGFloat {
-        #if os(iOS)
-            FieldGuideTokens.touchTarget
-        #else
-            24
-        #endif
-    }
+    private var retryTarget: CGFloat { FieldGuideTokens.hitTarget }
 }
 
 extension InlineLoadFailure {

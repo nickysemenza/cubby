@@ -103,7 +103,21 @@ struct RecordRowView: View {
             let verb = EntityHeroActionID(rawValue: command.id),
             let plan = HeroActionRunner.plan(for: verb, on: entity)
         else { return nil }
-        return (command, plan.symbol)
+        // An open task's Done is an empty circle (Reminders), never the filled check that reads
+        // as already done.
+        return (command, verb == .complete ? "circle" : plan.symbol)
+    }
+
+    /// An open task (its Done still offered) whose day has passed.
+    private var isOverdue: Bool {
+        guard leadingCommand != nil else { return false }
+        let today = Calendar.current.startOfDay(for: .now)
+        switch row.time {
+        case .instant(let date)?: return date < today
+        case .date(let value)?: return PlainDate(rawValue: value).date().map { $0 < today } ?? false
+        case .local?, .unknown?, .unsupported?: return false
+        case nil: return row.at.map { $0 < today } ?? false
+        }
     }
 
     /// The row's other targets, ahead of nothing else: a long press never navigates.
@@ -160,9 +174,10 @@ struct RecordRowView: View {
             }
             if let time = row.time {
                 switch time {
-                case .instant(let date): DateDisplay(date: date)
+                case .instant(let date):
+                    DateDisplay(date: date).modifier(OverdueTone(isOverdue: isOverdue))
                 case .date(let value):
-                    Text(ValueFormat.plainDate(value))
+                    Text(ValueFormat.plainDate(value)).modifier(OverdueTone(isOverdue: isOverdue))
                 case .local(let value, let timezone): Text("\(value) (\(timezone ?? "timezone unknown"))")
                 case .unknown(let receipt):
                     VStack(alignment: .trailing) {
@@ -180,7 +195,7 @@ struct RecordRowView: View {
                     }
                 }
             } else if let at = row.at {
-                DateDisplay(date: at)
+                DateDisplay(date: at).modifier(OverdueTone(isOverdue: isOverdue))
             }
         } supplement: {
             extras(linked: linked)
@@ -224,6 +239,21 @@ struct RecordRowView: View {
             if let hint = row.externalLinkHint {
                 Text(hint).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
             }
+        }
+    }
+}
+
+/// An overdue date in the destructive tone, with "Overdue" spoken so the tone is not color alone.
+private struct OverdueTone: ViewModifier {
+    let isOverdue: Bool
+
+    func body(content: Content) -> some View {
+        if isOverdue {
+            content
+                .foregroundStyle(FieldGuideTokens.destructive)
+                .accessibilityValue("Overdue")
+        } else {
+            content
         }
     }
 }

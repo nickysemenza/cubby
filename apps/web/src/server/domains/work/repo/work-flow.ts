@@ -1,4 +1,3 @@
-import { gapWorkClass } from "@cubby/schemas/kernel/stage";
 import type { workFlow } from "@cubby/schemas/kernel/work-flow";
 import {
   QUIET_HOURS_END,
@@ -17,8 +16,8 @@ import { visibleFieldGapSql } from "~/server/ai/policy/field-rules";
 import type { Database } from "~/server/db/database";
 import { textArrayParam } from "~/server/db/helpers/array-param";
 import { notDeleted } from "~/server/db/helpers/predicates";
-import { openAskWorkWhere } from "~/server/db/kernel-schema";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
+import { askWork, workItemWork } from "~/server/kernel/work-state";
 import { retryDoCall } from "~/server/lib/do-retry";
 import { getHouseholdMachineryStub } from "~/server/machinery/client";
 import type { PassHistoryEntry } from "~/server/machinery/household/rpc";
@@ -129,11 +128,10 @@ export async function readWorkFlow(
   });
   const start = buckets[0]?.start ?? observedAt;
   const startMs = Date.parse(start);
-  const work = gapWorkClass.enum;
   const askRows = sql`
     SELECT a.feature, a."createdAt", NULL::timestamp AS "answeredAt"
     FROM "Ask" a
-    WHERE ${openAskWorkWhere(sql`a.state`, sql`a."cancelledAt"`)}
+    WHERE ${askWork.open.sql(sql`a`)}
       AND a."createdAt" >= ${start}::timestamp
       AND a.feature = ANY(${textArrayParam(askFeatures)})
     UNION ALL
@@ -143,7 +141,7 @@ export async function readWorkFlow(
       AND a."answeredAt" < ${observedAt}::timestamp
       AND a."cancelledAt" IS NULL
       AND a.feature = ANY(${textArrayParam(askFeatures)})
-      AND NOT (${openAskWorkWhere(sql`a.state`, sql`a."cancelledAt"`)})`;
+      AND NOT (${askWork.open.sql(sql`a`)})`;
 
   const [sqlResult, history] = await Promise.all([
     repositoryQueries(db).execute<Omit<WorkFlowRow, "coverage">>(sql`
@@ -157,7 +155,7 @@ export async function readWorkFlow(
           coalesce(w."holdKind", w."gapKind") AS cause,
           (w.since)::timestamptz AT TIME ZONE 'UTC' AS at, false AS resolved
         FROM "WorkItem" w
-        WHERE w."workClass" = ${work.member_hold}
+        WHERE ${workItemWork.held.sql(sql`w`)}
           AND w."holdKind" IS NOT NULL
           AND w.since <> ''
           AND ${visibleFieldGapSql(sql`w."scopeKind"`, sql`w.gap`)}

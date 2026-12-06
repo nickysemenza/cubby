@@ -43,12 +43,13 @@ struct EntityBulkEditSheet: View {
                     }
                     .accessibilityIdentifier("bulkEdit.field")
                     if model.canClear {
-                        Picker("Change", selection: $model.mode) {
-                            Text("Set value").tag(EntityBulkEditModel.Mode.set)
-                            Text(model.field?.resolution?.labels?.none ?? "Clear").tag(
-                                EntityBulkEditModel.Mode.clear)
-                        }
-                        .pickerStyle(.segmented)
+                        ChoiceStrip(
+                            "Change", selection: $model.mode,
+                            options: [
+                                (EntityBulkEditModel.Mode.set, "Set value"),
+                                (.clear, model.field?.resolution?.labels?.none ?? "Clear"),
+                            ], showsTitle: true
+                        )
                         .accessibilityIdentifier("bulkEdit.mode")
                     }
                 } footer: {

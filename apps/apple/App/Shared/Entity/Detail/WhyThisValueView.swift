@@ -63,12 +63,13 @@ struct FieldProvenanceCaption: View {
         HStack(alignment: .firstTextBaseline, spacing: 3) {
             Text(prefix).foregroundStyle(.secondary)
             if let entity = source.entity {
-                NavigationLink(value: Route.entityDetail(entity, id: source.entityID)) {
-                    Text(source.name ?? source.entityID).foregroundStyle(.tint)
-                }
-                .buttonStyle(.plain)
+                // Never the raw code: an unnamed source reads as "Linked product". The caption sits
+                // in rows that own a context menu, so it adds none of its own.
+                RecordReferenceLink(
+                    ref: RecordReference(entity: entity, id: source.entityID, title: source.name),
+                    hasMenu: false)
             } else {
-                Text(source.name ?? source.entityID).foregroundStyle(.secondary)
+                Text(source.name ?? "another record").foregroundStyle(.secondary)
             }
         }
         .font(.caption)
@@ -645,10 +646,9 @@ struct WhyThisValueView: View {
                                 HStack(spacing: FieldGuideTokens.Space.xs) {
                                     Text(observation.label).font(.caption).foregroundStyle(.secondary)
                                     if let reference = observation.entity {
-                                        NavigationLink(
-                                            reference.entityId,
-                                            value: Route.entityDetail(
-                                                reference.entityKind, id: reference.entityId)
+                                        RecordReferenceLink(
+                                            ref: RecordReference(
+                                                entity: reference.entityKind, id: reference.entityId)
                                         )
                                         .font(.caption)
                                     }

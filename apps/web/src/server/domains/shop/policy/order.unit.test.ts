@@ -59,10 +59,42 @@ it("keeps email, unknown-currency, and standalone shipments out of booking", asy
   expect(
     (await mapShopOrder({ ...raw, currency: "XXX" })).candidate,
   ).toBeNull();
-  expect(await mapShopOrder({ id: "synthetic-shipment" }, true)).toMatchObject({
+  expect(
+    await mapShopOrder(
+      {
+        id: "synthetic-shipment",
+        status: "DELIVERED",
+        delivery_status: "IN_TRANSIT",
+        payment_status: "PAID",
+      },
+      true,
+    ),
+  ).toMatchObject({
     candidate: null,
-    row: { source: "shipment", financialChecksum: null },
+    row: {
+      source: "shipment",
+      status: "delivered",
+      deliveryStatus: "in_transit",
+      paymentStatus: "paid",
+      financialChecksum: null,
+    },
   });
+});
+
+it("reads a standalone shipment's status as its delivery status", async () => {
+  const shipment = { id: "synthetic-shipment", status: " Out_For_Delivery " };
+  expect((await mapShopOrder(shipment, true)).row).toMatchObject({
+    source: "shipment",
+    status: "out_for_delivery",
+    deliveryStatus: "out_for_delivery",
+  });
+  // An order's status never stands in for its delivery status.
+  const { row } = await mapShopOrder({
+    ...shopOrderFixture(),
+    status: "CONFIRMED",
+    delivery_status: null,
+  });
+  expect(row).toMatchObject({ status: "confirmed", deliveryStatus: null });
 });
 
 it.each([

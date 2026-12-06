@@ -493,6 +493,8 @@ export function ChipRefLink({
       displayImage={displayImage ?? null}
       emoji={emoji}
       fallback={fallback}
+      // Inside the hover-card link below, the card owns the preview.
+      preview={state || !isHoverPreviewEntity(entity) ? undefined : false}
     />
   );
   if (state && !identity)
