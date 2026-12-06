@@ -359,7 +359,8 @@ export const withTransaction = async <T>(
         }
         return value;
       } catch (error) {
-        if (isTransactionTimeout(error)) timeout = { error };
+        if (isTransactionTimeout(error) || isTransientConnectionError(error))
+          timeout = { error };
         throw error;
       } finally {
         admission = transactionGateAdmissions.get(tx);

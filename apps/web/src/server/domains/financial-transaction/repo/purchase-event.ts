@@ -1596,17 +1596,25 @@ export function createPurchaseEvent({
         ...(standingKeys.get(key) ?? []),
       ];
       const allSubjects = [...new Set(keys.flatMap(decisionSubjects))];
+      // Split OR branches into an indexed id UNION so Postgres uses
+      // `Decision_slot_idx`, `Decision_other_idx`, and `RecordKey` instead of
+      // scanning the whole Decision table per batch.
       const decisions = await reads.selectEach(
         decision,
         new Map(
           keys.map((key) => [key, decisionSubjects(key).map(decisionKey)]),
         ),
-        sql`${decision.subject} = ANY(${textArrayParam(allSubjects)}) OR ${decision.other} = ANY(${textArrayParam(allSubjects)})
-                OR ${decision.id} IN (SELECT a.id FROM "RecordKey" k CROSS JOIN LATERAL (
+        sql`${decision.id} = ANY(ARRAY(
+                SELECT d.id FROM "Decision" d WHERE d.subject = ANY(${textArrayParam(allSubjects)})
+                UNION
+                SELECT d.id FROM "Decision" d WHERE d.other = ANY(${textArrayParam(allSubjects)})
+                UNION
+                SELECT a.id FROM "RecordKey" k CROSS JOIN LATERAL (
                   SELECT d.id,d.value FROM "Decision" d WHERE d.subject='bank:' || k."scopeKey" AND d.channel=${"assignment"}
                     AND d.slot=${"accept"} AND d.at <= k."createdAt" ORDER BY d.at DESC,d.id DESC LIMIT 1
                 ) a WHERE k."scopeKind"='bankEvent' AND k.entity=${"financialTransaction"} AND k.minted
-                  AND k."entityId"=ANY(${uuidArrayParam(canonicalUuids(keys))}) AND a.value ? 'observationId')`,
+                  AND k."entityId"=ANY(${uuidArrayParam(canonicalUuids(keys))}) AND a.value ? 'observationId'
+              ))`,
       );
       // Only the bank scope that minted the charge can confer history funding.
       // Another source attaching a copy cannot change its owner's route.

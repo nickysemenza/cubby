@@ -453,6 +453,61 @@ async function verifyPulseSession(
   return result;
 }
 
+/**
+ * Reuse a revocable Durable Object session during quiet hours (and prime it on
+ * `imageProcessing.pull`), keeping overnight companion pulls and quiet polls
+ * off Neon while leaving daytime Better Auth session behavior unchanged.
+ */
+async function verifyQuietOrCompanionSession(
+  ports: AuthPorts,
+  request: Request,
+  credential: Credential,
+  policy: AuthPolicy,
+  quiet: boolean,
+  isCompanionPull: boolean,
+): Promise<Verified | null> {
+  if (
+    policy.freshSession ||
+    (!quiet && !isCompanionPull) ||
+    (credential !== "bearer" && credential !== "cookie")
+  )
+    return verifyCredential(ports, request, credential, policy);
+  const presented = presentedSessionToken(request.headers, {
+    ignoreSessionData: true,
+  });
+  const hash =
+    presented?.credential === credential
+      ? await sessionTokenHash(presented.token)
+      : null;
+  if (quiet && hash) {
+    const cached = await readDoorbellSession(hash);
+    if (cached)
+      return {
+        actor: {
+          userId: userId.parse(cached.userId),
+          sessionId: cached.sessionId,
+          channel: AUDIT_CHANNEL[policy.surface],
+        },
+        session: {
+          id: cached.sessionId,
+          expiresAt:
+            cached.expiresAtMs === null ? null : new Date(cached.expiresAtMs),
+        },
+        delegation: null,
+        responseHeaders: new Headers(),
+      };
+  }
+  const result = await verifyCredential(ports, request, credential, policy);
+  if (hash && result?.session && credential === "bearer")
+    await rememberDoorbellSession({
+      tokenHash: hash,
+      userId: result.actor.userId,
+      sessionId: result.session.id,
+      expiresAtMs: result.session.expiresAt?.getTime() ?? null,
+    });
+  return result;
+}
+
 export function createAuthenticator(ports: AuthPorts) {
   return async function authenticate(
     request: Request,
@@ -469,8 +524,11 @@ export function createAuthenticator(ports: AuthPorts) {
       crossSiteCookieRequest(request)
     )
       return FOREIGN_ORIGIN;
-    const pulseNight =
-      policy.householdPulse && quietHoursEnd(new Date()) !== null;
+    const requestUrl = new URL(request.url);
+    const isCompanionPull =
+      requestUrl.pathname === "/api/operations/imageProcessing.pull";
+    const quiet = quietHoursEnd(new Date()) !== null;
+    const pulseNight = Boolean(policy.householdPulse && quiet);
     const verified = await withTrace("auth.verify", async (span) => {
       span.setAttribute("cubby.auth.method", credential);
       const result = policy.householdPulse
@@ -479,9 +537,16 @@ export function createAuthenticator(ports: AuthPorts) {
             request,
             credential,
             policy,
-            Boolean(pulseNight),
+            pulseNight,
           )
-        : await verifyCredential(ports, request, credential, policy);
+        : await verifyQuietOrCompanionSession(
+            ports,
+            request,
+            credential,
+            policy,
+            quiet,
+            isCompanionPull,
+          );
       span.setAttribute("cubby.auth.authenticated", result !== null);
       return result;
     });
@@ -489,14 +554,12 @@ export function createAuthenticator(ports: AuthPorts) {
     hooks.onVerified?.();
     // Downstream origin-derived work (calendar feed URLs) sees this server's
     // origin; the rule above already refused a cookie request from another.
-    const requestUrl = new URL(request.url);
     const headers = new Headers(request.headers);
     headers.set("origin", requestUrl.origin);
     // Read-only snapshots have no device-attributed writes. Resolving an install can reach PostgreSQL.
     if (pulseNight) headers.delete("x-cubby-device");
     const preferDoorbellDeviceCache =
-      requestUrl.pathname === DOORBELL_PATH ||
-      requestUrl.pathname === "/api/operations/imageProcessing.pull";
+      quiet || requestUrl.pathname === DOORBELL_PATH || isCompanionPull;
     const context = await withTrace("auth.context", () =>
       ports.context({
         headers,
