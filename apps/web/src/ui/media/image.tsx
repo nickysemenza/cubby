@@ -16,6 +16,17 @@ import {
   TooltipTrigger,
 } from "~/ui/primitives/tooltip";
 
+export interface ImagePreviewMeta {
+  /** Record or image title shown under the previewed photo. */
+  title?: string;
+  /** Compact metadata facts (e.g. price, category, brand, location). */
+  subtitle?: ReactNode;
+  /** Quiet photo provenance or technical detail (e.g. "Cutout", filename). */
+  meta?: ReactNode;
+  /** Total photo count for this record; displays "1 / N" when > 1. */
+  photoCount?: number;
+}
+
 export type ImageProps = Omit<
   ComponentProps<"img">,
   "loading" | "onError" | "onLoad" | "ref"
@@ -33,6 +44,8 @@ export type ImageProps = Omit<
     preview?: boolean;
     previewSide?: "top" | "right" | "bottom" | "left";
     previewPositionerClassName?: string;
+    /** Structured caption and provenance rendered beneath the hover preview image. */
+    previewMeta?: ImagePreviewMeta;
     /** Optional square thumbnail geometry and navigation. */
     size?: number;
     to?: string;
@@ -77,6 +90,7 @@ export function Image({
   preview,
   previewSide = "right",
   previewPositionerClassName,
+  previewMeta,
   size,
   to,
   params,
@@ -214,9 +228,14 @@ export function Image({
   ) : (
     image
   );
-  // The popup is already 256px; larger images gain nothing from a smaller copy.
+  // Only compact thumbnails (tables, lists, pickers, chains) benefit from a
+  // 256px hover preview; card-sized images (> 96px) already show the photo and
+  // popping a copy beside them covers neighbouring cards.
   const showPreview =
-    preview ?? (alt !== "" && displayWidth != null && displayWidth < 256);
+    preview ??
+    ((alt !== "" || previewMeta != null) &&
+      displayWidth != null &&
+      displayWidth <= 96);
   return (
     <>
       {!to && size == null ? loading : null}
@@ -226,8 +245,10 @@ export function Image({
           <ImagePreviewPopup
             src={srcUrl ?? ""}
             alt={alt ?? ""}
+            fit={fit}
             side={previewSide}
             positionerClassName={previewPositionerClassName}
+            previewMeta={previewMeta}
           />
         </Tooltip>
       ) : (
@@ -237,36 +258,90 @@ export function Image({
   );
 }
 
+const GENERIC_ALT_TEXT = new Set(["image", "photo", "thumbnail", "cover"]);
+
 function ImagePreviewPopup({
   src,
   alt,
+  fit = "contain",
   side = "right",
   positionerClassName,
+  previewMeta,
 }: {
   src: string;
   alt: string;
+  fit?: "cover" | "contain";
   side?: "top" | "right" | "bottom" | "left";
   positionerClassName?: string;
+  previewMeta?: ImagePreviewMeta;
 }) {
+  const meaningfulAlt =
+    alt.trim().length > 0 && !GENERIC_ALT_TEXT.has(alt.trim().toLowerCase())
+      ? alt.trim()
+      : undefined;
+  const title = previewMeta?.title ?? meaningfulAlt;
+  const subtitle = previewMeta?.subtitle;
+  const meta = previewMeta?.meta;
+  const photoCount = previewMeta?.photoCount;
+  const hasFooter = Boolean(title || subtitle || meta);
   return (
     <TooltipContent
       side={side}
+      sideOffset={8}
+      hideArrow
       positionerClassName={positionerClassName}
       // pointer-events-none: the popup is purely a look at the image, and it
       // is portalled over whatever surface the thumbnail sits in — on the
       // arrange board that surface is a drag-and-drop hit-test area, and on a
       // combobox it is the option list.
-      className="pointer-events-none max-w-none overflow-hidden rounded-none border border-[var(--border)] bg-popover p-0"
+      className="pointer-events-none w-64 max-w-none overflow-hidden rounded-lg border border-hairline-strong bg-popover p-0 text-popover-foreground data-open:zoom-in-95 data-closed:zoom-out-95"
     >
-      <div className="relative" style={{ width: 256, height: 256 }}>
-        <Image
-          preview={false}
-          src={src}
-          alt={alt}
-          displayWidth={256}
-          className="absolute inset-0 h-full w-full bg-card object-contain"
-        />
+      <div
+        className={cn("relative w-64 bg-muted/35", hasFooter ? "h-52" : "h-64")}
+      >
+        <div
+          className={cn(
+            "relative h-full w-full overflow-hidden",
+            fit === "contain" && "p-2",
+          )}
+        >
+          <Image
+            preview={false}
+            src={src}
+            alt={title ?? alt}
+            displayWidth={256}
+            fit={fit}
+            className={cn(
+              "h-full w-full",
+              fit === "contain" ? "rounded-sm object-contain" : "object-cover",
+            )}
+          />
+        </div>
+        {photoCount != null && photoCount > 1 && (
+          <span className="absolute right-2 bottom-2 rounded-sm bg-black/70 px-1.5 py-0.5 font-mono text-2xs font-medium text-white tabular-nums backdrop-blur-[2px]">
+            1 / {photoCount}
+          </span>
+        )}
       </div>
+      {hasFooter && (
+        <div className="space-y-1 border-t border-border/80 bg-card px-2.5 py-2 text-left">
+          {title && (
+            <div className="line-clamp-2 text-xs leading-snug font-medium text-foreground">
+              {title}
+            </div>
+          )}
+          {subtitle != null && subtitle !== "" && (
+            <div className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5 text-2xs leading-tight text-muted-foreground">
+              {subtitle}
+            </div>
+          )}
+          {meta != null && meta !== "" && (
+            <div className="truncate text-2xs leading-tight text-muted-foreground/75">
+              {meta}
+            </div>
+          )}
+        </div>
+      )}
     </TooltipContent>
   );
 }

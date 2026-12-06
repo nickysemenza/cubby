@@ -13,7 +13,7 @@ import { locationType } from "@cubby/schemas/location";
 import { CaretRightIcon } from "@phosphor-icons/react/dist/csr/CaretRight";
 import { EyeIcon } from "@phosphor-icons/react/dist/csr/Eye";
 import { ImageIcon } from "@phosphor-icons/react/dist/csr/Image";
-import type { QueryClient } from "@tanstack/react-query";
+import { QueryClientContext, type QueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import type { RowData } from "@tanstack/react-table";
 import { cn } from "cn";
@@ -42,6 +42,7 @@ import {
   entityPluralLabel,
   isBrowserRoutedEntity,
 } from "~/entity/entities";
+import { recordHoverPreviewMeta } from "~/entity/entity-list/record-caption";
 import { readRecordField } from "~/entity/entity-references";
 import { ImageChainPopover } from "~/entity/fields/explanation/image-chain";
 import { fieldResolutionFor } from "~/entity/fields/field-resolution";
@@ -567,10 +568,13 @@ export function createImageColumn<T extends object>(
       const thumbnail = ref ? (
         <RefImageThumbnail imageRef={ref} />
       ) : (
-        <ImageThumbnail
-          images={emoji ? [] : getImages(row)}
-          alt="Image"
+        <RowImageThumbnail
+          row={row}
           entity={markEntity}
+          images={emoji ? [] : getImages(row)}
+          totalCount={
+            options.getImages ? undefined : rowDisplayCover(row).count
+          }
           fallback={
             markEntity && (emoji || glyph) ? (
               <RecordEmoji
@@ -599,6 +603,70 @@ export function createImageColumn<T extends object>(
       );
     },
   });
+}
+
+function RowImageThumbnail({
+  row,
+  entity,
+  images,
+  totalCount,
+  fallback,
+}: {
+  row: object;
+  entity?: Entity;
+  images: Array<{
+    id: string;
+    url: string;
+    filename?: string;
+    representations?: {
+      original: string;
+      transparent: string | null;
+      preferred: string;
+      preferredKind: "original" | "transparent";
+    };
+  }>;
+  totalCount?: number;
+  fallback?: ReactNode;
+}) {
+  const queryClient = useContext(QueryClientContext);
+  const titleRaw = entity
+    ? readPathValue(row, entityRoster[entity].titleField)
+    : undefined;
+  const title =
+    typeof titleRaw === "string" && titleRaw.trim().length > 0
+      ? titleRaw.trim()
+      : undefined;
+  const count = totalCount ?? images.length;
+  const cover = images[0];
+  const representation =
+    cover?.representations?.preferredKind === "transparent"
+      ? "Cutout"
+      : cover?.representations?.preferredKind === "original"
+        ? "Original"
+        : cover?.filename;
+  const previewMeta =
+    images.length > 0 && entity && queryClient
+      ? recordHoverPreviewMeta(queryClient, entity, row, {
+          photoCount: count,
+          representation,
+        })
+      : images.length > 0 && (title || count > 1 || representation)
+        ? {
+            title,
+            meta: representation,
+            photoCount: count,
+          }
+        : undefined;
+  return (
+    <ImageThumbnail
+      images={images}
+      alt={title ?? "Image"}
+      entity={entity}
+      fallback={fallback}
+      totalCount={count}
+      previewMeta={previewMeta}
+    />
+  );
 }
 
 function RefImageThumbnail({ imageRef }: { imageRef: EntityRef }) {

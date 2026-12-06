@@ -1,6 +1,8 @@
 import { cn } from "cn";
 
 import { Avatar, AvatarFallback } from "~/ui/primitives/avatar";
+import { LazyTooltip } from "~/ui/primitives/tooltip";
+import { useDenseCell } from "~/ui/values/stacked-value";
 
 /** Literal classes so Tailwind emits every category surface. */
 const AVATAR_TONES = [
@@ -73,6 +75,20 @@ export function PersonAvatar({
  * label, so "nobody known" reads as a person slot rather than a stray dash.
  */
 export function UnknownPersonValue({ label = "Unknown" }: { label?: string }) {
+  const dense = useDenseCell();
+  if (dense) {
+    return (
+      <LazyTooltip content={label}>
+        <span className="inline-flex items-center text-muted-foreground">
+          <span
+            aria-hidden
+            className="inline-flex size-4 shrink-0 rounded-full border border-dashed border-hairline-strong"
+          />
+          <span className="sr-only">{label}</span>
+        </span>
+      </LazyTooltip>
+    );
+  }
   return (
     <span className="inline-flex min-w-0 items-center gap-1 text-muted-foreground">
       <span

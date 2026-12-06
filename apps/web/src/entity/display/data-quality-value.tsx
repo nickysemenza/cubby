@@ -5,61 +5,118 @@ import {
   fieldValueOf,
   type ReadableFieldEnvelope,
 } from "@cubby/schemas/field-envelope";
+import { CheckCircleIcon } from "@phosphor-icons/react/dist/csr/CheckCircle";
+import { CircleDashedIcon } from "@phosphor-icons/react/dist/csr/CircleDashed";
+import { SealCheckIcon } from "@phosphor-icons/react/dist/csr/SealCheck";
+import { WarningCircleIcon } from "@phosphor-icons/react/dist/csr/WarningCircle";
+import { XCircleIcon } from "@phosphor-icons/react/dist/csr/XCircle";
 import { cn } from "cn";
 import { z } from "zod";
 
 import { WhyValue } from "~/entity/fields/explanation/why-value";
 import { dataQualityStatusLabel } from "~/lib/data-quality-options";
 import { FieldValueMark } from "~/ui/derived/value-mark";
+import { LazyTooltip } from "~/ui/primitives/tooltip";
 import { useDenseCell } from "~/ui/values/stacked-value";
 
 /**
- * Quality reads as what is missing, in its condition tone: warning for missing
- * data, destructive for a defect. A complete record stays quiet.
+ * Quality reads as a compact icon in dense cells and cards (with a gap count
+ * only when items are missing or broken), keeping the full status in a tooltip
+ * and screen-reader label. Detail views keep the readable status text.
  */
 export function DataQualityValue({
   quality,
   scored = true,
+  compact,
 }: {
   quality?: Pick<DataQuality, "status"> & { missing: number };
   scored?: boolean;
+  /** Force compact icon-only presentation outside a table cell (e.g. shelf cards). */
+  compact?: boolean;
 }) {
-  const dense = useDenseCell();
+  const dense = useDenseCell(compact);
   if (!quality)
     return (
       <span
-        className="text-muted-foreground"
+        className="text-muted-foreground/60"
+        title={scored ? "Quality unavailable" : "Quality not assessed"}
         aria-label={scored ? "Quality unavailable" : "Quality not assessed"}
       >
         —
       </span>
     );
   const label = dataQualityStatusLabel(quality.status);
-  if (quality.status === "not_assessed")
+  if (quality.status === "not_assessed") {
+    if (dense) {
+      return (
+        <LazyTooltip content={`${label} · Not assessed yet`}>
+          <span
+            data-quality-status={quality.status}
+            className="inline-flex items-center text-muted-foreground/60"
+          >
+            <CircleDashedIcon aria-hidden className="size-3.5 shrink-0" />
+            <span className="sr-only">{label}</span>
+          </span>
+        </LazyTooltip>
+      );
+    }
     return (
-      <span className="text-xs text-muted-foreground" title={label}>
+      <span
+        data-quality-status={quality.status}
+        className="inline-flex items-center gap-1 text-xs text-muted-foreground"
+        title={label}
+      >
+        <CircleDashedIcon aria-hidden className="size-3.5 shrink-0" />
         {label}
       </span>
     );
-  if (quality.missing === 0)
+  }
+  if (quality.missing === 0) {
+    const isExcepted = quality.status === "complete_with_exceptions";
+    const Icon = isExcepted ? SealCheckIcon : CheckCircleIcon;
+    const tone = isExcepted ? "text-muted-foreground" : "text-positive/85";
+    if (dense) {
+      return (
+        <LazyTooltip content={label}>
+          <span
+            data-quality-status={quality.status}
+            className={cn("inline-flex items-center", tone)}
+          >
+            <Icon aria-hidden className="size-3.5 shrink-0" />
+            <span className="sr-only">{label}</span>
+          </span>
+        </LazyTooltip>
+      );
+    }
     return (
-      <span className="text-muted-foreground" title={label}>
-        {label}
+      <span
+        data-quality-status={quality.status}
+        className={cn("inline-flex items-center gap-1", tone)}
+        title={label}
+      >
+        <Icon aria-hidden className="size-3.5 shrink-0" />
+        <span className="text-muted-foreground">{label}</span>
       </span>
     );
+  }
+  const isDefect = quality.status === "defect";
+  const Icon = isDefect ? XCircleIcon : WarningCircleIcon;
+  const detailText = `${label} · ${quality.missing} ${isDefect ? (quality.missing === 1 ? "issue" : "issues") : "missing"}`;
   return (
-    <span
-      data-quality-status={quality.status}
-      className={cn(
-        "tabular-nums",
-        quality.status === "defect" ? "text-destructive" : "text-warning-ink",
-      )}
-      title={label}
-    >
-      {quality.missing}
-      {dense ? null : " missing"}
-      <span className="sr-only">, {label}</span>
-    </span>
+    <LazyTooltip content={detailText}>
+      <span
+        data-quality-status={quality.status}
+        className={cn(
+          "inline-flex items-center gap-1 font-mono text-xs tabular-nums",
+          isDefect ? "text-destructive" : "text-warning-ink",
+        )}
+      >
+        <Icon aria-hidden className="size-3.5 shrink-0" />
+        <span>{quality.missing}</span>
+        {dense ? null : <span className="font-sans">missing</span>}
+        <span className="sr-only">, {label}</span>
+      </span>
+    </LazyTooltip>
   );
 }
 

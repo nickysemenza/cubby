@@ -5,7 +5,6 @@ import {
   fieldValueOf,
   type ReadableFieldEnvelope,
 } from "@cubby/schemas/field-envelope";
-import { FIELD_STALE_LABEL } from "@cubby/schemas/field-envelope-presentation";
 import type { ParsedShortcode } from "@cubby/shared";
 import { BugIcon } from "@phosphor-icons/react/dist/csr/Bug";
 import { useQueryClient, type QueryClient } from "@tanstack/react-query";
@@ -34,7 +33,10 @@ import {
   semanticChangeValue,
   ValueChangeScope,
 } from "~/ui/derived/value-change";
-import { WAITING_VALUE_NODE } from "~/ui/derived/value-mark";
+import {
+  DENSE_STALE_BADGE_NODE,
+  DENSE_WAITING_VALUE_NODE,
+} from "~/ui/derived/value-mark";
 import { Button } from "~/ui/primitives/button";
 import {
   TableCell,
@@ -164,13 +166,9 @@ function markedValue(
         </>
       ) : null}
       <span className="min-w-0 truncate">
-        {missing ? WAITING_VALUE_NODE : children}
+        {missing ? DENSE_WAITING_VALUE_NODE : children}
       </span>
-      {!missing && stale ? (
-        <span className="shrink-0 font-sans text-xs text-muted-foreground">
-          {FIELD_STALE_LABEL}
-        </span>
-      ) : null}
+      {!missing && stale ? DENSE_STALE_BADGE_NODE : null}
     </span>
   );
 }

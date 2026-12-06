@@ -11,6 +11,7 @@ import { Link } from "@tanstack/react-router";
 import { useState, type ReactNode } from "react";
 import { z } from "zod";
 
+import { DataQualityValue } from "~/entity/display/data-quality-value";
 import { entities, browserEntityDetailParams } from "~/entity/entities";
 import type { InfiniteScrollControls } from "~/entity/hooks/use-infinite-table-list";
 import { useEntityMetadata } from "~/entity/metadata";
@@ -21,9 +22,8 @@ import { ShelfCard, ShelfGrid } from "~/entity/table/shelf";
 import { Picker } from "~/ui/combobox/picker";
 import type { GroupConfig } from "~/ui/data-table/use-grouped-list";
 import { Image } from "~/ui/media/image";
-import { LazyTooltip } from "~/ui/primitives/tooltip";
 
-import { recordCaption } from "./record-caption";
+import { recordCardMetadata, recordHoverPreviewMeta } from "./record-caption";
 
 type ShelfRow = { id: string };
 
@@ -134,48 +134,64 @@ export function EntityShelf<TRow extends ShelfRow>({
           if (contactSheet) {
             const image = images[0];
             if (!image) return null;
+            const totalPhotos =
+              entity === "image"
+                ? images.length
+                : rowDisplayCover(record).count;
             return (
-              <LazyTooltip key={record.id} content={title}>
-                <Link
-                  to={entities[entity].routes.detail}
-                  params={params}
-                  aria-label={title}
-                  aria-current={currentRowId === record.id ? "true" : undefined}
-                  className="relative block size-8 overflow-hidden bg-muted/20 [contain:strict] hover:outline hover:outline-1 hover:-outline-offset-1 hover:outline-ring focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring aria-current:outline-2 aria-current:-outline-offset-2 aria-current:outline-ring"
-                  onMouseEnter={
-                    onRowHover ? () => onRowHover(record) : undefined
+              <Link
+                key={record.id}
+                to={entities[entity].routes.detail}
+                params={params}
+                aria-label={title}
+                aria-current={currentRowId === record.id ? "true" : undefined}
+                className="relative block size-9 overflow-hidden bg-muted/20 [contain:strict] hover:outline hover:outline-1 hover:-outline-offset-1 hover:outline-ring focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring aria-current:outline-2 aria-current:-outline-offset-2 aria-current:outline-ring"
+                onMouseEnter={onRowHover ? () => onRowHover(record) : undefined}
+                onMouseLeave={
+                  onRowHoverEnd ? () => onRowHoverEnd(record) : undefined
+                }
+                onClick={(event) => {
+                  if (
+                    !onInspect ||
+                    event.button !== 0 ||
+                    event.metaKey ||
+                    event.ctrlKey ||
+                    event.altKey ||
+                    event.shiftKey
+                  )
+                    return;
+                  event.preventDefault();
+                  onInspect(record);
+                }}
+              >
+                <Image
+                  src={image.url}
+                  alt={title}
+                  displayWidth={36}
+                  preview
+                  previewMeta={recordHoverPreviewMeta(
+                    queryClient,
+                    entity,
+                    record,
+                    { photoCount: totalPhotos },
+                  )}
+                  className={
+                    imageFit === "fit"
+                      ? "absolute inset-0 size-full object-contain"
+                      : "absolute inset-0 size-full object-cover"
                   }
-                  onMouseLeave={
-                    onRowHoverEnd ? () => onRowHoverEnd(record) : undefined
-                  }
-                  onClick={(event) => {
-                    if (
-                      !onInspect ||
-                      event.button !== 0 ||
-                      event.metaKey ||
-                      event.ctrlKey ||
-                      event.altKey ||
-                      event.shiftKey
-                    )
-                      return;
-                    event.preventDefault();
-                    onInspect(record);
-                  }}
-                >
-                  <Image
-                    src={image.url}
-                    alt=""
-                    displayWidth={32}
-                    className={
-                      imageFit === "fit"
-                        ? "absolute inset-0 size-full object-contain"
-                        : "absolute inset-0 size-full object-cover"
-                    }
-                  />
-                </Link>
-              </LazyTooltip>
+                />
+              </Link>
             );
           }
+          const cardMeta = recordCardMetadata(
+            queryClient,
+            entity,
+            record,
+            compact ? 1 : 3,
+          );
+          const showQualityBadge =
+            cardMeta.quality != null && cardMeta.quality.missing > 0;
           return (
             <ShelfCard
               key={record.id}
@@ -189,7 +205,13 @@ export function EntityShelf<TRow extends ShelfRow>({
                   : rowDisplayCover(record).count) - 1
               }
               title={title}
-              subtitle={recordCaption(queryClient, entity, record)}
+              figure={cardMeta.figure?.node}
+              facts={cardMeta.facts}
+              metaBadge={
+                showQualityBadge ? (
+                  <DataQualityValue quality={cardMeta.quality} compact />
+                ) : undefined
+              }
               entity={entity}
               compact={compact}
               onInspect={onInspect ? () => onInspect(record) : undefined}

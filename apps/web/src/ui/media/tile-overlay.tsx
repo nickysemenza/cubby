@@ -12,7 +12,7 @@ export function TileOverlay({
   return (
     <>
       {count != null && count > 0 && (
-        <span className="absolute right-1 bottom-1 rounded bg-black/60 px-1 font-mono text-2xs text-white tabular-nums">
+        <span className="absolute right-1.5 bottom-1.5 rounded-sm bg-black/65 px-1.5 py-0.5 font-mono text-2xs leading-none font-medium text-white tabular-nums backdrop-blur-[2px]">
           +{count}
         </span>
       )}
