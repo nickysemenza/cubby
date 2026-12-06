@@ -1,1 +1,7 @@
-pnpm-*
+# pnpm
+/getting-started
+/migrate-from-nextjs
+/migrate-v8-to-v9
+/react-start
+/table-state
+# pnpm end
