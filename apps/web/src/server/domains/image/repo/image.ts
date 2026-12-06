@@ -1185,6 +1185,10 @@ const imageReferenceCondition = (
     // A sighting is reported evidence, not user ownership — same reasoning
     // as the processing children above.
     "ImageSighting.imageId": sql`FALSE`,
+    // Curation preferences, root-local hides, and subject tags are cascade metadata, not ownership.
+    "EntityImagePreference.coverImageId": sql`FALSE`,
+    "EntityHiddenImage.imageId": sql`FALSE`,
+    "ImageSubject.imageId": sql`FALSE`,
     "SourceOrderObservation.primaryDocumentImageId": exists(
       dbc
         .select({ one: sql`1` })
@@ -1757,6 +1761,9 @@ const PROCESSING_EDGES: ReadonlySet<string> = new Set([
   "ImageProcessingJob.imageId",
   "ImageDerivative.imageId",
   "ImageSighting.imageId",
+  "EntityImagePreference.coverImageId",
+  "EntityHiddenImage.imageId",
+  "ImageSubject.imageId",
 ]);
 
 /**
@@ -2144,6 +2151,9 @@ export const associateImagesWithProduct = async (
     productId,
     resolvedImageIds,
   );
+  const { scheduleAutomaticSubjectLiftIfEligible } =
+    await import("~/server/domains/image-processing/repo/image-processing-submission");
+  await scheduleAutomaticSubjectLiftIfEligible(db, resolvedImageIds);
 };
 
 /**

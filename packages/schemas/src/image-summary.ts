@@ -4,6 +4,20 @@ import { z } from "zod";
 /** The ProductImage join's purpose, shared by attachment reads and edits. */
 export const productImagePurpose = z.enum(["item", "label"]);
 
+export const imageDisplaySourceClassValues = [
+  "own",
+  "subject-evidence",
+  "catalog-reference",
+  "context",
+  "brand-mark",
+] as const;
+export type ImageDisplaySourceClass =
+  (typeof imageDisplaySourceClassValues)[number];
+export type BorrowedImageDisplaySourceClass = Exclude<
+  ImageDisplaySourceClass,
+  "own"
+>;
+
 export const imageRepresentations = z.object({
   original: z.url(),
   transparent: z.url().nullable(),

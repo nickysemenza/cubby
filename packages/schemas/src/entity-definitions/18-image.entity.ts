@@ -296,6 +296,83 @@ export const { definition, readSchemas } = defineEntityModel(
           },
         },
       }),
+      fkEdge({
+        column: "EntityImagePreference.coverImageId",
+        from: "row:EntityImagePreference",
+        to: "image",
+        ownership: {
+          kind: "identity",
+          column: "EntityImagePreference.entityId",
+        },
+        toEnd: {
+          role: "metadata",
+          label: "pinned covers",
+          description: "Root-local cover pin pointing at this image.",
+        },
+        order: 10,
+        onDelete: {
+          code: "deleteRow",
+          effect: "hard-delete",
+          description:
+            "Removing a pinned image clears the root-local cover pin so automatic cover selection resumes.",
+          handler: {
+            module: "~/server/domains/image/repo/image",
+            export: "clearImageEdge",
+            argument: "EntityImagePreference.coverImageId",
+          },
+        },
+      }),
+      fkEdge({
+        column: "EntityHiddenImage.imageId",
+        from: "row:EntityHiddenImage",
+        to: "image",
+        ownership: {
+          kind: "identity",
+          column: "EntityHiddenImage.entityId",
+        },
+        toEnd: {
+          role: "metadata",
+          label: "hidden display exclusions",
+          description:
+            "Root-local display exclusion hiding this image on a specific entity.",
+        },
+        order: 11,
+        onDelete: {
+          code: "deleteRow",
+          effect: "hard-delete",
+          description:
+            "Removing an image drops any root-local display exclusions referencing it.",
+          handler: {
+            module: "~/server/domains/image/repo/image",
+            export: "clearImageEdge",
+            argument: "EntityHiddenImage.imageId",
+          },
+        },
+      }),
+      fkEdge({
+        column: "ImageSubject.imageId",
+        from: "row:ImageSubject",
+        to: "image",
+        ownership: { kind: "column", column: "ImageSubject.imageId" },
+        toEnd: {
+          role: "metadata",
+          label: "subject tags",
+          description:
+            "Per-image subject tags scoping this image within multi-subject events.",
+        },
+        order: 12,
+        onDelete: {
+          code: "deleteRow",
+          effect: "hard-delete",
+          description:
+            "Removing an image drops its per-image subject associations.",
+          handler: {
+            module: "~/server/domains/image/repo/image",
+            export: "clearImageEdge",
+            argument: "ImageSubject.imageId",
+          },
+        },
+      }),
     ],
 
     names: { singular: "Image", plural: "Images" },
@@ -1374,6 +1451,14 @@ export const { definition, readSchemas } = defineEntityModel(
             label: "Sightings",
             message:
               "No live photo-library sighting is recorded for this own-sourced image.",
+          },
+          {
+            id: "image_unattached",
+            satisfiedLabel: "Attached to a record",
+            placement: null,
+            facet: "content",
+            label: "Unattached",
+            message: "This image is not attached to any record yet.",
           },
         ],
       },

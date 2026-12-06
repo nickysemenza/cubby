@@ -2302,9 +2302,19 @@ const buildMetadataSchemas = () => {
     { error: 'must be false, "gallery", "cover" or "logo"' },
   );
   const imageRelationPathSchema = z.array(nonEmptyString()).min(1);
+  const imageDisplaySourceClassSchema = z.enum([
+    "subject-evidence",
+    "catalog-reference",
+    "context",
+    "brand-mark",
+  ]);
   const imageDisplaySourceMetadataSchema = z.strictObject({
+    ruleId: nonEmptyString().optional(),
     relationPath: imageRelationPathSchema,
+    sourceClass: imageDisplaySourceClassSchema,
     ordering: z.enum(["declared", "newest", "oldest"]).default("declared"),
+    orderByField: nonEmptyString().optional(),
+    galleryEligible: z.boolean().optional(),
   });
   const imageVisualEvidenceMetadataSchema = z.strictObject({
     // An empty path is the record's own gallery images (no relation hop).
@@ -2417,6 +2427,7 @@ const buildMetadataSchemas = () => {
   const imageRoutingMetadataSchema = z.strictObject({
     candidateFields: z.array(nonEmptyString()).default([]),
     temporalFields: z.array(nonEmptyString()).default([]),
+    captureDayFilter: nonEmptyString().optional(),
     lifecycleFilters: z
       .array(
         z.union([
@@ -2467,45 +2478,18 @@ const buildMetadataSchemas = () => {
       /** The domain-shaped gallery keeps its own attachment fields. */
       preserveGalleryProjection: z.boolean().default(false),
       /**
-       * Related records whose images stand in when this entity's own storage
-       * holds none. Only an entity with image storage declares these; it has
-       * no derived default to replace.
+       * Explicitly authorized, non-transitive related records whose own media
+       * may be displayed or used as a cover fallback. Reaching a target never
+       * inherits that target's own displaySources. Omitting defaults to [].
        */
       displaySources: z.array(imageDisplaySourceMetadataSchema).optional(),
-      /**
-       * Replaces the ranking derived for an entity without image storage
-       * (its singular outgoing relations to image-bearing entities).
-       */
-      displaySourceOverrides: z
-        .array(imageDisplaySourceMetadataSchema)
-        .optional(),
       ingress: z.array(imageIngressMetadataSchema).optional().default([]),
       routing: orNull(imageRoutingMetadataSchema),
-    })
-    .superRefine((policy, context) => {
-      if (policy.storage === false && policy.displaySources !== undefined)
-        context.addIssue({
-          code: "custom",
-          path: ["displaySources"],
-          message:
-            "replaces a derived ranking without image storage; declare displaySourceOverrides",
-        });
-      if (
-        policy.storage !== false &&
-        policy.displaySourceOverrides !== undefined
-      )
-        context.addIssue({
-          code: "custom",
-          path: ["displaySourceOverrides"],
-          message:
-            "has no derived default with image storage; declare displaySources",
-        });
     })
     .transform(
       ({
         storage,
         displaySources,
-        displaySourceOverrides,
         excludedDisplayPurpose,
         preserveGalleryProjection,
         ingress,
@@ -2514,17 +2498,24 @@ const buildMetadataSchemas = () => {
         storage,
         excludedDisplayPurpose,
         preserveGalleryProjection,
-        displaySources: (displaySourceOverrides ?? displaySources ?? []).map(
-          (source, index) => ({
-            ...source,
-            // Directly owned images reserve rank zero in the shared resolver.
-            priority: index + 1,
-            // Borrowed display imagery can never become identity evidence.
-            identityEvidence: false,
-          }),
-        ),
+        displaySources: (displaySources ?? []).map((source, index) => ({
+          ...source,
+          orderByField: source.orderByField ?? null,
+          galleryEligible:
+            source.galleryEligible ?? source.sourceClass === "subject-evidence",
+          // Directly owned images reserve rank zero in the shared resolver.
+          priority: index + 1,
+          // Borrowed display imagery can never become identity evidence.
+          identityEvidence: false,
+        })),
         ingress,
-        routing,
+        routing:
+          routing === null
+            ? null
+            : {
+                ...routing,
+                captureDayFilter: routing.captureDayFilter ?? null,
+              },
       }),
     );
 

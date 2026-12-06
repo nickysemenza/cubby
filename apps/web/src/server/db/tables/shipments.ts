@@ -24,6 +24,8 @@ import {
 import { user } from "../auth.schema";
 import {
   email,
+  expense,
+  product,
   shipment,
   shopOrder,
 } from "../generated/entity-table-definitions.gen";
@@ -283,5 +285,42 @@ export const shipmentObservationCapture = pgTable(
       table.observationId,
       table.captureId,
     ),
+  ],
+);
+
+/** Parcel-level product membership for split shipments. */
+export const shipmentItem = pgTable(
+  "ShipmentItem",
+  {
+    id: uuid("id")
+      .primaryKey()
+      .default(sql`gen_random_uuid()`),
+    shipmentId: uuid("shipmentId").notNull().$type<ShipmentId>(),
+    productId: uuid("productId").notNull().$type<EntityId<"product">>(),
+    expenseId: uuid("expenseId").$type<EntityId<"expense">>(),
+    quantity: integer("quantity"),
+    createdAt: timestamp("createdAt", { mode: "date" }).notNull().defaultNow(),
+  },
+  (table): PgTableExtraConfigValue[] => [
+    foreignKey({
+      name: "ShipmentItem_shipmentId_Shipment_id_fk",
+      columns: [table.shipmentId],
+      foreignColumns: [shipment.id],
+    }).onDelete("cascade"),
+    foreignKey({
+      name: "ShipmentItem_productId_Product_id_fk",
+      columns: [table.productId],
+      foreignColumns: [product.id],
+    }).onDelete("cascade"),
+    foreignKey({
+      name: "ShipmentItem_expenseId_Expense_id_fk",
+      columns: [table.expenseId],
+      foreignColumns: [expense.id],
+    }).onDelete("set null"),
+    uniqueIndex("ShipmentItem_shipment_product_key").on(
+      table.shipmentId,
+      table.productId,
+    ),
+    index("ShipmentItem_shipment_idx").on(table.shipmentId),
   ],
 );

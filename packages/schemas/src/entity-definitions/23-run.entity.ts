@@ -1997,6 +1997,12 @@ export const { definition, readSchemas } = defineEntityModel({
     auditable: false,
     images: {
       storage: false,
+      displaySources: [
+        {
+          relationPath: ["vendor"],
+          sourceClass: "brand-mark",
+        },
+      ],
     },
     softDelete: false,
     delete: null,

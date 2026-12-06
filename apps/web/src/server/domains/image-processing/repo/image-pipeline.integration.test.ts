@@ -8,7 +8,10 @@ import { answer, ask } from "~/server/db/kernel-schema";
 import { aiAnalysis, imageProcessingJob } from "~/server/db/schema";
 import { imageProcessAsk } from "~/server/domains/image-processing/module";
 import { syntheticImageProviders } from "~/server/domains/image-processing/repo/image-pipeline.fixtures";
-import { createUploadedImageRecord } from "~/server/domains/image/repo/image";
+import {
+  associateImagesWithProduct,
+  createUploadedImageRecord,
+} from "~/server/domains/image/repo/image";
 import { readBackgroundWork } from "~/server/domains/work/repo/background-work-read";
 import {
   activateExternalAsk,
@@ -20,6 +23,10 @@ import {
 import { readAskRetryWork } from "~/server/kernel/ask-gap";
 import { claimAsks } from "~/server/kernel/claim";
 import { productionKernel } from "~/server/kernel/kernel";
+import {
+  createProductIdentityFixture,
+  makeProductInput,
+} from "~/server/testing/repo.fixtures";
 
 describe("work admitted by a verified image upload", () => {
   const ctx = withTestDb();
@@ -27,14 +34,22 @@ describe("work admitted by a verified image upload", () => {
   afterEach(() => vi.restoreAllMocks());
 
   async function upload() {
-    const { id } = await createUploadedImageRecord(ctx.db, {
+    const uploaded = await createUploadedImageRecord(ctx.db, {
       key: `tests/${crypto.randomUUID()}.jpg`,
       filename: "sample.jpg",
       contentType: "image/jpeg",
       size: 512,
       sha256: hash,
     });
-    return parseEntityId("image", id);
+    const product = await createProductIdentityFixture(
+      ctx.db,
+      makeProductInput({ name: "Synthetic pipeline item" }),
+      ctx.actor,
+    );
+    await associateImagesWithProduct(ctx.db, product.entityId, [
+      uploaded.shortcode,
+    ]);
+    return parseEntityId("image", uploaded.id);
   }
 
   async function drain() {

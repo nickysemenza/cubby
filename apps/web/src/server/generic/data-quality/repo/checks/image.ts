@@ -28,7 +28,7 @@ const missingStorage = sqlEnumConstant(
   ImageStorageStatus.enum.missing,
 );
 
-const IMAGE_QUALITY_RULES_VERSION = 1;
+const IMAGE_QUALITY_RULES_VERSION = 2;
 
 type ImageQualityRecord = Awaited<
   ReturnType<typeof loadImageQualityRecords>
@@ -70,6 +70,10 @@ export const imageChecks = defineStoredEntityChecks({
       (record) => record.source === "own",
       observed((record) => record.hasLiveSighting),
     ),
+    image_unattached: when(
+      (record) => record.status === "UPLOADED",
+      observed((record) => record.hasLiveAttachment),
+    ),
   },
 });
 
@@ -82,6 +86,7 @@ async function loadImageQualityRecords(
     .select({
       id: image.id,
       shortcode: image.shortcode,
+      status: image.status,
       source: image.source,
       captureAttribution: image.captureAttribution,
       capturedAt: image.capturedAt,
@@ -100,6 +105,11 @@ async function loadImageQualityRecords(
       hasLiveSighting: sql<boolean>`EXISTS (
         SELECT 1 FROM "ImageSighting" dq_image_sighting
         WHERE dq_image_sighting."imageId" = ${imageColumn("id")}
+      )`,
+      hasLiveAttachment: sql<boolean>`EXISTS (
+        SELECT 1 FROM "EntityAttachment" dq_entity_attachment
+        WHERE dq_entity_attachment."imageId" = ${imageColumn("id")}
+          AND ${notDeleted("dq_entity_attachment")}
       )`,
       hasDisplayImage: sql<boolean>`${entityDisplayImagePresenceSql(
         "image",

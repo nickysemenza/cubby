@@ -7,6 +7,7 @@ import { eq, sql } from "drizzle-orm";
 import { withTestDb } from "tooling/test-setup";
 import { describe, expect, it } from "vitest";
 
+import { photoImportCommitInputSchema } from "~/contracts/photo-import.contract";
 import {
   getDb,
   withTransaction,
@@ -16,6 +17,7 @@ import {
   aiAnalysis,
   entityAttachment,
   image,
+  imageProcessingJob,
   meal,
   location,
 } from "~/server/db/schema";
@@ -28,6 +30,7 @@ import { reconcilePhotoImport } from "~/server/domains/photo-import/service/phot
 import { manifestPhotoImportRouteAdapter } from "~/server/domains/photo-import/service/photo-import-route.adapter";
 import { entityKernelContextSchema } from "~/server/entity-kernel/adapter";
 import { ENTITY_KERNEL_BINDINGS } from "~/server/generated/entity-kernel-runtime.gen";
+import { loadDataQualities } from "~/server/generic/data-quality/repo/hydrate";
 import {
   createImageFixture,
   createLocationFixture,
@@ -156,6 +159,108 @@ describe("photo import transaction", () => {
         .from(entityAttachment)
         .where(eq(entityAttachment.entityId, destination.entityId)),
     ).toHaveLength(1);
+  });
+
+  it("commits standalone unattached photos, rejects routeId/source on unattached, skips automatic lift, and flags image_unattached triage", async () => {
+    const sha256 = "e".repeat(64);
+    const staged = await createImageFixture(ctx.db, "synthetic-unattached", {
+      status: "PENDING",
+      size: 16,
+      sha256,
+      width: 16,
+      height: 16,
+      renderStatus: null,
+      storageStatus: "unverified",
+      verifiedAt: new Date(),
+    });
+    const baseAnalysis = {
+      analysisVersion: 1 as const,
+      analyzedAt: "2026-09-17T12:00:00.000Z",
+      capturedAt: "2026-09-17T10:00:00.000Z",
+      sha256,
+      contentType: "image/png",
+      width: 16,
+      height: 16,
+      classifications: [],
+      recognizedText: [],
+      featurePrint: { revision: "1", data: "AA==" },
+      provenance: {
+        source: "photoLibrary" as const,
+        localIdentifier: "synthetic-unattached-1",
+        filename: "unattached.png",
+      },
+    };
+    // Contract validation rejects routeId or source when destination.kind is "unattached".
+    expect(
+      photoImportCommitInputSchema.safeParse({
+        images: [
+          {
+            clientId: "bad-unattached",
+            imageId: staged.shortcode,
+            routeId: "location-self",
+            destination: { kind: "unattached" },
+            duplicateDecision: "reuse",
+            replaceConfirmed: false,
+            analysis: baseAnalysis,
+          },
+        ],
+        creates: [],
+      }).success,
+    ).toBe(false);
+
+    const context = entityKernelContextSchema.parse(
+      createTestRequestContext(ctx.db, { auth: { userId: ctx.actor.userId } }),
+    );
+    const ports = {
+      ...productionPhotoImportCommitPorts,
+      getObject: async () => new Response(new Uint8Array(16)),
+      inspect: async () => ({
+        contentType: "image/png",
+        width: 16,
+        height: 16,
+        detectedContentType: "image/png",
+        sha256,
+        renderStatus: "verified" as const,
+        storageStatus: "available" as const,
+        verifiedAt: new Date(),
+      }),
+    };
+    const committed = await commitPhotoImport(
+      context,
+      photoImportCommitInputSchema.parse({
+        images: [
+          {
+            clientId: "synthetic-unattached-1",
+            imageId: staged.shortcode,
+            destination: { kind: "unattached" },
+            duplicateDecision: "reuse",
+            replaceConfirmed: false,
+            analysis: baseAnalysis,
+          },
+        ],
+        creates: [],
+      }),
+      manifestPhotoImportRouteAdapter,
+      ports,
+    );
+    expect(committed.committedPhotoIds).toEqual([staged.shortcode]);
+    expect(committed.createdDestinations).toEqual([]);
+    expect(
+      await getDb(ctx.db)
+        .select({ id: entityAttachment.id })
+        .from(entityAttachment)
+        .where(eq(entityAttachment.imageId, staged.id)),
+    ).toEqual([]);
+    const jobs = await getDb(ctx.db)
+      .select({ kind: imageProcessingJob.kind })
+      .from(imageProcessingJob)
+      .where(eq(imageProcessingJob.imageId, staged.id));
+    expect(jobs.map((row) => row.kind)).not.toContain("subject_lift");
+
+    const qualities = await loadDataQualities(ctx.db, "image", [staged.id]);
+    expect(qualities.get(staged.id)?.gaps.map((gap) => gap.check)).toContain(
+      "image_unattached",
+    );
   });
 
   it("rolls back a mixed create-and-attach failure, then retries while staged", async () => {

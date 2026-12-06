@@ -422,6 +422,7 @@ export const { definition, readSchemas } = defineEntityModel(
         displaySources: [
           {
             relationPath: ["product"],
+            sourceClass: "catalog-reference",
           },
         ],
         ingress: [

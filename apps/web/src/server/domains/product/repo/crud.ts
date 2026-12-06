@@ -123,6 +123,7 @@ import {
   entityAttachment,
   entityExternalId,
   entityLink,
+  shipmentItem,
   expense,
   image,
   ingredient,
@@ -2563,6 +2564,11 @@ const PRODUCT_RETAINING_DEPENDENTS = {
   "PhotoGroupProposal.productId": liveColumnDependents(
     photoGroupProposal,
     photoGroupProposal.productId,
+    false,
+  ),
+  "ShipmentItem.productId": liveColumnDependents(
+    shipmentItem,
+    shipmentItem.productId,
     false,
   ),
 } satisfies Record<ProductRetainingEdgeKey, ProductDependentFetcher>;

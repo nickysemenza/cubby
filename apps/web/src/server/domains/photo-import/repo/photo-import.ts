@@ -211,6 +211,7 @@ export async function lockPhotoImportLocationDestinations(
     ...new Set(
       input.images.flatMap((item) =>
         item.destination.kind === "existing" &&
+        item.routeId !== undefined &&
         routes.get(item.routeId)?.targetEntity === "location"
           ? [item.destination.candidateId]
           : [],
@@ -507,6 +508,9 @@ export async function attachImportedGalleryImages<E extends GalleryEntity>(
     startSortOrder,
     { activate: false },
   );
+  const { scheduleAutomaticSubjectLiftIfEligible } =
+    await import("~/server/domains/image-processing/repo/image-processing-submission");
+  await scheduleAutomaticSubjectLiftIfEligible(db, imageIds);
 }
 
 interface SingularImageOwnerBinding {
@@ -553,6 +557,9 @@ const attachSingularImage = async (
       );
     }
     await replaceSingularAttachment(tx, destinationId, binding.role, imageId);
+    const { scheduleAutomaticSubjectLiftIfEligible } =
+      await import("~/server/domains/image-processing/repo/image-processing-submission");
+    await scheduleAutomaticSubjectLiftIfEligible(tx, [imageId]);
     await tx
       .update(binding.table)
       .set({ updatedAt: new Date() })

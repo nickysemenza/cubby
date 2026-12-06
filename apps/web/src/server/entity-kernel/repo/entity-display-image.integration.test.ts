@@ -58,6 +58,13 @@ import { executeEntity } from "~/server/entity-kernel/execute";
 import { listOperations } from "~/server/entity-kernel/list-operations";
 import { loadDataQualities } from "~/server/generic/data-quality/repo/hydrate";
 import {
+  setEntityCoverPreference,
+  setEntityImageHidden,
+  setImageSubjectAssociations,
+  setShipmentItemMemberships,
+} from "~/server/generic/entity-links/repo/entity-media";
+import { explainImageChain } from "~/server/generic/field-explanation/operations/field-explanation.server";
+import {
   listReadPlan,
   selectedListProjection,
 } from "~/server/generic/list/repo/list-projection";
@@ -215,12 +222,13 @@ describe("entity display image resolver", () => {
     const covers = await resolveEntityDisplayCovers(ctx.db, refs);
     for (const entry of refs) {
       const entryKey = entityRefKey(entry.entityKind, entry.entityId);
-      expect(full.displayImages.get(entryKey)).toEqual([
+      expect(full.displayImages.get(entryKey)).toMatchObject([
         expectedDisplayImage(logo),
       ]);
-      expect(covers.displayCovers.get(entryKey)).toEqual({
+      expect(covers.displayCovers.get(entryKey)).toMatchObject({
         image: expectedDisplayImage(logo),
-        count: 1,
+        count: entry.entityKind === "vendor" ? 1 : 0,
+        coverMode: "auto",
       });
     }
     await updateBankTransactionsWhere(
@@ -403,14 +411,21 @@ describe("entity display image resolver", () => {
       }),
     );
 
-    expect(rows).toEqual([
+    expect(rows).toMatchObject([
       {
         id: owner.entityId,
         nested: [
           expectedDisplayImage(photo),
           { photo: expectedDisplayImage(photo) },
         ],
-        displayImages: [expectedDisplayImage(photo)],
+        displayImages: [
+          {
+            ...expectedDisplayImage(photo),
+            sourceClass: "own",
+            ruleId: "own",
+            ownerRef: null,
+          },
+        ],
       },
     ]);
   });
@@ -564,17 +579,26 @@ describe("entity display image resolver", () => {
       [{ id: device.entityId }],
       (row) => ({ id: row.id }),
     );
-    expect(rows[0]?.displayImages).toEqual([expectedDisplayImage(photo)]);
+    expect(rows[0]?.displayImages).toMatchObject([
+      {
+        ...expectedDisplayImage(photo),
+        sourceClass: "catalog-reference",
+        ruleId: "device.hardware",
+        ownerRef: { entityKind: "product", entityId: hardware.id },
+      },
+    ]);
 
     const chain = await resolveEntityDisplayImageChain(ctx.db, {
       entityKind: "device",
       entityId: device.entityId,
     });
-    expect(chain).toEqual([
+    expect(chain).toMatchObject([
       {
         image: expectedDisplayImage(photo),
         priority: expect.any(Number),
         sourceId: hardware.entityId,
+        sourceClass: "catalog-reference",
+        ruleId: "device.hardware",
       },
     ]);
     expect(await loadDisplayImageSources(ctx.db, chain)).toEqual(
@@ -611,20 +635,22 @@ describe("entity display image resolver", () => {
         }),
         ctx.actor,
       );
+      // Non-transitive policy: Location -> Product stops at Product's own photos
+      // and does not inherit the Product's Brand logo.
       expect(
         (
           await getLocationCoverImageUrlsByLocationIds(ctx.db, [
             brandedBin.entityId,
           ])
         ).get(brandedBin.entityId),
-      ).toBe(getR2PublicUrl(logo.key));
+      ).toBeUndefined();
       const picker = await locationSearch(
         ctx.db,
         { nameFilter: "Synthetic branded bin" },
         [],
         { pageIndex: 0, pageSize: 10 },
       );
-      expect(picker.data[0]?.coverImage?.id).toBe(logo.shortcode);
+      expect(picker.data[0]?.coverImage ?? null).toBeNull();
       const tree = await buildLocationTree(ctx.db);
       const locations = tree.flatMap((root) => [
         root,
@@ -632,8 +658,8 @@ describe("entity display image resolver", () => {
       ]);
       expect(
         locations.find((location) => location.id === brandedBin.id)
-          ?.displayImages?.[0]?.id,
-      ).toBe(logo.shortcode);
+          ?.displayImages ?? [],
+      ).toEqual([]);
       const expense = await createRepoEntity(
         ctx,
         "expense",
@@ -803,7 +829,7 @@ describe("entity display image resolver", () => {
         (row) => ({ id: row.id }),
       );
 
-      expect(rows[0]?.displayImages).toEqual([
+      expect(rows[0]?.displayImages).toMatchObject([
         expectedDisplayImage(imgB),
         expectedDisplayImage(imgC),
         expectedDisplayImage(imgA),
@@ -837,7 +863,9 @@ describe("entity display image resolver", () => {
         [{ id: labelledProduct.entityId }],
         (row) => ({ id: row.id }),
       );
-      expect(direct[0]?.displayImages).toEqual([expectedDisplayImage(item)]);
+      expect(direct[0]?.displayImages).toMatchObject([
+        expectedDisplayImage(item),
+      ]);
 
       const context = entityKernelContextSchema.parse(
         createTestRequestContext(ctx.db, {
@@ -874,7 +902,9 @@ describe("entity display image resolver", () => {
         [{ id: ingredient.entityId }],
         (row) => ({ id: row.id }),
       );
-      expect(borrowed[0]?.displayImages).toEqual([expectedDisplayImage(item)]);
+      expect(borrowed[0]?.displayImages).toMatchObject([
+        expectedDisplayImage(item),
+      ]);
     });
   });
 
@@ -911,9 +941,13 @@ describe("entity display image resolver", () => {
         (row) => ({ id: row.id }),
       );
 
-      expect(rows[0]?.displayImages).toEqual([
-        expectedDisplayImage(locationImg),
-        expectedDisplayImage(productImg),
+      // Own photos keep the location gallery clean without appending catalog fallbacks.
+      expect(rows[0]?.displayImages).toMatchObject([
+        {
+          ...expectedDisplayImage(locationImg),
+          sourceClass: "own",
+          ruleId: "own",
+        },
       ]);
     });
 
@@ -983,12 +1017,19 @@ describe("entity display image resolver", () => {
         bin.entityId,
         drawer.entityId,
       ]);
-      expect(rows[0]?.displayImages[0]).toEqual(
-        expectedDisplayImage(stockedImg),
-      );
+      expect(rows[0]?.displayImages[0]).toMatchObject({
+        ...expectedDisplayImage(stockedImg),
+        sourceClass: "context",
+        ruleId: "location.inventory.product",
+      });
+      // Identity product (catalog-reference) wins over stocked context without appending context.
       const drawerImages = rows[1]?.displayImages ?? [];
-      expect(drawerImages[0]).toEqual(expectedDisplayImage(identityImg));
-      expect(drawerImages).toContainEqual(expectedDisplayImage(stockedImg));
+      expect(drawerImages).toHaveLength(1);
+      expect(drawerImages[0]).toMatchObject({
+        ...expectedDisplayImage(identityImg),
+        sourceClass: "catalog-reference",
+        ruleId: "location.product",
+      });
     });
   });
 
@@ -1198,7 +1239,13 @@ describe("entity display image resolver", () => {
         (row) => ({ id: row.id }),
       );
 
-      expect(rows[0]?.displayImages).toEqual([expectedDisplayImage(img)]);
+      expect(rows[0]?.displayImages).toMatchObject([
+        {
+          ...expectedDisplayImage(img),
+          sourceClass: "catalog-reference",
+          ruleId: "inventory.product",
+        },
+      ]);
     });
 
     it("an expense shows its product's images", async () => {
@@ -1226,7 +1273,13 @@ describe("entity display image resolver", () => {
         (row) => ({ id: row.id }),
       );
 
-      expect(rows[0]?.displayImages).toEqual([expectedDisplayImage(img)]);
+      expect(rows[0]?.displayImages).toMatchObject([
+        {
+          ...expectedDisplayImage(img),
+          sourceClass: "catalog-reference",
+          ruleId: "expense.product",
+        },
+      ]);
     });
 
     it("a project borrows principal product images from explicit and purchase-default expenses", async () => {
@@ -1306,8 +1359,12 @@ describe("entity display image resolver", () => {
       expect(new Set(rows[0]?.displayImages.map((image) => image.id))).toEqual(
         new Set([photo.shortcode, overridePhoto.shortcode]),
       );
-      expect(rows[1]?.displayImages).toEqual([expectedDisplayImage(photo)]);
+      expect(rows[1]?.displayImages).toMatchObject([
+        expectedDisplayImage(photo),
+      ]);
       expect(rows[2]?.displayImages).toEqual([]);
+      // Non-transitive policy: tasks only borrow their project's OWN photos,
+      // never the project's purchased-product fallbacks.
       const parent = await createRepoEntity(ctx, "task", {
         name: "Synthetic purchased-photo Task",
         projectId: inherited.shortcode,
@@ -1329,7 +1386,7 @@ describe("entity display image resolver", () => {
           ]);
           expect(
             media.displayImages.get(entityRefKey("task", task.entityId)),
-          ).toEqual([expectedDisplayImage(photo)]);
+          ).toEqual([]);
         }
       }
     });
@@ -1381,16 +1438,15 @@ describe("entity display image resolver", () => {
         subjectProductId: newerProduct.id,
         subjectProductMode: "explicit",
       });
+      // Non-transitive policy: neither Project nor sibling Tasks inherit brand logos
+      // from other tasks' subject products.
       const rows = await withDisplayImages(
         ctx.db,
         "project",
         [{ id: project.entityId }],
         (row) => row,
       );
-      expect(rows[0]?.displayImages).toEqual([
-        expectedDisplayImage(oldLogo),
-        expectedDisplayImage(newLogo),
-      ]);
+      expect(rows[0]?.displayImages).toEqual([]);
       const bareTask = await createRepoEntity(ctx, "task", {
         name: "Synthetic task without a subject",
         projectId: project.output.id,
@@ -1398,9 +1454,10 @@ describe("entity display image resolver", () => {
       const images = await resolveEntityDisplayImages(ctx.db, [
         { entityKind: "task", entityId: bareTask.entityId },
       ]);
-      expect(images.get(entityRefKey("task", bareTask.entityId))).toEqual(
-        expectedImageUrl(oldLogo),
-      );
+      expect(
+        images.get(entityRefKey("task", bareTask.entityId)),
+      ).toBeUndefined();
+      // Once the project has its own photo, bareTask borrows it as context cover.
       const direct = await makeImage();
       await insertEntityAttachments(ctx.db, {
         entityId: project.entityId,
@@ -1426,16 +1483,13 @@ describe("entity display image resolver", () => {
       const taskImages = full.displayImages.get(
         entityRefKey("task", bareTask.entityId),
       );
-      expect(taskImages).toEqual([
-        expectedDisplayImage(direct),
-        expectedDisplayImage(oldLogo),
-        expectedDisplayImage(newLogo),
-      ]);
+      expect(taskImages).toMatchObject([expectedDisplayImage(direct)]);
       expect(
         covers.displayCovers.get(entityRefKey("task", bareTask.entityId)),
       ).toEqual({
         image: taskImages?.[0],
-        count: taskImages?.length,
+        count: 1,
+        coverMode: "auto",
       });
     });
 
@@ -1472,7 +1526,13 @@ describe("entity display image resolver", () => {
         [{ id: owner.id }, { id: unrelated.id }],
         (row) => ({ id: row.id }),
       );
-      expect(rows[0]?.displayImages).toEqual([expectedDisplayImage(photo)]);
+      expect(rows[0]?.displayImages).toMatchObject([
+        {
+          ...expectedDisplayImage(photo),
+          sourceClass: "subject-evidence",
+          ruleId: "project.tasks",
+        },
+      ]);
       expect(rows[1]?.displayImages).toEqual([]);
       // Image-presence filters read the same inherited relation.
       const presence = await getDb(ctx.db).execute(
@@ -1564,10 +1624,20 @@ describe("entity display image resolver", () => {
         (row) => ({ id: row.id }),
       );
 
-      expect(rows[0]?.displayImages).toEqual([
-        expectedDisplayImage(newerImg),
-        expectedDisplayImage(olderImg),
-        expectedDisplayImage(productImg),
+      // Subject-evidence journal photos do not append catalog source-product images.
+      expect(rows[0]?.displayImages).toMatchObject([
+        {
+          ...expectedDisplayImage(newerImg),
+          sourceClass: "subject-evidence",
+          ruleId: "planting.entries",
+          observedAt: "2026-02-01",
+        },
+        {
+          ...expectedDisplayImage(olderImg),
+          sourceClass: "subject-evidence",
+          ruleId: "planting.entries",
+          observedAt: "2026-01-01",
+        },
       ]);
       // The browser injects an image column even though Planting declares no
       // image field; its selected request must keep the borrowed cover.
@@ -1592,6 +1662,7 @@ describe("entity display image resolver", () => {
       expect(selected.items[0]).toHaveProperty("displayCover", {
         image: rows[0]?.displayImages[0] ?? null,
         count: rows[0]?.displayImages.length ?? 0,
+        coverMode: "auto",
       });
       expect(
         fieldEnvelopeFor(selected.items[0], "displayImages"),
@@ -1633,8 +1704,12 @@ describe("entity display image resolver", () => {
         (row) => ({ id: row.id }),
       );
 
-      expect(rows[0]?.displayImages).toEqual([
-        expectedDisplayImage(productImg),
+      expect(rows[0]?.displayImages).toMatchObject([
+        {
+          ...expectedDisplayImage(productImg),
+          sourceClass: "catalog-reference",
+          ruleId: "planting.source-product",
+        },
       ]);
     });
   });
@@ -1874,9 +1949,11 @@ describe("entity display image resolver", () => {
       for (const ref of refs) {
         const key = entityRefKey(ref.entityKind, ref.entityId);
         const images = fullMedia.displayImages.get(key) ?? [];
+        const fullCover = fullMedia.displayCovers.get(key);
         expect(coverMedia.displayCovers.get(key)).toEqual({
           image: images[0] ?? null,
-          count: images.length,
+          count: fullCover?.count ?? 0,
+          coverMode: "auto",
         });
       }
       expect(
@@ -1887,7 +1964,7 @@ describe("entity display image resolver", () => {
         coverMedia.displayCovers.get(
           entityRefKey("location", gardenLocation.entityId),
         ),
-      ).toEqual({ image: null, count: 0 });
+      ).toEqual({ image: null, count: 0, coverMode: "auto" });
 
       const result = await resolveEntityDisplayImages(ctx.db, [
         { entityKind: "product", entityId: product.entityId },
@@ -1920,6 +1997,589 @@ describe("entity display image resolver", () => {
       expect(
         result.get(entityRefKey("gardenEntry", gardenEntryRow.id)),
       ).toEqual(expectedImageUrl(gardenImg));
+    });
+  });
+
+  describe("non-transitive policy, domain ordering, scoping, and curation", () => {
+    const plantingEntityId = async (shortcode: string) =>
+      parseEntityId(
+        "planting",
+        (await resolveLiveShortcode(ctx.db, shortcode, "planting"))!,
+      );
+
+    it("prevents sibling leakage across two plantings sharing a bed and orders backdated entries by observedOn", async () => {
+      const bed = await createLocationFixture(
+        ctx.db,
+        makeLocationInput({ name: "Synthetic shared bed", type: "bed" }),
+        ctx.actor,
+      );
+      const bedPhoto = await makeImage();
+      await insertEntityAttachments(ctx.db, {
+        entityId: bed.entityId,
+        imageId: bedPhoto.id,
+        sortOrder: 0,
+      });
+
+      const stockedSeed = await createProductIdentityFixture(
+        ctx.db,
+        makeProductInput({ name: "Synthetic bed sibling product" }),
+        ctx.actor,
+      );
+      const stockedPhoto = await makeImage();
+      await insertEntityAttachments(ctx.db, {
+        entityId: stockedSeed.entityId,
+        imageId: stockedPhoto.id,
+        sortOrder: 0,
+      });
+      await createInventoryFixture(
+        ctx.db,
+        {
+          productId: stockedSeed.id,
+          locationId: bed.id,
+          amount: { value: 1, unit: "each" },
+        },
+        ctx.actor,
+      );
+
+      const cropA = await createPlantFixture(
+        ctx.db,
+        { name: "Synthetic citrus A" },
+        ctx.actor,
+      );
+      const cropB = await createPlantFixture(
+        ctx.db,
+        { name: "Synthetic passionfruit B" },
+        ctx.actor,
+      );
+      const plantingA = await createPlanting(
+        ctx.db,
+        { plantId: cropA.id, locationId: bed.id, status: "growing" },
+        ctx.actor,
+      );
+      const plantingB = await createPlanting(
+        ctx.db,
+        { plantId: cropB.id, locationId: bed.id, status: "growing" },
+        ctx.actor,
+      );
+
+      // Entry 1 has newer observedOn (2026-06-15) created FIRST;
+      // Entry 2 is backdated (2026-05-01) created SECOND.
+      const junePhoto = await makeImage();
+      await createGardenEntry(
+        ctx.db,
+        {
+          locationId: bed.id,
+          plantingIds: [plantingA.id],
+          kind: "harvest",
+          observedOn: "2026-06-15",
+          pendingImageIds: [junePhoto.shortcode],
+        },
+        ctx.actor,
+      );
+      const mayBackdatedPhoto = await makeImage();
+      await createGardenEntry(
+        ctx.db,
+        {
+          locationId: bed.id,
+          plantingIds: [plantingA.id],
+          kind: "note",
+          observedOn: "2026-05-01",
+          pendingImageIds: [mayBackdatedPhoto.shortcode],
+        },
+        ctx.actor,
+      );
+
+      const plantingAId = await plantingEntityId(plantingA.id);
+      const plantingBId = await plantingEntityId(plantingB.id);
+      const media = await resolveEntityDisplayMedia(ctx.db, [
+        { entityKind: "planting", entityId: plantingAId },
+        { entityKind: "planting", entityId: plantingBId },
+      ]);
+
+      const imagesA = media.displayImages.get(
+        entityRefKey("planting", plantingAId),
+      );
+      expect(imagesA?.map((img) => img.id)).toEqual([
+        junePhoto.shortcode,
+        mayBackdatedPhoto.shortcode,
+      ]);
+      expect(
+        media.displayCovers.get(entityRefKey("planting", plantingAId))?.count,
+      ).toBe(2);
+
+      // Planting B shares the bed but has no own entries and must NOT leak bed or planting A photos.
+      expect(
+        media.displayImages.get(entityRefKey("planting", plantingBId)),
+      ).toEqual([]);
+      expect(
+        media.displayCovers.get(entityRefKey("planting", plantingBId)),
+      ).toEqual({ image: null, count: 0, coverMode: "auto" });
+
+      // Plant prefers household plantings.entries photos over catalog products.
+      const cropAId = parseEntityId(
+        "plant",
+        (await resolveLiveShortcode(ctx.db, cropA.id, "plant"))!,
+      );
+      const catalogSeed = await createProductIdentityFixture(
+        ctx.db,
+        makeProductInput({ name: "Synthetic catalog seed" }),
+        ctx.actor,
+      );
+      await setFieldsFixture(ctx.db, "product", catalogSeed.entityId, {
+        plantId: cropAId,
+      });
+      const catalogPhoto = await makeImage();
+      await insertEntityAttachments(ctx.db, {
+        entityId: catalogSeed.entityId,
+        imageId: catalogPhoto.id,
+        sortOrder: 0,
+      });
+      const plantMedia = await resolveEntityDisplayMedia(ctx.db, [
+        { entityKind: "plant", entityId: cropAId },
+      ]);
+      const plantImages = plantMedia.displayImages.get(
+        entityRefKey("plant", cropAId),
+      );
+      expect(plantImages?.map((img) => img.id)).toEqual([
+        junePhoto.shortcode,
+        mayBackdatedPhoto.shortcode,
+      ]);
+      expect(plantImages?.[0]).toMatchObject({
+        sourceClass: "subject-evidence",
+        ruleId: "plant.plantings.entries",
+        viaRef: { entityKind: "planting", entityId: plantingA.id },
+      });
+    });
+
+    it("scopes multi-plant garden entry photos with ImageSubject tagging", async () => {
+      const bed = await createLocationFixture(
+        ctx.db,
+        makeLocationInput({ name: "Synthetic multi-plant bed", type: "bed" }),
+        ctx.actor,
+      );
+      const crop1 = await createPlantFixture(
+        ctx.db,
+        { name: "Synthetic tomato" },
+        ctx.actor,
+      );
+      const crop2 = await createPlantFixture(
+        ctx.db,
+        { name: "Synthetic basil" },
+        ctx.actor,
+      );
+      const planting1 = await createPlanting(
+        ctx.db,
+        { plantId: crop1.id, locationId: bed.id, status: "growing" },
+        ctx.actor,
+      );
+      const planting2 = await createPlanting(
+        ctx.db,
+        { plantId: crop2.id, locationId: bed.id, status: "growing" },
+        ctx.actor,
+      );
+
+      const sharedPhoto = await makeImage();
+      const tomatoOnlyPhoto = await makeImage();
+      await createGardenEntry(
+        ctx.db,
+        {
+          locationId: bed.id,
+          plantingIds: [planting1.id, planting2.id],
+          kind: "note",
+          observedOn: "2026-07-04",
+          pendingImageIds: [sharedPhoto.shortcode, tomatoOnlyPhoto.shortcode],
+        },
+        ctx.actor,
+      );
+
+      // Tag tomatoOnlyPhoto specifically to planting1; leave sharedPhoto untagged.
+      await setImageSubjectAssociations(ctx.db, {
+        imageId: tomatoOnlyPhoto.shortcode,
+        subjects: [{ entityKind: "planting", entityId: planting1.id }],
+      });
+
+      const p1Id = await plantingEntityId(planting1.id);
+      const p2Id = await plantingEntityId(planting2.id);
+      const media = await resolveEntityDisplayMedia(ctx.db, [
+        { entityKind: "planting", entityId: p1Id },
+        { entityKind: "planting", entityId: p2Id },
+      ]);
+
+      // Planting 1 sees both, with its tagged photo boosted ahead of the untagged photo.
+      expect(
+        media.displayImages
+          .get(entityRefKey("planting", p1Id))
+          ?.map((img) => img.id),
+      ).toEqual([tomatoOnlyPhoto.shortcode, sharedPhoto.shortcode]);
+      // Planting 2 sees only the untagged shared photo.
+      expect(
+        media.displayImages
+          .get(entityRefKey("planting", p2Id))
+          ?.map((img) => img.id),
+      ).toEqual([sharedPhoto.shortcode]);
+    });
+
+    it("prevents sibling leakage between two inventory items in one bin and two expenses on one purchase", async () => {
+      const bin = await createLocationFixture(
+        ctx.db,
+        makeLocationInput({ name: "Synthetic shared bin" }),
+        ctx.actor,
+      );
+      const prodWithPhoto = await createProductIdentityFixture(
+        ctx.db,
+        makeProductInput({ name: "Synthetic photographed item" }),
+        ctx.actor,
+      );
+      const prodBare = await createProductIdentityFixture(
+        ctx.db,
+        makeProductInput({ name: "Synthetic unphotographed item" }),
+        ctx.actor,
+      );
+      const itemPhoto = await makeImage();
+      await insertEntityAttachments(ctx.db, {
+        entityId: prodWithPhoto.entityId,
+        imageId: itemPhoto.id,
+        sortOrder: 0,
+      });
+
+      const invWithPhoto = await createInventoryFixture(
+        ctx.db,
+        {
+          productId: prodWithPhoto.id,
+          locationId: bin.id,
+          amount: { value: 1, unit: "each" },
+        },
+        ctx.actor,
+      );
+      const invBare = await createInventoryFixture(
+        ctx.db,
+        {
+          productId: prodBare.id,
+          locationId: bin.id,
+          amount: { value: 1, unit: "each" },
+        },
+        ctx.actor,
+      );
+
+      const invMedia = await resolveEntityDisplayMedia(ctx.db, [
+        { entityKind: "inventory", entityId: invWithPhoto.entityId },
+        { entityKind: "inventory", entityId: invBare.entityId },
+      ]);
+      expect(
+        invMedia.displayImages
+          .get(entityRefKey("inventory", invWithPhoto.entityId))
+          ?.map((img) => img.id),
+      ).toEqual([itemPhoto.shortcode]);
+      expect(
+        invMedia.displayImages.get(entityRefKey("inventory", invBare.entityId)),
+      ).toEqual([]);
+
+      // Two expenses on one purchase: bare expense does NOT inherit sibling expense's product photo.
+      const seller = await createRepoEntity(ctx, "vendor", {
+        name: "Synthetic multi-line store",
+      });
+      const purchase = await createRepoEntity(ctx, "purchase", {
+        vendorId: seller.output.id,
+        date: "2026-08-10",
+      });
+      const expWithPhoto = await createExpense(
+        ctx.db,
+        makeExpenseInput({
+          purchaseId: purchase.output.id,
+          productId: prodWithPhoto.id,
+        }),
+        ctx.actor,
+      );
+      const expBare = await createExpense(
+        ctx.db,
+        makeExpenseInput({
+          purchaseId: purchase.output.id,
+          productId: prodBare.id,
+        }),
+        ctx.actor,
+      );
+      const expMedia = await resolveEntityDisplayMedia(ctx.db, [
+        { entityKind: "expense", entityId: expWithPhoto.entityId },
+        { entityKind: "expense", entityId: expBare.entityId },
+      ]);
+      expect(
+        expMedia.displayImages
+          .get(entityRefKey("expense", expWithPhoto.entityId))
+          ?.map((img) => img.id),
+      ).toEqual([itemPhoto.shortcode]);
+      expect(
+        expMedia.displayImages.get(entityRefKey("expense", expBare.entityId)),
+      ).toEqual([]);
+    });
+
+    it("guards split shipments and scopes parcel display images with ShipmentItem", async () => {
+      const seller = await createRepoEntity(ctx, "vendor", {
+        name: "Synthetic parcel seller",
+      });
+      const purchase = await createRepoEntity(ctx, "purchase", {
+        vendorId: seller.output.id,
+        date: "2026-08-12",
+      });
+      const prod1 = await createProductIdentityFixture(
+        ctx.db,
+        makeProductInput({ name: "Synthetic box 1 item" }),
+        ctx.actor,
+      );
+      const prod2 = await createProductIdentityFixture(
+        ctx.db,
+        makeProductInput({ name: "Synthetic box 2 item" }),
+        ctx.actor,
+      );
+      const img1 = await makeImage();
+      const img2 = await makeImage();
+      await insertEntityAttachments(ctx.db, [
+        { entityId: prod1.entityId, imageId: img1.id, sortOrder: 0 },
+        { entityId: prod2.entityId, imageId: img2.id, sortOrder: 0 },
+      ]);
+      await createExpense(
+        ctx.db,
+        makeExpenseInput({
+          purchaseId: purchase.output.id,
+          productId: prod1.id,
+        }),
+        ctx.actor,
+      );
+      await createExpense(
+        ctx.db,
+        makeExpenseInput({
+          purchaseId: purchase.output.id,
+          productId: prod2.id,
+        }),
+        ctx.actor,
+      );
+
+      const box1 = await insertWithShortcode(ctx.db, "shipment", {
+        name: "Synthetic parcel box 1",
+        purchaseId: purchase.entityId,
+      });
+      // Single shipment falls back to purchase.products.
+      const singleMedia = await resolveEntityDisplayMedia(ctx.db, [
+        { entityKind: "shipment", entityId: box1.id },
+      ]);
+      expect(
+        new Set(
+          singleMedia.displayImages
+            .get(entityRefKey("shipment", box1.id))
+            ?.map((img) => img.id),
+        ),
+      ).toEqual(new Set([img1.shortcode, img2.shortcode]));
+
+      // Add a second shipment on the same purchase: split-shipment guard blocks purchase.products.
+      const box2 = await insertWithShortcode(ctx.db, "shipment", {
+        name: "Synthetic parcel box 2",
+        purchaseId: purchase.entityId,
+      });
+      const splitUnscoped = await resolveEntityDisplayMedia(ctx.db, [
+        { entityKind: "shipment", entityId: box1.id },
+        { entityKind: "shipment", entityId: box2.id },
+      ]);
+      expect(
+        splitUnscoped.displayImages.get(entityRefKey("shipment", box1.id)),
+      ).toEqual([]);
+      expect(
+        splitUnscoped.displayImages.get(entityRefKey("shipment", box2.id)),
+      ).toEqual([]);
+
+      // Scope box1 to prod1 and box2 to prod2 via setShipmentItemMemberships.
+      await setShipmentItemMemberships(ctx.db, {
+        shipmentId: box1.shortcode,
+        items: [{ productId: prod1.id, quantity: 1 }],
+      });
+      await setShipmentItemMemberships(ctx.db, {
+        shipmentId: box2.shortcode,
+        items: [{ productId: prod2.id, quantity: 1 }],
+      });
+      const splitScoped = await resolveEntityDisplayMedia(ctx.db, [
+        { entityKind: "shipment", entityId: box1.id },
+        { entityKind: "shipment", entityId: box2.id },
+      ]);
+      expect(
+        splitScoped.displayImages
+          .get(entityRefKey("shipment", box1.id))
+          ?.map((img) => img.id),
+      ).toEqual([img1.shortcode]);
+      expect(
+        splitScoped.displayImages
+          .get(entityRefKey("shipment", box2.id))
+          ?.map((img) => img.id),
+      ).toEqual([img2.shortcode]);
+    });
+
+    it("labels inferred merchant logos with vendor provenance instead of Own in explainImageChain", async () => {
+      const merchant = `Synthetic inferred explain ${crypto.randomUUID()}`;
+      const { record } = await createFinancialEvidenceFixture(ctx.db, {
+        merchant,
+      });
+      const seller = await createRepoEntity(ctx, "vendor", {
+        name: "Synthetic Explained Merchant",
+      });
+      const logo = await makeImage();
+      await insertEntityAttachments(ctx.db, {
+        entityId: seller.entityId,
+        imageId: logo.id,
+        role: "logo",
+      });
+      const purchase = await createRepoEntity(ctx, "purchase", {
+        vendorId: seller.output.id,
+        date: "2026-08-15",
+      });
+      const account = await createRepoEntity(ctx, "financialAccount", {
+        name: "Synthetic explain account",
+      });
+      await createRepoEntity(ctx, "financialTransaction", {
+        accountId: account.output.id,
+        kind: "purchase",
+        status: "posted",
+        amount: 10,
+        postedDate: "2026-08-15",
+        merchant,
+        allocations: [{ purchaseId: purchase.output.id, amount: 10 }],
+      });
+
+      const explained = await explainImageChain(
+        entityKernelContextSchema.parse(
+          createTestRequestContext(ctx.db, {
+            auth: { userId: ctx.actor.userId },
+          }),
+        ),
+        {
+          entityKind: "sourceTransactionRecord",
+          entityId: record.shortcode,
+        },
+      );
+      expect(explained.levels).toHaveLength(1);
+      expect(explained.levels[0]).toMatchObject({
+        sourceClass: "brand-mark",
+        ruleId: "sourceTransactionRecord.inferred-merchant",
+        source: { entityKind: "vendor", entityId: seller.output.id },
+        label: "Inferred merchant logo · Synthetic Explained Merchant",
+      });
+      expect(explained.levels[0]?.label).not.toBe("Own");
+    });
+
+    it("supports root-local cover pin, explicit none cover, deleted-pin fallback, and root-local hide", async () => {
+      const crop = await createPlantFixture(
+        ctx.db,
+        { name: "Synthetic curated crop" },
+        ctx.actor,
+      );
+      const bed = await createLocationFixture(
+        ctx.db,
+        makeLocationInput({ name: "Synthetic curated bed", type: "bed" }),
+        ctx.actor,
+      );
+      const planted = await createPlanting(
+        ctx.db,
+        { plantId: crop.id, locationId: bed.id, status: "growing" },
+        ctx.actor,
+      );
+      const olderImg = await makeImage();
+      await createGardenEntry(
+        ctx.db,
+        {
+          locationId: bed.id,
+          plantingIds: [planted.id],
+          kind: "note",
+          observedOn: "2026-03-01",
+          pendingImageIds: [olderImg.shortcode],
+        },
+        ctx.actor,
+      );
+      const newerImg = await makeImage();
+      const newerEntry = await createGardenEntry(
+        ctx.db,
+        {
+          locationId: bed.id,
+          plantingIds: [planted.id],
+          kind: "harvest",
+          observedOn: "2026-04-01",
+          pendingImageIds: [newerImg.shortcode],
+        },
+        ctx.actor,
+      );
+
+      const plantingId = await plantingEntityId(planted.id);
+      const ref = { entityKind: "planting" as const, entityId: plantingId };
+      const key = entityRefKey("planting", plantingId);
+
+      // Pin olderImg as cover on the planting.
+      await setEntityCoverPreference(ctx.db, {
+        entity: { entityKind: "planting", entityId: planted.id },
+        mode: "pinned",
+        imageId: olderImg.shortcode,
+      });
+      const pinned = await resolveEntityDisplayMedia(ctx.db, [ref]);
+      expect(pinned.displayCovers.get(key)).toMatchObject({
+        coverMode: "pinned",
+        count: 2,
+        image: { id: olderImg.shortcode, pinned: true },
+      });
+
+      // Explicit coverMode "none" hides cover while keeping gallery intact.
+      await setEntityCoverPreference(ctx.db, {
+        entity: { entityKind: "planting", entityId: planted.id },
+        mode: "none",
+      });
+      const noneCover = await resolveEntityDisplayMedia(ctx.db, [ref]);
+      expect(noneCover.displayCovers.get(key)).toEqual({
+        coverMode: "none",
+        count: 2,
+        image: null,
+      });
+      expect(noneCover.displayImages.get(key)?.map((img) => img.id)).toEqual([
+        newerImg.shortcode,
+        olderImg.shortcode,
+      ]);
+
+      // Reset to auto and hide newerImg locally on the planting without detaching from the entry.
+      await setEntityCoverPreference(ctx.db, {
+        entity: { entityKind: "planting", entityId: planted.id },
+        mode: "auto",
+      });
+      await setEntityImageHidden(ctx.db, {
+        entity: { entityKind: "planting", entityId: planted.id },
+        imageId: newerImg.shortcode,
+        hidden: true,
+      });
+      const afterHide = await resolveEntityDisplayMedia(ctx.db, [ref]);
+      expect(afterHide.displayImages.get(key)?.map((img) => img.id)).toEqual([
+        olderImg.shortcode,
+      ]);
+      expect(afterHide.displayCovers.get(key)?.count).toBe(1);
+
+      // The hidden photo is still attached to its owning GardenEntry!
+      const newerEntryId = (await resolveLiveShortcode(
+        ctx.db,
+        newerEntry.id,
+        "gardenEntry",
+      ))!;
+      const entryMedia = await resolveEntityDisplayMedia(ctx.db, [
+        { entityKind: "gardenEntry", entityId: newerEntryId },
+      ]);
+      expect(
+        entryMedia.displayImages
+          .get(entityRefKey("gardenEntry", newerEntryId))
+          ?.map((img) => img.id),
+      ).toEqual([newerImg.shortcode]);
+
+      // Re-pin olderImg, then soft-delete olderImg: resolver falls back cleanly to auto-empty (since newerImg is hidden).
+      await setEntityCoverPreference(ctx.db, {
+        entity: { entityKind: "planting", entityId: planted.id },
+        mode: "pinned",
+        imageId: olderImg.shortcode,
+      });
+      await getDb(ctx.db)
+        .update(image)
+        .set({ deletedAt: new Date() })
+        .where(eq(image.id, olderImg.id));
+      const afterDeletePin = await resolveEntityDisplayMedia(ctx.db, [ref]);
+      expect(afterDeletePin.displayCovers.get(key)?.image).toBeNull();
+      expect(afterDeletePin.displayImages.get(key)).toEqual([]);
     });
   });
 });

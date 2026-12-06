@@ -847,6 +847,12 @@ export const { definition, readSchemas } = defineEntityModel({
     ],
     images: {
       storage: false,
+      displaySources: [
+        {
+          relationPath: ["provider-vendor"],
+          sourceClass: "brand-mark",
+        },
+      ],
     },
     delete: { mode: "soft", bulk: true },
     merge: false,

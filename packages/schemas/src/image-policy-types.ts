@@ -50,11 +50,17 @@ export type ImageIngressRoute = {
   readonly disabledReason: string | null;
 };
 
+import type { BorrowedImageDisplaySourceClass } from "./image-summary";
+
 export type ImageDisplayBinding = {
+  readonly ruleId: string;
   readonly relationPath: readonly string[];
   readonly targetEntity: Entity;
   readonly priority: number;
+  readonly sourceClass: BorrowedImageDisplaySourceClass;
   readonly ordering: "declared" | "newest" | "oldest";
+  readonly orderByField: string | null;
+  readonly galleryEligible: boolean;
   readonly identityEvidence: false;
 };
 
@@ -68,6 +74,7 @@ type ImageVisualEvidenceBinding = {
 type ImageRoutingPolicy = {
   readonly candidateFields: readonly string[];
   readonly temporalFields: readonly string[];
+  readonly captureDayFilter: string | null;
   readonly lifecycleFilters: readonly (
     | { readonly field: string; readonly equals: string | boolean }
     | { readonly field: string; readonly oneOf: readonly (string | boolean)[] }

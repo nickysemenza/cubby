@@ -1612,16 +1612,20 @@ export const { definition, readSchemas } = defineEntityModel(
       suggestions: ["transfer_pair"],
       images: {
         storage: false,
-        displaySourceOverrides: [
+        displaySources: [
           {
             relationPath: ["purchase"],
+            sourceClass: "context",
             ordering: "newest",
+            orderByField: "date",
           },
           {
             relationPath: ["products"],
+            sourceClass: "catalog-reference",
           },
           {
             relationPath: ["vendor"],
+            sourceClass: "brand-mark",
           },
         ],
         ingress: [

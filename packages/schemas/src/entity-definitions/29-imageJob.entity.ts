@@ -659,7 +659,16 @@ export const { definition, readSchemas } = defineEntityModel({
   search: false,
   capabilities: {
     auditable: false,
-    images: { storage: false },
+    images: {
+      storage: false,
+      displaySources: [
+        {
+          relationPath: ["image"],
+          sourceClass: "subject-evidence",
+          galleryEligible: true,
+        },
+      ],
+    },
     softDelete: false,
     delete: null,
     merge: false,

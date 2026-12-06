@@ -51,11 +51,14 @@ import { systemPrincipal } from "~/server/http/authenticate";
 import { captureBackgroundQueue } from "~/server/testing/background-queue";
 import { publishQualityFixtures } from "~/server/testing/quality.fixtures";
 import {
+  createProductIdentityFixture,
   makeCookbookExtraction,
+  makeProductInput,
   insertEntityAttachments,
 } from "~/server/testing/repo.fixtures";
 
 import {
+  associateImagesWithProduct,
   createOrReuseAttachedImage,
   reapUnreferencedImages,
   attachExistingImageToEntity,
@@ -469,7 +472,27 @@ describe("image repository", () => {
       .where(
         eq(imageProcessingJob.imageId, parseEntityId("image", pending.id)),
       );
+    // Unattached uploads skip automatic subject_lift until attached to a catalog item.
     expect(jobs.map(({ kind }) => kind).sort()).toEqual([
+      "describe_image",
+      "identify_image",
+    ]);
+    // Once attached to a Product as an item photo, automatic subject_lift is scheduled.
+    const product = await createProductIdentityFixture(
+      ctx.db,
+      makeProductInput({ name: "Synthetic attached catalog item" }),
+      ctx.actor,
+    );
+    await associateImagesWithProduct(ctx.db, product.entityId, [
+      pending.shortcode,
+    ]);
+    const jobsAfterAttach = await getDb(ctx.db)
+      .select({ kind: imageProcessingJob.kind })
+      .from(imageProcessingJob)
+      .where(
+        eq(imageProcessingJob.imageId, parseEntityId("image", pending.id)),
+      );
+    expect(jobsAfterAttach.map(({ kind }) => kind).sort()).toEqual([
       "describe_image",
       "identify_image",
       "subject_lift",

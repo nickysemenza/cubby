@@ -866,9 +866,10 @@ Rules:
   capabilities: {
     images: {
       storage: false,
-      displaySourceOverrides: [
+      displaySources: [
         {
           relationPath: ["products"],
+          sourceClass: "catalog-reference",
         },
       ],
     },

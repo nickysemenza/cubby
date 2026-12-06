@@ -1,3 +1,4 @@
+import type { Entity } from "@cubby/schemas/entity-core";
 import type { EntityId } from "@cubby/schemas/identifiers";
 import type {
   DeviceId,
@@ -9,6 +10,7 @@ import {
   imageDerivativeStatus,
   type ImageDerivativePurpose,
   type ImageDerivativeStatus,
+  type SubjectLiftMaskMetrics,
 } from "@cubby/schemas/image-processing";
 import {
   imageSightingMatchKind,
@@ -33,6 +35,7 @@ import {
 } from "drizzle-orm/pg-core";
 import { z } from "zod";
 
+import { entityIdentity } from "../entity-identity-schema";
 import {
   device,
   image,
@@ -40,6 +43,9 @@ import {
   ledgerParty,
 } from "../generated/entity-table-definitions.gen";
 import { sqlEnumConstant, sqlEnumList } from "../sql-enum";
+
+const entityImageCoverMode = z.enum(["auto", "pinned", "none"]);
+export type EntityImageCoverMode = z.infer<typeof entityImageCoverMode>;
 
 const imageProcessingSubmissionJobDisposition = z.enum([
   "new",
@@ -154,6 +160,7 @@ export const imageDerivative = pgTable(
     width: integer("width"),
     height: integer("height"),
     failureReason: text("failureReason"),
+    maskMetrics: jsonb("maskMetrics").$type<SubjectLiftMaskMetrics>(),
     createdAt: timestamp("createdAt", { mode: "date" }).notNull().defaultNow(),
     updatedAt: timestamp("updatedAt", { mode: "date" })
       .notNull()
@@ -320,6 +327,114 @@ export const imageProcessingSubmissionJob = pgTable(
     check(
       "ImageProcessingSubmissionJob_baseline_check",
       sql`${table.baselineAttempts} >= 0`,
+    ),
+  ],
+);
+
+/** Root-local cover curation preference: automatic, pinned to an eligible image, or explicit empty cover. */
+export const entityImagePreference = pgTable(
+  "EntityImagePreference",
+  {
+    id: uuid("id")
+      .primaryKey()
+      .default(sql`gen_random_uuid()`),
+    entityId: uuid("entityId").notNull(),
+    entityKind: text("entityKind").$type<Entity>().notNull(),
+    coverMode: text("coverMode", { enum: ["auto", "pinned", "none"] as const })
+      .notNull()
+      .default("auto")
+      .$type<EntityImageCoverMode>(),
+    coverImageId: uuid("coverImageId").$type<ImageId>(),
+    createdAt: timestamp("createdAt", { mode: "date" }).notNull().defaultNow(),
+    updatedAt: timestamp("updatedAt", { mode: "date" })
+      .notNull()
+      .defaultNow()
+      .$onUpdate(() => new Date()),
+  },
+  (table): PgTableExtraConfigValue[] => [
+    foreignKey({
+      name: "EntityImagePreference_entity_fk",
+      columns: [table.entityId, table.entityKind],
+      foreignColumns: [entityIdentity.id, entityIdentity.kind],
+    }).onDelete("cascade"),
+    foreignKey({
+      name: "EntityImagePreference_coverImageId_Image_id_fk",
+      columns: [table.coverImageId],
+      foreignColumns: [image.id],
+    }).onDelete("cascade"),
+    uniqueIndex("EntityImagePreference_entity_key").on(table.entityId),
+    check(
+      "EntityImagePreference_coverMode_check",
+      sql`${table.coverMode} IN (${sqlEnumList(entityImageCoverMode)})`,
+    ),
+    check(
+      "EntityImagePreference_pinned_image_check",
+      sql`(${table.coverMode} = ${sqlEnumConstant(entityImageCoverMode, "pinned")} AND ${table.coverImageId} IS NOT NULL) OR (${table.coverMode} <> ${sqlEnumConstant(entityImageCoverMode, "pinned")} AND ${table.coverImageId} IS NULL)`,
+    ),
+  ],
+);
+
+/** Root-local display exclusion that never detaches the file from its owner. */
+export const entityHiddenImage = pgTable(
+  "EntityHiddenImage",
+  {
+    id: uuid("id")
+      .primaryKey()
+      .default(sql`gen_random_uuid()`),
+    entityId: uuid("entityId").notNull(),
+    entityKind: text("entityKind").$type<Entity>().notNull(),
+    imageId: uuid("imageId").notNull().$type<ImageId>(),
+    createdAt: timestamp("createdAt", { mode: "date" }).notNull().defaultNow(),
+  },
+  (table): PgTableExtraConfigValue[] => [
+    foreignKey({
+      name: "EntityHiddenImage_entity_fk",
+      columns: [table.entityId, table.entityKind],
+      foreignColumns: [entityIdentity.id, entityIdentity.kind],
+    }).onDelete("cascade"),
+    foreignKey({
+      name: "EntityHiddenImage_imageId_Image_id_fk",
+      columns: [table.imageId],
+      foreignColumns: [image.id],
+    }).onDelete("cascade"),
+    uniqueIndex("EntityHiddenImage_entity_image_key").on(
+      table.entityId,
+      table.imageId,
+    ),
+    index("EntityHiddenImage_image_idx").on(table.imageId),
+  ],
+);
+
+/** Per-image subject association for multi-subject events (e.g. one Planting in a multi-plant GardenEntry, or one Recipe in a multi-dish Meal). */
+export const imageSubject = pgTable(
+  "ImageSubject",
+  {
+    id: uuid("id")
+      .primaryKey()
+      .default(sql`gen_random_uuid()`),
+    imageId: uuid("imageId").notNull().$type<ImageId>(),
+    subjectEntityId: uuid("subjectEntityId").notNull(),
+    subjectEntityKind: text("subjectEntityKind").$type<Entity>().notNull(),
+    createdAt: timestamp("createdAt", { mode: "date" }).notNull().defaultNow(),
+  },
+  (table): PgTableExtraConfigValue[] => [
+    foreignKey({
+      name: "ImageSubject_imageId_Image_id_fk",
+      columns: [table.imageId],
+      foreignColumns: [image.id],
+    }).onDelete("cascade"),
+    foreignKey({
+      name: "ImageSubject_subject_fk",
+      columns: [table.subjectEntityId, table.subjectEntityKind],
+      foreignColumns: [entityIdentity.id, entityIdentity.kind],
+    }).onDelete("cascade"),
+    uniqueIndex("ImageSubject_image_subject_key").on(
+      table.imageId,
+      table.subjectEntityId,
+    ),
+    index("ImageSubject_subject_idx").on(
+      table.subjectEntityId,
+      table.subjectEntityKind,
     ),
   ],
 );

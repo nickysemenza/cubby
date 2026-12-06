@@ -4,11 +4,12 @@ import { shipmentRawOut as rawShipmentOut } from "@cubby/schemas/entity-contract
 import { entityFieldModels } from "@cubby/schemas/entity-fields";
 import {
   parseEntityId,
+  parseShortcodeFor,
   type PurchaseId,
   type ShipmentId,
   type ShortcodeFor,
 } from "@cubby/schemas/identifiers";
-import { inArray } from "drizzle-orm";
+import { and, asc, eq, inArray } from "drizzle-orm";
 
 import {
   shipmentRepositoryReadSchema,
@@ -17,8 +18,9 @@ import {
 import type { Database, DrizzleTransaction } from "~/server/db";
 import { DECLARED_EDGE_DELETE_POLICIES } from "~/server/db/generated/declared-edges.gen";
 import { unwrapDb, withTransactionDatabase } from "~/server/db/helpers/core";
+import { notDeleted } from "~/server/db/helpers/predicates";
 import { buildPartialUpdateValues } from "~/server/db/helpers/transform";
-import { shipment } from "~/server/db/schema";
+import { product, shipment, shipmentItem } from "~/server/db/schema";
 import {
   loadProductsByPurchaseIds,
   type ProductPill,
@@ -45,19 +47,45 @@ const loadShipmentProducts = async (
   const out = new Map<ShipmentId, ProductPill[]>();
   if (shipmentIds.length === 0) return out;
 
-  const rows = await unwrapDb(db)
-    .select({ id: shipment.id, purchaseId: shipment.purchaseId })
-    .from(shipment)
-    .where(inArray(shipment.id, shipmentIds));
+  const q = unwrapDb(db);
+  const [rows, parcelRows] = await Promise.all([
+    q
+      .select({ id: shipment.id, purchaseId: shipment.purchaseId })
+      .from(shipment)
+      .where(inArray(shipment.id, shipmentIds)),
+    q
+      .select({
+        shipmentId: shipmentItem.shipmentId,
+        shortcode: product.shortcode,
+        name: product.name,
+      })
+      .from(shipmentItem)
+      .innerJoin(product, eq(product.id, shipmentItem.productId))
+      .where(
+        and(inArray(shipmentItem.shipmentId, shipmentIds), notDeleted(product)),
+      )
+      .orderBy(asc(shipmentItem.createdAt), asc(shipmentItem.id)),
+  ]);
 
-  const purchaseIds = rows.flatMap((row): PurchaseId[] =>
-    row.purchaseId ? [row.purchaseId] : [],
+  const byParcel = new Map<ShipmentId, ProductPill[]>();
+  for (const row of parcelRows) {
+    const list = byParcel.get(row.shipmentId) ?? [];
+    list.push({
+      id: parseShortcodeFor("product", row.shortcode),
+      name: row.name,
+    });
+    byParcel.set(row.shipmentId, list);
+  }
+
+  const fallbackPurchaseIds = rows.flatMap((row): PurchaseId[] =>
+    row.purchaseId && !byParcel.has(row.id) ? [row.purchaseId] : [],
   );
-  const byPurchase = await loadProductsByPurchaseIds(db, purchaseIds);
+  const byPurchase = await loadProductsByPurchaseIds(db, fallbackPurchaseIds);
   for (const row of rows) {
+    const parcel = byParcel.get(row.id);
     out.set(
       row.id,
-      row.purchaseId ? (byPurchase.get(row.purchaseId) ?? []) : [],
+      parcel ?? (row.purchaseId ? (byPurchase.get(row.purchaseId) ?? []) : []),
     );
   }
   return out;

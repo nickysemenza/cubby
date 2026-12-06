@@ -30,16 +30,19 @@ public struct CompanionImageArtifact: Sendable, Hashable {
     public let width: Int
     public let height: Int
     public let diagnostics: CompanionImageDiagnostics
+    public let maskMetrics: SubjectLiftMaskQuality?
 
     public init(
         sha256: String, contentType: String, width: Int, height: Int,
-        diagnostics: CompanionImageDiagnostics = .init()
+        diagnostics: CompanionImageDiagnostics = .init(),
+        maskMetrics: SubjectLiftMaskQuality? = nil
     ) {
         self.sha256 = sha256
         self.contentType = contentType
         self.width = width
         self.height = height
         self.diagnostics = diagnostics
+        self.maskMetrics = maskMetrics
     }
 }
 
@@ -76,6 +79,7 @@ public enum CompanionCutoutResult: Sendable, Hashable {
     case noSubject
     case unsupportedFormat
     case alreadyTransparent
+    case notSuitable(SubjectLiftMaskQuality)
 }
 
 /// Downloads immutable original bytes, verifies the server-provided digest, and uploads only the
@@ -155,6 +159,9 @@ public struct CompanionImageProcessor: Sendable {
         let lifted = try await SubjectLift.lift(
             image, background: .transparent, cropToSubject: true)
         guard lifted.foundSubject else { return .noSubject }
+        if let metrics = lifted.maskMetrics, metrics.rejectionReason != nil {
+            return .notSuitable(metrics)
+        }
         // A padded original whose subject fills its opaque rectangle lifts to that same opaque
         // rectangle, which the server rejects as a derivative; the transparent original stands.
         guard Self.alphaCoverage(lifted.image)?.hasTransparency ?? false else {
@@ -181,7 +188,8 @@ public struct CompanionImageProcessor: Sendable {
                     processingMilliseconds: processingMilliseconds,
                     uploadMilliseconds: uploadMilliseconds,
                     width: cutout.width, height: cutout.height,
-                    orientation: orientation)))
+                    orientation: orientation),
+                maskMetrics: lifted.maskMetrics))
     }
 
     /// Share of non-opaque pixels inside the visible bounds above which an original reads as a

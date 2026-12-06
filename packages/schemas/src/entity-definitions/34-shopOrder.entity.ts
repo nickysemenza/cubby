@@ -346,10 +346,13 @@ export const { definition, readSchemas } = defineEntityModel({
   capabilities: {
     images: {
       storage: false,
-      displaySourceOverrides: [
-        { relationPath: ["purchase"] },
-        { relationPath: ["purchase", "products"] },
-        { relationPath: ["vendor"] },
+      displaySources: [
+        { relationPath: ["purchase"], sourceClass: "context" },
+        {
+          relationPath: ["purchase", "products"],
+          sourceClass: "catalog-reference",
+        },
+        { relationPath: ["vendor"], sourceClass: "brand-mark" },
       ],
     },
     delete: null,

@@ -1695,6 +1695,7 @@ async function adoptNegativeSubjectLiftCompletion(
       .set({
         status: "skipped",
         failureReason: outcome.reason,
+        maskMetrics: outcome.maskMetrics ?? null,
       })
       .where(
         and(
@@ -1738,6 +1739,7 @@ async function adoptSuccessfulCompletion(
         width: verified.width,
         height: verified.height,
         failureReason: null,
+        maskMetrics: outcome.maskMetrics ?? null,
       })
       .where(
         and(

@@ -985,6 +985,17 @@ export const { definition, readSchemas } = defineEntityModel(
     capabilities: {
       images: {
         storage: false,
+        displaySources: [
+          {
+            relationPath: ["product"],
+            sourceClass: "catalog-reference",
+            galleryEligible: true,
+          },
+          {
+            relationPath: ["product", "brand"],
+            sourceClass: "brand-mark",
+          },
+        ],
         ingress: [
           {
             kind: "existingRelated",

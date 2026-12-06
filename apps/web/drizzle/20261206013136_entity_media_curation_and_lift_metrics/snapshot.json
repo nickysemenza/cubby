@@ -1,0 +1,1338 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "2429cf6e-9b07-4a87-8790-c6a8c5e162d7",
+  "prevIds": [
+    "ce86c951-5efe-4fe9-bb54-8e128b36c13e"
+  ],
+  "footprints": [
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "EntityHiddenImage"
+      ],
+      "writes": [
+        "s|tbl|public.EntityHiddenImage",
+        "n|tbl|public.EntityHiddenImage",
+        "e|tbl|public.EntityHiddenImage",
+        "n|rel|public.EntityHiddenImage",
+        "n|type|public.EntityHiddenImage",
+        "n|rel|public.EntityHiddenImage_pkey"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "EntityImagePreference"
+      ],
+      "writes": [
+        "s|tbl|public.EntityImagePreference",
+        "n|tbl|public.EntityImagePreference",
+        "e|tbl|public.EntityImagePreference",
+        "n|rel|public.EntityImagePreference",
+        "n|type|public.EntityImagePreference",
+        "n|rel|public.EntityImagePreference_pkey"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "ImageSubject"
+      ],
+      "writes": [
+        "s|tbl|public.ImageSubject",
+        "n|tbl|public.ImageSubject",
+        "e|tbl|public.ImageSubject",
+        "n|rel|public.ImageSubject",
+        "n|type|public.ImageSubject",
+        "n|rel|public.ImageSubject_pkey"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "ShipmentItem"
+      ],
+      "writes": [
+        "s|tbl|public.ShipmentItem",
+        "n|tbl|public.ShipmentItem",
+        "e|tbl|public.ShipmentItem",
+        "n|rel|public.ShipmentItem",
+        "n|type|public.ShipmentItem",
+        "n|rel|public.ShipmentItem_pkey"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "ImageDerivative",
+        "maskMetrics"
+      ],
+      "writes": [
+        "s|col|public.ImageDerivative.maskMetrics",
+        "n|col|public.ImageDerivative.maskMetrics",
+        "e|col|public.ImageDerivative.maskMetrics"
+      ],
+      "reads": [
+        "n|tbl|public.ImageDerivative",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "EntityHiddenImage",
+        "EntityHiddenImage_entity_image_key"
+      ],
+      "writes": [
+        "s|idx|public.EntityHiddenImage_entity_image_key",
+        "n|idx|public.EntityHiddenImage_entity_image_key",
+        "e|idx|public.EntityHiddenImage_entity_image_key",
+        "n|rel|public.EntityHiddenImage_entity_image_key"
+      ],
+      "reads": [
+        "n|tbl|public.EntityHiddenImage",
+        "n|sch|public",
+        "n|col|public.EntityHiddenImage.entityId",
+        "n|col|public.EntityHiddenImage.imageId"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "EntityHiddenImage",
+        "EntityHiddenImage_image_idx"
+      ],
+      "writes": [
+        "s|idx|public.EntityHiddenImage_image_idx",
+        "n|idx|public.EntityHiddenImage_image_idx",
+        "e|idx|public.EntityHiddenImage_image_idx",
+        "n|rel|public.EntityHiddenImage_image_idx"
+      ],
+      "reads": [
+        "n|tbl|public.EntityHiddenImage",
+        "n|sch|public",
+        "n|col|public.EntityHiddenImage.imageId"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "EntityImagePreference",
+        "EntityImagePreference_entity_key"
+      ],
+      "writes": [
+        "s|idx|public.EntityImagePreference_entity_key",
+        "n|idx|public.EntityImagePreference_entity_key",
+        "e|idx|public.EntityImagePreference_entity_key",
+        "n|rel|public.EntityImagePreference_entity_key"
+      ],
+      "reads": [
+        "n|tbl|public.EntityImagePreference",
+        "n|sch|public",
+        "n|col|public.EntityImagePreference.entityId"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "ImageSubject",
+        "ImageSubject_image_subject_key"
+      ],
+      "writes": [
+        "s|idx|public.ImageSubject_image_subject_key",
+        "n|idx|public.ImageSubject_image_subject_key",
+        "e|idx|public.ImageSubject_image_subject_key",
+        "n|rel|public.ImageSubject_image_subject_key"
+      ],
+      "reads": [
+        "n|tbl|public.ImageSubject",
+        "n|sch|public",
+        "n|col|public.ImageSubject.imageId",
+        "n|col|public.ImageSubject.subjectEntityId"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "ImageSubject",
+        "ImageSubject_subject_idx"
+      ],
+      "writes": [
+        "s|idx|public.ImageSubject_subject_idx",
+        "n|idx|public.ImageSubject_subject_idx",
+        "e|idx|public.ImageSubject_subject_idx",
+        "n|rel|public.ImageSubject_subject_idx"
+      ],
+      "reads": [
+        "n|tbl|public.ImageSubject",
+        "n|sch|public",
+        "n|col|public.ImageSubject.subjectEntityId",
+        "n|col|public.ImageSubject.subjectEntityKind"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "ShipmentItem",
+        "ShipmentItem_shipment_product_key"
+      ],
+      "writes": [
+        "s|idx|public.ShipmentItem_shipment_product_key",
+        "n|idx|public.ShipmentItem_shipment_product_key",
+        "e|idx|public.ShipmentItem_shipment_product_key",
+        "n|rel|public.ShipmentItem_shipment_product_key"
+      ],
+      "reads": [
+        "n|tbl|public.ShipmentItem",
+        "n|sch|public",
+        "n|col|public.ShipmentItem.shipmentId",
+        "n|col|public.ShipmentItem.productId"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "ShipmentItem",
+        "ShipmentItem_shipment_idx"
+      ],
+      "writes": [
+        "s|idx|public.ShipmentItem_shipment_idx",
+        "n|idx|public.ShipmentItem_shipment_idx",
+        "e|idx|public.ShipmentItem_shipment_idx",
+        "n|rel|public.ShipmentItem_shipment_idx"
+      ],
+      "reads": [
+        "n|tbl|public.ShipmentItem",
+        "n|sch|public",
+        "n|col|public.ShipmentItem.shipmentId"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "EntityHiddenImage"
+      ],
+      "writes": [
+        "s|fk|public.EntityHiddenImage.EntityHiddenImage_entity_fk",
+        "n|fk|public.EntityHiddenImage.EntityHiddenImage_entity_fk",
+        "e|fk|public.EntityHiddenImage.EntityHiddenImage_entity_fk",
+        "n|con|public.EntityHiddenImage.EntityHiddenImage_entity_fk"
+      ],
+      "reads": [
+        "n|tbl|public.EntityHiddenImage",
+        "n|sch|public",
+        "n|tbl|public.Entity",
+        "n|sch|public",
+        "n|col|public.EntityHiddenImage.entityId",
+        "n|col|public.EntityHiddenImage.entityKind",
+        "n|col|public.Entity.id",
+        "n|col|public.Entity.kind",
+        "e|uniqueness|public.Entity.id.kind"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "EntityHiddenImage"
+      ],
+      "writes": [
+        "s|fk|public.EntityHiddenImage.EntityHiddenImage_imageId_Image_id_fk",
+        "n|fk|public.EntityHiddenImage.EntityHiddenImage_imageId_Image_id_fk",
+        "e|fk|public.EntityHiddenImage.EntityHiddenImage_imageId_Image_id_fk",
+        "n|con|public.EntityHiddenImage.EntityHiddenImage_imageId_Image_id_fk"
+      ],
+      "reads": [
+        "n|tbl|public.EntityHiddenImage",
+        "n|sch|public",
+        "n|tbl|public.Image",
+        "n|sch|public",
+        "n|col|public.EntityHiddenImage.imageId",
+        "n|col|public.Image.id",
+        "e|uniqueness|public.Image.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "EntityImagePreference"
+      ],
+      "writes": [
+        "s|fk|public.EntityImagePreference.EntityImagePreference_entity_fk",
+        "n|fk|public.EntityImagePreference.EntityImagePreference_entity_fk",
+        "e|fk|public.EntityImagePreference.EntityImagePreference_entity_fk",
+        "n|con|public.EntityImagePreference.EntityImagePreference_entity_fk"
+      ],
+      "reads": [
+        "n|tbl|public.EntityImagePreference",
+        "n|sch|public",
+        "n|tbl|public.Entity",
+        "n|sch|public",
+        "n|col|public.EntityImagePreference.entityId",
+        "n|col|public.EntityImagePreference.entityKind",
+        "n|col|public.Entity.id",
+        "n|col|public.Entity.kind",
+        "e|uniqueness|public.Entity.id.kind"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "EntityImagePreference"
+      ],
+      "writes": [
+        "s|fk|public.EntityImagePreference.EntityImagePreference_coverImageId_Image_id_fk",
+        "n|fk|public.EntityImagePreference.EntityImagePreference_coverImageId_Image_id_fk",
+        "e|fk|public.EntityImagePreference.EntityImagePreference_coverImageId_Image_id_fk",
+        "n|con|public.EntityImagePreference.EntityImagePreference_coverImageId_Image_id_fk"
+      ],
+      "reads": [
+        "n|tbl|public.EntityImagePreference",
+        "n|sch|public",
+        "n|tbl|public.Image",
+        "n|sch|public",
+        "n|col|public.EntityImagePreference.coverImageId",
+        "n|col|public.Image.id",
+        "e|uniqueness|public.Image.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "ImageSubject"
+      ],
+      "writes": [
+        "s|fk|public.ImageSubject.ImageSubject_imageId_Image_id_fk",
+        "n|fk|public.ImageSubject.ImageSubject_imageId_Image_id_fk",
+        "e|fk|public.ImageSubject.ImageSubject_imageId_Image_id_fk",
+        "n|con|public.ImageSubject.ImageSubject_imageId_Image_id_fk"
+      ],
+      "reads": [
+        "n|tbl|public.ImageSubject",
+        "n|sch|public",
+        "n|tbl|public.Image",
+        "n|sch|public",
+        "n|col|public.ImageSubject.imageId",
+        "n|col|public.Image.id",
+        "e|uniqueness|public.Image.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "ImageSubject"
+      ],
+      "writes": [
+        "s|fk|public.ImageSubject.ImageSubject_subject_fk",
+        "n|fk|public.ImageSubject.ImageSubject_subject_fk",
+        "e|fk|public.ImageSubject.ImageSubject_subject_fk",
+        "n|con|public.ImageSubject.ImageSubject_subject_fk"
+      ],
+      "reads": [
+        "n|tbl|public.ImageSubject",
+        "n|sch|public",
+        "n|tbl|public.Entity",
+        "n|sch|public",
+        "n|col|public.ImageSubject.subjectEntityId",
+        "n|col|public.ImageSubject.subjectEntityKind",
+        "n|col|public.Entity.id",
+        "n|col|public.Entity.kind",
+        "e|uniqueness|public.Entity.id.kind"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "ShipmentItem"
+      ],
+      "writes": [
+        "s|fk|public.ShipmentItem.ShipmentItem_shipmentId_Shipment_id_fk",
+        "n|fk|public.ShipmentItem.ShipmentItem_shipmentId_Shipment_id_fk",
+        "e|fk|public.ShipmentItem.ShipmentItem_shipmentId_Shipment_id_fk",
+        "n|con|public.ShipmentItem.ShipmentItem_shipmentId_Shipment_id_fk"
+      ],
+      "reads": [
+        "n|tbl|public.ShipmentItem",
+        "n|sch|public",
+        "n|tbl|public.Shipment",
+        "n|sch|public",
+        "n|col|public.ShipmentItem.shipmentId",
+        "n|col|public.Shipment.id",
+        "e|uniqueness|public.Shipment.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "ShipmentItem"
+      ],
+      "writes": [
+        "s|fk|public.ShipmentItem.ShipmentItem_productId_Product_id_fk",
+        "n|fk|public.ShipmentItem.ShipmentItem_productId_Product_id_fk",
+        "e|fk|public.ShipmentItem.ShipmentItem_productId_Product_id_fk",
+        "n|con|public.ShipmentItem.ShipmentItem_productId_Product_id_fk"
+      ],
+      "reads": [
+        "n|tbl|public.ShipmentItem",
+        "n|sch|public",
+        "n|tbl|public.Product",
+        "n|sch|public",
+        "n|col|public.ShipmentItem.productId",
+        "n|col|public.Product.id",
+        "e|uniqueness|public.Product.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "ShipmentItem"
+      ],
+      "writes": [
+        "s|fk|public.ShipmentItem.ShipmentItem_expenseId_Expense_id_fk",
+        "n|fk|public.ShipmentItem.ShipmentItem_expenseId_Expense_id_fk",
+        "e|fk|public.ShipmentItem.ShipmentItem_expenseId_Expense_id_fk",
+        "n|con|public.ShipmentItem.ShipmentItem_expenseId_Expense_id_fk"
+      ],
+      "reads": [
+        "n|tbl|public.ShipmentItem",
+        "n|sch|public",
+        "n|tbl|public.Expense",
+        "n|sch|public",
+        "n|col|public.ShipmentItem.expenseId",
+        "n|col|public.Expense.id",
+        "e|uniqueness|public.Expense.id"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "EntityHiddenImage",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "EntityImagePreference",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "ImageSubject",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "ShipmentItem",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "EntityHiddenImage",
+        "name": "id",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "gen_random_uuid()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "EntityHiddenImage",
+        "name": "entityId",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "EntityHiddenImage",
+        "name": "entityKind",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "EntityHiddenImage",
+        "name": "imageId",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "EntityHiddenImage",
+        "name": "createdAt",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "EntityImagePreference",
+        "name": "id",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "gen_random_uuid()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "EntityImagePreference",
+        "name": "entityId",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "EntityImagePreference",
+        "name": "entityKind",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "EntityImagePreference",
+        "name": "coverMode",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "'auto'",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "EntityImagePreference",
+        "name": "coverImageId",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "EntityImagePreference",
+        "name": "createdAt",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "EntityImagePreference",
+        "name": "updatedAt",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "ImageDerivative",
+        "name": "maskMetrics",
+        "type": "jsonb",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "ImageSubject",
+        "name": "id",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "gen_random_uuid()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "ImageSubject",
+        "name": "imageId",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "ImageSubject",
+        "name": "subjectEntityId",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "ImageSubject",
+        "name": "subjectEntityKind",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "ImageSubject",
+        "name": "createdAt",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "ShipmentItem",
+        "name": "id",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "gen_random_uuid()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "ShipmentItem",
+        "name": "shipmentId",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "ShipmentItem",
+        "name": "productId",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "ShipmentItem",
+        "name": "expenseId",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "ShipmentItem",
+        "name": "quantity",
+        "type": "integer",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "ShipmentItem",
+        "name": "createdAt",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "EntityHiddenImage",
+        "name": "EntityHiddenImage_entity_image_key",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "entityId",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "imageId",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": true,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "EntityHiddenImage",
+        "name": "EntityHiddenImage_image_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "imageId",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "EntityImagePreference",
+        "name": "EntityImagePreference_entity_key",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "entityId",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": true,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "ImageSubject",
+        "name": "ImageSubject_image_subject_key",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "imageId",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "subjectEntityId",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": true,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "ImageSubject",
+        "name": "ImageSubject_subject_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "subjectEntityId",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "subjectEntityKind",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "ShipmentItem",
+        "name": "ShipmentItem_shipment_product_key",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "shipmentId",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "productId",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": true,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "ShipmentItem",
+        "name": "ShipmentItem_shipment_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "shipmentId",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "EntityHiddenImage",
+        "name": "EntityHiddenImage_entity_fk",
+        "nameExplicit": true,
+        "columns": [
+          "entityId",
+          "entityKind"
+        ],
+        "schemaTo": "public",
+        "tableTo": "Entity",
+        "columnsTo": [
+          "id",
+          "kind"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "EntityHiddenImage",
+        "name": "EntityHiddenImage_imageId_Image_id_fk",
+        "nameExplicit": true,
+        "columns": [
+          "imageId"
+        ],
+        "schemaTo": "public",
+        "tableTo": "Image",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "EntityImagePreference",
+        "name": "EntityImagePreference_entity_fk",
+        "nameExplicit": true,
+        "columns": [
+          "entityId",
+          "entityKind"
+        ],
+        "schemaTo": "public",
+        "tableTo": "Entity",
+        "columnsTo": [
+          "id",
+          "kind"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "EntityImagePreference",
+        "name": "EntityImagePreference_coverImageId_Image_id_fk",
+        "nameExplicit": true,
+        "columns": [
+          "coverImageId"
+        ],
+        "schemaTo": "public",
+        "tableTo": "Image",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "ImageSubject",
+        "name": "ImageSubject_imageId_Image_id_fk",
+        "nameExplicit": true,
+        "columns": [
+          "imageId"
+        ],
+        "schemaTo": "public",
+        "tableTo": "Image",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "ImageSubject",
+        "name": "ImageSubject_subject_fk",
+        "nameExplicit": true,
+        "columns": [
+          "subjectEntityId",
+          "subjectEntityKind"
+        ],
+        "schemaTo": "public",
+        "tableTo": "Entity",
+        "columnsTo": [
+          "id",
+          "kind"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "ShipmentItem",
+        "name": "ShipmentItem_shipmentId_Shipment_id_fk",
+        "nameExplicit": true,
+        "columns": [
+          "shipmentId"
+        ],
+        "schemaTo": "public",
+        "tableTo": "Shipment",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "ShipmentItem",
+        "name": "ShipmentItem_productId_Product_id_fk",
+        "nameExplicit": true,
+        "columns": [
+          "productId"
+        ],
+        "schemaTo": "public",
+        "tableTo": "Product",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "ShipmentItem",
+        "name": "ShipmentItem_expenseId_Expense_id_fk",
+        "nameExplicit": true,
+        "columns": [
+          "expenseId"
+        ],
+        "schemaTo": "public",
+        "tableTo": "Expense",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "SET NULL",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "EntityHiddenImage",
+        "name": "EntityHiddenImage_pkey",
+        "columns": [
+          "id"
+        ],
+        "nameExplicit": false,
+        "entityType": "pks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "EntityImagePreference",
+        "name": "EntityImagePreference_pkey",
+        "columns": [
+          "id"
+        ],
+        "nameExplicit": false,
+        "entityType": "pks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "ImageSubject",
+        "name": "ImageSubject_pkey",
+        "columns": [
+          "id"
+        ],
+        "nameExplicit": false,
+        "entityType": "pks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "ShipmentItem",
+        "name": "ShipmentItem_pkey",
+        "columns": [
+          "id"
+        ],
+        "nameExplicit": false,
+        "entityType": "pks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "EntityImagePreference",
+        "name": "EntityImagePreference_coverMode_check",
+        "value": "\"coverMode\" IN ('auto', 'pinned', 'none')",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "EntityImagePreference",
+        "name": "EntityImagePreference_pinned_image_check",
+        "value": "(\"coverMode\" = 'pinned' AND \"coverImageId\" IS NOT NULL) OR (\"coverMode\" <> 'pinned' AND \"coverImageId\" IS NULL)",
+        "entityType": "checks"
+      }
+    }
+  ]
+}

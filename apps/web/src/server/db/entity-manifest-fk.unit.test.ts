@@ -177,6 +177,35 @@ const NON_GRAPH_ENTITY_FK_EXEMPTIONS = {
     classification: "ownership",
     reason: "source package identity owned by its accepted Shipment",
   },
+  "ShipmentItem.shipmentId": {
+    classification: "ownership",
+    reason: "parcel-level item membership owned by its Shipment",
+  },
+  "ShipmentItem.productId": {
+    classification: "metadata",
+    reason:
+      "scopes which Product belongs to a split Shipment parcel for display",
+  },
+  "ShipmentItem.expenseId": {
+    classification: "metadata",
+    reason:
+      "optional Expense line pointer for parcel-level Shipment item membership",
+  },
+  "EntityImagePreference.coverImageId": {
+    classification: "metadata",
+    reason:
+      "root-local pinned cover preference on an entity; cascades on Image deletion",
+  },
+  "EntityHiddenImage.imageId": {
+    classification: "metadata",
+    reason:
+      "root-local display hide preference on an entity; cascades on Image deletion",
+  },
+  "ImageSubject.imageId": {
+    classification: "ownership",
+    reason:
+      "per-image subject tags owned by their Image for multi-subject display scoping",
+  },
   "RunStep.runId": {
     classification: "ownership",
     reason: "a step-ledger Run's own ordered steps",

@@ -1138,9 +1138,15 @@ export const { definition, readSchemas } = defineEntityModel({
       displaySources: [
         {
           relationPath: ["subject"],
+          sourceClass: "catalog-reference",
+        },
+        {
+          relationPath: ["subject", "brand"],
+          sourceClass: "brand-mark",
         },
         {
           relationPath: ["project"],
+          sourceClass: "context",
         },
       ],
       ingress: [
@@ -1151,6 +1157,7 @@ export const { definition, readSchemas } = defineEntityModel({
         category: "home",
         candidateFields: ["name"],
         temporalFields: ["due.start", "due.end"],
+        captureDayFilter: "dueDate",
         lifecycleFilters: [
           {
             field: "status",

@@ -87,6 +87,24 @@ export const { definition, readSchemas } = defineEntityModel({
           "A retired package keeps its source binding, so replay cannot recreate it.",
       },
     }),
+    fkEdge({
+      column: "ShipmentItem.shipmentId",
+      from: "row:ShipmentItem",
+      to: "shipment",
+      ownership: { kind: "column", column: "ShipmentItem.shipmentId" },
+      toEnd: {
+        role: "composition",
+        label: "parcel items",
+        description: "Parcel-level product membership for split shipments.",
+      },
+      order: 2,
+      onDelete: {
+        code: "preserve-parcel-items",
+        effect: "preserve",
+        description:
+          "Soft-deleting a shipment preserves its parcel item history.",
+      },
+    }),
   ],
 
   names: { singular: "Shipment", plural: "Shipments" },
@@ -629,18 +647,22 @@ export const { definition, readSchemas } = defineEntityModel({
     backgroundResultAlert: {},
     images: {
       storage: false,
-      displaySourceOverrides: [
+      displaySources: [
         {
           relationPath: ["purchase"],
+          sourceClass: "context",
         },
         {
           relationPath: ["purchase", "products"],
+          sourceClass: "catalog-reference",
         },
         {
           relationPath: ["purchase", "vendor"],
+          sourceClass: "brand-mark",
         },
         {
           relationPath: ["carrier"],
+          sourceClass: "brand-mark",
         },
       ],
     },

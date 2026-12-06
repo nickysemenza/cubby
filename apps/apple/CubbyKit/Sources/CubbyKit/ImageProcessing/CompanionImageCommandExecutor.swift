@@ -121,10 +121,15 @@ public struct CompanionImageCommandExecutor: Sendable {
                     .subjectLift(
                         .init(
                             kind: .subjectLift, status: .completed, sha256: artifact.sha256,
-                            contentType: .imagePng, width: artifact.width, height: artifact.height))),
+                            contentType: .imagePng, width: artifact.width, height: artifact.height,
+                            maskMetrics: artifact.maskMetrics.map(apiMaskMetrics)))),
                 diagnostics: artifact.diagnostics)
         case .alreadyTransparent:
             return .init(outcome: skipped(.subjectLift, reason: .notSuitable), diagnostics: .init())
+        case .notSuitable(let metrics):
+            return .init(
+                outcome: skipped(.subjectLift, reason: .notSuitable, maskMetrics: apiMaskMetrics(metrics)),
+                diagnostics: .init())
         case .noSubject:
             return .init(outcome: skipped(.subjectLift, reason: .noSubject), diagnostics: .init())
         case .unsupportedFormat:
@@ -242,10 +247,21 @@ public struct CompanionImageCommandExecutor: Sendable {
             + Double(components.attoseconds) / 1_000_000_000_000_000
     }
 
+    private func apiMaskMetrics(_ metrics: SubjectLiftMaskQuality) -> SubjectLiftMaskMetrics {
+        SubjectLiftMaskMetrics(
+            foregroundShare: metrics.foregroundShare,
+            dominantInstanceShare: metrics.dominantInstanceShare,
+            edgeContactShare: metrics.edgeContactShare,
+            instanceCount: metrics.instanceCount,
+            rejectionReason: NativeField(ifPresent: metrics.rejectionReason))
+    }
+
     private func skipped(
-        _ kind: ImageProcessingJobKind, reason: ImageProcessingSkippedOutcomeReason
+        _ kind: ImageProcessingJobKind,
+        reason: ImageProcessingSkippedOutcomeReason,
+        maskMetrics: SubjectLiftMaskMetrics? = nil
     ) -> ImageProcessingResultOutcome {
-        .skipped(.init(kind: kind, status: .skipped, reason: reason))
+        .skipped(.init(kind: kind, status: .skipped, reason: reason, maskMetrics: maskMetrics))
     }
 
     private func failed(

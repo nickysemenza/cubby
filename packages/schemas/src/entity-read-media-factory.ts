@@ -25,6 +25,8 @@ export function createEntityReadMedia<ImageFields extends z.ZodRawShape>(
   });
   const detailMediaFields = z.object({
     displayImages: displayImagesField,
+    displayCover: displayCoverField.optional(),
+    displayFallbacks: displayImagesField.optional(),
     attachments: entityAttachmentList,
     /** Records above this one, from a declared `hero.breadcrumb` field. */
     breadcrumb: detailBreadcrumbSchema.optional(),

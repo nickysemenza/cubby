@@ -1,3 +1,4 @@
+import { imageDisplaySourceClass } from "@cubby/schemas/display-images";
 import { entitySchema, type Entity } from "@cubby/schemas/entity";
 import { sql, type SQL } from "drizzle-orm";
 
@@ -41,7 +42,7 @@ const sourceMerchantImagesSql = (): SQL => {
   )`;
 };
 
-/** Accepted evidence wins, with an unambiguous merchant logo as a visual fallback. */
+/** Accepted evidence wins, with an unambiguous inferred merchant logo as a fallback mark. */
 export const sourceTransactionDisplayImages = {
   entity: entitySchema.enum.sourceTransactionRecord,
   borrowFrom: entitySchema.enum.financialTransaction,
@@ -55,7 +56,20 @@ export const sourceTransactionDisplayImages = {
   ): SQL => sql`
       SELECT candidate.key, candidate.shortcode,
              ${priority}::integer AS priority,
-             ${groups}, candidate."sortOrder", candidate."createdAt", candidate."imageId"
+             ${groups},
+             1::integer AS "subjectMatchRank",
+             candidate."sortOrder", candidate."createdAt", candidate."imageId",
+             ${entitySchema.enum.vendor}::text AS "ownerKind",
+             seller.id AS "ownerId",
+             seller.name::text AS "ownerLabel",
+             NULL::text AS "viaKind",
+             NULL::uuid AS "viaId",
+             ARRAY[seller.id]::uuid[] AS "hopIds",
+             ${imageDisplaySourceClass.enum["brand-mark"]}::text AS "sourceClass",
+             'sourceTransactionRecord.inferred-merchant'::text AS "ruleId",
+             false AS "galleryEligible",
+             NULL::text AS "observedAt",
+             seller.name::text AS caption
       FROM "SourceTransactionRecord" record
       JOIN source_merchant_vendors merchant
         ON merchant."merchantKey" = btrim(regexp_replace(lower(record.merchant), '\\s+', ' ', 'g'))

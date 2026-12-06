@@ -1,7 +1,10 @@
 import {
   displayImagesField,
+  entityImageCoverMode,
+  imageDisplaySourceClass,
   type DisplayCover,
   type DisplayImageSummary,
+  type EntityImageCoverMode,
 } from "@cubby/schemas/display-images";
 import {
   type Entity,
@@ -27,6 +30,8 @@ import {
   imageDerivativeStatus,
 } from "@cubby/schemas/image-processing";
 import type {
+  BorrowedImageDisplaySourceClass,
+  ImageDisplaySourceClass,
   ImageRepresentations,
   ImageUrlSummary,
 } from "@cubby/schemas/image-summary";
@@ -59,10 +64,7 @@ import {
   imageRepresentationRowsSql,
   imageRepresentationsFromRows,
 } from "~/server/domains/image-processing/repo/image-representations";
-import {
-  compatibleSubjectLiftOutputs,
-  IMAGE_SUBJECT_LIFT_PROCESSOR_REVISION,
-} from "~/server/domains/image-processing/repo/processor-policy";
+import { compatibleSubjectLiftOutputs } from "~/server/domains/image-processing/repo/processor-policy";
 import { displayableImageSql } from "~/server/domains/image/repo/image-displayability";
 import { hydrateImageReadProjection } from "~/server/domains/image/repo/image-read-projection";
 import { sourceTransactionDisplayImages } from "~/server/domains/transaction-import/repo/display-image-source";
@@ -90,6 +92,10 @@ const transparentDerivative = sqlEnumConstant(
   imageDerivativePurpose,
   imageDerivativePurpose.enum.transparent,
 );
+const compatibleRevisionsSql = sql.join(
+  compatibleSubjectLiftOutputs.map((revision) => sql`${revision}`),
+  sql`, `,
+);
 
 /** A private database identity used only while hydrating public read models. */
 export interface EntityDisplayImageRef {
@@ -100,10 +106,17 @@ export interface EntityDisplayImageRef {
 type DisplaySource = Readonly<{
   entity: Entity;
   target: Entity;
+  ruleId: string;
+  sourceClass: BorrowedImageDisplaySourceClass;
+  galleryEligible: boolean;
   priority: number;
+  orderByField: string | null;
+  relationPath: readonly string[];
   groups: readonly Readonly<{
     hopIndex: number;
     ordering: "declared" | "newest" | "oldest";
+    orderByField: string | null;
+    entity: Entity;
   }>[];
   path: readonly RelationshipPathStep[];
 }>;
@@ -111,6 +124,7 @@ type DisplaySource = Readonly<{
 type DisplayPath = Readonly<{
   target: Entity;
   steps: readonly RelationshipPathStep[];
+  entityHops: readonly Readonly<{ hopIndex: number; entity: Entity }>[];
 }>;
 
 type DisplayBranch = Readonly<{
@@ -125,6 +139,8 @@ type DisplayBranch = Readonly<{
     read: SQL;
   }>;
 }>;
+
+const sourceAlias = (value: string) => value.replaceAll(/[^A-Za-z0-9]/g, "_");
 
 /** One statement-local relation per inherited field a borrowed path follows. */
 const inheritedRelationName = (entity: Entity, field: string) =>
@@ -144,7 +160,7 @@ const inheritedRelationsSql = (branches: readonly DisplayBranch[]): SQL => {
 
 const EXPENSE_PROJECT_RELATION = "display_expense_project";
 
-/** Borrowed media follows declared paths; only direct Image relationships own files. */
+/** Direct Image relationships own files. */
 const imageRelationshipSteps = (
   entity: Entity,
 ): readonly RelationshipPathStep[] => {
@@ -165,87 +181,81 @@ const displayPathSteps = (
 ): DisplayPath => {
   let current = entity;
   const steps: RelationshipPathStep[] = [];
+  const entityHops: Array<{ hopIndex: number; entity: Entity }> = [];
   for (const key of relationPath) {
     const relation = localRelationshipByKey(current, key);
     steps.push(...relation.provenance.steps);
     current = relation.target;
+    entityHops.push({ hopIndex: steps.length - 1, entity: current });
   }
-  return { target: current, steps };
+  return { target: current, steps, entityHops };
 };
 
 /**
- * Expand declared fallbacks breadth first: directly related photos precede
- * deeper logos. Each path visits a subject kind once, keeping reciprocal
- * Recipe/Meal and Task/Project declarations finite without runtime recursion.
+ * Compile ONLY each entity's explicitly declared non-transitive displaySources.
+ * Reaching a related target never inherits that target's own displaySources.
  */
 const DISPLAY_SOURCES: readonly DisplaySource[] = allEntities.flatMap(
   (entity) => {
     const sources: DisplaySource[] = [];
     const sourcePaths = new Set<string>();
-    let priority = 0;
-    const pending: Array<{
-      target: Entity;
-      path: readonly RelationshipPathStep[];
-      groups: DisplaySource["groups"];
-      visited: ReadonlySet<Entity>;
-    }> = [{ target: entity, path: [], groups: [], visited: new Set([entity]) }];
-    for (let cursor = 0; cursor < pending.length; cursor++) {
-      const parent = pending[cursor]!;
-      for (const binding of imageDisplayBindings[parent.target]) {
-        const relationship = displayPathSteps(
-          parent.target,
-          binding.relationPath,
+    for (const binding of imageDisplayBindings[entity]) {
+      const relationship = displayPathSteps(entity, binding.relationPath);
+      if (relationship.target !== binding.targetEntity) {
+        throw new Error(
+          `Image display binding ${entity}.${binding.relationPath.join(".")} targets ${binding.targetEntity}, not ${relationship.target}`,
         );
-        if (relationship.target !== binding.targetEntity) {
-          throw new Error(
-            `Image display binding ${parent.target}.${binding.relationPath.join(".")} targets ${binding.targetEntity}, not ${relationship.target}`,
-          );
-        }
-        if (parent.visited.has(relationship.target)) continue;
-        const path = [...parent.path, ...relationship.steps];
-        const groups = [
-          ...parent.groups,
-          { hopIndex: path.length - 1, ordering: binding.ordering },
-        ];
-        if (
-          relationship.target === "image" ||
-          entityManifest[relationship.target].images.storage !== false
-        ) {
-          const imagePath =
-            relationship.target === "image"
-              ? path
-              : [...path, ...imageRelationshipSteps(relationship.target)];
-          const key = JSON.stringify([relationship.target, imagePath]);
-          priority += 1;
-          // Earlier identical paths always win image deduplication; keep their priority positions.
-          if (!sourcePaths.has(key)) {
-            sourcePaths.add(key);
-            sources.push({
-              entity,
-              target: relationship.target,
-              priority,
-              groups,
-              path: imagePath,
-            });
-          }
-        }
-        pending.push({
-          target: relationship.target,
-          path,
-          groups,
-          visited: new Set([...parent.visited, relationship.target]),
-        });
       }
+      if (
+        relationship.target !== "image" &&
+        entityManifest[relationship.target].images.storage === false
+      ) {
+        throw new Error(
+          `Image display binding ${entity}.${binding.relationPath.join(".")} targets non-storage entity ${relationship.target}`,
+        );
+      }
+      const imagePath =
+        relationship.target === "image"
+          ? relationship.steps
+          : [
+              ...relationship.steps,
+              ...imageRelationshipSteps(relationship.target),
+            ];
+      const key = JSON.stringify([relationship.target, imagePath]);
+      if (sourcePaths.has(key)) continue;
+      sourcePaths.add(key);
+      const terminalIndex = relationship.entityHops.length - 1;
+      const groups = relationship.entityHops.map((hop, idx) => ({
+        hopIndex: hop.hopIndex,
+        entity: hop.entity,
+        ordering:
+          idx === terminalIndex ? binding.ordering : ("declared" as const),
+        orderByField: idx === terminalIndex ? binding.orderByField : null,
+      }));
+      // Shipment reserves priority 1 for parcel-scoped ShipmentItem products.
+      const priorityOffset = entity === "shipment" ? 1 : 0;
+      sources.push({
+        entity,
+        target: relationship.target,
+        ruleId: binding.ruleId,
+        sourceClass: binding.sourceClass,
+        galleryEligible: binding.galleryEligible,
+        priority: binding.priority + priorityOffset,
+        orderByField: binding.orderByField,
+        relationPath: binding.relationPath,
+        groups,
+        path: imagePath,
+      });
     }
     return sources;
   },
 );
 
-/** Keep every relationship group's ordering before its nested groups and files. */
 const DISPLAY_GROUP_COUNT = Math.max(
   1,
   ...DISPLAY_SOURCES.map((source) => source.groups.length),
 );
+
 const displayGroupColumns = (
   groups: readonly { createdAt: SQL; id: SQL }[],
 ): SQL =>
@@ -256,6 +266,7 @@ const displayGroupColumns = (
     }),
     sql`, `,
   );
+
 const displayGroupOrder = (alias: string): SQL =>
   sql.join(
     Array.from(
@@ -276,9 +287,21 @@ const displayCandidateColumns = (alias: string): SQL =>
         `group${index}CreatedAt`,
         `group${index}Id`,
       ]),
+      "subjectMatchRank",
       "sortOrder",
       "createdAt",
       "imageId",
+      "ownerKind",
+      "ownerId",
+      "ownerLabel",
+      "viaKind",
+      "viaId",
+      "hopIds",
+      "sourceClass",
+      "ruleId",
+      "galleryEligible",
+      "observedAt",
+      "caption",
     ]
       .flat()
       .map((key) => sql`${sql.identifier(alias)}.${sql.identifier(key)}`),
@@ -287,8 +310,6 @@ const displayCandidateColumns = (alias: string): SQL =>
 
 const projectMediaRelation = (key: string, kind: "anchors" | "media") =>
   sql.identifier(`display_${sourceAlias(key)}_project_${kind}`);
-
-const sourceAlias = (value: string) => value.replaceAll(/[^A-Za-z0-9]/g, "_");
 
 const rootLiveCondition = (entity: Entity, alias: string): SQL =>
   entityManifest[entity].softDelete
@@ -305,6 +326,73 @@ const displayAttachmentCondition = (target: Entity, alias: string): SQL => {
     : sql`${aliasColumn(alias, "purpose")} <> ${sqlEnumConstant(productImagePurpose, purpose)}`;
 };
 
+/** Human-readable label, domain date, and short caption projected from the terminal image owner. */
+const ownerMetadataSql = (
+  entity: Entity,
+  alias: string,
+  imageAlias: string,
+): { ownerLabel: SQL; observedAt: SQL; caption: SQL } => {
+  switch (entity) {
+    case "gardenEntry":
+      return {
+        ownerLabel: sql`(initcap(${aliasColumn(alias, "kind")}::text) || ' · ' || ${aliasColumn(alias, "observedOn")}::text)`,
+        observedAt: sql`${aliasColumn(alias, "observedOn")}::text`,
+        caption: sql`NULLIF(${aliasColumn(alias, "notes")}, '')`,
+      };
+    case "meal":
+      return {
+        ownerLabel: sql`COALESCE(NULLIF(${aliasColumn(alias, "name")}, ''), 'Meal · ' || ${aliasColumn(alias, "date")}::text)`,
+        observedAt: sql`${aliasColumn(alias, "date")}::text`,
+        caption: sql`NULLIF(${aliasColumn(alias, "name")}, '')`,
+      };
+    case "purchase":
+      return {
+        ownerLabel: sql`COALESCE(NULLIF(${aliasColumn(alias, "orderId")}, ''), 'Purchase · ' || ${aliasColumn(alias, "date")}::text)`,
+        observedAt: sql`${aliasColumn(alias, "date")}::text`,
+        caption: sql`NULLIF(${aliasColumn(alias, "notes")}, '')`,
+      };
+    case "task":
+      return {
+        ownerLabel: sql`${aliasColumn(alias, "name")}::text`,
+        observedAt: sql`COALESCE(${aliasColumn(alias, "dueDate")}::text, ${aliasColumn(imageAlias, "capturedAt")}::text)`,
+        caption: sql`NULLIF(${aliasColumn(alias, "name")}, '')`,
+      };
+    case "project":
+      return {
+        ownerLabel: sql`${aliasColumn(alias, "name")}::text`,
+        observedAt: sql`COALESCE(${aliasColumn(alias, "startDate")}::text, ${aliasColumn(imageAlias, "capturedAt")}::text)`,
+        caption: sql`COALESCE(NULLIF(${aliasColumn(alias, "notes")}, ''), ${aliasColumn(alias, "name")})`,
+      };
+    case "location":
+      return {
+        ownerLabel: sql`${aliasColumn(alias, "name")}::text`,
+        observedAt: sql`${aliasColumn(imageAlias, "capturedAt")}::text`,
+        caption: sql`COALESCE(NULLIF(${aliasColumn(alias, "notes")}, ''), ${aliasColumn(alias, "name")})`,
+      };
+    case "product":
+    case "recipe":
+    case "cookbook":
+    case "vendor":
+      return {
+        ownerLabel: sql`${aliasColumn(alias, "name")}::text`,
+        observedAt: sql`${aliasColumn(imageAlias, "capturedAt")}::text`,
+        caption: sql`NULLIF(${aliasColumn(alias, "name")}, '')`,
+      };
+    case "image":
+      return {
+        ownerLabel: sql`${aliasColumn(imageAlias, "filename")}::text`,
+        observedAt: sql`${aliasColumn(imageAlias, "capturedAt")}::text`,
+        caption: sql`NULL::text`,
+      };
+    default:
+      return {
+        ownerLabel: sql`NULL::text`,
+        observedAt: sql`${aliasColumn(imageAlias, "capturedAt")}::text`,
+        caption: sql`NULL::text`,
+      };
+  }
+};
+
 /** Binds a branch's root rows `s` to the requested `refs` row. */
 type BranchRoot = (entity: Entity) => SQL;
 
@@ -312,8 +400,8 @@ const requestedRoot: BranchRoot = (entity) => sql`refs."entityKind" = ${entity}
           AND s.id = refs."entityId"`;
 
 /**
- * Direct storage is also resolved through its manifest relationship. Gallery
- * ordering remains the join row's sortOrder/createdAt; covers and logos have
+ * Direct storage is resolved through its manifest relationship. Gallery
+ * ordering uses the join row's sortOrder/createdAt; covers and logos have
  * no join row and use the owner creation time as their stable tie breaker.
  */
 const directStorageBranch = (
@@ -339,10 +427,23 @@ const directStorageBranch = (
   const createdAt = gallery
     ? aliasColumn(attachmentHop!.alias, "createdAt")
     : aliasColumn("s", "createdAt");
+  const meta = ownerMetadataSql(entity, "s", "i");
   return sql`
         SELECT i.key, i.shortcode, 0 AS priority,
                ${displayGroupColumns([])},
-               ${sortOrder} AS "sortOrder", ${createdAt} AS "createdAt", i.id AS "imageId"
+               0::integer AS "subjectMatchRank",
+               ${sortOrder} AS "sortOrder", ${createdAt} AS "createdAt", i.id AS "imageId",
+               ${entity}::text AS "ownerKind",
+               s.id AS "ownerId",
+               ${meta.ownerLabel} AS "ownerLabel",
+               NULL::text AS "viaKind",
+               NULL::uuid AS "viaId",
+               ARRAY[]::uuid[] AS "hopIds",
+               ${sqlEnumConstant(imageDisplaySourceClass, "own")}::text AS "sourceClass",
+               ${sqlEnumConstant(imageDisplaySourceClass, "own")}::text AS "ruleId",
+               true AS "galleryEligible",
+               ${meta.observedAt} AS "observedAt",
+               ${meta.caption} AS caption
         FROM ${sql.raw(`"${traversal.rootTable}"`)} s
         ${traversal.joins}
         WHERE ${root(entity)}
@@ -351,14 +452,49 @@ const directStorageBranch = (
           AND ${displayableImageSql("i")}`;
 };
 
+/** Parcel-level product branch for Shipments via ShipmentItem. */
+const shipmentParcelItemsBranch = (root: BranchRoot = requestedRoot): SQL => {
+  const meta = ownerMetadataSql("product", "p", "i");
+  return sql`
+        SELECT i.key, i.shortcode, 1::integer AS priority,
+               ${displayGroupColumns([{ createdAt: sql`si."createdAt"`, id: sql`p.id` }])},
+               0::integer AS "subjectMatchRank",
+               ea."sortOrder" AS "sortOrder", ea."createdAt" AS "createdAt", i.id AS "imageId",
+               ${sqlEnumConstant(entitySchema, "product")}::text AS "ownerKind",
+               p.id AS "ownerId",
+               ${meta.ownerLabel} AS "ownerLabel",
+               NULL::text AS "viaKind",
+               NULL::uuid AS "viaId",
+               ARRAY[p.id]::uuid[] AS "hopIds",
+               ${sqlEnumConstant(imageDisplaySourceClass, "catalog-reference")}::text AS "sourceClass",
+               'shipment.items'::text AS "ruleId",
+               false AS "galleryEligible",
+               ${meta.observedAt} AS "observedAt",
+               ${meta.caption} AS caption
+        FROM "Shipment" s
+        JOIN "ShipmentItem" si ON si."shipmentId" = s.id
+        JOIN "Product" p ON p.id = si."productId" AND ${notDeleted("p")}
+        JOIN "EntityAttachment" ea
+          ON ea."entityId" = p.id
+         AND ea."entityKind" = ${sqlEnumConstant(entitySchema, "product")}
+         AND ${notDeleted("ea")}
+         AND ${displayAttachmentCondition("product", "ea")}
+        JOIN "Image" i ON i.id = ea."imageId" AND ${notDeleted("i")}
+        WHERE ${root("shipment")}
+          AND ${rootLiveCondition("shipment", "s")}
+          AND ${displayableImageSql("i")}`;
+};
+
 /**
- * Each expanded source ends at a direct attachment. Preserve ordering at every
- * borrowed hop so a deeper fallback retains its parent relationship order.
+ * Each declared source ends at the named target's own media.
+ * Preserves domain-date ordering, terminal ownership, hop path, per-image
+ * subject scoping, and split-shipment guards.
  */
 const displaySourceBranch = (
   source: DisplaySource,
   index: number,
   root: BranchRoot = requestedRoot,
+  viaOverride?: { kind: Entity; alias: string },
 ): Pick<
   DisplayBranch,
   "branch" | "expenseProjectRefs" | "inheritedRelations" | "sharedProject"
@@ -376,16 +512,21 @@ const displaySourceBranch = (
   );
   const groups = source.groups.map((group) => {
     const alias = traversal.hops[group.hopIndex]?.alias ?? "s";
+    const dateExpr = group.orderByField
+      ? sql`COALESCE(${aliasColumn(alias, group.orderByField)}::timestamptz, ${aliasColumn(alias, "createdAt")})`
+      : aliasColumn(alias, "createdAt");
     return {
       createdAt:
         group.ordering === "newest"
-          ? sql`to_timestamp(-EXTRACT(EPOCH FROM ${aliasColumn(alias, "createdAt")}))`
-          : aliasColumn(alias, "createdAt"),
+          ? sql`to_timestamp(-EXTRACT(EPOCH FROM ${dateExpr}))`
+          : dateExpr,
       id: aliasColumn(alias, "id"),
     };
   });
-  const groupAlias =
-    traversal.hops[source.groups.at(-1)!.hopIndex]?.alias ?? "s";
+  const terminalGroup = source.groups.at(-1)!;
+  const terminalAlias = traversal.hops[terminalGroup.hopIndex]?.alias ?? "s";
+  const firstGroup = source.groups[0]!;
+  const firstEntityAlias = traversal.hops[firstGroup.hopIndex]?.alias ?? "s";
   const attachmentHop = traversal.hops.at(-2);
   const targetStorage = entityManifest[source.target].images.storage;
   const targetGallery = targetStorage === "gallery";
@@ -399,16 +540,121 @@ const displaySourceBranch = (
     : sql`0`;
   const createdAt = targetGallery
     ? aliasColumn(attachmentHop!.alias, "createdAt")
-    : aliasColumn(groupAlias, "createdAt");
+    : aliasColumn(terminalAlias, "createdAt");
   const expenseHopIndex = traversal.hops.findIndex(
     (hop) => hop.relation === EXPENSE_PROJECT_RELATION,
   );
   const expenseHop = traversal.hops[expenseHopIndex];
+
+  // Per-image subject scoping for multi-subject events (Planting/Plant -> GardenEntry, Recipe -> Meal).
+  let subjectScope: { kind: Entity; subjectIdSql: SQL } | null = null;
+  if (source.entity === "planting" && source.target === "gardenEntry") {
+    subjectScope = { kind: "planting", subjectIdSql: sql`s.id` };
+  } else if (source.entity === "recipe" && source.target === "meal") {
+    subjectScope = { kind: "recipe", subjectIdSql: sql`s.id` };
+  } else if (
+    source.entity === "plant" &&
+    source.target === "gardenEntry" &&
+    source.groups.length >= 2
+  ) {
+    const plantingAlias = traversal.hops[source.groups[0]!.hopIndex]?.alias;
+    if (plantingAlias) {
+      subjectScope = {
+        kind: "planting",
+        subjectIdSql: aliasColumn(plantingAlias, "id"),
+      };
+    }
+  }
+
+  const subjectScopeFilter = subjectScope
+    ? sql`AND (
+        NOT EXISTS (
+          SELECT 1 FROM "ImageSubject" img_sub
+          WHERE img_sub."imageId" = i.id
+            AND img_sub."subjectEntityKind" = ${subjectScope.kind}
+        )
+        OR EXISTS (
+          SELECT 1 FROM "ImageSubject" img_sub
+          WHERE img_sub."imageId" = i.id
+            AND img_sub."subjectEntityKind" = ${subjectScope.kind}
+            AND img_sub."subjectEntityId" = ${subjectScope.subjectIdSql}
+        )
+      )`
+    : sql``;
+
+  const subjectMatchRank = subjectScope
+    ? sql`CASE WHEN EXISTS (
+        SELECT 1 FROM "ImageSubject" img_sub
+        WHERE img_sub."imageId" = i.id
+          AND img_sub."subjectEntityKind" = ${subjectScope.kind}
+          AND img_sub."subjectEntityId" = ${subjectScope.subjectIdSql}
+      ) THEN 0 ELSE 1 END`
+    : sql`1::integer`;
+
+  // Split-shipment guard: only fall back to purchase.products when the shipment
+  // has no parcel-level ShipmentItem rows AND is the sole live shipment on its Purchase.
+  const splitShipmentGuard =
+    source.entity === "shipment" &&
+    source.ruleId === "shipment.purchase.products"
+      ? sql`AND NOT EXISTS (
+            SELECT 1 FROM "ShipmentItem" si WHERE si."shipmentId" = s.id
+          )
+          AND (
+            SELECT count(*) FROM "Shipment" sibling
+            WHERE sibling."purchaseId" = s."purchaseId"
+              AND ${notDeleted("sibling")}
+          ) <= 1`
+      : sql``;
+
+  const ownerKind = source.target;
+  const ownerId =
+    source.target === "image" ? sql`i.id` : aliasColumn(terminalAlias, "id");
+  const hasDistinctVia = source.groups.length > 1;
+  const viaKind = viaOverride
+    ? sql`${viaOverride.kind}::text`
+    : hasDistinctVia
+      ? sql`${firstGroup.entity}::text`
+      : sql`NULL::text`;
+  const viaId = viaOverride
+    ? aliasColumn(viaOverride.alias, "id")
+    : hasDistinctVia
+      ? aliasColumn(firstEntityAlias, "id")
+      : sql`NULL::uuid`;
+  const hopIdExprs: SQL[] = [
+    ...(viaOverride ? [aliasColumn(viaOverride.alias, "id")] : []),
+    ...source.groups.map((group) => {
+      const alias = traversal.hops[group.hopIndex]?.alias ?? "s";
+      return group.entity === "image" ? sql`i.id` : aliasColumn(alias, "id");
+    }),
+  ];
+  const hopIdsSql =
+    hopIdExprs.length > 0
+      ? sql`ARRAY[${sql.join(hopIdExprs, sql`, `)}]::uuid[]`
+      : sql`ARRAY[]::uuid[]`;
+  const meta = ownerMetadataSql(source.target, terminalAlias, "i");
+
   const projection = sql`i.key, i.shortcode, ${source.priority}::integer AS priority,
-    ${displayGroupColumns(groups)}, ${sortOrder} AS "sortOrder",
-    ${createdAt} AS "createdAt", i.id AS "imageId"`;
+    ${displayGroupColumns(groups)},
+    ${subjectMatchRank} AS "subjectMatchRank",
+    ${sortOrder} AS "sortOrder",
+    ${createdAt} AS "createdAt", i.id AS "imageId",
+    ${ownerKind}::text AS "ownerKind",
+    ${ownerId} AS "ownerId",
+    ${meta.ownerLabel} AS "ownerLabel",
+    ${viaKind} AS "viaKind",
+    ${viaId} AS "viaId",
+    ${hopIdsSql} AS "hopIds",
+    ${source.sourceClass}::text AS "sourceClass",
+    ${source.ruleId}::text AS "ruleId",
+    ${source.galleryEligible}::boolean AS "galleryEligible",
+    ${meta.observedAt} AS "observedAt",
+    ${meta.caption} AS caption`;
+
   const visible = sql`${displayAttachmentCondition(source.target, attachmentHop?.alias ?? "")}
-    AND ${displayableImageSql("i")}`;
+    AND ${displayableImageSql("i")}
+    ${subjectScopeFilter}
+    ${splitShipmentGuard}`;
+
   const firstHop = traversal.hops[0];
   const firstStep = source.path[0];
   const anchorKey = String(
@@ -421,10 +667,8 @@ const displaySourceBranch = (
         candidate.groups[0]?.ordering === source.groups[0]?.ordering,
     ),
   );
-  // Only admitted first-hop prefixes share a scope key. These branches depend
-  // only on the reached Project, including their first ordering group.
-  // Enumerate its borrowed images once across repeated roots.
   const sharedProject =
+    viaOverride === undefined &&
     firstHop?.table === "Project" &&
     firstStep !== undefined &&
     source.groups[0]?.hopIndex === 0
@@ -450,9 +694,9 @@ const displaySourceBranch = (
             AND ${rootLiveCondition(source.entity, "s")}`,
         }
       : undefined;
+
   return {
     sharedProject,
-    // The same path prefix admits Project dependencies even when only Tasks are requested.
     expenseProjectRefs:
       expenseHop === undefined
         ? null
@@ -474,16 +718,14 @@ const displaySourceBranch = (
 
 let compiledDisplayBranches: readonly DisplayBranch[] | undefined;
 
-/** Compile SQL after the module graph initializes: traversal and list filters
- * can import each other while repository declarations are being constructed. */
 function displayBranches(): readonly DisplayBranch[] {
   return (compiledDisplayBranches ??= compileDisplayBranches());
 }
 
-/** Declared branches of the selected entities, bound through `root`. */
 const declaredBranches = (
   include: (entity: Entity) => boolean,
   root: BranchRoot,
+  viaOverride?: { kind: Entity; alias: string },
 ): DisplayBranch[] => [
   ...allEntities.filter(include).flatMap((entity) => {
     const branch = directStorageBranch(entity, root);
@@ -498,10 +740,24 @@ const declaredBranches = (
           },
         ];
   }),
-  // The source index names the branch's aliases; filter after numbering.
+  ...(include("shipment")
+    ? [
+        {
+          entity: "shipment" as const,
+          branch: shipmentParcelItemsBranch(root),
+          expenseProjectRefs: null,
+          inheritedRelations: [],
+        },
+      ]
+    : []),
   ...DISPLAY_SOURCES.flatMap((source, index) =>
     include(source.entity)
-      ? [{ entity: source.entity, ...displaySourceBranch(source, index, root) }]
+      ? [
+          {
+            entity: source.entity,
+            ...displaySourceBranch(source, index, root, viaOverride),
+          },
+        ]
       : [],
   ),
 ];
@@ -513,6 +769,7 @@ function compileDisplayBranches(): readonly DisplayBranch[] {
       ...declaredBranches(
         (entity) => entity === source.borrowFrom,
         source.borrowRoot,
+        { kind: source.borrowFrom, alias: "s" },
       ).map((branch): DisplayBranch => ({
         ...branch,
         entity: source.entity,
@@ -523,7 +780,7 @@ function compileDisplayBranches(): readonly DisplayBranch[] {
         expenseProjectRefs: null,
         inheritedRelations: [],
         branch: source.fallback(
-          DISPLAY_SOURCES.length + 1,
+          DISPLAY_SOURCES.length + 10,
           displayGroupColumns([]),
           directStorageBranch,
         ),
@@ -532,7 +789,6 @@ function compileDisplayBranches(): readonly DisplayBranch[] {
   ];
 }
 
-/** Per-Project minima preserve the final per-record minimum and image count. */
 const sharedProjectMediaSql = (selected: readonly DisplayBranch[]) => {
   const groups = new Map<
     string,
@@ -560,7 +816,7 @@ const sharedProjectMediaSql = (selected: readonly DisplayBranch[]) => {
         sql` UNION ALL `,
       )}) shared
       ORDER BY shared."anchorId", shared."imageId", shared.priority,
-        ${displayGroupOrder("shared")}, shared."sortOrder", shared."createdAt"
+        ${displayGroupOrder("shared")}, shared."subjectMatchRank", shared."sortOrder", shared."createdAt"
     )`);
     branches.push(first.read);
   }
@@ -598,7 +854,11 @@ export const entityDisplayImagePresenceSql = (entity: Entity, id: SQL): SQL => {
   const branches = selected.map(({ branch }) => branch);
   if (entity === "image")
     branches.push(sql`
-    SELECT i.key, i.shortcode, 0 AS priority, ${displayGroupColumns([])}, 0 AS "sortOrder", i."createdAt", i.id AS "imageId"
+    SELECT i.key, i.shortcode, 0 AS priority, ${displayGroupColumns([])}, 0::integer AS "subjectMatchRank", 0 AS "sortOrder", i."createdAt", i.id AS "imageId",
+           ${sqlEnumConstant(entitySchema, "image")}::text AS "ownerKind", i.id AS "ownerId", i.filename::text AS "ownerLabel",
+           NULL::text AS "viaKind", NULL::uuid AS "viaId", ARRAY[]::uuid[] AS "hopIds",
+           ${sqlEnumConstant(imageDisplaySourceClass, "own")}::text AS "sourceClass", ${sqlEnumConstant(imageDisplaySourceClass, "own")}::text AS "ruleId", true AS "galleryEligible",
+           i."capturedAt"::text AS "observedAt", NULL::text AS caption
     FROM "Image" i WHERE i.id = refs."entityId" AND ${notDeleted("i")}
       AND ${displayableImageSql("i")}`);
   if (branches.length === 0) return sql`false`;
@@ -607,9 +867,17 @@ export const entityDisplayImagePresenceSql = (entity: Entity, id: SQL): SQL => {
     ${supplementalDisplayCtes((owner) => owner === entity)}
     ${expenseRelation}
     ${inheritedRelations}
-    SELECT 1 FROM refs JOIN LATERAL (
+    SELECT 1 FROM refs
+    LEFT JOIN "EntityImagePreference" pref ON pref."entityId" = refs."entityId"
+    JOIN LATERAL (
       ${sql.join(branches, sql` UNION ALL `)}
     ) candidates ON true
+    WHERE COALESCE(pref."coverMode", ${sqlEnumConstant(entityImageCoverMode, "auto")}) <> ${sqlEnumConstant(entityImageCoverMode, "none")}
+      AND NOT EXISTS (
+        SELECT 1 FROM "EntityHiddenImage" hidden
+        WHERE hidden."entityId" = refs."entityId"
+          AND hidden."imageId" = candidates."imageId"
+      )
   )`;
 };
 
@@ -619,12 +887,29 @@ const rankedImageSchema = z.object({
   useOriginal: z.boolean(),
   derivativeKey: z.string().nullable(),
   priority: z.number(),
-  sourceId: z.string().nullable(),
+  ownerKind: entitySchema.nullable(),
+  ownerId: z.string().nullable(),
+  ownerShortcode: z.string().nullable(),
+  ownerLabel: z.string().nullable(),
+  viaKind: entitySchema.nullable(),
+  viaId: z.string().nullable(),
+  viaShortcode: z.string().nullable(),
+  hopIds: z.array(z.string()),
+  sourceClass: imageDisplaySourceClass,
+  ruleId: z.string(),
+  galleryEligible: z.boolean(),
+  observedAt: z.string().nullable(),
+  caption: z.string().nullable(),
+  captureDeviceLabel: z.string().nullable(),
+  pinned: z.boolean(),
+  hidden: z.boolean(),
 });
+
 const displayImageRowSchema = z.object({
   entityKind: entitySchema,
   entityId: z.string(),
   refKey: z.string(),
+  coverMode: entityImageCoverMode,
   representations: z.array(imageRepresentationRow).optional(),
   images: z.array(rankedImageSchema),
 });
@@ -638,52 +923,56 @@ const coverRowsSchema = z.array(
   }),
 );
 
-/**
- * Resolve every displayable image, in display order, for a mixed batch of
- * private entity refs.
- *
- * This is THE display-image policy: list rows' `displayImages`, search hits,
- * entity-link hover cards and the audit log all read it, and no client derives
- * a cover itself. An entity's own gallery/cover comes first (priority 0),
- * mechanically for every image-owning entity.
- * Direct storage always wins. Explicit relationship arms then supply truthful
- * fallback imagery through finite, cycle-guarded paths. All candidates are
- * selected in this one query rather than recursively loading related records.
- * Callers keep UUIDs private, map the returned summaries onto public DTOs, and
- * use a semantic entity mark when a ref resolves to nothing.
- */
-async function resolveDisplayImageListsFromSqlRefs(
-  db: Database | DrizzleTransaction,
-  refsSql: SQL,
-  sourceTypes: ReadonlySet<Entity>,
-): Promise<Map<string, DisplayImageSummary[]>> {
-  const { ranked } = await resolveRankedDisplayMedia(db, refsSql, sourceTypes);
-  return new Map(
-    [...ranked].map(([key, images]) => [key, images.map(({ image }) => image)]),
-  );
-}
-
-/** One displayable image with its precedence level and the record it comes from. */
+/** One displayable image with full provenance, evidence class, and curation flags. */
 export interface RankedDisplayImage {
   readonly image: DisplayImageSummary;
-  /** 0 for the record's own images; borrowed sources follow in declared order. */
+  /** 0 for the record's own images; explicit non-transitive rules follow in declared order. */
   readonly priority: number;
-  /** The record the image is attached to, when borrowed; null for its own. */
+  /** Terminal record owning the image attachment, when borrowed; null for own images. */
   readonly sourceId: string | null;
+  readonly ownerRef: PublicEntityRef | null;
+  readonly ownerLabel: string | null;
+  readonly viaRef: PublicEntityRef | null;
+  readonly hopIds: readonly string[];
+  readonly sourceClass: ImageDisplaySourceClass;
+  readonly ruleId: string;
+  readonly galleryEligible: boolean;
+  readonly observedAt: string | null;
+  readonly caption: string | null;
+  readonly captureDeviceLabel: string | null;
+  readonly pinned: boolean;
+  readonly hidden: boolean;
 }
 
-/** The display-image chain of one record (ADR 0021 image explanation). */
+export interface EntityDisplayImageChainResult {
+  readonly coverMode: EntityImageCoverMode;
+  readonly images: readonly RankedDisplayImage[];
+}
+
+/** The display-image chain of one record (including hidden items for explanation UI). */
 export async function resolveEntityDisplayImageChain(
   db: Database | DrizzleTransaction,
   ref: EntityDisplayImageRef,
 ): Promise<RankedDisplayImage[]> {
+  return [...(await resolveEntityDisplayImageChainDetailed(db, ref)).images];
+}
+
+export async function resolveEntityDisplayImageChainDetailed(
+  db: Database | DrizzleTransaction,
+  ref: EntityDisplayImageRef,
+): Promise<EntityDisplayImageChainResult> {
   const key = entityRefKey(ref.entityKind, ref.entityId);
-  const { ranked } = await resolveRankedDisplayMedia(
+  const { ranked, coverModes } = await resolveRankedDisplayMedia(
     db,
     sql`refs("entityKind", "entityId", "refKey") AS (VALUES (${ref.entityKind}::text, ${ref.entityId}::uuid, ${key}::text))`,
     new Set([ref.entityKind]),
+    false,
+    "chain",
   );
-  return ranked.get(key) ?? [];
+  return {
+    coverMode: coverModes.get(key) ?? "auto",
+    images: ranked.get(key) ?? [],
+  };
 }
 
 /** Public refs of the records a chain borrows from, keyed by internal id. */
@@ -692,7 +981,12 @@ export async function loadDisplayImageSources(
   chain: readonly RankedDisplayImage[],
 ): Promise<Map<string, PublicEntityRef>> {
   const ids = [
-    ...new Set(chain.flatMap(({ sourceId }) => (sourceId ? [sourceId] : []))),
+    ...new Set(
+      chain.flatMap((entry) => [
+        ...(entry.sourceId ? [entry.sourceId] : []),
+        ...entry.hopIds,
+      ]),
+    ),
   ];
   if (ids.length === 0) return new Map();
   const rows = await unwrapDb(db)
@@ -711,28 +1005,98 @@ export async function loadDisplayImageSources(
   );
 }
 
+/** Project ranked candidate rows into gallery (own + subject-evidence), fallbacks, and cover. */
+function partitionRankedMedia(
+  entries: readonly RankedDisplayImage[],
+  coverMode: EntityImageCoverMode,
+): {
+  gallery: DisplayImageSummary[];
+  fallbacks: DisplayImageSummary[];
+  displayImages: DisplayImageSummary[];
+  cover: DisplayCover;
+} {
+  const visible = entries.filter((entry) => !entry.hidden);
+  const galleryEntries = visible.filter((entry) => entry.galleryEligible);
+  const fallbackEntries = visible.filter((entry) => !entry.galleryEligible);
+  const pinnedEntry = visible.find((entry) => entry.pinned) ?? null;
+
+  const chosenCoverEntry =
+    coverMode === "none"
+      ? null
+      : (pinnedEntry ?? galleryEntries[0] ?? fallbackEntries[0] ?? null);
+  const chosenCover = chosenCoverEntry?.image ?? null;
+
+  const gallery = galleryEntries.map((entry) => entry.image);
+  const fallbacks = fallbackEntries.map((entry) => entry.image);
+
+  // If the user pinned a non-gallery fallback as cover while gallery photos exist,
+  // place it first in displayImages only as cover; otherwise never mix fallbacks after gallery photos.
+  // When no gallery photos exist, multi-item catalog-reference rules keep their catalog entries
+  // while context and brand-mark fallbacks stay strictly cover-only.
+  let displayImages: DisplayImageSummary[];
+  if (coverMode === "none") {
+    displayImages = gallery;
+  } else if (gallery.length > 0) {
+    displayImages =
+      pinnedEntry && !pinnedEntry.galleryEligible
+        ? [pinnedEntry.image, ...gallery]
+        : gallery;
+  } else if (chosenCoverEntry?.sourceClass === "catalog-reference") {
+    const catalogEntries = fallbackEntries.filter(
+      (entry) => entry.sourceClass === "catalog-reference",
+    );
+    displayImages = catalogEntries.map((entry) => entry.image);
+  } else {
+    displayImages = chosenCover ? [chosenCover] : [];
+  }
+
+  return {
+    gallery,
+    fallbacks,
+    displayImages,
+    cover: {
+      image: chosenCover,
+      count: gallery.length,
+      coverMode,
+    },
+  };
+}
+
+async function resolveDisplayImageListsFromSqlRefs(
+  db: Database | DrizzleTransaction,
+  refsSql: SQL,
+  sourceTypes: ReadonlySet<Entity>,
+): Promise<Map<string, DisplayImageSummary[]>> {
+  const { ranked, coverModes } = await resolveRankedDisplayMedia(
+    db,
+    refsSql,
+    sourceTypes,
+  );
+  return new Map(
+    [...ranked].map(([key, images]) => [
+      key,
+      partitionRankedMedia(images, coverModes.get(key) ?? "auto").displayImages,
+    ]),
+  );
+}
+
 async function resolveRankedDisplayMedia(
   db: Database | DrizzleTransaction,
   refsSql: SQL,
   sourceTypes: ReadonlySet<Entity>,
   includeAttachments = false,
-  mode: "full" | "cover" = "full",
+  mode: "full" | "cover" | "chain" = "full",
 ): Promise<{
   ranked: Map<string, RankedDisplayImage[]>;
   counts: Map<string, number>;
+  coverModes: Map<string, EntityImageCoverMode>;
   representations: Map<string, ImageRepresentations>;
 }> {
-  // Unrelated entity arms still incur planner/JIT costs even when their WHERE
-  // clauses can never match. Compile only the source types in this batch.
   const selectedBranches = displayBranches().filter(({ entity }) =>
     sourceTypes.has(entity),
   );
   const sharedProjectMedia = sharedProjectMediaSql(selectedBranches);
   const branchSql = sharedProjectMedia.branches;
-  // Explicit and purchase assignments identify page candidates through their
-  // indexes. The effective-project expression still decides precedence; food
-  // fallback requires the wider set only when the household project is in refs.
-  // Expense is a connector here; Product and Vendor own source ordering.
   const projectDependencies = selectedBranches.flatMap(
     ({ expenseProjectRefs }) =>
       expenseProjectRefs === null ? [] : [expenseProjectRefs],
@@ -776,7 +1140,13 @@ async function resolveRankedDisplayMedia(
   const candidates = sql`
         SELECT DISTINCT ON (raw_candidates."imageId") raw_candidates.*
         FROM (
-        SELECT i.key, i.shortcode, 0 AS priority, ${displayGroupColumns([])}, 0 AS "sortOrder", i."createdAt", i.id AS "imageId"
+        SELECT i.key, i.shortcode, 0 AS priority, ${displayGroupColumns([])},
+               0::integer AS "subjectMatchRank",
+               0 AS "sortOrder", i."createdAt", i.id AS "imageId",
+               ${sqlEnumConstant(entitySchema, "image")}::text AS "ownerKind", i.id AS "ownerId", i.filename::text AS "ownerLabel",
+               NULL::text AS "viaKind", NULL::uuid AS "viaId", ARRAY[]::uuid[] AS "hopIds",
+               ${sqlEnumConstant(imageDisplaySourceClass, "own")}::text AS "sourceClass", ${sqlEnumConstant(imageDisplaySourceClass, "own")}::text AS "ruleId", true AS "galleryEligible",
+               i."capturedAt"::text AS "observedAt", NULL::text AS caption
         FROM "Image" i
         WHERE refs."entityKind" = ${imageEntity} AND i.id = refs."entityId"
           AND ${notDeleted("i")} AND ${displayableImageSql("i")}
@@ -784,38 +1154,87 @@ async function resolveRankedDisplayMedia(
         ) raw_candidates
         ORDER BY raw_candidates."imageId", raw_candidates.priority,
                  ${displayGroupOrder("raw_candidates")},
+                 raw_candidates."subjectMatchRank",
                  raw_candidates."sortOrder", raw_candidates."createdAt"
   `;
-  const order = sql`candidates.priority, ${displayGroupOrder("candidates")},
+  const isPinnedExpr = sql`(COALESCE(pref."coverMode", ${sqlEnumConstant(entityImageCoverMode, "auto")}) = ${sqlEnumConstant(entityImageCoverMode, "pinned")} AND pref."coverImageId" = candidates."imageId" AND hidden."imageId" IS NULL)`;
+  const order = sql`CASE WHEN ${isPinnedExpr} THEN 0 ELSE 1 END,
+                    CASE WHEN candidates."galleryEligible" THEN 0 ELSE 1 END,
+                    candidates.priority, ${displayGroupOrder("candidates")},
+                    candidates."subjectMatchRank",
                     candidates."sortOrder", candidates."createdAt", candidates."imageId"`;
-  const image = sql`json_build_object(
+  const hiddenFilter =
+    mode === "chain" ? sql`TRUE` : sql`hidden."imageId" IS NULL`;
+  const imageJson = sql`json_build_object(
             'id', candidates.shortcode,
             'key', candidates.key,
             'useOriginal', selected_image."useOriginal",
             'derivativeKey', derivative.key,
             'priority', candidates.priority,
-            'sourceId', candidates."group0Id"
+            'ownerKind', candidates."ownerKind",
+            'ownerId', candidates."ownerId"::text,
+            'ownerShortcode', owner_identity.shortcode,
+            'ownerLabel', candidates."ownerLabel",
+            'viaKind', candidates."viaKind",
+            'viaId', candidates."viaId"::text,
+            'viaShortcode', via_identity.shortcode,
+            'hopIds', COALESCE(ARRAY(SELECT h::text FROM unnest(candidates."hopIds") h), ARRAY[]::text[]),
+            'sourceClass', candidates."sourceClass",
+            'ruleId', candidates."ruleId",
+            'galleryEligible', candidates."galleryEligible",
+            'observedAt', candidates."observedAt",
+            'caption', candidates.caption,
+            'captureDeviceLabel', selected_image."captureDeviceLabel",
+            'pinned', ${isPinnedExpr},
+            'hidden', (hidden."imageId" IS NOT NULL)
           )`;
   const joins = sql`      JOIN "Image" selected_image ON selected_image.id = candidates."imageId"
-      LEFT JOIN "ImageDerivative" derivative
-        ON derivative."imageId" = selected_image.id
-       AND derivative.purpose = ${transparentDerivative}
-       AND derivative."sourceContentHash" = selected_image.sha256
-       AND derivative."processorRevision" = ${IMAGE_SUBJECT_LIFT_PROCESSOR_REVISION}
-       AND derivative.status = ${readyDerivative}`;
-  // Count after image deduplication; the unique derivative join cannot add rows.
+      LEFT JOIN "Entity" owner_identity ON owner_identity.id = candidates."ownerId"
+      LEFT JOIN "Entity" via_identity ON via_identity.id = candidates."viaId"
+      LEFT JOIN LATERAL (
+        SELECT d.key
+        FROM "ImageDerivative" d
+        WHERE d."imageId" = selected_image.id
+          AND d.purpose = ${transparentDerivative}
+          AND d."sourceContentHash" = selected_image.sha256
+          AND d."processorRevision" IN (${compatibleRevisionsSql})
+          AND d.status = ${readyDerivative}
+        ORDER BY d."processorRevision" DESC, d."createdAt" DESC
+        LIMIT 1
+      ) derivative ON true`;
   const selectedMedia =
     mode === "cover"
       ? sql`COALESCE((
-        SELECT json_build_object(${"image"}::text, ${image}, ${"count"}::text, candidates.total)
+        SELECT json_build_object(
+          ${"image"}::text,
+          CASE WHEN COALESCE(pref."coverMode", ${sqlEnumConstant(entityImageCoverMode, "auto")}) = ${sqlEnumConstant(entityImageCoverMode, "none")} THEN NULL ELSE ${imageJson} END,
+          ${"count"}::text,
+          candidates.gallery_total
+        )
         FROM (
-          SELECT candidates.*, count(*) OVER () AS total
-          FROM (${candidates}) candidates ORDER BY ${order} LIMIT 1
-        ) candidates ${joins}
+          SELECT candidates.*,
+                 count(*) FILTER (WHERE candidates."galleryEligible") OVER () AS gallery_total
+          FROM (${candidates}) candidates
+          LEFT JOIN "EntityHiddenImage" hidden
+            ON hidden."entityId" = refs."entityId"
+           AND hidden."imageId" = candidates."imageId"
+          WHERE ${hiddenFilter}
+          ORDER BY ${order}
+          LIMIT 1
+        ) candidates
+        LEFT JOIN "EntityHiddenImage" hidden
+          ON hidden."entityId" = refs."entityId"
+         AND hidden."imageId" = candidates."imageId"
+        ${joins}
       ), json_build_object(${"image"}::text, NULL, ${"count"}::text, 0)) AS cover`
       : sql`(
-        SELECT COALESCE(json_agg(${image} ORDER BY ${order}), '[]'::json)
-        FROM (${candidates}) candidates ${joins}
+        SELECT COALESCE(json_agg(${imageJson} ORDER BY ${order}), '[]'::json)
+        FROM (${candidates}) candidates
+        LEFT JOIN "EntityHiddenImage" hidden
+          ON hidden."entityId" = refs."entityId"
+         AND hidden."imageId" = candidates."imageId"
+        ${joins}
+        WHERE ${hiddenFilter}
       ) AS images`;
   const result = await unwrapDb(db).execute(
     sql`
@@ -825,6 +1244,7 @@ async function resolveRankedDisplayMedia(
     ${expenseProjectRelation}
     ${sharedProjectMedia.ctes}
     SELECT refs."entityKind", refs."entityId"::text AS "entityId", refs."refKey",
+           COALESCE(pref."coverMode", ${sqlEnumConstant(entityImageCoverMode, "auto")})::text AS "coverMode",
     ${selectedMedia} ${
       includeAttachments
         ? sql`, (
@@ -834,49 +1254,92 @@ async function resolveRankedDisplayMedia(
         : sql``
     }
     FROM refs
+    LEFT JOIN "EntityImagePreference" pref ON pref."entityId" = refs."entityId"
   `,
     "objects",
   );
   const counts = new Map<string, number>();
+  const coverModes = new Map<string, EntityImageCoverMode>();
   const normalized =
     mode === "cover"
       ? coverRowsSchema.parse(result).map(({ cover, ...row }) => {
           counts.set(row.refKey, cover.count);
+          coverModes.set(row.refKey, row.coverMode);
           return { ...row, images: cover.image ? [cover.image] : [] };
         })
       : result;
   const rows = displayImageRowsSchema.parse(normalized);
   const ranked = new Map(
-    rows.map((row) => [
-      row.refKey,
-      row.images.map((img) => {
-        const original = getR2PublicUrl(img.key);
-        const transparent = img.derivativeKey
-          ? getR2PublicUrl(img.derivativeKey)
-          : null;
-        const preferTransparent = !img.useOriginal && transparent !== null;
-        return {
-          priority: img.priority,
-          sourceId: img.sourceId === row.entityId ? null : img.sourceId,
-          image: {
-            id: img.id,
-            url: original,
-            representations: {
-              original,
-              transparent,
-              preferred: preferTransparent ? transparent : original,
-              preferredKind: preferTransparent
-                ? ("transparent" as const)
-                : ("original" as const),
+    rows.map((row) => {
+      coverModes.set(row.refKey, row.coverMode);
+      return [
+        row.refKey,
+        row.images.map((img): RankedDisplayImage => {
+          const original = getR2PublicUrl(img.key);
+          const transparent = img.derivativeKey
+            ? getR2PublicUrl(img.derivativeKey)
+            : null;
+          const preferTransparent = !img.useOriginal && transparent !== null;
+          const isOwn = img.sourceClass === "own";
+          const ownerRef: PublicEntityRef | null =
+            img.ownerKind && (img.ownerShortcode || img.ownerId)
+              ? {
+                  entityKind: img.ownerKind,
+                  entityId: img.ownerShortcode ?? img.ownerId!,
+                }
+              : null;
+          const viaRef: PublicEntityRef | null =
+            img.viaKind && (img.viaShortcode || img.viaId)
+              ? {
+                  entityKind: img.viaKind,
+                  entityId: img.viaShortcode ?? img.viaId!,
+                }
+              : null;
+          return {
+            priority: img.priority,
+            sourceId: isOwn ? null : img.ownerId,
+            ownerRef: isOwn ? null : ownerRef,
+            ownerLabel: img.ownerLabel,
+            viaRef,
+            hopIds: img.hopIds,
+            sourceClass: img.sourceClass,
+            ruleId: img.ruleId,
+            galleryEligible: img.galleryEligible,
+            observedAt: img.observedAt,
+            caption: img.caption,
+            captureDeviceLabel: img.captureDeviceLabel,
+            pinned: img.pinned,
+            hidden: img.hidden,
+            image: {
+              id: img.id,
+              url: original,
+              representations: {
+                original,
+                transparent,
+                preferred: preferTransparent ? transparent : original,
+                preferredKind: preferTransparent
+                  ? ("transparent" as const)
+                  : ("original" as const),
+              },
+              sourceClass: img.sourceClass,
+              ownerRef: isOwn ? null : ownerRef,
+              ownerLabel: img.ownerLabel,
+              viaRef,
+              ruleId: img.ruleId,
+              observedAt: img.observedAt,
+              caption: img.caption,
+              captureDeviceLabel: img.captureDeviceLabel,
+              ...(img.pinned ? { pinned: true } : {}),
             },
-          },
-        };
-      }),
-    ]),
+          };
+        }),
+      ];
+    }),
   );
   return {
     ranked,
     counts,
+    coverModes,
     representations: imageRepresentationsFromRows(
       rows.flatMap((row) => row.representations ?? []),
     ),
@@ -885,6 +1348,8 @@ async function resolveRankedDisplayMedia(
 
 export interface EntityDisplayMedia {
   readonly displayImages: ReadonlyMap<string, DisplayImageSummary[]>;
+  readonly displayFallbacks: ReadonlyMap<string, DisplayImageSummary[]>;
+  readonly displayCovers: ReadonlyMap<string, DisplayCover>;
   readonly representations: ReadonlyMap<string, ImageRepresentations>;
 }
 
@@ -908,7 +1373,7 @@ function displayMediaRefs(refs: readonly EntityDisplayImageRef[]) {
   };
 }
 
-/** Resolve canonical display images and requested attachment representations in one query. */
+/** Resolve canonical display images, fallbacks, covers, and requested attachment representations in one query. */
 export async function resolveEntityDisplayMedia(
   db: Database | DrizzleTransaction,
   refs: readonly EntityDisplayImageRef[],
@@ -916,20 +1381,34 @@ export async function resolveEntityDisplayMedia(
 ): Promise<EntityDisplayMedia> {
   const scope = displayMediaRefs(refs);
   if (scope === null)
-    return { displayImages: new Map(), representations: new Map() };
+    return {
+      displayImages: new Map(),
+      displayFallbacks: new Map(),
+      displayCovers: new Map(),
+      representations: new Map(),
+    };
   const resolved = await resolveRankedDisplayMedia(
     db,
     scope.refsSql,
     scope.sourceTypes,
     options.attachments === true,
   );
+  const displayImages = new Map<string, DisplayImageSummary[]>();
+  const displayFallbacks = new Map<string, DisplayImageSummary[]>();
+  const displayCovers = new Map<string, DisplayCover>();
+  for (const [key, entries] of resolved.ranked) {
+    const partitioned = partitionRankedMedia(
+      entries,
+      resolved.coverModes.get(key) ?? "auto",
+    );
+    displayImages.set(key, partitioned.displayImages);
+    displayFallbacks.set(key, partitioned.fallbacks);
+    displayCovers.set(key, partitioned.cover);
+  }
   return {
-    displayImages: new Map(
-      [...resolved.ranked].map(([key, images]) => [
-        key,
-        images.map(({ image }) => image),
-      ]),
-    ),
+    displayImages,
+    displayFallbacks,
+    displayCovers,
     representations: resolved.representations,
   };
 }
@@ -939,7 +1418,7 @@ export interface EntityDisplayCovers {
   readonly representations: ReadonlyMap<string, ImageRepresentations>;
 }
 
-/** The same ranked policy, returning only its first image and complete count. */
+/** The same ranked policy, returning only its first image and gallery count. */
 export async function resolveEntityDisplayCovers(
   db: Database | DrizzleTransaction,
   refs: readonly EntityDisplayImageRef[],
@@ -960,6 +1439,7 @@ export async function resolveEntityDisplayCovers(
       {
         image: images[0]?.image ?? null,
         count: resolved.counts.get(key) ?? 0,
+        coverMode: resolved.coverModes.get(key) ?? "auto",
       },
     ]),
   );
@@ -1076,10 +1556,11 @@ type PublicEntityRow = z.output<typeof publicEntityRowSchema>;
 /** Reuse only the authoritative media resolved for this read batch. */
 const resolvedImageRepresentations = (
   lists: ReadonlyMap<string, readonly DisplayImageSummary[]>,
+  fallbacks?: ReadonlyMap<string, readonly DisplayImageSummary[]>,
   attachments?: ReadonlyMap<string, readonly RawEntityAttachmentRead[]>,
 ): Map<string, ImageRepresentations> => {
   const representations = new Map<string, ImageRepresentations>();
-  for (const group of [lists, attachments]) {
+  for (const group of [lists, fallbacks, attachments]) {
     if (!group) continue;
     for (const images of group.values()) {
       for (const image of images) {
@@ -1167,9 +1648,6 @@ export const resolveEntityAttachments = async (
 
 const storageId = z.string();
 
-/** Storage ids of rows that a live repository read of `entityKind` returned
- * with field contexts; null when any row lacks one. That read applies the same
- * not-deleted filter as the shortcode lookup it replaces. */
 const contextStorageIds = (
   entityKind: Entity,
   rows: readonly PublicEntityRow[],
@@ -1192,8 +1670,7 @@ const contextStorageIds = (
 /**
  * Universal public read projection: one image query per batch, plus one
  * shortcode lookup unless `contexts` from this entity's live repository read
- * already carry every row's storage id. Detail reads load attachment rows
- * beside the image query, which also returns their representations.
+ * already carry every row's storage id.
  */
 export async function withUniversalEntityMedia<
   E extends Exclude<Entity, "usda-food">,
@@ -1207,6 +1684,8 @@ export async function withUniversalEntityMedia<
   Array<
     PublicEntityRow & {
       displayImages: DisplayImageSummary[];
+      displayCover?: DisplayCover;
+      displayFallbacks?: DisplayImageSummary[];
       attachments?: RawEntityAttachmentRead[];
     }
   >
@@ -1215,7 +1694,6 @@ export async function withUniversalEntityMedia<
   const known = contexts
     ? contextStorageIds(entityKind, parsed, contexts)
     : null;
-  // Independent reads: the emoji and any shortcode lookup share a round trip.
   const [publicRows, resolved] = await Promise.all([
     withRecordEmoji(db, entityKind, parsed),
     known ??
@@ -1239,29 +1717,36 @@ export async function withUniversalEntityMedia<
     attach ? directAttachmentRows(db, entityIds) : Promise.resolve([]),
   ]);
   const lists = media.displayImages;
+  const fallbacks = media.displayFallbacks;
+  const covers = media.displayCovers;
   const attachments = groupAttachments(attachmentRows, media.representations);
   return hydrateImageReadProjection(
     db,
     publicRows.map((row) => {
       const entityId = resolved.get(row.id);
-      const displayImages = entityId
-        ? (lists.get(entityRefKey(entityKind, entityId)) ?? [])
-        : [];
-      if (!detail) return { ...row, displayImages };
+      const refKey = entityId ? entityRefKey(entityKind, entityId) : null;
+      const displayImages = refKey ? (lists.get(refKey) ?? []) : [];
+      const displayCover = refKey
+        ? (covers.get(refKey) ?? {
+            image: null,
+            count: 0,
+            coverMode: "auto" as const,
+          })
+        : { image: null, count: 0, coverMode: "auto" as const };
+      if (!detail) return { ...row, displayImages, displayCover };
       const projected = {
         ...row,
         displayImages,
+        displayCover,
+        displayFallbacks: refKey ? (fallbacks.get(refKey) ?? []) : [],
         attachments: entityId ? (attachments.get(entityId) ?? []) : [],
       };
-      // Purchase documents and Product item/label galleries retain attachment
-      // metadata in their specialized projections. Generic attachments still
-      // expose every file without replacing those domain-shaped galleries.
       return !imageDisplayPolicy[entityKind].preserveGalleryProjection &&
         "images" in row
         ? { ...projected, images: projected.attachments }
         : projected;
     }),
-    resolvedImageRepresentations(lists, attachments),
+    resolvedImageRepresentations(lists, fallbacks, attachments),
   );
 }
 
@@ -1311,17 +1796,12 @@ export async function resolveEntityDisplayImages(
 /**
  * Attach `displayImages` to a page of list rows: one resolver call for the
  * page, rows keyed by private id, mapped to their public shape by `toOut`.
- * Every `displayImages` manifest entity's list function goes through this,
- * so the list contract (web thumbnails, native rows) has exactly one source.
  */
 export async function withDisplayImages<Row extends { id: string }, Out>(
   db: Database | DrizzleTransaction,
   entityKind: Entity,
   rows: readonly Row[],
-  // Mappers that parse their row against the list schema take the images as
-  // an argument so the parse sees them; the spread below covers the rest.
   toOut: (row: Row, displayImages: DisplayImageSummary[]) => Out,
-  // Only the authoritative resolver's result from this read may be reused.
   preloaded?: EntityDisplayMedia,
 ): Promise<Array<Out & { displayImages: DisplayImageSummary[] }>> {
   const lists =
@@ -1331,8 +1811,6 @@ export async function withDisplayImages<Row extends { id: string }, Out>(
       rows.map((row) => ({ entityKind, entityId: row.id })),
     ));
   const representations = new Map(preloaded?.representations);
-  // Preserve the display resolver's precedence for images it already resolved.
-  // Extra attachment representations cover only references missing from that set.
   for (const [code, value] of resolvedImageRepresentations(lists))
     representations.set(code, value);
   return hydrateImageReadProjection(

@@ -11,7 +11,9 @@ public struct PhotoImportBatchItem: Sendable {
     public let clientID: String
     public let file: PhotoFile
     public let analysis: PhotoLocalAnalysis
-    public let routeID: String
+    public let routeID: String?
+    /// `true` for standalone unattached uploads (`{ kind: "unattached" }`).
+    public let isUnattached: Bool
     /// `nil` for a `createSelf` draft: there is no source record, and the created record's id is
     /// not known client-side, so the commit payload omits `source` entirely (server: `images[].source`
     /// is present iff the route is not `createSelf`).
@@ -45,6 +47,7 @@ public struct PhotoImportBatchItem: Sendable {
         self.file = file
         self.analysis = analysis
         self.routeID = routeID
+        self.isUnattached = false
         self.sourceEntity = sourceEntity
         self.sourceID = sourceID
         self.candidateID = candidateID
@@ -76,6 +79,7 @@ public struct PhotoImportBatchItem: Sendable {
         self.file = file
         self.analysis = analysis
         self.routeID = routeID
+        self.isUnattached = false
         self.sourceEntity = sourceEntity
         self.sourceID = sourceID
         self.candidateID = nil
@@ -84,6 +88,29 @@ public struct PhotoImportBatchItem: Sendable {
         self.createBody = draftBody
         self.createCapturedAt = draftCapturedAt
         self.replaceConfirmed = replaceConfirmed
+        self.duplicateChoice = duplicateChoice
+    }
+
+    /// Standalone unattached upload: commits the verified `Image` and sighting without attaching to a record.
+    public init(
+        clientID: String,
+        file: PhotoFile,
+        analysis: PhotoLocalAnalysis,
+        duplicateChoice: PhotoImportDuplicateChoice = .automatic
+    ) {
+        self.clientID = clientID
+        self.file = file
+        self.analysis = analysis
+        self.routeID = nil
+        self.isUnattached = true
+        self.sourceEntity = nil
+        self.sourceID = nil
+        self.candidateID = nil
+        self.createDraftID = nil
+        self.createRouteID = nil
+        self.createBody = nil
+        self.createCapturedAt = nil
+        self.replaceConfirmed = false
         self.duplicateChoice = duplicateChoice
     }
 }
@@ -151,6 +178,7 @@ public actor PhotoImportTransaction {
     private var stagedByClientID: [String: Staged] = [:]
     private var committedClientIDs: [String]?
     public private(set) var createdDestinations: [String: String] = [:]
+    public private(set) var committedImageIDs: [String: ImageCode] = [:]
 
     public init(
         client: CubbyClient,
@@ -215,7 +243,10 @@ public actor PhotoImportTransaction {
                 source = nil
             }
             let destination: PhotoImportCommitInputImagesItemDestination
-            if let candidateID = item.candidateID {
+            if item.isUnattached {
+                destination = PhotoImportCommitInputImagesItemDestination.unattached(
+                    PhotoImportCommitInputImagesItemDestinationVariant3(kind: .unattached))
+            } else if let candidateID = item.candidateID {
                 destination = PhotoImportCommitInputImagesItemDestination.existing(
                     PhotoImportCommitInputImagesItemDestinationVariant1(
                         kind: .existing, candidateId: candidateID))
@@ -267,6 +298,11 @@ public actor PhotoImportTransaction {
                 PhotoImportCommitInput(deviceId: deviceID, images: images, creates: drafts))
             createdDestinations = Dictionary(
                 result.createdDestinations.map { ($0.draftId, $0.id) },
+                uniquingKeysWith: { first, _ in first })
+            committedImageIDs = Dictionary(
+                items.compactMap { item in
+                    stagedByClientID[item.clientID].map { (item.clientID, $0.imageID) }
+                },
                 uniquingKeysWith: { first, _ in first })
         } catch let apiError as CubbyAPIError {
             // A rejected 4xx request has a definite outcome: never route it through the full
@@ -399,8 +435,16 @@ public actor PhotoImportTransaction {
         }
 
         for item in items {
-            guard let staged = unique[item.clientID], let detail = details[staged.imageID],
-                let route = PhotoImportCatalog.ingressRoutes.first(where: { $0.id == item.routeID })
+            guard let staged = unique[item.clientID], let detail = details[staged.imageID] else {
+                throw Failure.commitInvariant(imageIDs)
+            }
+            if item.isUnattached {
+                guard detail.status == .uploaded else {
+                    throw Failure.commitInvariant(imageIDs)
+                }
+                continue
+            }
+            guard let route = PhotoImportCatalog.ingressRoutes.first(where: { $0.id == item.routeID })
             else { throw Failure.commitInvariant(imageIDs) }
             if item.createDraftID != nil, staged.reusedExisting {
                 // An already-active image may have an older association of the same entity type;
