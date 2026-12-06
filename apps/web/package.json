@@ -135,7 +135,7 @@
     "@cloudflare/config": "0.32.1",
     "@cloudflare/vite-plugin": "2.0.0-beta.v.1",
     "@cloudflare/vitest-plugin": "^1.4.3",
-    "@cloudflare/workers-types": "5.20261128.1",
+    "@cloudflare/workers-types": "5.20261129.1",
     "@devoxa/integresql-client": "^2.1.2",
     "@faker-js/faker": "^10.6.0",
     "@hookform/devtools": "^4.4.0",
