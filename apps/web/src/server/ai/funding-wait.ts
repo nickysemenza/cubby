@@ -14,6 +14,7 @@ import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { retryDoCall } from "~/server/lib/do-retry";
 import {
   getProviderGateStub,
+  noteHouseholdMachineryParkedCause,
   wakeMachineryByCause,
 } from "~/server/machinery/client";
 
@@ -47,6 +48,7 @@ export async function stopForFunding(
         AND ${notDeleted("r")}
         AND r."retiredAt" IS NULL`);
   }
+  await noteHouseholdMachineryParkedCause("funding");
   return stop;
 }
 

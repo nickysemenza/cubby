@@ -70,10 +70,11 @@ const SCHEDULED_JOBS = [
   {
     key: "mailbox-discovery",
     label: "Gmail discovery",
-    description: "Scans each connected Gmail mailbox for new order mail.",
-    cadence: "twice_daily",
+    description:
+      "Scans each connected Gmail mailbox for new order mail every daytime hour, skipping Run creation when there are no new messages.",
+    cadence: "hourly",
     carrier: "pass",
-    schedule: TWICE_DAILY,
+    schedule: "Hourly 07:00–22:00 PT",
     quietHoursGated: true,
     passName: "purchase.mailbox-discovery",
   },
@@ -103,7 +104,7 @@ const SCHEDULED_JOBS = [
     key: "parked-probe-release",
     label: "Parked probe release",
     description:
-      "Releases parked configuration, rendition and sweep probes so they retry in daylight.",
+      "Releases parked configuration, rendition and sweep probes in daylight; skipped when HouseholdMachineryDO reports no parked probes.",
     cadence: "twice_daily",
     carrier: "pass",
     schedule: TWICE_DAILY,
@@ -114,7 +115,7 @@ const SCHEDULED_JOBS = [
     key: "funding-resume",
     label: "Funding resume",
     description:
-      "Wakes work paused for AI funding once a funding source is usable again.",
+      "Wakes work paused for AI funding once a funding source is usable again; skipped when HouseholdMachineryDO reports no funding waiters.",
     cadence: "twice_daily",
     carrier: "pass",
     schedule: TWICE_DAILY,

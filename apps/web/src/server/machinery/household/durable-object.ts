@@ -16,6 +16,7 @@ import {
   WAKE_RECOVERY_BATCH_SIZE,
   type BackgroundTaskMessageInput,
 } from "@cubby/schemas/queue-messages";
+import { CUBBY_AI_GATEWAY_ID } from "@cubby/shared/ai/gateway-metadata";
 import { createLogger } from "@cubby/worker-tracing";
 import {
   and,
@@ -33,6 +34,7 @@ import {
   min,
   ne,
   or,
+  sql,
 } from "drizzle-orm";
 import {
   drizzle,
@@ -42,8 +44,10 @@ import { z } from "zod";
 
 import {
   admissionClockOffset,
+  currentDaytimeHourSlot as householdCurrentDaytimeHourSlot,
   householdDateTime,
   householdLocalDate,
+  nextDaytimeHourCheck,
   nextMailCheck,
   quietHoursEnd,
 } from "~/lib/household-date";
@@ -60,6 +64,7 @@ import type {
   MarkDirtyDrainedInput,
   NotifyDirtyInput,
   OfferKernelWakeInput,
+  ParkedCauseKind,
   PassDurationSample,
   PassHistoryEntry,
   ScheduledPassEntry,
@@ -106,6 +111,13 @@ const CALENDAR_INVALIDATE_PASS = "calendar.invalidate";
 const DRAIN_PASS = "household.drain";
 const STATEMENT_HISTORY_PASS = "statement.classify-history";
 const IMAGE_METADATA_PASS = "image.metadata";
+const PROBE_RELEASE_PASS = "probe.release";
+const FUNDING_RESUME_PASS = "funding.resume";
+const PROBE_WAIT_CAUSES: readonly KernelWaitCause[] = [
+  "configuration",
+  "rendition",
+  "sweep_turn",
+];
 
 const STALLED_QUIET_HOURS_WAIT_CAUSES = new Set<KernelWaitCause>([
   "rate_limited",
@@ -156,6 +168,18 @@ function quietHoursEndAt(ms: number): number | null {
 function nextDaytimeSlotMs(now: number): number {
   const offset = admissionClockOffset();
   return nextMailCheck(new Date(now + offset)).getTime() - offset;
+}
+
+function nextDaytimeHourSlotMs(now: number): number {
+  const offset = admissionClockOffset();
+  return nextDaytimeHourCheck(new Date(now + offset)).getTime() - offset;
+}
+
+function currentDaytimeHourSlot(
+  now: number,
+): { day: string; hour: number; slot: string } | null {
+  const offset = admissionClockOffset();
+  return householdCurrentDaytimeHourSlot(new Date(now + offset));
 }
 
 function currentDaytimeSlot(now: number): { day: string; slot: string } | null {
@@ -304,6 +328,7 @@ export class HouseholdMachineryDurableObject
     const initial: typeof dirtySignal.$inferSelect = {
       id: DIRTY_ROW_ID,
       neonHasDirty: 0,
+      dirtySeq: 0,
       lastNotifiedAtMs: null,
       lastDrainedAtMs: null,
       immediateDirty: 0,
@@ -331,9 +356,12 @@ export class HouseholdMachineryDurableObject
     const initial: typeof scheduleState.$inferSelect = {
       id: SCHEDULE_STATE_ROW_ID,
       lastMailCheckSlot: null,
+      lastGmailHourSlot: null,
       lastUpkeepDay: null,
       lastOauthPruneSlot: null,
       lastStaleRunCheckMs: null,
+      neonParkedProbesAtMs: 0,
+      neonFundingWaitsAtMs: 0,
     };
     await this.db
       .insert(scheduleState)
@@ -464,9 +492,10 @@ export class HouseholdMachineryDurableObject
       addCandidate(nextWatchdogAt, true);
     }
 
-    // 5. Next 07:00 / 19:00 PT daytime slot (always armed once schedule state exists or explicitly requested)
+    // 5. Next 07:00 / 19:00 PT daytime slot and next daytime hourly Gmail slot
     if (options.includeDaytimeSlot) {
       addCandidate(nextDaytimeSlotMs(now), false);
+      addCandidate(nextDaytimeHourSlotMs(now), false);
     } else {
       const [sched] = await this.db
         .select({ id: scheduleState.id })
@@ -475,6 +504,7 @@ export class HouseholdMachineryDurableObject
         .limit(1);
       if (sched) {
         addCandidate(nextDaytimeSlotMs(now), false);
+        addCandidate(nextDaytimeHourSlotMs(now), false);
       }
     }
 
@@ -656,6 +686,7 @@ export class HouseholdMachineryDurableObject
       .update(dirtySignal)
       .set({
         neonHasDirty: 1,
+        dirtySeq: sql`${dirtySignal.dirtySeq} + 1`,
         lastNotifiedAtMs: now,
         ...(routine ? { routineDirty: 1 } : { immediateDirty: 1 }),
       })
@@ -678,7 +709,11 @@ export class HouseholdMachineryDurableObject
     const nextImmediateWakeAtMs = opts.nextImmediateAtMs ?? null;
     const nextRoutineWakeAtMs = opts.nextRoutineAtMs ?? null;
     const current = await this.ensureDirtyRow();
-    const newerNotify = (current.lastNotifiedAtMs ?? 0) > drainStartedAtMs;
+    // Prefer the DO-local monotonic sequence when present to avoid Worker-vs-DO clock skew.
+    const newerNotify =
+      opts.dirtySeq !== undefined
+        ? current.dirtySeq > opts.dirtySeq
+        : (current.lastNotifiedAtMs ?? 0) > drainStartedAtMs;
     const immediateDirty =
       exhausted || (newerNotify && current.immediateDirty !== 0) ? 1 : 0;
     const routineDirty = newerNotify && current.routineDirty !== 0 ? 1 : 0;
@@ -1133,6 +1168,10 @@ export class HouseholdMachineryDurableObject
               eq(scheduledPasses.key, input.key),
             ),
           );
+        await this.clearCompletedParkedCause(
+          row.name,
+          row.lastStartedAtMs ?? now,
+        );
         await this.rearmAlarm(now);
         return { accepted: true, state: "deleted", nextDueAt: null };
       }
@@ -1162,6 +1201,10 @@ export class HouseholdMachineryDurableObject
             eq(scheduledPasses.key, input.key),
           ),
         );
+      await this.clearCompletedParkedCause(
+        row.name,
+        row.lastStartedAtMs ?? now,
+      );
       await this.rearmAlarm(now);
       return { accepted: true, state: "idle", nextDueAt: null };
     }
@@ -1984,11 +2027,133 @@ export class HouseholdMachineryDurableObject
       .from(passHistory);
     return {
       lastMailCheckSlot: row.lastMailCheckSlot,
+      lastGmailHourSlot: row.lastGmailHourSlot,
       lastUpkeepDay: row.lastUpkeepDay,
       lastOauthPruneSlot: row.lastOauthPruneSlot,
       lastStaleRunCheckAt: toIso(row.lastStaleRunCheckMs),
       lastPassFinishedAt: toIso(latestHistory?.latest ?? null),
+      neonParkedProbes: row.neonParkedProbesAtMs > 0,
+      neonFundingWaits: row.neonFundingWaitsAtMs > 0,
     };
+  }
+
+  async noteParkedCause(
+    kind: ParkedCauseKind,
+    now = Date.now(),
+  ): Promise<void> {
+    await this.ensureScheduleStateRow();
+    const stamp = Math.max(1, now);
+    await this.db
+      .update(scheduleState)
+      .set(
+        kind === "probe"
+          ? { neonParkedProbesAtMs: stamp }
+          : { neonFundingWaitsAtMs: stamp },
+      )
+      .where(eq(scheduleState.id, SCHEDULE_STATE_ROW_ID));
+  }
+
+  private async clearCompletedParkedCause(
+    passName: string,
+    startedAtMs: number,
+  ): Promise<void> {
+    if (passName !== PROBE_RELEASE_PASS && passName !== FUNDING_RESUME_PASS) {
+      return;
+    }
+    await this.ensureScheduleStateRow();
+    if (passName === PROBE_RELEASE_PASS) {
+      await this.db
+        .update(scheduleState)
+        .set({ neonParkedProbesAtMs: 0 })
+        .where(
+          and(
+            eq(scheduleState.id, SCHEDULE_STATE_ROW_ID),
+            gt(scheduleState.neonParkedProbesAtMs, 0),
+            lte(scheduleState.neonParkedProbesAtMs, startedAtMs),
+          ),
+        );
+    } else {
+      await this.db
+        .update(scheduleState)
+        .set({ neonFundingWaitsAtMs: 0 })
+        .where(
+          and(
+            eq(scheduleState.id, SCHEDULE_STATE_ROW_ID),
+            gt(scheduleState.neonFundingWaitsAtMs, 0),
+            lte(scheduleState.neonFundingWaitsAtMs, startedAtMs),
+          ),
+        );
+    }
+  }
+
+  private async hasProbeWaiters(
+    sched: typeof scheduleState.$inferSelect,
+  ): Promise<boolean> {
+    if (sched.neonParkedProbesAtMs > 0) return true;
+    const [parkedRun] = await this.db
+      .select({ runId: activeRuns.runId })
+      .from(activeRuns)
+      .where(
+        and(
+          isNull(activeRuns.finishedAtMs),
+          inArray(activeRuns.waitingCause, [...PROBE_WAIT_CAUSES]),
+        ),
+      )
+      .limit(1);
+    if (parkedRun) return true;
+    const [parkedPass] = await this.db
+      .select({ name: scheduledPasses.name })
+      .from(scheduledPasses)
+      .where(
+        and(
+          eq(scheduledPasses.state, "waiting"),
+          inArray(scheduledPasses.waitCause, [...PROBE_WAIT_CAUSES]),
+        ),
+      )
+      .limit(1);
+    return Boolean(parkedPass);
+  }
+
+  private async hasFundingWaiters(
+    sched: typeof scheduleState.$inferSelect,
+  ): Promise<boolean> {
+    if (sched.neonFundingWaitsAtMs > 0) return true;
+    const [parkedRun] = await this.db
+      .select({ runId: activeRuns.runId })
+      .from(activeRuns)
+      .where(
+        and(
+          isNull(activeRuns.finishedAtMs),
+          eq(activeRuns.waitingCause, "funding"),
+        ),
+      )
+      .limit(1);
+    if (parkedRun) return true;
+    const [parkedPass] = await this.db
+      .select({ name: scheduledPasses.name })
+      .from(scheduledPasses)
+      .where(
+        and(
+          eq(scheduledPasses.state, "waiting"),
+          eq(scheduledPasses.waitCause, "funding"),
+        ),
+      )
+      .limit(1);
+    if (parkedPass) return true;
+    if (this.env.AI_GATEWAY_EGRESS) {
+      try {
+        const aiGate =
+          await this.env.AI_GATEWAY_EGRESS.getByName(
+            CUBBY_AI_GATEWAY_ID,
+          ).providerGateState();
+        if (aiGate.status === "funding" || aiGate.waitingRunCount > 0) {
+          return true;
+        }
+      } catch {
+        // SILENT: Best-effort gate inspection; Neon wait flag and active_runs remain primary.
+      }
+    }
+    return false;
   }
 
   async passHistory(sinceMs?: number): Promise<PassHistoryEntry[]> {
@@ -2183,12 +2348,28 @@ export class HouseholdMachineryDurableObject
     upkeepAdmittedDay: string | null;
   }> {
     const slotInfo = currentDaytimeSlot(now);
+    const hourInfo = currentDaytimeHourSlot(now);
     if (!slotInfo) {
       return { slotAdmitted: null, upkeepAdmittedDay: null };
     }
     const sched = await this.ensureScheduleStateRow();
     let slotAdmitted: string | null = null;
     let upkeepAdmittedDay: string | null = null;
+
+    // Daytime hourly Gmail new_mail discovery (07:00–22:00 PT; zero-Neon in quiet hours).
+    if (hourInfo && (sched.lastGmailHourSlot ?? "") < hourInfo.slot) {
+      await this.db
+        .update(scheduleState)
+        .set({ lastGmailHourSlot: hourInfo.slot })
+        .where(eq(scheduleState.id, SCHEDULE_STATE_ROW_ID));
+      await this.schedulePass({
+        name: "purchase.mailbox-discovery",
+        key: "default",
+        routine: true,
+        activeStart: "restart",
+        now,
+      });
+    }
 
     if ((sched.lastMailCheckSlot ?? "") < slotInfo.slot) {
       slotAdmitted = slotInfo.slot;
@@ -2200,33 +2381,39 @@ export class HouseholdMachineryDurableObject
         })
         .where(eq(scheduleState.id, SCHEDULE_STATE_ROW_ID));
 
+      const [probeWaiters, fundingWaiters] = await Promise.all([
+        this.hasProbeWaiters(sched),
+        this.hasFundingWaiters(sched),
+      ]);
+
       const slotPasses: SchedulePassInput[] = [
-        {
-          name: "probe.release",
-          key: "default",
-          routine: true,
-          revive: true,
-          now,
-        },
-        {
-          name: "funding.resume",
-          key: "default",
-          routine: true,
-          revive: true,
-          now,
-        },
+        ...(probeWaiters
+          ? [
+              {
+                name: PROBE_RELEASE_PASS,
+                key: "default",
+                routine: true,
+                revive: true,
+                now,
+              } satisfies SchedulePassInput,
+            ]
+          : []),
+        ...(fundingWaiters
+          ? [
+              {
+                name: FUNDING_RESUME_PASS,
+                key: "default",
+                routine: true,
+                revive: true,
+                now,
+              } satisfies SchedulePassInput,
+            ]
+          : []),
         {
           name: "shop.discovery",
           key: "default",
           routine: true,
           revive: true,
-          now,
-        },
-        {
-          name: "purchase.mailbox-discovery",
-          key: "default",
-          routine: true,
-          activeStart: "restart",
           now,
         },
         {
@@ -2256,6 +2443,7 @@ export class HouseholdMachineryDurableObject
         .set({
           routineDirty: 1,
           neonHasDirty: 1,
+          dirtySeq: sql`${dirtySignal.dirtySeq} + 1`,
           lastNotifiedAtMs: now,
         })
         .where(eq(dirtySignal.id, DIRTY_ROW_ID));
@@ -2399,10 +2587,34 @@ export class HouseholdMachineryDurableObject
     if (!stale.length || !this.env.RUN) return 0;
     const results = await Promise.allSettled(
       stale.map(async (run) => {
-        await this.env.RUN.getByName(run.runId).wake("watchdog");
+        const stub = this.env.RUN.getByName(run.runId);
+        if (typeof stub.state === "function") {
+          const actorState = await stub.state();
+          if (actorState.status === "empty") {
+            // Actor already deleted itself without landing finishRun; prune the ghost entry
+            // so the 15-minute watchdog stops pinging a nonexistent RunDO.
+            await this.finishRun({
+              ...toActiveRunSummary(run),
+              status: "completed",
+              waitingCause: null,
+              waitingGateKey: null,
+              waitingDetail: null,
+              retryAt: null,
+              yieldedToDaylight: false,
+              updatedAt: new Date(now).toISOString(),
+              finishedAt: new Date(now).toISOString(),
+            });
+            return false;
+          }
+        }
+        await stub.wake("watchdog");
+        return true;
       }),
     );
-    return results.filter((r) => r.status === "fulfilled").length;
+    return results.filter(
+      (r): r is PromiseFulfilledResult<boolean> =>
+        r.status === "fulfilled" && r.value,
+    ).length;
   }
 
   private async reapExpiredPassClaims(now: number): Promise<void> {
@@ -2728,7 +2940,9 @@ export class HouseholdMachineryDurableObject
           ...(allRoutine
             ? { routine: true as const }
             : { admitted: true as const }),
-          ...(needsDrainScopes ? { drainScopes: true as const } : {}),
+          ...(needsDrainScopes
+            ? { drainScopes: true as const, dirtySeq: dirty.dirtySeq }
+            : {}),
           ...(claimed.length > 0
             ? {
                 dispatchPasses: claimed.map(({ row, token }) => ({

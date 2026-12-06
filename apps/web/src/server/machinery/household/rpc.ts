@@ -156,7 +156,9 @@ export interface NotifyDirtyInput {
 
 export interface MarkDirtyDrainedInput {
   now?: number;
-  /** Timestamp (ms) when the consumer began draining Neon; preserves newer notifyDirty arrivals. */
+  /** Monotonic DO-local dirty_seq observed when this drain was dispatched; preferred over drainStartedAtMs. */
+  dirtySeq?: number;
+  /** Fallback timestamp (ms) when the consumer began draining Neon; preserves newer notifyDirty arrivals. */
   drainStartedAtMs?: number;
   /** Next due immediate ScopeDirty/Ask/Drift deadline in Neon (ms), or null if none. */
   nextImmediateAtMs?: number | null;
@@ -186,12 +188,17 @@ export interface StartDrainResult {
   existing: boolean;
 }
 
+export type ParkedCauseKind = "probe" | "funding";
+
 export interface ScheduleStateSnapshot {
   lastMailCheckSlot: string | null;
+  lastGmailHourSlot: string | null;
   lastUpkeepDay: string | null;
   lastOauthPruneSlot: string | null;
   lastStaleRunCheckAt: string | null;
   lastPassFinishedAt: string | null;
+  neonParkedProbes: boolean;
+  neonFundingWaits: boolean;
 }
 
 export interface PassHistoryEntry {
@@ -280,6 +287,7 @@ export interface HouseholdMachineryRpc {
   startDrain(now?: number): Promise<StartDrainResult>;
   drainProgress(): Promise<DrainProgressState | null>;
   scheduleState(): Promise<ScheduleStateSnapshot>;
+  noteParkedCause(kind: ParkedCauseKind, now?: number): Promise<void>;
   passHistory(sinceMs?: number): Promise<PassHistoryEntry[]>;
 
   // --- Wake Recovery & Pending Kernel Wake (moved from DB_FRESHNESS) ---

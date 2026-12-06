@@ -66,7 +66,10 @@ import {
   listMemberMailboxes,
   type GmailSyncTarget,
 } from "~/server/domains/purchase-import/repo/gmail/targets";
-import type { GmailProvider } from "~/server/domains/purchase-import/repo/gmail/types";
+import {
+  GmailApiError,
+  type GmailProvider,
+} from "~/server/domains/purchase-import/repo/gmail/types";
 import {
   mailImportEnabled,
   readMailImportSettings,
@@ -84,7 +87,10 @@ import { recordRunProgress } from "~/server/domains/run/repo/run-progress";
 import { createAppError } from "~/server/errors/app-error";
 import type { PassPageTransaction } from "~/server/kernel/api";
 import type { Json } from "~/server/kernel/define";
-import { WorkPausedError } from "~/server/kernel/work-errors";
+import {
+  WorkDeferredError,
+  WorkPausedError,
+} from "~/server/kernel/work-errors";
 import type { WorkflowRunParams } from "~/server/workflows/runs/contract";
 import {
   assertWorkflowEffect,
@@ -423,6 +429,21 @@ async function createDiscoveryPasses(
     );
     const scheduled: RunId[] = [];
     for (const scope of scopes) {
+      // Once MailboxCursor.coverage already holds the merged query roster,
+      // individual non-controlled Runs only need their own scope's query (0 or 1),
+      // avoiding duplicating the entire vendor query roster onto every Run row.
+      const runFrozen: z.output<typeof mailboxDiscoveryInput> =
+        coverage && !input.frozen.controlled
+          ? {
+              ...input.frozen,
+              scopedQueries:
+                scope.kind === "query"
+                  ? input.frozen.scopedQueries.filter(
+                      (q) => q.key === scope.key,
+                    )
+                  : [],
+            }
+          : input.frozen;
       const decision = await mailDiscoveryAdmission(tx, {
         ...identity,
         scope,
@@ -459,7 +480,7 @@ async function createDiscoveryPasses(
             execution: false,
             clientKey: input.clientKey,
             notes: input.notes,
-            input: input.frozen,
+            input: runFrozen,
             progress,
           });
           await getDb(tx)
@@ -487,7 +508,7 @@ async function createDiscoveryPasses(
         execution: false,
         ...(input.clientKey ? { clientKey: input.clientKey } : {}),
         notes: input.notes,
-        input: input.frozen,
+        input: runFrozen,
         progress: mailboxDiscoveryProgress.parse({
           attempt: 0,
           phase: "listing",
@@ -587,6 +608,81 @@ const pauseAuthorization = async (
   return true;
 };
 
+/**
+ * Probe Gmail history delta for a routine `new_mail` check before creating a
+ * `Run` row. Returns `true` when the mailbox has no new messages/events (or is
+ * rate-limited on its ProviderGate) so hourly checks do not bloat `"Run"`.
+ */
+async function trySkipZeroWorkNewMail(
+  db: Database,
+  transaction: PassPageTransaction,
+  target: GmailSyncTarget,
+  providerForUser?: DiscoveryPorts["providerForUser"],
+): Promise<boolean> {
+  const identity = {
+    ledgerPartyId: target.ledgerPartyId,
+    mailboxId: target.mailboxId,
+  };
+  const precheck = await transaction(async (tx) => {
+    if (await findControlledMailImport(tx, target.mailboxId)) return null;
+    const { historyEnabledAt } = await readMailImportSettings(tx);
+    const { coverage } = await loadGmailCursor(tx, identity);
+    if (!coverage || coverage.history.pageToken) return null;
+    if (historyEnabledAt) {
+      const merged = mergeMailboxQueries(coverage, target.scopedQueries);
+      if (JSON.stringify(merged) !== JSON.stringify(coverage)) return null;
+      if (scopedQueriesPending(coverage, target.scopedQueries)) return null;
+    }
+    const decision = await mailDiscoveryAdmission(tx, {
+      ...identity,
+      scope: { kind: "mailbox", mode: "new_mail" },
+      recovery: false,
+      memberRequested: false,
+    });
+    if (decision !== "available") return null;
+    return coverage;
+  });
+  if (!precheck) return false;
+
+  try {
+    const provider = await (
+      providerForUser ??
+      ((id) => gmailProviderForUser(db, id, target.mailboxId))
+    )(target.userId);
+    const page = await listGmailPage(
+      provider,
+      target.mailboxId,
+      precheck,
+      "new_mail",
+    );
+    if (
+      page.messageIds.length > 0 ||
+      page.events.length > 0 ||
+      page.nextCoverage.history.pageToken
+    ) {
+      return false;
+    }
+    if (JSON.stringify(page.nextCoverage) !== JSON.stringify(precheck)) {
+      await transaction((tx) =>
+        checkpointMailboxCoverage(tx, {
+          ...identity,
+          from: precheck,
+          to: page.nextCoverage,
+        }),
+      );
+    }
+    return true;
+  } catch (error) {
+    if (
+      (error instanceof WorkDeferredError && error.reason === "rate_limit") ||
+      (error instanceof GmailApiError && error.status === 429)
+    ) {
+      return true;
+    }
+    return false;
+  }
+}
+
 /** Starts discovery for each eligible mailbox. */
 export async function startMailDiscovery(
   db: Database,
@@ -599,6 +695,14 @@ export async function startMailDiscovery(
     scheduledBroad?: boolean;
     /** Sender proofs already read for this pass. */
     knownAttributions?: Parameters<typeof listGmailSyncTargets>[1];
+    /**
+     * When true (scheduled routine discovery), probe Gmail history delta before
+     * creating a `new_mail` Run so empty hourly checks advance `historyId` without
+     * persisting a zero-work Run row.
+     */
+    skipZeroWorkNewMail?: boolean;
+    /** Optional provider override for tests exercising `skipZeroWorkNewMail`. */
+    providerForUser?: DiscoveryPorts["providerForUser"];
   } = {},
 ): Promise<MailboxDiscoveryStartOutput> {
   const transaction: PassPageTransaction =
@@ -641,6 +745,15 @@ export async function startMailDiscovery(
   // The mailbox admission lock precedes the Run locks. Each mailbox commits
   // before the next one can take its admission lock.
   for (const target of selected) {
+    if (options.skipZeroWorkNewMail && !options.broad && !options.requestedBy) {
+      const skipped = await trySkipZeroWorkNewMail(
+        db,
+        transaction,
+        target,
+        options.providerForUser,
+      );
+      if (skipped) continue;
+    }
     const count = await transaction(async (db) => {
       if (await findControlledMailImport(db, target.mailboxId)) {
         if (!options.broad)
@@ -1428,12 +1541,24 @@ async function continueMailDiscoveryFrom(
   if (scope?.kind === "mailbox" && scope.mode === "broad") return true;
   const clientKey = `mailbox-continuation:${previous.id}`;
   const { coverage } = await loadGmailCursor(db, target);
-  // Continuation carries current objectives, never a retired or revised search.
-  const scopedQueries = input.scopedQueries.filter((query) =>
-    coverage?.scoped.some(
-      (current) => current.key === query.key && current.query === query.query,
-    ),
-  );
+  const { historyEnabledAt } = await readMailImportSettings(db);
+  // Slim non-controlled Runs only keep their own scope's query (0 or 1);
+  // derive remaining pending searches from the merged MailboxCursor.coverage roster.
+  const coveragePending =
+    historyEnabledAt && coverage
+      ? coverage.scoped
+          .filter((current) => !current.completed)
+          .map(({ key, query }) => ({ key, query }))
+      : [];
+  const scopedQueries =
+    coveragePending.length > 0
+      ? coveragePending
+      : input.scopedQueries.filter((query) =>
+          coverage?.scoped.some(
+            (current) =>
+              current.key === query.key && current.query === query.query,
+          ),
+        );
   if (
     !coverage?.history.pageToken &&
     !scopedQueriesPending(coverage, scopedQueries)

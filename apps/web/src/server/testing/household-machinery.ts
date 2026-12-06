@@ -12,6 +12,7 @@ import { z } from "zod";
 
 import {
   admissionClockOffset,
+  currentDaytimeHourSlot as householdCurrentDaytimeHourSlot,
   householdDateTime,
   householdLocalDate,
   quietHoursEnd,
@@ -29,6 +30,7 @@ import type {
   MarkDirtyDrainedInput,
   NotifyDirtyInput,
   OfferKernelWakeInput,
+  ParkedCauseKind,
   PassHistoryEntry,
   ScheduledPassEntry,
   ScheduledPassState,
@@ -57,6 +59,13 @@ const STALE_RUN_GRACE_MS = 15 * 60_000;
 const DRAIN_PASS = "household.drain";
 const STATEMENT_HISTORY_PASS = "statement.classify-history";
 const IMAGE_METADATA_PASS = "image.metadata";
+const PROBE_RELEASE_PASS = "probe.release";
+const FUNDING_RESUME_PASS = "funding.resume";
+const PROBE_WAIT_CAUSES = new Set<KernelWaitCause>([
+  "configuration",
+  "rendition",
+  "sweep_turn",
+]);
 
 const STALLED_QUIET_HOURS_WAIT_CAUSES = new Set<KernelWaitCause>([
   "rate_limited",
@@ -93,6 +102,13 @@ function currentDaytimeSlot(now: number): { day: string; slot: string } | null {
   const day = householdLocalDate(effective);
   const evening = householdDateTime(day, 19 * 60);
   return { day, slot: effective >= evening ? `${day}/19` : `${day}/07` };
+}
+
+function currentDaytimeHourSlot(
+  now: number,
+): { day: string; hour: number; slot: string } | null {
+  const offset = admissionClockOffset();
+  return householdCurrentDaytimeHourSlot(new Date(now + offset));
 }
 
 function isJsonObject(
@@ -142,6 +158,7 @@ export class HouseholdMachineryFake implements HouseholdMachineryRpc {
 
   dirtyState: {
     neonHasDirty: boolean;
+    dirtySeq: number;
     lastNotifiedAtMs: number | null;
     lastDrainedAtMs: number | null;
     immediateDirty: boolean;
@@ -150,6 +167,7 @@ export class HouseholdMachineryFake implements HouseholdMachineryRpc {
     nextRoutineWakeAtMs: number | null;
   } = {
     neonHasDirty: false,
+    dirtySeq: 0,
     lastNotifiedAtMs: null,
     lastDrainedAtMs: null,
     immediateDirty: false,
@@ -160,14 +178,20 @@ export class HouseholdMachineryFake implements HouseholdMachineryRpc {
 
   schedule: {
     lastMailCheckSlot: string | null;
+    lastGmailHourSlot: string | null;
     lastUpkeepDay: string | null;
     lastOauthPruneSlot: string | null;
     lastStaleRunCheckMs: number | null;
+    neonParkedProbesAtMs: number;
+    neonFundingWaitsAtMs: number;
   } = {
     lastMailCheckSlot: null,
+    lastGmailHourSlot: null,
     lastUpkeepDay: null,
     lastOauthPruneSlot: null,
     lastStaleRunCheckMs: null,
+    neonParkedProbesAtMs: 0,
+    neonFundingWaitsAtMs: 0,
   };
 
   private nextHistoryId = 1;
@@ -264,6 +288,7 @@ export class HouseholdMachineryFake implements HouseholdMachineryRpc {
     const now = opts.now ?? Date.now();
     const routine = opts.routine === true;
     this.dirtyState.neonHasDirty = true;
+    this.dirtyState.dirtySeq += 1;
     this.dirtyState.lastNotifiedAtMs = now;
     if (routine) this.dirtyState.routineDirty = true;
     else this.dirtyState.immediateDirty = true;
@@ -280,7 +305,9 @@ export class HouseholdMachineryFake implements HouseholdMachineryRpc {
     const nextImmediateWakeAtMs = opts.nextImmediateAtMs ?? null;
     const nextRoutineWakeAtMs = opts.nextRoutineAtMs ?? null;
     const newerNotify =
-      (this.dirtyState.lastNotifiedAtMs ?? 0) > drainStartedAtMs;
+      opts.dirtySeq !== undefined
+        ? this.dirtyState.dirtySeq > opts.dirtySeq
+        : (this.dirtyState.lastNotifiedAtMs ?? 0) > drainStartedAtMs;
     const immediateDirty =
       exhausted || (newerNotify && this.dirtyState.immediateDirty);
     const routineDirty = newerNotify && this.dirtyState.routineDirty;
@@ -640,6 +667,22 @@ export class HouseholdMachineryFake implements HouseholdMachineryRpc {
     }
   }
 
+  private clearCompletedParkedCause(passName: string, startedAtMs: number) {
+    if (
+      passName === PROBE_RELEASE_PASS &&
+      this.schedule.neonParkedProbesAtMs > 0 &&
+      this.schedule.neonParkedProbesAtMs <= startedAtMs
+    ) {
+      this.schedule.neonParkedProbesAtMs = 0;
+    } else if (
+      passName === FUNDING_RESUME_PASS &&
+      this.schedule.neonFundingWaitsAtMs > 0 &&
+      this.schedule.neonFundingWaitsAtMs <= startedAtMs
+    ) {
+      this.schedule.neonFundingWaitsAtMs = 0;
+    }
+  }
+
   private settlePassOk(
     mapKey: string,
     row: ScheduledPassEntry,
@@ -651,11 +694,15 @@ export class HouseholdMachineryFake implements HouseholdMachineryRpc {
     const shouldRestart = hasRestart && (input.done || row.name === DRAIN_PASS);
 
     if (input.done && !shouldRestart) {
+      const startedAtMs = row.lastStartedAt
+        ? Date.parse(row.lastStartedAt)
+        : now;
       this.pushHistory(
         row.name,
         row.lastStartedAt ?? new Date(now).toISOString(),
         new Date(now).toISOString(),
       );
+      this.clearCompletedParkedCause(row.name, startedAtMs);
       if (row.ephemeral) {
         this.passes.delete(mapKey);
         return { accepted: true, state: "deleted", nextDueAt: null };
@@ -1242,11 +1289,61 @@ export class HouseholdMachineryFake implements HouseholdMachineryRpc {
   async scheduleState(): Promise<ScheduleStateSnapshot> {
     return {
       lastMailCheckSlot: this.schedule.lastMailCheckSlot,
+      lastGmailHourSlot: this.schedule.lastGmailHourSlot,
       lastUpkeepDay: this.schedule.lastUpkeepDay,
       lastOauthPruneSlot: this.schedule.lastOauthPruneSlot,
       lastStaleRunCheckAt: toIso(this.schedule.lastStaleRunCheckMs),
       lastPassFinishedAt: this.history[0]?.doneAt ?? null,
+      neonParkedProbes: this.schedule.neonParkedProbesAtMs > 0,
+      neonFundingWaits: this.schedule.neonFundingWaitsAtMs > 0,
     };
+  }
+
+  async noteParkedCause(
+    kind: ParkedCauseKind,
+    now = Date.now(),
+  ): Promise<void> {
+    const stamp = Math.max(1, now);
+    if (kind === "probe") this.schedule.neonParkedProbesAtMs = stamp;
+    else this.schedule.neonFundingWaitsAtMs = stamp;
+  }
+
+  private hasProbeWaiters(): boolean {
+    if (this.schedule.neonParkedProbesAtMs > 0) return true;
+    for (const run of this.runs.values()) {
+      if (
+        run.finishedAt === null &&
+        run.waitingCause !== null &&
+        PROBE_WAIT_CAUSES.has(run.waitingCause)
+      ) {
+        return true;
+      }
+    }
+    for (const pass of this.passes.values()) {
+      if (
+        pass.state === "waiting" &&
+        pass.waitCause !== null &&
+        PROBE_WAIT_CAUSES.has(pass.waitCause)
+      ) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private hasFundingWaiters(): boolean {
+    if (this.schedule.neonFundingWaitsAtMs > 0) return true;
+    for (const run of this.runs.values()) {
+      if (run.finishedAt === null && run.waitingCause === "funding") {
+        return true;
+      }
+    }
+    for (const pass of this.passes.values()) {
+      if (pass.state === "waiting" && pass.waitCause === "funding") {
+        return true;
+      }
+    }
+    return false;
   }
 
   async passHistory(sinceMs?: number): Promise<PassHistoryEntry[]> {
@@ -1260,23 +1357,34 @@ export class HouseholdMachineryFake implements HouseholdMachineryRpc {
   async watchdogTick(scheduledTimeMs?: number): Promise<WatchdogTickResult> {
     const now = scheduledTimeMs ?? Date.now();
     const slotInfo = currentDaytimeSlot(now);
+    const hourInfo = currentDaytimeHourSlot(now);
     let slotAdmitted: string | null = null;
     let upkeepAdmittedDay: string | null = null;
     let staleRunsWoken = 0;
 
     if (slotInfo) {
+      if (hourInfo && (this.schedule.lastGmailHourSlot ?? "") < hourInfo.slot) {
+        this.schedule.lastGmailHourSlot = hourInfo.slot;
+        await this.schedulePass({
+          name: "purchase.mailbox-discovery",
+          key: "default",
+          routine: true,
+          activeStart: "restart",
+          now,
+        });
+      }
       if ((this.schedule.lastMailCheckSlot ?? "") < slotInfo.slot) {
         slotAdmitted = slotInfo.slot;
         this.schedule.lastMailCheckSlot = slotInfo.slot;
         this.schedule.lastOauthPruneSlot = slotInfo.slot;
-        for (const name of [
-          "probe.release",
-          "funding.resume",
+        const slotNames = [
+          ...(this.hasProbeWaiters() ? [PROBE_RELEASE_PASS] : []),
+          ...(this.hasFundingWaiters() ? [FUNDING_RESUME_PASS] : []),
           "shop.discovery",
-          "purchase.mailbox-discovery",
           "purchase.recorded-order-history",
           "oauth.prune",
-        ]) {
+        ];
+        for (const name of slotNames) {
           await this.schedulePass({
             name,
             key: "default",
@@ -1287,6 +1395,7 @@ export class HouseholdMachineryFake implements HouseholdMachineryRpc {
         }
         this.dirtyState.routineDirty = true;
         this.dirtyState.neonHasDirty = true;
+        this.dirtyState.dirtySeq += 1;
         this.dirtyState.lastNotifiedAtMs = now;
       }
       if ((this.schedule.lastUpkeepDay ?? "") < slotInfo.day) {
