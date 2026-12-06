@@ -71,6 +71,8 @@ export const parseRevisions = (keys: readonly Key[], value: unknown) => {
   return new Map(keys.map((key) => [key, revs?.[key] ?? 0]));
 };
 
+type TableProjection = "id" | Record<string, PgColumn>;
+
 /**
  * The rows of `table` matching `where` and the revisions of `keys`, from one
  * statement: a write between a separate revision read and the data read would
@@ -81,10 +83,12 @@ async function selectWithRevisions(
   table: PgTable,
   where: SQL,
   keys: readonly Key[],
-  projection?: "id",
+  projection?: TableProjection,
 ): Promise<{ rows: ColumnValues[]; revs: Map<Key, number> }> {
   const fields =
-    projection === "id" ? { id: idColumn(table) } : getTableColumns(table);
+    projection === "id"
+      ? { id: idColumn(table) }
+      : (projection ?? getTableColumns(table));
   if (!keys.length)
     return {
       rows: await q.select(fields).from(table).where(where),
@@ -411,27 +415,113 @@ export function createReads(
             keys.filter((key) => !observedRevisions.has(key)),
           ),
         );
+  const standardMetadata = [
+    "id",
+    "shortcode",
+    "createdAt",
+    "updatedAt",
+    "deletedAt",
+  ];
+  const projectedFieldsCache = new Map<
+    string,
+    Record<string, PgColumn> | undefined
+  >();
+  const tableProjection = (
+    table: PgTable,
+  ): Record<string, PgColumn> | undefined => {
+    const name = getTableName(table);
+    if (projectedFieldsCache.has(name)) return projectedFieldsCache.get(name);
+    if (observableTables.has(name)) {
+      projectedFieldsCache.set(name, undefined);
+      return undefined;
+    }
+    const refs = reconciler.reads.filter(
+      (ref): ref is Extract<typeof ref, { type: "table" }> =>
+        ref.type === "table" && ref.name === name,
+    );
+    if (!refs.length || refs.some((ref) => ref.columns.length === 0)) {
+      projectedFieldsCache.set(name, undefined);
+      return undefined;
+    }
+    const allColumns = getTableColumns(table);
+    const wanted = new Set<string>([
+      ...Object.entries(allColumns)
+        .filter(([, column]) => column.primary)
+        .map(([key]) => key),
+      ...standardMetadata,
+    ]);
+    for (const ref of refs) {
+      for (const column of ref.columns) wanted.add(column);
+      for (const column of ref.select ?? []) wanted.add(column);
+      for (const index of ref.indexes ?? []) {
+        for (const column of index.columns ?? []) wanted.add(column);
+      }
+    }
+    const projected: Record<string, PgColumn> = {};
+    for (const [key, column] of Object.entries(allColumns)) {
+      if (wanted.has(key)) projected[key] = column;
+    }
+    const result =
+      Object.keys(projected).length === Object.keys(allColumns).length
+        ? undefined
+        : projected;
+    projectedFieldsCache.set(name, result);
+    return result;
+  };
+  const guardProjectedRows = (
+    table: PgTable,
+    projection: TableProjection | undefined,
+    rows: ColumnValues[],
+  ): ColumnValues[] => {
+    if (!process.env.VITEST || !projection || projection === "id") return rows;
+    const allColumns = getTableColumns(table);
+    const name = getTableName(table);
+    return rows.map(
+      (row) =>
+        new Proxy(row, {
+          get(target, prop, receiver) {
+            if (
+              typeof prop === "string" &&
+              prop in allColumns &&
+              !(prop in target)
+            ) {
+              throw new KernelContractError(
+                `Reconciler ${reconciler.scope} read unprojected column ${name}.${prop}`,
+              );
+            }
+            return Reflect.get(target, prop, receiver);
+          },
+        }),
+    );
+  };
   /** Rows and the revisions of `keys`, from the same statement. */
   const revised = async (
     table: PgTable,
     where: SQL,
     keys: readonly Key[],
-    projection?: "id",
+    projection?: TableProjection,
   ) => {
+    const resolved = projection ?? tableProjection(table);
     if (mode.lockedRevisions) {
       const revs = lockedRevisionsOf(keys);
       const fields =
-        projection === "id" ? { id: idColumn(table) } : getTableColumns(table);
-      return { rows: await q.select(fields).from(table).where(where), revs };
+        resolved === "id"
+          ? { id: idColumn(table) }
+          : (resolved ?? getTableColumns(table));
+      const rows = await q.select(fields).from(table).where(where);
+      return { rows: guardProjectedRows(table, resolved, rows), revs };
     }
     const read = await selectWithRevisions(
       q,
       table,
       where,
       keys.filter((key) => !observedRevisions.has(key)),
-      projection,
+      resolved,
     );
-    return { rows: read.rows, revs: observe(keys, read.revs) };
+    return {
+      rows: guardProjectedRows(table, resolved, read.rows),
+      revs: observe(keys, read.revs),
+    };
   };
   const recordAll = (
     scopes: readonly string[],

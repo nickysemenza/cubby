@@ -62,8 +62,8 @@ export async function readScopeHistory(
         ))
         FROM "EvidenceBinding" b WHERE (b."scopeKind", b."scopeKey") = (wanted.kind, wanted.key)
       ), '[]'::jsonb) AS bindings,
-      EXISTS (SELECT FROM jsonb_array_elements(s.gaps) gap
-        WHERE NOT (gap->>'input' = ANY(${textArrayParam([...DRIFT_GAP_INPUTS])}))) AS "hasOpenGap",
+      (coalesce(s.gaps <> '[]'::jsonb, false) AND EXISTS (SELECT FROM jsonb_array_elements(s.gaps) gap
+        WHERE NOT (gap->>'input' = ANY(${textArrayParam([...DRIFT_GAP_INPUTS])})))) AS "hasOpenGap",
       to_char(s."reconciledAt", 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS "reconciledAt",
       s."reconciliationBasis"->'facts' IS NULL AND EXISTS (
         SELECT 1 FROM "ScopeDep" dep JOIN "Decision" d ON d.subject = substr(dep.key, 10)

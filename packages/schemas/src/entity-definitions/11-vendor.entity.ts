@@ -1512,6 +1512,24 @@ export const { definition, readSchemas } = defineEntityModel({
         on: [{ sql: "lower({name})" }],
         where: "{deletedAt} IS NULL",
       },
+      // Coarse merchant-key lookup for vendorMerchants: matches the
+      // ASCII/Kelvin-folded name arm without scanning every live Vendor.
+      {
+        name: "Vendor_coarse_name_live_idx",
+        on: [
+          {
+            sql: "regexp_replace(translate({name}, 'ABCDEFGHIJKLMNOPQRSTUVWXYZ\u212A', 'abcdefghijklmnopqrstuvwxyzk'), '[^abcdefghijklmnopqrstuvwxyz0123456789]', '', 'g')",
+          },
+        ],
+        where: "{deletedAt} IS NULL",
+      },
+      // Partial index for live Vendors with aliases so vendorMerchants scans
+      // only aliased Vendors instead of every live Vendor.
+      {
+        name: "Vendor_aliases_live_idx",
+        on: ["id"],
+        where: "{deletedAt} IS NULL AND cardinality({aliases}) > 0",
+      },
       { on: ["systemKey"], unique: true },
       {
         // A sender lookup under SERIALIZABLE reads index pages, not every Vendor.
