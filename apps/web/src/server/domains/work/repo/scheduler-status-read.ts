@@ -228,7 +228,10 @@ async function readMachineryState(): Promise<MachinerySnapshot> {
     drain: parsedDrain?.success ? parsedDrain.data : null,
     passes: passesRes.status === "fulfilled" ? passesRes.value : [],
     recentPasses: historyRes.status === "fulfilled" ? historyRes.value : [],
-    activeRuns: runsRes.status === "fulfilled" ? runsRes.value.length : 0,
+    activeRuns:
+      runsRes.status === "fulfilled"
+        ? runsRes.value.filter((run) => run.status === "running").length
+        : 0,
   };
 }
 

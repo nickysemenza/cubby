@@ -255,7 +255,9 @@ export async function upsertCookbookWorkflow(
     { ...input, coverImageId },
     actor,
   );
-  if (input.isbn) {
+  // Preserve an already-linked Product on re-imports (e.g. a hardcover linked
+  // to an EPUB re-upload with a distinct eBook ISBN).
+  if (input.isbn && !upserted.productId) {
     try {
       const { product } = await findOrCreateByUPC(
         context.db,
