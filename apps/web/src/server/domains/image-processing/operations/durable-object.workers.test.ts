@@ -35,7 +35,7 @@ const bothKinds = ["subject_lift", "describe_image"] as const;
 describe("image-processing doorbell idle state", () => {
   it("greets ready only while every kind is drained, behind the ring epoch", async () => {
     const stub = env.IMAGE_PROCESSING.getByName(crypto.randomUUID());
-    const now = Date.now();
+    const now = Date.parse("2026-12-06T20:00:00Z"); // noon PT (daytime)
     expect(await greeting(stub)).toEqual(ring);
 
     await stub.markKindsDrained({ kinds: bothKinds, expectedEpoch: 0 });
@@ -81,11 +81,23 @@ describe("image-processing doorbell idle state", () => {
     expect(
       await stub.checkIdlePull({ ...pull, nowMs: now + DRAINED_TTL_MS }),
     ).toMatchObject({ skip: false });
+
+    // During quiet hours (2 AM PT), a previously drained kind and synced device
+    // stay off Postgres past both TTLs until a ring arrives or morning returns.
+    const quietNow = Date.parse("2026-12-07T10:00:00Z");
+    expect(await stub.checkIdlePull({ ...pull, nowMs: quietNow })).toEqual({
+      skip: true,
+      remotePaused: false,
+    });
+    await stub.ring("describe_image");
+    expect(
+      await stub.checkIdlePull({ ...pull, nowMs: quietNow }),
+    ).toMatchObject({ skip: false });
   });
 
   it("answers a synced device's idle pull until its hello, age or Device rows change", async () => {
     const stub = env.IMAGE_PROCESSING.getByName(crypto.randomUUID());
-    const now = Date.now();
+    const now = Date.parse("2026-12-06T20:00:00Z"); // noon PT (daytime)
     const deviceId = crypto.randomUUID();
     const pull = {
       installationId: crypto.randomUUID(),
@@ -104,7 +116,11 @@ describe("image-processing doorbell idle state", () => {
       nowMs: now,
     };
     await stub.recordDeviceSynced(synced);
-    await stub.markKindsDrained({ kinds: bothKinds, expectedEpoch: 0 });
+    await stub.markKindsDrained({
+      kinds: bothKinds,
+      expectedEpoch: 0,
+      nowMs: now,
+    });
     expect(await stub.checkIdlePull(pull)).toEqual({
       skip: true,
       remotePaused: false,

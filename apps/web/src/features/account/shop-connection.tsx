@@ -5,13 +5,22 @@ import { useEffect } from "react";
 import type { ShopStatus } from "~/contracts/shop.contract";
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import {
+  SourceSyncStrip,
+  type SourceSyncState,
+} from "~/features/account/source-sync-strip";
+import {
   formatCountdown,
   useSecondClock,
 } from "~/features/run/run-health-model";
+import { observability } from "~/integrations/tanstack-query/generated/domains/observability.gen";
 import { shop } from "~/integrations/tanstack-query/generated/domains/shop.gen";
+import { formatCompactRelative, formatInstant } from "~/lib/date-format";
+import { formatCount } from "~/lib/number-format";
+import { useDisplayNow } from "~/ui/hooks/use-display-now";
 import { Row } from "~/ui/layout/row";
 import { Stack } from "~/ui/layout/stack";
 import { Button } from "~/ui/primitives/button";
+import type { Fact } from "~/ui/records/facts";
 import { RecordPillHost } from "~/ui/records/record-pill";
 import { StatusText } from "~/ui/text/status-text";
 
@@ -19,6 +28,11 @@ export function ShopConnection() {
   const client = useQueryClient();
   const options = shop.status.queryOptions();
   const status = useQuery(options);
+  const overview = useQuery({
+    ...observability.sourcesOverview.queryOptions({}),
+    enabled: Boolean(status.data?.connected),
+  });
+  const displayNow = useDisplayNow();
   const onSuccess = (data: ShopStatus) =>
     client.setQueryData(options.queryKey, data);
   const start = useMutation(shop.startDevice.mutationOptions({ onSuccess }));
@@ -52,6 +66,7 @@ export function ShopConnection() {
     const timer = setTimeout(() => void refetch(), delay);
     return () => clearTimeout(timer);
   }, [delay, refetch]);
+
   if (status.isPending)
     return <StatusText>Checking Shop connection…</StatusText>;
   if (status.isError)
@@ -60,38 +75,88 @@ export function ShopConnection() {
         {getErrorMessage(status.error)}
       </StatusText>
     );
+
+  const timeline = overview.data?.data?.shopTimeline ?? null;
+  const latestIncremental = timeline?.recentWindows.find(
+    (w) => w.mode === "incremental",
+  );
+  const latestBackfill = timeline?.recentWindows.find(
+    (w) => w.mode === "backfill",
+  );
+  const activeRetryAt = timeline?.activeRetryAt ?? null;
+
+  const stripStatus: SourceSyncState =
+    delay > 0
+      ? {
+          label: "Rate limited",
+          stage: "waiting",
+          reason: formatCountdown(retryAtMs, now),
+        }
+      : activeRetryAt
+        ? {
+            label: "Retrying",
+            stage: "waiting",
+            reason:
+              displayNow === undefined
+                ? formatInstant(activeRetryAt, "clock")
+                : formatCompactRelative(activeRetryAt, displayNow),
+          }
+        : latestIncremental || latestBackfill
+          ? { label: "Healthy", stage: "done" }
+          : { label: "Connected", stage: "ended" };
+
+  const facts: Fact[] = [];
+  if (latestIncremental) {
+    facts.push({
+      label: "Last sync",
+      value:
+        displayNow === undefined
+          ? formatInstant(latestIncremental.completedAt, "monthDayTime")
+          : formatCompactRelative(latestIncremental.completedAt, displayNow),
+      title: formatInstant(latestIncremental.completedAt, "timestampExact"),
+      className: "font-mono tabular-nums",
+    });
+  }
+  if (latestBackfill) {
+    facts.push({
+      label: "Latest backfill window",
+      value: `${formatInstant(latestBackfill.windowFrom, "dateShort")} – ${formatInstant(latestBackfill.windowTo, "dateShort")}`,
+      className: "font-mono tabular-nums",
+    });
+  }
+  if (timeline) {
+    facts.push({
+      label: "Rate limits",
+      value: `${formatCount(timeline.totalUpstream429s)} 429s · ${formatCount(timeline.totalLocalDeferrals)} deferrals`,
+      className: "font-mono tabular-nums",
+      tone: timeline.totalUpstream429s > 0 ? "warning" : undefined,
+    });
+  }
+
   return (
     <Stack gap="sm">
-      <StatusText>
-        {status.data.connected
-          ? `Connected to Shop${status.data.accountEmail ? ` as ${status.data.accountEmail}` : ""}.`
-          : "Shop is disconnected."}
-      </StatusText>
-      {status.data.issue && (
-        <StatusText tone="destructive">{status.data.issue}</StatusText>
-      )}
-      {delay > 0 ? (
-        <Row align="center" gap="sm" wrap>
-          <StatusText>
-            Shop is rate limited. Try again after{" "}
-            {new Date(retryAtMs).toLocaleTimeString()} (
-            {formatCountdown(retryAtMs, now)}).
-          </StatusText>
+      <Row align="center" justify="between" gap="sm" wrap>
+        <StatusText>
+          {status.data.connected
+            ? `Connected as ${status.data.accountEmail ?? "Shop account"}.`
+            : "Not connected."}
+        </StatusText>
+        {(status.data.connected || device) && (
           <Button
             size="sm"
             variant="outline"
-            disabled={clearLimit.isPending}
-            onClick={() => clearLimit.mutate()}
+            disabled={disconnect.isPending}
+            onClick={() => disconnect.mutate()}
           >
-            Retry now
+            {status.data.connected ? "Disconnect Shop" : "Cancel sign-in"}
           </Button>
-        </Row>
-      ) : null}
-      {clearLimit.isError && (
-        <StatusText tone="destructive">
-          {getErrorMessage(clearLimit.error)}
-        </StatusText>
+        )}
+      </Row>
+
+      {status.data.issue && (
+        <StatusText tone="destructive">{status.data.issue}</StatusText>
       )}
+
       {device && (
         <StatusText>
           Open{" "}
@@ -106,57 +171,77 @@ export function ShopConnection() {
           and enter <strong>{device.userCode}</strong>.
         </StatusText>
       )}
-      <Row align="center" gap="sm" wrap>
-        {!device && !status.data.connected && (
+
+      {!device && !status.data.connected && (
+        <Row align="center" gap="sm" wrap>
           <Button disabled={start.isPending} onClick={() => start.mutate()}>
             Connect Shop
           </Button>
-        )}
-        {status.data.connected && (
-          <>
-            <Button
-              disabled={sync.isPending}
-              onClick={() => sync.mutate({ mode: "incremental" })}
-            >
-              Sync now
-            </Button>
-            <Button
-              variant="outline"
-              disabled={sync.isPending}
-              onClick={() => sync.mutate({ mode: "backfill" })}
-            >
-              Backfill history
-            </Button>
-          </>
-        )}
-        {sync.data && (
-          <StatusText>
-            <RecordPillHost host="prose">
-              Started Shop sync{" "}
-              <EntityRefLink entity="run" id={sync.data.run} />.
-            </RecordPillHost>
-          </StatusText>
-        )}
-        {sync.isError && (
-          <StatusText tone="destructive">
-            {getErrorMessage(sync.error)}
-          </StatusText>
-        )}
-        {device && pollFailed && (
+        </Row>
+      )}
+
+      {device && pollFailed && (
+        <Row align="center" gap="sm" wrap>
           <Button variant="outline" onClick={() => poll()}>
             Check device sign-in
           </Button>
-        )}
-        {(status.data.connected || device) && (
-          <Button
-            variant="outline"
-            disabled={disconnect.isPending}
-            onClick={() => disconnect.mutate()}
-          >
-            {status.data.connected ? "Disconnect Shop" : "Cancel sign-in"}
-          </Button>
-        )}
-      </Row>
+        </Row>
+      )}
+
+      {status.data.connected && (
+        <SourceSyncStrip
+          status={stripStatus}
+          facts={facts}
+          sourcesLinkLabel="Shop sync log"
+          actions={
+            <>
+              <Button
+                size="sm"
+                disabled={sync.isPending}
+                onClick={() => sync.mutate({ mode: "incremental" })}
+              >
+                Sync now
+              </Button>
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={sync.isPending}
+                onClick={() => sync.mutate({ mode: "backfill" })}
+              >
+                Backfill history
+              </Button>
+              {delay > 0 ? (
+                <Button
+                  size="sm"
+                  variant="outline"
+                  disabled={clearLimit.isPending}
+                  onClick={() => clearLimit.mutate()}
+                >
+                  Clear rate limit
+                </Button>
+              ) : null}
+            </>
+          }
+        />
+      )}
+
+      {clearLimit.isError && (
+        <StatusText tone="destructive">
+          {getErrorMessage(clearLimit.error)}
+        </StatusText>
+      )}
+      {sync.data && (
+        <StatusText>
+          <RecordPillHost host="prose">
+            Started Shop sync <EntityRefLink entity="run" id={sync.data.run} />.
+          </RecordPillHost>
+        </StatusText>
+      )}
+      {sync.isError && (
+        <StatusText tone="destructive">
+          {getErrorMessage(sync.error)}
+        </StatusText>
+      )}
     </Stack>
   );
 }

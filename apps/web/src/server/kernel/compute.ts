@@ -30,6 +30,11 @@ import {
 import { answer, recordKey } from "~/server/db/kernel-schema";
 import type { RepositoryQueryClient } from "~/server/db/repository-access.boundary";
 import { isShortcodeEntity } from "~/server/entity-kernel/repo/entity-identity";
+import {
+  findPgError,
+  isTransactionTimeout,
+  isTransientConnectionError,
+} from "~/server/errors/db-errors";
 import { classifyWorkFailure } from "~/server/kernel/failure";
 import { isoText } from "~/server/kernel/sql-time";
 import { withTrace } from "~/server/observability/tracing";
@@ -252,6 +257,19 @@ function collectScopeDemands(
   return needsLoad;
 }
 
+function rethrowLockedTransactionError(
+  error: unknown,
+  locked: boolean | undefined,
+): void {
+  if (
+    locked &&
+    (isTransientConnectionError(error) ||
+      isTransactionTimeout(error) ||
+      Boolean(findPgError(error)))
+  )
+    throw error;
+}
+
 async function computeBatchInPhase(
   q: Q,
   registry: KernelRegistry,
@@ -377,6 +395,9 @@ async function computeBatchInPhase(
       historyRead,
     ]);
   } catch (error) {
+    // A dead connection, expired transaction, or aborted locked transaction
+    // cannot return a normal result without causing a follow-up COMMIT error.
+    rethrowLockedTransactionError(error, mode.locked);
     const failure = classifyWorkFailure(error);
     // A keyed loader can reject one scope's malformed evidence. Retry smaller
     // batches for target faults; shared capacity and control failures retain
@@ -905,8 +926,11 @@ async function loadDecisions(
     SELECT DISTINCT ON (d.subject, d.channel, d.slot)
       d.id, d.channel, d.subject, d.slot, d.other, d.kind, d.value, d."actorKind",
       ${isoText(sql`d.at`)} AS "atText"
-    FROM "Decision" d
-    WHERE d.subject = ANY(${textArrayParam(subjects)}) OR d.other = ANY(${textArrayParam(subjects)})
+    FROM (
+      SELECT d.* FROM "Decision" d WHERE d.subject = ANY(${textArrayParam(subjects)})
+      UNION
+      SELECT d.* FROM "Decision" d WHERE d.other = ANY(${textArrayParam(subjects)})
+    ) d
     ORDER BY d.subject, d.channel, d.slot, d.at DESC, d.id DESC`;
   type Row = Omit<DecisionRow, "at"> & { other: string | null; atText: string };
   // Unlocked, one statement reads the revisions and the decisions; see `selectWithRevisions`.

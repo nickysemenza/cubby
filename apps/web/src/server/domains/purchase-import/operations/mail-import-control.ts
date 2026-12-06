@@ -7,7 +7,10 @@ import { runStatus } from "@cubby/schemas/run-fields";
 import type { z } from "zod";
 
 import { withTransactionDatabase } from "~/server/db/helpers/core";
-import { startMailDiscovery } from "~/server/domains/purchase-import/operations/gmail/discovery";
+import {
+  advanceMailBackfill,
+  startMailDiscovery,
+} from "~/server/domains/purchase-import/operations/gmail/discovery";
 import { withMailSearchProgress } from "~/server/domains/purchase-import/repo/gmail/search-progress";
 import { listMemberMailboxes } from "~/server/domains/purchase-import/repo/gmail/targets";
 import {
@@ -124,6 +127,21 @@ export async function startMemberMailDiscovery(
     target: { ledgerPartyId: party.id, userId: context.auth.userId, mailboxId },
     requestedBy: context.actorContext,
     ...(broad ? { broad } : {}),
+  });
+}
+
+/** Runs one bounded historical backfill step (1..5 pending searches) for the member's mailbox. */
+export async function advanceMemberMailBackfill(
+  context: AuthenticatedRequestContext,
+  mailboxId: string,
+  maxQueries: number,
+) {
+  requireMemberControl(context.actorContext);
+  const party = await memberParty(context);
+  return advanceMailBackfill(context.db, {
+    target: { ledgerPartyId: party.id, userId: context.auth.userId, mailboxId },
+    requestedBy: context.actorContext,
+    maxQueries,
   });
 }
 

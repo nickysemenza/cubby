@@ -11,6 +11,7 @@ import {
   purchaseImportOperationStatus,
 } from "~/server/domains/purchase-import/operations/import-orders";
 import {
+  advanceMemberMailBackfill,
   changeMailImport,
   mailImportStatusFor,
   memberParty,
@@ -150,6 +151,8 @@ export const purchaseImportHandlers = implementOperationDomain(
     setMailHistory: (context, { enabled }) => setMailHistory(context, enabled),
     discoverMail: (context, input) =>
       startMemberMailDiscovery(context, input.mailboxId, { broad: false }),
+    advanceMailBackfill: (context, input) =>
+      advanceMemberMailBackfill(context, input.mailboxId, input.maxQueries),
     crawlMailHistory: (context, input) =>
       startMemberMailDiscovery(context, input.mailboxId, { broad: true }),
     promoteMailDiscovery: (context, input) =>

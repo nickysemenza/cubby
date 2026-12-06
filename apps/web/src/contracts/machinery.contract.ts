@@ -286,10 +286,12 @@ export const machineryContract = defineContract(
     }),
     approveDrift: mutation({
       description:
-        "Accept or keep recorded values for the exact records in a member-reviewed previewDrift token. Changed inputs or effects skip that record. Newly matching records require a new preview.",
+        "Accept or keep recorded values for the exact records in a member-reviewed previewDrift token, applying a bounded batch per call. When remaining > 0, pass nextToken back to continue the same review without reopening a preview. Changed inputs or effects skip that record. Newly matching records require a new preview.",
       input: z.strictObject({
         token: z.string().min(1),
         keepRecorded: z.boolean().optional(),
+        /** Maximum proposals to process in this call; defaults to a bounded batch to avoid request timeouts. */
+        batchSize: z.number().int().min(1).max(100).optional(),
       }),
       output: z.object({
         applied: z.number().int().nonnegative(),
@@ -300,7 +302,11 @@ export const machineryContract = defineContract(
         missing: z.number().int().nonnegative(),
         /** Current proposals Cubby could not apply; they wait on the member. */
         refused: z.number().int().nonnegative(),
-        /** One outcome per reviewed proposal; the counts fold these. */
+        /** Proposals from this token not yet processed; pass `nextToken` to continue. */
+        remaining: z.number().int().nonnegative(),
+        /** Signed continuation token for the unprocessed tail of this review, or null when finished. */
+        nextToken: z.string().nullable(),
+        /** One outcome per reviewed proposal processed in this call; the counts fold these. */
         outcomes: z.array(
           z.object({
             status: z.enum([

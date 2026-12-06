@@ -1,0 +1,1 @@
+CREATE INDEX "Email_discovery_candidate_idx" ON "Email" ("id") WHERE "deletedAt" IS NULL AND "orderMailId" IS NOT NULL AND "classification" = 'related' AND ("status" NOT IN ('completed', 'excluded', 'deleted') OR "runId" IS NULL);

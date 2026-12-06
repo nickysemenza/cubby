@@ -89,9 +89,6 @@ async function readSnapshot<const Queries extends Record<string, SQL>>(
   return row.snapshot;
 }
 
-/** Observations below this count give no ETA. */
-const MIN_ETA_OBSERVATIONS = 5;
-
 const scopeValues = (scopes: readonly ScopeRef[]) =>
   sql`(SELECT s.kind, s.key FROM jsonb_to_recordset(${JSON.stringify(scopes)}::jsonb) AS s(kind text, key text))`;
 
@@ -100,11 +97,6 @@ const capped = <T>(items: readonly T[]) => ({
   shown: Math.min(items.length, MACHINERY_COLLECTION_CAP),
   total: items.length,
 });
-
-const etaFrom = (position: number, medianMs: number | null) =>
-  medianMs === null
-    ? null
-    : new Date(Date.now() + position * medianMs).toISOString();
 
 /** The record's scopes in owning, fields, quality order. */
 async function recordScopes(
@@ -237,21 +229,20 @@ export async function machinery(
         }
       `;
 
-      const { states, dirty, asks, drifts, ranks, scopeMedians, askMedians } =
-        await readSnapshot(q, {
-          states: rowsToJson<{
-            kind: string;
-            key: string;
-            version: number;
-            gaps: KernelGap[];
-            inputs: ScopeInputRef[];
-            stage: string;
-            errorClass: string | null;
-            error: string | null;
-            durationMs: number | null;
-            reconciledAt: string | null;
-            inputsChangedAt: string | null;
-          }>(sql`
+      const { states, dirty, asks, drifts, ranks } = await readSnapshot(q, {
+        states: rowsToJson<{
+          kind: string;
+          key: string;
+          version: number;
+          gaps: KernelGap[];
+          inputs: ScopeInputRef[];
+          stage: string;
+          errorClass: string | null;
+          error: string | null;
+          durationMs: number | null;
+          reconciledAt: string | null;
+          inputsChangedAt: string | null;
+        }>(sql`
           SELECT s."scopeKind" AS kind, s."scopeKey" AS key, s.version,
             (SELECT coalesce(jsonb_agg(detail.gap || jsonb_build_object('since',
               ${gapSinceSql(sql`detail.gap`, sql`p."createdAt"`, sql`coalesce(s."inputsChangedAt", s."reconciledAt", d0."updatedAt", e."createdAt")`)})
@@ -265,92 +256,78 @@ export async function machinery(
           LEFT JOIN "Drift" p USING ("scopeKind", "scopeKey")
           LEFT JOIN "ScopeDirty" d0 USING ("scopeKind", "scopeKey")
           LEFT JOIN "Entity" e ON e.id = ${ref.id}::uuid AND e.kind = ${ref.entity}`),
-          dirty: rowsToJson<{
-            kind: string;
-            key: string;
-            attempts: number;
-            live: boolean;
-            availableAt: string;
-            updatedAt: string;
-            lastError: string | null;
-          }>(sql`
+        dirty: rowsToJson<{
+          kind: string;
+          key: string;
+          attempts: number;
+          live: boolean;
+          availableAt: string;
+          updatedAt: string;
+          lastError: string | null;
+        }>(sql`
           SELECT d."scopeKind" AS kind, d."scopeKey" AS key, d.attempts,
             (d."claimToken" IS NOT NULL AND d."claimDeadline" > now()) AS live,
             ${isoText(sql`d."availableAt"`)} AS "availableAt", ${isoText(sql`d."updatedAt"`)} AS "updatedAt",
             d."lastError"
           FROM "ScopeDirty" d JOIN ${wanted} w ON w.kind = d."scopeKind" AND w.key = d."scopeKey"`),
-          asks: rowsToJson<{
-            kind: string;
-            key: string;
-            askId: string;
-            inputHash: string;
-            sentAt: string | null;
-            answeredAt: string | null;
-            feature: string;
-            state: string;
-            attempts: number;
-            maxAttempts: number;
-            live: boolean;
-            cancelled: boolean;
-            hosted: boolean;
-            availableAt: string;
-            createdAt: string;
-            lastError: string | null;
-            position: number | null;
-            of: number | null;
-          }>(sql`
-          WITH queue AS (
+        asks: rowsToJson<{
+          kind: string;
+          key: string;
+          askId: string;
+          inputHash: string;
+          sentAt: string | null;
+          answeredAt: string | null;
+          feature: string;
+          state: string;
+          attempts: number;
+          maxAttempts: number;
+          live: boolean;
+          cancelled: boolean;
+          hosted: boolean;
+          availableAt: string;
+          createdAt: string;
+          lastError: string | null;
+          position: number | null;
+          of: number | null;
+        }>(sql`
+          WITH linked AS MATERIALIZED (
+            SELECT s.kind, s.key, a.id, a."inputHash", a.feature, a.state,
+              a.attempts, a."maxAttempts", a."claimToken", a."claimDeadline",
+              a."cancelledAt", a.hosted, a."availableAt", a."createdAt",
+              a."lastError", a."sentAt", a."answeredAt"
+            FROM (${askLinks}) s JOIN "Ask" a ON a.id = s."askId"
+          ),
+          queue AS (
             SELECT id, row_number() OVER (ORDER BY "availableAt", "createdAt")::int AS position,
               count(*) OVER ()::int AS of
-            FROM "Ask" WHERE state = ${ASK.queued} AND "cancelledAt" IS NULL AND attempts < "maxAttempts"
+            FROM "Ask"
+            WHERE state = ${ASK.queued} AND "cancelledAt" IS NULL AND attempts < "maxAttempts"
+              AND EXISTS (
+                SELECT 1 FROM linked l
+                WHERE l.state = ${ASK.queued} AND l."cancelledAt" IS NULL AND l.attempts < l."maxAttempts"
+              )
           )
-          SELECT s.kind, s.key, a.id::text AS "askId", a."inputHash", a.feature, a.state,
+          SELECT a.kind, a.key, a.id::text AS "askId", a."inputHash", a.feature, a.state,
             a.attempts, a."maxAttempts", (a."claimToken" IS NOT NULL AND a."claimDeadline" > now()) AS live,
             a."cancelledAt" IS NOT NULL AS cancelled, a.hosted,
             ${isoText(sql`a."availableAt"`)} AS "availableAt", ${isoText(sql`a."createdAt"`)} AS "createdAt",
             a."lastError", ${isoText(sql`a."sentAt"`)} AS "sentAt", ${isoText(sql`a."answeredAt"`)} AS "answeredAt", queue.position, queue.of
-          FROM (${askLinks}) s JOIN "Ask" a ON a.id = s."askId"
+          FROM linked a
           LEFT JOIN queue ON queue.id = a.id`),
-          drifts: rowsToJson<{
-            kind: string;
-            key: string;
-            proposalHash: string;
-            inputsHash: string;
-            difference: unknown;
-            askCount: number;
-            // int8 under to_jsonb is a JSON number.
-            estimatedCostMicros: number | null;
-          }>(sql`
+        drifts: rowsToJson<{
+          kind: string;
+          key: string;
+          proposalHash: string;
+          inputsHash: string;
+          difference: unknown;
+          askCount: number;
+          // int8 under to_jsonb is a JSON number.
+          estimatedCostMicros: number | null;
+        }>(sql`
           SELECT p."scopeKind" AS kind, p."scopeKey" AS key, p."proposalHash", p."inputsHash", p.difference, p."askCount", p."estimatedCostMicros"
           FROM "Drift" p JOIN ${wanted} w ON w.kind = p."scopeKind" AND w.key = p."scopeKey" LIMIT 1`),
-          ranks: claimRanks(registry, scopes),
-          scopeMedians: rowsToJson<{
-            kind: string;
-            median: number | null;
-            n: number;
-          }>(sql`
-          SELECT state."scopeKind" AS kind,
-            percentile_cont(0.5) WITHIN GROUP (ORDER BY state."durationMs")::float8 AS median,
-            count(*)::int AS n
-          FROM "ScopeState" state
-          JOIN (SELECT DISTINCT kind FROM ${wanted}) kinds ON kinds.kind = state."scopeKind"
-          WHERE state."durationMs" IS NOT NULL
-          GROUP BY state."scopeKind"`),
-          askMedians: rowsToJson<{
-            feature: string;
-            median: number | null;
-            n: number;
-          }>(sql`
-          SELECT history.feature,
-            percentile_cont(0.5) WITHIN GROUP (ORDER BY extract(epoch FROM history."answeredAt" - history."sentAt") * 1000)::float8 AS median,
-            count(*)::int AS n
-          FROM "Ask" history
-          JOIN (SELECT DISTINCT a.feature FROM (${askLinks}) s JOIN "Ask" a ON a.id = s."askId") features USING (feature)
-          WHERE history.state = ${ASK.answered} AND history."sentAt" IS NOT NULL
-          GROUP BY history.feature`),
-        });
-      const median = (row: { median: number | null; n: number } | undefined) =>
-        row && row.n >= MIN_ETA_OBSERVATIONS ? row.median : null;
+        ranks: claimRanks(registry, scopes),
+      });
 
       const stateOf = (scope: ScopeRef) =>
         states.find((row) => row.kind === scope.kind && row.key === scope.key);
@@ -602,35 +579,19 @@ export async function machinery(
             gap.kind === "time" && gap.until
               ? { position: 1, of: 1, eta: gap.until, basis: "timer" as const }
               : ask?.position && ask.of
-                ? (() => {
-                    const ms = median(
-                      askMedians.find((row) => row.feature === ask.feature),
-                    );
-                    return {
-                      position: ask.position,
-                      of: ask.of,
-                      eta: etaFrom(ask.position, ms),
-                      basis:
-                        ms === null
-                          ? ("insufficient-history" as const)
-                          : ("claim-order" as const),
-                    };
-                  })()
+                ? {
+                    position: ask.position,
+                    of: ask.of,
+                    eta: null,
+                    basis: "insufficient-history" as const,
+                  }
                 : rank && gap.actor !== "you"
-                  ? (() => {
-                      const ms = median(
-                        scopeMedians.find((row) => row.kind === scope.kind),
-                      );
-                      return {
-                        position: rank.position,
-                        of: rank.of,
-                        eta: etaFrom(rank.position, ms),
-                        basis:
-                          ms === null
-                            ? ("insufficient-history" as const)
-                            : ("claim-order" as const),
-                      };
-                    })()
+                  ? {
+                      position: rank.position,
+                      of: rank.of,
+                      eta: null,
+                      basis: "insufficient-history" as const,
+                    }
                   : null;
           const state = stateOf(scope);
           return {

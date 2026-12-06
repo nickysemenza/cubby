@@ -20,8 +20,7 @@ export function PurchaseImportAgentConnection({
   return (
     <div className="space-y-3">
       <Description size="xs">
-        Authorize the private agent to continue an interactive vendor import on
-        your behalf.
+        Lets the private import agent finish interactive vendor imports for you.
       </Description>
 
       {feedback === "authorized" ? (

@@ -26,6 +26,7 @@ import {
   projectShortcode,
   purchaseShortcode,
   recipeShortcode,
+  shortcodeSchema,
   taskShortcode,
   vendorShortcode,
 } from "./identifiers";
@@ -527,6 +528,25 @@ export const rawProblemDetectors = {
       description: z.string().min(1),
     }),
   ),
+  // Cross-check anomalies across Shipments, ShopOrders, Purchases, and delivery Emails.
+  shipmentFulfillmentAnomalies: detector(
+    "fast",
+    "defect",
+    z.object({
+      kind: z.enum([
+        "delivered_email_open_shipment",
+        "phantom_untracked_shipment",
+        "duplicate_tracking_number",
+        "unlinked_shop_order_match",
+      ]),
+      shipmentIds: z.array(shortcodeSchema("shipment")),
+      purchaseId: purchaseShortcode.nullable(),
+      shopOrderId: shortcodeSchema("shopOrder").nullable(),
+      emailId: shortcodeSchema("email").nullable(),
+      trackingNumber: z.string().nullable(),
+      description: z.string().min(1),
+    }),
+  ),
   // Cancellation/refund cent and quantity conservation violations, including
   // unlinked negative cancellation offsets beside product-linked lines.
   cancellationConservationViolations: detector(
@@ -798,6 +818,7 @@ export const PROBLEM_DECISION = {
   duplicateSettledMoney: null,
   recordKeyLivenessViolations: null,
   duplicateIssuerOrderIds: "merge",
+  shipmentFulfillmentAnomalies: null,
   cancellationConservationViolations: null,
   expenseLabelAndCategoryAnomalies: null,
   cookbookSourceCoverageGaps: null,

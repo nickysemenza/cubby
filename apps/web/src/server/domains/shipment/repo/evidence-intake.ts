@@ -1550,6 +1550,34 @@ async function admitAndWriteShipment(
     retainedPackageAmbiguous = retained === "ambiguous";
     if (retained !== "ambiguous") row = retained;
   }
+  // An untracked status notice for a Purchase that already has live Shipments
+  // updates the sole matching Shipment or routes to review when multiple tracked
+  // packages exist, rather than minting a phantom tracking-less "Package" row.
+  if (
+    !row &&
+    !number &&
+    !retainedPackageAmbiguous &&
+    !packet.distinctPackageEvidence &&
+    purchaseId
+  ) {
+    const existingOnPurchase = (
+      await database
+        .select()
+        .from(shipment)
+        .where(and(eq(shipment.purchaseId, purchaseId), notDeleted(shipment)))
+    ).filter(
+      (candidateRow) =>
+        !shipmentPurposesDisagree(candidateRow.purpose, packet.purpose),
+    );
+    if (existingOnPurchase.length === 1 && existingOnPurchase[0]) {
+      row = existingOnPurchase[0];
+    } else if (
+      existingOnPurchase.length > 1 &&
+      existingOnPurchase.some((candidateRow) => candidateRow.trackingNumber)
+    ) {
+      retainedPackageAmbiguous = true;
+    }
+  }
   const existingDates = row
     ? identityWindowSchema.parse(
         (

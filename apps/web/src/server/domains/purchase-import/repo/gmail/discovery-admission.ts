@@ -100,7 +100,9 @@ export function retainedMailDiscoveryScope(
 }
 
 export const historicalMailDiscoverySql = () => sql<boolean>`
-  (${run.input}->>'controlled' IS NULL AND (
+  (${run.input}->>'controlled' IS NULL
+    AND ${run.input}->>'backfillStep' IS NULL
+    AND (
     ${run.progress} #>> '{discoveryScope,kind}' = 'query' OR
     ${run.progress} #>> '{discoveryScope,mode}' = ${"broad"} OR
     ${run.progress} #>> '{page,scopedKey}' IS NOT NULL

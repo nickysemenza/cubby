@@ -45,6 +45,7 @@ import {
   approveDrift,
   approveReviewedDrift,
   previewDrift,
+  type ApproveReviewedDriftOptions,
   type ReviewedDrift,
   type ApprovalOutcome,
   type ReviewedApproval,
@@ -180,6 +181,7 @@ export type Kernel = {
     reviewed: readonly ReviewedDrift[],
     group: boolean,
     keepRecorded?: boolean,
+    options?: ApproveReviewedDriftOptions,
   ): Promise<ReviewedApproval>;
   previewDrift: (
     ...args: [Database, ScopeRef, string, string | null, boolean]
@@ -463,7 +465,17 @@ export function createKernel(modules: readonly DomainModule[]): Kernel {
       reviewed,
       group,
       keepRecorded?: boolean,
-    ) => approveReviewedDrift(db, bound, actor, reviewed, group, keepRecorded),
+      options?: ApproveReviewedDriftOptions,
+    ) =>
+      approveReviewedDrift(
+        db,
+        bound,
+        actor,
+        reviewed,
+        group,
+        keepRecorded,
+        options,
+      ),
     previewDrift: (db, scope, proposalHash, memberPartyId, group) =>
       previewDrift(db, bound, scope, proposalHash, memberPartyId, group),
     scheduleMachineryPass,

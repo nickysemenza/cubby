@@ -193,6 +193,7 @@ struct TodayView: View {
     @State private var today: TodayModel?
     @State private var nutrition: MealNutritionModel?
     @State private var highlights = WorkHighlightsModel()
+    @State private var browseCounts = BrowseCountsModel()
     @State private var needsYou: TodayNeedsYouModel?
     @State private var householdDay = HouseholdDay.string(for: .now)
     @State private var creation: TodayCreation?
@@ -209,6 +210,8 @@ struct TodayView: View {
                     nutritionDay: householdDay,
                     onRefresh: {
                         async let changesRefresh: Void = highlights.refresh(client: model.client)
+                        async let countsRefresh: Void = browseCounts.load(
+                            client: model.client, host: model.host, force: true)
                         async let needsYouRefresh: Void? = needsYou?.refresh()
                         if let nutrition {
                             async let todayRefresh: Void = today.refresh()
@@ -217,7 +220,7 @@ struct TodayView: View {
                         } else {
                             await today.refresh()
                         }
-                        _ = await (changesRefresh, needsYouRefresh)
+                        _ = await (changesRefresh, countsRefresh, needsYouRefresh)
                     },
                     tasksError: today.tasksError, mealsError: today.mealsError,
                     nutritionError: nutrition?.refreshError,
@@ -228,6 +231,7 @@ struct TodayView: View {
                     mealsIsLoading: today.mealsIsLoading,
                     nutritionIsLoading: nutrition?.isLoading ?? false,
                     highlights: highlights,
+                    browseCounts: browseCounts,
                     needsYou: needsYou,
                     onCreate: { creation = $0 }
                 )
@@ -243,6 +247,17 @@ struct TodayView: View {
                     Button("Log meal", systemImage: "fork.knife") { creation = .meal }
                     Button("Camera", systemImage: "camera") {
                         model.navigator.section = .capture
+                    }
+                    let more = TodayCreation.additionalCreatable
+                    if !more.isEmpty {
+                        Divider()
+                        Menu("New record", systemImage: "plus.square.on.square") {
+                            ForEach(more, id: \.key) { descriptor in
+                                Button(descriptor.singular, systemImage: descriptor.sfSymbol) {
+                                    creation = TodayCreation(key: descriptor.key)
+                                }
+                            }
+                        }
                     }
                 } label: {
                     Image(systemName: "plus")
@@ -301,12 +316,17 @@ struct TodayView: View {
             let tasksChanged = model.entityMutationKeys.contains(.task)
             Task {
                 async let report: Void? = needsYou?.refresh()
+                async let counts: Void = browseCounts.load(
+                    client: model.client, host: model.host, force: true)
                 if tasksChanged { await today?.refreshTasks() }
-                _ = await report
+                _ = await (report, counts)
             }
         }
         .task(id: model.host) {
             await highlights.refresh(client: model.client)
+        }
+        .task(id: model.host) {
+            await browseCounts.load(client: model.client, host: model.host)
         }
         .task(id: model.host) {
             await TodayNeedsYouModel.onReconnect { await needsYou?.refresh() }
@@ -371,6 +391,7 @@ struct TodayContent: View {
     var mealsIsLoading = false
     var nutritionIsLoading = false
     var highlights: WorkHighlightsModel?
+    var browseCounts: BrowseCountsModel?
     var needsYou: TodayNeedsYouModel?
     /// Runs a Needs you row's write; nil (previews) draws those controls inert.
     /// Opens the toolbar's own editors from an empty section; nil (previews) hides those rows.
@@ -383,6 +404,14 @@ struct TodayContent: View {
     @State private var macDashboardWidth: CGFloat = 0
 
     private let pinned = EntityCatalog.pinnedSavedViews(surface: "home")
+    private let browseEntities: [EntityDescriptor] = {
+        var seen = Set<EntityKey>()
+        return SidebarManifest.sections.flatMap(\.destinations).compactMap { dest -> EntityDescriptor? in
+            guard let key = dest.entity, dest.nativeDestination != nil, seen.insert(key).inserted
+            else { return nil }
+            return EntityCatalog[key]
+        }
+    }()
 
     var body: some View {
         Group {
@@ -415,6 +444,10 @@ struct TodayContent: View {
                 Section(TodaySection.tasks.rawValue) { taskContent }
                 Section(TodaySection.meals.rawValue) { mealContent }
                 Section(TodaySection.nutrition.rawValue) { nutritionContent }
+                if !browseEntities.isEmpty {
+                    Section(TodaySection.browse.rawValue) { browseRecordsContent }
+                }
+                Section(TodaySection.changes.rawValue) { recentChanges }
                 if !pinned.isEmpty {
                     Section(TodaySection.views.rawValue) { pinnedViewLinks }
                 }
@@ -518,6 +551,31 @@ struct TodayContent: View {
         }
     }
 
+    @ViewBuilder private var browseRecordsContent: some View {
+        ForEach(browseEntities, id: \.key) { descriptor in
+            HStack(spacing: FieldGuideTokens.Space.sm) {
+                NavigationLink(value: Route.entityList(descriptor.key)) {
+                    TodayLinkLabel(
+                        title: descriptor.plural,
+                        symbol: descriptor.sfSymbol,
+                        count: browseCounts?.count(for: descriptor.key))
+                }
+                .todayRowStyle()
+                if let onCreate, descriptor.key.nativeActions.contains(.create) {
+                    Button {
+                        onCreate(TodayCreation(key: descriptor.key))
+                    } label: {
+                        Image(systemName: "plus.circle")
+                            .foregroundStyle(.secondary)
+                    }
+                    .buttonStyle(.borderless)
+                    .accessibilityLabel("New \(descriptor.singular)")
+                    .accessibilityIdentifier("today.browse.create.\(descriptor.key.rawValue)")
+                }
+            }
+        }
+    }
+
     @ViewBuilder private var recentChanges: some View {
         ForEach(AuditEntryFolding.fold(highlights?.entries ?? [])) { group in
             AuditEntryRow(group: group)
@@ -601,6 +659,9 @@ struct TodayContent: View {
                     }
                 }
                 MacTodayGroup(title: TodaySection.tasks.rawValue, detail: taskStats) { taskContent }
+                if !browseEntities.isEmpty {
+                    MacTodayGroup(title: TodaySection.browse.rawValue) { browseRecordsContent }
+                }
                 MacTodayGroup(title: TodaySection.work.rawValue) { workLinks }
                 if !pinned.isEmpty {
                     MacTodayGroup(title: TodaySection.views.rawValue) { pinnedViewLinks }

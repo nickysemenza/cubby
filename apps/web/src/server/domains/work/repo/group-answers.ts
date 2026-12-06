@@ -30,6 +30,10 @@ import {
   descriptorLast4,
   externalAlias,
 } from "~/server/domains/financial-transaction/policy/statement-account";
+import {
+  accountAliases,
+  vendorMerchants,
+} from "~/server/domains/financial-transaction/repo/money-read-indexes";
 import { statementProviderAccountId } from "~/server/domains/transaction-import/policy/source-transaction-record-identity";
 import {
   updateVendor,
@@ -43,6 +47,9 @@ const stale = () =>
     "MACHINERY_DECISION_NOT_OFFERED",
     "The source identity or its answer changed. Refresh the question.",
   );
+
+const refused = (message: string) =>
+  createAppError("MACHINERY_DECISION_NOT_OFFERED", message);
 
 const answerUuid = (value: string) => {
   const parsed = z.uuid().safeParse(value);
@@ -113,9 +120,34 @@ async function answerAccount(
             canonicalDescriptor(head.descriptor)),
     ),
   );
-  if (owners.some((row) => row.id !== target.id)) throw stale();
+  if (owners.some((row) => row.id !== target.id))
+    throw refused(
+      "Another financial account already claims this source account. Pick this record individually or update that account's source aliases.",
+    );
+  if (
+    target.sourceAliases.some(
+      (alias) =>
+        alias.source === head.source &&
+        (id
+          ? alias.externalAccountId === id
+          : canonicalDescriptor(alias.alias) ===
+            canonicalDescriptor(head.descriptor)),
+    )
+  ) {
+    const { indexKey, raiseKeys } = await import("~/server/kernel/api");
+    await raiseKeys(
+      db,
+      [indexKey(accountAliases.name, key)],
+      "standing-account-alias",
+    );
+    return;
+  }
   if (!id) {
     const normalized = canonicalDescriptor(head.descriptor);
+    if (!normalized)
+      throw refused(
+        "This source record has no account descriptor to save as a standing alias. Pick this record individually.",
+      );
     const lastFour = descriptorLast4(normalized);
     const observed = await q.execute<{
       provider: string | null;
@@ -133,12 +165,20 @@ async function answerAccount(
     const providerIds = new Set(
       observed.rows.flatMap((row) => (row.provider ? [row.provider] : [])),
     );
+    if (providerIds.size > 1)
+      throw refused(
+        "This source descriptor maps to multiple provider accounts. Pick this record individually instead of saving a standing alias.",
+      );
     if (
-      !normalized ||
-      providerIds.size > 1 ||
       observed.rows.some(
         (row) => row.account !== null && row.account !== target.id,
-      ) ||
+      )
+    )
+      throw refused(
+        "Another record with this source descriptor is already booked to a different financial account. Pick this record individually or move that record first.",
+      );
+    if (
+      lastFour &&
       accounts.some(
         (row) =>
           row.id !== target.id &&
@@ -150,20 +190,10 @@ async function answerAccount(
           ),
       )
     )
-      throw stale();
+      throw refused(
+        `Another financial account holds a card ending in ${lastFour} for this date. Pick this record individually instead of saving a standing alias.`,
+      );
   }
-  if (
-    target.sourceAliases.some(
-      (alias) =>
-        alias.source === head.source &&
-        (id
-          ? alias.externalAccountId === id
-          : !alias.externalAccountId &&
-            canonicalDescriptor(alias.alias) ===
-              canonicalDescriptor(head.descriptor)),
-    )
-  )
-    return;
   await updateFinancialAccount(
     db,
     choice,
@@ -258,9 +288,20 @@ async function answerVendor(
     return;
   }
   const [target] = targets;
-  if (!target || owners.some((row) => row.id !== target.id)) throw stale();
-  if (target.aliases.some((alias) => statementMerchantKey(alias) === key))
+  if (!target) throw stale();
+  if (owners.some((row) => row.id !== target.id))
+    throw refused(
+      "Another vendor already claims this merchant name. Pick this record individually or update that vendor's aliases.",
+    );
+  if (target.aliases.some((alias) => statementMerchantKey(alias) === key)) {
+    const { indexKey, raiseKeys } = await import("~/server/kernel/api");
+    await raiseKeys(
+      db,
+      [indexKey(vendorMerchants.name, key)],
+      "standing-vendor-alias",
+    );
     return;
+  }
   await updateVendor(
     db,
     parseShortcodeFor("vendor", target.shortcode),

@@ -60,6 +60,7 @@ export type DiagnosticKey =
   | "duplicate-settled-money"
   | "record-key-liveness-violations"
   | "duplicate-issuer-order-ids"
+  | "shipment-fulfillment-anomalies"
   | "cancellation-conservation-violations"
   | "expense-label-and-category-anomalies"
   | "cookbook-source-coverage-gaps"

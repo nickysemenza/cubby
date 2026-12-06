@@ -44,26 +44,135 @@ export function useMachinery(ref: MachineryRef, enabled = true) {
   });
 }
 
+type ApprovalTotals = {
+  applied: number;
+  kept: number;
+  stale: number;
+  busy: number;
+  missing: number;
+  refused: number;
+};
+
+const EMPTY_APPROVAL_TOTALS: ApprovalTotals = {
+  applied: 0,
+  kept: 0,
+  stale: 0,
+  busy: 0,
+  missing: 0,
+  refused: 0,
+};
+
 /** Decisions and drift approval for one record, through `machinery.decide`. */
 export function useMachineryActions(ref: MachineryRef) {
   const decide = useMutation(machineryApi.decide.mutationOptions());
   const approve = useMutation(machineryApi.approveDrift.mutationOptions());
+  const [approving, setApproving] = useState(false);
+  const [approvalTotals, setApprovalTotals] = useState<ApprovalTotals | null>(
+    null,
+  );
+  const [approvalProgress, setApprovalProgress] = useState<{
+    done: number;
+    remaining: number;
+  } | null>(null);
+  const [approvalError, setApprovalError] = useState<Error | null>(null);
+  const [resumeApproval, setResumeApproval] = useState<{
+    token: string;
+    keepRecorded?: boolean;
+    onSuccess: () => void;
+    totals: ApprovalTotals;
+  } | null>(null);
+
+  const runApproval = async (
+    token: string,
+    onSuccess: () => void,
+    keepRecorded?: boolean,
+    initialTotals: ApprovalTotals = EMPTY_APPROVAL_TOTALS,
+  ) => {
+    setApproving(true);
+    setApprovalError(null);
+    let nextToken: string | null = token;
+    let totals = { ...initialTotals };
+    try {
+      while (nextToken) {
+        const page = await approve.mutateAsync({
+          token: nextToken,
+          keepRecorded,
+        });
+        totals = {
+          applied: totals.applied + page.applied,
+          kept: totals.kept + page.kept,
+          stale: totals.stale + page.stale,
+          busy: totals.busy + page.busy,
+          missing: totals.missing + page.missing,
+          refused: totals.refused + page.refused,
+        };
+        nextToken = page.nextToken;
+        if (nextToken) {
+          setResumeApproval({
+            token: nextToken,
+            keepRecorded,
+            onSuccess,
+            totals,
+          });
+          setApprovalProgress({
+            done:
+              totals.applied +
+              totals.kept +
+              totals.stale +
+              totals.busy +
+              totals.missing +
+              totals.refused,
+            remaining: page.remaining,
+          });
+        } else {
+          setResumeApproval(null);
+          setApprovalProgress(null);
+        }
+      }
+      setApprovalTotals(totals);
+      onSuccess();
+    } catch (caught) {
+      setApprovalTotals(
+        totals.applied + totals.kept > 0 ? totals : approvalTotals,
+      );
+      setResumeApproval(
+        nextToken
+          ? { token: nextToken, keepRecorded, onSuccess, totals }
+          : null,
+      );
+      setApprovalError(
+        caught instanceof Error ? caught : new Error(String(caught)),
+      );
+    } finally {
+      setApproving(false);
+    }
+  };
+
   return {
-    pending: decide.isPending || approve.isPending,
+    pending: decide.isPending || approving || approve.isPending,
     decided:
       decide.isSuccess ||
-      (approve.isSuccess &&
-        (approve.data.applied > 0 || approve.data.kept > 0)),
-    notice: approve.isSuccess
-      ? machineryApprovalNote(approve.data)
-      : decide.isSuccess
-        ? (decide.data.notice ?? MACHINERY_DECIDED_NOTE)
-        : null,
-    error: decide.error ?? approve.error,
-    approvalError: approve.error,
+      (approvalTotals !== null &&
+        (approvalTotals.applied > 0 || approvalTotals.kept > 0)),
+    notice:
+      approving && approvalProgress
+        ? `Approving… ${formatCount(approvalProgress.done)} done, ${formatCount(approvalProgress.remaining)} remaining.`
+        : approvalTotals
+          ? machineryApprovalNote(approvalTotals)
+          : decide.isSuccess
+            ? (decide.data.notice ?? MACHINERY_DECIDED_NOTE)
+            : null,
+    error: decide.error ?? approvalError,
+    approvalError,
     retry: () => {
-      if (approve.error && approve.variables) approve.mutate(approve.variables);
-      else if (decide.variables) decide.mutate(decide.variables);
+      if (approvalError && resumeApproval) {
+        void runApproval(
+          resumeApproval.token,
+          resumeApproval.onSuccess,
+          resumeApproval.keepRecorded,
+          resumeApproval.totals,
+        );
+      } else if (decide.variables) decide.mutate(decide.variables);
     },
     act: (action: KernelGapAction) =>
       decide.mutate({
@@ -83,7 +192,11 @@ export function useMachineryActions(ref: MachineryRef) {
       token: string,
       onSuccess: () => void,
       keepRecorded?: boolean,
-    ) => approve.mutate({ token, keepRecorded }, { onSuccess }),
+    ) => {
+      setApprovalTotals(null);
+      setApprovalProgress(null);
+      void runApproval(token, onSuccess, keepRecorded);
+    },
   };
 }
 

@@ -16,17 +16,29 @@ enum TodaySection: String, CaseIterable, Identifiable {
     case tasks = "Next up"
     case meals = "Meals today"
     case nutrition = "Nutrition today"
+    case browse = "Browse records"
+    case changes = "Recent changes"
     case views = "Your views"
     case work = "Work"
 
     var id: Self { self }
 }
 
-/// What Today's + menu and empty sections create.
-enum TodayCreation: String, Identifiable {
-    case task, meal
-    var id: String { rawValue }
-    var key: EntityKey { self == .task ? .task : .meal }
+/// Any creatable entity launched from Today's + menu, Browse records rows, or empty sections.
+struct TodayCreation: Identifiable, Hashable {
+    let key: EntityKey
+    var id: String { key.rawValue }
+    var rawValue: String { key.rawValue }
+
+    static let task = Self(key: .task)
+    static let meal = Self(key: .meal)
+
+    /// Every native-creatable entity in manifest order, excluding Task and Meal which lead the menu.
+    static var additionalCreatable: [EntityDescriptor] {
+        EntityCatalog.all.filter {
+            $0.key != .task && $0.key != .meal && $0.key.nativeActions.contains(.create)
+        }
+    }
 }
 
 /// Screen state for Today. Each section owns its request, activity, and error so completed data

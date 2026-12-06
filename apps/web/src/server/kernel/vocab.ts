@@ -11,9 +11,11 @@ import { sqlEnumConstant } from "~/server/db/sql-enum";
 import { isIncludedAskRoute } from "./define";
 
 /** Only these transports can repeat a send without spending money or prepaid credit. */
+export const NO_COST_ASK_ROUTES = ["apple_device", "workers_ai"] as const;
+
 export const noCostAskRoute = (route: string | null) =>
   isIncludedAskRoute(route) &&
-  (route === "apple_device" || route === "workers_ai")
+  (route === NO_COST_ASK_ROUTES[0] || route === NO_COST_ASK_ROUTES[1])
     ? route
     : null;
 

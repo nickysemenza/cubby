@@ -75,11 +75,18 @@ function roster(source: SQL, value: SQL) {
     GROUP BY a.id, a.shortcode, a."ledgerPartyId"`;
 }
 
+const isAccountAliasKey = (key: string) => {
+  try {
+    return accountAliasKey.safeParse(JSON.parse(key)).success;
+  } catch {
+    return false;
+  }
+};
+
 export function discoverAccountAliasClaims(keys: readonly string[]) {
-  const wanted = idsFor(keys, `index:${accountAliases.name}:`).filter((key) => {
-    const parsed = JSON.parse(key);
-    return accountAliasKey.safeParse(parsed).success;
-  });
+  const wanted = idsFor(keys, `index:${accountAliases.name}:`).filter(
+    isAccountAliasKey,
+  );
   if (!wanted.length) return null;
   return sql`SELECT ${accountAliasPrefix} || wanted.alias AS key
     FROM unnest(${textArrayParam(wanted)}) wanted(alias)
