@@ -31,7 +31,14 @@ import {
   fixtureUserId,
   getFixtureDb,
 } from "./fixtures/core";
-import { seedUnimportedOrderMail } from "./fixtures/mail";
+import {
+  e2eMailContentStorage,
+  seedUnimportedOrderMail,
+} from "./fixtures/mail";
+import {
+  orderMailContentKey,
+  putOrderMailContent,
+} from "~/server/domains/mail/repo/order-mail-content-storage";
 import { gotoAuthenticatedPage } from "./support/e2e-helpers";
 import { expect, test } from "./support/e2e-test";
 
@@ -219,6 +226,7 @@ test("imports saved order mail from its Email page and follows the live Run to t
   const seed = await seedUnimportedOrderMail(
     page,
     `Synthetic import vendor ${Date.now()}`,
+    e2eRuntime.objectStorageUrl,
   );
   await authorizePurchaseAgent(getFixtureDb(), await fixtureUserId(page));
   await enableSeedMailImport(await createEvidenceHarnessContext(page), seed);
@@ -254,17 +262,28 @@ test("imports saved order mail from its Email page and follows the live Run to t
   });
   await expect(importEmail).toBeVisible();
   const db = getDb(getFixtureDb());
-  const [source] = await readRetainedMail(getFixtureDb(), {
-    ledgerPartyIds: [seed.member.id],
-    orderMailIds: [seed.events[0]!.orderMailId],
-  });
+  const mailStorage = e2eMailContentStorage(e2eRuntime.objectStorageUrl);
+  const [source] = await readRetainedMail(
+    getFixtureDb(),
+    {
+      ledgerPartyIds: [seed.member.id],
+      orderMailIds: [seed.events[0]!.orderMailId],
+    },
+    undefined,
+    mailStorage,
+  );
   if (!source?.content?.bodyText) throw new Error("Seeded original is missing");
   // A changed original refuses the stale command and admits nothing.
   const bodyText = `${source.content.bodyText} Reference reissued.`;
   const checksum = await sha256Hex(bodyText);
+  const nextContentKey = orderMailContentKey(source.id, crypto.randomUUID());
+  await putOrderMailContent(mailStorage, nextContentKey, {
+    ...source.content,
+    bodyText,
+  });
   await db
     .update(schema.orderMail)
-    .set({ rawChecksum: checksum, content: { ...source.content, bodyText } })
+    .set({ rawChecksum: checksum, contentObjectKey: nextContentKey })
     .where(eq(schema.orderMail.id, source.id));
   await db
     .update(schema.email)
@@ -389,6 +408,7 @@ test("admits several retained confirmations as separate tasks in the same Run", 
   const seed = await seedUnimportedOrderMail(
     page,
     `Synthetic batch import vendor ${Date.now()}`,
+    e2eRuntime.objectStorageUrl,
     2,
   );
   await authorizePurchaseAgent(getFixtureDb(), await fixtureUserId(page));

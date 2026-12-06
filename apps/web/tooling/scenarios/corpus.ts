@@ -11,6 +11,10 @@ import { recordSourceTransactionRecordsInput } from "@cubby/schemas/source-trans
 import { and, eq } from "drizzle-orm";
 import { recordSourceTransactionRecords } from "~/server/domains/transaction-import/repo/source-transaction-record";
 import { appendEmailIdentity } from "~/server/domains/purchase-import/repo/order-evidence";
+import {
+  encodeOrderMailContent,
+  orderMailContentKey,
+} from "~/server/domains/mail/repo/order-mail-content-storage";
 import { recordShipmentEvidence } from "~/server/domains/shipment/repo/evidence";
 import { saveMealFoodInput } from "@cubby/schemas/meal";
 import { z } from "zod";
@@ -874,13 +878,36 @@ async function seedConnectedHousehold(
   ).rows[0]!.id;
   const bodyText = `Cedar Market. Order CEDAR-DEMO-001. Ordered ${day(-20)}. Total 24 USD. Invented receipt for development.`;
   const checksum = createHash("sha256").update(bodyText).digest("hex");
+  const mailId = crypto.randomUUID();
+  const contentObjectKey = orderMailContentKey(mailId, crypto.randomUUID());
+  const encodedContent = await encodeOrderMailContent({
+    bodyText,
+    bodyHtml: null,
+    snippet: null,
+  });
+  const contentUpload = await fetch(
+    `${storage.storageOrigin}/${encodeURIComponent(storage.bucket)}/${contentObjectKey}`,
+    {
+      method: "PUT",
+      headers: { "Content-Type": "application/gzip" },
+      body: new Uint8Array(encodedContent),
+    },
+  );
+  if (!contentUpload.ok) {
+    throw new Error(
+      `Household email content storage failed: ${contentUpload.status} ${await contentUpload.text()}`,
+    );
+  }
   const [mail] = await getDb(db)
     .insert(schema.orderMail)
     .values({
+      id: mailId,
       ledgerPartyId: parseEntityId("ledgerParty", memberId),
       vendorId: parseEntityId("vendor", vendorId),
       rawChecksum: checksum,
-      content: { bodyText, bodyHtml: null, snippet: null },
+      contentObjectKey,
+      hasRetainedText: true,
+      hasRetainedBody: true,
     })
     .returning();
   if (!mail) throw new Error("Household email evidence was not saved");

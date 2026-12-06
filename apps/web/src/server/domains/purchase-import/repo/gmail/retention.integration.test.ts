@@ -339,7 +339,6 @@ describe("explicit member-search cache expiry", () => {
       )[0],
     ).toMatchObject({
       rawChecksum: original.rawChecksum,
-      content: null,
       contentObjectKey: null,
       hasRetainedText: false,
       hasRetainedBody: false,

@@ -608,24 +608,17 @@ export async function clearUnrelatedOriginal(
     const [currentMail] = await tx
       .select({
         contentObjectKey: orderMail.contentObjectKey,
-        content: orderMail.content,
-        headers: orderMail.headers,
       })
       .from(orderMail)
       .where(eq(orderMail.id, original.id))
       .limit(1);
     const retiredContentKey = currentMail?.contentObjectKey ?? null;
-    const preservedHeaders =
-      currentMail?.headers ??
-      compactOrderMailHeaders(currentMail?.content?.headers);
     await tx
       .update(orderMail)
       .set({
-        content: null,
         contentObjectKey: null,
         hasRetainedText: false,
         hasRetainedBody: false,
-        headers: preservedHeaders,
         ...(retiredContentKey
           ? {
               pendingDeleteKeys: sql`array_append(${orderMail.pendingDeleteKeys}, ${retiredContentKey})`,
@@ -1255,7 +1248,6 @@ export const upsertOrderMail = async (
         await tx
           .update(orderMail)
           .set({
-            content: null,
             contentObjectKey: staged.key,
             hasRetainedText: staged.hasRetainedText,
             hasRetainedBody: staged.hasRetainedBody,
@@ -1281,7 +1273,6 @@ export const upsertOrderMail = async (
               id,
               ledgerPartyId: ownerId,
               rawChecksum,
-              content: null,
               contentObjectKey: staged.key,
               hasRetainedText: staged.hasRetainedText,
               hasRetainedBody: staged.hasRetainedBody,

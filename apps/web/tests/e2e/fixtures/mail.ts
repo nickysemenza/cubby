@@ -3,7 +3,45 @@ import type { Page } from "@playwright/test";
 import * as schema from "~/server/db/schema";
 import { getDb } from "~/server/db/helpers/core";
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
+import {
+  compactOrderMailHeaders,
+  orderMailContentKey,
+  putOrderMailContent,
+  type OrderMailContentStorage,
+} from "~/server/domains/mail/repo/order-mail-content-storage";
 import { getFixtureDb, ensureMemberParty } from "./core";
+
+export function e2eMailContentStorage(
+  objectStorageUrl: string,
+): OrderMailContentStorage {
+  const urlFor = (key: string) =>
+    `${objectStorageUrl}/e2e-bucket/${encodeURIComponent(key)}`;
+  return {
+    async put(key, body, contentType) {
+      const res = await fetch(urlFor(key), {
+        method: "PUT",
+        headers: { "Content-Type": contentType },
+        body: new Uint8Array(body),
+      });
+      if (!res.ok) {
+        throw new Error(`Synthetic mail content PUT failed: ${res.status}`);
+      }
+    },
+    async get(key) {
+      const res = await fetch(urlFor(key), { method: "GET" });
+      if (!res.ok) {
+        throw new Error(`Synthetic mail content GET failed: ${res.status}`);
+      }
+      return new Uint8Array(await res.arrayBuffer());
+    },
+    async delete(key) {
+      const res = await fetch(urlFor(key), { method: "DELETE" });
+      if (!res.ok && res.status !== 404) {
+        throw new Error(`Synthetic mail content DELETE failed: ${res.status}`);
+      }
+    },
+  };
+}
 
 /**
  * A synthetic recognized email with one Purchase suggestion: its total and
@@ -13,6 +51,7 @@ import { getFixtureDb, ensureMemberParty } from "./core";
 export async function seedVendorMailReviewPrerequisite(
   page: Page,
   name: string,
+  objectStorageUrl: string,
 ) {
   const db = getFixtureDb();
   const member = await ensureMemberParty(page, name);
@@ -46,11 +85,24 @@ export async function seedVendorMailReviewPrerequisite(
     subject: "Synthetic order receipt",
     receivedAt: new Date("2026-09-10T15:00:00.000Z"),
   };
+  const orderMailId = crypto.randomUUID();
+  const contentObjectKey = orderMailContentKey(
+    orderMailId,
+    crypto.randomUUID(),
+  );
+  await putOrderMailContent(
+    e2eMailContentStorage(objectStorageUrl),
+    contentObjectKey,
+    { bodyText, bodyHtml: null, snippet: null },
+  );
   const [mail] = await getDb(db)
     .insert(schema.orderMail)
     .values({
+      id: orderMailId,
       ledgerPartyId: member.id,
-      content: { bodyText, bodyHtml: null, snippet: null },
+      contentObjectKey,
+      hasRetainedText: true,
+      hasRetainedBody: true,
       vendorId: vendor.id,
       rawChecksum: checksum,
     })
@@ -82,9 +134,11 @@ export async function seedVendorMailReviewPrerequisite(
 export async function seedUnimportedOrderMail(
   page: Page,
   name: string,
+  objectStorageUrl: string,
   count = 1,
 ) {
   const db = getFixtureDb();
+  const storage = e2eMailContentStorage(objectStorageUrl);
   const member = await ensureMemberParty(page, name);
   const domain = `herbs-${crypto.randomUUID()}.test`;
   const vendor = await insertWithShortcode(db, "vendor", {
@@ -116,18 +170,29 @@ export async function seedUnimportedOrderMail(
           : `Synthetic itemized confirmation ${index}`,
       receivedAt: new Date("2026-09-10T15:00:00Z"),
     };
+    const orderMailId = crypto.randomUUID();
+    const contentObjectKey = orderMailContentKey(
+      orderMailId,
+      crypto.randomUUID(),
+    );
+    const content = {
+      snippet: null,
+      bodyHtml: null,
+      bodyText,
+      headers: { to: recipient },
+    };
+    await putOrderMailContent(storage, contentObjectKey, content);
     const [mail] = await getDb(db)
       .insert(schema.orderMail)
       .values({
+        id: orderMailId,
         ledgerPartyId: member.id,
         vendorId: vendor.id,
         rawChecksum: checksum,
-        content: {
-          snippet: null,
-          bodyHtml: null,
-          bodyText,
-          headers: { to: recipient },
-        },
+        contentObjectKey,
+        hasRetainedText: true,
+        hasRetainedBody: true,
+        headers: compactOrderMailHeaders(content.headers),
       })
       .returning();
     if (!mail) throw new Error("Synthetic confirmation was not saved");

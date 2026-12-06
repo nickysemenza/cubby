@@ -370,7 +370,6 @@ export async function persistInboundEmail(
         id: orderMailId,
         ledgerPartyId: input.ledgerPartyId,
         rawChecksum: input.checksum,
-        content: null,
         contentObjectKey: input.stagedContent.key,
         hasRetainedText: input.stagedContent.hasRetainedText,
         hasRetainedBody: input.stagedContent.hasRetainedBody,
