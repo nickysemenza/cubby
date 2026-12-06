@@ -12,14 +12,22 @@ import SwiftUI
 /// fetches it without credentials.
 struct Thumb: View {
     let url: URL?
+    var localImage: CGImage? = nil
     var size: CGFloat = 56
+    var width: CGFloat? = nil
+    var height: CGFloat? = nil
     var symbol: String = "photo"
     var emoji: String? = nil
+    var contentMode: ContentMode = .fit
+    var isUploading = false
 
     @Environment(\.displayScale) private var displayScale
     @ScaledMetric(relativeTo: .body) private var glyphScale: CGFloat = 1
     @Environment(\.colorScheme) private var colorScheme
     @State private var useCanonicalURL = false
+
+    private var frameWidth: CGFloat { width ?? size }
+    private var frameHeight: CGFloat { height ?? size }
 
     var body: some View {
         RoundedRectangle(cornerRadius: FieldGuideTokens.radiusControl)
@@ -27,10 +35,20 @@ struct Thumb: View {
             .overlay {
                 if let emoji, !emoji.isEmpty {
                     glyph
+                } else if let localImage {
+                    Image(localImage, scale: 1, label: Text(""))
+                        .resizable()
+                        .aspectRatio(contentMode: contentMode)
+                        .frame(width: frameWidth, height: frameHeight)
+                        .clipped()
                 } else if let url {
                     LazyImage(request: request(for: url, transformed: !useCanonicalURL)) { state in
                         if let image = state.image {
-                            image.resizable().scaledToFit()
+                            image
+                                .resizable()
+                                .aspectRatio(contentMode: contentMode)
+                                .frame(width: frameWidth, height: frameHeight)
+                                .clipped()
                         } else {
                             glyph
                         }
@@ -44,16 +62,26 @@ struct Thumb: View {
                     glyph
                 }
             }
+            .overlay {
+                if isUploading {
+                    ZStack {
+                        Color.black.opacity(0.28)
+                        ProgressView()
+                            .controlSize(.small)
+                            .tint(.white)
+                    }
+                }
+            }
             .overlay(
                 RoundedRectangle(cornerRadius: FieldGuideTokens.radiusControl)
                     .strokeBorder(
-                        url == nil || emoji?.isEmpty == false
+                        (url == nil && localImage == nil) || emoji?.isEmpty == false
                             ? FieldGuideTokens.hairline
                             : (colorScheme == .dark ? Color.white : Color.black).opacity(0.1),
                         lineWidth: 1 / displayScale)
             )
             .clipShape(RoundedRectangle(cornerRadius: FieldGuideTokens.radiusControl))
-            .frame(width: size, height: size)
+            .frame(width: frameWidth, height: frameHeight)
             .accessibilityHidden(true)
             .onChange(of: url) {
                 useCanonicalURL = false
@@ -64,12 +92,15 @@ struct Thumb: View {
     /// mints, so both clients share one edge-cache entry), then downsizes that rung to the thumb's
     /// actual pixel size so the decoded bitmap never exceeds what is drawn.
     private func request(for url: URL, transformed: Bool) -> ImageRequest {
-        let pixels = size * displayScale
+        let pixelWidth = frameWidth * displayScale
+        let pixelHeight = frameHeight * displayScale
         return ImageRequest(
-            url: transformed ? ImageTransform.transformed(url, renderedWidth: size) : url,
+            url: transformed
+                ? ImageTransform.transformed(url, renderedWidth: max(frameWidth, frameHeight)) : url,
             processors: [
                 ImageProcessors.Resize(
-                    size: CGSize(width: pixels, height: pixels), unit: .pixels, contentMode: .aspectFit)
+                    size: CGSize(width: pixelWidth, height: pixelHeight), unit: .pixels,
+                    contentMode: contentMode == .fill ? .aspectFill : .aspectFit)
             ])
     }
 

@@ -111,7 +111,10 @@ interface GlobalCommandMenuProps {
   onOpenChange?: (open: boolean) => void;
 }
 
-type GoToPage = (path: string, searchParams?: { create: true }) => void;
+type GoToPage = (
+  path: string,
+  searchParams?: { create?: true; upload?: true },
+) => void;
 
 function useShortcodePreview(
   search: string,

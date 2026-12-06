@@ -3,13 +3,20 @@ import { dataQuality } from "@cubby/schemas/data-quality";
 import type { CompiledEntityPresentation } from "@cubby/schemas/entity-definitions/definition";
 import { onDetailSurface } from "@cubby/schemas/entity-detail-summary";
 import { type EntityFieldModel } from "@cubby/schemas/entity-fields";
-import { isGalleryEntity } from "@cubby/schemas/entity-manifest";
+import {
+  entityManifest,
+  isGalleryEntity,
+} from "@cubby/schemas/entity-manifest";
 import { entityAttachmentRead } from "@cubby/schemas/entity-read-media";
-import { fieldEnvelopeFor } from "@cubby/schemas/field-envelope";
+import { fieldEnvelopeFor, fieldValueOf } from "@cubby/schemas/field-envelope";
 // Keep the catalog constructor and its universal metadata off the detail entry.
 import { absorbedRecordNotice } from "@cubby/schemas/field-envelope-presentation";
+import {
+  locationShortcode,
+  plantingShortcode,
+} from "@cubby/schemas/identifiers";
 import { imageOut, partitionEntityFiles } from "@cubby/schemas/image";
-import { publicImageUrl } from "@cubby/schemas/image-summary";
+import { publicOriginalImageUrl } from "@cubby/schemas/image-summary";
 import { parseShortcode } from "@cubby/shared";
 import {
   useQuery,
@@ -31,15 +38,23 @@ import {
 } from "~/entity/editing/entity-edit-dialog";
 import type { EditableEntity } from "~/entity/editing/types";
 import { isGeneratedBrowserCrudEntity } from "~/entity/entity-contracts";
+import {
+  BorrowedMediaGallery,
+  SingularMediaTile,
+} from "~/entity/entity-media/entity-media-section";
 import { readRecordField } from "~/entity/entity-references";
 import { featureRegistry } from "~/entity/feature-registry";
 import {
-  RecordImageChain,
+  ImageChainPopover,
   type ImageChainQueryOptions,
 } from "~/entity/fields/explanation/image-chain";
 import { WhyValue } from "~/entity/fields/explanation/why-value";
 import { entityMetadata, useEntityMetadata } from "~/entity/metadata";
-import { rowDisplayCover } from "~/entity/model/row-display-cover";
+import {
+  rowDisplayCover,
+  rowDisplayFallbacks,
+  rowDisplayImages,
+} from "~/entity/model/row-display-cover";
 import type { DetailHeroActions } from "~/entity/page/entity-page-header";
 import { Page } from "~/entity/page/page";
 import { entityGraph } from "~/integrations/tanstack-query/generated/domains/entityGraph.gen";
@@ -411,7 +426,7 @@ function detailFiles<E extends GenericDetailEntity>(
         ).images
       : attachments.images;
   const toDisplayFile = (image: z.output<typeof imageOut>) => {
-    const url = publicImageUrl(image);
+    const url = publicOriginalImageUrl(image);
     return url ? [{ ...image, url }] : [];
   };
   return {
@@ -485,16 +500,43 @@ function useRecordSections<E extends GenericDetailEntity>(
   );
   const similar = similarBand(queryClient, { entity, recordId: bag.id });
   if (similar) sections.push(similar);
-  const imageChain = (
-    <RecordImageChain
+  const policy = entityManifest[entity].images;
+  const cover = rowDisplayCover(record);
+  const borrowedImages = rowDisplayImages(record);
+  const borrowedFallbacks = rowDisplayFallbacks(record);
+  const hasMediaPolicy =
+    policy.storage !== false || policy.displaySources.length > 0;
+  const whyCoverAction = (
+    <ImageChainPopover
       entity={entity}
       id={bag.id}
       explain={operations.imageChain}
-    />
+    >
+      <span className="text-xs text-muted-foreground hover:text-foreground hover:underline">
+        Why this cover
+      </span>
+    </ImageChainPopover>
   );
-  // Derived from capabilities, never declared: a gallery's photos edit
-  // inline, so its band keeps its own Add while empty; a cover or logo shows
-  // what is attached; documents get a viewer.
+  const plantingLocationId =
+    entity === "planting"
+      ? readRecordField(record, "locationId", locationShortcode.nullish())
+      : undefined;
+  const parsedPlantingId =
+    entity === "planting" ? plantingShortcode.safeParse(bag.id) : null;
+  const borrowerHeaderAction = parsedPlantingId?.success ? (
+    <span className="inline-flex items-center gap-3">
+      <AddJournalPhotoButton
+        plantingId={parsedPlantingId.data}
+        locationId={plantingLocationId ?? undefined}
+      />
+      {whyCoverAction}
+    </span>
+  ) : (
+    whyCoverAction
+  );
+
+  // Archetype-driven Photos band: ImageChain moves out of the band into the
+  // calm "Why this cover" header popover, and non-media entities omit the band.
   if (isGalleryEntity(entity) && isGeneratedBrowserCrudEntity(entity)) {
     const { EntityPhotosSection } = featureRegistry().components;
     // SAFETY: `isGalleryEntity` proves the entity stores a gallery, and a
@@ -502,32 +544,85 @@ function useRecordSections<E extends GenericDetailEntity>(
     // schema above only widens it to string.
     sections.push({
       id: "images",
-      title: "Images",
+      title: "Photos",
       count: images.length > 0 ? images.length : undefined,
+      headerAction: whyCoverAction,
       content: (
-        <>
-          {imageChain}
-          <Suspense fallback={<BandPending />}>
-            <EntityPhotosSection
-              entity={entity as never}
-              id={bag.id as never}
-              images={images}
-            />
-          </Suspense>
-        </>
+        <Suspense fallback={<BandPending />}>
+          <EntityPhotosSection
+            entity={entity as never}
+            id={bag.id as never}
+            images={images}
+            coverImageId={cover.image?.id ?? null}
+            coverMode={cover.coverMode}
+            explainImageChain={operations.imageChain}
+          />
+        </Suspense>
       ),
     });
-  } else {
+  } else if (policy.storage === "logo" || policy.storage === "cover") {
+    const primary = images[0];
+    const singularRepresentations =
+      (primary?.fields.representations
+        ? fieldValueOf(primary.fields.representations)
+        : undefined) ?? undefined;
     sections.push({
       id: "images",
-      title: "Images",
-      knownCount: images.length || rowDisplayCover(record).count,
-      content: (
-        <>
-          {imageChain}
-          {images.length > 0 && <EntityImageList images={images} />}
-        </>
-      ),
+      title: policy.storage === "logo" ? "Logo" : "Cover",
+      knownCount: images.length || cover.count,
+      headerAction: whyCoverAction,
+      content: primary ? (
+        <SingularMediaTile
+          entity={entity}
+          recordId={bag.id}
+          image={{
+            id: primary.id,
+            url: primary.url,
+            filename: primary.filename,
+            representations: singularRepresentations,
+          }}
+          explainImageChain={operations.imageChain}
+        />
+      ) : borrowedImages.length > 0 || borrowedFallbacks.length > 0 ? (
+        <BorrowedMediaGallery
+          entity={entity}
+          recordId={bag.id}
+          images={borrowedImages}
+          fallbacks={borrowedFallbacks}
+          coverImageId={cover.image?.id ?? null}
+          coverMode={cover.coverMode}
+          explainImageChain={operations.imageChain}
+        />
+      ) : null,
+    });
+  } else if (hasMediaPolicy || images.length > 0) {
+    sections.push({
+      id: "images",
+      title: "Photos",
+      knownCount: images.length || borrowedImages.length || cover.count,
+      headerAction: borrowerHeaderAction,
+      content:
+        images.length > 0 ? (
+          <EntityImageList
+            images={images}
+            showViewAllButton={false}
+            entity={entity}
+            recordId={bag.id}
+            coverImageId={cover.image?.id ?? null}
+            coverMode={cover.coverMode}
+            explainImageChain={operations.imageChain}
+          />
+        ) : (
+          <BorrowedMediaGallery
+            entity={entity}
+            recordId={bag.id}
+            images={borrowedImages}
+            fallbacks={borrowedFallbacks}
+            coverImageId={cover.image?.id ?? null}
+            coverMode={cover.coverMode}
+            explainImageChain={operations.imageChain}
+          />
+        ),
     });
   }
   sections.push({
@@ -584,6 +679,42 @@ function useRecordSections<E extends GenericDetailEntity>(
     ],
     renderedFields,
   };
+}
+
+function AddJournalPhotoButton({
+  plantingId,
+  locationId,
+}: {
+  plantingId: z.infer<typeof plantingShortcode>;
+  locationId?: z.infer<typeof locationShortcode>;
+}) {
+  const [open, setOpen] = useState(false);
+  return (
+    <>
+      <button
+        type="button"
+        onClick={() => setOpen(true)}
+        className="text-xs font-medium text-link hover:underline"
+      >
+        + Add journal photo
+      </button>
+      {open ? (
+        <EntityEditDialog
+          open={open}
+          onOpenChange={setOpen}
+          request={{
+            entity: "gardenEntry",
+            operation: "create",
+            intent: "full",
+            seed: {
+              plantingIds: [plantingId],
+              ...(locationId ? { locationId } : {}),
+            },
+          }}
+        />
+      ) : null}
+    </>
+  );
 }
 
 /**

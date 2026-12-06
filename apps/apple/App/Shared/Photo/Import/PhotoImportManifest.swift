@@ -52,6 +52,7 @@ final class PhotoImportManifest {
     private var prepared: [String: (PhotoFile, PhotoLocalAnalysis)] = [:]
     private var transaction: PhotoImportTransaction?
     private var createdDestinationIDs: [String: String] = [:]
+    private(set) var committedImageIDs: [String: ImageCode] = [:]
     private var analysisTask: Task<Void, Never>?
     private var nextAnalysisLogID = 0
     /// One `cloudIdentifierMappings` result per local identifier, resolved at most once per
@@ -240,16 +241,34 @@ final class PhotoImportManifest {
         var destinations: [(entity: EntityKey, id: String?, title: String, photoCount: Int)] = []
         for item in items {
             guard let assignment = assignments[item.id] else { continue }
+            if assignment.isUnattached {
+                let imageID = committedImageIDs[item.id]?.rawValue
+                let key = "image:\(imageID ?? item.id)"
+                keys.append(key)
+                destinations.append((.image, imageID, imageID ?? "Uploaded image", 1))
+                continue
+            }
+            guard let route = assignment.route else { continue }
             let id = assignment.createDraft.map { createdDestinationIDs[$0.id] } ?? assignment.recordID
-            let key = "\(assignment.route.target.rawValue):\(id ?? assignment.id)"
+            let key = "\(route.target.rawValue):\(id ?? assignment.id)"
             if let index = keys.firstIndex(of: key) {
                 destinations[index].photoCount += 1
             } else {
                 keys.append(key)
-                destinations.append((assignment.route.target, id, assignment.title, 1))
+                destinations.append((route.target, id, assignment.title, 1))
             }
         }
         return destinations
+    }
+
+    /// Entity kinds affected by the current assignments so detail views refresh after commit.
+    var affectedEntityKeys: Set<EntityKey> {
+        var keys: Set<EntityKey> = [.image]
+        for assignment in assignments.values {
+            if let target = assignment.route?.target { keys.insert(target) }
+            if let source = assignment.source?.entity { keys.insert(source) }
+        }
+        return keys
     }
 
     var canCommit: Bool {
@@ -269,8 +288,11 @@ final class PhotoImportManifest {
             grouping: assignments.values.compactMap(\.createDraft), by: \.id
         ).values.compactMap(\.first)
         guard !drafts.isEmpty else {
-            if needsDestination.isEmpty, groups.count == 1, let title = groups.first?.title {
-                return "Add to \(title)"
+            if needsDestination.isEmpty, groups.count == 1, let group = groups.first {
+                if group.id == "unattached" {
+                    return "Upload \(photos)"
+                }
+                return "Add to \(group.title)"
             }
             return "Add \(photos)"
         }
@@ -820,6 +842,28 @@ final class PhotoImportManifest {
             ? candidate.id.rawValue : (PhotoGridBadge.text(for: owners) ?? candidate.id.rawValue)
     }
 
+    /// Marks the selected photos to commit directly as unattached `Image` records.
+    func markSelectedUnattached(photoIDs: Set<String>? = nil) {
+        guard !isCommitting, !hasCommitted, !commitRequiresReview else { return }
+        let scope = photoIDs ?? selectedIDs
+        guard !scope.isEmpty else { return }
+        rememberMove(photoIDs: scope)
+        let assignment = PhotoDestinationAssignment(
+            route: nil,
+            source: nil,
+            sourceRow: nil,
+            recordID: nil,
+            title: "Upload without attaching",
+            shortcode: "Image",
+            replaceConfirmed: false,
+            evidence: "Saves to Images for later triage",
+            createDraft: nil,
+            decision: .unattached,
+            isUnattached: true)
+        for id in scope { assignments[id] = assignment }
+        advanceFocusAfterAssignment()
+    }
+
     func moveSelected(
         to option: PhotoDestinationOption, row: EntityRow, replace: Bool = false,
         decision: PhotoRouteDecision = .user
@@ -982,10 +1026,18 @@ final class PhotoImportManifest {
             guard let assignment = assignments[item.id],
                 let (file, analysis) = prepared[item.id]
             else { throw PhotoImportManifestError.incompleteAssignment }
+            if assignment.isUnattached {
+                return PhotoImportBatchItem(
+                    clientID: item.id, file: file, analysis: analysis,
+                    duplicateChoice: duplicateChoice(for: item.id))
+            }
+            guard let route = assignment.route else {
+                throw PhotoImportManifestError.incompleteAssignment
+            }
             if let draft = assignment.createDraft {
                 return PhotoImportBatchItem(
                     clientID: item.id, file: file, analysis: analysis,
-                    routeID: assignment.route.id,
+                    routeID: route.id,
                     sourceEntity: assignment.source?.entity,
                     sourceID: assignment.source?.id,
                     draftID: draft.id,
@@ -1001,7 +1053,7 @@ final class PhotoImportManifest {
             }
             return PhotoImportBatchItem(
                 clientID: item.id, file: file, analysis: analysis,
-                routeID: assignment.route.id,
+                routeID: route.id,
                 sourceEntity: source.entity,
                 sourceID: source.id,
                 candidateID: recordID,
@@ -1115,6 +1167,7 @@ final class PhotoImportManifest {
 
     private func finishCommit(_ transaction: PhotoImportTransaction) async {
         createdDestinationIDs = await transaction.createdDestinations
+        committedImageIDs = await transaction.committedImageIDs
         hasCommitted = true
         commitRequiresReview = false
         progress = "Added"

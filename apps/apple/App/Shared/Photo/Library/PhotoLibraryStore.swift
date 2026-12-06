@@ -625,7 +625,10 @@ final class PhotoLibraryStore: NSObject, PHPhotoLibraryChangeObserver {
             thumbnails.setObject(
                 ImageBox(image), forKey: id as NSString, cost: image.bytesPerRow * image.height)
             guard analysisStore != nil else {
-                matches.markUnavailable(for: id, message: "Local hash cache is unavailable")
+                // Subsystem initialization may still be warming up (for example when opening a
+                // picker before the Photos tab). Clear the checking state without flagging a false
+                // error badge; the cell will re-check once the cache is ready.
+                matches.markCheckCancelled(for: id)
                 return image
             }
             let hashed = try await query(asset)

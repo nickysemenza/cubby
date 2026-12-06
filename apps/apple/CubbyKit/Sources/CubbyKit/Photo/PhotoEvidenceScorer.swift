@@ -9,8 +9,13 @@ public enum PhotoEvidenceScorer {
     // Recognized OCR text scores near 1:1 with its own Vision confidence — the least ambiguous of
     // the three signals.
     private static let textWeight = 0.96
-    // A same-day temporal-field match is slightly less certain than exact recognized text.
+    // A same-day temporal-field match (or same-day edit on an interval record) is slightly less
+    // certain than exact recognized text.
     private static let temporalWeight = 0.88
+    // An untouched record whose active span merely contains the capture day stays below
+    // auto-routing thresholds while still ranking ahead of unrelated records and below same-day
+    // edited or observed records.
+    private static let activeSpanWeight = 0.52
     // The Vision classifier only nudges an otherwise-supported score; it never carries a match by
     // itself.
     private static let classifierWeight = 0.08
@@ -106,12 +111,44 @@ public enum PhotoEvidenceScorer {
             guard let policy, let day = analysis.capturedAt.map({ PlainDate($0).rawValue }) else {
                 return 0
             }
-            let matches = policy.temporalFields.contains { field in
+            let exactTemporalMatch = policy.temporalFields.contains { field in
                 row.raw.pathText(field)?.hasPrefix(day) == true
             }
-            return matches ? temporalWeight : 0
+            if exactTemporalMatch { return temporalWeight }
+            if policy.captureDayFilter != nil {
+                if row.raw["updatedAt"]?.stringValue?.hasPrefix(day) == true
+                    || row.raw["observedOn"]?.stringValue?.hasPrefix(day) == true
+                    || row.raw["lastObservedOn"]?.stringValue?.hasPrefix(day) == true
+                {
+                    return temporalWeight
+                }
+                if isActiveSpanContaining(day: day, row: row, policy: policy) {
+                    return activeSpanWeight
+                }
+            }
+            return 0
         }()
         return Score(text: textScore, classifier: classifierScore, date: dateScore, identity: identity)
+    }
+
+    /// Checks whether `day` (`yyyy-MM-dd`) falls within an interval record's declared span
+    /// (`temporalFields` start/end dates). Open-ended active records (start <= day, end == nil)
+    /// count as active on `day`.
+    private static func isActiveSpanContaining(
+        day: String, row: EntityRow, policy: PhotoRoutingPolicy
+    ) -> Bool {
+        let dates = policy.temporalFields.compactMap { field -> (field: String, day: String)? in
+            guard let text = row.raw.pathText(field), text.count >= 10 else { return nil }
+            return (field, String(text.prefix(10)))
+        }
+        guard !dates.isEmpty else { return false }
+        let startDates = dates.filter { !$0.field.hasSuffix(".end") }.map(\.day)
+        let endDates = dates.filter { $0.field.hasSuffix(".end") }.map(\.day)
+        let earliestStart = startDates.min()
+        let latestEnd = endDates.max()
+        if let earliestStart, day < earliestStart { return false }
+        if let latestEnd, day > latestEnd { return false }
+        return earliestStart != nil || latestEnd != nil
     }
 
     /// Per-entity-type policy verdicts for one analysis — what `suggestedSource` picks the max of,

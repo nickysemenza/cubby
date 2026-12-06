@@ -17,6 +17,14 @@ export const CLIENT_PASSTHROUGH_METHODS = {
     method: "displayImageChain",
     doc: "View a record's display-image sources in precedence order without editing them.",
   },
+  "entityMedia.setCoverPreference": {
+    method: "setEntityCoverPreference",
+    doc: "Pin or unpin a display cover image or persist useOriginal for an entity.",
+  },
+  "entityMedia.setImageHidden": {
+    method: "setEntityImageHidden",
+    doc: "Hide or restore a borrowed image on an entity.",
+  },
   "chatgpt.authorizationHost": {
     method: "chatGptAuthorizationHost",
     doc: null,

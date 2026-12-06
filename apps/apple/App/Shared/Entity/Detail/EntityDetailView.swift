@@ -120,6 +120,7 @@ struct EntityDetailView: View {
         view
             .sheet(item: $photoCapture) { capture in
                 AddPhotoSheet(capture: capture) { _ in
+                    appModel.recordEntityMutation(keys: [key, .image])
                     Task { await model?.refresh(id: model?.row?.id ?? id) }
                 }
             }

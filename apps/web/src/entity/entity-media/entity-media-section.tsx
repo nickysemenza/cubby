@@ -1,0 +1,443 @@
+import type {
+  DisplayImageSummary,
+  EntityImageCoverMode,
+} from "@cubby/schemas/display-images";
+import type { Entity, EntityRef } from "@cubby/schemas/entity";
+import { entityManifest } from "@cubby/schemas/entity-manifest";
+import {
+  selectImageRepresentationUrl,
+  shouldContainImageFit,
+  type ImageDisplaySourceClass,
+} from "@cubby/schemas/image-summary";
+import { CaretDownIcon } from "@phosphor-icons/react/dist/csr/CaretDown";
+import { CaretRightIcon } from "@phosphor-icons/react/dist/csr/CaretRight";
+import { StarIcon } from "@phosphor-icons/react/dist/csr/Star";
+import { useState } from "react";
+
+import { EntityRefLink } from "~/entity/components/entity-ref-link";
+import type { ImageChainQueryOptions } from "~/entity/fields/explanation/image-chain";
+import { Image } from "~/ui/media/image";
+
+import { PhotoViewer, type PhotoViewerMetadata } from "./photo-viewer";
+
+const SOURCE_CLASS_BADGE: Record<ImageDisplaySourceClass, string> = {
+  own: "Direct",
+  "subject-evidence": "Borrowed",
+  "catalog-reference": "Catalog",
+  context: "Context",
+  "brand-mark": "Brand",
+};
+
+/** Subtle frosted top-left pill naming cover status or borrowed class. */
+export function PhotoCornerPill({
+  isCover,
+  pinned,
+  sourceClass,
+}: {
+  isCover?: boolean;
+  pinned?: boolean;
+  sourceClass?: ImageDisplaySourceClass;
+}) {
+  const label = pinned
+    ? "Pinned cover"
+    : isCover
+      ? "Cover"
+      : sourceClass && sourceClass !== "own"
+        ? SOURCE_CLASS_BADGE[sourceClass]
+        : null;
+  if (!label) return null;
+  return (
+    <span className="pointer-events-none absolute top-1.5 left-1.5 z-10 inline-flex items-center gap-1 rounded-full bg-background/80 px-2 py-0.5 text-[10px] font-medium text-foreground shadow-xs backdrop-blur-sm">
+      {isCover || pinned ? (
+        <StarIcon weight="fill" className="size-2.5 text-amber-500" />
+      ) : null}
+      {label}
+    </span>
+  );
+}
+
+/** Quiet always-visible 2-line metadata footer below every photo tile. */
+export function PhotoMetadataFooter({
+  ownerRef,
+  ownerLabel,
+  kindLabel,
+  observedAt,
+  hasCutout,
+  captureDeviceLabel,
+  caption,
+}: {
+  ownerRef?: EntityRef | null;
+  ownerLabel?: string | null;
+  kindLabel?: string | null;
+  observedAt?: string | null;
+  hasCutout?: boolean;
+  captureDeviceLabel?: string | null;
+  caption?: string | null;
+}) {
+  const line1Label = ownerLabel || kindLabel || "Direct photo";
+  const line2Parts: string[] = [
+    hasCutout ? "Original · Cutout available" : "Original",
+  ];
+  if (captureDeviceLabel) line2Parts.push(captureDeviceLabel);
+  else if (caption && caption !== line1Label) line2Parts.push(caption);
+
+  return (
+    <div className="mt-1.5 space-y-0.5 px-0.5 text-[11px] leading-snug">
+      <div className="flex items-center justify-between gap-1.5 truncate text-foreground/90">
+        <span className="min-w-0 truncate font-medium">
+          {ownerRef ? (
+            <EntityRefLink
+              entity={ownerRef.entityKind}
+              id={ownerRef.entityId}
+              name={line1Label}
+            />
+          ) : (
+            line1Label
+          )}
+        </span>
+        {observedAt ? (
+          <span className="shrink-0 font-mono text-[10px] text-muted-foreground tabular-nums">
+            {observedAt}
+          </span>
+        ) : null}
+      </div>
+      <div className="truncate text-[10px] text-muted-foreground">
+        {line2Parts.join(" · ")}
+      </div>
+    </div>
+  );
+}
+
+type OwnerGroup = {
+  key: string;
+  ownerRef: EntityRef | null;
+  ownerLabel: string;
+  observedAt: string | null;
+  sourceClass: ImageDisplaySourceClass;
+  items: { image: DisplayImageSummary; flatIndex: number }[];
+};
+
+function groupDisplayImagesByOwner(
+  images: readonly DisplayImageSummary[],
+): OwnerGroup[] {
+  const groups: OwnerGroup[] = [];
+  const byKey = new Map<string, OwnerGroup>();
+  images.forEach((image, flatIndex) => {
+    const key = image.ownerRef
+      ? `${image.ownerRef.entityKind}:${image.ownerRef.entityId}`
+      : `rule:${image.ruleId ?? "own"}`;
+    let group = byKey.get(key);
+    if (!group) {
+      group = {
+        key,
+        ownerRef: image.ownerRef ?? null,
+        ownerLabel:
+          image.ownerLabel ??
+          image.ownerRef?.entityId ??
+          SOURCE_CLASS_BADGE[image.sourceClass ?? "own"],
+        observedAt: image.observedAt ?? null,
+        sourceClass: image.sourceClass ?? "own",
+        items: [],
+      };
+      byKey.set(key, group);
+      groups.push(group);
+    }
+    group.items.push({ image, flatIndex });
+  });
+  return groups;
+}
+
+function displaySummaryToViewerMetadata(
+  image: DisplayImageSummary,
+): PhotoViewerMetadata {
+  return {
+    representations: image.representations,
+    sourceClass: image.sourceClass,
+    ownerRef: image.ownerRef,
+    ownerLabel: image.ownerLabel,
+    viaRef: image.viaRef,
+    ruleId: image.ruleId ?? undefined,
+    observedAt: image.observedAt,
+    caption: image.caption,
+    captureDeviceLabel: image.captureDeviceLabel,
+    pinned: image.pinned,
+  };
+}
+
+/**
+ * Borrower Photos band (Planting, Plant, Inventory, Expense, Device, etc.):
+ * dated photo timeline grouped by real terminal owner, collapsed fallback chip,
+ * always-visible 2-line metadata footer, and unified lightbox.
+ */
+export function BorrowedMediaGallery({
+  entity,
+  recordId,
+  images,
+  fallbacks,
+  coverImageId,
+  coverMode,
+  explainImageChain,
+}: {
+  entity: Entity;
+  recordId: string;
+  images: readonly DisplayImageSummary[];
+  fallbacks: readonly DisplayImageSummary[];
+  coverImageId?: string | null;
+  coverMode?: EntityImageCoverMode;
+  explainImageChain?: ImageChainQueryOptions;
+}) {
+  const [viewerIndex, setViewerIndex] = useState<number | null>(null);
+  const [viewerScope, setViewerScope] = useState<"primary" | "fallback">(
+    "primary",
+  );
+  const [showFallbacks, setShowFallbacks] = useState(false);
+
+  // Deduplicate fallbacks that already appear in the primary list (e.g. when gallery count is 0).
+  const primaryIds = new Set(images.map((item) => item.id));
+  const extraFallbacks = fallbacks.filter((item) => !primaryIds.has(item.id));
+  const groups = groupDisplayImagesByOwner(images);
+  const containFit = shouldContainImageFit({ entityKind: entity });
+
+  const viewerImages = (
+    viewerScope === "primary" ? images : extraFallbacks
+  ).map((img) => ({
+    ...img,
+    filename: img.ownerLabel || img.caption || img.id,
+  }));
+
+  return (
+    <div className="space-y-4">
+      {groups.length > 0 ? (
+        <div className="space-y-4">
+          {groups.map((group) => (
+            <div key={group.key} className="space-y-2">
+              <div className="flex items-center justify-between gap-2 text-xs">
+                <div className="flex min-w-0 items-center gap-1.5 font-medium text-foreground">
+                  {group.ownerRef ? (
+                    <EntityRefLink
+                      entity={group.ownerRef.entityKind}
+                      id={group.ownerRef.entityId}
+                      name={group.ownerLabel}
+                    />
+                  ) : (
+                    <span className="truncate">{group.ownerLabel}</span>
+                  )}
+                  <span className="text-[11px] font-normal text-muted-foreground">
+                    · {SOURCE_CLASS_BADGE[group.sourceClass]}
+                  </span>
+                </div>
+                {group.observedAt ? (
+                  <span className="shrink-0 font-mono text-[11px] text-muted-foreground tabular-nums">
+                    {group.observedAt}
+                  </span>
+                ) : null}
+              </div>
+
+              <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4">
+                {group.items.map(({ image, flatIndex }) => {
+                  const isCover =
+                    coverMode !== "none" &&
+                    (coverImageId
+                      ? coverImageId === image.id
+                      : flatIndex === 0);
+                  const src = selectImageRepresentationUrl(image, {
+                    surface: "gallery",
+                    entityKind: entity,
+                  });
+                  return (
+                    <div key={image.id} className="min-w-0">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setViewerScope("primary");
+                          setViewerIndex(flatIndex);
+                        }}
+                        aria-label={`View ${image.ownerLabel ?? image.id}`}
+                        className="group relative block aspect-square w-full cursor-zoom-in overflow-hidden rounded-md border bg-muted/30 outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
+                      >
+                        <PhotoCornerPill
+                          isCover={isCover}
+                          pinned={image.pinned}
+                          sourceClass={image.sourceClass}
+                        />
+                        <Image
+                          preview={false}
+                          src={src}
+                          alt={image.ownerLabel ?? image.caption ?? image.id}
+                          displayWidth={320}
+                          fit={containFit ? "contain" : "cover"}
+                          className="h-full w-full transition-transform duration-150 group-hover:scale-[1.02]"
+                        />
+                      </button>
+                      <PhotoMetadataFooter
+                        ownerRef={image.ownerRef}
+                        ownerLabel={image.ownerLabel}
+                        observedAt={image.observedAt}
+                        hasCutout={Boolean(image.representations?.transparent)}
+                        captureDeviceLabel={image.captureDeviceLabel}
+                        caption={image.caption}
+                      />
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          ))}
+        </div>
+      ) : null}
+
+      {extraFallbacks.length > 0 ? (
+        <div className="rounded-md border border-dashed bg-muted/20 px-3 py-2">
+          <button
+            type="button"
+            onClick={() => setShowFallbacks((prev) => !prev)}
+            className="flex w-full items-center justify-between gap-2 text-xs text-muted-foreground hover:text-foreground"
+          >
+            <span className="inline-flex items-center gap-1.5">
+              {showFallbacks ? (
+                <CaretDownIcon className="size-3.5" />
+              ) : (
+                <CaretRightIcon className="size-3.5" />
+              )}
+              <span>
+                Fallback cover context ({extraFallbacks.length}{" "}
+                {extraFallbacks.length === 1 ? "source" : "sources"})
+              </span>
+            </span>
+            <span className="truncate text-[11px]">
+              {extraFallbacks[0]?.ownerLabel ?? ""}
+            </span>
+          </button>
+          {showFallbacks ? (
+            <div className="mt-2.5 grid grid-cols-3 gap-2.5 sm:grid-cols-5">
+              {extraFallbacks.map((fallback, idx) => (
+                <div key={fallback.id} className="min-w-0">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setViewerScope("fallback");
+                      setViewerIndex(idx);
+                    }}
+                    className="relative block aspect-square w-full cursor-zoom-in overflow-hidden rounded-md border bg-muted/30"
+                  >
+                    <PhotoCornerPill sourceClass={fallback.sourceClass} />
+                    <Image
+                      preview={false}
+                      src={selectImageRepresentationUrl(fallback, {
+                        surface: "gallery",
+                        entityKind: entity,
+                      })}
+                      alt={fallback.ownerLabel ?? fallback.id}
+                      displayWidth={160}
+                      fit="contain"
+                      className="h-full w-full"
+                    />
+                  </button>
+                  <PhotoMetadataFooter
+                    ownerRef={fallback.ownerRef}
+                    ownerLabel={fallback.ownerLabel}
+                    observedAt={fallback.observedAt}
+                    hasCutout={Boolean(fallback.representations?.transparent)}
+                  />
+                </div>
+              ))}
+            </div>
+          ) : null}
+        </div>
+      ) : null}
+
+      <PhotoViewer
+        images={viewerImages}
+        imageUrl={(img) =>
+          selectImageRepresentationUrl(img, {
+            surface: "viewer",
+            entityKind: entity,
+          })
+        }
+        index={viewerIndex}
+        onIndexChange={setViewerIndex}
+        onOpenChange={(open) => {
+          if (!open) setViewerIndex(null);
+        }}
+        detailLink={(img) => ({ shortcode: img.id })}
+        metadata={displaySummaryToViewerMetadata}
+        entity={entity}
+        recordId={recordId}
+        coverImageId={coverImageId}
+        coverMode={coverMode}
+        explainImageChain={explainImageChain}
+      />
+    </div>
+  );
+}
+
+/** Compact 96px identity tile for singular logo/cover owners (Vendor, Cookbook). */
+export function SingularMediaTile({
+  entity,
+  recordId,
+  image,
+  explainImageChain,
+}: {
+  entity: Entity;
+  recordId: string;
+  image: {
+    id: string;
+    url: string;
+    filename: string;
+    representations?: DisplayImageSummary["representations"];
+  };
+  explainImageChain?: ImageChainQueryOptions;
+}) {
+  const [viewerIndex, setViewerIndex] = useState<number | null>(null);
+  const label =
+    entityManifest[entity].images.storage === "logo" ? "Logo" : "Cover";
+  const src = selectImageRepresentationUrl(image, {
+    surface: "avatar",
+    entityKind: entity,
+  });
+
+  return (
+    <div className="flex items-start gap-3">
+      <div className="w-24 shrink-0">
+        <button
+          type="button"
+          onClick={() => setViewerIndex(0)}
+          aria-label={`View ${label.toLocaleLowerCase()}`}
+          className="relative block size-24 cursor-zoom-in overflow-hidden rounded-md border bg-muted/30 p-1.5 outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
+        >
+          <Image
+            preview={false}
+            src={src}
+            alt={image.filename}
+            displayWidth={128}
+            fit="contain"
+            className="h-full w-full"
+          />
+        </button>
+        <PhotoMetadataFooter
+          kindLabel={label}
+          hasCutout={Boolean(image.representations?.transparent)}
+        />
+      </div>
+      <PhotoViewer
+        images={[image]}
+        imageUrl={(img) => img.representations?.original ?? img.url}
+        index={viewerIndex}
+        onIndexChange={setViewerIndex}
+        onOpenChange={(open) => {
+          if (!open) setViewerIndex(null);
+        }}
+        detailLink={(img) => ({ shortcode: img.id })}
+        metadata={(img) => ({
+          representations: img.representations,
+          sourceClass: "own",
+          ownerLabel: label,
+        })}
+        entity={entity}
+        recordId={recordId}
+        coverImageId={image.id}
+        explainImageChain={explainImageChain}
+      />
+    </div>
+  );
+}

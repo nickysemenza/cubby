@@ -258,26 +258,48 @@ struct PhotoDestinationSheet: View {
         case .record(let key, let id):
             EntityDetailView(key: key, id: id)
         case .sourceTypes:
-            List {
-                PhotoImportHero(items: manifest.scopedHeroItems, heightCap: (120, 0.14))
+            VStack(spacing: 0) {
+                if !manifest.scopedHeroItems.isEmpty {
+                    PhotoImportHero(items: manifest.scopedHeroItems, heightCap: (120, 0.14))
+                }
                 if developerOverlays { PhotoAnalysisDisclosure(manifest: manifest) }
-                Section("Choose what is in the photo") {
-                    ForEach(manifest.sourceTypeOptions) { type in
+                List {
+                    Section("Choose what is in the photo") {
+                        ForEach(manifest.sourceTypeOptions) { type in
+                            Button {
+                                path.append(.sourceType(type.source))
+                            } label: {
+                                HStack(spacing: FieldGuideTokens.Space.md) {
+                                    Image(systemName: entitySymbol(for: type.source))
+                                        .fieldGuideIconSlot(width: 24)
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(type.title)
+                                        Text(type.outcomeDescription)
+                                            .font(.caption)
+                                            .foregroundStyle(.secondary)
+                                    }
+                                }
+                            }
+                            .accessibilityIdentifier("photos.source-type.\(type.source.rawValue)")
+                        }
+                    }
+                    Section("Or save now") {
                         Button {
-                            path.append(.sourceType(type.source))
+                            manifest.markSelectedUnattached()
+                            path.removeAll()
                         } label: {
                             HStack(spacing: FieldGuideTokens.Space.md) {
-                                Image(systemName: entitySymbol(for: type.source))
+                                Image(systemName: "photo.badge.arrow.down")
                                     .fieldGuideIconSlot(width: 24)
                                 VStack(alignment: .leading, spacing: 2) {
-                                    Text(type.title)
-                                    Text(type.outcomeDescription)
+                                    Text("Upload without attaching")
+                                    Text("Saves to Images so you can attach it later")
                                         .font(.caption)
                                         .foregroundStyle(.secondary)
                                 }
                             }
                         }
-                        .accessibilityIdentifier("photos.source-type.\(type.source.rawValue)")
+                        .accessibilityIdentifier("photos.destination.unattached")
                     }
                 }
             }
@@ -317,29 +339,33 @@ struct PhotoDestinationSheet: View {
                     ))
             }
         case .routePicker(let source, let row):
-            List {
-                PhotoImportHero(items: manifest.scopedHeroItems, heightCap: (120, 0.14))
+            VStack(spacing: 0) {
+                if !manifest.scopedHeroItems.isEmpty {
+                    PhotoImportHero(items: manifest.scopedHeroItems, heightCap: (120, 0.14))
+                }
                 if developerOverlays { PhotoAnalysisDisclosure(manifest: manifest) }
-                if let type = manifest.sourceTypeOptions.first(where: {
-                    $0.source == source
-                }) {
-                    Section(
-                        "Where should this \(EntityCatalog[source].singular) store photos?"
-                    ) {
-                        ForEach(type.options) { option in
-                            Button(option.menuTitle(for: row)) {
-                                chooseRoute(option, source: row)
+                List {
+                    if let type = manifest.sourceTypeOptions.first(where: {
+                        $0.source == source
+                    }) {
+                        Section(
+                            "Where should this \(EntityCatalog[source].singular) store photos?"
+                        ) {
+                            ForEach(type.options) { option in
+                                Button(option.menuTitle(for: row)) {
+                                    chooseRoute(option, source: row)
+                                }
+                                .accessibilityIdentifier("photos.route.\(option.id)")
                             }
-                            .accessibilityIdentifier("photos.route.\(option.id)")
                         }
+                    } else {
+                        ContentUnavailableView(
+                            "Destination unavailable",
+                            systemImage: "exclamationmark.triangle",
+                            description: Text(
+                                "Cubby couldn't resolve the photo routes for \(row.id)."
+                            ))
                     }
-                } else {
-                    ContentUnavailableView(
-                        "Destination unavailable",
-                        systemImage: "exclamationmark.triangle",
-                        description: Text(
-                            "Cubby couldn't resolve the photo routes for \(row.id)."
-                        ))
                 }
             }
             .navigationTitle("Choose storage")
@@ -366,6 +392,14 @@ struct PhotoDestinationSheet: View {
                         chooseDestination(for: Array(manifest.selectedIDs))
                     }
                     .accessibilityIdentifier("photos.manifest.destination")
+                }
+                if !manifest.selectedIDs.isEmpty {
+                    Button {
+                        manifest.markSelectedUnattached()
+                    } label: {
+                        Label("Upload without attaching", systemImage: "photo.badge.arrow.down")
+                    }
+                    .accessibilityIdentifier("photos.manifest.uploadUnattached")
                 }
             }
             if developerOverlays {
@@ -584,6 +618,7 @@ struct PhotoDestinationSheet: View {
 
     private func finish(with committedIDs: [String]) async {
         self.committedIDs = committedIDs
+        appModel.recordEntityMutation(keys: manifest.affectedEntityKeys)
         await appModel.photoMatches.refresh(client: appModel.client, priorityIDs: Set(committedIDs))
     }
 }
@@ -643,8 +678,13 @@ private struct PhotoDestinationRow: View {
             Button(action: onChangeDestination) {
                 HStack {
                     VStack(alignment: .leading, spacing: 2) {
-                        Text(group.map { "Add to \($0.title)" } ?? "Choose destination…")
-                            .font(.subheadline.weight(.semibold))
+                        Text(
+                            group.map {
+                                $0.id == "unattached" ? "Upload without attaching" : "Add to \($0.title)"
+                            }
+                                ?? "Choose destination…"
+                        )
+                        .font(.subheadline.weight(.semibold))
                         if let evidence = group?.evidence {
                             Text(evidence).font(.caption).foregroundStyle(.secondary)
                         }

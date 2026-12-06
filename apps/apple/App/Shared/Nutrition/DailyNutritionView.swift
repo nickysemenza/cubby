@@ -80,6 +80,7 @@ struct DailyNutritionView: View {
                     .padding(FieldGuideTokens.Space.lg)
                     .frame(minWidth: 300)
                     .presentationCompactAdaptation(.popover)
+                    .restorePresentationColorScheme()
                 }
             Button("Next day", systemImage: "chevron.forward") { moveDay(by: 1) }
                 .keyboardShortcut(.rightArrow, modifiers: .command)

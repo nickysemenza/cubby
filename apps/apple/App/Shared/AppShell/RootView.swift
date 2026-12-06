@@ -3,6 +3,7 @@ import SwiftUI
 
 struct RootView: View {
     @Environment(AppModel.self) private var model
+    @Environment(\.colorScheme) private var colorScheme
     @State private var appliedStashedLaunchLink = false
     @AppStorage("developerOverlays") private var developerOverlays = false
 
@@ -12,6 +13,7 @@ struct RootView: View {
             // `@Environment(\.developerOverlays)` instead of its own `@AppStorage`, so toggling in
             // `DevView` updates every open screen at once.
             .environment(\.developerOverlays, developerOverlays)
+            .environment(\.presentationColorScheme, colorScheme)
     }
 
     private var content: some View {

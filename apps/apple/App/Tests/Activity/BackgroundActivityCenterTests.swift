@@ -29,7 +29,7 @@ struct BackgroundActivityCenterTests {
         center.register(source)
         #expect(center.visibleActivities.count == 1)
         #expect(center.aggregateProgress == nil)
-        #expect(center.summary == "Processing image queue")
+        #expect(center.summary == "Analyzing 4 photos")
         #expect(center.primary?.detail?.hasPrefix("4 running · 20 done") == true)
         #expect(center.primary?.link == .activity)
         worker = .init(phase: .idle)

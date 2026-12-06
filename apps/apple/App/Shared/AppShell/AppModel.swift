@@ -1,3 +1,4 @@
+import CoreGraphics
 import CubbyKit
 import Foundation
 import Nuke
@@ -6,6 +7,16 @@ import Observation
 #if os(iOS)
     import UIKit
 #endif
+
+/// A locally captured or picked photo currently uploading to an entity, rendered optimistically
+/// inside galleries and journal strips until the server write completes.
+struct PendingLocalPhoto: Identifiable {
+    let id: String
+    let entity: EntityKey
+    let entityID: String
+    let image: CGImage
+    var statusLabel: String
+}
 
 struct PresentedError: Identifiable {
     var id: UUID { diagnostic.id }
@@ -221,6 +232,27 @@ final class AppModel {
     /// `entityMutationKeys` refreshes on the next revision (`.task(id:)` on the views).
     private(set) var entityMutationRevision = 0
     private(set) var entityMutationKeys: Set<EntityKey> = []
+
+    /// Locally captured photos currently uploading, keyed for optimistic tile rendering.
+    private(set) var pendingLocalPhotos: [PendingLocalPhoto] = []
+
+    func addPendingLocalPhoto(_ photo: PendingLocalPhoto) {
+        pendingLocalPhotos.removeAll { $0.id == photo.id }
+        pendingLocalPhotos.append(photo)
+    }
+
+    func updatePendingLocalPhoto(id: String, statusLabel: String) {
+        guard let index = pendingLocalPhotos.firstIndex(where: { $0.id == id }) else { return }
+        pendingLocalPhotos[index].statusLabel = statusLabel
+    }
+
+    func removePendingLocalPhoto(id: String) {
+        pendingLocalPhotos.removeAll { $0.id == id }
+    }
+
+    func pendingLocalPhotos(for entity: EntityKey, id: String) -> [PendingLocalPhoto] {
+        pendingLocalPhotos.filter { $0.entity == entity && $0.entityID == id }
+    }
 
     /// The app's model, for App Intents (which run in-process). Set once in `CubbyApp.init`.
     static weak var active: AppModel?
@@ -677,8 +709,15 @@ final class AppModel {
                 },
                 activityObserver: { [weak self] activity in
                     Task { @MainActor [weak self] in
-                        guard self?.companionImageWorkerGeneration == generation else { return }
-                        self?.companionImageActivity = activity
+                        guard let self, self.companionImageWorkerGeneration == generation else { return }
+                        let previous = self.companionImageActivity
+                        self.companionImageActivity = activity
+                        let finishedWork =
+                            (previous.phase == .processing && activity.phase != .processing)
+                            || (previous.processingCount > activity.processingCount)
+                        if finishedWork {
+                            self.recordEntityMutation(keys: Set(EntityKey.allCases))
+                        }
                     }
                 })
         } catch {

@@ -33,6 +33,8 @@ enum PhotoRouteDecision: Equatable {
     case prompted
     /// Any other manual pick: a chooser row tap, a related-record pick, or an editor submission.
     case user
+    /// Explicitly saved as a standalone unattached Image record.
+    case unattached
 
     var reasonLabel: String {
         switch self {
@@ -41,6 +43,7 @@ enum PhotoRouteDecision: Equatable {
         case .existingSameDay(let count): "existing (\(count) same-day)"
         case .prompted: "prompt"
         case .user: "user"
+        case .unattached: "unattached"
         }
     }
 }
@@ -191,12 +194,13 @@ struct PhotoCreateDraft: Sendable {
 }
 
 struct PhotoDestinationAssignment: Identifiable {
-    let route: PhotoIngressRoute
-    /// `nil` for a `createSelf` draft — there is no source record.
+    /// `nil` when `isUnattached` is true (saved directly as an unattached `Image`).
+    let route: PhotoIngressRoute?
+    /// `nil` for a `createSelf` draft or an unattached upload — there is no source record.
     let source: EntityRef?
     /// The full source record, kept alongside the lightweight `source` ref so a "Change
     /// destination…" reroute can rebuild the route-picker screen without re-fetching it. `nil`
-    /// alongside `source` for a `createSelf` draft.
+    /// alongside `source` for a `createSelf` draft or unattached upload.
     let sourceRow: EntityRow?
     let recordID: String?
     let title: String
@@ -207,10 +211,14 @@ struct PhotoDestinationAssignment: Identifiable {
     /// Developer overlays: why this assignment happened. Defaults to `.user` since most
     /// construction sites are manual picks; the few automatic ones pass their own reason.
     let decision: PhotoRouteDecision
-    var id: String { "\(route.id):\(createDraft?.id ?? recordID ?? "unassigned")" }
+    let isUnattached: Bool
+    var id: String {
+        if isUnattached { return "unattached" }
+        return "\(route?.id ?? "none"):\(createDraft?.id ?? recordID ?? "unassigned")"
+    }
 
     init(
-        route: PhotoIngressRoute,
+        route: PhotoIngressRoute?,
         source: EntityRef?,
         sourceRow: EntityRow?,
         recordID: String?,
@@ -219,7 +227,8 @@ struct PhotoDestinationAssignment: Identifiable {
         replaceConfirmed: Bool,
         evidence: String,
         createDraft: PhotoCreateDraft? = nil,
-        decision: PhotoRouteDecision = .user
+        decision: PhotoRouteDecision = .user,
+        isUnattached: Bool = false
     ) {
         self.route = route
         self.source = source
@@ -231,6 +240,7 @@ struct PhotoDestinationAssignment: Identifiable {
         self.evidence = evidence
         self.createDraft = createDraft
         self.decision = decision
+        self.isUnattached = isUnattached
     }
 }
 

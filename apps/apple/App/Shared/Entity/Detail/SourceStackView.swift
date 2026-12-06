@@ -96,16 +96,75 @@ struct SourceStackView<Content: View>: View {
     }
 }
 
-/// A display-image level's images, view only. The chosen cover carries an outline and a caption.
+/// A display-image level's images, tappable into the shared lightbox with quiet metadata.
 struct SourceStackImageStrip: View {
     struct Item: Identifiable, Hashable {
         let id: String
         let url: URL?
+        let originalURL: URL?
+        let transparentURL: URL?
         let chosen: Bool
+        let isBorrowed: Bool
+        let ownerEntity: EntityKey?
+        let ownerID: String?
+        let ownerLabel: String?
+        let observedAt: String?
+        let captureDeviceLabel: String?
+
+        init(
+            id: String,
+            url: URL?,
+            originalURL: URL? = nil,
+            transparentURL: URL? = nil,
+            chosen: Bool,
+            isBorrowed: Bool = false,
+            ownerEntity: EntityKey? = nil,
+            ownerID: String? = nil,
+            ownerLabel: String? = nil,
+            observedAt: String? = nil,
+            captureDeviceLabel: String? = nil
+        ) {
+            self.id = id
+            self.url = url
+            self.originalURL = originalURL
+            self.transparentURL = transparentURL
+            self.chosen = chosen
+            self.isBorrowed = isBorrowed
+            self.ownerEntity = ownerEntity
+            self.ownerID = ownerID
+            self.ownerLabel = ownerLabel
+            self.observedAt = observedAt
+            self.captureDeviceLabel = captureDeviceLabel
+        }
     }
 
     let label: String
     let images: [Item]
+    var subject: EntityRef? = nil
+    @State private var selectedImageID: Selection?
+    private struct Selection: Identifiable { let id: String }
+
+    private var attachments: [PhotoAttachment] {
+        images.compactMap { image in
+            guard let url = image.originalURL ?? image.url else { return nil }
+            return PhotoAttachment(
+                id: image.id,
+                filename: image.ownerLabel ?? label,
+                source: .remote(url),
+                imageID: image.id,
+                originalURL: image.originalURL ?? image.url,
+                transparentURL: image.transparentURL,
+                isCover: image.chosen,
+                isBorrowed: image.isBorrowed,
+                ownerEntity: image.ownerEntity,
+                ownerID: image.ownerID,
+                ownerLabel: image.ownerLabel,
+                capturedAt: image.observedAt,
+                cameraLabel: image.captureDeviceLabel,
+                subjectEntity: subject?.entity,
+                subjectID: subject?.id)
+        }
+    }
 
     var body: some View {
         if images.isEmpty {
@@ -114,25 +173,49 @@ struct SourceStackImageStrip: View {
             ScrollView(.horizontal) {
                 HStack(alignment: .top, spacing: FieldGuideTokens.Space.sm) {
                     ForEach(images) { image in
-                        VStack(spacing: 2) {
-                            Thumb(url: image.url, size: 64)
-                                .overlay {
-                                    if image.chosen {
-                                        RoundedRectangle(cornerRadius: FieldGuideTokens.radiusControl)
-                                            .strokeBorder(FieldGuideTokens.info, lineWidth: 2)
+                        let displayURL = image.originalURL ?? image.url
+                        let primaryLine = [
+                            image.ownerLabel ?? (image.isBorrowed ? "Borrowed" : "Own"),
+                            PhotoAttachment.shortDate(from: image.observedAt),
+                        ].compactMap { $0 }.joined(separator: " · ")
+                        let secondaryLine = [
+                            "Original",
+                            image.captureDeviceLabel,
+                        ].compactMap { $0?.isEmpty == false ? $0 : nil }.joined(separator: " · ")
+                        Button {
+                            selectedImageID = Selection(id: image.id)
+                        } label: {
+                            VStack(alignment: .leading, spacing: 4) {
+                                Thumb(url: displayURL, width: 88, height: 80, contentMode: .fill)
+                                    .overlay(alignment: .topLeading) {
+                                        if image.chosen {
+                                            PhotoCornerPill(text: "Cover", prominent: true).padding(4)
+                                        } else if image.isBorrowed {
+                                            PhotoCornerPill(text: "Borrowed").padding(4)
+                                        }
                                     }
-                                }
-                            if image.chosen {
-                                Text("Cover").font(.caption2).foregroundStyle(.secondary)
+                                    .overlay {
+                                        if image.chosen {
+                                            RoundedRectangle(cornerRadius: FieldGuideTokens.radiusControl)
+                                                .strokeBorder(FieldGuideTokens.info, lineWidth: 2)
+                                        }
+                                    }
+                                PhotoMetadataFooter(primary: primaryLine, secondary: secondaryLine)
                             }
+                            .frame(width: 88, alignment: .leading)
                         }
+                        .buttonStyle(.plain)
                         .accessibilityElement(children: .ignore)
                         .accessibilityLabel(image.chosen ? "Chosen cover" : "\(label) image")
+                        .accessibilityHint("Opens photo preview")
                     }
                 }
                 .padding(2)
             }
             .scrollIndicators(.hidden)
+            .photoPreviewPresentation(item: $selectedImageID) { selection in
+                PhotoPreview(photos: attachments, selectedID: selection.id)
+            }
         }
     }
 }
