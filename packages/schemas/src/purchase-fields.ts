@@ -49,3 +49,10 @@ export const purchaseSpendingCategoryOrigin = z.enum([
   "manual",
   "source",
 ]);
+
+/** Explicit order lifecycle disposition for a Purchase. */
+export const purchaseLifecycleDisposition = z.enum([
+  "active",
+  "cancelled",
+  "refunded",
+]);

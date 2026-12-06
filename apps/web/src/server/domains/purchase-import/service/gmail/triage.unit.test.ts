@@ -214,18 +214,51 @@ describe("transient Gmail triage", () => {
     expect(view?.incompleteReasons).toContain("image_only");
   });
 
-  it("lets unrelated stand when the clipped middle carries no purchase cue", async () => {
-    const { decision, content } = await route(
+  it("marks clipped cue-free bodies incomplete without overriding unrelated", async () => {
+    const { decision, view, content } = await route(
       message("Club news " + "filler ".repeat(8_000) + " See you soon"),
     );
     expect(JSON.parse(content)).toMatchObject({
       bodyComplete: false,
       omittedPurchaseCues: false,
+      incompleteReasons: ["body_clipped"],
+    });
+    expect(view).toMatchObject({
+      complete: false,
+      incompleteReasons: ["body_clipped"],
     });
     expect(decision).toMatchObject({
       classification: "unrelated",
       stage: "decision",
     });
+  });
+
+  it("marks dropped cue-free alternate MIME body incomplete", async () => {
+    const raw: GmailMessage = {
+      id: "synthetic-alt-mime",
+      payload: {
+        mimeType: "multipart/alternative",
+        headers: [{ name: "Subject", value: "Account update" }],
+        parts: [
+          part(
+            "Plain summary link: https://portal.example.test/details/alpha-9",
+            "text/plain",
+          ),
+          part(
+            "<html><body><p>Welcome to this week's community digest with no matching link.</p></body></html>",
+            "text/html",
+          ),
+        ],
+      },
+    };
+    const { view, content } = await route(raw, "unrelated");
+    expect(view).toMatchObject({
+      complete: false,
+      incompleteReasons: ["mime_parts_dropped"],
+    });
+    expect(JSON.parse(content).incompleteReasons).toContain(
+      "mime_parts_dropped",
+    );
   });
 
   it("keeps a message with attachments flagged", async () => {
@@ -272,7 +305,7 @@ describe("transient Gmail triage", () => {
     ]);
   });
 
-  it("keeps a clipped cue-bearing link flagged but ignores clipped plain links", async () => {
+  it("marks clipped plain links incomplete alongside clipped cue-bearing links", async () => {
     const plainLinks = Array.from(
       { length: 20 },
       (_, index) =>
@@ -285,6 +318,10 @@ describe("transient Gmail triage", () => {
       ),
     );
     expect(unrelated.decision.classification).toBe("unrelated");
+    expect(unrelated.view).toMatchObject({
+      complete: false,
+      incompleteReasons: ["links_clipped"],
+    });
 
     const orderLinks = Array.from(
       { length: 14 },

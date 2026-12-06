@@ -270,6 +270,24 @@ export const diagnosticAdapters = {
       status: healthy,
     }),
   },
+  "duplicate-settled-money": listed(async (db) =>
+    (await loadIntegrityDetectors()).findDuplicateSettledMoney(db),
+  ),
+  "record-key-liveness-violations": listed(async (db) =>
+    (await loadIntegrityDetectors()).findRecordKeyLivenessViolations(db),
+  ),
+  "duplicate-issuer-order-ids": listed(async (db) =>
+    (await loadIntegrityDetectors()).findDuplicateIssuerOrderIds(db),
+  ),
+  "cancellation-conservation-violations": listed(async (db) =>
+    (await loadIntegrityDetectors()).findCancellationConservationViolations(db),
+  ),
+  "expense-label-and-category-anomalies": listed(async (db) =>
+    (await loadIntegrityDetectors()).findExpenseLabelAndCategoryAnomalies(db),
+  ),
+  "cookbook-source-coverage-gaps": listed(async (db) =>
+    (await loadIntegrityDetectors()).findCookbookSourceCoverageGaps(db),
+  ),
   "products-with-better-upc-data": listed(runUpcProposals),
   "title-derivable-unit-size": listed(runTitleSizeProposals),
   "invalid-financial-json": listed(async (db) =>

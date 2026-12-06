@@ -393,6 +393,14 @@ function renderFormattedScalar(
   }
 }
 
+/** Whether an Expense record has an unknown receipt role (`lineKind: "unclassified"`). */
+function isUnclassifiedExpenseReceiptRole(record: unknown): boolean {
+  if (!record || typeof record !== "object") return false;
+  if ("lineKind" in record && record.lineKind === "unclassified") return true;
+  const envelope = fieldResolutionFor(record, "lineKind");
+  return envelope ? fieldValueOf(envelope) === "unclassified" : false;
+}
+
 /** A resolved field whose effective value is empty names what that means
  * (an owner field reads Household or Unknown, not a dash). */
 function resolutionEmptyLabel(
@@ -407,6 +415,13 @@ function resolutionEmptyLabel(
   // Allocations have multiple reference values rather than one scalar value.
   if (fieldDecisionOf(resolution)?.provenance?.kind === "allocated")
     return null;
+  if (
+    entity === "expense" &&
+    field.key === "spendingCategoryId" &&
+    isUnclassifiedExpenseReceiptRole(record)
+  ) {
+    return <span className="text-muted-foreground">Unclassified</span>;
+  }
   const labels = resolutionPolicyFor(queryClient, entity, field.key)?.labels;
   const text =
     fieldVisibleEmptyLabel(resolution, labels) ??
@@ -813,13 +828,37 @@ function renderFieldValue<TRecord extends object>(
 
   const allocations =
     surface === "detail" ? reference.unclassifiedAllocations : undefined;
+  const isSpendingCategory = reference.entity === "spendingCategory";
+  const unknownReceiptRole =
+    entity === "expense" && isUnclassifiedExpenseReceiptRole(record);
+  const missingReferenceLabel = isSpendingCategory
+    ? unknownReceiptRole
+      ? "Unclassified"
+      : "Uncategorized"
+    : "Unclassified";
+  const partialReferenceLabel = isSpendingCategory
+    ? unknownReceiptRole
+      ? "Partly unclassified"
+      : "Partly uncategorized"
+    : "Partly unclassified";
   if (reference.items.length === 0 && !allocations?.length) {
-    if (reference.incomplete) return <span>Unclassified</span>;
+    if (reference.incomplete) {
+      return isSpendingCategory ? (
+        <span className="text-muted-foreground">{missingReferenceLabel}</span>
+      ) : (
+        <span>{missingReferenceLabel}</span>
+      );
+    }
+    if (isSpendingCategory && entity === "expense") {
+      return (
+        <span className="text-muted-foreground">{missingReferenceLabel}</span>
+      );
+    }
     return surface === "detail" ? "Not recorded" : <NoneValue />;
   }
   const browse = referenceBrowse(queryClient, record, field);
   const unclassified = reference.incomplete && (
-    <span className="text-muted-foreground">Partly unclassified</span>
+    <span className="text-muted-foreground">{partialReferenceLabel}</span>
   );
   const allocationAmount = (amount: number | null | undefined) =>
     amount == null ? "Unpriced" : formatCurrency(amount);
@@ -849,7 +888,7 @@ function renderFieldValue<TRecord extends object>(
       />
       {allocations?.length ? (
         <span className="text-muted-foreground">
-          Unclassified ·{" "}
+          {missingReferenceLabel} ·{" "}
           {allocations
             .map((share) => allocationAmount(share.amount))
             .join(", ")}

@@ -522,6 +522,7 @@ export const { definition, readSchemas } = defineEntityModel({
           reset: { spendingCategoryId: null },
           resetSource: "expenseCategory",
           redundancy: "eligible",
+          labels: { unresolved: "Uncategorized" },
         },
         explanation: {
           evidence: { kind: "category", allocated: true },
@@ -2194,6 +2195,15 @@ Rules:
       ],
       exceptions: true,
       checks: [
+        {
+          id: "expense_label",
+          satisfiedLabel: "Label recorded",
+          placement: { field: "name" },
+          facet: "identity",
+          exceptions: "forbidden",
+          label: "Blank label",
+          message: "Expense name is empty or whitespace-only.",
+        },
         {
           id: "expense_receipt_role",
           satisfiedLabel: "Receipt role classified",

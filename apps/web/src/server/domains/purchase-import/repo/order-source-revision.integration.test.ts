@@ -100,6 +100,9 @@ describe("order source retraction and revision", () => {
       key: string,
       proposed: ExtractedOrderCandidate,
       message = key,
+      resolutions?: Parameters<
+        typeof memberImport
+      >[2]["orders"][number]["resolutions"],
     ) => {
       const checksum = await sha256Hex(message);
       const retained =
@@ -127,6 +130,7 @@ describe("order source retraction and revision", () => {
               checksum,
             },
             extraction: { status: "ready", candidate: proposed },
+            resolutions,
           },
         ],
       });
@@ -141,6 +145,7 @@ describe("order source retraction and revision", () => {
             shortcode: purchase.shortcode,
             deletedAt: purchase.deletedAt,
             statedTotal: purchase.statedTotal,
+            lifecycleDisposition: purchase.lifecycleDisposition,
           })
           .from(purchase),
         expenses: (
@@ -149,6 +154,8 @@ describe("order source retraction and revision", () => {
               id: expense.id,
               name: expense.name,
               cost: expense.cost,
+              productId: expense.productId,
+              productQuantity: expense.productQuantity,
               purchaseId: expense.purchaseId,
               deletedAt: expense.deletedAt,
             })
@@ -271,17 +278,69 @@ describe("order source retraction and revision", () => {
       ]),
     );
   });
-  it("retracts an unsettled order in either arrival order and keeps it retracted on replay", async () => {
+  it("retains an unsettled cancelled order with product-linked offsets and cancelled disposition on replay", async () => {
     const forward = await world(null);
-    expect((await forward.mail("confirm", confirmation))?.outcome).toBe(
-      "created",
+    const linkedProduct = await insertWithShortcode(ctx.db, "product", {
+      name: "Synthetic bench fixture",
+    });
+    const productConfirmation: ExtractedOrderCandidate = {
+      ...confirmation,
+      lines: [
+        {
+          title: "Workshop admission",
+          amount: 30,
+          lineKind: "principal",
+          quantity: 1,
+        },
+        {
+          title: "Workshop kit",
+          amount: 10,
+          lineKind: "principal",
+          quantity: 2,
+        },
+      ],
+    };
+    const productCancellation: ExtractedOrderCandidate = {
+      ...productConfirmation,
+      payments: [],
+      sourceEvent: "cancelled",
+    };
+    expect(
+      (
+        await forward.mail("confirm", productConfirmation, "confirm", [
+          { kind: "existing", productId: linkedProduct.shortcode },
+        ])
+      )?.outcome,
+    ).toBe("created");
+    const confirmed = await forward.state();
+    await forward.mail("cancel", productCancellation);
+    const cancelled = await forward.state();
+    // Stable Purchase row is retained with explicit cancelled disposition.
+    expect(cancelled.purchases).toHaveLength(1);
+    expect(cancelled.purchases[0]?.id).toBe(confirmed.purchases[0]?.id);
+    expect(cancelled.purchases[0]?.deletedAt).toBeNull();
+    expect(cancelled.purchases[0]?.lifecycleDisposition).toBe("cancelled");
+    expect(cancelled.purchases[0]?.statedTotal).toBe(0n);
+    // Original lines plus signed cancellation offsets net to $0 spend and 0 qty.
+    expect(cancelled.expenses).toHaveLength(4);
+    expect(
+      cancelled.expenses.reduce((sum, row) => sum + (row.cost ?? 0n), 0n),
+    ).toBe(0n);
+    const productLines = cancelled.expenses.filter(
+      (row) => row.productId === linkedProduct.id,
     );
-    await forward.mail("cancel", cancellation);
-    const retracted = await forward.state();
-    expect(retracted.purchases.every((row) => row.deletedAt)).toBe(true);
-    expect(retracted.expenses).toEqual([]);
-    await forward.mail("confirm", confirmation);
-    expect(await forward.state()).toEqual(retracted);
+    expect(productLines).toHaveLength(2);
+    expect(productLines.reduce((sum, row) => sum + (row.cost ?? 0n), 0n)).toBe(
+      0n,
+    );
+    expect(
+      productLines.reduce((sum, row) => sum + (row.productQuantity ?? 0), 0),
+    ).toBe(0);
+    // Replay keeps the exact retained Purchase and offsets without duplicating.
+    await forward.mail("confirm", productConfirmation, "confirm", [
+      { kind: "existing", productId: linkedProduct.shortcode },
+    ]);
+    expect(await forward.state()).toEqual(cancelled);
   });
 
   it("keeps a cancelled order whose booking carries a member decision", async () => {
@@ -391,11 +450,17 @@ describe("order source retraction and revision", () => {
     allocations: [4000n],
   };
 
-  it("settles a retracted order when the bank charges it", async () => {
+  it("settles a cancelled order when the bank charges it", async () => {
     const w = await world(null);
     await w.mail("confirm", confirmation);
     await w.mail("cancel", printedCancellation);
-    expect(booked(await w.state()).purchases).toEqual([]);
+    const cancelledState = await w.state();
+    expect(cancelledState.purchases).toHaveLength(1);
+    expect(cancelledState.purchases[0]?.deletedAt).toBeNull();
+    expect(cancelledState.purchases[0]?.lifecycleDisposition).toBe("cancelled");
+    expect(
+      cancelledState.expenses.reduce((sum, row) => sum + (row.cost ?? 0n), 0n),
+    ).toBe(0n);
     await w.charge(40);
     expect(await w.questions()).toContain("refund accounting");
     expect(booked(await w.state())).toEqual(settled);

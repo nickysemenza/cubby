@@ -13,7 +13,7 @@ import { qualityCheck } from "~/server/generic/data-quality/repo/builders";
 import { defineStoredEntityChecks } from "~/server/generic/data-quality/repo/stored-registry";
 
 /** Bump when the rules or their declared scoring metadata change. */
-const EXPENSE_QUALITY_RULES_VERSION = 2;
+const EXPENSE_QUALITY_RULES_VERSION = 3;
 
 type ExpenseQualityRecord = Awaited<
   ReturnType<typeof loadExpenseQualityRecords>
@@ -27,6 +27,7 @@ export const expenseChecks = defineStoredEntityChecks({
   rulesVersion: EXPENSE_QUALITY_RULES_VERSION,
   load: loadExpenseQualityRecords,
   checks: {
+    expense_label: observed((r) => r.name.trim().length > 0),
     expense_receipt_role: when(
       (r) => !r.future,
       observed((r) => r.lineKind !== "unclassified"),
@@ -69,6 +70,7 @@ async function loadExpenseQualityRecords(
     .select({
       id: expense.id,
       shortcode: expense.shortcode,
+      name: expense.name,
       future: expense.future,
       lineKind: expense.lineKind,
       cost: expenseCostDollarsSql(),

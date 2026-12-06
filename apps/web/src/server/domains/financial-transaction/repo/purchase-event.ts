@@ -38,6 +38,7 @@ import {
   idOrShortcodeIn,
   uuidArrayParam,
 } from "~/server/db/helpers/query";
+import { activeRecordKeySql } from "~/server/db/helpers/record-key";
 import { decision, recordKey } from "~/server/db/kernel-schema";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import {
@@ -2152,7 +2153,8 @@ export function createPurchaseEvent({
           ]),
         ),
         sql`${recordKey.scopeKind}='bankEvent' AND ${recordKey.entity}=${"financialTransaction"}
-          AND ${recordKey.entityId}=ANY(${textArrayParam([...new Set([...transactionIds.values()].flat())])}::uuid[])`,
+          AND ${recordKey.entityId}=ANY(${textArrayParam([...new Set([...transactionIds.values()].flat())])}::uuid[])
+          AND ${activeRecordKeySql()}`,
       );
       return new Map(
         await Promise.all(
@@ -2274,7 +2276,7 @@ export function createPurchaseEvent({
                         scopeOwnerKey({ kind: "purchaseEvent", key: peer.id }),
                       ),
                       sql`${recordKey.scopeKind} = 'purchaseEvent' AND ${recordKey.scopeKey} = ANY(${textArrayParam(peerCharges.map((peer) => peer.id))})
-                        AND ${recordKey.entity} = ${"purchase"} AND ${recordKey.rejectedAt} IS NULL AND ${recordKey.mergedAt} IS NULL`,
+                        AND ${recordKey.entity} = ${"purchase"} AND ${activeRecordKeySql()}`,
                     )
                   : [],
               ]);

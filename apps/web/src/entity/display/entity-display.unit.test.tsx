@@ -38,6 +38,7 @@ import {
   createEntityDisplayColumns,
   editableFieldOverrides,
   EntityBasicInfo,
+  renderCompactFieldValue,
   renderDetailFieldValue,
   renderSuggestedListFieldValue,
 } from "./entity-display";
@@ -340,6 +341,132 @@ describe("declared entity displays", () => {
       screen.queryByRole("button", { name: "Edit spending category" }),
     ).toBeNull();
     expect(save).not.toHaveBeenCalled();
+    harness.dispose();
+  });
+
+  it("displays Uncategorized for unset principal lines and inheriting fees, reserving Unclassified for unknown receipt roles", () => {
+    const harness = createBrowserTestHarness();
+    const categoryField = fieldOf("expense", "spendingCategoryId");
+    const principalUnset = {
+      id: "EXP-5M2K",
+      lineKind: "principal",
+      spendingCategoryId: null,
+      spendingCategoryName: null,
+      fields: {
+        spendingCategoryId: {
+          current: {
+            assignment: { kind: "inherit" },
+            controls: { kind: "editable" },
+          },
+          result: {
+            kind: "live",
+            decision: {
+              outcome: { kind: "empty", reason: "unset" },
+              provenance: { kind: "none" },
+            },
+          },
+        },
+      },
+    };
+    const inheritingFee = {
+      id: "EXP-6N3P",
+      lineKind: "fee",
+      spendingCategoryId: null,
+      spendingCategoryName: null,
+      fields: {
+        spendingCategoryId: {
+          current: {
+            assignment: { kind: "inherit" },
+            controls: { kind: "readonly", reason: "allocated" },
+          },
+          result: {
+            kind: "live",
+            decision: {
+              outcome: { kind: "empty", reason: "unset" },
+              provenance: { kind: "allocated" },
+            },
+          },
+        },
+      },
+      spendingCategoryAllocations: [
+        {
+          spendingCategoryId: null,
+          spendingCategoryName: null,
+          amount: 4.5,
+          incomplete: true,
+        },
+      ],
+    };
+    const unknownReceiptRole = {
+      id: "EXP-7Q4R",
+      lineKind: "unclassified",
+      spendingCategoryId: null,
+      spendingCategoryName: null,
+      fields: {
+        spendingCategoryId: {
+          current: {
+            assignment: { kind: "inherit" },
+            controls: { kind: "editable" },
+          },
+          result: {
+            kind: "live",
+            decision: {
+              outcome: { kind: "empty", reason: "unset" },
+              provenance: { kind: "none" },
+            },
+          },
+        },
+      },
+    };
+
+    const view = render(
+      <>
+        <div data-testid="principal-list">
+          {renderCompactFieldValue(
+            queryClient,
+            "expense",
+            principalUnset,
+            categoryField,
+          )}
+        </div>
+        <div data-testid="fee-list">
+          {renderCompactFieldValue(
+            queryClient,
+            "expense",
+            inheritingFee,
+            categoryField,
+          )}
+        </div>
+        <div data-testid="fee-detail">
+          {renderDetailFieldValue(
+            queryClient,
+            "expense",
+            inheritingFee,
+            categoryField,
+          )}
+        </div>
+        <div data-testid="unclassified-list">
+          {renderCompactFieldValue(
+            queryClient,
+            "expense",
+            unknownReceiptRole,
+            categoryField,
+          )}
+        </div>
+      </>,
+      { wrapper: harness.wrapper },
+    );
+    expect(screen.getByTestId("principal-list")).toHaveTextContent(
+      "Uncategorized",
+    );
+    expect(screen.getByTestId("fee-list")).toHaveTextContent("Uncategorized");
+    expect(screen.getByTestId("fee-detail")).toHaveTextContent(
+      "Uncategorized · $4.50",
+    );
+    expect(screen.getByTestId("unclassified-list")).toHaveTextContent(
+      "Unclassified",
+    );
+    view.unmount();
     harness.dispose();
   });
   it("links shortcodes in editable product notes beside a working edit control", async () => {

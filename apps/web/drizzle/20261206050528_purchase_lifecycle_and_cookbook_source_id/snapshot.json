@@ -1,0 +1,196 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "3900349f-aa40-42fd-83a5-3c39f52ae7e9",
+  "prevIds": [
+    "2429cf6e-9b07-4a87-8790-c6a8c5e162d7"
+  ],
+  "footprints": [
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "Purchase",
+        "lifecycleDisposition"
+      ],
+      "writes": [
+        "s|col|public.Purchase.lifecycleDisposition",
+        "n|col|public.Purchase.lifecycleDisposition",
+        "e|col|public.Purchase.lifecycleDisposition"
+      ],
+      "reads": [
+        "n|tbl|public.Purchase",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "Recipe",
+        "cookbookSourceRecipeId"
+      ],
+      "writes": [
+        "s|col|public.Recipe.cookbookSourceRecipeId",
+        "n|col|public.Recipe.cookbookSourceRecipeId",
+        "e|col|public.Recipe.cookbookSourceRecipeId"
+      ],
+      "reads": [
+        "n|tbl|public.Recipe",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "Recipe",
+        "cookbookExtractionRevision"
+      ],
+      "writes": [
+        "s|col|public.Recipe.cookbookExtractionRevision",
+        "n|col|public.Recipe.cookbookExtractionRevision",
+        "e|col|public.Recipe.cookbookExtractionRevision"
+      ],
+      "reads": [
+        "n|tbl|public.Recipe",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "Recipe",
+        "Recipe_cookbookId_sourceRecipeId_idx"
+      ],
+      "writes": [
+        "s|idx|public.Recipe_cookbookId_sourceRecipeId_idx",
+        "n|idx|public.Recipe_cookbookId_sourceRecipeId_idx",
+        "e|idx|public.Recipe_cookbookId_sourceRecipeId_idx",
+        "n|rel|public.Recipe_cookbookId_sourceRecipeId_idx"
+      ],
+      "reads": [
+        "n|tbl|public.Recipe",
+        "n|sch|public",
+        "n|col|public.Recipe.cookbookId",
+        "n|col|public.Recipe.cookbookSourceRecipeId"
+      ]
+    },
+    {
+      "statementType": "add_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "Purchase"
+      ],
+      "writes": [
+        "s|ck|public.Purchase.Purchase_lifecycleDisposition_check",
+        "n|ck|public.Purchase.Purchase_lifecycleDisposition_check",
+        "e|ck|public.Purchase.Purchase_lifecycleDisposition_check",
+        "n|con|public.Purchase.Purchase_lifecycleDisposition_check"
+      ],
+      "reads": [
+        "n|tbl|public.Purchase",
+        "n|sch|public",
+        "n|col|public.Purchase.lifecycleDisposition"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "Purchase",
+        "name": "lifecycleDisposition",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "'active'",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "Recipe",
+        "name": "cookbookSourceRecipeId",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "Recipe",
+        "name": "cookbookExtractionRevision",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "Recipe",
+        "name": "Recipe_cookbookId_sourceRecipeId_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "cookbookId",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "cookbookSourceRecipeId",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": "\"cookbookId\" IS NOT NULL AND \"cookbookSourceRecipeId\" IS NOT NULL AND \"deletedAt\" IS NULL",
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "Purchase",
+        "name": "Purchase_lifecycleDisposition_check",
+        "value": "\"lifecycleDisposition\" IN ('active', 'cancelled', 'refunded')",
+        "entityType": "checks"
+      }
+    }
+  ]
+}

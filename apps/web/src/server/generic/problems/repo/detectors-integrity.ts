@@ -1,4 +1,8 @@
-import { entityRefKey, type Entity } from "@cubby/schemas/entity";
+import {
+  cookbookExtractionSchema,
+  flattenCookbookRecipes,
+} from "@cubby/schemas/cookbook";
+import { entitySchema, entityRefKey, type Entity } from "@cubby/schemas/entity";
 /**
  * Referential-liveness audit: finds every LIVE row whose foreign key points at
  * a SOFT-DELETED target, for every incoming edge whose `liveness` rule in
@@ -62,18 +66,28 @@ import {
   type EntityLinkKind,
 } from "@cubby/schemas/entity-link-catalog";
 import { allEntities, entityManifest } from "@cubby/schemas/entity-manifest";
+import { expenseEconomicRoleSchema } from "@cubby/schemas/expense-fields";
+import { expenseLineKindSchema } from "@cubby/schemas/expense-line-kind";
+import {
+  financialTransactionKind,
+  financialTransactionStatus,
+} from "@cubby/schemas/financial-transaction";
 import type { EntityRef } from "@cubby/schemas/identifiers";
 import {
   ENTITY_LABEL,
   parseEntityRef,
   parseShortcodeFor,
 } from "@cubby/schemas/identifiers";
+import { decisionChannel, decisionKind } from "@cubby/schemas/kernel/stage";
 import {
   problemDetectors,
   type ProblemItem,
 } from "@cubby/schemas/problems-raw-read";
+import { purchaseLifecycleDisposition } from "@cubby/schemas/purchase-fields";
+import { sourceOccurrenceIdentityKind } from "@cubby/schemas/source-occurrence-fields";
+import { sourceTransactionRecordDisposition } from "@cubby/schemas/source-transaction-record-fields";
 import { getColumnTable } from "drizzle-orm";
-import { is, type SQL, sql } from "drizzle-orm";
+import { and, inArray, is, type SQL, sql } from "drizzle-orm";
 import { getTableConfig, PgTable } from "drizzle-orm/pg-core";
 
 import type { Database } from "~/server/db";
@@ -82,7 +96,13 @@ import { INCOMING_EDGES } from "~/server/db/entity-incoming-edges";
 import { getDb } from "~/server/db/helpers/core";
 import { findDirectedDependencyCycles } from "~/server/db/helpers/dependency-graph";
 import { notDeleted } from "~/server/db/helpers/predicates";
-import { entityLink } from "~/server/db/schema";
+import { uuidArrayParam } from "~/server/db/helpers/query";
+import {
+  activeRecordKeySql,
+  retiredRecordKeySql,
+} from "~/server/db/helpers/record-key";
+import { cookbook, entityLink, expense, recipe } from "~/server/db/schema";
+import { expenseDerivedReadSql } from "~/server/domains/expense/repo/expense-derived-read";
 import { liveLinks } from "~/server/generic/entity-links/repo/entity-links";
 import { lookupShortcodes } from "~/server/generic/shortcode/repo/shortcode-resolver";
 
@@ -424,4 +444,701 @@ export async function findDependencyCycles(
 export async function countDependencyCycles(db: Database): Promise<number> {
   const families = await acyclicFamilyPaths(db);
   return families.reduce((total, { paths }) => total + paths.length, 0);
+}
+
+type DuplicateSettledMoneyRow = {
+  kind: "over_allocated_transaction" | "duplicate_provider_booking";
+  transactionId: string;
+  peerTransactionIds: string[] | null;
+  purchaseIds: string[] | null;
+  amountMinor: string | number;
+  allocatedMinor: string | number;
+};
+
+/**
+ * Bounded read-only detector for duplicate or over-allocated settled money:
+ * (1) live non-void bank transactions whose active allocations exceed their
+ *     amount (or contradict sign on non-adjustment transactions), and
+ * (2) live open provider occurrences booked onto multiple live transactions.
+ */
+export async function findDuplicateSettledMoney(
+  db: Database,
+): Promise<ProblemItem<"duplicateSettledMoney">[]> {
+  const kinds = problemDetectors.duplicateSettledMoney.item.shape.kind.enum;
+  const result = await getDb(db).execute<DuplicateSettledMoneyRow>(
+    sql`(
+      SELECT
+        ${kinds.over_allocated_transaction}::text AS kind,
+        ft.shortcode AS "transactionId",
+        ARRAY[]::text[] AS "peerTransactionIds",
+        array_agg(DISTINCT p.shortcode ORDER BY p.shortcode) AS "purchaseIds",
+        ft."amountMinor"::bigint AS "amountMinor",
+        sum(a."amountMinor")::bigint AS "allocatedMinor"
+      FROM "FinancialTransaction" ft
+      JOIN "FinancialTransactionAllocation" a
+        ON a."transactionId" = ft.id AND ${notDeleted("a")}
+      JOIN "Purchase" p
+        ON p.id = a."purchaseId" AND ${notDeleted("p")}
+      WHERE ${notDeleted("ft")}
+        AND ft.status <> ${financialTransactionStatus.enum.void}
+      GROUP BY ft.id, ft.shortcode, ft."amountMinor", ft.kind
+      HAVING abs(sum(a."amountMinor")) > abs(ft."amountMinor")
+        OR (
+          ft.kind <> ${financialTransactionKind.enum.adjustment}
+          AND sum(a."amountMinor") <> 0
+          AND sign(sum(a."amountMinor")) <> sign(ft."amountMinor")
+        )
+      ORDER BY abs(sum(a."amountMinor") - ft."amountMinor") DESC, ft.shortcode
+      LIMIT ${ROW_CAP}
+    )
+    UNION ALL
+    (
+      WITH provider_bookings AS (
+        SELECT
+          o.source,
+          o."identityScope",
+          o."providerIdentity",
+          ft.id AS "transactionUuid",
+          ft.shortcode AS "transactionShortcode",
+          ft."amountMinor"
+        FROM "SourceOccurrence" o
+        LEFT JOIN "RecordKey" rk
+          ON rk."scopeKind" = 'bankEvent'
+         AND rk."scopeKey" = o.id::text
+         AND rk.entity = ${entitySchema.enum.financialTransaction}
+         AND ${activeRecordKeySql("rk")}
+        JOIN "FinancialTransaction" ft
+          ON ft.id = coalesce(o."acceptedTransactionId", rk."entityId")
+         AND ${notDeleted("ft")}
+         AND ft.status <> ${financialTransactionStatus.enum.void}
+        WHERE ${notDeleted("o")}
+          AND o."identityKind" = ${sourceOccurrenceIdentityKind.enum.provider}
+          AND o."providerIdentity" IS NOT NULL
+          AND o."withdrawnAt" IS NULL
+          AND o."supersededByOccurrenceId" IS NULL
+          AND o.disposition <> ${sourceTransactionRecordDisposition.enum.ignored}
+      )
+      SELECT
+        ${kinds.duplicate_provider_booking}::text AS kind,
+        min("transactionShortcode") AS "transactionId",
+        array_agg(DISTINCT "transactionShortcode" ORDER BY "transactionShortcode") AS "peerTransactionIds",
+        ARRAY[]::text[] AS "purchaseIds",
+        max("amountMinor")::bigint AS "amountMinor",
+        sum("amountMinor")::bigint AS "allocatedMinor"
+      FROM provider_bookings
+      GROUP BY source, "identityScope", "providerIdentity"
+      HAVING count(DISTINCT "transactionUuid") > 1
+      ORDER BY min("transactionShortcode")
+      LIMIT ${ROW_CAP}
+    )`,
+  );
+
+  return result.rows.slice(0, ROW_CAP).map((row) => {
+    const transactionId = parseShortcodeFor(
+      "financialTransaction",
+      row.transactionId,
+    );
+    const peerTransactionIds = (row.peerTransactionIds ?? []).map((code) =>
+      parseShortcodeFor("financialTransaction", code),
+    );
+    const purchaseIds = (row.purchaseIds ?? []).map((code) =>
+      parseShortcodeFor("purchase", code),
+    );
+    const amountMinor = Number(row.amountMinor);
+    const allocatedMinor = Number(row.allocatedMinor);
+    const description =
+      row.kind === "over_allocated_transaction"
+        ? `Transaction ${transactionId} (${amountMinor}¢) has ${allocatedMinor}¢ allocated across ${purchaseIds.join(", ")}.`
+        : `Provider transaction identity is booked onto multiple live transactions: ${peerTransactionIds.join(", ")}.`;
+    return problemDetectors.duplicateSettledMoney.item.parse({
+      kind: row.kind,
+      transactionId,
+      peerTransactionIds,
+      purchaseIds,
+      amountMinor,
+      allocatedMinor,
+      description,
+    });
+  });
+}
+
+type RecordKeyLivenessRow = {
+  kind: "active_key_dead_target" | "retired_key_active_binding";
+  scopeKind: string;
+  scopeKey: string;
+  entity: string;
+  naturalKey: string;
+  entityId: string;
+};
+
+const AUDITED_RECORD_KEY_TARGETS = [
+  { entity: "purchase", table: "Purchase" },
+  { entity: "expense", table: "Expense" },
+  { entity: "financialTransaction", table: "FinancialTransaction" },
+  { entity: "vendor", table: "Vendor" },
+] as const;
+
+/**
+ * Bounded read-only detector for `RecordKey` liveness violations:
+ * (1) active keys (`mergedAt IS NULL AND rejectedAt IS NULL`) pointing at a
+ *     missing or soft-deleted entity row, and
+ * (2) retired bankEvent keys (`mergedAt IS NOT NULL OR rejectedAt IS NOT NULL`)
+ *     still left without an active survivor for a live open occurrence.
+ */
+export async function findRecordKeyLivenessViolations(
+  db: Database,
+): Promise<ProblemItem<"recordKeyLivenessViolations">[]> {
+  const kinds =
+    problemDetectors.recordKeyLivenessViolations.item.shape.kind.enum;
+  const activeKeyBranches = AUDITED_RECORD_KEY_TARGETS.map(
+    ({ entity, table }) => sql`(
+      -- includes-deleted: auditing active RecordKeys against soft-deleted or missing targets.
+      SELECT
+        ${kinds.active_key_dead_target}::text AS kind,
+        rk."scopeKind",
+        rk."scopeKey",
+        rk.entity,
+        rk."naturalKey",
+        rk."entityId"::text AS "entityId"
+      FROM "RecordKey" rk
+      LEFT JOIN ${sql.identifier(table)} t ON t.id = rk."entityId"
+      WHERE rk.entity = ${entity}
+        AND ${activeRecordKeySql("rk")}
+        AND (t.id IS NULL OR t."deletedAt" IS NOT NULL)
+      ORDER BY rk."createdAt" DESC, rk."scopeKey"
+      LIMIT ${ROW_CAP}
+    )`,
+  );
+  const retiredBankBranch = sql`(
+    SELECT
+      ${kinds.retired_key_active_binding}::text AS kind,
+      rk."scopeKind",
+      rk."scopeKey",
+      rk.entity,
+      rk."naturalKey",
+      rk."entityId"::text AS "entityId"
+    FROM "RecordKey" rk
+    JOIN "SourceOccurrence" o
+      ON o.id::text = rk."scopeKey"
+     AND ${notDeleted("o")}
+     AND o."withdrawnAt" IS NULL
+     AND o."supersededByOccurrenceId" IS NULL
+     AND o.disposition <> ${sourceTransactionRecordDisposition.enum.ignored}
+     AND o."acceptedTransactionId" IS NULL
+    WHERE rk."scopeKind" = 'bankEvent'
+      AND rk.entity = ${entitySchema.enum.financialTransaction}
+      AND ${retiredRecordKeySql("rk")}
+      AND NOT EXISTS (
+        SELECT 1 FROM "RecordKey" active_rk
+        WHERE active_rk."scopeKind" = rk."scopeKind"
+          AND active_rk."scopeKey" = rk."scopeKey"
+          AND active_rk.entity = rk.entity
+          AND ${activeRecordKeySql("active_rk")}
+      )
+    ORDER BY rk."createdAt" DESC, rk."scopeKey"
+    LIMIT ${ROW_CAP}
+  )`;
+
+  const result = await getDb(db).execute<RecordKeyLivenessRow>(
+    sql.join([...activeKeyBranches, retiredBankBranch], sql` UNION ALL `),
+  );
+
+  return result.rows.slice(0, ROW_CAP).map((row) =>
+    problemDetectors.recordKeyLivenessViolations.item.parse({
+      ...row,
+      description:
+        row.kind === "active_key_dead_target"
+          ? `Active ${row.scopeKind} RecordKey (${row.naturalKey}) targets missing or deleted ${row.entity} ${row.entityId}.`
+          : `Retired bankEvent RecordKey for live open occurrence ${row.scopeKey} has no active survivor.`,
+    }),
+  );
+}
+
+type DuplicateIssuerOrderIdRow = {
+  vendorId: string;
+  vendorName: string;
+  normalizedOrderId: string;
+  purchaseIds: string[];
+  statedTotalsMinor: (string | number | null)[];
+};
+
+/**
+ * Bounded read-only detector for issuer-scoped order-ID duplicates independent
+ * of date and stated total (catches original + zeroed cancellation, revised
+ * totals, and undated duplicates while honoring explicit `distinct` decisions).
+ */
+export async function findDuplicateIssuerOrderIds(
+  db: Database,
+): Promise<ProblemItem<"duplicateIssuerOrderIds">[]> {
+  const result = await getDb(db).execute<DuplicateIssuerOrderIdRow>(sql`
+    WITH normalized AS (
+      SELECT
+        p.id,
+        p.shortcode,
+        p."vendorId",
+        v.shortcode AS "vendorShortcode",
+        v.name AS "vendorName",
+        p."statedTotalMinor",
+        lower(regexp_replace(COALESCE(p."orderId", ''), '[^a-zA-Z0-9]', '', 'g')) AS norm_oid
+      FROM "Purchase" p
+      JOIN "Vendor" v ON v.id = p."vendorId" AND ${notDeleted("v")}
+      WHERE ${notDeleted("p")}
+        AND p."orderId" IS NOT NULL
+    ),
+    grouped AS (
+      SELECT
+        "vendorId",
+        "vendorShortcode",
+        "vendorName",
+        norm_oid,
+        array_agg(id ORDER BY shortcode) AS purchase_uuids,
+        array_agg(shortcode ORDER BY shortcode) AS "purchaseIds",
+        array_agg("statedTotalMinor" ORDER BY shortcode) AS "statedTotalsMinor"
+      FROM normalized
+      WHERE norm_oid <> ''
+      GROUP BY "vendorId", "vendorShortcode", "vendorName", norm_oid
+      HAVING count(*) > 1
+    )
+    SELECT
+      g."vendorShortcode" AS "vendorId",
+      g."vendorName",
+      g.norm_oid AS "normalizedOrderId",
+      g."purchaseIds",
+      g."statedTotalsMinor"
+    FROM grouped g
+    WHERE NOT (
+      cardinality(g.purchase_uuids) = 2
+      AND EXISTS (
+        SELECT 1 FROM "Decision" d
+        WHERE d.channel = ${decisionChannel.enum.identity}
+          AND d.kind = ${decisionKind.enum.distinct}
+          AND d.subject = 'purchase:' || least(g.purchase_uuids[1]::text, g.purchase_uuids[2]::text)
+          AND d.other = 'purchase:' || greatest(g.purchase_uuids[1]::text, g.purchase_uuids[2]::text)
+      )
+    )
+    ORDER BY g."vendorName", g.norm_oid
+    LIMIT ${ROW_CAP}
+  `);
+
+  return result.rows.map((row) => {
+    const vendorId = parseShortcodeFor("vendor", row.vendorId);
+    const purchaseIds = row.purchaseIds.map((code) =>
+      parseShortcodeFor("purchase", code),
+    );
+    const statedTotalsMinor = row.statedTotalsMinor.map((val) =>
+      val === null ? null : Number(val),
+    );
+    return problemDetectors.duplicateIssuerOrderIds.item.parse({
+      vendorId,
+      vendorName: row.vendorName,
+      normalizedOrderId: row.normalizedOrderId,
+      purchaseIds,
+      statedTotalsMinor,
+      description: `${row.vendorName} order ${row.normalizedOrderId} appears on ${purchaseIds.length} live Purchases: ${purchaseIds.join(", ")}.`,
+    });
+  });
+}
+
+type CancellationConservationRow = {
+  kind:
+    | "unlinked_cancellation_offset"
+    | "cancelled_purchase_nonzero_net"
+    | "cancelled_product_nonzero_quantity";
+  purchaseId: string;
+  productId: string | null;
+  expenseIds: string[];
+  netCents: string | number;
+  netQuantity: string | number;
+};
+
+/**
+ * Bounded read-only detector for cancellation/refund cent and quantity
+ * conservation violations:
+ * (1) unlinked negative cancellation offset (`productId IS NULL`) beside a
+ *     positive product-linked line on the same Purchase (the `PRD-9B5T` bug),
+ * (2) unsettled `lifecycleDisposition = 'cancelled'` Purchase with non-zero
+ *     net vendor cents, and
+ * (3) `lifecycleDisposition = 'cancelled'` Purchase leaving non-zero net
+ *     quantity on a linked Product.
+ */
+export async function findCancellationConservationViolations(
+  db: Database,
+): Promise<ProblemItem<"cancellationConservationViolations">[]> {
+  const kinds =
+    problemDetectors.cancellationConservationViolations.item.shape.kind.enum;
+  const vendorRole = expenseEconomicRoleSchema.enum.vendor;
+  const cancelledDisposition = purchaseLifecycleDisposition.enum.cancelled;
+  const result = await getDb(db).execute<CancellationConservationRow>(sql`
+    (
+      WITH unlinked_offsets AS (
+        SELECT
+          e."purchaseId",
+          array_agg(e.shortcode ORDER BY e.shortcode) AS offset_codes,
+          sum(e."costMinor")::bigint AS offset_cents
+        FROM "Expense" e
+        WHERE ${notDeleted("e")}
+          AND e."purchaseId" IS NOT NULL
+          AND e."productId" IS NULL
+          AND e."costMinor" IS NOT NULL
+          AND e."costMinor" < 0
+          AND lower(e.name) LIKE '%cancel%'
+        GROUP BY e."purchaseId"
+      ),
+      product_legs AS (
+        SELECT
+          e."purchaseId",
+          e."productId",
+          pr.shortcode AS "productShortcode",
+          array_agg(e.shortcode ORDER BY e.shortcode) AS product_expense_codes,
+          sum(coalesce(e."costMinor", 0))::bigint AS product_cents,
+          sum(coalesce(e."productQuantity", 0))::double precision AS product_qty
+        FROM "Expense" e
+        JOIN "Product" pr ON pr.id = e."productId" AND ${notDeleted("pr")}
+        WHERE ${notDeleted("e")}
+          AND e."purchaseId" IS NOT NULL
+          AND e."productId" IS NOT NULL
+        GROUP BY e."purchaseId", e."productId", pr.shortcode
+        HAVING sum(coalesce(e."costMinor", 0)) > 0
+      )
+      SELECT
+        ${kinds.unlinked_cancellation_offset}::text AS kind,
+        p.shortcode AS "purchaseId",
+        pl."productShortcode" AS "productId",
+        pl.product_expense_codes || uo.offset_codes AS "expenseIds",
+        pl.product_cents AS "netCents",
+        pl.product_qty AS "netQuantity"
+      FROM unlinked_offsets uo
+      JOIN product_legs pl ON pl."purchaseId" = uo."purchaseId"
+      JOIN "Purchase" p ON p.id = uo."purchaseId" AND ${notDeleted("p")}
+      ORDER BY abs(pl.product_cents) DESC, p.shortcode
+      LIMIT ${ROW_CAP}
+    )
+    UNION ALL
+    (
+      SELECT
+        ${kinds.cancelled_purchase_nonzero_net}::text AS kind,
+        p.shortcode AS "purchaseId",
+        NULL::text AS "productId",
+        coalesce(array_agg(e.shortcode ORDER BY e.shortcode) FILTER (WHERE e.id IS NOT NULL), ARRAY[]::text[]) AS "expenseIds",
+        coalesce(sum(e."costMinor") FILTER (WHERE e."economicRole" = ${vendorRole}), 0)::bigint AS "netCents",
+        0::double precision AS "netQuantity"
+      FROM "Purchase" p
+      LEFT JOIN "Expense" e ON e."purchaseId" = p.id AND ${notDeleted("e")}
+      WHERE ${notDeleted("p")}
+        AND p."lifecycleDisposition" = ${cancelledDisposition}
+        AND NOT EXISTS (
+          SELECT 1 FROM "FinancialTransactionAllocation" a
+          WHERE a."purchaseId" = p.id AND ${notDeleted("a")}
+        )
+      GROUP BY p.id, p.shortcode
+      HAVING coalesce(sum(e."costMinor") FILTER (WHERE e."economicRole" = ${vendorRole}), 0) <> 0
+      ORDER BY abs(coalesce(sum(e."costMinor") FILTER (WHERE e."economicRole" = ${vendorRole}), 0)) DESC, p.shortcode
+      LIMIT ${ROW_CAP}
+    )
+    UNION ALL
+    (
+      SELECT
+        ${kinds.cancelled_product_nonzero_quantity}::text AS kind,
+        p.shortcode AS "purchaseId",
+        pr.shortcode AS "productId",
+        array_agg(e.shortcode ORDER BY e.shortcode) AS "expenseIds",
+        coalesce(sum(e."costMinor"), 0)::bigint AS "netCents",
+        coalesce(sum(e."productQuantity"), 0)::double precision AS "netQuantity"
+      FROM "Purchase" p
+      JOIN "Expense" e ON e."purchaseId" = p.id AND ${notDeleted("e")}
+      JOIN "Product" pr ON pr.id = e."productId" AND ${notDeleted("pr")}
+      WHERE ${notDeleted("p")}
+        AND p."lifecycleDisposition" = ${cancelledDisposition}
+      GROUP BY p.id, p.shortcode, pr.id, pr.shortcode
+      HAVING abs(coalesce(sum(e."productQuantity"), 0)) > 1e-9
+      ORDER BY abs(coalesce(sum(e."productQuantity"), 0)) DESC, p.shortcode
+      LIMIT ${ROW_CAP}
+    )
+  `);
+
+  return result.rows.slice(0, ROW_CAP).map((row) => {
+    const purchaseId = parseShortcodeFor("purchase", row.purchaseId);
+    const productId = row.productId
+      ? parseShortcodeFor("product", row.productId)
+      : null;
+    const expenseIds = row.expenseIds.map((code) =>
+      parseShortcodeFor("expense", code),
+    );
+    const netCents = Number(row.netCents);
+    const netQuantity = Number(row.netQuantity);
+    const description =
+      row.kind === "unlinked_cancellation_offset"
+        ? `Purchase ${purchaseId} has an unlinked negative cancellation offset leaving ${netCents}¢ on ${productId ?? "a product"} (${expenseIds.join(", ")}).`
+        : row.kind === "cancelled_purchase_nonzero_net"
+          ? `Cancelled Purchase ${purchaseId} has non-zero net vendor spend (${netCents}¢) with no settlement.`
+          : `Cancelled Purchase ${purchaseId} leaves non-zero net quantity (${netQuantity}) on ${productId ?? "a product"}.`;
+    return problemDetectors.cancellationConservationViolations.item.parse({
+      kind: row.kind,
+      purchaseId,
+      productId,
+      expenseIds,
+      netCents,
+      netQuantity,
+      description,
+    });
+  });
+}
+
+type BlankLabelExpenseRow = {
+  shortcode: string;
+  name: string;
+  costMinor: string | number | null;
+};
+
+type UncategorizedExpenseRow = {
+  shortcode: string;
+  name: string;
+  unknownCategoryCents: string | number;
+};
+
+/**
+ * Bounded read-only detector for whitespace-only Expense labels and
+ * uncategorized actual Expense cents (using canonical category inheritance on
+ * a bounded high-value candidate slice).
+ */
+export async function findExpenseLabelAndCategoryAnomalies(
+  db: Database,
+): Promise<ProblemItem<"expenseLabelAndCategoryAnomalies">[]> {
+  const client = getDb(db);
+  const [blankRows, uncategorizedCandidates] = await Promise.all([
+    client.execute<BlankLabelExpenseRow>(sql`
+      SELECT e.shortcode, e.name, e."costMinor"
+      FROM "Expense" e
+      WHERE ${notDeleted("e")}
+        AND btrim(e.name) = ''
+      ORDER BY e."createdAt" DESC, e.shortcode
+      LIMIT ${ROW_CAP}
+    `),
+    client
+      .select({ id: expense.id })
+      .from(expense)
+      .where(
+        and(
+          notDeleted(expense),
+          sql`${expense.future} = false`,
+          sql`${expense.cost} IS NOT NULL AND ${expense.cost} <> 0`,
+          sql`${expense.lineKind} <> ${expenseLineKindSchema.enum.unclassified}`,
+          sql`${expense.spendingCategoryId} IS NULL`,
+        ),
+      )
+      .orderBy(sql`abs(${expense.cost}) DESC, ${expense.shortcode}`)
+      .limit(ROW_CAP * 4),
+  ]);
+
+  const items: ProblemItem<"expenseLabelAndCategoryAnomalies">[] =
+    blankRows.rows.map((row) => {
+      const expenseId = parseShortcodeFor("expense", row.shortcode);
+      return problemDetectors.expenseLabelAndCategoryAnomalies.item.parse({
+        kind: "blank_label",
+        expenseId,
+        name: row.name,
+        unknownCategoryCents: 0,
+        description: `Expense ${expenseId} has a blank or whitespace-only label.`,
+      });
+    });
+
+  const remaining = ROW_CAP - items.length;
+  if (remaining > 0 && uncategorizedCandidates.length > 0) {
+    const candidateIds = uncategorizedCandidates.map((row) => row.id);
+    const missingCategoryRows = await client.execute<UncategorizedExpenseRow>(
+      sql`
+        SELECT
+          e.shortcode,
+          e.name,
+          coalesce(sum(c."costCents") FILTER (WHERE c."spendingCategoryId" IS NULL OR c.incomplete), 0)::bigint AS "unknownCategoryCents"
+        FROM "Expense" e
+        JOIN (${expenseDerivedReadSql("categories", {
+          expenseIds: uuidArrayParam(candidateIds),
+        })}) c ON c."expenseId" = e.id
+        WHERE ${notDeleted("e")}
+          AND e.id = ANY(${uuidArrayParam(candidateIds)})
+        GROUP BY e.id, e.shortcode, e.name
+        HAVING bool_or(c."spendingCategoryId" IS NULL OR c.incomplete)
+          AND coalesce(sum(c."costCents") FILTER (WHERE c."spendingCategoryId" IS NULL OR c.incomplete), 0) <> 0
+        ORDER BY abs(coalesce(sum(c."costCents") FILTER (WHERE c."spendingCategoryId" IS NULL OR c.incomplete), 0)) DESC, e.shortcode
+        LIMIT ${remaining}
+      `,
+    );
+    for (const row of missingCategoryRows.rows) {
+      const expenseId = parseShortcodeFor("expense", row.shortcode);
+      const unknownCategoryCents = Number(row.unknownCategoryCents);
+      items.push(
+        problemDetectors.expenseLabelAndCategoryAnomalies.item.parse({
+          kind: "unknown_category_cents",
+          expenseId,
+          name: row.name,
+          unknownCategoryCents,
+          description: `Expense ${expenseId} (${row.name}) has ${unknownCategoryCents}¢ without an effective spending category.`,
+        }),
+      );
+    }
+  }
+
+  return items;
+}
+
+export type CookbookSourceCoverageSummary = {
+  totalSourceRecipes: number;
+  missingSourceIdCount: number;
+  duplicateSourceIds: string[];
+  orphanedSourceIds: string[];
+  uncoveredSourceCount: number;
+};
+
+/**
+ * Pure cookbook source-recipe ID coverage evaluator shared by the integrity
+ * detector and unit tests. Distinguishes persisted source IDs (rename-safe)
+ * from legacy null-ID rows (matched by normalized title).
+ */
+export function evaluateCookbookSourceCoverage(
+  sourceEntries: readonly { id: string; name: string }[],
+  liveRecipes: readonly {
+    name: string;
+    cookbookSourceRecipeId: string | null;
+  }[],
+): CookbookSourceCoverageSummary {
+  const sourceIds = new Set(sourceEntries.map((entry) => entry.id));
+  const countsBySourceId = new Map<string, number>();
+  const legacyTitles = new Set<string>();
+  let missingSourceIdCount = 0;
+
+  for (const row of liveRecipes) {
+    if (row.cookbookSourceRecipeId === null) {
+      missingSourceIdCount += 1;
+      legacyTitles.add(row.name.trim().toLowerCase());
+    } else {
+      countsBySourceId.set(
+        row.cookbookSourceRecipeId,
+        (countsBySourceId.get(row.cookbookSourceRecipeId) ?? 0) + 1,
+      );
+    }
+  }
+
+  const duplicateSourceIds = [...countsBySourceId.entries()]
+    .filter(([, count]) => count > 1)
+    .map(([id]) => id)
+    .sort();
+  const orphanedSourceIds = [...countsBySourceId.keys()]
+    .filter((id) => !sourceIds.has(id))
+    .sort();
+  const uncoveredSourceCount = sourceEntries.filter(
+    (entry) =>
+      !countsBySourceId.has(entry.id) &&
+      !legacyTitles.has(entry.name.trim().toLowerCase()),
+  ).length;
+
+  return {
+    totalSourceRecipes: sourceEntries.length,
+    missingSourceIdCount,
+    duplicateSourceIds,
+    orphanedSourceIds,
+    uncoveredSourceCount,
+  };
+}
+
+/**
+ * Bounded read-only detector for cookbook source-recipe ID coverage gaps
+ * (missing persisted source IDs, duplicate source IDs, orphaned source IDs,
+ * or uncovered extraction entries masked by duplicates).
+ */
+export async function findCookbookSourceCoverageGaps(
+  db: Database,
+): Promise<ProblemItem<"cookbookSourceCoverageGaps">[]> {
+  const client = getDb(db);
+  const cookbooks = await client
+    .select({
+      id: cookbook.id,
+      shortcode: cookbook.shortcode,
+      name: cookbook.name,
+      rawJson: cookbook.rawJson,
+    })
+    .from(cookbook)
+    .where(
+      and(
+        notDeleted(cookbook),
+        sql`jsonb_typeof(${cookbook.rawJson}) = 'object'`,
+      ),
+    )
+    .orderBy(cookbook.name)
+    .limit(ROW_CAP);
+
+  if (cookbooks.length === 0) return [];
+
+  const liveRecipes = await client
+    .select({
+      cookbookId: recipe.cookbookId,
+      name: recipe.name,
+      cookbookSourceRecipeId: recipe.cookbookSourceRecipeId,
+    })
+    .from(recipe)
+    .where(
+      and(
+        notDeleted(recipe),
+        inArray(
+          recipe.cookbookId,
+          cookbooks.map((cb) => cb.id),
+        ),
+      ),
+    );
+
+  const recipesByCookbook = new Map<
+    string,
+    { name: string; cookbookSourceRecipeId: string | null }[]
+  >();
+  for (const row of liveRecipes) {
+    if (!row.cookbookId) continue;
+    const list = recipesByCookbook.get(row.cookbookId) ?? [];
+    list.push({
+      name: row.name,
+      cookbookSourceRecipeId: row.cookbookSourceRecipeId,
+    });
+    recipesByCookbook.set(row.cookbookId, list);
+  }
+
+  const findings: ProblemItem<"cookbookSourceCoverageGaps">[] = [];
+  for (const cb of cookbooks) {
+    const parsed = cookbookExtractionSchema.safeParse(cb.rawJson);
+    if (!parsed.success) continue;
+    const sourceEntries = flattenCookbookRecipes(parsed.data).map((entry) => ({
+      id: entry.recipe.id,
+      name: entry.recipe.name,
+    }));
+    const summary = evaluateCookbookSourceCoverage(
+      sourceEntries,
+      recipesByCookbook.get(cb.id) ?? [],
+    );
+    if (
+      summary.missingSourceIdCount === 0 &&
+      summary.duplicateSourceIds.length === 0 &&
+      summary.orphanedSourceIds.length === 0 &&
+      summary.uncoveredSourceCount === 0
+    )
+      continue;
+
+    const parts: string[] = [];
+    if (summary.missingSourceIdCount > 0)
+      parts.push(`${summary.missingSourceIdCount} without persisted source ID`);
+    if (summary.duplicateSourceIds.length > 0)
+      parts.push(`${summary.duplicateSourceIds.length} duplicate source ID(s)`);
+    if (summary.orphanedSourceIds.length > 0)
+      parts.push(`${summary.orphanedSourceIds.length} orphaned source ID(s)`);
+    if (summary.uncoveredSourceCount > 0)
+      parts.push(`${summary.uncoveredSourceCount} uncovered source recipe(s)`);
+
+    const cookbookId = parseShortcodeFor("cookbook", cb.shortcode);
+    findings.push(
+      problemDetectors.cookbookSourceCoverageGaps.item.parse({
+        cookbookId,
+        cookbookName: cb.name,
+        ...summary,
+        description: `Cookbook ${cookbookId} (${cb.name}): ${parts.join(", ")}.`,
+      }),
+    );
+  }
+  return findings;
 }

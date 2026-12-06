@@ -52,14 +52,36 @@ type AllocationBasis =
   /** No signal at all — the residual seed. */
   | "unknown";
 
+export const DELETED_PARTY_ALLOCATION_PREFIX = "~deleted-party:";
+
+/** Classify an explicit attribution row's allocation key without conflating
+ * a soft-deleted `LedgerParty` reference with an intentional `null` split. */
+export function explicitAttributionAllocationKey(
+  ledgerPartyId: string | null,
+  party: { shortcode: string; deletedAt: Date | null } | null,
+): { allocationKey: string; partyDeleted: boolean } {
+  if (ledgerPartyId === null) {
+    return { allocationKey: "~unattributed", partyDeleted: false };
+  }
+  if (party && party.deletedAt === null) {
+    return { allocationKey: party.shortcode, partyDeleted: false };
+  }
+  return {
+    allocationKey: `${DELETED_PARTY_ALLOCATION_PREFIX}${party?.shortcode ?? ledgerPartyId}`,
+    partyDeleted: true,
+  };
+}
+
 export type ExpenseAllocationRow = {
   expenseId: ExpenseId;
   expenseShortcode: string;
   projectId: ProjectId | null;
   role: "beneficiary" | "funder";
   ledgerPartyId: LedgerPartyId | null;
-  /** Public and stable, including `~unattributed` for a null party. */
+  /** Public and stable, including `~unattributed` for intentional null and `~deleted-party:<id>` for deleted party references. */
   allocationKey: string;
+  /** True when an explicit non-null `ledgerPartyId` points at a soft-deleted party. */
+  partyDeleted: boolean;
   basis: AllocationBasis;
   cents: bigint;
 };
@@ -143,7 +165,12 @@ const expenseAllocationSeedsSql = (
         e.cost_cents,
         r.role,
         a."ledgerPartyId",
-        coalesce(p.shortcode, '~unattributed') AS "allocationKey",
+        CASE
+          WHEN a."ledgerPartyId" IS NULL THEN '~unattributed'
+          WHEN p.id IS NOT NULL AND ${notDeleted(nullableParty)} THEN p.shortcode
+          ELSE ${DELETED_PARTY_ALLOCATION_PREFIX} || coalesce(p.shortcode, a."ledgerPartyId"::text)
+        END AS "allocationKey",
+        (a."ledgerPartyId" IS NOT NULL AND (p.id IS NULL OR p."deletedAt" IS NOT NULL)) AS "partyDeleted",
         a.weight::bigint AS weight,
         ${expenseBeneficiaryEvidence.shape.basis.enum.recorded}::text AS basis
       FROM scoped_expense e
@@ -152,8 +179,9 @@ const expenseAllocationSeedsSql = (
         ON a."expenseId" = e."expenseId"
        AND a.role = r.role
        AND ${notDeleted("a")}
+      -- includes-deleted: keep soft-deleted party identity distinct from intentional null.
       LEFT JOIN ${ledgerParty} p
-        ON p.id = a."ledgerPartyId" AND ${notDeleted(nullableParty)}
+        ON p.id = a."ledgerPartyId"
 
     /* Outgoing and incoming cents per PAYING PARTY for each expense's linked
        Purchase. Grouping by the owning party rather than the account is what
@@ -226,6 +254,7 @@ const expenseAllocationSeedsSql = (
         ${contributionRole.enum.funder}::text AS role,
         n.owner_party_id AS "ledgerPartyId",
         coalesce(p.shortcode, '~unowned-account') AS "allocationKey",
+        false AS "partyDeleted",
         n.weight_cents AS weight,
         CASE WHEN n.owner_party_id IS NOT NULL
           THEN ${expenseBeneficiaryEvidence.shape.basis.enum.derived_from_payment} ELSE 'unowned_account' END AS basis
@@ -254,6 +283,7 @@ const expenseAllocationSeedsSql = (
       SELECT e."expenseId", e."expenseShortcode", e."projectId", e.cost_cents,
         ${contributionRole.enum.beneficiary}::text AS role, n.owner_party_id AS "ledgerPartyId",
         coalesce(n.party_shortcode, '~unattributed') AS "allocationKey",
+        false AS "partyDeleted",
         n.weight_cents AS weight,
         CASE WHEN n.live_owner_id IS NOT NULL THEN ${expenseBeneficiaryEvidence.shape.basis.enum.derived_from_payment} ELSE ${expenseBeneficiaryEvidence.shape.basis.enum.unknown} END AS basis
       FROM scoped_expense e
@@ -268,7 +298,7 @@ const expenseAllocationSeedsSql = (
     ), beneficiary_purchaser AS (
       SELECT e."expenseId", e."expenseShortcode", e."projectId", e.cost_cents,
         ${contributionRole.enum.beneficiary}::text AS role, purchaser_party.id AS "ledgerPartyId",
-        purchaser_party.shortcode AS "allocationKey", 1::bigint AS weight,
+        purchaser_party.shortcode AS "allocationKey", false AS "partyDeleted", 1::bigint AS weight,
         ${expenseBeneficiaryEvidence.shape.basis.enum.derived_from_purchaser}::text AS basis
       FROM scoped_expense e
       JOIN ${purchase} ON ${purchase.id} = e."purchaseId" AND ${notDeleted(purchase)}
@@ -300,6 +330,7 @@ const expenseAllocationSeedsSql = (
         ${contributionRole.enum.beneficiary}::text AS role,
         h.id AS "ledgerPartyId",
         h.shortcode AS "allocationKey",
+        false AS "partyDeleted",
         1::bigint AS weight,
         ${expenseBeneficiaryEvidence.shape.basis.enum.assumed_household}::text AS basis
       FROM scoped_expense e
@@ -327,6 +358,7 @@ const expenseAllocationSeedsSql = (
         r.role,
         NULL::uuid AS "ledgerPartyId",
         '~unattributed'::text AS "allocationKey",
+        false AS "partyDeleted",
         1::bigint AS weight,
         /* A future expense's funder is not missing, it is not due yet — the
            money has not moved. Distinguishing it here rather than gating arm B
@@ -408,6 +440,7 @@ export async function loadExpenseAllocations(
       role,
       "ledgerPartyId",
       "allocationKey",
+      "partyDeleted",
       basis,
       (
         CASE WHEN cost_cents < 0 THEN -1 ELSE 1 END

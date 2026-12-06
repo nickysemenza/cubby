@@ -18,7 +18,7 @@ const coverRole = sqlEnumConstant(
   imageAssociationRole.enum.cover,
 );
 
-const COOKBOOK_QUALITY_RULES_VERSION = 1;
+const COOKBOOK_QUALITY_RULES_VERSION = 2;
 
 type CookbookQualityRecord = Awaited<
   ReturnType<typeof loadCookbookQualityRecords>
@@ -52,7 +52,10 @@ async function loadCookbookQualityRecords(
       shortcode: cookbook.shortcode,
       sourceRecipeCount: cookbookSourceRecipeCountSql(cookbook.rawJson),
       liveRecipeCount: sql<number>`(
-        SELECT count(*)::int FROM "Recipe" dq_cookbook_recipe
+        SELECT count(DISTINCT coalesce(
+          dq_cookbook_recipe."cookbookSourceRecipeId",
+          'legacy:' || lower(trim(dq_cookbook_recipe.name))
+        ))::int FROM "Recipe" dq_cookbook_recipe
         WHERE dq_cookbook_recipe."cookbookId" = ${cookbookColumn("id")}
           AND ${notDeleted("dq_cookbook_recipe")}
       )`,

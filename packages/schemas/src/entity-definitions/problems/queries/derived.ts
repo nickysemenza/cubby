@@ -261,6 +261,155 @@ export const derivedProblemQueries = [
     },
   }),
   defineProblem({
+    key: "duplicateSettledMoney",
+    problemClass: PROBLEM_CLASS.duplicateSettledMoney,
+    executionLane: "fast",
+    continuation: {
+      kind: "none",
+      reason:
+        "Each result is an over-allocated or double-booked bank settlement.",
+    },
+    freshness: { kind: "live" },
+    title: "Duplicate settled money",
+    description:
+      "Bank transactions whose allocations exceed their amount or provider identities booked onto multiple live transactions.",
+    emptyMessage: "No duplicate or over-allocated bank settlements found.",
+    source: {
+      kind: "derived",
+      diagnostic: "duplicate-settled-money",
+      grain: "group",
+      operations: [
+        { label: "Sum live allocations per bank transaction" },
+        { label: "Group live bookings by provider identity" },
+      ],
+    },
+  }),
+  defineProblem({
+    key: "recordKeyLivenessViolations",
+    problemClass: PROBLEM_CLASS.recordKeyLivenessViolations,
+    executionLane: "fast",
+    continuation: {
+      kind: "none",
+      reason: "Each result is a RecordKey ownership liveness violation.",
+    },
+    freshness: { kind: "live" },
+    title: "RecordKey liveness violations",
+    description:
+      "Active RecordKey owners pointing to missing or deleted targets, or retired bank keys still referenced without an active survivor.",
+    emptyMessage:
+      "All audited RecordKey ownership links are live and consistent.",
+    source: {
+      kind: "derived",
+      diagnostic: "record-key-liveness-violations",
+      grain: "edge",
+      operations: [
+        { label: "Check active RecordKeys against live entity rows" },
+        { label: "Check retired bank keys against live open occurrences" },
+      ],
+    },
+  }),
+  defineProblem({
+    key: "duplicateIssuerOrderIds",
+    problemClass: PROBLEM_CLASS.duplicateIssuerOrderIds,
+    executionLane: "fast",
+    continuation: {
+      kind: "none",
+      reason:
+        "Each result is a group of Purchases sharing one issuer order ID.",
+    },
+    freshness: { kind: "live" },
+    title: "Duplicate issuer order IDs",
+    description:
+      "Live Purchases under the same Vendor sharing a normalized order ID regardless of date or stated total.",
+    emptyMessage: "No duplicate issuer-scoped order IDs found.",
+    source: {
+      kind: "derived",
+      diagnostic: "duplicate-issuer-order-ids",
+      grain: "group",
+      operations: [
+        { label: "Normalize non-empty Purchase order IDs per Vendor" },
+        { label: "Exclude pairs with explicit distinct decisions" },
+      ],
+    },
+  }),
+  defineProblem({
+    key: "cancellationConservationViolations",
+    problemClass: PROBLEM_CLASS.cancellationConservationViolations,
+    executionLane: "fast",
+    continuation: {
+      kind: "none",
+      reason:
+        "Each result is a cancellation cent or quantity conservation mismatch.",
+    },
+    freshness: { kind: "live" },
+    title: "Cancellation conservation violations",
+    description:
+      "Unlinked negative cancellation offsets leaving positive product spend, or cancelled Purchases with non-zero net cents or product quantity.",
+    emptyMessage: "Cancelled orders conserve net cents and product quantities.",
+    source: {
+      kind: "derived",
+      diagnostic: "cancellation-conservation-violations",
+      grain: "group",
+      operations: [
+        { label: "Find unlinked cancellation offsets beside product lines" },
+        {
+          label: "Check cancelled Purchases for non-zero net cents or quantity",
+        },
+      ],
+    },
+  }),
+  defineProblem({
+    key: "expenseLabelAndCategoryAnomalies",
+    problemClass: PROBLEM_CLASS.expenseLabelAndCategoryAnomalies,
+    executionLane: "fast",
+    continuation: {
+      kind: "none",
+      reason:
+        "Each result is a blank expense label or uncategorized cent exposure.",
+    },
+    freshness: { kind: "live" },
+    title: "Expense label and category anomalies",
+    description:
+      "Live Expenses with whitespace-only labels or uncategorized actual spend cents.",
+    emptyMessage:
+      "All audited Expenses have non-blank labels and known categories.",
+    source: {
+      kind: "derived",
+      diagnostic: "expense-label-and-category-anomalies",
+      grain: "row",
+      operations: [
+        { label: "Find whitespace-only Expense names" },
+        { label: "Measure uncategorized actual Expense cents" },
+      ],
+    },
+  }),
+  defineProblem({
+    key: "cookbookSourceCoverageGaps",
+    problemClass: PROBLEM_CLASS.cookbookSourceCoverageGaps,
+    executionLane: "fast",
+    continuation: {
+      kind: "none",
+      reason:
+        "Each result summarizes one Cookbook's source-recipe ID coverage.",
+    },
+    freshness: { kind: "live" },
+    title: "Cookbook source-recipe ID coverage",
+    description:
+      "Cookbooks whose linked recipes are missing persisted source recipe IDs, repeat a source ID, point at an orphaned ID, or leave extraction entries uncovered.",
+    emptyMessage: "All modern Cookbooks have clean source-recipe ID coverage.",
+    source: {
+      kind: "derived",
+      diagnostic: "cookbook-source-coverage-gaps",
+      grain: "group",
+      operations: [
+        {
+          label: "Compare persisted Recipe source IDs to stored cookbook tree",
+        },
+        { label: "Report missing, duplicate, orphaned, or uncovered IDs" },
+      ],
+    },
+  }),
+  defineProblem({
     key: "productsWithBetterUpcData",
     problemClass: PROBLEM_CLASS.productsWithBetterUpcData,
     executionLane: "upc",

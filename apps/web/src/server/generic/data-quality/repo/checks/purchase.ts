@@ -38,7 +38,7 @@ import { qualityCheck } from "~/server/generic/data-quality/repo/builders";
 import { defineStoredEntityChecks } from "~/server/generic/data-quality/repo/stored-registry";
 
 /** Bump when the rules or their declared scoring metadata change. */
-const PURCHASE_QUALITY_RULES_VERSION = 5;
+const PURCHASE_QUALITY_RULES_VERSION = 6;
 type PurchaseQualityRecord = Awaited<
   ReturnType<typeof loadPurchaseQualityRecords>
 >[number];
@@ -110,7 +110,10 @@ export const purchaseChecks = defineStoredEntityChecks({
       );
     }),
     settlement_reference: withOrderDetails(
-      observed((r) => r.hasSettlementReference),
+      when(
+        (r) => r.lifecycleDisposition !== "cancelled",
+        observed((r) => r.hasSettlementReference),
+      ),
     ),
     settlement_mismatch: observed(
       (r) =>
@@ -280,6 +283,7 @@ async function loadPurchaseQualityRecords(
       >`${purchase.statedTotal}::numeric / 100`.mapWith(Number),
       spendingCategoryId: purchase.spendingCategoryId,
       spendingCategoryOrigin: purchase.spendingCategoryOrigin,
+      lifecycleDisposition: purchase.lifecycleDisposition,
       orderEvidence: vendor.orderEvidence,
       expectsOrderId: sql<boolean>`coalesce(quality_accepted_orders."expectsOrderId", false)`,
       expectation: sql<string>`${purchaseItemizationExpectationSql("Purchase")}`,

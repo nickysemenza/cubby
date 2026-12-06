@@ -57,6 +57,12 @@ export type DiagnosticKey =
   | "product-identifiers-outside-issuer"
   | "invalid-financial-json"
   | "incomplete-transaction-imports"
+  | "duplicate-settled-money"
+  | "record-key-liveness-violations"
+  | "duplicate-issuer-order-ids"
+  | "cancellation-conservation-violations"
+  | "expense-label-and-category-anomalies"
+  | "cookbook-source-coverage-gaps"
   | "title-derivable-unit-size"
   | "project-date-window-drift";
 

@@ -28,6 +28,7 @@ import {
   ilike,
   inArray,
   isNotNull,
+  isNull,
   ne,
   or,
   type SQL,
@@ -207,10 +208,15 @@ export const getSubRecipeClosure = async (
   );
 };
 
-export const getCookbookRecipeTitles = async (
+export type CookbookRecipeCoverageRef = {
+  name: string;
+  cookbookSourceRecipeId: string | null;
+};
+
+export const getCookbookRecipeCoverageRefs = async (
   db: Database,
   cookbookId: CookbookId,
-): Promise<string[]> => {
+): Promise<CookbookRecipeCoverageRef[]> => {
   const rows = await getDb(db).query.recipe.findMany({
     where: {
       RAW: (table: PgTable) =>
@@ -219,9 +225,12 @@ export const getCookbookRecipeTitles = async (
           and(eq(recipe.cookbookId, cookbookId), notDeleted(recipe)),
         ),
     },
-    columns: { name: true },
+    columns: { name: true, cookbookSourceRecipeId: true },
   });
-  return rows.map((r) => r.name);
+  return rows.map((r) => ({
+    name: r.name,
+    cookbookSourceRecipeId: r.cookbookSourceRecipeId,
+  }));
 };
 
 export const getCookbookRecipesForDiff = async (
@@ -686,7 +695,12 @@ export const readRecipeById = recipeReader.getByIDOrNull;
 /** One live Recipe by public code, or null. */
 export const readRecipe = recipeReader.getByShortcode;
 
-export type CookbookRef = { id: CookbookId; name: string };
+export type CookbookRef = {
+  id: CookbookId;
+  name: string;
+  sourceRecipeId?: string | null;
+  extractionRevision?: string | null;
+};
 
 /** Graph, images, callback, and audit all run in one transaction. */
 const createRecipeReturningId = async (
@@ -1039,14 +1053,24 @@ export const upsertCookbookRecipe = (
     db,
     actor,
     and(
-      eq(recipe.name, input.name),
       eq(recipe.cookbookId, cookbookRef.id),
       notDeleted(recipe),
+      cookbookRef.sourceRecipeId
+        ? or(
+            eq(recipe.cookbookSourceRecipeId, cookbookRef.sourceRecipeId),
+            and(
+              isNull(recipe.cookbookSourceRecipeId),
+              eq(recipe.name, input.name),
+            ),
+          )
+        : eq(recipe.name, input.name),
     ),
     {
       sourceType: "Book",
       sourceData: cookbookRef.name,
       cookbookId: cookbookRef.id,
+      cookbookSourceRecipeId: cookbookRef.sourceRecipeId ?? null,
+      cookbookExtractionRevision: cookbookRef.extractionRevision ?? null,
     },
     "Recipe_cookbookId_name_key",
   );

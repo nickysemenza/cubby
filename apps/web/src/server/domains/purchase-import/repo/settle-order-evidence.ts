@@ -1,6 +1,7 @@
-import { inArray, eq, and, isNull, sql } from "drizzle-orm";
+import { inArray, eq, and, sql } from "drizzle-orm";
 
 import type { Database } from "~/server/db";
+import { activeRecordKeySql } from "~/server/db/helpers/record-key";
 import { evidenceBinding, factKey, recordKey } from "~/server/db/kernel-schema";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { sourceOrderObservation } from "~/server/db/schema";
@@ -80,8 +81,7 @@ export async function settleOrderEvidence(
       and(
         eq(recordKey.scopeKind, "purchaseEvent"),
         eq(recordKey.entity, "purchase"),
-        isNull(recordKey.mergedAt),
-        isNull(recordKey.rejectedAt),
+        activeRecordKeySql(),
         inArray(recordKey.scopeKey, [
           ...new Set(pendingFolds.map((fold) => fold.orderKey)),
         ]),

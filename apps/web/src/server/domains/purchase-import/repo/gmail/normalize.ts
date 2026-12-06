@@ -103,10 +103,12 @@ const walkParts = (
 };
 
 /**
- * Whether `walkParts` left inline text out of the body: it keeps only the
- * first `text/plain` and first `text/html` body, so a forwarded or mixed
- * multipart message's further text parts (and inline `text/*` of other types)
- * never reach a reader of the normalized mail.
+ * Whether `walkParts` left inline body content out of the normalized mail: it
+ * keeps only the first `text/plain` and first `text/html` body and treats
+ * filenames, attachment IDs, and CID images as attachments. Any further
+ * `text/plain` / `text/html` part or non-attachment inline body part (such as
+ * `text/calendar`, `message/rfc822`, or inline `application/*`) never reaches
+ * a reader of the normalized mail.
  */
 export const droppedBodyParts = (payload: GmailMessagePart): boolean => {
   const seen = new Set<string>();
@@ -114,12 +116,15 @@ export const droppedBodyParts = (payload: GmailMessagePart): boolean => {
   const visit = (part: GmailMessagePart) => {
     for (const child of part.parts ?? []) visit(child);
     const mimeType = (part.mimeType ?? "").toLowerCase();
-    if (
+    const contentId = headerRecord(part.headers)["content-id"]?.match(
+      /^<([^<>\s]+)>$/u,
+    )?.[1];
+    const isAttachment = Boolean(
       part.filename ||
       part.body?.attachmentId ||
-      !part.body?.data ||
-      !mimeType.startsWith("text/")
-    )
+      (contentId && mimeType.startsWith("image/") && part.body?.data),
+    );
+    if (isAttachment || !part.body?.data || mimeType.startsWith("multipart/"))
       return;
     if (
       seen.has(mimeType) ||

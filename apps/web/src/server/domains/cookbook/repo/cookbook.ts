@@ -41,7 +41,7 @@ import {
   upsertCookbookInput,
 } from "@cubby/schemas/import-recipe";
 import { type CookbookUpdateInput } from "@cubby/schemas/recipe";
-import { and, eq, inArray, isNull, ne, sql } from "drizzle-orm";
+import { and, eq, inArray, isNull, ne, or, sql } from "drizzle-orm";
 import type { PgTable } from "drizzle-orm/pg-core";
 import type { z } from "zod";
 
@@ -66,8 +66,8 @@ import { cookbookSourceRecipeCountSql } from "~/server/domains/cookbook/repo/coo
 import { cookbookSearch } from "~/server/domains/cookbook/repo/search-read-cookbook";
 import {
   deleteRecipesByCookbookTx,
+  getCookbookRecipeCoverageRefs,
   getCookbookRecipeIdsByTitle,
-  getCookbookRecipeTitles,
 } from "~/server/domains/recipe/repo/crud";
 import {
   type CookbookImportContext,
@@ -572,7 +572,13 @@ export const getCookbookRecipePhotoSource = async (
           and(
             eq(recipe.id, recipeId),
             eq(recipe.cookbookId, cookbookId),
-            eq(recipe.name, source.recipe.name),
+            or(
+              eq(recipe.cookbookSourceRecipeId, sourceRecipeId),
+              and(
+                isNull(recipe.cookbookSourceRecipeId),
+                eq(recipe.name, source.recipe.name),
+              ),
+            ),
             notDeleted(recipe),
           ),
         ),
@@ -689,14 +695,23 @@ export const prepareCookbookReprocessing = async (
     throw createAppError("COOKBOOK_NOT_FOUND", `Cookbook ${id} not found`);
   }
 
-  const existing = new Set(
-    (await getCookbookRecipeTitles(db, id)).map((t) => t.trim().toLowerCase()),
+  const existingRefs = await getCookbookRecipeCoverageRefs(db, id);
+  const importedSourceIds = new Set(
+    existingRefs.flatMap((row) =>
+      row.cookbookSourceRecipeId ? [row.cookbookSourceRecipeId] : [],
+    ),
+  );
+  const legacyImportedTitles = new Set(
+    existingRefs
+      .filter((row) => row.cookbookSourceRecipeId === null)
+      .map((row) => row.name.trim().toLowerCase()),
   );
   const cookbook = { id, name: cb.name };
   const extraction = parseStoredExtraction(id, cb.rawJson);
   const all = flattenCookbookRecipes(extraction);
   const matched = (entry: (typeof all)[number]) =>
-    existing.has(entry.recipe.name.trim().toLowerCase());
+    importedSourceIds.has(entry.recipe.id) ||
+    legacyImportedTitles.has(entry.recipe.name.trim().toLowerCase());
 
   // Already-imported recipes get re-derived; the rest are reported as extras.
   const toReprocess = all.filter(matched);
@@ -748,14 +763,22 @@ export const getCookbookSourceCoverage = async (
   id: CookbookId,
 ) => {
   const source = await getCookbookSource(db, id);
-  const imported = new Set(
-    (await getCookbookRecipeTitles(db, id)).map((title) =>
-      title.trim().toLowerCase(),
+  const existingRefs = await getCookbookRecipeCoverageRefs(db, id);
+  const importedSourceIds = new Set(
+    existingRefs.flatMap((row) =>
+      row.cookbookSourceRecipeId ? [row.cookbookSourceRecipeId] : [],
     ),
+  );
+  const legacyImportedTitles = new Set(
+    existingRefs
+      .filter((row) => row.cookbookSourceRecipeId === null)
+      .map((row) => row.name.trim().toLowerCase()),
   );
   const all = flattenCookbookRecipes(source.cookbook);
   const missing = all.filter(
-    (entry) => !imported.has(entry.recipe.name.trim().toLowerCase()),
+    (entry) =>
+      !importedSourceIds.has(entry.recipe.id) &&
+      !legacyImportedTitles.has(entry.recipe.name.trim().toLowerCase()),
   );
   return { total: all.length, missing };
 };
