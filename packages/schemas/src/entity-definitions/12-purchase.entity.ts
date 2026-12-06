@@ -74,6 +74,30 @@ export const { definition, readSchemas } = defineEntityModel({
       },
     }),
     fkEdge({
+      column: "InventoryEntry.sourcePurchaseId",
+      from: "inventory",
+      to: "purchase",
+      toEnd: {
+        role: "reference",
+        label: "inventory copies",
+        description:
+          "Physical inventory copies durably linked to this acquisition Purchase.",
+      },
+      order: 11,
+      onDelete: {
+        code: "detach-inventory-acquisition-purchase",
+        effect: "detach",
+        description:
+          "Deleting a Purchase clears InventoryEntry.sourcePurchaseId without removing stocked physical copies.",
+      },
+      onMerge: {
+        code: "repoint-inventory-acquisition-purchase",
+        effect: "repoint",
+        description:
+          "Merging a Purchase repoints linked inventory acquisition references onto the surviving Purchase.",
+      },
+    }),
+    fkEdge({
       column: "Expense.purchaseId",
       from: "expense",
       to: "purchase",

@@ -147,6 +147,24 @@ export const { definition, readSchemas } = defineEntityModel({
           "Soft-deleting an Expense preserves historical parcel item references.",
       },
     }),
+    fkEdge({
+      column: "InventoryEntry.sourceExpenseId",
+      from: "inventory",
+      to: "expense",
+      toEnd: {
+        role: "reference",
+        label: "inventory copies",
+        description:
+          "Physical inventory copies durably linked to this acquisition Expense line.",
+      },
+      order: 4,
+      onDelete: {
+        code: "detach-inventory-acquisition-expense",
+        effect: "detach",
+        description:
+          "Deleting an Expense clears InventoryEntry.sourceExpenseId without removing stocked physical copies.",
+      },
+    }),
   ],
 
   names: { singular: "Expense", plural: "Expenses" },

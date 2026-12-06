@@ -69,6 +69,7 @@ import { loadFieldResolutionEvidence } from "~/server/generic/field-explanation/
 import { resolveLiveShortcode } from "~/server/generic/shortcode/repo/shortcode-resolver";
 import { implementOperationDomain } from "~/server/operation-runtime/operation-domain.server";
 
+import { loadEntityProvenanceGraph } from "./entity-provenance-graph";
 import { interpretFieldValue } from "./field-explanation-interpretation";
 
 const jsonValue = z.json();
@@ -1396,5 +1397,6 @@ export const fieldExplanationHandlers = implementOperationDomain(
   {
     explain: explainField,
     imageChain: explainImageChain,
+    provenanceGraph: loadEntityProvenanceGraph,
   },
 );

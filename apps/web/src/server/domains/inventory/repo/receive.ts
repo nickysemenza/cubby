@@ -151,13 +151,21 @@ export const receiveExpenseInventory = async (
       item = await updateInventoryEntry(
         transactionDb,
         existing.id,
-        { locationId },
+        {
+          locationId,
+          ...(!existing.sourceExpenseId ? { sourceExpenseId: expenseId } : {}),
+          ...(!existing.sourcePurchaseId && line.purchaseId
+            ? { sourcePurchaseId: line.purchaseId }
+            : {}),
+        },
         actor,
       );
     } else if (action.kind === "create" || action.kind === "add") {
       const toAdd: ResolvedInventoryBulkAddPayload["items"][number] = {
         productId: good.id,
         amount: action.amount,
+        sourceExpenseId: expenseId,
+        sourcePurchaseId: line.purchaseId,
       };
       if (existing) {
         toAdd.placement = existing.placement;

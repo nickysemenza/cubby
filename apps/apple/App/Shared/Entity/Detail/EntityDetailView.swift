@@ -682,6 +682,10 @@ struct EntityDetailContent: View {
                 }
                 .detailContentsAnchor(DetailBandID.evidence)
             }
+            if EntityProvenanceModel.applies(to: descriptor.key) {
+                EntityProvenanceSection(descriptor: descriptor, subject: subject)
+                    .detailContentsAnchor("provenance")
+            }
             if shouldShowActivity {
                 Section {
                     if let activityError {

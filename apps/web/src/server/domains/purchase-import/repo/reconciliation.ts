@@ -3187,6 +3187,9 @@ export async function commitAcceptedSourceOrderReconciliation(
       throw new Error(
         "Accepted Product association must preserve money, item ownership and settlement",
       );
+    await (
+      await import("~/server/domains/inventory/repo/acquisition-convergence")
+    ).convergePhysicalCopyLinksForPurchases(database, [state.target.id], actor);
     if (authority)
       await withTransaction(database, async (tx) => {
         const { refreshPurchaseReviews } =

@@ -42,6 +42,7 @@ import {
   photoGroupProposal,
 } from "~/server/db/schema";
 import { attachExistingImageToEntity } from "~/server/domains/image/repo/image";
+import { convergePhysicalCopyAcquisitionLinks } from "~/server/domains/inventory/repo/acquisition-convergence";
 import {
   createInventoryEntry,
   updateInventoryEntry,
@@ -839,6 +840,12 @@ async function doCommit(
       actor,
     );
     await attachImages(txDb, attaches, productShortcodeStr, actor);
+    await convergePhysicalCopyAcquisitionLinks(tx, [productId], actor);
+    await (
+      await import("~/server/domains/purchase-import/repo/retained-product-reconsideration")
+    ).reconsiderRetainedImportProductsForProductsAfterCommit(tx, actor, [
+      productId,
+    ]);
   }
   const now = new Date();
   const images = await markTargets(

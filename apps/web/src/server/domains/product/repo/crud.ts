@@ -1662,17 +1662,21 @@ export async function createProvenProduct(
     );
   }
 
-  const newSkus = desiredExternalIds
-    .filter(({ kind }) => kind === "retailer_sku")
-    .map(({ source, externalId }) => ({
-      productId: newProduct.id,
-      source: source.trim().toLowerCase(),
-      externalId,
-    }));
-  if (newSkus.length)
+  const hasIdentitySignal =
+    desiredExternalIds.length > 0 ||
+    (newProduct.aliases?.length ?? 0) > 0 ||
+    Boolean(
+      newProduct.model ||
+      newProduct.size ||
+      newProduct.color ||
+      newProduct.brandId,
+    );
+  if (hasIdentitySignal)
     await (
       await import("~/server/domains/purchase-import/repo/retained-product-reconsideration")
-    ).reconsiderRetainedImportProductsAfterCommit(tx, actor, newSkus);
+    ).reconsiderRetainedImportProductsForProductsAfterCommit(tx, actor, [
+      newProduct.id,
+    ]);
 
   if (pendingImageIds && pendingImageIds.length > 0) {
     // `pendingImageIds` are public `IMG-` codes; both the join-table write
@@ -2125,27 +2129,34 @@ export async function updateProduct<TOutput>(
         });
       }
 
-      if (identifiersRequested) {
-        const beforeSkus = new Set(
-          beforeExternalIds
-            .filter(({ kind }) => kind === "retailer_sku")
-            .map(({ source, externalId }) => `${source}\0${externalId}`),
-        );
-        const newSkus = currentExternalIdRows
-          .filter(
+      const changedIdentityFields =
+        data.name !== undefined ||
+        data.aliases !== undefined ||
+        data.brandId !== undefined ||
+        data.model !== undefined ||
+        data.sizeSystem !== undefined ||
+        data.size !== undefined ||
+        data.color !== undefined ||
+        data.fit !== undefined;
+      if (identifiersRequested || changedIdentityFields) {
+        const beforeIds = new Set(
+          beforeExternalIds.map(
             ({ kind, source, externalId }) =>
-              kind === "retailer_sku" &&
-              !beforeSkus.has(`${source}\0${externalId}`),
-          )
-          .map(({ source, externalId }) => ({
-            productId: updated.id,
-            source,
-            externalId,
-          }));
-        if (newSkus.length)
+              `${kind}\0${source}\0${externalId}`,
+          ),
+        );
+        const addedExternalId =
+          identifiersRequested &&
+          currentExternalIdRows.some(
+            ({ kind, source, externalId }) =>
+              !beforeIds.has(`${kind}\0${source}\0${externalId}`),
+          );
+        if (addedExternalId || changedIdentityFields)
           await (
             await import("~/server/domains/purchase-import/repo/retained-product-reconsideration")
-          ).reconsiderRetainedImportProductsAfterCommit(tx, actor, newSkus);
+          ).reconsiderRetainedImportProductsForProductsAfterCommit(tx, actor, [
+            updated.id,
+          ]);
       }
       await recordChange(tx, { kind: "source", categories: ["product"] });
 

@@ -28,6 +28,8 @@ import { type ReactNode, Suspense, useState } from "react";
 import { z } from "zod";
 
 import { EntityCover } from "~/entity/components/entity-cover";
+import { EntityProvenanceInspector } from "~/entity/components/entity-provenance/entity-provenance-inspector";
+import { isProvenanceSupportedEntity } from "~/entity/components/entity-provenance/provenance-helpers";
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { RecordEmoji, recordEmojiOf } from "~/entity/components/record-emoji";
 import { heroChipLabel } from "~/entity/display/enum-field-display";
@@ -758,6 +760,20 @@ export function RecordDetailBody<E extends GenericDetailEntity>({
         : [],
     ),
   });
+  const provenanceSection: IndexedSection | null = isProvenanceSupportedEntity(
+    entity,
+  )
+    ? {
+        id: "provenance",
+        title: "Fact provenance",
+        content: <EntityProvenanceInspector entity={entity} id={bag.id} />,
+      }
+    : null;
+  const bodySections = [
+    ...(map ? [map] : []),
+    ...sections,
+    ...(provenanceSection ? [provenanceSection] : []),
+  ];
   return (
     <FactsAddProvider onAdd={onEdit}>
       <RecordQualityProvider
@@ -770,7 +786,7 @@ export function RecordDetailBody<E extends GenericDetailEntity>({
       >
         <DetailSections
           facts={factBands(queryClient, entity, record)}
-          sections={map ? [map, ...sections] : sections}
+          sections={bodySections}
           rawData={record}
           compact={compact}
           figures={<RecordGlance entity={entity} record={record} />}

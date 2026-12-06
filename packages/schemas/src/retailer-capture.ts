@@ -58,6 +58,7 @@ const retailerShortlistRetailer = z.object({
   orderEvidence: vendorOrderEvidence.nullable(),
   openPurchaseCount: z.number().int().nonnegative(),
   openTotalAmount: z.number(),
+  unlinkedStockedProductCount: z.number().int().nonnegative().default(0),
   oldestPurchaseDate: plainDate.nullable(),
   newestPurchaseDate: plainDate.nullable(),
   accounts: z.array(retailerShortlistAccount),

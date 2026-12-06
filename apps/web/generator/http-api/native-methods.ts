@@ -17,6 +17,10 @@ export const CLIENT_PASSTHROUGH_METHODS = {
     method: "displayImageChain",
     doc: "View a record's display-image sources in precedence order without editing them.",
   },
+  "fieldExplanation.provenanceGraph": {
+    method: "entityProvenanceGraph",
+    doc: "Authorized, cursor-paginated entity-level fact provenance graph for Concentric Influence Rings and Layer-Peel X-Ray.",
+  },
   "entityMedia.setCoverPreference": {
     method: "setEntityCoverPreference",
     doc: "Pin or unpin a display cover image or persist useOriginal for an entity.",
