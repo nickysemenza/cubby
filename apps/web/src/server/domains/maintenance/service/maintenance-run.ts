@@ -302,6 +302,7 @@ const runsStepCursor = z
     expireAfter: expireRunsCursor.nullable().default(null),
     expired: z.number().int().nonnegative().default(0),
     reconciled: z.number().int().nonnegative().default(0),
+    answerIdentitiesBackfilled: z.number().int().nonnegative().default(0),
     asksPruned: z.number().int().nonnegative().default(0),
     answersPruned: z.number().int().nonnegative().default(0),
     aiUsageRolledUp: z.number().int().nonnegative().default(0),
@@ -317,6 +318,7 @@ function runsStepMeta(state: RunsStepState) {
   return detail({
     expired: state.expired,
     reconciled: state.reconciled,
+    answerIdentitiesBackfilled: state.answerIdentitiesBackfilled,
     asksPruned: state.asksPruned,
     answersPruned: state.answersPruned,
     aiUsageRolledUp: state.aiUsageRolledUp,
@@ -459,6 +461,7 @@ function runsStep(): StepDriver {
         expireAfter: null,
         expired: 0,
         reconciled: 0,
+        answerIdentitiesBackfilled: 0,
         asksPruned: 0,
         answersPruned: 0,
         aiUsageRolledUp: 0,
@@ -490,6 +493,9 @@ function runsStep(): StepDriver {
         const nextState: RunsStepState = {
           ...state,
           phase: "retention",
+          answerIdentitiesBackfilled:
+            state.answerIdentitiesBackfilled +
+            retention.answerIdentitiesBackfilled,
           asksPruned: state.asksPruned + retention.asksPruned,
           answersPruned: state.answersPruned + retention.answersPruned,
           aiUsageRolledUp: state.aiUsageRolledUp + retention.aiUsageRolledUp,
@@ -502,6 +508,7 @@ function runsStep(): StepDriver {
           kind: "progress",
           delta: {
             done:
+              retention.answerIdentitiesBackfilled +
               retention.asksPruned +
               retention.answersPruned +
               retention.aiUsageRolledUp +

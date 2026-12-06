@@ -994,12 +994,16 @@ export const { definition, readSchemas } = defineEntityModel({
           "{deletedAt} IS NULL AND ({classification} IS NULL OR {classification} = 'uncertain')",
       },
       {
-        // An import claim's message key (`purchaseAssociatedEmailsSql`).
-        name: "Email_source_key_idx",
-        on: [
-          "ledgerPartyId",
-          { sql: "({provider} || ':' || {mailboxId} || ':' || {messageId})" },
-        ],
+        // Live mail lists newest first.
+        name: "Email_live_receivedAt_idx",
+        on: [{ column: "receivedAt", desc: true }],
+        where: "{deletedAt} IS NULL",
+      },
+      {
+        // A member's live message lookups by provider message id.
+        name: "Email_party_messageId_idx",
+        on: ["ledgerPartyId", "messageId"],
+        where: "{deletedAt} IS NULL",
       },
       {
         on: ["orderMailId"],

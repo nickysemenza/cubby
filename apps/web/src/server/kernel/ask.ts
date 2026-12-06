@@ -127,7 +127,12 @@ import type {
   EvidenceRow,
 } from "./define";
 import { markDirty } from "./dirty";
-import { askEnvelope, inputHashOf, type AskEnvelope } from "./envelope";
+import {
+  answerRequestColumns,
+  askEnvelope,
+  inputHashOf,
+  type AskEnvelope,
+} from "./envelope";
 import type { FairShareState } from "./fair-share";
 import {
   anyGateHeld,
@@ -837,8 +842,8 @@ async function commitAnswer(
       throw error;
     }
     // Fence cancellation on every publication, and the live claim when supplied.
-    const held = await q.execute<{ held: number }>(sql`
-      SELECT 1 AS held FROM "Ask" WHERE id = ${ask.id}::uuid AND "cancelledAt" IS NULL
+    const held = await q.execute<{ held: number; input: unknown }>(sql`
+      SELECT 1 AS held, input FROM "Ask" WHERE id = ${ask.id}::uuid AND "cancelledAt" IS NULL
       ${
         holder
           ? lateHosted
@@ -849,6 +854,7 @@ async function commitAnswer(
       FOR UPDATE`);
     if (!held.rows.length) return null;
     const output = kernelJson.parse(produced.output);
+    const request = answerRequestColumns(kind.feature, held.rows[0]?.input);
     const inserted = await q
       .insert(answer)
       .values({
@@ -863,6 +869,7 @@ async function commitAnswer(
         raw: capRaw(produced.raw),
         askId: ask.id,
         runId,
+        ...request,
       })
       .onConflictDoNothing()
       .returning({ inputHash: answer.inputHash });

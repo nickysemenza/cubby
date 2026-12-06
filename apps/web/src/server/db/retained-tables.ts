@@ -560,18 +560,29 @@ export const ledgerSourceClaim = pgTable(
  * join on `entityId` needs no kind filter.
  */
 
-export const mailHandlingReceipt = pgTable("MailHandlingReceipt", {
-  id: pkUuid(),
-  runId: uuid("runId")
-    .notNull()
-    .references(() => run.id),
-  emailId: uuid("emailId")
-    .notNull()
-    .references(() => email.id),
-  key: text("key").notNull().unique("MailHandlingReceipt_key_key"),
-  receipt: jsonb("receipt").notNull().$type<KernelJson>(),
-  createdAt: timestamp("createdAt", { mode: "date" }).notNull().defaultNow(),
-});
+export const mailHandlingReceipt = pgTable(
+  "MailHandlingReceipt",
+  {
+    id: pkUuid(),
+    runId: uuid("runId")
+      .notNull()
+      .references(() => run.id),
+    emailId: uuid("emailId")
+      .notNull()
+      .references(() => email.id),
+    key: text("key").notNull().unique("MailHandlingReceipt_key_key"),
+    receipt: jsonb("receipt").notNull().$type<KernelJson>(),
+    createdAt: timestamp("createdAt", { mode: "date" }).notNull().defaultNow(),
+  },
+  (table) => [
+    // A Run's handled-mail pages read receipts in handled order.
+    index("MailHandlingReceipt_runId_handledAt_id_idx").on(
+      table.runId,
+      sql`(${table.receipt} ->> 'handledAt')`,
+      table.id,
+    ),
+  ],
+);
 
 export const photoInventoryEvidence = pgTable("PhotoInventoryEvidence", {
   id: pkUuid(),
@@ -788,7 +799,6 @@ export const aiUsageDailyRollup = pgTable(
         table.transport,
       ],
     }),
-    index("AiUsageDailyRollup_day_idx").on(table.day.desc()),
     check(
       "AiUsageDailyRollup_transport_check",
       sql`${table.transport} IN (${sql.raw(aiUsageTransportValues.map((value) => `'${value}'`).join(", "))})`,

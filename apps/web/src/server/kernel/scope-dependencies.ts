@@ -1,4 +1,9 @@
+import type { KernelGap } from "@cubby/schemas/kernel/stage";
 import { sql } from "drizzle-orm";
+
+import type { Reconciler } from "./define";
+import { isDriftGap } from "./held-gap";
+import { acceptedContentKey } from "./reads";
 
 // Wide batches exceeded the statement time limit at 110,720 dependency rows.
 // Around 16,000 keys per statement lowered synthetic writes to about 0.5 s.
@@ -46,4 +51,37 @@ export function scopeDependencyChanges(roster: "wanted" | "field_stamps") {
           EXCEPT SELECT kind, key, dependency FROM current_dependencies
           ON CONFLICT DO NOTHING RETURNING 1
         )`;
+}
+
+/**
+ * The edges a publication files in `ScopeDep`. A scope that publishes accepted
+ * output with no open gap keeps its own-input and `table:` edges and drops its
+ * shared-lookup and route-until-accepted index edges: those lookups only route
+ * new work or resolve a gap, and accepted history ignores their changes.
+ * `table:` edges always stay, since a predicate read can legitimately reopen
+ * an accepted scope. Any other scope keeps every edge.
+ */
+export function publishedScopeDependencyKeys(
+  reads: Reconciler["reads"],
+  keys: readonly string[],
+  publication: { accepted: boolean; gaps: readonly Pick<KernelGap, "input">[] },
+): string[] {
+  if (!publication.accepted || !publication.gaps.every(isDriftGap))
+    return [...keys];
+  const prefixes = reads.flatMap((source) =>
+    source.type === "table"
+      ? (source.indexes ?? []).flatMap((index) =>
+          index.sharedLookup || index.routesUntilAccepted
+            ? [
+                `index:${index.name}:`,
+                acceptedContentKey(`index:${index.name}:`),
+              ]
+            : [],
+        )
+      : [],
+  );
+  if (!prefixes.length) return [...keys];
+  return keys.filter(
+    (key) => !prefixes.some((prefix) => key.startsWith(prefix)),
+  );
 }

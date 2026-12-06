@@ -81,6 +81,22 @@ it("keeps email, unknown-currency, and standalone shipments out of booking", asy
   });
 });
 
+it("reads a standalone shipment's status as its delivery status", async () => {
+  const shipment = { id: "synthetic-shipment", status: " Out_For_Delivery " };
+  expect((await mapShopOrder(shipment, true)).row).toMatchObject({
+    source: "shipment",
+    status: "out_for_delivery",
+    deliveryStatus: "out_for_delivery",
+  });
+  // An order's status never stands in for its delivery status.
+  const { row } = await mapShopOrder({
+    ...shopOrderFixture(),
+    status: "CONFIRMED",
+    delivery_status: null,
+  });
+  expect(row).toMatchObject({ status: "confirmed", deliveryStatus: null });
+});
+
 it.each([
   ["JPY", 1500],
   ["KWD", 1.5],

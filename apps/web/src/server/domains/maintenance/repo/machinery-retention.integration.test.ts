@@ -1,3 +1,4 @@
+import { kernelStage } from "@cubby/schemas/kernel/stage";
 import { mailboxDiscoveryProgress } from "@cubby/schemas/mailbox-research";
 import { generateShortcode } from "@cubby/shared";
 import { sql } from "drizzle-orm";
@@ -20,9 +21,11 @@ import {
   ledgerParty,
   run,
 } from "~/server/db/schema";
+import { requestIdentityOf } from "~/server/kernel/envelope";
 import { insertEntityFixtures } from "~/server/testing/repo.fixtures";
 
 import {
+  backfillAnswerRequestIdentity,
   compactFinishedMailDiscoveryProgress,
   pruneRetiredAndEphemeralAnswers,
   pruneRetiredAndSettledAsks,
@@ -175,7 +178,7 @@ describe("machinery retention", () => {
     ]);
 
     const outcome = await pruneRetiredAndSettledAsks(ctx.db, { now });
-    expect(outcome).toEqual({ affected: 3, more: false });
+    expect(outcome).toEqual({ affected: 4, more: false });
 
     const remaining = (
       await db.select({ inputHash: ask.inputHash }).from(ask)
@@ -184,8 +187,139 @@ describe("machinery retention", () => {
       "syn-ask-image",
       "syn-ask-recent",
       "syn-ask-retired-active",
-      "syn-ask-settled-rev",
     ]);
+  });
+
+  it("prunes answered Asks once their Answer carries the request, never while a gap or waiter needs them", async () => {
+    const db = getDb(ctx.db);
+    const envelope = (field: string) => ({
+      feature: "mailbox-triage",
+      input: { entity: "product", field },
+      outputRevision: "rev-1",
+    });
+    const fields = [
+      "settled",
+      "legacy",
+      "open-gap-link",
+      "open-gap-input",
+      "unconsumed",
+    ];
+    // Field provenance still reads its answered Ask.
+    const [fieldAsk] = await db
+      .insert(ask)
+      .values({
+        feature: "field-suggestion",
+        producer: "model",
+        promptVersion: "1",
+        inputHash: "syn-answered-field",
+        input: { ...envelope("brand"), feature: "field-suggestion" },
+        state: "answered",
+        createdAt: daysAgo(20),
+      })
+      .returning({ id: ask.id });
+    await db.insert(answer).values({
+      inputHash: "syn-answered-field",
+      feature: "field-suggestion",
+      producer: "model",
+      promptVersion: "1",
+      output: { proposal: null, outcome: "none" },
+      askId: fieldAsk!.id,
+      requestIdentity: "identity-field",
+      outputRevision: "rev-1",
+    });
+    const inserted = await db
+      .insert(ask)
+      .values(
+        fields.map((field) => ({
+          feature: "mailbox-triage",
+          producer: "model" as const,
+          promptVersion: "1",
+          inputHash: `syn-answered-${field}`,
+          input: envelope(field),
+          state: "answered" as const,
+          answeredAt: daysAgo(19),
+          createdAt: daysAgo(20),
+        })),
+      )
+      .returning({ id: ask.id, inputHash: ask.inputHash });
+    const idOf = new Map(inserted.map((row) => [row.inputHash, row.id]));
+    await db.insert(answer).values(
+      fields.map((field) => ({
+        inputHash: `syn-answered-${field}`,
+        feature: "mailbox-triage",
+        producer: "model" as const,
+        promptVersion: "1",
+        output: { ok: true },
+        askId: idOf.get(`syn-answered-${field}`)!,
+        ...(field === "legacy"
+          ? {}
+          : { requestIdentity: `identity-${field}`, outputRevision: "rev-1" }),
+        createdAt: daysAgo(19),
+      })),
+    );
+    const gap = { kind: "decision", input: "Synthetic choice", actions: [] };
+    await db.execute(sql`
+      INSERT INTO "ScopeState" ("scopeKind", "scopeKey", version, rules, stage, gaps, inputs, "reconciledAt")
+      VALUES
+        ('fields', 'product:settled', 1, 'synthetic', ${kernelStage.enum.done}, '[]'::jsonb, '[]'::jsonb, ${daysAgo(1)}),
+        ('fields', 'product:open-link', 1, 'synthetic', ${kernelStage.enum.needs_you}, ${JSON.stringify([gap])}::jsonb, '[]'::jsonb, ${daysAgo(1)}),
+        ('fields', 'product:open-input', 1, 'synthetic', ${kernelStage.enum.needs_you}, ${JSON.stringify([gap])}::jsonb,
+          ${JSON.stringify([{ kind: "answer", inputHash: "syn-answered-open-gap-input" }])}::jsonb, ${daysAgo(1)}),
+        ('fields', 'product:unconsumed', 1, 'synthetic', ${kernelStage.enum.done}, '[]'::jsonb, '[]'::jsonb, ${daysAgo(25)})
+    `);
+    await db.insert(askScope).values([
+      {
+        askId: idOf.get("syn-answered-settled")!,
+        scopeKind: "fields",
+        scopeKey: "product:settled",
+      },
+      {
+        askId: idOf.get("syn-answered-open-gap-link")!,
+        scopeKind: "fields",
+        scopeKey: "product:open-link",
+      },
+      {
+        askId: idOf.get("syn-answered-unconsumed")!,
+        scopeKind: "fields",
+        scopeKey: "product:unconsumed",
+      },
+    ]);
+
+    expect(await pruneRetiredAndSettledAsks(ctx.db, { now })).toEqual({
+      affected: 1,
+      more: false,
+    });
+    const remaining = (
+      await db.select({ inputHash: ask.inputHash }).from(ask)
+    ).map((r) => r.inputHash);
+    expect(remaining.sort()).toEqual([
+      "syn-answered-field",
+      "syn-answered-legacy",
+      "syn-answered-open-gap-input",
+      "syn-answered-open-gap-link",
+      "syn-answered-unconsumed",
+    ]);
+
+    // The backfill copies the legacy Ask's request onto its Answer; then it goes.
+    expect(await backfillAnswerRequestIdentity(ctx.db)).toEqual({
+      affected: 1,
+      more: false,
+    });
+    const [legacy] = await db
+      .select({
+        requestIdentity: answer.requestIdentity,
+        outputRevision: answer.outputRevision,
+      })
+      .from(answer)
+      .where(sql`${answer.inputHash} = 'syn-answered-legacy'`);
+    expect(legacy).toEqual({
+      requestIdentity: requestIdentityOf(envelope("legacy")),
+      outputRevision: "rev-1",
+    });
+    expect(await pruneRetiredAndSettledAsks(ctx.db, { now })).toEqual({
+      affected: 1,
+      more: false,
+    });
   });
 
   it("prunes retired and expired semantic-query Answers while keeping live cache rows", async () => {
@@ -273,7 +407,7 @@ describe("machinery retention", () => {
       .insert(aiUsage)
       .values([
         {
-          feature: "field-suggestion",
+          feature: "mailbox-triage",
           provider: "openai",
           model: "gpt-synthetic",
           operation: "generate",
@@ -304,7 +438,7 @@ describe("machinery retention", () => {
           createdAt: oldDate,
         },
         {
-          feature: "field-suggestion",
+          feature: "mailbox-triage",
           provider: "openai",
           model: "gpt-synthetic",
           operation: "generate",

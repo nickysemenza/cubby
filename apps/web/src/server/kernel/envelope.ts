@@ -5,6 +5,8 @@
  * canonical JSON, so a funding-route substitution keeps the hash and a
  * deliberate tier change does not.
  */
+import { createHash } from "node:crypto";
+
 import { z } from "zod";
 
 import type { AskKind } from "./define";
@@ -58,3 +60,49 @@ export function askEnvelope(kind: AskKind, input: unknown): AskEnvelope {
 /** Synchronous identity for in-memory lookups; the hash is its digest. */
 export const envelopeText = (envelope: AskEnvelope) => canonicalJson(envelope);
 export const inputHashOf = (envelope: AskEnvelope) => hashCanonical(envelope);
+
+const requestIdentities = new WeakMap<object, string>();
+
+/**
+ * The request an Answer serves regardless of producer policy: SHA-256 of
+ * canonical `[feature, input]`. `Answer.requestIdentity` stores it so scope
+ * history can match a retained Answer after its Ask is pruned.
+ */
+export function requestIdentityOf(
+  envelope: Pick<AskEnvelope, "feature" | "input">,
+): string {
+  const cached = requestIdentities.get(envelope);
+  if (cached) return cached;
+  const identity = createHash("sha256")
+    .update(canonicalJson([envelope.feature, envelope.input]))
+    .digest("hex");
+  requestIdentities.set(envelope, identity);
+  return identity;
+}
+
+const storedEnvelope = z.looseObject({
+  feature: z.string().optional(),
+  input: z.unknown(),
+  outputRevision: z.string().optional(),
+});
+
+/**
+ * The `Answer` columns that let scope history read it without its Ask. A
+ * stored input with no envelope shape keeps a null revision, which scope
+ * history never retains.
+ */
+export function answerRequestColumns(feature: string, storedInput: unknown) {
+  const envelope = storedEnvelope.safeParse(storedInput);
+  if (!envelope.success)
+    return {
+      requestIdentity: requestIdentityOf({ feature, input: storedInput }),
+      outputRevision: null,
+    };
+  return {
+    requestIdentity: requestIdentityOf({
+      feature: envelope.data.feature ?? feature,
+      input: envelope.data.input,
+    }),
+    outputRevision: envelope.data.outputRevision ?? null,
+  };
+}

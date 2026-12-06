@@ -1,5 +1,5 @@
 import { aiUsageStatus } from "@cubby/schemas/ai";
-import { askState } from "@cubby/schemas/kernel/machinery";
+import { askState, type ScopeInputRef } from "@cubby/schemas/kernel/machinery";
 import { runPurpose, runStatus } from "@cubby/schemas/run-fields";
 import { ENDED_RUN_STATUSES } from "@cubby/schemas/run-work-progress";
 import { sql } from "drizzle-orm";
@@ -9,7 +9,10 @@ import { textArrayParam } from "~/server/db/helpers/array-param";
 import { getDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { householdDaySql } from "~/server/db/helpers/query";
+import { openScopeWorkWhere } from "~/server/db/kernel-schema";
 import { aiUsage } from "~/server/db/schema";
+import { answerRequestColumns } from "~/server/kernel/envelope";
+import { RUN_WAITER } from "~/server/kernel/vocab";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
@@ -46,6 +49,17 @@ const IMAGE_ASK_FEATURES = [
   "image.process.lift",
 ] as const;
 
+/**
+ * Answered Asks whose readers still need the Ask input once the scope settles:
+ * field provenance reads `input.field` (`field-origin`) and recipe flow history
+ * reads `input.revision` (`recipe-flow-state`). `Answer` carries neither.
+ */
+const HISTORY_ASK_FEATURES = [
+  "field-suggestion",
+  "field-research",
+  "recipe-flow",
+] as const;
+
 const RETIRED_ANSWER_FEATURES = [
   "purchase.agent-turn",
   "entity.embedding",
@@ -57,6 +71,7 @@ export type RetentionBatchOutcome = {
 };
 
 export type MachineryRetentionPage = {
+  answerIdentitiesBackfilled: number;
   asksPruned: number;
   answersPruned: number;
   aiUsageRolledUp: number;
@@ -66,9 +81,48 @@ export type MachineryRetentionPage = {
 };
 
 /**
+ * Copy request identity and output revision from each surviving Ask onto its
+ * Answer, so the Ask can be pruned once nothing waits on it. Answers written
+ * since `commitAnswer` carried them need no backfill.
+ */
+export async function backfillAnswerRequestIdentity(
+  db: Database,
+  options: { batchSize?: number } = {},
+): Promise<RetentionBatchOutcome> {
+  const batchSize = options.batchSize ?? 500;
+  const q = getDb(db);
+  const { rows } = await q.execute<{
+    inputHash: string;
+    feature: string;
+    input: unknown;
+  }>(sql`
+    SELECT r."inputHash", k.feature, k.input
+    FROM "Answer" r
+    JOIN "Ask" k ON k."inputHash" = r."inputHash"
+    WHERE r."requestIdentity" IS NULL
+    LIMIT ${batchSize}
+  `);
+  const filled = rows.map((row) => ({
+    inputHash: row.inputHash,
+    ...answerRequestColumns(row.feature, row.input),
+  }));
+  if (filled.length)
+    await q.execute(sql`
+      UPDATE "Answer" r
+      SET "requestIdentity" = f."requestIdentity", "outputRevision" = f."outputRevision"
+      FROM jsonb_to_recordset(${JSON.stringify(filled)}::jsonb)
+        AS f("inputHash" text, "requestIdentity" text, "outputRevision" text)
+      WHERE r."inputHash" = f."inputHash" AND r."requestIdentity" IS NULL
+    `);
+  return { affected: filled.length, more: rows.length >= batchSize };
+}
+
+/**
  * Prune retired Ask features and settled non-image Ask rows older than the
- * retention window whose input is not needed for scope outputRevision history.
- * AskScope links cascade via FK.
+ * retention window. An answered Ask's Answer carries its request identity and
+ * output revision, so the Ask goes once nothing still needs it: no scope with
+ * an open gap links or used it, no linked scope has yet to reconcile past the
+ * answer, and no live Run waits on it. AskScope links cascade via FK.
  */
 export async function pruneRetiredAndSettledAsks(
   db: Database,
@@ -78,7 +132,14 @@ export async function pruneRetiredAndSettledAsks(
   const batchSize = options.batchSize ?? 1_000;
   const cutoff = new Date(now.getTime() - SETTLED_ASK_RETENTION_DAYS * DAY_MS);
   const { rows } = await getDb(db).execute<{ affected: number }>(sql`
-    WITH doomed AS (
+    WITH open_inputs AS (
+      SELECT DISTINCT entry->>'inputHash' AS hash
+      FROM "ScopeState" s
+      CROSS JOIN LATERAL jsonb_array_elements(s.inputs) entry
+      WHERE ${openScopeWorkWhere(sql`s.gaps`, sql`s."mergedIntoKey"`)}
+        AND entry->>'kind' = ${"answer" satisfies ScopeInputRef["kind"]}
+    ),
+    doomed AS (
       SELECT a.id
       FROM "Ask" a
       WHERE (
@@ -105,7 +166,41 @@ export async function pruneRetiredAndSettledAsks(
           (a.state = ${askState.enum.answered} OR a."cancelledAt" IS NOT NULL)
           AND a."createdAt" < ${cutoff}
           AND NOT (a.feature = ANY(${textArrayParam(IMAGE_ASK_FEATURES)}))
-          AND NOT (a.input ? ${"outputRevision"})
+          AND NOT (
+            a.state = ${askState.enum.answered}
+            AND a.feature = ANY(${textArrayParam(HISTORY_ASK_FEATURES)})
+          )
+          -- Scope history reads a retained request from its Ask until the Answer carries it.
+          AND NOT (
+            a.input ? ${"outputRevision"}
+            AND EXISTS (
+              SELECT 1 FROM "Answer" ans
+              WHERE ans."inputHash" = a."inputHash" AND ans."requestIdentity" IS NULL
+            )
+          )
+          AND NOT EXISTS (SELECT 1 FROM open_inputs o WHERE o.hash = a."inputHash")
+          AND NOT EXISTS (
+            SELECT 1
+            FROM "AskScope" l
+            LEFT JOIN "ScopeState" s
+              ON (s."scopeKind", s."scopeKey") = (l."scopeKind", l."scopeKey")
+            LEFT JOIN "Run" r ON r.id = l."runId"
+            WHERE l."askId" = a.id
+              AND (
+                (s."scopeKey" IS NOT NULL
+                  AND ${openScopeWorkWhere(sql`s.gaps`, sql`s."mergedIntoKey"`)})
+                -- A linked scope that has not reconciled since the Answer, or a live Run.
+                OR (l."cancelledAt" IS NULL AND (
+                  (l."scopeKind" <> ${RUN_WAITER} AND s."scopeKey" IS NOT NULL AND (
+                    s."reconciledAt" IS NULL
+                    OR s."reconciledAt" < coalesce(a."answeredAt", a."updatedAt")
+                  ))
+                  OR (r.id IS NOT NULL AND ${notDeleted("r")}
+                    AND r."retiredAt" IS NULL
+                    AND NOT (r.status = ANY(${textArrayParam(ENDED_RUN_STATUSES)})))
+                ))
+              )
+          )
         )
       )
       AND NOT EXISTS (
@@ -422,17 +517,25 @@ export async function runMachineryRetentionPage(
   db: Database,
   options: { now?: Date } = {},
 ): Promise<MachineryRetentionPage> {
+  const identities = await backfillAnswerRequestIdentity(db);
   const asks = await pruneRetiredAndSettledAsks(db, options);
   const answers = await pruneRetiredAndEphemeralAnswers(db, options);
   const usage = await rollupOldAiUsage(db, options);
   const runs = await stripOldRunInputs(db, options);
   const progress = await compactFinishedMailDiscoveryProgress(db, options);
   return {
+    answerIdentitiesBackfilled: identities.affected,
     asksPruned: asks.affected,
     answersPruned: answers.affected,
     aiUsageRolledUp: usage.affected,
     runInputsStripped: runs.affected,
     runProgressCompacted: progress.affected,
-    more: asks.more || answers.more || usage.more || runs.more || progress.more,
+    more:
+      identities.more ||
+      asks.more ||
+      answers.more ||
+      usage.more ||
+      runs.more ||
+      progress.more,
   };
 }

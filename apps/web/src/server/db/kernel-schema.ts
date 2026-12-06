@@ -208,6 +208,10 @@ export const answer = pgTable(
     claimToken: uuid("claimToken"),
     executor: text("executor"),
     runId: uuid("runId"),
+    /** SHA-256 of canonical `[feature, input]`; scope history matches retained requests by it once the Ask is pruned. */
+    requestIdentity: text("requestIdentity"),
+    /** The producing Ask envelope's output-schema revision. */
+    outputRevision: text("outputRevision"),
     createdAt: createdAt(),
   },
   (table) => [

@@ -84,6 +84,7 @@ export async function mapShopOrder(
   const myshopifyDomain = validDomain(order.seller?.myshopify_domain);
   const shopifyShopId =
     order.shopify_shop_id ?? order.seller?.shopify_shop_id ?? null;
+  const status = normalizeStatus(order.status);
   const row = {
     source: order.source,
     shopOrderId: order.id,
@@ -95,8 +96,11 @@ export async function mapShopOrder(
     shopifyOrderId: order.shopify_order_id ?? null,
     orderStatusToken,
     placedAt,
-    status: normalizeStatus(order.status),
-    deliveryStatus: normalizeStatus(order.delivery_status),
+    status,
+    // A standalone shipment's own status is its delivery status.
+    deliveryStatus:
+      normalizeStatus(order.delivery_status) ??
+      (order.source === "shipment" ? status : null),
     paymentStatus: normalizeStatus(order.payment_status),
     currency: order.currency ?? null,
     total: total === undefined ? null : BigInt(total),

@@ -129,7 +129,6 @@ export const imageSighting = pgTable(
       table.ledgerPartyId,
       table.assetKey,
     ),
-    index("ImageSighting_imageId_idx").on(table.imageId),
     index("ImageSighting_ledgerPartyId_idx").on(table.ledgerPartyId),
     index("ImageSighting_deviceId_idx").on(table.deviceId),
     check(
@@ -182,7 +181,6 @@ export const imageDerivative = pgTable(
       table.processorRevision,
     ),
     uniqueIndex("ImageDerivative_storage_key_key").on(table.key),
-    index("ImageDerivative_image_idx").on(table.imageId),
     index("ImageDerivative_status_idx").on(table.status),
     check(
       "ImageDerivative_purpose_check",

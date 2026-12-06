@@ -162,6 +162,7 @@ import type { KernelRegistry } from "./registry";
 import {
   scopeDependencyChanges,
   scopeDependencyPages,
+  publishedScopeDependencyKeys,
 } from "./scope-dependencies";
 import { acceptanceBasis, hasAcceptedOutput } from "./scope-history";
 import { ASK } from "./vocab";
@@ -2342,8 +2343,22 @@ async function applyBatch(
     const firstDeadline = deadlines.filter((at) => at !== null).sort()[0];
     if (firstDeadline)
       await wakeAtDeadline(tx, new Date(firstDeadline), "kernel.time-gap");
+    const dependencies = metadata.map((entry, index) => {
+      const plan = plans[index]!;
+      return {
+        ...entry,
+        keys: publishedScopeDependencyKeys(
+          plan.computed.reconciler.reads,
+          entry.keys,
+          {
+            accepted: !plan.heldBaseline && hasAcceptedRecord(plan),
+            gaps: states[index]!.gaps,
+          },
+        ),
+      };
+    });
     let start = 0;
-    for (const page of scopeDependencyPages(metadata)) {
+    for (const page of scopeDependencyPages(dependencies)) {
       const end = start + page.length;
       const stateWrite = insertRowsStatement(
         scopeState,
