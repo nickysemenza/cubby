@@ -127,7 +127,12 @@ function WakeSources({ wakes }: { wakes: ExecutionMetrics["wakes"] }) {
   );
 }
 
-const LANE_LABEL = { money: "Money", catalog: "Catalog", mail: "Mail" };
+const LANE_LABEL = {
+  money: "Money",
+  catalog: "Catalog",
+  mail: "Mail",
+  media: "Media",
+};
 
 /** Household write-gate waits by lane; the bar is relative to the busiest lane. */
 function LaneContention({
