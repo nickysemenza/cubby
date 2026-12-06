@@ -299,17 +299,29 @@ export async function machinery(
             position: number | null;
             of: number | null;
           }>(sql`
-          WITH queue AS (
+          WITH linked AS MATERIALIZED (
+            SELECT s.kind, s.key, a.id, a."inputHash", a.feature, a.state,
+              a.attempts, a."maxAttempts", a."claimToken", a."claimDeadline",
+              a."cancelledAt", a.hosted, a."availableAt", a."createdAt",
+              a."lastError", a."sentAt", a."answeredAt"
+            FROM (${askLinks}) s JOIN "Ask" a ON a.id = s."askId"
+          ),
+          queue AS (
             SELECT id, row_number() OVER (ORDER BY "availableAt", "createdAt")::int AS position,
               count(*) OVER ()::int AS of
-            FROM "Ask" WHERE state = ${ASK.queued} AND "cancelledAt" IS NULL AND attempts < "maxAttempts"
+            FROM "Ask"
+            WHERE state = ${ASK.queued} AND "cancelledAt" IS NULL AND attempts < "maxAttempts"
+              AND EXISTS (
+                SELECT 1 FROM linked l
+                WHERE l.state = ${ASK.queued} AND l."cancelledAt" IS NULL AND l.attempts < l."maxAttempts"
+              )
           )
-          SELECT s.kind, s.key, a.id::text AS "askId", a."inputHash", a.feature, a.state,
+          SELECT a.kind, a.key, a.id::text AS "askId", a."inputHash", a.feature, a.state,
             a.attempts, a."maxAttempts", (a."claimToken" IS NOT NULL AND a."claimDeadline" > now()) AS live,
             a."cancelledAt" IS NOT NULL AS cancelled, a.hosted,
             ${isoText(sql`a."availableAt"`)} AS "availableAt", ${isoText(sql`a."createdAt"`)} AS "createdAt",
             a."lastError", ${isoText(sql`a."sentAt"`)} AS "sentAt", ${isoText(sql`a."answeredAt"`)} AS "answeredAt", queue.position, queue.of
-          FROM (${askLinks}) s JOIN "Ask" a ON a.id = s."askId"
+          FROM linked a
           LEFT JOIN queue ON queue.id = a.id`),
           drifts: rowsToJson<{
             kind: string;
@@ -324,30 +336,52 @@ export async function machinery(
           SELECT p."scopeKind" AS kind, p."scopeKey" AS key, p."proposalHash", p."inputsHash", p.difference, p."askCount", p."estimatedCostMicros"
           FROM "Drift" p JOIN ${wanted} w ON w.kind = p."scopeKind" AND w.key = p."scopeKey" LIMIT 1`),
           ranks: claimRanks(registry, scopes),
+          // ETA medians are only shown for scopes currently dirty or asks currently
+          // queued, and a bounded recent sample avoids scanning full ScopeState/Ask history.
           scopeMedians: rowsToJson<{
             kind: string;
             median: number | null;
             n: number;
           }>(sql`
-          SELECT state."scopeKind" AS kind,
-            percentile_cont(0.5) WITHIN GROUP (ORDER BY state."durationMs")::float8 AS median,
+          SELECT kinds.kind,
+            percentile_cont(0.5) WITHIN GROUP (ORDER BY sample."durationMs")::float8 AS median,
             count(*)::int AS n
-          FROM "ScopeState" state
-          JOIN (SELECT DISTINCT kind FROM ${wanted}) kinds ON kinds.kind = state."scopeKind"
-          WHERE state."durationMs" IS NOT NULL
-          GROUP BY state."scopeKind"`),
+          FROM (
+            SELECT DISTINCT d."scopeKind" AS kind
+            FROM "ScopeDirty" d JOIN ${wanted} w ON w.kind = d."scopeKind" AND w.key = d."scopeKey"
+          ) kinds
+          JOIN LATERAL (
+            SELECT state."durationMs"
+            FROM "ScopeState" state
+            WHERE state."scopeKind" = kinds.kind AND state."durationMs" IS NOT NULL
+            ORDER BY state."reconciledAt" DESC NULLS LAST
+            LIMIT 200
+          ) sample ON true
+          GROUP BY kinds.kind`),
           askMedians: rowsToJson<{
             feature: string;
             median: number | null;
             n: number;
           }>(sql`
-          SELECT history.feature,
-            percentile_cont(0.5) WITHIN GROUP (ORDER BY extract(epoch FROM history."answeredAt" - history."sentAt") * 1000)::float8 AS median,
+          SELECT features.feature,
+            percentile_cont(0.5) WITHIN GROUP (ORDER BY sample.duration_ms)::float8 AS median,
             count(*)::int AS n
-          FROM "Ask" history
-          JOIN (SELECT DISTINCT a.feature FROM (${askLinks}) s JOIN "Ask" a ON a.id = s."askId") features USING (feature)
-          WHERE history.state = ${ASK.answered} AND history."sentAt" IS NOT NULL
-          GROUP BY history.feature`),
+          FROM (
+            SELECT DISTINCT a.feature
+            FROM (${askLinks}) s JOIN "Ask" a ON a.id = s."askId"
+            WHERE a.state = ${ASK.queued} AND a."cancelledAt" IS NULL AND a.attempts < a."maxAttempts"
+          ) features
+          JOIN LATERAL (
+            SELECT extract(epoch FROM history."answeredAt" - history."sentAt") * 1000 AS duration_ms
+            FROM "Ask" history
+            WHERE history.feature = features.feature
+              AND history.state = ${ASK.answered}
+              AND history."sentAt" IS NOT NULL
+              AND history."answeredAt" IS NOT NULL
+            ORDER BY history."answeredAt" DESC
+            LIMIT 200
+          ) sample ON true
+          GROUP BY features.feature`),
         });
       const median = (row: { median: number | null; n: number } | undefined) =>
         row && row.n >= MIN_ETA_OBSERVATIONS ? row.median : null;

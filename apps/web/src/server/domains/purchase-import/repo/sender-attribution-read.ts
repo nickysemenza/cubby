@@ -18,7 +18,10 @@ import {
   vendor,
   vendorAccount,
 } from "~/server/db/retained-tables";
-import { acceptedOrderPurchasesSql } from "~/server/domains/purchase-import/repo/accepted-order-read";
+import {
+  acceptedOrderPurchasesSql,
+  acceptedOrdersForEmailIdsSql,
+} from "~/server/domains/purchase-import/repo/accepted-order-read";
 type Db = Database | DrizzleTransaction;
 const normalizedSender = sql<
   string | null
@@ -38,6 +41,7 @@ export async function readSenderAttributions(
   const requested = addresses
     ?.map(validAddress)
     .filter((value): value is string => value !== null);
+  if (requested && requested.length === 0) return [];
   const client = unwrapDb(db);
   const vendors = await client
     .select({
@@ -64,6 +68,14 @@ export async function readSenderAttributions(
           : undefined,
       ),
     );
+  // When specific sender addresses are requested, scope SourceOrderObservation
+  // through `Email_sender_address_idx` -> `SourceOrderObservation_email_idx`
+  // instead of scanning every observation and EvidenceBinding first.
+  const acceptedSource = requested
+    ? acceptedOrdersForEmailIdsSql(
+        sql`SELECT e.id FROM "Email" e WHERE ${notDeleted("e")} AND lower(trim(coalesce(substring(e.sender from '<([^>]+)>'), e.sender))) = ANY(${textArrayParam(requested)})`,
+      )
+    : acceptedOrderPurchasesSql;
   const evidence = await client
     .selectDistinct({
       sender: normalizedSender,
@@ -72,7 +84,7 @@ export async function readSenderAttributions(
       vendorId: vendor.shortcode,
       vendorName: vendor.name,
     })
-    .from(sql`${acceptedOrderPurchasesSql} accepted`)
+    .from(sql`${acceptedSource} accepted`)
     .innerJoin(
       email,
       and(

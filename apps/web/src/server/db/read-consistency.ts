@@ -31,7 +31,11 @@ export function decideReadConsistency(options: {
     return { consistency: "strong", reason: "invalidation-refetch" };
   if (options.marker.kind === "invalid")
     return { consistency: "strong", reason: "invalid-marker" };
-  if (options.marker.kind === "absent" && !options.browser)
+  if (
+    options.marker.kind === "absent" &&
+    !options.browser &&
+    !options.shellBadge
+  )
     return { consistency: "strong", reason: "marker-required" };
   if (
     !(options.browser && options.shellBadge) &&

@@ -52,6 +52,10 @@ export const acceptedOrdersForEmailSql = (emailId: SQL, ledgerPartyId: SQL) =>
   acceptedOrderProjection(sql`observation."emailId"=${emailId}
     AND observation."ledgerPartyId"=${ledgerPartyId}`);
 
+/** Resolve bindings only for observations whose Email matches `emailIdsSubquery`. */
+export const acceptedOrdersForEmailIdsSql = (emailIdsSubquery: SQL) =>
+  acceptedOrderProjection(sql`observation."emailId" IN (${emailIdsSubquery})`);
+
 /**
  * Accepted observations whose bound Purchase satisfies `bound`. The ranked
  * binding and `boundPurchaseId` are computed per observation and cannot be
