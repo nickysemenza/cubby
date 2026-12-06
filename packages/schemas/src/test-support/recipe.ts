@@ -96,6 +96,8 @@ export const testSubRecipeLine = (line: {
       meta: null,
       forkedFromRecipeId: null,
       forkedFromRecipeName: null,
+      defaultSubstituteIngredientId: null,
+      defaultSubstituteIngredientName: null,
       ...STAMP,
     },
     ...STAMP,

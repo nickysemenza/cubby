@@ -8,7 +8,11 @@ import {
 } from "./identifier-fields";
 import { mealScale, mealYieldGrams } from "./meal-shared";
 import { nutritionTotals } from "./nutrition";
-import { rawRecipeTopLevel, recipeTotals } from "./recipe-shared";
+import {
+  rawRecipeTopLevel,
+  recipeDecisions,
+  recipeTotals,
+} from "./recipe-shared";
 
 export const mealRecipeInput = z.object({
   recipeId: recipeShortcode.describe("Recipe ID to plan into the meal"),
@@ -19,6 +23,10 @@ export const mealRecipeInput = z.object({
     .nullable()
     .optional()
     .describe("Sort order within the meal"),
+  decisions: recipeDecisions
+    .optional()
+    .meta({ opaque: true })
+    .describe("Per-line cook/plan decisions keyed by transitive line path"),
 });
 export type MealRecipeInput = z.infer<typeof mealRecipeInput>;
 
@@ -46,6 +54,7 @@ export const rawMealRecipeOut = z.object({
   sortOrder: z.number().int().nullable(),
   estimatedYieldGrams: mealYieldGrams.nullable(),
   actualYieldGrams: mealYieldGrams.nullable(),
+  decisions: recipeDecisions.optional(),
   /** Current recipe totals scaled to this occurrence. */
   scaledTotals,
   ...timestampedFields,

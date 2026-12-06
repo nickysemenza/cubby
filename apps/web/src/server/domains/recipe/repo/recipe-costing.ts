@@ -21,7 +21,6 @@ import type { EntityRef } from "@cubby/schemas/entity";
  */
 import {
   type IngredientId,
-  ingredientShortcode,
   type IngredientShortcode,
   type RecipeId,
   type RecipeShortcode,
@@ -106,46 +105,46 @@ const toRecipeTotals = (totals: CalculateTotalsResult): RecipeTotals =>
 const KCAL_CODE = TIER1_NUTRIENTS.kcal.code;
 
 /**
- * Collect primary ingredient IDs plus any v2 `alternateIngredientIds` across a
- * recipe closure so alternate ingredients' products are serialized into WASM.
+ * Collect primary ingredient IDs, option ingredient IDs, and recipe default
+ * substitute IDs across a recipe closure so all candidate ingredients' products
+ * are serialized into WASM.
  */
 export const collectCostingIngredientIds = (
   recipes: readonly RecipeCostingInput[],
-): IngredientShortcode[] => {
-  const ids = new Set<IngredientShortcode>(collectIngredientIds(recipes));
-  for (const r of recipes) {
-    for (const section of r.sections) {
-      for (const row of section.ingredients) {
-        for (const altId of row.alternateIngredientIds ?? []) {
-          const parsed = ingredientShortcode.safeParse(altId);
-          if (parsed.success) ids.add(parsed.data);
-        }
-      }
-    }
-  }
-  return [...ids];
-};
+): IngredientShortcode[] => collectIngredientIds(recipes);
+
+const ingredientOptionIds = (
+  options: SectionIngredientOut["options"],
+): IngredientShortcode[] =>
+  (options ?? []).flatMap((opt) =>
+    opt.type === "ingredient" ? [opt.ingredient.id] : [],
+  );
 
 const toWCostingRowV2 = (
   row: CostingRow,
   getIngredientName: (i: SectionIngredientOut) => string,
-): WCostingRow => ({
-  id: row.id,
-  kind: row.type,
-  target_id: row.type === "ingredient" ? row.ingredient.id : row.recipe.id,
-  name: getIngredientName(row),
-  amounts: row.amounts.map(toWAmount),
-  ...(row.quantity ? { quantity: row.quantity } : {}),
-  modifier: row.modifier ?? null,
-  raw_line: row.rawLine ?? null,
-  section_name: row.sectionName,
-  optional: row.optional ?? false,
-  ...(row.usage ? { usage: row.usage } : {}),
-  ...(row.densityQualifier ? { density_qualifier: row.densityQualifier } : {}),
-  ...(row.alternateIngredientIds && row.alternateIngredientIds.length > 0
-    ? { alternate_ingredient_ids: row.alternateIngredientIds }
-    : {}),
-});
+): WCostingRow => {
+  const alternateIds = ingredientOptionIds(row.options);
+  return {
+    id: row.id,
+    kind: row.type,
+    target_id: row.type === "ingredient" ? row.ingredient.id : row.recipe.id,
+    name: getIngredientName(row),
+    amounts: row.amounts.map(toWAmount),
+    ...(row.quantity ? { quantity: row.quantity } : {}),
+    modifier: row.modifier ?? null,
+    raw_line: row.rawLine ?? null,
+    section_name: row.sectionName,
+    optional: row.optional ?? false,
+    ...(row.usage ? { usage: row.usage } : {}),
+    ...(row.densityQualifier
+      ? { density_qualifier: row.densityQualifier }
+      : {}),
+    ...(alternateIds.length > 0
+      ? { alternate_ingredient_ids: alternateIds }
+      : {}),
+  };
+};
 
 /**
  * Build a v2 `WCostingRecipe` carrying structured `quantity`, `optional`,

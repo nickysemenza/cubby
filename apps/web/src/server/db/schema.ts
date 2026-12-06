@@ -166,6 +166,21 @@ const childTableRelations = (
       to: [r.ingredient.id],
       optional: false,
     }),
+    options: r.many.recipeSectionIngredientOption({
+      where: { deletedAt: { isNull: true } },
+    }),
+  },
+  recipeSectionIngredientOption: {
+    recipeSectionIngredient: r.one.recipeSectionIngredient({
+      from: [r.recipeSectionIngredientOption.recipeSectionIngredientId],
+      to: [r.recipeSectionIngredient.id],
+      optional: false,
+    }),
+    ingredient: r.one.ingredient({
+      from: [r.recipeSectionIngredientOption.ingredientId],
+      to: [r.ingredient.id],
+      optional: false,
+    }),
   },
   mealRecipe: {
     meal: r.one.meal({

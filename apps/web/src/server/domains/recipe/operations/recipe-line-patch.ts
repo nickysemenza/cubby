@@ -23,6 +23,7 @@ const applyPatch = (line: LineInput, patch: RecipeLinePatch): LineInput => {
   const shared = {
     id: line.id,
     amounts: patch.amounts ?? line.amounts,
+    options: line.options,
     rawLine: patch.rawLine ?? line.rawLine,
     modifier: patch.modifier ?? line.modifier,
   };

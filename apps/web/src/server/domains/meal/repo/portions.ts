@@ -17,6 +17,7 @@ import {
 import type { MealKind } from "@cubby/schemas/meal-classification";
 import { type NutritionTotals } from "@cubby/schemas/nutrition";
 import type {
+  RecipeDecisions,
   RecipeYield,
   StoredRecipeTotals,
 } from "@cubby/schemas/recipe-shared";
@@ -459,6 +460,7 @@ const getMealPreparationsRaw = async (
       scale: mealRecipe.scale,
       estimatedYieldGrams: mealRecipe.estimatedYieldGrams,
       actualYieldGrams: mealRecipe.actualYieldGrams,
+      decisions: mealRecipe.decisions,
       portionId: mealRecipePortion.id,
       targetMealId: targetMeal.id,
       targetMealShortcode: targetMeal.shortcode,
@@ -519,6 +521,7 @@ const getMealPreparationsRaw = async (
       scale: number;
       estimatedYieldGrams: number | null;
       actualYieldGrams: number | null;
+      decisions: RecipeDecisions | null;
       yieldBasis: MealPreparationYieldBasis;
       recipeYield: RecipeYield | null;
       recipeServings: number | null;
@@ -550,6 +553,7 @@ const getMealPreparationsRaw = async (
         scale: row.scale,
         estimatedYieldGrams: row.estimatedYieldGrams,
         actualYieldGrams: row.actualYieldGrams,
+        decisions: row.decisions,
         yieldBasis,
         recipeYield: row.recipeYield,
         recipeServings: row.recipeServings,
@@ -663,6 +667,7 @@ const getMealPreparationsRaw = async (
       scale: preparation.scale,
       estimatedYieldGrams: preparation.estimatedYieldGrams,
       actualYieldGrams: preparation.actualYieldGrams,
+      ...(preparation.decisions ? { decisions: preparation.decisions } : {}),
       yieldBasis: preparation.yieldBasis,
       recipeYield: preparation.recipeYield,
       recipeServings: preparation.recipeServings,

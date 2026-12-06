@@ -49,6 +49,7 @@ import { findExactIngredientCandidatesBatch } from "~/server/domains/ingredient/
 import type {
   ResolvableIngredientLine,
   ResolvedIngredientLine,
+  ResolvedIngredientOption,
   ResolveIngredientLinesOptions,
 } from "~/server/domains/ingredient/service/ingredient-resolver.service";
 import { lookupShortcodes } from "~/server/generic/shortcode/repo/shortcode-resolver";
@@ -107,6 +108,21 @@ const effectiveAmountsFromQuantity = (
     }
   }
   return out;
+};
+
+const itemQuantityAndAmounts = (
+  rawQuantity: unknown,
+): { amounts?: Amount[]; quantity?: StoredIngredientQuantity } => {
+  if (!rawQuantity) return {};
+  const parsed = storedIngredientQuantitySchema.safeParse(rawQuantity);
+  if (!parsed.success || parsed.data.kind !== "measured") return {};
+  const amounts = effectiveAmountsFromQuantity(parsed.data)
+    .filter((amount) => amount.value > 0)
+    .map(parsedAmountToInput);
+  return {
+    ...(amounts.length > 0 ? { amounts } : {}),
+    quantity: parsed.data,
+  };
 };
 
 const normalizeStoredQuantity = (
@@ -517,13 +533,21 @@ const toDeterministicItemInfo = (item: {
 
 async function resolveDeterministicIngredients(
   exec: Database | DrizzleTransaction,
-  uniqueItems: ReadonlyMap<string, DeterministicItemInfo>,
+  requiredItems: ReadonlyMap<string, DeterministicItemInfo>,
+  readOnlyItems: ReadonlyMap<string, DeterministicItemInfo>,
   canQueryDb: boolean,
   sharedIds: Map<string, IngredientShortcode> | undefined,
-): Promise<Map<string, IngredientShortcode>> {
+): Promise<{
+  resolvedIds: Map<string, IngredientShortcode>;
+  existingOnlyIds: Map<string, IngredientShortcode>;
+}> {
+  const allItems = new Map<string, DeterministicItemInfo>([
+    ...readOnlyItems,
+    ...requiredItems,
+  ]);
   const resolvedIds = new Map<string, IngredientShortcode>();
   if (sharedIds) {
-    for (const [key, info] of uniqueItems) {
+    for (const [key, info] of allItems) {
       for (const lk of info.lookupKeys) {
         const hit = sharedIds.get(lk.toLowerCase());
         if (hit) {
@@ -534,13 +558,13 @@ async function resolveDeterministicIngredients(
     }
   }
 
-  const uncached = [...uniqueItems.values()].filter(
+  const uncachedAll = [...allItems.values()].filter(
     (info) => !resolvedIds.has(info.dedupeKey),
   );
-  if (canQueryDb && uncached.length > 0) {
+  if (canQueryDb && uncachedAll.length > 0) {
     const exactRows = await findExactIngredientCandidatesBatch(
       exec,
-      uncached.flatMap((info) => info.lookupKeys),
+      uncachedAll.flatMap((info) => info.lookupKeys),
     );
     const exactIndex = new Map<string, IngredientShortcode>();
     const canonIndex = new Map<string, IngredientShortcode>();
@@ -557,7 +581,7 @@ async function resolveDeterministicIngredients(
           canonIndex.set(canon, row.shortcode);
       }
     }
-    for (const info of uncached) {
+    for (const info of uncachedAll) {
       for (const lk of info.lookupKeys) {
         const lower = lk.toLowerCase();
         const hit = exactIndex.get(lower) ?? canonIndex.get(lower);
@@ -570,7 +594,10 @@ async function resolveDeterministicIngredients(
     }
   }
 
-  for (const info of uncached) {
+  // Snapshot pre-existing pantry matches before creating any missing required ingredients.
+  const existingOnlyIds = new Map<string, IngredientShortcode>(resolvedIds);
+
+  for (const info of requiredItems.values()) {
     if (resolvedIds.has(info.dedupeKey)) continue;
     const aliases =
       info.surfaceName &&
@@ -587,7 +614,7 @@ async function resolveDeterministicIngredients(
     for (const k of info.lookupKeys) sharedIds?.set(k.toLowerCase(), shortcode);
   }
 
-  return resolvedIds;
+  return { resolvedIds, existingOnlyIds };
 }
 
 /**
@@ -613,20 +640,31 @@ async function resolveLinesDeterministicBatch(
   );
 
   const primaryByLine = new Map<number, DeterministicItemInfo>();
-  const alternatesByLine = new Map<number, DeterministicItemInfo[]>();
-  const uniqueItems = new Map<string, DeterministicItemInfo>();
+  const alternatesByLine = new Map<
+    number,
+    Array<{
+      info: DeterministicItemInfo;
+      item: ResolvableIngredientLine["parsed"]["items"][number];
+    }>
+  >();
+  const requiredItems = new Map<string, DeterministicItemInfo>();
+  const readOnlyItems = new Map<string, DeterministicItemInfo>();
 
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i]!;
-    if (!recipeMatchByLine.has(i)) {
-      const primary = line.parsed.items[0] ?? {
-        name: line.raw.trim(),
-        canonical_name: "",
-      };
-      const info = toDeterministicItemInfo(primary);
-      primaryByLine.set(i, info);
-      if (info.dedupeKey && !uniqueItems.has(info.dedupeKey)) {
-        uniqueItems.set(info.dedupeKey, info);
+    const primary = line.parsed.items[0] ?? {
+      name: line.raw.trim(),
+      canonical_name: "",
+    };
+    const info = toDeterministicItemInfo(primary);
+    primaryByLine.set(i, info);
+    if (info.dedupeKey) {
+      if (recipeMatchByLine.has(i)) {
+        if (!readOnlyItems.has(info.dedupeKey)) {
+          readOnlyItems.set(info.dedupeKey, info);
+        }
+      } else if (!requiredItems.has(info.dedupeKey)) {
+        requiredItems.set(info.dedupeKey, info);
       }
     }
     if (
@@ -635,41 +673,67 @@ async function resolveLinesDeterministicBatch(
     ) {
       const alts = line.parsed.items
         .slice(1)
-        .map(toDeterministicItemInfo)
-        .filter((info) => info.dedupeKey.length > 0);
+        .map((item) => ({ info: toDeterministicItemInfo(item), item }))
+        .filter((entry) => entry.info.dedupeKey.length > 0);
       if (alts.length > 0) {
         alternatesByLine.set(i, alts);
         for (const alt of alts) {
-          if (!uniqueItems.has(alt.dedupeKey))
-            uniqueItems.set(alt.dedupeKey, alt);
+          if (!requiredItems.has(alt.info.dedupeKey))
+            requiredItems.set(alt.info.dedupeKey, alt.info);
         }
       }
     }
   }
 
-  const resolvedIds = await resolveDeterministicIngredients(
-    exec,
-    uniqueItems,
-    canQueryDb,
-    opts.sharedIds,
-  );
+  const { resolvedIds, existingOnlyIds } =
+    await resolveDeterministicIngredients(
+      exec,
+      requiredItems,
+      readOnlyItems,
+      canQueryDb,
+      opts.sharedIds,
+    );
 
   return lines.map((line, i): ResolvedIngredientLine => {
-    const alternates = (alternatesByLine.get(i) ?? [])
-      .map((alt) => resolvedIds.get(alt.dedupeKey))
-      .filter((id): id is IngredientShortcode => Boolean(id));
+    const buildExplicitOptions = (
+      excludeIds: ReadonlySet<IngredientShortcode>,
+    ): ResolvedIngredientOption[] => {
+      const seen = new Set<IngredientShortcode>(excludeIds);
+      const out: ResolvedIngredientOption[] = [];
+      for (const { info, item } of alternatesByLine.get(i) ?? []) {
+        const ingredientId = resolvedIds.get(info.dedupeKey);
+        if (!ingredientId || seen.has(ingredientId)) continue;
+        seen.add(ingredientId);
+        out.push({
+          type: "ingredient",
+          ingredientId,
+          ...itemQuantityAndAmounts(item.quantity),
+          ...(item.modifier ? { modifier: item.modifier } : {}),
+        });
+      }
+      return out;
+    };
 
+    const primary = primaryByLine.get(i);
     const recipeMatch = recipeMatchByLine.get(i);
     if (recipeMatch) {
+      const pantryCode = primary
+        ? existingOnlyIds.get(primary.dedupeKey)
+        : undefined;
+      const autoPaired: ResolvedIngredientOption[] = pantryCode
+        ? [{ type: "ingredient", ingredientId: pantryCode }]
+        : [];
+      const explicitOptions = buildExplicitOptions(
+        new Set(pantryCode ? [pantryCode] : []),
+      );
       return {
         kind: "recipe",
         recipeId: recipeMatch.recipeId,
         matchStage: recipeMatch.matchStage,
-        alternateIngredientIds: [...new Set(alternates)],
+        options: [...autoPaired, ...explicitOptions],
       };
     }
 
-    const primary = primaryByLine.get(i);
     const ingredientId = primary
       ? resolvedIds.get(primary.dedupeKey)
       : undefined;
@@ -680,9 +744,7 @@ async function resolveLinesDeterministicBatch(
       kind: "ingredient",
       ingredientId,
       matchStage: "exact",
-      alternateIngredientIds: [
-        ...new Set(alternates.filter((id) => id !== ingredientId)),
-      ],
+      options: buildExplicitOptions(new Set([ingredientId])),
     };
   });
 }
@@ -734,10 +796,7 @@ const buildSectionIngredientInput = (
     form: primaryItem?.form ?? null,
     densityQualifier: parsed.density_qualifier ?? null,
     itemsRelation: parsed.items_relation,
-    alternateIngredientIds:
-      resolved.alternateIngredientIds.length > 0
-        ? resolved.alternateIngredientIds
-        : null,
+    options: resolved.options,
     quantity,
     parseQuality,
   };

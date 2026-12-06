@@ -1,10 +1,8 @@
-import type {
-  IngredientShortcode,
-  RecipeShortcode,
-} from "@cubby/schemas/identifiers";
+import type { RecipeShortcode } from "@cubby/schemas/identifiers";
 import {
   type recipeIngredientInput,
   recipeLineAsInput,
+  type RecipeLineOptionInput,
 } from "@cubby/schemas/recipe";
 import {
   storedIngredientQuantitySchema,
@@ -105,10 +103,10 @@ export async function reparseRecipeLine(
         }))
       : null;
 
+  const baseInput = recipeLineAsInput(line);
   let nextIngredientId = line.ingredient.id;
   let nextSubRecipeId: RecipeShortcode | null = null;
-  let nextAlternateIngredientIds: IngredientShortcode[] | null =
-    line.alternateIngredientIds ?? null;
+  let nextOptions: RecipeLineOptionInput[] = baseInput.options ?? [];
 
   if (
     effectiveNameDrift !== null ||
@@ -126,15 +124,12 @@ export async function reparseRecipeLine(
           nextIngredientId = resolved.ingredientId;
         }
       }
-      if (fresh.items_relation === "alternate") {
-        nextAlternateIngredientIds =
-          resolved.alternateIngredientIds.length > 0
-            ? resolved.alternateIngredientIds
-            : null;
+      if (fresh.items_relation === "alternate" || nextSubRecipeId !== null) {
+        nextOptions = resolved.options;
       }
     }
   } else if (fresh.items_relation !== "alternate") {
-    nextAlternateIngredientIds = null;
+    nextOptions = [];
   }
 
   const versionDrifted = line.parserVersion !== fresh.parser_version;
@@ -147,10 +142,10 @@ export async function reparseRecipeLine(
     return { recipeId: input.recipeId, status: "unchanged" as const, changed };
   }
 
-  const baseInput = recipeLineAsInput(line);
   const sharedV2 = {
     id: baseInput.id,
     amounts: nextAmounts ?? baseInput.amounts,
+    options: nextOptions,
     rawLine: line.rawLine,
     modifier:
       drift.modifier !== null ? drift.modifier : (fresh.modifier ?? null),
@@ -160,7 +155,6 @@ export async function reparseRecipeLine(
     form: primaryItem?.form ?? null,
     densityQualifier: fresh.density_qualifier ?? null,
     itemsRelation: fresh.items_relation,
-    alternateIngredientIds: nextAlternateIngredientIds,
     quantity: storedIngredientQuantitySchema.parse(fresh.quantity),
     parseQuality: storedParseQualitySchema.parse(fresh.parse_notes),
   };

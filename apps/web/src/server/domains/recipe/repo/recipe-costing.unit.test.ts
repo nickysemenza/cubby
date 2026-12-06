@@ -59,7 +59,23 @@ describe("recipe-costing v2 wiring", () => {
               form: null,
               densityQualifier: "crushed",
               itemsRelation: "alternate",
-              alternateIngredientIds: [alternateId],
+              options: [
+                {
+                  id: "00000000-0000-4000-8000-000000000010",
+                  sortOrder: 0,
+                  type: "ingredient",
+                  ingredient: {
+                    id: alternateId,
+                    name: "passata",
+                    createdAt: now,
+                    updatedAt: now,
+                  },
+                  recipe: null,
+                  amounts: [],
+                  quantity: null,
+                  modifier: null,
+                },
+              ],
               // Structured per_unit container size -> effective 29 oz
               quantity: {
                 kind: "measured",

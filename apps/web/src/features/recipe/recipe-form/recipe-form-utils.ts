@@ -1,7 +1,8 @@
 import { amount as amountSchema, type Amount } from "@cubby/schemas/codec";
+import type { RecipeLineOptionOut } from "@cubby/schemas/recipe";
 import { isEqual } from "es-toolkit";
 
-import type { IngItem } from "./types";
+import type { IngItem, IngOptionDraft } from "./types";
 
 /** A draft amount, where either part may be blank while the row is half-typed. */
 type DraftAmount = {
@@ -80,11 +81,32 @@ export const extractCanonicalUrlFromHtml = (html: string): string | null => {
   return null;
 };
 
+type ComparableOption = IngOptionDraft | RecipeLineOptionOut;
+
+type ComparableIngredient = Omit<IngItem, "options"> & {
+  options?: readonly ComparableOption[];
+};
+
+const normalizeOptionForComparison = (opt: ComparableOption) => ({
+  type: opt.type,
+  targetId:
+    opt.type === "ingredient"
+      ? "ingredientId" in opt
+        ? opt.ingredientId
+        : opt.ingredient.id
+      : "recipeId" in opt
+        ? opt.recipeId
+        : opt.recipe.id,
+  amounts: normalizeAmounts(opt.amounts ?? []),
+  quantity: opt.quantity ?? null,
+  modifier: opt.modifier?.trim() || null,
+});
+
 /**
  * Normalize an ingredient for comparison by extracting the comparable properties.
  * Used to detect changes between original and updated recipe ingredients.
  */
-const normalizeIngredientForComparison = (ing: IngItem) => ({
+const normalizeIngredientForComparison = (ing: ComparableIngredient) => ({
   id: ing.id,
   type: ing.type,
   ingredientId:
@@ -103,10 +125,7 @@ const normalizeIngredientForComparison = (ing: IngItem) => ({
   form: ing.form ?? null,
   densityQualifier: ing.densityQualifier ?? null,
   itemsRelation: ing.itemsRelation ?? null,
-  alternateIngredientIds:
-    ing.alternateIngredientIds && ing.alternateIngredientIds.length > 0
-      ? ing.alternateIngredientIds
-      : null,
+  options: (ing.options ?? []).map(normalizeOptionForComparison),
   quantity: ing.quantity ?? null,
   parseQuality: ing.parseQuality ?? null,
 });
@@ -117,8 +136,8 @@ const normalizeIngredientForComparison = (ing: IngItem) => ({
  * `quantity`/`parseQuality` never trigger spurious diffs.
  */
 export const haveIngredientsChanged = (
-  original: IngItem[],
-  updated: IngItem[],
+  original: ComparableIngredient[],
+  updated: ComparableIngredient[],
 ): boolean => {
   return !isEqual(
     original.map(normalizeIngredientForComparison),

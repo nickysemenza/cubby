@@ -6,10 +6,12 @@ import { fieldValueOf } from "@cubby/schemas/field-envelope";
 import {
   cookbookShortcode,
   ingredientShortcode,
+  recipeShortcode,
 } from "@cubby/schemas/identifiers";
 import type { ImportRecipe } from "@cubby/schemas/import-recipe";
 import type {
   RecipeIngredientInput,
+  RecipeLineOptionInput,
   recipeInstructionInput,
   recipeSectionInput,
 } from "@cubby/schemas/recipe";
@@ -29,7 +31,7 @@ import {
   haveInstructionsChanged,
   normalizeAmounts,
 } from "./recipe-form-utils";
-import type { IngItem, RecipeFormValues } from "./types";
+import type { IngItem, IngOptionDraft, RecipeFormValues } from "./types";
 
 type RecipeImageChanges = Pick<RecipeCreateInput, "pendingImageIds"> &
   Pick<RecipeUpdateInput["data"], "removeImageIds">;
@@ -46,6 +48,27 @@ const cookbookIdOf = (recipe: RecipeOut) => {
 const ingredientProvenanceFromRecipe = (
   ing: RecipeOut["sections"][number]["ingredients"][number],
 ) => ({
+  options: (ing.options ?? []).map((opt): IngOptionDraft =>
+    opt.type === "ingredient"
+      ? {
+          id: opt.id,
+          type: "ingredient",
+          ingredientId: opt.ingredient.id,
+          name: opt.ingredient.name,
+          amounts: opt.amounts,
+          quantity: opt.quantity ?? null,
+          modifier: opt.modifier ?? null,
+        }
+      : {
+          id: opt.id,
+          type: "recipe",
+          recipeId: opt.recipe.id,
+          name: opt.recipe.name,
+          amounts: opt.amounts,
+          quantity: opt.quantity ?? null,
+          modifier: opt.modifier ?? null,
+        },
+  ),
   rawLine: ing.rawLine ?? null,
   modifier: ing.modifier ?? null,
   parserVersion: ing.parserVersion ?? null,
@@ -54,16 +77,34 @@ const ingredientProvenanceFromRecipe = (
   form: ing.form ?? null,
   densityQualifier: ing.densityQualifier ?? null,
   itemsRelation: ing.itemsRelation ?? null,
-  alternateIngredientIds: ing.alternateIngredientIds ?? null,
   quantity: ing.quantity ?? null,
   parseQuality: ing.parseQuality ?? null,
 });
 
+const mapOptionToApi = (opt: IngOptionDraft): RecipeLineOptionInput => {
+  const amounts = opt.amounts ? normalizeAmounts(opt.amounts) : undefined;
+  const shared = {
+    ...(opt.id ? { id: opt.id } : {}),
+    ...(amounts && amounts.length > 0 ? { amounts } : {}),
+    ...(opt.quantity !== undefined ? { quantity: opt.quantity } : {}),
+    ...(opt.modifier !== undefined ? { modifier: opt.modifier } : {}),
+  };
+  return opt.type === "ingredient"
+    ? {
+        type: "ingredient",
+        ingredientId: ingredientShortcode.parse(opt.ingredientId),
+        ...shared,
+      }
+    : {
+        type: "recipe",
+        recipeId: recipeShortcode.parse(opt.recipeId),
+        ...shared,
+      };
+};
+
 const ingredientProvenanceToApi = (ing: IngItem) => {
-  const alternateIngredientIds =
-    ing.alternateIngredientIds && ing.alternateIngredientIds.length > 0
-      ? ing.alternateIngredientIds.map((id) => ingredientShortcode.parse(id))
-      : null;
+  const options =
+    ing.options !== undefined ? ing.options.map(mapOptionToApi) : undefined;
   const hasV2Metadata =
     ing.parserVersion != null ||
     ing.quantity != null ||
@@ -78,7 +119,7 @@ const ingredientProvenanceToApi = (ing: IngItem) => {
       form: ing.form ?? null,
       densityQualifier: ing.densityQualifier ?? null,
       itemsRelation: ing.itemsRelation ?? null,
-      alternateIngredientIds,
+      options: options ?? [],
       quantity: ing.quantity ?? null,
       parseQuality: ing.parseQuality ?? null,
     };
@@ -93,7 +134,7 @@ const ingredientProvenanceToApi = (ing: IngItem) => {
       ? { densityQualifier: ing.densityQualifier }
       : {}),
     ...(ing.itemsRelation != null ? { itemsRelation: ing.itemsRelation } : {}),
-    ...(alternateIngredientIds !== null ? { alternateIngredientIds } : {}),
+    ...(options !== undefined ? { options } : {}),
   };
 };
 

@@ -10,13 +10,13 @@ import {
 import type {
   CookbookId,
   IngredientId,
-  IngredientShortcode,
   RecipeId,
 } from "@cubby/schemas/identifiers";
 import {
   type DensityQualifier,
   type IngredientUsage,
   type ItemsRelation,
+  type RecipeLineOptionInput,
   type RecipeYield,
   type recipeIngredientInput,
   type StoredIngredientQuantity,
@@ -37,6 +37,7 @@ import {
   recipe,
   recipeSection,
   recipeSectionIngredient,
+  recipeSectionIngredientOption,
 } from "~/server/db/schema";
 import type { ExistingRecipeWithSections } from "~/server/domains/recipe/repo/internal-types";
 import {
@@ -102,9 +103,17 @@ const findOrCreateRecipeLinkIngredient = async (
   return row.id;
 };
 
+type ProcessedOption = {
+  ingredientId: IngredientId;
+  amounts: z.infer<typeof amount>[];
+  quantity: StoredIngredientQuantity | null;
+  modifier: string | null;
+};
+
 type ProcessedIngredient = {
   ingredientId: IngredientId;
   amounts: z.infer<typeof amount>[];
+  options: ProcessedOption[] | undefined;
   rawLine: string | null;
   modifier: string | null;
   parserVersion: string | null;
@@ -113,10 +122,53 @@ type ProcessedIngredient = {
   form: string | null;
   densityQualifier: DensityQualifier | null;
   itemsRelation: ItemsRelation | null;
-  alternateIngredientIds: IngredientShortcode[] | null;
   quantity: StoredIngredientQuantity | null;
   parseQuality: StoredParseQuality | null;
   hasV2Metadata: boolean;
+};
+
+const resolveOptionTargetIngredientId = async (
+  tx: DrizzleTransaction,
+  option: RecipeLineOptionInput,
+  recipeLinkIds?: Map<RecipeId, IngredientId>,
+): Promise<IngredientId> => {
+  if (option.type === "ingredient") {
+    return resolveOrThrow(tx, "ingredient", option.ingredientId);
+  }
+  const recipeId = await resolveOrThrow(tx, "recipe", option.recipeId);
+  let ingredientId = recipeLinkIds?.get(recipeId);
+  if (!ingredientId) {
+    ingredientId = await findOrCreateRecipeLinkIngredient(tx, recipeId);
+    recipeLinkIds?.set(recipeId, ingredientId);
+  }
+  return ingredientId;
+};
+
+const processOptions = async (
+  tx: DrizzleTransaction,
+  primaryIngredientId: IngredientId,
+  options: readonly RecipeLineOptionInput[] | undefined,
+  recipeLinkIds?: Map<RecipeId, IngredientId>,
+): Promise<ProcessedOption[] | undefined> => {
+  if (options === undefined) return undefined;
+  const seen = new Set<IngredientId>([primaryIngredientId]);
+  const processed: ProcessedOption[] = [];
+  for (const option of options) {
+    const ingredientId = await resolveOptionTargetIngredientId(
+      tx,
+      option,
+      recipeLinkIds,
+    );
+    if (seen.has(ingredientId)) continue;
+    seen.add(ingredientId);
+    processed.push({
+      ingredientId,
+      amounts: option.amounts ?? [],
+      quantity: option.quantity ?? null,
+      modifier: option.modifier ?? null,
+    });
+  }
+  return processed;
 };
 
 const processIngredient = async (
@@ -139,36 +191,44 @@ const processIngredient = async (
     form: ingredientInput.form ?? null,
     densityQualifier: ingredientInput.densityQualifier ?? null,
     itemsRelation: ingredientInput.itemsRelation ?? null,
-    alternateIngredientIds: ingredientInput.alternateIngredientIds ?? null,
     quantity: ingredientInput.quantity ?? null,
     parseQuality: ingredientInput.parseQuality ?? null,
     hasV2Metadata,
   };
 
-  // For ingredient types, just use the ingredient ID directly
+  let ingredientId: IngredientId;
   if (ingredientInput.type === "ingredient") {
-    const ingredientId = await resolveOrThrow(
+    ingredientId = await resolveOrThrow(
       tx,
       "ingredient",
       ingredientInput.ingredientId,
     );
-    return {
-      ingredientId,
-      amounts: ingredientInput.amounts,
-      ...provenance,
-    };
+  } else {
+    const recipeId = await resolveOrThrow(
+      tx,
+      "recipe",
+      ingredientInput.recipeId,
+    );
+    const existing = recipeLinkIds?.get(recipeId);
+    if (existing) {
+      ingredientId = existing;
+    } else {
+      ingredientId = await findOrCreateRecipeLinkIngredient(tx, recipeId);
+      recipeLinkIds?.set(recipeId, ingredientId);
+    }
   }
 
-  // For recipe types, find or create an ingredient that points to the recipe
-  const recipeId = await resolveOrThrow(tx, "recipe", ingredientInput.recipeId);
-  let ingredientId = recipeLinkIds?.get(recipeId);
-  if (!ingredientId) {
-    ingredientId = await findOrCreateRecipeLinkIngredient(tx, recipeId);
-    recipeLinkIds?.set(recipeId, ingredientId);
-  }
+  const options = await processOptions(
+    tx,
+    ingredientId,
+    ingredientInput.options,
+    recipeLinkIds,
+  );
+
   return {
     ingredientId,
     amounts: ingredientInput.amounts,
+    options,
     ...provenance,
   };
 };
@@ -209,7 +269,6 @@ const sectionIngredientValues = (
     form?: string | null;
     densityQualifier?: DensityQualifier | null;
     itemsRelation?: ItemsRelation | null;
-    alternateIngredientIds?: IngredientShortcode[] | null;
     quantity?: StoredIngredientQuantity | null;
     parseQuality?: StoredParseQuality | null;
   },
@@ -226,11 +285,80 @@ const sectionIngredientValues = (
   form: ing.form ?? null,
   densityQualifier: ing.densityQualifier ?? null,
   itemsRelation: ing.itemsRelation ?? null,
-  alternateIngredientIds: ing.alternateIngredientIds ?? null,
   quantity: ing.quantity ?? null,
   parseQuality: ing.parseQuality ?? null,
   sortOrder,
 });
+
+const optionInsertRows = (
+  recipeSectionIngredientId: string,
+  options: readonly ProcessedOption[],
+) =>
+  options.map((option, sortOrder) => ({
+    recipeSectionIngredientId,
+    sortOrder,
+    ingredientId: option.ingredientId,
+    amounts: option.amounts,
+    quantity: option.quantity,
+    modifier: option.modifier,
+  }));
+
+const replaceLineOptions = async (
+  tx: DrizzleTransaction,
+  recipeSectionIngredientId: string,
+  options: readonly ProcessedOption[],
+): Promise<void> => {
+  await tx
+    .delete(recipeSectionIngredientOption)
+    .where(
+      eq(
+        recipeSectionIngredientOption.recipeSectionIngredientId,
+        recipeSectionIngredientId,
+      ),
+    );
+  if (options.length > 0) {
+    await tx
+      .insert(recipeSectionIngredientOption)
+      .values(optionInsertRows(recipeSectionIngredientId, options));
+  }
+};
+
+/**
+ * Resolve a recipe's `defaultSubstituteIngredientId` shortcode to a live,
+ * standalone (non-recipe) Ingredient uuid.
+ */
+export async function resolveDefaultSubstituteIngredientId(
+  tx: DrizzleTransaction,
+  defaultSubstituteIngredientId:
+    | RecipeCreateInput["defaultSubstituteIngredientId"]
+    | RecipeUpdateInput["data"]["defaultSubstituteIngredientId"],
+): Promise<IngredientId | null | undefined> {
+  if (defaultSubstituteIngredientId === null) return null;
+  if (defaultSubstituteIngredientId === undefined) return undefined;
+
+  const resolved = await resolveOrThrow(
+    tx,
+    "ingredient",
+    defaultSubstituteIngredientId,
+  );
+  const target = await tx.query.ingredient.findFirst({
+    where: {
+      RAW: (table: PgTable) =>
+        relationalSql(
+          table,
+          and(eq(ingredient.id, resolved), notDeleted(ingredient)),
+        ),
+    },
+    columns: { recipeId: true },
+  });
+  if (target?.recipeId != null) {
+    throw createAppError(
+      "CONSTRAINT_VIOLATION",
+      "Default substitute must be a standalone ingredient, not a sub-recipe.",
+    );
+  }
+  return resolved;
+}
 
 /**
  * Resolves an update's `forkedFromRecipeId` shortcode to a live uuid,
@@ -360,6 +488,7 @@ const hasBasicUpdates = (updates: RecipeUpdateInput["data"]): boolean =>
     updates.tags,
     updates.notes,
     updates.forkedFromRecipeId,
+    updates.defaultSubstituteIngredientId,
     updates.cookbookId,
   ].some((value) => value !== undefined);
 
@@ -368,7 +497,10 @@ export async function updateRecipeBasicProperties(
   recipeId: RecipeId,
   updates: RecipeUpdateInput["data"],
   existingRecipe: ExistingRecipeWithSections,
-): Promise<{ forkedFromRecipeId?: RecipeId | null }> {
+): Promise<{
+  forkedFromRecipeId?: RecipeId | null;
+  defaultSubstituteIngredientId?: IngredientId | null;
+}> {
   if (!hasBasicUpdates(updates)) return {};
 
   // Lineage pointer only ("Recipe.forkedFromRecipeId" — see
@@ -378,6 +510,11 @@ export async function updateRecipeBasicProperties(
     recipeId,
     updates.forkedFromRecipeId,
   );
+  const defaultSubstituteIngredientId =
+    await resolveDefaultSubstituteIngredientId(
+      tx,
+      updates.defaultSubstituteIngredientId,
+    );
 
   // A url edit re-derives Website provenance; without one the existing
   // sourceType is preserved (a manual edit must not clobber Book, whose
@@ -408,6 +545,7 @@ export async function updateRecipeBasicProperties(
     tags?: string[];
     notes?: string | null;
     forkedFromRecipeId?: RecipeId | null;
+    defaultSubstituteIngredientId?: IngredientId | null;
   } & Partial<RecipeMetaColumns> = {};
 
   if (updates.name) {
@@ -436,6 +574,9 @@ export async function updateRecipeBasicProperties(
   if (forkedFromRecipeId !== undefined) {
     updateData.forkedFromRecipeId = forkedFromRecipeId;
   }
+  if (defaultSubstituteIngredientId !== undefined) {
+    updateData.defaultSubstituteIngredientId = defaultSubstituteIngredientId;
+  }
   // After the `meta` branch: an explicit cookbook move owns the provenance.
   if (cookbookRepoint !== undefined) Object.assign(updateData, cookbookRepoint);
 
@@ -444,7 +585,7 @@ export async function updateRecipeBasicProperties(
     .set(updateData)
     .where(and(eq(recipe.id, recipeId), notDeleted(recipe)));
 
-  return { forkedFromRecipeId };
+  return { forkedFromRecipeId, defaultSubstituteIngredientId };
 }
 
 /**
@@ -490,13 +631,24 @@ export async function createSectionWithIngredients(
   });
 
   if (processedIngredients.length > 0) {
-    await tx
+    const insertedLines = await tx
       .insert(recipeSectionIngredient)
       .values(
         processedIngredients.map((ing, i) =>
           sectionIngredientValues(createdSection.id, ing, i),
         ),
-      );
+      )
+      .returning({ id: recipeSectionIngredient.id });
+
+    const allOptions = insertedLines.flatMap((line, i) => {
+      const options = processedIngredients[i]?.options;
+      return options && options.length > 0
+        ? optionInsertRows(line.id, options)
+        : [];
+    });
+    if (allOptions.length > 0) {
+      await tx.insert(recipeSectionIngredientOption).values(allOptions);
+    }
   }
 }
 
@@ -544,8 +696,15 @@ async function updateSectionIngredients(
     recipeLinkIds,
   );
 
-  const newIngredients: ReturnType<typeof sectionIngredientValues>[] = [];
+  const newIngredients: Array<{
+    values: ReturnType<typeof sectionIngredientValues>;
+    options: ProcessedOption[] | undefined;
+  }> = [];
   const updatePromises: Promise<unknown>[] = [];
+  const optionReplacements: Array<{
+    lineId: string;
+    options: ProcessedOption[];
+  }> = [];
 
   for (let i = 0; i < ingredientUpdates.length; i++) {
     const ingredientUpdate = ingredientUpdates[i];
@@ -555,9 +714,10 @@ async function updateSectionIngredients(
     if (!ingredientUpdate || !processedIngredient) continue;
 
     if (!ingredientUpdate.id) {
-      newIngredients.push(
-        sectionIngredientValues(sectionId, processedIngredient, i),
-      );
+      newIngredients.push({
+        values: sectionIngredientValues(sectionId, processedIngredient, i),
+        options: processedIngredient.options,
+      });
     } else {
       updatePromises.push(
         tx
@@ -588,9 +748,6 @@ async function updateSectionIngredients(
             itemsRelation: processedIngredient.hasV2Metadata
               ? processedIngredient.itemsRelation
               : (processedIngredient.itemsRelation ?? undefined),
-            alternateIngredientIds: processedIngredient.hasV2Metadata
-              ? processedIngredient.alternateIngredientIds
-              : (processedIngredient.alternateIngredientIds ?? undefined),
             quantity: processedIngredient.hasV2Metadata
               ? processedIngredient.quantity
               : (processedIngredient.quantity ?? undefined),
@@ -601,15 +758,37 @@ async function updateSectionIngredients(
           })
           .where(eq(recipeSectionIngredient.id, ingredientUpdate.id)),
       );
+      if (processedIngredient.options !== undefined) {
+        optionReplacements.push({
+          lineId: ingredientUpdate.id,
+          options: processedIngredient.options,
+        });
+      }
     }
   }
 
   if (newIngredients.length > 0) {
-    await tx.insert(recipeSectionIngredient).values(newIngredients);
+    const insertedLines = await tx
+      .insert(recipeSectionIngredient)
+      .values(newIngredients.map((item) => item.values))
+      .returning({ id: recipeSectionIngredient.id });
+    const allOptions = insertedLines.flatMap((line, i) => {
+      const options = newIngredients[i]?.options;
+      return options && options.length > 0
+        ? optionInsertRows(line.id, options)
+        : [];
+    });
+    if (allOptions.length > 0) {
+      await tx.insert(recipeSectionIngredientOption).values(allOptions);
+    }
   }
 
   if (updatePromises.length > 0) {
     await Promise.all(updatePromises);
+  }
+
+  for (const { lineId, options } of optionReplacements) {
+    await replaceLineOptions(tx, lineId, options);
   }
 
   const updatedIngredientIds = ingredientUpdates

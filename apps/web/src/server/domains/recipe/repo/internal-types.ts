@@ -12,15 +12,30 @@ import {
   type recipe,
   type recipeSection,
   type recipeSectionIngredient,
+  type recipeSectionIngredientOption,
 } from "~/server/db/retained-tables";
+
+type RecipeWithRefsDB = typeof recipe.$inferSelect & {
+  cookbook?: { shortcode: string; name?: string } | null;
+  forkedFrom?: { shortcode: string; name: string } | null;
+  defaultSubstituteIngredient?: { shortcode: string; name: string } | null;
+};
 
 /**
  * An ingredient row joined with its optional backing Recipe (set when the
  * ingredient is itself a sub-recipe). Shared building block for the types below.
  */
 type IngredientWithRecipeDB = typeof ingredient.$inferSelect & {
-  recipe: typeof recipe.$inferSelect | null;
+  recipe: RecipeWithRefsDB | null;
 };
+
+/**
+ * Type for one alternative option row attached to a recipe section line.
+ */
+export type SectionIngredientOptionDB =
+  typeof recipeSectionIngredientOption.$inferSelect & {
+    ingredient: IngredientWithRecipeDB;
+  };
 
 /**
  * Type for recipe section ingredient with relations.
@@ -29,13 +44,14 @@ type IngredientWithRecipeDB = typeof ingredient.$inferSelect & {
 export type SectionIngredientDB =
   typeof recipeSectionIngredient.$inferSelect & {
     ingredient: IngredientWithRecipeDB;
+    options?: Array<SectionIngredientOptionDB>;
   };
 
 /**
  * Type for deeply nested recipe query results.
  * Used when fetching recipes with full relations.
  */
-export type RecipeDeepDB = typeof recipe.$inferSelect & {
+export type RecipeDeepDB = RecipeWithRefsDB & {
   sections: Array<
     typeof recipeSection.$inferSelect & {
       ingredients: Array<SectionIngredientDB>;

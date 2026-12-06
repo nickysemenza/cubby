@@ -9,7 +9,11 @@ import { z } from "zod";
 export * from "./meal-nutrition";
 export * from "./meal-amount";
 import { mealFoodAmount } from "./meal-amount";
-import { recipeYieldSchema, recipeRefOut } from "./recipe-shared";
+import {
+  recipeDecisions,
+  recipeYieldSchema,
+  recipeRefOut,
+} from "./recipe-shared";
 import { uniqueBy } from "./base-entity";
 import {
   aggregatedNeedOut,
@@ -53,6 +57,9 @@ export const mealAddRecipeInput = z.object({
     .nullable()
     .optional()
     .describe("Sort order within the meal"),
+  decisions: recipeDecisions
+    .optional()
+    .describe("Per-line cook/plan decisions keyed by transitive line path"),
 });
 
 // mealRecipe.id is a declared exception to shortcode-only ids: the meal-recipe
@@ -65,6 +72,9 @@ export const mealUpdateRecipeInput = z.object({
   id: mealRecipeOccurrenceId,
   scale: mealScale.optional().describe("New scale multiplier (e.g. 1.5)"),
   sortOrder: z.number().int().nullable().optional().describe("New sort order"),
+  decisions: recipeDecisions
+    .optional()
+    .describe("Per-line cook/plan decisions keyed by transitive line path"),
 });
 
 export const mealRecipeIdInput = z.object({
@@ -198,6 +208,7 @@ const mealRecipePreparationFields = {
   recipeYield: recipeYieldSchema.nullable(),
   estimatedYieldGrams: mealYieldGrams.nullable(),
   actualYieldGrams: mealYieldGrams.nullable(),
+  decisions: recipeDecisions.optional(),
   yieldBasis: mealPreparationYieldBasis,
   totals: nutritionTotals,
   sourceSummary: mealRecipePreparationSourceSummaryOut.nullable(),

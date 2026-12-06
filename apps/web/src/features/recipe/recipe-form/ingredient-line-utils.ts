@@ -11,7 +11,7 @@ import { wasm } from "~/lib/wasm";
 
 import type { IngredientMatch } from "../use-ingredient-matches";
 import { ingredientNameKey } from "../use-resolve-ingredient-names";
-import type { IngItem } from "./types";
+import type { IngItem, IngOptionDraft } from "./types";
 
 export interface ParsedIngredientLine {
   raw: string;
@@ -112,11 +112,17 @@ export const parsedIngredientNames = (
 export const parsedIngredientToFormItem = (
   item: ParsedIngredientLine,
   match: Pick<IngredientMatch, "id" | "name" | "aliases">,
-  alternateIngredientIds?: readonly string[],
+  options?: readonly IngOptionDraft[],
 ): IngItem => {
-  const dedupedAlternates = uniq(
-    (alternateIngredientIds ?? []).filter((id) => id !== match.id),
-  );
+  const seenIds = new Set<string>([match.id]);
+  const dedupedOptions: IngOptionDraft[] = [];
+  for (const opt of options ?? []) {
+    const key =
+      opt.type === "ingredient" ? opt.ingredientId : `r:${opt.recipeId}`;
+    if (seenIds.has(key)) continue;
+    seenIds.add(key);
+    dedupedOptions.push(opt);
+  }
   return {
     type: "ingredient",
     ingredient: { id: match.id, name: match.name },
@@ -130,6 +136,7 @@ export const parsedIngredientToFormItem = (
           : {}),
       }),
     ),
+    options: dedupedOptions,
     rawLine: item.raw,
     modifier: item.parsed.modifier ?? null,
     parserVersion: item.parsed.parser_version,
@@ -138,8 +145,6 @@ export const parsedIngredientToFormItem = (
     form: item.parsed.items[0]?.form ?? null,
     densityQualifier: item.parsed.density_qualifier ?? null,
     itemsRelation: item.parsed.items_relation,
-    alternateIngredientIds:
-      dedupedAlternates.length > 0 ? dedupedAlternates : null,
     quantity: storedIngredientQuantitySchema.parse(item.parsed.quantity),
     parseQuality: storedParseQualitySchema.parse(item.parsed.parse_notes),
     aliases: match.aliases ?? [],
@@ -171,10 +176,20 @@ export async function resolveParsedIngredientGroups(
       if (!match) {
         throw new Error(`No match found for ingredient: ${name}`);
       }
-      const alternateIds = alternateIngredientNames(item.parsed)
-        .map((altName) => resolved.get(ingredientNameKey(altName))?.id)
-        .filter((id): id is string => Boolean(id));
-      return parsedIngredientToFormItem(item, match, alternateIds);
+      const options: IngOptionDraft[] = alternateIngredientNames(item.parsed)
+        .map((altName) => resolved.get(ingredientNameKey(altName)))
+        .filter(
+          (
+            altMatch,
+          ): altMatch is Pick<IngredientMatch, "id" | "name" | "aliases"> =>
+            Boolean(altMatch),
+        )
+        .map((altMatch) => ({
+          type: "ingredient" as const,
+          ingredientId: altMatch.id,
+          name: altMatch.name,
+        }));
+      return parsedIngredientToFormItem(item, match, options);
     }),
   );
 }

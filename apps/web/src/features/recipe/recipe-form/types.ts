@@ -59,10 +59,34 @@ const parseQualityDraft = z.object({
   alternate_items: z.boolean(),
 });
 
+const ingOptionDraftFields = {
+  id: z.string().uuid().optional(),
+  amounts: z.array(draftAmount).optional(),
+  quantity: storedIngredientQuantitySchema.nullish(),
+  modifier: z.string().nullish(),
+};
+
+const ingOptionDraft = z.discriminatedUnion("type", [
+  z.object({
+    ...ingOptionDraftFields,
+    type: z.literal("ingredient"),
+    ingredientId: z.string(),
+    name: z.string().optional(),
+  }),
+  z.object({
+    ...ingOptionDraftFields,
+    type: z.literal("recipe"),
+    recipeId: z.string(),
+    name: z.string().optional(),
+  }),
+]);
+export type IngOptionDraft = z.infer<typeof ingOptionDraft>;
+
 // Fields shared by both ingredient-union variants.
 const ingItemFields = {
   id: z.string().uuid().optional(),
   amounts: z.array(draftAmount),
+  options: z.array(ingOptionDraft).optional(),
   // Import provenance and v2 parser metadata. Carried through the form so
   // imports persist every v2 column and editing an existing recipe preserves
   // them instead of wiping them to null.
@@ -74,7 +98,6 @@ const ingItemFields = {
   form: z.string().nullish(),
   densityQualifier: densityQualifier.nullish(),
   itemsRelation: itemsRelation.nullish(),
-  alternateIngredientIds: z.array(z.string()).nullish(),
   quantity: storedIngredientQuantitySchema.nullish(),
   parseQuality: parseQualityDraft.nullish(),
   // The current ingredient's aliases, so the "re-parse" check can tell real drift

@@ -79,6 +79,8 @@ const NON_ENTITY_FK_TARGETS = {
   // RecipeSectionIngredient) — not independently addressable, so it never
   // graduated to its own entity.
   RecipeSection: "owned wholly by its recipe, not independently addressable",
+  RecipeSectionIngredient:
+    "owned wholly by its recipe section, not independently addressable",
   MealRecipe:
     "a UUID-addressed recipe occurrence owned by its meal, not an entity",
   // Background-job bookkeeping (queue/inline processing metadata), not a
@@ -463,6 +465,11 @@ const NON_GRAPH_ENTITY_FK_EXEMPTIONS = {
   "ProductUnitMapping.productId": {
     classification: "ownership",
     reason: "derived unit-mapping state owned by the product",
+  },
+  "RecipeSectionIngredientOption.ingredientId": {
+    classification: "metadata",
+    reason:
+      "alternative option rows belong to their parent RecipeSectionIngredient line rather than exposing a separate navigable relationship",
   },
 } as const satisfies Record<
   string,

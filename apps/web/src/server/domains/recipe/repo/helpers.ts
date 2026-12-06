@@ -1,5 +1,6 @@
 import { parseShortcodeFor } from "@cubby/schemas/identifiers";
 import { totalsPreview } from "@cubby/schemas/nutrition";
+import type { RecipeLineOptionOut } from "@cubby/schemas/recipe";
 import type {
   RawRecipeGraph as RecipeGraphOut,
   RawRecipeList as RecipeListItem,
@@ -21,6 +22,7 @@ import type {
   RecipeDeepDB,
   RecipeGraphDB,
   SectionIngredientDB,
+  SectionIngredientOptionDB,
 } from "./internal-types";
 import { recipeMetaFromColumns } from "./meta";
 import { resolveRecipeServings } from "./servings";
@@ -109,12 +111,60 @@ export const computeRecipeUsages = (
   return { recipeUsages, appearsInRecipes };
 };
 
+const sectionIngredientOptionToAPI = (
+  option: SectionIngredientOptionDB,
+): RecipeLineOptionOut => {
+  const shared = {
+    id: option.id,
+    sortOrder: option.sortOrder,
+    amounts: option.amounts,
+    quantity: option.quantity,
+    modifier: option.modifier,
+  };
+  if (option.ingredient?.recipe) {
+    const sub = option.ingredient.recipe;
+    return {
+      ...shared,
+      type: "recipe",
+      recipe: {
+        id: parseShortcodeFor("recipe", sub.shortcode),
+        name: sub.name,
+        yield: sub.yield,
+        defaultSubstituteIngredientId: sub.defaultSubstituteIngredient
+          ? parseShortcodeFor(
+              "ingredient",
+              sub.defaultSubstituteIngredient.shortcode,
+            )
+          : null,
+      },
+      ingredient: null,
+    };
+  }
+  const ing = option.ingredient;
+  return {
+    ...shared,
+    type: "ingredient",
+    ingredient: {
+      id: parseShortcodeFor("ingredient", ing.shortcode),
+      name: ing.name,
+      aliases: ing.aliases,
+      createdAt: ing.createdAt,
+      updatedAt: ing.updatedAt,
+    },
+    recipe: null,
+  };
+};
+
 const sectionIngredientToAPI = (
   sectionIngredient: SectionIngredientDB,
 ): SectionIngredient => {
   const sharedFields = {
     id: sectionIngredient.id,
     amounts: sectionIngredient.amounts,
+    options: mapRelation(
+      sectionIngredient.options ?? [],
+      sectionIngredientOptionToAPI,
+    ),
     rawLine: sectionIngredient.rawLine,
     modifier: sectionIngredient.modifier,
     parserVersion: sectionIngredient.parserVersion,
@@ -123,7 +173,6 @@ const sectionIngredientToAPI = (
     form: sectionIngredient.form,
     densityQualifier: sectionIngredient.densityQualifier,
     itemsRelation: sectionIngredient.itemsRelation,
-    alternateIngredientIds: sectionIngredient.alternateIngredientIds,
     quantity: sectionIngredient.quantity,
     parseQuality: sectionIngredient.parseQuality,
     createdAt: sectionIngredient.createdAt,
@@ -156,6 +205,7 @@ const sectionIngredientToAPI = (
 type RecipeProvenanceRow = RecipeSelect & {
   cookbook?: { shortcode: string; name?: string } | null;
   forkedFrom?: { shortcode: string; name: string } | null;
+  defaultSubstituteIngredient?: { shortcode: string; name: string } | null;
 };
 
 export const recipeProvenanceFields = (recipeData: RecipeProvenanceRow) => ({
@@ -191,6 +241,14 @@ export const dbRecipeToTopLevel = (
       ? parseShortcodeFor("recipe", recipeData.forkedFrom.shortcode)
       : null,
     forkedFromRecipeName: recipeData.forkedFrom?.name ?? null,
+    defaultSubstituteIngredientId: recipeData.defaultSubstituteIngredient
+      ? parseShortcodeFor(
+          "ingredient",
+          recipeData.defaultSubstituteIngredient.shortcode,
+        )
+      : null,
+    defaultSubstituteIngredientName:
+      recipeData.defaultSubstituteIngredient?.name ?? null,
   };
 };
 

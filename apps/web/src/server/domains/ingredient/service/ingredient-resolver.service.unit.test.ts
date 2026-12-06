@@ -151,13 +151,13 @@ describe("resolveIngredientLinesBatch", () => {
         kind: "ingredient",
         ingredientId: flourCode,
         matchStage: "exact",
-        alternateIngredientIds: [],
+        options: [],
       },
       {
         kind: "ingredient",
         ingredientId: scallionCode,
         matchStage: "exact",
-        alternateIngredientIds: [],
+        options: [],
       },
     ]);
   });
@@ -431,7 +431,7 @@ describe("resolveIngredientLinesBatch", () => {
     expect(findOrCreateIngredient).toHaveBeenCalledWith("yellow onion", []);
   });
 
-  it("resolves alternateIngredientIds for items_relation === 'alternate' in the same batch", async () => {
+  it("resolves alternate options for items_relation === 'alternate' in the same batch", async () => {
     const buttermilkCode = ingCode("buttermilk");
     const yogurtCode = ingCode("plain-yogurt");
     const findExactIngredients = vi.fn(async () => [
@@ -467,7 +467,142 @@ describe("resolveIngredientLinesBatch", () => {
       kind: "ingredient",
       ingredientId: buttermilkCode,
       matchStage: "exact",
-      alternateIngredientIds: [yogurtCode],
+      options: [{ type: "ingredient", ingredientId: yogurtCode }],
+    });
+  });
+
+  it("auto-pairs a cookbook sub-recipe with an existing pantry ingredient without creating missing ones", async () => {
+    const masalaRecipeId = recId("40");
+    const masalaRecipeCode = recCode("masala-recipe");
+    const sauceRecipeId = recId("41");
+    const sauceRecipeCode = recCode("sauce-recipe");
+    const pantryMasalaCode = ingCode("garam-masala");
+
+    const findOrCreateIngredient = vi.fn(async () => ({
+      id: ingId("99"),
+      shortcode: ingCode("should-not-create"),
+    }));
+    const ports = basePorts({
+      lookupRecipeShortcodes: vi.fn(
+        async () =>
+          new Map([
+            [masalaRecipeId, masalaRecipeCode],
+            [sauceRecipeId, sauceRecipeCode],
+          ]),
+      ),
+      findExactIngredients: vi.fn(async () => [
+        {
+          id: ingId("42"),
+          shortcode: pantryMasalaCode,
+          name: "garam masala",
+          aliases: [],
+        },
+      ]),
+      findOrCreateIngredient,
+    });
+
+    const lines = [
+      {
+        raw: "1 tsp GARAM MASALA",
+        parsed: wasm.parse_ingredient("1 tsp garam masala"),
+        cookbookRefs: [{ target_id: "r-masala", kind: "ingredient" }],
+      },
+      {
+        raw: "1 batch MAKHANI SAUCE",
+        parsed: wasm.parse_ingredient("1 batch makhani sauce"),
+        cookbookRefs: [{ target_id: "r-sauce", kind: "ingredient" }],
+      },
+    ];
+
+    const resolved = await resolveIngredientLinesBatch(lines, {
+      db: fakeDb,
+      enableAi: false,
+      cookbookContext: {
+        extractionNameById: new Map([
+          ["r-masala", "GARAM MASALA"],
+          ["r-sauce", "MAKHANI SAUCE"],
+        ]),
+        titleToId: new Map([
+          ["garam masala", masalaRecipeId],
+          ["makhani sauce", sauceRecipeId],
+        ]),
+      },
+      ports,
+    });
+
+    expect(findOrCreateIngredient).not.toHaveBeenCalled();
+    expect(resolved[0]).toEqual({
+      kind: "recipe",
+      recipeId: masalaRecipeCode,
+      matchStage: "cookbook_ref",
+      options: [{ type: "ingredient", ingredientId: pantryMasalaCode }],
+    });
+    expect(resolved[1]).toEqual({
+      kind: "recipe",
+      recipeId: sauceRecipeCode,
+      matchStage: "cookbook_ref",
+      options: [],
+    });
+  });
+
+  it("carries per-item quantity and amounts onto alternate options when present", async () => {
+    const garlicCode = ingCode("garlic-bulbs");
+    const gingerCode = ingCode("fresh-ginger");
+    const ports = basePorts({
+      findExactIngredients: vi.fn(async () => [
+        {
+          id: ingId("50"),
+          shortcode: garlicCode,
+          name: "garlic bulbs",
+          aliases: [],
+        },
+        {
+          id: ingId("51"),
+          shortcode: gingerCode,
+          name: "fresh root ginger",
+          aliases: [],
+        },
+      ]),
+    });
+
+    const gingerQuantity = {
+      kind: "measured" as const,
+      value: {
+        equivalents: [{ terms: [{ measure: { value: 180, unit: "g" } }] }],
+      },
+    };
+    const [resolved] = await resolveIngredientLinesBatch(
+      [
+        {
+          raw: "3 garlic bulbs or 180g fresh root ginger",
+          parsed: {
+            items: [
+              { name: "garlic bulbs", canonical_name: "garlic bulbs" },
+              {
+                name: "fresh root ginger",
+                canonical_name: "fresh root ginger",
+                quantity: gingerQuantity,
+              },
+            ],
+            items_relation: "alternate",
+          },
+        },
+      ],
+      { db: fakeDb, enableAi: false, ports },
+    );
+
+    expect(resolved).toEqual({
+      kind: "ingredient",
+      ingredientId: garlicCode,
+      matchStage: "exact",
+      options: [
+        {
+          type: "ingredient",
+          ingredientId: gingerCode,
+          amounts: [{ value: 180, unit: "g" }],
+          quantity: gingerQuantity,
+        },
+      ],
     });
   });
 });

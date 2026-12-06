@@ -104,6 +104,7 @@ const copyMealsTx = async (
       recipeId: occurrence.recipeId,
       scale: occurrence.scale,
       sortOrder: occurrence.sortOrder,
+      decisions: occurrence.decisions,
     });
     occurrenceMap.set(occurrence.id, created.id);
   }

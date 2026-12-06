@@ -14,7 +14,10 @@ import {
   type RecipeShortcode,
 } from "@cubby/schemas/identifiers";
 import { PDF_CONTENT_TYPE } from "@cubby/schemas/image";
-import { recipeSourceValues } from "@cubby/schemas/recipe";
+import {
+  recipeLineOptionAsInput,
+  recipeSourceValues,
+} from "@cubby/schemas/recipe";
 import { rawRecipeList, rawRecipeOutput } from "@cubby/schemas/recipe-raw-read";
 import type {
   RawRecipeGraph as RecipeGraphOut,
@@ -74,6 +77,7 @@ import {
   recipe,
   recipeSection,
   recipeSectionIngredient,
+  recipeSectionIngredientOption,
 } from "~/server/db/schema";
 import { sqlEnumConstant } from "~/server/db/sql-enum";
 import { syncEntityImages } from "~/server/domains/image/repo/entity-image-sync";
@@ -136,6 +140,7 @@ import {
   createSectionWithIngredients,
   handleSectionUpdates,
   replaceRecipeSections,
+  resolveDefaultSubstituteIngredientId,
   updateRecipeBasicProperties,
 } from "./update-helpers";
 
@@ -601,6 +606,11 @@ export const recipeScaffold = listScaffold("recipe", recipe, {
         name: "forkedFromRecipeName",
         missing: "null",
       },
+      defaultSubstituteIngredientId: {
+        kind: "lookup",
+        name: "defaultSubstituteIngredientName",
+        missing: "null",
+      },
     },
     bindings: (bind) => {
       const detail = bind.ids(({ db, ids }) => loadRecipeDetail(db, ids));
@@ -722,6 +732,11 @@ const createRecipeReturningId = async (
     const forkedFromRecipeId = recipeInput.forkedFromRecipeId
       ? await resolveOrThrow(tx, "recipe", recipeInput.forkedFromRecipeId)
       : null;
+    const defaultSubstituteIngredientId =
+      (await resolveDefaultSubstituteIngredientId(
+        tx,
+        recipeInput.defaultSubstituteIngredientId,
+      )) ?? null;
 
     const createdRecipe = await insertWithShortcode(tx, "recipe", {
       name: recipeInput.name,
@@ -731,6 +746,7 @@ const createRecipeReturningId = async (
       tags: recipeInput.tags ?? [],
       notes: recipeInput.notes ?? null,
       forkedFromRecipeId,
+      defaultSubstituteIngredientId,
       ...recipeMetaToColumns(recipeInput.meta),
     });
     const createdRecipeId = createdRecipe.id;
@@ -875,6 +891,7 @@ export const duplicateRecipe = async (
     servings: source.servings,
     tags: source.tags,
     notes: source.notes,
+    defaultSubstituteIngredientId: source.defaultSubstituteIngredientId ?? null,
     sections: source.sections.map((section) => ({
       name: section.name,
       instructions: section.instructions.map((inst) => ({
@@ -883,6 +900,7 @@ export const duplicateRecipe = async (
       ingredients: section.ingredients.map((ing) => {
         const sharedProvenance = {
           amounts: ing.amounts,
+          options: ing.options?.map(recipeLineOptionAsInput),
           rawLine: ing.rawLine,
           modifier: ing.modifier,
           parserVersion: ing.parserVersion,
@@ -891,7 +909,6 @@ export const duplicateRecipe = async (
           form: ing.form,
           densityQualifier: ing.densityQualifier,
           itemsRelation: ing.itemsRelation,
-          alternateIngredientIds: ing.alternateIngredientIds,
           quantity: ing.quantity,
           parseQuality: ing.parseQuality,
         };
@@ -1124,11 +1141,13 @@ export const updateRecipe = defineMutationWriter({
       );
     }
 
-    // `forkedFromRecipeId` is diffed as a raw uuid, like every other FK in an
-    // audit roster (e.g. Task.parentTaskId) — not resolved to a shortcode.
+    // `forkedFromRecipeId` and `defaultSubstituteIngredientId` are diffed as raw
+    // uuids, like every other FK in an audit roster (e.g. Task.parentTaskId).
     const beforeState = {
       name: existingRecipe.name,
       forkedFromRecipeId: existingRecipe.forkedFromRecipeId,
+      defaultSubstituteIngredientId:
+        existingRecipe.defaultSubstituteIngredientId,
     };
 
     const updatedRecipe = await withTransaction(db, async (tx) => {
@@ -1156,6 +1175,10 @@ export const updateRecipe = defineMutationWriter({
           propertyUpdates.forkedFromRecipeId !== undefined
             ? propertyUpdates.forkedFromRecipeId
             : existingRecipe.forkedFromRecipeId,
+        defaultSubstituteIngredientId:
+          propertyUpdates.defaultSubstituteIngredientId !== undefined
+            ? propertyUpdates.defaultSubstituteIngredientId
+            : existingRecipe.defaultSubstituteIngredientId,
       };
       const changes = computeChanges(beforeState, afterState, [
         ...entityFieldModels.recipe.audit,
@@ -1207,6 +1230,27 @@ export const removeRecipeGrandchildren = async (
     .from(recipeSection)
     .where(
       and(inArray(recipeSection.recipeId, ids), notDeleted(recipeSection)),
+    );
+  const sectionIngredients = tx
+    .select({ id: recipeSectionIngredient.id })
+    .from(recipeSectionIngredient)
+    .where(
+      and(
+        inArray(recipeSectionIngredient.recipeSectionId, sections),
+        notDeleted(recipeSectionIngredient),
+      ),
+    );
+  await tx
+    .update(recipeSectionIngredientOption)
+    .set({ deletedAt: now })
+    .where(
+      and(
+        inArray(
+          recipeSectionIngredientOption.recipeSectionIngredientId,
+          sectionIngredients,
+        ),
+        notDeleted(recipeSectionIngredientOption),
+      ),
     );
   await tx
     .update(recipeSectionIngredient)

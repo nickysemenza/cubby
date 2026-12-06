@@ -32,6 +32,11 @@ export {
   recipeIngredientInput,
   recipeInstructionInput,
   recipeLineAsInput,
+  recipeLineOptionAsInput,
+  recipeLineOptionInput,
+  recipeLineOptionOut,
+  type RecipeLineOptionInput,
+  type RecipeLineOptionOut,
   type RecipeSectionLineRead,
   recipeSectionInput,
 } from "./recipe-fields";

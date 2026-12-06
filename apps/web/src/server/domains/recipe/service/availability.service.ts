@@ -100,7 +100,7 @@ type NeedContribution = {
   optional: boolean;
   usage: IngredientUsage | null;
   densityQualifier: DensityQualifier | null;
-  alternateIngredientIds: IngredientShortcode[];
+  optionIngredientIds: IngredientShortcode[];
 };
 
 /** A contribution the evaluator can actually score. */
@@ -283,22 +283,27 @@ const toWNeedsRecipe = (recipe: RecipeGraphOut): WNeedsRecipe => ({
     ? { recipe_yield_equivalents: recipe.yield.equivalents.map(toWAmount) }
     : {}),
   rows: recipe.sections.flatMap((section) =>
-    section.ingredients.map((si) => ({
-      kind:
-        si.type === "recipe" ? ("recipe" as const) : ("ingredient" as const),
-      target_id: si.type === "recipe" ? si.recipe.id : si.ingredient.id,
-      name: getRecipeIngredientName(si),
-      amounts: si.amounts.map(toWAmount),
-      ...(si.quantity ? { quantity: si.quantity } : {}),
-      optional: si.optional ?? false,
-      ...(si.usage ? { usage: si.usage } : {}),
-      ...(si.densityQualifier
-        ? { density_qualifier: si.densityQualifier }
-        : {}),
-      ...(si.alternateIngredientIds && si.alternateIngredientIds.length > 0
-        ? { alternate_ingredient_ids: si.alternateIngredientIds }
-        : {}),
-    })),
+    section.ingredients.map((si) => {
+      const optionIngredientIds = (si.options ?? []).flatMap((opt) =>
+        opt.type === "ingredient" ? [opt.ingredient.id] : [],
+      );
+      return {
+        kind:
+          si.type === "recipe" ? ("recipe" as const) : ("ingredient" as const),
+        target_id: si.type === "recipe" ? si.recipe.id : si.ingredient.id,
+        name: getRecipeIngredientName(si),
+        amounts: si.amounts.map(toWAmount),
+        ...(si.quantity ? { quantity: si.quantity } : {}),
+        optional: si.optional ?? false,
+        ...(si.usage ? { usage: si.usage } : {}),
+        ...(si.densityQualifier
+          ? { density_qualifier: si.densityQualifier }
+          : {}),
+        ...(optionIngredientIds.length > 0
+          ? { alternate_ingredient_ids: optionIngredientIds }
+          : {}),
+      };
+    }),
   ),
 });
 
@@ -395,7 +400,7 @@ export class AvailabilityService {
       optional: n.optional ?? false,
       usage: n.usage ?? null,
       densityQualifier: n.density_qualifier ?? null,
-      alternateIngredientIds: parseOptionalIngredientShortcodes(
+      optionIngredientIds: parseOptionalIngredientShortcodes(
         n.alternate_ingredient_ids,
       ),
     }));
@@ -422,7 +427,7 @@ export class AvailabilityService {
     // density mappings) + one batched inventory read across all their products.
     const distinctIngredientIds = uniq([
       ...contributions.map((c) => c.ingredientId),
-      ...contributions.flatMap((c) => c.alternateIngredientIds),
+      ...contributions.flatMap((c) => c.optionIngredientIds),
     ]);
     const ingredientEntries = await getIngredientsByIDs(
       this.db,
@@ -493,7 +498,7 @@ export class AvailabilityService {
       .filter((g) => g.withAmount.length > 0)
       .map((g) => {
         const alternateIds = uniq(
-          g.withAmount.flatMap((c) => c.alternateIngredientIds),
+          g.withAmount.flatMap((c) => c.optionIngredientIds),
         ).filter((altId) => altId !== g.ingredientId);
         const alternates: WAvailabilityAlternate[] = alternateIds.flatMap(
           (altId) => {

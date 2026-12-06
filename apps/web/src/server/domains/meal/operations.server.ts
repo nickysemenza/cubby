@@ -109,6 +109,7 @@ export async function addRecipeToMealWorkflow(
           recipeId: input.recipeId,
           scale: input.scale,
           sortOrder: input.sortOrder,
+          decisions: input.decisions,
         },
         context.actorContext,
       );
@@ -166,7 +167,11 @@ export async function updateMealRecipeWorkflow(
   const updated = await updateMealRecipeWithEntityId(
     context.db,
     input.id,
-    { scale: input.scale, sortOrder: input.sortOrder },
+    {
+      scale: input.scale,
+      sortOrder: input.sortOrder,
+      decisions: input.decisions,
+    },
     context.actorContext,
   );
   return updated.output;
@@ -420,6 +425,7 @@ export const mealHandlers = implementOperationDomain(mealContract, {
         recipeId: input.recipeId,
         scale: input.scale,
         sortOrder: input.sortOrder,
+        decisions: input.decisions,
       }),
       input.nutrition,
     ),
