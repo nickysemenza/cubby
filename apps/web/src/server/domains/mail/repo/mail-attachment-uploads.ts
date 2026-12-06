@@ -4,7 +4,7 @@ import { image, orderMail, orderMailAttachment } from "~/server/db/schema";
 import { createUploadReservationStore } from "~/server/generic/blob-storage/repo/upload-reservations";
 
 export const MAIL_ATTACHMENT_UPLOAD_REASON = "mail_attachment_upload";
-export const MAIL_CONTENT_UPLOAD_REASON = "mail_content_upload";
+const MAIL_CONTENT_UPLOAD_REASON = "mail_content_upload";
 export const MAIL_UPLOAD_REASONS = [
   MAIL_ATTACHMENT_UPLOAD_REASON,
   MAIL_CONTENT_UPLOAD_REASON,
