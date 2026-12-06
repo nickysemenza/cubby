@@ -16,12 +16,14 @@
             /// Secondary context: vendor (when distinct from title), carrier, ETA, convergence.
             let subtitle: String?
             let delivered: Bool
-            /// Flips when the app finishes caching this shipment's thumbnail so ActivityKit redraws.
-            let hasThumbnail: Bool
+            /// Key in `HouseholdPulseThumbnailStore` combining shipment shortcode and cover URL
+            /// revision; changes on cover add/replace/remove so ActivityKit always redraws.
+            let thumbnailKey: String?
             /// A `cubby://` link built by the app, which owns the URL scheme.
             let destination: String
 
             var id: String { shipmentShortcode }
+            var hasThumbnail: Bool { thumbnailKey != nil }
         }
 
         nonisolated struct ContentState: Codable, Hashable, Sendable {

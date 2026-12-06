@@ -10,6 +10,10 @@ public struct EntityListSection: Identifiable, Sendable, Hashable {
     public let id: String
     public let path: [String]
     public let label: String
+    /// Ancestor group labels above this section in a multi-dimensional grouping (empty for roots).
+    public let ancestorLabels: [String]
+    /// True when this section is a parent group header whose rows live under child sections.
+    public let isParentGroup: Bool
     /// The section's rows in the whole filtered set, loaded or not.
     public let count: Int
     /// The section holds rows under its key's descendants (a list grouped at a hierarchy level),
@@ -20,46 +24,91 @@ public struct EntityListSection: Identifiable, Sendable, Hashable {
     /// rail field's key); absent when the grouped read carried none.
     public let sums: [String: Double]
 
+    /// Nesting depth in a multi-dimensional grouping (`0` for top-level sections).
+    public var depth: Int { max(0, path.count - 1) }
+
+    /// Full hierarchical label for accessibility or flat fallback contexts.
+    public var fullLabel: String {
+        ancestorLabels.isEmpty ? label : (ancestorLabels + [label]).joined(separator: " › ")
+    }
+
     public init(
         id: String, label: String, count: Int, subtree: Bool = false, path: [String]? = nil,
+        ancestorLabels: [String] = [], isParentGroup: Bool = false,
         rows: [EntityRow],
         sums: [String: Double] = [:]
     ) {
         self.id = id
         self.path = path ?? [id]
         self.label = label
+        self.ancestorLabels = ancestorLabels
+        self.isParentGroup = isParentGroup
         self.count = count
         self.subtree = subtree
         self.rows = rows
         self.sums = sums
     }
 
-    /// Leaf paths are explicit; roots remain unique while an overlapping row
-    /// appears once in each section that contains its membership.
+    /// Preserves multidimensional parent/child group headers in depth-first order rather than
+    /// flattening ancestor labels with slashes. Overlapping rows appear once in each leaf section
+    /// that contains their membership; parent headers appear whenever any descendant leaf is kept.
     public static func sections(
         rows: [EntityRow], keeping kept: Set<String> = [],
         groups: [(key: String, path: [String], label: String, count: Int, subtree: Bool)],
         memberships: [(id: String, path: [String])], sums: [[String]: [String: Double]] = [:]
     ) -> [EntityListSection] {
         let byID = Dictionary(rows.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-        return groups.compactMap { group in
-            guard
-                !groups.contains(where: {
-                    $0.path.count > group.path.count && $0.path.starts(with: group.path)
-                })
-            else { return nil }
+        let labelByPath = Dictionary(
+            groups.map { ($0.path, $0.label) }, uniquingKeysWith: { first, _ in first })
+        let parentPaths = Set(
+            groups.flatMap { group -> [[String]] in
+                guard group.path.count > 1 else { return [] }
+                return (1..<group.path.count).map { Array(group.path.prefix($0)) }
+            })
+
+        var loadedByLeafPath: [[String]: [EntityRow]] = [:]
+        var keptLeafPaths = Set<[String]>()
+        for group in groups where !parentPaths.contains(group.path) {
             var seen = Set<String>()
             let loaded = memberships.filter { $0.path == group.path }.compactMap { membership -> EntityRow? in
                 guard seen.insert(membership.id).inserted else { return nil }
                 return byID[membership.id]
             }
-            guard !loaded.isEmpty || kept.contains(group.key) else { return nil }
-            let labels = (1...group.path.count).compactMap { length in
-                groups.first(where: { $0.path == Array(group.path.prefix(length)) })?.label
+            if !loaded.isEmpty || kept.contains(group.key) {
+                loadedByLeafPath[group.path] = loaded
+                keptLeafPaths.insert(group.path)
             }
+        }
+
+        let keptAncestorPaths = Set(
+            keptLeafPaths.flatMap { path -> [[String]] in
+                guard path.count > 1 else { return [] }
+                return (1..<path.count).map { Array(path.prefix($0)) }
+            })
+
+        return groups.compactMap { group in
+            let isParent = parentPaths.contains(group.path)
+            if isParent {
+                guard keptAncestorPaths.contains(group.path) || kept.contains(group.key) else {
+                    return nil
+                }
+            } else {
+                guard keptLeafPaths.contains(group.path) else { return nil }
+            }
+            let ancestors =
+                group.path.count > 1
+                ? (1..<group.path.count).compactMap { labelByPath[Array(group.path.prefix($0))] }
+                : []
             return .init(
-                id: group.key, label: labels.joined(separator: " / "), count: group.count,
-                subtree: group.subtree, path: group.path, rows: loaded, sums: sums[group.path] ?? [:])
+                id: group.key,
+                label: group.label,
+                count: group.count,
+                subtree: group.subtree,
+                path: group.path,
+                ancestorLabels: ancestors,
+                isParentGroup: isParent,
+                rows: isParent ? [] : (loadedByLeafPath[group.path] ?? []),
+                sums: sums[group.path] ?? [:])
         }
     }
 

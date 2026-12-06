@@ -234,9 +234,37 @@ struct EntityHeroView<Actions: View>: View {
     private var explainsImage: Bool { row.imageURL != nil && descriptor.key != .image }
 
     private var heroPhoto: PhotoAttachment? {
-        guard presentation.heroImages else { return nil }
-        if let first = displayImageAttachments(surface: .hero).first {
-            return first
+        DetailHeroMedia.heroPhoto(descriptor: descriptor, row: row)
+    }
+
+    /// The full-screen gallery: resolved display images with provenance, or uploaded attachments.
+    private var gallery: [PhotoAttachment] {
+        DetailHeroMedia.gallery(descriptor: descriptor, row: row)
+    }
+}
+
+/// Pure, testable projection from a detail `EntityRow`'s typed `displayCover` / `displayImages`
+/// payloads to the hero and gallery `PhotoAttachment`s.
+enum DetailHeroMedia {
+    static func heroPhoto(descriptor: EntityDescriptor, row: EntityRow) -> PhotoAttachment? {
+        guard descriptor.presentation.heroImages else { return nil }
+        let media = row.displayMedia
+        if media.isCoverDisabled || media.hasExplicitCover {
+            guard let cover = media.heroImage else { return nil }
+            return attachment(
+                from: cover,
+                descriptor: descriptor,
+                row: row,
+                surface: .hero,
+                isCover: true)
+        }
+        if let cover = media.heroImage {
+            return attachment(
+                from: cover,
+                descriptor: descriptor,
+                row: row,
+                surface: .hero,
+                isCover: true)
         }
         guard let url = row.imageURL else { return nil }
         return PhotoAttachment(
@@ -250,11 +278,18 @@ struct EntityHeroView<Actions: View>: View {
             subjectID: row.id)
     }
 
-    /// The full-screen gallery: resolved display images with provenance, or uploaded attachments.
-    private var gallery: [PhotoAttachment] {
-        let display = displayImageAttachments(surface: .viewer)
+    static func gallery(descriptor: EntityDescriptor, row: EntityRow) -> [PhotoAttachment] {
+        let media = row.displayMedia
+        let display = media.gallery.compactMap { item in
+            attachment(
+                from: item,
+                descriptor: descriptor,
+                row: row,
+                surface: .viewer,
+                isCover: media.isCover(item))
+        }
         if !display.isEmpty { return display }
-        guard let cover = heroPhoto else { return [] }
+        guard let cover = heroPhoto(descriptor: descriptor, row: row) else { return [] }
         let others = (row.raw["attachments"]?.arrayValue ?? []).compactMap { attachment -> PhotoAttachment? in
             guard attachment["status"]?.stringValue?.uppercased() == "UPLOADED",
                 let id = attachment["id"]?.stringValue, id != cover.imageID,
@@ -273,55 +308,37 @@ struct EntityHeroView<Actions: View>: View {
         return [cover] + others
     }
 
-    private func displayImageAttachments(surface: DisplayMediaSurface) -> [PhotoAttachment] {
-        let rawItems = row.raw.recordValue("displayImages")?.arrayValue ?? []
-        return rawItems.enumerated().compactMap { index, item -> PhotoAttachment? in
-            let originalURL =
-                (item["representations"]?["original"]?.stringValue ?? item["url"]?.stringValue)
-                .flatMap(URL.init(string:))
-            let transparentURL =
-                item["representations"]?["transparent"]?.stringValue.flatMap(URL.init(string:))
-            let preferredURL =
-                (item["representations"]?["preferred"]?.stringValue ?? item["url"]?.stringValue)
-                .flatMap(URL.init(string:))
-            let useOriginal = item["useOriginal"]?.boolValue ?? false
-            guard
-                let resolvedURL = DisplayMediaRepresentation.url(
-                    original: originalURL,
-                    transparent: transparentURL,
-                    preferred: preferredURL,
-                    surface: surface,
-                    entityKind: descriptor.key,
-                    useOriginal: useOriginal)
-            else { return nil }
-            let imageID = item["id"]?.stringValue
-            let sourceClass = item["sourceClass"]?.stringValue
-            let ownerEntity = item["owner"]?["entity"]?.stringValue.flatMap(EntityKey.init(rawValue:))
-            let ownerID = item["owner"]?["id"]?.stringValue
-            let isOwn =
-                item["isOwn"]?.boolValue
-                ?? (sourceClass == "own" || (sourceClass == nil && (ownerID == nil || ownerID == row.id)))
-            return PhotoAttachment(
-                id: imageID ?? "\(row.id)-\(index)",
-                filename: item["ownerLabel"]?.stringValue ?? row.title,
-                source: .remote(resolvedURL),
-                imageID: imageID,
-                originalURL: originalURL ?? resolvedURL,
-                transparentURL: transparentURL,
-                isCover: index == 0,
-                isBorrowed: !isOwn,
-                sourceClass: sourceClass,
-                ownerEntity: ownerEntity,
-                ownerID: ownerID,
-                ownerLabel: item["ownerLabel"]?.stringValue,
-                capturedAt: item["observedAt"]?.stringValue ?? item["capturedAt"]?.stringValue,
-                cameraLabel: item["captureDeviceLabel"]?.stringValue,
-                subjectEntity: descriptor.key,
-                subjectID: row.id,
-                useOriginal: useOriginal)
+    static func attachment(
+        from item: DisplayImageSummary,
+        descriptor: EntityDescriptor,
+        row: EntityRow,
+        surface: DisplayMediaSurface,
+        isCover: Bool
+    ) -> PhotoAttachment? {
+        guard let resolvedURL = item.resolvedURL(surface: surface, entityKind: descriptor.key) else {
+            return nil
         }
+        let owner = item.owner
+        let isOwn = item.isOwn(forSubjectID: row.id)
+        return PhotoAttachment(
+            id: item.id.rawValue,
+            filename: item.resolvedOwnerLabel ?? row.title,
+            source: .remote(resolvedURL),
+            imageID: item.id.rawValue,
+            originalURL: item.originalURL ?? resolvedURL,
+            transparentURL: item.transparentURL,
+            isCover: isCover,
+            isBorrowed: !isOwn,
+            sourceClass: item.sourceClass?.rawValue,
+            ownerEntity: owner?.entityKind,
+            ownerID: owner?.entityId,
+            ownerLabel: item.resolvedOwnerLabel,
+            capturedAt: item.resolvedObservedAt,
+            cameraLabel: item.resolvedCaptureDeviceLabel,
+            subjectEntity: descriptor.key,
+            subjectID: row.id,
+            useOriginal: item.prefersOriginalOverCutout)
     }
-
 }
 
 /// The hero's caption: "Home › Shelf B · Ordered 2026-09-08" from the detail read's projected
@@ -1158,51 +1175,31 @@ struct EntityJournalEntryRow: View {
     private var ownPhotos: [PhotoAttachment] {
         let observedDate = row.raw["observedOn"]?.stringValue ?? row.raw["date"]?.stringValue
         let kindLabel = descriptor.recordKind(in: row.raw)?.label ?? "Own"
-        let rawImages = row.raw.recordValue("displayImages")?.arrayValue ?? []
+        let media = row.displayMedia
         var result: [PhotoAttachment] = []
-        for (index, image) in rawImages.enumerated() {
-            let sourceClass = image["sourceClass"]?.stringValue
-            let ownerID = image["owner"]?["id"]?.stringValue
-            let isOwn =
-                image["isOwn"]?.boolValue
-                ?? (sourceClass == "own" || (sourceClass == nil && (ownerID == nil || ownerID == row.id)))
-            guard isOwn else { continue }
-            let originalURL =
-                (image["representations"]?["original"]?.stringValue ?? image["url"]?.stringValue)
-                .flatMap(URL.init(string:))
-            let transparentURL =
-                image["representations"]?["transparent"]?.stringValue.flatMap(URL.init(string:))
-            let preferredURL =
-                (image["representations"]?["preferred"]?.stringValue ?? image["url"]?.stringValue)
-                .flatMap(URL.init(string:))
-            guard
-                let url = DisplayMediaRepresentation.url(
-                    original: originalURL,
-                    transparent: transparentURL,
-                    preferred: preferredURL,
-                    surface: .strip,
-                    entityKind: descriptor.key)
-            else { continue }
-            let imageID = image["id"]?.stringValue
+        for image in media.gallery where image.isOwn(forSubjectID: row.id) {
+            guard let url = image.resolvedURL(surface: .strip, entityKind: descriptor.key) else {
+                continue
+            }
             result.append(
                 PhotoAttachment(
-                    id: imageID ?? "\(row.id)-own-\(index)",
+                    id: image.id.rawValue,
                     filename: row.title,
                     source: .remote(url),
-                    imageID: imageID,
-                    originalURL: originalURL ?? url,
-                    transparentURL: transparentURL,
-                    isCover: result.isEmpty,
+                    imageID: image.id.rawValue,
+                    originalURL: image.originalURL ?? url,
+                    transparentURL: image.transparentURL,
+                    isCover: media.isCover(image),
                     isBorrowed: false,
-                    sourceClass: "own",
+                    sourceClass: ImageDisplaySourceClass.own.rawValue,
                     ownerEntity: descriptor.key,
                     ownerID: row.id,
                     ownerLabel: kindLabel,
-                    capturedAt: image["observedAt"]?.stringValue ?? observedDate,
-                    cameraLabel: image["captureDeviceLabel"]?.stringValue,
+                    capturedAt: image.resolvedObservedAt ?? observedDate,
+                    cameraLabel: image.resolvedCaptureDeviceLabel,
                     subjectEntity: descriptor.key,
                     subjectID: row.id,
-                    useOriginal: image["useOriginal"]?.boolValue ?? false))
+                    useOriginal: image.prefersOriginalOverCutout))
         }
         for pending in pendingPhotos {
             result.append(
@@ -1211,7 +1208,7 @@ struct EntityJournalEntryRow: View {
                     filename: row.title,
                     source: .local(pending.image),
                     status: pending.statusLabel,
-                    isCover: result.isEmpty,
+                    isCover: result.isEmpty && !media.isCoverDisabled,
                     isBorrowed: false,
                     ownerLabel: kindLabel,
                     capturedAt: observedDate,

@@ -7,15 +7,22 @@ import type {
   SetImageSubjectsInput,
   SetShipmentItemsInput,
 } from "@cubby/schemas/entity-media";
-import { and, eq } from "drizzle-orm";
+import {
+  imageUrlSummary,
+  type ImageUrlSummary,
+} from "@cubby/schemas/image-summary";
+import { and, eq, inArray } from "drizzle-orm";
 
 import type { Database, DrizzleTransaction } from "~/server/db";
 import { unwrapDb, withTransactionOn } from "~/server/db/helpers/core";
+import { notDeleted } from "~/server/db/helpers/predicates";
 import {
   entityHiddenImage,
   entityImagePreference,
   imageSubject,
+  ledgerParty,
   shipmentItem,
+  user,
 } from "~/server/db/schema";
 import {
   resolveEntityDisplayImageChainDetailed,
@@ -27,6 +34,65 @@ import {
   resolveLiveShortcode,
   resolveOrThrow,
 } from "~/server/generic/shortcode/repo/shortcode-resolver";
+
+/**
+ * Explicit member avatar precedence shared across Connections, detail activity,
+ * and batch display-image reads: a canonical resolved cover wins when present,
+ * and a linked `User.image` fills the slot when the member has no cover image
+ * (without turning account avatars into gallery evidence).
+ */
+export function mergeMemberAvatarFallbacks(
+  covers: ReadonlyMap<string, ImageUrlSummary>,
+  avatars: readonly { code: string; url: string | null }[],
+): Map<string, ImageUrlSummary> {
+  const merged = new Map(covers);
+  for (const avatar of avatars) {
+    const key = entityRefKey("ledgerParty", avatar.code);
+    if (merged.has(key)) continue;
+    const parsed = imageUrlSummary.safeParse({ url: avatar.url });
+    if (parsed.success) merged.set(key, parsed.data);
+  }
+  return merged;
+}
+
+/**
+ * Resolve public display images for `refs` together with linked member user
+ * avatars so every identity surface shares one cover/avatar precedence rule.
+ */
+export async function resolvePublicEntityDisplayImagesWithAvatars(
+  db: Database | DrizzleTransaction,
+  refs: readonly EntityRef[],
+): Promise<Map<string, ImageUrlSummary>> {
+  const uniqueRefs = [
+    ...new Map(
+      refs.map((ref) => [entityRefKey(ref.entityKind, ref.entityId), ref]),
+    ).values(),
+  ];
+  if (uniqueRefs.length === 0) return new Map();
+  const partyCodes = [
+    ...new Set(
+      uniqueRefs.flatMap((ref) =>
+        ref.entityKind === "ledgerParty" ? [ref.entityId] : [],
+      ),
+    ),
+  ];
+  const [covers, avatars] = await Promise.all([
+    resolvePublicEntityDisplayImages(db, uniqueRefs),
+    partyCodes.length > 0
+      ? unwrapDb(db)
+          .select({ code: ledgerParty.shortcode, url: user.image })
+          .from(ledgerParty)
+          .innerJoin(user, eq(ledgerParty.userId, user.id))
+          .where(
+            and(
+              inArray(ledgerParty.shortcode, partyCodes),
+              notDeleted(ledgerParty),
+            ),
+          )
+      : [],
+  ]);
+  return mergeMemberAvatarFallbacks(covers, avatars);
+}
 
 /**
  * The shared resolver joins public codes to identities in the same SQL read
@@ -42,7 +108,10 @@ export async function getEntityDisplayImages(
       refs.map((ref) => [entityRefKey(ref.entityKind, ref.entityId), ref]),
     ).values(),
   ];
-  const images = await resolvePublicEntityDisplayImages(db, uniqueRefs);
+  const images = await resolvePublicEntityDisplayImagesWithAvatars(
+    db,
+    uniqueRefs,
+  );
   return Object.fromEntries(
     uniqueRefs.map((ref) => {
       const key = entityRefKey(ref.entityKind, ref.entityId);

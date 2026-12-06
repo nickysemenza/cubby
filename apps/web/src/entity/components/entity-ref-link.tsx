@@ -107,6 +107,12 @@ export function EntityRefLink(props: InlineRefLinkProps | RecordLinkProps) {
     <ByIdRefLink
       entityKind={props.entity}
       entityId={props.id}
+      parent={props.parent}
+      qualifier={qualifier}
+      fact={fact}
+      displayImage={props.displayImage}
+      emoji={props.emoji}
+      fallback={props.fallback}
       bare={props.bare}
       className={props.className}
     />

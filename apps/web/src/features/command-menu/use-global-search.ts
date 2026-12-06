@@ -68,13 +68,14 @@ function groupMatchesPrefix(
   return terms.every((term) => haystack.includes(term));
 }
 
-function computeIsGlobalSearchEmpty(params: {
+export function computeIsGlobalSearchEmpty(params: {
   isSettled: boolean;
   shouldSearch: boolean;
   isLoading: boolean;
   isRelatedLoading: boolean;
   isFetching: boolean;
   hasError: boolean;
+  hasMediaIssue?: boolean;
   mediaExpected: boolean;
   mediaDebouncing: boolean;
   mediaPending: boolean;
@@ -90,7 +91,8 @@ function computeIsGlobalSearchEmpty(params: {
     params.isLoading ||
     params.isRelatedLoading ||
     params.isFetching ||
-    params.hasError
+    params.hasError ||
+    params.hasMediaIssue
   ) {
     return false;
   }
@@ -103,6 +105,20 @@ function computeIsGlobalSearchEmpty(params: {
     params.resultCount === 0 &&
     params.relatedCount === 0 &&
     params.actionCount === 0
+  );
+}
+
+function hasMediaSearchIssue(
+  media: Pick<
+    ReturnType<typeof useMediaSearch>,
+    "photosError" | "photosStatus" | "documentsError" | "documentsStatus"
+  >,
+): boolean {
+  return (
+    Boolean(media.photosError) ||
+    media.photosStatus === "unavailable" ||
+    Boolean(media.documentsError) ||
+    media.documentsStatus === "unavailable"
   );
 }
 
@@ -248,6 +264,8 @@ export function useGlobalSearch(
     !hasVisibleResults &&
     (!current || lexical.isPending || lexical.isPlaceholderData);
 
+  const hasMediaIssue = hasMediaSearchIssue(media);
+
   return {
     results,
     lexicalDiagnostics: currentLexical?.diagnostics ?? null,
@@ -277,6 +295,7 @@ export function useGlobalSearch(
       isRelatedLoading,
       isFetching: lexical.isFetching,
       hasError: Boolean(lexical.error),
+      hasMediaIssue,
       mediaExpected,
       mediaDebouncing,
       mediaPending: media.pending,

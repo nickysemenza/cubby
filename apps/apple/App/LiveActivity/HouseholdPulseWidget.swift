@@ -162,7 +162,7 @@ struct HouseholdPulseWidgetView: View {
             .compactMap { $0 }.joined(separator: " · ")
         return HStack(alignment: .center, spacing: 6) {
             DeliveryThumbnailView(
-                data: entry.thumbnails[item.shipmentShortcode], delivered: item.delivered, size: 24)
+                data: item.thumbnailKey.flatMap { entry.thumbnails[$0] }, delivered: item.delivered, size: 24)
             VStack(alignment: .leading, spacing: 0) {
                 Text(item.displayTitle)
                     .font(.caption.weight(.medium))

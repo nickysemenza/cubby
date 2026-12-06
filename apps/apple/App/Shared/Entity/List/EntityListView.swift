@@ -981,7 +981,7 @@ struct EntityListView: View {
                     descriptor: descriptor, rows: rows, density: cardDensity,
                     section: appModel.navigator.section,
                     usesColumn: usesBrowseSelection,
-                    sections: model.sections,
+                    sections: model.visibleSections,
                     sectionActions: sectionActions(model))
                 loadMore(model).padding(FieldGuideTokens.Space.md)
             }
@@ -1276,7 +1276,7 @@ struct EntityListView: View {
     private func tableView(_ model: GenericEntityListModel) -> some View {
         let visibleRows = model.visibleRows
         let visibleMeta = model.visibleSummary
-        let sections = model.sections
+        let sections = model.visibleSections
         let actions = sectionActions(model)
         let hasMore = model.visibleHasMore
         let tree = treeIndex(model, sections: sections, rows: visibleRows)
@@ -1365,7 +1365,7 @@ struct EntityListView: View {
                         ForEach(sections) { section in
                             Section {
                                 ForEach(
-                                    model.isCollapsed(section)
+                                    section.isParentGroup || model.isCollapsed(section)
                                         ? []
                                         : tableRows(
                                             model, roots: section.rows,
@@ -1445,7 +1445,7 @@ struct EntityListView: View {
                         if let sections {
                             ForEach(sections) { section in
                                 Section {
-                                    if !model.isCollapsed(section) {
+                                    if !section.isParentGroup, !model.isCollapsed(section) {
                                         regularTableRows(
                                             model, roots: section.rows,
                                             batches: model.rootBatches(in: section), fields: fields)
@@ -1743,11 +1743,11 @@ struct EntityListView: View {
                             bottom: FieldGuideTokens.Space.xs, trailing: FieldGuideTokens.Space.md))
             }
         #endif
-        if let sections = model.sections {
+        if let sections = model.visibleSections {
             let actions = sectionActions(model)
             ForEach(sections) { section in
                 Section {
-                    if !model.isCollapsed(section) {
+                    if !section.isParentGroup, !model.isCollapsed(section) {
                         sectionRows(model, roots: section.rows, batches: model.rootBatches(in: section))
                     }
                 } header: {

@@ -103,6 +103,22 @@ nonisolated public struct HouseholdPulseSnapshot: Codable, Hashable, Sendable {
             return vendor
         }
 
+        /// Stable cache key combining shipment identity and current cover URL so cover edits
+        /// or removals invalidate cached bytes and force ActivityKit/WidgetKit redraws.
+        public var thumbnailKey: String? {
+            guard let imageURL, !imageURL.isEmpty else { return nil }
+            return Self.thumbnailKey(shipmentShortcode: shipmentShortcode, imageURL: imageURL)
+        }
+
+        public static func thumbnailKey(shipmentShortcode: String, imageURL: String) -> String {
+            var hash: UInt64 = 14_695_981_039_346_656_037
+            for byte in imageURL.utf8 {
+                hash ^= UInt64(byte)
+                hash &*= 1_099_511_628_211
+            }
+            return "\(shipmentShortcode)#\(String(hash, radix: 16))"
+        }
+
         /// `Email ✓ · Shop ✓ · Charge ✓`, naming only the records that already confirm the order.
         public var convergenceLine: String? {
             let ticks = [(hasEmail, "Email"), (hasShop, "Shop"), (hasCharge, "Charge")]

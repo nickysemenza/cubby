@@ -12,50 +12,104 @@ final class CookLiveActivity {
     static let shared = CookLiveActivity()
     private var activityID: String?
     private var recipeID: String?
+    private var latestState: CookActivityAttributes.ContentState?
+    private var generation = 0
+    private var startTask: Task<Void, Never>?
 
     func show(recipeID: String, title: String, step: Int, stepCount: Int, stepText: String) {
         let state = CookActivityAttributes.ContentState(
             step: step + 1, stepCount: stepCount,
             // Steps are Markdown; the Lock Screen shows their plain text.
             stepText: (try? AttributedString(markdown: stepText)).map { String($0.characters) } ?? stepText)
-        if let activityID, self.recipeID == recipeID {
-            Task { await Self.update(activityID, state: state) }
+        if self.recipeID == recipeID {
+            latestState = state
+            if let activityID {
+                Task { await Self.update(activityID, state: state) }
+            }
             return
         }
         end()
-        guard ActivityAuthorizationInfo().areActivitiesEnabled else { return }
-        // One left by a terminated launch has no owner; it would stay on the Lock Screen.
-        for orphan in Activity<CookActivityAttributes>.activities.map(\.id) {
-            Task { await Self.end(orphan) }
-        }
-        do {
-            let activity = try Activity.request(
-                attributes: CookActivityAttributes(
-                    recipeID: recipeID, recipeTitle: title, startedAt: .now,
-                    destination: CubbyLink.entity(.recipe, id: recipeID).url.absoluteString),
-                content: ActivityContent(state: state, staleDate: nil),
-                pushType: nil)
-            activityID = activity.id
-            self.recipeID = recipeID
-        } catch {
-            Diagnostics.report(error, context: "cook.liveActivity.start")
+        self.recipeID = recipeID
+        latestState = state
+        generation += 1
+        let startGen = generation
+        let attributes = CookActivityAttributes(
+            recipeID: recipeID, recipeTitle: title, startedAt: .now,
+            destination: CubbyLink.entity(.recipe, id: recipeID).url.absoluteString)
+        startTask = Task { [weak self] in
+            let outcome = await Self.start(attributes: attributes, state: state)
+            guard let self else {
+                if case .started(let id) = outcome { await Self.end(id) }
+                return
+            }
+            switch outcome {
+            case .started(let id):
+                guard self.generation == startGen, self.recipeID == recipeID else {
+                    await Self.end(id)
+                    return
+                }
+                self.activityID = id
+                if let latest = self.latestState, latest != state {
+                    await Self.update(id, state: latest)
+                }
+            case .disabled:
+                if self.generation == startGen {
+                    self.recipeID = nil
+                    self.latestState = nil
+                }
+            case .failed(let error):
+                if self.generation == startGen {
+                    self.recipeID = nil
+                    self.latestState = nil
+                }
+                Diagnostics.report(error, context: "cook.liveActivity.start")
+            }
         }
     }
 
     func end() {
+        generation += 1
+        startTask?.cancel()
+        startTask = nil
+        recipeID = nil
+        latestState = nil
         guard let activityID else { return }
         self.activityID = nil
-        recipeID = nil
         Task { await Self.end(activityID) }
     }
 
-    nonisolated private static func update(_ id: String, state: CookActivityAttributes.ContentState) async {
+    private enum StartOutcome: Sendable {
+        case started(String)
+        case disabled
+        case failed(any Error)
+    }
+
+    @concurrent private static func start(
+        attributes: CookActivityAttributes, state: CookActivityAttributes.ContentState
+    ) async -> StartOutcome {
+        guard ActivityAuthorizationInfo().areActivitiesEnabled else { return .disabled }
+        // One left by a terminated launch has no owner; it would stay on the Lock Screen.
+        for orphan in Activity<CookActivityAttributes>.activities {
+            await orphan.end(nil, dismissalPolicy: .immediate)
+        }
+        do {
+            let activity = try Activity.request(
+                attributes: attributes,
+                content: ActivityContent(state: state, staleDate: nil),
+                pushType: nil)
+            return .started(activity.id)
+        } catch {
+            return .failed(error)
+        }
+    }
+
+    @concurrent private static func update(_ id: String, state: CookActivityAttributes.ContentState) async {
         guard let activity = Activity<CookActivityAttributes>.activities.first(where: { $0.id == id })
         else { return }
         await activity.update(ActivityContent(state: state, staleDate: nil))
     }
 
-    nonisolated private static func end(_ id: String) async {
+    @concurrent private static func end(_ id: String) async {
         guard let activity = Activity<CookActivityAttributes>.activities.first(where: { $0.id == id })
         else { return }
         await activity.end(nil, dismissalPolicy: .immediate)
@@ -72,6 +126,8 @@ final class CountLiveActivity {
     private var activityID: String?
     private weak var session: RecountSession?
     private var last: CountActivityAttributes.ContentState?
+    private var generation = 0
+    private var starting = false
 
     func track(_ session: RecountSession) {
         guard self.session !== session else { return }
@@ -81,6 +137,8 @@ final class CountLiveActivity {
     }
 
     func end() {
+        generation += 1
+        starting = false
         session = nil
         last = nil
         guard let activityID else { return }
@@ -115,31 +173,76 @@ final class CountLiveActivity {
             }
             return
         }
-        guard !complete, ActivityAuthorizationInfo().areActivitiesEnabled else { return }
-        // One left by a terminated launch has no owner; it would stay on the Lock Screen.
-        for orphan in Activity<CountActivityAttributes>.activities.map(\.id) {
-            Task { await Self.end(orphan, state: nil) }
-        }
-        do {
-            let activity = try Activity.request(
-                attributes: CountActivityAttributes(
-                    scopeName: scope.name,
-                    destination: CubbyLink.camera(mode: .count, locationId: scope.id).url.absoluteString),
-                content: ActivityContent(state: state, staleDate: nil), pushType: nil)
-            activityID = activity.id
-        } catch {
-            Diagnostics.report(error, context: "count.liveActivity.start")
+        guard !complete, !starting else { return }
+        starting = true
+        generation += 1
+        let startGen = generation
+        let attributes = CountActivityAttributes(
+            scopeName: scope.name,
+            destination: CubbyLink.camera(mode: .count, locationId: scope.id).url.absoluteString)
+        Task { [weak self] in
+            let outcome = await Self.start(attributes: attributes, state: state)
+            guard let self else {
+                if case .started(let id) = outcome { await Self.end(id, state: nil) }
+                return
+            }
+            if self.generation == startGen {
+                self.starting = false
+            }
+            switch outcome {
+            case .started(let id):
+                guard self.generation == startGen, self.session != nil else {
+                    await Self.end(id, state: nil)
+                    return
+                }
+                if let latest = self.last, latest.isComplete {
+                    await Self.end(id, state: latest)
+                } else {
+                    self.activityID = id
+                    if let latest = self.last, latest != state {
+                        await Self.update(id, state: latest)
+                    }
+                }
+            case .disabled:
+                break
+            case .failed(let error):
+                Diagnostics.report(error, context: "count.liveActivity.start")
+            }
         }
     }
 
-    nonisolated private static func update(_ id: String, state: CountActivityAttributes.ContentState) async {
+    private enum StartOutcome: Sendable {
+        case started(String)
+        case disabled
+        case failed(any Error)
+    }
+
+    @concurrent private static func start(
+        attributes: CountActivityAttributes, state: CountActivityAttributes.ContentState
+    ) async -> StartOutcome {
+        guard ActivityAuthorizationInfo().areActivitiesEnabled else { return .disabled }
+        // One left by a terminated launch has no owner; it would stay on the Lock Screen.
+        for orphan in Activity<CountActivityAttributes>.activities {
+            await orphan.end(nil, dismissalPolicy: .immediate)
+        }
+        do {
+            let activity = try Activity.request(
+                attributes: attributes,
+                content: ActivityContent(state: state, staleDate: nil), pushType: nil)
+            return .started(activity.id)
+        } catch {
+            return .failed(error)
+        }
+    }
+
+    @concurrent private static func update(_ id: String, state: CountActivityAttributes.ContentState) async {
         guard let activity = Activity<CountActivityAttributes>.activities.first(where: { $0.id == id })
         else { return }
         await activity.update(ActivityContent(state: state, staleDate: nil))
     }
 
     /// A final state stays on the Lock Screen for ten minutes; without one the activity goes now.
-    nonisolated private static func end(_ id: String, state: CountActivityAttributes.ContentState?) async {
+    @concurrent private static func end(_ id: String, state: CountActivityAttributes.ContentState?) async {
         guard let activity = Activity<CountActivityAttributes>.activities.first(where: { $0.id == id })
         else { return }
         if let state {

@@ -13,23 +13,52 @@ enum PhotoGridBadge {
         Set(directOwnerShortcodes.filter { !$0.isEmpty }).sorted()
     }
 
-    /// Only the entity-type prefix ("GDE" for "GDE-7AP4"): the full code crowded a ~100pt grid
-    /// tile, and the detail sheet lists (and links) every full owner code. The accessibility
-    /// description below still reads the full codes.
-    static func text(for directOwnerShortcodes: [String]) -> String? {
-        let owners = owners(for: directOwnerShortcodes)
-        guard let primary = owners.first.map(prefix) else { return nil }
-        return owners.count == 1 ? primary : "\(primary)+\(owners.count - 1)"
+    /// Human-readable entity name for an owner shortcode (never exposes raw codes).
+    static func ownerName(for shortcode: String) -> String {
+        EntityCatalog.descriptor(forShortcode: shortcode)?.singular ?? "Record"
     }
 
-    static func prefix(_ shortcode: String) -> String {
-        shortcode.split(separator: "-", maxSplits: 1).first.map(String.init) ?? shortcode
+    /// Compact count badge for the ~100pt grid tile instead of raw shortcode prefixes.
+    static func text(for directOwnerShortcodes: [String]) -> String? {
+        let owners = owners(for: directOwnerShortcodes)
+        guard !owners.isEmpty else { return nil }
+        return "\(owners.count)"
+    }
+
+    /// Named owner summary for wider surfaces (import duplicate picker, inspector rows).
+    static func ownerSummary(for directOwnerShortcodes: [String]) -> String? {
+        let owners = owners(for: directOwnerShortcodes)
+        guard let primary = owners.first.map(ownerName) else { return nil }
+        return owners.count == 1 ? primary : "\(primary) +\(owners.count - 1)"
+    }
+
+    static func ownerCountLabel(for directOwnerShortcodes: [String]) -> String? {
+        let owners = owners(for: directOwnerShortcodes)
+        guard !owners.isEmpty else { return nil }
+        if owners.count == 1 {
+            return "Linked to \(ownerName(for: owners[0]))"
+        }
+        return "Linked to \(owners.count) records"
     }
 
     static func accessibilityDescription(for directOwnerShortcodes: [String]) -> String? {
         let owners = owners(for: directOwnerShortcodes)
         guard !owners.isEmpty else { return nil }
-        return "Owned by \(owners.joined(separator: ", "))"
+        let names = owners.map(ownerName)
+        if names.count == 1 {
+            return "Linked to \(names[0])"
+        }
+        return "Linked to \(names.count) records (\(names.joined(separator: ", ")))"
+    }
+
+    static func possibleAccessibilityDescription(for directOwnerShortcodes: [String]) -> String {
+        let owners = owners(for: directOwnerShortcodes)
+        guard !owners.isEmpty else { return "Possible Cubby match" }
+        let names = owners.map(ownerName)
+        if names.count == 1 {
+            return "Possible Cubby match with \(names[0])"
+        }
+        return "Possible Cubby match with \(names.count) records (\(names.joined(separator: ", ")))"
     }
 
     static func possibleText(for directOwnerShortcodes: [String]) -> String? {
@@ -121,13 +150,7 @@ struct PhotoGridCellState: Equatable, Sendable {
         case .strong:
             status = PhotoGridBadge.accessibilityDescription(for: strongDirectOwnerShortcodes) ?? "In Cubby"
         case .possible:
-            let owners = PhotoGridBadge.owners(for: possibleDirectOwnerShortcodes)
-            let base =
-                if owners.isEmpty {
-                    "Possible Cubby match"
-                } else {
-                    "Possible Cubby match with \(owners.joined(separator: ", "))"
-                }
+            let base = PhotoGridBadge.possibleAccessibilityDescription(for: possibleDirectOwnerShortcodes)
             status = serverError.map { "\(base). Match refresh failed: \($0)" } ?? base
         case .unmatched:
             status = indexIsComplete ? "No match found" : "No match found; Cubby index is incomplete"
