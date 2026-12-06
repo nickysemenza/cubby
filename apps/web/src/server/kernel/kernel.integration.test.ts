@@ -6880,10 +6880,10 @@ describe("evidence-facts kernel", () => {
       ctx.db,
       fastAsk,
       { id: "first" },
-      { record: { entity: "image", id: crypto.randomUUID() }, routine: false },
+      { record: { entity: "image", id: crypto.randomUUID() } },
     );
 
-    const res = await kernel.run(ctx.db, { budgetMs: 15_000, routine: true });
+    const res = await kernel.run(ctx.db, { budgetMs: 15_000 });
     expect(res.exhausted).toBe(false);
     // The queued Ask ran before the first heavy scope batch.
     expect(order[0]).toBe("ask:first");

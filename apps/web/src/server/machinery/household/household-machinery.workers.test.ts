@@ -1303,7 +1303,7 @@ describe("HouseholdMachineryDurableObject in workerd", () => {
         const dispatched = backgroundTaskMessageSchema.parse(
           sendBatch.mock.calls[0]?.[0]?.[0]?.body,
         );
-        const names = dispatched.dispatchPasses.map((p) => p.name);
+        const names = (dispatched.dispatchPasses ?? []).map((p) => p.name);
         expect(names).toHaveLength(8);
         // Immediate and routine siblings both make progress in the first dispatch batch
         // despite 12 due image.metadata passes.
@@ -1358,13 +1358,14 @@ describe("HouseholdMachineryDurableObject in workerd", () => {
         const firstBatch = backgroundTaskMessageSchema.parse(
           sendBatch.mock.calls[0]?.[0]?.[0]?.body,
         );
-        expect(firstBatch.dispatchPasses).toHaveLength(8);
+        const firstPasses = firstBatch.dispatchPasses ?? [];
+        expect(firstPasses).toHaveLength(8);
 
         // Re-schedule all 8 dispatched passes as immediately due again so a static
         // alphabetical ORDER BY would starve synthetic.pass.08 and synthetic.pass.09 forever.
         const secondNow = DAYTIME_MORNING_MS + 10_000;
         clock.mockReturnValue(secondNow);
-        for (const p of firstBatch.dispatchPasses) {
+        for (const p of firstPasses) {
           await instance.settlePass({
             name: p.name,
             key: p.key,
@@ -1380,9 +1381,10 @@ describe("HouseholdMachineryDurableObject in workerd", () => {
         const secondBatch = backgroundTaskMessageSchema.parse(
           sendBatch.mock.calls[1]?.[0]?.[0]?.body,
         );
+        const secondPasses = secondBatch.dispatchPasses ?? [];
         const seenAcrossTwoTicks = new Set([
-          ...firstBatch.dispatchPasses.map((p) => p.name),
-          ...secondBatch.dispatchPasses.map((p) => p.name),
+          ...firstPasses.map((p) => p.name),
+          ...secondPasses.map((p) => p.name),
         ]);
         expect(seenAcrossTwoTicks.size).toBe(10);
         expect(seenAcrossTwoTicks.has("synthetic.pass.08")).toBe(true);

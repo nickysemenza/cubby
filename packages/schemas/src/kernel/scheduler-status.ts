@@ -4,10 +4,10 @@ import { drainProgress } from "./background-work";
 
 const isoInstant = z.iso.datetime();
 
-export const schedulerGateLane = z.enum(["money", "catalog", "mail"]);
+const schedulerGateLane = z.enum(["money", "catalog", "mail"]);
 export type SchedulerGateLane = z.infer<typeof schedulerGateLane>;
 
-export const schedulerLaneSummary = z.object({
+const schedulerLaneSummary = z.object({
   lane: schedulerGateLane,
   scopesReadyImmediate: z.number().int().nonnegative(),
   scopesReadyRoutine: z.number().int().nonnegative(),
@@ -24,7 +24,7 @@ export const schedulerLaneSummary = z.object({
 });
 export type SchedulerLaneSummary = z.infer<typeof schedulerLaneSummary>;
 
-export const schedulerScopeQueue = z.object({
+const schedulerScopeQueue = z.object({
   kind: z.string().min(1),
   lane: schedulerGateLane,
   rank: z.number().int().nonnegative(),
@@ -37,7 +37,7 @@ export const schedulerScopeQueue = z.object({
 });
 export type SchedulerScopeQueue = z.infer<typeof schedulerScopeQueue>;
 
-export const schedulerAskQueue = z.object({
+const schedulerAskQueue = z.object({
   feature: z.string().min(1),
   label: z.string().min(1),
   lane: schedulerGateLane,
@@ -54,7 +54,7 @@ export const schedulerAskQueue = z.object({
 });
 export type SchedulerAskQueue = z.infer<typeof schedulerAskQueue>;
 
-export const schedulerPassActionTarget = z.object({
+const schedulerPassActionTarget = z.object({
   name: z.string().min(1),
   key: z.string().min(1),
   state: z.enum(["idle", "due", "running", "waiting", "failed"]),
@@ -67,7 +67,7 @@ export type SchedulerPassActionTarget = z.infer<
   typeof schedulerPassActionTarget
 >;
 
-export const schedulerPassQueue = z.object({
+const schedulerPassQueue = z.object({
   name: z.string().min(1),
   lane: schedulerGateLane,
   weight: z.number().int().positive(),
@@ -83,7 +83,7 @@ export const schedulerPassQueue = z.object({
 });
 export type SchedulerPassQueue = z.infer<typeof schedulerPassQueue>;
 
-export const schedulerPassHistoryItem = z.object({
+const schedulerPassHistoryItem = z.object({
   id: z.number().int(),
   name: z.string().min(1),
   lane: schedulerGateLane,
