@@ -12,8 +12,7 @@ import {
   withTransaction,
 } from "~/server/db/helpers/core";
 import { imageProcessingOrphan } from "~/server/db/schema";
-
-import type { ObjectBlobStorage } from "./blob-storage";
+import type { ObjectBlobStorage } from "~/server/generic/blob-storage/repo/blob-storage";
 
 export interface UploadReservationStore {
   readonly reason: string;

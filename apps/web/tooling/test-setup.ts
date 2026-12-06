@@ -58,7 +58,7 @@ async function ensureTestMailContentStorage() {
   testMailContentInstalled = true;
   const { setTestBlobStorage } =
     // oxlint-disable-next-line no-restricted-imports -- Called only after the test environment is installed.
-    await import("../src/server/generic/blob-storage/repo/blob-storage");
+    await import("~/server/generic/blob-storage/repo/blob-storage");
   const dir = fixtureMailContentDirectory();
   const pathFor = (key: string) =>
     join(dir, Buffer.from(key, "utf8").toString("base64url"));
