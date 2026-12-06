@@ -78,9 +78,10 @@ export async function handleBackgroundQueueBatch(
           ]),
       ).values(),
     ];
-    const shouldDrainScopes =
+    let shouldDrainScopes =
       dispatchPasses.length === 0 ||
       bodies.some((body) => !body?.dispatchPasses || body.drainScopes === true);
+    let drainStartedAtMs: number | undefined;
     const { registry } = await productionKernel();
     const { result, future } = await collectDeliveryWakes(async () => {
       let passesRan = 0;
@@ -94,6 +95,10 @@ export async function handleBackgroundQueueBatch(
             }
           }),
         );
+      }
+      shouldDrainScopes = shouldDrainScopes || passesRan > 0;
+      if (shouldDrainScopes) {
+        drainStartedAtMs = Date.now();
       }
       const kernelResult = shouldDrainScopes
         ? await runProductionKernel(db, {
@@ -208,6 +213,7 @@ export async function handleBackgroundQueueBatch(
         : null;
       await markHouseholdMachineryDirtyDrained({
         now,
+        drainStartedAtMs,
         nextImmediateAtMs,
         nextRoutineAtMs,
         exhausted: continuing,

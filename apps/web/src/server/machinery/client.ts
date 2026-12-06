@@ -69,13 +69,15 @@ export function hasRunActorBinding(): boolean {
 /** Best-effort dirty signal to HouseholdMachineryDO after a Neon commit writes ScopeDirty. */
 export async function notifyHouseholdMachineryDirty(
   input?: number | NotifyDirtyInput,
-) {
+): Promise<boolean> {
   const stub = getHouseholdMachineryStub();
-  if (!stub) return;
+  if (!stub) return false;
   try {
     await retryDoCall(() => stub.notifyDirty(input), { maxAttempts: 2 });
+    return true;
   } catch {
-    // SILENT: Dirty signal is best-effort; recovery falls back to the next pass/alarm cycle that already opens Neon.
+    // SILENT: Callers may fall back to direct queue wake when DO signaling fails.
+    return false;
   }
 }
 

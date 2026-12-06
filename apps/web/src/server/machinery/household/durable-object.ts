@@ -22,6 +22,7 @@ import {
   asc,
   desc,
   eq,
+  gt,
   gte,
   inArray,
   isNotNull,
@@ -91,7 +92,8 @@ const PASS_HISTORY_LIMIT = 500;
 const DURATION_HISTORY_LIMIT = 12;
 const DIRTY_ROW_ID = 1;
 const SCHEDULE_STATE_ROW_ID = 1;
-const PASS_CLAIM_LEASE_MS = 90_000;
+const PASS_CLAIM_LEASE_MS = 180_000;
+const FAILED_EPHEMERAL_PRUNE_AGE_MS = 7 * 86_400_000;
 const DEFAULT_MAX_ATTEMPTS = 5;
 const PASS_TRANSIENT_FAILURES_PER_ATTEMPT = 5;
 const BACKOFF_BASE_MS = 30_000;
@@ -103,6 +105,7 @@ const RECOVERY_MAX_BACKOFF_MS = 5 * 60_000;
 const CALENDAR_INVALIDATE_PASS = "calendar.invalidate";
 const DRAIN_PASS = "household.drain";
 const STATEMENT_HISTORY_PASS = "statement.classify-history";
+const IMAGE_METADATA_PASS = "image.metadata";
 
 const STALLED_QUIET_HOURS_WAIT_CAUSES = new Set<KernelWaitCause>([
   "rate_limited",
@@ -404,6 +407,7 @@ export class HouseholdMachineryDurableObject
     // 2. Scheduled passes (due/waiting + running claim leases)
     const passes = await this.db
       .select({
+        name: scheduledPasses.name,
         state: scheduledPasses.state,
         routine: scheduledPasses.routine,
         admittedAtMs: scheduledPasses.admittedAtMs,
@@ -423,10 +427,17 @@ export class HouseholdMachineryDurableObject
           ),
         ),
       );
+    const activeRunning = passes.filter(
+      (pass) =>
+        pass.state === "running" &&
+        pass.claimDeadlineMs !== null &&
+        pass.claimDeadlineMs > now,
+    ).length;
+    const atPassCapacity = activeRunning >= DISPATCH_PASS_BATCH_SIZE;
     for (const pass of passes) {
       if (pass.state === "running") {
         addCandidate(pass.claimDeadlineMs, false);
-      } else {
+      } else if (pass.name === CALENDAR_INVALIDATE_PASS || !atPassCapacity) {
         const isRoutine = pass.routine !== 0 && pass.admittedAtMs === null;
         addCandidate(pass.nextDueAtMs, isRoutine);
       }
@@ -662,12 +673,18 @@ export class HouseholdMachineryDurableObject
   ): Promise<MachineryDirtyStatus> {
     const opts = typeof input === "number" ? { now: input } : (input ?? {});
     const now = opts.now ?? Date.now();
+    const drainStartedAtMs = opts.drainStartedAtMs ?? now;
     const exhausted = opts.exhausted === true;
     const nextImmediateWakeAtMs = opts.nextImmediateAtMs ?? null;
     const nextRoutineWakeAtMs = opts.nextRoutineAtMs ?? null;
     const current = await this.ensureDirtyRow();
+    const newerNotify = (current.lastNotifiedAtMs ?? 0) > drainStartedAtMs;
+    const immediateDirty =
+      exhausted || (newerNotify && current.immediateDirty !== 0) ? 1 : 0;
+    const routineDirty = newerNotify && current.routineDirty !== 0 ? 1 : 0;
     const hasRemaining =
-      exhausted ||
+      immediateDirty !== 0 ||
+      routineDirty !== 0 ||
       nextImmediateWakeAtMs !== null ||
       nextRoutineWakeAtMs !== null;
 
@@ -676,8 +693,8 @@ export class HouseholdMachineryDurableObject
       .set({
         neonHasDirty: hasRemaining ? 1 : 0,
         lastDrainedAtMs: now,
-        immediateDirty: exhausted ? 1 : 0,
-        routineDirty: 0,
+        immediateDirty,
+        routineDirty,
         nextImmediateWakeAtMs,
         nextRoutineWakeAtMs,
       })
@@ -1630,7 +1647,87 @@ export class HouseholdMachineryDurableObject
           ),
         )
         .limit(1);
-      if (!row) continue;
+      if (!row) {
+        if (
+          target.name === STATEMENT_HISTORY_PASS &&
+          target.key === "default"
+        ) {
+          await this.db
+            .insert(scheduledPasses)
+            .values({
+              name: STATEMENT_HISTORY_PASS,
+              key: "default",
+              state: "due",
+              routine: 0,
+              priority: 0,
+              admittedAtMs: now,
+              nextDueAtMs: now,
+              waitCause: null,
+              yieldedToDaylight: 0,
+              claimToken: null,
+              claimDeadlineMs: null,
+              attempts: 0,
+              maxAttempts: DEFAULT_MAX_ATTEMPTS,
+              transientFailures: 0,
+              lastStartedAtMs: null,
+              lastDoneAtMs: null,
+              lastError: null,
+              durationHistoryJson: "[]",
+              cursorJson: JSON.stringify(null),
+              restartPending: 0,
+              restartCursorJson: null,
+              restartFloorMs: null,
+              censusStartedAtMs: null,
+              ephemeral: 0,
+              updatedAtMs: now,
+            })
+            .onConflictDoNothing({
+              target: [scheduledPasses.name, scheduledPasses.key],
+            });
+          woken++;
+          continue;
+        }
+        if (target.name === IMAGE_METADATA_PASS) {
+          const imageId = target.key.split(":")[0]?.trim();
+          if (imageId) {
+            await this.db
+              .insert(scheduledPasses)
+              .values({
+                name: IMAGE_METADATA_PASS,
+                key: target.key,
+                state: "due",
+                routine: 0,
+                priority: 0,
+                admittedAtMs: now,
+                nextDueAtMs: now,
+                waitCause: null,
+                yieldedToDaylight: 0,
+                claimToken: null,
+                claimDeadlineMs: null,
+                attempts: 0,
+                maxAttempts: DEFAULT_MAX_ATTEMPTS,
+                transientFailures: 0,
+                lastStartedAtMs: null,
+                lastDoneAtMs: null,
+                lastError: null,
+                durationHistoryJson: "[]",
+                cursorJson: JSON.stringify({ imageId }),
+                restartPending: 0,
+                restartCursorJson: null,
+                restartFloorMs: null,
+                censusStartedAtMs: null,
+                ephemeral: 1,
+                updatedAtMs: now,
+              })
+              .onConflictDoNothing({
+                target: [scheduledPasses.name, scheduledPasses.key],
+              });
+            woken++;
+          }
+          continue;
+        }
+        continue;
+      }
       const state = parsePassState(row.state);
       if (state === "idle" || state === "failed") continue;
       if (state === "running") {
@@ -2152,6 +2249,31 @@ export class HouseholdMachineryDurableObject
       for (const spec of slotPasses) {
         await this.schedulePass(spec);
       }
+      // Backstop Neon drain on every daytime slot admission (07:00 / 19:00 PT).
+      await this.ensureDirtyRow();
+      await this.db
+        .update(dirtySignal)
+        .set({
+          routineDirty: 1,
+          neonHasDirty: 1,
+          lastNotifiedAtMs: now,
+        })
+        .where(eq(dirtySignal.id, DIRTY_ROW_ID));
+
+      // Prune failed ephemeral passes older than 7 days.
+      await this.db
+        .delete(scheduledPasses)
+        .where(
+          and(
+            eq(scheduledPasses.ephemeral, 1),
+            eq(scheduledPasses.state, "failed"),
+            lt(
+              scheduledPasses.updatedAtMs,
+              now - FAILED_EPHEMERAL_PRUNE_AGE_MS,
+            ),
+          ),
+        );
+
       // Also release any DO-parked passes/runs waiting on daytime probe causes.
       await this.wakeWaitingByCause({
         causes: ["configuration", "rendition", "sweep_turn"],
@@ -2220,6 +2342,13 @@ export class HouseholdMachineryDurableObject
           routine: true,
           revive: true,
           cursor: { householdDate: slotInfo.day },
+          now,
+        },
+        {
+          name: STATEMENT_HISTORY_PASS,
+          key: "default",
+          routine: true,
+          revive: true,
           now,
         },
       ];
@@ -2498,34 +2627,52 @@ export class HouseholdMachineryDurableObject
           dirty.nextRoutineWakeAtMs <= now));
     const needsDrainScopes = immediateDirtyDue || routineDirtyDue;
 
-    const duePassRows = await this.db
-      .select()
+    const activeRunningRows = await this.db
+      .select({ name: scheduledPasses.name })
       .from(scheduledPasses)
       .where(
         and(
-          ne(scheduledPasses.name, CALENDAR_INVALIDATE_PASS),
-          inArray(scheduledPasses.state, ["due", "waiting"]),
-          isNotNull(scheduledPasses.nextDueAtMs),
-          lte(scheduledPasses.nextDueAtMs, now),
-          isNull(scheduledPasses.claimToken),
-          ...(inQuiet
-            ? [
-                or(
-                  eq(scheduledPasses.routine, 0),
-                  isNotNull(scheduledPasses.admittedAtMs),
-                ),
-              ]
-            : []),
+          eq(scheduledPasses.state, "running"),
+          isNotNull(scheduledPasses.claimDeadlineMs),
+          gt(scheduledPasses.claimDeadlineMs, now),
         ),
-      )
-      .orderBy(
-        asc(scheduledPasses.routine),
-        desc(scheduledPasses.priority),
-        asc(scheduledPasses.nextDueAtMs),
-        asc(scheduledPasses.name),
-        asc(scheduledPasses.key),
-      )
-      .limit(DISPATCH_PASS_BATCH_SIZE);
+      );
+    const passClaimCapacity = Math.max(
+      0,
+      DISPATCH_PASS_BATCH_SIZE - activeRunningRows.length,
+    );
+
+    const duePassRows =
+      passClaimCapacity > 0
+        ? await this.db
+            .select()
+            .from(scheduledPasses)
+            .where(
+              and(
+                ne(scheduledPasses.name, CALENDAR_INVALIDATE_PASS),
+                inArray(scheduledPasses.state, ["due", "waiting"]),
+                isNotNull(scheduledPasses.nextDueAtMs),
+                lte(scheduledPasses.nextDueAtMs, now),
+                isNull(scheduledPasses.claimToken),
+                ...(inQuiet
+                  ? [
+                      or(
+                        eq(scheduledPasses.routine, 0),
+                        isNotNull(scheduledPasses.admittedAtMs),
+                      ),
+                    ]
+                  : []),
+              ),
+            )
+            .orderBy(
+              asc(scheduledPasses.routine),
+              desc(scheduledPasses.priority),
+              asc(scheduledPasses.nextDueAtMs),
+              asc(scheduledPasses.name),
+              asc(scheduledPasses.key),
+            )
+            .limit(passClaimCapacity)
+        : [];
 
     let dispatched = replayed;
     let minDelayMs = 100;
@@ -2661,7 +2808,14 @@ export class HouseholdMachineryDurableObject
   }
 
   async alarm(): Promise<void> {
-    await this.ctx.storage.deleteAlarm();
-    await this.runSchedulerTick(Date.now());
+    let rearmed = false;
+    try {
+      await this.runSchedulerTick(Date.now());
+      rearmed = true;
+    } finally {
+      if (!rearmed) {
+        await this.rearmAlarm(Date.now());
+      }
+    }
   }
 }

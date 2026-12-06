@@ -48,7 +48,7 @@ import type {
 const HOT_FINISHED_RUN_LIMIT = 100;
 const PASS_HISTORY_LIMIT = 500;
 const DURATION_HISTORY_LIMIT = 12;
-const PASS_CLAIM_LEASE_MS = 90_000;
+const PASS_CLAIM_LEASE_MS = 180_000;
 const DEFAULT_MAX_ATTEMPTS = 5;
 const PASS_TRANSIENT_FAILURES_PER_ATTEMPT = 5;
 const BACKOFF_BASE_MS = 30_000;
@@ -56,6 +56,7 @@ const BACKOFF_MAX_MS = 60 * 60_000;
 const STALE_RUN_GRACE_MS = 15 * 60_000;
 const DRAIN_PASS = "household.drain";
 const STATEMENT_HISTORY_PASS = "statement.classify-history";
+const IMAGE_METADATA_PASS = "image.metadata";
 
 const STALLED_QUIET_HOURS_WAIT_CAUSES = new Set<KernelWaitCause>([
   "rate_limited",
@@ -274,16 +275,23 @@ export class HouseholdMachineryFake implements HouseholdMachineryRpc {
   ): Promise<MachineryDirtyStatus> {
     const opts = typeof input === "number" ? { now: input } : (input ?? {});
     const now = opts.now ?? Date.now();
+    const drainStartedAtMs = opts.drainStartedAtMs ?? now;
     const exhausted = opts.exhausted === true;
     const nextImmediateWakeAtMs = opts.nextImmediateAtMs ?? null;
     const nextRoutineWakeAtMs = opts.nextRoutineAtMs ?? null;
+    const newerNotify =
+      (this.dirtyState.lastNotifiedAtMs ?? 0) > drainStartedAtMs;
+    const immediateDirty =
+      exhausted || (newerNotify && this.dirtyState.immediateDirty);
+    const routineDirty = newerNotify && this.dirtyState.routineDirty;
     this.dirtyState.lastDrainedAtMs = now;
-    this.dirtyState.immediateDirty = exhausted;
-    this.dirtyState.routineDirty = false;
+    this.dirtyState.immediateDirty = immediateDirty;
+    this.dirtyState.routineDirty = routineDirty;
     this.dirtyState.nextImmediateWakeAtMs = nextImmediateWakeAtMs;
     this.dirtyState.nextRoutineWakeAtMs = nextRoutineWakeAtMs;
     this.dirtyState.neonHasDirty =
-      exhausted ||
+      immediateDirty ||
+      routineDirty ||
       nextImmediateWakeAtMs !== null ||
       nextRoutineWakeAtMs !== null;
     return this.dirtyStatus();
@@ -990,8 +998,78 @@ export class HouseholdMachineryFake implements HouseholdMachineryRpc {
     const inQuiet = quietHoursEndAt(now) !== null;
     for (const target of expanded.values()) {
       const row = this.passes.get(passKey(target.name, target.key));
+      if (!row) {
+        if (
+          target.name === STATEMENT_HISTORY_PASS &&
+          target.key === "default"
+        ) {
+          this.passes.set(passKey(STATEMENT_HISTORY_PASS, "default"), {
+            name: STATEMENT_HISTORY_PASS,
+            key: "default",
+            state: "due",
+            routine: false,
+            priority: 0,
+            admittedAt: new Date(now).toISOString(),
+            nextDueAt: new Date(now).toISOString(),
+            waitCause: null,
+            yieldedToDaylight: false,
+            claimToken: null,
+            claimDeadline: null,
+            attempts: 0,
+            maxAttempts: DEFAULT_MAX_ATTEMPTS,
+            transientFailures: 0,
+            lastStartedAt: null,
+            lastDoneAt: null,
+            lastError: null,
+            durationHistory: [],
+            cursor: null,
+            restartPending: false,
+            restartCursor: null,
+            restartFloorMs: null,
+            censusStartedAt: null,
+            ephemeral: false,
+            updatedAt: new Date(now).toISOString(),
+          });
+          woken++;
+          continue;
+        }
+        if (target.name === IMAGE_METADATA_PASS) {
+          const imageId = target.key.split(":")[0]?.trim();
+          if (imageId) {
+            this.passes.set(passKey(IMAGE_METADATA_PASS, target.key), {
+              name: IMAGE_METADATA_PASS,
+              key: target.key,
+              state: "due",
+              routine: false,
+              priority: 0,
+              admittedAt: new Date(now).toISOString(),
+              nextDueAt: new Date(now).toISOString(),
+              waitCause: null,
+              yieldedToDaylight: false,
+              claimToken: null,
+              claimDeadline: null,
+              attempts: 0,
+              maxAttempts: DEFAULT_MAX_ATTEMPTS,
+              transientFailures: 0,
+              lastStartedAt: null,
+              lastDoneAt: null,
+              lastError: null,
+              durationHistory: [],
+              cursor: { imageId },
+              restartPending: false,
+              restartCursor: null,
+              restartFloorMs: null,
+              censusStartedAt: null,
+              ephemeral: true,
+              updatedAt: new Date(now).toISOString(),
+            });
+            woken++;
+          }
+          continue;
+        }
+        continue;
+      }
       if (
-        !row ||
         row.state === "idle" ||
         row.state === "failed" ||
         row.state === "running"
@@ -1207,6 +1285,9 @@ export class HouseholdMachineryFake implements HouseholdMachineryRpc {
             now,
           });
         }
+        this.dirtyState.routineDirty = true;
+        this.dirtyState.neonHasDirty = true;
+        this.dirtyState.lastNotifiedAtMs = now;
       }
       if ((this.schedule.lastUpkeepDay ?? "") < slotInfo.day) {
         upkeepAdmittedDay = slotInfo.day;
@@ -1220,6 +1301,7 @@ export class HouseholdMachineryFake implements HouseholdMachineryRpc {
           "photo-embedding.sync",
           "derived.snapshot",
           "daily.maintenance",
+          STATEMENT_HISTORY_PASS,
         ]) {
           await this.schedulePass({
             name,

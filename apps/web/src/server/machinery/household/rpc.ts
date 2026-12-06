@@ -156,6 +156,8 @@ export interface NotifyDirtyInput {
 
 export interface MarkDirtyDrainedInput {
   now?: number;
+  /** Timestamp (ms) when the consumer began draining Neon; preserves newer notifyDirty arrivals. */
+  drainStartedAtMs?: number;
   /** Next due immediate ScopeDirty/Ask/Drift deadline in Neon (ms), or null if none. */
   nextImmediateAtMs?: number | null;
   /** Next due routine ScopeDirty/Ask/Drift deadline in Neon (ms), or null if none. */

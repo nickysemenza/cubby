@@ -396,7 +396,7 @@ describe("machinery retention", () => {
     expect(options.model).toEqual(["gpt-synthetic", "gpt-synthetic-fresh"]);
   });
 
-  it("strips input from ended mail_discovery (including failed) and failed ai_refresh Runs while keeping mail_import and active successors", async () => {
+  it("strips input from completed mail_discovery and failed ai_refresh Runs while keeping failed mail_discovery, mail_import, and active successors", async () => {
     const db = getDb(ctx.db);
     const party = await makeParty();
     const syntheticChecksum = "a".repeat(64);
@@ -418,7 +418,16 @@ describe("machinery retention", () => {
         },
       ],
     };
-    const retriedFailedInput = {
+    const failedDiscoveryInput = {
+      kind: "mail_research" as const,
+      sources: [
+        {
+          orderMailId: "00000000-0000-4000-8000-000000000005",
+          checksum: syntheticChecksum,
+        },
+      ],
+    };
+    const completedWithSuccessorInput = {
       kind: "mail_research" as const,
       sources: [
         {
@@ -430,7 +439,7 @@ describe("machinery retention", () => {
     const [
       oldDiscovery,
       oldFailedDiscovery,
-      oldFailedWithActiveSuccessor,
+      oldCompletedWithActiveSuccessor,
       freshDiscovery,
       oldFailedRefresh,
       oldImport,
@@ -466,15 +475,7 @@ describe("machinery retention", () => {
         purpose: "mail_discovery",
         status: "failed",
         trigger: "scheduled",
-        input: {
-          kind: "mail_research",
-          sources: [
-            {
-              orderMailId: "00000000-0000-4000-8000-000000000005",
-              checksum: syntheticChecksum,
-            },
-          ],
-        },
+        input: failedDiscoveryInput,
         endedAt: daysAgo(20),
       },
       {
@@ -485,9 +486,9 @@ describe("machinery retention", () => {
         actorUserId: ctx.actor.userId,
         actorEmail: "synthetic@example.test",
         purpose: "mail_discovery",
-        status: "failed",
+        status: "completed",
         trigger: "scheduled",
-        input: retriedFailedInput,
+        input: completedWithSuccessorInput,
         endedAt: daysAgo(20),
       },
       {
@@ -550,13 +551,13 @@ describe("machinery retention", () => {
         purpose: "mail_discovery",
         status: "running",
         trigger: "manual",
-        predecessorRunId: oldFailedWithActiveSuccessor!.id,
+        predecessorRunId: oldCompletedWithActiveSuccessor!.id,
         input: null,
       },
     ]);
 
     const outcome = await stripOldRunInputs(ctx.db, { now });
-    expect(outcome).toEqual({ affected: 3, more: false });
+    expect(outcome).toEqual({ affected: 2, more: false });
 
     const inputs = new Map(
       (
@@ -566,9 +567,9 @@ describe("machinery retention", () => {
       ).rows.map((r) => [r.id, r.input]),
     );
     expect(inputs.get(oldDiscovery!.id)).toBeNull();
-    expect(inputs.get(oldFailedDiscovery!.id)).toBeNull();
-    expect(inputs.get(oldFailedWithActiveSuccessor!.id)).toEqual(
-      retriedFailedInput,
+    expect(inputs.get(oldFailedDiscovery!.id)).toEqual(failedDiscoveryInput);
+    expect(inputs.get(oldCompletedWithActiveSuccessor!.id)).toEqual(
+      completedWithSuccessorInput,
     );
     expect(inputs.get(oldFailedRefresh!.id)).toBeNull();
     expect(inputs.get(freshDiscovery!.id)).toEqual(freshDiscoveryInput);
@@ -579,9 +580,19 @@ describe("machinery retention", () => {
     expect(page.runProgressCompacted).toBe(0);
   });
 
-  it("compacts bulky page and transient keys from ended mail_discovery progress idempotently while preserving summary counters", async () => {
+  it("compacts bulky page and transient keys from ended mail_discovery progress idempotently while keeping failed Run input for in-place retry", async () => {
     const db = getDb(ctx.db);
     const party = await makeParty();
+    const syntheticChecksum = "b".repeat(64);
+    const retryableFailedInput = {
+      kind: "mail_research" as const,
+      sources: [
+        {
+          orderMailId: "00000000-0000-4000-8000-000000000007",
+          checksum: syntheticChecksum,
+        },
+      ],
+    };
     const syntheticCoverage = {
       version: 1 as const,
       baselineHistoryId: "100",
@@ -634,7 +645,7 @@ describe("machinery retention", () => {
           purpose: "mail_discovery",
           status: "failed",
           trigger: "scheduled",
-          input: null,
+          input: retryableFailedInput,
           progress: bulkyProgress,
           endedAt: daysAgo(20),
         },
@@ -682,19 +693,24 @@ describe("machinery retention", () => {
         },
       ]);
 
-    const first = await compactFinishedMailDiscoveryProgress(ctx.db, { now });
-    expect(first).toEqual({ affected: 2, more: false });
+    const page = await runMachineryRetentionPage(ctx.db, { now });
+    expect(page.runInputsStripped).toBe(0);
+    expect(page.runProgressCompacted).toBe(2);
+    expect(page.more).toBe(false);
 
-    const progressById = new Map(
+    const rowsById = new Map(
       (
-        await db.execute<{ id: string; progress: Record<string, unknown> }>(
-          sql`SELECT id, progress FROM "Run"`,
-        )
-      ).rows.map((r) => [r.id, r.progress]),
+        await db.execute<{
+          id: string;
+          input: unknown;
+          progress: Record<string, unknown>;
+        }>(sql`SELECT id, input, progress FROM "Run"`)
+      ).rows.map((r) => [r.id, r]),
     );
 
-    const compactedFailed = progressById.get(oldFailed!.id);
-    expect(compactedFailed).toEqual({
+    const compactedFailed = rowsById.get(oldFailed!.id);
+    expect(compactedFailed?.input).toEqual(retryableFailedInput);
+    expect(compactedFailed?.progress).toEqual({
       attempt: 2,
       phase: "failed",
       discoveryScope: { kind: "mailbox", mode: "broad" },
@@ -707,11 +723,11 @@ describe("machinery retention", () => {
       events: 9,
       droppedEvents: 2,
     });
-    expect(mailboxDiscoveryProgress.safeParse(compactedFailed).success).toBe(
-      true,
-    );
+    expect(
+      mailboxDiscoveryProgress.safeParse(compactedFailed?.progress).success,
+    ).toBe(true);
 
-    const compactedCompleted = progressById.get(oldCompleted!.id);
+    const compactedCompleted = rowsById.get(oldCompleted!.id)?.progress;
     expect(compactedCompleted).not.toHaveProperty("page");
     expect(compactedCompleted).not.toHaveProperty("fundingWaitUntil");
     expect(mailboxDiscoveryProgress.safeParse(compactedCompleted).success).toBe(
@@ -719,8 +735,8 @@ describe("machinery retention", () => {
     );
 
     // Recent ended run and active running run retain their page blob.
-    expect(progressById.get(freshCompleted!.id)).toHaveProperty("page");
-    expect(progressById.get(runningOld!.id)).toHaveProperty("page");
+    expect(rowsById.get(freshCompleted!.id)?.progress).toHaveProperty("page");
+    expect(rowsById.get(runningOld!.id)?.progress).toHaveProperty("page");
 
     // Strictly idempotent on second call.
     const second = await compactFinishedMailDiscoveryProgress(ctx.db, { now });

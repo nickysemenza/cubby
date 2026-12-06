@@ -54,6 +54,7 @@ import { enterHouseholdGate, type WriteBudget } from "./gate";
 import type { KernelRegistry } from "./registry";
 
 const log = createLogger("kernel.pass");
+const DISPATCHED_PASS_LEASE_MS = 180_000;
 
 const WAIT_CAUSE = {
   provider_capacity: "provider_capacity",
@@ -383,12 +384,35 @@ export async function runDispatchedPass(
         span.setAttribute("kernel.pass.claimed", false);
         return false;
       }
+      const renewed = await renewMachineryPassClaimRpc(
+        entry.name,
+        entry.key,
+        target.token,
+        DISPATCHED_PASS_LEASE_MS,
+      );
+      if (renewed && !renewed.ok) {
+        span.setAttribute("kernel.pass.claimed", false);
+        return false;
+      }
+      const effectiveEntry =
+        renewed?.deadlineMs != null
+          ? {
+              ...entry,
+              claimDeadline: new Date(renewed.deadlineMs).toISOString(),
+            }
+          : entry;
       span.setAttribute("kernel.pass.claimed", true);
 
-      touchPassDrainWork(pass, entry.key, entry.cursor);
-      const budget = !entry.routine || pass.atomicWrites ? "atomic" : "page";
+      touchPassDrainWork(pass, effectiveEntry.key, effectiveEntry.cursor);
+      const budget =
+        !effectiveEntry.routine || pass.atomicWrites ? "atomic" : "page";
       const sizing: PassSizing = { canShrink: false, writeBudget: budget };
-      const claim = machineryPassClaim(db, entry, target.token, budget);
+      const claim = machineryPassClaim(
+        db,
+        effectiveEntry,
+        target.token,
+        budget,
+      );
       const cursor = entry.cursor;
       const startedAt = performance.now();
       let outcome: "ok" | "error" | "waiting" = "error";

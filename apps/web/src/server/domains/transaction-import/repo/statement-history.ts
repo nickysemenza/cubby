@@ -8,6 +8,7 @@ import {
   statementHistoryOut,
 } from "@cubby/schemas/statement-decision";
 import { shortcodeSchema, parseShortcodeFor } from "@cubby/shared";
+import { createLogger } from "@cubby/worker-tracing";
 import { eq, sql, type SQL } from "drizzle-orm";
 import { z } from "zod";
 
@@ -39,6 +40,7 @@ import { withScopeWorkClass } from "~/server/kernel/context";
 import { syncWorkItemsForScopes } from "~/server/kernel/work-item-projection";
 import { wakeMachineryPasses } from "~/server/machinery/client";
 
+const log = createLogger("statement-history");
 const PAGE_SIZE = 32;
 export const CLASSIFY_HISTORY = STATEMENT_HISTORY_PASS;
 const CLASSIFY_HISTORY_KEY = "default";
@@ -511,13 +513,23 @@ export async function selectNextOpenHistorySelection(
   let earliestWait: Date | null = null;
   let hasAskWait = false;
   for (const row of rows) {
-    const parsed = historyCursor.parse(row.cursor);
+    const parsed = historyCursor.safeParse(row.cursor);
+    if (!parsed.success) {
+      log.warn("malformed_statement_history_cursor", {
+        selection: row.selection,
+        issues: parsed.error.issues.map((issue) => ({
+          path: issue.path.join("."),
+          message: issue.message,
+        })),
+      });
+      continue;
+    }
     if (row.waitingOnAsk) {
       hasAskWait = true;
       continue;
     }
-    if (parsed.evidenceWait && parsed.evidenceWaitUntil) {
-      const waitUntil = new Date(parsed.evidenceWaitUntil);
+    if (parsed.data.evidenceWait && parsed.data.evidenceWaitUntil) {
+      const waitUntil = new Date(parsed.data.evidenceWaitUntil);
       if (waitUntil.getTime() > now) {
         if (!earliestWait || waitUntil < earliestWait) {
           earliestWait = waitUntil;
@@ -525,7 +537,7 @@ export async function selectNextOpenHistorySelection(
         continue;
       }
     }
-    return { kind: "ready", cursor: parsed };
+    return { kind: "ready", cursor: parsed.data };
   }
   if (earliestWait) return { kind: "waiting", availableAt: earliestWait };
   if (hasAskWait) return { kind: "waiting", availableAt: null };

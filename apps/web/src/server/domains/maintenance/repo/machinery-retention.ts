@@ -307,9 +307,9 @@ export async function rollupOldAiUsage(
 }
 
 /**
- * Strip bulky JSONB input payloads from ended mail_discovery and failed
- * ai_refresh Runs while retaining the lightweight Run rows and leaving
- * mail_import sources intact.
+ * Strip bulky JSONB input payloads from completed mail_discovery and failed
+ * ai_refresh Runs while retaining the lightweight Run rows, failed
+ * mail_discovery inputs (for in-place retry), and mail_import sources intact.
  */
 export async function stripOldRunInputs(
   db: Database,
@@ -331,7 +331,7 @@ export async function stripOldRunInputs(
         AND (
           (
             r.purpose = ${runPurpose.enum.mail_discovery}
-            AND r.status = ANY(${textArrayParam(ENDED_RUN_STATUSES)})
+            AND r.status = ${runStatus.enum.completed}
             AND coalesce(r."endedAt", r."createdAt") < ${discoveryCutoff}
             AND NOT EXISTS (
               SELECT 1

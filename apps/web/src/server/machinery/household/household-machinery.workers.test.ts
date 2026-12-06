@@ -1005,4 +1005,116 @@ describe("HouseholdMachineryDurableObject in workerd", () => {
     );
     expect(countHistory).toMatchObject({ ok: true, rows: [[500]] });
   });
+
+  it("preserves immediateDirty when notifyDirty arrives after drainStartedAtMs", async () => {
+    const machinery = env.HOUSEHOLD_MACHINERY.getByName(
+      `household-drain-race-${crypto.randomUUID()}`,
+    );
+
+    await runInDurableObject(machinery, async (instance, state) => {
+      const clock = vi.spyOn(Date, "now").mockReturnValue(DAYTIME_MORNING_MS);
+      try {
+        // Initial dirty write before drain starts, then a newer notifyDirty during drain.
+        await instance.notifyDirty({
+          routine: false,
+          now: DAYTIME_MORNING_MS,
+        });
+        const drainStartedAtMs = DAYTIME_MORNING_MS + 1_000;
+        await instance.notifyDirty({
+          routine: false,
+          now: DAYTIME_MORNING_MS + 2_000,
+        });
+
+        // Drain completes and reports drainStartedAtMs before the concurrent notifyDirty.
+        clock.mockReturnValue(DAYTIME_MORNING_MS + 3_000);
+        const drained = await instance.markDirtyDrained({
+          now: DAYTIME_MORNING_MS + 3_000,
+          drainStartedAtMs,
+        });
+        expect(drained.neonHasDirty).toBe(true);
+        expect(await state.storage.getAlarm()).not.toBeNull();
+
+        // A subsequent drain starting after the newer notifyDirty clears it cleanly.
+        const secondDrainStart = DAYTIME_MORNING_MS + 4_000;
+        clock.mockReturnValue(DAYTIME_MORNING_MS + 5_000);
+        const cleared = await instance.markDirtyDrained({
+          now: DAYTIME_MORNING_MS + 5_000,
+          drainStartedAtMs: secondDrainStart,
+        });
+        expect(cleared.neonHasDirty).toBe(false);
+      } finally {
+        clock.mockRestore();
+      }
+    });
+  });
+
+  it("upserts missing statement.classify-history:default and image.metadata:<id>:<k> rows as due in wakePasses", async () => {
+    const machinery = env.HOUSEHOLD_MACHINERY.getByName(
+      `household-wake-upsert-${crypto.randomUUID()}`,
+    );
+
+    await runInDurableObject(machinery, async (instance, state) => {
+      const clock = vi.spyOn(Date, "now").mockReturnValue(DAYTIME_MORNING_MS);
+      try {
+        const res = await instance.wakePasses(
+          [
+            {
+              name: "statement.classify-history",
+              key: "00000000-0000-0000-0000-000000000001",
+            },
+            {
+              name: "image.metadata",
+              key: "00000000-0000-0000-0000-000000000002:rev1",
+            },
+            {
+              name: "image.metadata",
+              key: ":invalid-empty-id",
+            },
+          ],
+          { now: DAYTIME_MORNING_MS },
+        );
+        expect(res).toEqual({ woken: 2 });
+
+        expect(
+          await instance.getScheduledPass(
+            "statement.classify-history",
+            "default",
+          ),
+        ).toMatchObject({
+          state: "due",
+          routine: false,
+          ephemeral: false,
+          nextDueAt: new Date(DAYTIME_MORNING_MS).toISOString(),
+        });
+        expect(
+          await instance.getScheduledPass(
+            "statement.classify-history",
+            "00000000-0000-0000-0000-000000000001",
+          ),
+        ).toBeNull();
+
+        expect(
+          await instance.getScheduledPass(
+            "image.metadata",
+            "00000000-0000-0000-0000-000000000002:rev1",
+          ),
+        ).toMatchObject({
+          state: "due",
+          routine: false,
+          ephemeral: true,
+          cursor: { imageId: "00000000-0000-0000-0000-000000000002" },
+          nextDueAt: new Date(DAYTIME_MORNING_MS).toISOString(),
+        });
+        expect(
+          await instance.getScheduledPass(
+            "image.metadata",
+            ":invalid-empty-id",
+          ),
+        ).toBeNull();
+        expect(await state.storage.getAlarm()).not.toBeNull();
+      } finally {
+        clock.mockRestore();
+      }
+    });
+  });
 });

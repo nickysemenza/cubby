@@ -27,7 +27,15 @@ export async function wakeAfterCommit(
       ]);
       if (withinDelivery()) return;
       if (getHouseholdMachineryStub()) {
-        await afterResponse(() => notifyHouseholdMachineryDirty({ routine }));
+        await afterResponse(async () => {
+          const notified = await notifyHouseholdMachineryDirty({ routine });
+          if (!notified) {
+            await wakeKernel({
+              source: routine ? "kernel.routine" : "kernel.dirty",
+              routine,
+            });
+          }
+        });
         return;
       }
       await wakeKernel({

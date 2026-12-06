@@ -1,3 +1,8 @@
+LOCK TABLE "AskScope" IN SHARE ROW EXCLUSIVE MODE;
+--> statement-breakpoint
+LOCK TABLE "Run" IN SHARE ROW EXCLUSIVE MODE;
+--> statement-breakpoint
+
 -- 1. Create StatementHistorySelection table
 CREATE TABLE "StatementHistorySelection" (
 	"selection" uuid PRIMARY KEY,
@@ -44,12 +49,12 @@ WHERE p.name = 'statement.classify-history'
 ON CONFLICT ("selection") DO NOTHING;
 --> statement-breakpoint
 
--- 3. Adopt any legacy pre-Ship-4 live Runs onto RunDO (commitSeq = 0)
+-- 3a. Adopt any legacy pre-Ship-4 live Runs onto RunDO (commitSeq = 0)
 UPDATE "Run"
 SET "commitSeq" = 0,
 	"updatedAt" = now()
 WHERE "commitSeq" IS NULL
-	AND status IN ('running', 'paused', 'paused_auth')
+	AND status IN ('running', 'paused', 'paused_auth', 'paused_offline')
 	AND "deletedAt" IS NULL
 	AND "retiredAt" IS NULL
 	AND purpose IN (
@@ -61,6 +66,19 @@ WHERE "commitSeq" IS NULL
 		'maintenance',
 		'mail_reclassify'
 	);
+--> statement-breakpoint
+
+-- 3b. Convert active legacy run.execute AskScope links so adopted Runs never lose Ask wakes
+INSERT INTO "AskScope" ("askId", "scopeKind", "scopeKey", "runId")
+SELECT DISTINCT "askId", 'run', "runId"::text, "runId"
+FROM "AskScope"
+WHERE "scopeKind" = 'pass'
+	AND "scopeKey" LIKE 'run.execute:%'
+	AND "runId" IS NOT NULL
+	AND "cancelledAt" IS NULL
+ON CONFLICT ("askId", "scopeKind", "scopeKey") DO UPDATE
+	SET "cancelledAt" = NULL
+	WHERE "AskScope"."cancelledAt" IS NOT NULL;
 --> statement-breakpoint
 
 -- 4. Safety check: abort if unknown unfinished Passes OR non-RunDO live run.execute Passes remain
@@ -108,7 +126,7 @@ BEGIN
 		AND r."commitSeq" IS NULL
 		AND r."deletedAt" IS NULL
 		AND r."retiredAt" IS NULL
-		AND r.status IN ('running', 'paused', 'paused_auth');
+		AND r.status IN ('running', 'paused', 'paused_auth', 'paused_offline');
 	IF legacy_unadopted_runs > 0 THEN
 		RAISE EXCEPTION 'Aborting Pass drop: % live run.execute Pass rows still point to Runs with commitSeq IS NULL', legacy_unadopted_runs;
 	END IF;
