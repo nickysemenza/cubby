@@ -1657,16 +1657,21 @@ Rules:
       displaySources: [
         {
           relationPath: ["tasks"],
+          sourceClass: "subject-evidence",
           ordering: "newest",
+          galleryEligible: true,
         },
         {
           relationPath: ["task-products"],
+          sourceClass: "catalog-reference",
         },
         {
           relationPath: ["purchased-products"],
+          sourceClass: "catalog-reference",
         },
         {
           relationPath: ["resources"],
+          sourceClass: "catalog-reference",
         },
       ],
       ingress: [
@@ -1683,6 +1688,7 @@ Rules:
         category: "home",
         candidateFields: ["name", "notes"],
         temporalFields: ["dates.start", "dates.end"],
+        captureDayFilter: "dateRange",
         lifecycleFilters: [
           {
             field: "status",

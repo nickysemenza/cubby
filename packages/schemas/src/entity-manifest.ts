@@ -86,9 +86,18 @@ const imagePolicy = z.object({
   displaySources: z
     .array(
       z.object({
+        ruleId: z.string().optional(),
         relationPath: z.array(z.string()).readonly(),
         priority: z.number().int().nonnegative(),
+        sourceClass: z.enum([
+          "subject-evidence",
+          "catalog-reference",
+          "context",
+          "brand-mark",
+        ]),
         ordering: z.enum(["declared", "newest", "oldest"]),
+        orderByField: z.string().nullable(),
+        galleryEligible: z.boolean(),
         identityEvidence: z.literal(false),
       }),
     )

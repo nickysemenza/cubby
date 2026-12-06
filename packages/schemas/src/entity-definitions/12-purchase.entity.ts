@@ -2409,10 +2409,12 @@ export const { definition, readSchemas } = defineEntityModel({
       preserveGalleryProjection: true,
       displaySources: [
         {
-          relationPath: ["vendor"],
+          relationPath: ["products"],
+          sourceClass: "catalog-reference",
         },
         {
-          relationPath: ["products"],
+          relationPath: ["vendor"],
+          sourceClass: "brand-mark",
         },
       ],
       ingress: [

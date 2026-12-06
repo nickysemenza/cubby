@@ -28,7 +28,7 @@ const placedField = (check: string): string | null => {
   const parsed = dataCheck.safeParse(check);
   if (!parsed.success) return null;
   const placement = dataCheckPresentation[parsed.data].placement;
-  return "field" in placement ? placement.field : null;
+  return placement !== null && "field" in placement ? placement.field : null;
 };
 
 const fieldLabel = (entity: ShortcodeEntity, field: string) =>

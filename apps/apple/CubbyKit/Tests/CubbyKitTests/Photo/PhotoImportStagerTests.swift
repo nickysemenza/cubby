@@ -393,4 +393,31 @@ struct PhotoImportStagerTests {
             script.seen.withLock { $0 }.last?.fields["images"]?.arrayValue)
         #expect(commitImages.first?["library"] == nil)
     }
+
+    @Test func unattachedDestinationOmitsRouteAndSourceAndReturnsCommittedImageID() async throws {
+        defer { PhotoImportStagerStub.handler.withLock { $0 = nil } }
+        let script = RequestScript()
+        PhotoImportStagerStub.handler.withLock { $0 = script.handler }
+
+        let transaction = PhotoImportTransaction(client: try makeClient(), put: { _, _, _ in })
+        script.push(status: 200, json: stageUploadResponse(clientID: "u1", imageID: "IMG-UNAT1"))
+        script.push(status: 200, json: commitSuccessResponse(imageID: "IMG-UNAT1"))
+
+        let base = try item(clientID: "u1")
+        let unattached = PhotoImportBatchItem(
+            clientID: "u1",
+            file: base.file,
+            analysis: base.analysis
+        )
+        let committed = try await transaction.commit([unattached])
+        #expect(committed == ["u1"])
+        #expect(await transaction.committedImageIDs == ["u1": ImageCode("IMG-UNAT1")])
+
+        let commitImages = try #require(
+            script.seen.withLock { $0 }.last?.fields["images"]?.arrayValue)
+        let sent = try #require(commitImages.first)
+        #expect(sent["routeId"] == nil)
+        #expect(sent["source"] == nil)
+        #expect(sent["destination"]?["kind"]?.stringValue == "unattached")
+    }
 }

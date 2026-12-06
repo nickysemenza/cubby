@@ -60,11 +60,7 @@ import {
 import { compileEntityTable } from "./table-storage.ts";
 import { compileListFields } from "./list-fields.ts";
 import { validateClassificationPolicies } from "./classification-policies.ts";
-import {
-  deriveImageDisplaySources,
-  deriveInverseRelations,
-  deriveRelationSections,
-} from "./derive.ts";
+import { deriveInverseRelations, deriveRelationSections } from "./derive.ts";
 import {
   type CompiledEntity,
   dateRangeBounds,
@@ -3432,9 +3428,35 @@ const validateImageDisplaySources = (
   entity: CompiledEntity,
 ): void => {
   const context = `${entity.key}.capabilities.images`;
+  const ruleIds = new Set<string>();
   for (const [index, source] of entity.imagePolicy.displaySources.entries()) {
     const sourceContext = `${context}.displaySources[${index}]`;
-    imagePolicyPathTarget(entities, entity, source.relationPath, sourceContext);
+    const target = imagePolicyPathTarget(
+      entities,
+      entity,
+      source.relationPath,
+      sourceContext,
+    );
+    if (target.key !== "image" && target.imagePolicy.storage === false) {
+      throw new EntityDeclarationError(
+        `${sourceContext} targets ${target.key}, which owns no image storage; declare an explicit path to an image-bearing entity.`,
+      );
+    }
+    const ruleId =
+      source.ruleId ?? `${entity.key}.${source.relationPath.join(".")}`;
+    if (ruleIds.has(ruleId)) {
+      throw new EntityDeclarationError(
+        `${sourceContext} has duplicate ruleId "${ruleId}".`,
+      );
+    }
+    ruleIds.add(ruleId);
+    if (source.orderByField !== null) {
+      imagePolicyField(
+        target,
+        source.orderByField,
+        `${sourceContext}.orderByField`,
+      );
+    }
   }
 };
 
@@ -3547,6 +3569,16 @@ const validateImageRouting = (entity: CompiledEntity): void => {
         `${context}.temporalFields.${path} must read a public calendar date or timestamp.`,
       );
   }
+  if (routing.captureDayFilter !== null) {
+    const hasFilter = entity.filterDescriptors.some(
+      (descriptor) => descriptor.columnId === routing.captureDayFilter,
+    );
+    if (!hasFilter) {
+      throw new EntityDeclarationError(
+        `${context}.captureDayFilter "${routing.captureDayFilter}" is not a declared filter on ${entity.key}.`,
+      );
+    }
+  }
   validateFields(
     routing.signals.ocrFields,
     ["text", "text-array"],
@@ -3604,12 +3636,10 @@ export const compileEntityDeclarations = (
       collectEntityOverrides(declaration),
     ]),
   );
-  const compiled = deriveInverseRelations(deriveImageDisplaySources(raw)).map(
-    (declaration, index) => ({
-      ...compileEntity(declaration, index),
-      overrides: declaredOverrides.get(String(declaration.key)) ?? [],
-    }),
-  );
+  const compiled = deriveInverseRelations(raw).map((declaration, index) => ({
+    ...compileEntity(declaration, index),
+    overrides: declaredOverrides.get(String(declaration.key)) ?? [],
+  }));
   const entities = resolveRelationSectionPlans(
     compileListFields(
       validateDataQualityDeclarations(deriveRelationSections(compiled)),

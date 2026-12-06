@@ -181,6 +181,7 @@ export const localPhotoAnalysisSchema = buildLocalPhotoAnalysisSchema();
 const photoImportDestinationSchema = z.union([
   z.object({ kind: z.literal("existing"), candidateId: z.string().min(1) }),
   z.object({ kind: z.literal("create"), draftId: z.string().min(1).max(128) }),
+  z.object({ kind: z.literal("unattached") }),
 ]);
 
 const photoImportSourceSchema = z.object({
@@ -188,7 +189,7 @@ const photoImportSourceSchema = z.object({
   id: z.string().min(1),
 });
 
-const photoImportCommitInputSchema = z.object({
+export const photoImportCommitInputSchema = z.object({
   // Installation id (`Device.installationId`, NOT a `DEV-` shortcode — the
   // native app always knows the former, and may not yet have registered for
   // the latter). Resolved to a Device row server-side; when absent or
@@ -196,25 +197,52 @@ const photoImportCommitInputSchema = z.object({
   deviceId: z.string().min(1).max(255).optional(),
   images: z
     .array(
-      z.object({
-        clientId: z.string().min(1).max(128),
-        imageId: imageShortcode,
-        routeId: z.string().min(1),
-        // Omitted for a `createSelf` route: there is no source record, the created
-        // record is its own destination (`photo-import-route.adapter.ts` validates
-        // presence is exactly `route.kind !== "createSelf"`).
-        source: photoImportSourceSchema.optional(),
-        destination: photoImportDestinationSchema,
-        duplicateDecision: z.enum(["reuse", "keepBoth", "replace"]),
-        replaceConfirmed: z.boolean().default(false),
-        analysis: localPhotoAnalysisSchema,
-        // A sibling of `analysis`, not nested inside it: `analysesMatch` in
-        // `photo-import-commit.service.ts` compares `analysis` by JSON
-        // equality across every item that resolves to one image, and
-        // per-asset library data (this device's own library identifiers)
-        // must not participate in that comparison.
-        library: imageSightingReportFields.optional(),
-      }),
+      z
+        .object({
+          clientId: z.string().min(1).max(128),
+          imageId: imageShortcode,
+          // Omitted for `{ kind: "unattached" }` standalone uploads; required for
+          // `existing` and `create` destinations (`photo-import-route.adapter.ts` validates).
+          routeId: z.string().min(1).optional(),
+          // Omitted for a `createSelf` route: there is no source record, the created
+          // record is its own destination (`photo-import-route.adapter.ts` validates
+          // presence is exactly `route.kind !== "createSelf"`).
+          source: photoImportSourceSchema.optional(),
+          destination: photoImportDestinationSchema,
+          duplicateDecision: z.enum(["reuse", "keepBoth", "replace"]),
+          replaceConfirmed: z.boolean().default(false),
+          analysis: localPhotoAnalysisSchema,
+          // A sibling of `analysis`, not nested inside it: `analysesMatch` in
+          // `photo-import-commit.service.ts` compares `analysis` by JSON
+          // equality across every item that resolves to one image, and
+          // per-asset library data (this device's own library identifiers)
+          // must not participate in that comparison.
+          library: imageSightingReportFields.optional(),
+        })
+        .superRefine((item, ctx) => {
+          if (item.destination.kind === "unattached") {
+            if (item.routeId !== undefined) {
+              ctx.addIssue({
+                code: "custom",
+                path: ["routeId"],
+                message: "Unattached photo imports must omit routeId",
+              });
+            }
+            if (item.source !== undefined) {
+              ctx.addIssue({
+                code: "custom",
+                path: ["source"],
+                message: "Unattached photo imports must omit source",
+              });
+            }
+          } else if (item.routeId === undefined) {
+            ctx.addIssue({
+              code: "custom",
+              path: ["routeId"],
+              message: "Attached photo imports require routeId",
+            });
+          }
+        }),
     )
     .min(1)
     .max(100),

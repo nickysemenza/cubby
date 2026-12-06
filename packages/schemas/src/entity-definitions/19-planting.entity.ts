@@ -658,13 +658,21 @@ export const { definition, readSchemas } = defineEntityModel({
     timeline: "custom",
     images: {
       storage: false,
-      displaySourceOverrides: [
+      displaySources: [
         {
           relationPath: ["entries"],
+          sourceClass: "subject-evidence",
           ordering: "newest",
+          orderByField: "observedOn",
+          galleryEligible: true,
         },
         {
           relationPath: ["source-product"],
+          sourceClass: "catalog-reference",
+        },
+        {
+          relationPath: ["source-product", "brand"],
+          sourceClass: "brand-mark",
         },
       ],
       ingress: [
@@ -702,6 +710,7 @@ export const { definition, readSchemas } = defineEntityModel({
         category: "plants",
         candidateFields: ["plantName", "notes"],
         temporalFields: ["season.start", "transplantedOn", "season.end"],
+        captureDayFilter: "activeSpan",
         lifecycleFilters: [{ field: "status", equals: "growing" }],
         signals: {
           ocrFields: ["plantName", "notes"],

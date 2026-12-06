@@ -527,6 +527,30 @@ export const { definition, readSchemas } = defineEntityModel(
           },
         },
       }),
+      fkEdge({
+        column: "ShipmentItem.productId",
+        from: "row:ShipmentItem",
+        to: "product",
+        ownership: { kind: "column", column: "ShipmentItem.shipmentId" },
+        toEnd: {
+          role: "reference",
+          label: "shipment items",
+          description: "Parcel-level item links referencing this product.",
+        },
+        order: 14,
+        onDelete: {
+          code: "preserve-shipment-item-product",
+          effect: "preserve",
+          description:
+            "Soft-deleting a product retains historical parcel item memberships.",
+        },
+        onMerge: {
+          code: "repoint-to-survivor",
+          effect: "repoint",
+          description:
+            "Parcel item memberships referencing a merged product re-point to the survivor.",
+        },
+      }),
     ],
 
     names: { singular: "Product", plural: "Products" },
@@ -4059,7 +4083,9 @@ Rules:
         storage: "gallery",
         excludedDisplayPurpose: "label",
         preserveGalleryProjection: true,
-        displaySources: [{ relationPath: ["brand"] }],
+        displaySources: [
+          { relationPath: ["brand"], sourceClass: "brand-mark" },
+        ],
         ingress: [
           { kind: "self", routeId: "product-self" },
           { kind: "createSelf", routeId: "product-new", enabled: true },

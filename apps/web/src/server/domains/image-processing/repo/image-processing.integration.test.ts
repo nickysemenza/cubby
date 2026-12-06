@@ -12,6 +12,7 @@ import { withTestDb } from "tooling/test-setup";
 import { describe, expect, it, vi } from "vitest";
 
 import type { DatabaseChanges } from "~/lib/doorbell";
+import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
 import { IMAGE_DESCRIPTION_FEATURE } from "~/server/ai/policy/features";
 import { setCfEnv } from "~/server/cf-env";
 import { getDb } from "~/server/db/helpers/core";
@@ -52,7 +53,9 @@ import { recordFeedback } from "~/server/generic/suggestions/repo/suggestion";
 import { transitionSuggestionState } from "~/server/generic/suggestions/repo/suggestion-state";
 import { drainDerivedRefreshFrontier } from "~/server/testing/background-queue";
 import {
+  createLocationFixture,
   createProductIdentityFixture,
+  makeLocationInput,
   makeProductInput,
   insertEntityAttachments,
 } from "~/server/testing/repo.fixtures";
@@ -1061,4 +1064,138 @@ describe("durable image representations", () => {
       ).rejects.toThrow(/check constraint|Failed query/);
     },
   );
+
+  it("gates automatic subject lift to catalog items and persists Vision mask quality metrics", async () => {
+    const hash = "f".repeat(64);
+    const makeUploaded = async (
+      overrides: Partial<{
+        source: "own" | "screenshot" | "catalog";
+        useOriginal: boolean;
+      }> = {},
+    ) => {
+      const created = await createUploadedImageRecord(ctx.db, {
+        key: `images/${crypto.randomUUID()}.jpg`,
+        filename: "gate-test.jpg",
+        contentType: "image/jpeg",
+        size: 120,
+      });
+      await getDb(ctx.db)
+        .update(image)
+        .set({
+          sha256: hash,
+          useOriginal: overrides.useOriginal ?? false,
+          ...(overrides.source ? { source: overrides.source } : {}),
+        })
+        .where(eq(image.id, created.id));
+      return created;
+    };
+
+    const gardenLocation = await createLocationFixture(
+      ctx.db,
+      makeLocationInput({ name: "Synthetic lift gate bed", type: "bed" }),
+      ctx.actor,
+    );
+    const gardenEntryImg = await makeUploaded();
+    const gardenEntryRow = await insertWithShortcode(ctx.db, "gardenEntry", {
+      locationId: gardenLocation.entityId,
+      kind: "note",
+      observedOn: "2026-08-01",
+    });
+    await insertEntityAttachments(ctx.db, {
+      entityId: gardenEntryRow.id,
+      imageId: gardenEntryImg.id,
+    });
+
+    const screenshotProduct = await createProductIdentityFixture(
+      ctx.db,
+      makeProductInput({ name: "Synthetic screenshot product" }),
+      ctx.actor,
+    );
+    const screenshotImg = await makeUploaded({ source: "screenshot" });
+    await insertEntityAttachments(ctx.db, {
+      entityId: screenshotProduct.entityId,
+      imageId: screenshotImg.id,
+      purpose: "item",
+    });
+
+    const labelImg = await makeUploaded();
+    await insertEntityAttachments(ctx.db, {
+      entityId: screenshotProduct.entityId,
+      imageId: labelImg.id,
+      purpose: "label",
+    });
+
+    const eligibleImg = await makeUploaded({ source: "own" });
+    await insertEntityAttachments(ctx.db, {
+      entityId: screenshotProduct.entityId,
+      imageId: eligibleImg.id,
+      purpose: "item",
+    });
+
+    const { ensureCurrentImageWork } =
+      await import("./image-processing-submission");
+    for (const img of [gardenEntryImg, screenshotImg, labelImg]) {
+      const ids = await ensureCurrentImageWork(
+        ctx.db,
+        img.id,
+        hash,
+        undefined,
+        ["subject_lift"],
+        { automatic: true },
+      );
+      expect(ids).toEqual([]);
+    }
+
+    const eligibleIds = await ensureCurrentImageWork(
+      ctx.db,
+      eligibleImg.id,
+      hash,
+      undefined,
+      ["subject_lift"],
+      { automatic: true },
+    );
+    expect(eligibleIds).toHaveLength(1);
+
+    const lease = await claimImageProcessingJob(ctx.db, {
+      jobId: eligibleIds[0]!,
+      kinds: ["subject_lift"],
+      leaseMs: 60000,
+    });
+    expect(lease).not.toBeNull();
+    const maskMetrics = {
+      foregroundShare: 0.42,
+      dominantInstanceShare: 0.91,
+      edgeContactShare: 0.12,
+      instanceCount: 1,
+      rejectionReason: null,
+    };
+    await completeImageProcessingJob(ctx.db, {
+      verifiedDerivative: {
+        contentType: "image/png",
+        sha256: "e".repeat(64),
+        width: 200,
+        height: 200,
+      },
+      result: {
+        jobId: eligibleIds[0]!,
+        attemptId: lease!.attemptId,
+        completedAt: new Date().toISOString(),
+        outcome: {
+          kind: "subject_lift",
+          status: "completed",
+          key: lease!.derivativeKey!,
+          contentType: "image/png",
+          sha256: "e".repeat(64),
+          width: 200,
+          height: 200,
+          maskMetrics,
+        },
+      },
+    });
+    const [persisted] = await getDb(ctx.db)
+      .select({ maskMetrics: imageDerivative.maskMetrics })
+      .from(imageDerivative)
+      .where(eq(imageDerivative.imageId, eligibleImg.id));
+    expect(persisted?.maskMetrics).toEqual(maskMetrics);
+  });
 });

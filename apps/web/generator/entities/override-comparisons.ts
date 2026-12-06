@@ -106,8 +106,6 @@ const effectiveValue = (
       );
     case "presentation.list.shelfSubtitleOverride":
       return entity.inspector.list.shelf.subtitle;
-    case "capabilities.images.displaySourceOverrides":
-      return entity.imagePolicy.displaySources;
     default:
       throw new Error(`No effective-value reader for ${path}.`);
   }

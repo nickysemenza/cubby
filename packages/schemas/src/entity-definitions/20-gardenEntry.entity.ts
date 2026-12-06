@@ -427,8 +427,8 @@ export const { definition, readSchemas } = defineEntityModel({
     timeline: "default",
     images: {
       storage: "gallery",
-      // A note without its own photo shows the bed it was written about.
-      displaySources: [{ relationPath: ["location"] }],
+      // A note without its own photo falls back to the bed's own photo as cover only.
+      displaySources: [{ relationPath: ["location"], sourceClass: "context" }],
       ingress: [
         { kind: "self", routeId: "garden-entry-self" },
         {

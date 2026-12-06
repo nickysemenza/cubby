@@ -1125,11 +1125,12 @@ Rules:
         displaySources: [
           {
             relationPath: ["product"],
+            sourceClass: "catalog-reference",
           },
-          // What is stocked here. An incoming collection is not the borrowed
-          // default; a bin is recognized by the things inside it.
+          // What is stocked here: cover fallback when the location has no own or container-product photo.
           {
             relationPath: ["inventory", "product"],
+            sourceClass: "context",
           },
         ],
         ingress: [

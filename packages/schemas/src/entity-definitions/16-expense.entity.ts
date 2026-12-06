@@ -129,6 +129,24 @@ export const { definition, readSchemas } = defineEntityModel({
           "Deleting an Expense retires the normalized import references that identify that ledger row.",
       },
     }),
+    fkEdge({
+      column: "ShipmentItem.expenseId",
+      from: "row:ShipmentItem",
+      to: "expense",
+      ownership: { kind: "column", column: "ShipmentItem.shipmentId" },
+      toEnd: {
+        role: "reference",
+        label: "shipment items",
+        description: "Optional expense line link for a parcel item.",
+      },
+      order: 3,
+      onDelete: {
+        code: "preserve-shipment-item-expense",
+        effect: "preserve",
+        description:
+          "Soft-deleting an Expense preserves historical parcel item references.",
+      },
+    }),
   ],
 
   names: { singular: "Expense", plural: "Expenses" },
@@ -1879,15 +1897,23 @@ Rules:
     suggestions: [],
     images: {
       storage: false,
-      displaySourceOverrides: [
+      displaySources: [
         {
           relationPath: ["product"],
+          sourceClass: "catalog-reference",
+          galleryEligible: true,
+        },
+        {
+          relationPath: ["product", "brand"],
+          sourceClass: "brand-mark",
         },
         {
           relationPath: ["purchase"],
+          sourceClass: "context",
         },
         {
           relationPath: ["purchase", "vendor"],
+          sourceClass: "brand-mark",
         },
       ],
       ingress: [

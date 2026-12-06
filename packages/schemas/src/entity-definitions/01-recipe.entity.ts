@@ -1298,7 +1298,10 @@ export const { definition, readSchemas } = defineEntityModel(
         displaySources: [
           {
             relationPath: ["meals"],
+            sourceClass: "subject-evidence",
             ordering: "newest",
+            orderByField: "date",
+            galleryEligible: true,
           },
         ],
         ingress: [

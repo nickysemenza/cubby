@@ -29,6 +29,13 @@ const BINDING_SOURCES = [
   "relation-items",
 ] as const;
 const DISPLAY_ORDERINGS = ["declared", "newest", "oldest"] as const;
+const DISPLAY_SOURCE_CLASSES = [
+  "own",
+  "subject-evidence",
+  "catalog-reference",
+  "context",
+  "brand-mark",
+] as const;
 
 type DeclaredImageIngressChoice =
   CompiledEntity["imagePolicy"]["ingress"][number]["choice"];
@@ -172,6 +179,8 @@ export const renderImagePolicyArtifacts = (
       entity.key,
       entity.imagePolicy.displaySources.map((source) => ({
         ...source,
+        ruleId:
+          source.ruleId ?? `${entity.key}.${source.relationPath.join(".")}`,
         targetEntity: pathTarget(entities, entity, source.relationPath),
       })),
     ]),
@@ -322,7 +331,7 @@ export const renderImagePolicyArtifacts = (
     .flatMap(([source, bindings]) =>
       bindings.map(
         (binding) =>
-          `    PhotoDisplaySource(source: .${source}, target: .${binding.targetEntity}, relationPath: ${JSON.stringify(binding.relationPath)}, priority: ${binding.priority}, ordering: .${swiftCaseIdentifier(binding.ordering)})`,
+          `    PhotoDisplaySource(ruleId: ${JSON.stringify(binding.ruleId)}, source: .${source}, target: .${binding.targetEntity}, relationPath: ${JSON.stringify(binding.relationPath)}, priority: ${binding.priority}, sourceClass: .${swiftCaseIdentifier(binding.sourceClass)}, ordering: .${swiftCaseIdentifier(binding.ordering)}, orderByField: ${binding.orderByField === null ? "nil" : JSON.stringify(binding.orderByField)}, galleryEligible: ${binding.galleryEligible})`,
       ),
     )
     .join(",\n");
@@ -339,7 +348,7 @@ export const renderImagePolicyArtifacts = (
       const routing = entity.imagePolicy.routing;
       if (routing === null) return [];
       return [
-        `    .${entity.key}: PhotoRoutingPolicy(candidateFields: ${JSON.stringify(routing.candidateFields)}, temporalFields: ${JSON.stringify(routing.temporalFields)}, lifecycleFilters: [${routing.lifecycleFilters.map((filter) => `PhotoLifecycleFilter(field: ${JSON.stringify(filter.field)}, equals: ${"equals" in filter ? JSON.stringify(String(filter.equals)) : "nil"}, oneOf: ${"oneOf" in filter ? JSON.stringify(filter.oneOf.map(String)) : "[]"})`).join(", ")}], ocrFields: ${JSON.stringify(routing.signals.ocrFields)}, classifierLabels: ${JSON.stringify(routing.signals.classifierLabels)}, minimumScore: ${routing.abstention.minimumScore}, minimumMargin: ${routing.abstention.minimumMargin}, category: ${JSON.stringify(routing.category)})`,
+        `    .${entity.key}: PhotoRoutingPolicy(candidateFields: ${JSON.stringify(routing.candidateFields)}, temporalFields: ${JSON.stringify(routing.temporalFields)}, captureDayFilter: ${routing.captureDayFilter === null ? "nil" : JSON.stringify(routing.captureDayFilter)}, lifecycleFilters: [${routing.lifecycleFilters.map((filter) => `PhotoLifecycleFilter(field: ${JSON.stringify(filter.field)}, equals: ${"equals" in filter ? JSON.stringify(String(filter.equals)) : "nil"}, oneOf: ${"oneOf" in filter ? JSON.stringify(filter.oneOf.map(String)) : "[]"})`).join(", ")}], ocrFields: ${JSON.stringify(routing.signals.ocrFields)}, classifierLabels: ${JSON.stringify(routing.signals.classifierLabels)}, minimumScore: ${routing.abstention.minimumScore}, minimumMargin: ${routing.abstention.minimumMargin}, category: ${JSON.stringify(routing.category)})`,
       ];
     })
     .join(",\n");
@@ -359,14 +368,15 @@ export const renderImagePolicyArtifacts = (
     swiftEnum("PhotoImageStorage", IMAGE_STORAGE_VALUES) +
     swiftEnum("PhotoBindingSource", BINDING_SOURCES) +
     swiftEnum("PhotoDisplayOrdering", DISPLAY_ORDERINGS) +
+    swiftEnum("PhotoDisplaySourceClass", DISPLAY_SOURCE_CLASSES) +
     "public struct PhotoCreateBinding: Sendable, Hashable {\n  public let field: String\n  public let source: PhotoBindingSource\n  public let sourceField: String?\n  public let constantJSON: String?\n  public let itemField: String?\n  public let itemSource: PhotoBindingSource?\n}\n\n" +
     "public struct PhotoSourceFieldPredicate: Sendable, Hashable {\n  public let field: String\n  public let values: [String]\n}\n\n" +
     "public struct PhotoIngressRoute: Sendable, Hashable {\n" +
     "  public let id: String\n  public let source: EntityKey\n  public let target: EntityKey\n  public let kind: PhotoIngressRouteKind\n  public let storage: PhotoImageStorage?\n  public let relationPath: [String]\n  public let bindings: [PhotoCreateBinding]\n  public let append: Bool\n  public let requiresReplaceConfirmation: Bool\n  public let choice: PhotoRouteChoice\n  /** Set only for a conditional-primary route: a satisfied predicate outranks `choice`. */\n  public let primaryWhen: PhotoSourceFieldPredicate?\n  public let enabled: Bool\n  public let disabledReason: String?\n}\n\n" +
-    "public struct PhotoDisplaySource: Sendable, Hashable {\n  public let source: EntityKey\n  public let target: EntityKey\n  public let relationPath: [String]\n  public let priority: Int\n  public let ordering: PhotoDisplayOrdering\n}\n\n" +
+    "public struct PhotoDisplaySource: Sendable, Hashable {\n  public let ruleId: String\n  public let source: EntityKey\n  public let target: EntityKey\n  public let relationPath: [String]\n  public let priority: Int\n  public let sourceClass: PhotoDisplaySourceClass\n  public let ordering: PhotoDisplayOrdering\n  public let orderByField: String?\n  public let galleryEligible: Bool\n}\n\n" +
     "public struct PhotoVisualEvidence: Sendable, Hashable {\n  public let source: EntityKey\n  public let target: EntityKey\n  public let relationPath: [String]\n  public let priority: Int\n  public let ordering: PhotoDisplayOrdering\n}\n\n" +
     "public struct PhotoLifecycleFilter: Sendable, Hashable {\n  public let field: String\n  public let equals: String?\n  public let oneOf: [String]\n}\n\n" +
-    "public struct PhotoRoutingPolicy: Sendable, Hashable {\n  public let candidateFields: [String]\n  public let temporalFields: [String]\n  public let lifecycleFilters: [PhotoLifecycleFilter]\n  public let ocrFields: [String]\n  public let classifierLabels: [String]\n  public let minimumScore: Double\n  public let minimumMargin: Double\n  public let category: String\n}\n\n" +
+    "public struct PhotoRoutingPolicy: Sendable, Hashable {\n  public let candidateFields: [String]\n  public let temporalFields: [String]\n  public let captureDayFilter: String?\n  public let lifecycleFilters: [PhotoLifecycleFilter]\n  public let ocrFields: [String]\n  public let classifierLabels: [String]\n  public let minimumScore: Double\n  public let minimumMargin: Double\n  public let category: String\n}\n\n" +
     "public struct PhotoCategory: Sendable, Hashable {\n  public let key: String\n  public let label: String\n  public let emoji: String\n  /** Base labels UNION every member entity's own classifier labels — computed by the\n   * generator (apps/web/generator/entities/render/image-policy.ts); never recompute here. */\n  public let classifierLabels: [String]\n  public let entities: [EntityKey]\n}\n\n" +
     "public enum PhotoImportCatalog {\n" +
     `  /** Entity-create-body keys that stage an image action rather than a real field —\n   * derived from \`updateInputImages\` (packages/schemas/src/image.ts) so it cannot drift\n   * from the wire schema's own list. */\n  public static let imageFieldKeys: Set<String> = [${IMAGE_FIELD_KEYS.map((key) => JSON.stringify(key)).join(", ")}]\n` +

@@ -11,6 +11,7 @@ import {
   type ImageJoinBinding,
   type ImageJoinTable,
 } from "~/server/db/helpers/crud";
+import { scheduleAutomaticSubjectLiftIfEligible } from "~/server/domains/image-processing/repo/image-processing-submission";
 import {
   resolveAllOrThrow,
   resolveAllPresent,
@@ -83,6 +84,7 @@ export async function syncEntityImages<
       pendingIds,
       startSortOrder,
     );
+    await scheduleAutomaticSubjectLiftIfEligible(tx, pendingIds);
   }
 
   return { detachedImageKeys };

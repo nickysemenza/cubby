@@ -583,6 +583,50 @@ struct CompanionResultOutboxTests {
 
         #expect(try await outbox.result(for: "job:attempt") == PendingResult(value: "finished"))
     }
+
+    @Test("Evaluates uncropped Vision mask quality thresholds")
+    func evaluatesSubjectLiftMaskQualityGate() {
+        #expect(
+            SubjectLiftMaskQuality.evaluateRejection(
+                foregroundShare: 0.38,
+                dominantInstanceShare: 0.92,
+                edgeContactShare: 0.10,
+                instanceCount: 1
+            ) == nil
+        )
+        #expect(
+            SubjectLiftMaskQuality.evaluateRejection(
+                foregroundShare: 0.01,
+                dominantInstanceShare: 1.0,
+                edgeContactShare: 0.0,
+                instanceCount: 1
+            ) == "subject_too_small"
+        )
+        #expect(
+            SubjectLiftMaskQuality.evaluateRejection(
+                foregroundShare: 0.95,
+                dominantInstanceShare: 1.0,
+                edgeContactShare: 0.20,
+                instanceCount: 1
+            ) == "subject_fills_frame"
+        )
+        #expect(
+            SubjectLiftMaskQuality.evaluateRejection(
+                foregroundShare: 0.55,
+                dominantInstanceShare: 0.80,
+                edgeContactShare: 0.62,
+                instanceCount: 1
+            ) == "excessive_edge_contact"
+        )
+        #expect(
+            SubjectLiftMaskQuality.evaluateRejection(
+                foregroundShare: 0.45,
+                dominantInstanceShare: 0.22,
+                edgeContactShare: 0.15,
+                instanceCount: 6
+            ) == "fragmented_multi_subject"
+        )
+    }
 }
 
 private actor UploadProbe {

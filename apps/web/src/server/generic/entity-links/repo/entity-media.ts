@@ -1,8 +1,32 @@
 import { entityRefKey, type EntityRef } from "@cubby/schemas/entity";
-import type { EntityDisplayImagesOutput } from "@cubby/schemas/entity-media";
+import { shortcodeEntities } from "@cubby/schemas/entity-manifest";
+import type {
+  EntityDisplayImagesOutput,
+  SetCoverPreferenceInput,
+  SetImageHiddenInput,
+  SetImageSubjectsInput,
+  SetShipmentItemsInput,
+} from "@cubby/schemas/entity-media";
+import { and, eq } from "drizzle-orm";
 
 import type { Database, DrizzleTransaction } from "~/server/db";
-import { resolvePublicEntityDisplayImages } from "~/server/entity-kernel/repo/entity-display-image";
+import { unwrapDb, withTransactionOn } from "~/server/db/helpers/core";
+import {
+  entityHiddenImage,
+  entityImagePreference,
+  imageSubject,
+  shipmentItem,
+} from "~/server/db/schema";
+import {
+  resolveEntityDisplayImageChainDetailed,
+  resolvePublicEntityDisplayImages,
+} from "~/server/entity-kernel/repo/entity-display-image";
+import { createAppError } from "~/server/errors/app-error";
+import { recordChange } from "~/server/generic/changes/repo/change";
+import {
+  resolveLiveShortcode,
+  resolveOrThrow,
+} from "~/server/generic/shortcode/repo/shortcode-resolver";
 
 /**
  * The shared resolver joins public codes to identities in the same SQL read
@@ -25,4 +49,225 @@ export async function getEntityDisplayImages(
       return [key, images.get(key) ?? null];
     }),
   );
+}
+
+async function resolvePublicEntityId(
+  db: Database | DrizzleTransaction,
+  ref: EntityRef,
+): Promise<string> {
+  const kind = shortcodeEntities.find((entity) => entity === ref.entityKind);
+  if (!kind) {
+    throw createAppError(
+      "CONSTRAINT_VIOLATION",
+      `Entity ${ref.entityKind} does not support media curation`,
+    );
+  }
+  const id = await resolveLiveShortcode(db, ref.entityId, kind);
+  if (!id) {
+    throw createAppError(
+      "REFERENCED_RECORD_MISSING",
+      `Record ${ref.entityKind} ${ref.entityId} was not found`,
+    );
+  }
+  return id;
+}
+
+/** Set root-local cover preference: auto, pinned to an eligible candidate, or explicit none. */
+export async function setEntityCoverPreference(
+  db: Database | DrizzleTransaction,
+  input: SetCoverPreferenceInput,
+): Promise<{ ok: true }> {
+  await withTransactionOn(db, async (tx) => {
+    const entityId = await resolvePublicEntityId(tx, input.entity);
+    if (input.mode === "auto") {
+      await unwrapDb(tx)
+        .delete(entityImagePreference)
+        .where(eq(entityImagePreference.entityId, entityId));
+    } else if (input.mode === "none") {
+      await unwrapDb(tx)
+        .insert(entityImagePreference)
+        .values({
+          entityId,
+          entityKind: input.entity.entityKind,
+          coverMode: "none",
+          coverImageId: null,
+        })
+        .onConflictDoUpdate({
+          target: entityImagePreference.entityId,
+          set: { coverMode: "none", coverImageId: null, updatedAt: new Date() },
+        });
+    } else {
+      const imageCode = input.imageId;
+      if (!imageCode) {
+        throw createAppError(
+          "CONSTRAINT_VIOLATION",
+          "Pinned cover mode requires imageId",
+        );
+      }
+      const imageId = await resolveOrThrow(tx, "image", imageCode);
+      // Validate that the requested image is an eligible candidate for this record.
+      const chain = await resolveEntityDisplayImageChainDetailed(tx, {
+        entityKind: input.entity.entityKind,
+        entityId,
+      });
+      const candidate = chain.images.find(
+        (entry) => entry.image.id === imageCode && !entry.hidden,
+      );
+      if (!candidate) {
+        throw createAppError(
+          "CONSTRAINT_VIOLATION",
+          `Image ${imageCode} is not an eligible cover candidate for ${input.entity.entityKind} ${input.entity.entityId}`,
+        );
+      }
+      await unwrapDb(tx)
+        .insert(entityImagePreference)
+        .values({
+          entityId,
+          entityKind: input.entity.entityKind,
+          coverMode: "pinned",
+          coverImageId: imageId,
+        })
+        .onConflictDoUpdate({
+          target: entityImagePreference.entityId,
+          set: {
+            coverMode: "pinned",
+            coverImageId: imageId,
+            updatedAt: new Date(),
+          },
+        });
+    }
+    await recordChange(tx, {
+      kind: "source",
+      categories: ["image", "relatedData"],
+    });
+  });
+  return { ok: true };
+}
+
+/** Hide or unhide an image on one root record without detaching it from its owner. */
+export async function setEntityImageHidden(
+  db: Database | DrizzleTransaction,
+  input: SetImageHiddenInput,
+): Promise<{ ok: true }> {
+  await withTransactionOn(db, async (tx) => {
+    const entityId = await resolvePublicEntityId(tx, input.entity);
+    const imageId = await resolveOrThrow(tx, "image", input.imageId);
+    if (input.hidden) {
+      await unwrapDb(tx)
+        .insert(entityHiddenImage)
+        .values({
+          entityId,
+          entityKind: input.entity.entityKind,
+          imageId,
+        })
+        .onConflictDoNothing();
+      // Clear a pinned cover pointing at the newly hidden image.
+      await unwrapDb(tx)
+        .delete(entityImagePreference)
+        .where(
+          and(
+            eq(entityImagePreference.entityId, entityId),
+            eq(entityImagePreference.coverImageId, imageId),
+          ),
+        );
+    } else {
+      await unwrapDb(tx)
+        .delete(entityHiddenImage)
+        .where(
+          and(
+            eq(entityHiddenImage.entityId, entityId),
+            eq(entityHiddenImage.imageId, imageId),
+          ),
+        );
+    }
+    await recordChange(tx, {
+      kind: "source",
+      categories: ["image", "relatedData"],
+    });
+  });
+  return { ok: true };
+}
+
+/** Replace per-image subject tags for scoping multi-subject events (e.g. GardenEntry, Meal). */
+export async function setImageSubjectAssociations(
+  db: Database | DrizzleTransaction,
+  input: SetImageSubjectsInput,
+): Promise<{ ok: true }> {
+  await withTransactionOn(db, async (tx) => {
+    const imageId = await resolveOrThrow(tx, "image", input.imageId);
+    const resolvedSubjects: Array<{
+      subjectEntityId: string;
+      subjectEntityKind: EntityRef["entityKind"];
+    }> = [];
+    const seen = new Set<string>();
+    for (const ref of input.subjects) {
+      const subjectEntityId = await resolvePublicEntityId(tx, ref);
+      if (seen.has(subjectEntityId)) continue;
+      seen.add(subjectEntityId);
+      resolvedSubjects.push({
+        subjectEntityId,
+        subjectEntityKind: ref.entityKind,
+      });
+    }
+    await unwrapDb(tx)
+      .delete(imageSubject)
+      .where(eq(imageSubject.imageId, imageId));
+    if (resolvedSubjects.length > 0) {
+      await unwrapDb(tx)
+        .insert(imageSubject)
+        .values(
+          resolvedSubjects.map((subject) => ({
+            imageId,
+            ...subject,
+          })),
+        );
+    }
+    await recordChange(tx, {
+      kind: "source",
+      categories: ["image", "relatedData"],
+    });
+  });
+  return { ok: true };
+}
+
+/** Replace parcel-level product items on a Shipment for split-shipment scoping. */
+export async function setShipmentItemMemberships(
+  db: Database | DrizzleTransaction,
+  input: SetShipmentItemsInput,
+): Promise<{ ok: true }> {
+  await withTransactionOn(db, async (tx) => {
+    const shipmentId = await resolveOrThrow(tx, "shipment", input.shipmentId);
+    const rows: Array<{
+      shipmentId: typeof shipmentId;
+      productId: Awaited<ReturnType<typeof resolveOrThrow<"product">>>;
+      expenseId: Awaited<ReturnType<typeof resolveOrThrow<"expense">>> | null;
+      quantity: number | null;
+    }> = [];
+    const seenProducts = new Set<string>();
+    for (const item of input.items) {
+      const productId = await resolveOrThrow(tx, "product", item.productId);
+      if (seenProducts.has(productId)) continue;
+      seenProducts.add(productId);
+      const expenseId = item.expenseId
+        ? await resolveOrThrow(tx, "expense", item.expenseId)
+        : null;
+      rows.push({
+        shipmentId,
+        productId,
+        expenseId,
+        quantity: item.quantity ?? null,
+      });
+    }
+    await unwrapDb(tx)
+      .delete(shipmentItem)
+      .where(eq(shipmentItem.shipmentId, shipmentId));
+    if (rows.length > 0) {
+      await unwrapDb(tx).insert(shipmentItem).values(rows);
+    }
+    await recordChange(tx, {
+      kind: "source",
+      categories: ["image", "relatedData"],
+    });
+  });
+  return { ok: true };
 }

@@ -89,6 +89,12 @@ const PRODUCT_RETAINING_NOT_EXISTS = {
     WHERE dq_orphan_photo."productId" = ${t.id}
       AND dq_orphan_photo."state" = ${proposedGroup}
   )`,
+  "ShipmentItem.productId": (t) => sql`NOT EXISTS (
+    SELECT 1 FROM "ShipmentItem" dq_orphan_shipment_item
+    JOIN "Shipment" dq_orphan_shipment ON dq_orphan_shipment.id = dq_orphan_shipment_item."shipmentId"
+    WHERE dq_orphan_shipment_item."productId" = ${t.id}
+      AND ${notDeleted("dq_orphan_shipment")}
+  )`,
 } satisfies Record<ProductRetainingEdgeKey, (t: typeof product) => SQL>;
 
 /** A suggestion predicate; deletion checks every incoming edge transactionally. */

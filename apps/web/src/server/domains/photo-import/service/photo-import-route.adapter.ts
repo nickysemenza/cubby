@@ -470,6 +470,27 @@ const validatePlan = async (
   const usedDrafts = new Set<string>();
   const singularDestinations = new Map<string, string>();
   for (const item of input.images) {
+    if (item.destination.kind === "unattached") {
+      if (item.routeId !== undefined) {
+        throw createAppError(
+          "CONSTRAINT_VIOLATION",
+          "Unattached photo import items must not include routeId",
+        );
+      }
+      if (item.source !== undefined) {
+        throw createAppError(
+          "CONSTRAINT_VIOLATION",
+          "Unattached photo import items must not include source",
+        );
+      }
+      continue;
+    }
+    if (item.routeId === undefined) {
+      throw createAppError(
+        "CONSTRAINT_VIOLATION",
+        `Photo import item ${item.clientId} requires routeId`,
+      );
+    }
     const route = routeFor(item.routeId);
     assertPhotoImportSourceCardinality(route, item.source);
     if (route.kind === "createRelated" || route.kind === "createSelf") {
@@ -577,6 +598,7 @@ const sideEffectForExistingDestination = async (
 const applyPlan = async (
   context: EntityKernelContext,
   input: PhotoImportCommitInput,
+  imagesByCode: ReadonlyMap<string, ImportImageRow>,
 ): Promise<PhotoImportRouteCommitResult> => {
   const destinations = new Map<string, string>();
   const createdDestinations: PhotoImportRouteCommitResult["createdDestinations"] =
@@ -631,6 +653,19 @@ const applyPlan = async (
   >();
   const appliedAssociations = new Set<string>();
   for (const item of input.images) {
+    if (item.destination.kind === "unattached") {
+      const row = imagesByCode.get(item.imageId);
+      if (row) {
+        events.push({ entity: parseEntityRef("image", row.id) });
+      }
+      continue;
+    }
+    if (item.routeId === undefined) {
+      throw createAppError(
+        "CONSTRAINT_VIOLATION",
+        `Photo import item ${item.clientId} requires routeId`,
+      );
+    }
     const route = routeFor(item.routeId);
     const destination =
       item.destination.kind === "existing"
@@ -709,6 +744,6 @@ export const manifestPhotoImportRouteAdapter: PhotoImportRouteAdapter = {
     input,
     _imagesByCode: ReadonlyMap<string, ImportImageRow>,
   ) => validatePlan(context, input),
-  apply: (context, input, _imagesByCode: ReadonlyMap<string, ImportImageRow>) =>
-    applyPlan(context, input),
+  apply: (context, input, imagesByCode: ReadonlyMap<string, ImportImageRow>) =>
+    applyPlan(context, input, imagesByCode),
 };

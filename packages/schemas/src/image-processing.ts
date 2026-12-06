@@ -23,6 +23,19 @@ import { productLabelNutrition } from "./nutrition";
 export const imageDerivativePurpose = z.enum(["transparent"]);
 export type ImageDerivativePurpose = z.infer<typeof imageDerivativePurpose>;
 
+/**
+ * Uncropped Vision foreground-instance mask quality metrics recorded on lift.
+ * @public Names a generated native model.
+ */
+export const subjectLiftMaskMetrics = z.object({
+  foregroundShare: z.number().min(0).max(1),
+  dominantInstanceShare: z.number().min(0).max(1),
+  edgeContactShare: z.number().min(0).max(1),
+  instanceCount: z.number().int().nonnegative(),
+  rejectionReason: z.string().trim().min(1).max(200).nullable().optional(),
+});
+export type SubjectLiftMaskMetrics = z.infer<typeof subjectLiftMaskMetrics>;
+
 /** @public Names a generated native model. */
 export const imageDerivativeStatus = z.enum([
   "pending",
@@ -200,6 +213,7 @@ export const imageProcessingCompletedOutcome = z.discriminatedUnion("kind", [
     contentType: z.literal("image/png"),
     width: positiveInt,
     height: positiveInt,
+    maskMetrics: subjectLiftMaskMetrics.optional(),
   }),
   z.object({
     kind: z.literal("describe_image"),
@@ -218,6 +232,7 @@ export const imageProcessingSkippedOutcome = z.object({
   kind: imageProcessingJobKind,
   status: z.literal("skipped"),
   reason: z.enum(["no_subject", "not_suitable", "unsupported_format"]),
+  maskMetrics: subjectLiftMaskMetrics.optional(),
 });
 
 /** @public Names a generated native model. */

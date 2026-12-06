@@ -766,6 +766,7 @@ Rules:
         displaySources: [
           {
             relationPath: ["recipes"],
+            sourceClass: "catalog-reference",
           },
         ],
         ingress: [

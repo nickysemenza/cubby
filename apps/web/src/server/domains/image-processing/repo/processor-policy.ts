@@ -1,3 +1,4 @@
+import type { Entity } from "@cubby/schemas/entity";
 import {
   IMAGE_IDENTIFICATION_MODEL,
   IMAGE_IDENTIFICATION_PROMPT_REVISION,
@@ -116,6 +117,39 @@ export const compatibleSubjectLiftOutputs = [
   1,
   IMAGE_SUBJECT_LIFT_PROCESSOR_REVISION,
 ];
+
+/** Catalog item entity kinds eligible for automatic subject lifting. */
+export const AUTOMATIC_SUBJECT_LIFT_ENTITIES: ReadonlySet<Entity> = new Set([
+  "product",
+  "ingredient",
+  "device",
+  "cookbook",
+]);
+
+/** Only catalog item attachments (never labels, documents, scenes, or unattached files) qualify for automatic lift. */
+export function isAttachmentEligibleForAutomaticSubjectLift(attachment: {
+  entityKind: Entity;
+  purpose: string | null;
+}): boolean {
+  if (attachment.entityKind === "product") {
+    return attachment.purpose === "item";
+  }
+  return AUTOMATIC_SUBJECT_LIFT_ENTITIES.has(attachment.entityKind);
+}
+
+/** Source-level guard: screenshots, non-raster files, and original-pinned images never auto-lift. */
+export function isImageSourceEligibleForAutomaticSubjectLift(source: {
+  source: string;
+  useOriginal: boolean;
+  contentType: string;
+}): boolean {
+  if (source.useOriginal) return false;
+  if (source.source === "screenshot") return false;
+  return (
+    source.contentType.startsWith("image/") &&
+    source.contentType !== "image/svg+xml"
+  );
+}
 
 /**
  * The revision records the model, provider, prompt, schema and rendition

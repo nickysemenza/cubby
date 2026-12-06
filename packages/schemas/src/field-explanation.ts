@@ -19,6 +19,11 @@ export { fieldEvidenceCoverage } from "./field-explanation-evidence";
 import { fieldEnvelope } from "./field-envelope";
 import { dataExceptionReason, dataQualityStatus } from "./data-quality-shape";
 import { entityRefSchema } from "./entity-core";
+import {
+  entityImageCoverMode,
+  imageDisplaySourceClass,
+} from "./display-images";
+import { imageRepresentations } from "./image-summary";
 import { reportRecordsBlock } from "./entity-report";
 import { fieldResolutionSourceSchema } from "./field-resolution";
 
@@ -93,14 +98,35 @@ export const qualityBreakdown = z.object({
   ),
 });
 
-/** A display image's precedence chain: one level per source, in order. */
+/** A display image's precedence chain: one level per terminal owner + rule, in order. */
 export const imageChainExplanation = z.object({
+  coverMode: entityImageCoverMode.optional(),
   levels: z.array(
     z.object({
       label: z.string(),
       source: entityRefSchema.nullable(),
+      sourceClass: imageDisplaySourceClass.optional(),
+      ruleId: z.string().nullable().optional(),
+      via: entityRefSchema.nullable().optional(),
+      hopPath: z.array(entityRefSchema).optional(),
       images: z.array(
-        z.object({ id: z.string(), url: z.string(), chosen: z.boolean() }),
+        z.object({
+          id: z.string(),
+          url: z.string(),
+          chosen: z.boolean(),
+          isOwn: z.boolean().optional(),
+          sourceClass: imageDisplaySourceClass.optional(),
+          owner: entityRefSchema.nullable().optional(),
+          ownerLabel: z.string().nullable().optional(),
+          via: entityRefSchema.nullable().optional(),
+          ruleId: z.string().nullable().optional(),
+          observedAt: z.string().nullable().optional(),
+          caption: z.string().nullable().optional(),
+          captureDeviceLabel: z.string().nullable().optional(),
+          representations: imageRepresentations.optional(),
+          pinned: z.boolean().optional(),
+          hidden: z.boolean().optional(),
+        }),
       ),
     }),
   ),
