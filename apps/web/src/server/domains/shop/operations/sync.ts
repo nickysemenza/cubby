@@ -27,6 +27,37 @@ registerShopSyncDomainPorts({
   attachShopOrderLineThumbnails,
 });
 
+async function findActiveShopSync(
+  db: Database,
+  party: LedgerPartyId,
+  mode: "incremental" | "backfill",
+) {
+  const [active] = await getDb(db)
+    .select({
+      id: run.id,
+      commitSeq: run.commitSeq,
+      trigger: run.trigger,
+      input: run.input,
+      actorUserId: run.actorUserId,
+      channel: run.channel,
+      attempt: sql<number | null>`(${run.progress}->>'attempt')::int`,
+    })
+    .from(run)
+    .where(
+      and(
+        notDeleted(run),
+        eq(run.purpose, "shop_sync"),
+        eq(run.ledgerPartyId, party),
+        eq(run.status, "running"),
+        isNull(run.retiredAt),
+        sql`${run.input}->>'mode' = ${mode}`,
+      ),
+    )
+    .orderBy(desc(run.startedAt))
+    .limit(1);
+  return active ?? null;
+}
+
 export async function startShopSync(
   db: Database,
   actor: ActorContext,
@@ -69,6 +100,42 @@ export async function startShopSync(
     input: { kind: "shop_sync" as const, mode, from: since, to },
   };
   return withTransactionDatabase(db, async (tx) => {
+    const existing = await findActiveShopSync(tx, party, mode);
+    if (existing) {
+      if (existing.commitSeq !== null) {
+        const parsedExisting = shopSyncInput.safeParse(existing.input).data;
+        const generation = existing.attempt ?? 1;
+        const commitSeqBase = existing.commitSeq;
+        const existingScheduled = existing.trigger === "scheduled";
+        await runAfterCommit(tx, async () => {
+          const stub = getRunStub(existing.id);
+          if (!stub) return;
+          await retryDoCall(
+            () =>
+              stub.start({
+                runId: existing.id,
+                purpose: "shop_sync",
+                generation,
+                trigger: existingScheduled ? "scheduled" : "manual",
+                memberRequested: !existingScheduled,
+                commitSeqBase,
+                neonRowConfirmed: true,
+                input: {
+                  kind: "shop_sync",
+                  mode: parsedExisting?.mode ?? mode,
+                  from: parsedExisting?.from ?? since,
+                  to: parsedExisting?.to ?? to,
+                  ledgerPartyId: party,
+                  actorUserId: existing.actorUserId ?? actor.userId,
+                  channel: existing.channel ?? actor.channel,
+                },
+              }),
+            { maxAttempts: 3 },
+          );
+        });
+      }
+      return existing.id;
+    }
     const createdId = await ensureRun(tx, actor, {
       ...ensureInput,
       execution: false,

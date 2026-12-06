@@ -12,6 +12,7 @@ import {
   doSqlWriteInputSchema,
   doSqlOutSchema,
 } from "@cubby/schemas/maintenance";
+import { providerGateState } from "@cubby/schemas/provider-gate";
 import { z } from "zod";
 
 import { defineContract, mutation, query } from "~/contracts/define";
@@ -85,6 +86,15 @@ export const maintenanceContract = defineContract(
       output: doSqlOutSchema,
       destructive: true,
       invalidates: ["maintenance", "runOnly", "machinery", "providerGate"],
+    }),
+    clearProviderGate: mutation({
+      description:
+        "Clear a stored rate-limit backoff on any provider gate (e.g. shop:<member>, gmail:<member>, ai:gateway) and wake queued work once the provider is accepting requests again.",
+      input: z.strictObject({
+        gateKey: z.string().min(1).max(128),
+      }),
+      output: providerGateState,
+      invalidates: ["machinery", "providerGate"],
     }),
   },
   { exposure: "capability" },

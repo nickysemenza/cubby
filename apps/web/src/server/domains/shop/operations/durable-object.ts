@@ -11,6 +11,7 @@ import type {
   ShopRead,
 } from "../policy/read";
 import {
+  ALARM_FETCH_PACE_MS,
   PREFETCH_TTL_MS,
   PREFETCH_WAKE_RETRY_MS,
   ShopAccountStore,
@@ -166,6 +167,13 @@ export class ShopAccountDurableObject
   status() {
     return this.oauth.status();
   }
+  async clearRateLimit() {
+    const now = Date.now();
+    await this.store.clearRateLimit(now);
+    await this.rearmAlarm(now);
+    await this.publishGateChange();
+    return this.oauth.status();
+  }
   startDevice() {
     return this.oauth.startDevice();
   }
@@ -240,6 +248,7 @@ export class ShopAccountDurableObject
         ...(due.host ? { host: due.host } : {}),
       };
       await this.store.savePrefetched(cached);
+      await this.store.pacePendingFetches(fetchedAt + ALARM_FETCH_PACE_MS);
       const woke = await this.enqueueRunWake(due.runId);
       if (!woke)
         await this.store.updatePrefetched({ ...cached, lastWakeAt: 0 });

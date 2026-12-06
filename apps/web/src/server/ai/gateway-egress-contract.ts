@@ -108,4 +108,5 @@ export interface AiGatewayEgressRpc {
     neurons: number,
   ): Promise<{ priorNeurons: number }>;
   providerGateState(now?: number): Promise<ProviderGateState>;
+  clearCooldowns(now?: number): Promise<ProviderGateState>;
 }

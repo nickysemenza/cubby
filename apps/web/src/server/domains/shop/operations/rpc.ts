@@ -19,6 +19,7 @@ export interface ShopAccountRpc {
   }>;
   providerGateState(gateKey: string, label: string): Promise<ProviderGateState>;
   status(): Promise<ShopStatus>;
+  clearRateLimit(): Promise<ShopStatus>;
   startDevice(): Promise<ShopStatus>;
   pollDevice(): Promise<ShopStatus>;
   disconnect(): Promise<ShopStatus>;

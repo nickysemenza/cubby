@@ -681,7 +681,7 @@ async function drainPendingCommit(
       rawReadyAtMs: Date.now() + payload.nextFollowUp.delayMs,
       gateKey,
       cause: "provider_capacity",
-      detail: "backfill_page_pace",
+      detail: "Pacing backfill (1 page/min)",
     });
   }
 
