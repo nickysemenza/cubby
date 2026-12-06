@@ -97,6 +97,12 @@ it("keeps each tracked package and dates an undated snapshot by receipt in Los A
           status: "IN_TRANSIT",
           occurred_at: "2025-03-01",
         },
+        {
+          tracking_number: "EXAMPLE-THREE",
+          type: "delivered",
+          status: "DELIVERED",
+          occurred_at: "2025-02-14T19:36:12",
+        },
         { type: "unknown" },
       ],
     },
@@ -119,6 +125,12 @@ it("keeps each tracked package and dates an undated snapshot by receipt in Los A
       kind: "in_transit",
       trackingNumber: "EXAMPLE-TWO",
       time: { kind: "date", value: "2025-03-01" },
+      timeBasis: "stated_event",
+    },
+    {
+      kind: "delivered",
+      trackingNumber: "EXAMPLE-THREE",
+      time: { kind: "local", value: "2025-02-14T19:36:12", timezone: null },
       timeBasis: "stated_event",
     },
   ]);

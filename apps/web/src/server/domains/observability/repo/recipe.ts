@@ -1,29 +1,36 @@
 import { parseShortcodeFor } from "@cubby/schemas/identifiers";
+import type {
+  RecipeLineOptionOut,
+  RecipeSectionLineRead,
+} from "@cubby/schemas/recipe";
 import { foodSummary } from "@cubby/usda";
-import { and, inArray, sql } from "drizzle-orm";
+import { and, asc, inArray, sql } from "drizzle-orm";
 import { groupBy, keyBy } from "es-toolkit";
 import { z } from "zod";
 
 import {
   computeRecipeCosting,
   type RecipeCostingIngredient,
+  type RecipeCostingInput,
 } from "~/lib/recipe-costing";
-import {
-  collectIngredientIds,
-  getRecipeIngredientName,
-} from "~/lib/recipe-graph";
+import { getRecipeIngredientName } from "~/lib/recipe-graph";
 import type { Database } from "~/server/db/database";
 import { textArrayParam } from "~/server/db/helpers/array-param";
 import { getDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
-import { ingredient, product, productUnitMappings } from "~/server/db/schema";
+import {
+  ingredient,
+  product,
+  productUnitMappings,
+  recipe,
+  recipeSection,
+  recipeSectionIngredient,
+  recipeSectionIngredientOption,
+} from "~/server/db/schema";
 import { loadCategorySummaries } from "~/server/domains/product-category/repo/product-category";
 import { mapProductUnitMappings } from "~/server/domains/product/repo/mappers";
 import { storedEffectivePrice } from "~/server/domains/product/repo/pricing";
-import { getRecipesByIDs } from "~/server/domains/recipe/repo/crud";
-import { selectAllActiveRecipeIds } from "~/server/domains/recipe/repo/totals";
 import { loadStoredDerived } from "~/server/generic/derived/repo/read";
-import { resolveAllPresent } from "~/server/generic/shortcode/repo/shortcode-resolver";
 
 import { reportRows } from "./query";
 
@@ -37,26 +44,125 @@ export async function readRecipeWaterfall(db: Database) {
     hasUnitConversion: 0,
     hasUsablePrice: 0,
   };
-  const recipes = await getRecipesByIDs(db, await selectAllActiveRecipeIds(db));
-  if (!recipes.length) return result;
-  const ingredientIds = await resolveAllPresent(
-    db,
-    "ingredient",
-    collectIngredientIds(recipes),
-  );
+
+  // Load only the calculation columns that `computeRecipeCosting` consumes,
+  // skipping instructions, cookbooks, display images, and full Product/AI projections.
+  const recipeRows = await getDb(db)
+    .select({
+      id: recipe.id,
+      shortcode: recipe.shortcode,
+      name: recipe.name,
+      yield: recipe.yield,
+      defaultSubstituteIngredientId: recipe.defaultSubstituteIngredientId,
+    })
+    .from(recipe)
+    .where(notDeleted(recipe));
+  if (!recipeRows.length) return result;
+
+  const recipeIds = recipeRows.map((r) => r.id);
+  const sectionRows = await getDb(db)
+    .select({
+      id: recipeSection.id,
+      recipeId: recipeSection.recipeId,
+      name: recipeSection.name,
+      sortOrder: recipeSection.sortOrder,
+    })
+    .from(recipeSection)
+    .where(
+      and(
+        notDeleted(recipeSection),
+        inArray(recipeSection.recipeId, recipeIds),
+      ),
+    )
+    .orderBy(asc(recipeSection.sortOrder), asc(recipeSection.id));
+
+  const sectionIds = sectionRows.map((s) => s.id);
+  const lineRows = sectionIds.length
+    ? await getDb(db)
+        .select({
+          id: recipeSectionIngredient.id,
+          recipeSectionId: recipeSectionIngredient.recipeSectionId,
+          ingredientId: recipeSectionIngredient.ingredientId,
+          amounts: recipeSectionIngredient.amounts,
+          rawLine: recipeSectionIngredient.rawLine,
+          modifier: recipeSectionIngredient.modifier,
+          parserVersion: recipeSectionIngredient.parserVersion,
+          optional: recipeSectionIngredient.optional,
+          usage: recipeSectionIngredient.usage,
+          form: recipeSectionIngredient.form,
+          densityQualifier: recipeSectionIngredient.densityQualifier,
+          itemsRelation: recipeSectionIngredient.itemsRelation,
+          quantity: recipeSectionIngredient.quantity,
+          parseQuality: recipeSectionIngredient.parseQuality,
+          createdAt: recipeSectionIngredient.createdAt,
+          updatedAt: recipeSectionIngredient.updatedAt,
+        })
+        .from(recipeSectionIngredient)
+        .where(
+          and(
+            notDeleted(recipeSectionIngredient),
+            inArray(recipeSectionIngredient.recipeSectionId, sectionIds),
+          ),
+        )
+        .orderBy(
+          asc(recipeSectionIngredient.sortOrder),
+          asc(recipeSectionIngredient.id),
+        )
+    : [];
+
+  const lineIds = lineRows.map((l) => l.id);
+  const optionRows = lineIds.length
+    ? await getDb(db)
+        .select({
+          id: recipeSectionIngredientOption.id,
+          recipeSectionIngredientId:
+            recipeSectionIngredientOption.recipeSectionIngredientId,
+          sortOrder: recipeSectionIngredientOption.sortOrder,
+          ingredientId: recipeSectionIngredientOption.ingredientId,
+          amounts: recipeSectionIngredientOption.amounts,
+          quantity: recipeSectionIngredientOption.quantity,
+          modifier: recipeSectionIngredientOption.modifier,
+        })
+        .from(recipeSectionIngredientOption)
+        .where(
+          and(
+            notDeleted(recipeSectionIngredientOption),
+            inArray(
+              recipeSectionIngredientOption.recipeSectionIngredientId,
+              lineIds,
+            ),
+          ),
+        )
+        .orderBy(
+          asc(recipeSectionIngredientOption.sortOrder),
+          asc(recipeSectionIngredientOption.id),
+        )
+    : [];
+
+  const ingredientIdSet = new Set(lineRows.map((l) => l.ingredientId));
+  for (const o of optionRows) ingredientIdSet.add(o.ingredientId);
+  for (const r of recipeRows) {
+    if (r.defaultSubstituteIngredientId) {
+      ingredientIdSet.add(r.defaultSubstituteIngredientId);
+    }
+  }
+  const ingredientIds = [...ingredientIdSet];
   if (!ingredientIds.length) return result;
 
-  // Read only the calculation columns that `computeRecipeCosting` consumes so
-  // large household catalogs never pull full Product/AI/taxonomy projections.
   const ingredientRows = await getDb(db)
     .select({
       id: ingredient.id,
       shortcode: ingredient.shortcode,
       name: ingredient.name,
+      aliases: ingredient.aliases,
       naKinds: ingredient.naKinds,
+      recipeId: ingredient.recipeId,
+      createdAt: ingredient.createdAt,
+      updatedAt: ingredient.updatedAt,
     })
     .from(ingredient)
     .where(and(notDeleted(ingredient), inArray(ingredient.id, ingredientIds)));
+
   const productRows = await getDb(db)
     .select({
       id: product.id,
@@ -111,6 +217,135 @@ export async function readRecipeWaterfall(db: Database) {
  ORDER BY pei."entityId", pei."isPrimary" DESC, pei."createdAt", pei.id`,
       )
     : [];
+
+  const recipeById = new Map(recipeRows.map((r) => [r.id, r]));
+  const ingredientById = new Map(ingredientRows.map((i) => [i.id, i]));
+  const sectionsByRecipe = groupBy(sectionRows, (s) => s.recipeId);
+  const linesBySection = groupBy(lineRows, (l) => l.recipeSectionId);
+  const optionsByLine = groupBy(optionRows, (o) => o.recipeSectionIngredientId);
+
+  const recipes: RecipeCostingInput[] = recipeRows.map((r) => {
+    const sub = r.defaultSubstituteIngredientId
+      ? ingredientById.get(r.defaultSubstituteIngredientId)
+      : undefined;
+    return {
+      id: parseShortcodeFor("recipe", r.shortcode),
+      yield: r.yield,
+      defaultSubstituteIngredientId: sub
+        ? parseShortcodeFor("ingredient", sub.shortcode)
+        : null,
+      defaultSubstituteIngredientName: sub?.name ?? null,
+      sections: (sectionsByRecipe[r.id] ?? []).map((s) => ({
+        name: s.name,
+        ingredients: (
+          linesBySection[s.id] ?? []
+        ).flatMap<RecipeSectionLineRead>((l) => {
+          const ing = ingredientById.get(l.ingredientId);
+          if (!ing) return [];
+          const options = (
+            optionsByLine[l.id] ?? []
+          ).flatMap<RecipeLineOptionOut>((o) => {
+            const oIng = ingredientById.get(o.ingredientId);
+            if (!oIng) return [];
+            const oSubRecipe = oIng.recipeId
+              ? recipeById.get(oIng.recipeId)
+              : undefined;
+            if (oSubRecipe) {
+              const oSub = oSubRecipe.defaultSubstituteIngredientId
+                ? ingredientById.get(oSubRecipe.defaultSubstituteIngredientId)
+                : undefined;
+              return [
+                {
+                  id: o.id,
+                  sortOrder: o.sortOrder,
+                  amounts: o.amounts,
+                  quantity: o.quantity,
+                  modifier: o.modifier,
+                  type: "recipe",
+                  recipe: {
+                    id: parseShortcodeFor("recipe", oSubRecipe.shortcode),
+                    name: oSubRecipe.name,
+                    yield: oSubRecipe.yield,
+                    defaultSubstituteIngredientId: oSub
+                      ? parseShortcodeFor("ingredient", oSub.shortcode)
+                      : null,
+                  },
+                  ingredient: null,
+                },
+              ];
+            }
+            return [
+              {
+                id: o.id,
+                sortOrder: o.sortOrder,
+                amounts: o.amounts,
+                quantity: o.quantity,
+                modifier: o.modifier,
+                type: "ingredient",
+                ingredient: {
+                  id: parseShortcodeFor("ingredient", oIng.shortcode),
+                  name: oIng.name,
+                  aliases: oIng.aliases,
+                  createdAt: oIng.createdAt,
+                  updatedAt: oIng.updatedAt,
+                },
+                recipe: null,
+              },
+            ];
+          });
+          const shared = {
+            id: l.id,
+            amounts: l.amounts,
+            options,
+            rawLine: l.rawLine,
+            modifier: l.modifier,
+            parserVersion: l.parserVersion,
+            optional: l.optional,
+            usage: l.usage,
+            form: l.form,
+            densityQualifier: l.densityQualifier,
+            itemsRelation: l.itemsRelation,
+            quantity: l.quantity,
+            parseQuality: l.parseQuality,
+            createdAt: l.createdAt,
+            updatedAt: l.updatedAt,
+          };
+          const subRecipe = ing.recipeId
+            ? recipeById.get(ing.recipeId)
+            : undefined;
+          if (subRecipe) {
+            return [
+              {
+                ...shared,
+                type: "recipe",
+                recipe: {
+                  id: parseShortcodeFor("recipe", subRecipe.shortcode),
+                  name: subRecipe.name,
+                  yield: subRecipe.yield,
+                },
+                ingredient: null,
+              },
+            ];
+          }
+          return [
+            {
+              ...shared,
+              type: "ingredient",
+              recipe: null,
+              ingredient: {
+                id: parseShortcodeFor("ingredient", ing.shortcode),
+                name: ing.name,
+                aliases: ing.aliases,
+                createdAt: ing.createdAt,
+                updatedAt: ing.updatedAt,
+              },
+            },
+          ];
+        }),
+      })),
+    };
+  });
+
   const byProductFood = new Map(food.map((p) => [p.shortcode, p.food]));
   const byProductGtin = new Map(gtins.map((g) => [g.entityId, g.gtin]));
   const productsByIngredient = groupBy(
@@ -160,10 +395,10 @@ export async function readRecipeWaterfall(db: Database) {
     for (const row of costing.rows) {
       result.totalLines++;
       if (row.type !== "ingredient") continue;
-      const ingredient = ingredientsById[row.ingredient.id];
-      if (!ingredient) continue;
+      const ing = ingredientsById[row.ingredient.id];
+      if (!ing) continue;
       result.linkedIngredient++;
-      if (!ingredient.product.length) continue;
+      if (!ing.product.length) continue;
       result.linkedProduct++;
       if (!row.totalsMissing.nutrients) result.hasNutrition++;
       if (!row.totalsMissing.weight) result.hasUnitConversion++;

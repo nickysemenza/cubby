@@ -657,6 +657,7 @@ export type OriginalDisposalPageResult = {
   more: boolean;
   nextAfterId: string | null;
   nextRetiredAfter?: RetiredAttachmentCursor | null;
+  gateBusy?: boolean;
 };
 
 /** A correction can restore readable bytes while unrelated retired uploads still need disposal. */
@@ -744,6 +745,7 @@ export async function disposeUnrelatedOriginalsPage(
   }
   let cleared = 0;
   let moreEmails = false;
+  let gateBusy = false;
   let nextAfterId: string | null = null;
   if (!retiredAfter || afterId !== null) {
     const retainedRows = await getDb(db)
@@ -769,6 +771,8 @@ export async function disposeUnrelatedOriginalsPage(
       .limit(limit + 1);
     moreEmails = retainedRows.length > limit;
     const retained = moreEmails ? retainedRows.slice(0, limit) : retainedRows;
+    const { isHouseholdWriteBusy } = await import("~/server/kernel/gate");
+    let lastCompletedId: string | null = afterId;
     for (const message of retained) {
       try {
         const protectedOriginal = await clearUnrelatedOriginal(
@@ -777,11 +781,22 @@ export async function disposeUnrelatedOriginalsPage(
           storage,
         );
         if (!protectedOriginal) cleared += 1;
+        lastCompletedId = message.id;
       } catch (error) {
+        if (isHouseholdWriteBusy(error)) {
+          gateBusy = true;
+          moreEmails = true;
+          break;
+        }
         failures.push(error);
+        lastCompletedId = message.id;
       }
     }
-    nextAfterId = moreEmails ? (retained.at(-1)?.id ?? null) : null;
+    nextAfterId = gateBusy
+      ? lastCompletedId
+      : moreEmails
+        ? (retained.at(-1)?.id ?? null)
+        : null;
   }
   if (failures.length)
     throw new AggregateError(
@@ -797,6 +812,7 @@ export async function disposeUnrelatedOriginalsPage(
     more: moreEmails || moreRetiredKeys,
     nextAfterId,
     nextRetiredAfter,
+    gateBusy,
   };
 }
 
@@ -839,7 +855,10 @@ export async function disposeExpiredSearchOriginalsPage(
     .orderBy(asc(emailTable.id))
     .limit(limit);
   let cleared = 0;
+  let gateBusy = false;
+  let lastCompletedId: string | null = afterId;
   const failures: unknown[] = [];
+  const { isHouseholdWriteBusy } = await import("~/server/kernel/gate");
   for (const candidate of expired) {
     try {
       const disposed = await withTransactionDatabase(db, async (tx) => {
@@ -886,8 +905,14 @@ export async function disposeExpiredSearchOriginalsPage(
         return true;
       });
       if (disposed) cleared += 1;
+      lastCompletedId = candidate.id;
     } catch (error) {
+      if (isHouseholdWriteBusy(error)) {
+        gateBusy = true;
+        break;
+      }
       failures.push(error);
+      lastCompletedId = candidate.id;
     }
   }
   if (failures.length)
@@ -899,11 +924,16 @@ export async function disposeExpiredSearchOriginalsPage(
         )
         .join("\n"),
     );
-  const more = expired.length >= limit;
+  const more = gateBusy || expired.length >= limit;
   return {
     cleared,
     more,
-    nextAfterId: more ? (expired.at(-1)?.id ?? null) : null,
+    nextAfterId: gateBusy
+      ? lastCompletedId
+      : more
+        ? (expired.at(-1)?.id ?? null)
+        : null,
+    gateBusy,
   };
 }
 

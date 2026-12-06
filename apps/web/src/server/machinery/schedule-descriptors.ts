@@ -1,12 +1,15 @@
 import type { ScheduledJob } from "@cubby/schemas/scheduled-jobs";
 
 export const STALE_RUN_CHECK_INTERVAL_MS = 15 * 60_000;
+/** Offset daily maintenance past the 07:00 PT mail/Shop/embedding burst. */
+export const DAILY_MAINTENANCE_STAGGER_MINUTES = 30;
 
 const SCHEDULE_LABELS = {
   hourly: "Hourly 07:00–22:00 PT",
   watchdog: "Every 15m 07:00–22:00 PT",
   twiceDaily: "07:00 & 19:00 PT",
   daily: "Daily 07:00 PT",
+  dailyMaintenance: "Daily 07:30 PT",
   onDemand: "On demand",
 } as const;
 
@@ -122,7 +125,7 @@ export const LIVE_SCHEDULED_JOB_DESCRIPTORS: readonly ScheduledJobDescriptor[] =
       description: "Runs the household maintenance Run once a day.",
       cadence: "daily_upkeep",
       carrier: "run",
-      schedule: SCHEDULE_LABELS.daily,
+      schedule: SCHEDULE_LABELS.dailyMaintenance,
       quietHoursGated: true,
       passName: "daily.maintenance",
       revive: true,

@@ -28,8 +28,9 @@ import { canonicalJson, jsonSnapshot } from "~/server/lib/canonical-json";
 export async function canonicalShipment(
   db: Database,
   code: string,
-  followRedirect = false,
+  options: { followRedirect?: boolean; lock?: boolean } = {},
 ) {
+  const { followRedirect = false, lock = true } = options;
   const identity = await resolveEntityIdentity(db, code);
   const id =
     identity.state === "live" && identity.kind === "shipment"
@@ -44,14 +45,13 @@ export async function canonicalShipment(
     return constraintViolation(
       "The Shipment is missing, deleted or merged; use its current SHIP reference for writes.",
     );
-  const [row] = await getDb(db)
+  const query = getDb(db)
     .select()
     .from(shipment)
     .where(
       and(eq(shipment.id, parseEntityId("shipment", id)), notDeleted(shipment)),
-    )
-    .for("update")
-    .limit(1);
+    );
+  const [row] = await (lock ? query.for("update") : query).limit(1);
   if (!row) return constraintViolation("The Shipment is no longer available.");
   return row;
 }
@@ -233,7 +233,10 @@ function publicTimelineSource(source: ShipmentEvidenceSource) {
 }
 
 export async function readShipmentTimeline(db: Database, code: string) {
-  const row = await canonicalShipment(db, code, true);
+  const row = await canonicalShipment(db, code, {
+    followRedirect: true,
+    lock: false,
+  });
   const records = await getDb(db)
     .select({
       observation: shipmentObservation,

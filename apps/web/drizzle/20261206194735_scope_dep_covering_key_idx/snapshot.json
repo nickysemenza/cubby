@@ -1,0 +1,66 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "0389374b-7197-499b-9685-61057b445bf3",
+  "prevIds": [
+    "5a6cdeba-397e-468a-89fc-8b8b50ff43c5"
+  ],
+  "footprints": [
+    {
+      "statementType": "recreate_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "ScopeDep",
+        "ScopeDep_key_idx"
+      ],
+      "writes": [
+        "s|idx|public.ScopeDep_key_idx",
+        "n|idx|public.ScopeDep_key_idx",
+        "e|idx|public.ScopeDep_key_idx",
+        "n|rel|public.ScopeDep_key_idx"
+      ],
+      "reads": [
+        "n|tbl|public.ScopeDep",
+        "n|sch|public",
+        "n|col|public.ScopeDep.key",
+        "n|col|public.ScopeDep.scopeKind",
+        "n|col|public.ScopeDep.scopeKey"
+      ],
+      "sharedWrites": [],
+      "sqlHash": "f6858b5ff76410ae"
+    }
+  ],
+  "deltas": [
+    {
+      "op": "alter",
+      "key": "indexes\u0000[\"public\",\"ScopeDep_key_idx\"]",
+      "set": {
+        "columns": [
+          {
+            "value": "key",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "scopeKind",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "scopeKey",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ]
+      }
+    }
+  ]
+}

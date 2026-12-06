@@ -52,6 +52,7 @@ import {
 import { preparedImportWaitingSql } from "~/server/domains/run/repo/run-execution";
 import { failOperationsForRun } from "~/server/domains/run/repo/run-operation";
 import { recordChange } from "~/server/generic/changes/repo/change";
+import { isHouseholdWriteBusy } from "~/server/kernel/gate";
 import { openHouseholdWriteTransaction } from "~/server/kernel/gate";
 import { retryDoCall } from "~/server/lib/do-retry";
 import { getRunStub, hasRunActorBinding } from "~/server/machinery/client";
@@ -427,6 +428,8 @@ export async function expireStaleRunsPage(
   const more = staleRows.length > limit;
   const stale = more ? staleRows.slice(0, limit) : staleRows;
   let expired = 0;
+  let gateBusy = false;
+  let lastCompleted: ExpireStaleRunsCursor | null = after;
   const failures: Array<{ runId: RunId; error: string }> = [];
   for (const run of stale) {
     try {
@@ -487,19 +490,30 @@ export async function expireStaleRunsPage(
         );
       }
       if (reconciled) expired += 1;
+      lastCompleted = { updatedAt: run.updatedAt, id: run.id };
     } catch (error) {
+      if (isHouseholdWriteBusy(error)) {
+        gateBusy = true;
+        break;
+      }
       failures.push({
         runId: run.id,
         error: error instanceof Error ? error.message : String(error),
       });
+      lastCompleted = { updatedAt: run.updatedAt, id: run.id };
     }
   }
   const last = stale.at(-1);
   return {
     expired,
     failures,
-    more,
-    nextAfter: more && last ? { updatedAt: last.updatedAt, id: last.id } : null,
+    gateBusy,
+    more: gateBusy || more,
+    nextAfter: gateBusy
+      ? lastCompleted
+      : more && last
+        ? { updatedAt: last.updatedAt, id: last.id }
+        : null,
   };
 }
 

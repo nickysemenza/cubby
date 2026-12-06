@@ -46,6 +46,7 @@ import type {
   WakeWaitingByCauseResult,
   WatchdogTickResult,
 } from "~/server/machinery/household/rpc";
+import { DAILY_MAINTENANCE_STAGGER_MINUTES } from "~/server/machinery/schedule-descriptors";
 
 const HOT_FINISHED_RUN_LIMIT = 100;
 const PASS_HISTORY_LIMIT = 500;
@@ -1418,7 +1419,11 @@ export class HouseholdMachineryFake implements HouseholdMachineryRpc {
             routine: true,
             revive: true,
             ...(name === "daily.maintenance"
-              ? { cursor: { householdDate: slotInfo.day } }
+              ? {
+                  cursor: { householdDate: slotInfo.day },
+                  availableAtMs:
+                    now + DAILY_MAINTENANCE_STAGGER_MINUTES * 60_000,
+                }
               : {}),
             now,
           });

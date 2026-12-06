@@ -129,17 +129,6 @@ export const preparedImportScopeSql = () => sql`
     NULL::text AS "mergedIntoKey", ${"derived"}::text AS rules, NULL::timestamp AS "inputsChangedAt", w.at AS "reconciledAt"
   FROM (${preparedImportWorkSql()}) w`;
 
-/**
- * `ScopeState` for Work readers: stored scopes plus each waiting prepared
- * import as a derived `preparedImport` scope with one gap since its receipt.
- */
-export const workScopeStateSql = () => sql`(
-  SELECT "scopeKind", "scopeKey", stage, gaps, "mergedIntoKey", rules, "inputsChangedAt", "reconciledAt"
-  FROM "ScopeState" WHERE "scopeKind" <> ${PREPARED_IMPORT_SCOPE}
-  UNION ALL
-  ${preparedImportScopeSql()}
-)`;
-
 /** Executed Run kinds hosted by RunDurableObject. */
 export type PassRunPurpose = ExecutedRunPurpose;
 

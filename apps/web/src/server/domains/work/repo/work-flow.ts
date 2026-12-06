@@ -15,13 +15,10 @@ import {
 } from "~/lib/household-date";
 import { visibleFieldGapSql } from "~/server/ai/policy/field-rules";
 import type { Database } from "~/server/db/database";
+import { textArrayParam } from "~/server/db/helpers/array-param";
 import { notDeleted } from "~/server/db/helpers/predicates";
-import {
-  openAskWorkWhere,
-  openScopeWorkWhere,
-} from "~/server/db/kernel-schema";
+import { openAskWorkWhere } from "~/server/db/kernel-schema";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
-import { workScopeStateSql } from "~/server/domains/run/repo/run-execution";
 import { retryDoCall } from "~/server/lib/do-retry";
 import { getHouseholdMachineryStub } from "~/server/machinery/client";
 import type { PassHistoryEntry } from "~/server/machinery/household/rpc";
@@ -135,20 +132,17 @@ export async function readWorkFlow(
   const work = gapWorkClass.enum;
   const askRows = sql`
     SELECT a.feature, a."createdAt", NULL::timestamp AS "answeredAt"
-    FROM "Ask" a JOIN features f USING (feature)
+    FROM "Ask" a
     WHERE ${openAskWorkWhere(sql`a.state`, sql`a."cancelledAt"`)}
       AND a."createdAt" >= ${start}::timestamp
+      AND a.feature = ANY(${textArrayParam(askFeatures)})
     UNION ALL
     SELECT a.feature, a."createdAt", a."answeredAt"
-    FROM features f
-    CROSS JOIN LATERAL (
-      SELECT "inputHash" FROM "Answer"
-      WHERE feature=f.feature AND "createdAt" >= ${start}::timestamp
-        AND "createdAt" < ${observedAt}::timestamp
-      OFFSET 0
-    ) answer
-    JOIN "Ask" a USING ("inputHash")
-    WHERE a."answeredAt" >= ${start}::timestamp AND a."cancelledAt" IS NULL
+    FROM "Ask" a
+    WHERE a."answeredAt" >= ${start}::timestamp
+      AND a."answeredAt" < ${observedAt}::timestamp
+      AND a."cancelledAt" IS NULL
+      AND a.feature = ANY(${textArrayParam(askFeatures)})
       AND NOT (${openAskWorkWhere(sql`a.state`, sql`a."cancelledAt"`)})`;
 
   const [sqlResult, history] = await Promise.all([
@@ -157,19 +151,16 @@ export async function readWorkFlow(
         SELECT * FROM jsonb_to_recordset(${JSON.stringify(buckets)}::jsonb)
           AS b(day text, start timestamp, "end" timestamp,
             "routineStart" timestamp, "routineEnd" timestamp)
-      ), features AS (
-        SELECT jsonb_array_elements_text(${JSON.stringify(askFeatures)}::jsonb) AS feature
       ), events AS (
         SELECT ${"needs_you"}::text AS population,
-          ${"gap"}::text AS source, s."scopeKind" AS producer,
-          coalesce(stored.gap->>'holdKind', stored.gap->>'kind') AS cause,
-          (stored.gap->>'since')::timestamptz AT TIME ZONE 'UTC' AS at, false AS resolved
-        FROM ${workScopeStateSql()} s
-        CROSS JOIN LATERAL jsonb_array_elements(s.gaps) stored(gap)
-        WHERE ${openScopeWorkWhere(sql`s.gaps`, sql`s."mergedIntoKey"`)}
-          AND stored.gap->>'since' IS NOT NULL
-          AND ${visibleFieldGapSql(sql`s."scopeKind"`, sql`stored.gap`)}
-          AND stored.gap->>'workClass' = ${work.member_hold} AND stored.gap->>'holdKind' IS NOT NULL
+          ${"gap"}::text AS source, w."scopeKind" AS producer,
+          coalesce(w."holdKind", w."gapKind") AS cause,
+          (w.since)::timestamptz AT TIME ZONE 'UTC' AS at, false AS resolved
+        FROM "WorkItem" w
+        WHERE w."workClass" = ${work.member_hold}
+          AND w."holdKind" IS NOT NULL
+          AND w.since <> ''
+          AND ${visibleFieldGapSql(sql`w."scopeKind"`, sql`w.gap`)}
         UNION ALL
         SELECT ${"background"}, ${"scope"}, "scopeKind", ${"reconciliation"}, "createdAt", false
         FROM "ScopeDirty" WHERE "createdAt" >= ${start}::timestamp

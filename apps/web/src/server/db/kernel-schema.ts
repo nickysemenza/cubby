@@ -410,7 +410,9 @@ export const scopeDep = pgTable(
       name: "ScopeDep_pkey",
       columns: [table.scopeKind, table.scopeKey, table.key],
     }),
-    index("ScopeDep_key_idx").on(table.key),
+    // Covering lookup by key lets readStanding satisfy count(DISTINCT (scopeKind, scopeKey))
+    // via index-only scans instead of random heap fetches across the multi-GB ScopeDep table.
+    index("ScopeDep_key_idx").on(table.key, table.scopeKind, table.scopeKey),
     check("ScopeDep_retired_key_check", liveKey(table.key)),
   ],
 );

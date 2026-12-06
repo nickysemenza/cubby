@@ -124,6 +124,30 @@ export class QueuedHouseholdGateBusyError extends HouseholdWriteBusyError {
   override name = "QueuedHouseholdGateBusyError";
 }
 
+/** True when `error` (or any wrapped cause / AggregateError branch) is a transient write-gate refusal. */
+export function isHouseholdWriteBusy(error: unknown): boolean {
+  const seen = new Set<unknown>();
+  const stack: unknown[] = [error];
+  while (stack.length) {
+    const current = stack.pop();
+    if (!current || typeof current !== "object" || seen.has(current)) continue;
+    seen.add(current);
+    if (
+      current instanceof HouseholdWriteBusyError ||
+      ("name" in current &&
+        (current.name === "HouseholdWriteBusyError" ||
+          current.name === "QueuedHouseholdGateBusyError"))
+    ) {
+      return true;
+    }
+    if (current instanceof AggregateError) {
+      for (const child of current.errors) stack.push(child);
+    }
+    if ("cause" in current && current.cause) stack.push(current.cause);
+  }
+  return false;
+}
+
 /** Retry an admission refusal after the rolled-back transaction released its locks. */
 export function retryWriteAdmission<T>(write: () => Promise<T>) {
   return retryWithBackoff(write, {
