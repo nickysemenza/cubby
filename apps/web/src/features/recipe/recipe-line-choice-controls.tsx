@@ -8,6 +8,7 @@ import { DotsThreeIcon } from "@phosphor-icons/react/dist/csr/DotsThree";
 import { cn } from "cn";
 import { type ReactNode, useMemo, useState } from "react";
 
+import { SelectableEntityChip } from "~/entity/components/entity-ref-link";
 import {
   applySubRecipeDecision,
   collectSubRecipeLinePaths,
@@ -28,6 +29,8 @@ import { IngredientModifier } from "./ingredient-quantities";
 
 type OptionChip = {
   key: string;
+  entity: "recipe" | "ingredient";
+  id: string;
   label: string;
   isActive: boolean;
   isDefaultBadge: boolean;
@@ -115,9 +118,14 @@ function buildOptionChips(
   const chips: OptionChip[] = [];
   const primaryLabel =
     row.type === "ingredient" ? row.ingredient.name : row.recipe.name;
+  const primaryEntity = row.type;
+  const primaryId =
+    row.type === "ingredient" ? row.ingredient.id : row.recipe.id;
 
   chips.push({
     key: "primary",
+    entity: primaryEntity,
+    id: primaryId,
     label: primaryLabel,
     isActive: !resolved.excluded && resolved.activeOptionIndex === 0,
     isDefaultBadge: false,
@@ -135,10 +143,13 @@ function buildOptionChips(
     const optionIndex = index + 1;
     const label =
       opt.type === "ingredient" ? opt.ingredient.name : opt.recipe.name;
+    const optId = opt.type === "ingredient" ? opt.ingredient.id : opt.recipe.id;
     const isActive =
       !resolved.excluded && resolved.activeOptionIndex === optionIndex;
     chips.push({
       key: opt.id ?? `opt-${optionIndex}`,
+      entity: opt.type,
+      id: optId,
       label,
       isActive,
       isDefaultBadge: isActive && resolved.decisionSource === "recipe_default",
@@ -155,13 +166,15 @@ function buildOptionChips(
     });
   });
 
-  if (subDefault.hasSyntheticDefaultChip) {
+  if (subDefault.hasSyntheticDefaultChip && subDefault.defaultSubId) {
     const isActive =
       !resolved.excluded &&
       resolved.decisionSource === "recipe_default" &&
       resolved.activeOptionIndex === null;
     chips.push({
       key: `default-${subDefault.defaultSubId}`,
+      entity: "ingredient",
+      id: subDefault.defaultSubId,
       label: subDefault.defaultSubName ?? "store-bought",
       isActive,
       isDefaultBadge: isActive,
@@ -372,6 +385,7 @@ export function RecipeLineChoiceControls({
     hasOptionChips && onDecisionsChange
       ? buildOptionChips(row, resolved, subDefault, applyLinePatch)
       : [];
+  const hasMixedChipKinds = new Set(chips.map((chip) => chip.entity)).size > 1;
   const hasMultipleOccurrences =
     subRecipeId !== null && subRecipePaths.length > 1;
   const isOnHand = resolved.subRecipeMode === "on_hand";
@@ -415,24 +429,15 @@ export function RecipeLineChoiceControls({
               {index > 0 && (
                 <span className="text-2xs text-muted-foreground">or</span>
               )}
-              <button
-                type="button"
-                onClick={chip.onSelect}
-                aria-pressed={chip.isActive}
-                className={cn(
-                  "inline-flex cursor-pointer items-center gap-1 rounded border px-1.5 py-0.5 text-xs leading-tight transition-colors",
-                  chip.isActive
-                    ? "border-primary/50 bg-primary/10 font-medium text-foreground"
-                    : "border-border/80 bg-transparent text-muted-foreground hover:border-foreground/40 hover:text-foreground",
-                )}
-              >
-                <span>{chip.label}</span>
-                {chip.isDefaultBadge && (
-                  <span className="rounded bg-primary/15 px-1 py-px font-mono text-[10px] font-normal text-primary">
-                    default
-                  </span>
-                )}
-              </button>
+              <SelectableEntityChip
+                entity={chip.entity}
+                id={chip.id}
+                name={chip.label}
+                selected={chip.isActive}
+                showTypeCode={hasMixedChipKinds}
+                badge={chip.isDefaultBadge ? "default" : null}
+                onSelect={chip.onSelect}
+              />
             </span>
           ))}
         </span>
