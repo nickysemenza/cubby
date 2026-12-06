@@ -301,7 +301,7 @@ describe("Worker event composition", () => {
             body: {
               account: "synthetic-account",
               action: "PutObject",
-              bucket: "foo",
+              bucket: "cubby-media",
               object: { key: "cubby/images/sample.jpg", size: 128 },
               eventTime: "2026-01-01T08:00:00Z",
             },

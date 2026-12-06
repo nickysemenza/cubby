@@ -16,7 +16,7 @@ function makeEvent(
   return {
     account: "synthetic-account",
     action: "PutObject",
-    bucket: "foo",
+    bucket: "cubby-media",
     object: {
       key: "cubby/images/sample-1.jpg",
       size: 1024,
@@ -55,7 +55,11 @@ describe("handleR2EventNotifications", () => {
     const wrote = await handleR2EventNotifications(
       fromPartial<Database>({}),
       [{ event: makeEvent(), message: { body: makeEvent(), ack, retry } }],
-      { bucketName: "foo", keyPrefix: "cubby", captureException: vi.fn() },
+      {
+        bucketName: "cubby-media",
+        keyPrefix: "cubby",
+        captureException: vi.fn(),
+      },
       ports,
     );
 
@@ -122,7 +126,11 @@ describe("handleR2EventNotifications", () => {
           message: { body: {}, ack: ackVerified, retry },
         },
       ],
-      { bucketName: "foo", keyPrefix: "cubby", captureException: vi.fn() },
+      {
+        bucketName: "cubby-media",
+        keyPrefix: "cubby",
+        captureException: vi.fn(),
+      },
       ports,
     );
 
@@ -162,7 +170,11 @@ describe("handleR2EventNotifications", () => {
           message: { body: {}, attempts: 2, ack, retry },
         },
       ],
-      { bucketName: "foo", keyPrefix: "cubby", captureException: vi.fn() },
+      {
+        bucketName: "cubby-media",
+        keyPrefix: "cubby",
+        captureException: vi.fn(),
+      },
       ports,
     );
 

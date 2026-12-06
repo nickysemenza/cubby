@@ -7,16 +7,16 @@ creates orphans that are unrecoverable from the database — silently.
 
 Recovery is a bucket listing, not a query:
 
-1. List keys in bucket `foo` under prefix `cubby/images/` using the Cloudflare
-   CLI (`cf r2 objects list --bucket-name foo --prefix cubby/images/`) or a
-   temporary Worker/API listing script.
+1. List keys in bucket `cubby-media` under prefix `cubby/images/` using the
+   Cloudflare CLI (`cf r2 objects list --bucket-name cubby-media --prefix cubby/images/`)
+   or a temporary Worker/API listing script.
 2. Subtract `SELECT key FROM "Image"` **including soft-deleted rows** — they
    still name their object.
-3. Ignore two prefixes that a naive diff over-reports ~4×: `vendors/*` (vendor
-   logos fetched by the vendor-logo action, referenced by URL convention
-   rather than an `Image` row — in active use) and `recipehub-dev/*` (another
-   app's legacy prefix). Only `cubby/images/*` is a genuine Cubby orphan set.
+3. Ignore non-`Image` prefixes that a naive full-bucket diff over-reports:
+   `vendors/*` (vendor logos fetched by the vendor-logo action, referenced by
+   URL convention rather than an `Image` row — in active use), `ai-input/*`,
+   and `order-mail-attachment/*`. Only `cubby/images/*` is a genuine Cubby
+   `Image` orphan set.
 
-`R2_BUCKET_NAME` in `apps/web/.env` looks like a placeholder but is the real
-bucket (it matches `R2_PUBLIC_URL`). The fastest existence check for one key is
-`curl -I $R2_PUBLIC_URL/<key>` — 200 means the object is still there.
+The fastest existence check for one key is `curl -I $R2_PUBLIC_URL/<key>` — 200
+means the object is still there.
