@@ -356,6 +356,7 @@ export function enterWriteTransaction(
     lane: GateLane | null;
     mode: WriteMode;
     nonblockingGate?: boolean;
+    budget?: WriteBudget;
   },
 ): Promise<void> {
   const lane: GateLane = options.lane ?? "money";
@@ -363,6 +364,7 @@ export function enterWriteTransaction(
     lane,
     requireFirstLock: lane === "money" || options.nonblockingGate === true,
     probeOnly: options.nonblockingGate ?? false,
+    ...(options.budget ? { budget: options.budget } : {}),
   });
 }
 
@@ -374,8 +376,13 @@ export async function openHouseholdWriteTransaction(
   q: Q,
   mode: WriteMode,
   lane: GateLane = "money",
+  budget?: WriteBudget,
 ): Promise<void> {
-  await enterWriteTransaction(q, { lane, mode });
+  await enterWriteTransaction(q, {
+    lane,
+    mode,
+    ...(budget ? { budget } : {}),
+  });
 }
 
 /**
@@ -386,13 +393,14 @@ export async function openHouseholdWriteTransaction(
 export async function householdWrite<T>(
   db: Database,
   work: (tx: Database) => Promise<T>,
-  options: { mode?: WriteMode; lane?: GateLane } = {},
+  options: { mode?: WriteMode; lane?: GateLane; budget?: WriteBudget } = {},
 ): Promise<T> {
   return repositoryTransactionDatabase(db, async (tx) => {
     await openHouseholdWriteTransaction(
       repositoryQueries(tx),
       options.mode ?? "member",
       options.lane ?? "money",
+      options.budget,
     );
     return work(tx);
   });
