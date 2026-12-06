@@ -11,6 +11,7 @@ import { Link } from "@tanstack/react-router";
 import { useState, type ReactNode } from "react";
 import { z } from "zod";
 
+import { DataQualityValue } from "~/entity/display/data-quality-value";
 import { entities, browserEntityDetailParams } from "~/entity/entities";
 import type { InfiniteScrollControls } from "~/entity/hooks/use-infinite-table-list";
 import { useEntityMetadata } from "~/entity/metadata";
@@ -20,10 +21,14 @@ import { EntityEmptyState } from "~/entity/table/entity-empty-states";
 import { ShelfCard, ShelfGrid } from "~/entity/table/shelf";
 import { Picker } from "~/ui/combobox/picker";
 import type { GroupConfig } from "~/ui/data-table/use-grouped-list";
-import { Image } from "~/ui/media/image";
+import {
+  Image,
+  IMAGE_PREVIEW_POPUP_CLASS,
+  ImagePreviewCard,
+} from "~/ui/media/image";
 import { LazyTooltip } from "~/ui/primitives/tooltip";
 
-import { recordCaption } from "./record-caption";
+import { recordCardMetadata, recordHoverPreviewMeta } from "./record-caption";
 
 type ShelfRow = { id: string };
 
@@ -134,8 +139,31 @@ export function EntityShelf<TRow extends ShelfRow>({
           if (contactSheet) {
             const image = images[0];
             if (!image) return null;
+            const totalPhotos =
+              entity === "image"
+                ? images.length
+                : rowDisplayCover(record).count;
             return (
-              <LazyTooltip key={record.id} content={title}>
+              <LazyTooltip
+                key={record.id}
+                side="right"
+                sideOffset={8}
+                hideArrow
+                className={IMAGE_PREVIEW_POPUP_CLASS}
+                content={() => (
+                  <ImagePreviewCard
+                    src={image.url}
+                    alt={title}
+                    fit={imageFit === "fit" ? "contain" : "cover"}
+                    previewMeta={recordHoverPreviewMeta(
+                      queryClient,
+                      entity,
+                      record,
+                      { photoCount: totalPhotos },
+                    )}
+                  />
+                )}
+              >
                 <Link
                   to={entities[entity].routes.detail}
                   params={params}
@@ -165,6 +193,7 @@ export function EntityShelf<TRow extends ShelfRow>({
                   <Image
                     src={image.url}
                     alt=""
+                    preview={false}
                     displayWidth={32}
                     className={
                       imageFit === "fit"
@@ -176,6 +205,14 @@ export function EntityShelf<TRow extends ShelfRow>({
               </LazyTooltip>
             );
           }
+          const cardMeta = recordCardMetadata(
+            queryClient,
+            entity,
+            record,
+            compact ? 1 : 3,
+          );
+          const showQualityBadge =
+            cardMeta.quality != null && cardMeta.quality.missing > 0;
           return (
             <ShelfCard
               key={record.id}
@@ -189,7 +226,13 @@ export function EntityShelf<TRow extends ShelfRow>({
                   : rowDisplayCover(record).count) - 1
               }
               title={title}
-              subtitle={recordCaption(queryClient, entity, record)}
+              figure={cardMeta.figure?.node}
+              facts={cardMeta.facts}
+              metaBadge={
+                showQualityBadge ? (
+                  <DataQualityValue quality={cardMeta.quality} compact />
+                ) : undefined
+              }
               entity={entity}
               compact={compact}
               onInspect={onInspect ? () => onInspect(record) : undefined}

@@ -76,11 +76,15 @@ function LazyTooltip({
   content,
   className,
   side = "top",
+  sideOffset,
+  hideArrow = false,
 }: {
   children: ReactElement;
   content: ReactNode | (() => ReactNode);
   className?: string;
   side?: TooltipPrimitive.Positioner.Props["side"];
+  sideOffset?: number;
+  hideArrow?: boolean;
 }) {
   const id = useId();
   const [anchor, setAnchor] = useState<HTMLElement | null>(null);
@@ -119,6 +123,8 @@ function LazyTooltip({
           <TooltipContent
             anchor={anchor}
             side={side}
+            sideOffset={sideOffset}
+            hideArrow={hideArrow}
             id={id}
             role="tooltip"
             className={className}
@@ -138,6 +144,7 @@ function TooltipTrigger({ ...props }: TooltipPrimitive.Trigger.Props) {
 function TooltipContent({
   className,
   positionerClassName,
+  hideArrow = false,
   anchor,
   side = "top",
   sideOffset = 4,
@@ -157,6 +164,8 @@ function TooltipContent({
      * z-index passed via `className` (the popup element) can't win.
      */
     positionerClassName?: string;
+    /** Rich preview popups supply their own card surface without a dark inverted pointer arrow. */
+    hideArrow?: boolean;
   }) {
   const lazyContext = useContext(TooltipLazyContext);
   if (lazyContext?.lazy && !lazyContext.enabled) {
@@ -183,7 +192,9 @@ function TooltipContent({
           {...props}
         >
           {children}
-          <TooltipPrimitive.Arrow className="bg-foreground fill-foreground z-50 size-2.5 translate-y-[calc(-50%_-_2px)] rotate-45 rounded-sm data-[side=bottom]:top-1 data-[side=inline-end]:top-1/2! data-[side=inline-end]:-left-1 data-[side=inline-end]:-translate-y-1/2 data-[side=inline-start]:top-1/2! data-[side=inline-start]:-right-1 data-[side=inline-start]:-translate-y-1/2 data-[side=left]:top-1/2! data-[side=left]:-right-1 data-[side=left]:-translate-y-1/2 data-[side=right]:top-1/2! data-[side=right]:-left-1 data-[side=right]:-translate-y-1/2 data-[side=top]:-bottom-2.5" />
+          {!hideArrow && (
+            <TooltipPrimitive.Arrow className="bg-foreground fill-foreground z-50 size-2.5 translate-y-[calc(-50%_-_2px)] rotate-45 rounded-sm data-[side=bottom]:top-1 data-[side=inline-end]:top-1/2! data-[side=inline-end]:-left-1 data-[side=inline-end]:-translate-y-1/2 data-[side=inline-start]:top-1/2! data-[side=inline-start]:-right-1 data-[side=inline-start]:-translate-y-1/2 data-[side=left]:top-1/2! data-[side=left]:-right-1 data-[side=left]:-translate-y-1/2 data-[side=right]:top-1/2! data-[side=right]:-left-1 data-[side=right]:-translate-y-1/2 data-[side=top]:-bottom-2.5" />
+          )}
         </TooltipPrimitive.Popup>
       </TooltipPrimitive.Positioner>
     </TooltipPrimitive.Portal>

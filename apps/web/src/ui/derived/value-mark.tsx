@@ -6,16 +6,42 @@ import {
   FIELD_STALE_LABEL,
   FIELD_WAITING_LABEL,
 } from "@cubby/schemas/field-envelope-presentation";
+import { ArrowsClockwiseIcon } from "@phosphor-icons/react/dist/csr/ArrowsClockwise";
+import { ClockIcon } from "@phosphor-icons/react/dist/csr/Clock";
 import { cn } from "cn";
 import type { ReactNode } from "react";
 
-/** Static missing-value element shared across resting table cells. */
+import { useDenseCell } from "~/ui/values/stacked-value";
+
+/** Static missing-value element for detail and expanded surfaces. */
 export const WAITING_VALUE_NODE = (
   <span
     title={FIELD_WAITING_LABEL}
     className="min-w-0 truncate font-sans text-muted-foreground"
   >
     {FIELD_WAITING_LABEL}
+  </span>
+);
+
+/** Compact missing-value icon for dense table cells so pending columns stay narrow. */
+export const DENSE_WAITING_VALUE_NODE = (
+  <span
+    title={FIELD_WAITING_LABEL}
+    className="inline-flex items-center text-muted-foreground/65"
+  >
+    <ClockIcon aria-hidden className="size-3.5 shrink-0" />
+    <span className="sr-only">{FIELD_WAITING_LABEL}</span>
+  </span>
+);
+
+/** Compact stale-value icon for dense table cells. */
+export const DENSE_STALE_BADGE_NODE = (
+  <span
+    title={FIELD_STALE_LABEL}
+    className="inline-flex shrink-0 items-center text-muted-foreground/70"
+  >
+    <ArrowsClockwiseIcon aria-hidden className="size-3 shrink-0" />
+    <span className="sr-only"> ({FIELD_STALE_LABEL})</span>
   </span>
 );
 
@@ -27,6 +53,7 @@ export function FieldValueMark({
   envelope?: ReadableFieldEnvelope;
   children: ReactNode;
 }) {
+  const dense = useDenseCell();
   const provenance = envelope
     ? fieldDecisionOf(envelope)?.provenance
     : undefined;
@@ -56,12 +83,20 @@ export function FieldValueMark({
         </>
       ) : null}
       <span className="min-w-0 truncate">
-        {missing ? WAITING_VALUE_NODE : children}
+        {missing
+          ? dense
+            ? DENSE_WAITING_VALUE_NODE
+            : WAITING_VALUE_NODE
+          : children}
       </span>
       {!missing && stale ? (
-        <span className="shrink-0 font-sans text-xs text-muted-foreground">
-          {FIELD_STALE_LABEL}
-        </span>
+        dense ? (
+          DENSE_STALE_BADGE_NODE
+        ) : (
+          <span className="shrink-0 font-sans text-xs text-muted-foreground">
+            {FIELD_STALE_LABEL}
+          </span>
+        )
       ) : null}
     </span>
   );

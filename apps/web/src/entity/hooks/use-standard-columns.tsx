@@ -7,9 +7,17 @@ import {
   machineryEtaLabel,
 } from "@cubby/schemas/field-envelope-presentation";
 import { machineryListFields } from "@cubby/schemas/kernel/machinery";
+import type { KernelActor, KernelStage } from "@cubby/schemas/kernel/stage";
 import type { UnitMapping } from "@cubby/schemas/unitmapping";
+import { CheckCircleIcon } from "@phosphor-icons/react/dist/csr/CheckCircle";
+import { ClockIcon } from "@phosphor-icons/react/dist/csr/Clock";
+import { MinusCircleIcon } from "@phosphor-icons/react/dist/csr/MinusCircle";
+import { SpinnerGapIcon } from "@phosphor-icons/react/dist/csr/SpinnerGap";
+import { WarningCircleIcon } from "@phosphor-icons/react/dist/csr/WarningCircle";
+import { XCircleIcon } from "@phosphor-icons/react/dist/csr/XCircle";
 import { useQueryClient } from "@tanstack/react-query";
 import type { CellData } from "@tanstack/react-table";
+import { cn } from "cn";
 import type { ReactNode } from "react";
 import { useCallback, useMemo, useRef } from "react";
 import { z } from "zod";
@@ -47,6 +55,7 @@ import {
   type CubbyColumnHelper as ColumnHelper,
 } from "~/ui/data-table/table-features";
 import { type FilterConfig } from "~/ui/data-table/table-meta";
+import { LazyTooltip } from "~/ui/primitives/tooltip";
 import { KindTag } from "~/ui/records/kind-tag";
 
 /** Filter definition for use in useEntityList options */
@@ -83,6 +92,95 @@ function rowMachinery(row: object) {
     machineryListFields.safeParse(readPathValue(row, "machinery")).data ?? null;
   machineryByRow.set(row, work);
   return work;
+}
+
+type MachinerySummary = z.infer<typeof machineryListFields>;
+
+const STAGE_ICON = {
+  done: { Icon: CheckCircleIcon, tone: "text-positive/85" },
+  working: { Icon: SpinnerGapIcon, tone: "text-running" },
+  waiting: { Icon: ClockIcon, tone: "text-muted-foreground/75" },
+  needs_you: { Icon: WarningCircleIcon, tone: "text-needs" },
+  stuck: { Icon: XCircleIcon, tone: "text-destructive" },
+  ended: { Icon: MinusCircleIcon, tone: "text-muted-foreground/60" },
+} as const satisfies Record<
+  KernelStage,
+  { Icon: typeof ClockIcon; tone: string }
+>;
+
+function compactActorLabel(actor: KernelActor): string {
+  switch (actor) {
+    case "agent":
+      return "Agent";
+    case "you":
+      return "You";
+    case "time":
+      return "Time";
+    default:
+      return kernelActorLabel(actor);
+  }
+}
+
+function MachineryStageCell({ work }: { work: MachinerySummary }) {
+  const { Icon, tone } = STAGE_ICON[work.stage];
+  const stageLabel = kernelStageLabel(work.stage);
+  const actorLabel = work.nextActor ? kernelActorLabel(work.nextActor) : null;
+  const compactText =
+    work.stage === "done" || work.stage === "ended"
+      ? null
+      : work.stage === "waiting" && work.nextActor
+        ? compactActorLabel(work.nextActor)
+        : stageLabel;
+  const tooltipHeader = actorLabel
+    ? `${stageLabel} · ${actorLabel}`
+    : stageLabel;
+  const etaText =
+    work.eta &&
+    (work.nextActor === "cubby" ||
+      work.nextActor === "agent" ||
+      work.nextActor === "time")
+      ? machineryEtaLabel(formatInstant(work.eta, "monthDayTime"))
+      : null;
+
+  return (
+    <LazyTooltip
+      content={
+        <div className="space-y-0.5 text-left">
+          <div className="font-medium">{tooltipHeader}</div>
+          {work.firstGap && <div className="opacity-85">{work.firstGap}</div>}
+          {(work.attempts > 0 || etaText) && (
+            <div className="tabular-nums opacity-70">
+              {[
+                work.attempts > 0
+                  ? `${work.attempts} ${work.attempts === 1 ? "attempt" : "attempts"}`
+                  : null,
+                etaText,
+              ]
+                .filter(Boolean)
+                .join(" · ")}
+            </div>
+          )}
+        </div>
+      }
+    >
+      <span
+        data-machinery-stage={work.stage}
+        className={cn(
+          "inline-flex max-w-full min-w-0 items-center gap-1 text-xs",
+          work.stage === "needs_you" || work.stage === "stuck"
+            ? cn(tone, "font-medium")
+            : "text-muted-foreground",
+        )}
+      >
+        <Icon aria-hidden className={cn("size-3.5 shrink-0", tone)} />
+        {compactText ? (
+          <span className="min-w-0 truncate">{compactText}</span>
+        ) : (
+          <span className="sr-only">{stageLabel}</span>
+        )}
+      </span>
+    </LazyTooltip>
+  );
 }
 
 const titleValueSchema = z.string().nullish().catch(null);
@@ -487,30 +585,24 @@ export function useStandardColumns<TData extends BaseListRow>({
               header: "Stage",
               enableSorting: true,
               meta: {
-                className: "w-52",
+                className: "w-24",
               },
               cell: ({ row }) => {
                 const work = rowMachinery(row.original);
-                if (!work) return null;
-                return (
-                  <span
-                    className="block truncate"
-                    title={work.firstGap ?? undefined}
-                  >
-                    {kernelStageLabel(work.stage)}
-                    {work.nextActor
-                      ? ` · ${kernelActorLabel(work.nextActor)}`
-                      : ""}
-                    {work.firstGap
-                      ? ` · ${work.firstGap.split(/\s+/).slice(0, 6).join(" ")}`
-                      : ""}
-                  </span>
-                );
+                return work ? <MachineryStageCell work={work} /> : null;
               },
             }),
             "machineryStage",
           ),
         );
+
+        const machineryColumnMeta = {
+          gap: { className: "w-48" },
+          actor: { className: "w-24" },
+          attempts: { className: "w-16", numeric: true },
+          cost: { className: "w-20", numeric: true },
+          eta: { className: "w-28" },
+        } as const;
 
         for (const key of [
           "gap",
@@ -543,32 +635,53 @@ export function useStandardColumns<TData extends BaseListRow>({
                   id,
                   header: machineryColumnLabel(key),
                   enableSorting: key === "actor",
-                  meta: { className: "w-40" },
+                  meta: machineryColumnMeta[key],
                   cell: ({ row }) => {
                     const work = rowMachinery(row.original);
                     if (!work) return null;
+                    if (key === "eta") {
+                      const hasQueue =
+                        work.nextActor === "cubby" ||
+                        work.nextActor === "agent" ||
+                        work.nextActor === "time";
+                      if (!hasQueue)
+                        return (
+                          <span className="text-muted-foreground/50">—</span>
+                        );
+                      if (!work.eta)
+                        return (
+                          <span
+                            className="text-muted-foreground/60"
+                            title={machineryEtaLabel(null)}
+                          >
+                            —
+                          </span>
+                        );
+                      const formatted = formatInstant(work.eta, "monthDayTime");
+                      return (
+                        <span
+                          className="block truncate tabular-nums"
+                          title={machineryEtaLabel(formatted)}
+                        >
+                          {formatted}
+                        </span>
+                      );
+                    }
                     const value =
                       key === "gap"
                         ? work.firstGap
                         : key === "actor"
                           ? work.nextActor
-                            ? kernelActorLabel(work.nextActor)
+                            ? compactActorLabel(work.nextActor)
                             : null
                           : key === "attempts"
                             ? String(work.attempts)
-                            : key === "cost"
-                              ? machineryCostLabel(work.costMicros)
-                              : work.nextActor === "cubby" ||
-                                  work.nextActor === "agent" ||
-                                  work.nextActor === "time"
-                                ? machineryEtaLabel(
-                                    work.eta
-                                      ? formatInstant(work.eta, "monthDayTime")
-                                      : null,
-                                  )
-                                : null;
+                            : machineryCostLabel(work.costMicros);
                     return (
-                      <span className="break-words whitespace-normal tabular-nums">
+                      <span
+                        className="block truncate tabular-nums"
+                        title={value ?? undefined}
+                      >
                         {value ?? "—"}
                       </span>
                     );

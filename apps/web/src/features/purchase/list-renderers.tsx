@@ -87,7 +87,7 @@ const reconciliationStatus: ListRenderer<"purchase"> = (helper) =>
       helper.display({
         id: "reconciliation",
         header: "Reconciles",
-        meta: { className: "w-48" },
+        meta: { className: "w-24" },
         cell: (info) => {
           const row = info.row.original;
           const expenseTotal = fieldValueOf(row.fields.expenseTotal);

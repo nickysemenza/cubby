@@ -7,6 +7,7 @@ import { fieldValueOf } from "@cubby/schemas/field-envelope";
 import { spendingCategorySummarySchema } from "@cubby/schemas/spending-classification";
 import type { FoodSummaryWithLinkedProducts } from "@cubby/schemas/usda";
 import { mapRecord } from "@cubby/shared";
+import { SealCheckIcon } from "@phosphor-icons/react/dist/csr/SealCheck";
 import type { QueryClient } from "@tanstack/react-query";
 import { z } from "zod";
 
@@ -137,14 +138,20 @@ export const createDataQualityColumn = <TRow extends object>(
       // matching the server's `NULLS LAST`. Ascending puts most missing first.
       helper.accessor((row) => missingOf(row) ?? undefined, {
         id: "dataQuality",
-        header: "Quality",
+        header: () => (
+          <SealCheckIcon
+            className="size-3.5 text-muted-foreground"
+            aria-hidden="true"
+          />
+        ),
         enableSorting: scored,
         sortDescFirst: false,
         sortUndefined: "last",
         sortFn: (left, right) =>
           (missingOf(right.original) ?? 0) - (missingOf(left.original) ?? 0),
         meta: attachCubbyColumnMeta<TRow>({
-          className: "w-20",
+          menuLabel: "Quality",
+          className: "w-11",
         }),
         cell: (info) => {
           const quality = qualityOf(info.row.original);

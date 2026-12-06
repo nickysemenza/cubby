@@ -3,9 +3,13 @@ import { fieldValueOf } from "@cubby/schemas/field-envelope";
 import { countLabel } from "@cubby/shared/pluralize";
 
 import { formatCurrency } from "~/lib/number-format";
-import { WAITING_VALUE_NODE } from "~/ui/derived/value-mark";
+import {
+  DENSE_WAITING_VALUE_NODE,
+  WAITING_VALUE_NODE,
+} from "~/ui/derived/value-mark";
 import { LazyTooltip } from "~/ui/primitives/tooltip";
 import { NoneValue } from "~/ui/text/none-value";
+import { useDenseCell } from "~/ui/values/stacked-value";
 
 /** Cost renders only its canonical snapshot; its shared explanation owns source details. */
 export function ProductCostValue({
@@ -13,7 +17,9 @@ export function ProductCostValue({
 }: {
   envelope: EntityFieldEnvelopeRead<"product", "output">["fields"]["cost"];
 }) {
-  if (envelope.result.kind === "missing") return WAITING_VALUE_NODE;
+  const dense = useDenseCell();
+  if (envelope.result.kind === "missing")
+    return dense ? DENSE_WAITING_VALUE_NODE : WAITING_VALUE_NODE;
   const cost = fieldValueOf(envelope);
   if (!cost) return <NoneValue />;
   if (cost.kind === "item") return formatCurrency(cost.amount);

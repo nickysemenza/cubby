@@ -38,7 +38,11 @@ const taskProgress: ListRenderer<"project"> = (helper) =>
             );
           const { doneTaskCount, taskCount } = rollup;
           const value =
-            taskCount === 0 ? "No tasks" : `${doneTaskCount} / ${taskCount}`;
+            taskCount === 0
+              ? dense
+                ? "—"
+                : "No tasks"
+              : `${doneTaskCount}/${taskCount}`;
           if (!dense)
             return (
               <FieldValueMark envelope={row.original.fields.rollup}>

@@ -4,11 +4,14 @@ import type { ReactNode } from "react";
 
 import { EntityCover } from "~/entity/components/entity-cover";
 import { useRowDensity } from "~/ui/data-table/density";
+import type { ImagePreviewMeta } from "~/ui/media/image";
 
 interface ImageThumbnailProps {
   images: Array<ImageUrlSummary & { id?: string; filename?: string }>;
   alt?: string;
   preview?: boolean;
+  previewMeta?: ImagePreviewMeta;
+  totalCount?: number;
   /** When provided, shows a colored entity icon instead of a generic image icon */
   entity?: Entity;
   /** The record's own mark, shown in place of the entity icon. */
@@ -20,6 +23,8 @@ export const ImageThumbnail = ({
   images,
   alt = "Image",
   preview = true,
+  previewMeta,
+  totalCount,
   entity,
   fallback,
 }: ImageThumbnailProps) => {
@@ -32,6 +37,8 @@ export const ImageThumbnail = ({
         entity={entity}
         fallback={fallback}
         preview={preview}
+        previewMeta={previewMeta}
+        totalCount={totalCount}
         size={row}
         className="thumbnail-ring"
       />

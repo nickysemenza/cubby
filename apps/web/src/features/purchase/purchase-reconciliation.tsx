@@ -1,11 +1,16 @@
 import { fieldValueOf } from "@cubby/schemas/field-envelope";
 import type { PurchaseReconciliation } from "@cubby/schemas/purchase";
 import { reconcilePurchase } from "@cubby/schemas/purchase";
+import { CheckCircleIcon } from "@phosphor-icons/react/dist/csr/CheckCircle";
+import { MinusCircleIcon } from "@phosphor-icons/react/dist/csr/MinusCircle";
+import { WarningCircleIcon } from "@phosphor-icons/react/dist/csr/WarningCircle";
 import { type FC } from "react";
 
 import type { DetailRecordOf } from "~/entity/entity-detail/detail-record";
 import { FieldEnumValue } from "~/features/fields/field-enum-value";
 import { formatCurrency } from "~/lib/number-format";
+import { LazyTooltip } from "~/ui/primitives/tooltip";
+import { useDenseCell } from "~/ui/values/stacked-value";
 
 /**
  * `statedTotal` vs `SUM(expense.cost)`, as a **soft** cue.
@@ -65,17 +70,62 @@ const reconciliationDelta = (purchase: {
 export const ReconciliationStatus: FC<{
   purchase: ReconciliationPurchase;
 }> = ({ purchase }) => {
+  const dense = useDenseCell();
   const status = purchaseReconciliationStatus(purchase);
   const delta = reconciliationDelta(purchase);
   const presentation = STATUS_PRESENTATION[status];
+  const fullLabel =
+    (status === "mismatch" || status === "refund_adjusted") && delta !== null
+      ? `${presentation.label} ${formatCurrency(delta)}`
+      : presentation.label;
+
+  if (dense) {
+    if (status === "unknown") {
+      return (
+        <span
+          className="text-muted-foreground/60"
+          title={fullLabel}
+          aria-label={fullLabel}
+        >
+          —
+        </span>
+      );
+    }
+    if (status === "match") {
+      return (
+        <LazyTooltip content={fullLabel}>
+          <span className="inline-flex items-center text-positive/85">
+            <CheckCircleIcon aria-hidden className="size-3.5 shrink-0" />
+            <span className="sr-only">{fullLabel}</span>
+          </span>
+        </LazyTooltip>
+      );
+    }
+    if (status === "refund_adjusted") {
+      return (
+        <LazyTooltip content={fullLabel}>
+          <span className="inline-flex items-center gap-1 font-mono text-xs text-muted-foreground tabular-nums">
+            <MinusCircleIcon aria-hidden className="size-3.5 shrink-0" />
+            <span>{delta !== null ? formatCurrency(delta) : "Adjusted"}</span>
+            <span className="sr-only">{fullLabel}</span>
+          </span>
+        </LazyTooltip>
+      );
+    }
+    return (
+      <LazyTooltip content={fullLabel}>
+        <span className="inline-flex items-center gap-1 font-mono text-xs font-medium text-warning-ink tabular-nums">
+          <WarningCircleIcon aria-hidden className="size-3.5 shrink-0" />
+          <span>{delta !== null ? formatCurrency(delta) : "Review"}</span>
+          <span className="sr-only">{fullLabel}</span>
+        </span>
+      </LazyTooltip>
+    );
+  }
+
   return (
     <FieldEnumValue entity="purchase" field="reconciliation" value={status}>
-      {() =>
-        (status === "mismatch" || status === "refund_adjusted") &&
-        delta !== null
-          ? `${presentation.label} ${formatCurrency(delta)}`
-          : presentation.label
-      }
+      {() => fullLabel}
     </FieldEnumValue>
   );
 };

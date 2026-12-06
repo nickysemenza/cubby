@@ -8,7 +8,7 @@ import { cn } from "cn";
 import type { ReactNode } from "react";
 
 import { EntityIcon } from "~/entity/entities";
-import { Image } from "~/ui/media/image";
+import { Image, type ImagePreviewMeta } from "~/ui/media/image";
 import { TileOverlay } from "~/ui/media/tile-overlay";
 
 const MIN_COUNT_SIZE = 48;
@@ -21,6 +21,9 @@ interface EntityCoverProps {
   className?: string;
   fit?: "cover" | "contain";
   preview?: boolean;
+  previewMeta?: ImagePreviewMeta;
+  /** Full photo count when the caller only passes the cover image. */
+  totalCount?: number;
   placeholder?: "entity" | "none";
   fallback?: ReactNode;
   to?: string;
@@ -39,7 +42,9 @@ export function EntityCover({
   size,
   className,
   fit = "contain",
-  preview = (size ?? 64) < 256,
+  preview = (size ?? 64) <= 96,
+  previewMeta,
+  totalCount,
   placeholder = "entity",
   fallback,
   to,
@@ -82,6 +87,22 @@ export function EntityCover({
     </div>
   );
 
+  const count = totalCount ?? images.length;
+  const representation =
+    image.representations?.preferredKind === "transparent"
+      ? "Cutout"
+      : image.representations?.preferredKind === "original"
+        ? "Original"
+        : undefined;
+  const resolvedPreviewMeta: ImagePreviewMeta | undefined =
+    previewMeta || count > 1 || representation
+      ? {
+          ...previewMeta,
+          photoCount: previewMeta?.photoCount ?? count,
+          meta: previewMeta?.meta ?? representation,
+        }
+      : undefined;
+
   return (
     <div className={shellClassName} style={style}>
       <Image
@@ -90,6 +111,7 @@ export function EntityCover({
         to={to}
         params={params}
         preview={preview}
+        previewMeta={resolvedPreviewMeta}
         fallback={mediaFallback}
         loadingFallback={mediaFallback}
         displayWidth={size ?? 64}
@@ -99,7 +121,7 @@ export function EntityCover({
       {/* A row-height or inline cover has no room for "+N" beside the
           image, so the label only hid it; the image chain lists the rest. */}
       {size == null || size >= MIN_COUNT_SIZE ? (
-        <TileOverlay count={images.length - 1} />
+        <TileOverlay count={count - 1} />
       ) : null}
     </div>
   );
