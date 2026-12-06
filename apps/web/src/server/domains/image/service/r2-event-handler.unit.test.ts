@@ -182,4 +182,77 @@ describe("handleR2EventNotifications", () => {
     expect(retry).toHaveBeenCalledWith({ delaySeconds: 20 });
     expect(ports.verifyImageRows).not.toHaveBeenCalled();
   });
+
+  it("coalesces AI Search sync triggers for document creates and deletes but ignores image events", async () => {
+    const ackCreate = vi.fn();
+    const ackDelete = vi.fn();
+    const ackImage = vi.fn();
+    const retry = vi.fn();
+    const triggerDocumentSearchSync = vi.fn(async () => undefined);
+    const pdfRow = {
+      id: parseEntityId("image", "00000000-0000-4000-8000-000000000005"),
+      key: "cubby/documents/P-0123/manual.pdf",
+      status: "UPLOADED" as const,
+      contentType: "application/pdf",
+      size: 2048,
+      width: null,
+      height: null,
+      detectedContentType: null,
+      sha256: null,
+      storageStatus: "unverified" as const,
+      verifiedAt: null,
+    };
+    const ports: R2EventHandlerPorts = {
+      getImageForR2EventByKey: vi.fn(async (db, key) => {
+        void db;
+        return key === pdfRow.key ? pdfRow : null;
+      }),
+      verifyImageRows: vi.fn(async () => [
+        { imageId: pdfRow.id, storageStatus: "available" as const },
+      ]),
+      publishImageMetadataExtraction: vi.fn(async () => undefined),
+      triggerDocumentSearchSync,
+    };
+
+    const wrote = await handleR2EventNotifications(
+      fromPartial<Database>({}),
+      [
+        {
+          event: makeEvent({
+            action: "PutObject",
+            object: { key: pdfRow.key, size: 2048, eTag: "etag-pdf" },
+          }),
+          message: { body: {}, ack: ackCreate, retry },
+        },
+        {
+          event: makeEvent({
+            action: "DeleteObject",
+            object: { key: "cubby/documents/P-0123/old-manual.pdf" },
+          }),
+          message: { body: {}, ack: ackDelete, retry },
+        },
+        {
+          event: makeEvent({
+            action: "DeleteObject",
+            object: { key: "cubby/images/removed-photo.jpg" },
+          }),
+          message: { body: {}, ack: ackImage, retry },
+        },
+      ],
+      {
+        bucketName: "cubby-media",
+        keyPrefix: "cubby",
+        captureException: vi.fn(),
+      },
+      ports,
+    );
+
+    expect(wrote).toBe(true);
+    expect(triggerDocumentSearchSync).toHaveBeenCalledTimes(1);
+    expect(triggerDocumentSearchSync).toHaveBeenCalledWith("r2.documents");
+    expect(ackCreate).toHaveBeenCalledTimes(1);
+    expect(ackDelete).toHaveBeenCalledTimes(1);
+    expect(ackImage).toHaveBeenCalledTimes(1);
+    expect(retry).not.toHaveBeenCalled();
+  });
 });

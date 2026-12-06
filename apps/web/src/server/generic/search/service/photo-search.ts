@@ -1,5 +1,5 @@
 import type {
-  DocumentSearchInput,
+  MediaSearchInput,
   RelatedSearchOut,
   SearchDiagnostics,
   SearchHit,
@@ -17,7 +17,7 @@ import { SearchTimings } from "./search-diagnostics";
 
 export async function searchPhotos(
   db: Database,
-  input: DocumentSearchInput,
+  input: MediaSearchInput,
 ): Promise<RelatedSearchOut> {
   const timings = new SearchTimings();
   let cacheStatus: SearchDiagnostics["cacheStatus"] = "none";

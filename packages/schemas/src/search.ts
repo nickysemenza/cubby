@@ -326,9 +326,22 @@ export const searchDebugOutSchema = z.object({
   results: z.array(searchHitSchema),
 });
 
-export const documentSearchInputSchema = z.object({
+export const mediaSearchInputSchema = z.object({
   query: searchQueryInputFields.query,
   limit: z.number().int().min(1).max(20).default(8),
+});
+export type MediaSearchInput = z.infer<typeof mediaSearchInputSchema>;
+
+export const documentSearchInputSchema = mediaSearchInputSchema.extend({
+  contextExpansion: z
+    .number()
+    .int()
+    .min(0)
+    .max(3)
+    .optional()
+    .describe(
+      "Number of surrounding chunks (0-3) to include around each matching chunk for richer context.",
+    ),
 });
 export type DocumentSearchInput = z.infer<typeof documentSearchInputSchema>;
 
@@ -339,6 +352,18 @@ const documentSearchOwnerSchema = z.object({
 });
 export type DocumentSearchOwner = z.infer<typeof documentSearchOwnerSchema>;
 
+const documentSearchScoringDetailsSchema = z.object({
+  vectorScore: z.number().finite().optional(),
+  keywordScore: z.number().finite().optional(),
+  vectorRank: z.number().int().nonnegative().optional(),
+  keywordRank: z.number().int().nonnegative().optional(),
+  rerankingScore: z.number().finite().optional(),
+  fusionMethod: z.enum(["rrf", "max"]).optional(),
+});
+export type DocumentSearchScoringDetails = z.infer<
+  typeof documentSearchScoringDetailsSchema
+>;
+
 /** A PDF document hit returned by AI Search and verified against live Postgres records. */
 const documentSearchHitSchema = z.object({
   id: searchableEntityIdSchema,
@@ -346,6 +371,7 @@ const documentSearchHitSchema = z.object({
   url: z.url(),
   snippet: z.string(),
   score: z.number(),
+  scoringDetails: documentSearchScoringDetailsSchema.optional(),
   owner: documentSearchOwnerSchema.nullable(),
 });
 export type DocumentSearchHit = z.infer<typeof documentSearchHitSchema>;

@@ -542,44 +542,84 @@ describe("semantic search background tasks", () => {
       },
     });
 
+    const searchSpy = vi.fn(async () => ({
+      search_query: "burr calibration",
+      chunks: [
+        {
+          id: "c1",
+          type: "text",
+          score: 0.91,
+          text: "Step 3: Turn the burr collar clockwise for fine espresso grind.",
+          item: { key: livePdf.key },
+          scoring_details: {
+            vector_score: 0.62,
+            keyword_score: 8.4,
+            vector_rank: 1,
+            keyword_rank: 2,
+            reranking_score: 0.91,
+            fusion_method: "rrf" as const,
+          },
+        },
+        {
+          id: "c2",
+          type: "text",
+          score: 0.95,
+          text: "Soft-deleted PDF should never surface.",
+          item: { key: deletedPdf.key },
+        },
+        {
+          id: "c3",
+          type: "text",
+          score: 0.99,
+          text: "Foreign bucket prefix should be rejected.",
+          item: { key: "other-prefix/documents/secret.pdf" },
+        },
+      ],
+    }));
+
     const out = await searchDocumentPdfs(
       ctx.db,
-      { query: "burr calibration", limit: 8 },
-      {
-        search: async () => ({
-          search_query: "burr calibration",
-          chunks: [
-            {
-              id: "c1",
-              type: "text",
-              score: 0.91,
-              text: "Step 3: Turn the burr collar clockwise for fine espresso grind.",
-              item: { key: livePdf.key },
-            },
-            {
-              id: "c2",
-              type: "text",
-              score: 0.95,
-              text: "Soft-deleted PDF should never surface.",
-              item: { key: deletedPdf.key },
-            },
-            {
-              id: "c3",
-              type: "text",
-              score: 0.99,
-              text: "Foreign bucket prefix should be rejected.",
-              item: { key: "other-prefix/documents/secret.pdf" },
-            },
-          ],
-        }),
-      },
+      { query: "burr calibration", limit: 8, contextExpansion: 1 },
+      { search: searchSpy },
     );
 
+    expect(searchSpy).toHaveBeenCalledWith({
+      query: "burr calibration",
+      ai_search_options: {
+        retrieval: {
+          retrieval_type: "hybrid",
+          fusion_method: "rrf",
+          keyword_match_mode: "or",
+          match_threshold: 0.4,
+          max_num_results: 24,
+          filters: {
+            folder: {
+              $gte: `${env.R2_KEY_PREFIX}/documents/`,
+              $lt: `${env.R2_KEY_PREFIX}/documents0`,
+            },
+          },
+          context_expansion: 1,
+        },
+        reranking: {
+          enabled: true,
+          match_threshold: 0.02,
+        },
+        cache: { enabled: false },
+      },
+    });
     expect(out.status).toBe("ready");
     expect(out.results).toHaveLength(1);
     expect(out.results[0]).toMatchObject({
       id: livePdf.shortcode,
       filename: "grinder-manual.pdf",
+      scoringDetails: {
+        vectorScore: 0.62,
+        keywordScore: 8.4,
+        vectorRank: 1,
+        keywordRank: 2,
+        rerankingScore: 0.91,
+        fusionMethod: "rrf",
+      },
       owner: {
         entityKind: "product",
         id: owner.id,
