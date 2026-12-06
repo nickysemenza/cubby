@@ -3,7 +3,10 @@ import {
   type RecipeUpdateInput,
 } from "@cubby/schemas/entities/recipe";
 import { fieldValueOf } from "@cubby/schemas/field-envelope";
-import { cookbookShortcode } from "@cubby/schemas/identifiers";
+import {
+  cookbookShortcode,
+  ingredientShortcode,
+} from "@cubby/schemas/identifiers";
 import type { ImportRecipe } from "@cubby/schemas/import-recipe";
 import type {
   RecipeIngredientInput,
@@ -40,6 +43,60 @@ const cookbookIdOf = (recipe: RecipeOut) => {
     : null;
 };
 
+const ingredientProvenanceFromRecipe = (
+  ing: RecipeOut["sections"][number]["ingredients"][number],
+) => ({
+  rawLine: ing.rawLine ?? null,
+  modifier: ing.modifier ?? null,
+  parserVersion: ing.parserVersion ?? null,
+  optional: ing.optional ?? false,
+  usage: ing.usage ?? null,
+  form: ing.form ?? null,
+  densityQualifier: ing.densityQualifier ?? null,
+  itemsRelation: ing.itemsRelation ?? null,
+  alternateIngredientIds: ing.alternateIngredientIds ?? null,
+  quantity: ing.quantity ?? null,
+  parseQuality: ing.parseQuality ?? null,
+});
+
+const ingredientProvenanceToApi = (ing: IngItem) => {
+  const alternateIngredientIds =
+    ing.alternateIngredientIds && ing.alternateIngredientIds.length > 0
+      ? ing.alternateIngredientIds.map((id) => ingredientShortcode.parse(id))
+      : null;
+  const hasV2Metadata =
+    ing.parserVersion != null ||
+    ing.quantity != null ||
+    ing.parseQuality != null;
+  if (hasV2Metadata) {
+    return {
+      rawLine: ing.rawLine ?? undefined,
+      modifier: ing.modifier ?? null,
+      parserVersion: ing.parserVersion ?? null,
+      optional: ing.optional ?? false,
+      usage: ing.usage ?? null,
+      form: ing.form ?? null,
+      densityQualifier: ing.densityQualifier ?? null,
+      itemsRelation: ing.itemsRelation ?? null,
+      alternateIngredientIds,
+      quantity: ing.quantity ?? null,
+      parseQuality: ing.parseQuality ?? null,
+    };
+  }
+  return {
+    rawLine: ing.rawLine ?? undefined,
+    modifier: ing.modifier ?? undefined,
+    ...(ing.optional !== undefined ? { optional: ing.optional } : {}),
+    ...(ing.usage != null ? { usage: ing.usage } : {}),
+    ...(ing.form != null ? { form: ing.form } : {}),
+    ...(ing.densityQualifier != null
+      ? { densityQualifier: ing.densityQualifier }
+      : {}),
+    ...(ing.itemsRelation != null ? { itemsRelation: ing.itemsRelation } : {}),
+    ...(alternateIngredientIds !== null ? { alternateIngredientIds } : {}),
+  };
+};
+
 export const recipeToFormValues = (
   recipe: RecipeOut | undefined,
   initialName?: string,
@@ -72,8 +129,7 @@ export const recipeToFormValues = (
                 },
                 recipe: null,
                 amounts: ing.amounts.length > 0 ? ing.amounts : [blankAmount],
-                rawLine: ing.rawLine ?? null,
-                modifier: ing.modifier ?? null,
+                ...ingredientProvenanceFromRecipe(ing),
                 aliases: ing.ingredient.aliases ?? [],
               }))
               .with({ type: "recipe" }, (ing) => ({
@@ -85,8 +141,7 @@ export const recipeToFormValues = (
                   name: ing.recipe.name,
                 },
                 amounts: ing.amounts.length > 0 ? ing.amounts : [blankAmount],
-                rawLine: ing.rawLine ?? null,
-                modifier: ing.modifier ?? null,
+                ...ingredientProvenanceFromRecipe(ing),
               }))
               .exhaustive(),
           ),
@@ -110,8 +165,7 @@ const mapIngredientToApiFormat = (ing: IngItem): RecipeIngredientInput =>
       recipeId: null,
       amounts: normalizeAmounts(ing.amounts),
       id: ing.id,
-      rawLine: ing.rawLine ?? undefined,
-      modifier: ing.modifier ?? undefined,
+      ...ingredientProvenanceToApi(ing),
     }))
     .with({ type: "recipe", recipe: P.nonNullable }, (ing) => ({
       type: "recipe" as const,
@@ -119,8 +173,7 @@ const mapIngredientToApiFormat = (ing: IngItem): RecipeIngredientInput =>
       ingredientId: null,
       amounts: normalizeAmounts(ing.amounts),
       id: ing.id,
-      rawLine: ing.rawLine ?? undefined,
-      modifier: ing.modifier ?? undefined,
+      ...ingredientProvenanceToApi(ing),
     }))
     // type says ingredient/recipe but the nested data isn't filled yet.
     .otherwise((ing) => {

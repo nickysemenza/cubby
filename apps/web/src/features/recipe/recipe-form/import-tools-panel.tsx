@@ -46,11 +46,17 @@ export interface StagedImportPdf {
 }
 
 const MAX_STAGED_IMAGES = 4;
+const LARGE_HTML_DISPLAY_BYTES = 4096;
+const AUTO_PARSE_MIN_HTML_CHARS = 200;
 
 function formatBytes(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
   if (bytes < 1024 * 1024) return `${roundTo(bytes / 1024, 1)} KB`;
   return `${roundTo(bytes / (1024 * 1024), 1)} MB`;
+}
+
+function byteLength(text: string): number {
+  return new TextEncoder().encode(text).length;
 }
 
 function ImportToolToolbar({
@@ -364,6 +370,7 @@ export function ImportToolsPanel({
   onTextImportInstructionsChange,
   htmlInput,
   onHtmlInputChange,
+  onPasteHtml,
   stagedImages,
   imageContextText,
   onImageContextTextChange,
@@ -405,6 +412,7 @@ export function ImportToolsPanel({
   onTextImportInstructionsChange: (value: string) => void;
   htmlInput: string;
   onHtmlInputChange: (value: string) => void;
+  onPasteHtml: (html: string) => void;
   stagedImages: readonly StagedImportImage[];
   imageContextText: string;
   onImageContextTextChange: (value: string) => void;
@@ -655,7 +663,7 @@ export function ImportToolsPanel({
             name="meta.url"
             render={({ field }) => (
               <Input
-                placeholder="https://example.com/the-recipe"
+                placeholder="https://example.com/the-recipe (auto-detected from pasted HTML if blank)"
                 value={field.value ?? ""}
                 onChange={(e) => field.onChange(e.target.value || null)}
               />
@@ -663,18 +671,77 @@ export function ImportToolsPanel({
           />
         </FormFieldGroup>
         <FormFieldGroup label="Page HTML">
-          <Textarea
-            placeholder="Paste the full page HTML here (open the recipe in your browser → View Source → Copy All)"
-            value={htmlInput}
-            onChange={(e) => onHtmlInputChange(e.target.value)}
-            rows={8}
-            className="font-mono text-xs"
-          />
+          {htmlInput.length > 0 &&
+          (parseHtmlPending ||
+            isResolving ||
+            htmlInput.length >= LARGE_HTML_DISPLAY_BYTES) ? (
+            <Row
+              align="center"
+              justify="between"
+              gap="sm"
+              className="rounded border border-[var(--border)] bg-muted/30 px-3 py-2.5 text-sm"
+            >
+              <Row align="center" gap="sm" className="min-w-0">
+                {parseHtmlPending || isResolving ? (
+                  <Spinner className="shrink-0" aria-hidden="true" />
+                ) : (
+                  <CodeIcon className="size-4 shrink-0 text-muted-foreground" />
+                )}
+                <span className="truncate font-medium">
+                  {parseHtmlPending
+                    ? `Pasted ${formatBytes(byteLength(htmlInput))} of HTML — parsing…`
+                    : isResolving && progress.total > 0
+                      ? `Pasted ${formatBytes(byteLength(htmlInput))} of HTML — resolving ingredients ${progress.done}/${progress.total}…`
+                      : isResolving
+                        ? `Pasted ${formatBytes(byteLength(htmlInput))} of HTML — resolving ingredients…`
+                        : `Pasted ${formatBytes(byteLength(htmlInput))} of HTML`}
+                </span>
+                {!parseHtmlPending && !isResolving && !urlValue ? (
+                  <Description as="span" size="xs" className="shrink-0">
+                    Enter a Source URL above to parse
+                  </Description>
+                ) : null}
+              </Row>
+              {!parseHtmlPending && !isResolving ? (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  aria-label="Clear pasted HTML"
+                  className="size-6 shrink-0 p-0"
+                  onClick={() => onHtmlInputChange("")}
+                >
+                  <XIcon className="size-3.5" />
+                </Button>
+              ) : null}
+            </Row>
+          ) : (
+            <Textarea
+              placeholder="Paste the full page HTML here — it will auto-detect the source URL and parse immediately"
+              value={htmlInput}
+              onChange={(e) => onHtmlInputChange(e.target.value)}
+              onPaste={(event) => {
+                if (parseHtmlPending || isResolving) return;
+                const pasted =
+                  event.clipboardData.getData("text/plain") ||
+                  event.clipboardData.getData("text/html");
+                if (!pasted) return;
+                const looksLikeHtml =
+                  (pasted.includes("<") && pasted.includes(">")) ||
+                  pasted.length >= AUTO_PARSE_MIN_HTML_CHARS;
+                if (!looksLikeHtml) return;
+                event.preventDefault();
+                onPasteHtml(pasted);
+              }}
+              rows={5}
+              className="font-mono text-xs"
+            />
+          )}
         </FormFieldGroup>
         <Row align="center" justify="between" gap="sm">
           <Description size="xs">
-            The source URL is saved with the recipe and used to resolve relative
-            image and link references.
+            Pasting HTML auto-fills the canonical URL when blank and parses
+            immediately.
           </Description>
           <Button
             type="button"

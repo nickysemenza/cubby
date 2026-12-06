@@ -7,7 +7,7 @@ import {
   type GatewayResponseInfo,
   type GatewayResponseWire,
 } from "@cubby/shared/ai/gateway-request";
-import type { OpenAiEffort } from "@cubby/shared/ai/models";
+import type { ChatTier, OpenAiEffort } from "@cubby/shared/ai/models";
 import {
   getChatModelConfig,
   providerFor,
@@ -1018,6 +1018,7 @@ async function structuredFeature<T>(
     ? await identifyMedia(request, ctx.db)
     : { sent: request, keyed: request };
   let hitModel: SupportedChatModel | undefined;
+  let reportedUsage: AiAvoidedUsage | undefined;
   const answer = await withAiResponseCache<Answered<T>>({
     enabled: cached,
     force: ctx.force,
@@ -1030,28 +1031,43 @@ async function structuredFeature<T>(
       return { value: validate(entry.value), model: entry.model };
     },
     // A replayed answer is booked under the model that originally produced it.
-    onHit: (durationMs, avoidedUsage) =>
-      recordApplicationCacheHit(
+    onHit: (durationMs, avoidedUsage) => {
+      if (avoidedUsage) reportedUsage = avoidedUsage;
+      return recordApplicationCacheHit(
         { ...spec, model: hitModel ?? spec.model },
         ctx,
         durationMs,
         avoidedUsage,
-      ),
+      );
+    },
     compute: async (applicationCacheStatus, recordUsage) => {
       const callContext = { ...ctx, applicationCacheStatus };
-      // Fast first; each stronger tier up to the declared one answers once,
-      // only after an unusable or invalid answer (ADR 0027).
-      const ladder = escalationLadder(spec, Boolean(ctx.validate));
+      // Fast first (or `ctx.minTier` when a caller explicitly escalates); each
+      // stronger tier up to the declared one answers once, only after an
+      // unusable or invalid answer (ADR 0027).
+      const ladder = escalationLadder(spec, Boolean(ctx.validate), ctx.minTier);
       let issues: { list: string[]; value: unknown } | undefined;
       // The cache prices replayed usage at the answering model's rates, so
       // it keeps only the answering attempt's tokens: earlier tiers' tokens
       // priced at a stronger tier would overstate the avoided cost.
       let answering: AiAvoidedUsage | undefined;
       const keep = (usage: AiAvoidedUsage) => {
-        answering = usage;
+        answering = {
+          inputTokens: usage.inputTokens,
+          outputTokens: usage.outputTokens,
+          ...(usage.cacheReadTokens !== undefined
+            ? { cacheReadTokens: usage.cacheReadTokens }
+            : {}),
+          ...(usage.cacheWriteTokens !== undefined
+            ? { cacheWriteTokens: usage.cacheWriteTokens }
+            : {}),
+        };
       };
       const answered = (result: Answered<T>) => {
-        if (answering) recordUsage(answering);
+        if (answering) {
+          recordUsage(answering);
+          reportedUsage = answering;
+        }
         return result;
       };
       for (const [index, tier] of ladder.entries()) {
@@ -1098,6 +1114,7 @@ async function structuredFeature<T>(
     },
   });
   ctx.onAnswered?.(answer.model);
+  if (reportedUsage) ctx.onUsage?.(reportedUsage);
   return answer.value;
 }
 
@@ -1107,18 +1124,27 @@ const unusableAnswers = new WeakSet<object>();
 const ESCALATION_TIERS = ["fast", "standard", "quality"] as const;
 
 /**
- * The tiers one structured call may use, cheapest first, up to its declared
- * tier. A pinned model (an evaluation comparing models) answers alone, and a
- * declared model of a single tier keeps one attempt plus its own repair.
+ * The tiers one structured call may use, cheapest first (or starting at
+ * `minTier`), up to its declared tier. A pinned model (an evaluation comparing
+ * models) answers alone, and a declared model of a single tier keeps one
+ * attempt plus its own repair.
  */
 function escalationLadder(
   spec: Pick<AiChatFeature, "tier" | "model">,
   repairable: boolean,
+  minTier?: ChatTier,
 ): AiChatFeature["tier"][] {
   const top = ESCALATION_TIERS.findIndex((tier) => tier === spec.tier);
   const single = repairable ? [spec.tier, spec.tier] : [spec.tier];
   if (top < 1 || spec.model !== MODEL_FOR_TIER[spec.tier]) return single;
-  return ESCALATION_TIERS.slice(0, top + 1);
+  const start = minTier
+    ? Math.max(
+        0,
+        ESCALATION_TIERS.findIndex((tier) => tier === minTier),
+      )
+    : 0;
+  if (start >= top) return single;
+  return ESCALATION_TIERS.slice(start, top + 1);
 }
 
 /** What an embedding call reports while its request is in flight. */

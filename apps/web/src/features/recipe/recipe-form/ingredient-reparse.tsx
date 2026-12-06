@@ -11,8 +11,15 @@ import { Button } from "~/ui/primitives/button";
 import { formatAmounts } from "~/ui/text/format-amount";
 
 import { DriftIndicator } from "../parse-drift-indicator";
-import { useResolveIngredientName } from "../use-resolve-ingredient-names";
-import { primaryIngredientName } from "./ingredient-line-utils";
+import {
+  ingredientNameKey,
+  useResolveIngredientNames,
+} from "../use-resolve-ingredient-names";
+import {
+  alternateIngredientNames,
+  parsedIngredientToFormItem,
+  primaryIngredientName,
+} from "./ingredient-line-utils";
 import type { IngItem, RecipeFormValues } from "./types";
 
 /**
@@ -36,7 +43,7 @@ export function IngredientReparse({
   // path doesn't re-sync useFieldArray).
   onApply: (row: IngItem) => void;
 }) {
-  const { resolveName } = useResolveIngredientName();
+  const { resolveNames } = useResolveIngredientNames();
   const [applying, setApplying] = useState(false);
 
   const rawLine = form.watch(
@@ -95,24 +102,28 @@ export function IngredientReparse({
       // Not a cached getByName + create: that lookup can report "missing" for a
       // name the import path created moments ago, and the create then fails on
       // the lower(name) unique index.
-      const resolved = await resolveName(freshName);
+      const alternateNames = alternateIngredientNames(fresh);
+      const matches = await resolveNames([freshName, ...alternateNames]);
+      const resolved = matches.get(ingredientNameKey(freshName));
+      if (!resolved) {
+        throw new Error(`Failed to resolve ingredient: ${freshName}`);
+      }
+      const alternateIds = alternateNames
+        .map((altName) => matches.get(ingredientNameKey(altName))?.id)
+        .filter((id): id is string => Boolean(id));
 
       const current = form.getValues(
         `sections.${sectionIndex}.ingredients.${ingredientIndex}`,
       );
+      const reparsed = parsedIngredientToFormItem(
+        { raw: rawLine, parsed: fresh },
+        resolved,
+        alternateIds,
+      );
       // Replace the whole row so the nested amounts field array re-mounts.
       onApply({
-        ...current,
-        type: "ingredient",
-        ingredient: { id: resolved.id, name: resolved.name },
-        recipe: null,
-        amounts: fresh.effective_amounts.map((a) => {
-          const amount: Amount = { value: a.value, unit: a.unit };
-          if (a.upper_value != null) amount.upperValue = a.upper_value;
-          return amount;
-        }),
-        modifier: fresh.modifier ?? null,
-        aliases: resolved.aliases ?? [],
+        ...reparsed,
+        id: current.id,
       });
       toast.success(`Updated to "${resolved.name}"`);
     } catch (error) {

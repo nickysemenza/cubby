@@ -8,9 +8,18 @@ import {
 } from "@cubby/schemas/identifiers";
 import {
   DECISION_MODEL,
+  FAST_MODEL,
   FAST_VISION_DECISION_MODEL,
+  STANDARD_MODEL,
   VISION_DECISION_MODEL,
 } from "@cubby/shared/ai/models";
+import {
+  createModels,
+  fauxAssistantMessage,
+  fauxProvider,
+  fauxToolCall,
+  type ModelsApiStreamOptions,
+} from "@earendil-works/pi-ai";
 import { describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 
@@ -30,6 +39,11 @@ import {
   cookbookSpansPayloadSchema,
   type CookbookSpansPayload,
 } from "~/server/ai/policy/prompts/cookbook-extract";
+import {
+  RESPOND_TOOL_NAME,
+  runStructuredFeature,
+  type StructuredRunPorts,
+} from "~/server/ai/run-feature";
 import type { Database } from "~/server/db";
 
 import {
@@ -386,6 +400,12 @@ describe("cookbook-ai-transport.service", () => {
         runStructuredFeature: vi.fn(async (spec, _request, ctx) => {
           captured.push({ spec, ctx });
           ctx.onAnswered?.("gpt-6-luna");
+          ctx.onUsage?.({
+            inputTokens: 1200,
+            outputTokens: 340,
+            cacheReadTokens: 800,
+            cacheWriteTokens: 0,
+          });
           return {
             items: [
               {
@@ -422,7 +442,15 @@ describe("cookbook-ai-transport.service", () => {
       expect(captured[0]?.spec.maxTokens).toBe(12_000);
       expect(captured[0]?.ctx.interactive).toBe(false);
       expect(captured[0]?.ctx.runId).toBe(SYNTHETIC_RUN_ID);
+      expect(captured[0]?.ctx.minTier).toBeUndefined();
       expect(out.actual_model).toBe("gpt-6-luna");
+      expect(out.truncated).toBe(false);
+      expect(out.usage).toEqual({
+        input_tokens: 1200,
+        output_tokens: 340,
+        cache_read_tokens: 800,
+        cache_write_tokens: 0,
+      });
       expect(out.input).toEqual({
         items: [
           {
@@ -480,10 +508,103 @@ describe("cookbook-ai-transport.service", () => {
       expect(captured[0]?.spec.maxTokens).toBe(16_384);
       expect(captured[0]?.ctx.interactive).toBe(false);
       expect(captured[0]?.ctx.runId).toBe(SYNTHETIC_RUN_ID);
+      expect(captured[0]?.ctx.minTier).toBe("standard");
       expect(captured[0]?.ctx.operation).toBe(
         "cookbook.extract_spans.escalate",
       );
       expect(out.actual_model).toBe("gpt-6.1-terra");
+      expect(out.truncated).toBe(false);
+      expect(Object.hasOwn(out, "usage")).toBe(false);
+    });
+
+    it("starts escalation on standard tier (never fast) and propagates real token usage from runStructuredFeature", async () => {
+      const requestedModels: string[] = [];
+      const faux = fauxProvider();
+      const models = createModels();
+      models.setProvider(faux.provider);
+      const samplePayload = {
+        items: [
+          {
+            kind: "recipe" as const,
+            title: [[0, 0]],
+            sections: [{ ingredients: [[1, 2]], steps: [[3, 4]] }],
+          },
+        ],
+      };
+      const scripted = fauxAssistantMessage(
+        fauxToolCall(RESPOND_TOOL_NAME, samplePayload),
+        { stopReason: "toolUse" },
+      );
+      scripted.usage = {
+        ...scripted.usage,
+        input: 2400,
+        output: 610,
+        cacheRead: 1100,
+        cacheWrite: 150,
+        totalTokens: 4260,
+      };
+      faux.setResponses([scripted]);
+
+      const structuredPorts: StructuredRunPorts = {
+        callTarget: (model) => ({
+          model: faux.getModel(),
+          complete: async (context, options) => {
+            requestedModels.push(model);
+            const msg = await models.complete(
+              faux.getModel(),
+              context,
+              options as ModelsApiStreamOptions<string>,
+            );
+            return {
+              ...msg,
+              model,
+              usage: {
+                ...msg.usage,
+                input: 2400,
+                output: 610,
+                cacheRead: 1100,
+                cacheWrite: 150,
+                totalTokens: 4260,
+              },
+            };
+          },
+        }),
+      };
+
+      const ports = createPorts({
+        runStructuredFeature: (spec, request, ctx) =>
+          runStructuredFeature(
+            spec,
+            request,
+            { ...ctx, db: undefined },
+            structuredPorts,
+          ),
+      });
+
+      const out = await runCookbookStructuredExtraction(
+        { db: SYNTHETIC_DB, actorContext: SYNTHETIC_ACTOR },
+        {
+          runId: SYNTHETIC_RUN_SHORTCODE,
+          model: STANDARD_MODEL,
+          system: "Synthetic escalation system prompt",
+          user: "0: Curry\n1: 1 tbsp spice",
+          toolName: "emit_items",
+          maxTokens: 16_000,
+          reasoning: "low",
+        },
+        ports,
+      );
+
+      expect(requestedModels).toEqual([STANDARD_MODEL]);
+      expect(requestedModels).not.toContain(FAST_MODEL);
+      expect(out.actual_model).toBe(STANDARD_MODEL);
+      expect(out.truncated).toBe(false);
+      expect(out.usage).toEqual({
+        input_tokens: 2400,
+        output_tokens: 610,
+        cache_read_tokens: 1100,
+        cache_write_tokens: 150,
+      });
     });
   });
 });

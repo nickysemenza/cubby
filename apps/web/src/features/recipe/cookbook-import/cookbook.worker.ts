@@ -201,7 +201,7 @@ async function handleCommand(command: CookbookWorkerCommand) {
 
         try {
           const extraction = await book.extract_structured(
-            command.options,
+            toPlainJson(command.options),
             callStructured,
             decide,
             onProgress,
@@ -257,14 +257,14 @@ self.addEventListener("message", (event: MessageEvent<unknown>) => {
       const pending = pendingStructuredRpcs.get(message.rpcId);
       pendingStructuredRpcs.delete(message.rpcId);
       if ("error" in message) pending?.reject(new Error(message.error));
-      else pending?.resolve(message.response);
+      else pending?.resolve(toPlainJson(message.response));
       return;
     }
 
     const pending = pendingDecideRpcs.get(message.rpcId);
     pendingDecideRpcs.delete(message.rpcId);
     if ("error" in message) pending?.reject(new Error(message.error));
-    else pending?.resolve(message.response);
+    else pending?.resolve(toPlainJson(message.response));
     return;
   }
 

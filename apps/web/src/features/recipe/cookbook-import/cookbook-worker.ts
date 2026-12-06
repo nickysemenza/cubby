@@ -11,6 +11,7 @@ import type {
 
 import {
   isCookbookWorkerOutboundMessage,
+  toPlainJson,
   toWorkerErrorMessage,
   type CookbookWorkerCommand,
   type CookbookWorkerCommandResult,
@@ -108,7 +109,7 @@ export class CookbookExtractionWorker {
             this.post({
               kind: "rpc_structured_reply",
               rpcId: message.rpcId,
-              response,
+              response: toPlainJson(response),
             });
           },
           (error: unknown) => {
@@ -135,7 +136,7 @@ export class CookbookExtractionWorker {
           this.post({
             kind: "rpc_decide_reply",
             rpcId: message.rpcId,
-            response,
+            response: toPlainJson(response),
           });
         },
         (error: unknown) => {

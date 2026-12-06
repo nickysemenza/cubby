@@ -1,15 +1,23 @@
 import type { ImportRecipe } from "@cubby/schemas/import-recipe";
+import { mcpUsdaFoodListItemOut } from "@cubby/schemas/mcp";
 import { testShortcode } from "@cubby/schemas/testing";
 import { describe, expect, it } from "vitest";
+
+import type { DetailRecordOf } from "~/entity/entity-detail/detail-record";
+import { wasm } from "~/lib/wasm";
 
 import {
   importRecipeToFormPatch,
   recipeFormValuesToCreateInput,
+  recipeFormValuesToUpdateInput,
+  recipeToFormValues,
 } from "./adapters";
 import {
   parsedIngredientToFormItem,
   parseIngredientLines,
+  resolveParsedIngredientGroups,
 } from "./ingredient-line-utils";
+import { extractCanonicalUrlFromHtml } from "./recipe-form-utils";
 import { formSchema, type RecipeFormValues } from "./types";
 
 describe("importRecipeToFormPatch", () => {
@@ -139,7 +147,7 @@ describe("importRecipeToFormPatch", () => {
 });
 
 describe("parsedIngredientToFormItem", () => {
-  it("preserves upper_value as upperValue on ranged amounts", () => {
+  it("preserves upper_value as upperValue on ranged amounts and carries v2 parser metadata", () => {
     const parsedLine = parseIngredientLines(["1 to 2 tbsp olive oil"])[0]!;
     const item = parsedIngredientToFormItem(parsedLine, {
       id: testShortcode("ingredient", "olive-oil"),
@@ -149,5 +157,244 @@ describe("parsedIngredientToFormItem", () => {
 
     expect(item.amounts).toEqual([{ value: 1, unit: "tbsp", upperValue: 2 }]);
     expect(item.aliases).toEqual(["EVOO"]);
+    expect(item.parserVersion).toBe(wasm.parser_version());
+    expect(item.usage).toBe("normal");
+    expect(item.itemsRelation).toBe("single");
+    expect(item.quantity).toMatchObject({ kind: "measured" });
+    expect(item.parseQuality).toMatchObject({
+      confidence: "high",
+      fell_back: false,
+      unparsed_digit: false,
+    });
+  });
+
+  it("resolves alternateIngredientIds and persists every v2 ingredient field on create", async () => {
+    const flourId = testShortcode("ingredient", "flour");
+    const sourCreamId = testShortcode("ingredient", "sour-cream");
+    const yogurtId = testShortcode("ingredient", "plain-yogurt");
+
+    const parsedGroup = parseIngredientLines([
+      "1 cup sifted all-purpose flour, optional",
+      "1/2 cup sour cream or plain yogurt",
+    ]);
+
+    const nameToMatch = new Map([
+      [
+        "all-purpose flour",
+        { id: flourId, name: "All-purpose flour", aliases: [] },
+      ],
+      ["sour cream", { id: sourCreamId, name: "Sour cream", aliases: [] }],
+      ["plain yogurt", { id: yogurtId, name: "Plain yogurt", aliases: [] }],
+    ]);
+
+    const [items] = await resolveParsedIngredientGroups(
+      [parsedGroup],
+      async (name) => {
+        const found = nameToMatch.get(name.toLowerCase());
+        if (!found) throw new Error(`Unexpected ingredient: ${name}`);
+        return found;
+      },
+    );
+
+    const formValues: RecipeFormValues = formSchema.parse({
+      name: "Synthetic V2 Cake",
+      cookbookId: null,
+      meta: null,
+      yield: null,
+      servings: 4,
+      tags: [],
+      notes: null,
+      sections: [
+        {
+          name: null,
+          ingredients: items!,
+          instructions: [{ instruction: "Mix together." }],
+        },
+      ],
+    });
+
+    const createInput = recipeFormValuesToCreateInput(formValues, {});
+    const [flour, dairy] = createInput.sections[0]!.ingredients!;
+
+    expect(flour).toMatchObject({
+      type: "ingredient",
+      ingredientId: flourId,
+      parserVersion: wasm.parser_version(),
+      optional: true,
+      usage: "normal",
+      densityQualifier: "sifted",
+      itemsRelation: "single",
+      alternateIngredientIds: null,
+    });
+    expect(flour!.quantity).toMatchObject({ kind: "measured" });
+    expect(flour!.parseQuality).toMatchObject({ confidence: "high" });
+
+    expect(dairy).toMatchObject({
+      type: "ingredient",
+      ingredientId: sourCreamId,
+      parserVersion: wasm.parser_version(),
+      itemsRelation: "alternate",
+      alternateIngredientIds: [yogurtId],
+    });
+  });
+
+  it("preserves stored v2 ingredient metadata across recipeToFormValues and recipeFormValuesToUpdateInput", () => {
+    const sectionId = "11111111-1111-4111-8111-111111111111";
+    const lineId = "22222222-2222-4222-8222-222222222222";
+    const recipeId = testShortcode("recipe", "existing-v2");
+    const primaryId = testShortcode("ingredient", "butter");
+    const altId = testShortcode("ingredient", "margarine");
+
+    const storedV2 = {
+      rawLine: "2 tbsp melted unsalted butter or margarine, optional",
+      modifier: "melted",
+      parserVersion: "2.0.0",
+      optional: true,
+      usage: "normal" as const,
+      form: "unsalted",
+      densityQualifier: "melted" as const,
+      itemsRelation: "alternate" as const,
+      alternateIngredientIds: [altId],
+      quantity: {
+        kind: "measured" as const,
+        value: {
+          equivalents: [{ terms: [{ measure: { value: 2, unit: "tbsp" } }] }],
+        },
+      },
+      parseQuality: {
+        confidence: "high" as const,
+        fell_back: false,
+        unparsed_digit: false,
+        ambiguous_unit: false,
+        compound_sum: false,
+        container_size: false,
+        alternate_items: true,
+      },
+    };
+
+    const existing = {
+      id: recipeId,
+      name: "Synthetic Existing Recipe",
+      meta: null,
+      yield: null,
+      servings: 4,
+      tags: [],
+      notes: null,
+      fields: {
+        source: {
+          result: { kind: "missing" },
+          current: { assignment: null },
+        },
+        servings: {
+          result: {
+            kind: "present",
+            decision: { outcome: { kind: "value", value: 4 } },
+          },
+          current: { assignment: { kind: "value", value: 4 } },
+        },
+        tags: {
+          result: {
+            kind: "present",
+            decision: { outcome: { kind: "value", value: [] } },
+          },
+          current: { assignment: { kind: "value", value: [] } },
+        },
+      },
+      sections: [
+        {
+          id: sectionId,
+          name: null,
+          ingredients: [
+            {
+              id: lineId,
+              type: "ingredient",
+              ingredient: { id: primaryId, name: "Butter", aliases: [] },
+              recipe: null,
+              amounts: [{ value: 2, unit: "tbsp" }],
+              ...storedV2,
+            },
+          ],
+          instructions: [{ instruction: "Melt gently." }],
+        },
+      ],
+    } as unknown as DetailRecordOf<"recipe">;
+
+    const initialForm = formSchema.parse(recipeToFormValues(existing));
+    expect(
+      recipeFormValuesToUpdateInput(initialForm, existing, {}, false),
+    ).toBeNull();
+
+    const editedForm: RecipeFormValues = {
+      ...initialForm,
+      sections: [
+        {
+          ...initialForm.sections[0]!,
+          ingredients: [
+            {
+              ...initialForm.sections[0]!.ingredients[0]!,
+              amounts: [{ value: 3, unit: "tbsp" }],
+            },
+          ],
+        },
+      ],
+    };
+
+    const update = recipeFormValuesToUpdateInput(
+      editedForm,
+      existing,
+      {},
+      false,
+    );
+    expect(update?.data.sections?.[0]?.ingredients?.[0]).toMatchObject({
+      id: lineId,
+      type: "ingredient",
+      ingredientId: primaryId,
+      amounts: [{ value: 3, unit: "tbsp" }],
+      ...storedV2,
+    });
+  });
+});
+
+describe("extractCanonicalUrlFromHtml", () => {
+  it("extracts canonical link regardless of attribute order and decodes &amp;", () => {
+    expect(
+      extractCanonicalUrlFromHtml(
+        `<html><head><link href="https://example.test/recipes/soup?a=1&amp;b=2" rel="canonical"></head></html>`,
+      ),
+    ).toBe("https://example.test/recipes/soup?a=1&b=2");
+  });
+
+  it("falls back to og:url when canonical is absent or relative and ignores non-http schemes", () => {
+    expect(
+      extractCanonicalUrlFromHtml(
+        `<html><head><link rel="canonical" href="/relative-path"><meta property='og:url' content='https://example.test/recipes/curry'></head></html>`,
+      ),
+    ).toBe("https://example.test/recipes/curry");
+
+    expect(
+      extractCanonicalUrlFromHtml(
+        `<html><head><link rel="canonical" href="javascript:alert(1)"></head></html>`,
+      ),
+    ).toBeNull();
+  });
+});
+
+describe("mcpUsdaFoodListItemOut gtin_upc tolerance", () => {
+  it("accepts upstream USDA branded food barcodes whose check digit is malformed", () => {
+    const parsed = mcpUsdaFoodListItemOut.parse({
+      fdc_id: 999999,
+      description: "SYNTHETIC GARAM MASALA",
+      data_type: "branded_food",
+      brand_owner: "Synthetic Spices",
+      brand_name: "Synthetic",
+      gtin_upc: "001234567890", // intentionally invalid GS1 check digit
+      ndb_number: null,
+      ingredients: "SPICES",
+      serving: null,
+      nutrientsPer100: { "208": 350 },
+      portionInfoRaw: [],
+      linkedProducts: [],
+    });
+    expect(parsed.gtin_upc).toBe("001234567890");
   });
 });

@@ -1,11 +1,16 @@
 import type { WIngredient } from "@cubby/recipebridge";
 import { amount as amountSchema } from "@cubby/schemas/codec";
+import {
+  storedIngredientQuantitySchema,
+  storedParseQualitySchema,
+} from "@cubby/schemas/recipe-shared";
 import { uniq } from "es-toolkit";
 import type { ReadonlyDeep } from "type-fest";
 
 import { wasm } from "~/lib/wasm";
 
 import type { IngredientMatch } from "../use-ingredient-matches";
+import { ingredientNameKey } from "../use-resolve-ingredient-names";
 import type { IngItem } from "./types";
 
 export interface ParsedIngredientLine {
@@ -21,6 +26,17 @@ interface ParseIngredientLinesOptions {
 export const primaryIngredientName = (
   parsed: Pick<ReadonlyDeep<WIngredient>, "items">,
 ): string => parsed.items[0]?.name ?? "";
+
+/** Alternate item names when the line expresses an "or" substitution. */
+export const alternateIngredientNames = (
+  parsed: Pick<ReadonlyDeep<WIngredient>, "items" | "items_relation">,
+): string[] =>
+  parsed.items_relation === "alternate"
+    ? parsed.items
+        .slice(1)
+        .map((item) => item.name.trim())
+        .filter((name) => name.length > 0)
+    : [];
 
 export const parseIngredientLines = (
   lines: readonly string[],
@@ -80,9 +96,13 @@ export const parsedIngredientNames = (
   parsed: readonly ParsedIngredientLine[],
 ): string[] =>
   uniq(
-    parsed
-      .map((item) => primaryIngredientName(item.parsed))
-      .filter((name) => name.trim().length > 0),
+    parsed.flatMap((item) => {
+      const primary = primaryIngredientName(item.parsed);
+      return [
+        ...(primary.trim().length > 0 ? [primary] : []),
+        ...alternateIngredientNames(item.parsed),
+      ];
+    }),
   );
 
 // Carry `aliases` onto the row so the Re-parse drift check treats an alias hit
@@ -92,23 +112,39 @@ export const parsedIngredientNames = (
 export const parsedIngredientToFormItem = (
   item: ParsedIngredientLine,
   match: Pick<IngredientMatch, "id" | "name" | "aliases">,
-): IngItem => ({
-  type: "ingredient",
-  ingredient: { id: match.id, name: match.name },
-  recipe: null,
-  amounts: item.parsed.effective_amounts.map((a) =>
-    amountSchema.parse({
-      value: a.value,
-      unit: a.unit,
-      ...(a.upper_value != null && a.upper_value > a.value
-        ? { upperValue: a.upper_value }
-        : {}),
-    }),
-  ),
-  rawLine: item.raw,
-  modifier: item.parsed.modifier ?? null,
-  aliases: match.aliases ?? [],
-});
+  alternateIngredientIds?: readonly string[],
+): IngItem => {
+  const dedupedAlternates = uniq(
+    (alternateIngredientIds ?? []).filter((id) => id !== match.id),
+  );
+  return {
+    type: "ingredient",
+    ingredient: { id: match.id, name: match.name },
+    recipe: null,
+    amounts: item.parsed.effective_amounts.map((a) =>
+      amountSchema.parse({
+        value: a.value,
+        unit: a.unit,
+        ...(a.upper_value != null && a.upper_value > a.value
+          ? { upperValue: a.upper_value }
+          : {}),
+      }),
+    ),
+    rawLine: item.raw,
+    modifier: item.parsed.modifier ?? null,
+    parserVersion: item.parsed.parser_version,
+    optional: item.parsed.optional ?? false,
+    usage: item.parsed.usage,
+    form: item.parsed.items[0]?.form ?? null,
+    densityQualifier: item.parsed.density_qualifier ?? null,
+    itemsRelation: item.parsed.items_relation,
+    alternateIngredientIds:
+      dedupedAlternates.length > 0 ? dedupedAlternates : null,
+    quantity: storedIngredientQuantitySchema.parse(item.parsed.quantity),
+    parseQuality: storedParseQualitySchema.parse(item.parsed.parse_notes),
+    aliases: match.aliases ?? [],
+  };
+};
 
 export async function resolveParsedIngredientGroups(
   parsedGroups: readonly (readonly ParsedIngredientLine[])[],
@@ -122,17 +158,23 @@ export async function resolveParsedIngredientGroups(
   >();
 
   for (const name of parsedIngredientNames(parsedGroups.flat())) {
-    resolved.set(name, await resolveName(name));
+    const key = ingredientNameKey(name);
+    if (!resolved.has(key)) {
+      resolved.set(key, await resolveName(name));
+    }
   }
 
   return parsedGroups.map((group) =>
     group.map((item) => {
       const name = primaryIngredientName(item.parsed);
-      const match = resolved.get(name);
+      const match = resolved.get(ingredientNameKey(name));
       if (!match) {
         throw new Error(`No match found for ingredient: ${name}`);
       }
-      return parsedIngredientToFormItem(item, match);
+      const alternateIds = alternateIngredientNames(item.parsed)
+        .map((altName) => resolved.get(ingredientNameKey(altName))?.id)
+        .filter((id): id is string => Boolean(id));
+      return parsedIngredientToFormItem(item, match, alternateIds);
     }),
   );
 }

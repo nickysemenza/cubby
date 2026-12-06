@@ -60,6 +60,7 @@ import {
 } from "./ingredient-preview-table";
 import { InstructionFieldArray } from "./instruction-field-array";
 import { RecipeCookbookField } from "./recipe-cookbook-field";
+import { extractCanonicalUrlFromHtml } from "./recipe-form-utils";
 import { RecipeLivePreview } from "./recipe-live-preview";
 import { TagInput } from "./tag-input";
 import {
@@ -325,14 +326,14 @@ export const RecipeForm: FC<RecipeFormProps> = (props) => {
   };
 
   // Parse pasted page HTML and populate the form — fallback for blocked scrapes.
-  // URL is required so the recipe keeps its source provenance.
-  const doParseHtml = async () => {
-    if (!htmlInput.trim() || !urlValue) return;
+  // Accepts explicit overrides so onPaste can invoke parse immediately without
+  // waiting for React state to flush.
+  const doParseHtml = async (override?: { html?: string; url?: string }) => {
+    const html = override?.html ?? htmlInput;
+    const url = (override?.url ?? urlValue)?.trim();
+    if (!html.trim() || !url) return;
     try {
-      const result = await parseHtmlMutation.mutateAsync({
-        html: htmlInput,
-        url: urlValue,
-      });
+      const result = await parseHtmlMutation.mutateAsync({ html, url });
       if (!result?.sections.length) {
         toast.error("No recipe found in that HTML.");
         return;
@@ -485,6 +486,20 @@ export const RecipeForm: FC<RecipeFormProps> = (props) => {
     if (!htmlInput.trim() || !urlValue) return;
     confirmOrRun(() => void doParseHtml());
   };
+  const handlePasteHtml = (pasted: string) => {
+    setHtmlInput(pasted);
+    const existingUrl = form.getValues("meta.url")?.trim() || null;
+    const extractedUrl = existingUrl
+      ? null
+      : extractCanonicalUrlFromHtml(pasted);
+    if (extractedUrl) {
+      form.setValue("meta.url", extractedUrl);
+    }
+    const resolvedUrl = existingUrl ?? extractedUrl;
+    if (resolvedUrl) {
+      confirmOrRun(() => void doParseHtml({ html: pasted, url: resolvedUrl }));
+    }
+  };
   const handleExtractText = () => {
     if (!proseInput.trim()) return;
     confirmOrRun(() => void doExtractText());
@@ -598,6 +613,7 @@ export const RecipeForm: FC<RecipeFormProps> = (props) => {
             onTextImportInstructionsChange={setTextImportInstructions}
             htmlInput={htmlInput}
             onHtmlInputChange={setHtmlInput}
+            onPasteHtml={handlePasteHtml}
             stagedImages={stagedImages}
             imageContextText={imageContextText}
             onImageContextTextChange={setImageContextText}

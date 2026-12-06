@@ -4,6 +4,7 @@ import { getErrorMessage } from "@cubby/shared";
 import { CUBBY_AI_GATEWAY_ID } from "@cubby/shared/ai/gateway-metadata";
 import type { GatewayResponseInfo } from "@cubby/shared/ai/gateway-request";
 import {
+  type ChatTier,
   providerFor,
   type SupportedChatModel,
   workersAiNeuronsPerMillionInputTokens,
@@ -127,12 +128,23 @@ export interface AiRunContext<T = unknown> extends Pick<
    */
   validate?: (output: T) => { ok: true } | { ok: false; issues: string[] };
   /**
+   * Lowest tier the structured escalation ladder may start at. Omit to start
+   * at `"fast"` (ADR 0027); set to e.g. `"standard"` when an explicit
+   * escalation request must not retry the fast tier.
+   */
+  minTier?: ChatTier;
+  /**
    * Receives the model that produced the returned answer, which the funding
    * ladder may choose over the feature's declared model. A cache hit reports
    * the model that originally answered, so stored provenance survives later
    * ladder changes.
    */
   onAnswered?: (model: SupportedChatModel) => void;
+  /**
+   * Receives the answering call's token counts — both for fresh compute
+   * answers and for application-cache replays that retained `avoidedUsage`.
+   */
+  onUsage?: (usage: AiAvoidedUsage) => void;
   /** The retained response supplied to the kernel Answer writer. */
   onProduced?: (details: { raw: string; tier: string }) => void;
 }
