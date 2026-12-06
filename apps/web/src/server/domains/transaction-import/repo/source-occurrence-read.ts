@@ -61,7 +61,11 @@ async function loadOccurrenceClosures(
       const definitions = sql`
       WITH owners AS MATERIALIZED (SELECT * FROM "SourceOccurrence" WHERE id = ANY(${uuidArrayParam(rows.map((row) => row.id))})),
       observations AS MATERIALIZED (SELECT * FROM "SourceTransactionRecord" WHERE "occurrenceId" IN (SELECT id FROM owners)),
-      root_aliases AS MATERIALIZED (SELECT * FROM "FinancialEvidenceAlias" WHERE "observationId" IN (SELECT id FROM observations) OR "occurrenceId" IN (SELECT id FROM owners)),
+      root_aliases AS MATERIALIZED (
+        SELECT * FROM "FinancialEvidenceAlias" WHERE "observationId" IN (SELECT id FROM observations)
+        UNION
+        SELECT * FROM "FinancialEvidenceAlias" WHERE "occurrenceId" IN (SELECT id FROM owners)
+      ),
       siblings AS MATERIALIZED (SELECT DISTINCT sibling.* FROM "FinancialEvidenceAlias" sibling JOIN root_aliases root ON sibling.source=root.source AND sibling.value=root.value WHERE sibling."observationId" IS NOT NULL),
       observation_aliases AS MATERIALIZED (
         SELECT * FROM root_aliases

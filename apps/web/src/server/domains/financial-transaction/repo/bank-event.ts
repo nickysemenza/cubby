@@ -366,6 +366,7 @@ const manualHistory = defineReadIndex(manualEntry, {
   },
   where: (values) =>
     sql`${manualEntry.entity} = ${"financialTransaction"}
+      AND (${manualEntry.payload}->>'merchant') IS NOT NULL
       AND ${merchantNameCandidatesSql(sql`${manualEntry.payload}->>'merchant'`, values)}`,
 });
 

@@ -14,10 +14,14 @@ function settlementRows(recordIds?: SQL, transactionIds?: SQL): SQL {
         -- includes-deleted: retained binding aliases still explain history.
         SELECT binding.source, binding.value, historical.id
         FROM (
-          SELECT DISTINCT observed.source, observed.value
+          SELECT observed.source, observed.value
           FROM "SourceTransactionRecord" record
-          JOIN "FinancialEvidenceAlias" observed
-            ON observed."observationId"=record.id OR observed."occurrenceId"=record."occurrenceId"
+          JOIN "FinancialEvidenceAlias" observed ON observed."observationId" = record.id
+          WHERE ${notDeleted("record")} ${roots}
+          UNION
+          SELECT observed.source, observed.value
+          FROM "SourceTransactionRecord" record
+          JOIN "FinancialEvidenceAlias" observed ON observed."occurrenceId" = record."occurrenceId"
           WHERE ${notDeleted("record")} ${roots}
         ) requested
         JOIN "FinancialEvidenceAlias" binding
@@ -40,7 +44,13 @@ function settlementRows(recordIds?: SQL, transactionIds?: SQL): SQL {
   UNION
   -- includes-deleted: retained observation and binding aliases explain history, never accepted ownership.
   SELECT record.id, historical.id FROM "SourceTransactionRecord" record
-  JOIN "FinancialEvidenceAlias" observed ON (observed."observationId"=record.id OR observed."occurrenceId"=record."occurrenceId")
+  JOIN "FinancialEvidenceAlias" observed ON observed."observationId" = record.id
+  ${historical}
+  WHERE ${notDeleted("record")} ${roots}
+    ${transactionIds ? sql`AND historical.id IN (${transactionIds})` : sql``}
+  UNION
+  SELECT record.id, historical.id FROM "SourceTransactionRecord" record
+  JOIN "FinancialEvidenceAlias" observed ON observed."occurrenceId" = record."occurrenceId"
   ${historical}
   WHERE ${notDeleted("record")} ${roots}
     ${transactionIds ? sql`AND historical.id IN (${transactionIds})` : sql``}`;
