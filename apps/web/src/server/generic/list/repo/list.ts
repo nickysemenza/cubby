@@ -76,6 +76,7 @@ import { listEntities } from "~/entity/generated/entity-read-keys.gen";
 import type { ListEntity } from "~/entity/model/list-contracts";
 import type { ListReadRow } from "~/entity/model/list-read-fields";
 import type { Database, DrizzleTransaction } from "~/server/db";
+import { entityStoredDerivedDeclarations } from "~/server/db/derived-declarations";
 import { textArrayParam } from "~/server/db/helpers/array-param";
 import { unwrapDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
@@ -1908,16 +1909,48 @@ export function listScaffold<
     ): Promise<PageFieldReadContexts> {
       if (!codes.length) return new Map();
       const source: PgTable = table;
+      const demand = compileReadDemand(entity, keys);
+      const tableColumns = getTableColumns(source);
+      const needed = new Set<string>(["id", "shortcode"]);
+      if (demand.facts) {
+        const storageByKey = new Map<
+          string,
+          NonNullable<typeof fieldModel>["storage"][number]
+        >((fieldModel?.storage ?? []).map((entry) => [entry.key, entry]));
+        for (const key of demand.facts.assignments) {
+          if (storageByKey.get(key)?.specialized === "amount-columns") {
+            needed.add(`${key}Value`);
+            needed.add(`${key}Unit`);
+          } else {
+            needed.add(key);
+          }
+        }
+        for (const declaration of entityStoredDerivedDeclarations()) {
+          if (
+            declaration.entity !== entity ||
+            declaration.recordSource === null ||
+            !demand.facts.stored.includes(declaration.key)
+          )
+            continue;
+          needed.add(declaration.recordSource.value);
+          needed.add(declaration.recordSource.computedAt);
+          if (declaration.recordSource.freshAt !== undefined)
+            needed.add(declaration.recordSource.freshAt);
+        }
+      }
+      const selected = Object.fromEntries(
+        Object.entries(tableColumns).filter(([key]) => needed.has(key)),
+      );
       const rows = await repositoryQueries(db)
-        .select(getTableColumns(source))
+        .select(selected)
         .from(source)
         .where(
           and(inArray(table.shortcode, [...codes]), scaffold.plan({}).where),
         );
       return (
         await withPageFields(db, entity, rows, () => [], {
-          projection: keys,
-          physicalColumns: "all",
+          demand,
+          physicalColumns: new Set(Object.keys(selected)),
         })
       ).fieldReads;
     },

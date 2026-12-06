@@ -62,6 +62,8 @@ export interface InheritedRelation {
 export interface Traversal {
   rootTable: string;
   rootAlias: string;
+  /** Physical columns of `rootTable` referenced by the first hop, or `"all"`. */
+  rootColumns: readonly string[] | "all";
   hops: readonly TraversalHop[];
   leafTable: string;
   leafAlias: string;
@@ -327,6 +329,58 @@ const traversalEdgeCondition = (
         materializePrincipalProjects,
       );
 
+const relationshipRootColumns = (
+  kind: ReturnType<typeof relationshipQueryDefinition>["kind"],
+  outgoing: boolean,
+): readonly string[] | "all" => {
+  switch (kind) {
+    case "imageLeaseDevice":
+      return outgoing
+        ? ["id", "attemptId", "state", "leaseUntil"]
+        : ["id", "installationId"];
+    case "memberPurchases":
+      return outgoing ? ["id", "shortcode"] : "all";
+    case "purchaseEmails":
+    case "vendorEmails":
+      return outgoing
+        ? ["id"]
+        : ["id", "orderMailId", "ledgerPartyId", "checksum"];
+    case "vendorAccountEmails":
+      return outgoing
+        ? ["id", "vendorId", "ledgerPartyId"]
+        : ["id", "orderMailId", "ledgerPartyId", "checksum"];
+    default:
+      return ["id"];
+  }
+};
+
+const edgeRootColumns = (
+  edge: EdgeSpec,
+  outgoing: boolean,
+): readonly string[] | "all" => {
+  if (!outgoing) return ["id"];
+  if (inheritedEdge(edge) !== null || edge.edgeKey === "Expense.projectId")
+    return "all";
+  return edge.scope
+    ? ["id", edge.sourceColumn, edge.scope.column]
+    : ["id", edge.sourceColumn];
+};
+
+const firstStepRootColumns = (
+  step: RelationshipPathStep | undefined,
+): readonly string[] | "all" => {
+  if (!step) return ["id"];
+  const outgoing = step.direction === "outgoing";
+  if (step.edge.startsWith("Relationship.")) {
+    const query = relationshipQueryDefinition(
+      step.edge.slice("Relationship.".length),
+    );
+    return relationshipRootColumns(query.kind, outgoing);
+  }
+  const edge = EDGES.get(step.edge);
+  return edge ? edgeRootColumns(edge, outgoing) : ["id"];
+};
+
 /**
  * Compile a manifest-only path into structural joins. `aliasPrefix` is trusted
  * server code, and lets two paths meet at a hub without alias collisions.
@@ -364,6 +418,7 @@ export const compileTraversal = (
   let currentAlias = rootAlias;
   const hops: TraversalHop[] = [];
   const inheritedRelations: InheritedRelation[] = [];
+  const rootColumns = firstStepRootColumns(steps[0]);
 
   for (const [index, step] of steps.entries()) {
     const candidateKey = `${step.direction}:${step.edge}`;
@@ -518,6 +573,7 @@ export const compileTraversal = (
   const traversal = {
     rootTable,
     rootAlias,
+    rootColumns,
     hops,
     leafTable: currentTable,
     leafAlias: currentAlias,

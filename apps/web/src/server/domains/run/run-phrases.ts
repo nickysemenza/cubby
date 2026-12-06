@@ -374,6 +374,50 @@ export function runOutcomeLine(
   return ended ? counts : `${counts} so far`;
 }
 
+const DRIZZLE_FAILED_QUERY = /Failed query:\s*[\s\S]*$/iu;
+const DRIZZLE_CAUSE_LINE = /\bcause:\s*([^\n]+)/iu;
+const DRIZZLE_SQLSTATE = /\bSQLSTATE\s+([0-9A-Z]{5})(?::\s*([^\n]+))?/iu;
+
+/**
+ * Strip raw Drizzle SQL dumps (`Failed query: select ... params: ...`) from
+ * user-facing Run failure summaries while keeping any concise prefix or root
+ * cause (such as a statement timeout or dropped connection).
+ */
+export function sanitizeRunErrorText(raw: string): string {
+  const trimmed = raw.trim();
+  if (!DRIZZLE_FAILED_QUERY.test(trimmed)) return trimmed;
+  const queryIndex = trimmed.search(DRIZZLE_FAILED_QUERY);
+  const prefix = trimmed
+    .slice(0, queryIndex)
+    .replace(/[:\s(\-[{]+$/u, "")
+    .trim();
+  const tail = trimmed.slice(queryIndex);
+  const cause = DRIZZLE_CAUSE_LINE.exec(tail)?.[1]?.trim();
+  const sqlstateReason = DRIZZLE_SQLSTATE.exec(tail)?.[2]?.trim();
+
+  if (cause && !DRIZZLE_FAILED_QUERY.test(cause)) {
+    return prefix ? `${prefix}: ${cause}` : cause;
+  }
+  if (sqlstateReason) {
+    return prefix ? `${prefix}: ${sqlstateReason}` : sqlstateReason;
+  }
+  if (/statement timeout|57014/iu.test(tail)) {
+    return prefix
+      ? `${prefix}: Database statement timed out`
+      : "Database statement timed out";
+  }
+  if (
+    /connection terminated|connection to the origin database was lost|econnreset|timeout exceeded when trying to connect/iu.test(
+      tail,
+    )
+  ) {
+    return prefix
+      ? `${prefix}: Database connection lost`
+      : "Database connection lost";
+  }
+  return prefix || "Database query failed";
+}
+
 const firstSentence = (text: string) => {
   const line = text.split(/\n|(?<=\.)\s/u)[0]!.trim();
   return line.length > 80 ? `${line.slice(0, 79)}…` : line;
@@ -393,7 +437,7 @@ export function runStateReason(
     return context.successorCode ? `Retried as ${context.successorCode}` : null;
   if (FAILED.has(status))
     return row.dispatchError
-      ? firstSentence(row.dispatchError)
+      ? firstSentence(sanitizeRunErrorText(row.dispatchError))
       : (row.failureCode?.replaceAll("_", " ") ?? null);
   if (status === "needs_review") {
     const members = context.outcomeCounts?.needsMember ?? 0;

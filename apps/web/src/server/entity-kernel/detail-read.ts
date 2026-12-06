@@ -90,22 +90,21 @@ export function defineEntityGet<
     "entity" | "schemas" | "repository"
   >,
 ) {
-  const resultSchema = z.object({
-    action: z.literal("get"),
-    entity: z.literal(binding.entity),
-    item: z.nullable<S["detail"]>(binding.schemas.detail),
-  });
   return async (
     context: EntityKernelContext,
     input: { id: string; missing: "error" | "null" },
-  ) => {
+  ): Promise<{
+    action: "get";
+    entity: E;
+    item: z.output<S["detail"]> | null;
+  }> => {
     const found = await readDetailRow(binding, context, input);
     if (found === null) {
-      return resultSchema.parse({
+      return {
         action: "get",
         entity: binding.entity,
         item: null,
-      });
+      };
     }
     const record = binding.schemas.repositoryDetail.parse(found.row);
     if (typeof record !== "object" || record === null) {
@@ -137,11 +136,13 @@ export function defineEntityGet<
       rows: [media],
       contexts: found.fieldReads,
     });
-    return resultSchema.parse({
+    // SAFETY: `publicFieldEnvelopeRows` validated the enveloped record against
+    // `binding.schemas.detail`; re-parsing here would repeat that full validation.
+    return {
       action: "get",
       entity: binding.entity,
-      item: enveloped ?? null,
-    });
+      item: (enveloped ?? null) as z.output<S["detail"]> | null,
+    };
   };
 }
 

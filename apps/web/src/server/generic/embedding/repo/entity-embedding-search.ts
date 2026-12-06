@@ -97,11 +97,14 @@ async function resolveLiveMatches(
   kinds: readonly SearchableEntity[],
   limit: number,
   seed?: SearchableEntityRef,
+  minSimilarity?: number,
 ): Promise<EntityEmbeddingCandidate[]> {
   const parsed: Array<{ ref: SearchableEntityRef; similarity: number }> = [];
   const allowed = new Set<SearchableEntity>(kinds);
   const seen = new Set<string>();
   for (const match of raw) {
+    if (minSimilarity !== undefined && match.similarity < minSimilarity)
+      continue;
     const ref = parseEntityVectorId(match.id);
     if (!ref || !allowed.has(ref.entityKind)) continue;
     if (
@@ -203,6 +206,7 @@ export async function findSimilarEntities(
   options: {
     targetType: SearchableEntity;
     limit: number;
+    minSimilarity?: number;
   },
 ): Promise<{ candidates: EntityEmbeddingCandidate[] }> {
   const raw = await vectorStore.queryById(
@@ -219,6 +223,7 @@ export async function findSimilarEntities(
       [options.targetType],
       options.limit,
       seed,
+      options.minSimilarity,
     ),
   };
 }

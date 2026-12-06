@@ -5,6 +5,7 @@ import {
 import type { ReportBlock } from "@cubby/schemas/entity-report";
 import { recipeShortcode, type RecipeId } from "@cubby/schemas/identifiers";
 
+import { formatCurrencyRange } from "~/lib/number-format";
 import { deriveRecipeTotalsGaps } from "~/lib/recipe-totals-gaps";
 import {
   suggestionFor,
@@ -209,6 +210,17 @@ export async function recipeCostingCoverageReport(
     await services.recipeCosting.costingWithContext(id);
   const gaps = deriveRecipeTotalsGaps(costing, ingMap);
   const weight = costing.totals.weight;
+  const price = costing.totals.price;
+  const priceUpper = costing.totals.priceUpper;
+  const missingPriceCount = costing.totals.missingByType.price.length;
+  const hasKnownPrice =
+    price > 0 ||
+    (costing.totals.totalIngredients > 0 && missingPriceCount === 0);
+  const priceText = hasKnownPrice
+    ? missingPriceCount > 0
+      ? `${formatCurrencyRange(price, priceUpper)} known · partial`
+      : formatCurrencyRange(price, priceUpper)
+    : "—";
   const counts = TOTALS_MISSING_MEASURES.map((measure) => ({
     label: measure.label,
     count: gaps.filter((gap) => gap.missing[measure.key]).length,
@@ -217,6 +229,14 @@ export async function recipeCostingCoverageReport(
     {
       kind: "stats",
       figures: [
+        {
+          id: "estimatedCost",
+          label: "Estimated cost",
+          value: hasKnownPrice ? price : null,
+          format: "text",
+          text: priceText,
+          ...(missingPriceCount > 0 ? { tone: "warning" as const } : {}),
+        },
         {
           id: "weightGrams",
           label: "Total weight",

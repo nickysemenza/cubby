@@ -43,6 +43,7 @@ import { findingHasExpired } from "~/server/domains/run/repo/import-review-read"
 import { runHasCapability } from "~/server/domains/run/repo/purpose-policy";
 import type { getRunLiveProgress } from "~/server/domains/run/repo/run-progress";
 import type { RunStepRead } from "~/server/domains/run/repo/run-step";
+import { sanitizeRunErrorText } from "~/server/domains/run/run-phrases";
 import {
   phaseLabel,
   runRowState,
@@ -588,7 +589,9 @@ export const runTimelineBlocks = (
         badges: state ? [] : [badge(operation.state)],
         lines: [
           line(operation.operationId, "muted"),
-          ...(operation.error ? [line(operation.error, "destructive")] : []),
+          ...(operation.error
+            ? [line(sanitizeRunErrorText(operation.error), "destructive")]
+            : []),
         ],
       });
     }),
@@ -898,7 +901,7 @@ function workflowBlocks(
       [
         row("workflow", {
           title: `Attempt ${workflow.attempt} · ${workflow.instanceId}`,
-          body: `Execution ${state}${workflow.instance?.error ? `: ${workflow.instance.error}` : ""}`,
+          body: `Execution ${state}${workflow.instance?.error ? `: ${sanitizeRunErrorText(workflow.instance.error)}` : ""}`,
           actions,
         }),
       ],
@@ -1039,7 +1042,9 @@ export function runStepsBlocks(report: RunStepsReport): ReportBlock[] {
         : null;
     // Refs are internal retry keys (`image:<uuid>`); the raw message is the
     // diagnostic a member reads.
-    const errors = step.errors.map((error) => error.message);
+    const errors = step.errors.map((error) =>
+      sanitizeRunErrorText(error.message),
+    );
     return row(step.key, {
       title: step.label,
       trailing,
@@ -1238,7 +1243,9 @@ export function runLogBlocks(log: {
             : {}),
           lines: [
             line(entry.source, "muted"),
-            ...(entry.error ? [line(entry.error, "destructive")] : []),
+            ...(entry.error
+              ? [line(sanitizeRunErrorText(entry.error), "destructive")]
+              : []),
           ],
         }),
       ),
@@ -1290,7 +1297,13 @@ export function runDiagnosticsBlocks(work: RunWork): ReportBlock[] {
         })),
         ...work.passes.map((row) => ({
           id: `${row.name}:${row.key}`,
-          cells: [row.name, row.stage, row.lastError ?? row.waitCause ?? ""],
+          cells: [
+            row.name,
+            row.stage,
+            row.lastError
+              ? sanitizeRunErrorText(row.lastError)
+              : (row.waitCause ?? ""),
+          ],
         })),
       ],
       empty: "No kernel work is recorded for this Run.",

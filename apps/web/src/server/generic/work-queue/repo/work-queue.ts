@@ -680,17 +680,21 @@ const causeRelation = (prepared: PreparedCause, filters: CauseFilters) =>
     matchingReasons: filters.matchingReasons,
   });
 
+const missingCauseCount = workCause.omit({ label: true }).extend({
+  count: z.number().int().nonnegative(),
+});
+
 const causeStats = z.object({
   groups: z.array(
     workCause.omit({ label: true }).extend({
       types: workCauseQueueOutput.shape.causes.element.shape.types,
     }),
   ),
-  missing: z.number().int().nonnegative(),
+  missingGroups: z.array(missingCauseCount),
   messages: z.array(z.string()),
 });
 
-function countOneCause(prepared: PreparedCause, filters: CauseFilters) {
+function countSourceCauses(prepared: PreparedCause, filters: CauseFilters) {
   return sql`(
     WITH records AS MATERIALIZED (
       SELECT cause_key, source, cause, work_class, entity, key, input_incomplete
@@ -706,10 +710,16 @@ function countOneCause(prepared: PreparedCause, filters: CauseFilters) {
       SELECT cause_key AS key, source, reconciler, "gapKind", "workClass",
         sum(count)::int AS count, jsonb_agg(jsonb_build_object('entity', entity, 'count', count)) AS types
       FROM by_type GROUP BY cause_key, source, reconciler, "gapKind", "workClass"
+    ), missing_groups AS (
+      SELECT cause_key AS key, source, cause->>'reconciler' AS reconciler,
+        cause->>'gapKind' AS "gapKind", work_class AS "workClass",
+        count(DISTINCT key)::int AS count
+      FROM records WHERE input_incomplete
+      GROUP BY cause_key, source, reconciler, "gapKind", "workClass"
     )
     SELECT jsonb_build_object(
       'groups', coalesce((SELECT jsonb_agg(to_jsonb(groups)) FROM groups), '[]'::jsonb),
-      'missing', (SELECT count(DISTINCT key)::int FROM records WHERE input_incomplete),
+      'missingGroups', coalesce((SELECT jsonb_agg(to_jsonb(missing_groups)) FROM missing_groups), '[]'::jsonb),
       'messages', ${
         prepared.candidate.inputCoverage
           ? sql`coalesce((SELECT jsonb_agg(message) FROM (${prepared.candidate.inputCoverage}) issues), '[]'::jsonb)`
@@ -763,15 +773,14 @@ function sourceClasses(source: WorkSource, input: CauseInput) {
   ];
 }
 
-async function sourceCauses(
-  db: Database,
+function descriptorsFromIdentities(
   source: WorkSource,
+  identities: readonly (
+    | Pick<CauseDescriptor, "reconciler" | "gapKind">
+    | undefined
+  )[],
   input: CauseInput,
-  read: CauseRead,
-) {
-  const identities = source.listCauses
-    ? await source.listCauses(db, causeScope(input, read))
-    : [source.causeIdentity];
+): CauseDescriptor[] {
   return identities
     .flatMap((identity) =>
       sourceClasses(source, input).map((workClass): CauseDescriptor => {
@@ -791,25 +800,33 @@ async function sourceCauses(
     .sort((a, b) => a.key.localeCompare(b.key));
 }
 
-async function readCauseCount(
+async function sourceCauses(
   db: Database,
   source: WorkSource,
-  descriptor: CauseDescriptor,
+  input: CauseInput,
+  read: CauseRead,
+) {
+  const identities = source.listCauses
+    ? await source.listCauses(db, causeScope(input, read))
+    : [source.causeIdentity];
+  return descriptorsFromIdentities(source, identities, input);
+}
+
+async function readSourceCauseCounts(
+  db: Database,
+  source: WorkSource,
   input: CauseInput,
   read: CauseRead,
   filters: CauseFilters,
 ): Promise<CauseCounts | null> {
-  const scope = causeScope({ ...input, cause: descriptor.key }, read);
+  const scope = causeScope(input, read);
   const prepared = await prepareCause(db, source, {
     ...scope,
     summarize: true,
   });
   if (!prepared) return null;
   const result = await getDb(db).execute(
-    sql`WITH ${membersCte} SELECT ${countOneCause(prepared, {
-      ...filters,
-      filters: and(filters.filters, sql`${causeKey} = ${descriptor.key}`),
-    })} AS counts`,
+    sql`WITH ${membersCte} SELECT ${countSourceCauses(prepared, filters)} AS counts`,
     "objects",
   );
   return z.object({ counts: causeStats }).parse(result[0]).counts;
@@ -846,51 +863,87 @@ function timeoutCause(
   };
 }
 
-async function acceptCause(
+async function acceptSourceCauses(
+  db: Database,
   composition: WorkQueueComposition,
   result: CauseCounts | null,
   source: WorkSource,
-  descriptor: CauseDescriptor,
+  input: CauseInput,
+  read: CauseRead,
   causes: CountedCause[],
   incomplete: NonNullable<WorkCoverage["incompleteSources"]>,
 ) {
   if (!result) {
     const diagnostics = await composition.incompleteDiagnosticSources?.();
-    if (diagnostics?.some((issue) => issue.key === source.id))
-      causes.push({
-        ...descriptor,
-        partialReason: "incomplete_sources",
-        types: [],
-        actions: [],
-      });
+    if (diagnostics?.some((issue) => issue.key === source.id)) {
+      const descriptors = await sourceCauses(db, source, input, read);
+      for (const descriptor of descriptors) {
+        causes.push({
+          ...descriptor,
+          partialReason: "incomplete_sources",
+          types: [],
+          actions: [],
+        });
+      }
+    }
     return;
   }
-  const missing = result.missing > 0 || result.messages.length > 0;
-  const group = result.groups[0];
-  if (group || missing)
-    causes.push({
-      ...descriptor,
-      types: group?.types ?? [],
-      count: missing ? null : (group?.count ?? 0),
-      ...(missing ? { partialReason: "incomplete_sources" as const } : {}),
-      actions: missing
-        ? []
-        : (source.actions ?? []).filter((action) => action.scope === "group"),
-    });
-  if (result.missing)
-    incomplete.push({
+  const groupByKey = new Map(result.groups.map((group) => [group.key, group]));
+  const missingByKey = new Map(
+    result.missingGroups.map((entry) => [entry.key, entry]),
+  );
+  const descriptorsByKey = new Map<string, CauseDescriptor>();
+  for (const entry of [...result.groups, ...result.missingGroups]) {
+    if (descriptorsByKey.has(entry.key)) continue;
+    descriptorsByKey.set(entry.key, {
+      key: entry.key,
       source: source.id,
-      label: descriptor.label,
-      count: result.missing,
-      message: MISSING_INPUTS_MESSAGE,
-    });
-  for (const message of result.messages)
-    incomplete.push({
-      source: source.id,
-      label: descriptor.label,
+      reconciler: entry.reconciler,
+      gapKind: entry.gapKind,
+      workClass: entry.workClass,
+      label: causeLabel(source, entry.reconciler, entry.gapKind),
       count: null,
-      message,
     });
+  }
+  if (result.messages.length > 0) {
+    for (const descriptor of await sourceCauses(db, source, input, read)) {
+      if (!descriptorsByKey.has(descriptor.key)) {
+        descriptorsByKey.set(descriptor.key, descriptor);
+      }
+    }
+  }
+  const descriptors = [...descriptorsByKey.values()].sort((a, b) =>
+    a.key.localeCompare(b.key),
+  );
+  for (const descriptor of descriptors) {
+    const group = groupByKey.get(descriptor.key);
+    const missingCount = missingByKey.get(descriptor.key)?.count ?? 0;
+    const missing = missingCount > 0 || result.messages.length > 0;
+    if (group || missing)
+      causes.push({
+        ...descriptor,
+        types: group?.types ?? [],
+        count: missing ? null : (group?.count ?? 0),
+        ...(missing ? { partialReason: "incomplete_sources" as const } : {}),
+        actions: missing
+          ? []
+          : (source.actions ?? []).filter((action) => action.scope === "group"),
+      });
+    if (missingCount > 0)
+      incomplete.push({
+        source: source.id,
+        label: descriptor.label,
+        count: missingCount,
+        message: MISSING_INPUTS_MESSAGE,
+      });
+    for (const message of result.messages)
+      incomplete.push({
+        source: source.id,
+        label: descriptor.label,
+        count: null,
+        message,
+      });
+  }
 }
 
 const readFingerprint = (input: CauseInput, read: CauseRead) => {
@@ -921,35 +974,33 @@ async function readCauseSummary(
   const causes: CountedCause[] = [];
   const incompleteSources: NonNullable<WorkCoverage["incompleteSources"]> = [];
   for (const source of ordered) {
-    let descriptors: CauseDescriptor[];
     try {
-      descriptors = await sourceCauses(db, source, input, read);
+      const result = await readSourceCauseCounts(
+        db,
+        source,
+        input,
+        read,
+        filters,
+      );
+      await acceptSourceCauses(
+        db,
+        composition,
+        result,
+        source,
+        input,
+        read,
+        causes,
+        incompleteSources,
+      );
     } catch (error) {
       if (!(error instanceof Error) || !workReadFailure(error)) throw error;
-      causes.push(timeoutCause(source, undefined, input, "time_budget"));
-      continue;
-    }
-    for (const descriptor of descriptors) {
-      try {
-        const result = await readCauseCount(
-          db,
-          source,
-          descriptor,
-          input,
-          read,
-          filters,
-        );
-        await acceptCause(
-          composition,
-          result,
-          source,
-          descriptor,
-          causes,
-          incompleteSources,
-        );
-      } catch (error) {
-        if (!(error instanceof Error) || !workReadFailure(error)) throw error;
-        const partial = timeoutCause(source, descriptor, input, "time_budget");
+      const partials = source.listCauses
+        ? [timeoutCause(source, undefined, input, "time_budget")]
+        : descriptorsFromIdentities(source, [source.causeIdentity], input).map(
+            (descriptor) =>
+              timeoutCause(source, descriptor, input, "time_budget"),
+          );
+      for (const partial of partials) {
         if (!causes.some((cause) => cause.key === partial.key))
           causes.push(partial);
       }

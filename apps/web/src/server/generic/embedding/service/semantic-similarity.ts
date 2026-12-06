@@ -8,6 +8,7 @@ import {
 import type { Database } from "~/server/db";
 import { findSimilarEntities } from "~/server/generic/embedding/repo/entity-embedding";
 import { getEmbeddingReadiness } from "~/server/generic/embedding/service/embedding-readiness.service";
+import { RELATEDNESS_MIN_SCORE } from "~/server/generic/embedding/service/semantic/constants";
 import { productionVectorStore } from "~/server/generic/embedding/service/semantic/vector-store";
 import { hydrateSearchHitRefs } from "~/server/generic/search/service/search.service";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
@@ -40,6 +41,7 @@ export async function findSemanticNeighbours(
     {
       targetType: input.target,
       limit: input.limit,
+      minSimilarity: RELATEDNESS_MIN_SCORE,
     },
   );
   const hits = await hydrateSearchHitRefs(db, candidates.candidates);

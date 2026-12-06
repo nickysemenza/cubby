@@ -361,29 +361,145 @@ const toVia = (via: { recipe_id: string; name: string }[]): NeedVia[] =>
  * This is the shared engine behind "what can I make?", the nutrition.get_makeable
  * agent tool, and the meal-planning shopping list.
  */
+type ExpandedInputs = {
+  contributions: NeedContribution[];
+  blocked: BlockedSubRecipe[];
+  decisionNodes: DecisionNode[];
+  rootsByShortcode: Map<RecipeShortcode, RecipeGraphOut>;
+  ingMap: Map<IngredientShortcode, IngredientWithFoodLeanOut>;
+  inventoryByProduct: Map<string, Amount[]>;
+};
+
+const buildAvailabilityGroupInput = (
+  key: string,
+  ingredientId: IngredientShortcode,
+  withAmount: AmountedContribution[],
+  ingMap: ReadonlyMap<IngredientShortcode, IngredientWithFoodLeanOut>,
+  inventoryByProduct: ReadonlyMap<string, Amount[]>,
+): WAvailabilityGroup => {
+  // Distinct candidate alternate ingredients (first-appearance order),
+  // carrying their option_index and per-option scaled needs when present.
+  const alternateOptionMeta = new Map<IngredientShortcode, number>();
+  for (const c of withAmount) {
+    for (const opt of c.alternateOptions) {
+      if (
+        opt.ingredientId !== ingredientId &&
+        !alternateOptionMeta.has(opt.ingredientId)
+      ) {
+        alternateOptionMeta.set(opt.ingredientId, opt.optionIndex);
+      }
+    }
+  }
+  const alternates: WAvailabilityAlternate[] = Array.from(
+    alternateOptionMeta.entries(),
+  ).flatMap(([altId, optionIndex]) => {
+    const altEntry = ingMap.get(altId);
+    if (!altEntry) return [];
+    const altNeeds: WAvailabilityNeed[] = withAmount.map((c) => {
+      const matchedOpt = c.alternateOptions.find(
+        (opt) => opt.ingredientId === altId,
+      );
+      const effAmount = matchedOpt?.amount ?? c.amount;
+      return {
+        amount: toWAmount(effAmount),
+        line_index: c.lineIndex,
+        optional: c.optional,
+        ...(c.usage ? { usage: c.usage } : {}),
+        ...(c.densityQualifier
+          ? { density_qualifier: c.densityQualifier }
+          : {}),
+      };
+    });
+    return [
+      {
+        ingredient_id: altId,
+        option_index: optionIndex,
+        usually_on_hand: altEntry.usuallyOnHand,
+        products: altEntry.product.map((p) => ({
+          product: toWProductInput(p),
+          on_hand: (inventoryByProduct.get(p.id) ?? []).map(toWAmount),
+        })),
+        needs: altNeeds,
+      },
+    ];
+  });
+  return {
+    key,
+    usually_on_hand: ingMap.get(ingredientId)?.usuallyOnHand ?? false,
+    needs: withAmount.map((c) => ({
+      amount: toWAmount(c.amount),
+      line_index: c.lineIndex,
+      optional: c.optional,
+      ...(c.usage ? { usage: c.usage } : {}),
+      ...(c.densityQualifier ? { density_qualifier: c.densityQualifier } : {}),
+    })),
+    products: (ingMap.get(ingredientId)?.product ?? []).map((p) => ({
+      product: toWProductInput(p),
+      on_hand: (inventoryByProduct.get(p.id) ?? []).map(toWAmount),
+    })),
+    ...(alternates.length > 0 ? { alternates } : {}),
+  };
+};
+
+const buildRecipeAvailability = (
+  recipe: Pick<RecipeGraphOut, "id" | "name">,
+  groups: readonly NeedGroup[],
+  blocked: readonly BlockedSubRecipe[],
+): RecipeAvailability => {
+  const ingredients = groups.map(recipeIngredientAvailabilityForGroup);
+
+  // A sub-recipe we couldn't expand becomes its own row, so the panel names
+  // what's missing instead of quietly scoring the recipe as complete.
+  const blockedRows: IngredientAvailability[] = blocked.map((b) => ({
+    ingredientId: null,
+    name: b.name,
+    need: b.amount,
+    basisUnit: null,
+    needValue: null,
+    haveValue: null,
+    status: "subrecipe",
+    usuallyOnHand: false,
+    covered: false,
+    availabilitySource: null,
+    quantityIssues: [],
+    via: b.via,
+    blockedReason: b.reason,
+    satisfiedByOptionIndex: null,
+  }));
+
+  const rows = [...ingredients, ...blockedRows];
+  const resolvable = rows.filter((i) => i.status !== "subrecipe");
+  const available = resolvable.filter((i) => i.covered);
+
+  return {
+    recipeId: recipe.id,
+    recipeName: recipe.name,
+    coverage:
+      resolvable.length === 0 ? 1 : available.length / resolvable.length,
+    totalIngredients: resolvable.length,
+    availableIngredients: available.length,
+    ingredients: rows,
+    missing: resolvable.filter((i) => !i.covered).map((i) => i.name),
+    unexpandedSubRecipes: blockedRows.length,
+  };
+};
+
 export class AvailabilityService {
   constructor(
     private db: Database,
     private usdaClient: USDAClient,
   ) {}
 
-  /**
-   * The shared core: planned lines → per-ingredient needs reconciled against
-   * inventory, plus the sub-recipes that couldn't be expanded.
-   *
-   * Inventory is counted ONCE per ingredient. Summing per-line availability
-   * would multiply on-hand by the number of recipes using it — the load-bearing
-   * reason a shopping list isn't a sum of per-recipe availability calls, and
-   * equally the reason a single recipe listing flour twice can't score each
-   * mention against the whole shelf.
-   */
-  private async evaluateNeeds(lines: PlannedLine[]): Promise<EvaluatedNeeds> {
-    const empty: EvaluatedNeeds = {
-      groups: [],
+  private async loadExpandedInputs(
+    lines: readonly PlannedLine[],
+  ): Promise<ExpandedInputs> {
+    const empty: ExpandedInputs = {
+      contributions: [],
       blocked: [],
       decisionNodes: [],
       rootsByShortcode: new Map(),
-      pricedMappings: new Map(),
+      ingMap: new Map(),
+      inventoryByProduct: new Map(),
     };
     if (lines.length === 0) return empty;
 
@@ -480,11 +596,12 @@ export class AvailabilityService {
 
     if (contributions.length === 0) {
       return {
-        groups: [],
+        contributions,
         blocked,
         decisionNodes,
         rootsByShortcode,
-        pricedMappings: new Map<IngredientShortcode, UnitMapping[][]>(),
+        ingMap: new Map(),
+        inventoryByProduct: new Map(),
       };
     }
 
@@ -536,6 +653,45 @@ export class AvailabilityService {
       else inventoryByProduct.set(publicId, [amount]);
     }
 
+    return {
+      contributions,
+      blocked,
+      decisionNodes,
+      rootsByShortcode,
+      ingMap,
+      inventoryByProduct,
+    };
+  }
+
+  /**
+   * The shared core: planned lines → per-ingredient needs reconciled against
+   * inventory, plus the sub-recipes that couldn't be expanded.
+   *
+   * Inventory is counted ONCE per ingredient. Summing per-line availability
+   * would multiply on-hand by the number of recipes using it — the load-bearing
+   * reason a shopping list isn't a sum of per-recipe availability calls, and
+   * equally the reason a single recipe listing flour twice can't score each
+   * mention against the whole shelf.
+   */
+  private async evaluateNeeds(lines: PlannedLine[]): Promise<EvaluatedNeeds> {
+    const {
+      contributions,
+      blocked,
+      decisionNodes,
+      rootsByShortcode,
+      ingMap,
+      inventoryByProduct,
+    } = await this.loadExpandedInputs(lines);
+    if (contributions.length === 0) {
+      return {
+        groups: [],
+        blocked,
+        decisionNodes,
+        rootsByShortcode,
+        pricedMappings: new Map<IngredientShortcode, UnitMapping[][]>(),
+      };
+    }
+
     // Group by ingredient, preserving first-appearance order.
     const byIngredient = new Map<IngredientShortcode, NeedContribution[]>();
     for (const c of contributions) {
@@ -578,72 +734,15 @@ export class AvailabilityService {
 
     const groupsInput: WAvailabilityGroup[] = evaluable
       .filter((g) => g.withAmount.length > 0)
-      .map((g) => {
-        // Distinct candidate alternate ingredients (first-appearance order),
-        // carrying their option_index and per-option scaled needs when present.
-        const alternateOptionMeta = new Map<IngredientShortcode, number>();
-        for (const c of g.withAmount) {
-          for (const opt of c.alternateOptions) {
-            if (
-              opt.ingredientId !== g.ingredientId &&
-              !alternateOptionMeta.has(opt.ingredientId)
-            ) {
-              alternateOptionMeta.set(opt.ingredientId, opt.optionIndex);
-            }
-          }
-        }
-        const alternates: WAvailabilityAlternate[] = Array.from(
-          alternateOptionMeta.entries(),
-        ).flatMap(([altId, optionIndex]) => {
-          const altEntry = ingMap.get(altId);
-          if (!altEntry) return [];
-          const altNeeds: WAvailabilityNeed[] = g.withAmount.map((c) => {
-            const matchedOpt = c.alternateOptions.find(
-              (opt) => opt.ingredientId === altId,
-            );
-            const effAmount = matchedOpt?.amount ?? c.amount;
-            return {
-              amount: toWAmount(effAmount),
-              line_index: c.lineIndex,
-              optional: c.optional,
-              ...(c.usage ? { usage: c.usage } : {}),
-              ...(c.densityQualifier
-                ? { density_qualifier: c.densityQualifier }
-                : {}),
-            };
-          });
-          return [
-            {
-              ingredient_id: altId,
-              option_index: optionIndex,
-              usually_on_hand: altEntry.usuallyOnHand,
-              products: altEntry.product.map((p) => ({
-                product: toWProductInput(p),
-                on_hand: (inventoryByProduct.get(p.id) ?? []).map(toWAmount),
-              })),
-              needs: altNeeds,
-            },
-          ];
-        });
-        return {
-          key: g.ingredientId,
-          usually_on_hand: ingMap.get(g.ingredientId)?.usuallyOnHand ?? false,
-          needs: g.withAmount.map((c) => ({
-            amount: toWAmount(c.amount),
-            line_index: c.lineIndex,
-            optional: c.optional,
-            ...(c.usage ? { usage: c.usage } : {}),
-            ...(c.densityQualifier
-              ? { density_qualifier: c.densityQualifier }
-              : {}),
-          })),
-          products: (ingMap.get(g.ingredientId)?.product ?? []).map((p) => ({
-            product: toWProductInput(p),
-            on_hand: (inventoryByProduct.get(p.id) ?? []).map(toWAmount),
-          })),
-          ...(alternates.length > 0 ? { alternates } : {}),
-        };
-      });
+      .map((g) =>
+        buildAvailabilityGroupInput(
+          g.ingredientId,
+          g.ingredientId,
+          g.withAmount,
+          ingMap,
+          inventoryByProduct,
+        ),
+      );
 
     const byKey = new Map(
       (groupsInput.length
@@ -668,6 +767,114 @@ export class AvailabilityService {
     };
   }
 
+  /**
+   * Evaluate independent 1x availability for many candidate recipes in O(1)
+   * database queries instead of N per-recipe round trips. Each recipe is still
+   * scored independently against the full on-hand shelf, matching
+   * `getRecipeAvailability` per recipe.
+   */
+  async getRecipesAvailability(
+    recipeShortcodes: readonly RecipeShortcode[],
+  ): Promise<RecipeAvailability[]> {
+    if (recipeShortcodes.length === 0) return [];
+    const {
+      contributions,
+      blocked,
+      rootsByShortcode,
+      ingMap,
+      inventoryByProduct,
+    } = await this.loadExpandedInputs(
+      recipeShortcodes.map((recipeId) => ({ recipeId, scale: 1 })),
+    );
+
+    const contributionsByLine = new Map<
+      number,
+      Map<IngredientShortcode, NeedContribution[]>
+    >();
+    for (const c of contributions) {
+      let byIngredient = contributionsByLine.get(c.lineIndex);
+      if (!byIngredient) {
+        byIngredient = new Map();
+        contributionsByLine.set(c.lineIndex, byIngredient);
+      }
+      const list = byIngredient.get(c.ingredientId);
+      if (list) list.push(c);
+      else byIngredient.set(c.ingredientId, [c]);
+    }
+
+    const blockedByLine = new Map<number, BlockedSubRecipe[]>();
+    for (const b of blocked) {
+      const list = blockedByLine.get(b.lineIndex);
+      if (list) list.push(b);
+      else blockedByLine.set(b.lineIndex, [b]);
+    }
+
+    const evaluableByLine = new Map<
+      number,
+      Array<{
+        key: string;
+        ingredientId: IngredientShortcode;
+        all: NeedContribution[];
+        withAmount: AmountedContribution[];
+      }>
+    >();
+    const groupsInput: WAvailabilityGroup[] = [];
+    for (const [lineIndex, byIngredient] of contributionsByLine) {
+      const entries = Array.from(byIngredient.entries()).map(
+        ([ingredientId, all]) => {
+          const withAmount = all.filter(
+            (c): c is AmountedContribution => c.amount != null,
+          );
+          const key = `${lineIndex}:${ingredientId}`;
+          if (withAmount.length > 0) {
+            groupsInput.push(
+              buildAvailabilityGroupInput(
+                key,
+                ingredientId,
+                withAmount,
+                ingMap,
+                inventoryByProduct,
+              ),
+            );
+          }
+          return { key, ingredientId, all, withAmount };
+        },
+      );
+      evaluableByLine.set(lineIndex, entries);
+    }
+
+    const byKey = new Map(
+      (groupsInput.length
+        ? evaluateAvailability({ groups: groupsInput }).groups
+        : []
+      ).map((g) => [g.key, g] as const),
+    );
+
+    const results: RecipeAvailability[] = [];
+    for (const [lineIndex, shortcode] of recipeShortcodes.entries()) {
+      const recipe = rootsByShortcode.get(shortcode);
+      if (!recipe) continue;
+      const groups: NeedGroup[] = (evaluableByLine.get(lineIndex) ?? []).map(
+        ({ key, ingredientId, all, withAmount }) => ({
+          ingredientId,
+          name: all[0]?.name ?? "",
+          usuallyOnHand: ingMap.get(ingredientId)?.usuallyOnHand ?? false,
+          contributions: all,
+          amountedContributions: withAmount,
+          result: byKey.get(key),
+        }),
+      );
+      results.push(
+        buildRecipeAvailability(
+          recipe,
+          groups,
+          blockedByLine.get(lineIndex) ?? [],
+        ),
+      );
+    }
+    return results;
+  }
+
   async getRecipeAvailability(
     recipeShortcode: RecipeShortcode,
     resolvedId?: RecipeId,
@@ -687,42 +894,7 @@ export class AvailabilityService {
       );
     }
 
-    const ingredients = groups.map(recipeIngredientAvailabilityForGroup);
-
-    // A sub-recipe we couldn't expand becomes its own row, so the panel names
-    // what's missing instead of quietly scoring the recipe as complete.
-    const blockedRows: IngredientAvailability[] = blocked.map((b) => ({
-      ingredientId: null,
-      name: b.name,
-      need: b.amount,
-      basisUnit: null,
-      needValue: null,
-      haveValue: null,
-      status: "subrecipe",
-      usuallyOnHand: false,
-      covered: false,
-      availabilitySource: null,
-      quantityIssues: [],
-      via: b.via,
-      blockedReason: b.reason,
-      satisfiedByOptionIndex: null,
-    }));
-
-    const rows = [...ingredients, ...blockedRows];
-    const resolvable = rows.filter((i) => i.status !== "subrecipe");
-    const available = resolvable.filter((i) => i.covered);
-
-    return {
-      recipeId: recipe.id,
-      recipeName: recipe.name,
-      coverage:
-        resolvable.length === 0 ? 1 : available.length / resolvable.length,
-      totalIngredients: resolvable.length,
-      availableIngredients: available.length,
-      ingredients: rows,
-      missing: resolvable.filter((i) => !i.covered).map((i) => i.name),
-      unexpandedSubRecipes: blockedRows.length,
-    };
+    return buildRecipeAvailability(recipe, groups, blocked);
   }
 
   /**

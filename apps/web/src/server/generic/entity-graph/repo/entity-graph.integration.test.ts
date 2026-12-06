@@ -148,7 +148,7 @@ describe("entity graph repository", () => {
         includeImages: true,
         beforeQuery: async () => {
           queryCount += 1;
-          if (queryCount === 3) throw new ImageHydrationDeadline();
+          if (queryCount === 2) throw new ImageHydrationDeadline();
         },
         isImageHydrationDeadline: (error) =>
           error instanceof ImageHydrationDeadline,
@@ -172,7 +172,7 @@ describe("entity graph repository", () => {
           includeImages: true,
           beforeQuery: async () => {
             unexpectedQueryCount += 1;
-            if (unexpectedQueryCount === 3) {
+            if (unexpectedQueryCount === 2) {
               throw new Error("unexpected image failure");
             }
           },

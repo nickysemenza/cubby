@@ -6,7 +6,6 @@ import {
 } from "@cubby/schemas/execution";
 import type { RunId } from "@cubby/schemas/identifiers";
 import {
-  askState,
   kernelWaitCause,
   type KernelWaitCause,
 } from "@cubby/schemas/kernel/machinery";
@@ -24,6 +23,7 @@ import {
 import type { Database } from "~/server/db/database";
 import { textArrayParam } from "~/server/db/helpers/array-param";
 import { outer, related } from "~/server/db/helpers/related";
+import { openAskWorkWhere } from "~/server/db/kernel-schema";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { run } from "~/server/db/retained-tables";
 import {
@@ -152,7 +152,7 @@ export function runStalledSql({
   const hasActiveNonStuckAsk = sql`EXISTS (
     SELECT 1 FROM "AskScope" s JOIN "Ask" a ON a.id = s."askId"
     WHERE s."runId" = ${id} AND s."cancelledAt" IS NULL
-      AND a."cancelledAt" IS NULL AND a.state <> ${askState.enum.answered}
+      AND ${openAskWorkWhere(sql`a.state`, sql`a."cancelledAt"`)}
       AND NOT ${askStuckSql(sql`a`)}
   )`;
   const staleRunning = sql`(${outer(run.status)} = ${runStatus.enum.running}
@@ -207,7 +207,7 @@ export async function readRunRollups(
       SELECT DISTINCT s."runId", a.id, a.state, a."waitCause", ${askStuckSql(sql`a`)} AS stuck
       FROM "AskScope" s JOIN "Ask" a ON a.id = s."askId"
       WHERE s."runId" = ANY(${textArrayParam(ids)}::uuid[]) AND s."cancelledAt" IS NULL
-        AND a."cancelledAt" IS NULL AND a.state <> ${askState.enum.answered}`),
+        AND ${openAskWorkWhere(sql`a.state`, sql`a."cancelledAt"`)}`),
   ]);
   const cutoffMs = now.getTime() - STALE_RUN_GRACE_MS;
 

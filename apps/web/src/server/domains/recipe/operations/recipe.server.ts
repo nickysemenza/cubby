@@ -27,7 +27,6 @@ import {
   recipeStreamsContract,
   recipeAvailabilityContract,
 } from "~/contracts/recipe.contract";
-import { mapConcurrently } from "~/lib/concurrency-limiter";
 import { scaleTotals } from "~/lib/nutrition-estimates";
 import { getIngredientMappings } from "~/lib/unit-mapping-utils";
 import { wasm } from "~/lib/wasm";
@@ -248,7 +247,7 @@ async function harvestEquivalencesReport(
 
 type MakeableAvailability = Pick<
   AuthenticatedOperationContext["services"]["availability"],
-  "getRecipeAvailability"
+  "getRecipesAvailability"
 >;
 export async function getMakeableWorkflow(
   db: Database,
@@ -261,11 +260,8 @@ export async function getMakeableWorkflow(
     pagination: { pageIndex: 0, pageSize: CANDIDATE_CAP },
     projection: ["id"],
   });
-  const availabilities = await mapConcurrently(
-    candidates.data,
-    8,
-    async (item) =>
-      availability.getRecipeAvailability(parseShortcodeFor("recipe", item.id)),
+  const availabilities = await availability.getRecipesAvailability(
+    candidates.data.map((item) => parseShortcodeFor("recipe", item.id)),
   );
   return {
     recipes: availabilities

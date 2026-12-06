@@ -18,3 +18,9 @@ export const SEMANTIC_SEARCH_RERANK_MIN_SCORE = 0.1;
  * skipped (such as provider-free preparation).
  */
 export const SEMANTIC_MATCH_MIN_SIMILARITY = 0.55;
+
+/**
+ * Minimum similarity / reranker score required for "Similar" entity results so
+ * unrelated score-0 or low-noise items never appear on record detail rails.
+ */
+export const RELATEDNESS_MIN_SCORE = 0.2;

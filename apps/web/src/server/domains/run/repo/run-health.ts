@@ -9,6 +9,7 @@ import { type RunHealth, type RunWaitingOn } from "@cubby/schemas/run-health";
 import { runStatusEnded } from "@cubby/schemas/run-work-progress";
 import { sql, type SQL } from "drizzle-orm";
 
+import { openAskWorkWhere } from "~/server/db/kernel-schema";
 import {
   repositoryQueries,
   type RepositoryQueryInput,
@@ -177,7 +178,7 @@ export async function readRunHealthRows(
       needsDecision: boolean;
     }>(sql`SELECT executor,${isoText(sql`deadline`)} AS deadline, expired,exhausted,"needsDecision" FROM (SELECT executor,"claimDeadline" AS deadline,
       coalesce("claimDeadline"<=now(),false) AS expired, attempts >= "maxAttempts" AS exhausted, a.state=${askState.enum.unknown} AS "needsDecision" FROM "Ask" a
-      WHERE ${runOwnsAsk(id)} AND a."cancelledAt" IS NULL AND a.state <> ${askState.enum.answered}
+      WHERE ${runOwnsAsk(id)} AND ${openAskWorkWhere(sql`a.state`, sql`a."cancelledAt"`)}
         AND ("claimToken" IS NOT NULL OR attempts >= "maxAttempts" OR a.state=${askState.enum.unknown})
       UNION ALL SELECT d."scopeKind",d."claimDeadline",coalesce(d."claimDeadline"<=now(),false),false,false FROM ${runScopes(id)} WHERE d."claimToken" IS NOT NULL) leases
       ORDER BY (deadline>now()) DESC NULLS LAST, "needsDecision" DESC, exhausted DESC, deadline DESC NULLS LAST LIMIT 1`),

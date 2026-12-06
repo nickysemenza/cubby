@@ -15,6 +15,7 @@ import { z } from "zod";
 
 import type { Database } from "~/server/db/database";
 import { notDeleted } from "~/server/db/helpers/predicates";
+import { acceptedOrderPurchasesSql } from "~/server/domains/purchase-import/repo/accepted-order-read";
 import { runStalledSql } from "~/server/domains/run/repo/run-rollup";
 import { productionKernel } from "~/server/kernel/kernel";
 import { scopeGapRecordsSql } from "~/server/kernel/work";
@@ -106,10 +107,26 @@ export async function readNocEvidence(
     all_purchases AS MATERIALIZED (
       SELECT p.id,p."vendorId",p."defaultProjectId",p."runId" FROM "Purchase" p
       WHERE ${notDeleted("p")} ${period(sql`p."createdAt"`)}
-    ), vendor_activity AS (
+    ), ${
+      vendorId
+        ? sql`all_vendor_emails AS (
+      SELECT e.id, original."vendorId"
+      FROM base_emails e
+      JOIN "OrderMail" original ON original.id = e."orderMailId"
+        AND original."ledgerPartyId" = e."ledgerPartyId"
+      WHERE original."vendorId" IS NOT NULL
+      UNION
+      SELECT e.id, p."vendorId"
+      FROM ${acceptedOrderPurchasesSql} accepted
+      JOIN base_emails e ON e.id = accepted."emailId" AND e."ledgerPartyId" = accepted."ledgerPartyId"
+      JOIN "Purchase" p ON p.id = accepted."boundPurchaseId" AND ${notDeleted("p")}
+      WHERE accepted."emailId" IS NOT NULL AND p."vendorId" IS NOT NULL
+    ), `
+        : sql``
+    }vendor_activity AS (
       SELECT v.shortcode,v.name,coalesce(m.n,0) AS "emailCount",coalesce(p.n,0) AS "purchaseCount"
       FROM "Vendor" v
-      LEFT JOIN (SELECT "vendorId",count(*)::int AS n FROM attribution GROUP BY 1) m ON m."vendorId"=v.id
+      LEFT JOIN (SELECT "vendorId",count(*)::int AS n FROM ${vendorId ? sql`all_vendor_emails` : sql`attribution`} GROUP BY 1) m ON m."vendorId"=v.id
       LEFT JOIN (SELECT "vendorId",count(*)::int AS n FROM all_purchases GROUP BY 1) p ON p."vendorId"=v.id
       WHERE ${notDeleted("v")} AND v."systemKey" IS NULL AND (m.n>0 OR p.n>0)
       ORDER BY coalesce(m.n,0)+coalesce(p.n,0) DESC,v.name,v.shortcode LIMIT 30

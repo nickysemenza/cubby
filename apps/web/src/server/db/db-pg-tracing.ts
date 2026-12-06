@@ -373,6 +373,11 @@ const setLocalStatementTimeout = (ms: number) =>
 // Small MCP deadline changes fit within the time reserved for the diagnostic.
 const STATEMENT_TIMEOUT_REFRESH_MS = 250;
 
+const statementTimeoutError = () =>
+  Object.assign(new Error("canceling statement due to statement timeout"), {
+    code: "57014",
+  });
+
 const budgetClientQuery = (
   client: pg.PoolClient,
   query: QueryBridge,
@@ -415,21 +420,30 @@ const budgetClientQuery = (
     // Preserve Hyperdrive caching when the origin login already caps the read.
     if (originStatementTimeoutMs > 0 && originStatementTimeoutMs <= timeoutMs)
       return query(...args);
+    // Run standalone reads as a single autocommit query instead of wrapping
+    // them in BEGIN/set_config/COMMIT (which tripled round trips and disabled
+    // Hyperdrive caching). Enforce the shorter interactive deadline client-side
+    // and evict the connection with release(true) if the read overruns.
     return (async () => {
-      try {
-        await query(`BEGIN; ${setLocalStatementTimeout(timeoutMs)}`);
-        const response = await query(...args);
-        await query("COMMIT");
-        return response;
-      } catch (error) {
-        try {
-          await query("ROLLBACK");
-        } catch {
-          // SILENT: discard the unusable lease and return the original error.
+      const pending = query(...args);
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      let timedOut = false;
+      const timeout = new Promise<never>((_resolve, reject) => {
+        timer = setTimeout(() => {
+          timedOut = true;
           const release = client.release;
-          client.release = () => release(true);
+          client.release = () => release.call(client, true);
+          reject(statementTimeoutError());
+        }, timeoutMs);
+      });
+      try {
+        return await Promise.race([pending, timeout]);
+      } finally {
+        clearTimeout(timer);
+        if (timedOut) {
+          // SILENT: the abandoned query settles after the connection is evicted.
+          void pending.catch(() => undefined);
         }
-        throw error;
       }
     })();
   };
