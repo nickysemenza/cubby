@@ -89,12 +89,16 @@ const frontierDrains = new WeakMap<Database, Promise<void>>();
 export function drainDerivedRefreshFrontier(
   db: Database,
   maxPages = 1_000,
+  signal?: AbortSignal,
 ): Promise<void> {
   const existing = frontierDrains.get(db);
   if (existing) return existing;
-  const pending = drainStoredDerived(db, maxPages).finally(() =>
-    frontierDrains.delete(db),
-  );
+  const pending = drainStoredDerived(
+    db,
+    maxPages,
+    fixtureComputes,
+    signal,
+  ).finally(() => frontierDrains.delete(db));
   frontierDrains.set(db, pending);
   return pending;
 }
@@ -104,11 +108,15 @@ export async function drainStoredDerived(
   db: Database,
   maxPages = 1_000,
   computes: DerivedComputes = fixtureComputes,
+  signal?: AbortSignal,
 ): Promise<void> {
+  if (signal?.aborted) return;
   // A partial cycle retains one owed restart. An unstarted cycle already covers these inputs.
   await requestDerivedRebuild(db, { force: false });
   for (let page = 0; page < maxPages; page++) {
-    if (!(await runSnapshotPage(db, computes, { force: page === 0 }))) return;
+    if (signal?.aborted) return;
+    if (!(await runSnapshotPage(db, computes, { force: page === 0, signal })))
+      return;
   }
   throw new Error(`Deterministic fixture rebuild exceeded ${maxPages} pages`);
 }

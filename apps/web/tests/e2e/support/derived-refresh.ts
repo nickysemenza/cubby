@@ -11,7 +11,7 @@ export async function withDerivedRefresh<T>(
   let wake: (() => void) | undefined;
   const pump = (async () => {
     while (!controller.signal.aborted) {
-      await drainDerivedRefreshFrontier(db);
+      await drainDerivedRefreshFrontier(db, 1_000, controller.signal);
       if (!controller.signal.aborted)
         await new Promise<void>((resolve) => {
           wake = resolve;
