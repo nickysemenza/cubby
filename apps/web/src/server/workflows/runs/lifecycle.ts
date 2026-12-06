@@ -43,9 +43,8 @@ import {
   releaseMailDiscoveryAdmission,
   queueMailAdmissionRelease,
 } from "~/server/domains/purchase-import/repo/gmail/mail-admission-release";
+import type { RunRow } from "~/server/domains/run/repo/ai-work-state";
 import {
-  readRunPass,
-  RUN_EXECUTE_PASS,
   runPassMemberRequested,
   type PassRunPurpose,
 } from "~/server/domains/run/repo/run-execution";
@@ -64,11 +63,7 @@ import {
   WorkSupersededError,
 } from "~/server/kernel/work-errors";
 import { retryDoCall } from "~/server/lib/do-retry";
-import {
-  getRunStub,
-  hasRunActorBinding,
-  isRunActorHostedPurpose,
-} from "~/server/machinery/client";
+import { getRunStub, isRunActorHostedPurpose } from "~/server/machinery/client";
 import type { HostedRunPurpose } from "~/server/machinery/run/rpc";
 import {
   assertWorkflowEffect,
@@ -79,6 +74,59 @@ import { type WorkflowRunParams } from "./contract";
 
 const log = createLogger("workflow");
 const MAIL_DISCOVERY_CONNECTION_FAILURE_LIMIT = 6;
+
+export async function advanceHostedMailDiscoveryPage(
+  db: Database,
+  params: { runId: RunId; attempt: number; purpose: "mail_discovery" },
+  cursor: Parameters<
+    typeof import("~/server/domains/purchase-import/operations/gmail/discovery").advanceMailDiscoveryPage
+  >[2],
+  options?: { signal?: AbortSignal },
+) {
+  const { advanceMailDiscoveryPage } =
+    await import("~/server/domains/purchase-import/operations/gmail/discovery");
+  return advanceMailDiscoveryPage(db, params, cursor, options);
+}
+
+export async function continueHostedMailDiscovery(
+  db: Database,
+  params: { runId: RunId; attempt: number; purpose: "mail_discovery" },
+) {
+  const { continueMailDiscovery } =
+    await import("~/server/domains/purchase-import/operations/gmail/discovery");
+  return continueMailDiscovery(db, params);
+}
+
+export async function advanceHostedStepRun(
+  db: Database,
+  params: { runId: RunId; attempt: number },
+  liveOwner?: RunRow,
+) {
+  const { advanceStepRun } =
+    await import("~/server/domains/run/service/step-run");
+  return advanceStepRun(db, params, undefined, liveOwner);
+}
+
+export async function advanceHostedReclassificationRun(
+  db: Database,
+  params: { runId: RunId; attempt: number },
+) {
+  const { advanceReclassificationRun } =
+    await import("~/server/domains/purchase-import/service/gmail/reclassification-run");
+  return advanceReclassificationRun(db, params);
+}
+
+/**
+ * Dynamic backlog-aware pacing between broad-mail pages: slows down when
+ * pending `ScopeDirty` work grows so mail ingestion never outruns async
+ * `emailState` and downstream kernel reconciliation.
+ */
+export function computeBroadMailDelayMs(dirtyScopes: number): number {
+  if (dirtyScopes >= 512) return 60_000;
+  if (dirtyScopes >= 128) return 15_000;
+  if (dirtyScopes >= 32) return 5_000;
+  return 1_000;
+}
 
 export function toRunActorTrigger(
   trigger: string,
@@ -493,7 +541,6 @@ async function launchMailDiscoveryRunActor(
   ctx: {
     owner: typeof runTable.$inferSelect;
     input: LaunchWorkflowRunInput;
-    pass: Awaited<ReturnType<typeof readRunPass>>;
     historyParked: boolean;
     historyPause: ReturnType<
       typeof mailboxDiscoveryProgress.parse
@@ -506,7 +553,6 @@ async function launchMailDiscoveryRunActor(
   const {
     owner,
     input,
-    pass,
     historyParked,
     historyPause,
     admitted,
@@ -521,7 +567,6 @@ async function launchMailDiscoveryRunActor(
     (owner.status === "running" ||
       (owner.status === "paused" &&
         owner.failureCode === MAIL_DISCOVERY_ADMISSION_WAIT));
-  if (historyParked && pass?.state === "working") return null;
   if (
     input.automatic &&
     owner.commitSeq !== null &&
@@ -536,14 +581,6 @@ async function launchMailDiscoveryRunActor(
     throw new Error("Completed Run cannot be relaunched; create a new Run");
   }
   const generation = actorLive ? currentAttempt : currentAttempt + 1;
-  if (pass) {
-    const { cancelWork } = await import("~/server/kernel/api");
-    await cancelWork(tx, {
-      table: "Pass",
-      name: RUN_EXECUTE_PASS,
-      key: input.runId,
-    });
-  }
   const effectiveMemberRequested = Boolean(
     input.memberRequested || !input.automatic,
   );
@@ -665,55 +702,15 @@ export async function launchWorkflowRun(
       ["completed", "failed", "cancelled"].includes(owner.status)
     )
       return null;
-    const pass = await readRunPass(tx, input.runId);
-    const useRunActor =
-      hasRunActorBinding() &&
-      (isRunActorHostedPurpose(input.purpose) || owner.commitSeq !== null);
-    if (useRunActor) {
-      return launchMailDiscoveryRunActor(tx, {
-        owner,
-        input,
-        pass,
-        historyParked,
-        historyPause,
-        admitted,
-        admissionProgress,
-        scope,
-      });
-    }
-    const live = pass && ["due", "waiting", "working"].includes(pass.state);
-    if (historyParked && pass?.state === "working") return null;
-    if (input.automatic && pass && !live && !historyParked) return null;
-    if (owner.status === "completed" && !(await runOwesWork(tx, input.runId))) {
-      if (input.automatic) return null;
-      throw new Error("Completed Run cannot be relaunched; create a new Run");
-    }
-    const generation = live
-      ? (pass.generation ?? 1)
-      : (progressAttempt.safeParse(owner.progress).data?.attempt ?? 0) + 1;
-    const { startRunPass } = await import("./run-pass");
-    // An inherited member request also promotes a Pass that is already live.
-    if (!input.automatic || !live || input.memberRequested)
-      await startRunPass(tx, {
-        runId: input.runId,
-        purpose: input.purpose,
-        generation,
-        restart: Boolean(pass && !live),
-        memberRequested: input.memberRequested,
-      });
-    await getDb(tx)
-      .update(runTable)
-      .set({
-        ...mailDiscoveryLaunchState(admitted, historyPause),
-        endedAt: null,
-        progress: sql`(coalesce(${runTable.progress}, '{}'::jsonb) - 'historyPause' - 'fundingReleasedAt' - 'fundingWaitUntil' - 'admissionRequestedAt' ${admitted || input.memberRequested || !input.automatic ? sql`- 'admissionRecovery' - 'slotYield'` : sql``} ${input.memberRequested || !input.automatic ? sql`- 'databaseRetry'` : sql``}) || ${JSON.stringify(admissionProgress)}::jsonb || jsonb_build_object('attempt', ${generation}::int)`,
-      })
-      .where(eq(runTable.id, input.runId));
-    if (!input.automatic) await reviveRunAsks(tx, input.runId);
-    return {
-      attempt: generation,
-      instanceId: `${RUN_EXECUTE_PASS}:${input.runId}`,
-    };
+    return launchMailDiscoveryRunActor(tx, {
+      owner,
+      input,
+      historyParked,
+      historyPause,
+      admitted,
+      admissionProgress,
+      scope,
+    });
   }).catch((error: unknown) => {
     if (input.purpose === "mail_discovery") {
       const deferred = mailDiscoveryBackpressure(error);
@@ -772,10 +769,9 @@ async function launchHostedPassRunActor(
   ctx: {
     owner: typeof runTable.$inferSelect;
     input: LaunchWorkflowRunInput & { purpose: HostedRunPurpose };
-    pass: Awaited<ReturnType<typeof readRunPass>>;
   },
 ): Promise<LaunchedWorkflowRun | null> {
-  const { owner, input, pass } = ctx;
+  const { owner, input } = ctx;
   const currentAttempt =
     progressAttempt.safeParse(owner.progress).data?.attempt ?? 0;
   const actorLive =
@@ -832,14 +828,6 @@ async function launchHostedPassRunActor(
       throw new Error("Completed Run cannot be relaunched; create a new Run");
   }
   const generation = actorLive ? currentAttempt : currentAttempt + 1;
-  if (pass) {
-    const { cancelWork } = await import("~/server/kernel/api");
-    await cancelWork(tx, {
-      table: "Pass",
-      name: RUN_EXECUTE_PASS,
-      key: input.runId,
-    });
-  }
   // `mailReclassificationCheckpoint` is a strict Zod object, so never stamp extra keys onto it.
   const memberProgress =
     effectiveMemberRequested && input.purpose !== "mail_reclassify"
@@ -880,10 +868,7 @@ async function launchHostedPassRunActor(
 }
 
 /**
- * Launch, resume or retry a step-ledger or AI-work Run through its Pass. A
- * live Pass keeps its generation and transient backoff. A finished, cancelled
- * or exhausted one restarts at the next generation. Automatic launches never
- * revive a stopped Pass or a finished Run.
+ * Launch, resume or retry a RunDO-hosted step-ledger or AI-work Run.
  */
 async function launchPassRun(
   db: Database,
@@ -902,61 +887,13 @@ async function launchPassRun(
       ["completed", "failed", "cancelled"].includes(owner.status)
     )
       return null;
-    const pass = await readRunPass(tx, input.runId);
-    const useRunActor =
-      hasRunActorBinding() &&
-      (isRunActorHostedPurpose(input.purpose) || owner.commitSeq !== null);
-    if (useRunActor && isRunActorHostedPurpose(input.purpose)) {
-      return launchHostedPassRunActor(tx, {
-        owner,
-        input: { ...input, purpose: input.purpose },
-        pass,
-      });
+    if (!isRunActorHostedPurpose(input.purpose)) {
+      throw new Error(`Unsupported hosted Run purpose: ${input.purpose}`);
     }
-    const live =
-      pass !== null &&
-      (pass.state === "due" ||
-        pass.state === "waiting" ||
-        pass.state === "working");
-    if (input.automatic && pass) {
-      if (!live) return null;
-      return {
-        attempt: pass.generation ?? 1,
-        instanceId: `${RUN_EXECUTE_PASS}:${input.runId}`,
-      };
-    }
-    if (owner.status === "completed") {
-      if (input.automatic) return null;
-      if (!(await runOwesWork(tx, input.runId)))
-        throw new Error("Completed Run cannot be relaunched; create a new Run");
-    }
-    const attempt =
-      progressAttempt.safeParse(owner.progress).data?.attempt ?? 0;
-    const generation =
-      live && pass.generation !== null ? pass.generation : attempt + 1;
-    const { startRunPass } = await import("./run-pass");
-    await startRunPass(tx, {
-      runId: input.runId,
-      purpose: input.purpose,
-      generation,
-      restart: pass !== null && !live,
-      memberRequested: input.memberRequested,
+    return launchHostedPassRunActor(tx, {
+      owner,
+      input: { ...input, purpose: input.purpose },
     });
-    await getDb(tx)
-      .update(runTable)
-      .set({
-        status: "running",
-        endedAt: null,
-        failureCode: null,
-        dispatchError: null,
-        progress: sql`(coalesce(${runTable.progress}, '{}'::jsonb) - 'fundingReleasedAt' - 'fundingWaitUntil' - 'admissionRequestedAt') || jsonb_build_object('attempt', ${generation}::int)`,
-      })
-      .where(eq(runTable.id, input.runId));
-    if (!input.automatic) await reviveRunAsks(tx, input.runId);
-    return {
-      attempt: generation,
-      instanceId: `${RUN_EXECUTE_PASS}:${input.runId}`,
-    };
   });
 }
 
@@ -1006,17 +943,6 @@ export async function parkHistoricalMailDiscovery(
       )
     )
       return false;
-    const { kernelPass } = await import("~/server/db/kernel-schema");
-    const [pass] = await getDb(tx)
-      .select({
-        token: kernelPass.claimToken,
-        deadline: kernelPass.claimDeadline,
-      })
-      .from(kernelPass)
-      .where(
-        and(eq(kernelPass.name, RUN_EXECUTE_PASS), eq(kernelPass.key, runId)),
-      )
-      .for("update");
     if (params) {
       if (
         !currentRunClaim(params) ||
@@ -1024,8 +950,6 @@ export async function parkHistoricalMailDiscovery(
       )
         return false;
       await assertWorkflowEffect(tx);
-    } else if (pass?.token && pass.deadline && pass.deadline > new Date()) {
-      return false;
     }
     await getDb(tx)
       .update(runTable)
@@ -1038,21 +962,15 @@ export async function parkHistoricalMailDiscovery(
       })
       .where(eq(runTable.id, runId));
     if (!params) {
-      const { cancelRunPass } = await import("./run-pass");
-      if (hasRunActorBinding() && row.commitSeq !== null) {
-        await cancelRunPass(tx, runId, { skipRunActor: true });
-        await repositoryAfterCommit(tx, async () => {
-          const stub = getRunStub(runId);
-          if (!stub) return;
-          await retryDoCall(() => stub.pause(HISTORICAL_MAIL_IMPORT_OFF), {
-            maxAttempts: 2,
-          }).catch(() => {
-            // SILENT: alarm checks Neon Run status and parks if needed.
-          });
+      await repositoryAfterCommit(tx, async () => {
+        const stub = getRunStub(runId);
+        if (!stub) return;
+        await retryDoCall(() => stub.pause(HISTORICAL_MAIL_IMPORT_OFF), {
+          maxAttempts: 2,
+        }).catch(() => {
+          // SILENT: alarm checks Neon Run status and parks if needed.
         });
-      } else {
-        await cancelRunPass(tx, runId);
-      }
+      });
     }
     // Parking a paused/woken historical Run (for example one promoted ahead of
     // a new-mail waiter parked on vacancy) also removes it from the queue, so
@@ -1087,13 +1005,9 @@ export async function recheckRunningMailDiscoveryAdmission(
       const [owner] = await getDb(tx)
         .select({
           ...getTableColumns(runTable),
-          admissionPromotionAt: sql<string | null>`coalesce(
-            (SELECT p.cursor->>${PASS_MEMBER_KEY}
-              FROM "Pass" p WHERE p.name = ${RUN_EXECUTE_PASS} AND p.key = ${runTable.id}::text),
-            CASE WHEN ${runTable.commitSeq} IS NOT NULL
-              THEN ${runTable.progress}->>${PASS_MEMBER_KEY}
-            END
-          )`,
+          admissionPromotionAt: sql<
+            string | null
+          >`${runTable.progress}->>${PASS_MEMBER_KEY}`,
         })
         .from(runTable)
         .where(eq(runTable.id, runId))
@@ -1267,6 +1181,13 @@ export async function releaseRoutineMailDiscovery(
       columns: ["status", "endedAt", "failureCode"],
     };
     await kernel.lockWrites(tx, write);
+    const [locked] = await getDb(tx)
+      .select({ id: runTable.id })
+      .from(runTable)
+      .where(eligible)
+      .for("no key update");
+    if (!locked) return null;
+    await fence(tx);
     const [failed] = await getDb(tx)
       .update(runTable)
       .set({
@@ -1279,7 +1200,6 @@ export async function releaseRoutineMailDiscovery(
       .where(eligible)
       .returning({ id: runTable.id });
     if (!failed) return null;
-    await fence(tx);
     await kernel.emitWrites(tx, write);
     await announceMailDiscoveryVacancy(tx, runId);
     return "failed";
@@ -1336,13 +1256,9 @@ export async function resumeClaimedWorkflowRun(
         ? await getDb(tx)
             .select({
               ...getTableColumns(runTable),
-              admissionPromotionAt: sql<string | null>`coalesce(
-                (SELECT p.cursor->>${PASS_MEMBER_KEY}
-                  FROM "Pass" p WHERE p.name = ${RUN_EXECUTE_PASS} AND p.key = ${runTable.id}::text),
-                CASE WHEN ${runTable.commitSeq} IS NOT NULL
-                  THEN ${runTable.progress}->>${PASS_MEMBER_KEY}
-                END
-              )`,
+              admissionPromotionAt: sql<
+                string | null
+              >`${runTable.progress}->>${PASS_MEMBER_KEY}`,
             })
             .from(runTable)
             .where(eq(runTable.id, runId))
@@ -1456,11 +1372,12 @@ export async function resumeClaimedWorkflowRun(
               isNull(runTable.deletedAt),
               isNull(runTable.retiredAt),
               not(successor),
+              sql`coalesce((${runTable.progress}->>'attempt')::int, 1) = ${current.generation}`,
             ),
           )
           .returning({ id: runTable.id });
-        if (!queued) return null;
         await assertWorkflowEffect(tx);
+        if (!queued) return null;
         if (decision === "broad_busy") return "vacancy" as const;
         const at =
           decision === "ask_outcome"
@@ -1491,12 +1408,14 @@ export async function resumeClaimedWorkflowRun(
             isNull(runTable.deletedAt),
             isNull(runTable.retiredAt),
             not(successor),
+            sql`coalesce((${runTable.progress}->>'attempt')::int, 1) = ${current.generation}`,
           ),
         )
         .returning({ id: runTable.id });
       // Run-before-Pass ordering matches launch/control. A member stop or stale
       // generation rolls the restoration back before any domain work can run.
-      if (resumed) await assertWorkflowEffect(tx);
+      await assertWorkflowEffect(tx);
+      void resumed;
       return null;
     });
     return recoverAt;
@@ -1586,21 +1505,14 @@ export async function expireStaleRunsPageForMaintenance(
   now = new Date(),
   options: { after?: { updatedAt: string; id: string } | null } = {},
 ) {
-  const [
-    { expireStaleRunsPage },
-    { liveCoordinatorRuns },
-    { liveHostedCoordinatorRunIds },
-  ] = await Promise.all([
-    import("~/server/domains/purchase-import/operations/run-review"),
-    import("~/server/workflows/runs/run-pass"),
-    import("~/server/workflows/catch-up"),
-  ]);
-  const [passLive, hostedLive] = await Promise.all([
-    liveCoordinatorRuns(db),
-    liveHostedCoordinatorRunIds(now),
-  ]);
+  const [{ expireStaleRunsPage }, { liveHostedCoordinatorRunIds }] =
+    await Promise.all([
+      import("~/server/domains/purchase-import/operations/run-review"),
+      import("~/server/workflows/catch-up"),
+    ]);
+  const hostedLive = await liveHostedCoordinatorRunIds(now);
   return expireStaleRunsPage(db, now, {
-    exempt: [...new Set([...passLive, ...hostedLive])],
+    exempt: hostedLive,
     after: options.after,
   });
 }

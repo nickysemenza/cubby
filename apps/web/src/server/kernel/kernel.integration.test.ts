@@ -1,5 +1,6 @@
 import { MACHINERY_RAW_ERROR_BYTES } from "@cubby/schemas/kernel/machinery";
 import { askProducer, kernelWaitCause } from "@cubby/schemas/kernel/machinery";
+import { fromPartial } from "@total-typescript/shoehorn";
 import { and, eq, inArray, sql } from "drizzle-orm";
 import { withTestDb } from "tooling/test-setup";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -12,6 +13,7 @@ import { z } from "zod";
 
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
 import { askResponseClaims } from "~/server/ai/response-cache";
+import { withCfEnv } from "~/server/cf-env";
 import type { Database } from "~/server/db/database";
 import { entityIdentity } from "~/server/db/entity-identity-schema";
 import { withHouseholdWrite } from "~/server/db/helpers/core";
@@ -50,10 +52,6 @@ import { createPurchaseEventRecord } from "~/server/domains/financial-transactio
 import { mailOwnerUserIdSql } from "~/server/domains/purchase-import/repo/order-evidence";
 import { ensureRun } from "~/server/domains/run/repo/ensure-run";
 import {
-  readDuePassPositions,
-  RUN_EXECUTE_PASS,
-} from "~/server/domains/run/repo/run-execution";
-import {
   PURCHASE_AGENT_TURN_FEATURE,
   stopRunExecution,
 } from "~/server/domains/run/repo/run-work-retirement";
@@ -64,7 +62,7 @@ import {
   translateDatabaseWriteFailure,
 } from "~/server/errors/db-errors";
 import { ensureExternalSources } from "~/server/generic/entity-links/repo/entity-external-ids";
-import { startPass } from "~/server/kernel/api";
+import { runDispatchedPass, scheduleMachineryPass } from "~/server/kernel/api";
 import * as askRetryWork from "~/server/kernel/ask-gap";
 import {
   askRejectedSql,
@@ -84,6 +82,7 @@ import {
   WorkDeferredError,
   WorkEvidenceObsoleteError,
 } from "~/server/kernel/work-errors";
+import { HouseholdMachineryFake } from "~/server/testing/household-machinery";
 import * as backgroundTasks from "~/server/workflows/background-tasks/publish";
 import { retireHostedTurnPage } from "~/server/workflows/runs/hosted-turn-retirement-pass";
 
@@ -126,8 +125,6 @@ import {
   claimAsk,
   claimAsks,
   releaseClaim,
-  cancelClaimable,
-  claimPass,
   ClaimLapsedError,
   claimScopeBatch,
   claimScopes,
@@ -142,10 +139,8 @@ import { approveByCubby } from "./drift";
 import { askEnvelope, inputHashOf } from "./envelope";
 import { enterWriteTransaction, householdWrite } from "./gate";
 import { answerKey, scopeOwnerKey } from "./keys";
-import { runClaimedPages, runOnePass } from "./pass";
-import { claimPassFixture, seedPass } from "./pass.fixtures";
+import { runClaimedPages } from "./pass";
 import { machineryActorSql, machineryStageSql } from "./projection";
-import { publishTransaction } from "./publication";
 import { LockedReadChangedError } from "./reads";
 import { ownedColumns } from "./registry";
 import { dependentScope } from "./testing/dependent-scope.fixtures";
@@ -166,7 +161,6 @@ import {
   type FixtureHooks,
 } from "./testing/kernel.fixtures";
 import { ASK } from "./vocab";
-import { loadRunPasses } from "./work";
 
 const RUN = { budgetMs: 20_000 };
 
@@ -253,9 +247,6 @@ describe("evidence-facts kernel", () => {
     await q.execute(
       sql`INSERT INTO "Ask" ("inputHash", feature, producer, "promptVersion", input) VALUES ('synthetic-removed', 'synthetic.removed', ${"model"}, '1', '{}')`,
     );
-    await q.execute(
-      sql`INSERT INTO "Pass" (name,key) VALUES ('synthetic.removed',${"default"})`,
-    );
     await stopUnregisteredWork(ctx.db, kernel.registry);
     expect(
       (
@@ -281,7 +272,7 @@ describe("evidence-facts kernel", () => {
       ).rows,
     ).toEqual([{ attempts: 0 }]);
     const status = await readWorkStatus(ctx.db, new Date());
-    expect(status.stuckCount).toBe(3);
+    expect(status.stuckCount).toBe(2);
     const { failures } = await readKernelDiagnostics(ctx.db, ctx.actor);
     expect(failures).toContainEqual(
       expect.objectContaining({
@@ -300,16 +291,6 @@ describe("evidence-facts kernel", () => {
     ).toMatchObject({
       attempts: 3,
       lastError: "Unregistered Ask kind: synthetic.removed",
-    });
-    expect(
-      (
-        await q.execute<{ attempts: number; lastError: string }>(
-          sql`SELECT attempts,"lastError" FROM "Pass" WHERE name='synthetic.removed'`,
-        )
-      ).rows[0],
-    ).toMatchObject({
-      attempts: 5,
-      lastError: "Unregistered Pass: synthetic.removed",
     });
   });
   const charge = (
@@ -2322,33 +2303,7 @@ describe("evidence-facts kernel", () => {
     input: z.object({ revision: z.string() }),
     output: z.object({ value: z.string() }),
   });
-  const lockOrderPass = { name: "fixture.lock-order", key: "default" };
-  const touchPass = sql`UPDATE "Pass" SET "updatedAt" = now()
-    WHERE name = ${lockOrderPass.name} AND key = ${lockOrderPass.key}`;
   it.each([
-    {
-      entry: "a Pass publication",
-      async enter(_kernel: Kernel, work: (tx: Database) => Promise<void>) {
-        await seedPass(ctx.db, lockOrderPass);
-        const claim = await claimPassFixture(ctx.db, lockOrderPass);
-        return { row: touchPass, run: () => claim.fenced(work) };
-      },
-    },
-    {
-      entry: "a member publication",
-      async enter(_kernel: Kernel, work: (tx: Database) => Promise<void>) {
-        await seedPass(ctx.db, lockOrderPass);
-        return {
-          row: touchPass,
-          run: () =>
-            publishTransaction(ctx.db)(async (tx) => {
-              await repositoryQueries(tx).execute(sql`SELECT 1 FROM "Pass"
-                WHERE name = ${lockOrderPass.name} AND key = ${lockOrderPass.key} FOR SHARE`);
-              await work(tx);
-            }),
-        };
-      },
-    },
     {
       entry: "an external Ask settlement",
       async enter(kernel: Kernel, work: (tx: Database) => Promise<void>) {
@@ -2817,135 +2772,44 @@ describe("evidence-facts kernel", () => {
     expect(await dirtyCount(ctx.db)).toBe(1);
   });
 
-  it("funding release preserves the cursor of a running pass", async () => {
-    const pass = definePass({
-      name: "fixture.running-funding",
-      async run(db) {
-        await releaseFundingWaits(db);
-        return { cursor: { page: 1 }, done: false };
-      },
-    });
-    const kernel = createKernel([
-      defineModule({ name: "passes", passes: [pass] }),
-    ]);
-    await kernel.startPass(ctx.db, pass, { cursor: { page: 0 } });
-    await runOnePass(ctx.db, kernel.registry);
-    const result = await repositoryQueries(ctx.db).execute<{ cursor: unknown }>(
-      sql`SELECT cursor FROM "Pass" WHERE name = ${pass.name}`,
-    );
-    expect(result.rows).toEqual([{ cursor: { page: 1 } }]);
-  });
-
-  it("coalesces starts during and after a census into one restart at the floor", async () => {
-    const pages: unknown[] = [];
-    const pass = definePass({
-      name: "fixture.restart-census",
-      activeStart: "restart",
-      restartFloorMs: 15 * 60_000,
-      async run(db, cursor) {
-        const page =
-          cursor && typeof cursor === "object" && "page" in cursor
-            ? cursor.page
-            : 0;
-        pages.push(page);
-        if (pages.length === 1) {
-          await kernel.startPass(db, pass);
-          await kernel.startPass(db, pass);
-        }
-        return { cursor: { page: 1 }, done: page === 1 };
-      },
-    });
-    const kernel = createKernel([
-      defineModule({ name: "passes", passes: [pass] }),
-    ]);
-    await kernel.startPass(ctx.db, pass);
-    expect(await runOnePass(ctx.db, kernel.registry)).toBe(true);
-    const q = repositoryQueries(ctx.db);
-    const {
-      rows: [first],
-    } = await q.execute<{ startedAt: string }>(sql`
-      SELECT cursor ->> 'censusStartedAt' AS "startedAt" FROM "Pass" WHERE name = ${pass.name}`);
-    expect(await runOnePass(ctx.db, kernel.registry)).toBe(true);
-    await kernel.startPass(ctx.db, pass);
-    expect(await runOnePass(ctx.db, kernel.registry)).toBe(false);
-    const { rows } = await q.execute<{ atFloor: boolean }>(sql`
-      SELECT "availableAt" = ${first!.startedAt}::timestamp + interval '15 minutes' AS "atFloor"
-      FROM "Pass" WHERE name = ${pass.name}`);
-    expect(rows).toEqual([{ atFloor: true }]);
-    await q.execute(
-      sql`UPDATE "Pass" SET "availableAt" = now() WHERE name = ${pass.name}`,
-    );
-    expect(await runOnePass(ctx.db, kernel.registry)).toBe(true);
-    expect(await runOnePass(ctx.db, kernel.registry)).toBe(true);
-    expect(await runOnePass(ctx.db, kernel.registry)).toBe(false);
-    expect(pages).toEqual([0, 1, 0, 1]);
-    await kernel.startPass(ctx.db, pass);
-    expect(await runOnePass(ctx.db, kernel.registry)).toBe(false);
-  });
-
-  it("gives every due Pass name a turn whatever another name's backlog", async () => {
-    const ran: string[] = [];
-    const page = (label: string) =>
-      definePass({
-        name: `fixture.${label}`,
-        async run(_db, cursor) {
-          ran.push(label);
-          return { cursor, done: true };
-        },
-      });
-    const bulk = page("bulk");
-    const snapshot = page("snapshot");
-    const kernel = createKernel([
-      defineModule({ name: "turns", passes: [bulk, snapshot] }),
-    ]);
-    // An import backlog due long before the snapshot started.
-    for (const key of ["a", "b", "c"])
-      await seedPass(ctx.db, {
-        name: bulk.name,
-        key,
-        availableAt: new Date(Date.now() - 86_400_000),
-      });
-    await kernel.startPass(ctx.db, snapshot);
-    expect(await runOnePass(ctx.db, kernel.registry)).toBe(true);
-    expect(await runOnePass(ctx.db, kernel.registry)).toBe(true);
-    expect(ran).toContain("snapshot");
-  });
-
   it("runs a bulk Pass's pages in one claim, each with its cursor", async () => {
-    const seen: unknown[] = [];
-    const published: number[] = [];
-    const pass = definePass({
-      name: "fixture.pages",
-      run: (_db, cursor, claim) =>
-        runClaimedPages(claim, cursor, async (at) => {
-          const page = z.object({ page: z.number() }).nullable().parse(at);
-          const next = (page?.page ?? 0) + 1;
-          seen.push(at);
-          return {
-            cursor: { page: next },
-            done: next === 3,
-            publish: async () => {
-              published.push(next);
-            },
-          };
-        }),
-    });
-    const kernel = createKernel([
-      defineModule({ name: "pages", passes: [pass] }),
-    ]);
-    await kernel.startPass(ctx.db, pass);
-    expect(await runOnePass(ctx.db, kernel.registry)).toBe(true);
-    expect(seen).toEqual([null, { page: 1 }, { page: 2 }]);
-    expect(published).toEqual([1, 2, 3]);
-    const [row] = (
-      await repositoryQueries(ctx.db).execute<{
-        cursor: unknown;
-        done: boolean;
-      }>(
-        sql`SELECT cursor, "doneAt" IS NOT NULL AS done FROM "Pass" WHERE name = ${pass.name}`,
-      )
-    ).rows;
-    expect(row).toEqual({ cursor: { page: 3 }, done: true });
+    const machinery = new HouseholdMachineryFake();
+    await withCfEnv(
+      fromPartial<Env>({ HOUSEHOLD_MACHINERY: machinery.namespace }),
+      async () => {
+        const seen: unknown[] = [];
+        const published: number[] = [];
+        const pass = definePass({
+          name: "fixture.pages",
+          run: (_db, cursor, claim) =>
+            runClaimedPages(claim, cursor, async (at) => {
+              const page = z.object({ page: z.number() }).nullable().parse(at);
+              const next = (page?.page ?? 0) + 1;
+              seen.push(at);
+              return {
+                cursor: { page: next },
+                done: next === 3,
+                publish: async () => {
+                  published.push(next);
+                },
+              };
+            }),
+        });
+        const kernel = createKernel([
+          defineModule({ name: "pages", passes: [pass] }),
+        ]);
+        await scheduleMachineryPass(ctx.db, pass, { memberRequested: true });
+        const [target] = machinery.claimDuePasses();
+        expect(target).toBeDefined();
+        expect(await runDispatchedPass(ctx.db, kernel.registry, target!)).toBe(
+          true,
+        );
+        expect(seen).toEqual([null, { page: 1 }, { page: 2 }]);
+        expect(published).toEqual([1, 2, 3]);
+        const entry = await machinery.getScheduledPass(pass.name);
+        expect(entry).toMatchObject({ cursor: { page: 3 }, state: "idle" });
+      },
+    );
   });
 
   it("admits a waiting member ahead of background and queued gate contenders", async () => {
@@ -3025,499 +2889,70 @@ describe("evidence-facts kernel", () => {
     await queued();
   });
 
-  it("a scheduled start revives a pass that spent its attempts", async () => {
-    const seen: unknown[] = [];
-    const pass = definePass({
-      name: "fixture.revive",
-      async run(_db, cursor) {
-        seen.push(cursor);
-        return { cursor, done: true };
-      },
-    });
-    const kernel = createKernel([
-      defineModule({ name: "passes", passes: [pass] }),
-    ]);
-    await seedPass(ctx.db, {
-      name: pass.name,
-      key: "default",
-      cursor: { page: 3 },
-      attempts: 3,
-      maxAttempts: 3,
-      lastError: "synthetic failure",
-    });
-    await kernel.startPass(ctx.db, pass);
-    expect(await runOnePass(ctx.db, kernel.registry)).toBe(false);
-    await kernel.startPass(ctx.db, pass, { revive: true });
-    const [revived] = (
-      await repositoryQueries(ctx.db).execute<{
-        attempts: number;
-        lastError: string | null;
-      }>(
-        sql`SELECT attempts, "lastError" FROM "Pass" WHERE name = ${pass.name}`,
-      )
-    ).rows;
-    expect(revived).toEqual({ attempts: 0, lastError: "synthetic failure" });
-    expect(await runOnePass(ctx.db, kernel.registry)).toBe(true);
-    expect(seen).toEqual([{ page: 3 }]);
-  });
-
-  it("backs off and exhausts a transient Pass page, resetting the streak on success", async () => {
-    const name = "fixture.transient-page";
-    const q = repositoryQueries(ctx.db);
-    let healthy = false;
-    const pass = definePass({
-      name,
-      async run(db, cursor) {
-        if (!healthy)
-          await repositoryTransactionDatabase(db, async (tx) => {
-            const q = repositoryQueries(tx);
-            await q.execute(sql`SET LOCAL statement_timeout = '10ms'`);
-            await q.execute(sql`SELECT pg_sleep(0.1)`);
-          });
-        return { cursor, done: false };
-      },
-    });
-    const kernel = createKernel([
-      defineModule({ name: "passes", passes: [pass] }),
-    ]);
-    const runId = await ensureRun(ctx.db, ctx.actor, {
-      purpose: "maintenance",
-      trigger: "manual",
-    });
-    await seedPass(ctx.db, { name, key: "default", maxAttempts: 2, runId });
-
-    const read = async () =>
-      (
-        await q.execute<{
-          attempts: number;
-          transientFailures: number;
-          delay: number;
-          lastError: string | null;
-        }>(sql`
-          SELECT attempts, "transientFailures", "lastError",
-            ceil(extract(epoch FROM "availableAt" - now()))::int AS delay
-          FROM "Pass" WHERE name = ${name}`)
-      ).rows[0]!;
-    const elapseBackoff = () =>
-      q.execute(
-        sql`UPDATE "Pass" SET "availableAt" = now() WHERE name = ${name}`,
-      );
-
-    expect(await runOnePass(ctx.db, kernel.registry)).toBe(true);
-    expect(await runOnePass(ctx.db, kernel.registry)).toBe(false);
-    expect(await read()).toMatchObject({ attempts: 0, transientFailures: 1 });
-    healthy = true;
-    await elapseBackoff();
-    expect(await runOnePass(ctx.db, kernel.registry)).toBe(true);
-    expect(await read()).toMatchObject({
-      attempts: 0,
-      transientFailures: 0,
-      lastError: null,
-    });
-
-    healthy = false;
-    const delays = [30, 60, 120, 240, 480, 960, 1920, 3600, 3600, 3600];
-    for (const [index, delay] of delays.entries()) {
-      expect(await runOnePass(ctx.db, kernel.registry)).toBe(true);
-      const row = await read();
-      expect(row).toMatchObject({
-        attempts: Math.floor((index + 1) / 5),
-        transientFailures: index + 1,
-        lastError: expect.stringContaining("57014"),
-      });
-      expect(row.delay).toBeGreaterThan(delay - 5);
-      expect(row.delay).toBeLessThanOrEqual(delay);
-      await kernel.startPass(ctx.db, pass);
-      expect(await runOnePass(ctx.db, kernel.registry)).toBe(false);
-      await elapseBackoff();
-    }
-    expect(await runOnePass(ctx.db, kernel.registry)).toBe(false);
-    const exhausted = (await loadRunPasses(q, runId)).find(
-      (row) => row.name === name,
-    );
-    expect(exhausted).toMatchObject({
-      stage: "stuck",
-      attempts: 2,
-      lastError: expect.stringContaining("57014"),
-    });
-    expect(
-      (await readKernelDiagnostics(ctx.db, ctx.actor)).retainedWriteFailures,
-    ).toContainEqual({ failureClass: "57014", count: 1 });
-  });
-
   it("releases a queued Pass at its saved checkpoint when the write gate is busy", async () => {
-    const name = "fixture.queued-gate";
-    const q = repositoryQueries(ctx.db);
-    const checkpoint = { page: 3 };
-    const syntheticKey = "fixture:busy-page";
-    const pass = definePass({
-      name,
-      async run(db, cursor) {
-        expect(cursor).toEqual(checkpoint);
-        await repositoryTransactionDatabase(db, async (tx) => {
-          const out = repositoryQueries(tx);
-          await out.execute(
-            sql`INSERT INTO "KeyRev" (key, rev) VALUES (${syntheticKey}, 1)`,
-          );
-          await markDirty(out, kernel.registry, {
-            keys: [syntheticKey],
-            reason: "Synthetic probe",
-          });
+    const machinery = new HouseholdMachineryFake();
+    await withCfEnv(
+      fromPartial<Env>({ HOUSEHOLD_MACHINERY: machinery.namespace }),
+      async () => {
+        const name = "fixture.queued-gate";
+        const q = repositoryQueries(ctx.db);
+        const checkpoint = { page: 3 };
+        const syntheticKey = "fixture:busy-page";
+        const pass = definePass({
+          name,
+          async run(db, cursor) {
+            expect(cursor).toEqual(checkpoint);
+            await repositoryTransactionDatabase(db, async (tx) => {
+              const out = repositoryQueries(tx);
+              await out.execute(
+                sql`INSERT INTO "KeyRev" (key, rev) VALUES (${syntheticKey}, 1)`,
+              );
+              await markDirty(out, kernel.registry, {
+                keys: [syntheticKey],
+                reason: "Synthetic probe",
+              });
+            });
+            return { cursor: { page: 4 }, done: true };
+          },
         });
-        return { cursor: { page: 4 }, done: true };
-      },
-    });
-    const kernel = createKernel([
-      defineModule({ name: "passes", passes: [pass] }),
-    ]);
-    await seedPass(ctx.db, {
-      name,
-      key: "default",
-      cursor: checkpoint,
-      attempts: 1,
-    });
-    const read = async () =>
-      (
-        await q.execute<{
-          cursor: unknown;
-          attempts: number;
-          transientFailures: number;
-          released: boolean;
-          done: boolean;
-          shortRetry: boolean;
-          lastError: string | null;
-          waitCause: string | null;
-        }>(sql`SELECT cursor, attempts, "transientFailures", "lastError", "waitCause",
-        "claimToken" IS NULL AS released, "doneAt" IS NOT NULL AS done,
-        "availableAt" BETWEEN now() AND now() + interval '18 seconds' AS "shortRetry"
-        FROM "Pass" WHERE name = ${name}`)
-      ).rows[0];
-
-    await householdWrite(ctx.db, async () => {
-      expect(await runOnePass(ctx.db, kernel.registry)).toBe(true);
-    });
-    const written = await q.execute<{ rev: number }>(
-      sql`SELECT rev FROM "KeyRev" WHERE key = ${syntheticKey}`,
-    );
-    expect(written.rows).toEqual([]);
-    expect(await read()).toEqual({
-      cursor: checkpoint,
-      attempts: 1,
-      transientFailures: 0,
-      released: true,
-      done: false,
-      shortRetry: true,
-      lastError: null,
-      waitCause: kernelWaitCause.enum.gate_contention,
-    });
-    await q.execute(
-      sql`UPDATE "Pass" SET "availableAt" = now() WHERE name = ${name}`,
-    );
-    expect(await runOnePass(ctx.db, kernel.registry)).toBe(true);
-    expect(await read()).toMatchObject({ cursor: { page: 4 }, done: true });
-  });
-
-  it("exhausts a Pass that repeatedly loses its page lease", async () => {
-    const name = RUN_EXECUTE_PASS;
-    const key = crypto.randomUUID();
-    let pages = 0;
-    const pass = definePass({
-      name,
-      async run(db) {
-        pages++;
-        if (pages !== 2)
-          await repositoryQueries(db).execute(
-            sql`UPDATE "Pass" SET "claimDeadline" = now() - interval '1 second' WHERE name = ${name}`,
-          );
-        return { cursor: { page: 1 }, done: false };
-      },
-    });
-    const kernel = createKernel([
-      defineModule({ name: "passes", passes: [pass] }),
-    ]);
-    await seedPass(ctx.db, { name, key, maxAttempts: 2 });
-
-    const read = async () =>
-      (
-        await repositoryQueries(ctx.db).execute<{
-          attempts: number;
-          cursor: unknown;
-          claimToken: string | null;
-          doneAt: string | null;
-        }>(
-          sql`SELECT attempts, cursor, "claimToken", "doneAt" FROM "Pass" WHERE name = ${name}`,
-        )
-      ).rows[0];
-    const elapseBackoff = () =>
-      repositoryQueries(ctx.db).execute(
-        sql`UPDATE "Pass" SET "claimDeadline" = now() - interval '31 seconds' WHERE name = ${name}`,
-      );
-
-    expect(await runOnePass(ctx.db, kernel.registry)).toBe(true);
-    expect(await runOnePass(ctx.db, kernel.registry)).toBe(false);
-    expect(pages).toBe(1);
-    expect((await readDuePassPositions(ctx.db, [key])).has(key)).toBe(false);
-    await elapseBackoff();
-    expect((await readDuePassPositions(ctx.db, [key])).has(key)).toBe(true);
-    expect(await runOnePass(ctx.db, kernel.registry)).toBe(true);
-    expect(await read()).toEqual({
-      attempts: 0,
-      cursor: { page: 1 },
-      claimToken: null,
-      doneAt: null,
-    });
-
-    expect(await runOnePass(ctx.db, kernel.registry)).toBe(true);
-    expect(await runOnePass(ctx.db, kernel.registry)).toBe(false);
-    await elapseBackoff();
-    expect(await runOnePass(ctx.db, kernel.registry)).toBe(true);
-    expect(await runOnePass(ctx.db, kernel.registry)).toBe(false);
-    expect(pages).toBe(4);
-    expect(await read()).toEqual({
-      attempts: 2,
-      cursor: { page: 1 },
-      claimToken: null,
-      doneAt: null,
-    });
-  });
-
-  it("cannot publish a cancelled pass holder's cursor after the pass is restarted", async () => {
-    const pass = definePass({
-      name: "fixture.restart",
-      async run(db, _cursor, claim) {
-        await repositoryQueries(db)
-          .execute(sql`UPDATE "Pass" SET "cancelledAt" = now()
-          WHERE name = ${pass.name}`);
-        await kernel.startPass(db, pass, { cursor: { page: 0 } });
-        await expect(claim.fence(db)).rejects.toBeInstanceOf(ClaimLapsedError);
-        return { cursor: { page: 99 }, done: true };
-      },
-    });
-    const kernel = createKernel([
-      defineModule({
-        name: "passes",
-        passes: [pass],
-        machinery: [
-          { entity: "run", owning: null, fields: false, quality: false },
-        ],
-      }),
-    ]);
-    const runId = await ensureRun(ctx.db, ctx.actor, {
-      purpose: "maintenance",
-      trigger: "manual",
-    });
-    await kernel.startPass(ctx.db, pass, {
-      key: "background",
-      availableAt: new Date(Date.now() - 60_000),
-    });
-    await kernel.startPass(ctx.db, pass, { runId });
-    await runOnePass(ctx.db, kernel.registry);
-    const result = await repositoryQueries(ctx.db).execute<{
-      cursor: unknown;
-      doneAt: string | null;
-      claimToken: string | null;
-    }>(
-      sql`SELECT cursor, "doneAt", "claimToken" FROM "Pass" WHERE name = ${pass.name} AND key = ${"default"}`,
-    );
-    expect(result.rows).toEqual([
-      { cursor: { page: 0 }, doneAt: null, claimToken: null },
-    ]);
-    const work = await kernel.runWork(ctx.db, runId);
-    expect(
-      work.passes.filter((entry) => entry.name === pass.name),
-    ).toMatchObject([
-      { name: pass.name, key: "default", stage: "waiting", lastError: null },
-    ]);
-    expect(
-      (await kernel.machinery(ctx.db, ctx.actor, { entity: "run", id: runId }))
-        .passes,
-    ).toEqual(work.passes);
-    const next = await claimPass(ctx.db, [pass]);
-    expect(next).not.toBeNull();
-    await expect(
-      fenceClaim(
-        repositoryQueries(ctx.db),
-        { table: "Pass", name: pass.name, key: "default" },
-        next!.token,
-      ),
-    ).resolves.toBeUndefined();
-  });
-
-  it("reacquires a parked Pass with a fresh fence after another Pass uses its slot", async () => {
-    const pass = definePass({
-      name: "fixture.reacquire",
-      claimLimit: { partition: "synthetic.reacquire", slots: 1 },
-      run: async (_db, cursor) => ({ cursor, done: true }),
-    });
-    const kernel = createKernel([
-      defineModule({ name: "reacquire", passes: [pass] }),
-    ]);
-    const q = repositoryQueries(ctx.db);
-    await kernel.startPass(ctx.db, pass);
-    const prior = await claimPass(ctx.db, [pass]);
-    if (!prior) throw new Error("No initial Pass claim");
-    const target = { table: "Pass", name: pass.name, key: "default" } as const;
-    await q.execute(
-      sql`UPDATE "Pass" SET "availableAt" = now() + interval '1 hour' WHERE name = ${pass.name}`,
-    );
-    await releaseClaim(q, target, prior.token);
-    await kernel.startPass(ctx.db, pass, { key: "other" });
-    const other = await claimPass(ctx.db, [pass]);
-    if (!other) throw new Error("Parked Pass kept its partition slot");
-    await releaseClaim(q, { ...target, key: "other" }, other.token);
-    await q.execute(
-      sql`UPDATE "Pass" SET "availableAt" = CASE WHEN key = ${target.key} THEN now() ELSE now() + interval '1 hour' END WHERE name = ${pass.name}`,
-    );
-    const resumed = await claimPass(ctx.db, [pass]);
-    if (!resumed) throw new Error("No reacquired Pass claim");
-    await expect(fenceClaim(q, target, prior.token)).rejects.toBeInstanceOf(
-      ClaimLapsedError,
-    );
-    await expect(fenceClaim(q, target, resumed.token)).resolves.toBeUndefined();
-  });
-
-  it("reserves ordinary Run claims and releases the coordinator slot on page failure", async () => {
-    const pass = definePass({
-      name: "fixture.coordinator",
-      claimLimit: {
-        partition: "synthetic.coordinator-pages",
-        slots: 1,
-        cursorFlag: "coordinator",
-      },
-      run: async () => {
-        throw new Error("synthetic ended page");
-      },
-    });
-    const kernel = createKernel([
-      defineModule({ name: "coordinator-test", passes: [pass] }),
-    ]);
-    const q = repositoryQueries(ctx.db);
-    const target = { table: "Pass", name: pass.name } as const;
-    await startPass(ctx.db, pass, {
-      key: "first",
-      cursor: { coordinator: true },
-      memberRequested: true,
-    });
-    const occupying = await claimPass(ctx.db, [pass]);
-    expect(occupying?.key).toBe("first");
-    await startPass(ctx.db, pass, {
-      key: "second",
-      cursor: { coordinator: true },
-      memberRequested: true,
-    });
-    expect(await claimPass(ctx.db, [pass])).toBeNull();
-    await startPass(ctx.db, pass, {
-      key: "ordinary",
-      memberRequested: true,
-    });
-    const ordinary = await claimPass(ctx.db, [pass]);
-    expect(ordinary?.key).toBe("ordinary");
-    await releaseClaim(q, { ...target, key: "ordinary" }, ordinary!.token);
-    await q.execute(
-      sql`UPDATE "Pass" SET "doneAt"=now() WHERE name=${pass.name} AND key='ordinary'`,
-    );
-    await releaseClaim(q, { ...target, key: "first" }, occupying!.token);
-    // Run the coordinator page through the failure settlement under a fresh token.
-    expect(await runOnePass(ctx.db, kernel.registry)).toBe(true);
-    expect(
-      (
-        await q.execute<{ attempts: number }>(sql`
-      SELECT attempts FROM "Pass" WHERE name=${pass.name} AND key='first'
-    `)
-      ).rows,
-    ).toEqual([{ attempts: 1 }]);
-    await q.execute(
-      sql`UPDATE "Pass" SET "availableAt"=now() WHERE name=${pass.name} AND key='second'`,
-    );
-    expect((await claimPass(ctx.db, [pass]))?.key).toBe("second");
-  });
-
-  it("keeps the latest Pass durations only from live settlements without a publish callback", async () => {
-    const name = "fixture.pass-duration";
-    const at = "2026-01-01T00:00:00.000Z";
-    const history = Array.from({ length: 12 }, (_, index) => ({
-      ms: index + 1,
-      at,
-    }));
-    const sample = { ms: 20, at };
-    let lapse = true;
-    const pass = definePass({
-      name,
-      async run(db) {
-        if (lapse) {
-          await repositoryQueries(db).execute(
-            sql`UPDATE "Pass" SET "claimDeadline" = now() - interval '31 seconds' WHERE name = ${name}`,
-          );
-        }
-        return { cursor: { page: 1 }, done: true, durationSample: sample };
-      },
-    });
-    const kernel = createKernel([
-      defineModule({ name: "pass-duration", passes: [pass] }),
-    ]);
-    const q = repositoryQueries(ctx.db);
-    await kernel.startPass(ctx.db, pass);
-    await q.execute(
-      sql`UPDATE "Pass" SET "durationHistory" = ${JSON.stringify(history)}::jsonb WHERE name = ${name}`,
-    );
-    const read = async () =>
-      (
-        await q.execute<{ cursor: unknown; durationHistory: unknown }>(
-          sql`SELECT cursor, "durationHistory" FROM "Pass" WHERE name = ${name}`,
-        )
-      ).rows;
-
-    expect(await runOnePass(ctx.db, kernel.registry)).toBe(true);
-    expect(await read()).toEqual([{ cursor: null, durationHistory: history }]);
-
-    lapse = false;
-    expect(await runOnePass(ctx.db, kernel.registry)).toBe(true);
-    expect(await read()).toEqual([
-      { cursor: { page: 1 }, durationHistory: [...history.slice(1), sample] },
-    ]);
-  });
-
-  it("keeps a wake and its newer cursor when a holder publishes an older completion or wait", async () => {
-    let page = 0;
-    const pass = definePass({
-      name: "fixture.wake-race",
-      async run(db, cursor) {
-        page++;
-        await repositoryQueries(db).execute(
-          sql`UPDATE "Pass" SET cursor = '{"page":2}'::jsonb WHERE name = ${pass.name}`,
+        const kernel = createKernel([
+          defineModule({ name: "passes", passes: [pass] }),
+        ]);
+        await scheduleMachineryPass(ctx.db, pass, {
+          cursor: checkpoint,
+          memberRequested: true,
+        });
+        const [firstTarget] = machinery.claimDuePasses();
+        await householdWrite(ctx.db, async () => {
+          expect(
+            await runDispatchedPass(ctx.db, kernel.registry, firstTarget!),
+          ).toBe(true);
+        });
+        const written = await q.execute<{ rev: number }>(
+          sql`SELECT rev FROM "KeyRev" WHERE key = ${syntheticKey}`,
         );
-        await kernel.startPass(db, pass);
-        return {
-          cursor,
-          done: page === 1,
-          availableAt: new Date(Date.now() + 60_000),
-          waitCause: "funding",
-        };
+        expect(written.rows).toEqual([]);
+        const afterContention = await machinery.getScheduledPass(name);
+        expect(afterContention).toMatchObject({
+          cursor: checkpoint,
+          state: "waiting",
+          claimToken: null,
+          waitCause: kernelWaitCause.enum.gate_contention,
+        });
+        const row = machinery.passes.get(`${name}\u0000default`)!;
+        row.nextDueAt = new Date(0).toISOString();
+        row.state = "due";
+        row.waitCause = null;
+        const [retryTarget] = machinery.claimDuePasses();
+        expect(
+          await runDispatchedPass(ctx.db, kernel.registry, retryTarget!),
+        ).toBe(true);
+        expect(await machinery.getScheduledPass(name)).toMatchObject({
+          cursor: { page: 4 },
+          state: "idle",
+        });
       },
-    });
-    const kernel = createKernel([
-      defineModule({ name: "wake-race", passes: [pass] }),
-    ]);
-    await kernel.startPass(ctx.db, pass, { cursor: { page: 1 } });
-    for (let attempt = 0; attempt < 2; attempt++) {
-      await runOnePass(ctx.db, kernel.registry);
-      const [row] = (
-        await repositoryQueries(ctx.db).execute<{
-          cursor: unknown;
-          done: boolean;
-          due: boolean;
-          waitCause: string | null;
-        }>(
-          sql`SELECT cursor, "doneAt" IS NOT NULL AS done, "availableAt" <= now() AS due, "waitCause" FROM "Pass" WHERE name = ${pass.name}`,
-        )
-      ).rows;
-      expect(row).toEqual({
-        cursor: { page: 2 },
-        done: false,
-        due: true,
-        waitCause: null,
-      });
-    }
+    );
   });
 
   it("keeps a retained host's uncertain request unknown until the member settles it", async () => {
@@ -3560,7 +2995,7 @@ describe("evidence-facts kernel", () => {
     expect(calls).toBe(1);
   });
 
-  it("cancels a Run's Pass and hosted Ask while retaining a shared scope Ask", async () => {
+  it("cancels a Run's hosted Ask while retaining a shared scope Ask", async () => {
     const runId = await ensureRun(ctx.db, ctx.actor, {
       purpose: "maintenance",
       trigger: "manual",
@@ -3571,10 +3006,6 @@ describe("evidence-facts kernel", () => {
     await q.execute(
       sql`UPDATE "Run" SET "dispatchEventId" = ${generation}::uuid WHERE id = ${runId}::uuid`,
     );
-    const pass = definePass({
-      name: "fixture.cancel-owned",
-      run: async (_db, cursor) => ({ cursor, done: true }),
-    });
     const hosted = defineAsk({
       feature: PURCHASE_AGENT_TURN_FEATURE,
       producer: "model",
@@ -3595,16 +3026,11 @@ describe("evidence-facts kernel", () => {
       defineModule({
         name: "cancel-owned",
         asks: [hosted, shared],
-        passes: [pass],
       }),
     ]);
-    await kernel.startPass(ctx.db, pass, { runId });
     for (const ask of [hosted, shared])
       await expect(
-        kernel.withAsk(ctx.db, ask, input, {
-          runId,
-          pass: { name: pass.name, key: "default" },
-        }),
+        kernel.withAsk(ctx.db, ask, input, { runId }),
       ).rejects.toBeInstanceOf(WorkDeferredError);
     let sends = 0;
     const racing = defineAsk({
@@ -3620,10 +3046,7 @@ describe("evidence-facts kernel", () => {
       },
     });
     await expect(
-      kernel.withAsk(ctx.db, racing, input, {
-        runId,
-        pass: { name: pass.name, key: "default" },
-      }),
+      kernel.withAsk(ctx.db, racing, input, { runId }),
     ).rejects.toThrow("claim lapsed before it was sent");
     expect(sends).toBe(0);
     const {
@@ -3688,48 +3111,50 @@ describe("evidence-facts kernel", () => {
         )
       ).rows,
     ).toEqual([]);
-    expect(
-      (
-        await repositoryQueries(ctx.db).execute<{ cancelled: boolean }>(
-          sql`SELECT "cancelledAt" IS NOT NULL AS cancelled FROM "Pass" WHERE name = ${pass.name}`,
-        )
-      ).rows[0]?.cancelled,
-    ).toBe(true);
   });
 
   it("rolls back a Pass publication and its cursor together", async () => {
-    const pass = definePass({
-      name: "fixture.atomic-pass",
-      run: async () => ({
-        cursor: { page: 2 },
-        done: true,
-        publish: async (tx) => {
-          await repositoryQueries(tx).execute(
-            sql`INSERT INTO "KeyRev" (key, rev) VALUES ('synthetic:atomic-pass', 1)`,
-          );
-          throw new Error("Synthetic publication failure");
-        },
-      }),
-    });
-    const kernel = createKernel([
-      defineModule({ name: "atomic-pass", passes: [pass] }),
-    ]);
-    await kernel.startPass(ctx.db, pass, { cursor: { page: 1 } });
-    await runOnePass(ctx.db, kernel.registry);
-    const q = repositoryQueries(ctx.db);
-    expect(
-      (
-        await q.execute<{ key: string }>(
-          sql`SELECT key FROM "KeyRev" WHERE key = 'synthetic:atomic-pass'`,
-        )
-      ).rows,
-    ).toEqual([]);
-    const [row] = (
-      await q.execute<{ cursor: unknown; done: boolean; attempts: number }>(
-        sql`SELECT cursor, "doneAt" IS NOT NULL AS done, attempts FROM "Pass" WHERE name = ${pass.name}`,
-      )
-    ).rows;
-    expect(row).toEqual({ cursor: { page: 1 }, done: false, attempts: 1 });
+    const machinery = new HouseholdMachineryFake();
+    await withCfEnv(
+      fromPartial<Env>({ HOUSEHOLD_MACHINERY: machinery.namespace }),
+      async () => {
+        const pass = definePass({
+          name: "fixture.atomic-pass",
+          run: async () => ({
+            cursor: { page: 2 },
+            done: true,
+            publish: async (tx) => {
+              await repositoryQueries(tx).execute(
+                sql`INSERT INTO "KeyRev" (key, rev) VALUES ('synthetic:atomic-pass', 1)`,
+              );
+              throw new Error("Synthetic publication failure");
+            },
+          }),
+        });
+        const kernel = createKernel([
+          defineModule({ name: "atomic-pass", passes: [pass] }),
+        ]);
+        await scheduleMachineryPass(ctx.db, pass, {
+          cursor: { page: 1 },
+          memberRequested: true,
+        });
+        const [target] = machinery.claimDuePasses();
+        await runDispatchedPass(ctx.db, kernel.registry, target!);
+        const q = repositoryQueries(ctx.db);
+        expect(
+          (
+            await q.execute<{ key: string }>(
+              sql`SELECT key FROM "KeyRev" WHERE key = 'synthetic:atomic-pass'`,
+            )
+          ).rows,
+        ).toEqual([]);
+        expect(await machinery.getScheduledPass(pass.name)).toMatchObject({
+          cursor: { page: 1 },
+          state: "waiting",
+          attempts: 1,
+        });
+      },
+    );
   });
 
   it.each(["admit", "produce"] as const)(
@@ -3895,82 +3320,81 @@ describe("evidence-facts kernel", () => {
   });
 
   it("leaves hosted model Asks to their Pass and wakes it when the retained Answer arrives", async () => {
-    const ask = defineAsk({
-      feature: "fixture.hosted",
-      producer: "model",
-      hosted: true,
-      promptVersion: "1",
-      input: z.string(),
-      output: z.string(),
-    });
-    const pass = definePass({
-      name: "fixture.hosted",
-      run: async (_db, cursor) => ({ cursor, done: true }),
-    });
-    const kernel = createKernel([
-      defineModule({ name: "hosted", asks: [ask], passes: [pass] }),
-    ]);
-    const q = repositoryQueries(ctx.db);
-    const until = new Date(Date.now() + 60 * 60_000);
-    await kernel.startPass(ctx.db, pass, { availableAt: until });
-    await expect(kernel.withAsk(ctx.db, ask, "synthetic")).rejects.toThrow(
-      "must name its waiting Pass",
+    const machinery = new HouseholdMachineryFake();
+    await withCfEnv(
+      fromPartial<Env>({ HOUSEHOLD_MACHINERY: machinery.namespace }),
+      async () => {
+        const ask = defineAsk({
+          feature: "fixture.hosted",
+          producer: "model",
+          hosted: true,
+          promptVersion: "1",
+          input: z.string(),
+          output: z.string(),
+        });
+        const pass = definePass({
+          name: "fixture.hosted",
+          run: async (_db, cursor) => ({ cursor, done: true }),
+        });
+        const kernel = createKernel([
+          defineModule({ name: "hosted", asks: [ask], passes: [pass] }),
+        ]);
+        const q = repositoryQueries(ctx.db);
+        const until = new Date(Date.now() + 60 * 60_000);
+        await scheduleMachineryPass(ctx.db, pass, {
+          availableAt: until,
+          memberRequested: true,
+        });
+        await expect(kernel.withAsk(ctx.db, ask, "synthetic")).rejects.toThrow(
+          "must name its waiting Pass",
+        );
+        const options = { pass: { name: pass.name, key: "default" } };
+        await expect(
+          kernel.withAsk(
+            ctx.db,
+            {
+              ...ask,
+              produce: async () => ({ output: "unreachable" }),
+              admit: async () => {
+                throw new WorkDeferredError(
+                  "Synthetic funding",
+                  until,
+                  "ai_funding_window",
+                );
+              },
+            },
+            "synthetic",
+            options,
+          ),
+        ).rejects.toBeInstanceOf(WorkDeferredError);
+        await q.execute(sql`UPDATE "Ask" SET "availableAt" = now()`);
+        expect(await runQueuedAsks(ctx.db, kernel.registry, 10)).toBe(0);
+        const row = machinery.passes.get(`${pass.name}\u0000default`)!;
+        row.waitCause = kernelWaitCause.enum.funding;
+        row.state = "waiting";
+        await releaseFundingWaits(ctx.db, new Date(Date.now() + 60_000));
+        expect(await machinery.getScheduledPass(pass.name)).toMatchObject({
+          state: "due",
+          waitCause: null,
+        });
+        row.state = "waiting";
+        row.nextDueAt = until.toISOString();
+        expect(
+          await kernel.withAsk(
+            ctx.db,
+            { ...ask, produce: async () => ({ output: "Synthetic answer" }) },
+            "synthetic",
+            options,
+          ),
+        ).toBe("Synthetic answer");
+        expect(await machinery.getScheduledPass(pass.name)).toMatchObject({
+          state: "due",
+        });
+      },
     );
-    const options = { pass: { name: pass.name, key: "default" } };
-    await expect(
-      kernel.withAsk(
-        ctx.db,
-        {
-          ...ask,
-          produce: async () => ({ output: "unreachable" }),
-          admit: async () => {
-            throw new WorkDeferredError(
-              "Synthetic funding",
-              until,
-              "ai_funding_window",
-            );
-          },
-        },
-        "synthetic",
-        options,
-      ),
-    ).rejects.toBeInstanceOf(WorkDeferredError);
-    await q.execute(sql`UPDATE "Ask" SET "availableAt" = now()`);
-    const [wake] = (
-      await q.execute<{ later: boolean }>(
-        sql`SELECT ${await nextWakeSql(kernel.registry)} > now() + interval '50 minutes' AS later`,
-      )
-    ).rows;
-    expect(wake?.later).toBe(true);
-    expect(await runQueuedAsks(ctx.db, kernel.registry, 10)).toBe(0);
-    await q.execute(
-      sql`UPDATE "Pass" SET "waitCause" = ${kernelWaitCause.enum.funding} WHERE name = ${pass.name}`,
-    );
-    await releaseFundingWaits(ctx.db, new Date(Date.now() + 60_000));
-    expect(
-      (
-        await q.execute<{ due: boolean }>(
-          sql`SELECT "availableAt" <= now() AS due FROM "Pass" WHERE name = ${pass.name}`,
-        )
-      ).rows[0]?.due,
-    ).toBe(true);
-    expect(
-      await kernel.withAsk(
-        ctx.db,
-        { ...ask, produce: async () => ({ output: "Synthetic answer" }) },
-        "synthetic",
-        options,
-      ),
-    ).toBe("Synthetic answer");
-    const [owner] = (
-      await q.execute<{ due: boolean; version: number }>(
-        sql`SELECT "availableAt" <= now() AS due, "wakeVersion" AS version FROM "Pass" WHERE name = ${pass.name}`,
-      )
-    ).rows;
-    expect(owner).toEqual({ due: true, version: 2 });
   });
 
-  it("shares a household claim partition across inline Asks, queued Asks and Passes", async () => {
+  it("shares a household claim partition across inline Asks and queued Asks", async () => {
     const limit = { partition: "synthetic.agent-turn", slots: 2 };
     let calls = 0;
     const ask = defineAsk({
@@ -3985,13 +3409,8 @@ describe("evidence-facts kernel", () => {
       output: z.string(),
       claimLimit: limit,
     });
-    const pass = definePass({
-      name: "fixture.partition",
-      claimLimit: limit,
-      run: async (_db, cursor) => ({ cursor, done: true }),
-    });
     const kernel = createKernel([
-      defineModule({ name: "partition", asks: [ask], passes: [pass] }),
+      defineModule({ name: "partition", asks: [ask] }),
     ]);
     const q = repositoryQueries(ctx.db);
     const rows = await q.execute<{
@@ -4002,20 +3421,19 @@ describe("evidence-facts kernel", () => {
     await q.execute(
       sql`INSERT INTO "AskScope" ("askId", "scopeKind", "scopeKey") SELECT id, '$run', 'synthetic' FROM "Ask" WHERE feature = ${ask.feature}`,
     );
-    await kernel.startPass(ctx.db, pass);
     const first = await claimAsk(ctx.db, ids[0]!, limit);
-    const heldPass = await claimPass(ctx.db, [pass]);
+    const second = await claimAsk(ctx.db, ids[1]!, limit);
     expect(first).not.toBeNull();
-    expect(heldPass).not.toBeNull();
+    expect(second).not.toBeNull();
     await expect(kernel.withAsk(ctx.db, ask, "blocked")).rejects.toThrow(
       "partition is full",
     );
     expect(calls).toBe(0);
     const recover = vi.spyOn(backgroundTasks, "wakeAt").mockResolvedValue();
     await q.execute(
-      sql`UPDATE "Ask" SET "availableAt" = now() WHERE id = ${ids[1]!}::uuid`,
+      sql`UPDATE "Ask" SET "availableAt" = now() WHERE id = ${ids[2]!}::uuid`,
     );
-    expect(await claimAsk(ctx.db, ids[1]!, limit)).toBeNull();
+    expect(await claimAsk(ctx.db, ids[2]!, limit)).toBeNull();
     expect(recover).toHaveBeenCalledWith(
       expect.any(Date),
       expect.objectContaining({ source: "kernel.claim-recovery" }),
@@ -4027,7 +3445,7 @@ describe("evidence-facts kernel", () => {
     expect(await claimAsks(ctx.db, [ask], 8)).toEqual([]);
     const [parked] = (
       await q.execute<{ waitCause: string; attempts: number; future: boolean }>(
-        sql`SELECT "waitCause", attempts, "availableAt" > now() AS future FROM "Ask" WHERE id = ${ids[1]!}::uuid`,
+        sql`SELECT "waitCause", attempts, "availableAt" > now() AS future FROM "Ask" WHERE id = ${ids[2]!}::uuid`,
       )
     ).rows;
     expect(parked).toEqual({
@@ -4045,16 +3463,12 @@ describe("evidence-facts kernel", () => {
     );
     const batch = await claimAsks(ctx.db, [ask], 8);
     expect(batch).toHaveLength(1);
-    await cancelClaimable(q, {
-      table: "Pass",
-      name: pass.name,
-      key: "default",
-    });
+    await releaseClaim(q, { table: "Ask", id: ids[1]! }, second!.token);
     await q.execute(
       sql`UPDATE "Ask" SET "availableAt" = now() WHERE feature = ${ask.feature}`,
     );
     const concurrent = await Promise.all(
-      ids.slice(2).map((id) => claimAsk(ctx.db, id, limit)),
+      ids.slice(3).map((id) => claimAsk(ctx.db, id, limit)),
     );
     expect(concurrent.filter(Boolean)).toHaveLength(1);
     await q.execute(
@@ -4612,22 +4026,12 @@ describe("evidence-facts kernel", () => {
     const mail = makeAsk("synthetic-run-owned", true);
     const field = makeAsk("synthetic-answer");
     const hosted = defineAsk({ ...makeAsk("synthetic-hosted"), hosted: true });
-    const ranPass = vi.fn();
-    const pass = definePass({
-      name: "fixture.ready-pass",
-      async run(_db, cursor, claim) {
-        ranPass(claim.startAfterSlice);
-        return { cursor, done: true };
-      },
-    });
     const kernel = createKernel([
       defineModule({
         name: "synthetic-answer",
         asks: [mail, field, hosted],
-        passes: [pass],
       }),
     ]);
-    await kernel.startPass(ctx.db, pass);
     const q = repositoryQueries(ctx.db);
     const paused = await ensureRun(ctx.db, ctx.actor, {
       purpose: "background",
@@ -4716,7 +4120,6 @@ describe("evidence-facts kernel", () => {
     try {
       await withExplicitDrain(async () => {
         await kernel.run(ctx.db, RUN);
-        expect(ranPass).toHaveBeenCalledExactlyOnceWith(true);
         expect(restore).toHaveBeenCalledTimes(1);
         clock.mockRestore();
         expect(
@@ -5064,17 +4467,10 @@ describe("evidence-facts kernel", () => {
       maxAttempts: 1,
       produce,
     });
-    const ordinaryPage = vi.fn(async () => ({ cursor: null, done: true }));
-    const ordinary = definePass({
-      name: "fixture.automatic-retry-neighbor",
-      continuation: true,
-      run: ordinaryPage,
-    });
-    const { run, needsYou, startPass } = createKernel([
+    const { run, needsYou } = createKernel([
       defineModule({
         name: "automaticRetry",
         asks: [metered],
-        passes: [ordinary],
       }),
     ]);
     const vendor = await insertWithShortcode(ctx.db, "vendor", {
@@ -5096,7 +4492,6 @@ describe("evidence-facts kernel", () => {
       UPDATE "Ask" SET "maxAttempts" = 1 WHERE feature = ${metered.feature};
     `);
     const drain = () => withExplicitDrain(() => run(ctx.db, RUN));
-    await startPass(ctx.db, ordinary);
     const read = vi
       .spyOn(askRetryWork, "readAskRetryWork")
       .mockRejectedValueOnce(
@@ -5106,7 +4501,6 @@ describe("evidence-facts kernel", () => {
       );
     try {
       await drain();
-      expect(ordinaryPage).toHaveBeenCalledTimes(1);
       expect(produce).not.toHaveBeenCalled();
       expect(read).toHaveBeenCalledTimes(1);
     } finally {
@@ -7149,7 +6543,7 @@ describe("evidence-facts kernel", () => {
     expect(stored?.category).toBeNull();
   });
 
-  it("skips empty Ask and Pass claim scans across multi-batch scope drains and resets when a scope enqueues an Ask", async () => {
+  it("skips empty Ask claim scans across multi-batch scope drains and resets when a scope enqueues an Ask", async () => {
     const ask = defineAsk({
       feature: "fixture.empty-class-ask",
       producer: "model",
@@ -7157,10 +6551,6 @@ describe("evidence-facts kernel", () => {
       input: z.object({ key: z.string() }),
       output: z.object({ ok: z.boolean() }),
       produce: async () => ({ output: { ok: true } }),
-    });
-    const pass = definePass({
-      name: "fixture.empty-class-pass",
-      run: async (_db, cursor) => ({ cursor, done: true }),
     });
     let enqueueAskOnKey: string | null = null;
     const reconciler = defineReconciler<string>({
@@ -7183,11 +6573,10 @@ describe("evidence-facts kernel", () => {
         name: "emptyClassSkip",
         reconcilers: [reconciler],
         asks: [ask],
-        passes: [pass],
       }),
     ]);
 
-    // Dirty 40 scopes (> SCOPE_BATCH = 32 -> 2 scope batches, 0 asks, 0 passes).
+    // Dirty 40 scopes (> SCOPE_BATCH = 32 -> 2 scope batches, 0 asks).
     await markDirty(repositoryQueries(ctx.db), kernel.registry, {
       keys: [],
       discovers: Array.from({ length: 40 }, (_, i) => ({
@@ -7198,19 +6587,15 @@ describe("evidence-facts kernel", () => {
     });
 
     const askModule = await import("./ask");
-    const passModule = await import("./pass");
     const askSpy = vi.spyOn(askModule, "runQueuedAsks");
-    const passSpy = vi.spyOn(passModule, "runOnePass");
     try {
       const drained = await kernel.run(ctx.db, { budgetMs: 10_000 });
       expect(drained).toEqual({ ran: 40, exhausted: false });
-      // Round 0 discovers asksEmpty and passesEmpty; round 1 (second scope batch)
-      // and round 2 (final empty scope batch) skip both Ask and Pass claim scans.
+      // Round 0 discovers asksEmpty; round 1 (second scope batch)
+      // and round 2 (final empty scope batch) skip Ask claim scans.
       expect(askSpy).toHaveBeenCalledTimes(1);
-      expect(passSpy).toHaveBeenCalledTimes(1);
 
       askSpy.mockClear();
-      passSpy.mockClear();
 
       // Now dirty 40 scopes where the final batch enqueues an Ask: asksEmpty must reset.
       enqueueAskOnKey = "syn-ask-39";
@@ -7230,17 +6615,10 @@ describe("evidence-facts kernel", () => {
       expect(askSpy.mock.calls.length).toBeGreaterThanOrEqual(2);
     } finally {
       askSpy.mockRestore();
-      passSpy.mockRestore();
     }
   });
 
-  it("retires legacy needs-you.decide Pass rows cleanly and drains Cubby drift checks inline", async () => {
-    const q = repositoryQueries(ctx.db);
-    await q.execute(sql`
-      INSERT INTO "Pass" (name, key, cursor, "availableAt")
-      VALUES ('needs-you.decide', ${"default"}, 'null'::jsonb, now())
-    `);
-
+  it("drains Cubby drift checks inline", async () => {
     await kernelWith({ conserved: "amount" }).kernel.append(ctx.db, [
       charge("ORD-INLINE-DRIFT", 1500),
       receipt("ORD-INLINE-DRIFT", "Synthetic Grocer"),
@@ -7254,27 +6632,11 @@ describe("evidence-facts kernel", () => {
     await sweep(next, "ORD-INLINE-DRIFT");
     await settle(next);
 
-    // Money-conserving rewrite was approved directly by the runner without
-    // scheduling any new needs-you.decide Pass, and the legacy row was
-    // cancelled cleanly rather than marked as an unregistered failure.
+    // Money-conserving rewrite was approved directly by the runner.
     expect(
       (await purchases(ctx.db)).find(
         (row) => row.orderRef === "ORD-INLINE-DRIFT",
       )?.merchant,
     ).toBe("SYNTHETIC GROCER");
-    const passes = (
-      await q.execute<{
-        name: string;
-        cancelledAt: string | null;
-        lastError: string | null;
-      }>(sql`
-        SELECT name, "cancelledAt"::text AS "cancelledAt", "lastError"
-        FROM "Pass"
-        WHERE name = 'needs-you.decide'
-      `)
-    ).rows;
-    expect(passes).toHaveLength(1);
-    expect(passes[0]?.cancelledAt).not.toBeNull();
-    expect(passes[0]?.lastError).toBeNull();
   });
 });

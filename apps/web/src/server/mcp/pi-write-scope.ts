@@ -25,7 +25,6 @@ import { z } from "zod";
 import type { Database } from "~/server/db/database";
 import { getDb } from "~/server/db/helpers/core";
 import { PiEvidenceHold } from "~/server/db/pi-write-context";
-import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import {
   auditLog,
   decision,
@@ -68,7 +67,6 @@ import {
   resolveLiveShortcode,
 } from "~/server/generic/shortcode/repo/shortcode-resolver";
 import type { RunDelegation } from "~/server/http/authenticate";
-import { fenceClaim } from "~/server/kernel/claim";
 import { recordSubject } from "~/server/kernel/keys";
 
 const notAssigned = () =>
@@ -132,19 +130,12 @@ export async function assertPiWriteScope(
     .for("no key update");
   if (
     !owner ||
+    owner.commitSeq === null ||
     (owner.purpose !== "mail_import" && owner.purpose !== "photo_inventory") ||
     !delegation.generation ||
     owner.generation !== delegation.generation
   )
     throw notAssigned();
-  if (owner.commitSeq === null) {
-    if (!delegation.passToken) throw notAssigned();
-    await fenceClaim(
-      repositoryQueries(db),
-      { table: "Pass", name: "run.execute", key: id },
-      delegation.passToken,
-    );
-  }
   if (
     !owner.userId ||
     !(await findActivePurchaseAgentGrant(db, owner.userId, delegation.grantId))

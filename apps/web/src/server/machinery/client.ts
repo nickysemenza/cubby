@@ -5,6 +5,22 @@ import {
 } from "~/server/cf-env";
 import { retryDoCall } from "~/server/lib/do-retry";
 
+import type {
+  CheckpointPassInput,
+  MarkDirtyDrainedInput,
+  NotifyDirtyInput,
+  ScheduledPassEntry,
+  SchedulePassInput,
+  SchedulePassResult,
+  SettlePassInput,
+  SettlePassResult,
+  WakePassesResult,
+  WakePassTarget,
+  WakeWaitingByCauseInput,
+  WakeWaitingByCauseResult,
+} from "./household/rpc";
+import type { HostedRunPurpose } from "./run/rpc";
+
 const MACHINERY_LOCATION_HINT = "wnam" as const;
 const HOUSEHOLD_MACHINERY_NAME = "household";
 
@@ -32,8 +48,6 @@ export function getRunStub(runId: string) {
   });
 }
 
-import type { HostedRunPurpose } from "./run/rpc";
-
 export function isRunActorHostedPurpose(
   purpose: string,
 ): purpose is HostedRunPurpose {
@@ -53,23 +67,115 @@ export function hasRunActorBinding(): boolean {
 }
 
 /** Best-effort dirty signal to HouseholdMachineryDO after a Neon commit writes ScopeDirty. */
-export async function notifyHouseholdMachineryDirty(now = Date.now()) {
+export async function notifyHouseholdMachineryDirty(
+  input?: number | NotifyDirtyInput,
+) {
   const stub = getHouseholdMachineryStub();
   if (!stub) return;
   try {
-    await retryDoCall(() => stub.notifyDirty(now), { maxAttempts: 2 });
+    await retryDoCall(() => stub.notifyDirty(input), { maxAttempts: 2 });
   } catch {
     // SILENT: Dirty signal is best-effort; recovery falls back to the next pass/alarm cycle that already opens Neon.
   }
 }
 
 /** Clear the fallback dirty alarm once the kernel finishes draining due work. */
-export async function markHouseholdMachineryDirtyDrained(now = Date.now()) {
+export async function markHouseholdMachineryDirtyDrained(
+  input?: number | MarkDirtyDrainedInput,
+) {
   const stub = getHouseholdMachineryStub();
   if (!stub) return;
   try {
-    await retryDoCall(() => stub.markDirtyDrained(now), { maxAttempts: 2 });
+    await retryDoCall(() => stub.markDirtyDrained(input), { maxAttempts: 2 });
   } catch {
     // SILENT: Best-effort cleanup; an unacknowledged dirty flag only causes one bounded drain check.
+  }
+}
+
+export async function scheduleMachineryPassRpc(
+  input: SchedulePassInput,
+): Promise<SchedulePassResult | null> {
+  const stub = getHouseholdMachineryStub();
+  if (!stub) return null;
+  return retryDoCall(() => stub.schedulePass(input), { maxAttempts: 2 });
+}
+
+export async function settleMachineryPassRpc(
+  input: SettlePassInput,
+): Promise<SettlePassResult | null> {
+  const stub = getHouseholdMachineryStub();
+  if (!stub) return null;
+  return retryDoCall(() => stub.settlePass(input), { maxAttempts: 2 });
+}
+
+export async function checkpointMachineryPassRpc(
+  input: CheckpointPassInput,
+): Promise<{ ok: boolean } | null> {
+  const stub = getHouseholdMachineryStub();
+  if (!stub) return null;
+  return retryDoCall(() => stub.checkpointPass(input), { maxAttempts: 2 });
+}
+
+export async function renewMachineryPassClaimRpc(
+  name: string,
+  key: string,
+  token: string,
+  leaseMs?: number,
+): Promise<{ ok: boolean; deadlineMs: number | null } | null> {
+  const stub = getHouseholdMachineryStub();
+  if (!stub) return null;
+  return retryDoCall(() => stub.renewPassClaim(name, key, token, leaseMs), {
+    maxAttempts: 2,
+  });
+}
+
+export async function getScheduledMachineryPassRpc(
+  name: string,
+  key?: string,
+): Promise<ScheduledPassEntry | null> {
+  const stub = getHouseholdMachineryStub();
+  if (!stub) return null;
+  return retryDoCall(() => stub.getScheduledPass(name, key), {
+    maxAttempts: 2,
+  });
+}
+
+export async function cancelMachineryPassRpc(
+  name: string,
+  key: string,
+): Promise<void> {
+  const stub = getHouseholdMachineryStub();
+  if (!stub) return;
+  await retryDoCall(() => stub.cancelPass(name, key), { maxAttempts: 2 });
+}
+
+export async function wakeMachineryPasses(
+  targets: readonly WakePassTarget[],
+  options?: { member?: boolean; now?: number },
+): Promise<WakePassesResult> {
+  const stub = getHouseholdMachineryStub();
+  if (!stub || targets.length === 0) return { woken: 0 };
+  try {
+    return await retryDoCall(() => stub.wakePasses(targets, options), {
+      maxAttempts: 2,
+    });
+  } catch {
+    return { woken: 0 };
+  }
+}
+
+export async function wakeMachineryByCause(
+  input: WakeWaitingByCauseInput,
+): Promise<WakeWaitingByCauseResult> {
+  const stub = getHouseholdMachineryStub();
+  if (!stub || input.causes.length === 0) {
+    return { runsWoken: 0, passesWoken: 0 };
+  }
+  try {
+    return await retryDoCall(() => stub.wakeWaitingByCause(input), {
+      maxAttempts: 2,
+    });
+  } catch {
+    return { runsWoken: 0, passesWoken: 0 };
   }
 }

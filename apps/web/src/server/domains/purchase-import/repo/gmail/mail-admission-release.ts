@@ -12,15 +12,13 @@ import {
   lockMailDiscoveryRunAdmission,
   mailDiscoveryWaitersToRelease,
 } from "~/server/domains/purchase-import/repo/gmail/discovery-admission";
-import { RUN_EXECUTE_PASS } from "~/server/domains/run/repo/run-execution";
 import {
   definePass,
-  startPass,
+  scheduleMachineryPass,
   withPassPageTransaction,
 } from "~/server/kernel/api";
-import { wakeAfterCommit } from "~/server/kernel/wake";
 import { retryDoCall } from "~/server/lib/do-retry";
-import { getRunStub, hasRunActorBinding } from "~/server/machinery/client";
+import { getRunStub } from "~/server/machinery/client";
 
 /**
  * Bring forward the admission waiters a vacancy on this mailbox admits.
@@ -31,10 +29,7 @@ import { getRunStub, hasRunActorBinding } from "~/server/machinery/client";
  * waiter's check sees the vacancy or this scan sees its committed wait. The
  * transaction never takes the household gate: the gate must be a
  * transaction's first lock, and a gated transition announces through
- * `announceMailDiscoveryVacancy` instead. Waiter Pass rows come last.
- * A waiter whose page is still publishing its wait loses to this wake: its
- * wake version no longer matches, so its publication leaves the Pass due.
- * The status trigger never takes this lock first; it follows the Run lock.
+ * `announceMailDiscoveryVacancy` instead.
  */
 export async function releaseMailDiscoveryAdmission(
   tx: Database,
@@ -42,53 +37,31 @@ export async function releaseMailDiscoveryAdmission(
 ): Promise<void> {
   const waiters = await mailDiscoveryWaitersToRelease(tx, mailbox);
   if (!waiters.length) return;
-  // startPass's live-row wake, limited to live Passes: a finished or cancelled
-  // Pass is never restarted. The waiter's committed admission wait is the
-  // authority, so a funding marker left by a page claimed at its funding
-  // deadline does not hold the wake back, and the wake clears it: a funding
-  // marker found after this wake was written by a later funding pause, whose
-  // deadline the holder's publication keeps. The bumped version discards an
-  // in-flight holder's cursor and wait; Run progress is the discovery
-  // checkpoint, so the page only repeats from it.
-  const hostedWaiters = hasRunActorBinding()
-    ? await getDb(tx).execute<{
-        id: string;
-        trigger: string;
-        commitSeq: number;
-        attempt: number | null;
-        memberRequested: boolean;
-        actorUserId: string;
-        ledgerPartyId: string | null;
-        channel: string;
-        input: unknown;
-      }>(sql`
-        SELECT
-          id,
-          trigger,
-          "commitSeq",
-          (progress->>'attempt')::int AS attempt,
-          (progress->>'memberRequestedAt') IS NOT NULL AS "memberRequested",
-          "actorUserId",
-          "ledgerPartyId",
-          channel,
-          input
-        FROM "Run"
-        WHERE id = ANY(${textArrayParam(waiters)}::uuid[])
-          AND "commitSeq" IS NOT NULL`)
-    : { rows: [] };
+  const hostedWaiters = await getDb(tx).execute<{
+    id: string;
+    trigger: string;
+    commitSeq: number;
+    attempt: number | null;
+    memberRequested: boolean;
+    actorUserId: string;
+    ledgerPartyId: string | null;
+    channel: string;
+    input: unknown;
+  }>(sql`
+    SELECT
+      id,
+      trigger,
+      "commitSeq",
+      (progress->>'attempt')::int AS attempt,
+      (progress->>'memberRequestedAt') IS NOT NULL AS "memberRequested",
+      "actorUserId",
+      "ledgerPartyId",
+      channel,
+      input
+    FROM "Run"
+    WHERE id = ANY(${textArrayParam(waiters)}::uuid[])
+      AND "commitSeq" IS NOT NULL`);
   const hostedRows = hostedWaiters.rows;
-  const hostedSet = new Set(hostedRows.map((row) => row.id));
-  const passWaiters = waiters.filter((id) => !hostedSet.has(id));
-  if (passWaiters.length) {
-    const woken = await getDb(tx).execute<{ key: string }>(sql`
-      UPDATE "Pass" SET "availableAt" = least("availableAt", now()),
-        "waitCause" = NULL, "wakeVersion" = "wakeVersion" + 1, "updatedAt" = now()
-      WHERE name = ${RUN_EXECUTE_PASS} AND key = ANY(${textArrayParam(passWaiters)})
-        AND "doneAt" IS NULL AND "cancelledAt" IS NULL
-        AND ("availableAt" > now() OR "claimToken" IS NOT NULL)
-      RETURNING key`);
-    if (woken.rows.length) await wakeAfterCommit(tx);
-  }
   if (hostedRows.length) {
     await repositoryAfterCommit(tx, async () => {
       await Promise.all(
@@ -141,7 +114,7 @@ export async function releaseMailDiscoveryAdmission(
               );
             }
           } catch {
-            // SILENT: mail.admission-release Pass and backstop alarm cover delivery.
+            // SILENT: mail.admission-release pass and backstop alarm cover delivery.
           }
         }),
       );
@@ -152,6 +125,7 @@ export async function releaseMailDiscoveryAdmission(
 /** A durable announcement only exists after an occupancy-changing write. */
 export const mailAdmissionReleasePass = definePass({
   continuation: true,
+  ephemeral: true,
   name: "mail.admission-release",
   activeStart: "restart",
   async run(db, cursor, claim) {
@@ -173,7 +147,7 @@ export async function queueMailAdmissionRelease(
   db: Database,
   runId: RunId,
 ): Promise<void> {
-  await startPass(db, mailAdmissionReleasePass, {
+  await scheduleMachineryPass(db, mailAdmissionReleasePass, {
     key: runId,
     cursor: { runId },
     // The source Run can be funded, stopped or retired while its vacancy

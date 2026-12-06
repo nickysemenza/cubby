@@ -2,8 +2,8 @@ import type { UserId } from "@cubby/schemas/identifiers";
 import { createLogger } from "@cubby/worker-tracing";
 
 import { getCalendarFeedNamespace, getExecutionCtx } from "~/server/cf-env";
+import { scheduleMachineryPassRpc } from "~/server/machinery/client";
 import { withTrace } from "~/server/observability/tracing";
-import { enqueueBackgroundTask } from "~/server/workflows/background-tasks/publish";
 
 import { calDavProtocolResponse } from "./caldav-protocol";
 import type { CalendarFeedState, CalendarCredentialState } from "./contracts";
@@ -108,27 +108,24 @@ export async function handleCalDavRequest(request: Request): Promise<Response> {
 }
 
 /**
- * Db-less sender: this runs from a `waitUntil` with no request `Database` in
- * scope, and the task carries everything its handler needs. Without a queue
- * binding (plain Node) there is no calendar Durable Object either, so there is
- * nothing to fall back to.
+ * Db-less fallback: schedules `calendar.invalidate` directly on
+ * HouseholdMachineryDO (zero Neon). Without a calendar Durable Object binding
+ * (plain Node) there is nothing to fall back to.
  */
 async function enqueueMarkDirtyFallback(
   origin: string,
   reason: string,
 ): Promise<void> {
   try {
-    await enqueueBackgroundTask(
-      {
-        kind: "calendar-feed.mark-dirty",
-        requestedAt: new Date().toISOString(),
-        origin,
-        reason,
-      },
-      { source: "calendar-feed.mark-dirty-fallback" },
-    );
+    await scheduleMachineryPassRpc({
+      name: "calendar.invalidate",
+      key: origin,
+      cursor: { origin, reason },
+      routine: false,
+      ephemeral: true,
+    });
   } catch (error) {
-    // SILENT: the last resort — the dirty mark and the queue both
+    // SILENT: the last resort — the dirty mark and the DO fallback both
     // failed inside a committed `waitUntil`, so there is no caller left to
     // report to. The feed stays stale until the next write re-marks it.
     log.error("failed to enqueue mark-dirty fallback", { reason, error });

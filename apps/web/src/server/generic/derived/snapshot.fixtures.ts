@@ -1,37 +1,105 @@
-import { quietHoursEnd } from "~/lib/household-date";
+import { fromPartial } from "@total-typescript/shoehorn";
+
+import { admissionClockOffset, quietHoursEnd } from "~/lib/household-date";
+import { getHouseholdMachineryNamespace, withCfEnv } from "~/server/cf-env";
 import type { Database } from "~/server/db/database";
 import type { DerivedComputes } from "~/server/generic/derived/repo/compute";
 import {
   rebuildActive,
   requestDerivedRebuild,
 } from "~/server/generic/derived/repo/rebuild";
+import {
+  DERIVED_SNAPSHOT_KEY,
+  DERIVED_SNAPSHOT_PASS,
+} from "~/server/generic/derived/repo/snapshot-state";
 import { rebuildSnapshotPage } from "~/server/generic/derived/service/rebuild";
-import { createKernel, defineModule, definePass } from "~/server/kernel/api";
-import { runOnePass } from "~/server/kernel/pass";
+import {
+  createKernel,
+  defineModule,
+  definePass,
+  runDispatchedPass,
+} from "~/server/kernel/api";
+import { HouseholdMachineryFake } from "~/server/testing/household-machinery";
 import { derivedSnapshotPass } from "~/server/workflows/derived-snapshot-pass";
 
-/** Existing database journeys drive the real claim and atomic Pass publication. */
+const fallbackMachinery = new WeakMap<Database, HouseholdMachineryFake>();
+
+function resolveMachinery(db: Database): {
+  fake: HouseholdMachineryFake;
+  bound: boolean;
+} {
+  const existing = getHouseholdMachineryNamespace()?.getByName("household");
+  if (existing instanceof HouseholdMachineryFake) {
+    return { fake: existing, bound: true };
+  }
+  let fake = fallbackMachinery.get(db);
+  if (!fake) {
+    fake = new HouseholdMachineryFake();
+    fallbackMachinery.set(db, fake);
+  }
+  return { fake, bound: false };
+}
+
+function claimSnapshotPass(fake: HouseholdMachineryFake, now = Date.now()) {
+  const row = fake.passes.get(
+    `${DERIVED_SNAPSHOT_PASS}\u0000${DERIVED_SNAPSHOT_KEY}`,
+  );
+  if (!row || (row.state !== "due" && row.state !== "waiting")) return null;
+  if (row.claimToken !== null || row.nextDueAt === null) return null;
+  if (Date.parse(row.nextDueAt) > now) return null;
+  const offset = admissionClockOffset();
+  if (
+    quietHoursEnd(new Date(now + offset)) !== null &&
+    row.routine &&
+    row.admittedAt === null
+  ) {
+    return null;
+  }
+  const token = crypto.randomUUID();
+  row.state = "running";
+  row.claimToken = token;
+  row.claimDeadline = new Date(now + 90_000).toISOString();
+  row.lastStartedAt = new Date(now).toISOString();
+  row.admittedAt = row.admittedAt ?? new Date(now).toISOString();
+  row.waitCause = null;
+  if (row.restartFloorMs !== null && row.censusStartedAt === null) {
+    row.censusStartedAt = new Date(now).toISOString();
+  }
+  row.updatedAt = new Date(now).toISOString();
+  return { name: row.name, key: row.key, token };
+}
+
+/** Existing database journeys drive the real claim and atomic Pass publication via HouseholdMachineryFake. */
 export async function runSnapshotPage(
   db: Database,
   computes: DerivedComputes,
   options: { force?: boolean } = {},
 ): Promise<boolean> {
-  if (options.force) await requestDerivedRebuild(db);
-  const pass = definePass({
-    name: derivedSnapshotPass.name,
-    activeStart: derivedSnapshotPass.activeStart,
-    run: (database, cursor, claim) =>
-      rebuildSnapshotPage(database, computes, cursor, claim),
-  });
-  const kernel = createKernel([
-    defineModule({ name: "snapshot-fixture", passes: [pass] }),
-  ]);
-  const ran = await runOnePass(db, kernel.registry);
-  const active = await rebuildActive(db);
-  if (!ran && active) {
-    // A restarted cycle drops its promotion. An explicit fixture drain can resume it overnight.
-    if (quietHoursEnd()) await requestDerivedRebuild(db);
-    await new Promise((resolve) => setTimeout(resolve, 50));
-  }
-  return active;
+  const { fake, bound } = resolveMachinery(db);
+  const run = async () => {
+    if (options.force) await requestDerivedRebuild(db);
+    const pass = definePass({
+      name: derivedSnapshotPass.name,
+      activeStart: derivedSnapshotPass.activeStart,
+      run: (database, cursor, claim) =>
+        rebuildSnapshotPage(database, computes, cursor, claim),
+    });
+    const kernel = createKernel([
+      defineModule({ name: "snapshot-fixture", passes: [pass] }),
+    ]);
+    const target = claimSnapshotPass(fake);
+    const ran = target
+      ? await runDispatchedPass(db, kernel.registry, target)
+      : false;
+    const active = await rebuildActive(db);
+    if (!ran && active) {
+      // A restarted cycle drops its promotion. An explicit fixture drain can resume it overnight.
+      if (quietHoursEnd()) await requestDerivedRebuild(db);
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+    return active;
+  };
+  return bound
+    ? run()
+    : withCfEnv(fromPartial<Env>({ HOUSEHOLD_MACHINERY: fake.namespace }), run);
 }

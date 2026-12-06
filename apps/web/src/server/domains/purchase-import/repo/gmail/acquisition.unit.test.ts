@@ -393,7 +393,7 @@ describe("durable Gmail page acquisition", () => {
 
   it("paces broad mail pages dynamically by pending ScopeDirty backlog", async () => {
     const { computeBroadMailDelayMs } =
-      await import("~/server/workflows/runs/run-pass");
+      await import("~/server/workflows/runs/lifecycle");
     expect(computeBroadMailDelayMs(0)).toBe(1_000);
     expect(computeBroadMailDelayMs(31)).toBe(1_000);
     expect(computeBroadMailDelayMs(32)).toBe(5_000);

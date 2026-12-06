@@ -1,7 +1,6 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 
 import { type RunId } from "@cubby/schemas/identifiers";
-import { kernelWaitCause } from "@cubby/schemas/kernel/machinery";
 import type { ActiveRunSummary } from "@cubby/schemas/provider-gate";
 import {
   isMemberStartedRun,
@@ -37,19 +36,12 @@ import { notDeleted } from "~/server/db/helpers/predicates";
 import { repositoryAfterCommit } from "~/server/db/repository-access.boundary";
 import { run, runStep } from "~/server/db/schema";
 import { sqlEnumConstant } from "~/server/db/sql-enum";
-import { RUN_EXECUTE_PASS } from "~/server/domains/run/repo/run-execution";
 import { recordChange } from "~/server/generic/changes/repo/change";
-import {
-  PASS_MEMBER_KEY,
-  passEligibleAt,
-  passUnpromotedSql,
-} from "~/server/kernel/pass-timing";
-import { wakeAfterCommit } from "~/server/kernel/wake";
+import { PASS_MEMBER_KEY } from "~/server/kernel/pass-timing";
 import { retryDoCall } from "~/server/lib/do-retry";
 import {
   getHouseholdMachineryStub,
   getRunStub,
-  hasRunActorBinding,
 } from "~/server/machinery/client";
 import {
   assertWorkflowEffect,
@@ -450,15 +442,7 @@ const SCHEDULED = sqlEnumConstant(runTrigger, "scheduled");
 const RUNNING = sqlEnumConstant(runStatus, "running");
 const PAUSED_AUTH = sqlEnumConstant(runStatus, "paused_auth");
 
-// A scheduled Sweep that still owes work: unfinished, either hosted on RunDO
-// (`commitSeq IS NOT NULL`) or with a Pass that has attempts left. An exhausted
-// or cancelled one holds no other Sweep back.
-const liveScheduledSweep = (
-  r: string,
-  p: string,
-) => sql`${sql.identifier(r)}.purpose = ${SWEEP}
-  AND ${sql.identifier(r)}.trigger = ${SCHEDULED} AND ${sql.identifier(r)}.status IN (${RUNNING}, ${PAUSED_AUTH})
-  AND ${notDeleted(r)} AND ${sql.identifier(r)}."retiredAt" IS NULL AND ${livePass(p)}`;
+// A scheduled Sweep that still owes work: unfinished and hosted on RunDO (`commitSeq IS NOT NULL`).
 const hostedScheduledSweep = (
   r: string,
 ) => sql`${sql.identifier(r)}.purpose = ${SWEEP}
@@ -466,55 +450,38 @@ const hostedScheduledSweep = (
   AND (${sql.identifier(r)}.status = ${RUNNING} OR (${sql.identifier(r)}.status = ${PAUSED_AUTH} AND ${sql.identifier(r)}."failureCode" = ${"execution_limit"}))
   AND ${notDeleted(r)} AND ${sql.identifier(r)}."retiredAt" IS NULL
   AND ${sql.identifier(r)}."commitSeq" IS NOT NULL`;
-const livePass = (p: string) => sql`${sql.identifier(p)}."doneAt" IS NULL
-  AND ${sql.identifier(p)}."cancelledAt" IS NULL AND ${sql.identifier(p)}.attempts < ${sql.identifier(p)}."maxAttempts"`;
-const runPass = (r: string, p: string) =>
-  sql`"Pass" ${sql.identifier(p)} ON ${sql.identifier(p)}.name = ${RUN_EXECUTE_PASS} AND ${sql.identifier(p)}.key = ${sql.identifier(r)}.id::text`;
 
 const sweepAttemptSchema = z.object({ attempt: z.number().int().positive() });
 
 /**
  * Scheduled Sweeps run one at a time, oldest first: true while an older
- * scheduled Sweep is due or another scheduled Sweep holds its page
- * claim right now (an older Sweep resumed after a newer one started). A
- * member's Sweep never waits; one a member promoted skips its place in line
- * but still never runs a page beside another.
+ * scheduled Sweep is owed work and not paused on a future funding window.
+ * A member's Sweep never waits; one a member promoted skips its place in line.
  */
 export async function scheduledSweepAhead(db: Database, runId: RunId) {
-  const ownUnpromoted = sql`CASE WHEN own."commitSeq" IS NOT NULL THEN (own.progress->>${PASS_MEMBER_KEY}) IS NULL ELSE ${passUnpromotedSql(sql`op`)} END`;
   const result = await getDb(db).execute<{ ahead: boolean }>(sql`
     SELECT EXISTS (
       SELECT 1 FROM "Run" own
-      LEFT JOIN ${runPass("own", "op")}
       JOIN "Run" other ON other.id <> own.id AND ${notDeleted("other")} AND other."retiredAt" IS NULL
-      LEFT JOIN ${runPass("other", "p")}
       WHERE own.id = ${runId}::uuid AND own.trigger = ${SCHEDULED} AND ${notDeleted("own")} AND own."retiredAt" IS NULL
-        AND (own."commitSeq" IS NOT NULL OR op.key IS NOT NULL)
-        AND (
-          (${hostedScheduledSweep("other")}
-            AND (other."createdAt", other.id) < (own."createdAt", own.id)
-            AND ${ownUnpromoted}
-            AND (p.key IS NULL OR NOT ${livePass("p")} OR ${passEligibleAt(sql`p`)} <= now())
-            AND ((other.progress->>'fundingWaitUntil') IS NULL OR (other.progress->>'fundingWaitUntil')::timestamptz <= now()))
-          OR (other."commitSeq" IS NULL AND p.key IS NOT NULL AND ${liveScheduledSweep("other", "p")}
-            AND (((other."createdAt", other.id) < (own."createdAt", own.id)
-                AND ${ownUnpromoted} AND (p."claimDeadline" IS NULL OR p."claimDeadline" <= now()) AND ${passEligibleAt(sql`p`)} <= now())
-              OR (p."claimDeadline" > now() AND (op."claimDeadline" IS NULL OR (p."claimDeadline", other.id) < (op."claimDeadline", own.id)))))
-        )
+        AND own."commitSeq" IS NOT NULL
+        AND ${hostedScheduledSweep("other")}
+        AND (other."createdAt", other.id) < (own."createdAt", own.id)
+        AND (own.progress->>${PASS_MEMBER_KEY}) IS NULL
+        AND ((other.progress->>'fundingWaitUntil') IS NULL OR (other.progress->>'fundingWaitUntil')::timestamptz <= now())
     ) AS ahead`);
   return result.rows[0]?.ahead ?? false;
 }
 
 /**
  * Brings the next scheduled Sweep in line forward once `finished` ends, so it
- * need not wait for its recheck. Recognizes both RunDO-hosted and legacy
- * Pass-hosted scheduled Sweeps.
+ * need not wait for its recheck.
  */
 export async function wakeNextScheduledSweep(db: Database, finished: RunId) {
   const candidates = (
     await getDb(db).execute<{
       id: RunId;
-      commitSeq: number | null;
+      commitSeq: number;
       actorUserId: string;
       ledgerPartyId: string | null;
       input: unknown;
@@ -522,118 +489,94 @@ export async function wakeNextScheduledSweep(db: Database, finished: RunId) {
     }>(sql`
       SELECT r.id, r."commitSeq", r."actorUserId", r."ledgerPartyId", r.input, r.progress
       FROM "Run" r
-      LEFT JOIN ${runPass("r", "p")}
       WHERE r.id <> ${finished}::uuid
-        AND (
-          (${hostedScheduledSweep("r")}
-            AND (p.key IS NULL OR NOT ${livePass("p")} OR p."waitCause" = ${kernelWaitCause.enum.sweep_turn})
-            AND ((r.progress->>'fundingWaitUntil') IS NULL OR (r.progress->>'fundingWaitUntil')::timestamptz <= now()))
-          OR (r."commitSeq" IS NULL AND p.key IS NOT NULL AND ${liveScheduledSweep("r", "p")}
-            AND (p."waitCause" = ${kernelWaitCause.enum.sweep_turn} OR (p."waitCause" IS NULL AND p."claimToken" IS NOT NULL))
-            AND p."lastError" IS NULL AND p."transientFailures" = 0)
-        )
+        AND ${hostedScheduledSweep("r")}
+        AND ((r.progress->>'fundingWaitUntil') IS NULL OR (r.progress->>'fundingWaitUntil')::timestamptz <= now())
       ORDER BY r."createdAt", r.id LIMIT 25`)
   ).rows;
   if (!candidates.length) return;
 
-  const first = candidates[0]!;
-  if (first.commitSeq !== null) {
-    if (!hasRunActorBinding()) return;
-    const hostedCandidates = candidates
-      .filter((row) => row.commitSeq !== null)
-      .map((row) => {
-        const generation =
-          sweepAttemptSchema.safeParse(row.progress).data?.attempt ?? 1;
-        const memberRequested =
-          typeof row.progress === "object" &&
-          row.progress !== null &&
-          PASS_MEMBER_KEY in row.progress &&
-          row.progress[PASS_MEMBER_KEY] !== null &&
-          row.progress[PASS_MEMBER_KEY] !== undefined;
-        const parsedInput = sweepRunInput.safeParse(row.input).data;
-        const actorInput: Record<string, unknown> = {
-          kind: "sweep",
-          actorUserId: row.actorUserId,
-          ledgerPartyId: row.ledgerPartyId,
-          families: parsedInput?.families.map((entry) => entry.family) ?? [],
-        };
-        return {
-          id: row.id,
-          generation,
-          memberRequested,
-          commitSeqBase: row.commitSeq ?? 0,
-          actorInput,
-        };
-      });
-    await repositoryAfterCommit(db, async () => {
-      const machinery = getHouseholdMachineryStub();
-      let parkedIds: Set<string> | null = null;
-      if (machinery) {
-        const active: ActiveRunSummary[] | null = await retryDoCall(
-          async (): Promise<ActiveRunSummary[]> =>
-            machinery.listRuns({ includeFinished: false, limit: 200 }),
-          { maxAttempts: 2 },
-        ).catch(() => null);
-        if (active) {
-          parkedIds = new Set(
-            active
-              .filter(
-                (entry) =>
-                  entry.waitingCause === "rate_limited" ||
-                  entry.waitingCause === "rate_limit" ||
-                  entry.waitingCause === "funding",
-              )
-              .map((entry) => entry.runId),
-          );
-        }
-      }
-      const target = hostedCandidates.find(
-        (candidate) => !parkedIds?.has(candidate.id),
-      );
-      if (!target) return;
-      const stub = getRunStub(target.id);
-      if (!stub) return;
-      await retryDoCall(
-        async () => {
-          const state = await stub.wake("sweep_turn");
-          if (state.status === "empty") {
-            await stub.start({
-              runId: target.id,
-              purpose: "sweep",
-              generation: target.generation,
-              trigger: "scheduled",
-              memberRequested: target.memberRequested,
-              commitSeqBase: target.commitSeqBase,
-              neonRowConfirmed: true,
-              input: target.actorInput,
-            });
-          }
-        },
+  const hostedCandidates = candidates.map((row) => {
+    const generation =
+      sweepAttemptSchema.safeParse(row.progress).data?.attempt ?? 1;
+    const memberRequested =
+      typeof row.progress === "object" &&
+      row.progress !== null &&
+      PASS_MEMBER_KEY in row.progress &&
+      row.progress[PASS_MEMBER_KEY] !== null &&
+      row.progress[PASS_MEMBER_KEY] !== undefined;
+    const parsedInput = sweepRunInput.safeParse(row.input).data;
+    const actorInput: Record<string, unknown> = {
+      kind: "sweep",
+      actorUserId: row.actorUserId,
+      ledgerPartyId: row.ledgerPartyId,
+      families: parsedInput?.families.map((entry) => entry.family) ?? [],
+    };
+    return {
+      id: row.id,
+      generation,
+      memberRequested,
+      commitSeqBase: row.commitSeq,
+      actorInput,
+    };
+  });
+  await repositoryAfterCommit(db, async () => {
+    const machinery = getHouseholdMachineryStub();
+    let parkedIds: Set<string> | null = null;
+    if (machinery) {
+      const active: ActiveRunSummary[] | null = await retryDoCall(
+        async (): Promise<ActiveRunSummary[]> =>
+          machinery.listRuns({ includeFinished: false, limit: 200 }),
         { maxAttempts: 2 },
-      ).catch(() => {
-        // SILENT: RunDO backstop alarm covers delivery if DO wake fails transiently.
-      });
+      ).catch(() => null);
+      if (active) {
+        parkedIds = new Set(
+          active
+            .filter(
+              (entry) =>
+                entry.waitingCause === "rate_limited" ||
+                entry.waitingCause === "rate_limit" ||
+                entry.waitingCause === "funding",
+            )
+            .map((entry) => entry.runId),
+        );
+      }
+    }
+    const target = hostedCandidates.find(
+      (candidate) => !parkedIds?.has(candidate.id),
+    );
+    if (!target) return;
+    const stub = getRunStub(target.id);
+    if (!stub) return;
+    await retryDoCall(
+      async () => {
+        const state = await stub.wake("sweep_turn");
+        if (state.status === "empty") {
+          await stub.start({
+            runId: target.id,
+            purpose: "sweep",
+            generation: target.generation,
+            trigger: "scheduled",
+            memberRequested: target.memberRequested,
+            commitSeqBase: target.commitSeqBase,
+            neonRowConfirmed: true,
+            input: target.actorInput,
+          });
+        }
+      },
+      { maxAttempts: 2 },
+    ).catch(() => {
+      // SILENT: RunDO backstop alarm covers delivery if DO wake fails transiently.
     });
-    return;
-  }
-
-  const woken = await getDb(db).execute<{ automatic: boolean }>(sql`
-    UPDATE "Pass" SET "availableAt" = least("availableAt", now()),
-      "waitCause" = NULL, "wakeVersion" = "wakeVersion" + 1, "updatedAt" = now()
-    WHERE name = ${RUN_EXECUTE_PASS} AND ("waitCause" IS NULL OR "waitCause" = ${kernelWaitCause.enum.sweep_turn}) AND "lastError" IS NULL AND "transientFailures" = 0 AND ${livePass("Pass")}
-      AND ("availableAt" > now() OR "claimToken" IS NOT NULL)
-      AND key = ${first.id}::text
-    RETURNING "admittedAt" IS NULL AS automatic`);
-  if (woken.rows[0])
-    await wakeAfterCommit(db, { routine: woken.rows[0].automatic });
+  });
 }
 
 /**
  * Offers `parentRunId`'s newest scheduled Sweep no page has started to
  * `merge`, which returns its widened input or null to decline. A Sweep
  * spends under its parent's funding grant and actor, so it only gathers its
- * own parent's Products. The Run (and its Pass for legacy Pass-hosted Sweeps)
- * is locked until the write commits, so no page reads the input it replaces.
+ * own parent's Products. The Run row is locked until the write commits, so no
+ * page reads the input it replaces.
  */
 export async function widenQueuedScheduledSweep(
   db: Database,
@@ -645,36 +588,21 @@ export async function widenQueuedScheduledSweep(
       await getDb(tx).execute<{
         id: RunId;
         input: unknown;
-        commitSeq: number | null;
       }>(sql`
-        SELECT r.id, r.input, r."commitSeq" FROM "Run" r
-        LEFT JOIN ${runPass("r", "p")}
+        SELECT r.id, r.input FROM "Run" r
         WHERE r.purpose = ${SWEEP}
           AND r.trigger = ${SCHEDULED}
           AND r.status = ${RUNNING}
           AND ${notDeleted("r")}
           AND r."retiredAt" IS NULL
           AND r."parentRunId" IS NOT DISTINCT FROM ${parentRunId}::uuid
-          AND (
-            r."commitSeq" IS NOT NULL
-            OR (p.key IS NOT NULL AND ${livePass("p")} AND p."claimToken" IS NULL)
-          )
+          AND r."commitSeq" IS NOT NULL
           AND NOT EXISTS (SELECT 1 FROM "RunStep" s WHERE s."runId" = r.id
             AND (s.state <> ${runStepState.enum.queued} OR s.pages > 0))
         ORDER BY r."createdAt" DESC, r.id DESC LIMIT 1
         FOR UPDATE OF r SKIP LOCKED`)
     ).rows;
     if (!queued) return null;
-    if (queued.commitSeq === null) {
-      const [lockedPass] = (
-        await getDb(tx).execute<{ ok: boolean }>(sql`
-          SELECT ("claimToken" IS NULL AND ${livePass("Pass")}) AS ok
-          FROM "Pass"
-          WHERE name = ${RUN_EXECUTE_PASS} AND key = ${queued.id}::text
-          FOR UPDATE SKIP LOCKED`)
-      ).rows;
-      if (!lockedPass?.ok) return null;
-    }
     const stored = sweepRunInput.safeParse(queued.input);
     if (!stored.success) return null;
     const input = merge(stored.data);

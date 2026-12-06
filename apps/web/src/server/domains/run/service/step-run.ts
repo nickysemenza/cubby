@@ -21,7 +21,10 @@ type JsonValue = RunStepInput["boundary"];
 import type { Database } from "~/server/db";
 import { measurePage, type PageWork } from "~/server/kernel/page-work";
 import type { WorkflowRunParams } from "~/server/workflows/runs/contract";
-import { currentRunExecution } from "~/server/workflows/runs/execution";
+import {
+  currentRunExecution,
+  isWorkflowInterrupted,
+} from "~/server/workflows/runs/execution";
 import {
   claimWorkflowRun,
   launchWorkflowRun,
@@ -130,7 +133,7 @@ export type StepCounter = (context: StepContext) => Promise<{
 }>;
 
 /** A page also records where its time went (`RunStep.meta.page`). */
-export type StepPageContext = StepContext & { work: PageWork };
+type StepPageContext = StepContext & { work: PageWork };
 
 export type StepDriver = {
   count?: StepCounter;
@@ -298,7 +301,12 @@ export async function advanceStepRun(
         ? prefetchedOwner
         : null;
   } else {
-    owner = await claimWorkflowRun(db, params);
+    try {
+      owner = await claimWorkflowRun(db, params);
+    } catch (error) {
+      if (isWorkflowInterrupted(error)) return { kind: "lost" };
+      throw error;
+    }
   }
   if (!owner || !isStepRunPurpose(owner.purpose)) return { kind: "lost" };
   const steps = plan ?? (await planForRun(owner));
@@ -465,14 +473,20 @@ async function recordStepPage(
   if (meta.work)
     meta.work.current.activity =
       page.kind === "progress" && page.waitSeconds ? "capacity" : "publishing";
-  const written = await recordRunStepPage(db, owner.id, step.key, {
-    ...(page.delta && { delta: page.delta }),
-    ...(page.errors && { errors: page.errors }),
-    ...(page.cursor !== undefined && { cursor: page.cursor }),
-    meta,
-    ...(ending && { state: counts.failed > 0 ? "failed" : "done" }),
-    requireRunning: true,
-  });
+  let written: boolean;
+  try {
+    written = await recordRunStepPage(db, owner.id, step.key, {
+      ...(page.delta && { delta: page.delta }),
+      ...(page.errors && { errors: page.errors }),
+      ...(page.cursor !== undefined && { cursor: page.cursor }),
+      meta,
+      ...(ending && { state: counts.failed > 0 ? "failed" : "done" }),
+      requireRunning: true,
+    });
+  } catch (error) {
+    if (isWorkflowInterrupted(error)) return lostAfterPage(db, owner);
+    throw error;
+  }
   if (!written) return lostAfterPage(db, owner);
   if (page.kind === "paused") {
     await pauseStep(db, owner, step, page.reason, page.until, input.attempt);
@@ -566,11 +580,6 @@ async function finishStepRun(
   );
   const failed = live.filter((step) => step.state === "failed");
   const worked = live.some((step) => step.done + step.failed > 0);
-  const finished = await finishStepRunRow(db, owner.id, attempt, {
-    failedLabels: failed.map((step) => step.label),
-    routine: owner.trigger === "scheduled" && !worked,
-  });
-  if (!finished) return;
   await recordRunProgress(
     db,
     owner.id,
@@ -580,6 +589,10 @@ async function finishStepRun(
       : `Finished · ${live.length} steps`,
     { attempt, sequence: Number.MAX_SAFE_INTEGER },
   );
+  await finishStepRunRow(db, owner.id, attempt, {
+    failedLabels: failed.map((step) => step.label),
+    routine: owner.trigger === "scheduled" && !worked,
+  });
 }
 
 /**

@@ -1,0 +1,404 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "8824c8f8-8af5-4149-939c-e3da4442fbbb",
+  "prevIds": [
+    "dd16e6a4-d253-48a7-b7f7-e9339d01ddab"
+  ],
+  "footprints": [
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "StatementHistorySelection"
+      ],
+      "writes": [
+        "s|tbl|public.StatementHistorySelection",
+        "n|tbl|public.StatementHistorySelection",
+        "e|tbl|public.StatementHistorySelection",
+        "n|rel|public.StatementHistorySelection",
+        "n|type|public.StatementHistorySelection",
+        "n|rel|public.StatementHistorySelection_pkey"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "drop_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "Pass"
+      ],
+      "writes": [
+        "s|tbl|public.Pass",
+        "n|tbl|public.Pass",
+        "e|tbl|public.Pass",
+        "n|rel|public.Pass",
+        "n|type|public.Pass"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "StatementHistorySelection",
+        "StatementHistorySelection_open_idx"
+      ],
+      "writes": [
+        "s|idx|public.StatementHistorySelection_open_idx",
+        "n|idx|public.StatementHistorySelection_open_idx",
+        "e|idx|public.StatementHistorySelection_open_idx",
+        "n|rel|public.StatementHistorySelection_open_idx"
+      ],
+      "reads": [
+        "n|tbl|public.StatementHistorySelection",
+        "n|sch|public",
+        "n|col|public.StatementHistorySelection.createdAt",
+        "n|col|public.StatementHistorySelection.selection"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "StatementHistorySelection",
+        "StatementHistorySelection_unpublished_failures_idx"
+      ],
+      "writes": [
+        "s|idx|public.StatementHistorySelection_unpublished_failures_idx",
+        "n|idx|public.StatementHistorySelection_unpublished_failures_idx",
+        "e|idx|public.StatementHistorySelection_unpublished_failures_idx",
+        "n|rel|public.StatementHistorySelection_unpublished_failures_idx"
+      ],
+      "reads": [
+        "n|tbl|public.StatementHistorySelection",
+        "n|sch|public",
+        "n|col|public.StatementHistorySelection.selection"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "StatementHistorySelection",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "StatementHistorySelection",
+        "name": "selection",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "StatementHistorySelection",
+        "name": "memberUserId",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "StatementHistorySelection",
+        "name": "runId",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "StatementHistorySelection",
+        "name": "cursor",
+        "type": "jsonb",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "StatementHistorySelection",
+        "name": "doneAt",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "StatementHistorySelection",
+        "name": "failureWorkPublished",
+        "type": "boolean",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "false",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "StatementHistorySelection",
+        "name": "createdAt",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "StatementHistorySelection",
+        "name": "updatedAt",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "StatementHistorySelection",
+        "name": "StatementHistorySelection_open_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "createdAt",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "selection",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": "\"doneAt\" IS NULL",
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "StatementHistorySelection",
+        "name": "StatementHistorySelection_unpublished_failures_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "selection",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": "NOT \"failureWorkPublished\"",
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "StatementHistorySelection",
+        "name": "StatementHistorySelection_pkey",
+        "columns": [
+          "selection"
+        ],
+        "nameExplicit": false,
+        "entityType": "pks"
+      }
+    },
+    {
+      "op": "drop",
+      "key": "tables\u0000[\"public\",\"Pass\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"Pass\",\"name\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"Pass\",\"key\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"Pass\",\"cursor\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"Pass\",\"durationHistory\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"Pass\",\"admittedAt\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"Pass\",\"claimToken\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"Pass\",\"claimDeadline\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"Pass\",\"attempts\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"Pass\",\"availableAt\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"Pass\",\"waitCause\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"Pass\",\"lastError\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"Pass\",\"transientFailures\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"Pass\",\"wakeVersion\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"Pass\",\"claimPartition\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"Pass\",\"maxAttempts\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"Pass\",\"runId\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"Pass\",\"doneAt\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"Pass\",\"cancelledAt\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"Pass\",\"createdAt\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"Pass\",\"updatedAt\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"Pass_doneAt_idx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"Pass_name_updatedAt_hist_idx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"Pass_claim_idx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "pks\u0000[\"public\",\"Pass\",\"Pass_pkey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "checks\u0000[\"public\",\"Pass\",\"Pass_waitCause_check\"]"
+    },
+    {
+      "op": "drop",
+      "key": "checks\u0000[\"public\",\"Pass\",\"Pass_retired_name_check\"]"
+    }
+  ]
+}

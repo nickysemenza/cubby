@@ -1,5 +1,4 @@
 import type { RunId } from "@cubby/schemas/identifiers";
-import { kernelWaitCause } from "@cubby/schemas/kernel/machinery";
 import {
   runPurpose,
   isMemberStartedRun,
@@ -22,14 +21,18 @@ import { alias } from "drizzle-orm/pg-core";
 
 import type { AiBudgetExhaustedError } from "~/server/ai/budget";
 import type { Database } from "~/server/db";
-import { unwrapDb, withTransactionDatabase } from "~/server/db/helpers/core";
+import {
+  runAfterCommit,
+  unwrapDb,
+  withTransactionDatabase,
+} from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { run } from "~/server/db/schema";
-import {
-  fundingWaitUntilSql,
-  RUN_EXECUTE_PASS,
-} from "~/server/domains/run/repo/run-execution";
-import { wakeAtDeadline } from "~/server/kernel/wake";
+import { fundingWaitUntilSql } from "~/server/domains/run/repo/run-execution";
+import { PASS_MEMBER_KEY } from "~/server/kernel/pass-timing";
+import { retryDoCall } from "~/server/lib/do-retry";
+import { getRunStub } from "~/server/machinery/client";
+import type { RunActorState } from "~/server/machinery/run/rpc";
 
 /** Paid work belongs to a live running Run. */
 export async function assertRunExecutable(db: Database, runId: RunId) {
@@ -195,30 +198,91 @@ export async function countFundingPausedDiscovery(db: Database, now: Date) {
 }
 
 export async function releaseFundingPausedDiscovery(db: Database, now: Date) {
-  const released = unwrapDb(db)
+  const released = await unwrapDb(db)
     .update(run)
     .set({
       progress: sql`coalesce(${run.progress}, '{}'::jsonb) || jsonb_build_object('fundingReleasedAt', ${now.toISOString()}::text)`,
       updatedAt: now,
     })
     .where(fundingPausedDiscovery(db, now))
-    .returning({ id: run.id });
-  // The release marker and wake commit together. A page already holding the
-  // claim cannot replace this wake with its older funding deadline.
-  const result = await unwrapDb(db).execute<{ n: number }>(sql`
-    WITH released AS (${released.getSQL()}), woken AS (
-      UPDATE "Pass" p SET "availableAt" = now(), "waitCause" = NULL,
-        "wakeVersion" = p."wakeVersion" + 1, "updatedAt" = now()
-      FROM released r WHERE p.name = ${RUN_EXECUTE_PASS} AND p.key = r.id::text
-        AND p."doneAt" IS NULL AND p."cancelledAt" IS NULL
-        AND (p."waitCause" = ${kernelWaitCause.enum.funding} OR p."claimToken" IS NOT NULL)
-    ) SELECT count(*)::int AS n FROM released`);
-  return result.rows[0]?.n ?? 0;
+    .returning({
+      id: run.id,
+      purpose: run.purpose,
+      trigger: run.trigger,
+      cause: run.cause,
+      commitSeq: run.commitSeq,
+      actorUserId: run.actorUserId,
+      ledgerPartyId: run.ledgerPartyId,
+      input: run.input,
+      progress: run.progress,
+    });
+  if (released.length > 0) {
+    await runAfterCommit(db, async () => {
+      let lifecyclePromise:
+        | Promise<typeof import("~/server/workflows/runs/lifecycle")>
+        | undefined;
+      await Promise.allSettled(
+        released.map(async (row) => {
+          const stub = getRunStub(row.id);
+          if (!stub) return;
+          const state = await retryDoCall(
+            async (): Promise<RunActorState> => stub.wake("funding_ready"),
+            {
+              maxAttempts: 2,
+            },
+          );
+          if (state.status === "empty") {
+            lifecyclePromise ??= import("~/server/workflows/runs/lifecycle");
+            const {
+              buildRunActorInput,
+              startOrResumeRunActor,
+              toRunActorTrigger,
+            } = await lifecyclePromise;
+            const progressObj =
+              typeof row.progress === "object" && row.progress !== null
+                ? row.progress
+                : null;
+            const attemptRaw =
+              progressObj && "attempt" in progressObj
+                ? progressObj.attempt
+                : undefined;
+            const generation =
+              typeof attemptRaw === "number" &&
+              Number.isInteger(attemptRaw) &&
+              attemptRaw > 0
+                ? attemptRaw
+                : 1;
+            const memberProgress =
+              progressObj !== null &&
+              PASS_MEMBER_KEY in progressObj &&
+              progressObj[PASS_MEMBER_KEY] != null;
+            const memberRequested =
+              row.cause === "member_request" ||
+              row.trigger === "manual" ||
+              row.trigger === "foreground" ||
+              memberProgress;
+            await startOrResumeRunActor({
+              runId: row.id,
+              purpose: "mail_discovery",
+              generation,
+              trigger: toRunActorTrigger(row.trigger),
+              memberRequested,
+              commitSeqBase: row.commitSeq ?? 0,
+              actorInput: buildRunActorInput(row),
+              reason: "funding_ready",
+            });
+          }
+        }),
+      );
+    });
+  }
+  return released.length;
 }
 
 /**
- * A budget or funding stop pauses its Run and schedules the resume just past
- * the window boundary, so the Run waits instead of failing.
+ * A budget or funding stop pauses its Run and stamps its frozen deadline on
+ * `Run.progress` (excluding strict `mail_reclassify`) so the Run waits instead
+ * of failing.
  */
 export async function pauseForFunding(
   db: Database,
@@ -235,14 +299,16 @@ export async function pauseForFunding(
     );
     // A fenced caller that lost the race owes no resume.
     if (generation !== undefined && !paused) return;
-    // The Pass owns the frozen deadline, including a refusal before its driver catches up.
-    const waiting = await unwrapDb(tx).execute<{
-      waiting: number;
-    }>(sql`UPDATE "Pass" SET "waitCause" = ${kernelWaitCause.enum.funding},
-      "availableAt" = ${error.until.toISOString()}::timestamp, "updatedAt" = now()
-      WHERE "runId" = ${runId}::uuid AND "doneAt" IS NULL AND "cancelledAt" IS NULL
-      RETURNING 1 AS waiting`);
-    if (waiting.rows.length)
-      await wakeAtDeadline(tx, error.until, "run.funding-pause");
+    await unwrapDb(tx).execute(sql`
+      UPDATE "Run" r
+      SET progress = coalesce(r.progress, '{}'::jsonb) || jsonb_build_object('fundingWaitUntil', ${error.until.toISOString()}::text),
+          "updatedAt" = now()
+      WHERE r.id = ${runId}::uuid
+        AND r."commitSeq" IS NOT NULL
+        AND r.purpose <> ${runPurpose.enum.mail_reclassify}
+        AND r.status = ${runStatus.enum.paused_auth}
+        AND r."failureCode" = ${"execution_limit"}
+        AND ${notDeleted("r")}
+        AND r."retiredAt" IS NULL`);
   });
 }

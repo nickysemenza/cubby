@@ -1,9 +1,10 @@
-import { kernelWaitCause } from "@cubby/schemas/kernel/machinery";
+import { fromPartial } from "@total-typescript/shoehorn";
 import { sql } from "drizzle-orm";
 import { withTestDb } from "tooling/test-setup";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { receivedGatewayResponse } from "~/server/ai/gateway-egress-client";
+import { setCfEnv } from "~/server/cf-env";
 import {
   repositoryQueries,
   repositoryTransactionDatabase,
@@ -21,6 +22,7 @@ import { TurnBoundaryReached } from "./coordinator-turn-boundary";
 
 describe("agent model turn", () => {
   const ctx = withTestDb();
+  afterEach(() => setCfEnv(undefined));
   const turnState = async (generation: string) =>
     (
       await repositoryQueries(ctx.db).execute<{
@@ -53,16 +55,24 @@ describe("agent model turn", () => {
     ).rows[0]!.deadline;
 
   it("stores no Answer for a failed response, re-queues a refusal or rejection and leaves it no waiters", async () => {
+    const wake = vi.fn(async () => ({ status: "running" }));
+    const runStub = fromPartial({ wake });
+    setCfEnv(
+      fromPartial<Env>({
+        RUN: {
+          idFromName: (name: string) =>
+            name as unknown as ReturnType<Env["RUN"]["idFromName"]>,
+          get: () => runStub,
+          getByName: () => runStub,
+        },
+      }),
+    );
     const runId = await ensureRun(ctx.db, ctx.actor, {
       purpose: "maintenance",
       trigger: "manual",
     });
     const turn = async (generation: string, send: () => Promise<Response>) => {
-      await repositoryQueries(ctx.db).execute(sql`
-        INSERT INTO "Pass" (name,key,"runId","availableAt","waitCause","updatedAt")
-        VALUES ('run.execute',${runId},${runId}::uuid,'infinity',${kernelWaitCause.enum.in_flight},now()-interval '1 minute')
-        ON CONFLICT (name,key) DO UPDATE SET "availableAt"='infinity',"waitCause"=${kernelWaitCause.enum.in_flight},"updatedAt"=now()-interval '1 minute'
-      `);
+      wake.mockClear();
       const response = await runAgentTurn(
         ctx.db,
         { runId, generation, request: { turn: 1 } },
@@ -77,13 +87,6 @@ describe("agent model turn", () => {
       }>(sql`SELECT DISTINCT a.state, a.attempts, (SELECT count(*)::int FROM "Answer" r WHERE r."inputHash" = a."inputHash") AS answers,
           (SELECT count(*)::int FROM "AskScope" s WHERE s."askId" = a.id AND s."cancelledAt" IS NULL) AS waiters
         FROM "Ask" a WHERE a.input->${"input"}->>${"generation"} = ${generation}`);
-      expect(
-        (
-          await repositoryQueries(ctx.db).execute<{ due: boolean }>(sql`
-        SELECT "availableAt" <= now() AS due FROM "Pass" WHERE name='run.execute' AND key=${runId}
-      `)
-        ).rows,
-      ).toEqual([{ due: true }]);
       return { status: response.status, ask: ask.rows };
     };
     // The provider answered after the request left: the outcome is unknown.

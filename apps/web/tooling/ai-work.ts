@@ -2,9 +2,7 @@ import {
   advanceStepRun,
   type StepPlan,
 } from "~/server/domains/run/service/step-run";
-import { readRunPass } from "~/server/domains/run/repo/run-execution";
-import { withRunPassFixture } from "~/server/workflows/runs/pass.fixtures";
-import { repositoryQueries } from "~/server/db/repository-access.boundary";
+import { withTestRunExecution } from "~/server/testing/background-queue";
 import type { RunId } from "@cubby/schemas/identifiers";
 import { eq, sql } from "drizzle-orm";
 
@@ -46,7 +44,7 @@ export async function reclassifyForTest(
   return { ...submitted, results };
 }
 
-/** Use persisted Pass claims and Run checkpoints, substituting only provider seams and short waits. */
+/** Drive hosted Run pages in-process under a fenced RunDO execution lease. */
 export async function driveAiWork(
   db: Database,
   id: RunId,
@@ -55,29 +53,45 @@ export async function driveAiWork(
   afterPage?: () => Promise<void>,
 ) {
   for (let cycle = 0; cycle < 205; cycle++) {
-    const execution = await readRunPass(db, id);
-    if (!execution) throw new Error("Synthetic Run execution is missing");
-    if (["done", "stuck", "cancelled"].includes(execution.state)) return;
-    const done = await withRunPassFixture(db, id, async () => {
-      const [owner] = await getDb(db).select().from(run).where(eq(run.id, id));
-      const params = { runId: id, attempt: execution.generation ?? 1 };
-      if (owner?.purpose === "sweep") {
-        await getDb(db)
-          .update(runStep)
-          .set({ meta: sql`${runStep.meta} - 'capacityUntil'` })
-          .where(eq(runStep.runId, id));
-        const result = await advanceStepRun(db, params, plan);
-        return result.kind === "finished" || result.kind === "lost";
-      }
-      return !(await advanceReclassificationRun(db, params, ports));
-    });
-    await afterPage?.();
-    if (done) {
-      await repositoryQueries(db).execute(
-        sql`UPDATE "Pass" SET "doneAt" = now() WHERE name = 'run.execute' AND key = ${id}`,
-      );
+    const [owner] = await getDb(db).select().from(run).where(eq(run.id, id));
+    if (!owner) throw new Error("Synthetic Run is missing");
+    if (
+      owner.status === "completed" ||
+      owner.status === "failed" ||
+      owner.status === "needs_review" ||
+      owner.status === "dispatch_failed"
+    ) {
       return;
     }
+    const rawAttempt =
+      typeof owner.progress === "object" &&
+      owner.progress !== null &&
+      "attempt" in owner.progress
+        ? owner.progress.attempt
+        : undefined;
+    const attempt =
+      typeof rawAttempt === "number" && Number.isFinite(rawAttempt)
+        ? rawAttempt
+        : 1;
+    const done = await withTestRunExecution(
+      db,
+      id,
+      async () => {
+        const params = { runId: id, attempt };
+        if (owner.purpose === "sweep") {
+          await getDb(db)
+            .update(runStep)
+            .set({ meta: sql`${runStep.meta} - 'capacityUntil'` })
+            .where(eq(runStep.runId, id));
+          const result = await advanceStepRun(db, params, plan);
+          return result.kind === "finished" || result.kind === "lost";
+        }
+        return !(await advanceReclassificationRun(db, params, ports));
+      },
+      { generation: attempt },
+    );
+    await afterPage?.();
+    if (done) return;
   }
   throw new Error("Synthetic AI work did not settle within its bounded pages");
 }

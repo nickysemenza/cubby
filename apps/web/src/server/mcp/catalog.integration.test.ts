@@ -229,15 +229,17 @@ describe("MCP catalog", () => {
     const kernel = entityKernelContextSchema.parse(
       createTestRequestContext(ctx.db, { auth: { userId: ctx.actor.userId } }),
     );
-    const snapshot = async () =>
-      await getDb(ctx.db).execute(
+    const snapshot = async () => ({
+      db: await getDb(ctx.db).execute(
         sql`
-      SELECT (SELECT count(*) FROM "Run") AS runs, (SELECT count(*) FROM "Pass") AS passes,
+      SELECT (SELECT count(*) FROM "Run") AS runs,
         (SELECT count(*) FROM "Suggestion") AS suggestions,
         (SELECT coalesce(sum("costMinor"),0) FROM "Expense" WHERE "deletedAt" IS NULL) AS money
     `,
         "objects",
-      );
+      ),
+      passes: await backgroundQueue.machinery.listScheduledPasses(),
+    });
     const before = await snapshot();
     for (const dryRun of [true, false]) {
       const response = await callMcpTool(
@@ -460,6 +462,7 @@ describe("MCP catalog", () => {
       .update(runTable)
       .set({
         dispatchEventId: generation,
+        commitSeq: 0,
         status: "running",
         ledgerPartyId: party.id,
       })
@@ -499,16 +502,6 @@ describe("MCP catalog", () => {
     };
     const principal = { ...context, actorContext };
     const passToken = crypto.randomUUID();
-    const { startPass } = await import("~/server/kernel/api");
-    const { runExecutePass } = await import("~/server/workflows/runs/run-pass");
-    await startPass(ctx.db, runExecutePass, {
-      key: runId,
-      runId,
-      cursor: { coordinator: true, runId, events: [] },
-    });
-    await getDb(ctx.db).execute(
-      sql`UPDATE "Pass" SET "claimToken"=${passToken}::uuid, "claimDeadline"=clock_timestamp()+interval '10 minutes' WHERE name='run.execute' AND key=${runId}`,
-    );
     const extra = {
       purchaseAgent: { runId, grantId: grant!.id, generation, passToken },
     };

@@ -319,15 +319,10 @@ test("imports saved order mail from its Email page and follows the live Run to t
     .toEqual([{ partition: null }]);
   expect(
     await db
-      .select({ partition: schema.kernelPass.claimPartition })
-      .from(schema.kernelPass)
-      .where(
-        and(
-          eq(schema.kernelPass.runId, activeRun.id),
-          eq(schema.kernelPass.name, "run.execute"),
-        ),
-      ),
-  ).toEqual([{ partition: "household.coordinator-pages" }]);
+      .select({ status: schema.run.status, commitSeq: schema.run.commitSeq })
+      .from(schema.run)
+      .where(eq(schema.run.id, activeRun.id)),
+  ).toEqual([{ status: "running", commitSeq: expect.any(Number) }]);
   expect((await vendorPurchases(seed.vendor.id)).purchases).toEqual([]);
   await agent.release("original-read");
   await expect

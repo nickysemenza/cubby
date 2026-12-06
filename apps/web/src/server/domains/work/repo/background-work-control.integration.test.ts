@@ -1,16 +1,17 @@
 import { actorInRun, buildActorContext } from "@cubby/schemas/context";
 import { testUserId } from "@cubby/schemas/testing";
+import { fromPartial } from "@total-typescript/shoehorn";
 import { and, eq, sql } from "drizzle-orm";
 import { withTestDb } from "tooling/test-setup";
-import { expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 
 import { insertFieldsFixture } from "~/server/ai/fields/fields.fixtures";
+import { setCfEnv } from "~/server/cf-env";
 import { getDb } from "~/server/db/helpers/core";
-import { kernelPass, scopeDirty } from "~/server/db/kernel-schema";
+import { scopeDirty } from "~/server/db/kernel-schema";
 import { run, user } from "~/server/db/schema";
 import { ensureRun } from "~/server/domains/run/repo/ensure-run";
-import { RUN_EXECUTE_PASS } from "~/server/domains/run/repo/run-execution";
-import { PASS_MEMBER_KEY } from "~/server/kernel/pass-timing";
+import { HouseholdMachineryFake } from "~/server/testing/household-machinery";
 import {
   createProductIdentityFixture,
   makeProductInput,
@@ -20,8 +21,23 @@ import { runBackgroundWorkNow } from "./background-work-control";
 import { readBackgroundWork } from "./background-work-read";
 
 const ctx = withTestDb();
+afterEach(() => setCfEnv(undefined));
 
 it("promotes one member-owned Run only while its routine page is ready", async () => {
+  const machinery = new HouseholdMachineryFake();
+  const promoteRun = vi.fn(async () => ({ status: "running" }));
+  const runStub = fromPartial({ promote: promoteRun });
+  setCfEnv(
+    fromPartial<Env>({
+      HOUSEHOLD_MACHINERY: machinery.namespace,
+      RUN: {
+        idFromName: (name: string) =>
+          name as unknown as ReturnType<Env["RUN"]["idFromName"]>,
+        get: () => runStub,
+        getByName: () => runStub,
+      },
+    }),
+  );
   await insertFieldsFixture(ctx.db, "ledgerParty", {
     kind: "member",
     name: "Synthetic controller",
@@ -33,17 +49,29 @@ it("promotes one member-owned Run only while its routine page is ready", async (
     execution: false,
   });
   const db = getDb(ctx.db);
-  await db.insert(kernelPass).values({
-    name: RUN_EXECUTE_PASS,
-    key: runId,
+  const [owner] = await db
+    .select({ shortcode: run.shortcode })
+    .from(run)
+    .where(eq(run.id, runId));
+  const nowIso = new Date().toISOString();
+  await machinery.upsertRun({
     runId,
-    cursor: { purpose: "maintenance" },
+    shortcode: owner!.shortcode,
+    purpose: "maintenance",
+    status: "waiting",
+    waitingCause: "quiet_hours",
+    waitingGateKey: null,
+    waitingDetail: null,
+    retryAt: new Date(Date.now() + 3_600_000).toISOString(),
+    yieldedToDaylight: true,
+    updatedAt: nowIso,
+    finishedAt: null,
   });
   const item = (await readBackgroundWork(ctx.db, ctx.actor, {})).items.find(
-    (row) => row.kind === "pass" && row.run,
+    (row) => row.kind === "run" && row.run,
   );
   expect(item?.canRunNow).toBe(true);
-  if (!item) throw new Error("Missing synthetic Pass");
+  if (!item) throw new Error("Missing synthetic Run work item");
   const other = buildActorContext(testUserId("synthetic-run-controller"));
   await db.insert(user).values({
     id: other.userId,
@@ -74,29 +102,49 @@ it("promotes one member-owned Run only while its routine page is ready", async (
     .update(run)
     .set({ status: "running", failureCode: null })
     .where(eq(run.id, runId));
-  const target = eq(kernelPass.key, runId);
-  await db.update(kernelPass).set({ waitCause: "in_flight" }).where(target);
-  expect(await promote()).toEqual({ started: false });
-  await db
-    .update(kernelPass)
-    .set({
-      waitCause: null,
-      claimToken: crypto.randomUUID(),
-      claimDeadline: new Date(Date.now() + 60_000),
-    })
-    .where(target);
-  expect(await promote()).toEqual({ started: false });
-  await db
-    .update(kernelPass)
-    .set({ claimToken: null, claimDeadline: null })
-    .where(target);
-  expect(await promote()).toEqual({ started: true });
-  expect(await promote()).toEqual({ started: false });
-  const [stored] = await db.select().from(kernelPass).where(target);
-  expect(stored?.cursor).toEqual({
+  await machinery.upsertRun({
+    runId,
+    shortcode: owner!.shortcode,
     purpose: "maintenance",
-    [PASS_MEMBER_KEY]: expect.any(String),
+    status: "waiting",
+    waitingCause: "in_flight",
+    waitingGateKey: null,
+    waitingDetail: null,
+    retryAt: null,
+    yieldedToDaylight: false,
+    updatedAt: nowIso,
+    finishedAt: null,
   });
+  expect(await promote()).toEqual({ started: false });
+  await machinery.upsertRun({
+    runId,
+    shortcode: owner!.shortcode,
+    purpose: "maintenance",
+    status: "running",
+    waitingCause: null,
+    waitingGateKey: null,
+    waitingDetail: null,
+    retryAt: null,
+    yieldedToDaylight: false,
+    updatedAt: nowIso,
+    finishedAt: null,
+  });
+  expect(await promote()).toEqual({ started: false });
+  await machinery.upsertRun({
+    runId,
+    shortcode: owner!.shortcode,
+    purpose: "maintenance",
+    status: "waiting",
+    waitingCause: "quiet_hours",
+    waitingGateKey: null,
+    waitingDetail: null,
+    retryAt: new Date(Date.now() + 3_600_000).toISOString(),
+    yieldedToDaylight: true,
+    updatedAt: nowIso,
+    finishedAt: null,
+  });
+  expect(await promote()).toEqual({ started: true });
+  expect(promoteRun).toHaveBeenCalledTimes(1);
 });
 
 it("promotes the chosen record scope and preserves its sibling and attempt history", async () => {

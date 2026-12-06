@@ -46,6 +46,7 @@ import {
 } from "~/server/generic/search/service/search.service";
 import { readAskAnswer } from "~/server/kernel/api";
 import { gatewayEgressEnv } from "~/server/testing/ai-gateway-egress";
+import { HouseholdMachineryFake } from "~/server/testing/household-machinery";
 import {
   createProductFixture as createProduct,
   makeExpenseInput,
@@ -185,14 +186,10 @@ describe("semantic search background tasks", () => {
       makeProductInput({ name: "Refresh test kettle" }),
       ctx.actor,
     );
-    const published: unknown[] = [];
+    const machinery = new HouseholdMachineryFake();
     setCfEnv(
       fromPartial<Env>({
-        BACKGROUND_QUEUE: {
-          sendBatch: async (messages: Iterable<{ body: unknown }>) => {
-            published.push(...[...messages].map((m) => m.body));
-          },
-        },
+        HOUSEHOLD_MACHINERY: machinery.namespace,
       }),
     );
     const result = await requestEmbeddingRefreshWorkflow(ctx.db, {
@@ -200,13 +197,9 @@ describe("semantic search background tasks", () => {
       entityId: product.id,
     });
     expect(result).toEqual({ accepted: true });
-    expect(published).toContainEqual(
-      expect.objectContaining({ version: 3, queueType: "background" }),
-    );
-    const pass = await getDb(ctx.db).execute<{ n: number }>(
-      sql`SELECT count(*)::int AS n FROM "Pass" WHERE name=${EMBEDDING_SYNC_PASS} AND "doneAt" IS NULL`,
-    );
-    expect(pass.rows[0]?.n).toBe(1);
+    const pass = await machinery.getScheduledPass(EMBEDDING_SYNC_PASS);
+    expect(pass).not.toBeNull();
+    expect(pass?.state).not.toBe("idle");
   });
 
   it("reuses settled entity vectors and query embedding Answers without extra provider calls", async () => {

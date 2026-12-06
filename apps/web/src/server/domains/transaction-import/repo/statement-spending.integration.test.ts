@@ -5,13 +5,14 @@ import {
   statementMerchantSupportInput,
 } from "@cubby/schemas/statement-answers";
 import { statementDecisionInput } from "@cubby/schemas/statement-decision";
+import { fromPartial } from "@total-typescript/shoehorn";
 import { eq, inArray, sql } from "drizzle-orm";
 import { createEntity } from "tooling/factories/create";
 import { createRepoIdentity } from "tooling/factories/repo";
 import { buildKernelContext } from "tooling/scenarios/context";
 import { expectStatementBudget } from "tooling/statement-budget";
 import { withTestDb } from "tooling/test-setup";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { shiftPlainDate } from "~/lib/household-date";
 import { modelInput } from "~/server/ai/model-asks";
@@ -20,6 +21,7 @@ import {
   STATEMENT_TRANSACTION_KIND_FEATURE,
   STATEMENT_COUNTERPARTY_FEATURE,
 } from "~/server/ai/policy/features";
+import { setCfEnv } from "~/server/cf-env";
 import {
   withDatabaseOperationMetrics,
   withDatabaseOperationPhase,
@@ -29,7 +31,7 @@ import { getDb } from "~/server/db/helpers/core";
 import { withKernelApply } from "~/server/db/kernel-apply-context";
 import {
   evidenceBinding,
-  kernelPass,
+  statementHistorySelection,
   manualEntry,
   drift,
   ask,
@@ -93,9 +95,10 @@ import { expireAsks, runQueuedAsks } from "~/server/kernel/ask";
 import { readAskRetryWork } from "~/server/kernel/ask-gap";
 import { askEnvelope, inputHashOf } from "~/server/kernel/envelope";
 import { productionKernel } from "~/server/kernel/kernel";
-import { runOnePass } from "~/server/kernel/pass";
+import { runDispatchedPass } from "~/server/kernel/pass";
 import { createReads, KeyLedger } from "~/server/kernel/reads";
 import { updateThroughKernel } from "~/server/testing/entity-kernel";
+import { HouseholdMachineryFake } from "~/server/testing/household-machinery";
 
 import { recordSourceTransactionRecords } from "./source-transaction-record";
 import {
@@ -912,18 +915,39 @@ describe("statement spending review and re-import", () => {
         [CLASSIFY_HISTORY, kernel.registry.passes.get(CLASSIFY_HISTORY)!],
       ]),
     };
+    const machinery = new HouseholdMachineryFake();
+    setCfEnv(fromPartial<Env>({ HOUSEHOLD_MACHINERY: machinery.namespace }));
+    const makeDueNow = () => {
+      const row = machinery.passes.get(`${CLASSIFY_HISTORY}\u0000default`);
+      if (row) {
+        row.nextDueAt = new Date(0).toISOString();
+        row.state = "due";
+        row.waitCause = null;
+        row.claimToken = null;
+        row.claimDeadline = null;
+      }
+    };
     return {
       setup,
       rows,
+      machinery,
+      makeDueNow,
       accept: (date = "2026-05-04") =>
         acceptStatementHistory(ctx.db, ctx.actor, {
           accountId: setup.account.output.id,
           from: date,
           to: date,
         }),
-      page: () => runOnePass(ctx.db, registry),
+      page: async () => {
+        const target = machinery
+          .claimDuePasses()
+          .find((item) => item.name === CLASSIFY_HISTORY);
+        if (!target) return false;
+        return runDispatchedPass(ctx.db, registry, target);
+      },
     };
   }
+  afterEach(() => setCfEnv(undefined));
   const answerHistory = (
     counterparty: "business" | "person" | null = "business",
   ) =>
@@ -988,14 +1012,9 @@ describe("statement spending review and re-import", () => {
       .select()
       .from(ask)
       .where(eq(ask.feature, statementAsks.historyAsk.feature));
-    const pass = async () =>
-      (
-        await q
-          .select()
-          .from(kernelPass)
-          .where(eq(kernelPass.name, CLASSIFY_HISTORY))
-      )[0]!;
-    const active = (await pass()).cursor;
+    const selection = async () =>
+      (await q.select().from(statementHistorySelection))[0]!;
+    const active = (await selection()).cursor;
     const first = [...history.rows].sort((a, b) =>
       a.id.localeCompare(b.id),
     )[0]!;
@@ -1004,12 +1023,10 @@ describe("statement spending review and re-import", () => {
       sql`UPDATE "Ask" SET "claimDeadline"=now() - interval '1 hour' WHERE id=${sent!.id}::uuid`,
     );
     await expireAsks(ctx.db, registry);
-    await q.execute(
-      sql`UPDATE "Pass" SET "claimDeadline"=now() - interval '1 hour' WHERE name=${CLASSIFY_HISTORY}`,
-    );
+    history.makeDueNow();
     expect(await history.page()).toBe(true);
     expect(await history.page()).toBe(false);
-    expect((await pass()).cursor).toMatchObject({ active: first.id });
+    expect((await selection()).cursor).toMatchObject({ active: first.id });
     expect(
       (
         await q.execute<{
@@ -1032,10 +1049,10 @@ describe("statement spending review and re-import", () => {
       [first.id]: `The ${sent!.feature} call for ${sent!.inputHash} went out and its outcome is unknown; it is not sent again automatically.`,
       [unrelated]: "Synthetic unrelated failure",
     };
-    await q.execute(sql`UPDATE "Pass" SET "doneAt"=now(), cursor=cursor || jsonb_build_object('active', null,
-      'drained', ${first.id}::text, 'failed', ${JSON.stringify(failed)}::jsonb) WHERE name=${CLASSIFY_HISTORY}`);
+    await q.execute(sql`UPDATE "StatementHistorySelection" SET "doneAt"=now(), cursor=cursor || jsonb_build_object('active', null,
+      'drained', ${first.id}::text, 'failed', ${JSON.stringify(failed)}::jsonb)`);
     await resumeInterruptedHistory(ctx.db);
-    expect((await pass()).cursor).toMatchObject({
+    expect((await selection()).cursor).toMatchObject({
       active: first.id,
       failed: { [unrelated]: failed[unrelated] },
     });
@@ -1069,7 +1086,7 @@ describe("statement spending review and re-import", () => {
     while (await history.page()) {
       /* reach the genuine duplicate decision */
     }
-    expect((await pass()).cursor).toMatchObject({
+    expect((await selection()).cursor).toMatchObject({
       active: null,
       evidenceWait: true,
       failed: { [unrelated]: failed[unrelated] },
@@ -1098,14 +1115,13 @@ describe("statement spending review and re-import", () => {
     while (await history.page()) {
       /* settle the wake racing the initial return */
     }
-    const [pass] = await getDb(ctx.db)
+    const [selection] = await getDb(ctx.db)
       .select()
-      .from(kernelPass)
-      .where(eq(kernelPass.name, CLASSIFY_HISTORY));
-    expect(pass?.cursor).toMatchObject({
+      .from(statementHistorySelection);
+    expect(selection?.cursor).toMatchObject({
       active: history.rows[0]!.id,
     });
-    expect(pass?.doneAt).toBeNull();
+    expect(selection?.doneAt).toBeNull();
     expect(call).toHaveBeenCalledTimes(1);
     expect((await ledgerRows()).transactions).toHaveLength(0);
   });
@@ -1158,9 +1174,7 @@ describe("statement spending review and re-import", () => {
       );
       // Funding returns and the funding wait comes due.
       funding.refused = false;
-      await getDb(ctx.db).execute(
-        sql`UPDATE "Pass" SET "availableAt"=now() WHERE name=${CLASSIFY_HISTORY} AND "waitCause"=${"funding"}`,
-      );
+      history.makeDueNow();
       vi.stubGlobal(clock, Date.parse("2026-01-15T10:00:00Z") - Date.now());
       expect(await history.page()).toBe(true);
       vi.unstubAllGlobals();
@@ -1303,10 +1317,7 @@ describe("statement spending review and re-import", () => {
         preview.preview?.accounts[history.setup.account.output.id],
       ).toMatchObject({ wouldAccept: 32, newBookings: 32 });
       expect(
-        await getDb(ctx.db)
-          .select()
-          .from(kernelPass)
-          .where(eq(kernelPass.name, CLASSIFY_HISTORY)),
+        await getDb(ctx.db).select().from(statementHistorySelection),
       ).toHaveLength(0);
       const lastPreview = await acceptStatementHistory(ctx.db, ctx.actor, {
         accounts: "all",
@@ -1331,9 +1342,9 @@ describe("statement spending review and re-import", () => {
       );
       const first = await history.accept();
       expect(first.accepted).toBe(32);
-      await getDb(ctx.db).execute(sql`UPDATE "Pass" SET cursor = cursor ||
-            jsonb_build_object('day', to_char(now() AT TIME ZONE 'America/Los_Angeles','YYYY-MM-DD'), 'used', 400)
-            WHERE name=${CLASSIFY_HISTORY}`);
+      await getDb(ctx.db)
+        .execute(sql`UPDATE "StatementHistorySelection" SET cursor = cursor ||
+            jsonb_build_object('day', to_char(now() AT TIME ZONE 'America/Los_Angeles','YYYY-MM-DD'), 'used', 400)`);
       await reconcileNow(
         ctx.db,
         history.rows
@@ -1361,19 +1372,15 @@ describe("statement spending review and re-import", () => {
           continuation: first.continuation!,
         }),
       ).toMatchObject({ accepted: 33, continuation: null });
-      const [pass] = await getDb(ctx.db)
+      const [selection] = await getDb(ctx.db)
         .select()
-        .from(kernelPass)
-        .where(eq(kernelPass.name, CLASSIFY_HISTORY));
+        .from(statementHistorySelection);
       expect(call).not.toHaveBeenCalled();
       expect(
-        await getDb(ctx.db)
-          .select()
-          .from(kernelPass)
-          .where(eq(kernelPass.name, CLASSIFY_HISTORY)),
+        await getDb(ctx.db).select().from(statementHistorySelection),
       ).toEqual([
         expect.objectContaining({
-          key: pass!.key,
+          selection: selection!.selection,
           cursor: expect.objectContaining({
             failed: {
               [failed.id]: expect.stringContaining("synthetic_history_row"),
@@ -1427,13 +1434,12 @@ describe("statement spending review and re-import", () => {
     while (await history.page()) {
       /* drain through the fifth failure */
     }
-    const [pass] = await getDb(ctx.db)
+    const [selection] = await getDb(ctx.db)
       .select()
-      .from(kernelPass)
-      .where(eq(kernelPass.name, CLASSIFY_HISTORY));
+      .from(statementHistorySelection);
     const ordered = [...history.rows].sort((a, b) => a.id.localeCompare(b.id));
     const last = ordered[5]!;
-    expect(pass).toMatchObject({
+    expect(selection).toMatchObject({
       doneAt: expect.any(Date),
       cursor: { consecutiveFailures: 5, drained: ordered[4]!.id },
     });
@@ -1525,8 +1531,9 @@ describe("statement spending review and re-import", () => {
       expect(charge).toBeDefined();
       await reconcileNow(ctx.db, [{ kind: "purchaseEvent", key: charge!.id }]);
       await getDb(ctx.db).execute(
-        sql`UPDATE "Pass" SET "availableAt"=now() WHERE name=${CLASSIFY_HISTORY}`,
+        sql`UPDATE "StatementHistorySelection" SET cursor = cursor - 'evidenceWaitUntil'`,
       );
+      history.makeDueNow();
       await history.page();
       vi.stubGlobal(
         Symbol.for("cubby.test.admission-clock-offset"),
@@ -1544,9 +1551,7 @@ describe("statement spending review and re-import", () => {
         ].sort(),
       );
       funding.refused = false;
-      await getDb(ctx.db).execute(
-        sql`UPDATE "Pass" SET "availableAt"=now() WHERE name=${CLASSIFY_HISTORY}`,
-      );
+      history.makeDueNow();
       expect(await history.page()).toBe(true);
       vi.unstubAllGlobals();
       await history.page();

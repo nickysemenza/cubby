@@ -1,8 +1,8 @@
-import { parseShortcodeFor } from "@cubby/schemas/identifiers";
+import { parseShortcodeFor, type RunId } from "@cubby/schemas/identifiers";
 import { fromPartial } from "@total-typescript/shoehorn";
-import { eq, sql } from "drizzle-orm";
+import { eq } from "drizzle-orm";
 import { withTestDb } from "tooling/test-setup";
-import { expect, it, vi } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 
 import {
   householdDateTime,
@@ -11,9 +11,8 @@ import {
   shiftPlainDate,
 } from "~/lib/household-date";
 import { insertFieldsFixture } from "~/server/ai/fields/fields.fixtures";
-import { withCfEnv } from "~/server/cf-env";
+import { setCfEnv, withCfEnv } from "~/server/cf-env";
 import { getDb } from "~/server/db/helpers/core";
-import { kernelPass } from "~/server/db/kernel-schema";
 import {
   purchase,
   shopOrder,
@@ -31,13 +30,16 @@ import {
   createKernel,
   defineModule,
   definePass,
-  startPass,
+  runDispatchedPass,
+  scheduleMachineryPass,
 } from "~/server/kernel/api";
-import { nextWakeSql } from "~/server/kernel/claim";
-import { runOnePass } from "~/server/kernel/pass";
-import { PASS_DAYLIGHT_KEY } from "~/server/kernel/pass-timing";
-import { readPasses } from "~/server/kernel/pass.fixtures";
-import { runExecutePass } from "~/server/workflows/runs/run-pass";
+import type {
+  PendingCommitRecord,
+  RunActorHost,
+  RunMetaSnapshot,
+} from "~/server/machinery/run/host";
+import { executeShopSyncTurn } from "~/server/machinery/run/shop-sync-runner";
+import { HouseholdMachineryFake } from "~/server/testing/household-machinery";
 
 import { mapShopOrder } from "../policy/order";
 import { shopOrderFixture } from "../policy/order.fixtures";
@@ -56,35 +58,150 @@ const consumePrefetchedOrders = vi.fn<
 const cancelPendingFetch = vi.fn<ShopAccountRpc["cancelPendingFetch"]>(
   async () => {},
 );
-async function isPassParked(runId: string) {
-  const { rows } = await getDb(ctx.db).execute<{ parked: boolean }>(
-    sql`SELECT NOT isfinite("availableAt") AS parked FROM "Pass" WHERE name = ${runExecutePass.name} AND key = ${runId}`,
-  );
-  return rows[0]?.parked === true;
-}
-function nextPage() {
-  return withCfEnv(
-    fromPartial<Env>({
-      SHOP_ACCOUNT: {
-        getByName: () =>
-          fromPartial({
-            searchOrders,
-            schedulePendingFetch,
-            consumePrefetchedOrders,
-            cancelPendingFetch,
-          }),
-      },
-    }),
-    () => runOnePass(ctx.db, kernel.registry),
-  );
-}
+
 const ctx = withTestDb();
-const kernel = createKernel([
-  defineModule({ name: "shop-test", passes: [runExecutePass] }),
-]);
-it("parks a limited page in Postgres and hands retries to the Shop DO", async () => {
+afterEach(() => setCfEnv(undefined));
+
+async function createShopHost(runId: RunId) {
+  const [owner] = await getDb(ctx.db)
+    .select()
+    .from(run)
+    .where(eq(run.id, runId));
+  if (!owner) throw new Error(`Missing synthetic shop_sync Run ${runId}`);
+  const cursors = new Map<string, unknown>();
+  const buffers = new Map<number, { requestKey: string; page: unknown }>();
+  const pending: PendingCommitRecord[] = [];
+  let commitSeqLanded = owner.commitSeq ?? 0;
+  let commitSeqNext = commitSeqLanded + 1;
+
+  const rawInput =
+    owner.input &&
+    typeof owner.input === "object" &&
+    !Array.isArray(owner.input)
+      ? owner.input
+      : {};
+  const meta: RunMetaSnapshot = {
+    runId,
+    purpose: "shop_sync",
+    generation: 1,
+    trigger: owner.trigger === "scheduled" ? "scheduled" : "manual",
+    memberRequested: owner.trigger !== "scheduled",
+    status: "running",
+    waitCause: null,
+    gateKey: null,
+    retryAtMs: null,
+    attempts: 0,
+    lastError: null,
+    commitSeqLanded,
+    commitSeqNext,
+    cancelRequestedAtMs: null,
+    confirmDeadlineMs: null,
+    input: {
+      ...rawInput,
+      kind: "shop_sync",
+      ledgerPartyId: owner.ledgerPartyId,
+      actorUserId: owner.actorUserId,
+      channel: owner.channel,
+    },
+    createdAtMs: Date.now(),
+    updatedAtMs: Date.now(),
+  };
+
+  const env = fromPartial<Env>({
+    SHOP_ACCOUNT: {
+      getByName: () =>
+        fromPartial({
+          searchOrders,
+          schedulePendingFetch,
+          consumePrefetchedOrders,
+          cancelPendingFetch,
+        }),
+    },
+  });
+
+  const host: RunActorHost = {
+    env,
+    get meta() {
+      return { ...meta, commitSeqLanded, commitSeqNext };
+    },
+    readCursor<T>(stepKey: string): T | null {
+      return (cursors.get(stepKey) as T | undefined) ?? null;
+    },
+    writeCursor(stepKey: string, cursor: unknown) {
+      cursors.set(stepKey, cursor);
+    },
+    readFetchBuffer<T>(seq: number) {
+      return (
+        (buffers.get(seq) as { requestKey: string; page: T } | undefined) ??
+        null
+      );
+    },
+    writeFetchBuffer(seq: number, requestKey: string, page: unknown) {
+      buffers.set(seq, { requestKey, page });
+    },
+    clearFetchBuffer(seq?: number) {
+      if (seq === undefined) buffers.clear();
+      else buffers.delete(seq);
+    },
+    readPendingCommits() {
+      return pending.filter((p) => p.state === "pending");
+    },
+    stageCommit(input) {
+      const seq = commitSeqNext++;
+      pending.push({
+        seq,
+        kind: input.kind,
+        payload: input.payload,
+        state: "pending",
+        attempts: 0,
+        appendedAtMs: Date.now(),
+        committedAtMs: null,
+        result: null,
+      });
+      if (input.cursorUpdate) {
+        cursors.set(input.cursorUpdate.stepKey, input.cursorUpdate.cursor);
+      }
+      return { seq, expectedCommitSeq: seq - 1 };
+    },
+    markCommitLanded(seq, result) {
+      const item = pending.find((p) => p.seq === seq);
+      if (item) {
+        item.state = "committed";
+        item.committedAtMs = Date.now();
+        item.result = result ?? null;
+      }
+      commitSeqLanded = Math.max(commitSeqLanded, seq);
+    },
+    markCommitFencedOut(seq) {
+      const item = pending.find((p) => p.seq === seq);
+      if (item) item.state = "fenced_out";
+    },
+    bumpPendingCommitAttempts(seq) {
+      const item = pending.find((p) => p.seq === seq);
+      if (item) item.attempts++;
+    },
+    recordDirectCommitLanded(seq) {
+      commitSeqLanded = Math.max(commitSeqLanded, seq);
+    },
+    adoptGeneration(generation) {
+      meta.generation = Math.max(meta.generation, generation);
+    },
+    appendStepLog() {},
+    isCancelled: () => false,
+    withDatabase: (fn) => fn(ctx.db),
+  };
+
+  return {
+    host,
+    cursors,
+    step: () => withCfEnv(env, () => executeShopSyncTurn(host)),
+  };
+}
+
+it("parks a limited page on RunDO and hands retries to the Shop DO", async () => {
   const { party } = await memberImportWorld(ctx.db, ctx.actor);
   const id = await startShopSync(ctx.db, ctx.actor, party.id, "incremental");
+  const runner = await createShopHost(id);
   schedulePendingFetch.mockClear();
   consumePrefetchedOrders.mockReset().mockResolvedValue(null);
   searchOrders.mockReset().mockResolvedValue({
@@ -94,24 +211,15 @@ it("parks a limited page in Postgres and hands retries to the Shop DO", async ()
     retryAfterMs: 60_000,
   });
   const before = Date.now();
-  expect(await nextPage()).toBe(true);
-  const [stored] = await readPasses(ctx.db, {
-    name: runExecutePass.name,
-    runId: id,
+  const outcome = await runner.step();
+  expect(outcome).toMatchObject({
+    kind: "wait",
+    cause: "rate_limited",
   });
-  expect(stored).toMatchObject({
-    waitCause: "rate_limited",
-    attempts: 0,
-    cursor: { runId: id, purpose: "shop_sync" },
-  });
-  expect(await isPassParked(id)).toBe(true);
-  const nextWake = await getDb(ctx.db).execute<{ next: string | null }>(
-    sql`SELECT ${await nextWakeSql(kernel.registry, { only: "immediate" })} AS next`,
-  );
-  expect(nextWake.rows[0]?.next).toBeNull();
   expect(schedulePendingFetch).toHaveBeenCalledExactlyOnceWith({
     runId: id,
     generation: 1,
+    host: "run",
     mode: "incremental",
     request: {
       filters: { status: "in_progress" },
@@ -131,9 +239,11 @@ it("parks a limited page in Postgres and hands retries to the Shop DO", async ()
     pagination: { limit: 10 },
   });
 });
+
 it("follows pagination and books through the claimed run", async () => {
   const { party } = await memberImportWorld(ctx.db, ctx.actor);
   const id = await startShopSync(ctx.db, ctx.actor, party.id, "incremental");
+  const runner = await createShopHost(id);
   searchOrders
     .mockReset()
     .mockResolvedValueOnce({
@@ -151,9 +261,9 @@ it("follows pagination and books through the claimed run", async () => {
       ok: true,
       data: { orders: [shopOrderFixture()] },
     });
-  await nextPage();
-  await nextPage();
-  await nextPage();
+  await runner.step();
+  await runner.step();
+  await runner.step();
   expect(searchOrders.mock.calls[2]?.[0].filters).toMatchObject({
     status: "all",
     date: { from: expect.any(String), to: expect.any(String) },
@@ -196,6 +306,7 @@ it("slices backfill by inclusive placement date and retains the next slice on a 
     false,
     from,
   );
+  const runner = await createShopHost(id);
   searchOrders
     .mockReset()
     .mockResolvedValueOnce({
@@ -215,11 +326,12 @@ it("slices backfill by inclusive placement date and retains the next slice on a 
   schedulePendingFetch.mockClear();
   consumePrefetchedOrders.mockReset().mockResolvedValue(null);
   const beforeFirst = Date.now();
-  await nextPage();
-  expect(await isPassParked(id)).toBe(true);
+  const first = await runner.step();
+  expect(first).toMatchObject({ kind: "wait" });
   expect(schedulePendingFetch).toHaveBeenCalledWith(
     expect.objectContaining({
       runId: id,
+      host: "run",
       mode: "backfill",
       request: {
         filters: { status: "all", date: { from: shiftPlainDate(to, -1), to } },
@@ -230,28 +342,19 @@ it("slices backfill by inclusive placement date and retains the next slice on a 
   expect(
     schedulePendingFetch.mock.calls[0]?.[0].readyAt,
   ).toBeGreaterThanOrEqual(beforeFirst + 60_000);
-  await getDb(ctx.db)
-    .update(kernelPass)
-    .set({ availableAt: new Date(0) })
-    .where(eq(kernelPass.runId, id));
-  await nextPage();
+  const second = await runner.step();
   expect(searchOrders.mock.calls.map(([request]) => request.filters)).toEqual([
     { status: "all", date: { from, to: shiftPlainDate(to, -2) } },
     { status: "all", date: { from: shiftPlainDate(to, -1), to } },
   ]);
-  const [stored] = await readPasses(ctx.db, {
-    name: runExecutePass.name,
-    runId: id,
+  expect(second).toMatchObject({
+    kind: "wait",
+    cause: "rate_limited",
   });
-  expect(stored).toMatchObject({
-    waitCause: "rate_limited",
-    cursor: {
-      page: {
-        from: shiftPlainDate(to, -1),
-        to,
-        counts: { localDeferralCount: 1, upstream429Count: 0 },
-      },
-    },
+  expect(runner.cursors.get("main")).toMatchObject({
+    from: shiftPlainDate(to, -1),
+    to,
+    counts: { localDeferralCount: 1, upstream429Count: 0 },
   });
   expect(await getDb(ctx.db).select().from(shopOrder)).toMatchObject([
     { source: "shipment", linkedPurchaseId: null },
@@ -272,7 +375,8 @@ it("converges Shop order, email order and standalone tracking snapshots onto the
   const carrier = await insertFieldsFixture(ctx.db, "vendor", {
     name: syntheticEvent.carrier,
   });
-  await startShopSync(ctx.db, ctx.actor, party.id, "incremental");
+  const id = await startShopSync(ctx.db, ctx.actor, party.id, "incremental");
+  const runner = await createShopHost(id);
   const raw = shopOrderFixture();
   const page = {
     orders: [
@@ -302,8 +406,8 @@ it("converges Shop order, email order and standalone tracking snapshots onto the
     ],
   };
   searchOrders.mockReset().mockResolvedValue({ ok: true, data: page });
-  await nextPage();
-  await nextPage();
+  await runner.step();
+  await runner.step();
   const q = getDb(ctx.db);
   const [booked] = await q.select().from(purchase);
   expect(booked).toBeDefined();
@@ -416,6 +520,7 @@ it("bisects backfill slices on upstream_response_rejected and skips only an unre
     false,
     d0,
   );
+  const runner = await createShopHost(id);
   searchOrders.mockReset().mockImplementation(async (request) => {
     const range = request.filters?.date;
     if (
@@ -444,12 +549,7 @@ it("bisects backfill slices on upstream_response_rejected and skips only an unre
   for (let step = 0; step < 20; step++) {
     const [owner] = await q.select().from(run).where(eq(run.id, id));
     if (owner?.status === "completed") break;
-    if (!(await nextPage())) {
-      await q
-        .update(kernelPass)
-        .set({ availableAt: new Date(0) })
-        .where(eq(kernelPass.runId, id));
-    }
+    await runner.step();
   }
 
   const [completed] = await q.select().from(run).where(eq(run.id, id));
@@ -480,6 +580,7 @@ it("counts upstream_tool rate limits, records refusal detail, and yields backfil
     false,
     from,
   );
+  const runner = await createShopHost(id);
   schedulePendingFetch.mockClear();
   consumePrefetchedOrders.mockReset().mockResolvedValue(null);
   searchOrders.mockReset().mockResolvedValue({
@@ -490,25 +591,19 @@ it("counts upstream_tool rate limits, records refusal detail, and yields backfil
     detail: "Synthetic quota exceeded",
   });
   const before = Date.now();
-  expect(await nextPage()).toBe(true);
-  const [stored] = await readPasses(ctx.db, {
-    name: runExecutePass.name,
-    runId: id,
+  const outcome = await runner.step();
+  expect(outcome).toMatchObject({
+    kind: "wait",
+    cause: "rate_limited",
   });
-  expect(stored).toMatchObject({
-    waitCause: "rate_limited",
-    cursor: {
-      page: {
-        counts: { upstream429Count: 1, localDeferralCount: 0 },
-        lastRateLimit: {
-          source: "upstream_tool",
-          retryAfterMs: 60_000,
-          detail: "Synthetic quota exceeded",
-        },
-      },
+  expect(runner.cursors.get("main")).toMatchObject({
+    counts: { upstream429Count: 1, localDeferralCount: 0 },
+    lastRateLimit: {
+      source: "upstream_tool",
+      retryAfterMs: 60_000,
+      detail: "Synthetic quota exceeded",
     },
   });
-  expect(await isPassParked(id)).toBe(true);
   expect(
     schedulePendingFetch.mock.calls[0]?.[0].readyAt,
   ).toBeGreaterThanOrEqual(before + 65_000);
@@ -525,6 +620,7 @@ it("consumes prefetched DO orders without repeating searchOrders", async () => {
     false,
     to,
   );
+  const runner = await createShopHost(id);
   schedulePendingFetch.mockClear();
   searchOrders.mockReset();
   consumePrefetchedOrders.mockReset().mockResolvedValueOnce({
@@ -534,7 +630,7 @@ it("consumes prefetched DO orders without repeating searchOrders", async () => {
       pagination: { has_next_page: false },
     },
   });
-  expect(await nextPage()).toBe(true);
+  await runner.step();
   expect(searchOrders).not.toHaveBeenCalled();
   expect(await readRun(ctx.db, id)).toMatchObject({
     status: "completed",
@@ -542,7 +638,7 @@ it("consumes prefetched DO orders without repeating searchOrders", async () => {
   });
 });
 
-it("releases overnight admission when a member-started Run stalls during quiet hours (ADR 0030)", async () => {
+it("releases overnight admission when a member-started Run or Pass stalls during quiet hours (ADR 0030)", async () => {
   const clock = Symbol.for("cubby.test.admission-clock-offset");
   const holder = globalThis as { [clock]?: number };
   const targetNight = householdDateTime(householdLocalDate(), 1 * 60);
@@ -551,7 +647,7 @@ it("releases overnight admission when a member-started Run stalls during quiet h
     const morning = quietHoursEnd();
     expect(morning).not.toBeNull();
 
-    // 1. Member-started Shop backfill parked on rate_limited releases admission overnight.
+    // 1. Member-started Shop backfill parked on rate_limited yields to daylight.
     const { party } = await memberImportWorld(ctx.db, ctx.actor);
     const id = await startShopSync(
       ctx.db,
@@ -561,6 +657,7 @@ it("releases overnight admission when a member-started Run stalls during quiet h
       false,
       householdLocalDate(),
     );
+    const runner = await createShopHost(id);
     schedulePendingFetch.mockClear();
     consumePrefetchedOrders.mockReset().mockResolvedValue(null);
     searchOrders.mockReset().mockResolvedValue({
@@ -570,22 +667,18 @@ it("releases overnight admission when a member-started Run stalls during quiet h
       retryAfterMs: 60_000,
       detail: "Synthetic night 429",
     });
-    expect(await nextPage()).toBe(true);
-    const [shopRow] = await getDb(ctx.db)
-      .select({
-        admittedAt: kernelPass.admittedAt,
-        waitCause: kernelPass.waitCause,
-        cursor: kernelPass.cursor,
-      })
-      .from(kernelPass)
-      .where(eq(kernelPass.runId, id));
-    expect(shopRow?.admittedAt).toBeNull();
-    expect(shopRow?.waitCause).toBe("rate_limited");
-    expect(shopRow?.cursor).toMatchObject({
-      [PASS_DAYLIGHT_KEY]: expect.any(String),
+    const shopOutcome = await runner.step();
+    expect(shopOutcome).toMatchObject({
+      kind: "wait",
+      cause: "rate_limited",
     });
+    expect(
+      shopOutcome.kind === "wait" ? shopOutcome.retryAtMs : 0,
+    ).toBeGreaterThanOrEqual(morning!.getTime());
 
-    // 2. Any member-promoted Pass with a timed capacity wait parks until 07:00 PT with no immediate wake.
+    // 2. Any member-promoted Pass with a timed capacity wait parks until 07:00 PT on HouseholdMachineryDO.
+    const machinery = new HouseholdMachineryFake();
+    setCfEnv(fromPartial<Env>({ HOUSEHOLD_MACHINERY: machinery.namespace }));
     const stalledPass = definePass({
       name: "synthetic.stalled-overnight",
       async run(_db, cursor) {
@@ -600,33 +693,27 @@ it("releases overnight admission when a member-started Run stalls during quiet h
     const localKernel = createKernel([
       defineModule({ name: "quiet-stall-test", passes: [stalledPass] }),
     ]);
-    await startPass(ctx.db, stalledPass, {
+    await scheduleMachineryPass(ctx.db, stalledPass, {
       key: "member-job",
       cursor: { step: 1 },
       memberRequested: true,
     });
-    expect(await runOnePass(ctx.db, localKernel.registry)).toBe(true);
-    const [stalledRow] = await getDb(ctx.db)
-      .select({
-        admittedAt: kernelPass.admittedAt,
-        availableAt: kernelPass.availableAt,
-        waitCause: kernelPass.waitCause,
-        cursor: kernelPass.cursor,
-      })
-      .from(kernelPass)
-      .where(eq(kernelPass.name, stalledPass.name));
-    expect(stalledRow?.admittedAt).toBeNull();
-    expect(stalledRow?.waitCause).toBe("provider_capacity");
-    expect(stalledRow?.cursor).toMatchObject({
-      [PASS_DAYLIGHT_KEY]: expect.any(String),
+    const [target] = machinery.claimDuePasses();
+    expect(await runDispatchedPass(ctx.db, localKernel.registry, target!)).toBe(
+      true,
+    );
+    const stalledRow = await machinery.getScheduledPass(
+      stalledPass.name,
+      "member-job",
+    );
+    expect(stalledRow).toMatchObject({
+      admittedAt: null,
+      waitCause: "provider_capacity",
+      yieldedToDaylight: true,
     });
-    expect(stalledRow?.availableAt?.getTime()).toBeGreaterThanOrEqual(
+    expect(Date.parse(stalledRow!.nextDueAt!)).toBeGreaterThanOrEqual(
       morning!.getTime() - 1_000,
     );
-    const immediateNext = await getDb(ctx.db).execute<{ next: string | null }>(
-      sql`SELECT ${await nextWakeSql(localKernel.registry, { only: "immediate" })} AS next`,
-    );
-    expect(immediateNext.rows[0]?.next).toBeNull();
   } finally {
     delete holder[clock];
   }

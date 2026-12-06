@@ -1,13 +1,14 @@
 import { createLogger } from "@cubby/worker-tracing";
 
 import { gatewayConfigured } from "~/server/ai/gateway";
+import { nextCycleCursor } from "~/server/generic/derived/repo/rebuild";
 import {
   DERIVED_SNAPSHOT_PASS,
   snapshotCursor,
 } from "~/server/generic/derived/repo/snapshot-state";
 import { rebuildSnapshotPage } from "~/server/generic/derived/service/rebuild";
 import { productionVectorStore } from "~/server/generic/embedding/service/semantic/vector-store";
-import { definePass } from "~/server/kernel/api";
+import { definePass, type PassResult } from "~/server/kernel/api";
 
 import { derivedComputes } from "./derived-computes";
 
@@ -19,7 +20,7 @@ export const derivedSnapshotPass = definePass({
   activeStart: "restart",
   routinePriority: true,
   retryExhausted: true,
-  run: (db, cursor, claim) => {
+  run: async (db, cursor, claim) => {
     if (!snapshotCursor(cursor).startedAt) {
       const missing = [
         !gatewayConfigured() && "AI_GATEWAY_EGRESS",
@@ -28,6 +29,28 @@ export const derivedSnapshotPass = definePass({
       if (missing.length)
         log.warn("Vector sync unavailable for derived cycle", { missing });
     }
-    return rebuildSnapshotPage(db, derivedComputes, cursor, claim);
+    const result = await rebuildSnapshotPage(
+      db,
+      derivedComputes,
+      cursor,
+      claim,
+    );
+    if (!result.done) return result;
+    const origPublish = result.publish;
+    const wrapped: PassResult = {
+      ...result,
+      restartCursorOverride: nextCycleCursor(snapshotCursor(result.cursor)),
+      ...(origPublish
+        ? {
+            async publish(tx) {
+              await origPublish(tx);
+              wrapped.restartCursorOverride = nextCycleCursor(
+                snapshotCursor(wrapped.cursor),
+              );
+            },
+          }
+        : {}),
+    };
+    return wrapped;
   },
 });

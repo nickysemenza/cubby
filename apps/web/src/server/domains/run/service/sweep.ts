@@ -14,7 +14,6 @@ import type { RunStepError } from "@cubby/schemas/run-step";
 import { z } from "zod";
 
 import type { Database } from "~/server/db";
-import { RUN_EXECUTE_PASS } from "~/server/domains/run/repo/run-execution";
 import { buildCrudServices } from "~/server/http/request-context";
 import { PASS_ANSWER_WAKE_FLOOR_MS } from "~/server/kernel/pass-timing";
 import {
@@ -216,11 +215,8 @@ const fieldEvaluate: StepDriversFor<"sweep">["field_evaluate"] = {
   }),
   page: async ({ db, run, step }) => {
     const kernel = await import("~/server/kernel/api");
-    // Linked before the read: an Ask that settles after it wakes this Pass.
-    await kernel.awaitRunAsks(db, run.id, {
-      name: RUN_EXECUTE_PASS,
-      key: run.id,
-    });
+    // Linked before the read: an Ask that settles after it wakes this Run actor.
+    await kernel.awaitRunAsks(db, run.id);
     const { completed, failed, skipped, pending } = await kernel.runAskSummary(
       db,
       run.id,

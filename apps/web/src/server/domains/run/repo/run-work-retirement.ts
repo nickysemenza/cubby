@@ -12,14 +12,12 @@ import {
   repositoryQueries,
   repositoryTransactionDatabase,
 } from "~/server/db/repository-access.boundary";
-import { RUN_EXECUTE_PASS } from "~/server/domains/run/repo/run-execution";
 import { withdrawUnknownAsks } from "~/server/kernel/ask-retry-publication";
 import { rawError } from "~/server/kernel/claim";
-import { passPageLimit } from "~/server/kernel/context";
 import { enterWriteTransaction } from "~/server/kernel/gate";
 import { isoText } from "~/server/kernel/sql-time";
 import { retryDoCall } from "~/server/lib/do-retry";
-import { getRunStub, hasRunActorBinding } from "~/server/machinery/client";
+import { getRunStub } from "~/server/machinery/client";
 
 export const HOSTED_TURN_RETIREMENT_PASS = "runs.retire-hosted-turns";
 export const PURCHASE_AGENT_TURN_FEATURE = "purchase.agent-turn";
@@ -28,11 +26,8 @@ const ownerId = sql`a.input#>>'{input,runId}'`;
 const owner = sql`r.id = CASE WHEN pg_input_is_valid(${ownerId}, ${"uuid"}) THEN (${ownerId})::uuid END`;
 // Statement-history Asks are hosted by their own Pass, outside Run retirement.
 const openTurn = sql`a.feature = ${PURCHASE_AGENT_TURN_FEATURE} AND a.hosted AND ${openAskWorkWhere(sql`a.state`, sql`a."cancelledAt"`)}`;
-const openExecution = sql`(EXISTS (SELECT FROM "Pass" p
-  WHERE p.name = ${RUN_EXECUTE_PASS} AND p.key = r.id::text
-    AND p."doneAt" IS NULL AND p."cancelledAt" IS NULL AND p.attempts < p."maxAttempts")
-  OR (r."commitSeq" IS NOT NULL AND r.status = ${runStatus.enum.running}
-    AND ${notDeleted("r")} AND r."retiredAt" IS NULL))`;
+const openExecution = sql`(r."commitSeq" IS NOT NULL AND r.status = ${runStatus.enum.running}
+  AND ${notDeleted("r")} AND r."retiredAt" IS NULL)`;
 const sameGeneration = sql`a.input#>>'{input,generation}' = r."dispatchEventId"::text`;
 const ended = sql`r.status = ANY(${textArrayParam(ENDED_RUN_STATUSES)})`;
 // A member pause closes its Pass and resume dispatches a new generation.
@@ -172,27 +167,20 @@ export async function stopRunExecution(
   mode: "pause" | "ended",
 ) {
   await repositoryTransactionDatabase(db, async (tx) => {
-    const q = repositoryQueries(tx);
-    await q.execute(sql`
-      UPDATE "Pass" SET "cancelledAt" = now(), "updatedAt" = now()
-      WHERE "runId" = ${runId}::uuid AND "doneAt" IS NULL AND "cancelledAt" IS NULL
-      ${mode === "ended" ? sql`AND name = ${RUN_EXECUTE_PASS}` : sql``}`);
     await requestHostedTurnRetirement(tx, true);
-    if (hasRunActorBinding()) {
-      await repositoryAfterCommit(tx, async () => {
-        const stub = getRunStub(runId);
-        if (!stub) return;
-        await retryDoCall(
-          () =>
-            mode === "pause"
-              ? stub.pause("member_paused")
-              : stub.cancel({ reason: "run_ended" }),
-          { maxAttempts: 2 },
-        ).catch(() => {
-          // SILENT: RunDO stop signal is best-effort; Neon status/generation fences the next turn.
-        });
+    await repositoryAfterCommit(tx, async () => {
+      const stub = getRunStub(runId);
+      if (!stub) return;
+      await retryDoCall(
+        () =>
+          mode === "pause"
+            ? stub.pause("member_paused")
+            : stub.cancel({ reason: "run_ended" }),
+        { maxAttempts: 2 },
+      ).catch(() => {
+        // SILENT: RunDO stop signal is best-effort; Neon status/generation fences the next turn.
       });
-    }
+    });
   });
 }
 
@@ -203,31 +191,8 @@ export async function requestHostedTurnRetirement(
 ) {
   const { hostedTurnRetirementPass } =
     await import("~/server/workflows/runs/hosted-turn-retirement-pass");
-  const { startPass } = await import("~/server/kernel/api");
-  await startPass(db, hostedTurnRetirementPass, { memberRequested });
-}
-
-/** Retire execution Passes for ended Runs and idle associations for a completed Pass. */
-export async function retireEndedRunPasses(db: Database) {
-  await repositoryQueries(db).execute(sql`
-    WITH idle AS (
-      SELECT a.id AS "askId", r.id AS "runId"
-      FROM "Ask" a JOIN "Run" r ON ${owner}
-      JOIN "Pass" p ON p.name = ${RUN_EXECUTE_PASS} AND p.key = r.id::text
-      WHERE ${openTurn} AND a.state = ${askState.enum.queued}
-        AND NOT coalesce(a."claimDeadline" > now(), false)
-        AND p."doneAt" IS NOT NULL AND ${sameGeneration}
-        AND EXISTS (SELECT FROM "AskScope" s WHERE s."askId" = a.id
-          AND s."runId" = r.id AND s."cancelledAt" IS NULL
-          AND s."scopeKind" = ${"pass"} AND s."scopeKey" = p.name || ':' || p.key)
-      ORDER BY a.id LIMIT ${passPageLimit(100)} FOR UPDATE OF a, p SKIP LOCKED
-    ), waiters AS (
-      UPDATE "AskScope" s SET "cancelledAt" = now()
-      FROM idle WHERE s."askId" = idle."askId" AND s."runId" = idle."runId"
-        AND s."cancelledAt" IS NULL
-    )
-    UPDATE "Pass" p SET "cancelledAt" = now(), "updatedAt" = now()
-    FROM "Run" r WHERE p."runId" = r.id AND p.name = ${RUN_EXECUTE_PASS}
-      AND p."doneAt" IS NULL AND p."cancelledAt" IS NULL AND ${ended}
-      AND NOT coalesce(p."claimDeadline" > now(), false)`);
+  const { scheduleMachineryPass } = await import("~/server/kernel/api");
+  await scheduleMachineryPass(db, hostedTurnRetirementPass, {
+    memberRequested,
+  });
 }

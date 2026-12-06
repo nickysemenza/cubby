@@ -7,6 +7,7 @@ import {
   nocTopologyData,
   sourcesOverviewData,
 } from "@cubby/schemas/observability";
+import type { ActiveRunSummary } from "@cubby/schemas/provider-gate";
 import { runStatus } from "@cubby/schemas/run-fields";
 import { shopOrderSource } from "@cubby/schemas/shop-fields";
 import { sql, type SQL } from "drizzle-orm";
@@ -16,8 +17,10 @@ import type { Database } from "~/server/db/database";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { runStalledSql } from "~/server/domains/run/repo/run-rollup";
 import { productionKernel } from "~/server/kernel/kernel";
-import { PASS_DAYLIGHT_KEY } from "~/server/kernel/pass-timing";
 import { scopeGapRecordsSql } from "~/server/kernel/work";
+import { retryDoCall } from "~/server/lib/do-retry";
+import { getHouseholdMachineryStub } from "~/server/machinery/client";
+import type { ScheduledPassEntry } from "~/server/machinery/household/rpc";
 
 import { qualityRules } from "./cohorts";
 import { attachmentSearchSql } from "./coverage";
@@ -47,6 +50,33 @@ const schema = z.object({
   needsYouCount: n,
   openQualityChecks: n,
 });
+const querySchema = schema.extend({
+  activeRunIds: z.array(z.string()),
+});
+
+async function readMachineryQuietState(): Promise<{
+  runs: ActiveRunSummary[];
+  passes: ScheduledPassEntry[];
+}> {
+  const stub = getHouseholdMachineryStub();
+  if (!stub) return { runs: [], passes: [] };
+  try {
+    const [runs, passes] = await Promise.all([
+      retryDoCall<ActiveRunSummary[]>(
+        () => stub.listRuns({ includeFinished: false, limit: 200 }),
+        {
+          maxAttempts: 2,
+        },
+      ),
+      retryDoCall<ScheduledPassEntry[]>(() => stub.listScheduledPasses(), {
+        maxAttempts: 2,
+      }),
+    ]);
+    return { runs, passes };
+  } catch {
+    return { runs: [], passes: [] };
+  }
+}
 
 /** Period counts follow received mail, placed Shop orders and newly recorded purchases.
  * Linked rows follow their purchase cohort even if the linked record is older. */
@@ -68,10 +98,11 @@ export async function readNocEvidence(
     workClass: gapWorkClass.enum.member_hold,
     memberPartyId: null,
   });
-  return reportRow(
-    db,
-    schema,
-    sql`WITH ${emailEvidenceCtes(since, vendorId)},
+  const [row, machinery] = await Promise.all([
+    reportRow(
+      db,
+      querySchema,
+      sql`WITH ${emailEvidenceCtes(since, vendorId)},
     all_purchases AS MATERIALIZED (
       SELECT p.id,p."vendorId",p."defaultProjectId",p."runId" FROM "Purchase" p
       WHERE ${notDeleted("p")} ${period(sql`p."createdAt"`)}
@@ -128,8 +159,6 @@ export async function readNocEvidence(
       ${vendor(sql`coalesce("Run"."vendorId",account."vendorId")`)}
     ), quiet_holds AS (
       SELECT 1 FROM "ScopeDirty" WHERE ${quietHeld} ${vendorId ? sql`AND "scopeKey" IN (SELECT id::text FROM selected)` : sql``}
-      UNION ALL SELECT 1 FROM "Pass" WHERE (${quietHeld} OR ("admittedAt" IS NULL AND coalesce(cursor ? ${PASS_DAYLIGHT_KEY}, false) AND "availableAt" > now() AND "claimToken" IS NULL)) AND "doneAt" IS NULL AND "cancelledAt" IS NULL
-        ${vendorId ? sql`AND key IN (SELECT id::text FROM runs)` : sql``}
       UNION ALL SELECT 1 FROM "Ask" WHERE ${quietHeld} AND state=${askState.enum.queued} AND "cancelledAt" IS NULL
         ${
           vendorId
@@ -146,9 +175,42 @@ export async function readNocEvidence(
       (SELECT count(*)::int FROM selected WHERE kind=${kind.product}) AS products,(SELECT count(DISTINCT "entityId")::int FROM claims) AS "identifiedProducts",
       (SELECT count(*)::int FROM claims) AS "externalIds",(SELECT count(*)::int FROM selected WHERE kind IN ${householdKinds}) AS household,
       (SELECT count(*)::int FROM runs) AS "activeRuns",(SELECT count(*)::int FROM runs WHERE stalled) AS "stalledRuns",
+      coalesce((SELECT jsonb_agg(id::text) FROM runs),'[]'::jsonb) AS "activeRunIds",
       (SELECT count(*)::int FROM quiet_holds) AS "quietHeldCount",
       (SELECT count(DISTINCT (w.entity,w.shortcode,w.cluster))::int FROM (${needsYou}) w JOIN selected s ON s.id=w.id AND s.kind=w.entity) AS "needsYouCount",
       (SELECT count(*)::int FROM selected s JOIN "QualitySnapshot" q ON q."entityId"=s.id
         JOIN rules r ON r.kind=s.kind AND r.version=q."rulesVersion" WHERE q.checks->>r.key=${entityQualityCheckState.enum.gap}) AS "openQualityChecks"`,
-  );
+    ),
+    readMachineryQuietState(),
+  ]);
+
+  const nowMs = Date.now();
+  const activeRunIdSet = new Set(row.activeRunIds);
+  const quietHeldRuns = machinery.runs.filter(
+    (entry) =>
+      entry.finishedAt === null &&
+      (!vendorId || activeRunIdSet.has(entry.runId)) &&
+      (entry.yieldedToDaylight ||
+        (entry.waitingCause === kernelWaitCause.enum.quiet_hours &&
+          entry.retryAt !== null &&
+          Date.parse(entry.retryAt) > nowMs)),
+  ).length;
+  const quietHeldPasses = vendorId
+    ? 0
+    : machinery.passes.filter(
+        (pass) =>
+          pass.state !== "idle" &&
+          pass.state !== "running" &&
+          pass.claimToken === null &&
+          (pass.yieldedToDaylight ||
+            (pass.waitCause === kernelWaitCause.enum.quiet_hours &&
+              pass.nextDueAt !== null &&
+              Date.parse(pass.nextDueAt) > nowMs)),
+      ).length;
+
+  const { activeRunIds: _activeRunIds, ...evidence } = row;
+  return {
+    ...evidence,
+    quietHeldCount: evidence.quietHeldCount + quietHeldRuns + quietHeldPasses,
+  };
 }

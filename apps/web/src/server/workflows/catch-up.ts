@@ -49,12 +49,6 @@ function hasMemberRequestProgress(progress: unknown): boolean {
   );
 }
 
-/** Bring stopped-execution reconciliation forward; Pass admission owns its wake. */
-export async function recoverMissedWork(db: Database) {
-  const { scheduleRunsReconcile } = await import("./runs/reconcile-pass");
-  await scheduleRunsReconcile(db);
-}
-
 /**
  * Load coordinator dispatch and host environment functions through the sanctioned
  * `workflows/` entry point so `machinery/run/coordinator-runner.ts` respects

@@ -2029,15 +2029,7 @@ describe("public mail tool", () => {
         .from(run)
         .where(eq(run.purpose, "mail_reclassify"));
       expect(classifiers).toHaveLength(2);
-      const classifierPasses = await (
-        await import("~/server/domains/run/repo/run-execution")
-      ).readRunPasses(
-        ctx.db,
-        classifiers.map((item) => item.id),
-      );
-      expect([...classifierPasses.keys()].sort()).toEqual(
-        classifiers.map((item) => item.id).sort(),
-      );
+      expect(classifiers.every((item) => item.commitSeq !== null)).toBe(true);
       await searchMail(ctx.db, f.input, ctx.actor);
       expect(
         await getDb(ctx.db)

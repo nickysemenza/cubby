@@ -4,13 +4,11 @@ import { DatabaseSync } from "node:sqlite";
 import { buildNutrition } from "@cubby/schemas/nutrition";
 import { testShortcode } from "@cubby/schemas/testing";
 import { fromPartial } from "@total-typescript/shoehorn";
-import { sql } from "drizzle-orm";
 import { withTestDb } from "tooling/test-setup";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { insertFieldsFixture } from "~/server/ai/fields/fields.fixtures";
 import { runWithExecutionCtx, setCfEnv } from "~/server/cf-env";
-import { withInvocationDb } from "~/server/db";
 import {
   getDb,
   runAfterCommit,
@@ -26,6 +24,7 @@ import type {
 import { readMealById } from "~/server/domains/meal/repo/crud";
 import { createMealWithEntityId } from "~/server/domains/meal/repo/crud";
 import { updateTask } from "~/server/domains/task/repo/crud";
+import { HouseholdMachineryFake } from "~/server/testing/household-machinery";
 
 import { scheduleCalendarFeedDirty } from "../repo/client";
 import {
@@ -670,54 +669,42 @@ describe("CalDAV canonical mutation seam", () => {
 });
 
 describe("durable calendar dirty-mark fallback", () => {
-  const ctx = withTestDb();
   afterEach(() => {
     setCfEnv(undefined);
   });
-  it("hands one failed mark to a durable Job that survives a failed queue wake", async () =>
-    withInvocationDb(ctx.databaseUrl, async () => {
-      const consoleError = vi.spyOn(console, "error").mockImplementation(() => {
-        // SILENT: assertion target only, not the code under test.
-      });
-      const markDirty = vi
-        .fn()
-        .mockRejectedValue(new Error("stub RPC failure"));
-      const sendBatch = vi.fn().mockRejectedValue(new Error("queue down"));
-      setCfEnv(
-        fromPartial<Env>({
-          CALENDAR_FEED: { getByName: () => ({ markDirty }) },
-          BACKGROUND_QUEUE: { sendBatch },
-        }),
-      );
+  it("hands one failed mark to HouseholdMachineryDO without touching Postgres", async () => {
+    const machinery = new HouseholdMachineryFake();
+    const markDirty = vi.fn().mockRejectedValue(new Error("stub RPC failure"));
+    setCfEnv(
+      fromPartial<Env>({
+        CALENDAR_FEED: { getByName: () => ({ markDirty }) },
+        HOUSEHOLD_MACHINERY: machinery.namespace,
+      }),
+    );
 
-      const tasks: Promise<unknown>[] = [];
-      await runWithExecutionCtx(
-        { waitUntil: (task) => tasks.push(task) },
-        async () => {
-          scheduleCalendarFeedDirty("test.write");
-        },
+    const tasks: Promise<unknown>[] = [];
+    await runWithExecutionCtx(
+      { waitUntil: (task) => tasks.push(task) },
+      async () => {
+        scheduleCalendarFeedDirty("test.write");
+      },
+      "https://cubby.example",
+    );
+    await expect(tasks[0]).resolves.toBeUndefined();
+    expect(markDirty).toHaveBeenCalledTimes(1);
+    await Promise.all(tasks);
+    expect(
+      await machinery.getScheduledPass(
+        "calendar.invalidate",
         "https://cubby.example",
-      );
-      await expect(tasks[0]).resolves.toBeUndefined();
-      expect(markDirty).toHaveBeenCalledTimes(1);
-      // The fallback's wake is its own retained task, with its own bounded retries.
-      await Promise.all(tasks);
-      expect(consoleError).toHaveBeenCalledWith(
-        expect.objectContaining({
-          source: "kernel.dirty",
-          error: expect.objectContaining({ message: "queue down" }),
-        }),
-      );
-      expect(
-        (
-          await getDb(ctx.db).execute(
-            sql`SELECT name FROM "Pass" WHERE name = 'calendar.invalidate'`,
-            "objects",
-          )
-        ).length > 0,
-      ).toBe(true);
-      consoleError.mockRestore();
-    }));
+      ),
+    ).toMatchObject({
+      name: "calendar.invalidate",
+      key: "https://cubby.example",
+      ephemeral: true,
+      state: "due",
+    });
+  });
 });
 
 // Existing pending writes must remain unresolved when exact commit evidence is unavailable.

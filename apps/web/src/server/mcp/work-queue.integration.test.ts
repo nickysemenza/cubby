@@ -13,9 +13,10 @@ import {
 import { importExtractionOutcome } from "@cubby/schemas/purchase-import";
 import { testUserId } from "@cubby/schemas/testing";
 import { workCauseQueueOutput } from "@cubby/schemas/work-queue";
+import { fromPartial } from "@total-typescript/shoehorn";
 import { eq, sql } from "drizzle-orm";
 import { withTestDb } from "tooling/test-setup";
-import { describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { z } from "zod";
 
 import { workQueueContract } from "~/contracts/work-queue.contract";
@@ -27,6 +28,7 @@ import {
   readResearchBasis,
   recordFieldResearch,
 } from "~/server/ai/fields/research-record";
+import { setCfEnv } from "~/server/cf-env";
 import { user } from "~/server/db/auth.schema";
 import { getDb } from "~/server/db/helpers/core";
 import { withOperationReadBudget } from "~/server/db/interactive-read-budget";
@@ -36,9 +38,8 @@ import {
   evidenceBinding,
   recordKey,
   scopeDirty,
+  scopeState,
 } from "~/server/db/kernel-schema";
-import { kernelPass } from "~/server/db/kernel-schema";
-import { scopeState } from "~/server/db/kernel-schema";
 import {
   repositoryQueries,
   repositoryTransactionDatabase,
@@ -79,8 +80,10 @@ import {
 } from "~/server/kernel/api";
 import { publishUnknownAsks } from "~/server/kernel/ask-retry-publication";
 import { PASS_MEMBER_KEY } from "~/server/kernel/pass-timing";
+import type { ScheduledPassEntry } from "~/server/machinery/household/rpc";
 import { createMcpServer } from "~/server/mcp/server";
 import { loadOperationHandler } from "~/server/operation-runtime/operation-handlers.server";
+import { HouseholdMachineryFake } from "~/server/testing/household-machinery";
 import { callMcpTool } from "~/server/testing/mcp-test-utils";
 import {
   createImageFixture,
@@ -1035,6 +1038,44 @@ describe("Agent work authority", () => {
 
 describe("machinery.backgroundWork MCP read", () => {
   const ctx = withTestDb("mcp");
+  let machinery: HouseholdMachineryFake;
+
+  beforeEach(() => {
+    machinery = new HouseholdMachineryFake();
+    setCfEnv(fromPartial<Env>({ HOUSEHOLD_MACHINERY: machinery.namespace }));
+  });
+  afterEach(() => setCfEnv(undefined));
+
+  const seedPassEntry = (
+    overrides: Pick<ScheduledPassEntry, "name" | "key" | "updatedAt"> &
+      Partial<ScheduledPassEntry>,
+  ) => {
+    machinery.passes.set(`${overrides.name}\u0000${overrides.key}`, {
+      state: "waiting",
+      routine: true,
+      priority: 50,
+      admittedAt: null,
+      nextDueAt: null,
+      waitCause: null,
+      yieldedToDaylight: false,
+      claimToken: null,
+      claimDeadline: null,
+      attempts: 0,
+      maxAttempts: 5,
+      transientFailures: 0,
+      lastStartedAt: null,
+      lastDoneAt: null,
+      lastError: null,
+      durationHistory: [],
+      cursor: null,
+      restartPending: false,
+      restartCursor: null,
+      restartFloorMs: null,
+      censusStartedAt: null,
+      ephemeral: false,
+      ...overrides,
+    });
+  };
 
   it("pages work metadata without touching the queue and filters Run ownership before counting", async () => {
     const runId = await ensureRun(ctx.db, ctx.actor, {
@@ -1052,56 +1093,42 @@ describe("machinery.backgroundWork MCP read", () => {
       makeProductInput({ name: "Synthetic field refresh target" }),
       ctx.actor,
     );
-    await getDb(ctx.db)
-      .insert(kernelPass)
-      .values([
-        {
-          name: "run.execute",
-          key: "synthetic-owned",
-          runId,
-          cursor: { secret: "synthetic-private-cursor" },
-          // The active row precedes actionable samples in either window state.
-          claimToken: crypto.randomUUID(),
-          claimDeadline: new Date("2099-01-01T00:00:00Z"),
-        },
-        {
-          name: "purchase.discovery",
-          key: "synthetic-routine",
-          transientFailures: 1,
-          availableAt: new Date("2099-01-01T00:00:00.000Z"),
-        },
-        ...[
-          "synthetic-field-a",
-          "synthetic-field-b",
-          "synthetic-field-unknown",
-        ].map((key) => ({
-          name: "fields.reconcile",
-          key,
-          cursor: key.endsWith("-unknown")
-            ? { key: "invalid-target-key", runId: null }
-            : { key: `product:${product.entityId}`, runId: null },
-          attempts: 5,
-        })),
-        {
-          name: "fields.reconcile",
-          key: "synthetic-run-summary",
-          cursor: { key: `run:${runId}`, runId: null },
-          attempts: 5,
-        },
-        {
-          name: "fields.reconcile",
-          key: "synthetic-field-backoff",
-          cursor: { key: `product:${product.entityId}`, runId: null },
-          attempts: 1,
-          availableAt: new Date("2099-03-01T00:00:00Z"),
-        },
-        {
-          name: "fields.reconcile",
-          key: "synthetic-field-dependency",
-          cursor: { key: `product:${product.entityId}`, runId: null },
-          availableAt: sql`'infinity'::timestamp`,
-        },
-      ]);
+    const secondProduct = await createProductIdentityFixture(
+      ctx.db,
+      makeProductInput({ name: "Synthetic second field refresh target" }),
+      ctx.actor,
+    );
+    const nowIso = new Date().toISOString();
+    await machinery.upsertRun({
+      runId,
+      shortcode: owner.shortcode,
+      purpose: "ai_suggest",
+      status: "running",
+      waitingCause: null,
+      waitingGateKey: null,
+      waitingDetail: null,
+      retryAt: null,
+      yieldedToDaylight: false,
+      updatedAt: nowIso,
+      finishedAt: null,
+    });
+    seedPassEntry({
+      name: "purchase.discovery",
+      key: "synthetic-routine",
+      state: "waiting",
+      cursor: { secret: "synthetic-private-cursor" },
+      nextDueAt: "2099-01-01T00:00:00.000Z",
+      transientFailures: 1,
+      routine: true,
+      updatedAt: nowIso,
+    });
+    seedPassEntry({
+      name: "derived.snapshot",
+      key: "synthetic-dependency",
+      state: "waiting",
+      routine: false,
+      updatedAt: nowIso,
+    });
     await insertFieldsFixture(ctx.db, "ledgerParty", {
       name: "Synthetic work controller",
       kind: "member",
@@ -1109,18 +1136,52 @@ describe("machinery.backgroundWork MCP read", () => {
     });
     await getDb(ctx.db)
       .insert(scopeDirty)
-      .values({
-        scopeKind: "fields",
-        scopeKey: `product:${product.entityId}`,
-        lane: "catalog",
-        reason: "synthetic-routine-reconcile",
-        admittedAt: null,
-      })
+      .values([
+        {
+          scopeKind: "fields",
+          scopeKey: `product:${product.entityId}`,
+          lane: "catalog",
+          reason: "synthetic-routine-reconcile",
+          admittedAt: null,
+        },
+        {
+          scopeKind: "fields",
+          scopeKey: `product:${secondProduct.entityId}`,
+          lane: "catalog",
+          reason: "synthetic-backoff-reconcile",
+          admittedAt: new Date(),
+          attempts: 1,
+          availableAt: new Date("2099-03-01T00:00:00Z"),
+        },
+        {
+          scopeKind: "fields",
+          scopeKey: "invalid-target-key",
+          lane: "catalog",
+          reason: "synthetic-unknown-reconcile",
+          admittedAt: new Date(),
+          attempts: 1,
+          availableAt: new Date("2099-03-01T00:00:00Z"),
+        },
+        {
+          scopeKind: "fields",
+          scopeKey: `run:${runId}`,
+          lane: "catalog",
+          reason: "synthetic-run-reconcile",
+          admittedAt: new Date(),
+          attempts: 1,
+          availableAt: new Date("2099-03-01T00:00:00Z"),
+        },
+      ])
       .onConflictDoUpdate({
         target: [scopeDirty.scopeKind, scopeDirty.scopeKey],
-        set: { admittedAt: null },
+        set: {
+          admittedAt: sql`excluded."admittedAt"`,
+          attempts: sql`excluded.attempts`,
+          availableAt: sql`excluded."availableAt"`,
+        },
       });
-    const before = await getDb(ctx.db).select().from(kernelPass);
+    const beforePasses = await machinery.listScheduledPasses();
+    const beforeRuns = await machinery.listRuns({ includeFinished: true });
     const response = await callMcpTool(
       createMcpServer(),
       "machinery_read",
@@ -1144,49 +1205,52 @@ describe("machinery.backgroundWork MCP read", () => {
     expect(first.groups.reduce((count, group) => count + group.count, 0)).toBe(
       first.count,
     );
-    const exhaustedGroup = first.groups.find(
+    const retryGroup = first.groups.find(
       (group) =>
-        group.label === "Field refresh" &&
-        group.reason === "Attempt limit reached",
+        group.label === "Record reconciliation" &&
+        group.reason === "Retry backoff",
     );
-    if (!exhaustedGroup) throw new Error("Exhausted field group missing");
-    expect(exhaustedGroup).toMatchObject({
+    if (!retryGroup) throw new Error("Retry backoff group missing");
+    expect(retryGroup).toMatchObject({
       count: 3,
       unknownTargetCount: 1,
-      nextEligibleAt: null,
-      samples: [{ record: { entity: "product", id: product.id }, run: null }],
+      samples: expect.arrayContaining([
+        expect.objectContaining({
+          record: { entity: "product", id: secondProduct.id },
+          run: null,
+        }),
+        expect.objectContaining({
+          record: { entity: "run", id: owner.shortcode },
+          run: null,
+          canRunNow: false,
+        }),
+      ]),
     });
     const detail = await readBackgroundWork(ctx.db, ctx.actor, {
-      groupKey: exhaustedGroup.id,
+      groupKey: retryGroup.id,
       limit: 1,
     });
     expect(detail.count).toBe(3);
-    expect(detail.groups.map((group) => group.id)).toEqual([exhaustedGroup.id]);
+    expect(detail.groups.map((group) => group.id)).toEqual([retryGroup.id]);
     expect(detail.items).toMatchObject([
-      { label: "Field refresh", reason: "Attempt limit reached" },
+      { label: "Record reconciliation", reason: "Retry backoff" },
     ]);
     expect(first.groups).toEqual(
       expect.arrayContaining([
-        expect.objectContaining({
-          label: "Field refresh",
-          reason: "Retry backoff",
-        }),
         expect.objectContaining({
           label: "purchase discovery",
           reason: "Retry backoff",
         }),
         expect.objectContaining({
-          label: "Field refresh",
+          label: "derived snapshot",
           reason: "Waiting for a dependency",
         }),
         expect.objectContaining({
-          label: "Run summary",
-          reason: "Attempt limit reached",
+          label: "ai suggest",
+          state: "active",
           samples: [
             expect.objectContaining({
-              record: { entity: "run", id: owner.shortcode },
-              run: null,
-              canRunNow: false,
+              run: { entity: "run", id: owner.shortcode },
             }),
           ],
         }),
@@ -1218,7 +1282,7 @@ describe("machinery.backgroundWork MCP read", () => {
         {
           action: "background_work",
           input: {
-            groupKey: exhaustedGroup.id,
+            groupKey: retryGroup.id,
             pageSize: 1,
             cursor,
             resultDetail: "full",
@@ -1239,8 +1303,8 @@ describe("machinery.backgroundWork MCP read", () => {
     );
     expect(second.items).toHaveLength(1);
     expect(second.items[0]?.id).not.toBe(firstInGroup.items[0]?.id);
-    expect(second.count).toBe(exhaustedGroup.count);
-    expect(second.groups.map((group) => group.id)).toEqual([exhaustedGroup.id]);
+    expect(second.count).toBe(retryGroup.count);
+    expect(second.groups.map((group) => group.id)).toEqual([retryGroup.id]);
     await expect(
       readBackgroundWork(ctx.db, ctx.actor, {
         groupKey: "0".repeat(32),
@@ -1262,7 +1326,7 @@ describe("machinery.backgroundWork MCP read", () => {
       expect(response.isError).not.toBe(true);
       const partial = pageSchema.parse(response.structuredContent);
       expect(partial).toMatchObject({
-        groupKey: exhaustedGroup.id,
+        groupKey: retryGroup.id,
         partialReason: "time_budget",
         items: [],
         nextCursor: null,
@@ -1273,7 +1337,6 @@ describe("machinery.backgroundWork MCP read", () => {
       await locker;
     }
     expect(JSON.stringify(first)).not.toContain("synthetic-private-cursor");
-    expect(JSON.stringify(first)).not.toContain("synthetic-owned");
     const other = await readBackgroundWork(
       ctx.db,
       buildActorContext(testUserId("synthetic-other-member"), "mcp"),
@@ -1281,13 +1344,16 @@ describe("machinery.backgroundWork MCP read", () => {
     );
     expect(other.count).toBe((first.count ?? 0) - 2);
     expect(other.groups.some((group) => group.canRunNowCount > 0)).toBe(false);
-    expect(other.groups.some((group) => group.label === "Run summary")).toBe(
+    expect(other.groups.some((group) => group.label === "ai suggest")).toBe(
       false,
     );
     expect(other.items.some((item) => item.run?.id === owner.shortcode)).toBe(
       false,
     );
-    expect(await getDb(ctx.db).select().from(kernelPass)).toEqual(before);
+    expect(await machinery.listScheduledPasses()).toEqual(beforePasses);
+    expect(await machinery.listRuns({ includeFinished: true })).toEqual(
+      beforeRuns,
+    );
   });
 
   it("hides private scopes and orphan asks, selects a visible mixed requester, and reports closed-window waits", async () => {
@@ -1360,31 +1426,32 @@ describe("machinery.backgroundWork MCP read", () => {
         { askId: mixed.id, scopeKind: "emailState", scopeKey: privateKey },
         { askId: mixed.id, scopeKind: "fields", scopeKey: publicKey },
       ]);
-    await getDb(ctx.db)
-      .insert(kernelPass)
-      .values([
-        {
-          name: "purchase.discovery",
-          key: "synthetic-active",
-          availableAt: observedAt,
-          claimToken: crypto.randomUUID(),
-          claimDeadline: new Date("2026-11-29T10:05:00Z"),
-        },
-        {
-          name: "purchase.discovery",
-          key: "synthetic-window-wait",
-          availableAt: observedAt,
-        },
-        {
-          name: "purchase.discovery",
-          key: "synthetic-dependency-wait",
-          availableAt: observedAt,
-          waitCause: "in_flight",
-        },
-      ]);
-    await getDb(ctx.db).execute(
-      sql`UPDATE "Pass" SET "availableAt"='infinity'::timestamp WHERE key='synthetic-dependency-wait'`,
-    );
+    const observedIso = observedAt.toISOString();
+    seedPassEntry({
+      name: "purchase.discovery",
+      key: "synthetic-active",
+      state: "running",
+      nextDueAt: observedIso,
+      claimToken: crypto.randomUUID(),
+      claimDeadline: "2026-11-29T10:05:00.000Z",
+      updatedAt: observedIso,
+    });
+    seedPassEntry({
+      name: "purchase.discovery",
+      key: "synthetic-window-wait",
+      state: "waiting",
+      nextDueAt: "2026-11-29T15:00:00.000Z",
+      waitCause: "quiet_hours",
+      updatedAt: observedIso,
+    });
+    seedPassEntry({
+      name: "purchase.discovery",
+      key: "synthetic-dependency-wait",
+      state: "waiting",
+      nextDueAt: null,
+      waitCause: "in_flight",
+      updatedAt: observedIso,
+    });
     await publishUnknownAsks(ctx.db, sql`true`);
     const snapshot = await readBackgroundWork(
       ctx.db,
@@ -1577,9 +1644,19 @@ describe("machinery.backgroundWork MCP read", () => {
           ...base,
           ...entry.values,
         });
-        await getDb(ctx.db)
-          .insert(kernelPass)
-          .values({ name: "run.execute", key: entry.key, runId: row.id });
+        await machinery.upsertRun({
+          runId: row.id,
+          shortcode: row.shortcode,
+          purpose: row.purpose,
+          status: "running",
+          waitingCause: null,
+          waitingGateKey: null,
+          waitingDetail: null,
+          retryAt: null,
+          yieldedToDaylight: false,
+          updatedAt: new Date().toISOString(),
+          finishedAt: null,
+        });
         return { ...entry, row };
       }),
     );
@@ -1658,7 +1735,7 @@ describe("machinery.backgroundWork MCP read", () => {
         [
           ...new Set(
             snapshot.items
-              .filter((item) => item.kind === "pass")
+              .filter((item) => item.kind === "run")
               .flatMap((item) => (item.run ? [item.run.id] : [])),
           ),
         ].sort(),
@@ -1681,7 +1758,6 @@ describe("machinery.backgroundWork MCP read", () => {
   it("reports the runner's Ask classes and routine scope eligibility outside a window", async () => {
     const now = new Date("2026-11-29T10:00:00Z");
     const due = new Date("2026-11-29T09:59:00Z");
-    const searchWake = new Date("2099-01-01T19:07:00Z");
     const member = await insertFieldsFixture(ctx.db, "ledgerParty", {
       name: "Synthetic mailbox owner",
       kind: "member",
@@ -1832,18 +1908,14 @@ describe("machinery.backgroundWork MCP read", () => {
         runId: owner.id,
         createdAt: due,
       });
-      if (entry.promoted || entry.search)
+      if (entry.promoted) {
         await getDb(ctx.db)
-          .insert(kernelPass)
-          .values({
-            name: "run.execute",
-            key: owner.id,
-            runId: owner.id,
-            cursor: entry.promoted
-              ? { [PASS_MEMBER_KEY]: due.toISOString() }
-              : { runId: owner.id, generation: 1, purpose: "mail_discovery" },
-            availableAt: entry.search ? searchWake : due,
-          });
+          .update(run)
+          .set({
+            progress: sql`coalesce(${run.progress}, '{}'::jsonb) || ${JSON.stringify({ [PASS_MEMBER_KEY]: due.toISOString() })}::jsonb`,
+          })
+          .where(eq(run.id, owner.id));
+      }
       if (entry.mixed) {
         const member = await makeRun(true);
         await getDb(ctx.db).insert(askScope).values({

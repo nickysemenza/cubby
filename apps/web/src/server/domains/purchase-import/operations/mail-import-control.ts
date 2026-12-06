@@ -102,10 +102,12 @@ export async function setMailHistory(
   await memberParty(context);
   await withTransactionDatabase(context.db, async (tx) => {
     await setHistoricalMailImport(tx, enabled);
-    const { startPass } = await import("~/server/kernel/api");
+    const { scheduleMachineryPass } = await import("~/server/kernel/api");
     const { mailboxDiscoveryPass } =
       await import("~/server/workflows/purchase-discovery-pass");
-    await startPass(tx, mailboxDiscoveryPass, { memberRequested: true });
+    await scheduleMachineryPass(tx, mailboxDiscoveryPass, {
+      memberRequested: true,
+    });
   });
   return mailImportStatusFor(context);
 }

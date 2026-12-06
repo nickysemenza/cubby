@@ -28,10 +28,10 @@ export async function scheduleEmbeddingSync(
   db: Database,
   options?: { memberRequested?: boolean },
 ): Promise<void> {
-  const { startPass } = await import("~/server/kernel/api");
+  const { scheduleMachineryPass } = await import("~/server/kernel/api");
   const { EMBEDDING_SYNC_KEY, embeddingSyncPass } =
     await import("~/server/generic/embedding/module");
-  await startPass(db, embeddingSyncPass, {
+  await scheduleMachineryPass(db, embeddingSyncPass, {
     key: EMBEDDING_SYNC_KEY,
     memberRequested: options?.memberRequested,
   });
@@ -42,10 +42,10 @@ export async function schedulePhotoEmbeddingSync(
   db: Database,
   options?: { memberRequested?: boolean },
 ): Promise<void> {
-  const { startPass } = await import("~/server/kernel/api");
+  const { scheduleMachineryPass } = await import("~/server/kernel/api");
   const { EMBEDDING_SYNC_KEY, photoEmbeddingSyncPass } =
     await import("~/server/generic/embedding/module");
-  await startPass(db, photoEmbeddingSyncPass, {
+  await scheduleMachineryPass(db, photoEmbeddingSyncPass, {
     key: EMBEDDING_SYNC_KEY,
     memberRequested: options?.memberRequested,
   });

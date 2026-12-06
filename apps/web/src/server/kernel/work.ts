@@ -14,6 +14,7 @@ import {
   type RunWork,
 } from "@cubby/schemas/kernel/work";
 import { emailStatus } from "@cubby/schemas/mailbox-research";
+import type { ActiveRunSummary } from "@cubby/schemas/provider-gate";
 import { RESEARCH_EVIDENCE_ACTOR } from "@cubby/schemas/work-queue-policy";
 import { getTableColumns, sql, type SQL } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
@@ -35,9 +36,11 @@ import { catalogResearchWaits } from "~/server/generic/data-quality/repo/sql";
 import { askRejectedSql } from "~/server/kernel/ask-rejection";
 import { isoText } from "~/server/kernel/sql-time";
 import { clusterKeySql } from "~/server/kernel/work-item-projection";
+import { retryDoCall } from "~/server/lib/do-retry";
+import { getHouseholdMachineryStub } from "~/server/machinery/client";
 
 import { memberAskRetryGaps } from "./ask-retry-publication";
-import { MAX_SCOPE_ATTEMPTS, passOrder } from "./claim";
+import { MAX_SCOPE_ATTEMPTS } from "./claim";
 import { machineryErrorText } from "./error-presentation";
 import type { KernelRegistry } from "./registry";
 import { ASK, STAGE } from "./vocab";
@@ -84,35 +87,48 @@ export type NeedsYouOptions = {
   group?: { key: string };
 };
 
-export async function loadRunPasses(q: Q, runId: string): Promise<PassWork[]> {
-  const result = await q.execute<{
-    name: string;
-    key: string;
-    stage: string;
-    availableAt: string | null;
-    waitCause: string | null;
-    attempts: number;
-    maxAttempts: number;
-    lastError: string | null;
-    doneAt: string | null;
-    cancelledAt: string | null;
-  }>(sql`
-    SELECT name, key, ("durationHistory"->-1->>'ms')::float8 AS "durationMs", ${isoText(sql`"updatedAt"`)} AS "updatedAt",
-      CASE WHEN "cancelledAt" IS NOT NULL THEN ${STAGE.ended}
-        WHEN "doneAt" IS NOT NULL THEN ${STAGE.done}
-        WHEN attempts >= "maxAttempts" THEN ${STAGE.stuck}
-        WHEN "claimToken" IS NOT NULL AND "claimDeadline" > now() THEN ${STAGE.working}
-        ELSE ${STAGE.waiting} END AS stage,
-      ${isoText(sql`"availableAt"`)} AS "availableAt", "waitCause", attempts, "maxAttempts", "lastError",
-      ${isoText(sql`"doneAt"`)} AS "doneAt", ${isoText(sql`"cancelledAt"`)} AS "cancelledAt"
-    FROM "Pass" WHERE "runId" = ${runId}::uuid ORDER BY ${passOrder()}`);
-  return result.rows.map((row) =>
+export async function loadRunPasses(_q: Q, runId: string): Promise<PassWork[]> {
+  const stub = getHouseholdMachineryStub();
+  if (!stub) return [];
+  let summary: ActiveRunSummary | null = null;
+  try {
+    summary = await retryDoCall(() => stub.getRun(runId), {
+      maxAttempts: 2,
+    });
+  } catch {
+    return [];
+  }
+  if (!summary) return [];
+  const stage =
+    summary.status === "completed"
+      ? STAGE.done
+      : summary.status === "cancelled" || summary.status === "cancelling"
+        ? STAGE.ended
+        : summary.status === "failed"
+          ? STAGE.stuck
+          : summary.status === "running"
+            ? STAGE.working
+            : STAGE.waiting;
+  return [
     passWork.parse({
-      ...row,
-      lastError: machineryErrorText(row.lastError),
+      name: summary.purpose,
+      key: summary.runId,
+      stage,
+      availableAt: summary.retryAt,
+      waitCause: summary.waitingCause,
+      attempts: 0,
+      maxAttempts: 1,
+      lastError:
+        summary.status === "failed"
+          ? machineryErrorText(summary.waitingDetail)
+          : null,
+      doneAt: summary.status === "completed" ? summary.finishedAt : null,
+      cancelledAt: summary.status === "cancelled" ? summary.finishedAt : null,
+      updatedAt: summary.updatedAt,
+      durationMs: null,
       costMicros: 0,
     }),
-  );
+  ];
 }
 
 const severity = sql`CASE stage WHEN ${STAGE.ended} THEN 0 WHEN ${STAGE.stuck} THEN 1

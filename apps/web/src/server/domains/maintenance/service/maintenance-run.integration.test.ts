@@ -24,12 +24,14 @@ import {
 } from "~/server/domains/run/service/step-run";
 import { refreshSearchDocument } from "~/server/generic/search/repo/search-document";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
-import { captureBackgroundQueue } from "~/server/testing/background-queue";
+import {
+  captureBackgroundQueue,
+  withTestRunExecution,
+} from "~/server/testing/background-queue";
 import {
   createProductIdentityFixture,
   makeProductInput,
 } from "~/server/testing/repo.fixtures";
-import { withRunPassFixture } from "~/server/workflows/runs/pass.fixtures";
 
 import {
   maintenanceStepDrivers,
@@ -40,8 +42,11 @@ import { launchMaintenanceRun } from "./maintenance.service";
 const advanceStepRun = (
   ...args: Parameters<typeof advanceStepRunImplementation>
 ) =>
-  withRunPassFixture(args[0], args[1].runId, () =>
-    advanceStepRunImplementation(...args),
+  withTestRunExecution(
+    args[0],
+    args[1].runId,
+    () => advanceStepRunImplementation(...args),
+    { generation: args[1].attempt },
   );
 
 /** A JPEG with no APP1 segment: extraction succeeds with no metadata. */

@@ -29,11 +29,11 @@ import {
   type RunRow,
 } from "~/server/domains/run/repo/ai-work-state";
 import { pendingFundingResumeAt } from "~/server/domains/run/repo/execution-context";
-import { RUN_EXECUTE_PASS } from "~/server/domains/run/repo/run-execution";
 import {
   AskUnknownError,
+  enterHouseholdGate,
   registerUnknownAskWait,
-  startPass,
+  scheduleMachineryPass,
 } from "~/server/kernel/api";
 import type { Json } from "~/server/kernel/define";
 import { classifyWorkFailure } from "~/server/kernel/failure";
@@ -42,7 +42,10 @@ import { retryDoCall } from "~/server/lib/do-retry";
 import type { ProviderGateAcquireResult } from "~/server/machinery/provider-gate/rpc";
 import { isWorkflowInterrupted } from "~/server/workflows/runs/execution";
 import {
+  advanceHostedMailDiscoveryPage,
   announceMailDiscoveryVacancy,
+  computeBroadMailDelayMs,
+  continueHostedMailDiscovery,
   mailAdmissionRecoveryAt,
   mailDiscoveryBackpressure,
   MailDiscoveryBackpressureError,
@@ -52,11 +55,6 @@ import {
   resumeClaimedWorkflowRun,
   runFailureText,
 } from "~/server/workflows/runs/lifecycle";
-import {
-  advanceHostedMailDiscoveryPage,
-  computeBroadMailDelayMs,
-  continueHostedMailDiscovery,
-} from "~/server/workflows/runs/run-pass";
 
 import { withHostedRunExecution } from "./fence";
 import type { RunActorHost, RunTurnOutcome } from "./host";
@@ -183,49 +181,6 @@ async function broadMailPageDelayMs(db: Database): Promise<number> {
       SELECT 1 FROM "ScopeDirty" LIMIT 512
     ) backlog`);
   return computeBroadMailDelayMs(Number(rows[0]?.count ?? 0));
-}
-
-async function parkRelayPass(
-  tx: Database,
-  input: {
-    runId: RunId;
-    generation: number;
-    availableAt: Date | "infinity";
-    waitCause: KernelWaitCause | null;
-  },
-): Promise<void> {
-  const cursor = {
-    runId: input.runId,
-    purpose: "mail_discovery",
-    generation: input.generation,
-  };
-  const availableExpr =
-    input.availableAt === "infinity"
-      ? sql`'infinity'::timestamp`
-      : sql`${input.availableAt.toISOString()}::timestamptz AT TIME ZONE 'UTC'`;
-  await getDb(tx).execute(sql`
-    INSERT INTO "Pass" (name, key, "runId", cursor, "availableAt", "waitCause")
-    VALUES (
-      ${RUN_EXECUTE_PASS},
-      ${input.runId},
-      ${input.runId}::uuid,
-      ${JSON.stringify(cursor)}::jsonb,
-      ${availableExpr},
-      ${input.waitCause}
-    )
-    ON CONFLICT (name, key) DO UPDATE SET
-      cursor = excluded.cursor,
-      "availableAt" = excluded."availableAt",
-      "waitCause" = excluded."waitCause",
-      "doneAt" = NULL,
-      "cancelledAt" = NULL,
-      "claimToken" = NULL,
-      "claimDeadline" = NULL,
-      attempts = 0,
-      "transientFailures" = 0,
-      "wakeVersion" = "Pass"."wakeVersion" + 1,
-      "updatedAt" = now()
-  `);
 }
 
 async function failExhaustedRun(
@@ -399,7 +354,7 @@ async function resolveAdmissionAndFunding(
   ) {
     const { mailboxDiscoveryPass } =
       await import("~/server/workflows/purchase-discovery-pass");
-    await startPass(ctx.db, mailboxDiscoveryPass, {
+    await scheduleMachineryPass(ctx.db, mailboxDiscoveryPass, {
       memberRequested: true,
     }).catch(() => undefined);
     await cancelGmailGateWaiter(ctx.host, ctx.effectiveActorUserId);
@@ -508,12 +463,12 @@ async function handleUnknownAskError(
   ask: AskUnknownError,
 ): Promise<RunTurnOutcome> {
   const outcome = await withTransactionDatabase(ctx.db, async (tx) => {
+    await enterHouseholdGate(tx, "queued");
     const registered = await registerUnknownAskWait(
       tx,
       ask.inputHash,
       {
         runId: ctx.runId,
-        pass: { name: RUN_EXECUTE_PASS, key: ctx.runId },
         record: { entity: "run", id: ctx.runId },
       },
       () =>
@@ -525,12 +480,6 @@ async function handleUnknownAskError(
         }),
     );
     if (registered === "waiting") {
-      await parkRelayPass(tx, {
-        runId: ctx.runId,
-        generation: ctx.generation,
-        availableAt: "infinity",
-        waitCause: null,
-      });
       await announceMailDiscoveryVacancy(tx, ctx.runId);
     }
     return registered;
@@ -573,23 +522,11 @@ async function handleFundingOrProviderStop(
           progress: sql`coalesce(${runTable.progress}, '{}'::jsonb) || jsonb_build_object('fundingWaitUntil', ${funding.until.toISOString()}::text)`,
         })
         .where(eq(runTable.id, ctx.runId));
-      await parkRelayPass(tx, {
-        runId: ctx.runId,
-        generation: ctx.generation,
-        availableAt: funding.until,
-        waitCause: "funding",
-      });
       await announceMailDiscoveryVacancy(tx, ctx.runId);
     });
   }
   if (providerStop?.probe === "configuration") {
     await withTransactionDatabase(ctx.db, async (tx) => {
-      await parkRelayPass(tx, {
-        runId: ctx.runId,
-        generation: ctx.generation,
-        availableAt: "infinity",
-        waitCause: "configuration",
-      });
       await announceMailDiscoveryVacancy(tx, ctx.runId);
     });
     return {
@@ -673,12 +610,6 @@ async function handleTurnError(
     const probe = failure.probe;
     if (probe === "configuration" || probe === "rendition") {
       await withTransactionDatabase(ctx.db, async (tx) => {
-        await parkRelayPass(tx, {
-          runId: ctx.runId,
-          generation: ctx.generation,
-          availableAt: "infinity",
-          waitCause: probe,
-        });
         await announceMailDiscoveryVacancy(tx, ctx.runId);
       });
       return {

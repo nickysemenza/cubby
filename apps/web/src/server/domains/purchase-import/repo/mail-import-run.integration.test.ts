@@ -51,7 +51,6 @@ import { kernelCtx } from "~/server/domains/run/service/suggestion-sweep.fixture
 import { machineryHandlers } from "~/server/domains/work/operations/machinery.server";
 import { systemPrincipal } from "~/server/http/authenticate";
 import { reconcileNow } from "~/server/kernel/api";
-import { readPasses } from "~/server/kernel/pass.fixtures";
 import {
   createProductIdentityFixture,
   makeProductInput,
@@ -99,9 +98,11 @@ import { readSenderAttributions } from "./sender-attribution-read";
 describe("mail research admission", () => {
   const ctx = withTestDb();
   const dispatches = async () =>
-    (await readPasses(ctx.db, { name: "run.execute" })).filter(
-      ({ cursor }) =>
-        cursor && typeof cursor === "object" && "coordinator" in cursor,
+    (await getDb(ctx.db).select().from(run)).filter(
+      (row) =>
+        row.purpose === "mail_import" &&
+        row.commitSeq !== null &&
+        row.dispatchEventId !== null,
     );
   // The Run's admitted Emails, frozen at their admitted checksums.
   const frozenSources = async (runId: string) => {
@@ -1262,7 +1263,13 @@ describe("mail research admission", () => {
       .select()
       .from(runOperation)
       .where(eq(runOperation.runId, queuedId));
-    const oldJobs = await readPasses(ctx.db, { runId: queuedId });
+    const [oldRun] = await getDb(ctx.db)
+      .select({
+        dispatchEventId: run.dispatchEventId,
+        commitSeq: run.commitSeq,
+      })
+      .from(run)
+      .where(eq(run.id, queuedId));
     const request = await startControlledMailImport(ctx.db, ctx.actor, {
       mailboxId: mail.mailboxId,
       vendorId: vendorShortcode.parse(seller.shortcode),
@@ -1359,7 +1366,17 @@ describe("mail research admission", () => {
         .from(runOperation)
         .where(eq(runOperation.runId, queuedId)),
     ).toEqual(expect.arrayContaining(oldEvidence));
-    expect(await readPasses(ctx.db, { runId: queuedId })).toEqual(oldJobs);
+    expect(
+      (
+        await getDb(ctx.db)
+          .select({
+            dispatchEventId: run.dispatchEventId,
+            commitSeq: run.commitSeq,
+          })
+          .from(run)
+          .where(eq(run.id, queuedId))
+      )[0],
+    ).toEqual(oldRun);
     const [foreignEmail] = await getDb(ctx.db)
       .select()
       .from(emailTable)
@@ -2284,9 +2301,9 @@ describe("mail research admission", () => {
       withTransaction(ctx.db, async (tx) => {
         await startMailImport(databaseForTransaction(tx), input);
         expect(
-          await readPasses(databaseForTransaction(tx), {
-            name: "run.execute",
-          }),
+          (await tx.select().from(run)).filter(
+            (row) => row.commitSeq !== null && row.dispatchEventId !== null,
+          ),
         ).toHaveLength(1);
         throw new Error("Synthetic admission rollback");
       }),
@@ -2296,9 +2313,9 @@ describe("mail research admission", () => {
     await withTransaction(ctx.db, async (tx) => {
       await startMailImport(databaseForTransaction(tx), input);
       expect(
-        await readPasses(databaseForTransaction(tx), {
-          name: "run.execute",
-        }),
+        (await tx.select().from(run)).filter(
+          (row) => row.commitSeq !== null && row.dispatchEventId !== null,
+        ),
       ).toHaveLength(1);
     });
     expect(await dispatches()).toHaveLength(1);

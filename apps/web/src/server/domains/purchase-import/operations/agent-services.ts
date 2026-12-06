@@ -124,7 +124,7 @@ export async function admissionRead<T>(
 }
 
 /**
- * Wake the Run's Pass for a durable coordinator alarm or member prompt. A
+ * Wake the Run actor for a durable coordinator alarm or member prompt. A
  * member's prompt or abort promotes it: a routine Run's dispatch runs now.
  */
 export function wakeWaitingDispatch(
@@ -134,80 +134,63 @@ export function wakeWaitingDispatch(
   options: { memberRequested?: boolean } = {},
 ): Promise<void> {
   return withHostDatabase(env, ctx, async (db) => {
-    const { hasRunActorBinding, getRunStub } =
-      await import("~/server/machinery/client");
-    if (hasRunActorBinding()) {
-      const { readRun } =
-        await import("~/server/domains/run/repo/ai-work-state");
-      const current = await readRun(db, runEntityId.parse(rawRunId));
-      if (current && current.commitSeq !== null) {
-        const stub = getRunStub(rawRunId);
-        if (stub) {
-          const { retryDoCall } = await import("~/server/lib/do-retry");
-          const reason = options.memberRequested
-            ? "member_prompt"
-            : "agent_alarm";
-          await retryDoCall(
-            async () => {
-              const state = await stub.wake(reason);
-              if (
-                state.status === "empty" &&
-                current.status === "running" &&
-                !current.deletedAt &&
-                !current.retiredAt
-              ) {
-                const parsedPurpose = agentImportRunPurpose.safeParse(
-                  current.purpose,
-                );
-                if (parsedPurpose.success) {
-                  const {
-                    buildRunActorInput,
-                    startOrResumeRunActor,
-                    toRunActorTrigger,
-                  } = await import("~/server/workflows/runs/lifecycle");
-                  const initialEvent =
-                    current.coordinatorStartedAt === null &&
-                    current.dispatchEventId !== null
-                      ? purchaseAgentEvent.parse({
-                          version: 1,
-                          runId: current.id,
-                          purpose: parsedPurpose.data,
-                          eventId: current.dispatchEventId,
-                          generation: current.dispatchEventId,
-                          type: "start_or_resume",
-                        })
-                      : undefined;
-                  await startOrResumeRunActor({
+    const { getRunStub } = await import("~/server/machinery/client");
+    const stub = getRunStub(rawRunId);
+    if (!stub) return;
+    const { readRun } = await import("~/server/domains/run/repo/ai-work-state");
+    const current = await readRun(db, runEntityId.parse(rawRunId));
+    if (!current || current.commitSeq === null) return;
+    const { retryDoCall } = await import("~/server/lib/do-retry");
+    const reason = options.memberRequested ? "member_prompt" : "agent_alarm";
+    await retryDoCall(
+      async () => {
+        const state = await stub.wake(reason);
+        if (
+          state.status === "empty" &&
+          current.status === "running" &&
+          !current.deletedAt &&
+          !current.retiredAt
+        ) {
+          const parsedPurpose = agentImportRunPurpose.safeParse(
+            current.purpose,
+          );
+          if (parsedPurpose.success) {
+            const {
+              buildRunActorInput,
+              startOrResumeRunActor,
+              toRunActorTrigger,
+            } = await import("~/server/workflows/runs/lifecycle");
+            const initialEvent =
+              current.coordinatorStartedAt === null &&
+              current.dispatchEventId !== null
+                ? purchaseAgentEvent.parse({
+                    version: 1,
                     runId: current.id,
                     purpose: parsedPurpose.data,
-                    generation: current.attempt ?? 1,
-                    trigger: toRunActorTrigger(current.trigger),
-                    memberRequested: Boolean(options.memberRequested),
-                    actorInput: buildRunActorInput(current),
-                    commitSeqBase: current.commitSeq ?? 0,
-                    ...(initialEvent ? { event: initialEvent } : {}),
-                    preferStart: true,
-                    reason,
-                  });
-                }
-              } else if (options.memberRequested) {
-                await stub.promote();
-              }
-            },
-            { maxAttempts: 2 },
-          );
-          return;
+                    eventId: current.dispatchEventId,
+                    generation: current.dispatchEventId,
+                    type: "start_or_resume",
+                  })
+                : undefined;
+            await startOrResumeRunActor({
+              runId: current.id,
+              purpose: parsedPurpose.data,
+              generation: current.attempt ?? 1,
+              trigger: toRunActorTrigger(current.trigger),
+              memberRequested: Boolean(options.memberRequested),
+              actorInput: buildRunActorInput(current),
+              commitSeqBase: current.commitSeq ?? 0,
+              ...(initialEvent ? { event: initialEvent } : {}),
+              preferStart: true,
+              reason,
+            });
+          }
+        } else if (options.memberRequested) {
+          await stub.promote();
         }
-      }
-    }
-    const { startPass } = await import("~/server/kernel/api");
-    const { runExecutePass } = await import("~/server/workflows/runs/run-pass");
-    await startPass(db, runExecutePass, {
-      key: rawRunId,
-      runId: rawRunId,
-      cursor: { coordinator: true, runId: rawRunId, events: [] },
-      memberRequested: options.memberRequested,
-    });
+      },
+      { maxAttempts: 2 },
+    );
   });
 }
 
@@ -215,7 +198,7 @@ export function wakeWaitingDispatch(
 export async function fenceDispatchOnDb(
   db: Database,
   runId: string,
-  token: string,
+  _token: string,
   generation?: string | null,
 ): Promise<void> {
   const [
@@ -223,52 +206,31 @@ export async function fenceDispatchOnDb(
     { sql },
     { notDeleted },
     { repositoryQueries },
-    { RUN_EXECUTE_PASS },
     { ClaimLapsedError },
   ] = await Promise.all([
     import("@cubby/schemas/run-fields"),
     import("drizzle-orm"),
     import("~/server/db/helpers/predicates"),
     import("~/server/db/repository-access.boundary"),
-    import("~/server/domains/run/repo/run-execution"),
     import("~/server/kernel/claim"),
   ]);
   const parsedRunId = runEntityId.parse(runId);
   const result = await repositoryQueries(db).execute<{
-    hosted: boolean;
     hostedLive: boolean;
-    passLive: boolean;
   }>(sql`
-    SELECT
-      (r."commitSeq" IS NOT NULL) AS hosted,
-      (
-        r."commitSeq" IS NOT NULL
-        AND r.status = ${runStatus.enum.running}
-        AND ${notDeleted("r")}
-        AND r."retiredAt" IS NULL
-        AND ${
-          generation
-            ? sql`r."dispatchEventId"::text = ${generation}`
-            : sql`false`
-        }
-      ) AS "hostedLive",
-      coalesce(
-        (
-          p."claimToken" = CASE WHEN pg_input_is_valid(${token}, ${"uuid"}) THEN ${token}::uuid END
-          AND p."claimDeadline" > clock_timestamp()
-          AND p."cancelledAt" IS NULL
-        ),
-        false
-      ) AS "passLive"
+    SELECT (
+      r."commitSeq" IS NOT NULL
+      AND r.status = ${runStatus.enum.running}
+      AND ${notDeleted("r")}
+      AND r."retiredAt" IS NULL
+      AND ${
+        generation ? sql`r."dispatchEventId"::text = ${generation}` : sql`false`
+      }
+    ) AS "hostedLive"
     FROM "Run" r
-    LEFT JOIN "Pass" p
-      ON p.name = ${RUN_EXECUTE_PASS}
-      AND p.key = r.id::text
-      AND r."commitSeq" IS NULL
     WHERE r.id = ${parsedRunId}::uuid
     FOR SHARE OF r`);
-  const row = result.rows[0];
-  if (!row || (row.hosted ? !row.hostedLive : !row.passLive)) {
+  if (!result.rows[0]?.hostedLive) {
     throw new ClaimLapsedError();
   }
 }
@@ -489,8 +451,7 @@ export function runServicesFor(
           throw new Error("Purchase Agent authorization is required");
         }
         const passToken = claimToken?.();
-        if (auth.commitSeq === null && !passToken)
-          throw new Error("Coordinator has no active Pass claim.");
+        if (auth.commitSeq === null) return unauthorizedResponse();
         const generation = stampedGeneration(body, auth.dispatchEventId);
         if (
           auth.status !== "running" ||
@@ -601,7 +562,7 @@ export function runServicesFor(
     recordAgentUsage: (input) => {
       const { source, ...event } = agentUsageEvent.parse(input);
       if (claimToken && !claimToken())
-        return Promise.reject(new Error("Coordinator has no Pass claim"));
+        return Promise.reject(new Error("Coordinator has no active claim"));
       return withHostDatabase(env, ctx, async (db, service) => {
         const { recordAiUsage } = await import("~/server/ai/usage");
         let emailId: EmailId | null = null;

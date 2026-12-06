@@ -16,7 +16,6 @@ import {
 } from "@cubby/schemas/source-occurrence-fields";
 import { sourceTransactionRecordDisposition } from "@cubby/schemas/source-transaction-record-fields";
 import { statementMerchantKey } from "@cubby/schemas/statement-answers";
-import { STATEMENT_HISTORY_PASS } from "@cubby/schemas/statement-decision";
 import { minorToMoney, moneyToMinor } from "@cubby/shared";
 import { sql } from "drizzle-orm";
 import { groupBy, pick, uniq } from "es-toolkit";
@@ -1252,11 +1251,12 @@ export function createBankEvent({
           ),
           sql`${decision.subject}=ANY(${textArrayParam(loadedSubjects)})
           AND ${decision.channel}=${"assignment"} AND ${decision.slot}=${"accept"} AND ${decision.value} ? 'selection'
-          AND (EXISTS (SELECT 1 FROM "Pass" p WHERE p.name=${STATEMENT_HISTORY_PASS} AND p.key=${decision.value}->>'selection'
-            AND ((p.cursor->'failed') ? substr(${decision.subject},6) OR
-            ((p."doneAt" IS NULL OR p.cursor ? 'stoppedError')
-            AND p.cursor->>'active' IS DISTINCT FROM substr(${decision.subject},6)
-            AND substr(${decision.subject},6)>coalesce(p.cursor->>'drained',''))))
+          AND (EXISTS (SELECT 1 FROM "StatementHistorySelection" s
+            WHERE s.selection = CASE WHEN pg_input_is_valid(${decision.value}->>'selection', 'uuid') THEN (${decision.value}->>'selection')::uuid END
+            AND ((s.cursor->'failed') ? substr(${decision.subject},6) OR
+            ((s."doneAt" IS NULL OR s.cursor ? 'stoppedError')
+            AND s.cursor->>'active' IS DISTINCT FROM substr(${decision.subject},6)
+            AND substr(${decision.subject},6)>coalesce(s.cursor->>'drained',''))))
           OR EXISTS (SELECT 1 FROM "SourceOccurrence" o WHERE ${notDeleted("o")} AND 'bank:' || o.id=${decision.subject}
             AND (o.disposition<>${"open"} OR o."replacementObservationId" IS NOT NULL OR
               ${sourceOccurrenceHasUnresolvedHistory(sql`o.id`, sql`o."acceptedTransactionId"`)})))`,

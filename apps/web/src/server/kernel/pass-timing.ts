@@ -11,9 +11,6 @@ import { firstStartAtSql } from "~/server/kernel/quiet-hours";
  */
 export const PASS_ANSWER_WAKE_FLOOR_MS = 5_000;
 
-/** A Pass spends an attempt after this many consecutive transient failures. */
-export const PASS_TRANSIENT_FAILURES_PER_ATTEMPT = 5;
-
 /** Attempt `n`'s backoff: 30 s doubling to an hour. */
 const BACKOFF_BASE_MS = 30_000;
 export const BACKOFF_MAX_MS = 60 * 60_000;
@@ -26,20 +23,6 @@ export const backoffInterval = (attempts: SQL): SQL =>
     ${BACKOFF_BASE_MS / 1000} * power(2::double precision,
       least(${Math.ceil(Math.log2(BACKOFF_MAX_MS / BACKOFF_BASE_MS))}, greatest(0, (${attempts}) - 1)))))`;
 
-/** Retained coordinator Passes hold this fence while the previous Worker can run. */
-export const PASS_DEPLOY_FENCE = "migration.coordinator-pass";
-
-/** Recover the final lapse at expiry; a replacement claim owes normal backoff. */
-export const passRecoveryAt = (p: SQL): SQL =>
-  sql`${p}."claimDeadline" + CASE WHEN ${p}.attempts + 1 >= ${p}."maxAttempts"
-    OR ${p}."claimPartition" = ${PASS_DEPLOY_FENCE}
-    THEN interval '0 seconds'
-    ELSE ${backoffInterval(sql`${p}.attempts + 1`)} END`;
-
-export const passFreeAt = (p: SQL): SQL =>
-  sql`nullif(CASE WHEN ${p}."claimToken" IS NULL THEN ${p}."availableAt"
-    WHEN ${p}."claimDeadline" IS NOT NULL THEN greatest(${p}."availableAt", ${passRecoveryAt(p)}) END, 'infinity'::timestamp)`;
-
 const memberCause = sqlEnumConstant(runCause, "member_request");
 const foregroundTrigger = sqlEnumConstant(runTrigger, "foreground");
 const manualTrigger = sqlEnumConstant(runTrigger, "manual");
@@ -50,58 +33,14 @@ export const memberRunIdSql = (id: SQL): SQL => sql`EXISTS (
     AND (r.cause = ${memberCause} OR r.trigger IN (${manualTrigger}, ${foregroundTrigger}))
 )`;
 
-export const memberRunForPassSql = (p: SQL) =>
-  memberRunIdSql(sql`${p}."runId"`);
-
-/**
- * The kernel's cursor key marking a Pass row a member promoted (a Work retry,
- * an explicit rebuild or start): routine declarations then run it
- * immediately. The page never sees it; settlement keeps it through the
- * member's cycle and drops it when the page completes, restarts or schedules
- * its next recheck.
- */
+/** Progress key marking a member-promoted Run. */
 export const PASS_MEMBER_KEY = "memberRequestedAt";
-
-/**
- * Cursor key stamped when a stalled Pass releases its overnight admission
- * during quiet hours (ADR 0030). Treats even a member-started Run's Pass as
- * routine until 07:00 Pacific (or until a member explicitly restarts it).
- */
-export const PASS_DAYLIGHT_KEY = "yieldedToDaylight";
-
-/** `cursor` with the member promotion added and any daylight yield cleared. */
-export const promotedPassCursorSql = (cursor: SQL): SQL =>
-  sql`CASE WHEN ${cursor} IS NULL OR ${cursor} = 'null'::jsonb OR jsonb_typeof(${cursor}) = 'object'
-    THEN (coalesce(nullif(${cursor}, 'null'::jsonb), '{}'::jsonb) - ${PASS_DAYLIGHT_KEY})
-      || jsonb_build_object(${PASS_MEMBER_KEY}::text, now()::timestamp)
-    ELSE ${cursor} END`;
-
-/** `cursor` with member promotion removed and daylight yield stamped. */
-export const daylightYieldedPassCursorSql = (cursor: SQL): SQL =>
-  sql`CASE WHEN ${cursor} IS NULL OR ${cursor} = 'null'::jsonb OR jsonb_typeof(${cursor}) = 'object'
-    THEN (coalesce(nullif(${cursor}, 'null'::jsonb), '{}'::jsonb) - ${PASS_MEMBER_KEY})
-      || jsonb_build_object(${PASS_DAYLIGHT_KEY}::text, now()::timestamp)
-    ELSE ${cursor} END`;
-
-export const passUnpromotedSql = (p: SQL): SQL =>
-  sql`NOT coalesce(${p}.cursor ? ${PASS_MEMBER_KEY}, false)`;
-
-const passYieldedToDaylightSql = (p: SQL): SQL =>
-  sql`coalesce(${p}.cursor ? ${PASS_DAYLIGHT_KEY}, false)`;
-
-export const runOwnedPassRoutineSql = (p: SQL): SQL =>
-  sql`(NOT ${memberRunForPassSql(p)} AND ${passUnpromotedSql(p)})`;
 
 /** A no-cost refusal retains the previous delay in its timestamps. Jitter avoids simultaneous rechecks. */
 export function contentionBackoff(table: SQL): SQL {
   return sql`make_interval(secs => least(3600, greatest(15,
     2 * extract(epoch FROM (${table}."availableAt" - ${table}."updatedAt")))) * (0.8 + random() * 0.4))`;
 }
-
-export const passRoutineSql = (p: SQL): SQL =>
-  sql`(${p}."admittedAt" IS NULL AND (${runOwnedPassRoutineSql(p)} OR ${passYieldedToDaylightSql(p)}))`;
-export const passEligibleAt = (p: SQL): SQL =>
-  firstStartAtSql(passFreeAt(p), passRoutineSql(p));
 
 /**
  * When a claim first becomes available: its `availableAt`, or for a held
@@ -112,14 +51,15 @@ export const freeAt = (t: SQL): SQL =>
   sql`CASE WHEN ${t}."claimToken" IS NULL THEN ${t}."availableAt"
     WHEN ${t}."claimDeadline" IS NOT NULL THEN greatest(${t}."availableAt", ${t}."claimDeadline") END`;
 
+/** includes-deleted: a promoted Run keeps its admission class after deletion or retirement. */
 const runWaiterImmediateSql = (waiter: SQL): SQL =>
-  sql`(${memberRunForPassSql(waiter)} OR EXISTS (
-    SELECT 1 FROM "Pass" promoted WHERE promoted."runId" = ${waiter}."runId"
-      AND (promoted."admittedAt" IS NOT NULL OR NOT ${passUnpromotedSql(sql`promoted`)})))`;
+  sql`(${memberRunIdSql(sql`${waiter}."runId"`)} OR EXISTS (
+    SELECT 1 FROM "Run" promoted WHERE promoted.id = ${waiter}."runId"
+      AND (promoted.progress->>${PASS_MEMBER_KEY}) IS NOT NULL))`;
 
 /**
  * SQL true when a runner Ask is routine work: every live waiter is an
- * automatic Run whose Pass no member promoted. An Ask a record's scope waits
+ * automatic Run that no member promoted. An Ask a record's scope waits
  * on, or a member's Run, stays immediate.
  */
 export const askRoutineSql = (

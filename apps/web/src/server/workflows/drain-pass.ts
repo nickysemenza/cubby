@@ -12,14 +12,7 @@ import {
 } from "~/lib/household-date";
 import type { Database } from "~/server/db/database";
 import { notDeleted } from "~/server/db/helpers/predicates";
-import {
-  repositoryQueries,
-  repositoryTransactionDatabase,
-} from "~/server/db/repository-access.boundary";
-import {
-  coordinatorPassSql,
-  RUN_EXECUTE_PASS,
-} from "~/server/domains/run/repo/run-execution";
+import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { ClaimLapsedError, drainWorkState } from "~/server/kernel/claim";
 import { touchDrainWork, withExplicitDrain } from "~/server/kernel/context";
 import { definePass } from "~/server/kernel/define";
@@ -32,10 +25,10 @@ import {
   hasRunActorBinding,
   isRunActorHostedPurpose,
 } from "~/server/machinery/client";
+import type { DrainProgressState } from "~/server/machinery/household/rpc";
 import { startMailCheck } from "~/server/worker/mail-check";
 
-export const DRAIN_PASS = "household.drain";
-const target = { table: "Pass", name: DRAIN_PASS, key: "default" } as const;
+const DRAIN_PASS = "household.drain";
 
 const cursorSchema = drainProgress.extend({
   pending: z
@@ -82,32 +75,15 @@ export const drainPass = definePass({
                 day,
                 claim,
                 admitted: (tx) =>
-                  claim.checkpoint!(tx, { ...progress, phase: "draining" }),
+                  claim.checkpoint(tx, { ...progress, phase: "draining" }),
               });
             }
             if (!(await claim.renew())) throw new ClaimLapsedError();
             const result = await runProductionKernel(db, {
               budgetMs: KERNEL_SLICE_MS,
             });
-            // Coordinator pages can outlast the drain slice. The ordinary consumer
-            // takes these rows with their own fence and one-shot admission.
-            if (quietHoursEnd()) {
-              await claim.fenced(async (tx) => {
-                await repositoryQueries(tx).execute(sql`
-                  WITH due AS (
-                    SELECT key FROM "Pass" p WHERE name=${RUN_EXECUTE_PASS} AND ${coordinatorPassSql(sql`p`)}
-                      AND "doneAt" IS NULL AND "cancelledAt" IS NULL
-                      AND attempts < "maxAttempts" AND "claimToken" IS NULL
-                      AND "availableAt" <= now()
-                    FOR UPDATE SKIP LOCKED
-                  )
-                  UPDATE "Pass" p SET "admittedAt"=coalesce(p."admittedAt",now()),
-                    cursor=p.cursor || '{"drainAdmitted":true}'::jsonb
-                  FROM due WHERE p.name=${RUN_EXECUTE_PASS} AND p.key=due.key`);
-              });
-              if (hasRunActorBinding()) {
-                await admitQuietHoursHostedRuns(db);
-              }
+            if (quietHoursEnd() && hasRunActorBinding()) {
+              await admitQuietHoursHostedRuns(db);
             }
             const state = await drainWorkState(db, registry);
             const next =
@@ -197,41 +173,12 @@ async function admitQuietHoursHostedRuns(db: Database): Promise<void> {
   );
 }
 
-export async function readDrainProgress(db: Database) {
-  const { rows } = await repositoryQueries(db).execute<{
-    cursor: unknown;
-    failed: boolean;
-  }>(sql`
-    SELECT CASE WHEN "doneAt" IS NOT NULL THEN cursor || '{"phase":"idle"}'::jsonb ELSE cursor END AS cursor,
-      attempts >= "maxAttempts" AS failed
-    FROM "Pass" WHERE name=${target.name} AND key=${target.key}
-      AND "cancelledAt" IS NULL`);
-  const row = rows[0];
-  if (!row) return null;
-  const progress = drainProgress.parse(row.cursor);
-  return row.failed ? { ...progress, phase: "failed" as const } : progress;
-}
-
-export function requestDrainNow(db: Database) {
-  return repositoryTransactionDatabase(db, async (tx) => {
-    // Only drain requests compete for this lock. Admission runs in its Pass.
-    await repositoryQueries(tx).execute(sql`
-      SELECT pg_advisory_xact_lock(hashtextextended('cubby:household-drain-request', 0))`);
-    const active = await readDrainProgress(tx);
-    if (active?.phase === "admitting") return { id: active.id, existing: true };
-    const { cancelWork, startPass } = await import("~/server/kernel/api");
-    if (active?.phase === "failed") await cancelWork(tx, target);
-    const existing = active?.phase === "draining";
-    const id = existing ? active.id : `drain-${crypto.randomUUID()}`;
-    await startPass(tx, drainPass, {
-      memberRequested: true,
-      cursor: {
-        id,
-        phase: "admitting",
-        startedAt: existing ? active.startedAt : new Date().toISOString(),
-        processed: existing ? active.processed : 0,
-      },
-    });
-    return { id, existing };
-  });
+export async function readDrainProgress(_db?: Database) {
+  const stub = getHouseholdMachineryStub();
+  if (!stub) return null;
+  const progress = await retryDoCall(
+    async (): Promise<DrainProgressState | null> => stub.drainProgress(),
+    { maxAttempts: 2 },
+  );
+  return progress ? drainProgress.parse(progress) : null;
 }

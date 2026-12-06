@@ -222,10 +222,13 @@ describe("finance.record evidence admission", () => {
     ).resolves.toEqual({ completed: true, runCompleted: true });
   });
   it("rolls back captured intent with rejected operation admission without an external writer", async () => {
-    const before = await getDb(ctx.db).execute(
-      sql`SELECT name, key, xmin::text AS xmin FROM "Pass" ORDER BY name, key`,
-      "objects",
-    );
+    const { fromPartial } = await import("@total-typescript/shoehorn");
+    const { setCfEnv } = await import("~/server/cf-env");
+    const { HouseholdMachineryFake } =
+      await import("~/server/testing/household-machinery");
+    const machinery = new HouseholdMachineryFake();
+    setCfEnv(fromPartial<Env>({ HOUSEHOLD_MACHINERY: machinery.namespace }));
+    const before = await machinery.listScheduledPasses();
     const invalidate = changes.recordChange;
     const capture = vi
       .spyOn(changes, "recordChange")
@@ -252,12 +255,7 @@ describe("finance.record evidence admission", () => {
         ok: false,
         error: { message: "Synthetic capture rejection" },
       });
-      expect(
-        await getDb(ctx.db).execute(
-          sql`SELECT name, key, xmin::text AS xmin FROM "Pass" ORDER BY name, key`,
-          "objects",
-        ),
-      ).toEqual(before);
+      expect(await machinery.listScheduledPasses()).toEqual(before);
       // The rolled-back capture left no wake behind.
       expect(
         (
@@ -279,6 +277,7 @@ describe("finance.record evidence admission", () => {
         expenses: 0,
       });
     } finally {
+      setCfEnv(undefined);
       capture.mockRestore();
     }
   });

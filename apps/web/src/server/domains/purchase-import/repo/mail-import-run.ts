@@ -130,7 +130,6 @@ import {
   assertRunParent,
 } from "~/server/domains/run/repo/ensure-run";
 import { scheduleCoordinatorExecution } from "~/server/domains/run/repo/run-control";
-import { hasLiveRunPassClaim } from "~/server/domains/run/repo/run-execution";
 import { insertOperation } from "~/server/domains/run/repo/run-operation";
 import { createAppError } from "~/server/errors/app-error";
 import { findPgError } from "~/server/errors/db-errors";
@@ -147,7 +146,6 @@ import {
 } from "~/server/kernel/api";
 import { passPageLimit } from "~/server/kernel/context";
 import { WorkDeferredError } from "~/server/kernel/work-errors";
-import { hasRunActorBinding } from "~/server/machinery/client";
 
 import { mailReadContent } from "./gmail/read-content";
 import {
@@ -858,8 +856,11 @@ async function partitionOwnership(
         message?.status === "researching";
       if (transferable) {
         // A dispatch accepted before the mailbox pause may not have written
-        // coordinatorStartedAt yet. Its live Job must finish before transfer.
-        if (await hasLiveRunPassClaim(tx, held.id))
+        // coordinatorStartedAt yet. Its live execution must finish before transfer.
+        const working = await tx.execute<{ held: boolean }>(
+          sql`SELECT ("heartbeatAt" IS NOT NULL AND "heartbeatAt" > now() - interval '3 minutes') AS held FROM "Run" WHERE id = ${held.id}::uuid`,
+        );
+        if (working.rows[0]?.held)
           throw new WorkDeferredError(
             "Waiting for the queued Mail import's dispatch to finish before transferring its selected sources",
             new Date(Date.now() + 15_000),
@@ -1250,7 +1251,7 @@ export async function admitMailImport(
           clientKey,
           startedAt,
           dispatchEventId: crypto.randomUUID(),
-          commitSeq: hasRunActorBinding() ? 0 : null,
+          commitSeq: 0,
           agentSessionId: importRunAgentIdentity(id, "mail_import"),
         });
         if (transferFrom) {

@@ -256,6 +256,7 @@ const runsStepCursor = z
     answersPruned: z.number().int().nonnegative().default(0),
     aiUsageRolledUp: z.number().int().nonnegative().default(0),
     runInputsStripped: z.number().int().nonnegative().default(0),
+    runProgressCompacted: z.number().int().nonnegative().default(0),
   })
   .nullable();
 
@@ -271,6 +272,7 @@ function runsStep(): StepDriver {
         answersPruned: 0,
         aiUsageRolledUp: 0,
         runInputsStripped: 0,
+        runProgressCompacted: 0,
       };
       try {
         if (state.phase === "expire") {
@@ -311,21 +313,15 @@ function runsStep(): StepDriver {
               answersPruned: nextState.answersPruned,
               aiUsageRolledUp: nextState.aiUsageRolledUp,
               runInputsStripped: nextState.runInputsStripped,
+              runProgressCompacted: nextState.runProgressCompacted,
             }),
             done: false,
           };
         }
         if (state.phase === "reconcile") {
-          const [{ reconcileRunPasses }, { reconcileOrphanedHostedRuns }] =
-            await Promise.all([
-              import("~/server/workflows/runs/reconcile-pass"),
-              import("~/server/workflows/catch-up"),
-            ]);
-          const [passCount, orphanCount] = await Promise.all([
-            reconcileRunPasses(db),
-            reconcileOrphanedHostedRuns(db),
-          ]);
-          const count = passCount + orphanCount;
+          const { reconcileOrphanedHostedRuns } =
+            await import("~/server/workflows/catch-up");
+          const count = await reconcileOrphanedHostedRuns(db);
           const nextState = {
             ...state,
             phase: "retention" as const,
@@ -343,6 +339,7 @@ function runsStep(): StepDriver {
               answersPruned: nextState.answersPruned,
               aiUsageRolledUp: nextState.aiUsageRolledUp,
               runInputsStripped: nextState.runInputsStripped,
+              runProgressCompacted: nextState.runProgressCompacted,
             }),
             done: false,
           };
@@ -358,6 +355,8 @@ function runsStep(): StepDriver {
           aiUsageRolledUp: state.aiUsageRolledUp + retention.aiUsageRolledUp,
           runInputsStripped:
             state.runInputsStripped + retention.runInputsStripped,
+          runProgressCompacted:
+            state.runProgressCompacted + retention.runProgressCompacted,
         };
         return {
           kind: "progress",
@@ -366,7 +365,8 @@ function runsStep(): StepDriver {
               retention.asksPruned +
               retention.answersPruned +
               retention.aiUsageRolledUp +
-              retention.runInputsStripped,
+              retention.runInputsStripped +
+              retention.runProgressCompacted,
           },
           cursor: retention.more ? nextState : null,
           meta: detail({
@@ -376,6 +376,7 @@ function runsStep(): StepDriver {
             answersPruned: nextState.answersPruned,
             aiUsageRolledUp: nextState.aiUsageRolledUp,
             runInputsStripped: nextState.runInputsStripped,
+            runProgressCompacted: nextState.runProgressCompacted,
           }),
           done: !retention.more,
         };

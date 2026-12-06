@@ -1,14 +1,15 @@
 import type { RunId } from "@cubby/schemas/identifiers";
-import { kernelWaitCause } from "@cubby/schemas/kernel/machinery";
 import { mailboxDiscoveryProgress } from "@cubby/schemas/mailbox-research";
 import type { RunStepDeclaration } from "@cubby/schemas/run-fields";
+import { fromPartial } from "@total-typescript/shoehorn";
 import { eq, sql } from "drizzle-orm";
 import { createRepoIdentity } from "tooling/factories/repo";
 import { withTestDb } from "tooling/test-setup";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
+import { setCfEnv } from "~/server/cf-env";
 import { getDb } from "~/server/db/helpers/core";
 import {
   financialTransaction,
@@ -17,9 +18,8 @@ import {
   runStep,
 } from "~/server/db/schema";
 import { ensureRun } from "~/server/domains/run/repo/ensure-run";
-import { readPasses } from "~/server/kernel/pass.fixtures";
+import { withTestRunExecution } from "~/server/testing/background-queue";
 import { launchWorkflowRun } from "~/server/workflows/runs/lifecycle";
-import { withRunPassFixture } from "~/server/workflows/runs/pass.fixtures";
 
 import { writeRunningAttemptProgress as writeRunningAttemptProgressImplementation } from "../repo/ai-work-state";
 import {
@@ -82,25 +82,32 @@ function scripted(key: string, pages: StepPage[], total?: number) {
 const advanceStepRun = (
   ...args: Parameters<typeof advanceStepRunImplementation>
 ) =>
-  withRunPassFixture(args[0], args[1].runId, () =>
-    advanceStepRunImplementation(...args),
+  withTestRunExecution(
+    args[0],
+    args[1].runId,
+    () => advanceStepRunImplementation(...args),
+    { generation: args[1].attempt },
   );
 
 const recordRunEvent = (
   ...args: Parameters<typeof recordRunEventImplementation>
 ) =>
-  withRunPassFixture(args[0], args[1].runId, () =>
+  withTestRunExecution(args[0], args[1].runId, () =>
     recordRunEventImplementation(...args),
   );
 const writeRunningAttemptProgress = (
   ...args: Parameters<typeof writeRunningAttemptProgressImplementation>
 ) =>
-  withRunPassFixture(args[0], args[1], () =>
-    writeRunningAttemptProgressImplementation(...args),
+  withTestRunExecution(
+    args[0],
+    args[1],
+    () => writeRunningAttemptProgressImplementation(...args),
+    { generation: args[2] },
   );
 
 describe("step-ledger Runs", () => {
   const ctx = withTestDb();
+  afterEach(() => setCfEnv(undefined));
 
   async function startRun(trigger: "manual" | "scheduled" = "manual") {
     const id = await ensureRun(ctx.db, ctx.actor, {
@@ -185,7 +192,26 @@ describe("step-ledger Runs", () => {
     );
   });
 
-  it("lets a later scheduled Sweep pass a capacity wait", async () => {
+  it("lets a later scheduled Sweep pass a funding wait and wakes it when the older finishes", async () => {
+    const wakes: { runId: string; reason: string }[] = [];
+    const runStubFor = (name: string) =>
+      fromPartial({
+        wake: vi.fn(async (reason: string) => {
+          wakes.push({ runId: name, reason });
+          return { status: "running" };
+        }),
+      });
+    setCfEnv(
+      fromPartial<Env>({
+        RUN: {
+          idFromName: (name: string) =>
+            name as unknown as ReturnType<Env["RUN"]["idFromName"]>,
+          get: (id: ReturnType<Env["RUN"]["idFromName"]>) =>
+            runStubFor(String(id)),
+          getByName: (name: string) => runStubFor(name),
+        },
+      }),
+    );
     const older = await ensureRun(ctx.db, ctx.actor, {
       purpose: "sweep",
       trigger: "scheduled",
@@ -198,31 +224,23 @@ describe("step-ledger Runs", () => {
     });
     const db = getDb(ctx.db);
     await db.execute(
-      sql`UPDATE "Run" SET "createdAt"=now()-interval '1 hour' WHERE id=${older}::uuid`,
+      sql`UPDATE "Run" SET "commitSeq" = 0, "createdAt"=now()-interval '1 hour' WHERE id=${older}::uuid`,
     );
-    await db.execute(sql`INSERT INTO "Pass" (name, key, "runId", cursor)
-      VALUES ('run.execute', ${older}, ${older}::uuid, '{}'), ('run.execute', ${newer}, ${newer}::uuid, '{}')`);
+    await db.execute(
+      sql`UPDATE "Run" SET "commitSeq" = 0 WHERE id=${newer}::uuid`,
+    );
     expect(await scheduledSweepAhead(ctx.db, newer)).toBe(true);
-    await db.execute(sql`UPDATE "Pass" SET "availableAt"=now()+interval '1 hour', "waitCause"=${kernelWaitCause.enum.provider_capacity}
-      WHERE name='run.execute' AND key=${older}`);
+    const futureFunding = new Date(Date.now() + 3_600_000).toISOString();
+    await db.execute(
+      sql`UPDATE "Run" SET progress = coalesce(progress, '{}'::jsonb) || jsonb_build_object('fundingWaitUntil', ${futureFunding}::text) WHERE id=${older}::uuid`,
+    );
     expect(await scheduledSweepAhead(ctx.db, newer)).toBe(false);
-    await db.execute(sql`UPDATE "Pass" SET "claimDeadline"=now()+interval '1 minute', "claimToken"=gen_random_uuid()
-      WHERE name='run.execute' AND key=${older}`);
-    expect(await scheduledSweepAhead(ctx.db, newer)).toBe(true);
-    await db.execute(
-      sql`UPDATE "Pass" SET "waitCause"=${kernelWaitCause.enum.sweep_turn},"availableAt"='infinity' WHERE key=${newer}`,
-    );
-    await db.execute(
-      sql`UPDATE "Pass" SET "doneAt"=now(), "claimToken"=NULL,"claimDeadline"=NULL WHERE key=${older}`,
-    );
+    await db
+      .update(run)
+      .set({ status: "completed", endedAt: new Date() })
+      .where(eq(run.id, older));
     await wakeNextScheduledSweep(ctx.db, older);
-    expect(
-      (
-        await db.execute<{ waitCause: string | null; due: boolean }>(
-          sql`SELECT "waitCause", "availableAt" <= now() AS due FROM "Pass" WHERE key=${newer}`,
-        )
-      ).rows,
-    ).toEqual([{ waitCause: null, due: true }]);
+    expect(wakes).toEqual([{ runId: newer, reason: "sweep_turn" }]);
   });
 
   it("retains a capacity deadline across a successor instead of re-admitting early", async () => {
@@ -781,7 +799,6 @@ describe("step-ledger Runs", () => {
     const before = {
       owner: await readRun(id),
       steps: await readRunSteps(ctx.db, id),
-      jobs: await readPasses(ctx.db, { runId: id }),
     };
     // Historical keys must not reopen work that the current plan cannot execute.
     await expect(retryRunStep(ctx.db, id, "broken")).rejects.toThrow(
@@ -790,7 +807,6 @@ describe("step-ledger Runs", () => {
     expect({
       owner: await readRun(id),
       steps: await readRunSteps(ctx.db, id),
-      jobs: await readPasses(ctx.db, { runId: id }),
     }).toEqual(before);
   });
 
@@ -861,7 +877,7 @@ describe("step-ledger Runs", () => {
     expect(prefetched).toBeDefined();
 
     // Page 2 with prefetchedOwner: listRunSteps + recordRunStepPage (BEGIN, Pass fence, guarded UPDATE, recordChange, COMMIT) — no ensureRunSteps INSERT and no extra Run SELECT.
-    const steady = await withRunPassFixture(ctx.db, id, () =>
+    const steady = await withTestRunExecution(ctx.db, id, () =>
       withDatabaseOperationMetrics(async (metrics) => {
         const result = await advanceStepRunImplementation(
           ctx.db,

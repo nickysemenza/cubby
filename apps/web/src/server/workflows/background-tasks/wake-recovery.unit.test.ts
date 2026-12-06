@@ -13,14 +13,21 @@ describe("urgent wake recovery transport", () => {
       .mockRejectedValueOnce(new Error("Synthetic lost RPC response"))
       .mockResolvedValue(undefined);
     const ack = vi.fn().mockRejectedValue(new Error("Synthetic DO outage"));
+    const stub = fromPartial({ armWakeRecovery: arm, ackWakeRecovery: ack });
     const namespace = vi
-      .spyOn(cfEnv, "getDatabaseFreshnessNamespace")
+      .spyOn(cfEnv, "getHouseholdMachineryNamespace")
       .mockReturnValue(
         fromPartial<
-          NonNullable<ReturnType<typeof cfEnv.getDatabaseFreshnessNamespace>>
+          NonNullable<ReturnType<typeof cfEnv.getHouseholdMachineryNamespace>>
         >({
-          getByName: () =>
-            fromPartial({ armWakeRecovery: arm, ackWakeRecovery: ack }),
+          idFromName: (name: string) =>
+            name as unknown as ReturnType<
+              NonNullable<
+                ReturnType<typeof cfEnv.getHouseholdMachineryNamespace>
+              >["idFromName"]
+            >,
+          get: () => stub,
+          getByName: () => stub,
         }),
       );
     try {

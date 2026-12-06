@@ -8,11 +8,10 @@ import { describe, expect, it } from "vitest";
 
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
 import { getDb } from "~/server/db/helpers/core";
-import { ask, askScope, kernelPass } from "~/server/db/kernel-schema";
+import { ask, askScope } from "~/server/db/kernel-schema";
 import { createInventoryEntry } from "~/server/domains/inventory/repo/crud";
 import { setInventoryOwnership } from "~/server/domains/inventory/repo/ownership-mutations";
 import { createLedgerParty } from "~/server/domains/ledger-party/repo/ledger-party";
-import { RUN_EXECUTE_PASS } from "~/server/domains/run/repo/run-execution";
 import { executeEntity } from "~/server/entity-kernel/execute";
 import { listOperations } from "~/server/entity-kernel/list-operations";
 import { refreshSearchDocument } from "~/server/generic/search/repo/search-document";
@@ -111,21 +110,13 @@ describe("complete list composition", () => {
         status,
         endedAt,
       });
-    const [older, recent, failed, active, stalled, waitingOnAsk] =
-      await Promise.all([
-        seed("completed", old),
-        seed("completed", new Date()),
-        seed("failed", old),
-        seed("running", null),
-        seed("completed", old),
-        seed("completed", old),
-      ]);
-    await getDb(ctx.db).insert(kernelPass).values({
-      name: RUN_EXECUTE_PASS,
-      key: stalled.id,
-      availableAt: old,
-      admittedAt: old,
-    });
+    const [older, recent, failed, active, waitingOnAsk] = await Promise.all([
+      seed("completed", old),
+      seed("completed", new Date()),
+      seed("failed", old),
+      seed("running", null),
+      seed("completed", old),
+    ]);
     const [stuck] = await getDb(ctx.db)
       .insert(ask)
       .values({
@@ -154,7 +145,7 @@ describe("complete list composition", () => {
           cancelledAt: old,
         },
       ]);
-    const all = [older, recent, failed, active, stalled, waitingOnAsk];
+    const all = [older, recent, failed, active, waitingOnAsk];
     const page = await (
       await listOperations("run")
     ).listFields(
@@ -169,11 +160,9 @@ describe("complete list composition", () => {
       ["id"],
     );
     expect(page.items.map((row) => row.id).sort()).toEqual(
-      [recent, failed, active, stalled, waitingOnAsk]
-        .map((row) => row.shortcode)
-        .sort(),
+      [recent, failed, active, waitingOnAsk].map((row) => row.shortcode).sort(),
     );
-    expect(page.meta.totalCount).toBe(5);
+    expect(page.meta.totalCount).toBe(4);
   });
   it("returns a canonical keeper after a Vendor merge", async () => {
     const keeper = await insertWithShortcode(ctx.db, "vendor", {

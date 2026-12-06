@@ -1,29 +1,19 @@
 import { fromPartial } from "@total-typescript/shoehorn";
 
 import type { DatabaseChanges } from "~/lib/doorbell";
-import {
-  kernelWakeOfferWins,
-  type KernelWakeMarker,
-} from "~/server/db/freshness/kernel-wake";
 import type {
   CachedDoorbellSession,
   DatabaseFreshnessRpc,
-  ObservabilitySnapshot,
   DoorbellSessionEntry,
+  ObservabilitySnapshot,
 } from "~/server/db/freshness/rpc";
-
-type RecoveryWake = Parameters<DatabaseFreshnessRpc["armWakeRecovery"]>[0];
 
 /**
  * The household `DB_FRESHNESS` owner in memory for Node integration tests.
- * It shares the Durable Object's pending-wake rule; alarms, replay fencing by
- * batch id and doorbell sockets belong to the Durable Object's own tests.
+ * Covers doorbell change notifications, observability snapshots, and doorbell
+ * session caching; wake recovery and scheduling live in `HouseholdMachineryFake`.
  */
 export class DatabaseFreshnessFake implements DatabaseFreshnessRpc {
-  kernelWake: KernelWakeMarker | undefined;
-  mailCheck: string | undefined;
-  readonly recoveries = new Map<string, RecoveryWake>();
-  readonly claimed = new Set<string>();
   readonly changes: DatabaseChanges[] = [];
 
   /** The `DB_FRESHNESS` binding for `setCfEnv`. */
@@ -33,10 +23,12 @@ export class DatabaseFreshnessFake implements DatabaseFreshnessRpc {
 
   private readonly invalidated = new Map<string, number>();
   private readonly snapshots = new Map<string, ObservabilitySnapshot>();
+
   async readObservabilitySnapshot(key: string) {
     if (!this.invalidated.has(key)) this.invalidated.set(key, 0);
     return this.snapshots.get(key) ?? null;
   }
+
   async writeObservabilitySnapshot(
     key: string,
     version: number,
@@ -52,6 +44,7 @@ export class DatabaseFreshnessFake implements DatabaseFreshnessRpc {
           (this.invalidated.get(key) ?? 0) > Date.parse(computedAt) ? 1 : 0,
       });
   }
+
   async markObservabilitySnapshotDirty(
     keys = [...new Set([...this.invalidated.keys(), ...this.snapshots.keys()])],
   ) {
@@ -61,60 +54,10 @@ export class DatabaseFreshnessFake implements DatabaseFreshnessRpc {
       if (row) row.dirty = 1;
     }
   }
-  async lastMailCheck() {
-    return this.mailCheck;
-  }
-
-  async acknowledgeMailCheck(key: string) {
-    await this.markObservabilitySnapshotDirty(["sources"]);
-    if (!this.mailCheck || this.mailCheck < key) this.mailCheck = key;
-  }
 
   async publishChanges(changes: DatabaseChanges) {
     await this.markObservabilitySnapshotDirty();
     this.changes.push(changes);
-  }
-
-  async armWakeRecovery(input: RecoveryWake) {
-    if (!this.recoveries.has(input.token))
-      this.recoveries.set(input.token, input);
-  }
-
-  async hasPendingWakeRecovery(token: string) {
-    return this.recoveries.has(token);
-  }
-
-  async claimWakeRecoveryBatch(_id: string, tokens: readonly string[]) {
-    const claimed = [...new Set(tokens)].filter(
-      (token) => this.recoveries.has(token) && !this.claimed.has(token),
-    );
-    for (const token of claimed) this.claimed.add(token);
-    return claimed;
-  }
-
-  async ackWakeRecovery(tokens: readonly string[]) {
-    for (const token of tokens) {
-      this.recoveries.delete(token);
-      this.claimed.delete(token);
-    }
-  }
-
-  async offerKernelWake(
-    input: Parameters<DatabaseFreshnessRpc["offerKernelWake"]>[0],
-  ) {
-    const marker: KernelWakeMarker = {
-      at: input.at,
-      ...(input.arm && { token: input.arm.token }),
-    };
-    if (!kernelWakeOfferWins(this.kernelWake, marker, Date.now())) return null;
-    this.kernelWake = marker;
-    if (input.arm) await this.armWakeRecovery({ ...input.arm, at: input.at });
-    return input.at;
-  }
-
-  async clearKernelWake(delivered: readonly string[]) {
-    if (this.kernelWake && delivered.includes(this.kernelWake.at))
-      this.kernelWake = undefined;
   }
 
   readonly doorbellSessions = new Map<string, DoorbellSessionEntry>();

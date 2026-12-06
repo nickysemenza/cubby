@@ -6,8 +6,8 @@ import {
 
 /**
  * Wake the background runner once a transaction that created or brought
- * forward runner-claimable work commits. Writers call it only then: a commit
- * that made nothing claimable sends no permit (ADR 0029 section 7).
+ * forward runner-claimable work commits. Routes through HouseholdMachineryDO's
+ * dirty signal so quiet-hours routine wakes arm the DO alarm only (zero queue send).
  */
 export async function wakeAfterCommit(
   db: RepositoryQueryInput,
@@ -18,24 +18,22 @@ export async function wakeAfterCommit(
     async () => {
       const [
         { wakeKernel, withinDelivery },
-        { notifyHouseholdMachineryDirty },
+        { getHouseholdMachineryStub, notifyHouseholdMachineryDirty },
         { afterResponse },
-        { quietHoursEnd, admissionClockOffset },
       ] = await Promise.all([
         import("~/server/workflows/background-tasks/publish"),
         import("~/server/machinery/client"),
         import("~/server/cf-env"),
-        import("~/lib/household-date"),
       ]);
+      if (withinDelivery()) return;
+      if (getHouseholdMachineryStub()) {
+        await afterResponse(() => notifyHouseholdMachineryDirty({ routine }));
+        return;
+      }
       await wakeKernel({
         source: routine ? "kernel.routine" : "kernel.dirty",
         routine,
       });
-      const inQuietHours =
-        quietHoursEnd(new Date(Date.now() + admissionClockOffset())) !== null;
-      if (!withinDelivery() && !(routine && inQuietHours)) {
-        void afterResponse(() => notifyHouseholdMachineryDirty());
-      }
     },
     routine ? "kernel.routine-wake" : "kernel.wake",
   );

@@ -1,7 +1,7 @@
 import { runShortcode, userId } from "@cubby/schemas/identifiers";
 import { mailboxDiscoveryInput } from "@cubby/schemas/mailbox-research";
 import { fromPartial } from "@total-typescript/shoehorn";
-import { and, eq } from "drizzle-orm";
+import { eq } from "drizzle-orm";
 import type { PgTable } from "drizzle-orm/pg-core";
 import { withTestDb } from "tooling/test-setup";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -12,13 +12,9 @@ import { setCfEnv } from "~/server/cf-env";
 import { account, user } from "~/server/db/auth.schema";
 import { getDb } from "~/server/db/helpers/core";
 import { relationalSql } from "~/server/db/helpers/relational-sql";
-import { kernelPass, appSettings, run as runTable } from "~/server/db/schema";
+import { appSettings, run as runTable } from "~/server/db/schema";
 import { retainedMailFixture } from "~/server/domains/purchase-import/operations/order-import.fixtures";
 import { admitMailImport } from "~/server/domains/purchase-import/repo/mail-import-run";
-import {
-  readRunPass,
-  RUN_EXECUTE_PASS,
-} from "~/server/domains/run/repo/run-execution";
 import { entityKernelContextSchema } from "~/server/entity-kernel/adapter";
 import { requireActor } from "~/server/http/request-context";
 import { createMcpServer } from "~/server/mcp/server";
@@ -296,15 +292,6 @@ describe("Mail import switch and discovery through MCP", () => {
       .update(runTable)
       .set({ status: "completed", endedAt: new Date() })
       .where(eq(runTable.id, classificationOnly.id));
-    await getDb(ctx.db)
-      .update(kernelPass)
-      .set({ doneAt: new Date() })
-      .where(
-        and(
-          eq(kernelPass.name, RUN_EXECUTE_PASS),
-          eq(kernelPass.key, classificationOnly.id),
-        ),
-      );
     const enabled = await call("purchase_import", enable());
     expect(enabled.isError).not.toBe(true);
     expect(enabled.structuredContent).toMatchObject({
@@ -326,10 +313,7 @@ describe("Mail import switch and discovery through MCP", () => {
       executionPolicy: "import",
     });
     if (!discovery) throw new Error("Expected discovery Run");
-    expect(await readRunPass(ctx.db, discovery.id)).toMatchObject({
-      state: "due",
-      generation: 1,
-    });
+    expect(discovery.status).toBe("running");
   });
 
   // Failure modes: household funding (spend, a recorded credit refusal with
@@ -427,12 +411,6 @@ describe("Mail import switch and discovery through MCP", () => {
       ).isError,
     ).toBe(true);
     expect(await getDb(ctx.db).select().from(runTable)).toEqual([]);
-    expect(
-      await getDb(ctx.db)
-        .select()
-        .from(kernelPass)
-        .where(eq(kernelPass.name, RUN_EXECUTE_PASS)),
-    ).toEqual([]);
   });
 
   const agentRun = async (purpose?: "mail_import") => {

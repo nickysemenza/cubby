@@ -865,9 +865,11 @@ export function defineReconciler<In>(spec: {
   };
 }
 
-/** A claim lent to a pass run; its writes publish only while it is live. */
-export type Claim = {
+/** A claim lent to a machinery pass run; its writes publish only while it is live. */
+export type MachineryPassClaim = {
   readonly token: string;
+  readonly name: string;
+  readonly key: string;
   /** The admission class of this claim, including any member promotion. */
   readonly workClass: WorkClass;
   readonly deadline: Date;
@@ -880,19 +882,26 @@ export type Claim = {
    * claim, because the next owner waits on a sent Ask instead of re-sending it.
    */
   readonly signal: AbortSignal;
-  /** Extends the deadline; false once the claim lapsed or was cancelled. */
+  /** Extends claim_deadline_ms in HouseholdMachineryDO; aborts signal if lost. */
   renew(): Promise<boolean>;
-  /** Verify ownership inside the caller's publishing transaction. */
+  /**
+   * Verifies the DO claim is still live (fast in-memory/DO check; does NOT query `"Pass"`).
+   * Throws ClaimLapsedError if superseded or cancelled.
+   */
   fence(tx: Database): Promise<void>;
-  /** A transaction that commits only while this claim is live. */
+  /**
+   * Runs `work` inside a Neon transaction under `enterHouseholdGate(tx, "queued", budget)`
+   * after checking claim liveness.
+   */
   fenced<T>(work: (tx: Database) => Promise<T>): Promise<T>;
   /**
-   * Store a Pass page's cursor inside a `fenced` transaction, keeping the
-   * kernel's own cursor keys, so the next page of the same claim resumes
-   * from it ({@link runClaimedPages}).
+   * Persists an intermediate cursor checkpoint to HouseholdMachineryDO via `checkpointPass`
+   * after `tx` commits (or immediately if outside a tx).
    */
-  checkpoint?(tx: Database, cursor: Json | null): Promise<void>;
+  checkpoint(tx: Database, cursor: Json | null): Promise<void>;
 };
+
+export type Claim = MachineryPassClaim;
 
 export type PassResult = {
   cursor: Json | null;
@@ -906,15 +915,16 @@ export type PassResult = {
   itemError?: Error;
   /** Record a page duration in the Pass row at settlement. */
   durationSample?: { ms: number; at: string };
+  /** For derived.snapshot: preserve cycle history into a pending restart cursor. */
+  restartCursorOverride?: Json | null;
   /** Publish prepared output in the same fenced transaction as the cursor. */
   publish?(tx: Database): Promise<void>;
   /** Refund preparation bookkeeping when a transient publication failure retains the cursor. */
   onPublicationRetry?(error: UnparsedError): Promise<void>;
 };
 
-export type Pass = {
+export type MachineryPass = {
   readonly type: "pass";
-  readonly claimLimit?: ClaimLimit & { cursorFlag?: string };
   readonly name: string;
   readonly activeStart?: "restart" | "restart-now" | "restart-on-member";
   readonly restartFloorMs?: number;
@@ -924,9 +934,11 @@ export type Pass = {
   readonly resultCursorField?: string;
   /** A child of the current admitted operation, including inline member writes. */
   readonly continuation?: true;
-  /** A Run page can publish an atomic workflow step even during routine work. */
+  /** A page can publish an atomic workflow step even during routine work. */
   readonly atomicWrites?: true;
   readonly routinePriority?: true;
+  /** True for keyed one-shots deleted on done (mail.admission-release, location.inventory, image.metadata). */
+  readonly ephemeral?: true;
   /** Run this page in its own queue slice, outside the explicit drain. */
   readonly separateFromDrain?: true | { cursorFlags: readonly string[] };
   /** The drain can claim these pages but leaves future pages to their own wake. */
@@ -934,10 +946,15 @@ export type Pass = {
   /** Release work waiting on a failed page in its settlement transaction. */
   afterFailure?(tx: Database, cursor: Json | null): Promise<void>;
   readonly key?: (input: Json) => string;
-  run(db: Database, cursor: Json | null, claim: Claim): Promise<PassResult>;
+  run(
+    db: Database,
+    cursor: Json | null,
+    claim: MachineryPassClaim,
+  ): Promise<PassResult>;
 };
+export type Pass = MachineryPass;
 
-export function definePass(spec: Omit<Pass, "type">): Pass {
+export function definePass(spec: Omit<MachineryPass, "type">): MachineryPass {
   return { type: "pass", ...spec };
 }
 

@@ -26,23 +26,24 @@ import {
   runnerAskKinds,
   MAX_SCOPE_ATTEMPTS,
   exhaustionWaitCause,
-  passRetriesExhaustion,
-  promotedPassCursorSql,
   UNREGISTERED_RECONCILER,
 } from "~/server/kernel/claim";
-import type { Pass } from "~/server/kernel/define";
 import { machineryErrorText } from "~/server/kernel/error-presentation";
 import { householdGateLock } from "~/server/kernel/gate";
 import { productionKernel } from "~/server/kernel/kernel";
-import { passRoutineSql } from "~/server/kernel/pass-timing";
+import type { KernelRegistry } from "~/server/kernel/registry";
 import { isoText } from "~/server/kernel/sql-time";
 import { ASK } from "~/server/kernel/vocab";
-import { wakeAfterCommit } from "~/server/kernel/wake";
+import { retryDoCall } from "~/server/lib/do-retry";
+import { getHouseholdMachineryStub } from "~/server/machinery/client";
+import type {
+  ScheduledPassEntry,
+  ScheduleStateSnapshot,
+} from "~/server/machinery/household/rpc";
 
 export function kernelWorkRows(
   features: readonly string[],
   recovery: AskRecoveryPolicies,
-  passes: Iterable<Pass>,
   scopeKinds: Iterable<string>,
   itemId?: string,
 ): SQL {
@@ -53,7 +54,6 @@ export function kernelWorkRows(
       : sql``;
   const timing = sql`"availableAt", "createdAt", "updatedAt", "claimDeadline", "claimToken", "admittedAt"`;
   const shared = sql`${timing}, "waitCause", attempts, "lastError"`;
-  const retriesExhausted = passRetriesExhaustion(sql`p`, passes);
   const registeredScope = sql`d."scopeKind" = ANY(${textArrayParam([...scopeKinds])})`;
   return sql`
     SELECT ${"scope"}::text AS type, "scopeKind" AS name, "scopeKey" AS key, NULL::uuid AS id,
@@ -79,14 +79,7 @@ export function kernelWorkRows(
       ${askRoutineSql(sql`a`)}, ${runnerAsk(sql`a`, features, recovery)},
       (${askRejectedSql(sql`a`)} OR ${settledWithoutAnswerSql(sql`a`)}), a."includedRoute"
     FROM "Ask" a WHERE ${openAskWorkWhere(sql`a.state`, sql`a."cancelledAt"`)}
-      ${target(sql`${"ask"}::text`, sql`a.feature`, sql`a.id::text`)}
-    UNION ALL
-    SELECT ${"pass"}, p.name, p.key, NULL, ${timing},
-      ${exhaustionWaitCause(sql`p`, sql`p."maxAttempts"`, retriesExhausted)}, p.attempts, p."lastError", p."maxAttempts",
-      NULL, false, NULL, p."claimPartition", p."runId", p.cursor, p."doneAt", p."cancelledAt",
-      p."transientFailures", ${passRoutineSql(sql`p`)}, true, false, NULL
-    FROM "Pass" p WHERE p."doneAt" IS NULL AND p."cancelledAt" IS NULL
-      ${target(sql`${"pass"}::text`, sql`p.name`, sql`p.key`)}`;
+      ${target(sql`${"ask"}::text`, sql`a.feature`, sql`a.id::text`)}`;
 }
 
 const stuckReason = sql`CASE WHEN unknown THEN ${"unknown_outcome"}::text
@@ -99,16 +92,130 @@ const stuckGroups = sql`
   FROM work WHERE ${stuck} GROUP BY type, kind, reason`;
 const lastFinished = sql`greatest(
   (SELECT "reconciledAt" FROM "ScopeState" WHERE "reconciledAt" IS NOT NULL ORDER BY "reconciledAt" DESC NULLS LAST LIMIT 1),
-  (SELECT "answeredAt" FROM "Ask" WHERE "answeredAt" IS NOT NULL ORDER BY "answeredAt" DESC NULLS LAST LIMIT 1),
-  (SELECT "doneAt" FROM "Pass" WHERE "doneAt" IS NOT NULL AND name <> 'mail.check' ORDER BY "doneAt" DESC NULLS LAST LIMIT 1)
+  (SELECT "answeredAt" FROM "Ask" WHERE "answeredAt" IS NOT NULL ORDER BY "answeredAt" DESC NULLS LAST LIMIT 1)
 )`;
 
-async function workQueueSql() {
-  const { registry } = await productionKernel();
+const WRITE_FAILURE_CLASS_RE =
+  /^\{"writeFailure":\[\{"failureClass":"([A-Za-z0-9]+)"/;
+
+function extractWriteFailureClass(lastError: string | null): string | null {
+  if (!lastError) return null;
+  return WRITE_FAILURE_CLASS_RE.exec(lastError)?.[1] ?? null;
+}
+
+function maxIsoTimestamp(a: string | null, b: string | null): string | null {
+  if (!a) return b;
+  if (!b) return a;
+  return Date.parse(a) >= Date.parse(b) ? a : b;
+}
+
+async function readMachineryDiagnostics(): Promise<{
+  passes: ScheduledPassEntry[];
+  schedule: ScheduleStateSnapshot | null;
+}> {
+  const stub = getHouseholdMachineryStub();
+  if (!stub) return { passes: [], schedule: null };
+  try {
+    const [passes, schedule] = await Promise.all([
+      retryDoCall<ScheduledPassEntry[]>(() => stub.listScheduledPasses(), {
+        maxAttempts: 2,
+      }),
+      retryDoCall<ScheduleStateSnapshot>(() => stub.scheduleState(), {
+        maxAttempts: 2,
+      }),
+    ]);
+    return { passes, schedule };
+  } catch {
+    return { passes: [], schedule: null };
+  }
+}
+
+type StuckPassReason = "attempt_limit" | "attempt_limit_retrying";
+
+function stuckReasonForPass(
+  pass: ScheduledPassEntry,
+  registry: KernelRegistry,
+): StuckPassReason | null {
+  if (pass.state === "idle") return null;
+  if (pass.state === "failed") return "attempt_limit";
+  if (pass.attempts >= pass.maxAttempts) {
+    return registry.passes.get(pass.name)?.retryExhausted
+      ? "attempt_limit_retrying"
+      : "attempt_limit";
+  }
+  return null;
+}
+
+function mergeStuckGroups(
+  sqlGroups: WorkStatus["stuckGroups"],
+  passes: readonly ScheduledPassEntry[],
+  registry: KernelRegistry,
+): WorkStatus["stuckGroups"] {
+  const counts = new Map<string, WorkStatus["stuckGroups"][number]>();
+  for (const group of sqlGroups) {
+    counts.set(`${group.type}\u0000${group.kind}\u0000${group.reason}`, {
+      ...group,
+    });
+  }
+  for (const pass of passes) {
+    const reason = stuckReasonForPass(pass, registry);
+    if (!reason) continue;
+    const key = `pass\u0000${pass.name}\u0000${reason}`;
+    const existing = counts.get(key);
+    if (existing) {
+      existing.count += 1;
+    } else {
+      counts.set(key, {
+        type: "pass",
+        kind: pass.name,
+        reason,
+        count: 1,
+      });
+    }
+  }
+  return [...counts.values()].sort(
+    (a, b) =>
+      a.type.localeCompare(b.type) ||
+      a.kind.localeCompare(b.kind) ||
+      a.reason.localeCompare(b.reason),
+  );
+}
+
+function earliestWaitingPassAt(
+  passes: readonly ScheduledPassEntry[],
+  registry: KernelRegistry,
+  minute: Date,
+): string | null {
+  const minuteMs = minute.getTime();
+  const inQuietHours = quietHoursEnd(minute) !== null;
+  let earliestMs: number | null = null;
+  for (const pass of passes) {
+    if (pass.state === "idle" || pass.state === "failed") continue;
+    const registered =
+      registry.passes.has(pass.name) || pass.name === "calendar.invalidate";
+    if (!registered) continue;
+    const retryExhausted = registry.passes.get(pass.name)?.retryExhausted;
+    if (pass.attempts >= pass.maxAttempts && !retryExhausted) continue;
+    if (pass.claimDeadline && Date.parse(pass.claimDeadline) > minuteMs) {
+      continue;
+    }
+    const isRoutine = pass.routine && pass.admittedAt === null;
+    if (isRoutine && inQuietHours) continue;
+    if (!pass.nextDueAt) continue;
+    const dueMs = Date.parse(pass.nextDueAt);
+    if (!Number.isFinite(dueMs) || dueMs > minuteMs) continue;
+    const waitingSinceMs = Math.min(dueMs, Date.parse(pass.updatedAt) || dueMs);
+    if (earliestMs === null || waitingSinceMs < earliestMs) {
+      earliestMs = waitingSinceMs;
+    }
+  }
+  return earliestMs !== null ? new Date(earliestMs).toISOString() : null;
+}
+
+async function workQueueSql(registry: KernelRegistry) {
   const rows = kernelWorkRows(
     runnerAskKinds(registry).map((kind) => kind.feature),
     askRecoveryPolicies(registry.asks.values()),
-    registry.passes.values(),
     registry.reconcilers.keys(),
   );
   // A scope reported unregistered keeps its attempts but counts as Stuck until claimed.
@@ -122,33 +229,58 @@ async function workQueueSql() {
 
 /** Household totals contain aggregate metadata only, including for private or unlinked work. */
 export async function readKernelHealth(db: Database, now: Date) {
-  const work = await workQueueSql();
+  const { registry } = await productionKernel();
+  const work = await workQueueSql(registry);
   const minute = new Date(Math.floor(now.getTime() / 60_000) * 60_000);
   const at = sql`${minute.toISOString()}::timestamp`;
-  const {
-    rows: [health],
-  } = await repositoryQueries(db).execute<
-    Pick<WorkStatus, "lastFinishedAt" | "stuckGroups"> & {
-      oldestWaitingAt: string | null;
-    }
-  >(sql`
-    WITH work AS MATERIALIZED (${work}), stuck_groups AS (${stuckGroups}) SELECT
-    ${isoText(lastFinished)} AS "lastFinishedAt",
-    coalesce((SELECT jsonb_agg(to_jsonb(g) ORDER BY type, kind, reason) FROM stuck_groups g), '[]'::jsonb) AS "stuckGroups",
-    ${isoText(sql`min("createdAt") FILTER (WHERE
-      (attempts<max OR (type = ${"scope"} AND runnable) OR "waitCause" IN ('pass_retry', ${"attempt_limit_retrying"}))
-      AND NOT unknown AND ("claimDeadline" IS NULL OR "claimDeadline" <= ${at})
-      AND runnable AND (NOT routine OR ${!quietHoursEnd(minute)}) AND "availableAt" <= ${at})`)} AS "oldestWaitingAt"
-    FROM work`);
+  const [healthResult, machinery] = await Promise.all([
+    repositoryQueries(db).execute<
+      Pick<WorkStatus, "lastFinishedAt" | "stuckGroups"> & {
+        oldestWaitingAt: string | null;
+      }
+    >(sql`
+      WITH work AS MATERIALIZED (${work}), stuck_groups AS (${stuckGroups}) SELECT
+      ${isoText(lastFinished)} AS "lastFinishedAt",
+      coalesce((SELECT jsonb_agg(to_jsonb(g) ORDER BY type, kind, reason) FROM stuck_groups g), '[]'::jsonb) AS "stuckGroups",
+      ${isoText(sql`min("createdAt") FILTER (WHERE
+        (attempts<max OR (type = ${"scope"} AND runnable) OR "waitCause" IN ('pass_retry', ${"attempt_limit_retrying"}))
+        AND NOT unknown AND ("claimDeadline" IS NULL OR "claimDeadline" <= ${at})
+        AND runnable AND (NOT routine OR ${!quietHoursEnd(minute)}) AND "availableAt" <= ${at})`)} AS "oldestWaitingAt"
+      FROM work`),
+    readMachineryDiagnostics(),
+  ]);
+  const health = healthResult.rows[0];
   if (!health) throw new Error("Missing kernel health aggregate");
+
+  const mergedStuckGroups = mergeStuckGroups(
+    health.stuckGroups,
+    machinery.passes,
+    registry,
+  );
+  const lastFinishedAt = maxIsoTimestamp(
+    health.lastFinishedAt,
+    machinery.schedule?.lastPassFinishedAt ?? null,
+  );
+  const oldestPassWaiting = earliestWaitingPassAt(
+    machinery.passes,
+    registry,
+    minute,
+  );
+  const oldestCandidates = [health.oldestWaitingAt, oldestPassWaiting].filter(
+    (ts): ts is string => ts !== null,
+  );
+  const oldestWaitingMs =
+    oldestCandidates.length > 0
+      ? Math.min(...oldestCandidates.map((ts) => Date.parse(ts)))
+      : null;
+
   return {
     readAt: now.toISOString(),
-    lastFinishedAt: health.lastFinishedAt,
-    stuckGroups: health.stuckGroups,
+    lastFinishedAt,
+    stuckGroups: mergedStuckGroups,
     behind:
-      health.oldestWaitingAt !== null &&
-      Date.parse(health.oldestWaitingAt) < now.getTime() - 5 * 60_000,
-    stuckCount: health.stuckGroups.reduce(
+      oldestWaitingMs !== null && oldestWaitingMs < now.getTime() - 5 * 60_000,
+    stuckCount: mergedStuckGroups.reduce(
       (total, group) => total + group.count,
       0,
     ),
@@ -164,46 +296,52 @@ export async function readKernelDiagnostics(
   viewer: ActorContext,
 ) {
   const q = repositoryQueries(db);
-  const work = await workQueueSql();
-  const [groups, failures, finished, writeFailures, gate] = await Promise.all([
-    q.execute<z.infer<typeof workDiagnostics>["groups"][number]>(
-      sql`WITH work AS (${work}) ${stuckGroups} ORDER BY type, kind, reason`,
-    ),
-    q.execute<
-      z.infer<typeof workDiagnostics>["failures"][number]
-    >(sql`WITH work AS (${work}) SELECT
-      CASE WHEN type=${"ask"} THEN jsonb_build_object('type',type,'id',id)
-        ELSE jsonb_build_object('type',type,${"kind"}::text,kind,'key',key) END AS target,
-      kind, ${stuckReason} AS reason, unknown, coalesce(${retainedWriteFailureClass}, (SELECT "errorClass" FROM "ScopeState" s
-        WHERE work.type=${"scope"} AND s."scopeKind"=work.kind AND s."scopeKey"=work.key)) AS "failureClass",
-      coalesce("lastError", CASE WHEN unknown THEN 'Execution outcome is unknown' ELSE 'Attempt limit reached' END) AS error, ${isoText(sql`"updatedAt"`)} AS at
-      FROM work WHERE ${stuck} ORDER BY "updatedAt" LIMIT 100`),
-    q.execute<{ at: string | null }>(
-      sql`SELECT ${isoText(lastFinished)} AS at`,
-    ),
-    q.execute<
-      z.infer<typeof workDiagnostics>["retainedWriteFailures"][number]
-    >(sql`WITH failures AS (
-      SELECT ${retainedWriteFailureClass} AS class
-      FROM (${work}) work
-      WHERE "lastError" LIKE '{"writeFailure":%'
-    ) SELECT class AS "failureClass", count(*)::int AS count FROM failures
-      WHERE class IS NOT NULL GROUP BY class ORDER BY class`),
-    q.execute<
-      Omit<z.infer<typeof workDiagnostics>["writeGate"], "retainedRefusalCount">
-    >(sql`
-      SELECT ${isoText(sql`statement_timestamp() AT TIME ZONE 'UTC'`)} AS "observedAt",
-        count(*) FILTER (WHERE NOT l.granted)::int AS waiting,
-        round(extract(epoch FROM max(clock_timestamp() - l.waitstart)
-          FILTER (WHERE NOT l.granted)) * 1000)::int AS "longestCurrentWaitMs",
-        round(extract(epoch FROM max(clock_timestamp() - a.xact_start)
-          FILTER (WHERE l.granted)) * 1000)::int AS "holderTransactionAgeMs",
-        NULL AS "refusalCount"
-      FROM pg_locks l LEFT JOIN pg_stat_activity a USING (pid)
-      WHERE ${householdGateLock}
-        AND l.database = (SELECT oid FROM pg_database WHERE datname = current_database())`),
-  ]);
   const kernel = await productionKernel();
+  const work = await workQueueSql(kernel.registry);
+  const [groups, failures, finished, writeFailures, gate, machinery] =
+    await Promise.all([
+      q.execute<z.infer<typeof workDiagnostics>["groups"][number]>(
+        sql`WITH work AS (${work}) ${stuckGroups} ORDER BY type, kind, reason`,
+      ),
+      q.execute<
+        z.infer<typeof workDiagnostics>["failures"][number]
+      >(sql`WITH work AS (${work}) SELECT
+        CASE WHEN type=${"ask"} THEN jsonb_build_object('type',type,'id',id)
+          ELSE jsonb_build_object('type',type,${"kind"}::text,kind,'key',key) END AS target,
+        kind, ${stuckReason} AS reason, unknown, coalesce(${retainedWriteFailureClass}, (SELECT "errorClass" FROM "ScopeState" s
+          WHERE work.type=${"scope"} AND s."scopeKind"=work.kind AND s."scopeKey"=work.key)) AS "failureClass",
+        coalesce("lastError", CASE WHEN unknown THEN 'Execution outcome is unknown' ELSE 'Attempt limit reached' END) AS error, ${isoText(sql`"updatedAt"`)} AS at
+        FROM work WHERE ${stuck} ORDER BY "updatedAt" LIMIT 100`),
+      q.execute<{ at: string | null }>(
+        sql`SELECT ${isoText(lastFinished)} AS at`,
+      ),
+      q.execute<
+        z.infer<typeof workDiagnostics>["retainedWriteFailures"][number]
+      >(sql`WITH failures AS (
+        SELECT ${retainedWriteFailureClass} AS class
+        FROM (${work}) work
+        WHERE "lastError" LIKE '{"writeFailure":%'
+      ) SELECT class AS "failureClass", count(*)::int AS count FROM failures
+        WHERE class IS NOT NULL GROUP BY class ORDER BY class`),
+      q.execute<
+        Omit<
+          z.infer<typeof workDiagnostics>["writeGate"],
+          "retainedRefusalCount"
+        >
+      >(sql`
+        SELECT ${isoText(sql`statement_timestamp() AT TIME ZONE 'UTC'`)} AS "observedAt",
+          count(*) FILTER (WHERE NOT l.granted)::int AS waiting,
+          round(extract(epoch FROM max(clock_timestamp() - l.waitstart)
+            FILTER (WHERE NOT l.granted)) * 1000)::int AS "longestCurrentWaitMs",
+          round(extract(epoch FROM max(clock_timestamp() - a.xact_start)
+            FILTER (WHERE l.granted)) * 1000)::int AS "holderTransactionAgeMs",
+          NULL AS "refusalCount"
+        FROM pg_locks l LEFT JOIN pg_stat_activity a USING (pid)
+        WHERE ${householdGateLock}
+          AND l.database = (SELECT oid FROM pg_database WHERE datname = current_database())`),
+      readMachineryDiagnostics(),
+    ]);
+
   const safeFailures = await Promise.all(
     failures.rows.map(async (row) => {
       let error = row.error;
@@ -265,7 +403,41 @@ export async function readKernelDiagnostics(
       };
     }),
   );
-  const retainedRefusalCount = writeFailures.rows.reduce(
+
+  const passFailures: z.infer<typeof workDiagnostics>["failures"] = [];
+  const writeFailureCounts = new Map<string, number>();
+  for (const row of writeFailures.rows) {
+    writeFailureCounts.set(row.failureClass, row.count);
+  }
+  for (const pass of machinery.passes) {
+    if (pass.state !== "idle") {
+      const failureClass = extractWriteFailureClass(pass.lastError);
+      if (failureClass) {
+        writeFailureCounts.set(
+          failureClass,
+          (writeFailureCounts.get(failureClass) ?? 0) + 1,
+        );
+      }
+    }
+    const reason = stuckReasonForPass(pass, kernel.registry);
+    if (!reason) continue;
+    passFailures.push({
+      target: { type: "pass", kind: pass.name, key: pass.key },
+      kind: pass.name,
+      reason,
+      record: null,
+      label: "Background work",
+      unknown: false,
+      failureClass: extractWriteFailureClass(pass.lastError),
+      error: machineryErrorText(pass.lastError) ?? "Attempt limit reached",
+      at: pass.updatedAt,
+    });
+  }
+
+  const mergedWriteFailures = [...writeFailureCounts.entries()]
+    .map(([failureClass, count]) => ({ failureClass, count }))
+    .sort((a, b) => a.failureClass.localeCompare(b.failureClass));
+  const retainedRefusalCount = mergedWriteFailures.reduce(
     (count, row) =>
       row.failureClass === "HouseholdWriteBusyError" ||
       row.failureClass === "QueuedHouseholdGateBusyError"
@@ -273,12 +445,25 @@ export async function readKernelDiagnostics(
         : count,
     0,
   );
+  const mergedGroups = mergeStuckGroups(
+    groups.rows,
+    machinery.passes,
+    kernel.registry,
+  );
+  const mergedFailures = [...safeFailures, ...passFailures]
+    .sort((a, b) => Date.parse(a.at) - Date.parse(b.at))
+    .slice(0, 100);
+  const lastFinishedAt = maxIsoTimestamp(
+    finished.rows[0]?.at ?? null,
+    machinery.schedule?.lastPassFinishedAt ?? null,
+  );
+
   return workDiagnostics.parse({
-    groups: groups.rows,
+    groups: mergedGroups,
     writeGate: { ...gate.rows[0], retainedRefusalCount },
-    lastFinishedAt: finished.rows[0]?.at ?? null,
-    failures: safeFailures,
-    retainedWriteFailures: writeFailures.rows,
+    lastFinishedAt,
+    failures: mergedFailures,
+    retainedWriteFailures: mergedWriteFailures,
   });
 }
 
@@ -294,7 +479,7 @@ export async function retryKernelWork(
   db: Database,
   target: z.infer<typeof workRetryTarget>,
   actor: ActorContext,
-) {
+): Promise<{ retried: boolean }> {
   const q = repositoryQueries(db);
   if (target.type === "ask") {
     const result = await q.execute<{ inputHash: string; state: string }>(
@@ -314,14 +499,26 @@ export async function retryKernelWork(
     ]);
     return { retried: true };
   }
-  const common = sql`attempts=0, "availableAt"=now(), "lastError"=NULL, "waitCause"=NULL,
-    "claimToken"=NULL, "claimDeadline"=NULL, "updatedAt"=now()`;
-  // A member's retry runs now even when the Pass is routine work.
-  const result = await q.execute<{ retried: number }>(
-    sql`UPDATE "Pass" SET ${common}, "transientFailures" = 0,
-      cursor = ${promotedPassCursorSql(sql`cursor`)} WHERE name=${target.kind} AND key=${target.key} AND attempts>="maxAttempts" AND "doneAt" IS NULL AND "cancelledAt" IS NULL AND ${free} RETURNING 1`,
+
+  const stub = getHouseholdMachineryStub();
+  if (!stub) return { retried: false };
+  const current = await retryDoCall<ScheduledPassEntry | null>(
+    () => stub.getScheduledPass(target.kind, target.key),
+    { maxAttempts: 2 },
   );
-  if (!result.rows.length) return { retried: false };
-  await wakeAfterCommit(db);
-  return { retried: true };
+  if (!current || current.state === "idle") return { retried: false };
+  const activelyClaimed =
+    current.claimToken !== null &&
+    current.claimDeadline !== null &&
+    Date.parse(current.claimDeadline) > Date.now();
+  if (activelyClaimed) return { retried: false };
+  if (current.state !== "failed" && current.attempts < current.maxAttempts) {
+    return { retried: false };
+  }
+  return retryDoCall<{ retried: boolean }>(
+    () => stub.retryPass(target.kind, target.key),
+    {
+      maxAttempts: 2,
+    },
+  );
 }

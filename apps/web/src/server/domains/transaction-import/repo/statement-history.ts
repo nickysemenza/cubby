@@ -1,21 +1,23 @@
 import { auditChannelSchema, type ActorContext } from "@cubby/schemas/context";
 import { userId } from "@cubby/schemas/identifiers";
 import { STATEMENT_HISTORY_FAILURE_SCOPE } from "@cubby/schemas/kernel/background-work";
+import { askState } from "@cubby/schemas/kernel/machinery";
 import {
   STATEMENT_HISTORY_PASS,
   statementHistorySelector,
   statementHistoryOut,
 } from "@cubby/schemas/statement-decision";
 import { shortcodeSchema, parseShortcodeFor } from "@cubby/shared";
-import { and, eq, sql, type SQL } from "drizzle-orm";
+import { eq, sql, type SQL } from "drizzle-orm";
 import { z } from "zod";
 
 import type { Database } from "~/server/db";
 import { sourceOccurrenceHasUnresolvedHistory } from "~/server/db/computed/source-occurrence-history-sql";
 import { textArrayParam } from "~/server/db/helpers/array-param";
 import { notDeleted } from "~/server/db/helpers/predicates";
-import { kernelPass } from "~/server/db/kernel-schema";
+import { statementHistorySelection } from "~/server/db/kernel-schema";
 import {
+  repositoryAfterCommit,
   repositoryQueries,
   repositoryTransactionDatabase,
 } from "~/server/db/repository-access.boundary";
@@ -30,14 +32,16 @@ import {
   decide,
   inspectScopes,
   householdWrite,
-  startPass,
+  scheduleMachineryPass,
   type DecisionInput,
 } from "~/server/kernel/api";
 import { withScopeWorkClass } from "~/server/kernel/context";
 import { syncWorkItemsForScopes } from "~/server/kernel/work-item-projection";
+import { wakeMachineryPasses } from "~/server/machinery/client";
 
 const PAGE_SIZE = 32;
 export const CLASSIFY_HISTORY = STATEMENT_HISTORY_PASS;
+const CLASSIFY_HISTORY_KEY = "default";
 export const historyCursor = z.object({
   history: statementHistorySelector,
   selection: z.uuid(),
@@ -48,6 +52,7 @@ export const historyCursor = z.object({
   failureWorkPublished: z.boolean().optional(),
   failed: z.record(z.string(), z.string()).optional(),
   evidenceWait: z.boolean().optional(),
+  evidenceWaitUntil: z.iso.datetime().optional(),
   after: shortcodeSchema("sourceOccurrence").nullable(),
   totals: statementHistoryOut.omit({ continuation: true, preview: true }),
   through: z.string(),
@@ -111,7 +116,8 @@ export async function acceptPage(
     FROM "SourceOccurrence" o LEFT JOIN "SourceTransactionRecord" r ON r.id=o."currentObservationId" AND r."occurrenceId"=o.id AND ${notDeleted("r")}
     LEFT JOIN LATERAL (SELECT d.kind, d.value FROM "Decision" d WHERE d.subject='bank:' || o.id
       AND d.channel=${"assignment"} AND d.slot=${"accept"} ORDER BY d.at DESC,d.id DESC LIMIT 1) accepted ON true
-    LEFT JOIN "Pass" p ON p.name=${CLASSIFY_HISTORY} AND p.key=accepted.value->>'selection'
+    LEFT JOIN "StatementHistorySelection" p
+      ON p.selection = CASE WHEN pg_input_is_valid(accepted.value->>'selection', 'uuid') THEN (accepted.value->>'selection')::uuid END
     LEFT JOIN LATERAL (SELECT d.id,d.value,d.kind FROM "Decision" d WHERE d.subject IN ('bank:' || o.id,'sourceOccurrence:' || o.id)
        AND d.channel=${"assignment"} AND d.slot='accountId' ORDER BY d.at DESC,d.id DESC LIMIT 1) account ON account.kind <> ${"release"}
     WHERE ${notDeleted("o")} AND o."createdAt" <= ${through}::timestamp AND (r.id IS NULL OR r."createdAt" <= ${through}::timestamp)
@@ -378,22 +384,36 @@ export async function acceptPage(
   };
 }
 
+async function scheduleStatementHistorySingleton(db: Database): Promise<void> {
+  await scheduleMachineryPass(db, CLASSIFY_HISTORY, {
+    key: CLASSIFY_HISTORY_KEY,
+    revive: true,
+  });
+  await repositoryAfterCommit(
+    db,
+    async () => {
+      await wakeMachineryPasses([
+        { name: CLASSIFY_HISTORY, key: CLASSIFY_HISTORY_KEY },
+      ]);
+    },
+    `${CLASSIFY_HISTORY}:wake`,
+  );
+}
+
 export async function acceptStatementHistory(
   db: Database,
   actor: ActorContext,
   history: Selector | { continuation: string },
 ): Promise<z.infer<typeof statementHistoryOut>> {
   if ("continuation" in history) {
-    const [pass] = await repositoryQueries(db)
-      .select({ cursor: kernelPass.cursor })
-      .from(kernelPass)
-      .where(
-        and(
-          eq(kernelPass.name, CLASSIFY_HISTORY),
-          eq(kernelPass.key, history.continuation),
-        ),
-      );
-    const request = historyCursor.safeParse(pass?.cursor);
+    const selectionId = z.uuid().safeParse(history.continuation).data;
+    const [row] = selectionId
+      ? await repositoryQueries(db)
+          .select({ cursor: statementHistorySelection.cursor })
+          .from(statementHistorySelection)
+          .where(eq(statementHistorySelection.selection, selectionId))
+      : [];
+    const request = historyCursor.safeParse(row?.cursor);
     if (!request.success || request.data.member !== actor.userId)
       throw createAppError(
         "CONSTRAINT_VIOLATION",
@@ -425,19 +445,24 @@ export async function acceptStatementHistory(
     const { after, ...counts } = await acceptPage(tx, actor, request);
     if (history.preview) return { ...counts, continuation: null };
     const continuation = after ? request.selection : null;
-    if (after || counts.accepted)
-      await startPass(tx, CLASSIFY_HISTORY, {
-        key: request.selection,
-        cursor: {
-          ...request,
-          after,
-          totals: {
-            accepted: counts.accepted,
-            alreadyBooked: counts.alreadyBooked,
-            skipped: counts.skipped,
-          },
+    if (after || counts.accepted) {
+      const initialCursor = {
+        ...request,
+        after,
+        totals: {
+          accepted: counts.accepted,
+          alreadyBooked: counts.alreadyBooked,
+          skipped: counts.skipped,
         },
+      };
+      await repositoryQueries(tx).insert(statementHistorySelection).values({
+        selection: request.selection,
+        memberUserId: actor.userId,
+        cursor: initialCursor,
+        failureWorkPublished: false,
       });
+      await scheduleStatementHistorySingleton(tx);
+    }
     return { ...counts, continuation };
   };
   return history.preview
@@ -446,6 +471,83 @@ export async function acceptStatementHistory(
         accessMode: "read only",
       })
     : householdWrite(db, select);
+}
+
+export type OpenHistorySelection =
+  | { kind: "ready"; cursor: Scan }
+  | { kind: "waiting"; availableAt: Date | null }
+  | { kind: "none" };
+
+/** Select the oldest open StatementHistorySelection that is ready to advance. */
+export async function selectNextOpenHistorySelection(
+  db: Database,
+): Promise<OpenHistorySelection> {
+  const { rows } = await repositoryQueries(db).execute<{
+    selection: string;
+    cursor: unknown;
+    waitingOnAsk: boolean;
+  }>(sql`
+    SELECT s.selection::text AS selection,
+      s.cursor,
+      (s.cursor->>'active' IS NOT NULL AND EXISTS (
+        SELECT 1 FROM "AskScope" sc
+        JOIN "Ask" a ON a.id = sc."askId"
+        WHERE sc."scopeKind" = ${"pass"}
+          AND sc."scopeKey" = ${CLASSIFY_HISTORY} || ':' || s.selection::text
+          AND sc."cancelledAt" IS NULL
+          AND a."cancelledAt" IS NULL
+          AND a.state IN (${askState.enum.unknown}, ${askState.enum.sent})
+          AND NOT EXISTS (
+            SELECT 1 FROM "Answer" ans WHERE ans."inputHash" = a."inputHash"
+          )
+      )) AS "waitingOnAsk"
+    FROM "StatementHistorySelection" s
+    WHERE s."doneAt" IS NULL
+    ORDER BY s."createdAt" ASC, s.selection ASC
+    LIMIT 50
+  `);
+  if (!rows.length) return { kind: "none" };
+  const now = Date.now();
+  let earliestWait: Date | null = null;
+  let hasAskWait = false;
+  for (const row of rows) {
+    const parsed = historyCursor.parse(row.cursor);
+    if (row.waitingOnAsk) {
+      hasAskWait = true;
+      continue;
+    }
+    if (parsed.evidenceWait && parsed.evidenceWaitUntil) {
+      const waitUntil = new Date(parsed.evidenceWaitUntil);
+      if (waitUntil.getTime() > now) {
+        if (!earliestWait || waitUntil < earliestWait) {
+          earliestWait = waitUntil;
+        }
+        continue;
+      }
+    }
+    return { kind: "ready", cursor: parsed };
+  }
+  if (earliestWait) return { kind: "waiting", availableAt: earliestWait };
+  if (hasAskWait) return { kind: "waiting", availableAt: null };
+  return { kind: "none" };
+}
+
+/** Persist durable selection progress and optional completion timestamp. */
+export async function updateStatementHistorySelection(
+  tx: Database,
+  selection: string,
+  cursor: Scan,
+  options: { done?: boolean } = {},
+): Promise<void> {
+  const failureWorkPublished = Boolean(cursor.failureWorkPublished);
+  await repositoryQueries(tx).execute(sql`
+    UPDATE "StatementHistorySelection"
+    SET cursor = ${JSON.stringify(cursor)}::jsonb,
+      "failureWorkPublished" = "failureWorkPublished" OR ${failureWorkPublished},
+      "doneAt" = ${options.done ? sql`coalesce("doneAt", now())` : sql`"doneAt"`},
+      "updatedAt" = now()
+    WHERE selection = ${selection}::uuid
+  `);
 }
 
 /** Keyset enumeration uses the immutable membership recorded by the acceptance writer. */
@@ -485,7 +587,7 @@ export async function remainingHistoryWork(db: Database, cursor: Scan) {
   return result.rows[0];
 }
 
-/** A finished selection completes the Run its Pass carries, if any. */
+/** A finished selection completes the Run its selection carries, if any. */
 export async function finishStatementHistoryRun(
   db: Database,
   selection: string,
@@ -493,7 +595,7 @@ export async function finishStatementHistoryRun(
   await repositoryQueries(db).execute(sql`
     UPDATE "Run" r SET status=${"completed"}, "failureCode"=NULL, "dispatchError"=NULL,
       "endedAt"=now(), "updatedAt"=now()
-    FROM "Pass" p WHERE p.name=${CLASSIFY_HISTORY} AND p.key=${selection} AND r.id=p."runId"
+    FROM "StatementHistorySelection" s WHERE s.selection=${selection}::uuid AND r.id=s."runId"
       AND r.status IN (${"running"}, ${"paused_auth"})`);
 }
 
@@ -566,36 +668,44 @@ export async function recoverHistoryPublications(db: Database) {
   await repositoryTransactionDatabase(db, async (tx) => {
     const q = repositoryQueries(tx);
     const { rows } = await q.execute<{ key: string; cursor: unknown }>(sql`
-      SELECT key, cursor FROM "Pass" WHERE name=${CLASSIFY_HISTORY} AND "cancelledAt" IS NULL
-        AND (cursor ? 'stoppedError' OR cursor->'failed' <> '{}'::jsonb)
-        AND NOT (cursor @> '{"failureWorkPublished":true}'::jsonb)
-        AND NOT coalesce("claimDeadline" > now(), false)
-      ORDER BY key LIMIT 1 FOR NO KEY UPDATE SKIP LOCKED
+      SELECT selection::text AS key, cursor FROM "StatementHistorySelection"
+      WHERE NOT "failureWorkPublished"
+        AND (cursor ? 'stoppedError' OR coalesce(cursor->'failed', '{}'::jsonb) <> '{}'::jsonb)
+      ORDER BY selection LIMIT 1 FOR NO KEY UPDATE SKIP LOCKED
     `);
     const row = rows[0];
     if (!row) return;
     await publishHistoryFailures(tx, historyCursor.parse(row.cursor));
-    await q.execute(sql`UPDATE "Pass" SET cursor=cursor || '{"failureWorkPublished":true}'::jsonb
-      WHERE name=${CLASSIFY_HISTORY} AND key=${row.key}`);
+    await q.execute(sql`UPDATE "StatementHistorySelection"
+      SET cursor = cursor || '{"failureWorkPublished":true}'::jsonb,
+        "failureWorkPublished" = true,
+        "updatedAt" = now()
+      WHERE selection = ${row.key}::uuid`);
   });
 }
 
 /** Return an interrupted selection to the exact retained occurrence. Its
  * earlier forward cursor and unrelated failure receipts remain in force. */
-export async function resumeInterruptedHistory(db: Database) {
+export async function resumeInterruptedHistory(
+  db: Database,
+  options: { schedule?: boolean } = {},
+) {
   const q = repositoryQueries(db);
-  const deleted = await q.execute<{ scopeKey: string }>(sql`
+  const { rows } = await q.execute<{
+    resumedCount: number;
+    deletedKeys: string[];
+  }>(sql`
     WITH interrupted AS (
-      SELECT p.key, candidate.id, candidate.error
-      FROM "Pass" p CROSS JOIN LATERAL (
-        SELECT f.key AS id, f.value AS error FROM jsonb_each_text(p.cursor->'failed') f
+      SELECT s.selection, candidate.id, candidate.error
+      FROM "StatementHistorySelection" s CROSS JOIN LATERAL (
+        SELECT f.key AS id, f.value AS error FROM jsonb_each_text(s.cursor->'failed') f
         JOIN "SourceOccurrence" o ON o.id = CASE WHEN pg_input_is_valid(f.key, ${"uuid"}) THEN f.key::uuid END AND ${notDeleted("o")}
         JOIN "Ask" a ON a."inputHash" = split_part(f.value, ' ', 5)
-        JOIN "AskScope" s ON s."askId" = a.id AND s."scopeKind" = ${"pass"}
-          AND s."scopeKey" = p.name || ':' || p.key
+        JOIN "AskScope" sc ON sc."askId" = a.id AND sc."scopeKind" = ${"pass"}
+          AND sc."scopeKey" = ${CLASSIFY_HISTORY} || ':' || s.selection::text
         JOIN LATERAL (SELECT d.kind, d.value FROM "Decision" d WHERE d.subject = 'bank:' || f.key
           AND d.channel = ${"assignment"} AND d.slot = ${"accept"} ORDER BY d.at DESC, d.id DESC LIMIT 1) accepted
-          ON accepted.kind = ${"set"} AND accepted.value->>'selection' = p.key
+          ON accepted.kind = ${"set"} AND accepted.value->>'selection' = s.selection::text
           AND accepted.value->>'observationId' = o."currentObservationId"::text
         WHERE f.value IN ('The ' || a.feature || ' call for ' || a."inputHash" || ' went out and its outcome is unknown.',
           'The ' || a.feature || ' call for ' || a."inputHash" || ' went out and its outcome is unknown; it is not sent again automatically.')
@@ -604,27 +714,35 @@ export async function resumeInterruptedHistory(db: Database) {
           AND NOT EXISTS (SELECT FROM "RecordKey" k WHERE k."scopeKind"='bankEvent' AND k."scopeKey"=f.key AND k.entity=${"financialTransaction"})
         ORDER BY f.key LIMIT 1
       ) candidate
-      WHERE p.name = ${CLASSIFY_HISTORY} AND p.cursor ? ${"failed"} AND p.cursor->>'active' IS NULL
-        AND p."cancelledAt" IS NULL AND p."claimToken" IS NULL
-      FOR UPDATE OF p SKIP LOCKED
+      WHERE s.cursor ? ${"failed"} AND s.cursor->>'active' IS NULL
+      FOR UPDATE OF s SKIP LOCKED
     ), resumed AS (
-    UPDATE "Pass" p SET cursor = (CASE WHEN p.cursor->>'stoppedError' = 'Selection stopped after five consecutive row failures: ' || i.error
-        THEN p.cursor - 'stoppedError' ELSE p.cursor END - 'evidenceWait')
-        || jsonb_build_object('active', i.id, 'failed', (p.cursor->'failed') - i.id, 'consecutiveFailures', 0),
-      "doneAt" = NULL, "waitCause" = NULL, "availableAt" = now(), "wakeVersion" = p."wakeVersion" + 1
-    FROM interrupted i WHERE p.name = ${CLASSIFY_HISTORY} AND p.key = i.key
-    RETURNING i.id
+      UPDATE "StatementHistorySelection" s
+      SET cursor = (CASE WHEN s.cursor->>'stoppedError' = 'Selection stopped after five consecutive row failures: ' || i.error
+          THEN s.cursor - 'stoppedError' ELSE s.cursor END - 'evidenceWait' - 'evidenceWaitUntil')
+          || jsonb_build_object('active', i.id, 'failed', (s.cursor->'failed') - i.id, 'consecutiveFailures', 0),
+        "doneAt" = NULL,
+        "updatedAt" = now()
+      FROM interrupted i WHERE s.selection = i.selection
+      RETURNING i.id
+    ), deleted AS (
+      DELETE FROM "ScopeState" st USING resumed
+      WHERE st."scopeKind" = ${STATEMENT_HISTORY_FAILURE_SCOPE} AND st."scopeKey" = resumed.id
+        AND st.rules = 'work-publication'
+      RETURNING st."scopeKey"
     )
-    DELETE FROM "ScopeState" s USING resumed
-    WHERE s."scopeKind" = ${STATEMENT_HISTORY_FAILURE_SCOPE} AND s."scopeKey" = resumed.id
-      AND s.rules = 'work-publication'
-    RETURNING s."scopeKey"`);
-  if (deleted.rows.length)
+    SELECT (SELECT count(*)::int FROM resumed) AS "resumedCount",
+      coalesce((SELECT jsonb_agg("scopeKey") FROM deleted), '[]'::jsonb) AS "deletedKeys"`);
+  const summary = rows[0];
+  if (summary?.deletedKeys.length)
     await syncWorkItemsForScopes(
       q,
-      deleted.rows.map((row) => ({
+      summary.deletedKeys.map((key) => ({
         kind: STATEMENT_HISTORY_FAILURE_SCOPE,
-        key: row.scopeKey,
+        key,
       })),
     );
+  if ((summary?.resumedCount ?? 0) > 0 && options.schedule !== false) {
+    await scheduleStatementHistorySingleton(db);
+  }
 }

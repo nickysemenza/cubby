@@ -24,17 +24,20 @@ import {
   type RunRow,
 } from "~/server/domains/run/repo/ai-work-state";
 import { pendingFundingResumeAt } from "~/server/domains/run/repo/execution-context";
-import { RUN_EXECUTE_PASS } from "~/server/domains/run/repo/run-execution";
-import { AskUnknownError, registerUnknownAskWait } from "~/server/kernel/api";
+import {
+  AskUnknownError,
+  enterHouseholdGate,
+  registerUnknownAskWait,
+} from "~/server/kernel/api";
 import { classifyWorkFailure } from "~/server/kernel/failure";
 import { retryDoCall } from "~/server/lib/do-retry";
 import type { ProviderGateAcquireResult } from "~/server/machinery/provider-gate/rpc";
 import { isWorkflowInterrupted } from "~/server/workflows/runs/execution";
 import {
+  advanceHostedReclassificationRun,
   resumeClaimedWorkflowRun,
   runFailureText,
 } from "~/server/workflows/runs/lifecycle";
-import { advanceHostedReclassificationRun } from "~/server/workflows/runs/run-pass";
 
 import { withHostedRunExecution } from "./fence";
 import type { RunActorHost, RunTurnOutcome } from "./host";
@@ -212,49 +215,6 @@ async function checkGmailGateBeforeNeon(
     gateKey,
     detail: acquired.detail,
   };
-}
-
-async function parkRelayPass(
-  tx: Database,
-  input: {
-    runId: RunId;
-    generation: number;
-    availableAt: Date | "infinity";
-    waitCause: KernelWaitCause | null;
-  },
-): Promise<void> {
-  const cursor = {
-    runId: input.runId,
-    purpose: "mail_reclassify",
-    generation: input.generation,
-  };
-  const availableExpr =
-    input.availableAt === "infinity"
-      ? sql`'infinity'::timestamp`
-      : sql`${input.availableAt.toISOString()}::timestamptz AT TIME ZONE 'UTC'`;
-  await getDb(tx).execute(sql`
-    INSERT INTO "Pass" (name, key, "runId", cursor, "availableAt", "waitCause")
-    VALUES (
-      ${RUN_EXECUTE_PASS},
-      ${input.runId},
-      ${input.runId}::uuid,
-      ${JSON.stringify(cursor)}::jsonb,
-      ${availableExpr},
-      ${input.waitCause}
-    )
-    ON CONFLICT (name, key) DO UPDATE SET
-      cursor = excluded.cursor,
-      "availableAt" = excluded."availableAt",
-      "waitCause" = excluded."waitCause",
-      "doneAt" = NULL,
-      "cancelledAt" = NULL,
-      "claimToken" = NULL,
-      "claimDeadline" = NULL,
-      attempts = 0,
-      "transientFailures" = 0,
-      "wakeVersion" = "Pass"."wakeVersion" + 1,
-      "updatedAt" = now()
-  `);
 }
 
 async function failExhaustedRun(
@@ -465,12 +425,12 @@ async function handleUnknownAskError(
   ask: AskUnknownError,
 ): Promise<RunTurnOutcome> {
   const outcome = await withTransactionDatabase(ctx.db, async (tx) => {
-    const registered = await registerUnknownAskWait(
+    await enterHouseholdGate(tx, "queued");
+    return registerUnknownAskWait(
       tx,
       ask.inputHash,
       {
         runId: ctx.runId,
-        pass: { name: RUN_EXECUTE_PASS, key: ctx.runId },
         record: { entity: "run", id: ctx.runId },
       },
       () =>
@@ -481,15 +441,6 @@ async function handleUnknownAskError(
             "Waiting for you to settle an AI request with an unknown outcome",
         }),
     );
-    if (registered === "waiting") {
-      await parkRelayPass(tx, {
-        runId: ctx.runId,
-        generation: ctx.generation,
-        availableAt: "infinity",
-        waitCause: null,
-      });
-    }
-    return registered;
   });
   if (outcome === "settled") {
     return { kind: "continue", delayMs: 50, detail: "ask_settled" };
@@ -521,27 +472,7 @@ async function handleFundingOrProviderStop(
         error instanceof Error ? error.message : providerStop.message,
     }).catch(() => undefined);
   }
-  if (funding) {
-    // Park a relay Pass with `waitCause: "funding"` (do not stamp extra keys onto
-    // `Run.progress` because `mailReclassificationCheckpoint` is a strict Zod object).
-    await withTransactionDatabase(ctx.db, async (tx) => {
-      await parkRelayPass(tx, {
-        runId: ctx.runId,
-        generation: ctx.generation,
-        availableAt: funding.until,
-        waitCause: "funding",
-      });
-    });
-  }
   if (providerStop?.probe === "configuration") {
-    await withTransactionDatabase(ctx.db, async (tx) => {
-      await parkRelayPass(tx, {
-        runId: ctx.runId,
-        generation: ctx.generation,
-        availableAt: "infinity",
-        waitCause: "configuration",
-      });
-    });
     return {
       kind: "wait",
       cause: "configuration",
@@ -603,14 +534,6 @@ async function handleTurnError(
   if (failure.kind === "deferred") {
     const probe = failure.probe;
     if (probe === "configuration" || probe === "rendition") {
-      await withTransactionDatabase(ctx.db, async (tx) => {
-        await parkRelayPass(tx, {
-          runId: ctx.runId,
-          generation: ctx.generation,
-          availableAt: "infinity",
-          waitCause: probe,
-        });
-      });
       return {
         kind: "wait",
         cause: probe,

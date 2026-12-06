@@ -2,8 +2,10 @@ import { emailProvider } from "@cubby/schemas/email-fields";
 import { entityRefKey } from "@cubby/schemas/entity";
 import { expenseLineKindSchema } from "@cubby/schemas/expense-line-kind";
 import type { LedgerPartyId } from "@cubby/schemas/identifiers";
+import { kernelWaitCause } from "@cubby/schemas/kernel/machinery";
 import { nutrientKey } from "@cubby/schemas/nutrition";
 import { householdPulseData } from "@cubby/schemas/observability";
+import type { ActiveRunSummary } from "@cubby/schemas/provider-gate";
 import { runPurpose, runStatus } from "@cubby/schemas/run-fields";
 import {
   shipmentEventKind,
@@ -30,6 +32,9 @@ import { readPhotoRunProgress } from "~/server/domains/photo-import/repo/run/lif
 import { runStalledSql } from "~/server/domains/run/repo/run-rollup";
 import { resolveEntityDisplayCovers } from "~/server/entity-kernel/repo/entity-display-image";
 import { isoText } from "~/server/kernel/sql-time";
+import { retryDoCall } from "~/server/lib/do-retry";
+import { getHouseholdMachineryStub } from "~/server/machinery/client";
+import type { ScheduledPassEntry } from "~/server/machinery/household/rpc";
 
 const shape = householdPulseData.shape;
 const stamp = z.iso.datetime().nullable();
@@ -44,31 +49,81 @@ const facts = z.object({
   retryingCount: z.int(),
   photo: z.string().nullable(),
 });
+async function readMachineryRetryingState(): Promise<{
+  passes: ScheduledPassEntry[];
+  runs: ActiveRunSummary[];
+}> {
+  const stub = getHouseholdMachineryStub();
+  if (!stub) return { passes: [], runs: [] };
+  try {
+    const [passes, runs] = await Promise.all([
+      retryDoCall<ScheduledPassEntry[]>(() => stub.listScheduledPasses(), {
+        maxAttempts: 2,
+      }),
+      retryDoCall<ActiveRunSummary[]>(
+        () => stub.listRuns({ includeFinished: false, limit: 200 }),
+        {
+          maxAttempts: 2,
+        },
+      ),
+    ]);
+    return { passes, runs };
+  } catch {
+    return { passes: [], runs: [] };
+  }
+}
+
 export async function pulseFacts(
   db: Database,
   member: LedgerPartyId | null,
   now: Date,
 ) {
   const billing = aiCostEvidenceSchema.shape.billingReason.enum;
-  return reportRow(
-    db,
-    facts,
-    sql`WITH runs AS (
-    SELECT ${runStalledSql({ now, population: true })} AS stalled FROM "Run" WHERE ${notDeleted("Run")} AND "retiredAt" IS NULL AND status=${runStatus.enum.running}
-    AND ("ledgerPartyId" IS NULL OR "ledgerPartyId"=${member}::uuid))
-    SELECT (SELECT ${isoText(sql`max("lastPolledAt")`)} FROM "MailboxCursor" WHERE provider=${emailProvider.enum.gmail} AND "ledgerPartyId"=${member}::uuid) AS gmail,
-    (SELECT ${isoText(sql`max("createdAt")`)} FROM "Email" e WHERE ${notDeleted("e")} AND provider=${emailProvider.enum.inbound} AND "ledgerPartyId"=${member}::uuid) AS inbound,
-    (SELECT ${isoText(sql`max("completedAt") AT TIME ZONE 'UTC'`)} FROM "ShopSyncWindowReceipt" WHERE "ledgerPartyId"=${member}::uuid) AS shop,
-    (SELECT ${isoText(sql`max("completedAt")`)} FROM "TransactionImport" i WHERE ${notDeleted("i")}) AS bank,
-    (SELECT round(100*coalesce(sum("chargedCost"::numeric),0))::float8 FROM "AiUsage"
-     WHERE "createdAt">=${now.toISOString()}::timestamp-interval '7 days' AND "createdAt"<=${now.toISOString()}::timestamp
-     AND coalesce("costEvidence"->>'billingReason','') NOT IN (${billing.subscriber_credit},${billing.plan},${billing.included},${billing.cache},${billing.local})) AS "paidAiWeekCents",
-    (SELECT count(*)::int FROM runs) AS "activeRuns",(SELECT count(*)::int FROM runs WHERE stalled) AS "stalledRuns",
-    (SELECT count(*)::int FROM "Pass" WHERE "doneAt" IS NULL AND "cancelledAt" IS NULL AND "claimToken" IS NULL
-      AND ("waitCause" IN (${"pass_retry"},${"attempt_limit_retrying"}) OR ("lastError" IS NOT NULL AND attempts>0 AND attempts<"maxAttempts" AND isfinite("availableAt"))) AND (name IN (${"purchase.discovery"},${"purchase.mailbox-discovery"},${"mail.admission-release"},${"shop.discovery"}) OR EXISTS (
-      SELECT FROM "Run" r WHERE r.id::text="Pass".key AND r.purpose IN (${runPurpose.enum.account_sync},${runPurpose.enum.photo_inventory},${runPurpose.enum.mail_import},${runPurpose.enum.file_import}) AND ${notDeleted("r")}))) AS "retryingCount",
-    (SELECT shortcode FROM "Run" r WHERE ${notDeleted("r")} AND purpose=${runPurpose.enum.photo_inventory} AND "retiredAt" IS NULL AND ("ledgerPartyId" IS NULL OR "ledgerPartyId"=${member}::uuid) ORDER BY "updatedAt" DESC,shortcode LIMIT 1) AS photo`,
-  );
+  const [row, machinery] = await Promise.all([
+    reportRow(
+      db,
+      facts,
+      sql`WITH runs AS (
+      SELECT ${runStalledSql({ now, population: true })} AS stalled FROM "Run" WHERE ${notDeleted("Run")} AND "retiredAt" IS NULL AND status=${runStatus.enum.running}
+      AND ("ledgerPartyId" IS NULL OR "ledgerPartyId"=${member}::uuid))
+      SELECT (SELECT ${isoText(sql`max("lastPolledAt")`)} FROM "MailboxCursor" WHERE provider=${emailProvider.enum.gmail} AND "ledgerPartyId"=${member}::uuid) AS gmail,
+      (SELECT ${isoText(sql`max("createdAt")`)} FROM "Email" e WHERE ${notDeleted("e")} AND provider=${emailProvider.enum.inbound} AND "ledgerPartyId"=${member}::uuid) AS inbound,
+      (SELECT ${isoText(sql`max("completedAt") AT TIME ZONE 'UTC'`)} FROM "ShopSyncWindowReceipt" WHERE "ledgerPartyId"=${member}::uuid) AS shop,
+      (SELECT ${isoText(sql`max("completedAt")`)} FROM "TransactionImport" i WHERE ${notDeleted("i")}) AS bank,
+      (SELECT round(100*coalesce(sum("chargedCost"::numeric),0))::float8 FROM "AiUsage"
+       WHERE "createdAt">=${now.toISOString()}::timestamp-interval '7 days' AND "createdAt"<=${now.toISOString()}::timestamp
+       AND coalesce("costEvidence"->>'billingReason','') NOT IN (${billing.subscriber_credit},${billing.plan},${billing.included},${billing.cache},${billing.local})) AS "paidAiWeekCents",
+      (SELECT count(*)::int FROM runs) AS "activeRuns",(SELECT count(*)::int FROM runs WHERE stalled) AS "stalledRuns",
+      0::int AS "retryingCount",
+      (SELECT shortcode FROM "Run" r WHERE ${notDeleted("r")} AND purpose=${runPurpose.enum.photo_inventory} AND "retiredAt" IS NULL AND ("ledgerPartyId" IS NULL OR "ledgerPartyId"=${member}::uuid) ORDER BY "updatedAt" DESC,shortcode LIMIT 1) AS photo`,
+    ),
+    readMachineryRetryingState(),
+  ]);
+
+  const retryingPasses = machinery.passes.filter(
+    (pass) =>
+      pass.state !== "idle" &&
+      pass.state !== "running" &&
+      pass.claimToken === null &&
+      (pass.attempts > 0 || pass.lastError !== null),
+  ).length;
+  const retryingRuns = machinery.runs.filter(
+    (entry) =>
+      entry.finishedAt === null &&
+      entry.status === "waiting" &&
+      !entry.yieldedToDaylight &&
+      entry.waitingCause !== kernelWaitCause.enum.quiet_hours &&
+      (entry.retryAt !== null ||
+        entry.waitingCause === kernelWaitCause.enum.provider_capacity ||
+        entry.waitingCause === kernelWaitCause.enum.rate_limit ||
+        entry.waitingCause === kernelWaitCause.enum.rate_limited ||
+        entry.waitingCause === kernelWaitCause.enum.gate_contention),
+  ).length;
+
+  return {
+    ...row,
+    retryingCount: retryingPasses + retryingRuns,
+  };
 }
 export function readVitals(db: Database, now: Date) {
   const day = sql`${householdLocalDate(now)}::date`;

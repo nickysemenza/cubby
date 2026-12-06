@@ -1,4 +1,5 @@
 import { parseShortcodeFor } from "@cubby/schemas/identifiers";
+import { runPurpose } from "@cubby/schemas/run-fields";
 import type {
   ScheduledJob,
   ScheduledJobOutcome,
@@ -11,7 +12,6 @@ import {
 } from "@cubby/shared/client-constants";
 import { createLogger } from "@cubby/worker-tracing";
 import { sql } from "drizzle-orm";
-import { z } from "zod";
 
 import {
   householdDateTime,
@@ -20,9 +20,7 @@ import {
   quietHoursEnd,
   shiftPlainDate,
 } from "~/lib/household-date";
-import { getDatabaseFreshnessNamespace } from "~/server/cf-env";
 import type { Database } from "~/server/db/database";
-import { textArrayParam } from "~/server/db/helpers/array-param";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { HOSTED_TURN_RETIREMENT_PASS } from "~/server/domains/run/repo/run-work-retirement";
@@ -37,6 +35,12 @@ import {
 import { machineryErrorText } from "~/server/kernel/error-presentation";
 import { recheckCausePass } from "~/server/kernel/recheck-cause";
 import { isoText } from "~/server/kernel/sql-time";
+import { retryDoCall } from "~/server/lib/do-retry";
+import { getHouseholdMachineryStub } from "~/server/machinery/client";
+import type {
+  ScheduledPassEntry,
+  ScheduleStateSnapshot,
+} from "~/server/machinery/household/rpc";
 
 const log = createLogger("scheduled-jobs");
 
@@ -51,7 +55,7 @@ type ScheduledJobEntry = Pick<
   | "quietHoursGated"
   | "passName"
 > & {
-  /** The Pass row key the schedule starts; `startPass` defaults to `default`. */
+  /** The scheduled pass key; defaults to `default`. */
   passKey?: string;
 };
 
@@ -59,12 +63,8 @@ const TWICE_DAILY = "07:00 & 19:00 PT";
 const DAILY = "Daily 07:00 PT";
 
 /**
- * Every scheduled or recurring job, in the order `server/worker/scheduled.ts`
- * and `server/worker/mail-check.ts` start them. Pass names come from their
- * definitions where the module is cheap to load; the rest are literals checked
- * against `purchase-discovery-pass.ts`, `shop/operations/sync.ts`,
- * `runs/reconcile-pass.ts`, `retention-pass.ts` and `embedding/module.ts`,
- * whose import graphs a status read should not pull in.
+ * Every scheduled or recurring job admitted by `HouseholdMachineryDO`
+ * (`admitDaytimeSlot` & `checkStaleRuns`) or driven by events.
  */
 const SCHEDULED_JOBS = [
   {
@@ -105,10 +105,10 @@ const SCHEDULED_JOBS = [
     description:
       "Releases parked configuration, rendition and sweep probes so they retry in daylight.",
     cadence: "twice_daily",
-    carrier: "sweep",
+    carrier: "pass",
     schedule: TWICE_DAILY,
     quietHoursGated: true,
-    passName: null,
+    passName: "probe.release",
   },
   {
     key: "funding-resume",
@@ -116,18 +116,18 @@ const SCHEDULED_JOBS = [
     description:
       "Wakes work paused for AI funding once a funding source is usable again.",
     cadence: "twice_daily",
-    carrier: "sweep",
+    carrier: "pass",
     schedule: TWICE_DAILY,
     quietHoursGated: true,
-    passName: null,
+    passName: "funding.resume",
   },
   {
     key: "stall-watchdog",
     label: "Stall watchdog",
     description:
-      "Nudges running Runs whose work stalled with no live lease or known wait, on every hourly tick before the mail check.",
+      "Nudges running Run actors whose progress stalled, driven by HouseholdMachineryDO alarms and the hourly watchdog tick.",
     cadence: "hourly",
-    carrier: "sweep",
+    carrier: "durable_object",
     schedule: "Hourly 07:00–22:00 PT",
     quietHoursGated: true,
     passName: null,
@@ -138,10 +138,10 @@ const SCHEDULED_JOBS = [
     description:
       "Deletes self-registered OAuth clients that never reached consent within a day.",
     cadence: "twice_daily",
-    carrier: "sweep",
+    carrier: "pass",
     schedule: TWICE_DAILY,
     quietHoursGated: true,
-    passName: null,
+    passName: "oauth.prune",
   },
   {
     key: "daily-maintenance",
@@ -151,18 +151,7 @@ const SCHEDULED_JOBS = [
     carrier: "run",
     schedule: DAILY,
     quietHoursGated: true,
-    passName: null,
-  },
-  {
-    key: "runs-reconcile",
-    label: "Run reconcile",
-    description:
-      "Projects every stopped execution onto its Run and retires ended Run work.",
-    cadence: "daily_upkeep",
-    carrier: "pass",
-    schedule: DAILY,
-    quietHoursGated: true,
-    passName: "runs.reconcile",
+    passName: "daily.maintenance",
   },
   {
     key: "hosted-turn-retirement",
@@ -265,32 +254,6 @@ const SCHEDULED_JOBS = [
   },
 ] as const satisfies readonly ScheduledJobEntry[];
 
-const durationSamples = z
-  .array(z.object({ ms: z.number().nonnegative(), at: z.string() }))
-  .catch([]);
-
-/** A Pass row's state; `cancelled` has no job outcome of its own. */
-const passState = {
-  done: "done",
-  cancelled: "cancelled",
-  running: "running",
-  failed: "failed",
-  waiting: "waiting",
-} as const;
-
-type PassRow = {
-  name: string;
-  key: string;
-  state: (typeof passState)[keyof typeof passState];
-  admittedAt: string | null;
-  doneAt: string | null;
-  availableAt: string | null;
-  waitCause: string | null;
-  attempts: number;
-  lastError: string | null;
-  durationHistory: unknown;
-};
-
 type MaintenanceRow = {
   shortcode: string;
   status: string;
@@ -310,20 +273,38 @@ function nextHourlyTick(now: Date): Date {
   return quietHoursEnd(hour) ?? hour;
 }
 
-/** The slot `DB_FRESHNESS` acknowledged; null when unreachable, so the Pass row answers. */
-async function acknowledgedMailCheck(): Promise<string | null> {
-  const namespace = getDatabaseFreshnessNamespace();
-  if (!namespace) return null;
+async function readMachinerySchedule(): Promise<{
+  passes: ScheduledPassEntry[];
+  schedule: ScheduleStateSnapshot | null;
+  available: boolean;
+}> {
+  const stub = getHouseholdMachineryStub();
+  if (!stub) return { passes: [], schedule: null, available: false };
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
-    const owner = namespace.getByName("household", { locationHint: "wnam" });
     const timeout = new Promise<undefined>((resolve) => {
       timer = setTimeout(() => resolve(undefined), DO_TIMEOUT_MS);
     });
-    return (await Promise.race([owner.lastMailCheck(), timeout])) ?? null;
+    const result = await Promise.race([
+      Promise.all([
+        retryDoCall<ScheduledPassEntry[]>(() => stub.listScheduledPasses(), {
+          maxAttempts: 2,
+        }),
+        retryDoCall<ScheduleStateSnapshot>(() => stub.scheduleState(), {
+          maxAttempts: 2,
+        }),
+      ]),
+      timeout,
+    ]);
+    if (!result) {
+      log.warn("household machinery schedule read timed out");
+      return { passes: [], schedule: null, available: false };
+    }
+    const [passes, schedule] = result;
+    return { passes, schedule, available: true };
   } catch (error) {
-    log.warn("mail-check acknowledgement read failed", { error });
-    return null;
+    log.warn("household machinery schedule read failed", { error });
+    return { passes: [], schedule: null, available: false };
   } finally {
     clearTimeout(timer);
   }
@@ -336,64 +317,92 @@ const runOutcome = (status: string): ScheduledJobOutcome => {
   return "waiting";
 };
 
+function scheduledPassOutcome(
+  pass: ScheduledPassEntry,
+  nowMs: number,
+): ScheduledJobOutcome {
+  if (
+    pass.state === "running" &&
+    pass.claimToken &&
+    pass.claimDeadline &&
+    Date.parse(pass.claimDeadline) > nowMs
+  ) {
+    return "running";
+  }
+  if (pass.state === "idle") {
+    return pass.lastDoneAt ? "done" : "never";
+  }
+  if (
+    pass.state === "failed" ||
+    pass.attempts >= pass.maxAttempts ||
+    pass.lastError !== null
+  ) {
+    return "failed";
+  }
+  return "waiting";
+}
+
+function projectScheduledPass(
+  pass: ScheduledPassEntry,
+  nowMs: number,
+): Pick<
+  ScheduledJob,
+  | "outcome"
+  | "lastStartedAt"
+  | "lastDoneAt"
+  | "lastDurationMs"
+  | "durationHistoryMs"
+  | "availableAt"
+  | "waitCause"
+  | "attempts"
+  | "lastError"
+> {
+  const samples = pass.durationHistory.slice(-10);
+  const last = samples.at(-1);
+  const open = pass.state !== "idle";
+  return {
+    outcome: scheduledPassOutcome(pass, nowMs),
+    lastStartedAt:
+      pass.lastStartedAt ??
+      pass.admittedAt ??
+      (last ? new Date(Date.parse(last.at) - last.ms).toISOString() : null),
+    lastDoneAt: pass.lastDoneAt,
+    lastDurationMs: last ? Math.max(0, last.ms) : null,
+    durationHistoryMs: samples.map((sample) => Math.max(0, sample.ms)),
+    availableAt: open ? pass.nextDueAt : null,
+    waitCause: open ? pass.waitCause : null,
+    attempts: pass.attempts,
+    lastError: machineryErrorText(pass.lastError),
+  };
+}
+
 export async function readScheduledJobs(db: Database): Promise<ScheduledJobs> {
   const now = new Date();
+  const nowMs = now.getTime();
   const day = householdLocalDate(now);
-  const wanted = SCHEDULED_JOBS.flatMap((job: ScheduledJobEntry) =>
-    job.carrier === "pass" && job.passName
-      ? [{ name: job.passName, key: job.passKey ?? "default" }]
-      : [],
-  );
-  const acknowledged = acknowledgedMailCheck();
-  const { rows } = await repositoryQueries(db).execute<{
-    passes: PassRow[];
-    lastMailCheck: string | null;
-    upkeepAdmitted: boolean;
-    maintenanceRuns: MaintenanceRow[];
-  }>(sql`
-    SELECT
-      (SELECT coalesce(json_agg(j), '[]'::json) FROM (
-        SELECT pass.name, pass.key,
-          CASE WHEN pass."doneAt" IS NOT NULL THEN ${passState.done}::text
-            WHEN pass."cancelledAt" IS NOT NULL THEN ${passState.cancelled}::text
-            WHEN pass."claimToken" IS NOT NULL AND pass."claimDeadline" > now() THEN ${passState.running}::text
-            WHEN pass.attempts >= pass."maxAttempts" OR pass."lastError" IS NOT NULL THEN ${passState.failed}::text
-            ELSE ${passState.waiting}::text END AS state,
-          ${isoText(sql`pass."admittedAt"`)} AS "admittedAt",
-          ${isoText(sql`pass."doneAt"`)} AS "doneAt",
-          CASE WHEN isfinite(pass."availableAt") THEN ${isoText(sql`pass."availableAt"`)} END AS "availableAt",
-          pass."waitCause", pass.attempts, pass."lastError", pass."durationHistory"
-        FROM jsonb_to_recordset(${JSON.stringify(wanted)}::jsonb) AS w(name text, key text)
-        JOIN "Pass" pass ON pass.name = w.name AND pass.key = w.key
-      ) j) AS passes,
-      (SELECT key FROM "Pass" WHERE name = ${"mail.check"} AND key NOT LIKE ${"%/upkeep"}
-        ORDER BY key DESC LIMIT 1) AS "lastMailCheck",
-      EXISTS (SELECT FROM "Pass" WHERE name = ${"mail.check"}
-        AND key = ANY(${textArrayParam([`${day}/07`, `${day}/19`, `${day}/upkeep`])})) AS "upkeepAdmitted",
-      (SELECT coalesce(json_agg(m), '[]'::json) FROM (
-        SELECT shortcode, status,
-          ${isoText(sql`"startedAt"`)} AS "startedAt", ${isoText(sql`"endedAt"`)} AS "endedAt",
-          "failureCode", "dispatchError",
-          CASE WHEN "endedAt" IS NOT NULL
-            THEN greatest(0, extract(epoch FROM "endedAt" - "startedAt") * 1000)::float8 END AS "durationMs"
-        FROM "Run" run WHERE purpose = ${"maintenance"} AND ${notDeleted("run")}
-        ORDER BY "createdAt" DESC, id DESC LIMIT 10
-      ) m) AS "maintenanceRuns"`);
-  const row = rows[0];
+  const [machinery, maintenanceResult] = await Promise.all([
+    readMachinerySchedule(),
+    repositoryQueries(db).execute<MaintenanceRow>(sql`
+      SELECT shortcode, status,
+        ${isoText(sql`"startedAt"`)} AS "startedAt", ${isoText(sql`"endedAt"`)} AS "endedAt",
+        "failureCode", "dispatchError",
+        CASE WHEN "endedAt" IS NOT NULL
+          THEN greatest(0, extract(epoch FROM "endedAt" - "startedAt") * 1000)::float8 END AS "durationMs"
+      FROM "Run" run WHERE purpose = ${runPurpose.enum.maintenance} AND ${notDeleted("run")}
+      ORDER BY "createdAt" DESC, id DESC LIMIT 10`),
+  ]);
+
   const passes = new Map(
-    (row?.passes ?? []).map((pass) => [`${pass.name}\u0000${pass.key}`, pass]),
+    machinery.passes.map((pass) => [`${pass.name}\u0000${pass.key}`, pass]),
   );
-  const maintenanceRuns = row?.maintenanceRuns ?? [];
+  const maintenanceRuns = maintenanceResult.rows;
   const latestRun = maintenanceRuns[0];
-  const lastMailCheck = (await acknowledged) ?? row?.lastMailCheck ?? null;
+  const lastMailCheck = machinery.schedule?.lastMailCheckSlot ?? null;
+  const upkeepAdmitted = (machinery.schedule?.lastUpkeepDay ?? "") >= day;
 
   const quietEnd = quietHoursEnd(now);
   const nextTickAt = nextMailCheck(now);
-  // The upkeep (and the maintenance Run) is admitted by the first mail-check
-  // tick of a household day, or by an explicit drain; once any of today's
-  // `mail.check` rows exists the next chance is tomorrow 07:00, otherwise it is
-  // the next hourly tick the worker acts on.
-  const nextUpkeepAt = row?.upkeepAdmitted
+  const nextUpkeepAt = upkeepAdmitted
     ? householdDateTime(shiftPlainDate(day, 1), QUIET_HOURS_END * 60)
     : nextHourlyTick(now);
 
@@ -427,26 +436,55 @@ export async function readScheduledJobs(db: Database): Promise<ScheduledJobs> {
       attempts: null,
       lastError: null,
     };
+    if (job.key === "stall-watchdog") {
+      const checkedAt = machinery.schedule?.lastStaleRunCheckAt ?? null;
+      return {
+        ...base,
+        ...empty,
+        outcome: checkedAt
+          ? "done"
+          : machinery.available
+            ? "never"
+            : "unobserved",
+        lastStartedAt: checkedAt,
+        lastDoneAt: checkedAt,
+      };
+    }
     if (job.carrier === "run") {
-      if (!latestRun) return { ...base, ...empty, outcome: "never" };
+      const triggerPass = job.passName
+        ? passes.get(`${job.passName}\u0000${job.passKey ?? "default"}`)
+        : undefined;
+      if (!latestRun) {
+        return triggerPass
+          ? { ...base, ...projectScheduledPass(triggerPass, nowMs) }
+          : { ...base, ...empty, outcome: "never" };
+      }
       const outcome = runOutcome(latestRun.status);
       const durations = maintenanceRuns
         .filter((run) => run.status === "completed" && run.durationMs !== null)
         .map((run) => run.durationMs ?? 0)
         .reverse();
+      const triggerFailed =
+        triggerPass?.state === "failed" &&
+        triggerPass.lastError !== null &&
+        (!latestRun.startedAt ||
+          Date.parse(triggerPass.updatedAt) > Date.parse(latestRun.startedAt));
       return {
         ...base,
         ...empty,
-        outcome,
+        outcome: triggerFailed ? "failed" : outcome,
         lastStartedAt: latestRun.startedAt,
         lastDoneAt:
           maintenanceRuns.find((run) => run.status === "completed")?.endedAt ??
           null,
         lastDurationMs: durations.at(-1) ?? null,
         durationHistoryMs: durations,
-        waitCause: outcome === "waiting" ? latestRun.status : null,
-        lastError:
-          outcome === "failed"
+        waitCause:
+          !triggerFailed && outcome === "waiting" ? latestRun.status : null,
+        attempts: triggerFailed ? triggerPass.attempts : null,
+        lastError: triggerFailed
+          ? machineryErrorText(triggerPass.lastError)
+          : outcome === "failed"
             ? machineryErrorText(
                 latestRun.failureCode ?? latestRun.dispatchError,
               )
@@ -457,25 +495,9 @@ export async function readScheduledJobs(db: Database): Promise<ScheduledJobs> {
       return { ...base, ...empty, outcome: "unobserved" };
     const pass = passes.get(`${job.passName}\u0000${job.passKey ?? "default"}`);
     if (!pass) return { ...base, ...empty, outcome: "never" };
-    const samples = durationSamples.parse(pass.durationHistory).slice(-10);
-    const last = samples.at(-1);
-    const open = pass.state !== "done" && pass.state !== "cancelled";
     return {
       ...base,
-      // A Pass row has no outcome of its own for a cancellation.
-      outcome: pass.state === "cancelled" ? "failed" : pass.state,
-      lastStartedAt:
-        pass.admittedAt ??
-        (last ? new Date(Date.parse(last.at) - last.ms).toISOString() : null),
-      lastDoneAt: pass.doneAt,
-      lastDurationMs: last?.ms ?? null,
-      durationHistoryMs: samples.map((sample) => sample.ms),
-      availableAt: open ? pass.availableAt : null,
-      waitCause: open ? pass.waitCause : null,
-      attempts: pass.attempts,
-      lastError:
-        machineryErrorText(pass.lastError) ??
-        (pass.state === "cancelled" ? "Cancelled" : null),
+      ...projectScheduledPass(pass, nowMs),
     };
   });
 

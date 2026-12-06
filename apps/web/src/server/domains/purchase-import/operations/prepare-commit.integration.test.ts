@@ -77,7 +77,6 @@ import { computeBatch } from "~/server/kernel/compute";
 import { difference } from "~/server/kernel/diff";
 import { enterHouseholdGate } from "~/server/kernel/gate";
 import { productionKernel } from "~/server/kernel/kernel";
-import { claimPassFixture, seedPass } from "~/server/kernel/pass.fixtures";
 import { activeEmailPurchaseDecision as orderMailCandidateDecision } from "~/server/testing/email-link.fixtures";
 import {
   createProductFixture,
@@ -420,7 +419,7 @@ describe("caller-driven purchase import", () => {
     { party, mail }: ConfirmationSource,
     holder: {
       purpose: "mail_discovery" | "mail_import";
-      status: "running" | "needs_review" | "completed" | "failed";
+      status: "running" | "paused" | "needs_review" | "completed" | "failed";
       emailStatus: "pending" | "researching" | "unsettled";
       retired?: boolean;
     },
@@ -761,7 +760,7 @@ describe("caller-driven purchase import", () => {
 
   // A Mail import that claimed the Email after prepare keeps it: the commit
   // writes nothing, and it and a fresh prepare both name the holder.
-  it.each(["running", "failed"] as const)(
+  it.each(["running", "paused"] as const)(
     "refuses a retained Email held by a %s Mail import, at commit and at prepare",
     async (status) => {
       let owner: Awaited<ReturnType<typeof holdEmail>> | undefined;
@@ -780,18 +779,6 @@ describe("caller-driven purchase import", () => {
               status,
               emailStatus: "researching",
             });
-            if (status === "failed") {
-              const ownerId = owner.id;
-              await seedPass(ctx.db, {
-                name: "run.execute",
-                key: ownerId,
-                runId: ownerId,
-              });
-              await claimPassFixture(ctx.db, {
-                name: "run.execute",
-                key: ownerId,
-              });
-            }
             expect(
               (await readMail(ctx.db, confirmation.mail, ctx.actor)).heldBy,
             ).toEqual({ run: owner.shortcode, status });

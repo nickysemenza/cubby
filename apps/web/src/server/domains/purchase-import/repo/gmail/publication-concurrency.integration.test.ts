@@ -28,10 +28,9 @@ import { startMailImport } from "~/server/domains/purchase-import/repo/mail-impo
 import { ensureRun } from "~/server/domains/run/repo/ensure-run";
 import { findPgError } from "~/server/errors/db-errors";
 import { classifyWorkFailure } from "~/server/kernel/failure";
-import { readPasses } from "~/server/kernel/pass.fixtures";
 import { WorkDeferredError } from "~/server/kernel/work-errors";
+import { withTestRunExecution } from "~/server/testing/background-queue";
 import { mailDiscoveryBackpressure } from "~/server/workflows/runs/lifecycle";
-import { withRunPassFixture } from "~/server/workflows/runs/pass.fixtures";
 
 import { syntheticMailImportRun } from "../../service/gmail/execution.fixtures";
 import { ingestGmailMessages } from "../../service/gmail/ingest";
@@ -242,11 +241,6 @@ describe("Gmail final publication concurrency", () => {
         expect(f.storage.put).not.toHaveBeenCalled();
         expect(f.storage.delete).not.toHaveBeenCalled();
         expect(f.provider.getAttachment).not.toHaveBeenCalled();
-        expect(
-          await readPasses(ctx.db, { name: "run.execute" }).then((rows) =>
-            rows.map(({ runId }) => ({ runId })),
-          ),
-        ).toEqual([{ runId: admitted[0]?.runId }]);
       } finally {
         release.resolve();
         await Promise.allSettled([pending]);
@@ -569,7 +563,7 @@ describe("Gmail final publication concurrency", () => {
     let caught: unknown;
     let deferred: Error | undefined;
     try {
-      await withRunPassFixture(ctx.db, execution, async () => {
+      await withTestRunExecution(ctx.db, execution, async () => {
         expect(
           mailDiscoveryBackpressure(
             Object.assign(new Error("Synthetic Gmail socket reset"), {

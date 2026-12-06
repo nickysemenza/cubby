@@ -8,7 +8,14 @@ export const queueMessageEnvelope = {
 export const BACKGROUND_TASK_MESSAGE_VERSION = 3;
 
 export const WAKE_RECOVERY_BATCH_SIZE = 50;
+export const DISPATCH_PASS_BATCH_SIZE = 8;
 const recoveryToken = z.string().min(1).max(128);
+
+const dispatchPassTargetSchema = z.strictObject({
+  name: z.string().min(1).max(120),
+  key: z.string().min(1).max(200),
+  token: z.string().min(1).max(128),
+});
 
 export const backgroundTaskMessageSchema = z.strictObject({
   version: z.literal(BACKGROUND_TASK_MESSAGE_VERSION),
@@ -23,16 +30,13 @@ export const backgroundTaskMessageSchema = z.strictObject({
   emptyTurns: z.number().int().min(1).max(4).optional(),
   /** An opaque urgent lost-wake recovery token; only immediate permits carry one. */
   recovery: recoveryToken.optional(),
-  /** Parked passes whose external DO fetch succeeded and are now ready to claim. */
-  wakePasses: z
-    .array(
-      z.strictObject({
-        name: z.string().min(1).max(120),
-        key: z.string().min(1).max(200),
-      }),
-    )
+  /** True when HouseholdMachineryDO dispatched this permit to drain Neon ScopeDirty/Ask/Drift. */
+  drainScopes: z.literal(true).optional(),
+  /** Passes reserved by HouseholdMachineryDO.alarm() for execution in this consumer slice. */
+  dispatchPasses: z
+    .array(dispatchPassTargetSchema)
     .min(1)
-    .max(20)
+    .max(DISPATCH_PASS_BATCH_SIZE)
     .optional(),
   /** Grouped urgent replay; marker and ring intent also survive an admission RPC outage. */
   recoveryBatch: z

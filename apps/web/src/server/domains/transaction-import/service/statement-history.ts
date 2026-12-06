@@ -19,7 +19,11 @@ import {
   nextHistoryOccurrence,
   publishHistoryFailures,
   historyBooking,
+  recoverHistoryPublications,
   remainingHistoryWork,
+  resumeInterruptedHistory,
+  selectNextOpenHistorySelection,
+  updateStatementHistorySelection,
 } from "~/server/domains/transaction-import/repo/statement-history";
 import {
   definePass,
@@ -30,7 +34,6 @@ import {
   withAsk,
   AskUnknownError,
   registerUnknownAskWait,
-  type PassResult,
   type Claim,
   type ScopeRef,
 } from "~/server/kernel/api";
@@ -89,14 +92,37 @@ async function settleScope(
 export const historyPasses = [
   definePass({
     name: CLASSIFY_HISTORY,
-    claimLimit: { partition: CLASSIFY_HISTORY, slots: 1 },
-    run(db, cursor, claim) {
-      return runClaimedPages(claim, cursor, async (raw) => {
-        const cursor = historyCursor.parse(raw);
-        if (cursor.stoppedError && !cursor.active)
-          return { done: true, cursor };
+    async run(db, _rawCursor, claim) {
+      await resumeInterruptedHistory(db, { schedule: false });
+      await recoverHistoryPublications(db);
+      return runClaimedPages(claim, null, async () => {
+        const selectionState = await selectNextOpenHistorySelection(db);
+        if (selectionState.kind === "none") {
+          return { done: true, cursor: null };
+        }
+        if (selectionState.kind === "waiting") {
+          return {
+            done: false,
+            cursor: null,
+            availableAt: selectionState.availableAt,
+          };
+        }
+        const cursor = selectionState.cursor;
+        if (cursor.stoppedError && !cursor.active) {
+          await claim.fenced(async (tx) => {
+            const next = { ...cursor, failureWorkPublished: true };
+            if (!cursor.failureWorkPublished) {
+              await publishHistoryFailures(tx, next);
+            }
+            await finishStatementHistoryRun(tx, cursor.selection);
+            await updateStatementHistorySelection(tx, cursor.selection, next, {
+              done: true,
+            });
+          });
+          return { done: false, cursor: null };
+        }
         if (cursor.after) {
-          return claim.fenced(async (tx) => {
+          await claim.fenced(async (tx) => {
             const { after, accepted, alreadyBooked, skipped } =
               await acceptPage(
                 tx,
@@ -110,9 +136,15 @@ export const historyPasses = [
               after,
               totals: { accepted, alreadyBooked, skipped },
             };
-            await claim.checkpoint?.(tx, next);
-            return { done: !after && !accepted, cursor: next };
+            const selectionDone = !after && !accepted;
+            await updateStatementHistorySelection(tx, cursor.selection, next, {
+              done: selectionDone,
+            });
+            if (selectionDone) {
+              await finishStatementHistoryRun(tx, cursor.selection);
+            }
           });
+          return { done: false, cursor: null };
         }
         const now = new Date();
         const day = householdLocalDate(now);
@@ -122,28 +154,46 @@ export const historyPasses = [
         );
         const morning = workAdmissionQuietHoursEnd();
         if (!cursor.active && morning)
-          return { done: false, cursor, waitForDaylight: true };
+          return { done: false, cursor: null, waitForDaylight: true };
         let id = cursor.active ?? (await nextHistoryOccurrence(db, cursor));
         if (!id) {
           const remaining = await remainingHistoryWork(db, cursor);
-          if (!remaining)
-            return {
-              done: true,
-              cursor,
-              publish: (tx) => finishStatementHistoryRun(tx, cursor.selection),
+          if (!remaining) {
+            await claim.fenced(async (tx) => {
+              await updateStatementHistorySelection(
+                tx,
+                cursor.selection,
+                cursor,
+                { done: true },
+              );
+              await finishStatementHistoryRun(tx, cursor.selection);
+            });
+            return { done: false, cursor: null };
+          }
+          if (!remaining.booked) {
+            const waitingCursor: HistoryCursor = {
+              ...cursor,
+              evidenceWait: true,
+              evidenceWaitUntil: tomorrow.toISOString(),
             };
-          if (!remaining.booked)
-            return {
-              done: false,
-              cursor: { ...cursor, evidenceWait: true },
-              availableAt: tomorrow,
-            };
+            await claim.fenced((tx) =>
+              updateStatementHistorySelection(
+                tx,
+                cursor.selection,
+                waitingCursor,
+              ),
+            );
+            return { done: false, cursor: null };
+          }
           id = remaining.id;
         }
         cursor.evidenceWait = false;
+        delete cursor.evidenceWaitUntil;
         if (!cursor.active) {
           cursor.active = id;
-          await claim.fenced((tx) => claim.checkpoint!(tx, cursor));
+          await claim.fenced((tx) =>
+            updateStatementHistorySelection(tx, cursor.selection, cursor),
+          );
         }
         let settled = false;
         try {
@@ -170,23 +220,31 @@ export const historyPasses = [
           if (settled) cursor.consecutiveFailures = 0;
         } catch (error) {
           if (error instanceof AskUnknownError) {
-            const wait: PassResult = {
-              cursor,
-              done: false,
-              availableAt: null,
-              async publish(tx) {
-                // The waiter was attached before transport. A settlement
-                // either precedes this check or advances the Pass wake version.
-                if (
-                  (await registerUnknownAskWait(tx, error.inputHash, {
-                    pass: { name: CLASSIFY_HISTORY, key: cursor.selection },
-                    record: { entity: "sourceOccurrence", id },
-                  })) === "settled"
-                )
-                  delete wait.availableAt;
-              },
-            };
-            return wait;
+            let settledWait = false;
+            await claim.fenced(async (tx) => {
+              // The waiter was attached before transport. A settlement
+              // either precedes this check or wakes statement.classify-history:default.
+              if (
+                (await registerUnknownAskWait(tx, error.inputHash, {
+                  pass: { name: CLASSIFY_HISTORY, key: cursor.selection },
+                  record: { entity: "sourceOccurrence", id },
+                })) === "settled"
+              )
+                settledWait = true;
+            });
+            if (settledWait) return { done: false, cursor: null };
+            const nextSelection = await selectNextOpenHistorySelection(db);
+            if (nextSelection.kind === "ready") {
+              return { done: false, cursor: null };
+            }
+            if (nextSelection.kind === "waiting") {
+              return {
+                done: false,
+                cursor: null,
+                availableAt: nextSelection.availableAt,
+              };
+            }
+            return { done: false, cursor: null, availableAt: null };
           }
           rethrowPassPageControl(error);
           cursor.failed = {
@@ -201,18 +259,17 @@ export const historyPasses = [
         if (!settled)
           return {
             done: false,
-            cursor,
+            cursor: null,
             availableAt: new Date(),
             waitCause: "provider_capacity",
           };
-        const next = {
+        const next: HistoryCursor = {
           ...cursor,
           drained: cursor.drained && cursor.drained > id ? cursor.drained : id,
           active: null,
           ...(cursor.stoppedError && { failureWorkPublished: true }),
         };
-        // Answer settlement wakes its host. Preserve progress even when that wake
-        // races this Pass's settlement and increments its wake version.
+        const selectionDone = Boolean(cursor.stoppedError);
         await claim.fenced(async (tx) => {
           const failure = cursor.failed?.[id];
           await publishWorkGap(
@@ -238,9 +295,11 @@ export const historyPasses = [
             await publishHistoryFailures(tx, next);
             await finishStatementHistoryRun(tx, next.selection);
           }
-          await claim.checkpoint!(tx, next);
+          await updateStatementHistorySelection(tx, next.selection, next, {
+            done: selectionDone,
+          });
         });
-        return { done: !!cursor.stoppedError, cursor: next };
+        return { done: false, cursor: null };
       });
     },
   }),

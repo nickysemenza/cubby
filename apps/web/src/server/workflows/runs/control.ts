@@ -28,6 +28,7 @@ import { createAppError } from "~/server/errors/app-error";
 import { PASS_MEMBER_KEY } from "~/server/kernel/pass-timing";
 import { retryDoCall } from "~/server/lib/do-retry";
 import {
+  getProviderGateStub,
   getRunStub,
   hasRunActorBinding,
   isRunActorHostedPurpose,
@@ -38,10 +39,71 @@ import {
   launchWorkflowRun,
   recordRunProgress,
 } from "./lifecycle";
-import { cancelRunPass } from "./run-pass";
 
 /**
- * `run.control` stops or retries the Run's Pass and its child demand.
+ * Notify a hosted Run actor and clear any parked provider/shop waiters after
+ * the Neon pause or cancellation commits.
+ */
+async function stopHostedRunWork(
+  tx: Database,
+  owner: {
+    id: RunId;
+    purpose: ExecutedRunPurpose;
+    commitSeq: number | null;
+    actorUserId: string | null;
+    ledgerPartyId: string | null;
+  },
+  action:
+    | { kind: "pause"; reason: string }
+    | { kind: "cancel"; generation?: number; reason: string },
+): Promise<void> {
+  const forwardToActor =
+    hasRunActorBinding() &&
+    (isRunActorHostedPurpose(owner.purpose) || owner.commitSeq !== null);
+  await runAfterCommit(tx, async () => {
+    if (forwardToActor) {
+      const stub = getRunStub(owner.id);
+      if (stub) {
+        await retryDoCall(
+          () =>
+            action.kind === "pause"
+              ? stub.pause(action.reason)
+              : stub.cancel({
+                  generation: action.generation,
+                  reason: action.reason,
+                }),
+          { maxAttempts: 2 },
+        ).catch(() => {
+          // SILENT: RunDO stop signal is best-effort; alarm sees Neon status.
+        });
+      }
+    }
+    if (
+      (owner.purpose === "mail_discovery" ||
+        owner.purpose === "mail_reclassify") &&
+      owner.actorUserId
+    ) {
+      const gate = getProviderGateStub(`gmail:${owner.actorUserId}`);
+      if (gate) {
+        await gate.cancelWaiter(owner.id).catch(() => {
+          // SILENT: Gate waiter cleanup is best-effort.
+        });
+      }
+    }
+    if (owner.purpose === "shop_sync" && owner.ledgerPartyId) {
+      const { getShopAccountNamespace } = await import("~/server/cf-env");
+      await getShopAccountNamespace()
+        ?.getByName(owner.ledgerPartyId)
+        .cancelPendingFetch(owner.id)
+        .catch(() => {
+          // SILENT: DO cleanup is best-effort; an alarm wake sees the stopped Run.
+        });
+    }
+  });
+}
+
+/**
+ * `run.control` stops or retries the Run and its child demand.
  * Domain progress and receipts survive an explicit retry.
  * Only the member whose mailbox or search it is may control it.
  */
@@ -62,6 +124,8 @@ export async function controlWorkflowRun(
       status: runTable.status,
       commitSeq: runTable.commitSeq,
       failureCode: runTable.failureCode,
+      actorUserId: runTable.actorUserId,
+      ledgerPartyId: runTable.ledgerPartyId,
       controlled: workflowRunControlledBy(
         runTable.actorUserId,
         ledgerParty.userId,
@@ -90,28 +154,22 @@ export async function controlWorkflowRun(
     if (refusal) throw createAppError("RUN_CONTROL_REFUSED", refusal);
   }
   if (input.action === "pause") {
-    const forwardPause =
-      hasRunActorBinding() &&
-      (isRunActorHostedPurpose(purpose) || row.commitSeq !== null);
     await withTransactionDatabase(db, async (tx) => {
       await getDb(tx)
         .update(runTable)
         .set({ status: "paused" })
         .where(eq(runTable.id, row.id));
-      if (forwardPause) {
-        await cancelRunPass(tx, row.id, { skipRunActor: true });
-        await runAfterCommit(tx, async () => {
-          const stub = getRunStub(row.id);
-          if (!stub) return;
-          await retryDoCall(() => stub.pause("member_paused"), {
-            maxAttempts: 2,
-          }).catch(() => {
-            // SILENT: RunDO alarm checks Neon status and parks if needed.
-          });
-        });
-      } else {
-        await cancelRunPass(tx, row.id);
-      }
+      await stopHostedRunWork(
+        tx,
+        {
+          id: row.id,
+          purpose,
+          commitSeq: row.commitSeq,
+          actorUserId: row.actorUserId,
+          ledgerPartyId: row.ledgerPartyId,
+        },
+        { kind: "pause", reason: "member_paused" },
+      );
       if (purpose === "sweep") await wakeNextScheduledSweep(tx, row.id);
     });
     return;
@@ -202,10 +260,21 @@ export async function controlWorkflowRun(
         "The Run finished before it was cancelled",
       );
     await kernel.emitWrites(tx, write);
-    await cancelRunPass(tx, row.id, {
-      generation: row.attempt > 0 ? row.attempt : undefined,
-      reason: "member_cancelled",
-    });
+    await stopHostedRunWork(
+      tx,
+      {
+        id: row.id,
+        purpose,
+        commitSeq: row.commitSeq,
+        actorUserId: row.actorUserId,
+        ledgerPartyId: row.ledgerPartyId,
+      },
+      {
+        kind: "cancel",
+        generation: row.attempt > 0 ? row.attempt : undefined,
+        reason: "member_cancelled",
+      },
+    );
     if (purpose === "sweep") await wakeNextScheduledSweep(tx, row.id);
     // Cancellation ends execution, without inventing item failures or losing its retry cursor.
     await database
@@ -332,9 +401,7 @@ export async function promoteMailDiscovery(
         ...mailbox,
         runId: target.id,
       }),
-      ...(hasRunActorBinding()
-        ? { [PASS_MEMBER_KEY]: new Date().toISOString() }
-        : {}),
+      [PASS_MEMBER_KEY]: new Date().toISOString(),
     };
     await getDb(tx)
       .update(runTable)
@@ -343,7 +410,7 @@ export async function promoteMailDiscovery(
       })
       .where(eq(runTable.id, target.id));
     // A member launch admits the recovery waiter now when a slot is free and
-    // promotes its Pass or RunDO host past the routine window; it keeps the request time.
+    // promotes its RunDO host past the routine window; it keeps the request time.
     const launched = await launchWorkflowRun(tx, {
       runId: target.id,
       purpose: "mail_discovery",
