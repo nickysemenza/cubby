@@ -15,7 +15,11 @@ struct RecordMachineryHeader: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            if let read = model.read {
+            // A done record with no gaps collapses to its counts: "Done · Nothing is waiting on
+            // this." contradicted the record's own Needs you row below it.
+            if let read = model.read, read.stage == .done, read.gaps.items.isEmpty {
+                countButton(read).foregroundStyle(.secondary)
+            } else if let read = model.read {
                 Text(Words.stageLine(read)).font(.subheadline.weight(.medium))
                 WrappingFactsLayout(spacing: 4) {
                     if let gap = read.gaps.items.first {
@@ -35,35 +39,18 @@ struct RecordMachineryHeader: View {
                     }
                 }
                 .font(.caption)
-                Button(Words.countLine(read)) { showingPanel = true }
-                    .font(.caption.monospaced()).monospacedDigit()
-                    .accessibilityHint("Opens machinery")
-                    .popover(isPresented: $showingPanel) {
-                        NavigationStack {
-                            ScrollView {
-                                MachineryPanel(model: model, subject: subject).padding()
-                            }
-                            .navigationTitle("Machinery")
-                            .toolbar {
-                                ToolbarItem(placement: .confirmationAction) {
-                                    Button("Done") { showingPanel = false }.keyboardShortcut(.cancelAction)
-                                }
-                            }
-                        }
-                        #if os(macOS)
-                            .frame(minWidth: 360, idealWidth: 480, minHeight: 320, idealHeight: 600)
-                        #endif
-                        .presentationCompactAdaptation(.sheet)
-                        .restorePresentationColorScheme()
-                    }
+                countButton(read)
             } else if model.output == nil && model.error == nil {
                 ProgressView("Loading machinery").controlSize(.small)
             }
             if let absorbed = model.output?.absorbed {
                 Text(Words.absorbedRecordNotice(absorbed.requested))
-                NavigationLink(
-                    "Open \(absorbed.survivor)",
-                    value: Route.entityDetail(subject.entity, id: absorbed.survivor))
+                RecordReferenceLink(
+                    ref: RecordReference(
+                        entity: subject.entity, id: absorbed.requested,
+                        title:
+                            "Open the \(EntityCatalog[subject.entity].singular.lowercased()) it merged into",
+                        state: .merged(survivor: absorbed.survivor)))
             }
             if let notice = model.notice {
                 Text(notice).font(.caption).accessibilityAddTraits(.updatesFrequently)
@@ -74,6 +61,30 @@ struct RecordMachineryHeader: View {
         }
         .fixedSize(horizontal: false, vertical: true)
         .buttonStyle(.borderless)
+    }
+
+    private func countButton(_ read: Machinery) -> some View {
+        Button(Words.countLine(read)) { showingPanel = true }
+            .font(.caption.monospaced()).monospacedDigit()
+            .accessibilityHint("Opens machinery")
+            .popover(isPresented: $showingPanel) {
+                NavigationStack {
+                    ScrollView {
+                        MachineryPanel(model: model, subject: subject).padding()
+                    }
+                    .navigationTitle("Machinery")
+                    .toolbar {
+                        ToolbarItem(placement: .confirmationAction) {
+                            Button("Done") { showingPanel = false }.keyboardShortcut(.cancelAction)
+                        }
+                    }
+                }
+                #if os(macOS)
+                    .frame(minWidth: 360, idealWidth: 480, minHeight: 320, idealHeight: 600)
+                #endif
+                .presentationCompactAdaptation(.sheet)
+                .restorePresentationColorScheme()
+            }
     }
 }
 

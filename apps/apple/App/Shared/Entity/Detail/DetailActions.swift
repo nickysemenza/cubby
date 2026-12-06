@@ -281,10 +281,13 @@ struct DetailActionBar: View {
             if action.enabled { perform(action) } else { unavailableReason = action.reason ?? "Unavailable" }
         } label: {
             #if os(macOS)
-                Label(action.label, systemImage: action.symbol)
-                    .foregroundStyle(
-                        action.prominence == .filled
-                            ? AnyShapeStyle(FieldGuideTokens.canvas) : AnyShapeStyle(.tint))
+                // A filled action keeps the prominent style's own label colour: a hardcoded canvas
+                // ink vanished on the grey bezel of an inactive window and in dark mode.
+                if action.prominence == .filled {
+                    Label(action.label, systemImage: action.symbol)
+                } else {
+                    Label(action.label, systemImage: action.symbol).foregroundStyle(.tint)
+                }
             #else
                 Group {
                     if stacked {

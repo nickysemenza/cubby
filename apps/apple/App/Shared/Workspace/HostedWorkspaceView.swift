@@ -1,3 +1,4 @@
+import CryptoKit
 import CubbyKit
 import SwiftUI
 import WebKit
@@ -92,10 +93,57 @@ final class NativeWorkspaceContext {
     private var hosts: [ObjectIdentifier: HostedWorkspaceHost] = [:]
     func register(_ host: HostedWorkspaceHost) { hosts[ObjectIdentifier(host)] = host }
     func release(_ host: HostedWorkspaceHost) { hosts[ObjectIdentifier(host)] = nil }
+    /// Sign-out and a server switch: stop every workspace and drop the signed-in identity (cookies
+    /// and page storage) from every persistent workspace store, keeping only the code caches that
+    /// make the next open fast.
     func reset() {
         let active = Array(hosts.values)
         hosts.removeAll()
         for host in active { host.stop() }
+        Task { await NativeWorkspaceBrowserData.forgetIdentity() }
+    }
+}
+
+/// One persistent `WKWebsiteDataStore` per Cubby host. A non-persistent store cold-booted Work and
+/// Graph on every open (6–9s re-downloading and compiling the web bundle); the persistent one
+/// keeps the HTTP, fetch and service-worker caches. Identity never carries over: each bootstrap
+/// clears the store's cookies before setting the current credential's, and `reset()` (sign-out,
+/// server switch) clears cookies and page storage from every store.
+@MainActor
+enum NativeWorkspaceBrowserData {
+    private static var stores: [UUID: WKWebsiteDataStore] = [:]
+
+    /// The signed-in identity and page data, removed on sign-out; caches of the web bundle stay.
+    static let identityTypes: Set<String> = WKWebsiteDataStore.allWebsiteDataTypes().subtracting([
+        WKWebsiteDataTypeDiskCache, WKWebsiteDataTypeMemoryCache, WKWebsiteDataTypeFetchCache,
+        WKWebsiteDataTypeServiceWorkerRegistrations,
+    ])
+
+    static func store(for baseURL: URL) -> WKWebsiteDataStore {
+        let id = identifier(host: CubbyBaseURL.host(of: baseURL))
+        if let store = stores[id] { return store }
+        let store = WKWebsiteDataStore(forIdentifier: id)
+        stores[id] = store
+        return store
+    }
+
+    /// A stable, name-based UUID (version 5 layout over SHA-256) for a host.
+    static func identifier(host: String) -> UUID {
+        var bytes = Array(SHA256.hash(data: Data("cubby.workspace|\(host)".utf8)).prefix(16))
+        bytes[6] = (bytes[6] & 0x0F) | 0x50
+        bytes[8] = (bytes[8] & 0x3F) | 0x80
+        return UUID(
+            uuid: (
+                bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5], bytes[6], bytes[7],
+                bytes[8], bytes[9], bytes[10], bytes[11], bytes[12], bytes[13], bytes[14], bytes[15]
+            ))
+    }
+
+    static func forgetIdentity() async {
+        for id in await WKWebsiteDataStore.allDataStoreIdentifiers {
+            let store = stores[id] ?? WKWebsiteDataStore(forIdentifier: id)
+            await store.removeData(ofTypes: identityTypes, modifiedSince: .distantPast)
+        }
     }
 }
 
@@ -140,7 +188,7 @@ final class HostedWorkspaceHost: NSObject, WKNavigationDelegate, WKScriptMessage
         self.navigate = navigate
         mutationRevision = model.entityMutationRevision
         let config = WKWebViewConfiguration()
-        config.websiteDataStore = .nonPersistent()
+        config.websiteDataStore = NativeWorkspaceBrowserData.store(for: model.baseURL)
         webView = WKWebView(frame: .zero, configuration: config)
         super.init()
         webView.navigationDelegate = self
@@ -181,10 +229,11 @@ final class HostedWorkspaceHost: NSObject, WKNavigationDelegate, WKScriptMessage
             credentialRevision = await credentials.authenticationRevision()
             guard await authorized(attempt), !Task.isCancelled, let credentialRevision else { return }
             do {
-                // Clear the previous browser identity before bootstrap, including retries.
+                // Clear the previous browser identity before bootstrap, including retries. The
+                // store is persistent, so only cookies go; the web bundle's caches stay warm.
                 let store = webView.configuration.websiteDataStore
                 await store.removeData(
-                    ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(), modifiedSince: .distantPast)
+                    ofTypes: [WKWebsiteDataTypeCookies], modifiedSince: .distantPast)
                 guard await authorized(attempt), !Task.isCancelled else { return }
                 let cookies = try await NativeWorkspaceSession.bootstrap(
                     baseURL: baseURL, credentials: credentials,

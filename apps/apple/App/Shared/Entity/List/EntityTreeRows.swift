@@ -2,7 +2,7 @@ import CubbyKit
 import SwiftUI
 
 /// The leading indent and disclosure of a nested list line: one step per depth, then a chevron
-/// for a node with children (a spacer keeps leaves aligned).
+/// for a node with children (a spacer keeps leaves, root leaves included, aligned).
 struct TreeDisclosure: View {
     let depth: Int
     let expandable: Bool
@@ -25,7 +25,8 @@ struct TreeDisclosure: View {
                 }
                 .buttonStyle(.borderless)
                 .accessibilityLabel("\(expanded ? "Collapse" : "Expand") \(title)")
-            } else if depth > 0 {
+            } else {
+                // Reserved at the root too, so a root leaf lines up with expandable root siblings.
                 Color.clear.frame(width: 24, height: 1)
             }
         }

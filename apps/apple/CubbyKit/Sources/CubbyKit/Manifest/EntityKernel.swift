@@ -64,6 +64,10 @@ extension EntityKey {
 
     public var nativeReadKind: NativeReadKind { kernel?.read ?? .unavailable }
 
+    /// Whether records of this entity carry a Cubby shortcode and so have machinery (stage, gaps,
+    /// provenance). A USDA Food is keyed by its FDC number; `machinery.read` answers 400 for it.
+    public var hasRecordMachinery: Bool { nativeReadKind == .kernel }
+
     /// Whether the entity's update accepts `pendingImageIds`.
     public var acceptsImageAttach: Bool { kernel?.imageAttach ?? false }
 

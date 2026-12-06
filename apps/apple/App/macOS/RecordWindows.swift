@@ -25,6 +25,8 @@ struct RecordWindow: View {
     @Environment(AppModel.self) private var model
     @Environment(\.openWindow) private var openWindow
     @State private var creating: NewRecordRequest?
+    /// The detail's refresh controls join this window's View › Refresh (⌘R), as in the main window.
+    @State private var refresh = SceneRefresh()
 
     var body: some View {
         Group {
@@ -33,6 +35,15 @@ struct RecordWindow: View {
                     RouteDestinationView(route: .entityDetail(record.key, id: record.id))
                         .navigationDestination(for: Route.self) { RouteDestinationView(route: $0) }
                 }
+                .toolbar {
+                    ToolbarItem {
+                        Button("Refresh", systemImage: "arrow.clockwise") { refresh.refresh() }
+                            .disabled(!refresh.isEnabled)
+                            .help("Refresh (⌘R)")
+                    }
+                }
+                .environment(\.sceneRefresh, refresh)
+                .focusedSceneValue(\.nativeRefresh, refresh.action)
                 .focusedSceneValue(
                     \.sceneCommands,
                     SceneCommandActions(

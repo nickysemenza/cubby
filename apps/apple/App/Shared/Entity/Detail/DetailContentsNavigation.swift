@@ -151,21 +151,13 @@ struct DetailContentsNavigation: ViewModifier {
                         }
                         .accessibilityIdentifier("detail.contents")
                         .popover(isPresented: popoverBinding(width: geometry.size.width)) {
-                            NavigationStack {
-                                outline(proxy: proxy)
-                                    .navigationTitle("Contents")
-                                    .toolbar {
-                                        ToolbarItem(placement: .cancellationAction) {
-                                            Button("Close") { presented = false }
-                                        }
-                                    }
-                            }
-                            .frame(idealWidth: 320, idealHeight: 480)
-                            #if os(iOS)
-                                .presentationCompactAdaptation(.sheet)
-                                .presentationDetents([.medium, .large])
-                            #endif
-                            .restorePresentationColorScheme()
+                            popoverOutline(proxy: proxy)
+                                .frame(idealWidth: 320, idealHeight: 480)
+                                #if os(iOS)
+                                    .presentationCompactAdaptation(.sheet)
+                                    .presentationDetents([.medium, .large])
+                                #endif
+                                .restorePresentationColorScheme()
                         }
                     }
                 }
@@ -193,6 +185,26 @@ struct DetailContentsNavigation: ViewModifier {
         }
     }
 
+    /// On Mac a popover dismisses on Escape or an outside click; a `NavigationStack` toolbar in it
+    /// hoisted its Close button into the main window's toolbar. iOS presents a sheet, which keeps
+    /// its own title and Close.
+    @ViewBuilder
+    private func popoverOutline(proxy: ScrollViewProxy) -> some View {
+        #if os(macOS)
+            outline(proxy: proxy)
+        #else
+            NavigationStack {
+                outline(proxy: proxy)
+                    .navigationTitle("Contents")
+                    .toolbar {
+                        ToolbarItem(placement: .cancellationAction) {
+                            Button("Close") { presented = false }
+                        }
+                    }
+            }
+        #endif
+    }
+
     private func outline(proxy: ScrollViewProxy, dismissOnSelection: Bool = true) -> some View {
         List {
             ForEach(groups, id: \.self) { group in
@@ -215,7 +227,10 @@ struct DetailContentsNavigation: ViewModifier {
                                     Image(systemName: "checkmark").accessibilityHidden(true)
                                 }
                             }
+                            .contentShape(Rectangle())
                         }
+                        // Plain so a Mac row reads as an outline entry, not a bordered push button.
+                        .buttonStyle(.plain)
                         .accessibilityIdentifier("detail.contents.\(entry.id)")
                         .accessibilityAddTraits(current == entry.id ? .isSelected : [])
                     }

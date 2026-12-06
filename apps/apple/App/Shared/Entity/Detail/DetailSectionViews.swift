@@ -91,11 +91,13 @@ struct EntityHeroView<Actions: View>: View {
             }
             let facts = RecordHeaderFacts(descriptor: descriptor, row: row, showsNeeds: showsNeeds)
             if facts.hasContent { facts }
-            RecordMachineryHeader(model: displayedMachinery, subject: imageSubject)
+            if descriptor.key.hasRecordMachinery {
+                RecordMachineryHeader(model: displayedMachinery, subject: imageSubject)
+            }
             actions
         }
         .task(id: machinerySubject) {
-            guard machinery == nil else { return }
+            guard machinery == nil, descriptor.key.hasRecordMachinery else { return }
             if localSubject != machinerySubject {
                 localMachinery = MachineryModel()
                 localSubject = machinerySubject
@@ -142,7 +144,8 @@ struct EntityHeroView<Actions: View>: View {
             .clipShape(RoundedRectangle(cornerRadius: FieldGuideTokens.radiusControl))
             .clipped()
             .overlay(alignment: .topLeading) {
-                if photo.isBorrowed {
+                // The 56pt thumb is too small for a corner pill; its "Borrowed · …" caption says it.
+                if photo.isBorrowed && fullWidth {
                     PhotoCornerPill(text: "Borrowed").padding(6)
                 }
             }
@@ -190,13 +193,19 @@ struct EntityHeroView<Actions: View>: View {
                         .font(.caption2)
                         Text(heroSourcePillLabel)
                             .font(.caption2.weight(.medium))
+                            .lineLimit(2)
+                            .multilineTextAlignment(.leading)
                     }
                     .foregroundStyle(.secondary)
                     .padding(.horizontal, 8)
                     .padding(.vertical, 3)
-                    .background(Capsule().fill(FieldGuideTokens.inset))
+                    // A rounded rect, not a capsule, so a wrapped second line keeps its corners.
+                    .background(
+                        RoundedRectangle(cornerRadius: FieldGuideTokens.radiusControl).fill(
+                            FieldGuideTokens.inset)
+                    )
                     .overlay(
-                        Capsule().strokeBorder(
+                        RoundedRectangle(cornerRadius: FieldGuideTokens.radiusControl).strokeBorder(
                             FieldGuideTokens.hairline, lineWidth: FieldGuideTokens.hairlineWidth))
                 }
                 .buttonStyle(.plain)
@@ -550,6 +559,10 @@ struct FieldsSectionView: View {
                 )
             }
         }
+        // The row owns the context menu, so a single reference's Open/Copy/Share join it here.
+        if let reference = EntityFieldValue.reference(in: row.raw, field: field) {
+            Section { RecordReferenceMenuItems(ref: RecordReference(reference)) }
+        }
     }
 
     private func isInteractive(_ field: FieldDescriptor) -> Bool {
@@ -671,23 +684,17 @@ struct FieldsSectionView: View {
             ResolvedListRows(
                 field: field, subject: EntityRef(entity: descriptor.key, id: row.id), items: items)
         } else if let reference = EntityFieldValue.reference(in: row.raw, field: field) {
-            let value = reference.name ?? EntityCatalog[reference.entity].linkedRecordLabel
             LabeledContent {
-                VStack(alignment: .trailing, spacing: FieldGuideTokens.Space.xs) {
-                    NavigationLink(value: Route.entityDetail(reference.entity, id: reference.id)) {
-                        HStack(spacing: FieldGuideTokens.Space.xs) {
-                            if let emoji = reference.emoji { Text(emoji).accessibilityHidden(true) }
-                            Text(value).multilineTextAlignment(.trailing)
-                        }
-                        .foregroundStyle(.tint)
-                    }
-                    .buttonStyle(.plain)
-                }
+                RecordReferenceLink(
+                    ref: RecordReference(reference), showsMark: reference.emoji != nil, alignment: .trailing,
+                    hasMenu: false)
             } label: {
                 FieldExplanationLabel(
                     field: field,
                     subject: EntityRef(entity: descriptor.key, id: row.id))
             }
+        } else if let value = displayText(field), isProse(field, value: value) {
+            proseRow(field, value: value)
         } else if let value = displayText(field) {
             LabeledContent {
                 VStack(alignment: .trailing, spacing: FieldGuideTokens.Space.xs) {
@@ -731,6 +738,27 @@ struct FieldsSectionView: View {
         }
     }
 
+    /// Notes and other long text read as a paragraph under their label: trailing-aligned in a
+    /// value column, prose wrapped into a narrow ragged-left block or truncated.
+    private func isProse(_ field: FieldDescriptor, value: String) -> Bool {
+        guard field.kind != .identifier, externalURL(field, value: value) == nil else { return false }
+        return field.controlKind == .textarea || value.count > 80 || value.contains("\n")
+    }
+
+    private func proseRow(_ field: FieldDescriptor, value: String) -> some View {
+        VStack(alignment: .leading, spacing: FieldGuideTokens.Space.xs) {
+            FieldExplanationLabel(field: field, subject: EntityRef(entity: descriptor.key, id: row.id))
+            Text(value)
+                .font(.body)
+                .foregroundStyle(FieldGuideTokens.graphite)
+                .textSelection(.enabled)
+                .multilineTextAlignment(.leading)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
     @ViewBuilder
     private func recipeSourceRow(
         _ field: FieldDescriptor, source: RecipeSourcePresentation
@@ -739,9 +767,10 @@ struct FieldsSectionView: View {
             switch source {
             case .book(let title, let cookbookID):
                 if let cookbookID {
-                    NavigationLink(value: Route.entityDetail(.cookbook, id: cookbookID)) {
-                        Label(title, systemImage: "book.closed")
-                    }
+                    RecordReferenceLink(
+                        ref: RecordReference(entity: .cookbook, id: cookbookID, title: title),
+                        showsMark: true,
+                        alignment: .trailing, hasMenu: false)
                 } else {
                     Label(title, systemImage: "book.closed")
                 }
@@ -834,7 +863,7 @@ struct ExplanationEvidenceValue: View {
                     .monospacedDigit())
         case .string(let value):
             if let entity = EntityCatalog.descriptor(forShortcode: value) {
-                return AnyView(NavigationLink(value, value: Route.entityDetail(entity.key, id: value)))
+                return AnyView(RecordReferenceLink(ref: RecordReference(entity: entity.key, id: value)))
             }
             if let url = URL(string: value), ["http", "https"].contains(url.scheme?.lowercased() ?? "") {
                 return AnyView(Link(value, destination: url))
@@ -853,9 +882,9 @@ struct ExplanationEvidenceValue: View {
             return AnyView(
                 VStack(alignment: .leading, spacing: FieldGuideTokens.Space.xs) {
                     if let identifier, let entity {
-                        NavigationLink(
-                            values["name"]?.stringValue ?? identifier,
-                            value: Route.entityDetail(entity.key, id: identifier))
+                        RecordReferenceLink(
+                            ref: RecordReference(
+                                entity: entity.key, id: identifier, title: values["name"]?.stringValue))
                     }
                     ForEach(
                         values.keys.filter {
@@ -1368,12 +1397,15 @@ private struct ResolvedListRows: View {
                 }
                 ForEach(Array(items.enumerated()), id: \.offset) { _, item in
                     if let reference = item.reference {
-                        NavigationLink(value: Route.entityDetail(reference.entity, id: reference.id)) {
-                            label(item, tint: true)
+                        HStack(spacing: FieldGuideTokens.Space.xs) {
+                            RecordReferenceLink(
+                                ref: RecordReference(
+                                    entity: reference.entity, id: reference.id, title: item.label),
+                                alignment: .trailing, hasMenu: false)
+                            if item.inherited { InheritedMarker() }
                         }
-                        .buttonStyle(.plain)
                     } else {
-                        label(item, tint: false)
+                        label(item)
                     }
                 }
             }
@@ -1382,14 +1414,11 @@ private struct ResolvedListRows: View {
         }
     }
 
-    private func label(_ item: EntityFieldValue.ResolvedItem, tint: Bool) -> some View {
+    private func label(_ item: EntityFieldValue.ResolvedItem) -> some View {
         HStack(spacing: FieldGuideTokens.Space.xs) {
             Text(item.label).multilineTextAlignment(.trailing).fixedSize(horizontal: false, vertical: true)
                 .foregroundStyle(
-                    tint
-                        ? AnyShapeStyle(.tint)
-                        : AnyShapeStyle(
-                            item.inherited ? FieldGuideTokens.graphiteSecondary : FieldGuideTokens.graphite))
+                    item.inherited ? FieldGuideTokens.graphiteSecondary : FieldGuideTokens.graphite)
             if item.inherited { InheritedMarker() }
         }
         .accessibilityElement(children: .combine)
@@ -1427,18 +1456,13 @@ private struct RecordReferenceList: View {
                     let shown = Array(items.prefix(limit))
                     ForEach(Array(shown.enumerated()), id: \.offset) { _, item in
                         if let id = item["id"]?.stringValue ?? item.stringValue {
-                            NavigationLink(value: Route.entityDetail(target, id: id)) {
-                                HStack(spacing: FieldGuideTokens.Space.xs) {
-                                    if let emoji = item["emoji"]?.stringValue {
-                                        Text(emoji).accessibilityHidden(true)
-                                    }
-                                    Text(item["name"]?.stringValue ?? EntityCatalog[target].linkedRecordLabel)
-                                        .multilineTextAlignment(.trailing)
-                                        .fixedSize(horizontal: false, vertical: true)
-                                }
-                                .foregroundStyle(.tint)
-                            }
-                            .buttonStyle(.plain)
+                            let emoji = item["emoji"]?.stringValue
+                            RecordReferenceLink(
+                                ref: RecordReference(
+                                    entity: target, id: id, title: item["name"]?.stringValue, emoji: emoji),
+                                showsMark: emoji != nil, alignment: .trailing, hasMenu: false
+                            )
+                            .fixedSize(horizontal: false, vertical: true)
                         }
                     }
                     if let limit = field.referencePreviewLimit, items.count > limit {

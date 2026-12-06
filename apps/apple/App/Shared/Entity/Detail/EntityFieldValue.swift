@@ -85,6 +85,11 @@ nonisolated enum EntityFieldValue {
         case "plainDate": return value.stringValue.map { ValueFormat.plainDate($0) }
         case "timestamp": return date(value)
         case "amount": return amount(value)
+        // A raw byte count reads as "2.4 MB", and a count groups its digits.
+        case "bytes":
+            if let number = number(value) { return Int64(number).formatted(.byteCount(style: .file)) }
+        case "count":
+            if let number = number(value) { return ValueFormat.count(number) }
         case "resolvedList":
             let labels = resolvedItems(value).map(\.label)
             return labels.isEmpty ? field.emptyLabel : labels.joined(separator: ", ")

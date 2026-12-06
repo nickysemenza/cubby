@@ -100,6 +100,17 @@ public enum EntityCatalog {
         uniqueKeysWithValues: all.map { ($0.key, $0) }
     )
 
+    /// Decodes the bundled entity manifest and kernel capabilities on a background thread, so
+    /// the first screen that reads `EntityCatalog` finds them built instead of decoding a large
+    /// JSON file on the main thread. Static initialisation is once-only and thread-safe; a
+    /// reader that arrives first simply waits for the one decode.
+    public static func warm() {
+        Task.detached(priority: .userInitiated) {
+            _ = byKey.count
+            _ = EntityKernelCatalog.all.count
+        }
+    }
+
     // Total by construction: the manifest has one entry per `EntityKey` case because both are
     // generated from the same declared entity roster.
     public static subscript(key: EntityKey) -> EntityDescriptor {

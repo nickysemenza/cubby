@@ -240,7 +240,7 @@ struct EntityRowView: View {
 
     /// The status word with its declared glyph; color is never its only channel.
     private func statusMark(_ status: EntityRowPresentation.Status) -> some View {
-        let tint = FieldGuideMetrics.optionColor(status.option?.color) ?? FieldGuideTokens.graphiteSecondary
+        let tint = FieldGuideTokens.optionColor(status.option?.color) ?? FieldGuideTokens.graphiteSecondary
         return HStack(spacing: 2) {
             Image(systemName: status.option?.glyph?.sfSymbol ?? "circle.fill")
                 .imageScale(.small)

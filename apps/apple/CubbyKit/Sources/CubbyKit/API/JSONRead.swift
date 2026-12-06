@@ -55,6 +55,13 @@ struct JSONRead: Sendable {
         }
     }
 
+    /// A list the server may omit or send as null (an older or partial Run document): both read
+    /// as empty. Present and not an array is still malformed.
+    func optionalArray(_ path: String) throws -> [JSONRead] {
+        guard let raw = field(path), raw != .null else { return [] }
+        return try array(path)
+    }
+
     func malformed(_ path: String, expected: String) -> DecodingError {
         DecodingError.dataCorrupted(
             .init(

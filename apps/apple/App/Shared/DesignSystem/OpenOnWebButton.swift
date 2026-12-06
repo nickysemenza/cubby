@@ -23,7 +23,10 @@ struct OpenOnWebButton<Content: View>: View {
             #if os(iOS)
                 Link(destination: url, label: content)
             #else
+                // Plain, like the iOS `Link`: a default Mac push button drew a bezel around a
+                // link in List rows and section footers.
                 Button(action: { openURL(url) }, label: content)
+                    .buttonStyle(.plain)
             #endif
         }
         .accessibilityHint("Opens in your browser")
@@ -34,7 +37,14 @@ struct OpenOnWebButton<Content: View>: View {
 }
 
 extension OpenOnWebButton where Content == Label<Text, Image> {
+    /// The trailing arrow says the link leaves the app, as on the sidebar's web rows.
     init(target: WebHandoff.Target, label: String) {
-        self.init(target: target) { Label(label, systemImage: "safari") }
+        self.init(target: target) {
+            Label {
+                Text("\(label) \(Image(systemName: "arrow.up.right"))")
+            } icon: {
+                Image(systemName: "safari")
+            }
+        }
     }
 }

@@ -18,6 +18,7 @@ struct CubbyApp: App {
     #endif
 
     init() {
+        EntityCatalog.warm()
         #if DEBUG
             let e2eURL = Self.e2eServerURL
             let serverURL = e2eURL ?? Self.devServerURL

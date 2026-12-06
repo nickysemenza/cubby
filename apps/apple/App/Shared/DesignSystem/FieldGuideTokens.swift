@@ -27,6 +27,17 @@ enum FieldGuideTokens {
     // blue; `Work` holds the same palette's state and progress colours. Surfaces and text stay
     // system colours.
     static let interaction = Color("Interaction")
+    /// Text and glyphs on an `interaction` fill. The dark interaction is a light periwinkle, so
+    /// white on it measured ~2.3:1; dark mode flips to black (>7:1). Light mode stays white.
+    #if os(iOS)
+        static let onInteraction = Color(
+            uiColor: UIColor { $0.userInterfaceStyle == .dark ? .black : .white })
+    #else
+        static let onInteraction = Color(
+            nsColor: NSColor(name: nil) { appearance in
+                appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? .black : .white
+            })
+    #endif
     static let signal = Color("Signal")
 
     // Condition.
@@ -73,8 +84,24 @@ enum FieldGuideTokens {
 
     /// Minimum interactive height on phone.
     static let touchTarget: CGFloat = 44
+    /// Minimum interactive size on this platform: 44pt for touch, 24pt for a pointer (WCAG 2.5.8).
+    #if os(macOS)
+        static let hitTarget: CGFloat = 24
+    #else
+        static let hitTarget: CGFloat = 44
+    #endif
     /// Detail column reading width on Mac.
     static let readingWidth: CGFloat = 720
+
+    /// A server option's colour token. The generated `FieldGuideMetrics` maps `--interaction` to
+    /// the asset catalog's AccentColor (graphite); links and selection on native read the blue
+    /// `interaction` role instead, so an option tinted "interaction" matches the rest of the app.
+    static func optionColor(_ token: String?) -> Color? {
+        switch token {
+        case "var(--interaction)", "var(--brand-interaction)": interaction
+        default: FieldGuideMetrics.optionColor(token)
+        }
+    }
 }
 
 /// The same seven manifest domains appear in native and web navigation.

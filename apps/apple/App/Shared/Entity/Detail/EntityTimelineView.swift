@@ -40,6 +40,7 @@ struct EntityTimelineView: View {
                         NavigationLink(value: Route.entityDetail(key, id: link.id)) {
                             TimelineEventRow(event: event)
                         }
+                        .modifier(RecordReferenceMenu(ref: RecordReference(entity: key, id: link.id)))
                     } else {
                         TimelineEventRow(event: event)
                     }
@@ -55,9 +56,8 @@ struct EntityTimelineView: View {
                         if case .value(.some(let link)) = group.link,
                             let key = EntityKey(rawValue: link.entity)
                         {
-                            NavigationLink(value: Route.entityDetail(key, id: link.id)) {
-                                Text("· \(label)")
-                            }
+                            Text("·")
+                            RecordReferenceLink(ref: RecordReference(entity: key, id: link.id, title: label))
                         } else {
                             Text("· \(label)")
                         }

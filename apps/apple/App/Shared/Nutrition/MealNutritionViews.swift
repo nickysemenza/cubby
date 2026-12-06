@@ -35,10 +35,8 @@ struct MealNutritionPeopleView: View {
                         .padding(.vertical, FieldGuideTokens.Space.xs)
                     personFoods(person)
                 } header: {
-                    NavigationLink(value: Route.entityDetail(.ledgerParty, id: person.id)) {
-                        Text(person.name)
-                    }
-                    .buttonStyle(.plain)
+                    RecordReferenceLink(
+                        ref: RecordReference(entity: .ledgerParty, id: person.id, title: person.name))
                 } footer: {
                     if hasPartialEstimate, index == summary.people.count - 1 {
                         Text(Self.partialNote)
@@ -93,9 +91,8 @@ struct MealNutritionPeopleView: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
         } label: {
-            NavigationLink(value: Route.entityDetail(.ledgerParty, id: person.id)) {
-                Text(person.name).font(.fieldGuideTitle)
-            }
+            RecordReferenceLink(ref: RecordReference(entity: .ledgerParty, id: person.id, title: person.name))
+                .font(.fieldGuideTitle)
         }
     }
 
@@ -127,24 +124,20 @@ struct MealNutritionPeopleView: View {
     @ViewBuilder private func foodLink(_ food: MealNutritionFood) -> some View {
         switch food {
         case .recipe(let recipe):
-            NavigationLink(value: Route.entityDetail(.recipe, id: recipe.recipeId)) { Text(food.name) }
+            RecordReferenceLink(ref: RecordReference(entity: .recipe, id: recipe.recipeId, title: food.name))
         case .product(let product):
-            NavigationLink(value: Route.entityDetail(.product, id: product.productId.rawValue)) {
-                Text(food.name)
-            }
+            RecordReferenceLink(
+                ref: RecordReference(entity: .product, id: product.productId.rawValue, title: food.name))
         case .ingredient(let ingredient):
-            NavigationLink(value: Route.entityDetail(.ingredient, id: ingredient.ingredientId)) {
-                Text(food.name)
-            }
+            RecordReferenceLink(
+                ref: RecordReference(entity: .ingredient, id: ingredient.ingredientId, title: food.name))
         case .manual, .unrecognized:
             Text(food.name)
         }
     }
 
     private func mealLink(_ meal: NutritionMeal) -> some View {
-        NavigationLink(value: Route.entityDetail(.meal, id: meal.id)) {
-            Text(meal.displayName)
-        }
+        RecordReferenceLink(ref: RecordReference(entity: .meal, id: meal.id, title: meal.displayName))
     }
 
     private func mealHeading(_ meal: NutritionMeal, for person: MealNutritionPerson) -> some View {

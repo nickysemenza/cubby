@@ -715,8 +715,10 @@ final class AppModel {
                         let finishedWork =
                             (previous.phase == .processing && activity.phase != .processing)
                             || (previous.processingCount > activity.processingCount)
+                        // Image work changes Images and the display image of the records they
+                        // attach to; every other screen stays put.
                         if finishedWork {
-                            self.recordEntityMutation(keys: Set(EntityKey.allCases))
+                            self.recordEntityMutation(keys: Self.imageWorkKeys)
                         }
                     }
                 })
@@ -729,6 +731,10 @@ final class AppModel {
         }
         if let previous { Task { await previous.stop() } }
     }
+
+    /// What finished image work can change: Image rows and every record that shows one.
+    static let imageWorkKeys: Set<EntityKey> = Set(EntityKey.allCases.filter(\.acceptsImageAttach))
+        .union([.image])
 
     /// Starts the one cheap dashboard-count request without delaying authentication UI.
     private func warmBrowseCounts() {
