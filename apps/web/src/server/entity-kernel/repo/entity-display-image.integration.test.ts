@@ -88,7 +88,7 @@ import { createTestRequestContext } from "~/server/testing/request-context";
 import {
   entityDisplayImagePresenceSql,
   loadDisplayImageSources,
-  resolveEntityDisplayImageChain,
+  resolveEntityDisplayImageChainDetailed,
   resolveEntityDisplayMedia,
   resolveEntityDisplayCovers,
   resolvePublicEntityDisplayImages,
@@ -588,10 +588,13 @@ describe("entity display image resolver", () => {
       },
     ]);
 
-    const chain = await resolveEntityDisplayImageChain(ctx.db, {
-      entityKind: "device",
-      entityId: device.entityId,
-    });
+    const { images: chain } = await resolveEntityDisplayImageChainDetailed(
+      ctx.db,
+      {
+        entityKind: "device",
+        entityId: device.entityId,
+      },
+    );
     expect(chain).toMatchObject([
       {
         image: expectedDisplayImage(photo),

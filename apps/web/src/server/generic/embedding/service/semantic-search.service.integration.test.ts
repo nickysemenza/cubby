@@ -37,7 +37,7 @@ import {
   countUnembeddedSearchDocuments,
   getSearchDocumentEmbeddingText,
   refreshSearchDocument,
-  selectUnembeddedSearchDocumentRefs,
+  seedSearchDocumentEmbedding,
 } from "~/server/generic/search/repo/search-document";
 import { searchDocumentPdfs } from "~/server/generic/search/service/document-search.service";
 import {
@@ -361,27 +361,90 @@ describe("semantic search background tasks", () => {
   });
 
   it("deletes vectors for soft-deleted tombstones without deleting live twins", async () => {
-    const product = await createProduct(
+    const retiredProduct = await createProduct(
       ctx.db,
       makeProductInput({ name: "Tombstone cleanup kettle" }),
       ctx.actor,
     );
-    const ref = { entityKind: "product" as const, entityId: product.entityId };
+    const reindexedProduct = await createProduct(
+      ctx.db,
+      makeProductInput({ name: "Live twin survival carafe" }),
+      ctx.actor,
+    );
+    const retiredRef = {
+      entityKind: "product" as const,
+      entityId: retiredProduct.entityId,
+    };
+    const reindexedRef = {
+      entityKind: "product" as const,
+      entityId: reindexedProduct.entityId,
+    };
     const calls: string[][] = [];
     const remote = fakeVectorStore();
     const port = fakeEmbeddingPort(calls, remote);
-    const vectorId = entityVectorId("product", product.entityId);
-
-    await embedFixtures(ctx.db, [ref], port);
-    expect(remote.vectors.has(vectorId)).toBe(true);
-
-    // Soft-delete the SearchDocument; next sync pass removes the vector and clears embeddedAt.
-    await getDb(ctx.db).execute(
-      sql`UPDATE "SearchDocument" SET "deletedAt" = now() WHERE "entityId" = ${product.entityId}::uuid`,
+    const retiredVectorId = entityVectorId("product", retiredProduct.entityId);
+    const reindexedVectorId = entityVectorId(
+      "product",
+      reindexedProduct.entityId,
     );
+
+    await embedFixtures(ctx.db, [retiredRef, reindexedRef], port);
+    expect(remote.vectors.has(retiredVectorId)).toBe(true);
+    expect(remote.vectors.has(reindexedVectorId)).toBe(true);
+
+    // Soft-delete the retired entity's SearchDocument (no live twin).
+    await getDb(ctx.db).execute(
+      sql`UPDATE "SearchDocument" SET "deletedAt" = now() WHERE "entityId" = ${retiredProduct.entityId}::uuid`,
+    );
+
+    // Soft-delete the reindexed entity's embedded row and insert a live twin
+    // sharing the same (entityKind, entityId) identity (unique index is partial
+    // on deletedAt IS NULL). Marking the live twin embedded ensures no upsert
+    // runs in the sync pass, so surviving in remote.vectors proves the tombstone
+    // sweep did not delete the live twin's vector.
+    await getDb(ctx.db).execute(
+      sql`UPDATE "SearchDocument" SET "deletedAt" = now() WHERE "entityId" = ${reindexedProduct.entityId}::uuid`,
+    );
+    await refreshSearchDocument(ctx.db, "product", reindexedProduct.entityId);
+    await seedSearchDocumentEmbedding(ctx.db, reindexedRef);
+
     await markEmbeddingFixture(ctx.db, []);
     await advanceEmbeddingFixture(ctx.db, port);
-    expect(remote.vectors.has(vectorId)).toBe(false);
+
+    expect(remote.vectors.has(retiredVectorId)).toBe(false);
+    expect(remote.vectors.has(reindexedVectorId)).toBe(true);
+
+    const rows = await getDb(ctx.db).execute<{
+      entityId: string;
+      deleted: boolean;
+      embedded: boolean;
+      hasHash: boolean;
+    }>(sql`
+      SELECT "entityId"::text AS "entityId",
+        "deletedAt" IS NOT NULL AS deleted,
+        "embeddedAt" IS NOT NULL AS embedded,
+        "embeddedTextHash" IS NOT NULL AS "hasHash"
+      FROM "SearchDocument"
+      WHERE "entityId" IN (${retiredProduct.entityId}::uuid, ${reindexedProduct.entityId}::uuid)
+      ORDER BY "entityId", deleted
+    `);
+
+    const retiredTombstone = rows.rows.find(
+      (row) => row.entityId === retiredProduct.entityId && row.deleted,
+    );
+    const reindexedTombstone = rows.rows.find(
+      (row) => row.entityId === reindexedProduct.entityId && row.deleted,
+    );
+    const reindexedLiveTwin = rows.rows.find(
+      (row) => row.entityId === reindexedProduct.entityId && !row.deleted,
+    );
+
+    expect(retiredTombstone).toMatchObject({ embedded: false, hasHash: false });
+    expect(reindexedTombstone).toMatchObject({
+      embedded: false,
+      hasHash: false,
+    });
+    expect(reindexedLiveTwin).toMatchObject({ embedded: true, hasHash: true });
   });
 
   it("batches multiple pending documents in one provider request", async () => {
@@ -405,24 +468,6 @@ describe("semantic search background tasks", () => {
     expect(calls).toHaveLength(1);
   });
 
-  it("pages the unembedded selection with a keyset cursor", async () => {
-    const pageSize = 250;
-    await seedSearchDocumentsFixtureRaw(ctx.db, "product", pageSize + 5);
-    expect(await countUnembeddedSearchDocuments(ctx.db)).toBe(pageSize + 5);
-    const first = await selectUnembeddedSearchDocumentRefs(ctx.db);
-    expect(first.refs).toHaveLength(pageSize);
-    expect(first.nextCursor).not.toBeNull();
-    const second = await selectUnembeddedSearchDocumentRefs(ctx.db, {
-      cursor: first.nextCursor ?? undefined,
-    });
-    expect(second.refs).toHaveLength(5);
-    expect(second.nextCursor).toBeNull();
-    const seen = new Set(
-      [...first.refs, ...second.refs].map((ref) => ref.entityId),
-    );
-    expect(seen.size).toBe(pageSize + 5);
-  });
-
   it("the maintenance embeddings backlog counts only embeddable documents", async () => {
     await seedSearchDocumentsFixtureRaw(ctx.db, "product", 3);
     await createRepoEntity(
@@ -437,12 +482,6 @@ describe("semantic search background tasks", () => {
       }),
     );
     expect(await countUnembeddedEntities(ctx.db)).toBe(3);
-    const page = await selectUnembeddedSearchDocumentRefs(ctx.db);
-    expect(page.refs.map((ref) => ref.entityKind)).toEqual([
-      "product",
-      "product",
-      "product",
-    ]);
   });
 
   it("unembeddedEntities is 0 when semantic embeddings are unconfigured", async () => {

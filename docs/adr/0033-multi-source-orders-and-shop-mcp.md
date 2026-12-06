@@ -1,6 +1,6 @@
 # ADR 0033: Multi-source order convergence and Shop MCP
 
-Status: Accepted; not yet implemented. Amends [ADR 0007](0007-generic-entity-links-and-external-ids.md), [ADR 0011](0011-email-as-a-first-class-entity.md), and [ADR 0029](0029-evidence-facts-and-reconcilers.md) for multi-source order intake.
+Status: Implemented. Amends [ADR 0007](0007-generic-entity-links-and-external-ids.md), [ADR 0011](0011-email-as-a-first-class-entity.md), and [ADR 0029](0029-evidence-facts-and-reconcilers.md) for multi-source order intake; scheduling and cursors were subsequently moved from Postgres `Pass` rows onto `RunDurableObject` and `HouseholdMachineryDurableObject` in [ADR 0034](0034-durable-object-run-actors-and-provider-gates.md).
 
 ## Context
 
@@ -57,7 +57,7 @@ Extract a shared external OAuth session helper from `apps/web/src/server/ai/chat
 
 Live probing on `cubby.nickysemenza.com` confirmed that `accounts.shop.app/oauth/authorize` returns HTTP 403 `invalid_client` for non-allowlisted CIMD URLs requesting `scope=personal_agent`, while Shopify's public CLI `client_id` succeeds via OAuth device flow. Cubby therefore uses the OAuth device flow exclusively and removed the rejected browser CIMD routes.
 
-Keep OAuth credentials, pending device-login state, and a fail-fast HTTP 429 gate inside `ShopAccountDurableObject`. When Shop returns 429, record `retryAfter` and refuse callers immediately. Keep incremental sync watermarks, date-sliced backfill cursors (`filters.date`), and scheduling in Postgres `Pass` rows and `shop_sync` Runs so sync obeys quiet hours and appears in the Work queue per [ADR 0025](0025-radical-simplification-of-background-work.md), [ADR 0029](0029-evidence-facts-and-reconcilers.md), and [ADR 0030](0030-bounded-windows-for-routine-background-work.md).
+Keep OAuth credentials, pending device-login state, and a fail-fast HTTP 429 gate inside `ShopAccountDurableObject`. When Shop returns 429, record `retryAfter` and refuse callers immediately. Incremental sync watermarks, date-sliced backfill cursors (`filters.date`), and scheduling originally used Postgres `Pass` rows and `shop_sync` Runs and now run on `RunDurableObject` and `HouseholdMachineryDurableObject` per [ADR 0034](0034-durable-object-run-actors-and-provider-gates.md) while keeping quiet hours and Work queue visibility per [ADR 0025](0025-radical-simplification-of-background-work.md), [ADR 0029](0029-evidence-facts-and-reconcilers.md), and [ADR 0030](0030-bounded-windows-for-routine-background-work.md).
 
 ### 6. Materialized `shopOrder` entity, shipments, coverage, and MCP access
 

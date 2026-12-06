@@ -1,9 +1,3 @@
-import { entityFieldModels } from "@cubby/schemas/entity-fields";
-import { entitySummary } from "@cubby/schemas/entity-summary";
-import {
-  searchDestinationSchema,
-  type SearchResultGroup,
-} from "@cubby/schemas/search";
 import type { requestEmbeddingRefreshInputSchema } from "@cubby/schemas/search";
 import type { z } from "zod";
 
@@ -11,12 +5,7 @@ import {
   searchContract,
   searchStreamsContract,
 } from "~/contracts/search.contract";
-import { listEntities } from "~/entity/model/list-contracts";
-import { mapConcurrently } from "~/lib/concurrency-limiter";
 import type { Database } from "~/server/db";
-import type { EntityKernelContext } from "~/server/entity-kernel/adapter";
-import { listOperations } from "~/server/entity-kernel/list-operations";
-import { loadEntityReadBinding } from "~/server/entity-kernel/read-binding";
 import { findSimilarEntitiesWorkflow } from "~/server/generic/embedding/service/semantic-similarity";
 import { searchDocumentPdfs } from "~/server/generic/search/service/document-search.service";
 import { searchPhotos } from "~/server/generic/search/service/photo-search";
@@ -34,73 +23,6 @@ import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolv
 import { implementOperationDomain } from "~/server/operation-runtime/operation-domain.server";
 import { implementSubscriptionDomain } from "~/server/operation-runtime/subscription-domain.server";
 import { publishBackgroundTasks } from "~/server/workflows/background-tasks/publish";
-
-/**
- * Fallback hydration for unprojected SearchDocument rows (before backfill).
- * Projected rows carry `fieldFacts` on `SearchDocument` and skip this entirely.
- */
-async function withMissingSearchFacts(
-  context: EntityKernelContext,
-  groups: SearchResultGroup[],
-): Promise<SearchResultGroup[]> {
-  const hitsByKind = new Map<string, SearchResultGroup["primary"][]>();
-  for (const { primary } of groups) {
-    if (primary.fieldFacts !== undefined) continue;
-    const hits = hitsByKind.get(primary.entityKind) ?? [];
-    hits.push(primary);
-    hitsByKind.set(primary.entityKind, hits);
-  }
-  if (hitsByKind.size === 0) return groups;
-  const batches = listEntities.flatMap((entity) => {
-    const hits = hitsByKind.get(entity);
-    return hits && entitySummary[entity].searchFacts.length
-      ? [{ entity, hits }]
-      : [];
-  });
-  await mapConcurrently(batches, 2, async ({ entity, hits }) => {
-    const fields = entityFieldModels[entity].fields;
-    const binding = await loadEntityReadBinding(entity);
-    const allowed = new Set(
-      Object.keys(binding.repository.scaffold.readSchema.schema.shape),
-    );
-    const keys = [
-      ...new Set(
-        entitySummary[entity].searchFacts.flatMap((key) => {
-          const field = fields.find((item) => item.key === key);
-          return field
-            ? [
-                ...(field.readKey ? [field.readKey] : []),
-                ...(field.display.readPath
-                  ? [field.display.readPath.split(/[.[]/u)[0]]
-                  : []),
-              ]
-            : [];
-        }),
-      ),
-    ].filter((key): key is string => key !== undefined && allowed.has(key));
-    if (!keys.length) return;
-    const result = await (
-      await listOperations(entity)
-    ).listFields(
-      context,
-      {
-        filters: { ids: hits.map((hit) => hit.id) },
-        includeCount: false,
-        pagination: { pageIndex: 0, pageSize: hits.length },
-      },
-      keys,
-    );
-    const rowsById = new Map(result.items.map((row) => [row.id, row]));
-    for (const hit of hits) {
-      const row = rowsById.get(hit.id);
-      if (row)
-        hit.fieldFacts = searchDestinationSchema.shape.fieldFacts.parse(
-          JSON.parse(JSON.stringify(row)),
-        );
-    }
-  });
-  return groups;
-}
 
 type RefreshInput = z.output<typeof requestEmbeddingRefreshInputSchema>;
 export async function requestEmbeddingRefreshWorkflow(
@@ -132,24 +54,15 @@ export async function requestEmbeddingRefreshWorkflow(
  */
 export const searchHandlers = implementOperationDomain(searchContract, {
   find: (context, input) => findSearchHits(context.db, input),
-  grouped: async (context, input) => {
-    const result = await findGroupedSearchHits(context.db, input);
-    const groups = await withMissingSearchFacts(context, result.groups);
-    return { ...result, groups };
-  },
+  grouped: (context, input) => findGroupedSearchHits(context.db, input),
   productFamily: async (context, input) =>
     loadSearchProductFamily(
       context.db,
       await resolveOrThrow(context.db, "product", input.productId),
     ),
   related: (context, input) => findRelatedSearchHits(context.db, input),
-  relatedGrouped: async (context, input) => {
-    const result = await findRelatedSearchGroups(context.db, input);
-    return {
-      ...result,
-      groups: await withMissingSearchFacts(context, result.groups),
-    };
-  },
+  relatedGrouped: (context, input) =>
+    findRelatedSearchGroups(context.db, input),
   debug: async (context, input) => {
     const [lexical, related] = await Promise.all([
       findSearchHits(context.db, input),

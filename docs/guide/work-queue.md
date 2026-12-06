@@ -101,7 +101,7 @@ flowchart TD
   Records --> Wait["Evidence wait"] --> Gaps
   Gaps -->|Research selected by member| Session["Member session"]
   Gaps -->|Evidence changes| Producer["Owning producer revisits the wait"]
-  Work["Run, Pass, Ask or dirty scope"] --> Background["Background Work read-only view"]
+  Work["Run, scheduled pass, Ask or dirty scope"] --> Background["Background Work read-only view"]
 ```
 
 Use [open work](#open-work) and [session authority](#session-authority).
@@ -127,13 +127,14 @@ eligible Product lines. Use the order and settlement rules before writing.
 
 MCP reads offered answers with `machinery_read.needs_you`, research gaps and
 waits with `machinery_read.gaps`, and full record machinery with
-`machinery_read.read`. Start a Member session from a scoped selection with
-`run.member_session_start`. See [record work](../../.agents/skills/record-work/SKILL.md)
-for claims, receipts and completion. Member-session heartbeats renew the
-30-minute record assignment. Assignment-bound writes and completion check the
-lease under the household write gate. The assignment's lease boundary also bounds the session's own writes
-for reopening a research wait. Purchase and expense evidence can reopen it
-regardless of which Run produced that evidence.
+`machinery_read.read`. Member MCP edits work directly without a lease or
+session. To group a batch for provenance, optionally start a lightweight
+non-execution Member session Run (`execution: false`) with
+`run.member_session_start` and mark records done with
+`run.member_session_complete`. See [record work](../../.agents/skills/record-work/SKILL.md)
+for batch grouping, receipts and completion. A Member session Run's start time
+bounds its own writes for reopening a research wait; Purchase and expense
+evidence can reopen it regardless of which Run produced that evidence.
 
 ## Dependencies and resumption
 
@@ -141,7 +142,7 @@ A dependency belongs to its action. Missing Vendor website evidence can block
 a domain search while independent logo research stays eligible. A known receipt
 sender can support discovery. Record a research wait when public sources have
 been checked or the record could not be identified. Include the evidence read
-time or live assignment. Completion verifies the saved outcome and checks that
+time. Completion verifies the saved outcome and checks that
 no other eligible work remains. The owning record and `machinery_read.gaps`
 show the research wait and its reopening condition. New evidence from outside the Run that parked a check can reopen it.
 A possible duplicate belongs in Needs you, where a member can review a merge
@@ -150,16 +151,17 @@ or keep the records separate. A dependent action still needs its own evidence.
 When a prerequisite changes, recheck only affected work through its owning
 writer. Reuse Run references and preserve explicit stops and completed receipts.
 
-## Scopes, Asks and Passes
+## Scopes, Asks, Run actors and scheduled passes
 
 ```mermaid
 flowchart TD
-  Wake["Cron, queue or member drain"] --> Runner["Worker runner"]
-  Runner --> Scope["ScopeDirty"]
-  Runner --> Pass["Pass"] --> Pi["Hosted Pi"] --> Ops["Public operations"] --> Receipts["Receipts"]
-  Runner --> Ask["Ask"] --> Answer["Answer"] --> Scope
+  Wake["Cron, notifyDirty or member drain"] --> Machinery["HouseholdMachineryDO"]
+  Machinery --> Scope["ScopeDirty drain"]
+  Machinery --> Scheduled["Scheduled passes"]
+  Machinery --> RunDO["RunDO (active Runs)"] --> Pi["Hosted Pi (coordinator claim / generation fence)"] --> Ops["Public operations"] --> Receipts["Receipts"]
+  Machinery --> Ask["Ask"] --> Answer["Answer"] --> Scope
   Device["Apple device"] --> ImageClaim["Claim image job"] --> ImageResult["Publish image result"]
-  Member["Member MCP session on Mac"] --> Claims["Claim selected records"] --> Chrome["Research in Chrome"] --> Ops
+  Member["Member MCP (optional non-execution Member session Run)"] --> Chrome["Research in Chrome"] --> Ops
 ```
 
 ## Reconciler publication

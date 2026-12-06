@@ -33,8 +33,7 @@ export const maintenanceHandlers = implementOperationDomain(
       repairImageDimensions(context.db, input),
     classifyImageProvenance: (context, input) =>
       classifyImageProvenance(context.db, input, context.actorContext),
-    backfillImageSearch: (context, input) =>
-      backfillImageSearchDocuments(context.db, input),
+    backfillImageSearch: (context) => backfillImageSearchDocuments(context.db),
     doSqlRead: async (context, input): Promise<DoSqlOut> => {
       requireMemberControl(context.actorContext);
       return executeDoSql(

@@ -357,100 +357,6 @@ async function directFetchOrFailureReason(
   }
 }
 
-const scrapeRecipe = async (
-  url: string,
-  options?: ScraperFetchOptions,
-): Promise<WScrapedRecipe> => {
-  const validatedUrl = validateExternalHttpUrl(url);
-  const fetchResponse = options?.fetchResponse ?? fetchExternalResponse;
-  const parseRecipe = options?.parseRecipe ?? wasm.parse_scraped_recipe;
-  const directTimeoutMs =
-    options?.directTimeoutMs ?? DEFAULT_DIRECT_FETCH_TIMEOUT_MS;
-  const browserTimeoutMs =
-    options?.browserTimeoutMs ?? DEFAULT_BROWSER_TIMEOUT_MS;
-
-  let fetchUrl = validatedUrl.toString();
-  if (isChefStepsHost(validatedUrl)) {
-    // transform https://www.chefsteps.com/activities/rich-and-moist-cornbread
-    // into https://www.chefsteps.com/api/v0/activities/rich-and-moist-cornbread
-    const activityId = validatedUrl.pathname.split("/").filter(Boolean).pop();
-    if (activityId) {
-      fetchUrl = `https://www.chefsteps.com/api/v0/activities/${activityId}`;
-    }
-  }
-
-  let directFailureReason: string | null = null;
-  const response = await directFetchOrFailureReason(() =>
-    fetchResponse(fetchUrl, {
-      method: "GET",
-      timeoutMs: directTimeoutMs,
-    }),
-  );
-
-  if (typeof response === "string") {
-    directFailureReason = response;
-  } else if (!response.ok) {
-    if (!BROWSER_FALLBACK_STATUSES.has(response.status)) {
-      throw new Error(`Recipe source returned ${response.status}`);
-    }
-    directFailureReason = `HTTP ${response.status}`;
-  } else {
-    assertResponseContentType(response, [
-      "text/html",
-      "text/plain",
-      "application/xhtml+xml",
-      "application/json",
-    ]);
-    const html = new TextDecoder().decode(
-      await readResponseWithLimit(response, MAX_EXTERNAL_HTML_BYTES),
-    );
-    try {
-      // Note: wasm.parse_scraped_recipe already has tracing via the wasm proxy
-      const parsed = parseRecipe(html, fetchUrl);
-      if (hasUsableRecipeContent(parsed)) return parsed;
-      directFailureReason =
-        "direct fetch returned HTML without usable recipe content";
-    } catch (error) {
-      directFailureReason = getErrorMessage(error);
-    }
-  }
-
-  const browser =
-    options?.browser !== undefined ? options.browser : getBrowser();
-  if (!browser) {
-    throw new Error(
-      `Failed to scrape recipe from ${sanitizeExternalUrl(validatedUrl)}: ${directFailureReason}. Browser Run fallback is unavailable; paste the page HTML manually.`,
-    );
-  }
-
-  log.info("Falling back to Browser Run for recipe scrape", {
-    url: sanitizeExternalUrl(validatedUrl),
-    reason: directFailureReason,
-  });
-
-  try {
-    const rendered = await runBrowserQuickAction(
-      browser,
-      "content",
-      validatedUrl,
-      browserTimeoutMs,
-    );
-    const parsed = parseRecipe(rendered.content, rendered.finalUrl);
-    if (!hasUsableRecipeContent(parsed)) {
-      throw new Error(
-        "rendered HTML did not contain usable recipe ingredients or instructions",
-      );
-    }
-    return parsed;
-  } catch (browserError) {
-    if (browserError instanceof ExternalFetchError) throw browserError;
-    throw new Error(
-      `Failed to scrape recipe from ${sanitizeExternalUrl(validatedUrl)}: direct fetch failed (${directFailureReason}); Browser Run fallback failed (${getErrorMessage(browserError)}). Paste the page HTML manually.`,
-      { cause: browserError },
-    );
-  }
-};
-
 export type RecipePageFetchOutcome =
   | {
       kind: "scraped";
@@ -624,14 +530,6 @@ export const fetchRecipePageOrScrape = async (
   throw new Error(
     `Failed to scrape recipe from ${sanitizeExternalUrl(validatedUrl)}: ${directFailureReason}. Browser Run fallback is unavailable; paste the page HTML manually.`,
   );
-};
-
-export const scrapeToImportRecipe = async (
-  url: string,
-  options?: ScraperFetchOptions,
-): Promise<ImportRecipe> => {
-  const scraped = await scrapeRecipe(url, options);
-  return scrapedToImportRecipe(scraped);
 };
 
 /**
