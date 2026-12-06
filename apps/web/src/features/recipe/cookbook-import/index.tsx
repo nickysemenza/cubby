@@ -71,7 +71,13 @@ import {
   shouldPreparePhoto,
 } from "./photo-lifecycle";
 import { heroPhoto, recipePhotos, selectedPhotoItemIds } from "./photos";
-import type { Book, ExtractPhase, ImportResult, PhotoResult } from "./types";
+import type {
+  Book,
+  ExtractLiveState,
+  ExtractPhase,
+  ImportResult,
+  PhotoResult,
+} from "./types";
 
 const isAllowedImageType = (value: string): value is AllowedImageType =>
   ALLOWED_IMAGE_TYPES.some((type) => type === value);
@@ -437,6 +443,7 @@ export function CookbookImport({
         setExtract(source, {
           status: "error",
           message: getErrorMessage(error),
+          failedStage: "open",
         });
         return null;
       }
@@ -475,6 +482,7 @@ export function CookbookImport({
           chapters: outline.chapters.length,
           navRecipeTitles: outline.nav_recipe_titles,
           lines: outline.lines,
+          spineDocs: outline.source.spine_docs,
         },
         meta: {
           author: [...outline.source.authors],
@@ -514,7 +522,55 @@ export function CookbookImport({
         toast.error("Open the .epub or .pdf again to extract it.");
         return;
       }
-      setExtract(source, { status: "extracting", progress: null });
+      const sectionCount =
+        openedOverride?.outline.source.spine_docs ??
+        currentBook?.outline?.spineDocs ??
+        0;
+      const cloneProgressSnapshot = (progress: Progress): Progress => ({
+        ...progress,
+        eta: { ...progress.eta },
+        active_models: [...progress.active_models],
+      });
+      const liveState: ExtractLiveState = {
+        startingRun: true,
+        activeStage: "triage",
+        triage: {
+          done: 0,
+          total: sectionCount,
+          inFlight: 0,
+          started: false,
+        },
+        images: {
+          done: 0,
+          total: 0,
+          inFlight: 0,
+          started: false,
+        },
+        extractProgress: null,
+        progress: null,
+      };
+      const snapshotLive = (): ExtractLiveState => ({
+        startingRun: liveState.startingRun,
+        activeStage: liveState.activeStage,
+        triage: { ...liveState.triage },
+        images: { ...liveState.images },
+        extractProgress: liveState.extractProgress
+          ? cloneProgressSnapshot(liveState.extractProgress)
+          : null,
+        progress: liveState.progress
+          ? cloneProgressSnapshot(liveState.progress)
+          : null,
+      });
+      const syncLive = () => {
+        const snap = snapshotLive();
+        setExtract(source, {
+          status: "extracting",
+          progress: snap.progress,
+          live: snap,
+        });
+      };
+
+      syncLive();
 
       let runId: RunShortcode;
       try {
@@ -524,16 +580,34 @@ export function CookbookImport({
           sha256,
         });
         runId = started.runId;
+        liveState.startingRun = false;
+        const snap = snapshotLive();
+        updateBook(source, (b) => ({
+          ...b,
+          runId,
+          extract: {
+            status: "extracting",
+            progress: snap.progress,
+            live: snap,
+          },
+        }));
       } catch (error) {
         setExtract(source, {
           status: "error",
           message: getErrorMessage(error),
+          failedStage: "triage",
+          live: snapshotLive(),
         });
         return;
       }
 
       const callbacks: CookbookExtractCallbacks = {
         callStructured: async (req) => {
+          if (liveState.activeStage === "triage") {
+            liveState.startingRun = false;
+            liveState.activeStage = "extract";
+            syncLive();
+          }
           const response = await cookbookExtractStructured.mutateAsync({
             runId,
             model: req.model,
@@ -543,53 +617,107 @@ export function CookbookImport({
             maxTokens: req.max_tokens,
             reasoning: req.reasoning,
           });
+          // Never emit own keys with `undefined` values: serde_wasm_bindgen
+          // rejects explicit `{ usage: undefined }` as a unit value.
           return {
             input: response.input,
-            usage: response.usage
+            ...(response.usage
               ? {
-                  input_tokens: response.usage.input_tokens,
-                  output_tokens: response.usage.output_tokens,
-                  cache_read_input_tokens: response.usage.cache_read_tokens,
-                  cache_creation_input_tokens:
-                    response.usage.cache_write_tokens,
+                  usage: {
+                    input_tokens: response.usage.input_tokens,
+                    output_tokens: response.usage.output_tokens,
+                    cache_read_input_tokens:
+                      response.usage.cache_read_tokens ?? 0,
+                    cache_creation_input_tokens:
+                      response.usage.cache_write_tokens ?? 0,
+                  },
                 }
-              : undefined,
-            truncated: response.truncated,
-            actual_model: response.actual_model,
+              : {}),
+            ...(response.truncated !== undefined
+              ? { truncated: response.truncated }
+              : {}),
+            ...(response.actual_model !== undefined
+              ? { actual_model: response.actual_model }
+              : {}),
           };
         },
         decide: async (req, image) => {
           if (req.kind === "triage_section") {
-            return cookbookDecide.mutateAsync({
-              kind: "triage_section",
-              runId,
-              doc_index: req.doc_index,
-              doc_path: req.doc_path,
-              first_line: req.first_line,
-              line_count: req.line_count,
-              char_count: req.char_count,
-              quantity_lines: req.quantity_lines,
-              has_yield: req.has_yield,
-              headings: req.headings,
-              preview: req.preview,
-            });
+            liveState.startingRun = false;
+            liveState.activeStage = "triage";
+            liveState.triage.started = true;
+            liveState.triage.inFlight += 1;
+            liveState.triage.total = Math.max(
+              liveState.triage.total,
+              sectionCount,
+              req.doc_index + 1,
+            );
+            syncLive();
+            try {
+              return await cookbookDecide.mutateAsync({
+                kind: "triage_section",
+                runId,
+                doc_index: req.doc_index,
+                doc_path: req.doc_path,
+                first_line: req.first_line,
+                line_count: req.line_count,
+                char_count: req.char_count,
+                quantity_lines: req.quantity_lines,
+                has_yield: req.has_yield,
+                headings: req.headings,
+                preview: req.preview,
+              });
+            } finally {
+              liveState.triage.inFlight = Math.max(
+                0,
+                liveState.triage.inFlight - 1,
+              );
+              liveState.triage.done += 1;
+              liveState.triage.total = Math.max(
+                liveState.triage.total,
+                liveState.triage.done,
+              );
+              syncLive();
+            }
           }
           if (req.kind === "triage_image") {
-            return cookbookDecide.mutateAsync({
-              kind: "triage_image",
-              runId,
-              path: req.path,
-              mime: req.mime,
-              alt: req.alt,
-              caption: req.caption,
-              item_title: req.item_title,
-              ...(image && image.bytes.byteLength > 0
-                ? {
-                    imageBase64: encodeBase64(image.bytes),
-                    imageMime: image.mime,
-                  }
-                : {}),
-            });
+            liveState.startingRun = false;
+            liveState.activeStage = "images";
+            liveState.images.started = true;
+            liveState.images.inFlight += 1;
+            liveState.images.total = Math.max(
+              liveState.images.total,
+              liveState.images.done + liveState.images.inFlight,
+            );
+            syncLive();
+            try {
+              return await cookbookDecide.mutateAsync({
+                kind: "triage_image",
+                runId,
+                path: req.path,
+                mime: req.mime,
+                alt: req.alt,
+                caption: req.caption,
+                item_title: req.item_title,
+                ...(image && image.bytes.byteLength > 0
+                  ? {
+                      imageBase64: encodeBase64(image.bytes),
+                      imageMime: image.mime,
+                    }
+                  : {}),
+              });
+            } finally {
+              liveState.images.inFlight = Math.max(
+                0,
+                liveState.images.inFlight - 1,
+              );
+              liveState.images.done += 1;
+              liveState.images.total = Math.max(
+                liveState.images.total,
+                liveState.images.done,
+              );
+              syncLive();
+            }
           }
           return cookbookDecide.mutateAsync({
             kind: "qa_chunk",
@@ -608,14 +736,54 @@ export function CookbookImport({
           });
         },
         onProgress: (progress: Progress) => {
-          setExtract(source, {
-            status: "extracting",
-            progress: {
-              ...progress,
-              eta: { ...progress.eta },
-              active_models: [...progress.active_models],
-            },
-          });
+          const cloned = cloneProgressSnapshot(progress);
+          liveState.startingRun = false;
+          liveState.progress = cloned;
+          const phase: string = cloned.phase;
+          if (phase === "triage") {
+            liveState.activeStage = "triage";
+            liveState.triage.started = true;
+            liveState.triage.done = Math.max(
+              liveState.triage.done,
+              cloned.done,
+            );
+            liveState.triage.total = Math.max(
+              liveState.triage.total,
+              cloned.total,
+            );
+          } else if (
+            phase === "extract" ||
+            phase === "crosscheck" ||
+            phase === "second_opinion" ||
+            phase === "escalation"
+          ) {
+            liveState.activeStage = "extract";
+            liveState.extractProgress = cloned;
+          } else if (
+            phase === "assemble" ||
+            phase === "images" ||
+            phase === "refs" ||
+            phase === "names" ||
+            phase === "parse" ||
+            phase === "done"
+          ) {
+            liveState.activeStage = "images";
+            if (
+              (phase === "assemble" || phase === "images") &&
+              cloned.total > 0
+            ) {
+              liveState.images.started = true;
+              liveState.images.done = Math.max(
+                liveState.images.done,
+                cloned.done,
+              );
+              liveState.images.total = Math.max(
+                liveState.images.total,
+                cloned.total,
+              );
+            }
+          }
+          syncLive();
         },
       };
 
@@ -642,15 +810,17 @@ export function CookbookImport({
             preparingPhotosRef.current.delete(key);
           }
         }
+        const finalLive = snapshotLive();
         updateBook(source, (b) => ({
           ...b,
+          runId,
           extraction: cookbook,
           report,
           selected: new Set(recipes.map((entry) => entry.recipe.id)),
           // Per-recipe import and photo state belongs to the tree it was produced
           // against; a re-extraction produces a different one.
           ...resetReextractedBook(!!b.cookbookId),
-          extract: { status: "ready" },
+          extract: { status: "ready", live: finalLive },
         }));
         if (recipes.length === 0) {
           toast.warning(`No recipes found in ${deriveBookName(source)}`);
@@ -665,11 +835,22 @@ export function CookbookImport({
           // returning the card to its estimate with an Extract button.
           const saved = sourceFilesRef.current.get(source);
           if (saved) await openBook(source, saved.file, saved.kind);
-          else setExtract(source, { status: "error", message: "Cancelled" });
+          else
+            setExtract(source, {
+              status: "error",
+              message: "Cancelled",
+              failedStage: liveState.activeStage,
+              live: snapshotLive(),
+            });
           toast.message(`Cancelled ${deriveBookName(source)}`);
           return;
         }
-        setExtract(source, { status: "error", message });
+        setExtract(source, {
+          status: "error",
+          message,
+          failedStage: liveState.activeStage,
+          live: snapshotLive(),
+        });
         return;
       } finally {
         try {

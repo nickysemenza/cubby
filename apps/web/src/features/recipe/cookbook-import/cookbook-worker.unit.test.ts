@@ -478,4 +478,54 @@ describe("CookbookExtractionWorker", () => {
     expect(fake2.isTerminated()).toBe(true);
     await expect(pending2).rejects.toThrow("worker OOM");
   });
+
+  it("strips explicit undefined keys from structured RPC replies before posting to WASM", async () => {
+    const fake = createFakeWorkerPort();
+    const client = new CookbookExtractionWorker(fake.port);
+
+    const extractPromise = client.extract(extractOptions("sample.epub"), {
+      callStructured: async () => ({
+        input: { items: [] },
+        usage: undefined,
+        truncated: undefined,
+        actual_model: "gpt-6-luna",
+      }),
+      decide: async () => ({ kind: "qa", verdict: "pass" }),
+      onProgress: () => undefined,
+    });
+
+    fake.emitMessage({
+      kind: "rpc_structured",
+      rpcId: 42,
+      request: {
+        model: "gpt-6-luna",
+        system: "s",
+        user: "u",
+        tool_name: "emit_items",
+        tool_schema: {},
+        max_tokens: 4000,
+        reasoning: "low",
+      },
+    });
+
+    await vi.waitFor(() => {
+      expect(fake.sent).toHaveLength(2);
+    });
+
+    const reply = fake.sent[1]?.message as {
+      kind: string;
+      rpcId: number;
+      response: Record<string, unknown>;
+    };
+    expect(reply.kind).toBe("rpc_structured_reply");
+    expect(reply.response).toEqual({
+      input: { items: [] },
+      actual_model: "gpt-6-luna",
+    });
+    expect(Object.hasOwn(reply.response, "usage")).toBe(false);
+    expect(Object.hasOwn(reply.response, "truncated")).toBe(false);
+
+    fake.emitMessage({ id: 1, ok: false, error: "cancelled" });
+    await expect(extractPromise).rejects.toThrow("cancelled");
+  });
 });

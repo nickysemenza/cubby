@@ -1,4 +1,5 @@
 import { amount as amountSchema, type Amount } from "@cubby/schemas/codec";
+import { isEqual } from "es-toolkit";
 
 import type { IngItem } from "./types";
 
@@ -35,6 +36,50 @@ export const normalizeAmounts = (amounts: DraftAmount[]): Amount[] =>
     return parsed.success ? [parsed.data] : [];
   });
 
+const readHtmlAttribute = (tag: string, attrName: string): string | null => {
+  const pattern = new RegExp(
+    `\\b${attrName}\\s*=\\s*(?:"([^"]*)"|'([^']*)'|([^\\s"'=<>\`]+))`,
+    "i",
+  );
+  const match = pattern.exec(tag);
+  const raw = match?.[1] ?? match?.[2] ?? match?.[3];
+  return raw ? raw.replace(/&amp;/gi, "&").trim() : null;
+};
+
+const parseHttpUrl = (candidate: string | null): string | null => {
+  if (!candidate || !URL.canParse(candidate)) return null;
+  const parsed = new URL(candidate);
+  return parsed.protocol === "http:" || parsed.protocol === "https:"
+    ? parsed.toString()
+    : null;
+};
+
+/**
+ * Extract a validated `http(s)://` canonical URL from pasted page HTML,
+ * checking `<link rel="canonical" href="...">` first and falling back to
+ * `<meta property="og:url" content="...">`.
+ */
+export const extractCanonicalUrlFromHtml = (html: string): string | null => {
+  for (const match of html.matchAll(/<link\b[^>]*>/gi)) {
+    const tag = match[0];
+    const rel = readHtmlAttribute(tag, "rel");
+    if (rel && /\bcanonical\b/i.test(rel)) {
+      const url = parseHttpUrl(readHtmlAttribute(tag, "href"));
+      if (url) return url;
+    }
+  }
+  for (const match of html.matchAll(/<meta\b[^>]*>/gi)) {
+    const tag = match[0];
+    const prop =
+      readHtmlAttribute(tag, "property") ?? readHtmlAttribute(tag, "name");
+    if (prop && prop.toLowerCase() === "og:url") {
+      const url = parseHttpUrl(readHtmlAttribute(tag, "content"));
+      if (url) return url;
+    }
+  }
+  return null;
+};
+
 /**
  * Normalize an ingredient for comparison by extracting the comparable properties.
  * Used to detect changes between original and updated recipe ingredients.
@@ -52,19 +97,32 @@ const normalizeIngredientForComparison = (ing: IngItem) => ({
   // drives the absorbed-oil estimate), so it must be compared or a modifier-only
   // edit is silently dropped. Coerce undefined/"" to null so the shapes match.
   modifier: ing.modifier?.trim() || null,
+  parserVersion: ing.parserVersion ?? null,
+  optional: ing.optional ?? false,
+  usage: ing.usage ?? null,
+  form: ing.form ?? null,
+  densityQualifier: ing.densityQualifier ?? null,
+  itemsRelation: ing.itemsRelation ?? null,
+  alternateIngredientIds:
+    ing.alternateIngredientIds && ing.alternateIngredientIds.length > 0
+      ? ing.alternateIngredientIds
+      : null,
+  quantity: ing.quantity ?? null,
+  parseQuality: ing.parseQuality ?? null,
 });
 
 /**
  * Compare two arrays of ingredients to detect if they have changed.
- * Uses JSON.stringify for deep comparison after normalization.
+ * Uses structural deep equality so JSONB key ordering differences inside
+ * `quantity`/`parseQuality` never trigger spurious diffs.
  */
 export const haveIngredientsChanged = (
   original: IngItem[],
   updated: IngItem[],
 ): boolean => {
-  return (
-    JSON.stringify(original.map(normalizeIngredientForComparison)) !==
-    JSON.stringify(updated.map(normalizeIngredientForComparison))
+  return !isEqual(
+    original.map(normalizeIngredientForComparison),
+    updated.map(normalizeIngredientForComparison),
   );
 };
 

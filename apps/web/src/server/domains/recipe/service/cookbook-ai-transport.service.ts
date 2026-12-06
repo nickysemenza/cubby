@@ -20,6 +20,7 @@ import {
   type SupportedDecisionModel,
   VISION_DECISION_MODEL,
 } from "@cubby/shared/ai/models";
+import type { AiAvoidedUsage } from "@cubby/shared/ai/pricing";
 import { createLogger } from "@cubby/worker-tracing";
 import type { z } from "zod";
 
@@ -344,6 +345,7 @@ export async function runCookbookStructuredExtraction(
     effort: mapCookbookReasoning(input.reasoning, baseFeature.effort),
   };
   let actualModel: SupportedChatModel | undefined;
+  let capturedUsage: AiAvoidedUsage | undefined;
   const payload = await ports.runStructuredFeature(
     spec,
     cookbookSpansExtractRequest({ system: input.system, user: input.user }),
@@ -351,16 +353,32 @@ export async function runCookbookStructuredExtraction(
       db: ctx.db,
       runId,
       interactive: false,
+      ...(isEscalation ? { minTier: "standard" as const } : {}),
       operation: isEscalation
         ? "cookbook.extract_spans.escalate"
         : "cookbook.extract_spans",
       onAnswered: (model) => {
         actualModel = model;
       },
+      onUsage: (usage) => {
+        capturedUsage = usage;
+      },
     },
   );
+  const usage =
+    capturedUsage &&
+    (capturedUsage.inputTokens != null || capturedUsage.outputTokens != null)
+      ? {
+          input_tokens: capturedUsage.inputTokens ?? 0,
+          output_tokens: capturedUsage.outputTokens ?? 0,
+          cache_read_tokens: capturedUsage.cacheReadTokens ?? 0,
+          cache_write_tokens: capturedUsage.cacheWriteTokens ?? 0,
+        }
+      : undefined;
   return {
     input: payload,
+    ...(usage ? { usage } : {}),
+    truncated: false,
     actual_model: actualModel ?? spec.model,
   };
 }

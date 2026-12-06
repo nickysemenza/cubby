@@ -3,6 +3,7 @@ import type {
   CookbookExtraction,
   CookbookRunReport,
 } from "@cubby/schemas/cookbook";
+import type { RunShortcode } from "@cubby/schemas/identifiers";
 import type { CookbookBundleManifest } from "@cubby/schemas/import-recipe";
 
 /** Result of importing a single recipe into the DB. */
@@ -40,6 +41,38 @@ export type BookEstimate = {
   assumptions: string[];
 };
 
+/** Ordered stages shown on the book extraction card's progress strip. */
+export type ExtractStageKey =
+  | "open"
+  | "triage"
+  | "extract"
+  | "images"
+  | "ready";
+
+/** Live counters tracked across section triage, chunk extraction, and image triage. */
+export type ExtractLiveState = {
+  /** True while waiting on `startCookbookExtractionRun` before WASM runs. */
+  startingRun: boolean;
+  /** Currently active mid-pipeline stage driven by RPC callbacks and WASM progress. */
+  activeStage: "triage" | "extract" | "images";
+  triage: {
+    done: number;
+    total: number;
+    inFlight: number;
+    started: boolean;
+  };
+  images: {
+    done: number;
+    total: number;
+    inFlight: number;
+    started: boolean;
+  };
+  /** Latest extract-phase WASM `Progress` snapshot, preserved after entering image triage. */
+  extractProgress: Progress | null;
+  /** Latest WASM `Progress` snapshot from any phase. */
+  progress: Progress | null;
+};
+
 /**
  * Where a book is in the in-browser extraction pipeline.
  *
@@ -52,9 +85,18 @@ export type BookEstimate = {
 export type ExtractPhase =
   | { status: "opening" }
   | { status: "opened" }
-  | { status: "extracting"; progress: Progress | null }
-  | { status: "ready" }
-  | { status: "error"; message: string };
+  | {
+      status: "extracting";
+      progress: Progress | null;
+      live: ExtractLiveState;
+    }
+  | { status: "ready"; live?: ExtractLiveState }
+  | {
+      status: "error";
+      message: string;
+      failedStage?: ExtractStageKey;
+      live?: ExtractLiveState;
+    };
 
 /** Book-level metadata read from the EPUB's OPF (absent on the JSON path). */
 type BookMeta = {
@@ -71,6 +113,8 @@ type BookOutlineView = {
   chapters: number;
   navRecipeTitles: number;
   lines: number;
+  /** Number of spine documents / sections in the opened archive. */
+  spineDocs: number;
 };
 
 /** One cookbook being reviewed/imported (one dropped .epub/.pdf, one JSON file, or one stored source). */
@@ -83,6 +127,8 @@ export type Book = {
   sourceSha256?: string;
   /** File kind for an opened browser cookbook archive. */
   sourceKind?: "epub" | "pdf";
+  /** Run shortcode opened for the latest in-browser extraction (kept through ready/error). */
+  runId?: RunShortcode;
   outline?: BookOutlineView;
   estimate?: BookEstimate;
   /** The extracted book tree; absent until extraction (or a load) produces one. */

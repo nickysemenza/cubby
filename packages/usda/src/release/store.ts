@@ -14,6 +14,7 @@ import type { FoodSearchArgs } from "./search-args";
 import {
   dataTypePredicate,
   dataTypePriorityCase,
+  foodSourceTierCase,
   matchQualityBindings,
   matchQualityCase,
   sqlDirection,
@@ -467,9 +468,10 @@ export class UsdaReleaseStore {
     let order: string;
     if (args.orderBy === "relevance") {
       orderValues.push(...matchQualityBindings(args.nameFilter?.trim() ?? ""));
-      // Textual fit leads; data type is a late tie-break; fdc_id is only the
-      // unique terminal key that keeps LIMIT/OFFSET paging deterministic.
-      order = `${matchQualityCase("f.description")}, food_search.rank, LENGTH(f.description), ${dataTypePriorityCase("f.data_type")}, f.fdc_id`;
+      // Textual fit leads, then whole/reference foods ahead of branded rows,
+      // then FTS5 BM25 + description brevity + fine data-type priority; fdc_id
+      // is the deterministic paging tie-break.
+      order = `${matchQualityCase("f.description")}, ${foodSourceTierCase("f.data_type")}, food_search.rank, LENGTH(f.description), ${dataTypePriorityCase("f.data_type")}, f.fdc_id`;
     } else {
       order = `f.${sqlOrderBy(args.orderBy)} ${sqlDirection(args.direction)}, f.fdc_id`;
     }

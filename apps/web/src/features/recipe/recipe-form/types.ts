@@ -3,10 +3,15 @@ import {
   type RecipeUpdateInput,
 } from "@cubby/schemas/entities/recipe";
 import {
+  densityQualifier,
+  ingredientUsage,
+  itemsRelation,
+  parseConfidenceSchema,
   recipeNotes,
   recipeServings,
   recipeTags,
   recipeTimes,
+  storedIngredientQuantitySchema,
 } from "@cubby/schemas/recipe-shared";
 import { z } from "zod";
 
@@ -42,15 +47,36 @@ const draftAmount = z
     },
   );
 
+// Mirrors `storedParseQualitySchema` without `.default()` so `formSchema` stays
+// transform-free (`z.input === z.output`) for `zodResolver(formSchema)`.
+const parseQualityDraft = z.object({
+  confidence: parseConfidenceSchema,
+  fell_back: z.boolean(),
+  unparsed_digit: z.boolean(),
+  ambiguous_unit: z.boolean(),
+  compound_sum: z.boolean(),
+  container_size: z.boolean(),
+  alternate_items: z.boolean(),
+});
+
 // Fields shared by both ingredient-union variants.
 const ingItemFields = {
   id: z.string().uuid().optional(),
   amounts: z.array(draftAmount),
-  // Import provenance: the original unparsed line and the parser-derived modifier.
-  // Carried read-only through the form so editing a recipe doesn't drop them, and
-  // so a row can offer "re-parse this line".
+  // Import provenance and v2 parser metadata. Carried through the form so
+  // imports persist every v2 column and editing an existing recipe preserves
+  // them instead of wiping them to null.
   rawLine: z.string().nullish(),
   modifier: z.string().nullish(),
+  parserVersion: z.string().nullish(),
+  optional: z.boolean().optional(),
+  usage: ingredientUsage.nullish(),
+  form: z.string().nullish(),
+  densityQualifier: densityQualifier.nullish(),
+  itemsRelation: itemsRelation.nullish(),
+  alternateIngredientIds: z.array(z.string()).nullish(),
+  quantity: storedIngredientQuantitySchema.nullish(),
+  parseQuality: parseQualityDraft.nullish(),
   // The current ingredient's aliases, so the "re-parse" check can tell real drift
   // from a parse that just matches one of its aliases. Display-only, not submitted.
   aliases: z.array(z.string()).optional(),

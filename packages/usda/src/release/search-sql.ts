@@ -38,6 +38,22 @@ export function dataTypePriorityCase(column: string): string {
   return `CASE ${column} ${whens} ELSE 99 END`;
 }
 
+// Coarse food-source tier for relevance search: reference whole foods
+// (SR Legacy, Foundation, Survey/FNDDS) before branded label rows, and
+// sampling/research provenance records last. Keeps reference datasets competing
+// fairly by FTS5 BM25 rank + description specificity while preventing noisy
+// branded rows from outranking generic reference foods at the same match tier.
+export function foodSourceTierCase(column: string): string {
+  return (
+    `CASE ${column}` +
+    ` WHEN 'sr_legacy_food' THEN 0` +
+    ` WHEN 'foundation_food' THEN 0` +
+    ` WHEN 'survey_fndds_food' THEN 0` +
+    ` WHEN 'branded_food' THEN 1` +
+    ` ELSE 2 END`
+  );
+}
+
 // SQL CASE that scores how closely a row's description matches the raw search
 // term (lower = surfaced first). This is the "smart" tier that mimics USDA FDC's
 // own search — it floats a literal "VANILLA BEAN" above noisy long descriptions
@@ -53,22 +69,33 @@ export function dataTypePriorityCase(column: string): string {
 // "Butter oil, anhydrous") — so real butters sort above butterbur while the
 // plain-prefix tier still catches everything else.
 //
+// Both the column and bound term normalize comma separators (", " or "," -> " ")
+// so space-separated queries like "garlic raw" match USDA's "Garlic, raw" at
+// tier 0 exact instead of losing to branded descriptions like
+// "GARLIC RAW SAUERKRAUT, GARLIC" at tier 1.
+//
 // `substr` comparisons, not `LIKE`: D1 and Durable Object SQLite reject a LIKE
 // pattern over 50 bytes, so a long typed query 500'd the whole search.
 // `column` is a fixed column name (not a bind surface); bind
 // `matchQualityBindings` in SQL appearance order.
 export function matchQualityCase(column: string): string {
+  const normalized = `replace(replace(${column}, ', ', ' '), ',', ' ')`;
   return (
-    `CASE WHEN ${column} = ? COLLATE NOCASE THEN 0` +
-    ` WHEN substr(${column}, 1, ?) = ? COLLATE NOCASE AND substr(${column}, ?, 1) IN (' ', ',') THEN 1` +
-    ` WHEN substr(${column}, 1, ?) = ? COLLATE NOCASE THEN 2 ELSE 3 END`
+    `CASE WHEN ${normalized} = ? COLLATE NOCASE THEN 0` +
+    ` WHEN substr(${normalized}, 1, ?) = ? COLLATE NOCASE AND substr(${normalized}, ?, 1) = ' ' THEN 1` +
+    ` WHEN substr(${normalized}, 1, ?) = ? COLLATE NOCASE THEN 2 ELSE 3 END`
   );
+}
+
+function normalizeMatchTerm(term: string): string {
+  return term.replace(/,\s*/g, " ").replace(/\s+/g, " ").trim();
 }
 
 /** The bind values `matchQualityCase` expects, in SQL appearance order. */
 export function matchQualityBindings(term: string): Array<string | number> {
-  const length = [...term].length;
-  return [term, length, term, length + 1, length, term];
+  const normalized = normalizeMatchTerm(term);
+  const length = [...normalized].length;
+  return [normalized, length, normalized, length + 1, length, normalized];
 }
 
 // The four user-facing food types. The other five (agricultural_acquisition,

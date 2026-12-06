@@ -10,7 +10,6 @@ import {
   nutrientSummary,
   nutrientsPer100,
 } from "@cubby/usda";
-import { upc } from "@cubby/shared/upc";
 import { recipeAvailabilityListOut } from "./availability";
 import { createPaginatedResponseSchema } from "./pagination";
 
@@ -37,7 +36,10 @@ const usdaFoodSharedFields = {
   data_type: dataTypeEnum.nullable(),
   brand_owner: z.string().nullable(),
   brand_name: z.string().nullable(),
-  gtin_upc: upc.nullable(),
+  // Upstream USDA FoodData Central branded food rows sometimes contain invalid
+  // GS1 check digits; accept any stored barcode string on read output while
+  // keeping strict `upc` validation on user input schemas.
+  gtin_upc: z.string().nullable(),
   ndb_number: ndb.nullable(),
   ingredients: z.string().nullable(),
   serving: mcpBrandedServingOut.nullable(),

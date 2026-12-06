@@ -37,7 +37,12 @@ import {
   type IngredientMatchMap,
 } from "../use-ingredient-matches";
 import { EstimatePanel } from "./estimate-panel";
-import { ExtractProgressPanel, ExtractStatusLine } from "./extract-status";
+import {
+  CookbookRunPill,
+  ExtractProgressPanel,
+  ExtractStageStrip,
+  ExtractStatusLine,
+} from "./extract-status";
 import { normalize } from "./import-helpers";
 import { parsedLinesFor, toRecipeCardView } from "./recipe-card-view";
 import { FailuresPanel, RunReportPanel } from "./run-report-panel";
@@ -206,6 +211,9 @@ export function BookGroupCard({
           </Button>
         )}
         <Row align="center" justify="end" gap="sm" className="flex-1 text-sm">
+          {!book.expanded && book.runId ? (
+            <CookbookRunPill runId={book.runId} />
+          ) : null}
           <ExtractStatusLine book={book} recipeCount={flat.length} />
           {ready && flat.length > 0 && (
             <Button
@@ -268,6 +276,7 @@ function BookDetails({
   return (
     <div className="mt-2 space-y-2">
       <BookIdentity book={book} />
+      <ExtractStageStrip book={book} />
       {book.bundleManifest && (
         <Stack gap="xs">
           {book.bundleManifest.incomplete && (
@@ -307,7 +316,8 @@ function BookDetails({
 
       {book.extract.status === "extracting" && (
         <ExtractProgressPanel
-          progress={book.extract.progress}
+          live={book.extract.live}
+          estimateChunks={book.estimate?.chunks}
           onCancel={() => handlers.cancel(book.source)}
         />
       )}

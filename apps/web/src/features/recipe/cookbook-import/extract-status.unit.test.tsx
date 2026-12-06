@@ -1,0 +1,250 @@
+import type { Progress } from "@cubby/recipebridge/cookbook";
+import { parseShortcodeFor } from "@cubby/schemas/identifiers";
+import { cleanup, render, screen } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import { createBrowserTestHarness } from "~/lib/test/browser-harness";
+
+import {
+  deriveExtractStages,
+  ExtractProgressPanel,
+  ExtractStageStrip,
+} from "./extract-status";
+import type { Book, ExtractLiveState } from "./types";
+
+const SYNTHETIC_RUN_ID = parseShortcodeFor("run", "RUN-CBK2");
+
+function makeBook(overrides: Partial<Book> = {}): Book {
+  return {
+    source: "synthetic.epub",
+    name: "Synthetic Cookbook",
+    sourceKind: "epub",
+    selected: new Set(),
+    results: new Map(),
+    photos: new Map(),
+    photoPreviewUrls: new Map(),
+    extract: { status: "opened" },
+    expanded: true,
+    ...overrides,
+  };
+}
+
+function makeLive(overrides: Partial<ExtractLiveState> = {}): ExtractLiveState {
+  return {
+    startingRun: false,
+    activeStage: "triage",
+    triage: { done: 0, total: 12, inFlight: 0, started: false },
+    images: { done: 0, total: 0, inFlight: 0, started: false },
+    extractProgress: null,
+    progress: null,
+    ...overrides,
+  };
+}
+
+const sampleExtractProgress: Progress = {
+  phase: "extract",
+  done: 5,
+  total: 19,
+  in_flight: 4,
+  failed: 0,
+  cached: 1,
+  recipes_so_far: 18,
+  cost_so_far_usd: 0.042,
+  elapsed_ms: 14_000,
+  eta: {
+    remaining_low_ms: 30_000,
+    remaining_high_ms: 60_000,
+    projected_cost_usd: 0.12,
+  },
+  active_models: ["gpt-6-luna"],
+};
+
+let harness: ReturnType<typeof createBrowserTestHarness>;
+beforeEach(() => {
+  harness = createBrowserTestHarness();
+});
+afterEach(() => {
+  cleanup();
+  harness.dispose();
+});
+
+describe("cookbook extract stage strip and live progress", () => {
+  it("transitions stages cleanly from opening -> opened -> triage -> extract -> images -> ready", () => {
+    const opening = deriveExtractStages(
+      makeBook({ extract: { status: "opening" } }),
+    );
+    expect(opening.map((s) => `${s.key}:${s.state}`)).toEqual([
+      "open:active",
+      "triage:pending",
+      "extract:pending",
+      "images:pending",
+      "ready:pending",
+    ]);
+
+    const opened = deriveExtractStages(
+      makeBook({ extract: { status: "opened" } }),
+    );
+    expect(opened.map((s) => `${s.key}:${s.state}`)).toEqual([
+      "open:completed",
+      "triage:pending",
+      "extract:pending",
+      "images:pending",
+      "ready:pending",
+    ]);
+
+    const triaging = deriveExtractStages(
+      makeBook({
+        runId: SYNTHETIC_RUN_ID,
+        extract: {
+          status: "extracting",
+          progress: null,
+          live: makeLive({
+            activeStage: "triage",
+            triage: { done: 4, total: 12, inFlight: 2, started: true },
+          }),
+        },
+      }),
+    );
+    expect(triaging.map((s) => `${s.key}:${s.state}`)).toEqual([
+      "open:completed",
+      "triage:active",
+      "extract:pending",
+      "images:pending",
+      "ready:pending",
+    ]);
+    expect(triaging[1]?.detail).toBe("4/12");
+
+    const extracting = deriveExtractStages(
+      makeBook({
+        runId: SYNTHETIC_RUN_ID,
+        extract: {
+          status: "extracting",
+          progress: sampleExtractProgress,
+          live: makeLive({
+            activeStage: "extract",
+            triage: { done: 12, total: 12, inFlight: 0, started: true },
+            extractProgress: sampleExtractProgress,
+            progress: sampleExtractProgress,
+          }),
+        },
+      }),
+    );
+    expect(extracting.map((s) => `${s.key}:${s.state}`)).toEqual([
+      "open:completed",
+      "triage:completed",
+      "extract:active",
+      "images:pending",
+      "ready:pending",
+    ]);
+    expect(extracting[2]?.detail).toBe("5/19");
+
+    const images = deriveExtractStages(
+      makeBook({
+        runId: SYNTHETIC_RUN_ID,
+        extract: {
+          status: "extracting",
+          progress: sampleExtractProgress,
+          live: makeLive({
+            activeStage: "images",
+            triage: { done: 12, total: 12, inFlight: 0, started: true },
+            images: { done: 3, total: 7, inFlight: 2, started: true },
+            extractProgress: { ...sampleExtractProgress, done: 19 },
+            progress: sampleExtractProgress,
+          }),
+        },
+      }),
+    );
+    expect(images.map((s) => `${s.key}:${s.state}`)).toEqual([
+      "open:completed",
+      "triage:completed",
+      "extract:completed",
+      "images:active",
+      "ready:pending",
+    ]);
+    expect(images[3]?.detail).toBe("3/7");
+
+    const ready = deriveExtractStages(
+      makeBook({
+        runId: SYNTHETIC_RUN_ID,
+        extract: { status: "ready" },
+      }),
+    );
+    expect(ready.map((s) => `${s.key}:${s.state}`)).toEqual([
+      "open:completed",
+      "triage:completed",
+      "extract:completed",
+      "images:completed",
+      "ready:completed",
+    ]);
+  });
+
+  it("marks extract and ready as error when report has failed chunks or extraction throws", () => {
+    const errored = deriveExtractStages(
+      makeBook({
+        runId: SYNTHETIC_RUN_ID,
+        extract: {
+          status: "error",
+          message: "Gateway unavailable",
+          failedStage: "extract",
+        },
+      }),
+    );
+    expect(errored.map((s) => `${s.key}:${s.state}`)).toEqual([
+      "open:completed",
+      "triage:completed",
+      "extract:error",
+      "images:pending",
+      "ready:error",
+    ]);
+  });
+
+  it("renders the clickable RUN-… pill alongside the horizontal stage strip", () => {
+    render(
+      <ExtractStageStrip
+        book={makeBook({
+          runId: SYNTHETIC_RUN_ID,
+          extract: {
+            status: "extracting",
+            progress: null,
+            live: makeLive({
+              activeStage: "triage",
+              triage: { done: 3, total: 12, inFlight: 1, started: true },
+            }),
+          },
+        })}
+      />,
+      { wrapper: harness.wrapper },
+    );
+
+    const runLink = screen.getByRole("link", { name: "Extraction run" });
+    expect(runLink.getAttribute("href")).toBe(`/runs/${SYNTHETIC_RUN_ID}`);
+    expect(runLink.textContent).toContain(SYNTHETIC_RUN_ID);
+    expect(screen.getByText("Triage")).toBeTruthy();
+    expect(screen.getByText("3/12")).toBeTruthy();
+  });
+
+  it("never renders the dead 'Starting…' state during run startup or triage", () => {
+    const { rerender } = render(
+      <ExtractProgressPanel
+        live={makeLive({ startingRun: true })}
+        onCancel={vi.fn()}
+      />,
+      { wrapper: harness.wrapper },
+    );
+    expect(screen.getByText("Starting run…")).toBeTruthy();
+    expect(screen.queryByText("Starting…")).toBeNull();
+
+    rerender(
+      <ExtractProgressPanel
+        live={makeLive({
+          startingRun: false,
+          activeStage: "triage",
+          triage: { done: 2, total: 10, inFlight: 2, started: true },
+        })}
+        onCancel={vi.fn()}
+      />,
+    );
+    expect(screen.getByText("2 / 10")).toBeTruthy();
+    expect(screen.getByText("triage · 2 in flight")).toBeTruthy();
+  });
+});

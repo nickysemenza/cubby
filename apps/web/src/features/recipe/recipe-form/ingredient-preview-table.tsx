@@ -40,6 +40,7 @@ import {
   useResolveIngredientNames,
 } from "../use-resolve-ingredient-names";
 import {
+  alternateIngredientNames,
   type ParsedIngredientLine,
   parsedIngredientLinesFromSection,
   parsedIngredientNames,
@@ -389,7 +390,10 @@ export function useIngredientImport(ingredientLines: string[]) {
       if (!match) {
         throw new Error(`No match found for ingredient: ${name}`);
       }
-      return parsedIngredientToFormItem(p, match);
+      const alternateIds = alternateIngredientNames(p.parsed)
+        .map((altName) => matches.get(ingredientNameKey(altName))?.id)
+        .filter((id): id is string => Boolean(id));
+      return parsedIngredientToFormItem(p, match, alternateIds);
     });
   };
 
