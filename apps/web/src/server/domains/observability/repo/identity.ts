@@ -20,12 +20,10 @@ const claims = sql`SELECT c.*,e.shortcode,e."deletedAt" IS NOT NULL AS tombstone
  FROM "EntityExternalId" c JOIN "Entity" e ON e.id=c."entityId" AND e.kind=c."entityKind"
  JOIN "ExternalSource" s ON s.slug=c.source LEFT JOIN "Vendor" v ON v.id=s."vendorId" AND ${notDeleted("v")}`;
 export async function readIdentity(db: Database) {
-  const [externalIdMatrix, identityDisagreements, typedEvidence] =
-    await Promise.all([
-      reportRows(
-        db,
-        shape.externalIdMatrix.element,
-        sql`WITH c AS (${claims}), eligible AS (
+  const externalIdMatrix = await reportRows(
+    db,
+    shape.externalIdMatrix.element,
+    sql`WITH c AS (${claims}), eligible AS (
  SELECT kind,count(*)::int AS n FROM "Entity" WHERE ${notDeleted("Entity")} GROUP BY kind)
  SELECT "entityKind" AS "entityType",c.kind,source,issuer AS "issuerVendorName",count(DISTINCT "entityId") FILTER(WHERE NOT tombstone AND ${notDeleted("c")})::int AS "coveredEntities",
  coalesce(n,0) AS "eligibleEntities",round(100.0*count(DISTINCT "entityId") FILTER(WHERE NOT tombstone AND ${notDeleted("c")})/nullif(n,0),1)::float8 AS "coveragePct",
@@ -33,11 +31,11 @@ export async function readIdentity(db: Database) {
  count(DISTINCT "entityId") FILTER(WHERE NOT tombstone AND ${notDeleted("c")} AND NOT coalesce(has_primary,false) AND c.kind=ANY(${textArrayParam(primaryKinds)}))::int AS "missingPrimaryCount",
  count(*) FILTER(WHERE tombstone AND ${notDeleted("c")})::int AS "softDeletedParentClaims" FROM c LEFT JOIN eligible ON eligible.kind=c."entityKind"
  GROUP BY c."entityKind",c.kind,source,issuer,n ORDER BY 1,2,3`,
-      ),
-      reportRows(
-        db,
-        shape.identityDisagreements.element,
-        sql`WITH c AS MATERIALIZED (${claims}), aliases AS (
+  );
+  const identityDisagreements = await reportRows(
+    db,
+    shape.identityDisagreements.element,
+    sql`WITH c AS MATERIALIZED (${claims}), aliases AS (
  SELECT "vendorId",kind,"externalId" FROM c WHERE ${notDeleted("c")} AND NOT tombstone AND "vendorId" IS NOT NULL GROUP BY 1,2,3 HAVING count(DISTINCT "entityId")>1
  ), disagreed AS (
  SELECT ${disagreement.missing_primary}::text AS kind,c."entityKind",shortcode,${"Live identifier slot has no primary claim"}::text AS summary FROM c WHERE NOT tombstone AND ${notDeleted("c")} AND NOT coalesce(has_primary,false) AND c.kind=ANY(${textArrayParam(primaryKinds)})
@@ -45,16 +43,15 @@ export async function readIdentity(db: Database) {
  UNION SELECT ${disagreement.issuer_drift},c."entityKind",shortcode,${"Product identifier uses a vendor source without the issuer flag"} FROM c WHERE "entityKind"=${entitySchema.enum.product} AND "vendorId" IS NOT NULL AND NOT canonical AND NOT tombstone AND ${notDeleted("c")}
  UNION SELECT ${disagreement.competing_alias},c."entityKind",shortcode,${"Multiple records claim the same vendor identifier through different sources"} FROM c JOIN aliases USING("vendorId",kind,"externalId") WHERE NOT tombstone AND ${notDeleted("c")})
  SELECT kind,"entityKind" AS "entityType",summary,count(*)::int AS count,min(shortcode) AS "sampleShortcode" FROM disagreed GROUP BY 1,2,3 ORDER BY 4 DESC,1,2`,
-      ),
-      reportRows(
-        db,
-        shape.typedEvidence.element,
-        sql`SELECT ${evidence.gmail}::text AS kind,${entitySchema.enum.email}::text AS "entityType",count(*) FILTER(WHERE provider=${emailProvider.enum.gmail} AND "messageId" IS NOT NULL)::int AS "coveredEntities",count(*)::int AS "eligibleEntities" FROM "Email" WHERE ${notDeleted("Email")}
+  );
+  const typedEvidence = await reportRows(
+    db,
+    shape.typedEvidence.element,
+    sql`SELECT ${evidence.gmail}::text AS kind,${entitySchema.enum.email}::text AS "entityType",count(*) FILTER(WHERE provider=${emailProvider.enum.gmail} AND "messageId" IS NOT NULL)::int AS "coveredEntities",count(*)::int AS "eligibleEntities" FROM "Email" WHERE ${notDeleted("Email")}
  UNION ALL SELECT ${evidence.shop_order},${entitySchema.enum.purchase},count(*) FILTER(WHERE EXISTS(SELECT FROM "ShopOrder" s WHERE s."linkedPurchaseId"=p.id AND ${notDeleted("s")}))::int,count(*)::int FROM "Purchase" p WHERE ${notDeleted("p")}
  UNION ALL SELECT ${evidence.usda_fdc},${entitySchema.enum.product},count(fdc_id)::int,count(*)::int FROM "Product" WHERE ${notDeleted("Product")}
  UNION ALL SELECT ${evidence.bank_statement},${entitySchema.enum.financialTransaction},count(*) FILTER(WHERE EXISTS(SELECT FROM "SourceOccurrence" o WHERE o."acceptedTransactionId"=t.id AND ${notDeleted("o")}))::int,count(*)::int FROM "FinancialTransaction" t WHERE ${notDeleted("t")}
  UNION ALL SELECT ${evidence.shipment_tracking},${entitySchema.enum.shipment},count(*) FILTER(WHERE nullif("trackingNumber",'') IS NOT NULL OR jsonb_array_length(coalesce("extraTrackingNumbers",'[]'))>0)::int,count(*)::int FROM "Shipment" WHERE ${notDeleted("Shipment")}`,
-      ),
-    ]);
+  );
   return { externalIdMatrix, identityDisagreements, typedEvidence };
 }

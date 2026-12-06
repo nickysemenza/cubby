@@ -41,11 +41,10 @@ export async function readCohorts(db: Database) {
  ON CONFLICT ("cohortDate","entityType","checkKey") DO UPDATE SET
  "ruleVersion"=excluded."ruleVersion","satisfiedCount"=excluded."satisfiedCount","openCount"=excluded."openCount",
  "exceptedCount"=excluded."exceptedCount","unassessedCount"=excluded."unassessedCount","updatedAt"=now()`);
-  const [entityScorecard, cohortTrend] = await Promise.all([
-    reportRows(
-      db,
-      shape.entityScorecard.element,
-      sql`WITH daily AS (
+  const entityScorecard = await reportRows(
+    db,
+    shape.entityScorecard.element,
+    sql`WITH daily AS (
  SELECT "entityType",sum("openCount")::int AS open,sum("satisfiedCount")::int AS satisfied,sum("exceptedCount")::int AS excepted,
  sum("unassessedCount")::int AS unassessed
  FROM "QualitySnapshotCohort" WHERE "cohortDate"=${day} GROUP BY 1),
@@ -57,13 +56,12 @@ export async function readCohorts(db: Database) {
  round(100.0*satisfied/nullif(open+satisfied,0),1)::float8 AS "completenessPct",
  jsonb_build_object('autoEnrichable',coalesce(automated,0),'needsYou',coalesce(member,0),'waitingEvidence',coalesce(waiting,0),'terminalExempt',excepted) AS blockers
  FROM daily LEFT JOIN records ON records.kind=daily."entityType" LEFT JOIN work ON work.entity=daily."entityType" ORDER BY "entityType"`,
-    ),
-    reportRows(
-      db,
-      shape.cohortTrend.element,
-      sql`SELECT "cohortDate",sum("openCount")::int AS "totalOpen",sum("satisfiedCount")::int AS "totalSatisfied",
+  );
+  const cohortTrend = await reportRows(
+    db,
+    shape.cohortTrend.element,
+    sql`SELECT "cohortDate",sum("openCount")::int AS "totalOpen",sum("satisfiedCount")::int AS "totalSatisfied",
  sum("exceptedCount")::int AS "totalExcepted" FROM "QualitySnapshotCohort" WHERE "cohortDate" BETWEEN (${day}::date-29)::text AND ${day} GROUP BY 1 ORDER BY 1`,
-    ),
-  ]);
+  );
   return { entityScorecard, cohortTrend };
 }
