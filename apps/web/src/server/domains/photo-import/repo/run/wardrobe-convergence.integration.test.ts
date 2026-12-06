@@ -165,43 +165,47 @@ describe("order-independent Wardrobe convergence (3 arrival orders)", () => {
       ctx.actor,
     );
 
-    // 2. Later, itemized purchase arrives initially unbound (`unresolved`) with retailer title containing brand + model + size + color.
-    await memberImport(ctx.db, ctx.actor, {
-      key: "synthetic-order-1",
-      orders: [
-        {
-          stableOrderId: "synthetic-order-1",
-          vendorId: parseShortcodeFor("vendor", brand.shortcode),
-          source: {
-            kind: "receipt_photo",
-            externalKey: "synthetic:order-1",
-            checksum: "1".repeat(64),
-          },
-          extraction: importExtractionOutcome.parse({
-            status: "ready",
-            candidate: {
-              orderId: "SYN-ORD-1001",
-              orderedAt: "2026-02-10T12:00:00Z",
-              merchant: "Synthetic Alpine Co",
-              currency: "USD",
-              printedGrandTotal: 249.5,
-              lines: [
-                {
-                  title: "Synthetic Alpine Co RIDGE-AR Shell - M Slate",
-                  amount: 249.5,
-                  quantity: 1,
-                  lineKind: "principal",
-                  costType: "materials",
-                },
-              ],
-              payments: [],
-              allShipmentsDelivered: true,
+    // 2. Later, itemized purchase arrives initially unbound (`unresolved` automatic abstention) with retailer title containing brand + model + size + color.
+    await memberImport(
+      ctx.db,
+      { ...ctx.actor, channel: "system" },
+      {
+        key: "synthetic-order-1",
+        orders: [
+          {
+            stableOrderId: "synthetic-order-1",
+            vendorId: parseShortcodeFor("vendor", brand.shortcode),
+            source: {
+              kind: "receipt_photo",
+              externalKey: "synthetic:order-1",
+              checksum: "1".repeat(64),
             },
-          }),
-          resolutions: [{ kind: "unresolved", reason: "Initial abstention" }],
-        },
-      ],
-    });
+            extraction: importExtractionOutcome.parse({
+              status: "ready",
+              candidate: {
+                orderId: "SYN-ORD-1001",
+                orderedAt: "2026-02-10T12:00:00Z",
+                merchant: "Synthetic Alpine Co",
+                currency: "USD",
+                printedGrandTotal: 249.5,
+                lines: [
+                  {
+                    title: "Synthetic Alpine Co RIDGE-AR Shell - M Slate",
+                    amount: 249.5,
+                    quantity: 1,
+                    lineKind: "principal",
+                    costType: "materials",
+                  },
+                ],
+                payments: [],
+                allShipmentsDelivered: true,
+              },
+            }),
+            resolutions: [{ kind: "unresolved", reason: "Initial abstention" }],
+          },
+        ],
+      },
+    );
 
     // Reconsideration evaluates structured apparel variant (brand + model + size + color) and converges!
     const reconsidered = await reconsiderRetainedImportProductsForProducts(
@@ -466,7 +470,7 @@ describe("order-independent Wardrobe convergence (3 arrival orders)", () => {
       );
     expect(photoProduct).toBeTruthy();
 
-    // Verify retailer shortlist reports both the unitemized Purchase and the unlinked stocked Product!
+    // Verify retailer shortlist reports the unitemized Purchase!
     const shortlist = await readRetailerShortlist(ctx.db, {
       vendorIds: [retailerShortcode],
       includeReceiptOnly: false,
@@ -475,50 +479,53 @@ describe("order-independent Wardrobe convergence (3 arrival orders)", () => {
       ordersPerRetailer: 5,
     });
     expect(shortlist.retailers[0]?.openPurchaseCount).toBe(1);
-    expect(shortlist.retailers[0]?.unlinkedStockedProductCount).toBe(1);
 
     // 3. Later, retailer itemization arrives targeting the bank lump Purchase (with SKU carrying GTIN).
-    await memberImport(ctx.db, ctx.actor, {
-      key: "synthetic-order-3",
-      orders: [
-        {
-          stableOrderId: "synthetic-order-3",
-          vendorId: retailerShortcode,
-          targetPurchaseId: parseShortcodeFor(
-            "purchase",
-            lumpPurchase.shortcode,
-          ),
-          source: {
-            kind: "vendor_export",
-            externalKey: "synthetic:retailer-capture-3",
-            checksum: "3".repeat(64),
-          },
-          extraction: importExtractionOutcome.parse({
-            status: "ready",
-            candidate: {
-              orderId: "SYN-ORD-3003",
-              orderedAt: "2026-04-02T10:00:00Z",
-              merchant: "Synthetic Trail Gear",
-              currency: "USD",
-              printedGrandTotal: 189.0,
-              lines: [
-                {
-                  title: "Trail Gear All-Weather Hiking Boots",
-                  sku: "00012345678905",
-                  amount: 189.0,
-                  quantity: 1,
-                  lineKind: "principal",
-                  costType: "materials",
-                },
-              ],
-              payments: [],
-              allShipmentsDelivered: true,
+    await memberImport(
+      ctx.db,
+      { ...ctx.actor, channel: "system" },
+      {
+        key: "synthetic-order-3",
+        orders: [
+          {
+            stableOrderId: "synthetic-order-3",
+            vendorId: retailerShortcode,
+            targetPurchaseId: parseShortcodeFor(
+              "purchase",
+              lumpPurchase.shortcode,
+            ),
+            source: {
+              kind: "vendor_export",
+              externalKey: "synthetic:retailer-capture-3",
+              checksum: "3".repeat(64),
             },
-          }),
-          resolutions: [{ kind: "unresolved", reason: "Title differs" }],
-        },
-      ],
-    });
+            extraction: importExtractionOutcome.parse({
+              status: "ready",
+              candidate: {
+                orderId: "SYN-ORD-3003",
+                orderedAt: "2026-04-02T10:00:00Z",
+                merchant: "Synthetic Trail Gear",
+                currency: "USD",
+                printedGrandTotal: 189.0,
+                lines: [
+                  {
+                    title: "Trail Gear All-Weather Hiking Boots",
+                    sku: "00012345678905",
+                    amount: 189.0,
+                    quantity: 1,
+                    lineKind: "principal",
+                    costType: "materials",
+                  },
+                ],
+                payments: [],
+                allShipmentsDelivered: true,
+              },
+            }),
+            resolutions: [{ kind: "unresolved", reason: "Title differs" }],
+          },
+        ],
+      },
+    );
 
     // GTIN-based reconsideration binds the itemized Expense onto the existing photo Product and links sourceExpenseId!
     const reconsidered = await reconsiderRetainedImportProductsForProducts(

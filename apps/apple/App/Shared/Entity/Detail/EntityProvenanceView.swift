@@ -86,6 +86,15 @@ struct EntityProvenanceView: View {
                 }
                 layerPeelControls(graph: graph)
                 factsList(graph: graph)
+                if let error = model.errorMessage {
+                    InlineLoadFailure(message: error) {
+                        if model.hasMore {
+                            await model.loadMore()
+                        } else {
+                            await model.reload()
+                        }
+                    }
+                }
                 if model.hasMore {
                     Button {
                         Task { await model.loadMore() }

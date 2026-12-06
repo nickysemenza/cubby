@@ -5,7 +5,7 @@ import type {
   ProductId,
   PurchaseId,
 } from "@cubby/schemas/identifiers";
-import { and, eq, inArray, isNull, sql } from "drizzle-orm";
+import { and, eq, inArray, isNull, or, sql } from "drizzle-orm";
 
 import type { Database, DrizzleTransaction } from "~/server/db";
 import { unwrapDb } from "~/server/db/helpers/core";
@@ -53,6 +53,7 @@ export async function convergePhysicalCopyAcquisitionLinks(
       .select({
         id: inventoryEntry.id,
         productId: inventoryEntry.productId,
+        placement: inventoryEntry.placement,
         amountValue: inventoryEntry.amountValue,
         amountUnit: inventoryEntry.amountUnit,
         ownershipMode: inventoryEntry.ownershipMode,
@@ -64,7 +65,6 @@ export async function convergePhysicalCopyAcquisitionLinks(
       .where(
         and(
           inArray(inventoryEntry.productId, uniqueProductIds),
-          eq(inventoryEntry.placement, "stock"),
           notDeleted(inventoryEntry),
         ),
       ),
@@ -121,7 +121,7 @@ export async function convergePhysicalCopyAcquisitionLinks(
         .filter((id): id is ExpenseId => id !== null),
     );
     const unlinkedEntries = productEntries.filter(
-      (row) => row.sourceExpenseId === null,
+      (row) => row.placement === "stock" && row.sourceExpenseId === null,
     );
     const unclaimedExpenses = productExpenses.filter(
       (row) => !claimedExpenseIds.has(row.id),
@@ -181,16 +181,38 @@ export async function convergePhysicalCopyAcquisitionLinks(
       continue;
     }
 
+    // Never overwrite a conflicting member-set sourcePurchaseId or clear a
+    // non-null sourcePurchaseId with null; bail out safely on conflict.
+    if (
+      entry.sourcePurchaseId !== null &&
+      entry.sourcePurchaseId !== targetExpense.purchaseId
+    ) {
+      continue;
+    }
+
+    const nextSourcePurchaseId =
+      entry.sourcePurchaseId ?? targetExpense.purchaseId;
+    const sourcePurchaseChanged =
+      nextSourcePurchaseId !== entry.sourcePurchaseId;
+
     const updated = await client
       .update(inventoryEntry)
       .set({
         sourceExpenseId: targetExpense.id,
-        sourcePurchaseId: targetExpense.purchaseId,
+        ...(sourcePurchaseChanged
+          ? { sourcePurchaseId: nextSourcePurchaseId }
+          : {}),
       })
       .where(
         and(
           eq(inventoryEntry.id, entry.id),
           isNull(inventoryEntry.sourceExpenseId),
+          targetExpense.purchaseId !== null
+            ? or(
+                isNull(inventoryEntry.sourcePurchaseId),
+                eq(inventoryEntry.sourcePurchaseId, targetExpense.purchaseId),
+              )
+            : isNull(inventoryEntry.sourcePurchaseId),
           notDeleted(inventoryEntry),
         ),
       )
@@ -204,11 +226,11 @@ export async function convergePhysicalCopyAcquisitionLinks(
       action: "update",
       changes: {
         sourceExpenseId: { from: null, to: targetExpense.id },
-        ...(targetExpense.purchaseId
+        ...(sourcePurchaseChanged
           ? {
               sourcePurchaseId: {
                 from: entry.sourcePurchaseId,
-                to: targetExpense.purchaseId,
+                to: nextSourcePurchaseId,
               },
             }
           : {}),
@@ -219,7 +241,7 @@ export async function convergePhysicalCopyAcquisitionLinks(
       inventoryId: entry.id,
       productId: entry.productId,
       expenseId: targetExpense.id,
-      purchaseId: targetExpense.purchaseId,
+      purchaseId: nextSourcePurchaseId,
     });
   }
 

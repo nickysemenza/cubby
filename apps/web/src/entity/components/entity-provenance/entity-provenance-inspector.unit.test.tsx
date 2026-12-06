@@ -389,4 +389,120 @@ describe("EntityProvenanceInspector (Option A + Option C)", () => {
     ).toBeTruthy();
     expect(screen.getByText("Explicitly confirmed owner")).toBeTruthy();
   });
+
+  it("displays the winning candidate (not candidates[0]) when unpeeled and surfaces load-more errors inline", async () => {
+    const base = syntheticGraph();
+    const page1: EntityProvenanceGraphOutput = {
+      ...base,
+      facts: [
+        {
+          id: "owner",
+          label: "Physical owner",
+          effectiveValue: "Synthetic Alex (Card Default)",
+          state: "resolved",
+          winningLayer: "bank",
+          winningTier: "bank_settlement",
+          whyField: "ownerLedgerPartyId",
+          candidates: [
+            {
+              id: "ev:cand:fallback-1",
+              layerKey: "order",
+              tier: "primary_evidence",
+              sourceLabel: "Expense beneficiary",
+              value: "beneficiary_none",
+              status: "overridden",
+              reason: "No beneficiary recorded",
+              entityRef: null,
+              evidenceRef: null,
+              observedAt: null,
+            },
+            {
+              id: "ev:cand:winner-2",
+              layerKey: "bank",
+              tier: "bank_settlement",
+              sourceLabel: "Payment account default",
+              value: "Synthetic Alex (Card Default)",
+              status: "won",
+              reason: "Payment account default enabled",
+              entityRef: null,
+              evidenceRef: null,
+              observedAt: null,
+            },
+          ],
+        },
+      ],
+      page: {
+        cursor: null,
+        nextCursor: "cursor-2",
+        pageSize: 1,
+        totalFacts: 2,
+        hasMore: true,
+      },
+    };
+    const page2: EntityProvenanceGraphOutput = {
+      ...base,
+      facts: [base.facts[1]!],
+      page: {
+        cursor: "cursor-2",
+        nextCursor: null,
+        pageSize: 1,
+        totalFacts: 2,
+        hasMore: false,
+      },
+    };
+
+    let page2Attempts = 0;
+    const fetchGraph = vi.fn(async (input: { cursor?: string }) => {
+      if (!input.cursor) return page1;
+      page2Attempts += 1;
+      if (page2Attempts === 1) throw new Error("Synthetic pagination failure");
+      return page2;
+    });
+
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+
+    render(
+      <QueryClientProvider client={client}>
+        <EntityProvenanceInspector
+          entity="inventory"
+          id="INV-8P2M"
+          defaultOpen
+          fetchGraph={fetchGraph}
+        />
+      </QueryClientProvider>,
+    );
+
+    await waitFor(() => {
+      expect(
+        document.querySelector('[data-fact-effective-value="owner"]')
+          ?.textContent,
+      ).toBe("Synthetic Alex (Card Default)");
+    });
+
+    // Peeling an unrelated layer ("manual") keeps the winning candidate intact.
+    fireEvent.click(document.querySelector('[data-layer-chip="manual"]')!);
+    expect(
+      document.querySelector('[data-fact-effective-value="owner"]')
+        ?.textContent,
+    ).toBe("Synthetic Alex (Card Default)");
+
+    // Clicking "Load more facts" when page 2 fails renders an inline error banner with Retry.
+    fireEvent.click(screen.getByText("Load more facts (1/2)"));
+    expect(
+      await screen.findByText("Unable to load additional provenance facts."),
+    ).toBeTruthy();
+
+    // Retrying succeeds and appends page 2.
+    fireEvent.click(screen.getByText("Retry"));
+    await waitFor(() => {
+      expect(
+        document.querySelector('[data-fact-row="unit-price"]'),
+      ).toBeTruthy();
+    });
+    expect(
+      document.querySelector("[data-provenance-load-more-error]"),
+    ).toBeNull();
+  });
 });

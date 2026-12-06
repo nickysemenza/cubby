@@ -5,7 +5,6 @@ import {
   vendorAccountShortcode,
   vendorShortcode,
 } from "@cubby/schemas/identifiers";
-import { inventoryPlacement } from "@cubby/schemas/inventory-fields";
 import { gapWorkClass } from "@cubby/schemas/kernel/stage";
 import { itemizationExpectation } from "@cubby/schemas/purchase-evidence-policy";
 import {
@@ -235,34 +234,19 @@ export async function readRetailerShortlist(
       memberName: string;
     }[]
   >();
-  const unlinkedProductsByVendor = new Map<string, number>();
 
   if (vendorUuids.length) {
-    const [accounts, unlinkedStock] = await Promise.all([
-      q.execute<VendorAccountRow>(sql`
-        SELECT
-          va."vendorId"::text AS "vendorUuid",
-          va.shortcode,
-          lp.name AS "memberName"
-        FROM "VendorAccount" va
-        JOIN "LedgerParty" lp ON lp.id = va."ledgerPartyId" AND ${notDeleted("lp")}
-        WHERE ${notDeleted("va")}
-          AND va."vendorId"::text = ANY(${textArrayParam(vendorUuids)})
-        ORDER BY lp.name ASC, va.shortcode ASC
-      `),
-      q.execute<{ vendorUuid: string; count: string }>(sql`
-        SELECT
-          p."brandId"::text AS "vendorUuid",
-          count(DISTINCT p.id)::text AS count
-        FROM "InventoryEntry" ie
-        JOIN "Product" p ON p.id = ie."productId" AND ${notDeleted("p")}
-        WHERE ${notDeleted("ie")}
-          AND ie.placement = ${sqlEnumConstant(inventoryPlacement, inventoryPlacement.enum.stock)}
-          AND ie."sourceExpenseId" IS NULL
-          AND p."brandId"::text = ANY(${textArrayParam(vendorUuids)})
-        GROUP BY p."brandId"
-      `),
-    ]);
+    const accounts = await q.execute<VendorAccountRow>(sql`
+      SELECT
+        va."vendorId"::text AS "vendorUuid",
+        va.shortcode,
+        lp.name AS "memberName"
+      FROM "VendorAccount" va
+      JOIN "LedgerParty" lp ON lp.id = va."ledgerPartyId" AND ${notDeleted("lp")}
+      WHERE ${notDeleted("va")}
+        AND va."vendorId"::text = ANY(${textArrayParam(vendorUuids)})
+      ORDER BY lp.name ASC, va.shortcode ASC
+    `);
     for (const row of accounts.rows) {
       const list = accountsByVendor.get(row.vendorUuid) ?? [];
       list.push({
@@ -270,9 +254,6 @@ export async function readRetailerShortlist(
         memberName: row.memberName,
       });
       accountsByVendor.set(row.vendorUuid, list);
-    }
-    for (const row of unlinkedStock.rows) {
-      unlinkedProductsByVendor.set(row.vendorUuid, Number(row.count));
     }
   }
 
@@ -288,8 +269,6 @@ export async function readRetailerShortlist(
       orderEvidence: group.orderEvidence,
       openPurchaseCount: group.openPurchaseCount,
       openTotalAmount: minorToDollars(group.openTotalMinor),
-      unlinkedStockedProductCount:
-        unlinkedProductsByVendor.get(group.vendorUuid) ?? 0,
       oldestPurchaseDate: group.oldestPurchaseDate,
       newestPurchaseDate: group.newestPurchaseDate,
       accounts: accountsByVendor.get(group.vendorUuid) ?? [],

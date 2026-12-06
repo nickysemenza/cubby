@@ -54,12 +54,14 @@ import {
 } from "~/server/db/schema";
 import { loadStoredInventoryOwnershipTraces } from "~/server/domains/inventory/repo/ownership";
 import { loadProductOwnershipTimelines } from "~/server/domains/product/repo/ownership";
+import { orderEvidence } from "~/server/domains/purchase-import/repo/order-evidence";
 import { purchasePurchasersSql } from "~/server/domains/purchase/repo/purchase-purchaser";
 import type { EntityKernelContext } from "~/server/entity-kernel/adapter";
 import { ENTITY_KERNEL_ENTITIES } from "~/server/entity-kernel/contracts";
 import { executeEntityAs } from "~/server/entity-kernel/execute";
 import { createAppError } from "~/server/errors/app-error";
 import { resolveLiveShortcode } from "~/server/generic/shortcode/repo/shortcode-resolver";
+import { evidenceVisibleTo } from "~/server/kernel/define";
 import { jsonCursor } from "~/server/lib/json-cursor";
 
 import { explainImageChain } from "./field-explanation.server";
@@ -217,6 +219,8 @@ function makeFactRow(input: {
 
 function buildPartyShares(
   rows: ReadonlyArray<{
+    expenseId?: string;
+    groupKey?: string;
     partyShortcode: string | null;
     partyName: string | null;
     weight: number;
@@ -224,54 +228,110 @@ function buildPartyShares(
   }>,
 ): ProvenancePartyShare[] {
   if (rows.length === 0) return [];
-  const totalWeight = rows.reduce(
-    (sum, row) => sum + Math.max(0, row.weight),
-    0,
-  );
-  if (totalWeight <= 0) return [];
+
+  // Normalize weights within each expense/group so multi-expense totals sum
+  // accurately instead of diluting each expense across all other expenses.
+  const groups = new Map<string, Array<(typeof rows)[number]>>();
+  for (const row of rows) {
+    const groupKey = row.groupKey ?? row.expenseId ?? "__single__";
+    const list = groups.get(groupKey) ?? [];
+    list.push(row);
+    groups.set(groupKey, list);
+  }
+
   const byParty = new Map<
     string,
     {
       partyRef: EntityRef | null;
       partyName: string;
-      weight: number;
-      amountMinor: number;
+      weightShare: number;
+      amountMinorExact: number;
       hasAmount: boolean;
     }
   >();
-  for (const row of rows) {
-    const key =
-      row.partyShortcode ?? `unresolved:${row.partyName ?? "unknown"}`;
-    const existing = byParty.get(key) ?? {
-      partyRef: row.partyShortcode
-        ? { entityKind: "ledgerParty" as const, entityId: row.partyShortcode }
-        : null,
-      partyName: row.partyName?.trim() || "Unresolved party",
-      weight: 0,
-      amountMinor: 0,
-      hasAmount: false,
-    };
-    existing.weight += Math.max(0, row.weight);
-    if (row.costMinor !== null) {
-      existing.hasAmount = true;
-      existing.amountMinor += Math.round(
-        (Number(row.costMinor) * Math.max(0, row.weight)) / totalWeight,
-      );
+
+  for (const groupRows of groups.values()) {
+    const groupWeight = groupRows.reduce(
+      (sum, row) => sum + Math.max(0, row.weight),
+      0,
+    );
+    if (groupWeight <= 0) continue;
+    for (const row of groupRows) {
+      const normalizedWeight = Math.max(0, row.weight) / groupWeight;
+      if (normalizedWeight <= 0) continue;
+      const key =
+        row.partyShortcode ?? `unresolved:${row.partyName ?? "unknown"}`;
+      const existing = byParty.get(key) ?? {
+        partyRef: row.partyShortcode
+          ? { entityKind: "ledgerParty" as const, entityId: row.partyShortcode }
+          : null,
+        partyName: row.partyName?.trim() || "Unresolved party",
+        weightShare: 0,
+        amountMinorExact: 0,
+        hasAmount: false,
+      };
+      existing.weightShare += normalizedWeight;
+      if (row.costMinor !== null) {
+        existing.hasAmount = true;
+        existing.amountMinorExact += Number(row.costMinor) * normalizedWeight;
+      }
+      byParty.set(key, existing);
     }
-    byParty.set(key, existing);
   }
-  return [...byParty.values()]
+
+  const entries = [...byParty.values()];
+  if (entries.length === 0) return [];
+
+  const allHaveAmounts = entries.every((entry) => entry.hasAmount);
+  const totalAbsAmount = entries.reduce(
+    (sum, entry) =>
+      sum + (entry.hasAmount ? Math.abs(entry.amountMinorExact) : 0),
+    0,
+  );
+  const totalWeightShare = entries.reduce(
+    (sum, entry) => sum + entry.weightShare,
+    0,
+  );
+
+  return entries
     .map((entry) => ({
       partyRef: entry.partyRef,
       partyName: entry.partyName,
-      sharePercent: Math.round((entry.weight / totalWeight) * 1000) / 10,
-      amountMinor: entry.hasAmount ? entry.amountMinor : null,
+      sharePercent:
+        allHaveAmounts && totalAbsAmount > 0
+          ? Math.round(
+              (Math.abs(entry.amountMinorExact) / totalAbsAmount) * 1000,
+            ) / 10
+          : totalWeightShare > 0
+            ? Math.round((entry.weightShare / totalWeightShare) * 1000) / 10
+            : 0,
+      amountMinor: entry.hasAmount ? Math.round(entry.amountMinorExact) : null,
     }))
     .sort(
       (a, b) =>
         b.sharePercent - a.sharePercent ||
         a.partyName.localeCompare(b.partyName),
     );
+}
+
+function buildSettlementPartyShares(
+  transactions: ReadonlyArray<{
+    cardholderShortcode: string | null;
+    cardholderName: string | null;
+    amountMinor: bigint;
+  }>,
+): ProvenancePartyShare[] {
+  return buildPartyShares(
+    transactions
+      .filter((tx) => tx.cardholderShortcode && tx.cardholderName)
+      .map((tx, index) => ({
+        groupKey: `tx:${index}`,
+        partyShortcode: tx.cardholderShortcode,
+        partyName: tx.cardholderName,
+        weight: 1,
+        costMinor: tx.amountMinor,
+      })),
+  );
 }
 
 function summarizeShares(shares: readonly ProvenancePartyShare[]): string {
@@ -508,20 +568,12 @@ async function loadAuthorizedObservationsForPurchases(
   const rows = await client
     .select({
       id: sourceOrderObservation.id,
-      emailId: sourceOrderObservation.emailId,
       sourceKind: sourceOrderObservation.sourceKind,
       createdAt: sourceOrderObservation.createdAt,
-      ownerUserId: ledgerParty.userId,
+      visible: evidenceVisibleTo(orderEvidence.ownership, actorUserId),
       purchaseShortcode: purchase.shortcode,
     })
     .from(sourceOrderObservation)
-    .leftJoin(
-      ledgerParty,
-      and(
-        eq(ledgerParty.id, sourceOrderObservation.ledgerPartyId),
-        notDeleted(ledgerParty),
-      ),
-    )
     .leftJoin(
       purchase,
       and(
@@ -536,16 +588,7 @@ async function loadAuthorizedObservationsForPurchases(
   const authorized: ObservationVisibility["authorized"] = [];
   let redactedCount = 0;
   for (const row of rows) {
-    const isPrivateMail =
-      row.emailId !== null ||
-      row.sourceKind === "mail_message" ||
-      row.sourceKind === "email" ||
-      row.sourceKind === "gmail";
-    if (
-      isPrivateMail &&
-      row.ownerUserId !== null &&
-      row.ownerUserId !== actorUserId
-    ) {
+    if (!row.visible) {
       redactedCount += 1;
       continue;
     }
@@ -992,18 +1035,11 @@ async function loadProductProvenance(
     attributions.filter((row) => row.role === "funder"),
   );
   const settlementCards = [...settlements.values()].flatMap((summary) =>
-    summary.transactions
-      .filter((tx) => tx.cardholderShortcode && tx.cardholderName)
-      .map((tx) => ({
-        partyShortcode: tx.cardholderShortcode,
-        partyName: tx.cardholderName,
-        weight: Math.max(1, Math.abs(Number(tx.amountMinor))),
-        costMinor: tx.amountMinor,
-        accountShortcode: tx.accountShortcode,
-        accountName: tx.accountName,
-      })),
+    summary.transactions.filter(
+      (tx) => tx.cardholderShortcode && tx.cardholderName,
+    ),
   );
-  const cardShares = buildPartyShares(settlementCards);
+  const cardShares = buildSettlementPartyShares(settlementCards);
   const funderRole = buildFunderRole({
     funderShares,
     cardShares,
@@ -1936,16 +1972,7 @@ async function loadPurchaseProvenance(
   const funderShares = buildPartyShares(
     attributions.filter((row) => row.role === "funder"),
   );
-  const cardShares = buildPartyShares(
-    (settlement?.transactions ?? [])
-      .filter((tx) => tx.cardholderShortcode && tx.cardholderName)
-      .map((tx) => ({
-        partyShortcode: tx.cardholderShortcode,
-        partyName: tx.cardholderName,
-        weight: Math.max(1, Math.abs(Number(tx.amountMinor))),
-        costMinor: tx.amountMinor,
-      })),
-  );
+  const cardShares = buildSettlementPartyShares(settlement?.transactions ?? []);
   const beneficiaryShares = buildPartyShares(
     attributions.filter((row) => row.role === "beneficiary"),
   );
@@ -2285,16 +2312,7 @@ async function loadExpenseProvenance(
   const funderShares = buildPartyShares(
     attributions.filter((row) => row.role === "funder"),
   );
-  const cardShares = buildPartyShares(
-    (settlement?.transactions ?? [])
-      .filter((tx) => tx.cardholderShortcode && tx.cardholderName)
-      .map((tx) => ({
-        partyShortcode: tx.cardholderShortcode,
-        partyName: tx.cardholderName,
-        weight: Math.max(1, Math.abs(Number(tx.amountMinor))),
-        costMinor: tx.amountMinor,
-      })),
-  );
+  const cardShares = buildSettlementPartyShares(settlement?.transactions ?? []);
   const beneficiaryShares = buildPartyShares(
     attributions.filter((row) => row.role === "beneficiary"),
   );
@@ -2535,8 +2553,7 @@ function buildInventoryOwnerFact(
         : step.source === "inherited_vendor_account"
           ? "Vendor account default"
           : "Payment account default";
-    const isWinner =
-      !explicit && (step.effect === "used" || step.effect === "fallback");
+    const isWinner = !explicit && step.effect === "used";
     ownerCandidates.push(
       makeCandidate({
         idSeed: `${code}:owner:step:${step.source}`,
@@ -2547,7 +2564,9 @@ function buildInventoryOwnerFact(
           ? "won"
           : step.effect === "blocked"
             ? "blocked"
-            : "overridden",
+            : step.effect === "fallback"
+              ? "unset"
+              : "overridden",
         reason: step.reason,
         entityRef: step.ref ?? null,
       }),
@@ -2658,6 +2677,13 @@ async function loadInventoryProvenance(
       : null);
   const effectiveOwnerName =
     effectiveOwner?.name ?? (explicit ? "Household" : null);
+  const ownerFact = buildInventoryOwnerFact(
+    code,
+    subject,
+    explicit,
+    effectiveOwner,
+    trace,
+  );
 
   const facts: ProvenanceFactRow[] = [
     makeFactRow({
@@ -2680,7 +2706,7 @@ async function loadInventoryProvenance(
       ],
     }),
     buildInventoryAcquisitionFact(code, entryRow),
-    buildInventoryOwnerFact(code, subject, explicit, effectiveOwner, trace),
+    ownerFact,
   ];
 
   const purchaserInfo = entryRow.sourcePurchaseId
@@ -2692,16 +2718,7 @@ async function loadInventoryProvenance(
   const funderShares = buildPartyShares(
     attributions.filter((row) => row.role === "funder"),
   );
-  const cardShares = buildPartyShares(
-    (settlement?.transactions ?? [])
-      .filter((tx) => tx.cardholderShortcode && tx.cardholderName)
-      .map((tx) => ({
-        partyShortcode: tx.cardholderShortcode,
-        partyName: tx.cardholderName,
-        weight: Math.max(1, Math.abs(Number(tx.amountMinor))),
-        costMinor: tx.amountMinor,
-      })),
-  );
+  const cardShares = buildSettlementPartyShares(settlement?.transactions ?? []);
   const beneficiaryShares = buildPartyShares(
     attributions.filter((row) => row.role === "beneficiary"),
   );
@@ -2734,8 +2751,10 @@ async function loadInventoryProvenance(
         label: "Physical Owner",
         summary: effectiveOwnerName ?? "Unknown",
         state: effectiveOwner ? "resolved" : explicit ? "household" : "unset",
-        tier: explicit ? "member_override" : "primary_evidence",
-        layerKey: explicit ? "manual" : "order",
+        tier:
+          ownerFact.winningTier ??
+          (explicit ? "member_override" : "primary_evidence"),
+        layerKey: ownerFact.winningLayer ?? (explicit ? "manual" : "order"),
         sourceLabel: explicit
           ? "Explicit inventory owner"
           : `Inherited (${trace?.ownership.source ?? "unknown"})`,

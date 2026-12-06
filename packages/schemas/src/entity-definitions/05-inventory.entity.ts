@@ -471,7 +471,6 @@ export const { definition, readSchemas } = defineEntityModel(
           description:
             "Durable link to the acquisition Expense line that accounts for this physical copy without double-counting stock.",
           reference: { entity: "expense" },
-          control: entitySelect(),
           display: {
             columnGroup: "Acquisition",
             listHidden: true,
@@ -487,7 +486,6 @@ export const { definition, readSchemas } = defineEntityModel(
           description:
             "Durable link to the acquisition Purchase order associated with this physical copy.",
           reference: { entity: "purchase" },
-          control: entitySelect(),
           display: {
             columnGroup: "Acquisition",
             listHidden: true,
@@ -710,8 +708,6 @@ export const { definition, readSchemas } = defineEntityModel(
             "placement",
             "ownershipMode",
             "ownerLedgerPartyId",
-            "sourceExpenseId",
-            "sourcePurchaseId",
           ],
           full: [
             "amount",
@@ -720,8 +716,6 @@ export const { definition, readSchemas } = defineEntityModel(
             "placement",
             "ownershipMode",
             "ownerLedgerPartyId",
-            "sourceExpenseId",
-            "sourcePurchaseId",
           ],
           amount: ["amount"],
           product: ["productId"],

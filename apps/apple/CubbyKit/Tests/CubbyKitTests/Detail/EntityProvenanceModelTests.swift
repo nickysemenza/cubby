@@ -210,4 +210,55 @@ struct EntityProvenanceModelTests {
         model.toggleTier(.memberOverride)
         #expect(model.visibleFacts.count == 2)
     }
+
+    @Test func resolvePeeledFactSelectsWonCandidateWhenNotFirst() {
+        let fact = ProvenanceFactRow(
+            id: "owner",
+            label: "Physical owner",
+            effectiveValue: "Synthetic Alex (Card Default)",
+            state: .resolved,
+            winningLayer: .bank,
+            winningTier: .bankSettlement,
+            whyField: "ownerLedgerPartyId",
+            candidates: [
+                ProvenanceFactCandidate(
+                    id: "ev:cand:fallback",
+                    layerKey: .order,
+                    tier: .primaryEvidence,
+                    sourceLabel: "Expense beneficiary",
+                    value: "beneficiary_none",
+                    status: .overridden,
+                    reason: "No beneficiary recorded",
+                    entityRef: nil,
+                    evidenceRef: nil,
+                    observedAt: nil
+                ),
+                ProvenanceFactCandidate(
+                    id: "ev:cand:winner",
+                    layerKey: .bank,
+                    tier: .bankSettlement,
+                    sourceLabel: "Payment account default",
+                    value: "Synthetic Alex (Card Default)",
+                    status: .won,
+                    reason: "Payment account default enabled",
+                    entityRef: nil,
+                    evidenceRef: nil,
+                    observedAt: nil
+                ),
+            ]
+        )
+
+        let baseline = EntityProvenanceModel.resolvePeeledFact(fact, peeledLayers: [])
+        #expect(baseline.effectiveCandidate?.id == "ev:cand:winner")
+        #expect(baseline.effectiveValue == "Synthetic Alex (Card Default)")
+        #expect(!baseline.changedByPeel)
+
+        let unrelatedPeel = EntityProvenanceModel.resolvePeeledFact(fact, peeledLayers: [.manual])
+        #expect(unrelatedPeel.effectiveCandidate?.id == "ev:cand:winner")
+        #expect(!unrelatedPeel.changedByPeel)
+
+        let peeledWinner = EntityProvenanceModel.resolvePeeledFact(fact, peeledLayers: [.bank])
+        #expect(peeledWinner.effectiveCandidate?.id == "ev:cand:fallback")
+        #expect(peeledWinner.changedByPeel)
+    }
 }

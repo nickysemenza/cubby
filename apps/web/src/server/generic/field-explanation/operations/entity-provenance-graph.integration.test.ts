@@ -250,4 +250,256 @@ describe("entity provenance graph API", () => {
       true,
     );
   });
+
+  it("computes exact multi-line Purchase party share dollar amounts and percentages and fails closed on non-mail/deleted/userless observation owners", async () => {
+    const memberA = await insertWithShortcode(ctx.db, "ledgerParty", {
+      name: "Synthetic Alex",
+      kind: "member" as const,
+      userId: ctx.actor.userId,
+    });
+    const otherUserId = testUserId("00000000-0000-4000-8000-000000000098");
+    await getDb(ctx.db).insert(user).values({
+      id: otherUserId,
+      name: "Synthetic Sam",
+      email: "synthetic-sam@example.com",
+      emailVerified: true,
+    });
+    const memberB = await insertWithShortcode(ctx.db, "ledgerParty", {
+      name: "Synthetic Sam",
+      kind: "member" as const,
+      userId: otherUserId,
+    });
+    const userlessParty = await insertWithShortcode(ctx.db, "ledgerParty", {
+      name: "Synthetic Guest",
+      kind: "guest" as const,
+      userId: null,
+    });
+    const vendorRow = await insertWithShortcode(ctx.db, "vendor", {
+      name: "Synthetic Multi-Line Retailer",
+    });
+
+    // Case 1: Two lines ($100 + $50) both 100% for Party A -> $150 (15000 minor), 100%.
+    const purchaseSameParty = await insertWithShortcode(ctx.db, "purchase", {
+      vendorId: vendorRow.id,
+      date: "2026-06-01",
+      statedTotal: moneyToMinor(150),
+    });
+    const expA1 = await insertWithShortcode(ctx.db, "expense", {
+      name: "Line 1 ($100)",
+      cost: moneyToMinor(100),
+      date: "2026-06-01",
+      lineKind: "principal",
+      costType: "materials",
+      purchaseId: purchaseSameParty.id,
+    });
+    const expA2 = await insertWithShortcode(ctx.db, "expense", {
+      name: "Line 2 ($50)",
+      cost: moneyToMinor(50),
+      date: "2026-06-01",
+      lineKind: "principal",
+      costType: "materials",
+      purchaseId: purchaseSameParty.id,
+    });
+    await createPurchaseEventRecords(ctx.db, "ExpenseAttribution", [
+      {
+        expenseId: expA1.id,
+        role: "beneficiary",
+        ledgerPartyId: memberA.id,
+        weight: 100,
+      },
+      {
+        expenseId: expA2.id,
+        role: "beneficiary",
+        ledgerPartyId: memberA.id,
+        weight: 100,
+      },
+    ]);
+
+    const samePartyGraph = await loadEntityProvenanceGraph(
+      context(ctx.actor.userId),
+      {
+        entity: "purchase",
+        id: parseShortcodeFor("purchase", purchaseSameParty.shortcode),
+        pageSize: 20,
+      },
+    );
+    const samePartyBeneficiary = samePartyGraph.roles.find(
+      (r) => r.role === "beneficiary",
+    );
+    expect(samePartyBeneficiary?.shares).toEqual([
+      expect.objectContaining({
+        partyName: "Synthetic Alex",
+        amountMinor: 15000,
+        sharePercent: 100,
+      }),
+    ]);
+
+    // Case 2: $100 Party A + $10 Party B -> 90.9% / 9.1% and exact amounts ($100 / $10).
+    // Also verify settlement transactions across two cards ($100 A + $10 B) use exact amounts.
+    const cardA = await createRepoEntity(ctx, "financialAccount", {
+      name: "Synthetic Card A",
+      ledgerPartyId: parseShortcodeFor("ledgerParty", memberA.shortcode),
+    });
+    const cardB = await createRepoEntity(ctx, "financialAccount", {
+      name: "Synthetic Card B",
+      ledgerPartyId: parseShortcodeFor("ledgerParty", memberB.shortcode),
+    });
+    const purchaseSplit = await insertWithShortcode(ctx.db, "purchase", {
+      vendorId: vendorRow.id,
+      date: "2026-06-02",
+      statedTotal: moneyToMinor(110),
+    });
+    const txA = await insertWithShortcode(ctx.db, "financialTransaction", {
+      accountId: cardA.entityId,
+      kind: "purchase",
+      status: "posted",
+      amount: moneyToMinor(100),
+      postedDate: "2026-06-02",
+      merchant: "SYNTHETIC RETAILER",
+    });
+    const txB = await insertWithShortcode(ctx.db, "financialTransaction", {
+      accountId: cardB.entityId,
+      kind: "purchase",
+      status: "posted",
+      amount: moneyToMinor(10),
+      postedDate: "2026-06-02",
+      merchant: "SYNTHETIC RETAILER",
+    });
+    await createPurchaseEventRecord(ctx.db, "FinancialTransactionAllocation", {
+      transactionId: txA.id,
+      purchaseId: purchaseSplit.id,
+      amountMinor: moneyToMinor(100),
+    });
+    await createPurchaseEventRecord(ctx.db, "FinancialTransactionAllocation", {
+      transactionId: txB.id,
+      purchaseId: purchaseSplit.id,
+      amountMinor: moneyToMinor(10),
+    });
+    const expSplitA = await insertWithShortcode(ctx.db, "expense", {
+      name: "Line A ($100)",
+      cost: moneyToMinor(100),
+      date: "2026-06-02",
+      lineKind: "principal",
+      costType: "materials",
+      purchaseId: purchaseSplit.id,
+    });
+    const expSplitB = await insertWithShortcode(ctx.db, "expense", {
+      name: "Line B ($10)",
+      cost: moneyToMinor(10),
+      date: "2026-06-02",
+      lineKind: "principal",
+      costType: "materials",
+      purchaseId: purchaseSplit.id,
+    });
+    await createPurchaseEventRecords(ctx.db, "ExpenseAttribution", [
+      {
+        expenseId: expSplitA.id,
+        role: "beneficiary",
+        ledgerPartyId: memberA.id,
+        weight: 100,
+      },
+      {
+        expenseId: expSplitB.id,
+        role: "beneficiary",
+        ledgerPartyId: memberB.id,
+        weight: 100,
+      },
+    ]);
+
+    // Seed non-mail vendor_export observations owned by another member AND by a userless party.
+    // Both must fail closed (redacted) when read by memberA.
+    await getDb(ctx.db)
+      .insert(sourceOrderObservation)
+      .values([
+        {
+          purchaseId: purchaseSplit.id,
+          vendorId: vendorRow.id,
+          ledgerPartyId: memberB.id,
+          orderKey: "synthetic-nonmail-other-member",
+          sourceKind: "vendor_export",
+          sourceExternalKey: "export-other-member-1",
+          checksum: "1".repeat(64),
+          contentFingerprint: "2".repeat(64),
+          extraction: importExtractionOutcome.parse({
+            status: "ready",
+            candidate: {
+              orderId: "synthetic-nonmail-other-member",
+              orderedAt: "2026-06-02T12:00:00Z",
+              merchant: "Synthetic Multi-Line Retailer",
+              currency: "USD",
+              printedGrandTotal: 110,
+              lines: [],
+              payments: [],
+              allShipmentsDelivered: true,
+            },
+          }),
+          productBindings: [],
+        },
+        {
+          purchaseId: purchaseSplit.id,
+          vendorId: vendorRow.id,
+          ledgerPartyId: userlessParty.id,
+          orderKey: "synthetic-nonmail-userless",
+          sourceKind: "vendor_export",
+          sourceExternalKey: "export-userless-2",
+          checksum: "3".repeat(64),
+          contentFingerprint: "4".repeat(64),
+          extraction: importExtractionOutcome.parse({
+            status: "ready",
+            candidate: {
+              orderId: "synthetic-nonmail-userless",
+              orderedAt: "2026-06-02T12:00:00Z",
+              merchant: "Synthetic Multi-Line Retailer",
+              currency: "USD",
+              printedGrandTotal: 110,
+              lines: [],
+              payments: [],
+              allShipmentsDelivered: true,
+            },
+          }),
+          productBindings: [],
+        },
+      ]);
+
+    const splitGraph = await loadEntityProvenanceGraph(
+      context(ctx.actor.userId),
+      {
+        entity: "purchase",
+        id: parseShortcodeFor("purchase", purchaseSplit.shortcode),
+        pageSize: 20,
+      },
+    );
+    const splitBeneficiary = splitGraph.roles.find(
+      (r) => r.role === "beneficiary",
+    );
+    expect(splitBeneficiary?.shares).toEqual([
+      expect.objectContaining({
+        partyName: "Synthetic Alex",
+        amountMinor: 10000,
+        sharePercent: 90.9,
+      }),
+      expect.objectContaining({
+        partyName: "Synthetic Sam",
+        amountMinor: 1000,
+        sharePercent: 9.1,
+      }),
+    ]);
+    const splitFunder = splitGraph.roles.find((r) => r.role === "funder");
+    expect(splitFunder?.shares).toEqual([
+      expect.objectContaining({
+        partyName: "Synthetic Alex",
+        amountMinor: 10000,
+        sharePercent: 90.9,
+      }),
+      expect.objectContaining({
+        partyName: "Synthetic Sam",
+        amountMinor: 1000,
+        sharePercent: 9.1,
+      }),
+    ]);
+    expect(splitGraph.summary.redactedSources).toBe(2);
+    expect(splitGraph.facts.some((f) => f.id === "source-observations")).toBe(
+      false,
+    );
+  });
 });

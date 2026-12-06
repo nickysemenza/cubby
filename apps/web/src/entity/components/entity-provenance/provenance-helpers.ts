@@ -100,22 +100,27 @@ export function resolvePeeledFact(
 } {
   const originalWinner =
     fact.candidates.find((candidate) => candidate.status === "won") ?? null;
+  if (peeledLayers.size === 0) {
+    return {
+      effectiveCandidate: originalWinner,
+      effectiveValue: originalWinner?.value ?? fact.effectiveValue,
+      changedByPeel: false,
+    };
+  }
   const eligible = fact.candidates.filter(
     (candidate) =>
       !peeledLayers.has(candidate.layerKey) &&
       candidate.status !== "unset" &&
       candidate.status !== "blocked",
   );
-  const nextWinner = eligible[0] ?? null;
-  const changedByPeel =
-    peeledLayers.size > 0 && originalWinner?.id !== nextWinner?.id;
+  const nextWinner =
+    eligible.find((candidate) => candidate.status === "won") ??
+    eligible[0] ??
+    null;
+  const changedByPeel = originalWinner?.id !== nextWinner?.id;
   return {
     effectiveCandidate: nextWinner,
-    effectiveValue: nextWinner
-      ? nextWinner.value
-      : peeledLayers.size > 0
-        ? null
-        : fact.effectiveValue,
+    effectiveValue: nextWinner ? nextWinner.value : null,
     changedByPeel,
   };
 }
@@ -125,10 +130,15 @@ export function factMatchesTier(
   selectedTier: ProvenanceLayerTier | null,
 ): boolean {
   if (!selectedTier) return true;
-  if (fact.winningTier === selectedTier) return true;
+  const activeWinningTier =
+    fact.candidates.find((candidate) => candidate.status === "won")?.tier ??
+    fact.winningTier;
+  if (activeWinningTier === selectedTier) return true;
   return fact.candidates.some(
     (candidate) =>
-      candidate.tier === selectedTier && candidate.status !== "unset",
+      candidate.tier === selectedTier &&
+      candidate.status !== "unset" &&
+      candidate.status !== "blocked",
   );
 }
 

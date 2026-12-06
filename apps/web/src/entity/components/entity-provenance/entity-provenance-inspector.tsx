@@ -2,12 +2,12 @@ import type { Entity } from "@cubby/schemas/entity";
 import type {
   EntityProvenanceGraphInput,
   EntityProvenanceGraphOutput,
-  ProvenanceFactRow,
   ProvenanceLayerKey,
   ProvenanceLayerTier,
 } from "@cubby/schemas/field-explanation";
-import { useQuery } from "@tanstack/react-query";
+import { useInfiniteQuery } from "@tanstack/react-query";
 import { useState } from "react";
+import { z } from "zod";
 
 import { fieldExplanation } from "~/integrations/tanstack-query/generated/domains/fieldExplanation.gen";
 import { Button } from "~/ui/primitives/button";
@@ -25,6 +25,9 @@ export interface EntityProvenanceInspectorProps {
     input: EntityProvenanceGraphInput,
   ) => Promise<EntityProvenanceGraphOutput>;
 }
+
+const pageParamSchema = z.string().optional();
+const INITIAL_CURSOR: string | undefined = undefined;
 
 /**
  * Lazy entity-level fact provenance inspector combining Option A (Concentric
@@ -44,9 +47,6 @@ export function EntityProvenanceInspector({
   const [peeledLayers, setPeeledLayers] = useState<Set<ProvenanceLayerKey>>(
     () => new Set(),
   );
-  const [extraFacts, setExtraFacts] = useState<ProvenanceFactRow[]>([]);
-  const [nextCursor, setNextCursor] = useState<string | null>(null);
-  const [loadingMore, setLoadingMore] = useState(false);
 
   const initialInput: EntityProvenanceGraphInput = {
     entity,
@@ -54,11 +54,28 @@ export function EntityProvenanceInspector({
     pageSize: 16,
   };
 
-  const baseOptions =
-    fieldExplanation.provenanceGraph.queryOptions(initialInput);
-  const query = useQuery({
-    ...baseOptions,
-    ...(fetchGraph ? { queryFn: () => fetchGraph(initialInput) } : {}),
+  const infiniteOptions = fieldExplanation.provenanceGraph.infiniteQueryOptions(
+    initialInput,
+    {
+      initialPageParam: INITIAL_CURSOR,
+      pageParamSchema,
+      page: (first, cursor) => (cursor ? { ...first, cursor } : first),
+      getNextPageParam: (page) => page.page.nextCursor ?? undefined,
+    },
+  );
+
+  const query = useInfiniteQuery({
+    ...infiniteOptions,
+    ...(fetchGraph
+      ? {
+          queryFn: ({ pageParam }) =>
+            fetchGraph(
+              typeof pageParam === "string"
+                ? { ...initialInput, cursor: pageParam }
+                : initialInput,
+            ),
+        }
+      : {}),
     enabled: open,
   });
 
@@ -71,35 +88,14 @@ export function EntityProvenanceInspector({
     });
   };
 
-  const mergedGraph: EntityProvenanceGraphOutput | null = query.data
+  const pages = query.data?.pages ?? [];
+  const firstPage = pages[0] ?? null;
+  const mergedGraph: EntityProvenanceGraphOutput | null = firstPage
     ? {
-        ...query.data,
-        facts: [...query.data.facts, ...extraFacts],
+        ...firstPage,
+        facts: pages.flatMap((page) => page.facts),
       }
     : null;
-
-  const activeNextCursor =
-    extraFacts.length > 0 ? nextCursor : (query.data?.page.nextCursor ?? null);
-
-  const handleLoadMore = async () => {
-    if (!activeNextCursor || loadingMore) return;
-    setLoadingMore(true);
-    try {
-      const pageInput: EntityProvenanceGraphInput = {
-        entity,
-        id,
-        cursor: activeNextCursor,
-        pageSize: 16,
-      };
-      const nextPage = fetchGraph
-        ? await fetchGraph(pageInput)
-        : await fieldExplanation.provenanceGraph.call(pageInput);
-      setExtraFacts((prev) => [...prev, ...nextPage.facts]);
-      setNextCursor(nextPage.page.nextCursor);
-    } finally {
-      setLoadingMore(false);
-    }
-  };
 
   if (!open) {
     return (
@@ -149,8 +145,11 @@ export function EntityProvenanceInspector({
         <output className="rounded-lg border border-border bg-card px-4 py-6 text-center text-xs text-muted-foreground">
           Loading provenance graph…
         </output>
-      ) : query.isError ? (
-        <div className="flex items-center justify-between gap-3 rounded-lg border border-destructive/40 bg-destructive/5 px-4 py-3 text-xs text-destructive">
+      ) : query.isError && !mergedGraph ? (
+        <div
+          role="alert"
+          className="flex items-center justify-between gap-3 rounded-lg border border-destructive/40 bg-destructive/5 px-4 py-3 text-xs text-destructive"
+        >
           <span>Unable to load fact provenance.</span>
           <Button
             size="xs"
@@ -174,15 +173,35 @@ export function EntityProvenanceInspector({
             onTogglePeelLayer={handleTogglePeelLayer}
             onResetPeel={() => setPeeledLayers(new Set())}
           />
-          {activeNextCursor ? (
+          {query.isFetchNextPageError || query.isError ? (
+            <div
+              role="alert"
+              data-provenance-load-more-error
+              className="flex items-center justify-between gap-3 rounded-lg border border-destructive/40 bg-destructive/5 px-4 py-3 text-xs text-destructive"
+            >
+              <span>Unable to load additional provenance facts.</span>
+              <Button
+                size="xs"
+                variant="outline"
+                onClick={() =>
+                  void (query.hasNextPage
+                    ? query.fetchNextPage()
+                    : query.refetch())
+                }
+              >
+                Retry
+              </Button>
+            </div>
+          ) : null}
+          {query.hasNextPage ? (
             <div className="flex justify-center">
               <Button
                 size="sm"
                 variant="outline"
-                disabled={loadingMore}
-                onClick={() => void handleLoadMore()}
+                disabled={query.isFetchingNextPage}
+                onClick={() => void query.fetchNextPage()}
               >
-                {loadingMore
+                {query.isFetchingNextPage
                   ? "Loading more facts…"
                   : `Load more facts (${mergedGraph.facts.length}/${mergedGraph.page.totalFacts})`}
               </Button>

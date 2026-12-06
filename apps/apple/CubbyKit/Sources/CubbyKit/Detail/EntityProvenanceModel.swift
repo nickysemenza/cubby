@@ -120,6 +120,7 @@ public final class EntityProvenanceModel {
     public func loadMore() async {
         guard let cursor = nextCursor, !isLoadingMore else { return }
         isLoadingMore = true
+        errorMessage = nil
         defer { isLoadingMore = false }
         do {
             let page = try await fetcher(
@@ -157,17 +158,23 @@ public final class EntityProvenanceModel {
         peeledLayers: Set<ProvenanceLayerKey>
     ) -> PeeledProvenanceFact {
         let originalWinner = fact.candidates.first { $0.status == .won }
+        if peeledLayers.isEmpty {
+            return PeeledProvenanceFact(
+                effectiveCandidate: originalWinner,
+                effectiveValue: originalWinner?.value ?? fact.effectiveValue,
+                changedByPeel: false
+            )
+        }
         let eligible = fact.candidates.filter { candidate in
             !peeledLayers.contains(candidate.layerKey)
                 && candidate.status != .unset
                 && candidate.status != .blocked
         }
-        let nextWinner = eligible.first
-        let changed = !peeledLayers.isEmpty && originalWinner?.id != nextWinner?.id
-        let value = nextWinner?.value ?? (peeledLayers.isEmpty ? fact.effectiveValue : nil)
+        let nextWinner = eligible.first { $0.status == .won } ?? eligible.first
+        let changed = originalWinner?.id != nextWinner?.id
         return PeeledProvenanceFact(
             effectiveCandidate: nextWinner,
-            effectiveValue: value,
+            effectiveValue: nextWinner?.value,
             changedByPeel: changed
         )
     }
@@ -177,8 +184,12 @@ public final class EntityProvenanceModel {
         selectedTier: ProvenanceLayerTier?
     ) -> Bool {
         guard let selectedTier else { return true }
-        if fact.winningTier == selectedTier { return true }
-        return fact.candidates.contains { $0.tier == selectedTier && $0.status != .unset }
+        let activeWinningTier =
+            fact.candidates.first { $0.status == .won }?.tier ?? fact.winningTier
+        if activeWinningTier == selectedTier { return true }
+        return fact.candidates.contains {
+            $0.tier == selectedTier && $0.status != .unset && $0.status != .blocked
+        }
     }
 
     /// Map one fact's ordered candidates onto `SourceStackLevel` rows for `SourceStackView`.

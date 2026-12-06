@@ -600,9 +600,22 @@ async function createConvergenceHarness(ctx: TestDbContext) {
         actor,
       ),
     ).toMatchObject({ purchaseId: receipt.purchaseId, alreadyApplied: true });
-    expect(await database.select().from(schema.inventoryEntry)).toEqual(
-      stockBefore,
+    const stockAfter = await database.select().from(schema.inventoryEntry);
+    const withoutAcquisitionLinks = (rows: typeof stockBefore) =>
+      rows.map(
+        ({
+          sourceExpenseId: _sourceExpenseId,
+          sourcePurchaseId: _sourcePurchaseId,
+          updatedAt: _updatedAt,
+          ...rest
+        }) => rest,
+      );
+    expect(withoutAcquisitionLinks(stockAfter)).toEqual(
+      withoutAcquisitionLinks(stockBefore),
     );
+    expect(stockAfter).toHaveLength(1);
+    expect(stockAfter[0]?.sourceExpenseId).toBe(line.id);
+    expect(stockAfter[0]?.sourcePurchaseId).toBe(purchase.id);
     expect(
       await database.select().from(schema.purchasePaymentEvidence),
     ).toEqual(paymentsBefore);

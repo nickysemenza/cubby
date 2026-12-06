@@ -619,21 +619,19 @@ export function lineProductResolver(
           if (row.automatic) throw error;
         }
       }
-      const learnedProductIds = [
-        ...new Set(
-          rows
-            .filter((row) => written.has(learnedKey(row)))
-            .map(({ productId }) => productId),
-        ),
-      ];
-      if (learnedProductIds.length)
+      const skus = rows
+        .filter(
+          (row) => row.kind === "retailer_sku" && written.has(learnedKey(row)),
+        )
+        .map(({ productId, source, externalId }) => ({
+          productId,
+          source,
+          externalId,
+        }));
+      if (skus.length)
         await (
           await import("~/server/domains/purchase-import/repo/retained-product-reconsideration")
-        ).reconsiderRetainedImportProductsForProductsAfterCommit(
-          tx,
-          options.actor,
-          learnedProductIds,
-        );
+        ).reconsiderRetainedImportProductsAfterCommit(tx, options.actor, skus);
     },
   };
 }

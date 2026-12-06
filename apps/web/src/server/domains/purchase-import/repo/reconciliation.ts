@@ -1786,6 +1786,9 @@ async function applySourceOrderReconciliation(
       discovers: [scope],
     });
   }
+  await (
+    await import("~/server/domains/inventory/repo/acquisition-convergence")
+  ).convergePhysicalCopyLinksForPurchases(tx, [state.target.id], actor);
 }
 
 async function readHistoricalFinding(
