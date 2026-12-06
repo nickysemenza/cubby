@@ -121,6 +121,70 @@ async function missingShortcode(
   );
 }
 
+/** A writer that needs stored rows for a batch resolves every live shortcode in one SELECT. */
+export async function resolveRowsOrThrow<E extends ShortcodeEntity>(
+  db: RepositoryQueryInput,
+  entity: E,
+  codes: readonly string[],
+): Promise<Map<string, InferSelectModel<ShortcodeTableFor<E>>>> {
+  if (codes.length === 0) return new Map();
+  const originalsByCanonical = new Map<string, string[]>();
+  const invalid: string[] = [];
+  for (const code of codes) {
+    const parsed = parseShortcode(code);
+    if (!parsed || parsed.type !== entity) {
+      invalid.push(code);
+      continue;
+    }
+    const originals = originalsByCanonical.get(parsed.shortcode);
+    if (originals) originals.push(code);
+    else originalsByCanonical.set(parsed.shortcode, [code]);
+  }
+  const resolved = new Map<string, InferSelectModel<ShortcodeTableFor<E>>>();
+  if (originalsByCanonical.size > 0) {
+    const table: ShortcodeTable = SHORTCODE_TABLE[entity];
+    const rows = await unwrapDb(db)
+      .select(getTableColumns(table))
+      .from(table)
+      .where(
+        and(
+          inArray(table.shortcode, [...originalsByCanonical.keys()]),
+          notDeleted(table),
+        ),
+      );
+    for (const row of rows) {
+      const shortcode = parseShortcodeFor(entity, String(row.shortcode));
+      for (const originalCode of originalsByCanonical.get(shortcode) ?? []) {
+        // SAFETY: the projection includes every column from SHORTCODE_TABLE[entity].
+        resolved.set(
+          originalCode,
+          row as InferSelectModel<ShortcodeTableFor<E>>,
+        );
+      }
+    }
+  }
+  const missing = uniq([
+    ...invalid,
+    ...codes.filter((code) => !resolved.has(code)),
+  ]);
+  if (missing.length > 0) {
+    const explained = await Promise.all(
+      missing.map((code) => describeUnresolvableCode(db, entity, code)),
+    );
+    const unexplained = missing.filter((_, index) => explained[index] === null);
+    throw createAppError(
+      ENTITY_NOT_FOUND_REASON[entity],
+      [
+        ...(unexplained.length > 0
+          ? [`${ENTITY_LABEL[entity]} not found: ${unexplained.join(", ")}`]
+          : []),
+        ...explained.filter((line) => line !== null),
+      ].join(" "),
+    );
+  }
+  return resolved;
+}
+
 /** A writer that needs the stored row can resolve its live shortcode in the same SELECT. */
 export async function resolveRowOrThrow<E extends ShortcodeEntity>(
   db: RepositoryQueryInput,

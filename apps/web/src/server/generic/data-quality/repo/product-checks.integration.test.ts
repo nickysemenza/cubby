@@ -542,6 +542,7 @@ describe("stored Product quality", () => {
       async (url) => {
         seen.push(url);
         return {
+          outcome: "ok",
           url,
           finalUrl: url,
           title: "Synthetic listing",
@@ -554,21 +555,28 @@ describe("stored Product quality", () => {
       },
     );
     expect(seen).toEqual(["https://www.amazon.com/dp/B0SYNTH123"]);
-    expect(result.markdown).toBe("# Synthetic listing");
+    expect(result).toMatchObject({
+      outcome: "ok",
+      markdown: "# Synthetic listing",
+    });
 
     const withoutUrl = await createProductIdentityFixture(
       ctx.db,
       makeProductInput({ name: "Synthetic no-URL product" }),
       ctx.actor,
     );
-    await expect(
-      fetchProductPageMarkdownForProduct(
-        ctx.db,
-        withoutUrl.entityId,
-        async () => {
-          throw new Error("should not be called");
-        },
-      ),
-    ).rejects.toThrow(/No public product URL.*signed-in Chrome/);
+    const missing = await fetchProductPageMarkdownForProduct(
+      ctx.db,
+      withoutUrl.entityId,
+      async () => {
+        throw new Error("should not be called");
+      },
+    );
+    expect(missing).toMatchObject({
+      outcome: "unavailable",
+      reason: "missing_public_url",
+      nextAction: "use_signed_in_chrome",
+      attemptedUrls: [],
+    });
   });
 });

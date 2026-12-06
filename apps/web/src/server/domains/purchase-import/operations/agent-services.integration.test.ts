@@ -275,8 +275,10 @@ describe("non-agent host service authority", () => {
     // Warm up the MCP client connection; measure one steady-state tools/call round-trip.
     const firstCall = await callMcp("entity_read", {
       action: "resolve",
-      entity: "product",
-      names: ["Synthetic nonexistent material"],
+      input: {
+        entity: "product",
+        names: ["Synthetic nonexistent material"],
+      },
       _runExecution: {
         runId: owned.id,
         operationId: "synthetic-mcp-warmup",

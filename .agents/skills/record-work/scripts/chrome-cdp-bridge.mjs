@@ -1,42 +1,203 @@
 #!/usr/bin/env node
 /**
- * Persistent Chrome DevTools Protocol (CDP) bridge over a local Unix socket.
+ * Persistent Chrome DevTools Protocol (CDP) bridge over a private local Unix socket.
  *
  * Chrome 136+ (chrome://inspect/#remote-debugging) shows an "Allow remote
  * debugging?" prompt every time a new browser WebSocket connects to
  * ws://127.0.0.1:9222/devtools/browser. Running this daemon once holds a single
- * WebSocket open and serves read-only tab/eval JSON-RPC commands over a local
- * Unix domain socket so the member only approves debugging once per session.
+ * WebSocket open and serves bounded read-only tab/extractor commands over a
+ * user-private (0700) Unix domain socket so the member only approves debugging
+ * once per session.
+ *
+ * Security & lifecycle guarantees:
+ *   - Socket directory is created and verified as user-owned mode 0700 (not a symlink);
+ *     the Unix socket file is chmod 0600.
+ *   - Live healthy listeners are detected before binding so a second start does not
+ *     clobber an active session.
+ *   - Every CDP command and socket call has a bounded timeout (default 15s, max 60s).
+ *   - `open` and `navigate` wait explicitly for document readiness and surface
+ *     navigation error details.
+ *   - Tabs created via `open` are tracked as owned targets; `close` guards non-owned
+ *     tabs unless `force: true`, and `cleanup_owned` / `shutdown` / SIGINT / SIGTERM
+ *     always close every remaining owned tab before exiting.
+ *   - `extract` runs curated read-only extractors (`page_meta`, `text_snapshot`,
+ *     `next_data`, `json_ld`, `order_links`) only on approved http(s) origins.
  *
  * Usage:
- *   # Start daemon (in background):
- *   node chrome-cdp-bridge.mjs serve [--socket /tmp/chrome-cdp.sock] [--cdp ws://127.0.0.1:9222/devtools/browser]
- *
- *   # Send commands via CLI (or HTTP POST JSON to the Unix socket):
- *   node chrome-cdp-bridge.mjs ping
- *   node chrome-cdp-bridge.mjs targets
- *   node chrome-cdp-bridge.mjs open "https://example.com/orders"
+ *   node chrome-cdp-bridge.mjs serve [--socket PATH] [--cdp URL] [--timeout MS] [--allow-origin ORIGIN ...]
+ *   node chrome-cdp-bridge.mjs ping [--socket PATH]
+ *   node chrome-cdp-bridge.mjs targets [--socket PATH]
+ *   node chrome-cdp-bridge.mjs open "https://example.com/orders" [--foreground]
  *   node chrome-cdp-bridge.mjs navigate <targetId> "https://example.com/orders/123"
+ *   node chrome-cdp-bridge.mjs extract <targetId> <page_meta|text_snapshot|next_data|json_ld|order_links>
  *   node chrome-cdp-bridge.mjs eval <targetId> "document.title"
- *   node chrome-cdp-bridge.mjs close <targetId>
+ *   node chrome-cdp-bridge.mjs close <targetId> [--force]
+ *   node chrome-cdp-bridge.mjs cleanup-owned
+ *   node chrome-cdp-bridge.mjs shutdown
  */
 
 import fs from "node:fs";
 import http from "node:http";
 import os from "node:os";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 
-const DEFAULT_SOCKET =
-  process.env.CHROME_CDP_BRIDGE_SOCKET ||
-  path.join(os.tmpdir(), "cubby-chrome-cdp.sock");
-const DEFAULT_CDP_URL =
+export const DEFAULT_COMMAND_TIMEOUT_MS = 15_000;
+export const MAX_COMMAND_TIMEOUT_MS = 60_000;
+export const MAX_REQUEST_BYTES = 1024 * 1024;
+const READY_POLL_INTERVAL_MS = 100;
+const CLEANUP_TAB_TIMEOUT_MS = 3_000;
+
+export const DEFAULT_CDP_URL =
   process.env.CHROME_CDP_URL || "ws://127.0.0.1:9222/devtools/browser";
 
-function parseArgs(argv) {
+export function defaultSocketPath() {
+  if (process.env.CHROME_CDP_BRIDGE_SOCKET) {
+    return process.env.CHROME_CDP_BRIDGE_SOCKET;
+  }
+  const uid =
+    typeof process.getuid === "function" ? String(process.getuid()) : "user";
+  const dir =
+    process.env.CHROME_CDP_BRIDGE_DIR ||
+    path.join(os.tmpdir(), `cubby-chrome-cdp-${uid}`);
+  return path.join(dir, "bridge.sock");
+}
+
+/** Curated, strictly read-only in-page extractors for retailer evidence. */
+export const APPROVED_READ_EXTRACTORS = Object.freeze({
+  page_meta: `(() => ({
+    url: location.href,
+    origin: location.origin,
+    title: document.title || null,
+    readyState: document.readyState,
+    canonicalUrl: document.querySelector('link[rel="canonical"]')?.href || null,
+  }))()`,
+  text_snapshot: `(() => ({
+    url: location.href,
+    title: document.title || null,
+    text: (document.body?.innerText || "").slice(0, 40000),
+  }))()`,
+  next_data: `(() => {
+    const el = document.querySelector('script#__NEXT_DATA__');
+    if (!el || !el.textContent) return null;
+    try { return JSON.parse(el.textContent); } catch { return null; }
+  })()`,
+  json_ld: `(() => {
+    const out = [];
+    for (const el of document.querySelectorAll('script[type="application/ld+json"]')) {
+      if (!el.textContent) continue;
+      try { out.push(JSON.parse(el.textContent)); } catch {}
+    }
+    return out;
+  })()`,
+  order_links: `(() => {
+    const seen = new Set();
+    const links = [];
+    for (const a of document.querySelectorAll('a[href]')) {
+      const href = a.href;
+      if (!href || seen.has(href)) continue;
+      if (!/(order|receipt|invoice|purchase|shipment|track)/i.test(href + " " + (a.textContent || ""))) continue;
+      seen.add(href);
+      links.push({ href, text: (a.textContent || "").replace(/\\s+/g, " ").trim().slice(0, 160) });
+      if (links.length >= 200) break;
+    }
+    return links;
+  })()`,
+});
+
+export function clampTimeoutMs(value, fallback = DEFAULT_COMMAND_TIMEOUT_MS) {
+  const num = Number(value);
+  if (!Number.isFinite(num) || num <= 0) return fallback;
+  return Math.max(25, Math.min(Math.round(num), MAX_COMMAND_TIMEOUT_MS));
+}
+
+/**
+ * Create and verify a private (0700), user-owned, non-symlink parent directory
+ * for the Unix domain socket.
+ */
+export function ensurePrivateSocketDir(socketPath) {
+  const dir = path.dirname(path.resolve(socketPath));
+  if (fs.existsSync(dir)) {
+    const stat = fs.lstatSync(dir);
+    if (stat.isSymbolicLink() || !stat.isDirectory()) {
+      throw new Error(
+        `Refusing to use non-directory or symlink socket dir: ${dir}`,
+      );
+    }
+    if (typeof process.getuid === "function" && stat.uid !== process.getuid()) {
+      throw new Error(`Socket dir ${dir} is not owned by the current user.`);
+    }
+    if ((stat.mode & 0o077) !== 0) {
+      throw new Error(
+        `Socket dir ${dir} has insecure permissions (${(stat.mode & 0o777).toString(8)}); expected 0700.`,
+      );
+    }
+  } else {
+    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+    fs.chmodSync(dir, 0o700);
+  }
+  const verified = fs.lstatSync(dir);
+  if (verified.isSymbolicLink() || !verified.isDirectory()) {
+    throw new Error(`Socket dir ${dir} failed safety verification.`);
+  }
+  if ((verified.mode & 0o077) !== 0) {
+    throw new Error(
+      `Socket dir ${dir} permissions could not be locked to 0700.`,
+    );
+  }
+  return dir;
+}
+
+/**
+ * Normalize and enforce origin allowlist policy for read extractors and eval.
+ * Refuses privileged/non-web schemes (`chrome:`, `file:`, `javascript:`, etc.)
+ * and enforces exact origin matching whenever `allowedOrigins` is configured.
+ */
+export function assertApprovedOrigin(urlString, allowedOrigins = []) {
+  let parsed;
+  try {
+    parsed = new URL(urlString);
+  } catch {
+    throw new Error(`Invalid URL for origin check: ${String(urlString)}`);
+  }
+  const normalizedAllowed = (allowedOrigins || [])
+    .filter(Boolean)
+    .map((entry) => new URL(entry).origin);
+
+  const isHttps = parsed.protocol === "https:";
+  const isExplicitHttp =
+    parsed.protocol === "http:" && normalizedAllowed.includes(parsed.origin);
+
+  if (!isHttps && !isExplicitHttp) {
+    throw new Error(
+      `Refused unapproved protocol ${parsed.protocol} for origin ${parsed.origin}. Only https: (or explicitly allowed origins) are permitted.`,
+    );
+  }
+  if (
+    normalizedAllowed.length > 0 &&
+    !normalizedAllowed.includes(parsed.origin)
+  ) {
+    throw new Error(
+      `Origin ${parsed.origin} is not in allowedOrigins (${normalizedAllowed.join(", ")}).`,
+    );
+  }
+  return parsed.origin;
+}
+
+export function parseArgs(argv) {
   const flags = {};
+  const allowOrigins = [];
   const positional = [];
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
+    if (arg === "--allow-origin") {
+      const next = argv[i + 1];
+      if (next !== undefined && !next.startsWith("--")) {
+        allowOrigins.push(next);
+        i++;
+      }
+      continue;
+    }
     if (arg.startsWith("--")) {
       const key = arg.slice(2);
       const next = argv[i + 1];
@@ -50,117 +211,529 @@ function parseArgs(argv) {
       positional.push(arg);
     }
   }
+  if (allowOrigins.length > 0) flags.allowOrigins = allowOrigins;
   return { flags, positional };
 }
 
-function startServer(socketPath, cdpUrl) {
+export function callSocket(
+  socketPath,
+  payload,
+  timeoutMs = DEFAULT_COMMAND_TIMEOUT_MS + 2_000,
+) {
+  const boundedTimeout = clampTimeoutMs(
+    timeoutMs,
+    DEFAULT_COMMAND_TIMEOUT_MS + 2_000,
+  );
+  return new Promise((resolve, reject) => {
+    const req = http.request(
+      {
+        socketPath,
+        path: "/",
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        timeout: boundedTimeout,
+      },
+      (res) => {
+        let raw = "";
+        let bytes = 0;
+        res.on("data", (chunk) => {
+          bytes += chunk.length;
+          if (bytes > MAX_REQUEST_BYTES * 4) {
+            req.destroy(new Error("Bridge response exceeded size limit"));
+            return;
+          }
+          raw += chunk;
+        });
+        res.on("end", () => {
+          try {
+            resolve(JSON.parse(raw));
+          } catch {
+            reject(new Error(raw || `HTTP ${res.statusCode}`));
+          }
+        });
+      },
+    );
+    req.on("timeout", () => {
+      req.destroy(
+        new Error(`Bridge socket request timed out after ${boundedTimeout}ms`),
+      );
+    });
+    req.on("error", reject);
+    req.end(JSON.stringify(payload));
+  });
+}
+
+async function probeLiveBridge(socketPath) {
+  if (!fs.existsSync(socketPath)) return false;
+  try {
+    const res = await callSocket(socketPath, { action: "ping" }, 1_500);
+    return Boolean(res?.ok && res?.result?.connected);
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Start an in-process hardened CDP bridge server. Exported for unit testing
+ * and CLI `serve`.
+ */
+export async function createBridgeServer({
+  socketPath = defaultSocketPath(),
+  cdpUrl = DEFAULT_CDP_URL,
+  commandTimeoutMs = DEFAULT_COMMAND_TIMEOUT_MS,
+  allowedOrigins = [],
+  createWebSocket = (url) => new WebSocket(url),
+  logger = console,
+} = {}) {
+  const defaultTimeout = clampTimeoutMs(
+    commandTimeoutMs,
+    DEFAULT_COMMAND_TIMEOUT_MS,
+  );
+  const serverAllowedOrigins = [
+    ...allowedOrigins,
+    ...(process.env.CHROME_CDP_ALLOWED_ORIGINS
+      ? process.env.CHROME_CDP_ALLOWED_ORIGINS.split(",")
+          .map((s) => s.trim())
+          .filter(Boolean)
+      : []),
+  ];
+
+  ensurePrivateSocketDir(socketPath);
+  if (await probeLiveBridge(socketPath)) {
+    throw new Error(
+      `A healthy chrome-cdp-bridge listener is already running on ${socketPath}; reuse it instead of starting another daemon.`,
+    );
+  }
+
   let ws = null;
   let nextId = 1;
-  const pending = new Map();
+  let closed = false;
+  const pending = new Map(); // id -> { resolve, reject, timer, method }
   const sessions = new Map(); // targetId -> sessionId
+  const ownedTargets = new Set(); // targetIds created by this bridge via `open`
+  const pageLoadWaiters = new Map(); // sessionId -> Set<() => void>
+  const enabledPageSessions = new Set();
+
+  function notifyLoadEvent(sessionId) {
+    const waiters = pageLoadWaiters.get(sessionId);
+    if (!waiters) return;
+    pageLoadWaiters.delete(sessionId);
+    for (const wake of waiters) wake();
+  }
 
   function connect() {
     return new Promise((resolve, reject) => {
-      ws = new WebSocket(cdpUrl);
+      let settled = false;
+      const timer = setTimeout(() => {
+        if (settled) return;
+        settled = true;
+        try {
+          ws?.close();
+        } catch {}
+        reject(new Error(`CDP connect timed out after ${defaultTimeout}ms`));
+      }, defaultTimeout);
+
+      ws = createWebSocket(cdpUrl);
       ws.addEventListener("open", () => {
-        console.log(`[chrome-cdp-bridge] connected to ${cdpUrl}`);
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        logger.log?.(`[chrome-cdp-bridge] connected to ${cdpUrl}`);
         resolve();
       });
       ws.addEventListener("error", (err) => {
         const message = err?.message || String(err);
-        console.error(`[chrome-cdp-bridge] ws error: ${message}`);
-        reject(new Error(message));
+        if (!settled) {
+          settled = true;
+          clearTimeout(timer);
+          reject(new Error(message));
+        }
       });
       ws.addEventListener("close", () => {
-        console.error("[chrome-cdp-bridge] ws closed");
-        for (const { reject: r } of pending.values()) {
-          r(new Error("CDP WebSocket closed"));
+        for (const { reject: rej, timer: t } of pending.values()) {
+          clearTimeout(t);
+          rej(new Error("CDP WebSocket closed"));
         }
         pending.clear();
         sessions.clear();
+        enabledPageSessions.clear();
+        for (const waiters of pageLoadWaiters.values()) {
+          for (const wake of waiters) wake();
+        }
+        pageLoadWaiters.clear();
         ws = null;
       });
       ws.addEventListener("message", (evt) => {
-        const msg = JSON.parse(String(evt.data));
+        let msg;
+        try {
+          msg = JSON.parse(String(evt.data));
+        } catch {
+          return;
+        }
         if (msg.id && pending.has(msg.id)) {
-          const { resolve: res, reject: rej } = pending.get(msg.id);
+          const entry = pending.get(msg.id);
           pending.delete(msg.id);
+          clearTimeout(entry.timer);
           if (msg.error) {
-            rej(new Error(`${msg.error.code}: ${msg.error.message}`));
+            entry.reject(new Error(`${msg.error.code}: ${msg.error.message}`));
           } else {
-            res(msg.result);
+            entry.resolve(msg.result);
           }
-        } else if (msg.method === "Target.detachedFromTarget") {
+          return;
+        }
+        if (msg.method === "Target.detachedFromTarget") {
           for (const [tid, sid] of sessions.entries()) {
-            if (sid === msg.params?.sessionId) sessions.delete(tid);
+            if (sid === msg.params?.sessionId) {
+              sessions.delete(tid);
+              enabledPageSessions.delete(sid);
+            }
           }
+        } else if (msg.method === "Target.targetDestroyed") {
+          const tid = msg.params?.targetId;
+          if (tid) {
+            const sid = sessions.get(tid);
+            if (sid) enabledPageSessions.delete(sid);
+            sessions.delete(tid);
+            ownedTargets.delete(tid);
+          }
+        } else if (msg.method === "Page.loadEventFired" && msg.sessionId) {
+          notifyLoadEvent(msg.sessionId);
         }
       });
     });
   }
 
-  function send(method, params = {}, sessionId = undefined) {
-    if (!ws || ws.readyState !== WebSocket.OPEN) {
+  function send(
+    method,
+    params = {},
+    sessionId = undefined,
+    timeoutMs = defaultTimeout,
+  ) {
+    if (!ws || ws.readyState !== 1) {
       return Promise.reject(new Error("CDP WebSocket not connected"));
     }
+    const bounded = clampTimeoutMs(timeoutMs, defaultTimeout);
     const id = nextId++;
     const payload = { id, method, params };
     if (sessionId) payload.sessionId = sessionId;
     return new Promise((resolve, reject) => {
-      pending.set(id, { resolve, reject });
-      ws.send(JSON.stringify(payload));
+      const timer = setTimeout(() => {
+        if (!pending.has(id)) return;
+        pending.delete(id);
+        reject(
+          new Error(`CDP command timed out after ${bounded}ms: ${method}`),
+        );
+      }, bounded);
+      pending.set(id, { resolve, reject, timer, method });
+      try {
+        ws.send(JSON.stringify(payload));
+      } catch (err) {
+        clearTimeout(timer);
+        pending.delete(id);
+        reject(err);
+      }
     });
   }
 
-  async function ensureSession(targetId) {
+  async function ensureSession(targetId, timeoutMs = defaultTimeout) {
+    if (!targetId) throw new Error("targetId is required");
     if (sessions.has(targetId)) return sessions.get(targetId);
-    const { sessionId } = await send("Target.attachToTarget", {
-      targetId,
-      flatten: true,
-    });
+    const { sessionId } = await send(
+      "Target.attachToTarget",
+      { targetId, flatten: true },
+      undefined,
+      timeoutMs,
+    );
     sessions.set(targetId, sessionId);
     return sessionId;
   }
 
+  async function ensurePageEnabled(sessionId, timeoutMs = defaultTimeout) {
+    if (enabledPageSessions.has(sessionId)) return;
+    await send("Page.enable", {}, sessionId, timeoutMs);
+    enabledPageSessions.add(sessionId);
+  }
+
+  async function getTargetUrl(targetId, timeoutMs = defaultTimeout) {
+    const { targetInfos } = await send(
+      "Target.getTargets",
+      {},
+      undefined,
+      timeoutMs,
+    );
+    const hit = targetInfos.find((t) => t.targetId === targetId);
+    if (!hit) throw new Error(`Target not found: ${targetId}`);
+    return hit.url;
+  }
+
+  async function waitForDocumentReady(
+    sessionId,
+    { waitUntil = "complete", timeoutMs = defaultTimeout } = {},
+  ) {
+    const deadline = Date.now() + clampTimeoutMs(timeoutMs, defaultTimeout);
+    const accepted =
+      waitUntil === "interactive"
+        ? new Set(["interactive", "complete"])
+        : new Set(["complete"]);
+
+    let loadFired = false;
+    const wake = () => {
+      loadFired = true;
+    };
+    const waiters = pageLoadWaiters.get(sessionId) ?? new Set();
+    waiters.add(wake);
+    pageLoadWaiters.set(sessionId, waiters);
+
+    try {
+      while (Date.now() < deadline) {
+        const remaining = Math.max(50, deadline - Date.now());
+        const res = await send(
+          "Runtime.evaluate",
+          {
+            expression: "document.readyState",
+            returnByValue: true,
+          },
+          sessionId,
+          remaining,
+        );
+        const state = res?.result?.value;
+        if (accepted.has(state) || loadFired) {
+          return { readyState: String(state ?? "complete") };
+        }
+        const sleepMs = Math.min(
+          READY_POLL_INTERVAL_MS,
+          Math.max(10, deadline - Date.now()),
+        );
+        await new Promise((r) => setTimeout(r, sleepMs));
+      }
+      throw new Error(
+        `Document readiness (${waitUntil}) timed out after ${clampTimeoutMs(timeoutMs, defaultTimeout)}ms`,
+      );
+    } finally {
+      const current = pageLoadWaiters.get(sessionId);
+      if (current) {
+        current.delete(wake);
+        if (current.size === 0) pageLoadWaiters.delete(sessionId);
+      }
+    }
+  }
+
+  async function closeOwnedTargets(timeoutMs = CLEANUP_TAB_TIMEOUT_MS) {
+    const toClose = [...ownedTargets];
+    if (toClose.length === 0) return { closed: [], failed: [] };
+    const closedIds = [];
+    const failed = [];
+    await Promise.allSettled(
+      toClose.map(async (targetId) => {
+        try {
+          await send("Target.closeTarget", { targetId }, undefined, timeoutMs);
+          ownedTargets.delete(targetId);
+          const sid = sessions.get(targetId);
+          if (sid) enabledPageSessions.delete(sid);
+          sessions.delete(targetId);
+          closedIds.push(targetId);
+        } catch (err) {
+          ownedTargets.delete(targetId);
+          sessions.delete(targetId);
+          failed.push({
+            targetId,
+            error: err?.message || String(err),
+          });
+        }
+      }),
+    );
+    return { closed: closedIds, failed };
+  }
+
+  let server;
+
+  async function shutdown() {
+    if (closed) return { ok: true, closedOwnedTargets: [] };
+    closed = true;
+    const cleanupResult =
+      ws && ws.readyState === 1
+        ? await closeOwnedTargets(CLEANUP_TAB_TIMEOUT_MS)
+        : { closed: [], failed: [] };
+    if (server) {
+      await new Promise((resolve) => server.close(() => resolve()));
+    }
+    try {
+      if (fs.existsSync(socketPath)) fs.unlinkSync(socketPath);
+    } catch {}
+    try {
+      ws?.close();
+    } catch {}
+    return {
+      ok: true,
+      closedOwnedTargets: cleanupResult.closed,
+      failedOwnedTargets: cleanupResult.failed,
+    };
+  }
+
   async function handle(reqBody) {
-    const { action } = reqBody;
+    const action = reqBody?.action;
+    const timeoutMs = clampTimeoutMs(reqBody?.timeoutMs, defaultTimeout);
+    const effectiveAllowedOrigins = [
+      ...serverAllowedOrigins,
+      ...(Array.isArray(reqBody?.allowedOrigins) ? reqBody.allowedOrigins : []),
+    ];
+
     if (action === "ping") {
-      return { connected: Boolean(ws && ws.readyState === WebSocket.OPEN) };
+      return {
+        connected: Boolean(ws && ws.readyState === 1),
+        ownedTargets: [...ownedTargets],
+        allowedOrigins: serverAllowedOrigins,
+        defaultTimeoutMs: defaultTimeout,
+      };
     }
     if (action === "targets") {
-      const { targetInfos } = await send("Target.getTargets");
+      const { targetInfos } = await send(
+        "Target.getTargets",
+        {},
+        undefined,
+        timeoutMs,
+      );
       return targetInfos
         .filter((t) => t.type === "page")
-        .map((t) => ({ targetId: t.targetId, title: t.title, url: t.url }));
+        .map((t) => ({
+          targetId: t.targetId,
+          title: t.title,
+          url: t.url,
+          owned: ownedTargets.has(t.targetId),
+        }));
     }
     if (action === "open") {
-      const { targetId } = await send("Target.createTarget", {
-        url: reqBody.url,
-        background: reqBody.background !== false,
-      });
-      return { targetId };
+      if (!reqBody.url) throw new Error("open requires url");
+      assertApprovedOrigin(reqBody.url, effectiveAllowedOrigins);
+      const { targetId } = await send(
+        "Target.createTarget",
+        {
+          url: reqBody.url,
+          background: reqBody.background !== false,
+        },
+        undefined,
+        timeoutMs,
+      );
+      ownedTargets.add(targetId);
+      let readyState = null;
+      if (reqBody.waitReady !== false) {
+        const sid = await ensureSession(targetId, timeoutMs);
+        await ensurePageEnabled(sid, timeoutMs);
+        const ready = await waitForDocumentReady(sid, {
+          waitUntil: reqBody.waitUntil || "complete",
+          timeoutMs,
+        });
+        readyState = ready.readyState;
+      }
+      return { targetId, owned: true, readyState };
     }
     if (action === "close") {
-      await send("Target.closeTarget", { targetId: reqBody.targetId });
-      sessions.delete(reqBody.targetId);
-      return { ok: true };
+      const targetId = reqBody.targetId;
+      if (!targetId) throw new Error("close requires targetId");
+      if (!ownedTargets.has(targetId) && reqBody.force !== true) {
+        throw new Error(
+          `Refusing to close non-owned tab ${targetId}; pass force: true to close a pre-existing tab.`,
+        );
+      }
+      await send("Target.closeTarget", { targetId }, undefined, timeoutMs);
+      ownedTargets.delete(targetId);
+      const sid = sessions.get(targetId);
+      if (sid) enabledPageSessions.delete(sid);
+      sessions.delete(targetId);
+      return { ok: true, targetId };
+    }
+    if (action === "cleanup_owned") {
+      return closeOwnedTargets(timeoutMs);
+    }
+    if (action === "shutdown") {
+      return shutdown();
     }
     if (action === "navigate") {
-      const sid = await ensureSession(reqBody.targetId);
-      await send("Page.navigate", { url: reqBody.url }, sid);
-      return { ok: true };
+      if (!reqBody.targetId || !reqBody.url) {
+        throw new Error("navigate requires targetId and url");
+      }
+      assertApprovedOrigin(reqBody.url, effectiveAllowedOrigins);
+      const sid = await ensureSession(reqBody.targetId, timeoutMs);
+      await ensurePageEnabled(sid, timeoutMs);
+      const nav = await send(
+        "Page.navigate",
+        { url: reqBody.url },
+        sid,
+        timeoutMs,
+      );
+      if (nav?.errorText) {
+        throw new Error(`Navigation failed: ${nav.errorText}`);
+      }
+      const ready =
+        reqBody.waitReady === false
+          ? { readyState: null }
+          : await waitForDocumentReady(sid, {
+              waitUntil: reqBody.waitUntil || "complete",
+              timeoutMs,
+            });
+      return {
+        ok: true,
+        targetId: reqBody.targetId,
+        frameId: nav?.frameId ?? null,
+        readyState: ready.readyState,
+      };
+    }
+    if (action === "extract") {
+      const extractorName = reqBody.extractor;
+      const expression = APPROVED_READ_EXTRACTORS[extractorName];
+      if (!expression) {
+        throw new Error(
+          `Unknown extractor ${JSON.stringify(extractorName)}. Approved extractors: ${Object.keys(APPROVED_READ_EXTRACTORS).join(", ")}.`,
+        );
+      }
+      const targetId = reqBody.targetId;
+      if (!targetId) throw new Error("extract requires targetId");
+      const currentUrl = await getTargetUrl(targetId, timeoutMs);
+      const origin = assertApprovedOrigin(currentUrl, effectiveAllowedOrigins);
+      const sid = await ensureSession(targetId, timeoutMs);
+      const res = await send(
+        "Runtime.evaluate",
+        {
+          expression,
+          awaitPromise: true,
+          returnByValue: true,
+        },
+        sid,
+        timeoutMs,
+      );
+      if (res?.exceptionDetails) {
+        throw new Error(
+          res.exceptionDetails.exception?.description ||
+            res.exceptionDetails.text ||
+            "Extractor error",
+        );
+      }
+      return {
+        targetId,
+        extractor: extractorName,
+        origin,
+        value: res?.result?.value,
+      };
     }
     if (action === "eval") {
       let targetId = reqBody.targetId;
       if (!targetId && reqBody.urlMatch) {
-        const { targetInfos } = await send("Target.getTargets");
+        const { targetInfos } = await send(
+          "Target.getTargets",
+          {},
+          undefined,
+          timeoutMs,
+        );
         const hit = targetInfos.find(
           (t) => t.type === "page" && t.url.includes(reqBody.urlMatch),
         );
         if (!hit) throw new Error(`No tab matching ${reqBody.urlMatch}`);
         targetId = hit.targetId;
       }
-      const sid = await ensureSession(targetId);
+      if (!targetId) throw new Error("eval requires targetId or urlMatch");
+      const currentUrl = await getTargetUrl(targetId, timeoutMs);
+      const origin = assertApprovedOrigin(currentUrl, effectiveAllowedOrigins);
+      const sid = await ensureSession(targetId, timeoutMs);
       const res = await send(
         "Runtime.evaluate",
         {
@@ -169,141 +742,183 @@ function startServer(socketPath, cdpUrl) {
           returnByValue: true,
         },
         sid,
+        timeoutMs,
       );
-      if (res.exceptionDetails) {
+      if (res?.exceptionDetails) {
         throw new Error(
           res.exceptionDetails.exception?.description ||
             res.exceptionDetails.text ||
             "Eval error",
         );
       }
-      return { targetId, value: res.result?.value };
+      return { targetId, origin, value: res?.result?.value };
     }
     throw new Error(`Unknown action: ${action}`);
   }
 
-  const cleanup = () => {
-    try {
-      fs.unlinkSync(socketPath);
-    } catch {}
-    process.exit(0);
-  };
-  process.on("SIGINT", cleanup);
-  process.on("SIGTERM", cleanup);
+  await connect();
+  try {
+    if (fs.existsSync(socketPath)) fs.unlinkSync(socketPath);
+  } catch {}
 
-  connect()
-    .then(() => {
-      try {
-        fs.unlinkSync(socketPath);
-      } catch {}
-      const server = http.createServer((req, res) => {
-        let body = "";
-        req.on("data", (chunk) => {
-          body += chunk;
-        });
-        req.on("end", async () => {
-          try {
-            const data = body ? JSON.parse(body) : {};
-            const result = await handle(data);
-            res.writeHead(200, { "Content-Type": "application/json" });
-            res.end(JSON.stringify({ ok: true, result }));
-          } catch (err) {
-            res.writeHead(500, { "Content-Type": "application/json" });
-            res.end(
-              JSON.stringify({ ok: false, error: err?.message || String(err) }),
-            );
-          }
-        });
-      });
-      server.listen(socketPath, () => {
-        fs.chmodSync(socketPath, 0o600);
-        console.log(`[chrome-cdp-bridge] listening on ${socketPath}`);
-      });
-    })
-    .catch((err) => {
-      console.error("[chrome-cdp-bridge] failed to connect:", err);
-      process.exit(1);
+  server = http.createServer((req, res) => {
+    let body = "";
+    let bytes = 0;
+    let aborted = false;
+    req.setTimeout(defaultTimeout + 2_000);
+    req.on("data", (chunk) => {
+      bytes += chunk.length;
+      if (bytes > MAX_REQUEST_BYTES) {
+        aborted = true;
+        res.writeHead(413, { "Content-Type": "application/json" });
+        res.end(
+          JSON.stringify({ ok: false, error: "Request body exceeded 1 MiB" }),
+        );
+        req.destroy();
+        return;
+      }
+      body += chunk;
     });
-}
-
-function callSocket(socketPath, payload) {
-  return new Promise((resolve, reject) => {
-    const req = http.request(
-      {
-        socketPath,
-        path: "/",
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-      },
-      (res) => {
-        let raw = "";
-        res.on("data", (chunk) => {
-          raw += chunk;
-        });
-        res.on("end", () => {
-          try {
-            resolve(JSON.parse(raw));
-          } catch {
-            reject(new Error(raw));
-          }
-        });
-      },
-    );
-    req.on("error", reject);
-    req.end(JSON.stringify(payload));
+    req.on("end", async () => {
+      if (aborted) return;
+      let data;
+      try {
+        data = body ? JSON.parse(body) : {};
+      } catch {
+        res.writeHead(400, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ ok: false, error: "Invalid JSON payload" }));
+        return;
+      }
+      try {
+        const result = await handle(data);
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ ok: true, result }));
+      } catch (err) {
+        res.writeHead(500, { "Content-Type": "application/json" });
+        res.end(
+          JSON.stringify({ ok: false, error: err?.message || String(err) }),
+        );
+      }
+    });
   });
+
+  await new Promise((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(socketPath, () => {
+      try {
+        fs.chmodSync(socketPath, 0o600);
+        logger.log?.(`[chrome-cdp-bridge] listening on ${socketPath}`);
+        resolve();
+      } catch (err) {
+        reject(err);
+      }
+    });
+  });
+
+  return {
+    server,
+    socketPath,
+    ownedTargets,
+    handle,
+    shutdown,
+  };
 }
 
 async function main() {
   const { flags, positional } = parseArgs(process.argv.slice(2));
   const cmd = positional[0];
-  const socketPath = String(flags.socket || DEFAULT_SOCKET);
+  const socketPath = String(flags.socket || defaultSocketPath());
   const cdpUrl = String(flags.cdp || DEFAULT_CDP_URL);
+  const timeoutMs = clampTimeoutMs(flags.timeout, DEFAULT_COMMAND_TIMEOUT_MS);
 
   if (!cmd || cmd === "help" || flags.help) {
     console.log(
-      "Usage: chrome-cdp-bridge.mjs <serve|ping|targets|open|navigate|eval|close> [--socket PATH] [--cdp URL]",
+      "Usage: chrome-cdp-bridge.mjs <serve|ping|targets|open|navigate|extract|eval|close|cleanup-owned|shutdown> [--socket PATH] [--cdp URL] [--timeout MS] [--allow-origin ORIGIN]",
     );
     process.exit(0);
   }
   if (cmd === "serve") {
-    startServer(socketPath, cdpUrl);
+    const bridge = await createBridgeServer({
+      socketPath,
+      cdpUrl,
+      commandTimeoutMs: timeoutMs,
+      allowedOrigins: flags.allowOrigins || [],
+    });
+    let exiting = false;
+    const onSignal = async () => {
+      if (exiting) return;
+      exiting = true;
+      await bridge.shutdown();
+      process.exit(0);
+    };
+    process.on("SIGINT", onSignal);
+    process.on("SIGTERM", onSignal);
     return;
   }
 
   let payload;
-  if (cmd === "ping" || cmd === "targets") {
-    payload = { action: cmd };
+  if (cmd === "ping" || cmd === "targets" || cmd === "shutdown") {
+    payload = { action: cmd, timeoutMs };
+  } else if (cmd === "cleanup-owned") {
+    payload = { action: "cleanup_owned", timeoutMs };
   } else if (cmd === "open") {
     payload = {
       action: "open",
       url: positional[1],
       background: !flags.foreground,
+      waitReady: !flags["no-wait"],
+      timeoutMs,
+      ...(flags.allowOrigins ? { allowedOrigins: flags.allowOrigins } : {}),
     };
   } else if (cmd === "navigate") {
     payload = {
       action: "navigate",
       targetId: positional[1],
       url: positional[2],
+      waitReady: !flags["no-wait"],
+      timeoutMs,
+      ...(flags.allowOrigins ? { allowedOrigins: flags.allowOrigins } : {}),
+    };
+  } else if (cmd === "extract") {
+    payload = {
+      action: "extract",
+      targetId: positional[1],
+      extractor: positional[2],
+      timeoutMs,
+      ...(flags.allowOrigins ? { allowedOrigins: flags.allowOrigins } : {}),
     };
   } else if (cmd === "eval") {
     payload = {
       action: "eval",
       targetId: positional[1],
       expression: positional[2],
+      timeoutMs,
+      ...(flags.allowOrigins ? { allowedOrigins: flags.allowOrigins } : {}),
     };
   } else if (cmd === "close") {
-    payload = { action: "close", targetId: positional[1] };
+    payload = {
+      action: "close",
+      targetId: positional[1],
+      force: Boolean(flags.force),
+      timeoutMs,
+    };
   } else {
     throw new Error(`Unknown command: ${cmd}`);
   }
 
-  const response = await callSocket(socketPath, payload);
+  const response = await callSocket(socketPath, payload, timeoutMs + 2_000);
   console.log(JSON.stringify(response, null, 2));
   if (!response.ok) process.exit(1);
 }
 
-main().catch((err) => {
-  console.error(err?.message || String(err));
-  process.exit(1);
-});
+const isEntrypoint =
+  process.argv[1] &&
+  path.resolve(fileURLToPath(import.meta.url)) ===
+    path.resolve(process.argv[1]);
+
+if (isEntrypoint) {
+  main().catch((err) => {
+    console.error(err?.message || String(err));
+    process.exit(1);
+  });
+}

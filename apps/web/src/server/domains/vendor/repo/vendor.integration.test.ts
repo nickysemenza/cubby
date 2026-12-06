@@ -1290,7 +1290,9 @@ describe("vendor repository — mergeVendors", () => {
       "entity_read",
       {
         action: "preview",
-        operation: { action: "merge", entity: "vendor", data: pair.input },
+        input: {
+          operation: { action: "merge", entity: "vendor", data: pair.input },
+        },
       },
       kernelRequestContext(kernel),
       { entityKernel: kernel },

@@ -90,10 +90,18 @@ export interface McpActionSpec<
     | OperationMember
     | KernelActionRef,
   Projected = unknown,
+  McpInput = MemberInput<Op>,
 > {
   readonly op: Op;
   /** What the action does, as the agent reads it in the tool description. */
   readonly description: string;
+  /**
+   * Optional MCP-only input schema when the MCP tool publishes a uniform
+   * surface (e.g. `{ entity, id }`) over a transport-neutral operation contract.
+   */
+  readonly input?: z.ZodType<McpInput>;
+  /** Pure mapper from the parsed MCP `input` to the underlying operation input. */
+  readonly mapInput?: (input: McpInput) => MemberInput<Op>;
   /**
    * Token-budget projection of the member's output (slim rows, envelopes).
    * Pure: runs in the MCP adapter after the handler and before `output` parses.
@@ -122,15 +130,21 @@ export interface McpActionSpec<
    * The entity a call acted on, for `mcp_tool_call` Analytics Engine telemetry
    * (a batch passes its first item). Absent, an input `entity` field is used.
    */
-  readonly telemetryEntity?: (input: MemberInput<Op>) => string | undefined;
+  readonly telemetryEntity?: (input: McpInput) => string | undefined;
 }
 
 /** MCP-only shaping stays beside the adapter, keyed by operation id. */
 export type McpActionOverride<Op extends OperationMember = OperationMember> =
   Partial<
     Pick<
-      McpActionSpec<Op, ErasedMcpType>,
-      "project" | "output" | "batch" | "page" | "telemetryEntity"
+      McpActionSpec<Op, ErasedMcpType, ErasedMcpType>,
+      | "input"
+      | "mapInput"
+      | "project"
+      | "output"
+      | "batch"
+      | "page"
+      | "telemetryEntity"
     >
   >;
 
@@ -139,8 +153,12 @@ export type McpActionOverride<Op extends OperationMember = OperationMember> =
 // oxlint-disable-next-line typescript/no-explicit-any -- this alias is the intentional registry erasure boundary.
 type ErasedMcpType = any;
 
-type McpActionOverrideInput<Op extends OperationMember, Projected> = Omit<
-  McpActionSpec<Op, Projected>,
+type McpActionOverrideInput<
+  Op extends OperationMember,
+  Projected,
+  McpInput,
+> = Omit<
+  McpActionSpec<Op, Projected, McpInput>,
   "op" | "description" | "destructive" | "openWorld" | "modelBacked"
 >;
 
@@ -148,9 +166,10 @@ type McpActionOverrideInput<Op extends OperationMember, Projected> = Omit<
 export const mcpActionOverride = <
   const Op extends OperationMember,
   Projected = MemberOutput<Op>,
+  McpInput = MemberInput<Op>,
 >(
   _op: Op,
-  override: McpActionOverrideInput<Op, Projected>,
+  override: McpActionOverrideInput<Op, Projected, McpInput>,
 ): McpActionOverride<Op> => override;
 
 /** Build an action's runtime adapter spec from its transport-neutral member. */

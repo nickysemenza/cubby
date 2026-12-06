@@ -66,12 +66,13 @@ one as imported.
 
 Name and match per [product identity](../product-enrichment/references/product-identity.md)
 — its either-side-first contract governs every photo Product: `Brand Model —
-Color, Size`, one Product per exact variant. Before creating, check for an
-existing match — call `run_read.product_candidates` once per distinct
-item with its observed name and brand text (`brandName`). Its results include purchase,
-own-photo, earlier photo-import, and inventory evidence. Compare exact variant
-facts yourself; rank and absence of an own photo are useful leads, not proof.
-Use `entity_read.resolve` or `search_read.similar` only
+Color, Size`, one Product per exact variant. Before creating, prefetch existing
+matches in one batch for all distinct items on the current page via
+`product_enrichment_read.bulk_product_candidates` (deduplicating repeated titles
+and label barcodes/SKUs across the page), and call `run_read.product_candidates`
+when purchase, own-photo, earlier photo-import, and inventory evidence is needed
+for a candidate. Compare exact variant facts yourself; rank and absence of an
+own photo are useful leads, not proof. Use `entity_read({ action: "resolve", input: { entity: "product", ... } })` or `search_read.similar` only
 when the candidate response leaves a concrete identity question unanswered;
 avoid repeating broad catalog reads for every photo of the same item. A
 purchase-created Product without an own photo deserves close inspection even
@@ -176,7 +177,10 @@ group with only its own photos needs no reordering.
 
 The run is done once `run_read.run_context` has no pending images — the
 approval (or discard) that settles the last pending image marks the run
-`completed` automatically. Report items
+`completed` automatically. After any partial or interrupted commit, verify
+stock counts and idempotency via `run_read.proposals` (`resultDetail: "compact"`)
+and batched `entity_read({ action: "list", input: { entity: "inventory", ... } })`
+before resubmitting. Report items
 committed, images skipped (with reasons), Products matched vs. created,
 inventory received, and every open question (ambiguous ownership, unresolved
 location, an unresolved `conflict`). Then check

@@ -317,6 +317,118 @@ describe("MCP tool JSON Schema — toWire parity", () => {
     ).toBe(false);
   });
 
+  it("unifies entity_read, entity_graph_read, and field_explanation on compact { action, input } with { entity, id }", async () => {
+    const entityRead = tools.find((tool) => tool.name === "entity_read");
+    const entityGraphRead = tools.find(
+      (tool) => tool.name === "entity_graph_read",
+    );
+    const fieldExplanation = tools.find(
+      (tool) => tool.name === "field_explanation",
+    );
+    if (!entityRead || !entityGraphRead || !fieldExplanation)
+      throw new Error("Missing unified read tools");
+
+    for (const tool of [entityRead, entityGraphRead, fieldExplanation]) {
+      expect(tool.compact).toBe(true);
+      expect(tool.inputJsonSchema).toMatchObject({
+        properties: {
+          action: { enum: expect.arrayContaining(["describe"]) },
+          input: { type: "object" },
+        },
+        required: ["action", "input"],
+      });
+      // Compact progressive-disclosure envelope stays well under 4 KB
+      // (shrinking entity_read from ~400 KB / ~100k tokens).
+      expect(JSON.stringify(tool.inputJsonSchema).length).toBeLessThan(4_000);
+    }
+
+    const describedEntityRead = describeMcpActions(entityRead, ["get", "list"]);
+    expect(describedEntityRead.actions).toHaveLength(2);
+    // Verb action literals are stripped from compact `inputSchema`.
+    const getSchema = describedEntityRead.actions[0]!.inputSchema;
+    expect(JSON.stringify(getSchema)).not.toContain('"const":"get"');
+
+    const productId = testShortcode("product", "ABC1");
+    expect(
+      requireAction("entity_graph_read.graph").input.safeParse({
+        roots: [{ entity: "product", id: productId }],
+      }).success,
+    ).toBe(true);
+    expect(
+      requireAction("entity_graph_read.graph").input.safeParse({
+        roots: [{ entityKind: "product", entityId: productId }],
+      }).success,
+    ).toBe(false);
+    expect(
+      requireAction("entity_graph_read.connections").input.safeParse({
+        entity: "product",
+        id: productId,
+      }).success,
+    ).toBe(true);
+    expect(
+      requireAction("entity_graph_read.connections").input.safeParse({
+        entity: "vendor",
+        id: productId,
+      }).success,
+    ).toBe(false);
+    expect(
+      requireAction("entity_graph_read.trace").input.safeParse({
+        entity: "product",
+        id: productId,
+      }).success,
+    ).toBe(true);
+    expect(
+      requireAction("field_explanation.explain").input.safeParse({
+        entity: "product",
+        id: productId,
+        field: "price",
+      }).success,
+    ).toBe(true);
+    expect(
+      requireAction("field_explanation.explain").input.safeParse({
+        entityKind: "product",
+        entityId: productId,
+        field: "price",
+      }).success,
+    ).toBe(false);
+    expect(
+      requireAction("field_explanation.image_chain").input.safeParse({
+        entity: "product",
+        id: productId,
+      }).success,
+    ).toBe(true);
+    expect(
+      requireAction("field_explanation.image_chain").input.safeParse({
+        entityKind: "product",
+        entityId: productId,
+      }).success,
+    ).toBe(false);
+
+    const server = new McpServer({ name: "test", version: "1.0.0" });
+    registerMcpTools(
+      server,
+      MCP_TOOL_BINDINGS,
+      MCP_TOOL_DECLARATIONS,
+      observedMcpRuntime({}),
+    );
+    const describedViaCall = await callMcpTool(server, "entity_read", {
+      action: "describe",
+      input: { actions: ["get"] },
+    });
+    expect(describedViaCall.isError).not.toBe(true);
+    // Flat calls to entity_read are refused cleanly in place.
+    const flatRefused = await callMcpTool(server, "entity_read", {
+      action: "get",
+      entity: "product",
+      id: productId,
+    });
+    expect(flatRefused.isError).toBe(true);
+    expect(flatRefused._meta?.["cubby/error"]).toMatchObject({
+      reason: "INVALID_INPUT",
+      next: expect.stringContaining('input.actions ["get"]'),
+    });
+  });
+
   it("publishes batched upload initiation and excludes base64 attachment input", () => {
     const createUploads = requireAction("image.create_file_upload").input;
     const attachFiles = requireAction("image.attach_file").input;

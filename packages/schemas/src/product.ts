@@ -672,6 +672,66 @@ export const productExternalIdCollisionInput = z.object({
     .max(100),
 });
 
+const productBulkCandidateIdentifierInput = z.strictObject({
+  source: externalIdSource,
+  kind: externalIdKind.optional(),
+  externalId: z.string().trim().min(1),
+});
+
+const productBulkCandidateQueryItem = z.strictObject({
+  key: z.string().trim().min(1).max(200).optional(),
+  name: z.string().trim().min(1).max(500),
+  brandName: z.string().trim().min(1).max(200).optional(),
+  targetProductId: productShortcode.optional(),
+  externalIds: z.array(productBulkCandidateIdentifierInput).max(10).optional(),
+});
+
+/**
+ * Set-based bulk Product candidate lookup deduplicating repeated line titles
+ * and SKUs/identifiers across an order or photo batch.
+ */
+export const productBulkCandidatesInput = z.strictObject({
+  items: z.array(productBulkCandidateQueryItem).min(1).max(200),
+  maxCandidatesPerItem: z.number().int().min(1).max(10).default(3),
+});
+export type ProductBulkCandidatesInput = z.infer<
+  typeof productBulkCandidatesInput
+>;
+
+const productBulkCandidateSummary = z.object({
+  id: productShortcode,
+  name: z.string(),
+  brandName: z.string().nullable(),
+  model: z.string().nullable(),
+});
+
+const productBulkCandidateExactIdHit = productBulkCandidateSummary.extend({
+  source: z.string(),
+  kind: z.string().nullable(),
+  externalId: z.string(),
+  ownership: z.enum(["unique", "owned_by_this", "owned_by_other"]),
+  issuer: z.string().nullable(),
+});
+
+const productBulkCandidateEntryOut = z.object({
+  dedupKey: z.string(),
+  requestIndices: z.array(z.number().int().nonnegative()),
+  requestKeys: z.array(z.string()),
+  name: z.string(),
+  targetProductId: productShortcode.nullable(),
+  exactIdHits: z.array(productBulkCandidateExactIdHit),
+  exactNameHits: z.array(productBulkCandidateSummary),
+  lexicalCandidates: z.array(productBulkCandidateSummary),
+});
+
+export const productBulkCandidatesOut = z.object({
+  requestedCount: z.number().int().nonnegative(),
+  distinctCount: z.number().int().nonnegative(),
+  deduplicatedCount: z.number().int().nonnegative(),
+  entries: z.array(productBulkCandidateEntryOut),
+});
+export type ProductBulkCandidatesOut = z.infer<typeof productBulkCandidatesOut>;
+
 export const shopifyVariantId = z
   .string()
   .regex(/^gid:\/\/shopify\/ProductVariant\/\d+$/u);
@@ -720,18 +780,45 @@ export const productFetchPageMarkdownInput = z
     message: "Provide url or productId.",
   });
 
-export const productFetchPageMarkdownOut = z.object({
-  url: z.string(),
-  finalUrl: z.string(),
-  title: z.string().nullable(),
-  markdown: z.string(),
-  truncated: z.boolean(),
-  source: z.enum(["fetch", "browser_run"]),
-  status: z.number().int(),
-  browserMsUsed: z.number().int().nullable(),
-});
+const productFetchPageMarkdownFailureReason = z.enum([
+  "missing_public_url",
+  "bot_blocked",
+  "http_error",
+  "js_shell_or_empty",
+  "timeout",
+  "network_error",
+  "unsupported_content_type",
+]);
+
+export const productFetchPageMarkdownOut = z.discriminatedUnion("outcome", [
+  z.object({
+    outcome: z.literal("ok"),
+    url: z.string(),
+    finalUrl: z.string(),
+    title: z.string().nullable(),
+    markdown: z.string(),
+    truncated: z.boolean(),
+    source: z.enum(["fetch", "browser_run"]),
+    status: z.number().int(),
+    browserMsUsed: z.number().int().nullable(),
+  }),
+  z.object({
+    outcome: z.literal("unavailable"),
+    reason: productFetchPageMarkdownFailureReason,
+    url: z.string().nullable(),
+    finalUrl: z.string().nullable(),
+    status: z.number().int().nullable(),
+    detail: z.string(),
+    nextAction: z.enum(["use_signed_in_chrome", "retry_later", "verify_url"]),
+    browserFallbackAttempted: z.boolean(),
+    attemptedUrls: z.array(z.string()).optional(),
+  }),
+]);
 export type ProductFetchPageMarkdownOut = z.infer<
   typeof productFetchPageMarkdownOut
+>;
+export type ProductFetchPageMarkdownUnavailableReason = z.infer<
+  typeof productFetchPageMarkdownFailureReason
 >;
 
 /**

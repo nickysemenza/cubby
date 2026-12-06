@@ -20,8 +20,10 @@ grouping, ownership, and location rules.
    when `boundaryReviewRequired` is present; continue the uncovered photos.
    External sessions keep ordinary full-scan pagination, passing `nextCursor`
    as `cursor` until null and holding the last group across page boundaries.
-2. For each distinct item, call `run_read.product_candidates` with its
-   observed name and brand text (`brandName`), working within the current page.
+2. Prefetch exact-ID and title candidates across all distinct items on the
+   current page in one `product_enrichment_read.bulk_product_candidates` call
+   (or in Code Mode), then call `run_read.product_candidates` for items needing
+   purchase, own-photo, earlier photo-import, and inventory evidence.
    Compare the physical variant to the returned
    Products. Prefer a matching Product with no own-item photo or earlier photo
    import, whether or not it has a vendor import or purchase. Read labels in

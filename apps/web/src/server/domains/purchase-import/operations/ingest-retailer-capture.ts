@@ -21,6 +21,7 @@ import type {
 } from "@cubby/schemas/retailer-capture";
 import { moneyToMinor } from "@cubby/shared";
 import { and, desc, eq, inArray, isNull } from "drizzle-orm";
+import { uniq } from "es-toolkit";
 
 import type { Database } from "~/server/db";
 import { withTransactionDatabase } from "~/server/db/helpers/core";
@@ -35,8 +36,9 @@ import {
 import { sourceOrderKey } from "~/server/domains/purchase-import/repo/source-order-key";
 import { createAppError } from "~/server/errors/app-error";
 import {
+  resolveAllOrThrow,
   resolveOrThrow,
-  resolveRowOrThrow,
+  resolveRowsOrThrow,
 } from "~/server/generic/shortcode/repo/shortcode-resolver";
 import { decide, type DecisionInput } from "~/server/kernel/api";
 import { wakeAfterCommit } from "~/server/kernel/wake";
@@ -146,23 +148,85 @@ export async function ingestRetailerCapture(
   actor: ActorContext,
   memberPartyId: LedgerPartyId,
   input: IngestRetailerCaptureInput,
+  deps?: {
+    appendOrderEvidence?: typeof appendOrderEvidence;
+    decide?: typeof decide;
+    wakeAfterCommit?: typeof wakeAfterCommit;
+  },
 ): Promise<IngestRetailerCaptureOut> {
-  const runId: RunId | null = input.runId
-    ? await resolveOrThrow(db, "run", input.runId)
-    : null;
+  // Set-based ref resolution: at most one SELECT per distinct entity kind
+  // across the entire batch (O(1) SQL queries regardless of order/line count).
+  const vendorCodes = uniq(input.orders.map((order) => order.vendorId));
+  const vendorAccountCodes = uniq(
+    input.orders.flatMap((order) =>
+      order.vendorAccountId ? [order.vendorAccountId] : [],
+    ),
+  );
+  const targetPurchaseCodes = uniq(
+    input.orders.flatMap((order) =>
+      order.targetPurchaseId ? [order.targetPurchaseId] : [],
+    ),
+  );
+  const defaultProjectCodes = uniq(
+    input.orders.flatMap((order) =>
+      order.defaultProjectId ? [order.defaultProjectId] : [],
+    ),
+  );
+  const imageCodes = uniq(
+    input.orders.flatMap((order) => [
+      ...(order.primaryDocumentImageId ? [order.primaryDocumentImageId] : []),
+      ...(order.screenshotImageId ? [order.screenshotImageId] : []),
+    ]),
+  );
+  const productCodes = uniq(
+    input.orders.flatMap((order) =>
+      (order.productResolutions ?? []).flatMap((resolution) =>
+        resolution.kind === "existing" ? [resolution.productId] : [],
+      ),
+    ),
+  );
+
+  const [
+    runId,
+    vendorsByCode,
+    vendorAccountsByCode,
+    purchaseIds,
+    projectIds,
+    imageIds,
+    productIds,
+  ] = await Promise.all([
+    input.runId
+      ? resolveOrThrow(db, "run", input.runId)
+      : Promise.resolve<RunId | null>(null),
+    resolveRowsOrThrow(db, "vendor", vendorCodes),
+    resolveRowsOrThrow(db, "vendorAccount", vendorAccountCodes),
+    resolveAllOrThrow(db, "purchase", targetPurchaseCodes),
+    resolveAllOrThrow(db, "project", defaultProjectCodes),
+    resolveAllOrThrow(db, "image", imageCodes),
+    resolveAllOrThrow(db, "product", productCodes),
+  ]);
+
+  const purchasesByCode = new Map(
+    targetPurchaseCodes.map((code, index) => [code, purchaseIds[index]!]),
+  );
+  const projectsByCode = new Map(
+    defaultProjectCodes.map((code, index) => [code, projectIds[index]!]),
+  );
+  const imagesByCode = new Map(
+    imageCodes.map((code, index) => [code, imageIds[index]!]),
+  );
+  const productsByCode = new Map(
+    productCodes.map((code, index) => [code, productIds[index]!]),
+  );
 
   const prepared: PreparedCaptureOrder[] = [];
   for (const order of input.orders) {
-    const vendorRow = await resolveRowOrThrow(db, "vendor", order.vendorId);
+    const vendorRow = vendorsByCode.get(order.vendorId)!;
     const resolvedVendorId = parseEntityId("vendor", vendorRow.id);
 
     let resolvedAccountId: VendorAccountId | null = null;
     if (order.vendorAccountId) {
-      const accountRow = await resolveRowOrThrow(
-        db,
-        "vendorAccount",
-        order.vendorAccountId,
-      );
+      const accountRow = vendorAccountsByCode.get(order.vendorAccountId)!;
       if (accountRow.vendorId !== resolvedVendorId) {
         throw createAppError(
           "CONSTRAINT_VIOLATION",
@@ -173,40 +237,32 @@ export async function ingestRetailerCapture(
     }
 
     const targetPurchaseId = order.targetPurchaseId
-      ? await resolveOrThrow(db, "purchase", order.targetPurchaseId)
+      ? purchasesByCode.get(order.targetPurchaseId)!
       : null;
     const defaultProjectId = order.defaultProjectId
-      ? await resolveOrThrow(db, "project", order.defaultProjectId)
+      ? projectsByCode.get(order.defaultProjectId)!
       : undefined;
     const primaryDocumentImageId = order.primaryDocumentImageId
-      ? await resolveOrThrow(db, "image", order.primaryDocumentImageId)
+      ? imagesByCode.get(order.primaryDocumentImageId)!
       : null;
     const screenshotImageId = order.screenshotImageId
-      ? await resolveOrThrow(db, "image", order.screenshotImageId)
+      ? imagesByCode.get(order.screenshotImageId)!
       : null;
 
     let productResolutions: PreparedCaptureOrder["productResolutions"];
     if (order.productResolutions?.length) {
-      productResolutions = [];
-      for (const resolution of order.productResolutions) {
-        if (resolution.kind === "existing") {
-          const productId = await resolveOrThrow(
-            db,
-            "product",
-            resolution.productId,
-          );
-          productResolutions.push({
-            kind: "existing",
-            lineIndex: resolution.lineIndex,
-            productId,
-          });
-        } else {
-          productResolutions.push({
-            kind: "new",
-            lineIndex: resolution.lineIndex,
-          });
-        }
-      }
+      productResolutions = order.productResolutions.map((resolution) =>
+        resolution.kind === "existing"
+          ? {
+              kind: "existing" as const,
+              lineIndex: resolution.lineIndex,
+              productId: productsByCode.get(resolution.productId)!,
+            }
+          : {
+              kind: "new" as const,
+              lineIndex: resolution.lineIndex,
+            },
+      );
     }
 
     const extraction = buildExtractionOutcome(order, vendorRow.name);
@@ -266,7 +322,9 @@ export async function ingestRetailerCapture(
       );
     const existingIds = new Set(existingRows.map((row) => row.id));
 
-    const observations = await appendOrderEvidence(
+    const observations = await (
+      deps?.appendOrderEvidence ?? appendOrderEvidence
+    )(
       tx,
       prepared.map((item) => ({
         orderKey: item.orderKey,
@@ -481,11 +539,11 @@ export async function ingestRetailerCapture(
     }
 
     if (decisions.length) {
-      await decide(tx, actor, decisions);
+      await (deps?.decide ?? decide)(tx, actor, decisions);
     }
 
     if (ingestedCount > 0 || decisions.length > 0) {
-      await wakeAfterCommit(tx);
+      await (deps?.wakeAfterCommit ?? wakeAfterCommit)(tx);
     }
 
     return {

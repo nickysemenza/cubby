@@ -134,11 +134,13 @@ const scriptedReads: ScriptStep[] = readCode
       call("load-reads", "tool_search", { query: "entity_read", limit: 1 }),
       mcpRead("read-code-recovery", "entity_read", {
         action: "resolve",
-        entity: "product",
-        names: ["Synthetic ceramic mug"],
+        input: {
+          entity: "product",
+          names: ["Synthetic ceramic mug"],
+        },
       }),
       call("read-code", "codemode", {
-        code: `if (typeof fetch !== "undefined" || typeof process !== "undefined" || typeof require !== "undefined" || "mcp__cubby__purchase_import" in tools || "claim_next_import_work" in tools || typeof models !== "undefined") throw new Error("Unexpected sandbox authority"); const declaration = await describeTool("mcp__cubby__entity_read"); if (!declaration.includes("action")) throw new Error("Read declaration missing"); const matches = await Promise.all(["Synthetic ceramic mug", "Synthetic tea towel"].map(name => tools.mcp__cubby__entity_read({action:"resolve",entity:"product",names:[name]}))); if (!matches.every(value => typeof value === "object" && Array.isArray(value.results))) throw new Error("Expected structured read objects"); text({kind:"read-code-success",successfulReads:matches.length,matches});`,
+        code: `if (typeof fetch !== "undefined" || typeof process !== "undefined" || typeof require !== "undefined" || "mcp__cubby__purchase_import" in tools || "claim_next_import_work" in tools || typeof models !== "undefined") throw new Error("Unexpected sandbox authority"); const declaration = await describeTool("mcp__cubby__entity_read"); if (!declaration.includes("action")) throw new Error("Read declaration missing"); const matches = await Promise.all(["Synthetic ceramic mug", "Synthetic tea towel"].map(name => tools.mcp__cubby__entity_read({action:"resolve",input:{entity:"product",names:[name]}}))); if (!matches.every(value => typeof value === "object" && Array.isArray(value.results))) throw new Error("Expected structured read objects"); text({kind:"read-code-success",successfulReads:matches.length,matches});`,
       }),
       { check: "read-code", includes: "readCalls" },
       { check: "read-code", includes: "read-code-success" },
@@ -148,13 +150,17 @@ const scriptedReads: ScriptStep[] = readCode
       call("load-reads", "tool_search", { query: "entity_read", limit: 1 }),
       mcpRead("read-mug", "entity_read", {
         action: "resolve",
-        entity: "product",
-        names: ["Synthetic ceramic mug"],
+        input: {
+          entity: "product",
+          names: ["Synthetic ceramic mug"],
+        },
       }),
       mcpRead("read-towel", "entity_read", {
         action: "resolve",
-        entity: "product",
-        names: ["Synthetic tea towel"],
+        input: {
+          entity: "product",
+          names: ["Synthetic tea towel"],
+        },
       }),
     ];
 const evaluationBudget = scripted ? null : await liveReplayBudget();

@@ -42,20 +42,21 @@ import { createTestRequestContext } from "~/server/testing/request-context";
 import { callMcpTool, kernelRequestContext } from "../testing/mcp-test-utils";
 import type { ToolArguments } from "./tools/tool-registration";
 
-/** One kernel command through the published tools: reads go to entity_read. */
+/** One kernel command through the published tools: reads go to entity_read (`{ action, input }`). */
 const callKernel = (
   command: ToolArguments,
   entityKernel: Parameters<typeof kernelRequestContext>[0],
-) =>
-  callMcpTool(
+) => {
+  const isRead = ["get", "list", "search"].includes(String(command.action));
+  const { action, ...rest } = command;
+  return callMcpTool(
     createMcpServer(),
-    ["get", "list", "search"].includes(String(command.action))
-      ? "entity_read"
-      : "entity",
-    command,
+    isRead ? "entity_read" : "entity",
+    isRead ? { action, input: rest } : command,
     kernelRequestContext(entityKernel),
     { entityKernel },
   );
+};
 
 // A scored entity's write summary carries its data-quality coverage beside
 // the identity; a get summary does not (`contracts/mcp-projections.ts`).
@@ -916,13 +917,15 @@ describe("MCP entity kernel boundary", () => {
       "entity_read",
       {
         action: "resolve",
-        entity: "vendor",
-        names: [
-          "synthetic resolve market",
-          "srm trading",
-          "Shared Resolve Label",
-          "Unknown Synthetic Merchant",
-        ],
+        input: {
+          entity: "vendor",
+          names: [
+            "synthetic resolve market",
+            "srm trading",
+            "Shared Resolve Label",
+            "Unknown Synthetic Merchant",
+          ],
+        },
       },
       kernelRequestContext(entityKernel),
       { entityKernel },

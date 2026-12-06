@@ -5,7 +5,10 @@ import type {
 import type { WScrapedRecipe } from "@cubby/recipebridge/worker";
 import { sanitizeSectionName } from "@cubby/schemas/codec";
 import type { ImportRecipe } from "@cubby/schemas/import-recipe";
-import type { ProductFetchPageMarkdownOut } from "@cubby/schemas/product";
+import type {
+  ProductFetchPageMarkdownOut,
+  ProductFetchPageMarkdownUnavailableReason,
+} from "@cubby/schemas/product";
 import { getErrorMessage } from "@cubby/shared";
 import {
   assertResponseContentType,
@@ -536,7 +539,9 @@ export const fetchRecipePageOrScrape = async (
  * Fetch a public web page (e.g. a product listing during enrichment) as readable
  * Markdown: tries a fast direct HTTP fetch first, falling back to Cloudflare
  * Browser Run `/markdown` only when the origin blocks plain HTTP or serves a
- * JS-only/challenge shell.
+ * JS-only/challenge shell. Expected external retailer failures (HTTP 403/bot
+ * blocks, JS shells, timeouts, 404s) return typed `{ outcome: "unavailable" }`
+ * workflow outcomes instead of throwing; SSRF URL policy refusals still throw.
  */
 export const fetchPageMarkdownWithBrowserFallback = async (
   url: string,
@@ -551,30 +556,61 @@ export const fetchPageMarkdownWithBrowserFallback = async (
     options?.browserTimeoutMs ?? DEFAULT_BROWSER_TIMEOUT_MS;
   const maxChars = options?.maxChars ?? MAX_PAGE_MARKDOWN_CHARS;
 
-  const finalize = (
-    result: Omit<ProductFetchPageMarkdownOut, "truncated" | "markdown"> & {
-      markdown: string;
-    },
-  ): ProductFetchPageMarkdownOut => {
+  const finalize = (result: {
+    url: string;
+    finalUrl: string;
+    title: string | null;
+    markdown: string;
+    source: "fetch" | "browser_run";
+    status: number;
+    browserMsUsed: number | null;
+  }): ProductFetchPageMarkdownOut => {
     const trimmed = result.markdown.trim();
     const truncated = trimmed.length > maxChars;
     return {
+      outcome: "ok",
       ...result,
       markdown: truncated ? trimmed.slice(0, maxChars) : trimmed,
       truncated,
     };
   };
 
+  const unavailable = (params: {
+    reason: ProductFetchPageMarkdownUnavailableReason;
+    status: number | null;
+    detail: string;
+    browserFallbackAttempted: boolean;
+  }): ProductFetchPageMarkdownOut => ({
+    outcome: "unavailable",
+    reason: params.reason,
+    url: validatedUrl.toString(),
+    finalUrl,
+    status: params.status,
+    detail: params.detail,
+    nextAction:
+      params.reason === "timeout" ||
+      params.reason === "network_error" ||
+      (params.reason === "http_error" && (params.status ?? 0) >= 500)
+        ? "retry_later"
+        : params.reason === "http_error" ||
+            params.reason === "unsupported_content_type"
+          ? "verify_url"
+          : "use_signed_in_chrome",
+    browserFallbackAttempted: params.browserFallbackAttempted,
+  });
+
+  const isTimeoutMessage = (message: string): boolean =>
+    /\b(?:timed?\s*out|timeout|aborted)\b/iu.test(message);
+
   let finalUrl = validatedUrl.toString();
   let directFailureReason: string | null = null;
-  let directPartial: {
-    status: number;
-    title: string | null;
-    markdown: string;
-  } | null = null;
+  let directReasonKind: ProductFetchPageMarkdownUnavailableReason =
+    "network_error";
+  let directStatus: number | null = null;
 
-  const response = await directFetchOrFailureReason(() =>
-    fetchResponse(validatedUrl, {
+  let response: Response | null = null;
+  try {
+    response = await fetchResponse(validatedUrl, {
       method: "GET",
       headers: {
         Accept: "text/markdown, text/html, text/plain;q=0.9, */*;q=0.1",
@@ -583,60 +619,97 @@ export const fetchPageMarkdownWithBrowserFallback = async (
       onRedirect: (target) => {
         finalUrl = target.toString();
       },
-    }),
-  );
-
-  if (typeof response === "string") {
-    directFailureReason = response;
-  } else if (!response.ok) {
-    if (!BROWSER_FALLBACK_STATUSES.has(response.status)) {
-      throw new Error(`Page source returned ${response.status}`);
-    }
-    directFailureReason = `HTTP ${response.status}`;
-  } else {
-    const contentType = assertResponseContentType(response, [
-      "text/html",
-      "text/markdown",
-      "text/plain",
-      "application/xhtml+xml",
-    ]);
-    const body = new TextDecoder().decode(
-      await readResponseWithLimit(response, MAX_EXTERNAL_HTML_BYTES),
-    );
-    if (contentType === "text/markdown" || contentType === "text/plain") {
-      const trimmed = body.trim();
-      if (trimmed.length > 0) {
-        return finalize({
-          url: validatedUrl.toString(),
-          finalUrl,
-          title: null,
-          markdown: trimmed,
-          source: "fetch",
-          status: response.status,
-          browserMsUsed: null,
-        });
-      }
-      directFailureReason = `direct fetch returned empty ${contentType} body`;
+    });
+  } catch (error) {
+    if (error instanceof ExternalFetchError) {
+      if (error.code === "blocked-url") throw error;
+      return unavailable({
+        reason:
+          error.code === "unexpected-content-type"
+            ? "unsupported_content_type"
+            : "network_error",
+        status: null,
+        detail: error.message,
+        browserFallbackAttempted: false,
+      });
     } else {
-      const extracted = htmlToReadableMarkdown(body);
-      const shellReason = detectJsShellOrChallenge(extracted.markdown, body);
-      if (!shellReason) {
-        return finalize({
-          url: validatedUrl.toString(),
-          finalUrl,
-          title: extracted.title,
-          markdown: extracted.markdown,
-          source: "fetch",
+      const message = getErrorMessage(error);
+      directFailureReason = `direct fetch failed: ${message}`;
+      directReasonKind = isTimeoutMessage(message)
+        ? "timeout"
+        : "network_error";
+    }
+  }
+
+  if (response !== null) {
+    directStatus = response.status;
+    if (!response.ok) {
+      if (!BROWSER_FALLBACK_STATUSES.has(response.status)) {
+        return unavailable({
+          reason: "http_error",
           status: response.status,
-          browserMsUsed: null,
+          detail: `Page source returned HTTP ${response.status} for ${sanitizeExternalUrl(validatedUrl)}.`,
+          browserFallbackAttempted: false,
         });
       }
-      directFailureReason = shellReason;
-      directPartial = {
-        status: response.status,
-        title: extracted.title,
-        markdown: extracted.markdown,
-      };
+      directFailureReason = `HTTP ${response.status}`;
+      directReasonKind = "bot_blocked";
+    } else {
+      let contentType: string;
+      try {
+        contentType = assertResponseContentType(response, [
+          "text/html",
+          "text/markdown",
+          "text/plain",
+          "application/xhtml+xml",
+        ]);
+      } catch (error) {
+        return unavailable({
+          reason: "unsupported_content_type",
+          status: response.status,
+          detail: getErrorMessage(error),
+          browserFallbackAttempted: false,
+        });
+      }
+      const body = new TextDecoder().decode(
+        await readResponseWithLimit(response, MAX_EXTERNAL_HTML_BYTES),
+      );
+      if (contentType === "text/markdown" || contentType === "text/plain") {
+        const trimmed = body.trim();
+        if (trimmed.length > 0) {
+          return finalize({
+            url: validatedUrl.toString(),
+            finalUrl,
+            title: null,
+            markdown: trimmed,
+            source: "fetch",
+            status: response.status,
+            browserMsUsed: null,
+          });
+        }
+        directFailureReason = `direct fetch returned empty ${contentType} body`;
+        directReasonKind = "js_shell_or_empty";
+      } else {
+        const extracted = htmlToReadableMarkdown(body);
+        const shellReason = detectJsShellOrChallenge(extracted.markdown, body);
+        if (!shellReason) {
+          return finalize({
+            url: validatedUrl.toString(),
+            finalUrl,
+            title: extracted.title,
+            markdown: extracted.markdown,
+            source: "fetch",
+            status: response.status,
+            browserMsUsed: null,
+          });
+        }
+        directFailureReason = shellReason;
+        directReasonKind = CHALLENGE_SHELL_PATTERNS.some((pattern) =>
+          pattern.test(extracted.markdown),
+        )
+          ? "bot_blocked"
+          : "js_shell_or_empty";
+      }
     }
   }
 
@@ -646,20 +719,12 @@ export const fetchPageMarkdownWithBrowserFallback = async (
       : getBrowser()
     : null;
   if (!browser) {
-    if (directPartial && directPartial.markdown.length > 0) {
-      return finalize({
-        url: validatedUrl.toString(),
-        finalUrl,
-        title: directPartial.title,
-        markdown: directPartial.markdown,
-        source: "fetch",
-        status: directPartial.status,
-        browserMsUsed: null,
-      });
-    }
-    throw new Error(
-      `Failed to fetch page markdown from ${sanitizeExternalUrl(validatedUrl)}: ${directFailureReason}. Browser Run fallback is ${allowBrowserFallback ? "unavailable" : "disabled"}.`,
-    );
+    return unavailable({
+      reason: directReasonKind,
+      status: directStatus,
+      detail: `Failed to fetch page markdown from ${sanitizeExternalUrl(validatedUrl)}: ${directFailureReason}. Browser Run fallback is ${allowBrowserFallback ? "unavailable" : "disabled"}.`,
+      browserFallbackAttempted: false,
+    });
   }
 
   log.info("Falling back to Browser Run for page markdown fetch", {
@@ -675,7 +740,12 @@ export const fetchPageMarkdownWithBrowserFallback = async (
       browserTimeoutMs,
     );
     if (rendered.content.trim().length === 0) {
-      throw new Error("Browser Run returned empty markdown");
+      return unavailable({
+        reason: "js_shell_or_empty",
+        status: rendered.status,
+        detail: `Failed to fetch page markdown from ${sanitizeExternalUrl(validatedUrl)}: direct fetch failed (${directFailureReason}); Browser Run returned empty markdown.`,
+        browserFallbackAttempted: true,
+      });
     }
     return finalize({
       url: validatedUrl.toString(),
@@ -687,11 +757,34 @@ export const fetchPageMarkdownWithBrowserFallback = async (
       browserMsUsed: rendered.browserMsUsed,
     });
   } catch (browserError) {
-    if (browserError instanceof ExternalFetchError) throw browserError;
-    throw new Error(
-      `Failed to fetch page markdown from ${sanitizeExternalUrl(validatedUrl)}: direct fetch failed (${directFailureReason}); Browser Run fallback failed (${getErrorMessage(browserError)}).`,
-      { cause: browserError },
+    if (
+      browserError instanceof ExternalFetchError &&
+      browserError.code === "blocked-url"
+    ) {
+      throw browserError;
+    }
+    const browserMessage = getErrorMessage(browserError);
+    const renderedStatusMatch = /rendered page returned HTTP (\d{3})/u.exec(
+      browserMessage,
     );
+    const renderedStatus = renderedStatusMatch
+      ? Number.parseInt(renderedStatusMatch[1]!, 10)
+      : null;
+    const finalReason: ProductFetchPageMarkdownUnavailableReason =
+      isTimeoutMessage(browserMessage)
+        ? "timeout"
+        : renderedStatus !== null &&
+            BROWSER_FALLBACK_STATUSES.has(renderedStatus)
+          ? "bot_blocked"
+          : renderedStatus !== null && renderedStatus >= 400
+            ? "http_error"
+            : directReasonKind;
+    return unavailable({
+      reason: finalReason,
+      status: renderedStatus ?? directStatus,
+      detail: `Failed to fetch page markdown from ${sanitizeExternalUrl(validatedUrl)}: direct fetch failed (${directFailureReason}); Browser Run fallback failed (${browserMessage}).`,
+      browserFallbackAttempted: true,
+    });
   }
 };
 

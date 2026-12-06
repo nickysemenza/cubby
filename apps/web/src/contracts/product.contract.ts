@@ -1,6 +1,8 @@
 import { productDetailOut as productWithFoodOut } from "@cubby/schemas/entities/product";
 import { productShortcode } from "@cubby/schemas/identifiers";
 import {
+  productBulkCandidatesInput,
+  productBulkCandidatesOut,
   productExternalIdCollisionInput,
   productExternalIdCollisionsOut,
   productFetchPageMarkdownInput,
@@ -196,11 +198,19 @@ export const productContract = defineContract(
       input: productExternalIdCollisionInput,
       output: productExternalIdCollisionsOut,
     }),
+    bulkProductCandidates: query({
+      exposure: "capability",
+      description:
+        "Set-based bulk distinct-Product candidate lookup for up to 200 receipt or photo lines at once. Deduplicates repeated titles/SKUs across the batch and returns exact external-ID hits (with per-target ownership when targetProductId is supplied and Vendor issuer info), exact name/alias hits, and top lexical candidates once per distinct identity.",
+      input: productBulkCandidatesInput,
+      output: productBulkCandidatesOut,
+      cache: { tags: [["product"]] },
+    }),
     /** Fetch a public product page URL (or a Product's recorded public URLs) as readable Markdown, with Browser Run fallback. */
     fetchPageMarkdown: query({
       exposure: "capability",
       description:
-        "Fetch a public product page URL (or resolve and fetch a Product's recorded public product URLs by `productId`, including external ID URLs, Amazon ASIN pages, and order-line links) and return readable Markdown WITHOUT modifying any record. Try this before escalating to signed-in Chrome work. Uses a fast direct HTTP fetch first and falls back to Cloudflare Browser Run when the origin blocks plain HTTP or serves a JavaScript-only shell. Pass `useBrowserFallback: false` to disable headless rendering.",
+        "Fetch a public product page URL (or resolve and fetch a Product's recorded public product URLs by `productId`, including external ID URLs, Amazon ASIN pages, and order-line links) and return readable Markdown WITHOUT modifying any record. Returns a typed `{ outcome: 'ok', ... }` or `{ outcome: 'unavailable', reason, nextAction, ... }` workflow outcome for expected retailer failures (missing public URL, HTTP 403/bot block, JS shell, timeout, 404) instead of throwing. Try this before escalating to signed-in Chrome work.",
       openWorld: true,
       input: productFetchPageMarkdownInput,
       output: productFetchPageMarkdownOut,
