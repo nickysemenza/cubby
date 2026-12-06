@@ -73,7 +73,8 @@ Start with recorded public URLs (`product_enrichment_read.fetch_page_markdown` w
 [purchase mail](../purchase-import/references/order-mail.md#recover-an-original-for-interactive-research),
 follow its order-line links, and follow
 [retailer browser evidence](../record-work/references/retailer-browser-evidence.md)
-in the member's Google Chrome through computer use for exact order history,
+in the member's Google Chrome (preferring persistent CDP over `127.0.0.1:9222`,
+falling back to computer use) for exact order history,
 order detail, and the retailer's own search and listings. Check signed-in state
 live: verify order history loads when signed in, or ask the member to sign in
 and wait when signed out instead of attempting login, bypassing a CAPTCHA, or

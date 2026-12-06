@@ -7,7 +7,7 @@ description: Resolve Cubby record gaps over MCP or optionally group a batch unde
 
 Follow [session authority](../../../docs/guide/work-queue.md#session-authority) and [dependencies](../../../docs/guide/work-queue.md#dependencies-and-resumption).
 Use [Purchase import](../purchase-import/SKILL.md) or [Product enrichment](../product-enrichment/SKILL.md) for record evidence.
-Try `product_enrichment_read.fetch_page_markdown` (`{productId}` or `{url}`) for public Product URLs before Chrome. For login-gated sites, follow [retailer browser evidence](references/retailer-browser-evidence.md): use Chrome via computer use, ask the member to sign in if signed out, and separate unavailable browser access from exceptions.
+Try `product_enrichment_read.fetch_page_markdown` (`{productId}` or `{url}`) for public Product URLs before Chrome. For login-gated sites, follow [retailer browser evidence](references/retailer-browser-evidence.md) (persistent Chrome CDP first, computer use fallback), ask the member to sign in if needed, and separate unavailable browser access from exceptions.
 
 1. Read the record or page a cause in `machinery_read.gaps`. Direct member MCP edits need no leased session; optionally group batches with `run.member_session_start` / `run_read.member_session_read`.
 2. Apply proved outcomes via the owning writer (`suggestions.research` for field evidence). For Email classification, page `purchase_import_read.mail_classification_queue` until `nextCursor` is null and call `purchase_import.classify_mail` with the `mail_read` checksum (`run` optional).
