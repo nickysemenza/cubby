@@ -231,6 +231,7 @@ export const emailStateColumns = [
 ] as const;
 const emailStateRecords = writes(email, emailStateColumns, {
   projection: "columns",
+  review: { money: [], ownership: [] },
 });
 const emailStateSnapshot = writes(
   emailReadSnapshot,
@@ -240,7 +241,7 @@ const emailStateSnapshot = writes(
     "relationshipFactsDecision",
     "relationshipFactsSort",
   ],
-  { projection: "row" },
+  { projection: "row", review: { money: [], ownership: [] } },
 );
 type Input = {
   key: string;
@@ -900,6 +901,7 @@ async function scopedPurchaserQuestionActions(
 export const emailState = defineReconciler<Input>({
   scope: "emailState",
   lane: "money",
+  writeGate: "mail",
   version: 7,
   after: ["purchaseEvent"],
   reads: [

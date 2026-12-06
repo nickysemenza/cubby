@@ -399,6 +399,20 @@ export type RemovePort = (
 /** What a record that should no longer exist becomes. */
 export type Disposition = "remove" | "keep";
 
+/**
+ * What a member reviews when Drift rewrites an accepted record of a write
+ * target (ADR 0029 section 11). Changing a `money` column, or removing a row
+ * of a `moneyRecord` table, holds as a settlement conflict; changing an
+ * `ownership` column holds as a settlement conflict, or as identity ambiguity
+ * after a member sweep. Every other written column is descriptive. Every
+ * money-lane target declares this, even when both lists are empty.
+ */
+export type ReviewColumns = {
+  readonly money: readonly string[];
+  readonly ownership: readonly string[];
+  readonly moneyRecord?: true;
+};
+
 /** A declared write: columns of one reconciled table. */
 export type ColumnRef = {
   /** A record table (with `id`), or the kernel's own binding table. */
@@ -420,6 +434,8 @@ export type ColumnRef = {
   ) => Json | undefined;
   /** The manifest entity, when the table is an entity's; drives change records and removal. */
   readonly entity: string | null;
+  /** How a held Drift rewrite of this target is reviewed; see {@link ReviewColumns}. */
+  readonly review?: ReviewColumns;
   /** Fact keys of a written row, so downstream readers find it. */
   readonly keys?: (row: ColumnValues) => Key[];
   /** Scopes a written row starts, other than the writer's own. */
@@ -442,6 +458,11 @@ export function writes<T extends PgTable>(
     coalesceCreation?: (values: readonly ColumnValues[]) => ColumnValues;
     coalesceUpdate?: ColumnRef["coalesceUpdate"];
     entity?: string;
+    review?: {
+      money: readonly (keyof T["_"]["columns"] & string)[];
+      ownership: readonly (keyof T["_"]["columns"] & string)[];
+      moneyRecord?: true;
+    };
     keys?: (row: InferSelectModel<T>) => Key[];
     discovers?: (row: InferSelectModel<T>) => ScopeRef[];
     merge?: MergePort;
@@ -463,6 +484,7 @@ export function writes<T extends PgTable>(
     name: getTableName(table),
     columns,
     entity: options.entity ?? null,
+    review: options.review,
     projection: options.projection,
     createOnly: options.createOnly ?? [],
     coalesceCreation: options.coalesceCreation,
@@ -757,6 +779,12 @@ export type Reconciler<In = unknown> = {
   readonly type: "reconciler";
   readonly scope: string;
   readonly lane: KernelLane;
+  /**
+   * The household write gate its publication takes, when it differs from the
+   * claim lane: mail-state reconcilers claim in the money lane but publish
+   * under the mail gate so they never wait on money writers.
+   */
+  readonly writeGate?: GateLane;
   readonly version: number;
   readonly after: readonly string[];
   readonly reads: readonly SourceRef[];
@@ -860,6 +888,7 @@ export type DriftPolicy = {
 export function defineReconciler<In>(spec: {
   scope: string;
   lane: KernelLane;
+  writeGate?: GateLane;
   version: number;
   after?: string[];
   reads: SourceRef[];

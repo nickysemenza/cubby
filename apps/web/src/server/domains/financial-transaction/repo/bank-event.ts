@@ -334,6 +334,11 @@ const bankColumns = [
 
 export const bankTransactionWrites = writes(financialTransaction, bankColumns, {
   entity: "financialTransaction",
+  review: {
+    money: ["kind", "status", "amount", "transactionDate", "postedDate"],
+    ownership: ["accountId"],
+    moneyRecord: true,
+  },
   merge: mergeBankEvents,
   remove: policyRemoval("financialTransaction"),
   keys: (row) =>

@@ -43,9 +43,11 @@ import { entityShortcodes } from "~/server/kernel/identity-keys";
 const transferRecords = writes(
   ledgerTransfer,
   ["fromPartyId", "toPartyId", "amount", "date", "notes"],
-  { entity: "ledgerTransfer" },
+  { entity: "ledgerTransfer", review: { money: ["amount"], ownership: [] } },
 );
-const transferLegs = writes(financialTransaction, ["ledgerTransferId"]);
+const transferLegs = writes(financialTransaction, ["ledgerTransferId"], {
+  review: { money: [], ownership: [], moneyRecord: true },
+});
 const targets = [transferRecords, transferLegs];
 type Input = {
   key: string;

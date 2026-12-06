@@ -57,6 +57,7 @@ import {
   createFairShareState,
   type FairShareBucket,
 } from "~/server/kernel/fair-share";
+import { quietHoursEndAt } from "~/server/machinery/provider-gate/policy";
 import {
   DAILY_MAINTENANCE_STAGGER_MINUTES,
   STALE_RUN_CHECK_INTERVAL_MS,
@@ -165,12 +166,6 @@ function backoffMs(attempts: number): number {
     BACKOFF_MAX_MS,
     BACKOFF_BASE_MS * 2 ** Math.max(0, attempts - 1),
   );
-}
-
-function quietHoursEndAt(ms: number): number | null {
-  const offset = admissionClockOffset();
-  const end = quietHoursEnd(new Date(ms + offset));
-  return end ? end.getTime() - offset : null;
 }
 
 function nextDaytimeSlotMs(now: number): number {

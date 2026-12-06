@@ -2,8 +2,11 @@ import type { DurableObjectState } from "@cloudflare/workers-types";
 import type { ProviderGateState } from "@cubby/schemas/provider-gate";
 import { createLogger } from "@cubby/worker-tracing";
 
-import { admissionClockOffset, quietHoursEnd } from "~/lib/household-date";
 import { SqlDurableObject } from "~/server/durable-sql-object";
+import {
+  gateStatus,
+  quietHoursEndAt,
+} from "~/server/machinery/provider-gate/policy";
 
 import type {
   ShopOrders,
@@ -25,11 +28,6 @@ import { ShopOAuthSession } from "../service/oauth";
 import type { ShopAccountRpc } from "./rpc";
 
 const log = createLogger("shop.do");
-function quietHoursEndAt(ms: number): number | null {
-  const offset = admissionClockOffset();
-  const end = quietHoursEnd(new Date(ms + offset));
-  return end ? end.getTime() - offset : null;
-}
 
 export class ShopAccountDurableObject
   extends SqlDurableObject
@@ -133,29 +131,19 @@ export class ShopAccountDurableObject
       this.oauth.status(),
       this.store.gateDetails(),
     ]);
-    const quietEnd = quietHoursEndAt(now);
-    let gateStatus: ProviderGateState["status"];
-    let blockedUntil: string | null = null;
-    if (!status.connected) {
-      gateStatus = "disconnected";
-    } else if (details.retryAt) {
-      gateStatus = "rate_limited";
-      const retryMs = Date.parse(details.retryAt);
-      blockedUntil = new Date(
-        quietEnd !== null ? Math.max(retryMs, quietEnd) : retryMs,
-      ).toISOString();
-    } else if (quietEnd !== null && details.waitingRunCount > 0) {
-      gateStatus = "quiet_hours";
-      blockedUntil = new Date(quietEnd).toISOString();
-    } else {
-      gateStatus = "open";
-    }
+    const { status: gateStatusValue, blockedUntil } = gateStatus({
+      now,
+      connected: status.connected,
+      blockedUntilMs: details.retryAt ? Date.parse(details.retryAt) : null,
+      blockedStatus: "rate_limited",
+      waitingRunCount: details.waitingRunCount,
+    });
     return {
       gateKey,
       provider: "shop",
       label,
       connected: status.connected,
-      status: gateStatus,
+      status: gateStatusValue,
       blockedUntil,
       streak: details.streak,
       upstream429Count: details.upstream429Count,

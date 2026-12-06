@@ -418,10 +418,12 @@ export function driftGaps(
     );
   if (ruling === "rewrite") return [cubbyDriftCheckGap()];
   return [
-    heldBaselineGap(computed.scope, proposal.proposalHash, {
-      ...proposal.difference,
-      memberSweep,
-    }),
+    heldBaselineGap(
+      computed.scope,
+      proposal.proposalHash,
+      { ...proposal.difference, memberSweep },
+      computed.reconciler.writes,
+    ),
   ];
 }
 
@@ -1125,7 +1127,14 @@ export async function approveByCubby(
             AND "scopeKey" = ${scope.key} AND "proposalHash" = ${proposalHash}`)
         ).rows;
         if (!stored) return { rows: [] };
-        const gaps = [heldBaselineGap(scope, proposalHash, stored.difference)];
+        const gaps = [
+          heldBaselineGap(
+            scope,
+            proposalHash,
+            stored.difference,
+            registry.reconcilers.get(scope.kind)?.writes ?? [],
+          ),
+        ];
         const updated = await repositoryQueries(tx).execute<{
           found: number;
         }>(sql`

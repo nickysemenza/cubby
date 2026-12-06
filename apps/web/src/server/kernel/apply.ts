@@ -158,7 +158,7 @@ import {
   identityProperty,
   rowIdentity,
 } from "./reads";
-import type { KernelRegistry } from "./registry";
+import { reconcilerGate, type KernelRegistry } from "./registry";
 import {
   scopeDependencyChanges,
   scopeDependencyPages,
@@ -936,9 +936,6 @@ type PendingPublication = {
   /** Latest seq attributable to committed sibling pages, for the fence only. */
   fenceSeq?: number;
 };
-
-const gateLaneFor = (reconciler: Pick<Reconciler, "scope" | "lane">) =>
-  reconciler.scope === "emailState" ? ("mail" as const) : reconciler.lane;
 
 /** Capture the changes attributable to one page while no other writer can raise its fences. */
 async function siblingFences(
@@ -2960,7 +2957,7 @@ async function applyPage(
   try {
     const results = await repositoryTransactionDatabase(db, async (tx) => {
       const q = repositoryQueries(tx);
-      const lane = gateLaneFor(reconciler);
+      const lane = reconcilerGate(reconciler);
       await admitApply(q, {
         lane,
         mode: options.mode,
@@ -3084,7 +3081,7 @@ async function runLocked(
         try {
           const result = await repositoryTransactionDatabase(db, async (tx) => {
             const q = repositoryQueries(tx);
-            const lane = gateLaneFor(reconciler);
+            const lane = reconcilerGate(reconciler);
             advance("gate");
             await admitApply(q, {
               lane,

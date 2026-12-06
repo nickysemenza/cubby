@@ -12,8 +12,10 @@ import {
   askGateLane,
   buildRegistry,
   KernelGraphError,
+  reconcilerGate,
   validateKernelGraph,
   validateKernelReadKeys,
+  validateReviewDeclarations,
 } from "./registry";
 import {
   fixtureCharge,
@@ -37,6 +39,47 @@ const reconciler = (
 describe("kernel graph", () => {
   it("builds the production module list", () => {
     expect(() => buildRegistry(KERNEL_MODULES)).not.toThrow();
+  });
+
+  it("classifies every production money-lane write for Member review", () => {
+    const registry = buildRegistry(KERNEL_MODULES);
+    expect(() =>
+      validateReviewDeclarations([...registry.reconcilers.values()]),
+    ).not.toThrow();
+    expect(reconcilerGate(registry.reconcilers.get("emailState")!)).toBe(
+      "mail",
+    );
+  });
+
+  it("rejects an unclassified money target and a review of an unwritten column", () => {
+    const money = (target: ReturnType<typeof writes>) => ({
+      ...reconciler("synthetic", { reads: [], writes: [target] }),
+      lane: "money" as const,
+    });
+    expect(() =>
+      validateReviewDeclarations([
+        money(writes(fixturePurchase, ["amountMinor"])),
+      ]),
+    ).toThrow("declares no review columns");
+    expect(() =>
+      validateReviewDeclarations([
+        money(
+          writes(fixturePurchase, ["merchant"], {
+            review: { money: ["amountMinor"], ownership: [] },
+          }),
+        ),
+      ]),
+    ).toThrow("which it does not write");
+    expect(() =>
+      validateReviewDeclarations([
+        money(
+          writes(fixturePurchase, ["amountMinor"], {
+            entity: "product",
+            review: { money: ["amountMinor"], ownership: [] },
+          }),
+        ),
+      ]),
+    ).toThrow("skips the money gate");
   });
 
   it("rejects table-wide dependencies on every reconciled table", () => {

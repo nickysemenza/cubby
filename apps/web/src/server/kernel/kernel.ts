@@ -61,7 +61,12 @@ import {
 } from "./pass";
 import { loadMachineryRows, type MachineryListRow } from "./projection";
 import { idColumn } from "./reads";
-import { buildRegistry, ownedColumns, type KernelRegistry } from "./registry";
+import {
+  buildRegistry,
+  ownedColumns,
+  validateReviewDeclarations,
+  type KernelRegistry,
+} from "./registry";
 import { repointOwnedReference, type OwnedReferenceRepoint } from "./repoint";
 import { reconcileNow, runKernel, type KernelRun } from "./runner";
 import { wakeAfterCommit } from "./wake";
@@ -529,6 +534,7 @@ export function productionKernel(): Promise<Kernel> {
   production ??= import("./modules")
     .then(({ KERNEL_MODULES }) => {
       const kernel = createKernel(KERNEL_MODULES);
+      validateReviewDeclarations([...kernel.registry.reconcilers.values()]);
       registerOwnedColumns(ownedColumns(kernel.registry));
       return kernel;
     })

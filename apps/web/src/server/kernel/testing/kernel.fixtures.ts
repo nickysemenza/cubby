@@ -269,6 +269,7 @@ export function fixtureModule(hooks: FixtureHooks = {}) {
     fixturePurchase,
     ["orderRef", "amountMinor", "merchant", "receiptId"],
     {
+      review: { money: ["amountMinor"], ownership: [] },
       discovers: (row) => [{ kind: CATEGORY_SCOPE, key: row.id }],
       ...(hooks.onRemove
         ? {
@@ -299,13 +300,23 @@ export function fixtureModule(hooks: FixtureHooks = {}) {
     },
   );
   const categoryWrites = writes(fixturePurchase, ["category"]);
-  const attachedVendor = writes(vendor, [], { entity: "vendor" });
-  const expenseWrites = writes(fixtureExpense, ["purchaseId", "amountMinor"]);
-  const allocationWrites = writes(fixtureAllocation, [
-    "purchaseId",
-    "expenseId",
-    "amountMinor",
-  ]);
+  const attachedVendor = writes(vendor, [], {
+    entity: "vendor",
+    review: { money: [], ownership: [] },
+  });
+  const expenseWrites = writes(fixtureExpense, ["purchaseId", "amountMinor"], {
+    review: { money: ["amountMinor"], ownership: ["purchaseId"] },
+  });
+  const allocationWrites = writes(
+    fixtureAllocation,
+    ["purchaseId", "expenseId", "amountMinor"],
+    {
+      review: {
+        money: ["amountMinor"],
+        ownership: ["purchaseId", "expenseId"],
+      },
+    },
+  );
 
   const purchase = defineReconciler<{
     orderRef: string;

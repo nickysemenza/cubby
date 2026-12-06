@@ -569,7 +569,9 @@ describe("evidence-facts kernel", () => {
         amountMinor: 100,
       })
       .returning();
-    const output = writes(fixturePurchase, ["orderRef", "amountMinor"]);
+    const output = writes(fixturePurchase, ["orderRef", "amountMinor"], {
+      review: { money: ["amountMinor"], ownership: [] },
+    });
     let nextAmount = 100;
     const reconcile = vi.fn((_name: string, c: import("./api").Pure) => {
       c.record(output, scope.key, {
@@ -880,7 +882,9 @@ describe("evidence-facts kernel", () => {
 
   it("keeps a newly introduced cached model answer from reopening accepted history", async () => {
     const scope = { kind: "fixture.newModelAnswer", key: "synthetic-record" };
-    const output = writes(fixturePurchase, ["orderRef", "amountMinor"]);
+    const output = writes(fixturePurchase, ["orderRef", "amountMinor"], {
+      review: { money: ["amountMinor"], ownership: [] },
+    });
     const successor = defineAsk({
       feature: "fixture.reviseAccepted",
       producer: "model",
@@ -2132,7 +2136,9 @@ describe("evidence-facts kernel", () => {
   it.each(["load", "apply", "connection"])(
     "isolates target faults and preserves shared %s failures without charging healthy siblings",
     async (phase) => {
-      const target = writes(fixturePurchase, ["orderRef", "amountMinor"]);
+      const target = writes(fixturePurchase, ["orderRef", "amountMinor"], {
+        review: { money: ["amountMinor"], ownership: [] },
+      });
       let loads = 0;
       const reconciler = defineReconciler({
         scope: "fixture.poison",

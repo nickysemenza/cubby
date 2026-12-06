@@ -56,6 +56,7 @@ export const shipmentColumns = [
 ] as const;
 const shipmentRecords = writes(shipment, shipmentColumns, {
   entity: "shipment",
+  review: { money: [], ownership: ["purchaseId", "orderId"] },
 });
 const header = z.object({
   name: z.string(),
