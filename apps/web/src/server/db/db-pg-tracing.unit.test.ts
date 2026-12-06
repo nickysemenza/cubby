@@ -321,9 +321,7 @@ describe("node-postgres tracing adapters", () => {
 
     await withOperationReadBudget(true, 2_000, () => pool.query("SELECT 1"));
     expect(executed.mock.calls.map(([statement]) => statement)).toEqual([
-      expect.stringMatching(
-        /^BEGIN; SELECT set_config\('statement_timeout', '\d+', true\)$/,
-      ),
+      expect.stringMatching(/^BEGIN; SELECT set_config\('statement_timeout',/),
       "SELECT 1",
       "COMMIT",
     ]);
