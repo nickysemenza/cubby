@@ -14,6 +14,7 @@ import type { EntityKernelContext } from "~/server/entity-kernel/adapter";
 import { authoredFieldWriter } from "~/server/generic/machinery/repo/field-decisions";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
 import { householdWrite } from "~/server/kernel/gate";
+import { scopeReadInputCurrently } from "~/server/kernel/work-state-read";
 
 import type { Review } from "./review";
 
@@ -84,13 +85,7 @@ export async function reviewGap(
       kind: "fields",
       key: `${captured.entity}:${captured.recordId}`,
     };
-    const current = await getDb(db).execute<{
-      current: boolean;
-    }>(sql`SELECT EXISTS (
-      SELECT 1 FROM "ScopeState" s, jsonb_array_elements(s.inputs) used
-      WHERE s."scopeKind"=${scope.kind} AND s."scopeKey"=${scope.key} AND used->>${"inputHash"}=${stored.inputHash}
-      AND NOT EXISTS (SELECT 1 FROM "ScopeDirty" changed WHERE changed."scopeKind"=s."scopeKind" AND changed."scopeKey"=s."scopeKey")) AS current`);
-    if (!current.rows[0]?.current)
+    if (!(await scopeReadInputCurrently(db, scope, stored.inputHash)))
       throw new Error("Field inputs changed since review");
     const proposal = fieldAnswer.parse(stored.output).proposal;
     if (!proposal) throw new Error("This Answer proposes no value");

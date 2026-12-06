@@ -3,16 +3,11 @@ import {
   type LedgerPartyId,
   ledgerPartyId,
   parseEntityId,
-  parseShortcodeFor,
   type UserId,
   type VendorAccountId,
   type VendorId,
 } from "@cubby/schemas/identifiers";
-import {
-  GROUP_ANSWER_FIELD,
-  decisionChannel,
-  type GroupAnswer,
-} from "@cubby/schemas/kernel/stage";
+import { decisionChannel } from "@cubby/schemas/kernel/stage";
 import type { KernelGapAction } from "@cubby/schemas/kernel/stage";
 import { and, desc, eq, inArray, isNotNull, sql } from "drizzle-orm";
 import { z } from "zod";
@@ -50,11 +45,12 @@ import {
   type RetainedMail,
 } from "~/server/domains/mail/repo/retained-mail";
 import { normalizeOrderKey } from "~/server/domains/purchase-import/policy/order-identity";
-import { purchaserKey } from "~/server/domains/vendor-account/repo/purchaser-key";
-import { updateVendorAccount } from "~/server/domains/vendor-account/repo/vendor-account";
+import {
+  offerStandingFact,
+  standingFactKey,
+} from "~/server/domains/work/repo/standing-facts";
 import { createAppError } from "~/server/errors/app-error";
 import { recordSubject, resolveForWrite } from "~/server/kernel/api";
-import { groupAnswerFor } from "~/server/kernel/keys";
 
 import {
   purchaserProof,
@@ -466,7 +462,7 @@ export async function purchaserQuestionActions(
   );
   await trackAccounts?.(
     [...groups.values()].map(({ partyId, vendorId }) =>
-      purchaserKey(partyId, vendorId),
+      standingFactKey("mailPurchaser", { partyId, vendorId }),
     ),
   );
   const accounts = groups.size
@@ -489,7 +485,7 @@ export async function purchaserQuestionActions(
     : [];
   const standingByGroup = new Map(
     accounts.map((account) => [
-      purchaserKey(account.partyId, account.vendorId),
+      standingFactKey("mailPurchaser", account),
       account,
     ]),
   );
@@ -500,7 +496,7 @@ export async function purchaserQuestionActions(
     const question = outcome?.checksum === row.checksum ? outcome : undefined;
     const group = groups.get(row.id);
     const standing = group
-      ? standingByGroup.get(purchaserKey(group.partyId, group.vendorId))
+      ? standingByGroup.get(standingFactKey("mailPurchaser", group))
       : undefined;
     if (standing && question && standing.updatedAt > question.completedAt) {
       questions.set(row.shortcode, []);
@@ -522,17 +518,16 @@ export async function purchaserQuestionActions(
           !standing &&
           member.partyId === group.partyId
           ? [
-              {
-                ...exact,
-                field: GROUP_ANSWER_FIELD,
-                value: groupAnswerFor(
-                  "vendorAccount",
-                  purchaserKey(group.partyId, group.vendorId),
-                  member.shortcode,
-                  question.id,
-                ),
-                label: `Use ${member.name} for this seller's own mail`,
-              },
+              offerStandingFact(
+                "mailPurchaser",
+                standingFactKey("mailPurchaser", group),
+                member.shortcode,
+                { questionId: question.id },
+                {
+                  subject: exact.subject,
+                  label: `Use ${member.name} for this seller's own mail`,
+                },
+              ),
               exact,
             ]
           : [exact];
@@ -730,13 +725,21 @@ export async function readStandingPurchaserRecheck(
   if (account && account.updatedAt > question.completedAt) return account;
 }
 
-export async function answerStandingPurchaser(
+/**
+ * The current evidence a standing mail purchaser answer on `emailId` must
+ * match: the open purchaser question, its proven group, and the purchaser
+ * party it names. Null once the question or its group changed.
+ */
+export async function readStandingPurchaserBasis(
   db: Database,
-  actor: import("@cubby/schemas/context").ActorContext,
-  subject: string,
-  value: GroupAnswer,
-) {
-  const id = parseEntityId("email", subject.slice("email:".length));
+  emailId: string,
+): Promise<{
+  partyId: LedgerPartyId;
+  vendorId: VendorId;
+  partyShortcode: string;
+  questionId: string;
+} | null> {
+  const id = parseEntityId("email", emailId);
   const [message] = await getDb(db)
     .select({ checksum: email.checksum })
     .from(email)
@@ -757,31 +760,12 @@ export async function answerStandingPurchaser(
         )
         .limit(1)
     : [];
-  if (
-    !current ||
-    !question ||
-    !party ||
-    value.revision !==
-      groupAnswerFor(
-        "vendorAccount",
-        purchaserKey(current.partyId, current.vendorId),
-        party.shortcode,
-        question.id,
-      ).revision
-  )
-    throw createAppError(
-      "MACHINERY_DECISION_NOT_OFFERED",
-      "The purchaser evidence changed. Refresh the question.",
-    );
-  const account = await ensureMailVendorAccount(db, {
-    vendorId: current.vendorId,
-    ledgerPartyId: current.partyId,
-  });
-  if (!account.standingMailPurchaser)
-    await updateVendorAccount(
-      db,
-      parseShortcodeFor("vendorAccount", account.shortcode),
-      { standingMailPurchaser: true },
-      actor,
-    );
+  return question && current && party
+    ? {
+        partyId: current.partyId,
+        vendorId: current.vendorId,
+        partyShortcode: party.shortcode,
+        questionId: question.id,
+      }
+    : null;
 }

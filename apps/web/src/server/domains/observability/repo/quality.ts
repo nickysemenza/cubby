@@ -13,8 +13,8 @@ import { sql } from "drizzle-orm";
 import { z } from "zod";
 
 import type { Database } from "~/server/db/database";
-import { textArrayParam } from "~/server/db/helpers/array-param";
 import { notDeleted } from "~/server/db/helpers/predicates";
+import { readStandingFactImpact } from "~/server/domains/work/repo/standing-facts";
 
 import { readCohorts } from "./cohorts";
 import { readIdentity } from "./identity";
@@ -75,25 +75,6 @@ function readProvenance(db: Database) {
  count(*) FILTER(WHERE bucket=${provenance.computed})::int AS computed,count(*) FILTER(WHERE bucket=${buckets.missing})::int AS missing,count(*) FILTER(WHERE bucket=${buckets.ambiguous})::int AS ambiguous FROM buckets GROUP BY kind ORDER BY kind`,
   );
 }
-function readStanding(db: Database) {
-  return reportRows(
-    db,
-    shape.standingAnswerImpact.element,
-    sql`WITH keys AS MATERIALIZED (
- SELECT f.key, split_part(f.key, ':', 2) AS label, f."factId"::uuid AS "entityId"
- FROM "FactKey" f
- WHERE f."factKind" = ANY(${textArrayParam(["index:FinancialAccount", "index:Vendor", "index:VendorAccount"])})
-  AND split_part(f.key, ':', 1) = ${"index"}
-  AND split_part(f.key, ':', 2) = ANY(${textArrayParam(["financialAccount.statementAlias", "vendor.merchant", "vendorAccount.standingPurchaser"])})
-  AND pg_input_is_valid(f."factId", 'uuid')
- )
- SELECT e.shortcode, k.label, count(DISTINCT (d."scopeKind", d."scopeKey"))::int AS "affectedCount"
- FROM keys k
- JOIN "Entity" e ON e.id = k."entityId" AND ${notDeleted("e")}
- JOIN "ScopeDep" d ON d.key = k.key
- GROUP BY e.shortcode, k.label ORDER BY 3 DESC, e.shortcode, k.label LIMIT 15`,
-  );
-}
 function readLeverage(db: Database) {
   return reportRows(
     db,
@@ -118,7 +99,7 @@ export async function readQualityOverview(
   const cohorts = await readCohorts(db);
   const identity = await readIdentity(db);
   const provenanceMix = await readProvenance(db);
-  const standingAnswerImpact = await readStanding(db);
+  const standingAnswerImpact = await readStandingFactImpact(db);
   const recipeWaterfall = await readRecipeWaterfall(db);
   const leverageRanking = await readLeverage(db);
   return {

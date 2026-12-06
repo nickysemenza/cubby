@@ -3987,22 +3987,16 @@ describe("statement spending review and re-import", () => {
       },
     ]);
     const [unresolved] = await reconcileNow(ctx.db, [bankScope]);
-    const { groupAnswer, GROUP_ANSWER_FIELD } =
-      await import("@cubby/schemas/kernel/stage");
+    const { isStandingFactAnswer, recordStandingFact } =
+      await import("~/server/domains/work/repo/standing-facts");
     const offer = unresolved?.gaps
       .flatMap((gap) => gap.actions)
-      .find((action) => action.field === GROUP_ANSWER_FIELD);
+      .find(isStandingFactAnswer);
     expect(offer?.subject).toBe(`bank:${bankScope.key}`);
-    const { writeStandingAnswer } =
-      await import("~/server/domains/work/repo/group-answers");
-    await householdWrite(ctx.db, (tx) =>
-      writeStandingAnswer(
-        tx,
-        ctx.actor,
-        offer!.subject!,
-        groupAnswer.parse(offer!.value),
-      ),
-    );
+    await recordStandingFact(ctx.db, ctx.actor, {
+      subject: offer!.subject,
+      value: offer!.value,
+    });
     expect(
       await getDb(ctx.db)
         .select()

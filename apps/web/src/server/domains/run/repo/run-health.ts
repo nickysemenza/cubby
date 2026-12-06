@@ -9,7 +9,6 @@ import { type RunHealth, type RunWaitingOn } from "@cubby/schemas/run-health";
 import { runStatusEnded } from "@cubby/schemas/run-work-progress";
 import { sql, type SQL } from "drizzle-orm";
 
-import { openAskWorkWhere } from "~/server/db/kernel-schema";
 import {
   repositoryQueries,
   type RepositoryQueryInput,
@@ -17,6 +16,11 @@ import {
 import { askEligibleAt, freeAt } from "~/server/kernel/pass-timing";
 import { firstStartAtSql } from "~/server/kernel/quiet-hours";
 import { isoText } from "~/server/kernel/sql-time";
+import {
+  askWaitedOnByRun,
+  askWork,
+  claimWork,
+} from "~/server/kernel/work-state";
 import { retryDoCall } from "~/server/lib/do-retry";
 import { getHouseholdMachineryStub } from "~/server/machinery/client";
 
@@ -25,8 +29,7 @@ const RUN_WAITER = "run";
 const STALE_RUN_GRACE_MS = 15 * 60_000;
 
 /** Only live waiter links authorize attribution of a shared Ask to a Run. */
-const runOwnsAsk = (runId: SQL) =>
-  sql`EXISTS (SELECT FROM "AskScope" s WHERE s."askId"=a.id AND s."runId"=${runId} AND s."cancelledAt" IS NULL)`;
+const runOwnsAsk = (runId: SQL) => askWaitedOnByRun(sql`a`, runId);
 const runScopes = (
   runId: SQL,
 ) => sql`(SELECT ${RUN_WAITER}::text AS kind,(${runId})::text AS key
@@ -37,7 +40,7 @@ const runScopes = (
 export const runWaitSql = (id: SQL) => sql`
   SELECT cause, ${isoText(sql`nullif(at,'infinity'::timestamp)`)} AS until, label AS detail FROM (
     SELECT feature AS label, "waitCause", "availableAt" AS free, ${askEligibleAt(sql`a`)} AS at FROM "Ask" a
-      WHERE ${runOwnsAsk(id)} AND a."claimToken" IS NULL AND a.state=${askState.enum.queued} AND a."cancelledAt" IS NULL AND attempts < "maxAttempts"
+      WHERE ${runOwnsAsk(id)} AND a."claimToken" IS NULL AND ${askWork.queued.sql(sql`a`)} AND NOT ${claimWork.exhausted.sql(sql`a`)}
     UNION ALL SELECT "scopeKind", "waitCause", "availableAt", ${firstStartAtSql(freeAt(sql`d`), sql`d."admittedAt" IS NULL`)} FROM ${runScopes(id)}
       WHERE d."claimToken" IS NULL
   ) timers CROSS JOIN LATERAL (SELECT CASE WHEN at > free THEN ${kernelWaitCause.enum.quiet_hours} ELSE coalesce(nullif("waitCause",${kernelWaitCause.enum.quiet_hours}), CASE WHEN at>now() THEN ${"timer"}::text END) END AS cause) effective
@@ -177,9 +180,9 @@ export async function readRunHealthRows(
       exhausted: boolean;
       needsDecision: boolean;
     }>(sql`SELECT executor,${isoText(sql`deadline`)} AS deadline, expired,exhausted,"needsDecision" FROM (SELECT executor,"claimDeadline" AS deadline,
-      coalesce("claimDeadline"<=now(),false) AS expired, attempts >= "maxAttempts" AS exhausted, a.state=${askState.enum.unknown} AS "needsDecision" FROM "Ask" a
-      WHERE ${runOwnsAsk(id)} AND ${openAskWorkWhere(sql`a.state`, sql`a."cancelledAt"`)}
-        AND ("claimToken" IS NOT NULL OR attempts >= "maxAttempts" OR a.state=${askState.enum.unknown})
+      coalesce("claimDeadline"<=now(),false) AS expired, ${claimWork.exhausted.sql(sql`a`)} AS exhausted, a.state=${askState.enum.unknown} AS "needsDecision" FROM "Ask" a
+      WHERE ${runOwnsAsk(id)} AND ${askWork.open.sql(sql`a`)}
+        AND ("claimToken" IS NOT NULL OR ${claimWork.exhausted.sql(sql`a`)} OR a.state=${askState.enum.unknown})
       UNION ALL SELECT d."scopeKind",d."claimDeadline",coalesce(d."claimDeadline"<=now(),false),false,false FROM ${runScopes(id)} WHERE d."claimToken" IS NOT NULL) leases
       ORDER BY (deadline>now()) DESC NULLS LAST, "needsDecision" DESC, exhausted DESC, deadline DESC NULLS LAST LIMIT 1`),
   ]);

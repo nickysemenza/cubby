@@ -4,20 +4,14 @@ import {
   financialSpendingCostType,
 } from "@cubby/schemas/financial-booking";
 import { parseShortcodeFor } from "@cubby/schemas/identifiers";
-import {
-  GROUP_ANSWER_FIELD,
-  sourceActor,
-  type KernelGapAction,
-} from "@cubby/schemas/kernel/stage";
+import { sourceActor, type KernelGapAction } from "@cubby/schemas/kernel/stage";
 import { RECONCILIATION_TOLERANCE } from "@cubby/schemas/purchase";
 import {
   statementMerchantIdentityInput,
   statementMerchantKey,
-  statementSellerKey,
   STATEMENT_SELLER_RESEARCH,
   STATEMENT_SELLER_UNKNOWN,
   statementSellerCandidates,
-  statementSellerSubject,
   statementMerchantSupportInput,
   statementEscrowInput,
 } from "@cubby/schemas/statement-answers";
@@ -63,10 +57,7 @@ import {
   vendorAccount,
   email,
 } from "~/server/db/schema";
-import {
-  cashPurchaserSubject,
-  financialAccountPurchaser,
-} from "~/server/domains/financial-account/policy/purchaser";
+import { financialAccountPurchaser } from "~/server/domains/financial-account/policy/purchaser";
 import { allocationSetViolation } from "~/server/domains/financial-transaction/policy/allocation-set";
 import { bookingAction } from "~/server/domains/financial-transaction/policy/booking-action";
 import { statementBookingRows } from "~/server/domains/financial-transaction/policy/booking-rows";
@@ -129,6 +120,12 @@ import {
   distinctVendorPairs,
   vendorNameResolution,
 } from "~/server/domains/vendor/policy/vendor-identity";
+import {
+  offerStandingFact,
+  standingFactKey,
+  standingFactRef,
+  standingFactSubject,
+} from "~/server/domains/work/repo/standing-facts";
 import { storedEntryFor } from "~/server/generic/data-quality/repo/entry";
 import { evaluateLiveQuality } from "~/server/generic/data-quality/repo/stored";
 import type { Reads } from "~/server/kernel/api";
@@ -144,11 +141,7 @@ import {
   type ScopeReads,
 } from "~/server/kernel/api";
 import { rowKey } from "~/server/kernel/keys";
-import {
-  decisionKey,
-  groupAnswerFor,
-  recordIdentity,
-} from "~/server/kernel/keys";
+import { decisionKey, recordIdentity } from "~/server/kernel/keys";
 
 import type { purchaseAsks } from "../service/purchase-asks";
 import {
@@ -618,7 +611,9 @@ function soleKeyedSeller(
   charge: StatementCharge,
   vendorId: string,
 ) {
-  const key = statementSellerKey(charge.rawDescription ?? charge.merchant);
+  const key = standingFactKey("vendorMerchant", {
+    description: charge.rawDescription ?? charge.merchant,
+  });
   const matches = input.vendors.filter(
     (row) =>
       !row.deletedAt &&
@@ -661,11 +656,15 @@ function keyedPurchase(
   )
     return null;
   const sameSeller = (row: typeof charge) =>
-    statementSellerKey(row.rawDescription ?? row.merchant) &&
+    standingFactKey("vendorMerchant", {
+      description: row.rawDescription ?? row.merchant,
+    }) &&
     [vendor.name, ...vendor.aliases].some(
       (name) =>
         statementMerchantKey(name) ===
-        statementSellerKey(row.rawDescription ?? row.merchant),
+        standingFactKey("vendorMerchant", {
+          description: row.rawDescription ?? row.merchant,
+        }),
     );
   if (!sameSeller(charge)) return null;
   const unused = (peer: typeof charge) =>
@@ -1568,22 +1567,21 @@ export function createPurchaseEvent({
             ownAllocationsByScope.get(key)?.some((row) => !row.deletedAt)
           )
             return [key, { seller: null, cash: null }] as const;
-          const sellerKey = statementSellerKey(
-            charge.rawDescription ?? charge.merchant,
-          );
+          const sellerKey = standingFactKey("vendorMerchant", {
+            description: charge.rawDescription ?? charge.merchant,
+          });
           return [
             key,
             {
               seller: sellerKey
-                ? statementSellerSubject(
-                    groupAnswerFor(
-                      "vendor",
-                      sellerKey,
-                      STATEMENT_SELLER_RESEARCH,
-                    ).groupKey,
-                  )
+                ? standingFactSubject("vendorMerchant", sellerKey)
                 : null,
-              cash: cashPurchaserSubject(charge.accountId),
+              cash: standingFactSubject(
+                "cashPurchaser",
+                standingFactKey("cashPurchaser", {
+                  accountId: charge.accountId,
+                }),
+              ),
             },
           ] as const;
         }),
@@ -1793,9 +1791,9 @@ export function createPurchaseEvent({
           [
             transaction?.merchant,
             transaction?.rawDescription,
-            statementSellerKey(
-              transaction?.rawDescription ?? transaction?.merchant,
-            ),
+            standingFactKey("vendorMerchant", {
+              description: transaction?.rawDescription ?? transaction?.merchant,
+            }),
             answerNameOf(key),
             ...choicesOf(key)
               .filter(
@@ -2275,9 +2273,9 @@ export function createPurchaseEvent({
                 scoped.lookup(vendor, vendorMerchants, [
                   ...new Set(
                     peerCharges.flatMap((peer) => {
-                      const seller = statementSellerKey(
-                        peer.rawDescription ?? peer.merchant,
-                      );
+                      const seller = standingFactKey("vendorMerchant", {
+                        description: peer.rawDescription ?? peer.merchant,
+                      });
                       return seller ? [seller] : [];
                     }),
                   ),
@@ -2760,9 +2758,14 @@ export function createPurchaseEvent({
           candidates: result.kind === "ambiguous" ? result.candidates : [],
         };
       };
-      const sellerKey = statementSellerKey(
-        transaction.rawDescription ?? transaction.merchant,
-      );
+      const sellerKey = standingFactKey("vendorMerchant", {
+        description: transaction.rawDescription ?? transaction.merchant,
+      });
+      const sellerEvidence = {
+        transactionId: transaction.id,
+        rawDescription: transaction.rawDescription,
+        merchant: transaction.merchant,
+      };
       const raw = resolve(merchant);
       const seller = sellerKey ? resolve(sellerKey) : raw;
       const standing = seller.row?.aliases.some(
@@ -2772,7 +2775,7 @@ export function createPurchaseEvent({
         : null;
       const standingRef =
         standing && sellerKey
-          ? indexKey(vendorMerchants.name, sellerKey)
+          ? standingFactRef("vendorMerchant", sellerKey)
           : undefined;
       const selectedFromDecision = typeof value("vendorId") === "string";
       const acceptedVendorId = acceptedPurchase?.vendorId;
@@ -2963,17 +2966,18 @@ export function createPurchaseEvent({
               };
               return standingCash
                 ? [
-                    {
-                      ...exact,
-                      field: GROUP_ANSWER_FIELD,
-                      value: groupAnswerFor(
-                        "financialAccount",
-                        cashPurchaserSubject(account.id),
-                        party.shortcode,
-                        transaction.id,
-                      ),
-                      label: `Use ${party.name} for purchases from this cash account`,
-                    },
+                    offerStandingFact(
+                      "cashPurchaser",
+                      standingFactKey("cashPurchaser", {
+                        accountId: account.id,
+                      }),
+                      party.shortcode,
+                      { transactionId: transaction.id },
+                      {
+                        subject,
+                        label: `Use ${party.name} for purchases from this cash account`,
+                      },
+                    ),
                     exact,
                   ]
                 : [exact];
@@ -2999,24 +3003,14 @@ export function createPurchaseEvent({
           checked.some(({ candidates }) => candidates.length > 0) ||
           (!blocker && resolvedVendor))
       ) {
-        const sellerAction = (
-          choice: string,
-          label: string,
-        ): KernelGapAction => ({
-          channel: "assignment",
-          kind: "set",
-          subject,
-          field: GROUP_ANSWER_FIELD,
-          value: groupAnswerFor(
-            "vendor",
+        const sellerAction = (choice: string, label: string): KernelGapAction =>
+          offerStandingFact(
+            "vendorMerchant",
             sellerKey,
             choice,
-            transaction.id,
-            transaction.rawDescription,
-            transaction.merchant,
-          ),
-          label,
-        });
+            sellerEvidence,
+            { subject, label },
+          );
         const candidates = uniqueSellerCandidates(input, c);
         if (input.sellerCandidates !== null) {
           if (
@@ -3078,27 +3072,24 @@ export function createPurchaseEvent({
             holdKind: "identity_ambiguity",
             actions: input.vendors
               .filter((row) => !row.deletedAt)
-              .map((row) => ({
-                channel: "assignment",
-                kind: "set",
-                subject,
-                field:
-                  sellerKey && !seller.candidates.length
-                    ? GROUP_ANSWER_FIELD
-                    : "vendorId",
-                value:
-                  sellerKey && !seller.candidates.length
-                    ? groupAnswerFor(
-                        "vendor",
-                        sellerKey,
-                        row.shortcode,
-                        transaction.id,
-                        transaction.rawDescription,
-                        transaction.merchant,
-                      )
-                    : row.shortcode,
-                label: `Use ${row.name}`,
-              })),
+              .map((row) =>
+                sellerKey && !seller.candidates.length
+                  ? offerStandingFact(
+                      "vendorMerchant",
+                      sellerKey,
+                      row.shortcode,
+                      sellerEvidence,
+                      { subject, label: `Use ${row.name}` },
+                    )
+                  : {
+                      channel: "assignment",
+                      kind: "set",
+                      subject,
+                      field: "vendorId",
+                      value: row.shortcode,
+                      label: `Use ${row.name}`,
+                    },
+              ),
           });
         }
         retained(c);
@@ -3341,8 +3332,9 @@ export function createPurchaseEvent({
             peer.id !== transaction.id &&
             peer.kind === "purchase" &&
             peer.amount === transaction.amount &&
-            statementSellerKey(peer.rawDescription ?? peer.merchant) ===
-              sellerKey
+            standingFactKey("vendorMerchant", {
+              description: peer.rawDescription ?? peer.merchant,
+            }) === sellerKey
           )
             c.emit(
               { kind: "purchaseEvent", key: peer.id },

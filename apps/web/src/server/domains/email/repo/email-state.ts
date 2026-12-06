@@ -10,7 +10,6 @@ import {
 } from "@cubby/schemas/email-relationship-facts";
 import { entitySchema } from "@cubby/schemas/entity";
 import { shortcodeSchema } from "@cubby/schemas/identifiers";
-import { GROUP_ANSWER_FIELD } from "@cubby/schemas/kernel/stage";
 import {
   decisionChannel,
   type KernelGapAction,
@@ -81,10 +80,11 @@ import {
   purchaserMembers,
   purchaserSender,
 } from "~/server/domains/purchase-import/repo/purchaser-read-indexes";
+import { standingPurchasers } from "~/server/domains/vendor-account/repo/purchaser-key";
 import {
-  purchaserKey,
-  standingPurchasers,
-} from "~/server/domains/vendor-account/repo/purchaser-key";
+  offersStandingFact,
+  standingFactKey,
+} from "~/server/domains/work/repo/standing-facts";
 import {
   defineEvidence,
   bindingWritesFor,
@@ -579,7 +579,7 @@ function publishImportQuestion(
       question.reason.startsWith(PURCHASER_QUESTION_REASON) &&
       !outcome.buyerResearchComplete &&
       question.actions.length &&
-      !question.actions.some(({ field }) => field === GROUP_ANSWER_FIELD)
+      !offersStandingFact(question.actions)
     ) {
       c.gap.agent(question.reason, {
         cause: "emailState.purchaser-research",
@@ -1110,7 +1110,7 @@ export const emailState = defineReconciler<Input>({
           return group &&
             outcome.checksum === row?.checksum &&
             group.partyId === row.ledgerPartyId
-            ? [purchaserKey(group.partyId, group.vendorId)]
+            ? [standingFactKey("mailPurchaser", group)]
             : [];
         });
         return reads

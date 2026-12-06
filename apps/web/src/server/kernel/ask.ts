@@ -149,6 +149,7 @@ import {
   RUN_WAITER,
 } from "./vocab";
 import { wakeAfterCommit, wakeAtDeadline, wakeClaimRecovery } from "./wake";
+import { claimWork } from "./work-state";
 
 type Q = Pick<RepositoryQueryClient, "execute" | "insert" | "select">;
 const log = createLogger("kernel.ask");
@@ -754,7 +755,7 @@ export async function settleAskOutcome(
             AND (a.feature <> ${PURCHASE_AGENT_TURN_FEATURE} OR (p."cancelledAt" IS NULL AND NOT ${hostedTurnRetiringSql(sql`a.id`)}))
             AND (state = ${ASK.unknown} OR (state = ${ASK.queued}
               AND (p."cancelledAt" IS NOT NULL OR attempts >= "maxAttempts" OR ${settledWithoutAnswerSql(sql`a`)})))
-            AND NOT coalesce("claimDeadline" > now(), false)
+            AND ${claimWork.unleased.sql(sql`a`)}
             AND (NOT (${askFeatureIn(sql`a`, recovery.runOwned)}) OR (NOT ${askRunPaused(sql`a`, askRunOwnerMode(sql`a`, recovery))}
               AND (${actor !== "system"} OR NOT ${askRunFinished(sql`a`)})))
           RETURNING a.id, p."cancelledAt"
@@ -2221,7 +2222,7 @@ export async function expireAsks(
 ): Promise<boolean> {
   const recovery = askRecoveryPolicies(registry.asks.values());
   const expiredPinned = sql`a.state = ${ASK.unknown} AND a."includedRoute" IS NOT NULL
-    AND NOT coalesce(a."claimDeadline" > now(), false)`;
+    AND ${claimWork.unleased.sql(sql`a`)}`;
   const [work] = (
     await repositoryQueries(db).execute<{
       lapsed: {
@@ -2255,7 +2256,7 @@ export async function expireAsks(
     EXISTS (SELECT FROM "Ask" a WHERE (${askStuckSql(sql`a`)})
       AND a."includedRoute" IS NULL
       AND NOT (${terminalAskRecovery(sql`a`, recovery)} AND ${terminalAskRecoveryAt(sql`a`)} <= now())
-      AND NOT coalesce(a."claimDeadline" > now(), false)) AS "retryCandidates"`)
+      AND ${claimWork.unleased.sql(sql`a`)}) AS "retryCandidates"`)
   ).rows;
   const retired = await recoverTerminalAsks(
     db,

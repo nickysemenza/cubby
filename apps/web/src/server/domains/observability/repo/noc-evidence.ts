@@ -1,6 +1,6 @@
 import { entityQualityCheckState } from "@cubby/schemas/data-quality-shape";
 import { entitySchema } from "@cubby/schemas/entity";
-import { askState, kernelWaitCause } from "@cubby/schemas/kernel/machinery";
+import { kernelWaitCause } from "@cubby/schemas/kernel/machinery";
 import { gapWorkClass } from "@cubby/schemas/kernel/stage";
 import { mailboxClassification } from "@cubby/schemas/mailbox-research";
 import {
@@ -19,6 +19,7 @@ import { acceptedOrderPurchasesSql } from "~/server/domains/purchase-import/repo
 import { runStalledSql } from "~/server/domains/run/repo/run-rollup";
 import { productionKernel } from "~/server/kernel/kernel";
 import { scopeGapRecordsSql } from "~/server/kernel/work";
+import { askWork, passWork, scopeWork } from "~/server/kernel/work-state";
 import { retryDoCall } from "~/server/lib/do-retry";
 import { getHouseholdMachineryStub } from "~/server/machinery/client";
 import type { ScheduledPassEntry } from "~/server/machinery/household/rpc";
@@ -93,7 +94,6 @@ export async function readNocEvidence(
   const kind = entitySchema.enum;
   const householdKinds = sql`(${kind.inventory},${kind.recipe},${kind.planting},${kind.project})`;
   const scopedIds = sql`SELECT id FROM selected`;
-  const quietHeld = sql`"waitCause"=${kernelWaitCause.enum.quiet_hours} AND "availableAt">now() AND "claimToken" IS NULL`;
   const registry = (await productionKernel()).registry;
   const needsYou = scopeGapRecordsSql(registry, {
     workClass: gapWorkClass.enum.member_hold,
@@ -175,8 +175,8 @@ export async function readNocEvidence(
       WHERE ${notDeleted("Run")} AND "Run"."retiredAt" IS NULL AND "Run".status=${runStatus.enum.running}
       ${vendor(sql`coalesce("Run"."vendorId",account."vendorId")`)}
     ), quiet_holds AS (
-      SELECT 1 FROM "ScopeDirty" WHERE ${quietHeld} ${vendorId ? sql`AND "scopeKey" IN (SELECT id::text FROM selected)` : sql``}
-      UNION ALL SELECT 1 FROM "Ask" WHERE ${quietHeld} AND state=${askState.enum.queued} AND "cancelledAt" IS NULL
+      SELECT 1 FROM "ScopeDirty" WHERE ${scopeWork.quietHeld.sql(sql`"ScopeDirty"`)} ${vendorId ? sql`AND "scopeKey" IN (SELECT id::text FROM selected)` : sql``}
+      UNION ALL SELECT 1 FROM "Ask" WHERE ${askWork.quietHeld.sql(sql`"Ask"`)}
         ${
           vendorId
             ? sql`AND id IN (SELECT "askId" FROM "AskScope" WHERE "cancelledAt" IS NULL
@@ -214,16 +214,7 @@ export async function readNocEvidence(
   ).length;
   const quietHeldPasses = vendorId
     ? 0
-    : machinery.passes.filter(
-        (pass) =>
-          pass.state !== "idle" &&
-          pass.state !== "running" &&
-          pass.claimToken === null &&
-          (pass.yieldedToDaylight ||
-            (pass.waitCause === kernelWaitCause.enum.quiet_hours &&
-              pass.nextDueAt !== null &&
-              Date.parse(pass.nextDueAt) > nowMs)),
-      ).length;
+    : machinery.passes.filter((pass) => passWork.quietHeld(pass, nowMs)).length;
 
   const { activeRunIds: _activeRunIds, ...evidence } = row;
   return {

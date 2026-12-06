@@ -1582,30 +1582,42 @@ function batchScopeMetadata(
     entity: string;
   }[],
 ) {
-  // The first bank write has already used its routing keys. Publish the new
-  // owner without those subscriptions so an alias edit cannot wake it.
-  const acceptedBankScopes = new Set(
-    recordKeys
-      .filter(
-        ({ scopeKind, entity }) =>
-          scopeKind === "bankEvent" && entity === "financialTransaction",
-      )
-      .map(({ scopeKey }) => scopeKey),
-  );
-  return plans.map((plan) => ({
-    kind: plan.computed.scope.kind,
-    key: plan.computed.scope.key,
-    seq: plan.claim.seq,
-    token: plan.claim.token,
-    keys: [...plan.computed.keys.keys()].filter(
-      (key) =>
-        plan.computed.scope.kind !== "bankEvent" ||
-        !acceptedBankScopes.has(plan.computed.scope.key) ||
-        (!key.startsWith("index:financialAccount.statementAlias:") &&
-          !key.startsWith("index:financialAccount.transferName:")),
+  // A scope's first write of a record has used its routing keys. Publish the
+  // new owner without those subscriptions so an alias edit cannot wake it.
+  const accepted = new Set(
+    recordKeys.map(({ scopeKind, scopeKey, entity }) =>
+      JSON.stringify([scopeKind, scopeKey, entity]),
     ),
-    clearDrift: plan.clearDrift,
-  }));
+  );
+  return plans.map((plan) => {
+    const { scope, reconciler } = plan.computed;
+    const routed = reconciler.reads.flatMap((source) =>
+      source.type === "table"
+        ? (source.indexes ?? []).flatMap((index) =>
+            index.routesUntilAccepted &&
+            accepted.has(
+              JSON.stringify([
+                scope.kind,
+                scope.key,
+                index.routesUntilAccepted,
+              ]),
+            )
+              ? [`index:${index.name}:`]
+              : [],
+          )
+        : [],
+    );
+    return {
+      kind: scope.kind,
+      key: scope.key,
+      seq: plan.claim.seq,
+      token: plan.claim.token,
+      keys: [...plan.computed.keys.keys()].filter(
+        (key) => !routed.some((prefix) => key.startsWith(prefix)),
+      ),
+      clearDrift: plan.clearDrift,
+    };
+  });
 }
 
 /** One coherent batch publishes against the same locked input snapshot. */

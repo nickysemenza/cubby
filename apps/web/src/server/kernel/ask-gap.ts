@@ -5,7 +5,6 @@ import { sql, type SQL } from "drizzle-orm";
 
 import { textArrayParam } from "~/server/db/helpers/array-param";
 import { notDeleted } from "~/server/db/helpers/predicates";
-import { openAskWorkWhere } from "~/server/db/kernel-schema";
 import type { RepositoryQueryInput } from "~/server/db/repository-access.boundary";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import {
@@ -29,6 +28,7 @@ import { isoText } from "~/server/kernel/sql-time";
 
 import type { KernelRegistry } from "./registry";
 import { NO_COST_ASK_ROUTES, noCostAskRoute, RECORD_WAITER } from "./vocab";
+import { askWork, claimWork } from "./work-state";
 
 export const ASK_OUTCOME_FIELD = "outcome";
 export const askOutcomes = ["retry", "abandoned"] as const;
@@ -260,7 +260,7 @@ export async function readAskRetryWork(
       ${options.automaticOnly ? sql`false` : askAutomaticRetryRecorded(sql`a`)} AS "automaticallyRetried"
     FROM (
       SELECT * FROM "Ask" a
-      WHERE ${openAskWorkWhere(sql`a.state`, sql`a."cancelledAt"`)}
+      WHERE ${askWork.open.sql(sql`a`)}
         AND ${askStuckSql(sql`a`)}
         ${
           options.automaticOnly
@@ -271,7 +271,7 @@ export async function readAskRetryWork(
         AND (a.feature <> ${PURCHASE_AGENT_TURN_FEATURE} OR NOT ${hostedTurnRetiringSql(sql`a.id`)})
         AND NOT (${askFeatureIn(sql`a`, recovery.runOwned)} AND (${askRunPaused(sql`a`, askRunOwnerMode(sql`a`, recovery))} OR ${askRunFinished(sql`a`)}))
         AND NOT (${terminalAskRecovery(sql`a`, recovery)} AND ${terminalAskRecoveryAt(sql`a`)} <= now())
-        AND NOT coalesce(a."claimDeadline" > now(), false)
+        AND ${claimWork.unleased.sql(sql`a`)}
       OFFSET 0
     ) a
     CROSS JOIN LATERAL (${askRetryTarget(sql`a.id`, memberPartyId)}) target

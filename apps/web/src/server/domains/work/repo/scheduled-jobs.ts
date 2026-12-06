@@ -25,6 +25,7 @@ import { notDeleted } from "~/server/db/helpers/predicates";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { machineryErrorText } from "~/server/kernel/error-presentation";
 import { isoText } from "~/server/kernel/sql-time";
+import { passWork } from "~/server/kernel/work-state";
 import { retryDoCall } from "~/server/lib/do-retry";
 import { getHouseholdMachineryStub } from "~/server/machinery/client";
 import type {
@@ -113,12 +114,7 @@ function scheduledPassOutcome(
   pass: ScheduledPassEntry,
   nowMs: number,
 ): ScheduledJobOutcome {
-  if (
-    pass.state === "running" &&
-    pass.claimToken &&
-    pass.claimDeadline &&
-    Date.parse(pass.claimDeadline) > nowMs
-  ) {
+  if (pass.state === "running" && passWork.leased(pass, nowMs)) {
     return "running";
   }
   if (pass.state === "idle") {
@@ -126,7 +122,7 @@ function scheduledPassOutcome(
   }
   if (
     pass.state === "failed" ||
-    pass.attempts >= pass.maxAttempts ||
+    passWork.exhausted(pass) ||
     pass.lastError !== null
   ) {
     return "failed";

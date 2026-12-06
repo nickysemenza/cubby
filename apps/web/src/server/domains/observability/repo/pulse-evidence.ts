@@ -32,6 +32,7 @@ import { readPhotoRunProgress } from "~/server/domains/photo-import/repo/run/lif
 import { runStalledSql } from "~/server/domains/run/repo/run-rollup";
 import { resolveEntityDisplayCovers } from "~/server/entity-kernel/repo/entity-display-image";
 import { isoText } from "~/server/kernel/sql-time";
+import { passWork } from "~/server/kernel/work-state";
 import { retryDoCall } from "~/server/lib/do-retry";
 import { getHouseholdMachineryStub } from "~/server/machinery/client";
 import type { ScheduledPassEntry } from "~/server/machinery/household/rpc";
@@ -100,13 +101,7 @@ export async function pulseFacts(
     readMachineryRetryingState(),
   ]);
 
-  const retryingPasses = machinery.passes.filter(
-    (pass) =>
-      pass.state !== "idle" &&
-      pass.state !== "running" &&
-      pass.claimToken === null &&
-      (pass.attempts > 0 || pass.lastError !== null),
-  ).length;
+  const retryingPasses = machinery.passes.filter(passWork.retrying).length;
   const retryingRuns = machinery.runs.filter(
     (entry) =>
       entry.finishedAt === null &&

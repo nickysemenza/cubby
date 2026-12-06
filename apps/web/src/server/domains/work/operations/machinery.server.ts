@@ -12,15 +12,10 @@ import { drainProgress } from "@cubby/schemas/kernel/background-work";
 import type { MachineryCapability } from "@cubby/schemas/kernel/capability";
 import type { Machinery } from "@cubby/schemas/kernel/machinery";
 import {
-  GROUP_ANSWER_FIELD,
   groupAnswer,
   researchDuplicateMerge,
 } from "@cubby/schemas/kernel/stage";
 import { healthDigest } from "@cubby/schemas/observability";
-import {
-  STATEMENT_SELLER_RESEARCH,
-  statementSellerResearch,
-} from "@cubby/schemas/statement-answers";
 import { isEqual } from "es-toolkit";
 import { z } from "zod";
 
@@ -43,6 +38,10 @@ import { runBackgroundWorkNow } from "~/server/domains/work/repo/background-work
 import { readBackgroundWork } from "~/server/domains/work/repo/background-work-read";
 import { readScheduledJobs } from "~/server/domains/work/repo/scheduled-jobs";
 import { readSchedulerStatus } from "~/server/domains/work/repo/scheduler-status-read";
+import {
+  isStandingFactAnswer,
+  recordStandingFact,
+} from "~/server/domains/work/repo/standing-facts";
 import { readWorkFlow } from "~/server/domains/work/repo/work-flow";
 import { readRecordGaps } from "~/server/domains/work/service/record-gaps";
 import { createAppError } from "~/server/errors/app-error";
@@ -211,9 +210,7 @@ async function decideForRecord(
     );
     return { decisions: [], notice: "Reference keeper saved." };
   }
-  const group = input.decisions.filter(
-    (decision) => decision.field === GROUP_ANSWER_FIELD,
-  );
+  const group = input.decisions.filter(isStandingFactAnswer);
   if (group.length) {
     const delegated = Boolean(
       viewer.runId || viewer.agentId?.startsWith("pi:"),
@@ -235,12 +232,7 @@ async function decideForRecord(
         "Choose one displayed group answer.",
       );
     const answer = groupAnswer.parse(selected.value);
-    const research =
-      answer.answerTarget === "vendor" &&
-      answer.choice === STATEMENT_SELLER_RESEARCH
-        ? statementSellerResearch.parse(selected.value)
-        : null;
-    const { householdWrite, needsYou } = await import("~/server/kernel/api");
+    const { needsYou } = await import("~/server/kernel/api");
     const checkedAt = new Date();
     const offered =
       input.entity === "email"
@@ -266,7 +258,7 @@ async function decideForRecord(
     if (
       !offered.some(
         (action) =>
-          action.field === GROUP_ANSWER_FIELD &&
+          isStandingFactAnswer(action) &&
           action.subject === selected.subject &&
           isEqual(action.value, answer),
       )
@@ -276,18 +268,12 @@ async function decideForRecord(
         "The question changed. Refresh it before answering.",
       );
     const record = await recordOf(db, input.entity, input.id);
-    await householdWrite(db, async (tx) => {
-      await assertRecordWorkUnchanged(tx, [record], checkedAt);
-      const { writeStandingAnswer } =
-        await import("~/server/domains/work/repo/group-answers");
-      await writeStandingAnswer(
-        tx,
-        viewer,
-        selected.subject!,
-        answer,
-        research?.candidates,
-      );
-    });
+    await recordStandingFact(
+      db,
+      viewer,
+      { subject: selected.subject, value: selected.value },
+      { guard: (tx) => assertRecordWorkUnchanged(tx, [record], checkedAt) },
+    );
     return { decisions: [], notice: "Group answer saved." };
   }
   const checkedAt = new Date();
@@ -749,10 +735,7 @@ async function decideCluster(
 ) {
   requireMemberControl(viewer);
   const kernel = await import("~/server/kernel/api");
-  if (
-    input.action.field === "approval" ||
-    input.action.field === GROUP_ANSWER_FIELD
-  )
+  if (input.action.field === "approval" || isStandingFactAnswer(input.action))
     throw createAppError(
       "MACHINERY_DECISION_NOT_OFFERED",
       "Approve each proposal from its record.",
