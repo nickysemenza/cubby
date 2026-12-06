@@ -21,6 +21,7 @@ import type {
   importCookbookStreamInput,
   importRecipeSchema,
   parseRecipeHtmlInput,
+  reportCookbookRunProgressInput,
   scrapeRecipeInput,
   setCookbookProductInput,
   startCookbookExtractionRunInput,
@@ -54,7 +55,10 @@ import {
   setCookbookProduct,
   upsertCookbook,
 } from "~/server/domains/cookbook/repo/cookbook";
-import { recipeHasImages } from "~/server/domains/image/repo/image";
+import {
+  recipeHasImages,
+  recipeIdsWithImages,
+} from "~/server/domains/image/repo/image";
 import {
   type ImageUrlImportPort,
   importRecipeImageFromUrl,
@@ -82,6 +86,7 @@ import {
 } from "~/server/domains/recipe/repo/import-recipe-convert";
 import {
   finishCookbookExtractionRun,
+  reportCookbookRunProgress,
   runCookbookDecision,
   runCookbookStructuredExtraction,
   startCookbookExtractionRun,
@@ -90,6 +95,7 @@ import { importSingleRecipe } from "~/server/domains/recipe/service/unified-reci
 import {
   actorWithRun,
   cookbookRunInput,
+  updateFileImportRunWorkProgress,
 } from "~/server/domains/run/repo/ensure-run";
 import { appErrorFromUnknown, createAppError } from "~/server/errors/app-error";
 import { readPublicEntityRow } from "~/server/generic/derived/service/public-read";
@@ -401,14 +407,25 @@ export async function* importCookbookWorkflow(
     context.actorContext,
     cookbookRunInput(source.name),
   );
+  const titleToId = await getCookbookRecipeIdsByTitle(context.db, cookbookId);
+  const existingImageIds = await recipeIdsWithImages(context.db, [
+    ...titleToId.values(),
+  ]);
+  const byId = cookbookRecipesById(source.cookbook);
+  const extractionNameById = new Map<string, string>();
+  for (const [id, entry] of byId) {
+    extractionNameById.set(id, entry.recipe.name);
+  }
   const importContext: CookbookImportContext = {
-    titleToId: await getCookbookRecipeIdsByTitle(context.db, cookbookId),
+    titleToId,
     extraction: source.cookbook,
     ingredientIdByName: new Map(),
+    cookbookId,
+    extractionNameById,
   };
   // Dependency levels: every sub-recipe level commits before any dependent
-  // level starts, while independent recipes within a level run concurrently.
-  const byId = cookbookRecipesById(source.cookbook);
+  // level starts, while independent recipes within a level run in a sliding
+  // concurrency pool so fast recipes never stall behind one slow item.
   const levels = topoLevels(source.cookbook, input.recipeIds).map((level) =>
     level.map((sourceRecipeId): CookbookImportItem => ({
       sourceRecipeId,
@@ -430,6 +447,27 @@ export async function* importCookbookWorkflow(
   const failed: Array<{ item: CookbookImportItem; error: unknown }> = [];
   let finalized = false;
   let doneCount = 0;
+  let lastRunProgressAt = 0;
+
+  const reportRunImportProgress = async (finished = false) => {
+    const nowMs = Date.now();
+    if (!finished && nowMs - lastRunProgressAt < 2_500 && doneCount > 0) return;
+    lastRunProgressAt = nowMs;
+    try {
+      await updateFileImportRunWorkProgress(context.db, actor.runId, {
+        phase: "import_recipes",
+        label: "Importing recipes",
+        unit: "recipes",
+        processed: doneCount,
+        total,
+        failures: failed.length,
+        detail: `${doneCount} of ${total} recipes`,
+        finished,
+      });
+    } catch {
+      // SILENT: progress telemetry must never fail a recipe import stream.
+    }
+  };
 
   const runItem = async (item: CookbookImportItem) => {
     if (!item.recipe) {
@@ -458,9 +496,77 @@ export async function* importCookbookWorkflow(
     return projectCookbookImportEvent(
       item.sourceRecipeId,
       imported,
-      recipeHasImages(context.db, imported.id),
+      Promise.resolve(existingImageIds.has(imported.id)),
     );
   };
+
+  type LevelOutcome =
+    | {
+        status: "fulfilled";
+        item: CookbookImportItem;
+        result: CookbookImportProjection;
+      }
+    | {
+        status: "rejected";
+        item: CookbookImportItem;
+        error: unknown;
+      };
+
+  async function* runLevelSliding(
+    level: readonly CookbookImportItem[],
+  ): AsyncGenerator<LevelOutcome, void> {
+    if (level.length === 0) return;
+    const queue: LevelOutcome[] = [];
+    let notify: (() => void) | null = null;
+    let nextIndex = 0;
+    let remaining = level.length;
+    const workerCount = Math.min(COOKBOOK_IMPORT_CONCURRENCY, level.length);
+
+    const workers = Array.from({ length: workerCount }, async () => {
+      for (;;) {
+        if (signal?.aborted) break;
+        const index = nextIndex++;
+        if (index >= level.length) break;
+        const item = level[index]!;
+        let outcome: LevelOutcome;
+        try {
+          const result = await runItem(item);
+          outcome = { status: "fulfilled", item, result };
+        } catch (error) {
+          outcome = { status: "rejected", item, error };
+        }
+        queue.push(outcome);
+        remaining -= 1;
+        notify?.();
+        notify = null;
+      }
+    });
+
+    const allDone = Promise.all(workers).finally(() => {
+      remaining = 0;
+      notify?.();
+      notify = null;
+    });
+
+    try {
+      for (;;) {
+        if (remaining <= 0 && queue.length === 0) break;
+        checkAborted();
+        if (queue.length === 0) {
+          await new Promise<void>((resolve) => {
+            notify = resolve;
+          });
+          continue;
+        }
+        while (queue.length > 0) {
+          checkAborted();
+          yield queue.shift()!;
+        }
+      }
+    } finally {
+      await allDone;
+    }
+  }
 
   const runFinalize = async (): Promise<ImportSummary> => {
     finalized = true;
@@ -470,6 +576,7 @@ export async function* importCookbookWorkflow(
         source: "recipe.importCookbookStream",
       });
     }
+    await reportRunImportProgress(true);
     return {
       succeeded: succeeded.filter(({ result }) => result.event.ok).length,
       failed:
@@ -480,53 +587,32 @@ export async function* importCookbookWorkflow(
 
   try {
     checkAborted();
+    await reportRunImportProgress(false);
     yield { type: "progress", done: 0, total };
     for (const level of levels) {
-      for (
-        let start = 0;
-        start < level.length;
-        start += COOKBOOK_IMPORT_CONCURRENCY
-      ) {
+      for await (const outcome of runLevelSliding(level)) {
         checkAborted();
-        const windowItems = level.slice(
-          start,
-          start + COOKBOOK_IMPORT_CONCURRENCY,
-        );
-        const outcomes = await Promise.all(
-          windowItems.map(async (item) => {
-            try {
-              const result = await runItem(item);
-              return { status: "fulfilled" as const, item, result };
-            } catch (error) {
-              return { status: "rejected" as const, item, error };
-            }
-          }),
-        );
-        for (const outcome of outcomes) {
-          if (outcome.status === "fulfilled") {
-            succeeded.push({ item: outcome.item, result: outcome.result });
-          } else {
-            failed.push({ item: outcome.item, error: outcome.error });
-          }
+        if (outcome.status === "fulfilled") {
+          succeeded.push({ item: outcome.item, result: outcome.result });
+        } else {
+          failed.push({ item: outcome.item, error: outcome.error });
         }
-        for (const outcome of outcomes) {
-          checkAborted();
-          doneCount += 1;
-          const event =
-            outcome.status === "fulfilled"
-              ? outcome.result.event
-              : {
-                  sourceRecipeId: outcome.item.sourceRecipeId,
-                  ok: false as const,
-                  error: getErrorMessage(outcome.error),
-                };
-          yield {
-            type: "progress",
-            done: doneCount,
-            total,
-            item: event,
-          };
-        }
+        doneCount += 1;
+        void reportRunImportProgress(false);
+        const event =
+          outcome.status === "fulfilled"
+            ? outcome.result.event
+            : {
+                sourceRecipeId: outcome.item.sourceRecipeId,
+                ok: false as const,
+                error: getErrorMessage(outcome.error),
+              };
+        yield {
+          type: "progress",
+          done: doneCount,
+          total,
+          item: event,
+        };
       }
     }
     const result = await runFinalize();
@@ -714,6 +800,13 @@ export async function finishCookbookExtractionRunWorkflow(
   input: z.output<typeof finishCookbookExtractionRunInput>,
 ) {
   return finishCookbookExtractionRun(context.db, context.actorContext, input);
+}
+
+export async function reportCookbookRunProgressWorkflow(
+  context: AuthenticatedOperationContext,
+  input: z.output<typeof reportCookbookRunProgressInput>,
+) {
+  return reportCookbookRunProgress(context.db, context.actorContext, input);
 }
 
 export async function cookbookDecideWorkflow(

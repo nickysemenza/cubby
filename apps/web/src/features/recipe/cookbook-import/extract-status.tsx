@@ -1,31 +1,33 @@
 import type { RunShortcode } from "@cubby/schemas/identifiers";
 import { countLabel } from "@cubby/shared/pluralize";
-import { CaretRightIcon } from "@phosphor-icons/react/dist/csr/CaretRight";
-import { CheckIcon } from "@phosphor-icons/react/dist/csr/Check";
 import { ProhibitIcon } from "@phosphor-icons/react/dist/csr/Prohibit";
 import { WarningCircleIcon } from "@phosphor-icons/react/dist/csr/WarningCircle";
-import { cn } from "cn";
 
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { formatMinutesSeconds } from "~/lib/format-duration";
 import { formatSmallCurrency } from "~/lib/number-format";
+import {
+  formatCountedProgressNote,
+  type CountedProgressState,
+} from "~/ui/feedback/progress-eta";
+import {
+  ProgressStepStrip,
+  type ProgressStepItem,
+  type ProgressStepState,
+} from "~/ui/feedback/progress-step-strip";
 import { Row } from "~/ui/layout/row";
 import { Stack } from "~/ui/layout/stack";
 import { Button } from "~/ui/primitives/button";
 import { Spinner } from "~/ui/primitives/spinner";
 import { Description } from "~/ui/text/description";
-import { Pill } from "~/ui/text/pill";
 
 import { formatMinuteRange } from "./import-helpers";
 import type { Book, ExtractLiveState, ExtractStageKey } from "./types";
 
-type ExtractStageState = "pending" | "active" | "completed" | "error";
+type ExtractStageState = ProgressStepState;
 
-export type ExtractStageView = {
+export type ExtractStageView = ProgressStepItem & {
   key: ExtractStageKey;
-  label: string;
-  state: ExtractStageState;
-  detail?: string;
 };
 
 const STAGE_ORDER: readonly ExtractStageKey[] = [
@@ -234,77 +236,122 @@ export function CookbookRunPill({ runId }: { runId: RunShortcode }) {
   );
 }
 
-const STAGE_PILL_CLASS: Record<ExtractStageState, string> = {
-  pending: "border-border bg-muted/40 text-muted-foreground",
-  active: "border-warning/40 bg-warning-surface text-warning-ink",
-  completed: "border-positive/30 bg-positive-surface text-positive",
-  error: "border-destructive/40 bg-destructive-surface text-destructive",
-};
-
 /** Compact horizontal 5-stage progress strip paired with the clickable `RUN-…` pill. */
 export function ExtractStageStrip({ book }: { book: Book }) {
   if (!shouldShowExtractStageStrip(book)) return null;
   const stages = deriveExtractStages(book);
 
   return (
-    <Row
-      align="center"
-      justify="between"
-      gap="sm"
-      wrap
-      className="border border-border bg-muted/20 px-2.5 py-1.5"
-      data-testid="cookbook-extract-stage-strip"
-    >
-      <ol
-        aria-label="Extraction stages"
-        className="flex min-w-0 flex-wrap items-center gap-1"
-      >
-        {stages.map((stage, index) => (
-          <li
-            key={stage.key}
-            className="inline-flex items-center gap-1"
-            data-stage={stage.key}
-            data-stage-state={stage.state}
-          >
-            {index > 0 && (
-              <CaretRightIcon
-                aria-hidden
-                className="size-3 shrink-0 text-muted-foreground/50"
-              />
-            )}
-            <Pill className={cn("shrink-0", STAGE_PILL_CLASS[stage.state])}>
-              {stage.state === "active" ? (
-                <Spinner className="size-2.5 shrink-0" />
-              ) : stage.state === "completed" ? (
-                <CheckIcon
-                  weight="bold"
-                  className="size-2.5 shrink-0"
-                  aria-hidden
-                />
-              ) : stage.state === "error" ? (
-                <WarningCircleIcon
-                  weight="bold"
-                  className="size-2.5 shrink-0"
-                  aria-hidden
-                />
-              ) : (
-                <span
-                  aria-hidden
-                  className="size-1.5 shrink-0 rounded-full bg-muted-foreground/40"
-                />
-              )}
-              <span>{stage.label}</span>
-              {stage.detail ? (
-                <span className="font-mono text-2xs tabular-nums opacity-85">
-                  {stage.detail}
-                </span>
-              ) : null}
-            </Pill>
-          </li>
-        ))}
-      </ol>
-      {book.runId ? <CookbookRunPill runId={book.runId} /> : null}
-    </Row>
+    <ProgressStepStrip
+      steps={stages}
+      ariaLabel="Extraction stages"
+      testId="cookbook-extract-stage-strip"
+      trailing={book.runId ? <CookbookRunPill runId={book.runId} /> : undefined}
+    />
+  );
+}
+
+/** Derive the import pipeline steps (`Save book -> Import recipes -> Add photos -> Done`). */
+export function deriveImportStages(book: Book): ProgressStepItem[] | null {
+  const importing =
+    book.importStage !== undefined ||
+    book.importProgress !== undefined ||
+    book.photoProgress !== undefined;
+  const doneRecipes = [...book.results.values()].filter(
+    (result) => result.status === "done",
+  ).length;
+  const failedRecipes = [...book.results.values()].filter(
+    (result) => result.status === "error",
+  ).length;
+  const settledRecipes = doneRecipes + failedRecipes;
+  const attachedPhotos = [...book.photos.values()].filter(
+    (photo) =>
+      photo.status === "attached" ||
+      photo.status === "reused" ||
+      photo.status === "skipped-existing",
+  ).length;
+  const failedPhotos = [...book.photos.values()].filter(
+    (photo) => photo.status === "error" || photo.status === "missing-bytes",
+  ).length;
+
+  if (!importing && settledRecipes === 0) return null;
+
+  const saveState: ProgressStepState =
+    book.importStage === "saving" ? "active" : "completed";
+
+  const importProgress = book.importProgress;
+  const importState: ProgressStepState =
+    book.importStage === "saving"
+      ? "pending"
+      : importProgress && importProgress.done < importProgress.total
+        ? "active"
+        : failedRecipes > 0
+          ? "error"
+          : settledRecipes > 0 || importProgress
+            ? "completed"
+            : "pending";
+  const importDetail = importProgress
+    ? `${importProgress.done}/${importProgress.total}`
+    : settledRecipes > 0
+      ? `${doneRecipes}/${settledRecipes}`
+      : undefined;
+
+  const photoProgress = book.photoProgress;
+  const hasPhotoWork =
+    photoProgress !== undefined || attachedPhotos > 0 || failedPhotos > 0;
+  const photoState: ProgressStepState =
+    photoProgress && photoProgress.done < photoProgress.total
+      ? "active"
+      : failedPhotos > 0
+        ? "error"
+        : hasPhotoWork
+          ? "completed"
+          : book.importStage === "saving" || importState === "active"
+            ? "pending"
+            : "completed";
+  const photoDetail = photoProgress
+    ? `${photoProgress.done}/${photoProgress.total}`
+    : attachedPhotos + failedPhotos > 0
+      ? `${attachedPhotos}/${attachedPhotos + failedPhotos}`
+      : undefined;
+
+  const doneState: ProgressStepState = importing
+    ? "pending"
+    : failedRecipes > 0 || failedPhotos > 0
+      ? "error"
+      : "completed";
+
+  const steps: ProgressStepItem[] = [
+    { key: "save", label: "Save book", state: saveState },
+    {
+      key: "import",
+      label: "Import recipes",
+      state: importState,
+      ...(importDetail ? { detail: importDetail } : {}),
+    },
+  ];
+  if (hasPhotoWork || importing) {
+    steps.push({
+      key: "photos",
+      label: "Photos",
+      state: photoState,
+      ...(photoDetail ? { detail: photoDetail } : {}),
+    });
+  }
+  steps.push({ key: "imported", label: "Done", state: doneState });
+  return steps;
+}
+
+/** Compact horizontal step strip shown during and after recipe + photo import. */
+export function ImportStageStrip({ book }: { book: Book }) {
+  const steps = deriveImportStages(book);
+  if (!steps) return null;
+  return (
+    <ProgressStepStrip
+      steps={steps}
+      ariaLabel="Import stages"
+      testId="cookbook-import-stage-strip"
+    />
   );
 }
 
@@ -446,6 +493,30 @@ export function ExtractProgressPanel({
     phaseLabel = "extract";
   }
 
+  const stageProgressState: CountedProgressState | null =
+    live.activeStage === "triage" && live.triage.startedAtMs
+      ? {
+          done: live.triage.done,
+          total: live.triage.total,
+          active: live.triage.inFlight,
+          startedAtMs: live.triage.startedAtMs,
+          updatedAtMs: live.triage.updatedAtMs ?? live.triage.startedAtMs,
+          intervals: [],
+        }
+      : live.activeStage === "images" && live.images.startedAtMs
+        ? {
+            done: live.images.done,
+            total: live.images.total,
+            active: live.images.inFlight,
+            startedAtMs: live.images.startedAtMs,
+            updatedAtMs: live.images.updatedAtMs ?? live.images.startedAtMs,
+            intervals: [],
+          }
+        : null;
+  const stageEtaNote = stageProgressState
+    ? formatCountedProgressNote(stageProgressState)
+    : undefined;
+
   return (
     <Stack gap="xs" className="border border-border bg-muted/30 p-3">
       <Row align="center" justify="between" gap="sm" wrap>
@@ -463,6 +534,11 @@ export function ExtractProgressPanel({
           Cancel
         </Button>
       </Row>
+      {stageEtaNote && (
+        <Description size="xs" className="tabular-nums">
+          {stageEtaNote}
+        </Description>
+      )}
       {activeProg && live.activeStage !== "triage" && (
         <>
           <Description size="xs">

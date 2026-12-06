@@ -382,6 +382,8 @@ export const recipeHandlers = implementOperationDomain(recipeContract, {
     imports.startCookbookExtractionRunWorkflow(context, input),
   finishCookbookExtractionRun: (context, input) =>
     imports.finishCookbookExtractionRunWorkflow(context, input),
+  reportCookbookRunProgress: (context, input) =>
+    imports.reportCookbookRunProgressWorkflow(context, input),
   cookbookDecide: (context, input) =>
     imports.cookbookDecideWorkflow(context, input),
   cookbookExtractStructured: (context, input) =>

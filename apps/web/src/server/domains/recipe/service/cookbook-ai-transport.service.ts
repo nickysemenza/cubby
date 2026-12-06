@@ -7,6 +7,8 @@ import type {
   CookbookExtractStructuredOut,
   finishCookbookExtractionRunInput,
   finishCookbookExtractionRunOut,
+  reportCookbookRunProgressInput,
+  reportCookbookRunProgressOut,
   startCookbookExtractionRunInput,
   startCookbookExtractionRunOut,
 } from "@cubby/schemas/import-recipe";
@@ -29,7 +31,7 @@ import {
   type DecisionChoiceResult,
   runDecisionChoice,
 } from "~/server/ai/decision-model";
-import type { DecisionImage } from "~/server/ai/policy/decision-choice";
+import { MIB, type DecisionImage } from "~/server/ai/policy/decision-choice";
 import type { AiChatRequest } from "~/server/ai/policy/feature-identity";
 import {
   type AiStructuredFeature,
@@ -54,6 +56,7 @@ import type { AiRunContext } from "~/server/ai/usage";
 import type { Database } from "~/server/db";
 import {
   finishCookbookExtractionRunRecord,
+  reportCookbookExtractionProgressRecord,
   resolveCookbookExtractionRunId,
   startCookbookExtractionRunRecord,
 } from "~/server/domains/run/repo/ensure-run";
@@ -99,6 +102,7 @@ export interface CookbookAiTransportContext {
 export interface CookbookAiTransportPorts {
   readonly startRun: typeof startCookbookExtractionRunRecord;
   readonly finishRun: typeof finishCookbookExtractionRunRecord;
+  readonly reportProgress?: typeof reportCookbookExtractionProgressRecord;
   readonly resolveRunId: (
     db: Database,
     actor: ActorContext,
@@ -117,6 +121,7 @@ export interface CookbookAiTransportPorts {
 const productionCookbookAiTransportPorts: CookbookAiTransportPorts = {
   startRun: startCookbookExtractionRunRecord,
   finishRun: finishCookbookExtractionRunRecord,
+  reportProgress: reportCookbookExtractionProgressRecord,
   resolveRunId: resolveCookbookExtractionRunId,
   runDecisionChoice,
   runStructuredFeature,
@@ -141,10 +146,14 @@ function normalizeVisionMime(
   return canonical as "image/png" | "image/jpeg" | "image/webp";
 }
 
+const MAX_VISION_IMAGE_BYTES = 4 * MIB;
+const BASE64_RE = /^[A-Za-z0-9+/]*={0,2}$/u;
+
 function buildDecisionImages(
   imageBase64: string | undefined,
   imageMime: string | undefined,
   fallbackMime: string,
+  path?: string,
 ): DecisionImage[] | undefined {
   if (!imageBase64) return undefined;
   const trimmed = imageBase64.trim();
@@ -154,11 +163,30 @@ function buildDecisionImages(
     /\s+/gu,
     "",
   );
-  if (!rawBase64) return undefined;
+  if (!rawBase64 || rawBase64.length % 4 !== 0 || !BASE64_RE.test(rawBase64)) {
+    log.warn(
+      "Cookbook triage image has invalid base64; falling back to metadata-only triage",
+      { path },
+    );
+    return undefined;
+  }
   const contentType = normalizeVisionMime(
     dataUrlMatch?.[1] ?? imageMime ?? fallbackMime,
   );
   if (!contentType) return undefined;
+  const padding = rawBase64.endsWith("==")
+    ? 2
+    : rawBase64.endsWith("=")
+      ? 1
+      : 0;
+  const decodedBytes = (rawBase64.length / 4) * 3 - padding;
+  if (decodedBytes > MAX_VISION_IMAGE_BYTES) {
+    log.warn(
+      "Cookbook triage image exceeds 4 MiB vision limit; falling back to metadata-only triage",
+      { path, decodedBytes, contentType },
+    );
+    return undefined;
+  }
   return [{ content_type: contentType, base64: rawBase64 }];
 }
 
@@ -203,6 +231,16 @@ export async function finishCookbookExtractionRun(
   ports: CookbookAiTransportPorts = productionCookbookAiTransportPorts,
 ): Promise<z.output<typeof finishCookbookExtractionRunOut>> {
   return ports.finishRun(db, actor, input);
+}
+
+export async function reportCookbookRunProgress(
+  db: Database,
+  actor: ActorContext,
+  input: z.output<typeof reportCookbookRunProgressInput>,
+  ports: CookbookAiTransportPorts = productionCookbookAiTransportPorts,
+): Promise<z.output<typeof reportCookbookRunProgressOut>> {
+  if (!ports.reportProgress) return { ok: true };
+  return ports.reportProgress(db, actor, input);
 }
 
 export async function runCookbookDecision(
@@ -297,6 +335,7 @@ export async function runCookbookDecision(
     input.imageBase64,
     input.imageMime,
     input.mime,
+    input.path,
   );
   let lastError: unknown;
   for (const rung of COOKBOOK_IMAGE_DECISION_LADDER) {

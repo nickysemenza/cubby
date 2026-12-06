@@ -440,6 +440,25 @@ export const finishCookbookExtractionRunOut = z.object({
   ok: z.literal(true),
 });
 
+export const reportCookbookRunProgressInput = z.object({
+  runId: runShortcode,
+  phase: z.string().min(1).max(64),
+  label: z.string().min(1).max(120),
+  unit: z.string().min(1).max(32),
+  processed: z.number().int().nonnegative(),
+  total: z.number().int().nonnegative().nullable(),
+  failures: z.number().int().nonnegative().default(0),
+  detail: z.string().max(240).optional(),
+  finished: z.boolean().default(false),
+});
+export type ReportCookbookRunProgressInput = z.infer<
+  typeof reportCookbookRunProgressInput
+>;
+
+export const reportCookbookRunProgressOut = z.object({
+  ok: z.literal(true),
+});
+
 export const cookbookSectionClassSchema = z.enum([
   "single_recipe",
   "multi_recipe",

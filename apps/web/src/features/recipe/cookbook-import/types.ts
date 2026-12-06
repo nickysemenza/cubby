@@ -6,6 +6,8 @@ import type {
 import type { RunShortcode } from "@cubby/schemas/identifiers";
 import type { CookbookBundleManifest } from "@cubby/schemas/import-recipe";
 
+import type { CountedProgressState } from "~/ui/feedback/progress-eta";
+
 /** Result of importing a single recipe into the DB. */
 export type ImportResult =
   | { status: "importing" }
@@ -60,12 +62,16 @@ export type ExtractLiveState = {
     total: number;
     inFlight: number;
     started: boolean;
+    startedAtMs?: number;
+    updatedAtMs?: number;
   };
   images: {
     done: number;
     total: number;
     inFlight: number;
     started: boolean;
+    startedAtMs?: number;
+    updatedAtMs?: number;
   };
   /** Latest extract-phase WASM `Progress` snapshot, preserved after entering image triage. */
   extractProgress: Progress | null;
@@ -160,10 +166,12 @@ export type Book = {
   photos: Map<string, PhotoResult>;
   /** Transient object URLs for archive-image previews, by tree item id. */
   photoPreviewUrls: Map<string, string>;
+  /** Active phase during book persistence (`saving` → `importing` → `photos`). */
+  importStage?: "saving" | "importing" | "photos";
   /** Overall import progress while `importCookbookStream` runs; absent when idle. */
-  importProgress?: { done: number; total: number };
+  importProgress?: CountedProgressState;
   /** Photo attachment progress, absent when no photo work is in flight. */
-  photoProgress?: { done: number; total: number };
+  photoProgress?: CountedProgressState;
   extract: ExtractPhase;
   expanded: boolean;
 };

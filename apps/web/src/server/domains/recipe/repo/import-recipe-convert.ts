@@ -839,6 +839,8 @@ export type CookbookImportContext = {
   ingredientIdByName: Map<string, IngredientShortcode>;
   /** Optional cookbook ID so exact household recipe lookups prefer same-book matches. */
   cookbookId?: CookbookId;
+  /** Precomputed source recipe item id → recipe name map (avoids re-flattening per recipe). */
+  extractionNameById?: ReadonlyMap<string, string>;
 };
 
 export type ImportRecipeConvertOptions = {
@@ -931,12 +933,14 @@ export const cookbookRecipeToRecipeInput = async (
   options: CookbookRecipeConvertOptions = {},
 ): Promise<RecipeCreateInput> => {
   const parsedYield = normalizeImportYield(item.meta.recipe_yield ?? undefined);
-  const extractionNameById = new Map(
-    flattenCookbookRecipes(importCtx.extraction).map((entry) => [
-      entry.recipe.id,
-      entry.recipe.name,
-    ]),
-  );
+  const extractionNameById =
+    importCtx.extractionNameById ??
+    new Map(
+      flattenCookbookRecipes(importCtx.extraction).map((entry) => [
+        entry.recipe.id,
+        entry.recipe.name,
+      ]),
+    );
   const equipment = item.meta.equipment.filter((line) => line.trim() !== "");
 
   const sectionPrepared = item.sections.map((section) => {
