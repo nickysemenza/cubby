@@ -1,0 +1,493 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "f1e5bb9a-de26-4ec6-a4f2-f327ab0c6677",
+  "prevIds": [
+    "3900349f-aa40-42fd-83a5-3c39f52ae7e9"
+  ],
+  "footprints": [
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "InventoryEntry",
+        "sourceExpenseId"
+      ],
+      "writes": [
+        "s|col|public.InventoryEntry.sourceExpenseId",
+        "n|col|public.InventoryEntry.sourceExpenseId",
+        "e|col|public.InventoryEntry.sourceExpenseId"
+      ],
+      "reads": [
+        "n|tbl|public.InventoryEntry",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "InventoryEntry",
+        "sourcePurchaseId"
+      ],
+      "writes": [
+        "s|col|public.InventoryEntry.sourcePurchaseId",
+        "n|col|public.InventoryEntry.sourcePurchaseId",
+        "e|col|public.InventoryEntry.sourcePurchaseId"
+      ],
+      "reads": [
+        "n|tbl|public.InventoryEntry",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "Product",
+        "sizeSystem"
+      ],
+      "writes": [
+        "s|col|public.Product.sizeSystem",
+        "n|col|public.Product.sizeSystem",
+        "e|col|public.Product.sizeSystem"
+      ],
+      "reads": [
+        "n|tbl|public.Product",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "Product",
+        "size"
+      ],
+      "writes": [
+        "s|col|public.Product.size",
+        "n|col|public.Product.size",
+        "e|col|public.Product.size"
+      ],
+      "reads": [
+        "n|tbl|public.Product",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "Product",
+        "color"
+      ],
+      "writes": [
+        "s|col|public.Product.color",
+        "n|col|public.Product.color",
+        "e|col|public.Product.color"
+      ],
+      "reads": [
+        "n|tbl|public.Product",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "Product",
+        "fit"
+      ],
+      "writes": [
+        "s|col|public.Product.fit",
+        "n|col|public.Product.fit",
+        "e|col|public.Product.fit"
+      ],
+      "reads": [
+        "n|tbl|public.Product",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "Product",
+        "materialComposition"
+      ],
+      "writes": [
+        "s|col|public.Product.materialComposition",
+        "n|col|public.Product.materialComposition",
+        "e|col|public.Product.materialComposition"
+      ],
+      "reads": [
+        "n|tbl|public.Product",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "Product",
+        "careInstructions"
+      ],
+      "writes": [
+        "s|col|public.Product.careInstructions",
+        "n|col|public.Product.careInstructions",
+        "e|col|public.Product.careInstructions"
+      ],
+      "reads": [
+        "n|tbl|public.Product",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "Product",
+        "season"
+      ],
+      "writes": [
+        "s|col|public.Product.season",
+        "n|col|public.Product.season",
+        "e|col|public.Product.season"
+      ],
+      "reads": [
+        "n|tbl|public.Product",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "InventoryEntry",
+        "InventoryEntry_source_expense_idx"
+      ],
+      "writes": [
+        "s|idx|public.InventoryEntry_source_expense_idx",
+        "n|idx|public.InventoryEntry_source_expense_idx",
+        "e|idx|public.InventoryEntry_source_expense_idx",
+        "n|rel|public.InventoryEntry_source_expense_idx"
+      ],
+      "reads": [
+        "n|tbl|public.InventoryEntry",
+        "n|sch|public",
+        "n|col|public.InventoryEntry.sourceExpenseId"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "InventoryEntry",
+        "InventoryEntry_source_purchase_idx"
+      ],
+      "writes": [
+        "s|idx|public.InventoryEntry_source_purchase_idx",
+        "n|idx|public.InventoryEntry_source_purchase_idx",
+        "e|idx|public.InventoryEntry_source_purchase_idx",
+        "n|rel|public.InventoryEntry_source_purchase_idx"
+      ],
+      "reads": [
+        "n|tbl|public.InventoryEntry",
+        "n|sch|public",
+        "n|col|public.InventoryEntry.sourcePurchaseId"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "InventoryEntry"
+      ],
+      "writes": [
+        "s|fk|public.InventoryEntry.InventoryEntry_sourceExpenseId_Expense_id_fk",
+        "n|fk|public.InventoryEntry.InventoryEntry_sourceExpenseId_Expense_id_fk",
+        "e|fk|public.InventoryEntry.InventoryEntry_sourceExpenseId_Expense_id_fk",
+        "n|con|public.InventoryEntry.InventoryEntry_sourceExpenseId_Expense_id_fk"
+      ],
+      "reads": [
+        "n|tbl|public.InventoryEntry",
+        "n|sch|public",
+        "n|tbl|public.Expense",
+        "n|sch|public",
+        "n|col|public.InventoryEntry.sourceExpenseId",
+        "n|col|public.Expense.id",
+        "e|uniqueness|public.Expense.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "InventoryEntry"
+      ],
+      "writes": [
+        "s|fk|public.InventoryEntry.InventoryEntry_sourcePurchaseId_Purchase_id_fk",
+        "n|fk|public.InventoryEntry.InventoryEntry_sourcePurchaseId_Purchase_id_fk",
+        "e|fk|public.InventoryEntry.InventoryEntry_sourcePurchaseId_Purchase_id_fk",
+        "n|con|public.InventoryEntry.InventoryEntry_sourcePurchaseId_Purchase_id_fk"
+      ],
+      "reads": [
+        "n|tbl|public.InventoryEntry",
+        "n|sch|public",
+        "n|tbl|public.Purchase",
+        "n|sch|public",
+        "n|col|public.InventoryEntry.sourcePurchaseId",
+        "n|col|public.Purchase.id",
+        "e|uniqueness|public.Purchase.id"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "InventoryEntry",
+        "name": "sourceExpenseId",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "InventoryEntry",
+        "name": "sourcePurchaseId",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "Product",
+        "name": "sizeSystem",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "Product",
+        "name": "size",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "Product",
+        "name": "color",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "Product",
+        "name": "fit",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "Product",
+        "name": "materialComposition",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "Product",
+        "name": "careInstructions",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "Product",
+        "name": "season",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "InventoryEntry",
+        "name": "InventoryEntry_source_expense_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "sourceExpenseId",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "InventoryEntry",
+        "name": "InventoryEntry_source_purchase_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "sourcePurchaseId",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "InventoryEntry",
+        "name": "InventoryEntry_sourceExpenseId_Expense_id_fk",
+        "nameExplicit": true,
+        "columns": [
+          "sourceExpenseId"
+        ],
+        "schemaTo": "public",
+        "tableTo": "Expense",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "NO ACTION",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "InventoryEntry",
+        "name": "InventoryEntry_sourcePurchaseId_Purchase_id_fk",
+        "nameExplicit": true,
+        "columns": [
+          "sourcePurchaseId"
+        ],
+        "schemaTo": "public",
+        "tableTo": "Purchase",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "NO ACTION",
+        "entityType": "fks"
+      }
+    }
+  ]
+}

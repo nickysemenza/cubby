@@ -64,15 +64,13 @@ function blockLine(block: ReportBlock): Line | undefined {
             ...(block.total
               ? {
                   figure: `${Math.round((block.processed / block.total) * 100)}%`,
+                  context: block.summary,
                 }
               : {}),
-            context: block.summary,
           }
         : undefined;
     case "note":
-      return block.text
-        ? { digest: block.text, context: block.text }
-        : undefined;
+      return block.text ? { digest: block.text } : undefined;
     case "table": {
       if (!block.rows.length)
         return block.empty
@@ -86,9 +84,7 @@ function blockLine(block: ReportBlock): Line | undefined {
       };
     }
     case "chart":
-      return block.caption
-        ? { digest: block.caption, context: block.caption }
-        : undefined;
+      return block.caption ? { digest: block.caption } : undefined;
     case "schedule":
       return block.rows.length
         ? {
@@ -112,12 +108,24 @@ export function withDigest(report: EntityReportOut): EntityReportOut {
   for (const block of report.blocks) {
     const line = blockLine(block);
     if (!line) continue;
+    const digest = report.digest ?? line.digest;
+    const figure = report.figure ?? line.figure;
+    const rawContext = report.context ?? line.context;
+    const context =
+      figure === undefined && rawContext === digest ? undefined : rawContext;
     return {
       ...report,
-      digest: report.digest ?? line.digest,
-      figure: report.figure ?? line.figure,
-      context: report.context ?? line.context,
+      digest,
+      figure,
+      context,
     };
+  }
+  if (
+    report.figure === undefined &&
+    report.digest !== undefined &&
+    report.context === report.digest
+  ) {
+    return { ...report, context: undefined };
   }
   return report;
 }

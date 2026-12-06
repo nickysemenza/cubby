@@ -2089,16 +2089,47 @@ export const productMergeEdgeHandlers = (context: ProductMergeEdgeContext) => {
       for (const { into, rows } of inventoryPlan.absorb) {
         const absorbed = sumBy(rows, (row) => row.amount.value);
         const to = { ...into.amount, value: into.amount.value + absorbed };
-        await tx
-          .update(inventoryEntry)
-          .set(amountToColumns(to))
-          .where(eq(inventoryEntry.id, into.id));
         const absorbedIds = rows.map((row) => row.id);
+        const [survivorBefore] = await tx
+          .select({
+            sourceExpenseId: inventoryEntry.sourceExpenseId,
+            sourcePurchaseId: inventoryEntry.sourcePurchaseId,
+          })
+          .from(inventoryEntry)
+          .where(eq(inventoryEntry.id, into.id));
         const removed = await tx
           .update(inventoryEntry)
           .set({ deletedAt: now })
           .where(inArray(inventoryEntry.id, absorbedIds))
           .returning();
+        const uniqueSourceExpenses = [
+          ...new Set(
+            removed
+              .map((row) => row.sourceExpenseId)
+              .filter((id): id is NonNullable<typeof id> => id !== null),
+          ),
+        ];
+        const uniqueSourcePurchases = [
+          ...new Set(
+            removed
+              .map((row) => row.sourcePurchaseId)
+              .filter((id): id is NonNullable<typeof id> => id !== null),
+          ),
+        ];
+        await tx
+          .update(inventoryEntry)
+          .set({
+            ...amountToColumns(to),
+            ...(!survivorBefore?.sourceExpenseId &&
+            uniqueSourceExpenses.length === 1
+              ? { sourceExpenseId: uniqueSourceExpenses[0] }
+              : {}),
+            ...(!survivorBefore?.sourcePurchaseId &&
+            uniqueSourcePurchases.length === 1
+              ? { sourcePurchaseId: uniqueSourcePurchases[0] }
+              : {}),
+          })
+          .where(eq(inventoryEntry.id, into.id));
         const entries: AuditEntryInput[] = [
           {
             entityKind: "inventory",

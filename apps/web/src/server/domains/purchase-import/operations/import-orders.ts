@@ -2316,15 +2316,21 @@ async function commitInRun(
               observations.map((row) => row.id),
             ),
           );
+        const acceptedPurchaseIds = [
+          ...new Set(
+            accepted.flatMap((row) => (row.purchaseId ? [row.purchaseId] : [])),
+          ),
+        ];
         await reconcileEmailOrderInputs(database, {
-          purchaseIds: [
-            ...new Set(
-              accepted.flatMap((row) =>
-                row.purchaseId ? [row.purchaseId] : [],
-              ),
-            ),
-          ],
+          purchaseIds: acceptedPurchaseIds,
         });
+        await (
+          await import("~/server/domains/inventory/repo/acquisition-convergence")
+        ).convergePhysicalCopyLinksForPurchases(
+          database,
+          acceptedPurchaseIds,
+          actor,
+        );
         const emailIds = observations.flatMap((row) =>
           row.emailId ? [row.emailId] : [],
         );

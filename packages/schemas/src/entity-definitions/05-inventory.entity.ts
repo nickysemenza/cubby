@@ -5,6 +5,7 @@ import {
   defaultVal,
   entitySelect,
   idField,
+  optionalVal,
   readField,
   readOnly,
   requiredVal,
@@ -21,9 +22,11 @@ import { inventoryReadSchemas } from "../inventory-fields";
 import { defineEntity, defineEntityModel } from "./definition.js";
 import { amount, positiveAmount } from "@cubby/schemas/codec";
 import {
+  expenseShortcode,
   inventoryShortcode,
   locationShortcode,
   productShortcode,
+  purchaseShortcode,
 } from "../identifier-fields.js";
 import {
   inventoryPlacement,
@@ -132,6 +135,8 @@ export const { definition, readSchemas } = defineEntityModel(
               "amount",
               "placement",
               "ownerLedgerPartyId",
+              "sourceExpenseId",
+              "sourcePurchaseId",
             ],
           },
           {
@@ -459,6 +464,36 @@ export const { definition, readSchemas } = defineEntityModel(
           validation: defaultVal(ledgerPartyShortcode.nullable(), null),
         },
         {
+          key: "sourceExpenseId",
+          kind: "identifier",
+          nullable: true,
+          label: "Acquisition expense",
+          description:
+            "Durable link to the acquisition Expense line that accounts for this physical copy without double-counting stock.",
+          reference: { entity: "expense" },
+          display: {
+            columnGroup: "Acquisition",
+            listHidden: true,
+            width: "md",
+          },
+          validation: optionalVal(expenseShortcode.nullable()),
+        },
+        {
+          key: "sourcePurchaseId",
+          kind: "identifier",
+          nullable: true,
+          label: "Acquisition purchase",
+          description:
+            "Durable link to the acquisition Purchase order associated with this physical copy.",
+          reference: { entity: "purchase" },
+          display: {
+            columnGroup: "Acquisition",
+            listHidden: true,
+            width: "md",
+          },
+          validation: optionalVal(purchaseShortcode.nullable()),
+        },
+        {
           display: { detail: false, list: false },
           // Full ownership trace for the expense-beneficiary confirmation flow;
           // the Owner field above is what every client displays.
@@ -567,6 +602,8 @@ export const { definition, readSchemas } = defineEntityModel(
           specialized: "enum:ownershipMode",
         },
         "ownerLedgerPartyId",
+        "sourceExpenseId",
+        "sourcePurchaseId",
       ],
 
       stored: {
@@ -744,6 +781,14 @@ export const { definition, readSchemas } = defineEntityModel(
           where: "{deletedAt} IS NULL",
         },
         { name: "InventoryEntry_owner_idx", on: ["ownerLedgerPartyId"] },
+        {
+          name: "InventoryEntry_source_expense_idx",
+          on: ["sourceExpenseId"],
+        },
+        {
+          name: "InventoryEntry_source_purchase_idx",
+          on: ["sourcePurchaseId"],
+        },
         { on: ["createdAt"] },
       ],
       checks: [
@@ -758,6 +803,8 @@ export const { definition, readSchemas } = defineEntityModel(
         owner: "ownerLedgerPartyId",
         product: "productId",
         location: "locationId",
+        sourceExpense: "sourceExpenseId",
+        sourcePurchase: "sourcePurchaseId",
       },
     },
     filters: {
@@ -1169,6 +1216,14 @@ export default defineEntity(
       r.declare(
         r.field("ownerLedgerPartyId").named("owner", "Owner"),
         "ledgerParty.inventory",
+      ),
+      r.declare(
+        r.field("sourceExpenseId").named("sourceExpense", "Source expense"),
+        "expense.inventory",
+      ),
+      r.declare(
+        r.field("sourcePurchaseId").named("sourcePurchase", "Source purchase"),
+        "purchase.inventory",
       ),
       r.declare(
         r

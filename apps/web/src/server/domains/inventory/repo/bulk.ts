@@ -1,10 +1,12 @@
 import type { Amount } from "@cubby/schemas/codec";
 import type { ActorContext } from "@cubby/schemas/context";
 import type {
+  ExpenseId,
   InventoryId,
   LedgerPartyId,
   LocationId,
   ProductId,
+  PurchaseId,
 } from "@cubby/schemas/identifiers";
 import { parseEntityId } from "@cubby/schemas/identifiers";
 import type {
@@ -160,6 +162,8 @@ type ResolvedInventoryBulkAddItem = {
   amount: InventoryBulkAddItem["amount"];
   placement?: InventoryPlacement;
   ownership?: InventoryRawOwnership;
+  sourceExpenseId?: ExpenseId | null;
+  sourcePurchaseId?: PurchaseId | null;
 };
 
 export type ResolvedInventoryBulkAddPayload = {
@@ -252,10 +256,17 @@ const applyAddedInventoryItem = async (
       value: before.value + item.amount.value,
       unit: before.unit,
     };
+    const updateCols: Partial<typeof inventoryEntry.$inferInsert> = {
+      ...amountToColumns(nextAmount),
+    };
+    if (!existing.sourceExpenseId && item.sourceExpenseId)
+      updateCols.sourceExpenseId = item.sourceExpenseId;
+    if (!existing.sourcePurchaseId && item.sourcePurchaseId)
+      updateCols.sourcePurchaseId = item.sourcePurchaseId;
     const updated = await updateAndReturn(
       tx,
       inventoryEntry,
-      amountToColumns(nextAmount),
+      updateCols,
       eq(inventoryEntry.id, existing.id),
     );
     const changes = computeChanges(
@@ -280,6 +291,10 @@ const applyAddedInventoryItem = async (
     values.ownershipMode = item.ownership.ownershipMode;
     values.ownerLedgerPartyId = item.ownership.ownerLedgerPartyId;
   }
+  if (item.sourceExpenseId !== undefined)
+    values.sourceExpenseId = item.sourceExpenseId;
+  if (item.sourcePurchaseId !== undefined)
+    values.sourcePurchaseId = item.sourcePurchaseId;
   const created = await insertWithShortcode(tx, "inventory", values);
   return {
     id: created.id,

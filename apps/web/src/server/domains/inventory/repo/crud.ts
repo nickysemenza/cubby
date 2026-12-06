@@ -152,6 +152,8 @@ const storedValuation = storedDerivedSql(
 type InventoryReadRow = typeof inventoryEntry.$inferSelect & {
   readonly productName: string;
   readonly locationName: string;
+  readonly sourceExpenseShortcode: string | null;
+  readonly sourcePurchaseShortcode: string | null;
   readonly [key: string]: unknown;
 };
 
@@ -210,6 +212,12 @@ export const inventoryScaffold = listScaffold<
     columns: {
       productName: sql<string>`(SELECT p."name" FROM "Product" p WHERE p."id" = ${inventoryEntry.productId})`,
       locationName: sql<string>`(SELECT l."name" FROM "Location" l WHERE l."id" = ${inventoryEntry.locationId})`,
+      sourceExpenseShortcode: sql<
+        string | null
+      >`(SELECT e."shortcode" FROM "Expense" e WHERE e."id" = ${inventoryEntry.sourceExpenseId} AND ${notDeleted("e")})`,
+      sourcePurchaseShortcode: sql<
+        string | null
+      >`(SELECT pu."shortcode" FROM "Purchase" pu WHERE pu."id" = ${inventoryEntry.sourcePurchaseId} AND ${notDeleted("pu")})`,
     },
     media: true,
     tieBreaker: sql`${inventoryEntry.createdAt} desc`,
@@ -274,6 +282,20 @@ export const inventoryScaffold = listScaffold<
         bind(rawInventoryList.pick({ amount: true }), (row) => ({
           amount: parseInventoryAmount(row),
         })),
+        bind(
+          rawInventoryList.pick({
+            sourceExpenseId: true,
+            sourcePurchaseId: true,
+          }),
+          (row) => ({
+            sourceExpenseId: row.sourceExpenseShortcode
+              ? parseShortcodeFor("expense", row.sourceExpenseShortcode)
+              : null,
+            sourcePurchaseId: row.sourcePurchaseShortcode
+              ? parseShortcodeFor("purchase", row.sourcePurchaseShortcode)
+              : null,
+          }),
+        ),
         bind(rawInventoryList.pick({ displayName: true }), (row) => ({
           displayName: inventoryDisplayName({
             productName: row.productName,
@@ -559,6 +581,8 @@ export const updateInventoryEntry = defineMutationWriter({
       // It does NOT move the row — the dimmer stays in the kitchen, it just stops
       // being counted, audited, and browsed.
       placement: data.placement,
+      sourceExpenseId: data.sourceExpenseId,
+      sourcePurchaseId: data.sourcePurchaseId,
       // Either ownership field writes both, so an owner picked alongside other
       // edits still implies explicit (and a cleared one, inherit).
       ...(data.ownershipMode !== undefined ||
@@ -633,6 +657,10 @@ export const insertInventoryEntry = async (
   };
   if (data.placement) values.placement = data.placement;
   if (data.verifiedAt) values.verifiedAt = data.verifiedAt;
+  if (data.sourceExpenseId !== undefined)
+    values.sourceExpenseId = data.sourceExpenseId;
+  if (data.sourcePurchaseId !== undefined)
+    values.sourcePurchaseId = data.sourcePurchaseId;
   const created = await insertWithShortcode(db, "inventory", values);
 
   await logAuditEntry(db, actor, {

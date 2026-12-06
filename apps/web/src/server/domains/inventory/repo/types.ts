@@ -1,8 +1,10 @@
 import type { Amount } from "@cubby/schemas/codec";
 import type {
+  ExpenseId,
   LedgerPartyId,
   LocationId,
   ProductId,
+  PurchaseId,
 } from "@cubby/schemas/identifiers";
 import type { InventoryPlacement } from "@cubby/schemas/inventory";
 import type { InventoryOwnershipMode } from "@cubby/schemas/inventory-ownership";
@@ -49,6 +51,8 @@ export interface UpdateInventoryEntryData {
   placement?: InventoryPlacement;
   ownershipMode?: InventoryOwnershipMode;
   ownerLedgerPartyId?: LedgerPartyId | null;
+  sourceExpenseId?: ExpenseId | null;
+  sourcePurchaseId?: PurchaseId | null;
 }
 
 export interface CreateInventoryEntryData {
@@ -58,6 +62,8 @@ export interface CreateInventoryEntryData {
   placement?: InventoryPlacement;
   ownershipMode?: InventoryOwnershipMode;
   ownerLedgerPartyId?: LedgerPartyId | null;
+  sourceExpenseId?: ExpenseId | null;
+  sourcePurchaseId?: PurchaseId | null;
   /**
    * Stamp the row as observed at creation. Only a location sweep sets this: it
    * put the row there by looking at the object, so leaving `verifiedAt` null
