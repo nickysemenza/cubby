@@ -134,12 +134,12 @@ export async function resumeFundingPausedRuns(db: Database, now = new Date()) {
   let woken = 0;
   let failed = true;
   try {
-    for (const entry of fundingWaiters) woken += await entry.wake(db, now);
     const { runsWoken, passesWoken } = await wakeMachineryByCause({
       causes: ["funding"],
       now: now.getTime(),
     });
     woken += runsWoken + passesWoken;
+    for (const entry of fundingWaiters) woken += await entry.wake(db, now);
     failed = false;
   } finally {
     // A failing waiter may follow another's committed release.

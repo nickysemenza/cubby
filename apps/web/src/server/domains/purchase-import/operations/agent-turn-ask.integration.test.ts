@@ -56,7 +56,10 @@ describe("agent model turn", () => {
 
   it("stores no Answer for a failed response, re-queues a refusal or rejection and leaves it no waiters", async () => {
     const wake = vi.fn(async () => ({ status: "running" }));
-    const runStub = fromPartial({ wake });
+    const promote = vi.fn(async () => ({ status: "running" }));
+    const start = vi.fn(async () => ({ status: "running" }));
+    const state = vi.fn(async () => ({ status: "running" }));
+    const runStub = fromPartial({ wake, promote, start, state });
     setCfEnv(
       fromPartial<Env>({
         RUN: {

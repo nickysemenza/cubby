@@ -134,7 +134,10 @@ describe("Workflow effect admission", () => {
 
   it("links a Run's unsettled Asks and wakes the Run actor on Answer, failure, and expiry", async () => {
     const wake = vi.fn(async () => ({ status: "running" }));
-    const runStub = fromPartial({ wake });
+    const promote = vi.fn(async () => ({ status: "running" }));
+    const start = vi.fn(async () => ({ status: "running" }));
+    const state = vi.fn(async () => ({ status: "running" }));
+    const runStub = fromPartial({ wake, promote, start, state });
     setCfEnv(
       fromPartial<Env>({
         RUN: {
