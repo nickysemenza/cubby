@@ -393,13 +393,13 @@ describe("durable Gmail page acquisition", () => {
 
   it("paces broad mail pages dynamically by pending ScopeDirty backlog", async () => {
     const { computeBroadMailDelayMs } =
-      await import("~/server/workflows/runs/lifecycle");
+      await import("~/server/workflows/runs/broad-mail-pacing");
     expect(computeBroadMailDelayMs(0)).toBe(1_000);
     expect(computeBroadMailDelayMs(31)).toBe(1_000);
     expect(computeBroadMailDelayMs(32)).toBe(5_000);
     expect(computeBroadMailDelayMs(128)).toBe(15_000);
     expect(computeBroadMailDelayMs(512)).toBe(60_000);
-  }, 15_000);
+  });
 
   it("assigns lane-scoped write gates only to money and mail entities", async () => {
     const { entityGateLane } = await import("~/server/kernel/gate");

@@ -576,3 +576,38 @@ export async function deriveInboundMessageId(
   const hash = await sha256Hex(rawBytes);
   return `raw-${hash.slice(0, 40)}`;
 }
+
+/**
+ * Read a `ReadableStream<Uint8Array>` up to `maxBytes`. Returns `null` and
+ * cancels the stream as soon as cumulative bytes exceed `maxBytes`.
+ */
+export async function readBoundedStream(
+  stream: ReadableStream<Uint8Array>,
+  maxBytes: number,
+): Promise<Uint8Array | null> {
+  const reader = stream.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value || value.byteLength === 0) continue;
+      total += value.byteLength;
+      if (total > maxBytes) {
+        await reader.cancel();
+        return null;
+      }
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  const combined = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    combined.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return combined;
+}

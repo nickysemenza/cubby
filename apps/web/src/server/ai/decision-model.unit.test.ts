@@ -57,9 +57,7 @@ function decisionPortFor(
 }
 
 // This suite owns decision parsing/batching; the Worker suite owns direct egress.
-async function resetDecisionTransport() {
-  vi.resetModules();
-  const current = await import("~/server/cf-env");
+function resetDecisionTransport() {
   const fixture = fromPartial<Env>({
     AI_GATEWAY_EGRESS: {
       getByName: () =>
@@ -106,7 +104,6 @@ async function resetDecisionTransport() {
         }),
     },
   });
-  current.setCfEnv(fixture);
   cfEnv.setCfEnv(fixture);
 }
 
@@ -117,7 +114,7 @@ afterEach(() => {
   vi.useRealTimers();
   vi.unstubAllEnvs();
   vi.unstubAllGlobals();
-  vi.resetModules();
+  cfEnv.setCfEnv(undefined);
 });
 
 describe("runDecisionChoice", () => {

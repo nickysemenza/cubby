@@ -2,29 +2,23 @@ import { gatewayBaseURL } from "@cubby/shared/ai/gateway-request";
 import { fromPartial } from "@total-typescript/shoehorn";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { getAiGateway } from "~/server/cf-env";
+import { setCfEnv, type getAiGateway } from "~/server/cf-env";
 import { gatewayEgressEnv } from "~/server/testing/ai-gateway-egress";
 
-let gatewayFetch: typeof import("./gateway").gatewayFetch;
-let setCfEnv: typeof import("~/server/cf-env").setCfEnv;
+import { gatewayFetch } from "./gateway";
 
 type AiGatewayBinding = NonNullable<ReturnType<typeof getAiGateway>>;
 
 // Vitest runs with NODE_ENV=test; a CI runner's own `CI` would otherwise
 // change the expected `environment` between a laptop and GitHub.
-beforeEach(async () => {
-  // Shared unit workers may have loaded the environment before these stubs.
-  vi.resetModules();
+beforeEach(() => {
   vi.stubEnv("CI", "");
-  ({ setCfEnv } = await import("~/server/cf-env"));
-  ({ gatewayFetch } = await import("./gateway"));
 });
 
 afterEach(() => {
   setCfEnv(undefined);
   vi.unstubAllEnvs();
   vi.unstubAllGlobals();
-  vi.resetModules();
 });
 
 /** The physical provider request is the external seam. */
