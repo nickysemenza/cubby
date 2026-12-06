@@ -992,7 +992,7 @@ export const emailState = defineReconciler<Input>({
       ],
       [standingPurchasers],
     ),
-    source.table(recordKey, recordKeyColumns),
+    source.table(recordKey, recordKeyColumns, undefined, ["rejectedAt"]),
     source.table(orderMail, [
       "ledgerPartyId",
       "rawChecksum",
@@ -1003,6 +1003,7 @@ export const emailState = defineReconciler<Input>({
       runOperation,
       ["kind", "result", "completedAt", "state"],
       [emailOutcomes],
+      ["runId"],
     ),
     source.table(run, [
       "status",

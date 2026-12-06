@@ -1158,7 +1158,12 @@ export function createBankEvent({
           "deletedAt",
         ],
         [transactionCandidates],
-        ["notes", "spendingCategoryId", "itemizationExpectation"],
+        [
+          "notes",
+          "spendingCategoryId",
+          "itemizationExpectation",
+          "ledgerTransferId",
+        ],
       ),
       source.table(
         sourceOccurrence,
@@ -1193,7 +1198,12 @@ export function createBankEvent({
       source.table(sourceTransactionRecord, [], [observationAmounts]),
       source.table(ledgerParty, ["kind", "userId", "deletedAt"]),
       source.table(ledgerTransfer, ["deletedAt"]),
-      source.table(decision, ["subject", "channel", "kind", "value"]),
+      source.table(
+        decision,
+        ["subject", "channel", "kind", "value"],
+        undefined,
+        ["at"],
+      ),
       source.table(
         vendor,
         [
