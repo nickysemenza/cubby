@@ -196,11 +196,17 @@ async function runScopeBatch(
  */
 export type KernelRun = { ran: number; exhausted: boolean };
 
+const AUTOMATIC_RETRY_BATCH = 10;
+
 /** One automatic retry for each stuck Ask the read offers, rechecked under the gate. */
 async function admitAutomaticRetries(db: Database, registry: KernelRegistry) {
   const { automatic } = await withPassPageTransaction(
     db,
-    (tx) => readAskRetryWork(tx, registry, undefined),
+    (tx) =>
+      readAskRetryWork(tx, registry, undefined, {
+        automaticOnly: true,
+        limit: AUTOMATIC_RETRY_BATCH,
+      }),
     undefined,
     RETRY_READ_STATEMENT_MS,
     RETRY_READ_TRANSACTION_MS,
@@ -209,8 +215,12 @@ async function admitAutomaticRetries(db: Database, registry: KernelRegistry) {
   return householdWrite(
     db,
     async (tx) => {
-      const current = (await readAskRetryWork(tx, registry, undefined))
-        .automatic;
+      const current = (
+        await readAskRetryWork(tx, registry, undefined, {
+          automaticOnly: true,
+          limit: AUTOMATIC_RETRY_BATCH,
+        })
+      ).automatic;
       if (!current.length) return 0;
       await decide(
         tx,
@@ -226,7 +236,7 @@ async function admitAutomaticRetries(db: Database, registry: KernelRegistry) {
       );
       return current.length;
     },
-    { mode: "background" },
+    { mode: "background", budget: "atomic" },
   );
 }
 
