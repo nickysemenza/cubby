@@ -292,7 +292,7 @@ export async function settleFailure(
         target.table !== "ScopeDirty"
           ? sql`"wakeVersion" <> ${wakeVersion}`
           : sql`false`;
-      return settle(sql`
+      const settled = await settle(sql`
         UPDATE ${tableOf(target)} SET "claimToken" = NULL, "claimDeadline" = NULL,
           "availableAt" = CASE WHEN ${released} THEN now() ELSE greatest(${next}::timestamp,
             ${target.table === "ScopeDirty" ? scopeRetry.at(sql`attempts`, sql`'-infinity'::timestamp`) : sql`'-infinity'::timestamp`},
@@ -300,6 +300,19 @@ export async function settleFailure(
           "waitCause" = CASE WHEN ${released} THEN NULL ELSE ${cause} END,
           "lastError" = ${raw}, "updatedAt" = now()
         WHERE ${owned}`);
+      if (
+        settled.kind !== "interrupted" &&
+        (cause === "funding" ||
+          cause === "configuration" ||
+          cause === "rendition")
+      ) {
+        const { noteHouseholdMachineryParkedCause } =
+          await import("~/server/machinery/client");
+        await noteHouseholdMachineryParkedCause(
+          cause === "funding" ? "funding" : "probe",
+        );
+      }
+      return settled;
     }
     case "transient": {
       const contention = gateContention(error);

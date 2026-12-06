@@ -17,6 +17,7 @@ const SETTLED_ASK_RETENTION_DAYS = 14;
 const EPHEMERAL_ANSWER_RETENTION_DAYS = 30;
 const AI_USAGE_RAW_RETENTION_DAYS = 30;
 const MAIL_DISCOVERY_INPUT_RETENTION_DAYS = 14;
+const FAILED_MAIL_DISCOVERY_INPUT_RETENTION_DAYS = 30;
 const FAILED_AI_REFRESH_INPUT_RETENTION_DAYS = 30;
 
 /**
@@ -307,9 +308,9 @@ export async function rollupOldAiUsage(
 }
 
 /**
- * Strip bulky JSONB input payloads from completed mail_discovery and failed
- * ai_refresh Runs while retaining the lightweight Run rows, failed
- * mail_discovery inputs (for in-place retry), and mail_import sources intact.
+ * Strip bulky JSONB input payloads from completed mail_discovery (>14d),
+ * failed mail_discovery (>30d), and failed ai_refresh (>30d) Runs while
+ * retaining the lightweight Run rows and mail_import sources intact.
  */
 export async function stripOldRunInputs(
   db: Database,
@@ -319,6 +320,9 @@ export async function stripOldRunInputs(
   const batchSize = options.batchSize ?? 1_000;
   const discoveryCutoff = new Date(
     now.getTime() - MAIL_DISCOVERY_INPUT_RETENTION_DAYS * DAY_MS,
+  );
+  const failedDiscoveryCutoff = new Date(
+    now.getTime() - FAILED_MAIL_DISCOVERY_INPUT_RETENTION_DAYS * DAY_MS,
   );
   const failedRefreshCutoff = new Date(
     now.getTime() - FAILED_AI_REFRESH_INPUT_RETENTION_DAYS * DAY_MS,
@@ -331,8 +335,16 @@ export async function stripOldRunInputs(
         AND (
           (
             r.purpose = ${runPurpose.enum.mail_discovery}
-            AND r.status = ${runStatus.enum.completed}
-            AND coalesce(r."endedAt", r."createdAt") < ${discoveryCutoff}
+            AND (
+              (
+                r.status = ${runStatus.enum.completed}
+                AND coalesce(r."endedAt", r."createdAt") < ${discoveryCutoff}
+              )
+              OR (
+                r.status = ${runStatus.enum.failed}
+                AND coalesce(r."endedAt", r."createdAt") < ${failedDiscoveryCutoff}
+              )
+            )
             AND NOT EXISTS (
               SELECT 1
               FROM "Run" succ

@@ -78,6 +78,11 @@ export async function handleBackgroundQueueBatch(
           ]),
       ).values(),
     ];
+    const dirtySeqs = bodies.flatMap((body) =>
+      body?.dirtySeq !== undefined ? [body.dirtySeq] : [],
+    );
+    const maxDirtySeq =
+      dirtySeqs.length > 0 ? Math.max(...dirtySeqs) : undefined;
     let shouldDrainScopes =
       dispatchPasses.length === 0 ||
       bodies.some((body) => !body?.dispatchPasses || body.drainScopes === true);
@@ -213,6 +218,7 @@ export async function handleBackgroundQueueBatch(
         : null;
       await markHouseholdMachineryDirtyDrained({
         now,
+        ...(maxDirtySeq !== undefined ? { dirtySeq: maxDirtySeq } : {}),
         drainStartedAtMs,
         nextImmediateAtMs,
         nextRoutineAtMs,

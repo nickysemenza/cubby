@@ -70,7 +70,10 @@ export const mailboxDiscoveryPass = definePass({
         { after, historyEnabled },
       );
       if (historyAfter) return { cursor: { historyAfter }, done: false };
-      const mail = await startMailDiscovery(db, { pageTransaction });
+      const mail = await startMailDiscovery(db, {
+        pageTransaction,
+        skipZeroWorkNewMail: true,
+      });
       log.info("purchase discovery", {
         mailPassesStarted: mail.started,
         mailPassesRunning: mail.running,

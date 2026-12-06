@@ -439,6 +439,7 @@ describe("machinery retention", () => {
     const [
       oldDiscovery,
       oldFailedDiscovery,
+      expiredFailedDiscovery,
       oldCompletedWithActiveSuccessor,
       freshDiscovery,
       oldFailedRefresh,
@@ -477,6 +478,19 @@ describe("machinery retention", () => {
         trigger: "scheduled",
         input: failedDiscoveryInput,
         endedAt: daysAgo(20),
+      },
+      {
+        shortcode: generateShortcode("run"),
+        ledgerPartyId: party.id,
+        actorLedgerPartyShortcode: party.shortcode,
+        actorName: "Synthetic",
+        actorUserId: ctx.actor.userId,
+        actorEmail: "synthetic@example.test",
+        purpose: "mail_discovery",
+        status: "failed",
+        trigger: "scheduled",
+        input: failedDiscoveryInput,
+        endedAt: daysAgo(35),
       },
       {
         shortcode: generateShortcode("run"),
@@ -557,7 +571,7 @@ describe("machinery retention", () => {
     ]);
 
     const outcome = await stripOldRunInputs(ctx.db, { now });
-    expect(outcome).toEqual({ affected: 2, more: false });
+    expect(outcome).toEqual({ affected: 3, more: false });
 
     const inputs = new Map(
       (
@@ -568,6 +582,7 @@ describe("machinery retention", () => {
     );
     expect(inputs.get(oldDiscovery!.id)).toBeNull();
     expect(inputs.get(oldFailedDiscovery!.id)).toEqual(failedDiscoveryInput);
+    expect(inputs.get(expiredFailedDiscovery!.id)).toBeNull();
     expect(inputs.get(oldCompletedWithActiveSuccessor!.id)).toEqual(
       completedWithSuccessorInput,
     );

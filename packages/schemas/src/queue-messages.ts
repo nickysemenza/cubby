@@ -32,6 +32,8 @@ export const backgroundTaskMessageSchema = z.strictObject({
   recovery: recoveryToken.optional(),
   /** True when HouseholdMachineryDO dispatched this permit to drain Neon ScopeDirty/Ask/Drift. */
   drainScopes: z.literal(true).optional(),
+  /** Monotonic dirty_signal sequence observed by HouseholdMachineryDO when dispatching this drain. */
+  dirtySeq: z.number().int().nonnegative().optional(),
   /** Passes reserved by HouseholdMachineryDO.alarm() for execution in this consumer slice. */
   dispatchPasses: z
     .array(dispatchPassTargetSchema)

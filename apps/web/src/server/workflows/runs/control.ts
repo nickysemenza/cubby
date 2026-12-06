@@ -123,6 +123,7 @@ export async function controlWorkflowRun(
       shortcode: runTable.shortcode,
       status: runTable.status,
       commitSeq: runTable.commitSeq,
+      input: runTable.input,
       failureCode: runTable.failureCode,
       actorUserId: runTable.actorUserId,
       ledgerPartyId: runTable.ledgerPartyId,
@@ -152,6 +153,16 @@ export async function controlWorkflowRun(
       hasSuccessor: false,
     });
     if (refusal) throw createAppError("RUN_CONTROL_REFUSED", refusal);
+  }
+  if (
+    purpose === "mail_discovery" &&
+    (input.action === "retry" || input.action === "resume") &&
+    row.input === null
+  ) {
+    throw createAppError(
+      "RUN_CONTROL_REFUSED",
+      "This older mail discovery Run's input was retired after 30 days and cannot be retried in place. Start a new Gmail sync instead.",
+    );
   }
   if (input.action === "pause") {
     await withTransactionDatabase(db, async (tx) => {

@@ -22,18 +22,21 @@ const DAYTIME_EVENING_MS = Date.parse("2027-01-16T03:30:00.000Z");
 const QUIET_NIGHT_MS = Date.parse("2027-01-16T07:00:00.000Z");
 const NEXT_DAYLIGHT_MS = Date.parse("2027-01-16T15:00:00.000Z");
 
+const DAYTIME_MORNING_HOUR_SLOT = `${DAYTIME_DAY}/10`;
+
 async function seedScheduleSlot(
   operator: DurableSqlEntrypointRpc,
   name: string,
   slot = DAYTIME_MORNING_SLOT,
   day = DAYTIME_DAY,
+  hourSlot = DAYTIME_MORNING_HOUR_SLOT,
 ) {
   const res = await operator.execute(
     { binding: "HOUSEHOLD_MACHINERY", name },
     {
       kind: "query",
-      sql: "INSERT OR REPLACE INTO schedule_state (id, last_mail_check_slot, last_upkeep_day, last_oauth_prune_slot) VALUES (1, ?, ?, ?)",
-      params: [slot, day, slot],
+      sql: "INSERT OR REPLACE INTO schedule_state (id, last_mail_check_slot, last_gmail_hour_slot, last_upkeep_day, last_oauth_prune_slot) VALUES (1, ?, ?, ?, ?)",
+      params: [slot, hourSlot, day, slot],
       write: true,
     },
   );
@@ -1042,6 +1045,131 @@ describe("HouseholdMachineryDurableObject in workerd", () => {
           drainStartedAtMs: secondDrainStart,
         });
         expect(cleared.neonHasDirty).toBe(false);
+      } finally {
+        clock.mockRestore();
+      }
+    });
+  });
+
+  it("uses monotonic dirtySeq to survive Worker-vs-DO clock skew and prunes ghost active_runs", async () => {
+    const name = `household-seq-ghost-${crypto.randomUUID()}`;
+    const machinery = env.HOUSEHOLD_MACHINERY.getByName(name);
+    const operator: DurableSqlEntrypointRpc =
+      createExecutionContext().exports.DurableObjectSql;
+    await machinery.scheduleState();
+    await seedScheduleSlot(operator, name);
+
+    await runInDurableObject(machinery, async (instance) => {
+      const sendBatch = vi.fn().mockResolvedValue(undefined);
+      Object.defineProperty(instance, "env", {
+        value: {
+          ...env,
+          BACKGROUND_QUEUE: { sendBatch },
+        },
+        configurable: true,
+      });
+
+      const clock = vi.spyOn(Date, "now").mockReturnValue(DAYTIME_MORNING_MS);
+      try {
+        await instance.notifyDirty({ routine: false, now: DAYTIME_MORNING_MS });
+        await instance.alarm();
+        const dispatched = backgroundTaskMessageSchema.parse(
+          sendBatch.mock.calls[0]?.[0]?.[0]?.body,
+        );
+        expect(dispatched.drainScopes).toBe(true);
+        expect(dispatched.dirtySeq).toBe(1);
+
+        // A second notifyDirty arrives even with an earlier wall-clock timestamp (clock skew).
+        await instance.notifyDirty({
+          routine: false,
+          now: DAYTIME_MORNING_MS - 5_000,
+        });
+        const stillDirty = await instance.markDirtyDrained({
+          now: DAYTIME_MORNING_MS + 5_000,
+          dirtySeq: dispatched.dirtySeq,
+          drainStartedAtMs: DAYTIME_MORNING_MS + 10_000,
+        });
+        expect(stillDirty.neonHasDirty).toBe(true);
+
+        // Draining with the current dirtySeq (2) clears it cleanly.
+        const cleared = await instance.markDirtyDrained({
+          now: DAYTIME_MORNING_MS + 6_000,
+          dirtySeq: 2,
+        });
+        expect(cleared.neonHasDirty).toBe(false);
+
+        // Insert a stale active_run whose RunDO is empty (already deleted itself).
+        const ghostRunId = crypto.randomUUID();
+        await instance.upsertRun({
+          runId: ghostRunId,
+          shortcode: "run-ghost",
+          purpose: "mail_discovery",
+          status: "running",
+          waitingCause: null,
+          waitingGateKey: null,
+          waitingDetail: null,
+          retryAt: null,
+          yieldedToDaylight: false,
+          updatedAt: new Date(DAYTIME_MORNING_MS - 30 * 60_000).toISOString(),
+          finishedAt: null,
+        });
+
+        clock.mockReturnValue(DAYTIME_MORNING_MS + 20 * 60_000);
+        const tick = await instance.watchdogTick(
+          DAYTIME_MORNING_MS + 20 * 60_000,
+        );
+        expect(tick.staleRunsWoken).toBe(0);
+        const pruned = await instance.getRun(ghostRunId);
+        expect(pruned?.finishedAt).not.toBeNull();
+      } finally {
+        clock.mockRestore();
+      }
+    });
+  });
+
+  it("schedules Gmail hourly during daytime and gates probe.release / funding.resume on waiters", async () => {
+    const machinery = env.HOUSEHOLD_MACHINERY.getByName(
+      `household-hourly-gated-${crypto.randomUUID()}`,
+    );
+
+    await runInDurableObject(machinery, async (instance) => {
+      const sendBatch = vi.fn().mockResolvedValue(undefined);
+      Object.defineProperty(instance, "env", {
+        value: {
+          ...env,
+          BACKGROUND_QUEUE: { sendBatch },
+        },
+        configurable: true,
+      });
+
+      const clock = vi.spyOn(Date, "now").mockReturnValue(DAYTIME_MORNING_MS);
+      try {
+        await instance.watchdogTick(DAYTIME_MORNING_MS);
+        const sched1 = await instance.scheduleState();
+        expect(sched1.lastGmailHourSlot).toMatch(/\/10$/);
+        expect(await instance.getScheduledPass("probe.release")).toBeNull();
+        expect(await instance.getScheduledPass("funding.resume")).toBeNull();
+        expect(
+          await instance.getScheduledPass("purchase.mailbox-discovery"),
+        ).not.toBeNull();
+
+        // Advance 1 hour (still daytime, same 07:00 twice-daily slot): Gmail advances!
+        const nextHourMs = DAYTIME_MORNING_MS + 60 * 60_000;
+        clock.mockReturnValue(nextHourMs);
+        await instance.watchdogTick(nextHourMs);
+        const sched2 = await instance.scheduleState();
+        expect(sched2.lastGmailHourSlot).toMatch(/\/11$/);
+        expect(sched2.lastMailCheckSlot).toBe(sched1.lastMailCheckSlot);
+
+        // Record parked probe & funding waits; evening 19:00 PT slot schedules both.
+        await instance.noteParkedCause("probe", nextHourMs);
+        await instance.noteParkedCause("funding", nextHourMs);
+        clock.mockReturnValue(DAYTIME_EVENING_MS);
+        await instance.watchdogTick(DAYTIME_EVENING_MS);
+        expect(await instance.getScheduledPass("probe.release")).not.toBeNull();
+        expect(
+          await instance.getScheduledPass("funding.resume"),
+        ).not.toBeNull();
       } finally {
         clock.mockRestore();
       }

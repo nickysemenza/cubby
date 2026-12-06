@@ -93,8 +93,6 @@ it("delegates daytime cron ticks to HouseholdMachineryDO.watchdogTick and dedupl
   );
   expect(watchdogSpy).toHaveBeenCalledWith(+daytime);
   for (const name of [
-    "probe.release",
-    "funding.resume",
     "shop.discovery",
     "purchase.mailbox-discovery",
     "purchase.recorded-order-history",
@@ -104,10 +102,26 @@ it("delegates daytime cron ticks to HouseholdMachineryDO.watchdogTick and dedupl
     expect(entry).not.toBeNull();
     expect(entry?.state).not.toBe("idle");
   }
+  // probe.release and funding.resume are gated on DO waiting state when nothing is parked.
+  expect(await machinery.getScheduledPass("probe.release")).toBeNull();
+  expect(await machinery.getScheduledPass("funding.resume")).toBeNull();
 
   // startMailCheck respects the already-admitted slot in HouseholdMachineryDO.
   const check = { day: "2026-01-15", scheduledKey: "2026-01-15/07" };
   expect(await startMailCheck(ctx.db, check)).toMatchObject({ started: false });
+
+  // Once a probe or funding wait is recorded, the next daytime slot schedules both passes.
+  await machinery.noteParkedCause("probe", +daytime);
+  await machinery.noteParkedCause("funding", +daytime);
+  const evening = new Date("2026-01-16T03:00:00Z"); // 19:00 PST
+  vi.setSystemTime(evening);
+  await machinery.watchdogTick(+evening);
+  expect((await machinery.getScheduledPass("probe.release"))?.state).toBe(
+    "due",
+  );
+  expect((await machinery.getScheduledPass("funding.resume"))?.state).toBe(
+    "due",
+  );
   vi.useRealTimers();
 });
 

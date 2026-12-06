@@ -54,6 +54,7 @@ export const scheduledPasses = sqliteTable(
 export const dirtySignal = sqliteTable("dirty_signal", {
   id: integer("id").primaryKey(),
   neonHasDirty: integer("neon_has_dirty").notNull().default(0),
+  dirtySeq: integer("dirty_seq").notNull().default(0),
   lastNotifiedAtMs: integer("last_notified_at_ms"),
   lastDrainedAtMs: integer("last_drained_at_ms"),
   immediateDirty: integer("immediate_dirty").notNull().default(0),
@@ -84,9 +85,16 @@ export const wakeRecovery = sqliteTable("wake_recovery", {
 export const scheduleState = sqliteTable("schedule_state", {
   id: integer("id").primaryKey(),
   lastMailCheckSlot: text("last_mail_check_slot"),
+  lastGmailHourSlot: text("last_gmail_hour_slot"),
   lastUpkeepDay: text("last_upkeep_day"),
   lastOauthPruneSlot: text("last_oauth_prune_slot"),
   lastStaleRunCheckMs: integer("last_stale_run_check_ms"),
+  neonParkedProbesAtMs: integer("neon_parked_probes_at_ms")
+    .notNull()
+    .default(0),
+  neonFundingWaitsAtMs: integer("neon_funding_waits_at_ms")
+    .notNull()
+    .default(0),
 });
 
 export const passHistory = sqliteTable("pass_history", {

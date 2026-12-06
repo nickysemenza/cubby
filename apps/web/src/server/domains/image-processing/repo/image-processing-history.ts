@@ -403,14 +403,14 @@ export async function deferImageProcessingJob(
     spendAttempt?: boolean;
   },
 ): Promise<boolean> {
-  return withTransaction(db, async (tx) => {
-    const parked =
-      input.waitCause === "configuration" || input.waitCause === "rendition";
-    const waitCause = parked
-      ? input.waitCause
-      : input.waitReason === "ai_funding_window"
-        ? "funding"
-        : input.waitReason;
+  const parked =
+    input.waitCause === "configuration" || input.waitCause === "rendition";
+  const waitCause = parked
+    ? input.waitCause
+    : input.waitReason === "ai_funding_window"
+      ? "funding"
+      : input.waitReason;
+  const deferred = await withTransaction(db, async (tx) => {
     const rows = await tx
       .update(imageProcessingJob)
       .set({
@@ -487,6 +487,14 @@ export async function deferImageProcessingJob(
     });
     return true;
   });
+  if (deferred && (parked || waitCause === "funding")) {
+    const { noteHouseholdMachineryParkedCause } =
+      await import("~/server/machinery/client");
+    await noteHouseholdMachineryParkedCause(
+      waitCause === "funding" ? "funding" : "probe",
+    );
+  }
+  return deferred;
 }
 
 /**

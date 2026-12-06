@@ -9,6 +9,7 @@ import type {
   CheckpointPassInput,
   MarkDirtyDrainedInput,
   NotifyDirtyInput,
+  ParkedCauseKind,
   ScheduledPassEntry,
   SchedulePassInput,
   SchedulePassResult,
@@ -179,5 +180,21 @@ export async function wakeMachineryByCause(
     });
   } catch {
     return { runsWoken: 0, passesWoken: 0 };
+  }
+}
+
+/** Record that Neon holds parked probe or funding waiters so the next daytime slot runs the release pass. */
+export async function noteHouseholdMachineryParkedCause(
+  kind: ParkedCauseKind,
+  now?: number,
+): Promise<void> {
+  const stub = getHouseholdMachineryStub();
+  if (!stub) return;
+  try {
+    await retryDoCall(() => stub.noteParkedCause(kind, now), {
+      maxAttempts: 2,
+    });
+  } catch {
+    // SILENT: Best-effort signal; daily upkeep or active_runs/gate state provides fallback.
   }
 }

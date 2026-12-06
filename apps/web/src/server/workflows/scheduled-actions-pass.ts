@@ -11,8 +11,6 @@ import { pruneOrphanedOAuthClients } from "~/server/http/oauth/oauth-consent";
 import { definePass } from "~/server/kernel/api";
 import { releaseParkedProbes } from "~/server/kernel/claim";
 
-import { reconcileOrphanedHostedRuns } from "./catch-up";
-
 const log = createLogger("scheduled-actions");
 
 const ORPHANED_OAUTH_CLIENT_MIN_AGE_MS = 24 * 60 * 60 * 1000;
@@ -34,13 +32,6 @@ export const probeReleasePass = definePass({
   name: PROBE_RELEASE_PASS,
   async run(db) {
     await releaseParkedProbes(db, ["configuration", "rendition", "sweep_turn"]);
-    try {
-      await reconcileOrphanedHostedRuns(db);
-    } catch (error) {
-      log.warn("probe_release_orphan_hosted_run_reconcile_failed", {
-        error: getErrorMessage(error),
-      });
-    }
     return { done: true, cursor: null };
   },
 });
