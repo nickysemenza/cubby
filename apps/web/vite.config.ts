@@ -433,7 +433,7 @@ export default defineConfig(async ({ command }) => {
     // Browser Dedicated Workers (cookbook.worker.ts, bundle.worker.ts) run as
     // `{ type: "module" }` and import WASM via `vite-plugin-wasm` (top-level await).
     worker: {
-      format: "es",
+      format: "es" as const,
       plugins: () => [wasm()],
     },
     // CF Workers build-time flag for dead code elimination in db.ts
