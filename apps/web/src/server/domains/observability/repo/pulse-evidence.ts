@@ -184,7 +184,8 @@ export async function readArrivals(
     sql`WITH events AS (
     SELECT o.*,o.event->>'kind' AS kind,o.event->>'timeBasis'=${shipmentTimeBasis.enum.estimate} AS forecast,
       CASE WHEN o.event->'time'->>'kind'=${"instant"} THEN ((o.event->'time'->>'value')::timestamptz AT TIME ZONE ${HOUSEHOLD_TIMEZONE})::date
-      WHEN o.event->'time'->>'kind'=${"date"} THEN (o.event->'time'->>'value')::date END AS day
+      WHEN o.event->'time'->>'kind'=${"date"} THEN (o.event->'time'->>'value')::date
+      WHEN o.event->'time'->>'kind'=${"local"} AND pg_input_is_valid(o.event->'time'->>'value', ${"timestamp"}) THEN (o.event->'time'->>'value')::timestamp::date END AS day
     FROM "ShipmentObservation" o WHERE o."supersededById" IS NULL),
     tracking AS (SELECT "shipmentId",(array_agg(kind ORDER BY day DESC NULLS LAST,e."lastSeenAt" DESC,e.id) FILTER (WHERE forecast IS NOT TRUE))[1] AS status,
       (array_agg(coalesce(day,(e."lastSeenAt" AT TIME ZONE 'UTC' AT TIME ZONE ${HOUSEHOLD_TIMEZONE})::date) ORDER BY day DESC NULLS LAST,e."lastSeenAt" DESC,e.id) FILTER (WHERE forecast IS NOT TRUE))[1] AS "statusDay",

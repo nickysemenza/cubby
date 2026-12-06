@@ -199,12 +199,20 @@ export type ApplyOptions = {
   /** Drift approval: the scope's baseline bindings give way to the derivation. */
   releaseBaseline: boolean;
   approval?: DriftPlan;
+  /** Per-scope drift approvals for batched class approval, keyed by `scopeId(scope)`. */
+  approvals?: ReadonlyMap<string, DriftPlan>;
   guard?: ApplyGuard;
   /** A selected record in a member Sweep uses current rules with review intact. */
   sweep?: boolean;
   /** The owning Pass has reached a member-authorized unfinished row. */
   followUp?: boolean;
 };
+
+const isApprovalApply = (options: ApplyOptions) =>
+  Boolean(options.approval || options.approvals?.size);
+
+const approvalPlanFor = (options: ApplyOptions, scope: ScopeRef) =>
+  options.approvals?.get(scopeId(scope)) ?? options.approval;
 
 /** Baseline-hidden computations of held scopes, by scope id. */
 type Proposals = ReadonlyMap<string, Computed>;
@@ -496,13 +504,13 @@ function holdsBaseline(
     desired.disagreements.length > 0 ||
     // A stored proposal holds the scope, baseline or not, while anything it
     // could propose remains: records, bindings, ownership or non-fill asks.
-    (!options.approval &&
+    (!isApprovalApply(options) &&
       !options.releaseBaseline &&
       drifted.has(scopeId(computed.scope)) &&
       (!isEmptyDifference(proposed) ||
         newAttachments(computed).length > 0 ||
         computed.missing.some((missing) => !missing.fill))) ||
-    (!options.approval &&
+    (!isApprovalApply(options) &&
       !options.releaseBaseline &&
       protectsHistory(computed) &&
       (proposed.inserts.some(
@@ -1199,7 +1207,7 @@ async function heldProposals(
   computed: readonly Computed[],
   options: ApplyOptions,
 ): Promise<Proposals> {
-  if (options.approval || options.releaseBaseline) return new Map();
+  if (isApprovalApply(options) || options.releaseBaseline) return new Map();
   // A scope held only by its stored proposal is computed inside the apply,
   // which reads the proposals under the gate.
   const held = computed.filter((item) => {
@@ -1250,11 +1258,13 @@ async function planScope(
   hidden: Computed | undefined,
 ): Promise<{ plan: Plan; proposal?: DriftPlan }> {
   const q = repositoryQueries(tx);
-  const proposed = options.approval?.diff ?? difference(item.computed, options);
+  const proposed =
+    approvalPlanFor(options, item.computed.scope)?.diff ??
+    difference(item.computed, options);
   const desired = item.computed.desired!;
   const wasHeld = drifted.has(scopeId(item.computed.scope));
   const match =
-    !options.approval &&
+    !isApprovalApply(options) &&
     !options.releaseBaseline &&
     !desired.disagreements.length
       ? await item.computed.reconciler.drift?.keyedMatch?.(
@@ -1624,7 +1634,7 @@ async function applyBatch(
     ],
     proposals,
   );
-  const ordinary = !options.approval && !options.releaseBaseline;
+  const ordinary = !isApprovalApply(options) && !options.releaseBaseline;
   const drifted = ordinary ? fenced.drifted : new Set<string>();
   const candidates = ordinary
     ? fenced.active.filter(
@@ -2038,7 +2048,7 @@ async function applyBatch(
               for (const key of verdict.keys) noteChanged(key, [owner]);
               discovered.push(...verdict.scopes);
               if (merge.target.entity) entities.add(merge.target.entity);
-            } else if (options.approval || options.releaseBaseline) {
+            } else if (isApprovalApply(options) || options.releaseBaseline) {
               // An approval applies the reviewed merge or nothing.
               throw new KernelRefusal(
                 `${plan.computed.scope.kind} ${plan.computed.scope.key}: merge refused (${verdict.reason === "decided" ? `decided: ${verdict.channels.join(", ")}` : verdict.reason})`,
@@ -2652,7 +2662,7 @@ export async function runClaimedScopes(
 }
 
 function ordinaryVisit(options: ApplyOptions, claims: readonly ClaimedScope[]) {
-  if (options.sweep || options.approval || options.releaseBaseline)
+  if (options.sweep || isApprovalApply(options) || options.releaseBaseline)
     return undefined;
   return {
     followups: new Set(
