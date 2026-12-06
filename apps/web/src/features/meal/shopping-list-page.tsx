@@ -2,14 +2,14 @@ import type { MealRecipeId } from "@cubby/schemas/identifiers";
 import type { ShoppingListDecisionNode } from "@cubby/schemas/meal";
 import type { RecipeDecisions } from "@cubby/schemas/recipe-shared";
 import { ArrowCounterClockwiseIcon } from "@phosphor-icons/react/dist/csr/ArrowCounterClockwise";
-import { CheckIcon } from "@phosphor-icons/react/dist/csr/Check";
 import { CopyIcon } from "@phosphor-icons/react/dist/csr/Copy";
 import { hashKey, useQuery, useSuspenseQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { cn } from "cn";
-import { Fragment, useId, useMemo, useState } from "react";
+import { useId, useMemo } from "react";
 import { match } from "ts-pattern";
 
+import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { entityDetailLink } from "~/entity/entities";
 import type { meal } from "~/integrations/tanstack-query/generated/domains/meal.gen";
 import { copyTextWithToast } from "~/lib/clipboard";
@@ -25,25 +25,19 @@ import { Row } from "~/ui/layout/row";
 import { Section } from "~/ui/layout/section";
 import { Stack } from "~/ui/layout/stack";
 import { Button } from "~/ui/primitives/button";
-import { Checkbox } from "~/ui/primitives/checkbox";
 import { Skeleton } from "~/ui/primitives/skeleton";
 import { Badge } from "~/ui/reui/badge";
 import { Description } from "~/ui/text/description";
 
-import { formatAmount } from "./meal-format";
 import type { ShoppingListView } from "./meal-search";
+import { RecipeDecisionNodesList } from "./recipe-decision-nodes";
 import { ShoppingCard } from "./shopping-card";
 import { ShoppingMatrix } from "./shopping-matrix";
 import {
-  buildDecisionUpdateForExcluded,
-  buildDecisionUpdateForOption,
-  buildDecisionUpdateForSubRecipeOnHand,
   buildShoppingColumns,
   groupShoppingDecisionNodes,
   type ShoppingDecisionGroup,
   shoppingRowsToText,
-  siblingSubRecipeLinePaths,
-  toggleInSet,
 } from "./shopping-model";
 import { ShoppingOmissionNote } from "./shopping-omission-note";
 import { ShoppingTable } from "./shopping-table";
@@ -433,10 +427,6 @@ function ShoppingDecisionsPanel({
     decisions: RecipeDecisions,
   ) => void;
 }) {
-  const [singleLineKeys, setSingleLineKeys] = useState<ReadonlySet<string>>(
-    () => new Set(),
-  );
-
   return (
     <Panel
       tone="default"
@@ -476,202 +466,19 @@ function ShoppingDecisionsPanel({
                 <span aria-hidden className="text-muted-foreground">
                   /
                 </span>
-                <Link
-                  {...entityDetailLink("recipe", group.recipeId)}
-                  className="font-medium hover:underline"
-                >
-                  {group.recipeName}
-                </Link>
+                <EntityRefLink
+                  entity="recipe"
+                  id={group.recipeId}
+                  name={group.recipeName}
+                />
               </Row>
-              <Stack gap="xs">
-                {group.nodes.map((node) => {
-                  const nodeKey = `${node.mealRecipeId}:${node.linePath}`;
-                  const siblingPaths = siblingSubRecipeLinePaths(
-                    activeNodes,
-                    node,
-                  );
-                  const hasMultipleUses = siblingPaths.length > 1;
-                  const onlyThisLine = singleLineKeys.has(nodeKey);
-                  const scope = onlyThisLine ? "single" : "all";
-                  const isOnHand = node.subRecipeMode === "on_hand";
-                  const hasMultipleOptions = node.options.length > 1;
-                  const primaryAmount = node.options[0]?.amount ?? null;
-
-                  return (
-                    <Row
-                      key={nodeKey}
-                      align="center"
-                      justify="between"
-                      gap="sm"
-                      wrap
-                      className="rounded-sm bg-muted/40 px-2 py-1.5 text-xs"
-                    >
-                      <Row align="center" gap="xs" wrap className="min-w-0">
-                        {node.optional && (
-                          <Checkbox
-                            aria-label={`Include ${node.name}`}
-                            checked={!node.excluded}
-                            disabled={isGroupPending}
-                            onCheckedChange={(next) =>
-                              onUpdateDecisions(
-                                node.mealRecipeId,
-                                buildDecisionUpdateForExcluded(
-                                  node,
-                                  next !== true,
-                                ),
-                              )
-                            }
-                          />
-                        )}
-
-                        {hasMultipleOptions ? (
-                          <Row
-                            align="center"
-                            gap="xs"
-                            wrap
-                            className={cn(node.excluded && "opacity-50")}
-                          >
-                            {node.options.map((opt, idx) => {
-                              const isActive =
-                                !node.excluded &&
-                                node.activeOptionIndex === opt.optionIndex;
-                              const amountLabel = opt.amount
-                                ? formatAmount(
-                                    opt.amount.value,
-                                    opt.amount.unit,
-                                  )
-                                : null;
-                              return (
-                                <Fragment key={opt.optionIndex}>
-                                  {idx > 0 && (
-                                    <span className="text-2xs text-muted-foreground">
-                                      or
-                                    </span>
-                                  )}
-                                  <button
-                                    type="button"
-                                    aria-pressed={isActive}
-                                    disabled={isGroupPending || node.excluded}
-                                    onClick={() =>
-                                      onUpdateDecisions(
-                                        node.mealRecipeId,
-                                        buildDecisionUpdateForOption(
-                                          node,
-                                          opt.optionIndex,
-                                          siblingPaths,
-                                          scope,
-                                        ),
-                                      )
-                                    }
-                                    className={cn(
-                                      "inline-flex items-center gap-1 rounded-sm border px-2 py-0.5 text-xs transition-colors disabled:pointer-events-none disabled:opacity-50",
-                                      isActive
-                                        ? "border-primary/50 bg-primary/10 font-medium text-primary"
-                                        : "border-border bg-background text-muted-foreground hover:bg-muted hover:text-foreground",
-                                    )}
-                                  >
-                                    <span>{opt.name}</span>
-                                    {amountLabel ? (
-                                      <span className="text-2xs tabular-nums opacity-75">
-                                        {amountLabel}
-                                      </span>
-                                    ) : null}
-                                  </button>
-                                </Fragment>
-                              );
-                            })}
-                          </Row>
-                        ) : (
-                          <span
-                            className={cn(
-                              "font-medium",
-                              node.excluded &&
-                                "text-muted-foreground line-through",
-                            )}
-                          >
-                            {node.name}
-                            {primaryAmount ? (
-                              <span className="ml-1 font-normal text-muted-foreground tabular-nums">
-                                (
-                                {formatAmount(
-                                  primaryAmount.value,
-                                  primaryAmount.unit,
-                                )}
-                                )
-                              </span>
-                            ) : null}
-                          </span>
-                        )}
-
-                        {node.via.length > 0 && (
-                          <span className="text-2xs text-muted-foreground">
-                            via {node.via.map((v) => v.name).join(" → ")}
-                          </span>
-                        )}
-
-                        {node.optional && (
-                          <span className="text-2xs text-muted-foreground">
-                            optional
-                          </span>
-                        )}
-                      </Row>
-
-                      <Row align="center" gap="xs" wrap className="ml-auto">
-                        {hasMultipleUses && (
-                          <Row align="center" gap="xs">
-                            <Checkbox
-                              id={`only-this-line-${nodeKey}`}
-                              aria-label={`Only this line for ${node.name}`}
-                              checked={onlyThisLine}
-                              disabled={isGroupPending}
-                              onCheckedChange={() =>
-                                setSingleLineKeys((prev) =>
-                                  toggleInSet(prev, nodeKey),
-                                )
-                              }
-                            />
-                            <label
-                              htmlFor={`only-this-line-${nodeKey}`}
-                              title={`Unchecked applies to all ${siblingPaths.length} uses in ${group.recipeName}`}
-                              className="cursor-pointer text-2xs text-muted-foreground select-none"
-                            >
-                              Only this line
-                            </label>
-                          </Row>
-                        )}
-
-                        {node.subRecipeId !== null && (
-                          <button
-                            type="button"
-                            aria-pressed={isOnHand}
-                            disabled={isGroupPending || node.excluded}
-                            onClick={() =>
-                              onUpdateDecisions(
-                                node.mealRecipeId,
-                                buildDecisionUpdateForSubRecipeOnHand(
-                                  node,
-                                  !isOnHand,
-                                  siblingPaths,
-                                  scope,
-                                ),
-                              )
-                            }
-                            className={cn(
-                              "inline-flex items-center gap-1 rounded-sm border px-2 py-0.5 text-2xs font-medium transition-colors disabled:pointer-events-none disabled:opacity-50",
-                              isOnHand
-                                ? "border-positive/50 bg-positive/15 text-positive"
-                                : "border-border bg-background text-muted-foreground hover:border-positive/40 hover:bg-positive/10 hover:text-positive",
-                            )}
-                          >
-                            {isOnHand && <CheckIcon className="size-3" />}
-                            Already made
-                          </button>
-                        )}
-                      </Row>
-                    </Row>
-                  );
-                })}
-              </Stack>
+              <RecipeDecisionNodesList
+                nodes={group.nodes}
+                allNodes={activeNodes}
+                recipeName={group.recipeName}
+                isPending={isGroupPending}
+                onUpdateDecisions={onUpdateDecisions}
+              />
             </Stack>
           );
         })}

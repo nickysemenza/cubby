@@ -14,6 +14,7 @@ import { Suspense, useEffect, useRef, useState } from "react";
 import { EntityIdentityMark } from "~/entity/components/entity-identity-mark";
 import { EntityPill } from "~/entity/components/entity-pill";
 import type { EntityPreviewContent as EntityPreviewContentComponent } from "~/entity/components/entity-preview-content";
+import { recordTypeCode } from "~/entity/components/record-pill-identity";
 import {
   entities,
   browserEntityDetailLink,
@@ -23,6 +24,7 @@ import {
   type EntityDetailParams,
   type EntityDetailRoute,
 } from "~/entity/entities";
+import { useEntityDisplayImage } from "~/entity/entity-media/entity-display-images";
 import { recordOpeningState } from "~/entity/navigation/record-opening-state";
 import { useIsInspected } from "~/entity/preview/inspected-record";
 import {
@@ -86,6 +88,89 @@ type PreviewRefLinkProps = {
 const OPEN_DELAY_MS = 300;
 const CLOSE_DELAY_MS = 150;
 
+function useEntityHoverPreview<T extends HTMLElement>(
+  entity: HoverPreviewEntity,
+  id: string,
+) {
+  const inspected = useIsInspected(entity, id);
+  const triggerRef = useRef<T>(null);
+  const popupRef = useRef<HTMLDivElement>(null);
+  const [mounted, setMounted] = useState(false);
+  const [open, setOpen] = useState(false);
+  const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
+  useEffect(() => () => clearTimeout(timer.current), []);
+  const schedule = (next: boolean, delay: number) => {
+    clearTimeout(timer.current);
+    timer.current = setTimeout(() => setOpen(next), delay);
+  };
+  const close = () => {
+    clearTimeout(timer.current);
+    setOpen(false);
+  };
+  const intend = () => {
+    setMounted(true);
+    schedule(true, OPEN_DELAY_MS);
+  };
+
+  const triggerProps = {
+    onKeyDown: (event: React.KeyboardEvent<T>) => {
+      event.stopPropagation();
+      if (event.key === "Escape") close();
+    },
+    onPointerEnter: (event: React.PointerEvent<T>) => {
+      if (event.pointerType !== "mouse") return;
+      if (event.currentTarget.closest("[data-table-scrolling]")) return;
+      intend();
+    },
+    onPointerLeave: (event: React.PointerEvent<T>) => {
+      if (event.pointerType === "mouse") schedule(false, CLOSE_DELAY_MS);
+    },
+    onFocus: (event: React.FocusEvent<T>) => {
+      if (event.currentTarget.matches(":focus-visible")) intend();
+    },
+    onBlur: (event: React.FocusEvent<T>) => {
+      const next = event.relatedTarget;
+      if (!(next instanceof Node && popupRef.current?.contains(next))) close();
+    },
+  };
+
+  const hoverCard = mounted ? (
+    // Controlled closed while inspected, as the drawer already shows it.
+    <HoverCard
+      open={open && !inspected}
+      onOpenChange={(next) => {
+        if (!next) close();
+      }}
+    >
+      <HoverCardContent
+        anchor={triggerRef}
+        ref={popupRef}
+        onPointerEnter={() => clearTimeout(timer.current)}
+        onPointerLeave={() => schedule(false, CLOSE_DELAY_MS)}
+        onBlur={(event) => {
+          const next = event.relatedTarget;
+          if (next instanceof Node && triggerRef.current?.contains(next))
+            return;
+          if (!(next instanceof Node && event.currentTarget.contains(next)))
+            close();
+        }}
+      >
+        <Suspense
+          fallback={
+            <div className="flex justify-center py-4">
+              <Spinner className="text-muted-foreground" />
+            </div>
+          }
+        >
+          <EntityPreviewContent entity={entity} id={id} />
+        </Suspense>
+      </HoverCardContent>
+    </HoverCard>
+  ) : null;
+
+  return { triggerRef, triggerProps, hoverCard };
+}
+
 /**
  * A link to a record's detail page that, on hover/focus, opens a compact
  * preview hovercard (lazily fetched). The one place that owns "link +
@@ -117,54 +202,18 @@ function PreviewRefLink({
   const newTab = openInNewTab
     ? ({ target: "_blank", rel: "noopener noreferrer" } as const)
     : {};
-  const inspected = useIsInspected(entity, id);
-  const linkRef = useRef<HTMLAnchorElement>(null);
-  const popupRef = useRef<HTMLDivElement>(null);
-  const [mounted, setMounted] = useState(false);
-  const [open, setOpen] = useState(false);
-  const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
-  useEffect(() => () => clearTimeout(timer.current), []);
-  const schedule = (next: boolean, delay: number) => {
-    clearTimeout(timer.current);
-    timer.current = setTimeout(() => setOpen(next), delay);
-  };
-  const close = () => {
-    clearTimeout(timer.current);
-    setOpen(false);
-  };
-  const intend = () => {
-    setMounted(true);
-    schedule(true, OPEN_DELAY_MS);
-  };
+  const { triggerRef, triggerProps, hoverCard } =
+    useEntityHoverPreview<HTMLAnchorElement>(entity, id);
   return (
     <>
       <Link
         {...browserEntityDetailLink(entity, id)}
-        ref={linkRef}
+        ref={triggerRef}
         state={recordOpeningState(id, { title, image: displayImage })}
         className={linkClass}
         aria-label={ariaLabel}
         onClick={(event) => event.stopPropagation()}
-        onKeyDown={(event) => {
-          event.stopPropagation();
-          if (event.key === "Escape") close();
-        }}
-        onPointerEnter={(event) => {
-          if (event.pointerType !== "mouse") return;
-          if (event.currentTarget.closest("[data-table-scrolling]")) return;
-          intend();
-        }}
-        onPointerLeave={(event) => {
-          if (event.pointerType === "mouse") schedule(false, CLOSE_DELAY_MS);
-        }}
-        onFocus={(event) => {
-          if (event.currentTarget.matches(":focus-visible")) intend();
-        }}
-        onBlur={(event) => {
-          const next = event.relatedTarget;
-          if (!(next instanceof Node && popupRef.current?.contains(next)))
-            close();
-        }}
+        {...triggerProps}
         {...newTab}
       >
         {showIdentityMark && (
@@ -176,39 +225,112 @@ function PreviewRefLink({
         )}
         {children}
       </Link>
-      {mounted && (
-        // Controlled closed while inspected, as the drawer already shows it.
-        <HoverCard
-          open={open && !inspected}
-          onOpenChange={(next) => {
-            if (!next) close();
-          }}
-        >
-          <HoverCardContent
-            anchor={linkRef}
-            ref={popupRef}
-            onPointerEnter={() => clearTimeout(timer.current)}
-            onPointerLeave={() => schedule(false, CLOSE_DELAY_MS)}
-            onBlur={(event) => {
-              const next = event.relatedTarget;
-              if (next instanceof Node && linkRef.current?.contains(next))
-                return;
-              if (!(next instanceof Node && event.currentTarget.contains(next)))
-                close();
-            }}
+      {hoverCard}
+    </>
+  );
+}
+
+/**
+ * A selectable entity pill (click toggles selection instead of navigating)
+ * that keeps Cubby's entity identity mark, optional mixed-list type code,
+ * and lazy hover/focus detail popover (with its Open action).
+ */
+export function SelectableEntityChip({
+  entity,
+  id,
+  name,
+  selected,
+  disabled,
+  onSelect,
+  showTypeCode = false,
+  fact,
+  badge,
+  displayImage,
+  emoji,
+  className,
+}: {
+  entity: HoverPreviewEntity;
+  id: string;
+  name: string;
+  selected: boolean;
+  disabled?: boolean;
+  onSelect: () => void;
+  /** Draw the shortcode type prefix ("RCP" / "ING"), for mixed-type option groups. */
+  showTypeCode?: boolean;
+  /** Optional trailing quantity/value (e.g. "2 tsp"). */
+  fact?: string | null;
+  /** Optional trailing tag (e.g. "default"). */
+  badge?: string | null;
+  displayImage?: ImageUrlSummary | null;
+  emoji?: string | null;
+  className?: string;
+}) {
+  const { triggerRef, triggerProps, hoverCard } =
+    useEntityHoverPreview<HTMLButtonElement>(entity, id);
+  const resolvedImage = useEntityDisplayImage(
+    { entityKind: entity, entityId: id },
+    emoji ? null : (displayImage ?? undefined),
+  );
+  const typeCode = showTypeCode ? recordTypeCode(entity) : null;
+  return (
+    <>
+      <button
+        ref={triggerRef}
+        type="button"
+        aria-pressed={selected}
+        disabled={disabled}
+        onClick={(event) => {
+          event.stopPropagation();
+          onSelect();
+        }}
+        {...triggerProps}
+        className={cn(
+          "inline-flex min-h-(--record-pill-height) max-w-full min-w-0 cursor-pointer items-center gap-1 overflow-hidden rounded-(--brand-web-radius-chip) border py-px pr-1.5 pl-0.5 align-middle text-xs leading-none transition-colors duration-(--brand-motion-fast) outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-50",
+          selected
+            ? "border-primary/50 bg-primary/10 font-medium text-primary"
+            : "border-border bg-background font-normal text-muted-foreground hover:border-foreground/30 hover:bg-muted hover:text-foreground",
+          className,
+        )}
+      >
+        <EntityIdentityMark
+          entity={entity}
+          id={id}
+          name={name}
+          displayImage={displayImage ?? resolvedImage}
+          emoji={emoji}
+          size="pill"
+        />
+        {typeCode ? (
+          <span
+            aria-hidden
+            className={cn(
+              "shrink-0 font-mono text-[10px]",
+              selected ? "text-primary/75" : "text-muted-foreground",
+            )}
           >
-            <Suspense
-              fallback={
-                <div className="flex justify-center py-4">
-                  <Spinner className="text-muted-foreground" />
-                </div>
-              }
-            >
-              <EntityPreviewContent entity={entity} id={id} />
-            </Suspense>
-          </HoverCardContent>
-        </HoverCard>
-      )}
+            {typeCode}
+          </span>
+        ) : null}
+        <span className="min-w-0 truncate">{name}</span>
+        {fact ? (
+          <span
+            className={cn(
+              "shrink-0 border-l pl-1.5 font-mono text-2xs tabular-nums",
+              selected
+                ? "border-primary/25 text-primary/85"
+                : "border-border text-muted-foreground",
+            )}
+          >
+            {fact}
+          </span>
+        ) : null}
+        {badge ? (
+          <span className="shrink-0 rounded bg-primary/15 px-1 py-px font-mono text-[10px] font-normal text-primary">
+            {badge}
+          </span>
+        ) : null}
+      </button>
+      {hoverCard}
     </>
   );
 }

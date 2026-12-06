@@ -20,6 +20,7 @@ export {
   AuditRefLink as EntityAuditLink,
   FilterRefLink as EntityFilterLink,
   OrderRefLink as VendorOrderLink,
+  SelectableEntityChip,
   TableRefLink as EntityRouteLink,
 } from "./ref-link/leaf";
 
