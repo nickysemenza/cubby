@@ -549,6 +549,7 @@ describe("MCP catalog schemas", () => {
       "entity.data.externalIds[].id",
       "entity.data.sections[].id",
       "entity.data.sections[].ingredients[].id",
+      "entity.data.sections[].ingredients[].options[].id",
       "entity.data.sections[].instructions[].id",
       "entity.data.unitMappings[].id",
       // Bulk patches retain the ordinary child-row shape; these optional ids
@@ -556,12 +557,14 @@ describe("MCP catalog schemas", () => {
       "entity.data.unitMappings[].value.id",
       "entity.data.sections[].key.id",
       "entity.data.sections[].key.ingredients[].id",
+      "entity.data.sections[].key.ingredients[].options[].id",
       "entity.data.sections[].key.instructions[].id",
       // entity.commands items are the same create/update commands, so they
       // carry the same child-row ids (the ones an update edits in place).
       "entity.commands[].data.externalIds[].id",
       "entity.commands[].data.sections[].id",
       "entity.commands[].data.sections[].ingredients[].id",
+      "entity.commands[].data.sections[].ingredients[].options[].id",
       "entity.commands[].data.sections[].instructions[].id",
       "entity.commands[].data.unitMappings[].id",
       // Product resolve lines carry retailer/catalog identifiers (ASIN, SKU),
@@ -635,6 +638,7 @@ describe("MCP catalog schemas", () => {
       "purchase_import.prepare.orders[].via[].messageId",
       "purchase_import.prepare.orders[].lineIds",
       "nutrition.patch_line.lineId",
+      "nutrition.patch_line.patch.options[].id",
       "nutrition.reparse_line.lineId",
       "run.commit_prepared.prepareOperationId",
       "run.commit_prepared.resolutions[].stableOrderId",

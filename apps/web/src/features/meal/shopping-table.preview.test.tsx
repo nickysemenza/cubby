@@ -32,6 +32,7 @@ const items = [
         mealId: "MEL-4K7M",
         mealName: "Synthetic dinner",
         date: "2026-06-15",
+        mealRecipeId: "00000000-0000-4000-8000-000000000001",
         recipeId: "RCP-4K7M",
         recipeName: "Synthetic stew",
         scale: 1,

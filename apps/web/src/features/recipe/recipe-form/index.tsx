@@ -14,6 +14,8 @@ import { toast } from "sonner";
 import { EntityPrimitiveFields } from "~/entity/editing/entity-primitive-fields";
 import { PendingImageUpload } from "~/entity/entity-media/pending-image-upload";
 import { useImageState } from "~/entity/entity-media/use-image-state";
+import { PickerField } from "~/entity/forms/picker-field";
+import { useEntityListSource } from "~/entity/picker/with-search-hook";
 import { recipe as recipeOperations } from "~/integrations/tanstack-query/generated/domains/recipe.gen";
 import { showErrorToast } from "~/ui/feedback/error-details";
 import { FormFieldGroup } from "~/ui/forms/form-field-group";
@@ -101,6 +103,41 @@ function readFileAsDataUrl(file: File): Promise<string> {
     reader.readAsDataURL(file);
   });
 }
+
+const RecipeDefaultSubstituteField: FC<{
+  form: ReturnType<typeof useForm<RecipeFormValues>>;
+}> = ({ form }) => {
+  const {
+    dialog,
+    items,
+    onSearchChange,
+    isLoading,
+    onCreateNew,
+    onOpenChange,
+    ...paging
+  } = useEntityListSource("ingredient");
+  return (
+    <>
+      {dialog}
+      <PickerField
+        store="item"
+        entity="ingredient"
+        form={form}
+        name="defaultSubstituteIngredient"
+        label="Default store-bought substitute (Optional)"
+        placeholder="None — make from scratch"
+        description="Used automatically when this recipe is referenced as a sub-recipe elsewhere."
+        items={items}
+        {...paging}
+        onSearchChange={onSearchChange}
+        isLoading={isLoading}
+        onCreateNew={onCreateNew}
+        onOpenChange={onOpenChange}
+        clearable
+      />
+    </>
+  );
+};
 
 export const RecipeForm: FC<RecipeFormProps> = (props) => {
   const { mode, isPending, error, onCancel } = props;
@@ -650,6 +687,7 @@ export const RecipeForm: FC<RecipeFormProps> = (props) => {
               options={{ name: { placeholder: "Enter recipe name" } }}
             />
             {mode === "edit" && <RecipeCookbookField form={form} />}
+            <RecipeDefaultSubstituteField form={form} />
             <YieldServingsFields form={form} mode={mode} />
             <Controller
               control={form.control}

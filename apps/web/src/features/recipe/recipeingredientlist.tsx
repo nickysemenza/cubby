@@ -1,4 +1,9 @@
+import type {
+  IngredientShortcode,
+  RecipeShortcode,
+} from "@cubby/schemas/identifiers";
 import { hasKnownEstimate, nutrientKey } from "@cubby/schemas/nutrition";
+import type { RecipeDecisions } from "@cubby/schemas/recipe-shared";
 import {
   TIER1_NUTRIENT_KEYS,
   TIER1_NUTRIENTS,
@@ -9,7 +14,6 @@ import { Link } from "@tanstack/react-router";
 import { cn } from "cn";
 import { mapValues } from "es-toolkit";
 import { useId, useMemo, useState } from "react";
-import { match } from "ts-pattern";
 
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { formatNumberRange } from "~/lib/format-range";
@@ -22,6 +26,11 @@ import type {
   IngredientUsage,
   RecipeCosting,
 } from "~/lib/recipe-costing";
+import {
+  type DecisionRecipeGraph,
+  type ResolvedLineChoice,
+  resolveLineChoice,
+} from "~/lib/recipe-decisions";
 import type { RecipeTotalsGap } from "~/lib/recipe-totals-gaps";
 import { getAllUnitMappingsFromProduct } from "~/lib/unit-mapping-utils";
 import { Picker } from "~/ui/combobox/picker";
@@ -30,7 +39,6 @@ import { Stack } from "~/ui/layout/stack";
 import { Description } from "~/ui/text/description";
 import { NoneValue } from "~/ui/text/none-value";
 
-import { getIngredientName } from "../../entity/presentation/recipe-utils";
 import {
   createActionsColumnBase,
   createImageColumn,
@@ -46,8 +54,8 @@ import { tryFormatAmount } from "../../ui/text/format-amount";
 import { UnitMappingDisplay } from "../units/unit-mapping-display";
 import { CopyCorpusButton } from "./copy-corpus-button";
 import { EstimateMarker } from "./estimate-marker";
-import { IngredientModifier } from "./ingredient-quantities";
 import { MissingMeasureCell } from "./recipe-costing-coverage";
+import { RecipeLineChoiceControls } from "./recipe-line-choice-controls";
 import {
   computeScalingPercentages,
   formatScalingPct,
@@ -69,6 +77,8 @@ const ESTIMATE_AMOUNT_LABELS = {
 
 // Stable empties for the loading state (referenced by cell renderers).
 const EMPTY_ESTIMATED = new Map<string, IngredientUsage>();
+const EMPTY_RECIPE_MAP: Readonly<Record<string, DecisionRecipeGraph>> = {};
+const EMPTY_DECISIONS: RecipeDecisions = {};
 const DEFAULT_NUTRIENT_KEYS = new Set([
   "kcal",
   "protein",
@@ -78,13 +88,14 @@ const DEFAULT_NUTRIENT_KEYS = new Set([
   "sodium",
 ]);
 
-// The row data with the re-anchorable scaling % + base flag baked in. RTable
-// memoizes rows and only re-renders them when `row.original` changes, so a cell
-// that reads the base from closure would never update on a re-anchor click —
-// carrying it in the row identity is what makes clicking a % re-scale the column.
+// The row data with the re-anchorable scaling % + base flag + resolved line
+// choice baked in. RTable memoizes rows and only re-renders them when
+// `row.original` changes, so carrying resolved choice & scaling base in the
+// row identity ensures clicks re-render immediately.
 type ScalingRow = IngredientDataItem & {
   scalingPct: number | null;
   isScalingBase: boolean;
+  resolved: ResolvedLineChoice;
 };
 
 const getScalingRowId = (row: ScalingRow) => row.id;
@@ -113,6 +124,23 @@ export const RecipeIngredientList: React.FC<{
   recipeShortcode?: string;
   /** Nutrition-only basis projection; recipe amounts/cost stay at recipe scale. */
   nutritionFactor?: number;
+  /** Root recipe graph for resolving multi-occurrence sub-recipe toggles. */
+  rootRecipe?: DecisionRecipeGraph;
+  /** Loaded sub-recipe closure for resolving default substitutes & nested paths. */
+  recipeMap?: Readonly<Record<string, DecisionRecipeGraph>>;
+  /** Active cook/plan decisions keyed by linePath. */
+  decisions?: RecipeDecisions;
+  onDecisionsChange?: (next: RecipeDecisions) => void;
+  onPromoteOption?: (
+    ownerRecipeId: RecipeShortcode,
+    lineId: string,
+    optionIndex: number,
+  ) => void;
+  onSetSubRecipeDefault?: (
+    subRecipeId: RecipeShortcode,
+    ingredientId: IngredientShortcode | null,
+  ) => void;
+  isMutating?: boolean;
 }> = ({
   ingredients,
   ingMap,
@@ -120,11 +148,27 @@ export const RecipeIngredientList: React.FC<{
   gaps,
   recipeShortcode,
   nutritionFactor = 1,
+  rootRecipe,
+  recipeMap = EMPTY_RECIPE_MAP,
+  decisions = EMPTY_DECISIONS,
+  onDecisionsChange,
+  onPromoteOption,
+  onSetSubRecipeDefault,
+  isMutating = false,
 }) => {
   const totals = costing?.totals;
   const estimatedRows = costing?.estimatedRows ?? EMPTY_ESTIMATED;
   const [focusedNutrient, setFocusedNutrient] =
     useState<(typeof TIER1_NUTRIENT_KEYS)[number]>("kcal");
+
+  const substituteNames = useMemo(() => {
+    if (!ingMap) return undefined;
+    const names: Record<string, string> = {};
+    for (const [id, ing] of Object.entries(ingMap)) {
+      names[id] = ing.name;
+    }
+    return names;
+  }, [ingMap]);
 
   // Index gaps for O(1) per-cell lookup: ingredient rows key on ingredientId,
   // sub-recipe rows key on the section-ingredient rowId (row.id).
@@ -135,12 +179,12 @@ export const RecipeIngredientList: React.FC<{
     }
     return m;
   }, [gaps]);
-  const gapForRow = (row: CostingRow): RecipeTotalsGap | undefined =>
-    match(row)
-      .with({ type: "ingredient" }, (r) => gapByKey.get(r.ingredient.id))
-      .with({ type: "recipe" }, (r) => gapByKey.get(r.id))
-      .exhaustive();
+  const gapForRow = (row: ScalingRow): RecipeTotalsGap | undefined =>
+    row.resolved.kind === "ingredient"
+      ? gapByKey.get(row.resolved.targetId)
+      : gapByKey.get(row.id);
   const renderNutrient = (row: ScalingRow, key: NutrientKey) => {
+    if (row.resolved.excluded) return <NoneValue />;
     const estimate = row.nutrition[key];
     const nutrient = TIER1_NUTRIENTS[key];
     if (estimate.status !== "unavailable")
@@ -149,11 +193,11 @@ export const RecipeIngredientList: React.FC<{
         key === "kcal" ? "kcal" : "macro",
         nutrient.unit.toLowerCase(),
       );
-    const label = `Repair ${nutrient.displayName.toLowerCase()} data for ${getIngredientName(row)}`;
-    return row.type === "ingredient" ? (
+    const label = `Repair ${nutrient.displayName.toLowerCase()} data for ${row.resolved.name}`;
+    return row.resolved.kind === "ingredient" ? (
       <Link
         to="/ingredients/$shortcode"
-        params={{ shortcode: row.ingredient.id }}
+        params={{ shortcode: row.resolved.targetId }}
         aria-label={label}
         title={label}
         className="text-warning-ink underline decoration-dotted underline-offset-2"
@@ -163,7 +207,7 @@ export const RecipeIngredientList: React.FC<{
     ) : (
       <Link
         to="/recipes/$shortcode"
-        params={{ shortcode: row.recipe.id }}
+        params={{ shortcode: row.resolved.targetId }}
         aria-label={label}
         title={label}
         className="text-warning-ink underline decoration-dotted underline-offset-2"
@@ -191,10 +235,9 @@ export const RecipeIngredientList: React.FC<{
     [costing, baseId],
   );
 
-  // Bake the scaling % + base flag into each row so re-anchoring (which doesn't
-  // touch the engine rows) still changes `row.original` and re-renders the
-  // memoized RTable rows. Identity changes only when the base/costing change, so
-  // unrelated parent re-renders still skip the rows.
+  // Bake the scaling % + base flag + resolved choice into each row so
+  // re-anchoring or option toggling changes `row.original` and re-renders the
+  // memoized RTable rows.
   const displayData: ScalingRow[] = useMemo(
     () =>
       (costing?.rows ?? []).map((r) => ({
@@ -202,8 +245,23 @@ export const RecipeIngredientList: React.FC<{
         nutrition: scaleNutrition(r.nutrition, nutritionFactor),
         scalingPct: scalingPct.get(r.id) ?? null,
         isScalingBase: r.id === baseId,
+        resolved: resolveLineChoice(
+          r,
+          r.id,
+          recipeMap,
+          decisions,
+          substituteNames,
+        ),
       })),
-    [costing, scalingPct, baseId, nutritionFactor],
+    [
+      costing,
+      scalingPct,
+      baseId,
+      nutritionFactor,
+      recipeMap,
+      decisions,
+      substituteNames,
+    ],
   );
   const displayedNutrition = useMemo(
     () =>
@@ -226,20 +284,19 @@ export const RecipeIngredientList: React.FC<{
     add(
       createImageColumn(columnHelper, {
         imageRef: (row) =>
-          match(row)
-            .with({ type: "ingredient" }, (r) => ({
-              entityKind: "ingredient" as const,
-              entityId: r.ingredient.id,
-            }))
-            .with({ type: "recipe" }, (r) => ({
-              entityKind: "recipe" as const,
-              entityId: r.recipe.id,
-            }))
-            .exhaustive(),
+          row.resolved.kind === "ingredient"
+            ? {
+                entityKind: "ingredient" as const,
+                entityId: row.resolved.targetId,
+              }
+            : {
+                entityKind: "recipe" as const,
+                entityId: row.resolved.targetId,
+              },
       }),
     );
     add(
-      columnHelper.accessor((ingredient) => getIngredientName(ingredient), {
+      columnHelper.accessor((ingredient) => ingredient.resolved.name, {
         id: "ing name",
         header: "Ingredient",
         enableSorting: false,
@@ -249,31 +306,45 @@ export const RecipeIngredientList: React.FC<{
         cell: (info) => {
           const row = info.row.original;
           const rawLine = row.rawLine;
-          const name = info.getValue();
+          const name = row.resolved.name;
           return (
             <div className="min-w-0">
-              <div className="truncate" title={name}>
-                {match(row)
-                  .with({ type: "ingredient" }, (r) => (
-                    <EntityRefLink
-                      entity="ingredient"
-                      id={r.ingredient.id}
-                      name={name}
-                    />
-                  ))
-                  .with({ type: "recipe" }, (r) => (
-                    <EntityRefLink
-                      entity="recipe"
-                      id={r.recipe.id}
-                      name={name}
-                    />
-                  ))
-                  .exhaustive()}
-                <IngredientModifier modifier={row.modifier} />
+              <div className="whitespace-normal" title={name}>
+                <RecipeLineChoiceControls
+                  row={row}
+                  linePath={row.id}
+                  ownerRecipeId={rootRecipe?.id}
+                  resolved={row.resolved}
+                  rootRecipe={rootRecipe}
+                  recipeMap={recipeMap}
+                  decisions={decisions}
+                  onDecisionsChange={onDecisionsChange}
+                  onPromoteOption={rootRecipe ? onPromoteOption : undefined}
+                  onSetSubRecipeDefault={onSetSubRecipeDefault}
+                  isMutating={isMutating}
+                  renderPrimaryName={() =>
+                    row.resolved.kind === "ingredient" ? (
+                      <EntityRefLink
+                        entity="ingredient"
+                        id={row.resolved.targetId}
+                        name={name}
+                      />
+                    ) : (
+                      <EntityRefLink
+                        entity="recipe"
+                        id={row.resolved.targetId}
+                        name={name}
+                      />
+                    )
+                  }
+                />
               </div>
               {rawLine && rawLine !== name && (
                 <div
-                  className="truncate text-xs text-muted-foreground italic"
+                  className={cn(
+                    "truncate text-xs text-muted-foreground italic",
+                    row.resolved.excluded && "line-through",
+                  )}
                   title={rawLine}
                 >
                   {rawLine}
@@ -283,8 +354,8 @@ export const RecipeIngredientList: React.FC<{
                 <CopyCorpusButton
                   rawLine={rawLine}
                   name={name}
-                  amounts={row.amounts}
-                  modifier={row.modifier}
+                  amounts={row.resolved.amounts}
+                  modifier={row.resolved.modifier}
                 />
               )}
             </div>
@@ -293,7 +364,8 @@ export const RecipeIngredientList: React.FC<{
       }),
     );
     add(
-      columnHelper.accessor("amounts", {
+      columnHelper.accessor((row) => row.resolved.amounts, {
+        id: "amounts",
         header: "Amounts",
         enableSorting: false,
         meta: {
@@ -301,15 +373,13 @@ export const RecipeIngredientList: React.FC<{
           className: "w-28",
         },
         cell: (info) => {
-          // The shared column array erases heterogeneous TValue to keep every
-          // column interoperable; this accessor's value is still ScalingRow's
-          // concrete amounts field.
-          const amounts: ScalingRow["amounts"] = info.getValue();
+          const row = info.row.original;
+          const amounts = row.resolved.amounts;
 
           // Unmeasured estimated rows have no amount; flag the estimate here so
           // the derived weight/calorie values read as guesses, not measurements.
-          const usage = estimatedRows.get(info.row.original.id);
-          if (amounts.length === 0 && usage) {
+          const usage = estimatedRows.get(row.id);
+          if (!row.resolved.excluded && amounts.length === 0 && usage) {
             return (
               <Description as="span">
                 {ESTIMATE_AMOUNT_LABELS[usage] ?? "estimated"}
@@ -319,7 +389,13 @@ export const RecipeIngredientList: React.FC<{
           }
 
           return (
-            <Stack gap="xs" className="text-sm">
+            <Stack
+              gap="xs"
+              className={cn(
+                "text-sm",
+                row.resolved.excluded && "text-muted-foreground line-through",
+              )}
+            >
               {amounts.map((amount, index) => (
                 <div
                   // oxlint-disable-next-line react/no-array-index-key -- Ingredient amounts are a positional display list without stable ids, and equal amounts are valid.
@@ -339,7 +415,7 @@ export const RecipeIngredientList: React.FC<{
     add(
       columnHelper.accessor(
         (row) =>
-          row.priceInfo?.price.isOk()
+          !row.resolved.excluded && row.priceInfo?.price.isOk()
             ? row.priceInfo.price.value.value
             : undefined,
         {
@@ -355,6 +431,7 @@ export const RecipeIngredientList: React.FC<{
             ) : null,
           cell: (info) => {
             const row = info.row.original;
+            if (row.resolved.excluded) return <NoneValue />;
             const measure = row.priceInfo?.price;
             if (!measure) return null;
             return (
@@ -383,7 +460,7 @@ export const RecipeIngredientList: React.FC<{
     add(
       columnHelper.accessor(
         (row) =>
-          row.priceInfo?.gram.isOk()
+          !row.resolved.excluded && row.priceInfo?.gram.isOk()
             ? row.priceInfo.gram.value.value
             : undefined,
         {
@@ -403,6 +480,7 @@ export const RecipeIngredientList: React.FC<{
             ) : null,
           cell: (info) => {
             const row = info.row.original;
+            if (row.resolved.excluded) return <NoneValue />;
             const measure = row.priceInfo?.gram;
             if (!measure) return null;
             return (
@@ -426,33 +504,38 @@ export const RecipeIngredientList: React.FC<{
       ),
     );
     add(
-      columnHelper.accessor((row) => row.scalingPct ?? undefined, {
-        id: "scalingPct",
-        header: "Scaling %",
-        meta: { numeric: true, className: "w-20" },
-        sortUndefined: "last",
-        cell: (props) => {
-          const row = props.row.original;
-          const pct = row.scalingPct;
-          if (pct == null) {
-            return <NoneValue />;
-          }
-          return (
-            <button
-              type="button"
-              onClick={() => setPickedBaseId(row.id)}
-              aria-pressed={row.isScalingBase}
-              title="Set as 100% base"
-              className={cn(
-                "cursor-pointer tabular-nums hover:text-primary",
-                row.isScalingBase && "font-semibold text-primary",
-              )}
-            >
-              {formatScalingPct(pct)}
-            </button>
-          );
+      columnHelper.accessor(
+        (row) =>
+          row.resolved.excluded ? undefined : (row.scalingPct ?? undefined),
+        {
+          id: "scalingPct",
+          header: "Scaling %",
+          meta: { numeric: true, className: "w-20" },
+          sortUndefined: "last",
+          cell: (props) => {
+            const row = props.row.original;
+            if (row.resolved.excluded) return <NoneValue />;
+            const pct = row.scalingPct;
+            if (pct == null) {
+              return <NoneValue />;
+            }
+            return (
+              <button
+                type="button"
+                onClick={() => setPickedBaseId(row.id)}
+                aria-pressed={row.isScalingBase}
+                title="Set as 100% base"
+                className={cn(
+                  "cursor-pointer tabular-nums hover:text-primary",
+                  row.isScalingBase && "font-semibold text-primary",
+                )}
+              >
+                {formatScalingPct(pct)}
+              </button>
+            );
+          },
         },
-      }),
+      ),
     );
     for (const key of [
       ...KEY_NUTRIENT_KEYS,
@@ -462,6 +545,7 @@ export const RecipeIngredientList: React.FC<{
       add(
         columnHelper.accessor(
           (row) => {
+            if (row.resolved.excluded) return undefined;
             const estimate = row.nutrition[key];
             return hasKnownEstimate(estimate) ? estimate.lower : undefined;
           },
@@ -502,10 +586,10 @@ export const RecipeIngredientList: React.FC<{
             return "loading";
           }
 
-          const id = match(props.row.original)
-            .with({ type: "ingredient" }, (row) => row.ingredient.id)
-            .with({ type: "recipe" }, () => undefined)
-            .exhaustive();
+          const id =
+            props.row.original.resolved.kind === "ingredient"
+              ? props.row.original.resolved.targetId
+              : undefined;
 
           const mappings = id ? (mappingsMap[id] ?? []) : [];
           return (
@@ -522,16 +606,15 @@ export const RecipeIngredientList: React.FC<{
     );
     add(
       createActionsColumnBase(columnHelper, (row) =>
-        match(row)
-          .with({ type: "ingredient" }, (row) => ({
-            to: "/ingredients/$shortcode" as const,
-            params: { shortcode: row.ingredient.id },
-          }))
-          .with({ type: "recipe" }, (row) => ({
-            to: "/recipes/$shortcode" as const,
-            params: { shortcode: row.recipe.id },
-          }))
-          .exhaustive(),
+        row.resolved.kind === "ingredient"
+          ? {
+              to: "/ingredients/$shortcode" as const,
+              params: { shortcode: row.resolved.targetId },
+            }
+          : {
+              to: "/recipes/$shortcode" as const,
+              params: { shortcode: row.resolved.targetId },
+            },
       ),
     );
   });
@@ -614,13 +697,22 @@ export const RecipeIngredientList: React.FC<{
           data-testid="nutrition-contributions"
         >
           {displayData.map((row) => {
-            const name = getIngredientName(row);
+            const name = row.resolved.name;
             return (
               <div
                 key={row.id}
-                className="flex items-center justify-between gap-3 border-t border-border/60 py-2"
+                className={cn(
+                  "flex items-center justify-between gap-3 border-t border-border/60 py-2",
+                  row.resolved.excluded && "opacity-55",
+                )}
               >
-                <span className="min-w-0 truncate" title={name}>
+                <span
+                  className={cn(
+                    "min-w-0 truncate",
+                    row.resolved.excluded && "line-through",
+                  )}
+                  title={name}
+                >
                   {name}
                 </span>
                 <span className="shrink-0 font-mono text-xs tabular-nums">
@@ -654,11 +746,13 @@ export const RecipeIngredientList: React.FC<{
         embedded
         showColumnMenu
         getRowClassName={(row) =>
-          // Wash estimated rows in a soft honey tint so usage-adjusted numbers
-          // read as approximate at a glance, not just via the "est." markers.
-          estimatedRows.has(row.original.id)
-            ? "bg-[var(--chart-seq-2)]/25"
-            : undefined
+          row.original.resolved.excluded
+            ? "opacity-55"
+            : // Wash estimated rows in a soft honey tint so usage-adjusted numbers
+              // read as approximate at a glance, not just via the "est." markers.
+              estimatedRows.has(row.original.id)
+              ? "bg-[var(--chart-seq-2)]/25"
+              : undefined
         }
       />
     </div>

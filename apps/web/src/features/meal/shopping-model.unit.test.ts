@@ -1,9 +1,11 @@
 import type {
   ShoppingListContribution,
+  ShoppingListDecisionNode,
   ShoppingListItem,
 } from "@cubby/schemas/meal";
 import {
   shoppingListContribution,
+  shoppingListDecisionNode,
   shoppingListItem,
   shoppingListOut,
 } from "@cubby/schemas/meal";
@@ -12,9 +14,15 @@ import { describe, expect, it } from "vitest";
 import { z } from "zod";
 
 import {
+  buildDecisionUpdateForExcluded,
+  buildDecisionUpdateForOption,
+  buildDecisionUpdateForSubRecipeOnHand,
   buildShoppingColumns,
   buildShoppingRows,
+  findSubRecipeDecisionNodesForContribution,
+  groupShoppingDecisionNodes,
   shoppingRowsToText,
+  siblingSubRecipeLinePaths,
   toggleInSet,
 } from "./shopping-model";
 
@@ -326,5 +334,161 @@ describe("shoppingRowsToText", () => {
     expect(text).toContain("Quantity unresolved");
     expect(text).toContain("Dough: missingYield");
     expect(text).not.toContain("[ ] salt");
+  });
+});
+
+const decisionNode = (
+  over: Partial<z.input<typeof shoppingListDecisionNode>> = {},
+): ShoppingListDecisionNode =>
+  shoppingListDecisionNode.parse({
+    mealId: testShortcode("meal", "MEL-1"),
+    mealName: "Dinner",
+    date: "2026-06-15",
+    mealRecipeId: "00000000-0000-4000-8000-000000000001",
+    recipeId: testShortcode("recipe", "RCP-1"),
+    recipeName: "Butter Chicken",
+    linePath: "line-1",
+    lineId: "line-1",
+    via: [],
+    name: "GARAM MASALA",
+    optional: false,
+    excluded: false,
+    subRecipeId: testShortcode("recipe", "RCP-9"),
+    subRecipeMode: "expand",
+    activeOptionIndex: 0,
+    decisionSource: "primary",
+    options: [
+      {
+        optionIndex: 0,
+        kind: "recipe",
+        targetId: testShortcode("recipe", "RCP-9"),
+        name: "GARAM MASALA",
+        amount: { value: 1, unit: "tbsp" },
+        modifier: null,
+      },
+      {
+        optionIndex: 1,
+        kind: "ingredient",
+        targetId: testShortcode("ingredient", "ING-9"),
+        name: "garam masala",
+        amount: { value: 1, unit: "tbsp" },
+        modifier: null,
+      },
+    ],
+    currentDecisions: {},
+    ...over,
+  });
+
+describe("shopping decision helpers", () => {
+  it("groups active decision nodes by mealRecipeId in meal order and filters excluded meals", () => {
+    const meals = shoppingListOut.shape.meals.parse([
+      {
+        id: testShortcode("meal", "MEL-2"),
+        name: "Dinner",
+        date: "2026-06-16",
+      },
+      {
+        id: testShortcode("meal", "MEL-1"),
+        name: "Lunch",
+        date: "2026-06-15",
+      },
+    ]);
+    const nodes = [
+      decisionNode({
+        mealId: testShortcode("meal", "MEL-1"),
+        mealRecipeId: "00000000-0000-4000-8000-000000000001",
+        linePath: "a",
+      }),
+      decisionNode({
+        mealId: testShortcode("meal", "MEL-2"),
+        mealRecipeId: "00000000-0000-4000-8000-000000000002",
+        linePath: "b",
+      }),
+    ];
+
+    const groups = groupShoppingDecisionNodes(
+      { meals, decisionNodes: nodes },
+      NONE,
+    );
+    expect(groups.map((g) => g.mealId)).toEqual([
+      testShortcode("meal", "MEL-2"),
+      testShortcode("meal", "MEL-1"),
+    ]);
+
+    const filtered = groupShoppingDecisionNodes(
+      { meals, decisionNodes: nodes },
+      new Set([testShortcode("meal", "MEL-2")]),
+    );
+    expect(filtered.map((g) => g.mealId)).toEqual([
+      testShortcode("meal", "MEL-1"),
+    ]);
+  });
+
+  it("applies option and on_hand toggles across sibling sub-recipe uses by default or single line", () => {
+    const n1 = decisionNode({ linePath: "marinade/gm", lineId: "gm" });
+    const n2 = decisionNode({ linePath: "sauce/gm", lineId: "gm" });
+    const siblings = siblingSubRecipeLinePaths([n1, n2], n1);
+    expect(siblings).toEqual(["marinade/gm", "sauce/gm"]);
+
+    expect(buildDecisionUpdateForOption(n1, 1, siblings, "all")).toEqual({
+      "marinade/gm": { optionIndex: 1 },
+      "sauce/gm": { optionIndex: 1 },
+    });
+    expect(buildDecisionUpdateForOption(n1, 1, siblings, "single")).toEqual({
+      "marinade/gm": { optionIndex: 1 },
+    });
+
+    const onHand = buildDecisionUpdateForSubRecipeOnHand(
+      n1,
+      true,
+      siblings,
+      "all",
+    );
+    expect(onHand).toEqual({
+      "marinade/gm": { subRecipeMode: "on_hand" },
+      "sauce/gm": { subRecipeMode: "on_hand" },
+    });
+
+    const expanded = buildDecisionUpdateForSubRecipeOnHand(
+      { ...n1, currentDecisions: onHand },
+      false,
+      siblings,
+      "all",
+    );
+    expect(expanded).toEqual({});
+
+    expect(buildDecisionUpdateForExcluded(n1, true)).toEqual({
+      "marinade/gm": { excluded: true },
+    });
+  });
+
+  it("matches innermost sub-recipe decision nodes for a shopping contribution", () => {
+    const sauceId = testShortcode("recipe", "RCP-8");
+    const gmId = testShortcode("recipe", "RCP-9");
+    const sauceNode = decisionNode({
+      linePath: "sauce",
+      subRecipeId: sauceId,
+      name: "MAKHANI SAUCE",
+      options: [],
+    });
+    const gmNode = decisionNode({
+      linePath: "sauce/gm",
+      subRecipeId: gmId,
+      name: "GARAM MASALA",
+    });
+
+    const c = contribution({
+      mealRecipeId: sauceNode.mealRecipeId,
+      via: [
+        { recipeId: sauceId, name: "MAKHANI SAUCE" },
+        { recipeId: gmId, name: "GARAM MASALA" },
+      ],
+    });
+    const match = findSubRecipeDecisionNodesForContribution(c, [
+      sauceNode,
+      gmNode,
+    ]);
+    expect(match?.via.recipeId).toBe(gmId);
+    expect(match?.nodes.map((n) => n.linePath)).toEqual(["sauce/gm"]);
   });
 });

@@ -88,6 +88,9 @@ export const RecipeLivePreview: FC<{
                   (ing?.type === "recipe"
                     ? ing?.recipe?.name
                     : ing?.ingredient?.name) || "…";
+                const optionNames = (ing?.options ?? [])
+                  .map((opt) => opt?.name?.trim())
+                  .filter((optName): optName is string => Boolean(optName));
                 return (
                   <li
                     // oxlint-disable-next-line react/no-array-index-key -- Draft ingredient rows are positional form values without stable ids; content changes while typing.
@@ -98,7 +101,20 @@ export const RecipeLivePreview: FC<{
                       quantities={formatDraftQty(ing?.amounts)}
                       className="text-2xs"
                     />
-                    <span className="truncate text-sm">{name}</span>
+                    <span className="truncate text-sm">
+                      {name}
+                      {optionNames.length > 0 && (
+                        <span className="text-xs text-muted-foreground">
+                          {" or "}
+                          {optionNames.join(" or ")}
+                        </span>
+                      )}
+                      {ing?.optional && (
+                        <span className="ml-1 text-2xs text-muted-foreground italic">
+                          (optional)
+                        </span>
+                      )}
+                    </span>
                   </li>
                 );
               })}

@@ -246,6 +246,37 @@ describe("scaleRecipe", () => {
     const input = recipe([row("flour", [{ value: 1, unit: "cup" }])]);
     expect(scaleRecipe(input, 1)).toBe(input);
   });
+
+  it("scales quantified alternative option amounts alongside primary amounts", () => {
+    const baseRow = row("garlic", [{ value: 3, unit: "whole" }]);
+    const withOption = {
+      ...baseRow,
+      options: [
+        {
+          id: testEntityId("recipe", "opt-ginger"),
+          sortOrder: 0,
+          type: "ingredient" as const,
+          ingredient: {
+            id: testShortcode("ingredient", "ING-ginger"),
+            name: "fresh root ginger",
+            aliases: [],
+            naKinds: [],
+            createdAt: new Date("2026-01-01"),
+            updatedAt: new Date("2026-01-01"),
+          },
+          recipe: null,
+          amounts: [{ value: 180, unit: "g" }],
+          quantity: null,
+          modifier: null,
+        },
+      ],
+    };
+    const scaled = scaleRecipe(recipe([withOption]), 2);
+    expect(amountsOf(scaled)[0]).toMatchObject({ value: 6, unit: "whole" });
+    expect(
+      scaled.sections[0]!.ingredients[0]!.options?.[0]?.amounts[0],
+    ).toMatchObject({ value: 360, unit: "g" });
+  });
 });
 
 type RecipeOut = DetailRecordOf<"recipe">;

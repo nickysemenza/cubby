@@ -1,3 +1,9 @@
+import type {
+  IngredientShortcode,
+  RecipeShortcode,
+} from "@cubby/schemas/identifiers";
+import type { RecipeGraphOut } from "@cubby/schemas/recipe";
+import type { RecipeDecisions } from "@cubby/schemas/recipe-shared";
 import { countLabel } from "@cubby/shared/pluralize";
 import { cn } from "cn";
 import { memo, type ReactNode, useMemo } from "react";
@@ -7,6 +13,7 @@ import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { MarkdownText } from "~/entity/prose/markdown";
 import { formatCurrencyRange } from "~/lib/number-format";
 import { formatCurrency } from "~/lib/number-format";
+import type { DecisionRecipeGraph } from "~/lib/recipe-decisions";
 import { blockReasonText } from "~/lib/sub-recipe-reason";
 import { Disclosure } from "~/ui/layout/disclosure";
 import { Panel } from "~/ui/layout/panel";
@@ -15,7 +22,6 @@ import { Stack } from "~/ui/layout/stack";
 
 import {
   formatMakes,
-  getIngredientName,
   getServingBasis,
   gramText,
   recipeMacroSegments,
@@ -25,9 +31,9 @@ import { IngredientComponentGrid } from "./ingredient-component-grid";
 import {
   buildDisplayQuantities,
   gramMapFromCosting,
-  IngredientModifier,
   IngredientQuantities,
 } from "./ingredient-quantities";
+import { RecipeLineChoiceControls } from "./recipe-line-choice-controls";
 import {
   asUsedGramsByRecipe,
   batchYieldGrams,
@@ -76,9 +82,9 @@ function TreeRowNameLink({ row, name }: { row: RecipeTreeRow; name: string }) {
       id: r.child.recipe.id,
     }))
     .with({ kind: "ingredient" }, (r) =>
-      r.row.type === "ingredient"
-        ? { entity: "ingredient" as const, id: r.row.ingredient.id }
-        : null,
+      r.resolved.kind === "ingredient"
+        ? { entity: "ingredient" as const, id: r.resolved.targetId }
+        : { entity: "recipe" as const, id: r.resolved.targetId },
     )
     .with({ kind: "stub" }, () => null)
     .exhaustive();
@@ -151,12 +157,33 @@ function ShoppingList({
   );
 }
 
+type PrepDecisionHandlers = {
+  rootRecipe: DecisionRecipeGraph;
+  recipeMap: Readonly<Record<string, DecisionRecipeGraph>>;
+  decisions?: RecipeDecisions;
+  onDecisionsChange?: (next: RecipeDecisions) => void;
+  onPromoteOption?: (
+    ownerRecipeId: RecipeShortcode,
+    lineId: string,
+    optionIndex: number,
+  ) => void;
+  onSetSubRecipeDefault?: (
+    subRecipeId: RecipeShortcode,
+    ingredientId: IngredientShortcode | null,
+  ) => void;
+  isMutating?: boolean;
+};
+
 function PrepRow({
   row,
+  ownerRecipeId,
   gramById,
+  decisionHandlers,
 }: {
   row: RecipeTreeRow;
+  ownerRecipeId: RecipeShortcode;
   gramById: Map<string, { text: string; estimated: boolean }>;
+  decisionHandlers: PrepDecisionHandlers;
 }) {
   if (row.kind === "stub") {
     return (
@@ -167,7 +194,20 @@ function PrepRow({
       >
         <span className="size-3.5 shrink-0" />
         <span className="flex-1 text-sm text-muted-foreground italic">
-          {row.name}{" "}
+          <RecipeLineChoiceControls
+            row={row.row}
+            linePath={row.linePath}
+            ownerRecipeId={ownerRecipeId}
+            resolved={row.resolved}
+            rootRecipe={decisionHandlers.rootRecipe}
+            recipeMap={decisionHandlers.recipeMap}
+            decisions={decisionHandlers.decisions}
+            onDecisionsChange={decisionHandlers.onDecisionsChange}
+            onPromoteOption={decisionHandlers.onPromoteOption}
+            onSetSubRecipeDefault={decisionHandlers.onSetSubRecipeDefault}
+            isMutating={decisionHandlers.isMutating}
+            renderPrimaryName={() => row.name}
+          />{" "}
           <StubWarning>
             {row.reason === "cycle" ? "↻ cycle" : "missing"}
           </StubWarning>
@@ -176,9 +216,14 @@ function PrepRow({
     );
   }
 
-  // Full batch — the row's own authored amounts, plus engine-derived grams.
-  const quantities = buildDisplayQuantities(row.row, gramById);
-  const name = getIngredientName(row.row);
+  // Full batch — the resolved choice's amounts, plus engine-derived grams.
+  const quantities = row.resolved.excluded
+    ? []
+    : buildDisplayQuantities(
+        { id: row.id, amounts: row.resolved.amounts },
+        gramById,
+      );
+  const name = row.resolved.name;
 
   // A div, not a label: the name is now a link, and an interactive <a> can't
   // live inside a <label> (the checkbox stays individually clickable).
@@ -186,12 +231,16 @@ function PrepRow({
     <Row
       align="baseline"
       gap="sm"
-      className="border-b border-dashed border-border/60 py-2"
+      className={cn(
+        "border-b border-dashed border-border/60 py-2",
+        row.resolved.excluded && "opacity-60",
+      )}
     >
       <input
         type="checkbox"
+        disabled={row.resolved.excluded}
         aria-label={`Prep ${name}`}
-        className="size-3.5 shrink-0 cursor-pointer self-center accent-primary"
+        className="size-3.5 shrink-0 cursor-pointer self-center accent-primary disabled:cursor-not-allowed disabled:opacity-40"
       />
       <span className="flex-1 text-sm leading-snug">
         {row.kind === "subrecipe" && (
@@ -199,12 +248,27 @@ function PrepRow({
             ›
           </span>
         )}
-        <TreeRowNameLink row={row} name={name} />
-        <IngredientModifier modifier={row.row.modifier} />
+        <RecipeLineChoiceControls
+          row={row.row}
+          linePath={row.linePath}
+          ownerRecipeId={ownerRecipeId}
+          resolved={row.resolved}
+          rootRecipe={decisionHandlers.rootRecipe}
+          recipeMap={decisionHandlers.recipeMap}
+          decisions={decisionHandlers.decisions}
+          onDecisionsChange={decisionHandlers.onDecisionsChange}
+          onPromoteOption={decisionHandlers.onPromoteOption}
+          onSetSubRecipeDefault={decisionHandlers.onSetSubRecipeDefault}
+          isMutating={decisionHandlers.isMutating}
+          renderPrimaryName={() => <TreeRowNameLink row={row} name={name} />}
+        />
       </span>
       <IngredientQuantities
         quantities={quantities}
-        className="shrink-0 text-xs whitespace-nowrap"
+        className={cn(
+          "shrink-0 text-xs whitespace-nowrap",
+          row.resolved.excluded && "line-through",
+        )}
         emptyText="—"
       />
     </Row>
@@ -215,10 +279,12 @@ function Component({
   node,
   index,
   usedGrams,
+  decisionHandlers,
 }: {
   node: RecipeTreeNode;
   index: number;
   usedGrams: number | undefined;
+  decisionHandlers: PrepDecisionHandlers;
 }) {
   const gramById = gramMapFromCosting(node.costing);
   const makes = formatMakes(
@@ -304,7 +370,13 @@ function Component({
               <div className="pt-2 pb-1 eyebrow">{section.name}</div>
             )}
             {section.rows.map((row) => (
-              <PrepRow key={row.id} row={row} gramById={gramById} />
+              <PrepRow
+                key={row.linePath}
+                row={row}
+                ownerRecipeId={node.recipe.id}
+                gramById={gramById}
+                decisionHandlers={decisionHandlers}
+              />
             ))}
             {si === node.sections.length - 1 && steps.length > 0 && (
               <Stack as="ol" gap="sm" className="mt-2 pl-0">
@@ -327,19 +399,60 @@ function Component({
   );
 }
 
+const EMPTY_RECIPE_MAP: Readonly<Record<string, DecisionRecipeGraph>> = {};
+
 // memo: `tree` is referentially stable (useRecipeTree memoizes it), so this
 // skips re-renders from RecipeDetail's streaming churn — without it the heavy
 // per-row WASM formatting + markdown ran on every parent re-render (load freeze).
 export const RecipePrepSheetView = memo(function RecipePrepSheetView({
   tree,
   hideGrid = false,
+  recipeMap = EMPTY_RECIPE_MAP,
+  decisions,
+  onDecisionsChange,
+  onPromoteOption,
+  onSetSubRecipeDefault,
+  isMutating,
 }: {
   tree: RecipeTreeNode;
   /** Omit the ingredient × component grid disclosure — the print/export sheet
    * has its own dedicated "matrix" format, so it doesn't need the in-app one. */
   hideGrid?: boolean;
+  recipeMap?: Readonly<Record<string, RecipeGraphOut | DecisionRecipeGraph>>;
+  decisions?: RecipeDecisions;
+  onDecisionsChange?: (next: RecipeDecisions) => void;
+  onPromoteOption?: (
+    ownerRecipeId: RecipeShortcode,
+    lineId: string,
+    optionIndex: number,
+  ) => void;
+  onSetSubRecipeDefault?: (
+    subRecipeId: RecipeShortcode,
+    ingredientId: IngredientShortcode | null,
+  ) => void;
+  isMutating?: boolean;
 }) {
   const recipe = tree.recipe;
+  const decisionHandlers = useMemo<PrepDecisionHandlers>(
+    () => ({
+      rootRecipe: recipe,
+      recipeMap,
+      decisions,
+      onDecisionsChange,
+      onPromoteOption,
+      onSetSubRecipeDefault,
+      isMutating,
+    }),
+    [
+      recipe,
+      recipeMap,
+      decisions,
+      onDecisionsChange,
+      onPromoteOption,
+      onSetSubRecipeDefault,
+      isMutating,
+    ],
+  );
   // Derived tree walks — memoized so RecipeDetail's streaming re-renders don't
   // re-run them (the tree itself is already stable from useRecipeTree).
   const components = useMemo(() => flattenComponents(tree), [tree]);
@@ -396,6 +509,7 @@ export const RecipePrepSheetView = memo(function RecipePrepSheetView({
             node={node}
             index={i}
             usedGrams={usedByRecipe.get(node.recipe.id)}
+            decisionHandlers={decisionHandlers}
           />
         ))}
       </Stack>

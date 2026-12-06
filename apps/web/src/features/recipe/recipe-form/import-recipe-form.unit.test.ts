@@ -380,6 +380,77 @@ describe("parsedIngredientToFormItem", () => {
       ],
     });
   });
+
+  it("maps defaultSubstituteIngredient across recipeToFormValues, create, and update diffing", () => {
+    const recipeId = testShortcode("recipe", "sub-default");
+    const subId = testShortcode("ingredient", "store-blend");
+    const nextSubId = testShortcode("ingredient", "store-blend-2");
+
+    const existing = {
+      id: recipeId,
+      name: "Synthetic Spice Blend",
+      meta: null,
+      yield: null,
+      servings: null,
+      tags: [],
+      notes: null,
+      defaultSubstituteIngredientId: subId,
+      defaultSubstituteIngredientName: "Store spice blend",
+      fields: {
+        source: { result: { kind: "missing" }, current: { assignment: null } },
+        servings: {
+          result: { kind: "missing" },
+          current: { assignment: null },
+        },
+        tags: {
+          result: {
+            kind: "present",
+            decision: { outcome: { kind: "value", value: [] } },
+          },
+          current: { assignment: { kind: "value", value: [] } },
+        },
+      },
+      sections: [
+        {
+          id: "11111111-1111-4111-8111-111111111111",
+          name: null,
+          ingredients: [],
+          instructions: [],
+        },
+      ],
+    } as unknown as DetailRecordOf<"recipe">;
+
+    const initialForm = formSchema.parse(recipeToFormValues(existing));
+    expect(initialForm.defaultSubstituteIngredient).toEqual({
+      id: subId,
+      name: "Store spice blend",
+    });
+    expect(
+      recipeFormValuesToUpdateInput(initialForm, existing, {}, false),
+    ).toBeNull();
+
+    const createInput = recipeFormValuesToCreateInput(initialForm, {});
+    expect(createInput.defaultSubstituteIngredientId).toBe(subId);
+
+    const changed = recipeFormValuesToUpdateInput(
+      {
+        ...initialForm,
+        defaultSubstituteIngredient: { id: nextSubId, name: "Store blend 2" },
+      },
+      existing,
+      {},
+      false,
+    );
+    expect(changed?.data.defaultSubstituteIngredientId).toBe(nextSubId);
+
+    const cleared = recipeFormValuesToUpdateInput(
+      { ...initialForm, defaultSubstituteIngredient: null },
+      existing,
+      {},
+      false,
+    );
+    expect(cleared?.data.defaultSubstituteIngredientId).toBeNull();
+  });
 });
 
 describe("extractCanonicalUrlFromHtml", () => {

@@ -36,13 +36,17 @@ const DECLARED_UUID_OUTPUT_PATHS = new Set([
   "entity_read.items[].unitMappings[].id",
   // Image processing jobs are internal queue handles, not Image entity links.
   "image.jobIds[]",
-  // A recipe line has no shortcode; nutrition.patch_line takes this id.
+  // A recipe line and its option child rows have no shortcode; nutrition.patch_line
+  // and in-place section updates take these child-row ids.
   "nutrition_read.recipes[].usages[].lineId",
+  "entity_read.item.sections[].ingredients[].options[].id",
   // MealRecipe has no shortcode. nutrition.plan_recipe exposes the newly inserted
   // occurrence handle that nutrition update/remove/save_preparation take.
   "nutrition.recipes[].id",
   "nutrition.mealRecipeId",
   "nutrition_read.preparations[].mealRecipeId",
+  "nutrition_read.items[].perMeal[].mealRecipeId",
+  "nutrition_read.decisionNodes[].mealRecipeId",
   // An Ask row has no public shortcode; activity.retry takes this exact handle.
   "activity_read.failures[].target.id",
   // Import findings and accepted source orders use opaque review handles.

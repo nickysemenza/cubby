@@ -1,7 +1,11 @@
 import { ID_CHUNK_SIZE } from "@cubby/schemas/entity-media";
 import { fieldValueOf } from "@cubby/schemas/field-envelope";
-import type { RecipeShortcode } from "@cubby/schemas/identifiers";
+import type {
+  IngredientShortcode,
+  RecipeShortcode,
+} from "@cubby/schemas/identifiers";
 import type { RecipeGraphOut } from "@cubby/schemas/recipe";
+import type { RecipeDecisions } from "@cubby/schemas/recipe-shared";
 import { type QueryClient, useQueryClient } from "@tanstack/react-query";
 import { chunk, keyBy } from "es-toolkit";
 import { useEffect, useMemo, useRef, useState } from "react";
@@ -10,6 +14,7 @@ import type { DetailRecordOf } from "~/entity/entity-detail/detail-record";
 import { ingredient } from "~/integrations/tanstack-query/generated/domains/ingredient.gen";
 import { recipe } from "~/integrations/tanstack-query/generated/domains/recipe.gen";
 import type { RecipeCostingIngredient } from "~/lib/recipe-costing";
+import { collectDecisionSubstituteIds } from "~/lib/recipe-decisions";
 import {
   collectIngredientIds,
   collectSubRecipeIds,
@@ -35,6 +40,7 @@ type RecipeCostingData = {
 async function loadRecipeCostingData(
   recipes: RecipeOut[],
   queryClient: QueryClient,
+  extraIngredientIds: readonly IngredientShortcode[] = [],
 ): Promise<RecipeCostingData> {
   // 1. Transitive closure of sub-recipes (recipe-as-ingredient). Each fetched
   // recipe may reference further sub-recipes; loop until none are new.
@@ -60,12 +66,15 @@ async function loadRecipeCostingData(
     frontier = next;
   }
 
-  // 2. Ingredient data for every ingredient across the input recipes AND every
-  // fetched sub-recipe, batched (sorted → stable cache keys).
-  const ingredientIds = collectIngredientIds([
-    ...recipes,
-    ...Object.values(fetched),
-  ]);
+  // 2. Ingredient data for every ingredient across the input recipes, every
+  // fetched sub-recipe, and any ad-hoc substitute ingredients referenced by
+  // active cook/plan decisions, batched (sorted → stable cache keys).
+  const ingredientIds = [
+    ...new Set([
+      ...collectIngredientIds([...recipes, ...Object.values(fetched)]),
+      ...extraIngredientIds,
+    ]),
+  ];
   const chunkResults = await Promise.all(
     chunk(ingredientIds.sort(), ID_CHUNK_SIZE).map((ids) =>
       queryClient.ensureQueryData(
@@ -103,7 +112,10 @@ async function loadRecipeCostingData(
  * "loading" from "loaded but empty"). Fetching is gated on a stable content
  * signature so streaming/refetch re-renders don't restart the work.
  */
-export function useRecipeCostingData(recipes: RecipeOut[]) {
+export function useRecipeCostingData(
+  recipes: RecipeOut[],
+  decisions?: RecipeDecisions,
+) {
   const queryClient = useQueryClient();
 
   const [ingMap, setIngMap] = useState<Record<
@@ -115,15 +127,26 @@ export function useRecipeCostingData(recipes: RecipeOut[]) {
   );
   const [isLoading, setIsLoading] = useState(false);
 
-  // Read the latest recipes through a ref so the effect can depend on a stable
-  // content signature instead of the array reference (which changes every tick).
+  // Read the latest recipes & decision substitute ids through refs so the
+  // effect can depend on a stable content signature instead of object/array
+  // references (which change every tick).
   const recipesRef = useRef(recipes);
   recipesRef.current = recipes;
-  const signature = useMemo(() => recipeLinkSignature(recipes), [recipes]);
+  const extraIngredientIds = useMemo(
+    () => collectDecisionSubstituteIds(decisions).sort(),
+    [decisions],
+  );
+  const extraIdsRef = useRef(extraIngredientIds);
+  extraIdsRef.current = extraIngredientIds;
+  const signature = useMemo(
+    () => `${recipeLinkSignature(recipes)}|${extraIngredientIds.join(",")}`,
+    [recipes, extraIngredientIds],
+  );
 
   useEffect(() => {
     let cancelled = false;
     const current = recipesRef.current;
+    const currentExtraIds = extraIdsRef.current;
 
     if (current.length === 0) {
       setIngMap({});
@@ -133,7 +156,7 @@ export function useRecipeCostingData(recipes: RecipeOut[]) {
     }
 
     setIsLoading(true);
-    loadRecipeCostingData(current, queryClient)
+    loadRecipeCostingData(current, queryClient, currentExtraIds)
       .then(({ ingMap: nextIngMap, recipeMap: nextRecipeMap }) => {
         if (cancelled) return;
         setRecipeMap(nextRecipeMap);

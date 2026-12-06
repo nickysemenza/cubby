@@ -83,11 +83,15 @@ const ingredientProvenanceFromRecipe = (
 
 const mapOptionToApi = (opt: IngOptionDraft): RecipeLineOptionInput => {
   const amounts = opt.amounts ? normalizeAmounts(opt.amounts) : undefined;
+  const normalizedModifier =
+    opt.modifier === undefined ? undefined : opt.modifier?.trim() || null;
   const shared = {
     ...(opt.id ? { id: opt.id } : {}),
     ...(amounts && amounts.length > 0 ? { amounts } : {}),
     ...(opt.quantity !== undefined ? { quantity: opt.quantity } : {}),
-    ...(opt.modifier !== undefined ? { modifier: opt.modifier } : {}),
+    ...(normalizedModifier !== undefined
+      ? { modifier: normalizedModifier }
+      : {}),
   };
   return opt.type === "ingredient"
     ? {
@@ -150,6 +154,14 @@ export const recipeToFormValues = (
   return {
     name: recipe ? recipe.name : (initialName ?? ""),
     cookbookId: recipe ? cookbookIdOf(recipe) : null,
+    defaultSubstituteIngredient: recipe?.defaultSubstituteIngredientId
+      ? {
+          id: recipe.defaultSubstituteIngredientId,
+          name:
+            recipe.defaultSubstituteIngredientName ??
+            recipe.defaultSubstituteIngredientId,
+        }
+      : null,
     meta: recipe ? recipe.meta : initialUrl ? { url: initialUrl } : null,
     yield: recipe?.yield ?? null,
     servings: effectiveRecipeServings ?? null,
@@ -301,6 +313,13 @@ export const recipeFormValuesToCreateInput = (
     servings: values.servings,
     tags: values.tags,
     notes: normalized.notes,
+    ...(values.defaultSubstituteIngredient?.id
+      ? {
+          defaultSubstituteIngredientId: ingredientShortcode.parse(
+            values.defaultSubstituteIngredient.id,
+          ),
+        }
+      : {}),
     sections: values.sections.map(mapSectionToApiFormat),
     ...imageChanges,
   };
@@ -341,6 +360,14 @@ export const recipeFormValuesToUpdateInput = (
             : null,
         };
 
+  const nextDefaultSubstituteId = values.defaultSubstituteIngredient?.id
+    ? ingredientShortcode.parse(values.defaultSubstituteIngredient.id)
+    : null;
+  const defaultSubstituteUpdate =
+    nextDefaultSubstituteId === (recipe.defaultSubstituteIngredientId ?? null)
+      ? {}
+      : { defaultSubstituteIngredientId: nextDefaultSubstituteId };
+
   const sectionUpdates = values.sections.map((section, idx) => {
     const originalSection = recipe.sections[idx];
     if (!originalSection || !section.id) return mapSectionToApiFormat(section);
@@ -380,6 +407,7 @@ export const recipeFormValuesToUpdateInput = (
   const hasFieldChanges =
     Object.keys(basicUpdates).length > 0 ||
     Object.keys(cookbookUpdate).length > 0 ||
+    Object.keys(defaultSubstituteUpdate).length > 0 ||
     sectionUpdates.some((section) => Object.keys(section).length > 1);
 
   if (!hasFieldChanges && !hasImageChanges) return null;
@@ -389,6 +417,7 @@ export const recipeFormValuesToUpdateInput = (
     data: {
       ...basicUpdates,
       ...cookbookUpdate,
+      ...defaultSubstituteUpdate,
       sections: sectionUpdates,
       ...imageChanges,
     },

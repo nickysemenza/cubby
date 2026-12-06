@@ -9,6 +9,7 @@ import {
   mealKindSchema,
   mealTypeSchema,
 } from "@cubby/schemas/meal-classification";
+import type { RecipeDecisions } from "@cubby/schemas/recipe-shared";
 import { countLabel } from "@cubby/shared/pluralize";
 import { CalendarPlusIcon } from "@phosphor-icons/react/dist/csr/CalendarPlus";
 import { WarningIcon } from "@phosphor-icons/react/dist/csr/Warning";
@@ -42,8 +43,10 @@ import { Overlay } from "~/ui/overlays/overlay";
 import { Button } from "~/ui/primitives/button";
 import { Checkbox } from "~/ui/primitives/checkbox";
 import { Label } from "~/ui/primitives/label";
+import { Badge } from "~/ui/reui/badge";
 
 import { mealListLabel } from "./meal-format";
+import { summarizeRecipeDecisions } from "./recipe-decision-summary";
 import { useInvalidateMeals } from "./use-meal-mutations";
 
 const NEW_MEAL = "new";
@@ -108,15 +111,21 @@ function mealKindFromPicker(value: string | null): MealKind {
   return result.success ? result.data : "cooked";
 }
 
+export interface AddToMealProps {
+  recipeId: RecipeShortcode;
+  recipeName: string;
+  scale?: number;
+  decisions?: RecipeDecisions;
+  operations?: AddToMealOperations;
+}
+
 export function AddToMeal({
   recipeId,
   recipeName,
+  scale = 1,
+  decisions,
   operations = productionOperations,
-}: {
-  recipeId: RecipeShortcode;
-  recipeName: string;
-  operations?: AddToMealOperations;
-}) {
+}: AddToMealProps) {
   const navigate = useNavigate();
   const invalidate = useInvalidateMeals();
   const [open, setOpen] = useState(false);
@@ -231,6 +240,13 @@ export function AddToMeal({
   );
   const isPending = createMeal.isPending || addRecipe.isPending;
 
+  const decisionSummary = useMemo(
+    () => summarizeRecipeDecisions(decisions),
+    [decisions],
+  );
+  const effectiveDecisions =
+    decisionSummary.total > 0 ? decisionSummary.pruned : undefined;
+
   const submit = async () => {
     if (target === NEW_MEAL) {
       createMeal.mutate({
@@ -240,7 +256,13 @@ export function AddToMeal({
           date,
           mealType,
           mealKind,
-          recipes: [{ recipeId, scale: 1 }],
+          recipes: [
+            {
+              recipeId,
+              scale,
+              ...(effectiveDecisions ? { decisions: effectiveDecisions } : {}),
+            },
+          ],
         },
       });
       return;
@@ -248,8 +270,9 @@ export function AddToMeal({
     addRecipe.mutate({
       mealId: target,
       recipeId,
-      scale: 1,
+      scale,
       convertToCooked: targetNotCooked && switchToCooked,
+      ...(effectiveDecisions ? { decisions: effectiveDecisions } : {}),
     });
   };
 
@@ -279,6 +302,20 @@ export function AddToMeal({
         }}
       >
         <Stack gap="sm">
+          {(decisionSummary.total > 0 || scale !== 1) && (
+            <Row gap="xs" wrap align="center">
+              {scale !== 1 && (
+                <Badge variant="outline" size="sm" className="tabular-nums">
+                  {scale}× scale
+                </Badge>
+              )}
+              {decisionSummary.total > 0 && (
+                <Badge variant="secondary" size="sm">
+                  Includes {countLabel(decisionSummary.total, "recipe choice")}
+                </Badge>
+              )}
+            </Row>
+          )}
           <Stack gap="xs">
             <Label htmlFor={dateInputId}>Day</Label>
             <DatePickerInput

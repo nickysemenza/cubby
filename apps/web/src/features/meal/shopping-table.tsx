@@ -1,3 +1,6 @@
+import type { MealRecipeId } from "@cubby/schemas/identifiers";
+import type { ShoppingListDecisionNode } from "@cubby/schemas/meal";
+import type { RecipeDecisions } from "@cubby/schemas/recipe-shared";
 import { CaretDownIcon } from "@phosphor-icons/react/dist/csr/CaretDown";
 import { CaretRightIcon } from "@phosphor-icons/react/dist/csr/CaretRight";
 import { Link } from "@tanstack/react-router";
@@ -27,6 +30,8 @@ import {
   statusLabel,
 } from "./meal-format";
 import {
+  buildDecisionUpdateForSubRecipeOnHand,
+  findSubRecipeDecisionNodesForContribution,
   type ShoppingRow,
   toggleInSet,
   visibleContributions,
@@ -42,15 +47,26 @@ const search = {
 function MealBreakdown({
   row,
   excluded,
+  decisionNodes,
+  onUpdateDecisions,
+  isUpdatingDecisions = false,
 }: {
   row: ShoppingRow;
   excluded: ReadonlySet<string>;
+  decisionNodes?: readonly ShoppingListDecisionNode[];
+  onUpdateDecisions?: (
+    mealRecipeId: MealRecipeId,
+    decisions: RecipeDecisions,
+  ) => void;
+  isUpdatingDecisions?: boolean;
 }) {
   return (
     <StaticTable
       aria-label={`Meals needing ${row.item.name}`}
       rows={visibleContributions(row.item, excluded)}
-      rowKey={(contribution) => String(contribution.lineIndex)}
+      rowKey={(contribution) =>
+        `${contribution.lineIndex}:${contribution.via.map((v) => v.recipeId).join("/")}`
+      }
       columns={[
         {
           id: "meal",
@@ -70,18 +86,26 @@ function MealBreakdown({
           header: "Recipe",
           cell: (c) => {
             const via = c.via.at(-1);
+            const subRecipeMatch =
+              via && decisionNodes
+                ? findSubRecipeDecisionNodesForContribution(c, decisionNodes)
+                : null;
+            const expandableNodes = subRecipeMatch?.nodes.filter(
+              (node) => !node.excluded && node.subRecipeMode !== "on_hand",
+            );
             return (
-              <span>
-                {c.scale !== 1 ? `${c.scale}× ` : ""}
-                <Link
-                  {...entityDetailLink("recipe", c.recipeId)}
-                  className="hover:underline"
-                >
-                  {c.recipeName}
-                </Link>
+              <span className="inline-flex flex-wrap items-center gap-x-1 gap-y-0.5">
+                <span>
+                  {c.scale !== 1 ? `${c.scale}× ` : ""}
+                  <Link
+                    {...entityDetailLink("recipe", c.recipeId)}
+                    className="hover:underline"
+                  >
+                    {c.recipeName}
+                  </Link>
+                </span>
                 {via ? (
                   <span title={c.via.map((v) => v.name).join(" → ")}>
-                    {" "}
                     · via{" "}
                     <Link
                       {...entityDetailLink("recipe", via.recipeId)}
@@ -90,6 +114,32 @@ function MealBreakdown({
                       {via.name}
                     </Link>
                   </span>
+                ) : null}
+                {onUpdateDecisions &&
+                subRecipeMatch &&
+                expandableNodes &&
+                expandableNodes.length > 0 ? (
+                  <button
+                    type="button"
+                    disabled={isUpdatingDecisions}
+                    aria-label={`Mark ${subRecipeMatch.via.name} already made`}
+                    onClick={(event) => {
+                      event.stopPropagation();
+                      const first = expandableNodes[0]!;
+                      onUpdateDecisions(
+                        first.mealRecipeId,
+                        buildDecisionUpdateForSubRecipeOnHand(
+                          first,
+                          true,
+                          expandableNodes.map((node) => node.linePath),
+                          "all",
+                        ),
+                      );
+                    }}
+                    className="ml-1 inline-flex items-center rounded-sm border border-border bg-background px-1.5 py-0.5 text-2xs font-medium text-muted-foreground transition-colors hover:border-positive/40 hover:bg-positive/10 hover:text-positive disabled:opacity-50"
+                  >
+                    Already made
+                  </button>
                 ) : null}
               </span>
             );
@@ -117,10 +167,19 @@ export function ShoppingTable({
   rows,
   excluded,
   onToggleCheck,
+  decisionNodes,
+  onUpdateDecisions,
+  isUpdatingDecisions = false,
 }: {
   rows: ShoppingRow[];
   excluded: ReadonlySet<string>;
   onToggleCheck: (key: string) => void;
+  decisionNodes?: readonly ShoppingListDecisionNode[];
+  onUpdateDecisions?: (
+    mealRecipeId: MealRecipeId,
+    decisions: RecipeDecisions,
+  ) => void;
+  isUpdatingDecisions?: boolean;
 }) {
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(
     () => new Set(),
@@ -269,7 +328,13 @@ export function ShoppingTable({
       rowDetail={{
         openIds: expanded,
         render: (row) => (
-          <MealBreakdown row={row.original} excluded={excluded} />
+          <MealBreakdown
+            row={row.original}
+            excluded={excluded}
+            decisionNodes={decisionNodes}
+            onUpdateDecisions={onUpdateDecisions}
+            isUpdatingDecisions={isUpdatingDecisions}
+          />
         ),
       }}
     />

@@ -70,13 +70,13 @@ const ingOptionDraft = z.discriminatedUnion("type", [
   z.object({
     ...ingOptionDraftFields,
     type: z.literal("ingredient"),
-    ingredientId: z.string(),
+    ingredientId: z.string().min(1, "Select an ingredient"),
     name: z.string().optional(),
   }),
   z.object({
     ...ingOptionDraftFields,
     type: z.literal("recipe"),
-    recipeId: z.string(),
+    recipeId: z.string().min(1, "Select a sub-recipe"),
     name: z.string().optional(),
   }),
 ]);
@@ -161,6 +161,9 @@ export const formSchema = z.object({
   name: z.string().min(1, "Name is required"),
   // The source cookbook; edit mode only (`null` = not from a cookbook).
   cookbookId: z.string().nullish(),
+  // Optional store-bought ingredient substitute when this recipe is used as a
+  // sub-recipe elsewhere (e.g., store-bought garam masala for GARAM MASALA).
+  defaultSubstituteIngredient: ComboboxItem.nullable().optional(),
   meta: recipeMetaDraft,
   // Yield is edited as two separate optional inputs, and react-hook-form
   // materializes `yield` into an object ({ value: undefined, unit: undefined }) the

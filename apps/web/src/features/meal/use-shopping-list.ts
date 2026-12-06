@@ -1,9 +1,16 @@
-import { mealShortcode } from "@cubby/schemas/identifiers";
-import type { ShoppingListOut, UnexpandedSubRecipe } from "@cubby/schemas/meal";
+import { type MealRecipeId, mealShortcode } from "@cubby/schemas/identifiers";
+import type {
+  ShoppingListDecisionNode,
+  ShoppingListOut,
+  UnexpandedSubRecipe,
+} from "@cubby/schemas/meal";
+import type { RecipeDecisions } from "@cubby/schemas/recipe-shared";
+import { useMutation } from "@tanstack/react-query";
 import { useCallback, useMemo } from "react";
 import { z } from "zod";
 
 import { meal } from "~/integrations/tanstack-query/generated/domains/meal.gen";
+import { showErrorToast } from "~/ui/feedback/error-details";
 import { useLocalStorage } from "~/ui/hooks/use-local-storage";
 
 import { getDefaultShoppingRange } from "./meal-search";
@@ -13,9 +20,11 @@ import {
   type ShoppingRow,
   toggleInSet,
 } from "./shopping-model";
+import { useInvalidateMeals } from "./use-meal-mutations";
 
 /** Module-level so the empty case doesn't allocate a new array each render. */
 const NO_GAPS: UnexpandedSubRecipe[] = [];
+const NO_DECISION_NODES: ShoppingListDecisionNode[] = [];
 const NO_ROWS: ShoppingRow[] = [];
 /** Stable empty default — a fresh `[]` here would churn every memo downstream. */
 const NO_CHECKED: string[] = [];
@@ -115,11 +124,52 @@ export function useShoppingRows(
     () => data?.unexpanded.filter((u) => !excluded.has(u.mealId)) ?? NO_GAPS,
     [data, excluded],
   );
+  const decisionNodes = useMemo(
+    () =>
+      data?.decisionNodes.filter((n) => !excluded.has(n.mealId)) ??
+      NO_DECISION_NODES,
+    [data, excluded],
+  );
   const buyRows = rows.filter((row) => row.item.membership === "buy");
   return {
     rows,
     unexpanded,
+    decisionNodes,
     buyCount: buyRows.length,
     remaining: buyRows.filter((row) => !row.isChecked).length,
+  };
+}
+
+/**
+ * Persists cook/plan decision updates on a planned `MealRecipe` and invalidates
+ * meal queries (shopping list, nutrition, preparations) without disturbing the
+ * URL date range, excluded meals, or localStorage shopping ticks.
+ */
+export function useUpdateMealRecipeDecisions() {
+  const invalidate = useInvalidateMeals();
+  const mutation = useMutation(
+    meal.updateRecipe.mutationOptions({
+      onSuccess: () => {
+        invalidate();
+      },
+      onError: (error) => {
+        showErrorToast(error);
+      },
+    }),
+  );
+
+  const updateDecisions = useCallback(
+    (mealRecipeId: MealRecipeId, decisions: RecipeDecisions) => {
+      mutation.mutate({ id: mealRecipeId, decisions });
+    },
+    [mutation],
+  );
+
+  return {
+    updateDecisions,
+    isPending: mutation.isPending,
+    pendingMealRecipeId: mutation.isPending
+      ? (mutation.variables?.id ?? null)
+      : null,
   };
 }

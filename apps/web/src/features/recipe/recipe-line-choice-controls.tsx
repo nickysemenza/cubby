@@ -1,0 +1,516 @@
+import type {
+  IngredientShortcode,
+  RecipeShortcode,
+} from "@cubby/schemas/identifiers";
+import type { RecipeDecisions } from "@cubby/schemas/recipe-shared";
+import { CheckIcon } from "@phosphor-icons/react/dist/csr/Check";
+import { DotsThreeIcon } from "@phosphor-icons/react/dist/csr/DotsThree";
+import { cn } from "cn";
+import { type ReactNode, useMemo, useState } from "react";
+
+import {
+  applySubRecipeDecision,
+  collectSubRecipeLinePaths,
+  type DecisionLineOption,
+  type DecisionLineRow,
+  type DecisionRecipeGraph,
+  type RecipeLineDecisionPatch,
+  type ResolvedLineChoice,
+} from "~/lib/recipe-decisions";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "~/ui/primitives/dropdown-menu";
+
+import { IngredientModifier } from "./ingredient-quantities";
+
+type OptionChip = {
+  key: string;
+  label: string;
+  isActive: boolean;
+  isDefaultBadge: boolean;
+  onSelect: () => void;
+};
+
+type SubRecipeDefaultInfo = {
+  subRecipeId: RecipeShortcode | null;
+  defaultSubId: IngredientShortcode | null;
+  defaultSubName: string | null;
+  defaultOptionIdx: number;
+  hasSyntheticDefaultChip: boolean;
+  candidateStoreBoughtId: IngredientShortcode | null;
+};
+
+type ChoiceLineOption = DecisionLineOption & { id?: string };
+type ChoiceLineRow = DecisionLineRow & {
+  optional?: boolean;
+  options?: readonly ChoiceLineOption[];
+};
+
+const EMPTY_DECISIONS: RecipeDecisions = {};
+const EMPTY_OPTIONS: readonly ChoiceLineOption[] = [];
+
+function resolveSubRecipeDefaultInfo(
+  row: ChoiceLineRow,
+  resolved: ResolvedLineChoice,
+  recipeMap: Readonly<Record<string, DecisionRecipeGraph>>,
+): SubRecipeDefaultInfo {
+  if (row.type !== "recipe") {
+    return {
+      subRecipeId: null,
+      defaultSubId: null,
+      defaultSubName: null,
+      defaultOptionIdx: -1,
+      hasSyntheticDefaultChip: false,
+      candidateStoreBoughtId: null,
+    };
+  }
+  const options = row.options ?? EMPTY_OPTIONS;
+  const subRecipeId = row.recipe.id;
+  const targetRecipe = recipeMap[subRecipeId];
+  const defaultSubId =
+    targetRecipe?.defaultSubstituteIngredientId ??
+    row.recipe.defaultSubstituteIngredientId ??
+    null;
+  const defaultSubName =
+    targetRecipe?.defaultSubstituteIngredientName ??
+    row.recipe.defaultSubstituteIngredientName ??
+    null;
+  const defaultOptionIdx = defaultSubId
+    ? options.findIndex(
+        (opt) =>
+          opt.type === "ingredient" && opt.ingredient.id === defaultSubId,
+      )
+    : -1;
+  const firstIngredientOption = options.find(
+    (opt): opt is Extract<(typeof options)[number], { type: "ingredient" }> =>
+      opt.type === "ingredient",
+  );
+  const candidateStoreBoughtId =
+    !resolved.excluded && resolved.kind === "ingredient"
+      ? resolved.targetId
+      : (firstIngredientOption?.ingredient.id ?? null);
+  return {
+    subRecipeId,
+    defaultSubId,
+    defaultSubName,
+    defaultOptionIdx,
+    hasSyntheticDefaultChip: Boolean(defaultSubId && defaultOptionIdx < 0),
+    candidateStoreBoughtId,
+  };
+}
+
+function buildOptionChips(
+  row: ChoiceLineRow,
+  resolved: ResolvedLineChoice,
+  subDefault: SubRecipeDefaultInfo,
+  applyLinePatch: (
+    patch: RecipeLineDecisionPatch,
+    forceSingle?: boolean,
+  ) => void,
+): OptionChip[] {
+  const options = row.options ?? EMPTY_OPTIONS;
+  const chips: OptionChip[] = [];
+  const primaryLabel =
+    row.type === "ingredient" ? row.ingredient.name : row.recipe.name;
+
+  chips.push({
+    key: "primary",
+    label: primaryLabel,
+    isActive: !resolved.excluded && resolved.activeOptionIndex === 0,
+    isDefaultBadge: false,
+    onSelect: () => {
+      applyLinePatch({
+        optionIndex:
+          subDefault.subRecipeId && subDefault.defaultSubId ? 0 : undefined,
+        substituteIngredientId: undefined,
+        subRecipeMode: undefined,
+      });
+    },
+  });
+
+  options.forEach((opt, index) => {
+    const optionIndex = index + 1;
+    const label =
+      opt.type === "ingredient" ? opt.ingredient.name : opt.recipe.name;
+    const isActive =
+      !resolved.excluded && resolved.activeOptionIndex === optionIndex;
+    chips.push({
+      key: opt.id ?? `opt-${optionIndex}`,
+      label,
+      isActive,
+      isDefaultBadge: isActive && resolved.decisionSource === "recipe_default",
+      onSelect: () => {
+        applyLinePatch({
+          optionIndex:
+            subDefault.subRecipeId && subDefault.defaultOptionIdx === index
+              ? undefined
+              : optionIndex,
+          substituteIngredientId: undefined,
+          subRecipeMode: undefined,
+        });
+      },
+    });
+  });
+
+  if (subDefault.hasSyntheticDefaultChip) {
+    const isActive =
+      !resolved.excluded &&
+      resolved.decisionSource === "recipe_default" &&
+      resolved.activeOptionIndex === null;
+    chips.push({
+      key: `default-${subDefault.defaultSubId}`,
+      label: subDefault.defaultSubName ?? "store-bought",
+      isActive,
+      isDefaultBadge: isActive,
+      onSelect: () => {
+        applyLinePatch({
+          optionIndex: undefined,
+          substituteIngredientId: undefined,
+          subRecipeMode: undefined,
+        });
+      },
+    });
+  }
+
+  return chips;
+}
+
+function LineDefaultActionsMenu({
+  label,
+  ownerRecipeId,
+  lineId,
+  activeOptionIndex,
+  excluded,
+  subDefault,
+  isMutating,
+  onPromoteOption,
+  onSetSubRecipeDefault,
+}: {
+  label: string;
+  ownerRecipeId?: RecipeShortcode;
+  lineId: string;
+  activeOptionIndex: number | null;
+  excluded: boolean;
+  subDefault: SubRecipeDefaultInfo;
+  isMutating: boolean;
+  onPromoteOption?: (
+    ownerRecipeId: RecipeShortcode,
+    lineId: string,
+    optionIndex: number,
+  ) => void;
+  onSetSubRecipeDefault?: (
+    subRecipeId: RecipeShortcode,
+    ingredientId: IngredientShortcode | null,
+  ) => void;
+}) {
+  const canPromote =
+    Boolean(ownerRecipeId && onPromoteOption) &&
+    !excluded &&
+    activeOptionIndex != null &&
+    activeOptionIndex > 0;
+  const canAlwaysStoreBought =
+    Boolean(onSetSubRecipeDefault) &&
+    subDefault.subRecipeId !== null &&
+    subDefault.candidateStoreBoughtId !== null &&
+    subDefault.candidateStoreBoughtId !== subDefault.defaultSubId;
+  const canClearStoreBought =
+    Boolean(onSetSubRecipeDefault) &&
+    subDefault.subRecipeId !== null &&
+    subDefault.defaultSubId !== null;
+
+  if (!canPromote && !canAlwaysStoreBought && !canClearStoreBought) return null;
+
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger
+        type="button"
+        disabled={isMutating}
+        aria-label={`Default options for ${label}`}
+        title="Save choice as default"
+        className="inline-flex size-5 cursor-pointer items-center justify-center rounded text-muted-foreground opacity-70 transition-opacity hover:bg-muted hover:text-foreground hover:opacity-100"
+      >
+        <DotsThreeIcon className="size-3.5" weight="bold" />
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="start">
+        {canPromote && ownerRecipeId && activeOptionIndex != null && (
+          <DropdownMenuItem
+            disabled={isMutating}
+            onClick={() =>
+              onPromoteOption?.(ownerRecipeId, lineId, activeOptionIndex)
+            }
+          >
+            Set as recipe default
+          </DropdownMenuItem>
+        )}
+        {canAlwaysStoreBought &&
+          subDefault.subRecipeId &&
+          subDefault.candidateStoreBoughtId && (
+            <DropdownMenuItem
+              disabled={isMutating}
+              onClick={() =>
+                onSetSubRecipeDefault?.(
+                  subDefault.subRecipeId!,
+                  subDefault.candidateStoreBoughtId,
+                )
+              }
+            >
+              Always use store-bought
+            </DropdownMenuItem>
+          )}
+        {canClearStoreBought && subDefault.subRecipeId && (
+          <DropdownMenuItem
+            disabled={isMutating}
+            onClick={() =>
+              onSetSubRecipeDefault?.(subDefault.subRecipeId!, null)
+            }
+          >
+            Clear store-bought default
+          </DropdownMenuItem>
+        )}
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
+}
+
+export interface RecipeLineChoiceControlsProps {
+  row: ChoiceLineRow;
+  linePath: string;
+  ownerRecipeId?: RecipeShortcode;
+  resolved: ResolvedLineChoice;
+  rootRecipe?: DecisionRecipeGraph;
+  recipeMap: Readonly<Record<string, DecisionRecipeGraph>>;
+  decisions?: RecipeDecisions;
+  onDecisionsChange?: (next: RecipeDecisions) => void;
+  onPromoteOption?: (
+    ownerRecipeId: RecipeShortcode,
+    lineId: string,
+    optionIndex: number,
+  ) => void;
+  onSetSubRecipeDefault?: (
+    subRecipeId: RecipeShortcode,
+    ingredientId: IngredientShortcode | null,
+  ) => void;
+  isMutating?: boolean;
+  /** Renders the default name/link when there are no option chips to show. */
+  renderPrimaryName: () => ReactNode;
+}
+
+/**
+ * Shared inline decision controls for a recipe ingredient line (used by both
+ * the Standard table and the Prep Sheet). Keeps single-option required
+ * ingredient lines completely clutter-free.
+ */
+export function RecipeLineChoiceControls({
+  row,
+  linePath,
+  ownerRecipeId,
+  resolved,
+  rootRecipe,
+  recipeMap,
+  decisions = EMPTY_DECISIONS,
+  onDecisionsChange,
+  onPromoteOption,
+  onSetSubRecipeDefault,
+  isMutating = false,
+  renderPrimaryName,
+}: RecipeLineChoiceControlsProps) {
+  const [singleOnly, setSingleOnly] = useState(false);
+
+  const subDefault = resolveSubRecipeDefaultInfo(row, resolved, recipeMap);
+  const subRecipeId = subDefault.subRecipeId;
+
+  const subRecipePaths = useMemo(() => {
+    if (!subRecipeId || !rootRecipe) return [linePath];
+    const found = collectSubRecipeLinePaths(
+      rootRecipe,
+      recipeMap,
+      subRecipeId,
+      decisions,
+    );
+    return found.length > 0 ? found : [linePath];
+  }, [subRecipeId, rootRecipe, recipeMap, decisions, linePath]);
+
+  const hasOptionChips =
+    (row.options?.length ?? 0) > 0 || subDefault.hasSyntheticDefaultChip;
+  const isOptional = row.optional === true;
+  const canMarkAlreadyMade =
+    Boolean(onDecisionsChange) &&
+    !resolved.excluded &&
+    resolved.kind === "recipe";
+
+  // Single-option required ingredient line: zero clutter.
+  if (
+    !hasOptionChips &&
+    !isOptional &&
+    !canMarkAlreadyMade &&
+    !resolved.excluded
+  ) {
+    return (
+      <span className="inline">
+        {renderPrimaryName()}
+        <IngredientModifier modifier={resolved.modifier} />
+      </span>
+    );
+  }
+
+  const applyLinePatch = (
+    patch: RecipeLineDecisionPatch,
+    forceSingle = false,
+  ) => {
+    if (!onDecisionsChange) return;
+    const scope =
+      !forceSingle && subRecipeId !== null && !singleOnly ? "all" : "single";
+    onDecisionsChange(
+      applySubRecipeDecision(decisions, subRecipePaths, linePath, patch, scope),
+    );
+  };
+
+  const chips =
+    hasOptionChips && onDecisionsChange
+      ? buildOptionChips(row, resolved, subDefault, applyLinePatch)
+      : [];
+  const hasMultipleOccurrences =
+    subRecipeId !== null && subRecipePaths.length > 1;
+  const isOnHand = resolved.subRecipeMode === "on_hand";
+
+  return (
+    <span
+      className={cn(
+        "inline-flex flex-wrap items-center gap-x-1.5 gap-y-1 align-baseline",
+        resolved.excluded && "opacity-55",
+      )}
+    >
+      {isOptional && onDecisionsChange && (
+        <input
+          type="checkbox"
+          checked={!resolved.excluded}
+          onChange={(event) =>
+            applyLinePatch(
+              { excluded: event.target.checked ? undefined : true },
+              true,
+            )
+          }
+          aria-label={`Include optional ${resolved.name}`}
+          title={
+            resolved.excluded
+              ? "Excluded (optional) — check to include"
+              : "Optional — uncheck to exclude"
+          }
+          className="size-3.5 shrink-0 cursor-pointer accent-primary"
+        />
+      )}
+
+      {chips.length > 0 ? (
+        <span
+          className={cn(
+            "inline-flex flex-wrap items-center gap-1",
+            resolved.excluded && "line-through",
+          )}
+        >
+          {chips.map((chip, index) => (
+            <span key={chip.key} className="inline-flex items-center gap-1">
+              {index > 0 && (
+                <span className="text-2xs text-muted-foreground">or</span>
+              )}
+              <button
+                type="button"
+                onClick={chip.onSelect}
+                aria-pressed={chip.isActive}
+                className={cn(
+                  "inline-flex cursor-pointer items-center gap-1 rounded border px-1.5 py-0.5 text-xs leading-tight transition-colors",
+                  chip.isActive
+                    ? "border-primary/50 bg-primary/10 font-medium text-foreground"
+                    : "border-border/80 bg-transparent text-muted-foreground hover:border-foreground/40 hover:text-foreground",
+                )}
+              >
+                <span>{chip.label}</span>
+                {chip.isDefaultBadge && (
+                  <span className="rounded bg-primary/15 px-1 py-px font-mono text-[10px] font-normal text-primary">
+                    default
+                  </span>
+                )}
+              </button>
+            </span>
+          ))}
+        </span>
+      ) : (
+        <span className={cn(resolved.excluded && "line-through")}>
+          {renderPrimaryName()}
+        </span>
+      )}
+
+      <IngredientModifier
+        modifier={resolved.modifier}
+        className={cn(resolved.excluded && "line-through")}
+      />
+
+      {isOptional && (
+        <span className="font-mono text-2xs text-muted-foreground">
+          {resolved.excluded ? "skipped" : "optional"}
+        </span>
+      )}
+
+      {hasMultipleOccurrences &&
+        onDecisionsChange &&
+        (hasOptionChips || canMarkAlreadyMade) && (
+          <button
+            type="button"
+            onClick={() => setSingleOnly((current) => !current)}
+            aria-pressed={singleOnly}
+            title={
+              singleOnly
+                ? "Changes apply to this line only — click to update all occurrences"
+                : `Changes update all ${subRecipePaths.length} occurrences — click for this line only`
+            }
+            className={cn(
+              "inline-flex cursor-pointer items-center rounded border px-1.5 py-0.5 font-mono text-[10px] leading-tight transition-colors",
+              singleOnly
+                ? "border-primary/50 bg-primary/10 text-primary"
+                : "border-border/70 text-muted-foreground hover:border-foreground/40 hover:text-foreground",
+            )}
+          >
+            This line only
+          </button>
+        )}
+
+      {canMarkAlreadyMade && (
+        <button
+          type="button"
+          onClick={() =>
+            applyLinePatch({ subRecipeMode: isOnHand ? undefined : "on_hand" })
+          }
+          aria-pressed={isOnHand}
+          title={
+            isOnHand
+              ? "Marked as already made — sub-recipe ingredients skipped on prep & shopping"
+              : "Mark this sub-recipe as already made on hand"
+          }
+          className={cn(
+            "inline-flex cursor-pointer items-center gap-0.5 rounded border px-1.5 py-0.5 font-mono text-[10px] leading-tight transition-colors",
+            isOnHand
+              ? "border-positive/50 bg-positive/10 text-positive"
+              : "border-border/70 text-muted-foreground hover:border-foreground/40 hover:text-foreground",
+          )}
+        >
+          {isOnHand && <CheckIcon className="size-2.5" />}
+          Already made
+        </button>
+      )}
+
+      <LineDefaultActionsMenu
+        label={resolved.name}
+        ownerRecipeId={ownerRecipeId}
+        lineId={row.id}
+        activeOptionIndex={resolved.activeOptionIndex}
+        excluded={resolved.excluded}
+        subDefault={subDefault}
+        isMutating={isMutating}
+        onPromoteOption={onPromoteOption}
+        onSetSubRecipeDefault={onSetSubRecipeDefault}
+      />
+    </span>
+  );
+}
