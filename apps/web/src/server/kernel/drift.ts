@@ -81,7 +81,6 @@ import {
   hashCanonical,
   recordSubject,
 } from "./keys";
-import { idColumn } from "./reads";
 import type { KernelRegistry } from "./registry";
 import { acceptanceBasis } from "./scope-history";
 import { wakeAfterCommit } from "./wake";
@@ -337,8 +336,8 @@ async function reviewedRows(q: Q, computed: Computed, diff: Difference) {
       (
         await q.execute<{ id: string; row: Json }>(sql`
           -- includes-deleted: a merge reviews each participant as stored.
-          SELECT ${idColumn(group.table)}::text AS id, to_jsonb(${group.table}) AS row FROM ${group.table}
-          WHERE ${idColumn(group.table)} = ANY(${columnArrayParam([...new Set(group.ids)])})`)
+          SELECT t.id::text AS id, to_jsonb(t) AS row FROM ${group.table} t
+          WHERE t.id = ANY(${columnArrayParam([...new Set(group.ids)])})`)
       ).rows.map((row) => ({ table: name, id: row.id, row: row.row })),
     ),
   );

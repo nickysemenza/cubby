@@ -257,12 +257,17 @@ function collectScopeDemands(
   return needsLoad;
 }
 
-function isUnusableTransactionError(error: unknown, locked: boolean): boolean {
-  return (
-    isTransientConnectionError(error) ||
-    isTransactionTimeout(error) ||
-    (locked && Boolean(findPgError(error)))
-  );
+function rethrowLockedTransactionError(
+  error: unknown,
+  locked: boolean | undefined,
+): void {
+  if (
+    locked &&
+    (isTransientConnectionError(error) ||
+      isTransactionTimeout(error) ||
+      Boolean(findPgError(error)))
+  )
+    throw error;
 }
 
 async function computeBatchInPhase(
@@ -392,9 +397,7 @@ async function computeBatchInPhase(
   } catch (error) {
     // A dead connection, expired transaction, or aborted locked transaction
     // cannot return a normal result without causing a follow-up COMMIT error.
-    if (isUnusableTransactionError(error, Boolean(mode.locked))) {
-      throw error;
-    }
+    rethrowLockedTransactionError(error, mode.locked);
     const failure = classifyWorkFailure(error);
     // A keyed loader can reject one scope's malformed evidence. Retry smaller
     // batches for target faults; shared capacity and control failures retain
