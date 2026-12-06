@@ -5,7 +5,7 @@ import { type Database } from "~/server/db/database";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { repositoryQueries as getDb } from "~/server/db/repository-access.boundary";
 import { ledgerParty, run } from "~/server/db/retained-tables";
-import { readRetainedMail } from "~/server/domains/mail/repo/retained-mail";
+import { readRetainedMailIdentity } from "~/server/domains/mail/repo/retained-mail";
 import { readMailRunSources } from "~/server/domains/purchase-import/repo/mail-run-membership";
 import { assertMailSourceIdentityReady } from "~/server/domains/purchase-import/repo/mail-source-identity";
 
@@ -15,7 +15,7 @@ export async function assertSelectedMailSources(
   ledgerPartyId: LedgerPartyId,
 ): Promise<void> {
   const sources = await readMailRunSources(getDb(db), runId);
-  const originals = await readRetainedMail(db, {
+  const originals = await readRetainedMailIdentity(db, {
     ledgerPartyIds: [ledgerPartyId],
     orderMailIds: sources.map((source) => source.orderMailId),
   });

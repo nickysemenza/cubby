@@ -19,12 +19,18 @@ import {
 } from "~/server/domains/mail/policy/inbound-email";
 import {
   discardStagedInboundAttachments,
+  discardStagedInboundContent,
   findExistingInboundEmail,
   persistInboundEmail,
   resolveInboundMember,
   stageInboundAttachments,
+  stageInboundContent,
   type InboundAttachmentDraft,
 } from "~/server/domains/mail/repo/inbound-email";
+import {
+  productionOrderMailContentStorage,
+  type OrderMailContentStorage,
+} from "~/server/domains/mail/repo/order-mail-content-storage";
 import {
   productionOrderMailAttachmentStorage,
   type OrderMailAttachmentStorage,
@@ -284,10 +290,13 @@ export async function parseInboundMimeMessage(
 export type InboundEmailIngestionPorts = {
   resolveMember?: typeof resolveInboundMember;
   findExisting?: typeof findExistingInboundEmail;
+  stageContent?: typeof stageInboundContent;
+  discardContent?: typeof discardStagedInboundContent;
   stageAttachments?: typeof stageInboundAttachments;
   discardAttachments?: typeof discardStagedInboundAttachments;
   persist?: typeof persistInboundEmail;
   storage?: OrderMailAttachmentStorage;
+  contentStorage?: OrderMailContentStorage;
   admitPurchaseImport?: typeof startMailImport;
 };
 
@@ -333,11 +342,15 @@ export async function ingestVerifiedInboundEmail(
 ): Promise<InboundEmailIngestionResult> {
   const resolveMember = ports.resolveMember ?? resolveInboundMember;
   const findExisting = ports.findExisting ?? findExistingInboundEmail;
+  const stageContent = ports.stageContent ?? stageInboundContent;
+  const discardContent = ports.discardContent ?? discardStagedInboundContent;
   const stageAttachments = ports.stageAttachments ?? stageInboundAttachments;
   const discardAttachments =
     ports.discardAttachments ?? discardStagedInboundAttachments;
   const persist = ports.persist ?? persistInboundEmail;
   const storage = ports.storage ?? productionOrderMailAttachmentStorage;
+  const contentStorage =
+    ports.contentStorage ?? productionOrderMailContentStorage;
   const admitPurchaseImport = ports.admitPurchaseImport ?? startMailImport;
 
   const member = await resolveMember(db, input.envelope.memberEmail);
@@ -366,7 +379,14 @@ export async function ingestVerifiedInboundEmail(
     };
   }
 
-  const staged = await stageAttachments(db, parsed.attachments, storage);
+  const stagedContent = await stageContent(db, parsed.content, contentStorage);
+  let staged: Awaited<ReturnType<typeof stageAttachments>>;
+  try {
+    staged = await stageAttachments(db, parsed.attachments, storage);
+  } catch (error) {
+    await discardContent(db, stagedContent.key, contentStorage);
+    throw error;
+  }
   const stagedKeys = staged.flatMap((item) =>
     item.stagedKey ? [item.stagedKey] : [],
   );
@@ -384,15 +404,17 @@ export async function ingestVerifiedInboundEmail(
       threadId: parsed.threadId,
       tag: input.envelope.tag,
       tagRoute: input.envelope.tagRoute,
-      content: parsed.content,
+      stagedContent,
       attachments: staged,
     });
   } catch (error) {
+    await discardContent(db, stagedContent.key, contentStorage);
     await discardAttachments(db, stagedKeys, storage);
     throw error;
   }
 
   if (!persisted.created) {
+    await discardContent(db, stagedContent.key, contentStorage);
     await discardAttachments(db, stagedKeys, storage);
     return {
       outcome: "duplicate",

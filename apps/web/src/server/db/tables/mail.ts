@@ -459,16 +459,19 @@ export const orderMail = pgTable(
     ledgerPartyId: uuid("ledgerPartyId").notNull().$type<LedgerPartyId>(),
     vendorId: uuid("vendorId").$type<VendorId>(),
     rawChecksum: text("rawChecksum").notNull(),
-    content: jsonb("content")
+    /** Inline JSONB retained only for pre-cutover rows until the prod R2 backfill drops this column. */
+    content: jsonb("content").$type<RetainedMailContent>(),
+    /** R2 object key (`order-mail-content/<id>/<attemptId>.json.gz`) for retained content. */
+    contentObjectKey: text("contentObjectKey"),
+    /** Retired R2 content keys awaiting post-commit deletion (durable retry receipt). */
+    pendingDeleteKeys: text("pendingDeleteKeys")
+      .array()
       .notNull()
-      .$type<RetainedMailContent>()
-      .default(sql`'{"snippet":null,"bodyText":null,"bodyHtml":null}'::jsonb`),
-    hasRetainedText: boolean("hasRetainedText").notNull()
-      .generatedAlwaysAs(sql`COALESCE(
-          NULLIF(BTRIM("content"->>'snippet'), ''),
-          NULLIF(BTRIM("content"->>'bodyText'), ''),
-          NULLIF(BTRIM("content"->>'bodyHtml'), '')
-        ) IS NOT NULL`),
+      .default(sql`'{}'::text[]`),
+    hasRetainedText: boolean("hasRetainedText").notNull().default(false),
+    hasRetainedBody: boolean("hasRetainedBody").notNull().default(false),
+    /** Compact attribution headers kept inline so disposed shells preserve header provenance. */
+    headers: jsonb("headers").$type<Record<string, string>>(),
     createdAt: timestamp("createdAt", { mode: "date" }).notNull().defaultNow(),
     updatedAt: timestamp("updatedAt", { mode: "date" })
       .notNull()
@@ -496,6 +499,12 @@ export const orderMail = pgTable(
       columns: [table.vendorId],
       foreignColumns: [vendor.id],
     }),
+    uniqueIndex("OrderMail_contentObjectKey_key")
+      .on(table.contentObjectKey)
+      .where(sql`${table.contentObjectKey} IS NOT NULL`),
+    index("OrderMail_pendingDeleteKeys_idx")
+      .on(table.createdAt, table.id)
+      .where(sql`cardinality(${table.pendingDeleteKeys}) > 0`),
   ],
 );
 

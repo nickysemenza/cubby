@@ -26,9 +26,10 @@ import {
   run as runTable,
 } from "~/server/db/retained-tables";
 import {
+  hydrateRetainedMailRow,
   RETAINED_MAIL_PROVIDERS,
   retainedMailJoin,
-  retainedMailProjection,
+  retainedMailRowProjection,
   type RetainedMail,
   type RetainedMailProvider,
 } from "~/server/domains/mail/repo/retained-mail";
@@ -251,7 +252,7 @@ export async function readUnchangedMailSource(
     );
   const database = getDb(db);
   const query = database
-    .select({ mail: retainedMailProjection, message: emailTable })
+    .select({ mail: retainedMailRowProjection, message: emailTable })
     .from(orderMail)
     .innerJoin(emailTable, retainedMailJoin)
     .where(
@@ -292,7 +293,7 @@ export async function readUnchangedMailSource(
     throw new ImportSourceUnavailable(
       "Purchase import must use the member's retained Email unchanged.",
     );
-  return retained.mail;
+  return hydrateRetainedMailRow(retained.mail);
 }
 
 /** Writer authority adds roster membership to the original's deterministic checks. */

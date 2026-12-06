@@ -28,11 +28,15 @@ import {
   isEmailLinked,
 } from "~/server/domains/email/repo/email";
 import { isHistoryDeferredEmail } from "~/server/domains/email/repo/email-sql";
-import { discardMailAttachmentUpload } from "~/server/domains/mail/repo/mail-attachment-uploads";
 import {
-  readRetainedMail,
-  readRetainedMailIdentity,
-} from "~/server/domains/mail/repo/retained-mail";
+  discardMailAttachmentUpload,
+  discardMailContentUpload,
+} from "~/server/domains/mail/repo/mail-attachment-uploads";
+import {
+  productionOrderMailContentStorage,
+  type OrderMailContentStorage,
+} from "~/server/domains/mail/repo/order-mail-content-storage";
+import { readRetainedMailIdentity } from "~/server/domains/mail/repo/retained-mail";
 import { hasMailForwardingEvidence } from "~/server/domains/purchase-import/policy/mail-owner";
 import { originalChecksum } from "~/server/domains/purchase-import/repo/gmail/checksum";
 import { normalizeMessage } from "~/server/domains/purchase-import/repo/gmail/normalize";
@@ -71,6 +75,7 @@ import { gmailExecutionPolicy } from "../../repo/gmail/execution-policy";
 import {
   hasStoredClassificationForChecksum,
   hasRetainedOrderMailContent,
+  prepareRestoredOrderMailBody,
   readMemberClassification,
   restoreMissingOrderMailBody,
   restoreOrderMailContent,
@@ -91,8 +96,10 @@ import {
   saveMailboxMetadata,
   markEmailRemoved,
   prepareOrderMailAttachment,
+  prepareOrderMailContent,
   publishStagedOrderMailAttachment,
   type PreparedOrderMailAttachment,
+  type PreparedOrderMailContent,
   reserveGmailAttachmentUploads,
   upsertOrderMail,
 } from "../../repo/gmail/persistence";
@@ -188,12 +195,16 @@ const retainOriginal = async (
   normalized: GmailNormalizedMessage,
   checksum: string,
   prepared: ReadonlyMap<string, PreparedOrderMailAttachment>,
+  preparedContent: PreparedOrderMailContent | null,
+  contentStorage: OrderMailContentStorage,
 ) => {
   const orderMailId = await upsertOrderMail(
     db,
     identity.ledgerPartyId,
     normalized.mail,
     checksum,
+    preparedContent ?? undefined,
+    contentStorage,
   );
   for (const attachment of normalized.attachments) {
     const publication = prepared.get(attachment.sourceKey);
@@ -535,6 +546,7 @@ async function stageGmailAttachments(
   checksum: string,
   transientAttachments: Map<string, string>,
   storage: OrderMailAttachmentStorage,
+  contentStorage: OrderMailContentStorage,
 ) {
   const [retained] = orderMailId
     ? await readRetainedMailIdentity(db, {
@@ -546,61 +558,86 @@ async function stageGmailAttachments(
     : [];
   // A refreshed original owns separate attachments even when part labels match.
   if (retained?.rawChecksum !== checksum) orderMailId = null;
-  for (const attachment of normalized.attachments) {
-    if (
-      orderMailId &&
-      (await attachmentHasRetainedBytes(db, {
-        orderMailId: orderMailId,
-        attachment,
-      }))
-    )
-      continue;
-    const inline =
-      attachment.dataBase64Url ??
-      transientAttachments.get(attachment.sourceKey);
-    const payload = inline
-      ? { data: inline, size: attachment.size }
-      : attachment.attachmentId
-        ? await provider.getAttachment(
-            identity.messageId,
-            attachment.attachmentId,
-          )
-        : {};
-    if (payload.data)
-      transientAttachments.set(attachment.sourceKey, payload.data);
-  }
-  const keys = await reserveGmailAttachmentUploads(db, {
-    orderMailId,
-    attachments: normalized.attachments,
-    payloads: transientAttachments,
+  const preparedContent = await prepareOrderMailContent(db, {
+    ledgerPartyId: identity.ledgerPartyId,
+    mail: normalized.mail,
+    originalChecksum: checksum,
+    existingOrderMailId: orderMailId,
+    storage: contentStorage,
   });
-  const prepared = new Map<string, PreparedOrderMailAttachment>();
+  const contentKey =
+    preparedContent.kind === "uploaded" ? preparedContent.key : null;
   try {
-    for (const attachment of normalized.attachments)
-      prepared.set(
-        attachment.sourceKey,
-        await prepareOrderMailAttachment(db, {
+    for (const attachment of normalized.attachments) {
+      if (
+        orderMailId &&
+        (await attachmentHasRetainedBytes(db, {
+          orderMailId: orderMailId,
           attachment,
-          payload:
-            attachment.dataBase64Url ??
-            transientAttachments.get(attachment.sourceKey),
-          uploadKey: keys.get(attachment.sourceKey),
-          storage,
-        }),
+        }))
+      )
+        continue;
+      const inline =
+        attachment.dataBase64Url ??
+        transientAttachments.get(attachment.sourceKey);
+      const payload = inline
+        ? { data: inline, size: attachment.size }
+        : attachment.attachmentId
+          ? await provider.getAttachment(
+              identity.messageId,
+              attachment.attachmentId,
+            )
+          : {};
+      if (payload.data)
+        transientAttachments.set(attachment.sourceKey, payload.data);
+    }
+    const keys = await reserveGmailAttachmentUploads(db, {
+      orderMailId,
+      attachments: normalized.attachments,
+      payloads: transientAttachments,
+    });
+    const prepared = new Map<string, PreparedOrderMailAttachment>();
+    try {
+      for (const attachment of normalized.attachments)
+        prepared.set(
+          attachment.sourceKey,
+          await prepareOrderMailAttachment(db, {
+            attachment,
+            payload:
+              attachment.dataBase64Url ??
+              transientAttachments.get(attachment.sourceKey),
+            uploadKey: keys.get(attachment.sourceKey),
+            storage,
+          }),
+        );
+      return {
+        prepared,
+        preparedContent,
+        keys: new Set(keys.values()),
+        contentKey,
+      };
+    } catch (error) {
+      const failures = await discardPreparedGmailKeys(
+        db,
+        new Set(keys.values()),
+        storage,
+        contentKey,
+        contentStorage,
       );
-    return { prepared, keys: new Set(keys.values()) };
+      if (failures.length)
+        throw new AggregateError(
+          [error, ...failures],
+          "Attachment preparation and cleanup failed",
+          { cause: error },
+        );
+      throw error;
+    }
   } catch (error) {
-    const failures = await discardPreparedGmailKeys(
-      db,
-      new Set(keys.values()),
-      storage,
-    );
-    if (failures.length)
-      throw new AggregateError(
-        [error, ...failures],
-        "Attachment preparation and cleanup failed",
-        { cause: error },
+    if (contentKey) {
+      await discardMailContentUpload(db, contentKey, contentStorage).catch(
+        () => undefined,
       );
+    }
     throw error;
   }
 }
@@ -662,12 +699,21 @@ async function discardPreparedGmailKeys(
   db: Database,
   keys: ReadonlySet<string>,
   storage: OrderMailAttachmentStorage,
+  contentKey: string | null = null,
+  contentStorage: OrderMailContentStorage = productionOrderMailContentStorage,
 ): Promise<unknown[]> {
   const failures: unknown[] = [];
   // Each deletion retains its reservation lock; roots may share one physical connection.
   for (const key of keys) {
     try {
       await discardMailAttachmentUpload(db, key, storage);
+    } catch (error) {
+      failures.push(error);
+    }
+  }
+  if (contentKey) {
+    try {
+      await discardMailContentUpload(db, contentKey, contentStorage);
     } catch (error) {
       failures.push(error);
     }
@@ -730,13 +776,11 @@ async function missingSearchBody(
     (prior.classification !== "related" && prior.classification !== "uncertain")
   )
     return null;
-  const [retained] = await readRetainedMail(db, {
+  const [retained] = await readRetainedMailIdentity(db, {
     ledgerPartyIds: [prior.ledgerPartyId],
     orderMailIds: [prior.orderMailId],
   });
-  return retained?.rawChecksum === prior.checksum &&
-    !retained.content.bodyText?.trim() &&
-    !retained.content.bodyHtml?.trim()
+  return retained?.rawChecksum === prior.checksum && !retained.hasRetainedBody
     ? retained
     : null;
 }
@@ -749,6 +793,7 @@ async function restoreSearchedOriginal(
   message: GmailMessage,
   normalized: GmailNormalizedMessage,
   checksum: string,
+  contentStorage: OrderMailContentStorage,
 ): Promise<GmailAcquisitionOutcome | null> {
   if (
     !prior ||
@@ -760,28 +805,43 @@ async function restoreSearchedOriginal(
   const retained = await missingSearchBody(db, input, prior);
   if (!retained) return null;
 
-  return publishGmailEvidence(
-    db,
-    {
-      ...identity,
-      executionPolicy: "classification_only",
-      expected: prior,
-      restoreOriginalChecksum: checksum,
-      recordHandlingReceipt: false,
-    },
-    async (tx) => {
-      const orderMailId = await restoreMissingOrderMailBody(tx, {
-        emailId: prior.id,
-        orderMailId: retained.id,
-        checksum,
-        bodyText: normalized.mail.bodyText,
-        bodyHtml: normalized.mail.bodyHtml,
-      });
-      return orderMailId
-        ? { kind: "restored" as const, orderMailId }
-        : { kind: "skipped" as const };
-    },
-  );
+  const staged = await prepareRestoredOrderMailBody(db, {
+    orderMailId: retained.id,
+    checksum,
+    bodyText: normalized.mail.bodyText,
+    bodyHtml: normalized.mail.bodyHtml,
+    storage: contentStorage,
+  });
+  if (!staged) return null;
+
+  try {
+    return await publishGmailEvidence(
+      db,
+      {
+        ...identity,
+        executionPolicy: "classification_only",
+        expected: prior,
+        restoreOriginalChecksum: checksum,
+        recordHandlingReceipt: false,
+      },
+      async (tx) => {
+        const orderMailId = await restoreMissingOrderMailBody(tx, {
+          emailId: prior.id,
+          orderMailId: retained.id,
+          checksum,
+          staged,
+          storage: contentStorage,
+        });
+        return orderMailId
+          ? { kind: "restored" as const, orderMailId }
+          : { kind: "skipped" as const };
+      },
+    );
+  } finally {
+    await discardMailContentUpload(db, staged.key, contentStorage).catch(
+      () => undefined,
+    );
+  }
 }
 
 function isolateClassificationFor(
@@ -865,6 +925,8 @@ async function acquireEligible(
       !(await isHistoryClassificationAvailable(db, prior)))
   )
     return { kind: "skipped" };
+  const contentStorage =
+    input.contentStorage ?? productionOrderMailContentStorage;
   const restored = session
     ? null
     : await restoreSearchedOriginal(
@@ -875,6 +937,7 @@ async function acquireEligible(
         message,
         normalized,
         checksum,
+        contentStorage,
       );
   if (restored) return restored;
   if (
@@ -1096,10 +1159,13 @@ async function acquireEligible(
         checksum,
         transientAttachments,
         storage,
+        contentStorage,
       )
     : {
         prepared: new Map<string, PreparedOrderMailAttachment>(),
+        preparedContent: null,
         keys: new Set<string>(),
+        contentKey: null,
       };
   let outcome:
     | { kind: "success"; value: GmailAcquisitionOutcome }
@@ -1191,7 +1257,12 @@ async function acquireEligible(
             const protectedOriginal =
               session || deferred || input.historyFallback
                 ? null
-                : await clearUnrelatedOriginal(tx, identity, storage);
+                : await clearUnrelatedOriginal(
+                    tx,
+                    identity,
+                    storage,
+                    contentStorage,
+                  );
             if (protectedOriginal)
               return protectOriginalOutcome(
                 tx,
@@ -1229,6 +1300,8 @@ async function acquireEligible(
             normalized,
             checksum,
             staged.prepared,
+            staged.preparedContent,
+            contentStorage,
           );
           const saved = await saveEmail(tx, {
             ...identity,
@@ -1241,11 +1314,17 @@ async function acquireEligible(
           recordEmail(saved);
           await restoreOrderMailContent(tx, orderMailId);
           // Exact-linking keys come from the retained content, as a claim reads it.
-          const [retained] = await readRetainedMail(tx, {
-            ledgerPartyIds: [ledgerPartyId.parse(identity.ledgerPartyId)],
-            orderMailIds: [orderMailId],
+          await readEmailMailKeys(tx, {
+            id: orderMailId,
+            subject: saved.subject,
+            rawChecksum: checksum,
+            content: {
+              snippet: normalized.mail.snippet,
+              bodyText: normalized.mail.bodyText,
+              bodyHtml: normalized.mail.bodyHtml,
+              headers: normalized.mail.headers,
+            },
           });
-          if (retained) await readEmailMailKeys(tx, retained);
           if (input.searchActor) {
             const classifier = await queueSearchClassification(
               tx,
@@ -1301,7 +1380,13 @@ async function acquireEligible(
   } catch (error) {
     outcome = { kind: "failed", error };
   }
-  const failures = await discardPreparedGmailKeys(db, staged.keys, storage);
+  const failures = await discardPreparedGmailKeys(
+    db,
+    staged.keys,
+    storage,
+    staged.contentKey,
+    contentStorage,
+  );
   if (failures.length) {
     const errors =
       outcome.kind === "failed" ? [outcome.error, ...failures] : failures;
@@ -1550,6 +1635,7 @@ export async function ingestGmailMessages(
     refreshStage?: "mailbox-triage" | "mailbox-relevance";
     refreshDependencies?: AiProvenance["dependencies"];
     storage?: OrderMailAttachmentStorage;
+    contentStorage?: OrderMailContentStorage;
     onMessage?: (handled: number) => Promise<void>;
   },
 ): Promise<GmailIngestOutcome> {

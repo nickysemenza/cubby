@@ -32,10 +32,23 @@ import {
 } from "~/server/domains/mail/policy/inbound-email";
 import {
   discardMailAttachmentUpload,
+  discardMailContentUpload,
   finalizeMailAttachmentUpload,
+  finalizeMailContentUpload,
   lockMailAttachmentUpload,
+  lockMailContentUpload,
   reserveMailAttachmentUpload,
+  reserveMailContentUpload,
 } from "~/server/domains/mail/repo/mail-attachment-uploads";
+import {
+  compactOrderMailHeaders,
+  hasRetainedMailBody,
+  hasRetainedMailText,
+  orderMailContentKey,
+  productionOrderMailContentStorage,
+  putOrderMailContent,
+  type OrderMailContentStorage,
+} from "~/server/domains/mail/repo/order-mail-content-storage";
 import {
   orderMailAttachmentKey,
   type OrderMailAttachmentStorage,
@@ -214,6 +227,65 @@ export async function discardStagedInboundAttachments(
   }
 }
 
+export type StagedInboundContent = {
+  orderMailId: string;
+  key: string;
+  hasRetainedText: boolean;
+  hasRetainedBody: boolean;
+  headers: Record<string, string> | null;
+};
+
+/**
+ * Reserve and upload inbound OrderMail content bytes to R2 before the
+ * publication transaction. Reservations survive rollback and are reaped if
+ * publication fails.
+ */
+export async function stageInboundContent(
+  db: Database,
+  content: RetainedMailContent,
+  storage: OrderMailContentStorage = productionOrderMailContentStorage,
+): Promise<StagedInboundContent> {
+  const parsed = retainedMailContent.parse(content);
+  const orderMailId = crypto.randomUUID();
+  const attemptId = crypto.randomUUID();
+  const key = orderMailContentKey(orderMailId, attemptId);
+  await reserveMailContentUpload(db, { key, attemptId });
+  try {
+    await withTransaction(db, async (tx) => {
+      await lockMailContentUpload(tx, key);
+      await putOrderMailContent(storage, key, parsed);
+    });
+    return {
+      orderMailId,
+      key,
+      hasRetainedText: hasRetainedMailText(parsed),
+      hasRetainedBody: hasRetainedMailBody(parsed),
+      headers: compactOrderMailHeaders(parsed.headers),
+    };
+  } catch (error) {
+    await discardStagedInboundContent(db, key, storage);
+    throw error;
+  }
+}
+
+export async function discardStagedInboundContent(
+  db: Database,
+  key: string,
+  storage: Pick<
+    OrderMailContentStorage,
+    "delete"
+  > = productionOrderMailContentStorage,
+): Promise<void> {
+  try {
+    await discardMailContentUpload(db, key, storage);
+  } catch (error) {
+    log.warn("Failed to discard staged inbound content; cleanup will reap it", {
+      key,
+      error,
+    });
+  }
+}
+
 export type PersistInboundEmailInput = {
   ledgerPartyId: LedgerPartyId;
   mailboxId: string;
@@ -225,7 +297,7 @@ export type PersistInboundEmailInput = {
   threadId: string | null;
   tag: string | null;
   tagRoute: InboundTagRoute;
-  content: RetainedMailContent;
+  stagedContent: StagedInboundContent;
   attachments: readonly StagedInboundAttachment[];
 };
 
@@ -238,14 +310,13 @@ export type PersistInboundEmailResult = {
 };
 
 /**
- * Atomically persist an inbound Email, its retained OrderMail content, and its
- * staged OrderMailAttachment pointers. Idempotent on concurrent duplicate delivery.
+ * Atomically persist an inbound Email, its retained OrderMail content pointer,
+ * and its staged OrderMailAttachment pointers. Idempotent on concurrent duplicate delivery.
  */
 export async function persistInboundEmail(
   db: Database,
   input: PersistInboundEmailInput,
 ): Promise<PersistInboundEmailResult> {
-  const parsedContent = retainedMailContent.parse(input.content);
   const executionPolicy: EmailExecutionPolicy =
     input.tagRoute === "tagged_other" ? "classification_only" : "import";
 
@@ -292,18 +363,24 @@ export async function persistInboundEmail(
       };
     }
 
-    const orderMailId = crypto.randomUUID();
+    const { orderMailId } = input.stagedContent;
+    await lockMailContentUpload(tx, input.stagedContent.key);
     const facts = await append(txDb, [
       evidenceRow(mailOriginalEvidence, {
         id: orderMailId,
         ledgerPartyId: input.ledgerPartyId,
         rawChecksum: input.checksum,
-        content: parsedContent,
+        content: null,
+        contentObjectKey: input.stagedContent.key,
+        hasRetainedText: input.stagedContent.hasRetainedText,
+        hasRetainedBody: input.stagedContent.hasRetainedBody,
+        headers: input.stagedContent.headers,
       }),
     ]);
     if (!facts.some((fact) => fact.id === orderMailId)) {
       throw new Error("Inbound OrderMail append returned no id");
     }
+    await finalizeMailContentUpload(tx, input.stagedContent.key);
 
     await tx
       .update(emailTable)

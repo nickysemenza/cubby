@@ -6,6 +6,7 @@ import {
   writeFileSync,
   existsSync,
 } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { inject } from "vitest";
 import type { TestProject } from "vitest/node";
@@ -54,6 +55,12 @@ const runRoot = () =>
 
 function runDirectory(run: string): string {
   return join(runRoot(), run);
+}
+
+/** Shared per-run directory for test `OrderMail` R2 content across Vitest workers. */
+export function fixtureMailContentDirectory(run?: string): string {
+  const resolved = run ?? inject("cubbyFixtureRun");
+  return join(tmpdir(), `cubby-test-mail-content-${resolved}`);
 }
 
 const isMissing = (error: unknown) =>
@@ -120,6 +127,7 @@ export async function setupFixtureRun(project: TestProject): Promise<string> {
 export async function teardownFixtureRun(run: string): Promise<void> {
   const directory = runDirectory(run);
   if (existsSync(directory)) await discardRun(directory);
+  rmSync(fixtureMailContentDirectory(run), { recursive: true, force: true });
 }
 
 const prepared = new Map<string, Promise<string>>();

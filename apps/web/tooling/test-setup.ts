@@ -15,10 +15,13 @@ import {
   prepareTemplate,
 } from "./test-database-lease";
 import {
+  fixtureMailContentDirectory,
   prepareFixtureTemplate,
   setupFixtureRun,
   teardownFixtureRun,
 } from "./test-fixture-template";
+import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { join } from "node:path";
 import type { TestProject } from "vitest/node";
 import {
   BASE_HOME_ID,
@@ -48,6 +51,34 @@ import type { CreatableEntity, EntityOverrides } from "./factories/build";
 import { z } from "zod";
 
 let ownedWriteGuardInstalled = false;
+let testMailContentInstalled = false;
+
+async function ensureTestMailContentStorage() {
+  if (testMailContentInstalled) return;
+  testMailContentInstalled = true;
+  const { setTestBlobStorage } =
+    // oxlint-disable-next-line no-restricted-imports -- Called only after the test environment is installed.
+    await import("../src/server/generic/blob-storage/repo/blob-storage");
+  const dir = fixtureMailContentDirectory();
+  const pathFor = (key: string) =>
+    join(dir, Buffer.from(key, "utf8").toString("base64url"));
+  setTestBlobStorage({
+    put: async (key, bytes) => {
+      await mkdir(dir, { recursive: true });
+      await writeFile(pathFor(key), bytes);
+    },
+    get: async (key) => {
+      try {
+        return new Uint8Array(await readFile(pathFor(key)));
+      } catch {
+        throw new Error(`OrderMail content object not found: ${key}`);
+      }
+    },
+    delete: async (key) => {
+      await rm(pathFor(key), { force: true });
+    },
+  });
+}
 
 // globalSetup runs before test.env; the full relational schema and owned-column
 // guard must stay lazy so they load only after the test environment is active.
@@ -262,6 +293,7 @@ async function getFileDb() {
  * test rather than here.
  */
 async function resetTestDb() {
+  await ensureTestMailContentStorage();
   const { rawDb, pool } = await getFileDb();
 
   // Evict the selected owned sessions first; an unowned runtime must drain
@@ -355,6 +387,7 @@ function fixtureTemplate<T extends FixtureJson>(
   // Keys are file-scoped: workers share one module graph and one run.
   const scopedKey = `${expect.getState().testPath ?? ""}\0${key}`;
   return prepareFixtureTemplate(scopedKey, async (databaseUrl) => {
+    await ensureTestMailContentStorage();
     const pool = openTestPool(databaseUrl);
     try {
       const rawDb = drizzle({

@@ -23,8 +23,9 @@ import {
   orderMail,
 } from "~/server/db/retained-tables";
 import {
+  hydrateRetainedMailRow,
   retainedMailJoin,
-  retainedMailProjection,
+  retainedMailRowProjection,
   type RetainedMail,
 } from "~/server/domains/mail/repo/retained-mail";
 import { createAppError } from "~/server/errors/app-error";
@@ -118,7 +119,7 @@ export async function readMailFinancialSource(
       ),
     );
   const query = unwrapDb(db)
-    .select({ mail: retainedMailProjection, message: emailTable })
+    .select({ mail: retainedMailRowProjection, message: emailTable })
     .from(emailTable)
     .innerJoin(orderMail, retainedMailJoin)
     .where(
@@ -138,7 +139,10 @@ export async function readMailFinancialSource(
     row.message.checksum !== row.mail.rawChecksum
   )
     return null;
-  return row;
+  return {
+    message: row.message,
+    mail: await hydrateRetainedMailRow(row.mail),
+  };
 }
 
 /**

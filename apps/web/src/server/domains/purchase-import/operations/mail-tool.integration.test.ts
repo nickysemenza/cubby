@@ -2059,6 +2059,9 @@ describe("public mail tool", () => {
             id: orderMail.id,
             checksum: orderMail.rawChecksum,
             content: orderMail.content,
+            contentObjectKey: orderMail.contentObjectKey,
+            hasRetainedText: orderMail.hasRetainedText,
+            hasRetainedBody: orderMail.hasRetainedBody,
           })
           .from(orderMail)
           .where(eq(orderMail.id, first.id)),
@@ -2066,7 +2069,10 @@ describe("public mail tool", () => {
         {
           id: first.id,
           checksum: first.rawChecksum,
-          content: { bodyText: null, bodyHtml: null },
+          content: null,
+          contentObjectKey: null,
+          hasRetainedText: false,
+          hasRetainedBody: false,
         },
       ]);
       expect(

@@ -8,6 +8,7 @@ import { repositoryQueries as getDb } from "~/server/db/repository-access.bounda
 import { email as emailTable, orderMail } from "~/server/db/retained-tables";
 import {
   RETAINED_MAIL_PROVIDERS,
+  resolveOrderMailContent,
   retainedMailJoin,
 } from "~/server/domains/mail/repo/retained-mail";
 
@@ -46,11 +47,11 @@ export async function loadCandidateSource(
     );
   if (row.original.rawChecksum !== row.email.checksum)
     throw new Error("Email candidate original source changed");
+  const content = await resolveOrderMailContent(row.original);
   return {
     sourceKey: `${row.email.provider}:${row.email.mailboxId}:${row.email.messageId}`,
     checksum: row.email.checksum,
-    content:
-      row.original.content.bodyHtml ?? row.original.content.bodyText ?? "",
+    content: content.bodyHtml ?? content.bodyText ?? "",
   };
 }
 

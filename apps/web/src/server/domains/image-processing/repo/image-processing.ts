@@ -97,7 +97,7 @@ import {
   IMAGE_SUBJECT_LIFT_PROCESSOR_REVISION,
 } from "~/server/domains/image-processing/repo/processor-policy";
 import { readConfirmedDescription } from "~/server/domains/image/repo/image-description-read";
-import { MAIL_ATTACHMENT_UPLOAD_REASON } from "~/server/domains/mail/repo/mail-attachment-uploads";
+import { MAIL_UPLOAD_REASONS } from "~/server/domains/mail/repo/mail-attachment-uploads";
 import { recordChange } from "~/server/generic/changes/repo/change";
 import { findOrCreateWithShortcode } from "~/server/generic/shortcode/repo/shortcode-utils";
 import { HouseholdWriteBusyError } from "~/server/kernel/gate";
@@ -1952,7 +1952,7 @@ export async function claimImageProcessingOrphans(
       .where(
         and(
           lte(imageProcessingOrphan.createdAt, expiredBefore),
-          ne(imageProcessingOrphan.reason, MAIL_ATTACHMENT_UPLOAD_REASON),
+          notInArray(imageProcessingOrphan.reason, [...MAIL_UPLOAD_REASONS]),
         ),
       )
       .orderBy(asc(imageProcessingOrphan.createdAt))

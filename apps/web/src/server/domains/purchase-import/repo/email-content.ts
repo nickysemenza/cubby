@@ -1,6 +1,5 @@
 import { and, eq, isNotNull, or, sql } from "drizzle-orm";
 
-import { hasTextSql } from "~/server/db/computed/text-whitespace";
 import {
   type RepositoryQueryClient as DrizzleClient,
   type RepositoryQueryTransaction as DrizzleTransaction,
@@ -10,9 +9,7 @@ import { orderMail, orderMailAttachment } from "~/server/db/retained-tables";
 /** Apply before pagination so retained shells cannot starve usable evidence. */
 export function retainedEmailImportContentCondition() {
   return sql`(
-    ${hasTextSql(sql`${orderMail.content}->>'snippet'`)}
-    or ${hasTextSql(sql`${orderMail.content}->>'bodyText'`)}
-    or ${hasTextSql(sql`${orderMail.content}->>'bodyHtml'`)}
+    ${orderMail.hasRetainedText}
     or exists (
       select 1 from ${orderMailAttachment}
       where ${orderMailAttachment.orderMailId} = ${orderMail.id}
@@ -26,16 +23,10 @@ export function retainedEmailImportContentCondition() {
 export async function hasRetainedEmailImportContent(
   client: DrizzleClient | DrizzleTransaction,
   originalId: string | null,
-  content: typeof orderMail.$inferSelect.content | null,
+  hasRetainedText: boolean | null,
 ): Promise<boolean> {
   if (!originalId) return false;
-  if (
-    content &&
-    [content.snippet, content.bodyText, content.bodyHtml].some((part) =>
-      Boolean(part?.trim()),
-    )
-  )
-    return true;
+  if (hasRetainedText) return true;
   const [attachment] = await client
     .select({ id: orderMailAttachment.id })
     .from(orderMailAttachment)
