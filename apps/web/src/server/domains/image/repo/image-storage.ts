@@ -215,6 +215,13 @@ const productionImageStoragePorts = {
   },
 } satisfies ImageStoragePorts<Database>;
 
+const PRODUCTION_CULL_ON_PRESIGN_INTERVAL_MS = 60_000;
+
+type ImageStorageOptions = {
+  /** Minimum interval between opportunistic PENDING culls on presign (0 = every call). */
+  cullOnPresignIntervalMs?: number;
+};
+
 const initiatePendingUpload = async <TDatabase>(
   ports: ImageStoragePorts<TDatabase>,
   db: TDatabase,
@@ -232,21 +239,24 @@ const initiatePendingUpload = async <TDatabase>(
     sourceName?: string | null;
   },
   key: string,
+  shouldCullPending: () => boolean,
 ) => {
   // Clean-on-write: the only way a PENDING row outlives its upload is a flow
   // abandoned after this presign step, so the next presign is the natural
-  // moment to reap the day-old ones — no sweeper, no schedule. Best-effort:
-  // a failed cull must not block the upload it precedes.
-  try {
-    await cullPendingImageStorageWithPorts(
-      ports,
-      db,
-      CULL_PENDING_IMAGES_DEFAULT_HOURS,
-    );
-  } catch (error) {
-    // SILENT: see the comment above — a failed opportunistic cull must not
-    // block the upload it precedes; the next presign call retries it.
-    log.error("cull-on-presign failed", { error });
+  // moment to reap the day-old ones — no sweeper, no schedule. Throttled in
+  // production so bulk photo imports do not run 100+ cull scans per minute.
+  if (shouldCullPending()) {
+    try {
+      await cullPendingImageStorageWithPorts(
+        ports,
+        db,
+        CULL_PENDING_IMAGES_DEFAULT_HOURS,
+      );
+    } catch (error) {
+      // SILENT: see the comment above — a failed opportunistic cull must not
+      // block the upload it precedes; the next presign call retries it.
+      log.error("cull-on-presign failed", { error });
+    }
   }
   const url = ports.objectStorage.getPublicUrl(key);
   const createdImage = await ports.repository.createPendingImageRecord(db, {
@@ -319,12 +329,14 @@ const initiateImageUploadWithoutEntityWithPorts = async <TDatabase>(
   ports: ImageStoragePorts<TDatabase>,
   db: TDatabase,
   input: InitiateUploadWithoutEntityInput,
+  shouldCullPending: () => boolean,
 ) => {
   return initiatePendingUpload(
     ports,
     db,
     input,
     ports.objectStorage.generateImageKey(input.filename),
+    shouldCullPending,
   );
 };
 
@@ -332,6 +344,7 @@ const initiateDocumentUploadWithPorts = async <TDatabase>(
   ports: ImageStoragePorts<TDatabase>,
   db: TDatabase,
   input: InitiateDocumentUploadInput,
+  shouldCullPending: () => boolean,
 ) => {
   const key = await allocateDocumentKey(
     ports,
@@ -339,7 +352,7 @@ const initiateDocumentUploadWithPorts = async <TDatabase>(
     input.filename,
     input.folder,
   );
-  return initiatePendingUpload(ports, db, input, key);
+  return initiatePendingUpload(ports, db, input, key, shouldCullPending);
 };
 
 const importImageFromUrlWithPorts = async <TDatabase>(
@@ -504,6 +517,7 @@ const createFileUploadWithPorts = async <TDatabase>(
   ports: ImageStoragePorts<TDatabase>,
   db: TDatabase,
   input: CreateFileUploadInput,
+  shouldCullPending: () => boolean,
 ): Promise<CreateFileUploadResponse> => {
   const contentType = input.contentType.toLowerCase();
   const isDocument = contentType === PDF_CONTENT_TYPE;
@@ -537,6 +551,7 @@ const createFileUploadWithPorts = async <TDatabase>(
     db,
     { filename: input.filename, contentType, size: input.size },
     key,
+    shouldCullPending,
   );
   return { uploadId: imageId, uploadUrl };
 };
@@ -1100,7 +1115,17 @@ const cullPendingImageStorageWithPorts = async <TDatabase>(
 /** Bind image storage to real infrastructure or a local in-memory test port. */
 export function createImageStorageService<TDatabase>(
   ports: ImageStoragePorts<TDatabase>,
+  options: ImageStorageOptions = {},
 ) {
+  const cullIntervalMs = options.cullOnPresignIntervalMs ?? 0;
+  let lastCullAtMs = 0;
+  const shouldCullPending = () => {
+    if (cullIntervalMs <= 0) return true;
+    const now = Date.now();
+    if (now - lastCullAtMs < cullIntervalMs) return false;
+    lastCullAtMs = now;
+    return true;
+  };
   return {
     validateStagedImageUpload: async (
       database: TDatabase,
@@ -1143,7 +1168,7 @@ export function createImageStorageService<TDatabase>(
     cullPendingImageStorage: (database: TDatabase, olderThanHours: number) =>
       cullPendingImageStorageWithPorts(ports, database, olderThanHours),
     createFileUpload: (database: TDatabase, input: CreateFileUploadInput) =>
-      createFileUploadWithPorts(ports, database, input),
+      createFileUploadWithPorts(ports, database, input, shouldCullPending),
     deleteStoredObjects: (keys: string[]) =>
       deleteStoredObjectsWithPorts(ports, keys),
     importImageFromUrl: (
@@ -1153,11 +1178,23 @@ export function createImageStorageService<TDatabase>(
     initiateDocumentUpload: (
       database: TDatabase,
       input: InitiateDocumentUploadInput,
-    ) => initiateDocumentUploadWithPorts(ports, database, input),
+    ) =>
+      initiateDocumentUploadWithPorts(
+        ports,
+        database,
+        input,
+        shouldCullPending,
+      ),
     initiateImageUploadWithoutEntity: (
       database: TDatabase,
       input: InitiateUploadWithoutEntityInput,
-    ) => initiateImageUploadWithoutEntityWithPorts(ports, database, input),
+    ) =>
+      initiateImageUploadWithoutEntityWithPorts(
+        ports,
+        database,
+        input,
+        shouldCullPending,
+      ),
   };
 }
 
@@ -1170,6 +1207,7 @@ function assertImageIoOutsideTransaction(db: Database) {
 
 const productionImageStorage = createImageStorageService(
   productionImageStoragePorts,
+  { cullOnPresignIntervalMs: PRODUCTION_CULL_ON_PRESIGN_INTERVAL_MS },
 );
 
 export const attachFileToEntity = (

@@ -11,11 +11,17 @@ import {
   type RunInput,
   type RunCause,
   isMemberStartedRun,
+  type RunLiveProgressEvent,
   type RunProgress,
+  runProgressEvent,
   type RunPurpose,
   runStatus,
   isExecutedRunPurpose,
 } from "@cubby/schemas/run-fields";
+import {
+  runWorkSamples,
+  type RunWorkItems,
+} from "@cubby/schemas/run-work-progress";
 import { and, eq, sql } from "drizzle-orm";
 
 import type { Database, DrizzleClient, DrizzleTransaction } from "~/server/db";
@@ -36,6 +42,8 @@ import {
 } from "~/server/generic/shortcode/repo/shortcode-utils";
 import { PASS_MEMBER_KEY } from "~/server/kernel/pass-timing";
 import { isRunActorHostedPurpose } from "~/server/machinery/client";
+
+import { sampleRunWork } from "./work-progress";
 
 const completedRun = sqlEnumConstant(runStatus, runStatus.enum.completed);
 
@@ -353,6 +361,121 @@ export async function resolveCookbookExtractionRunId(
   return row.id;
 }
 
+export type FileImportWorkProgressUpdate = RunWorkItems & {
+  detail?: string;
+  finished?: boolean;
+};
+
+/**
+ * Record generic phase progress and rolling work samples on a `file_import` Run
+ * (such as cookbook extraction or import) so `/runs/RUN-…` shows live phase
+ * waterfalls, progress bars, and ETAs without creating a Durable Object.
+ */
+export async function updateFileImportRunWorkProgress(
+  db: Database,
+  runId: RunId,
+  input: FileImportWorkProgressUpdate,
+  now = new Date(),
+): Promise<void> {
+  const database = getDb(db);
+  const [current] = await database
+    .select({
+      startedAt: runTable.startedAt,
+      liveProgress: runTable.liveProgress,
+    })
+    .from(runTable)
+    .where(and(eq(runTable.id, runId), notDeleted(runTable)))
+    .limit(1);
+  if (!current) return;
+
+  const previousLive = current.liveProgress;
+  const previousWork = runWorkSamples.safeParse(previousLive?.work).data;
+  const phaseChanged = !previousLive || previousLive.phase !== input.phase;
+  const sequence = (previousLive?.sequence ?? 0) + 1;
+  const work = sampleRunWork(
+    previousWork,
+    {
+      phase: input.phase,
+      label: input.label,
+      unit: input.unit,
+      processed: input.processed,
+      total: input.total,
+      failures: input.failures,
+      activity: input.activity ?? "computing",
+    },
+    {
+      startedAt:
+        phaseChanged && previousWork ? now : (current.startedAt ?? now),
+      sampledAt: now,
+      finished: input.finished ?? false,
+    },
+  );
+  const event = runProgressEvent.parse({
+    generation: previousLive?.generation ?? "file-import",
+    sequence,
+    eventId: `file-import:${input.phase}:${sequence}`,
+    phase: input.phase,
+    currentItem: input.label,
+    awaitingApproval: false,
+    detail: input.detail ?? null,
+    createdAt: now.toISOString(),
+  });
+  const nextLive: RunLiveProgressEvent = {
+    ...event,
+    work: runWorkSamples.parse(work),
+  };
+
+  await database
+    .update(runTable)
+    .set({
+      liveProgress: nextLive,
+      heartbeatAt: now,
+      ...(phaseChanged
+        ? {
+            progressHistory: sql`jsonb_path_query_array(
+              coalesce(nullif(${runTable.progressHistory}, 'null'::jsonb), '[]'::jsonb)
+                || ${JSON.stringify([event])}::jsonb,
+              '$[last - 99 to last]'
+            )`,
+          }
+        : {}),
+    })
+    .where(and(eq(runTable.id, runId), notDeleted(runTable)));
+}
+
+/**
+ * Report browser-driven cookbook extraction or photo progress onto its owned
+ * `file_import` Run.
+ */
+export async function reportCookbookExtractionProgressRecord(
+  db: Database,
+  actor: ActorContext,
+  input: {
+    runId: RunShortcode;
+    phase: string;
+    label: string;
+    unit: string;
+    processed: number;
+    total: number | null;
+    failures: number;
+    detail?: string;
+    finished?: boolean;
+  },
+): Promise<{ ok: true }> {
+  const runId = await resolveCookbookExtractionRunId(db, actor, input.runId);
+  await updateFileImportRunWorkProgress(db, runId, {
+    phase: input.phase,
+    label: input.label,
+    unit: input.unit,
+    processed: input.processed,
+    total: input.total,
+    failures: input.failures,
+    detail: input.detail,
+    finished: input.finished,
+  });
+  return { ok: true as const };
+}
+
 /**
  * Mark a cookbook extraction `file_import` Run completed or failed.
  */
@@ -372,6 +495,7 @@ export async function finishCookbookExtractionRunRecord(
         id: runTable.id,
         purpose: runTable.purpose,
         actorUserId: runTable.actorUserId,
+        liveProgress: runTable.liveProgress,
       })
       .from(runTable)
       .where(and(eq(runTable.shortcode, input.runId), notDeleted(runTable)))
@@ -385,6 +509,17 @@ export async function finishCookbookExtractionRunRecord(
         `Run ${input.runId} cannot be finished by this member`,
       );
     }
+    const existingWork = runWorkSamples.safeParse(row.liveProgress?.work).data;
+    const finalizedLive: RunLiveProgressEvent | undefined =
+      row.liveProgress && existingWork
+        ? {
+            ...row.liveProgress,
+            work: {
+              ...existingWork,
+              current: { ...existingWork.current, finished: true },
+            },
+          }
+        : undefined;
     await database
       .update(runTable)
       .set({
@@ -393,6 +528,7 @@ export async function finishCookbookExtractionRunRecord(
             ? runStatus.enum.completed
             : runStatus.enum.failed,
         endedAt: new Date(),
+        ...(finalizedLive ? { liveProgress: finalizedLive } : {}),
         ...(input.summary !== undefined ? { notes: input.summary } : {}),
       })
       .where(and(eq(runTable.id, row.id), notDeleted(runTable)));

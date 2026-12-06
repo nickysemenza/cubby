@@ -22,6 +22,7 @@ import {
   type WorkerImageData,
 } from "./cookbook-worker-protocol";
 import { extractTextLayerPdf } from "./pdf-pages";
+import { prepareImageForTriage } from "./triage-image";
 
 type CookbookWasmModule = typeof import("@cubby/recipebridge/cookbook");
 
@@ -162,7 +163,7 @@ async function handleCommand(command: CookbookWorkerCommand) {
           });
         };
 
-        const decide = (
+        const decide = async (
           request: DecisionRequest,
         ): Promise<DecisionResponse> => {
           const rpcId = ++rpcSequence;
@@ -174,9 +175,11 @@ async function handleCommand(command: CookbookWorkerCommand) {
           if (plainRequest.kind === "triage_image") {
             const raw = book.read_image(plainRequest.path);
             if (raw) {
-              imageBytes = copyToTransferableUint8Array(raw);
-              imageMime =
+              const rawMime =
                 book.image_mime(plainRequest.path) ?? plainRequest.mime;
+              const prepared = await prepareImageForTriage(raw, rawMime);
+              imageBytes = copyToTransferableUint8Array(prepared.bytes);
+              imageMime = prepared.mime;
               transfer.push(imageBytes.buffer);
             }
           }

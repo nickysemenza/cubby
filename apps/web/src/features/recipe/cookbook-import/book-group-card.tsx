@@ -12,9 +12,11 @@ import { useVirtualizer } from "@tanstack/react-virtual";
 import pluralize from "pluralize";
 import { useCallback, useId, useMemo, useRef } from "react";
 
+import { useSecondClock } from "~/features/run/run-health-model";
 import { recipe } from "~/integrations/tanstack-query/generated/domains/recipe.gen";
 import { flattenRecipes } from "~/lib/cookbook-graph";
 import { cookbookRecipeSignature } from "~/lib/recipe-signature";
+import { formatCountedProgressNote } from "~/ui/feedback/progress-eta";
 import { ProgressMeter, countedProgress } from "~/ui/feedback/progress-meter";
 import { RemoveButton } from "~/ui/forms/remove-button";
 import { Disclosure } from "~/ui/layout/disclosure";
@@ -42,6 +44,7 @@ import {
   ExtractProgressPanel,
   ExtractStageStrip,
   ExtractStatusLine,
+  ImportStageStrip,
 } from "./extract-status";
 import { normalize } from "./import-helpers";
 import { parsedLinesFor, toRecipeCardView } from "./recipe-card-view";
@@ -200,7 +203,9 @@ export function BookGroupCard({
           className="h-8 max-w-xs font-medium"
           aria-label="Book name"
         />
-        {(book.importProgress || book.photoProgress) && book.bundleManifest && (
+        {(book.importProgress ||
+          book.photoProgress ||
+          book.importStage !== undefined) && (
           <Button
             type="button"
             size="sm"
@@ -338,13 +343,15 @@ function BookDetails({
         </>
       )}
 
+      <ImportStageStrip book={book} />
+
+      <ImportProgress book={book} total={recipeCount} />
+
       <PhotoImportControls
         book={book}
         handlers={handlers}
         existingByName={existingByName}
       />
-
-      <ImportProgress book={book} total={recipeCount} />
 
       {ready && extraction && (
         <BookTree
@@ -392,22 +399,23 @@ function BookIdentity({ book }: { book: Book }) {
 }
 
 function ImportProgress({ book, total }: { book: Book; total: number }) {
+  const now = useSecondClock(Boolean(book.importProgress));
   const doneCount = [...book.results.values()].filter(
     (result) => result.status === "done",
   ).length;
   if (book.importProgress) {
+    const progress = book.importProgress;
     return (
       <ProgressMeter
         value={countedProgress({
-          done: book.importProgress?.done ?? 0,
-          total: book.importProgress?.total ?? null,
+          done: progress.done,
+          total: progress.total,
+          active: progress.active ?? 0,
+          failed: progress.failed ?? 0,
           unit: "recipes",
         })}
-        label={
-          book.importProgress
-            ? `Importing ${book.importProgress.done} of ${book.importProgress.total}`
-            : "Importing…"
-        }
+        label={`Importing ${progress.done} of ${progress.total}`}
+        note={formatCountedProgressNote(progress, now)}
       />
     );
   }
@@ -428,6 +436,7 @@ function PhotoImportControls({
   handlers: BookHandlers;
   existingByName: Map<string, ExistingRecipe>;
 }) {
+  const now = useSecondClock(Boolean(book.photoProgress));
   const originalEpubInputId = useId();
   const recipesById = useMemo(
     () =>
@@ -485,15 +494,14 @@ function PhotoImportControls({
       {book.photoProgress ? (
         <ProgressMeter
           value={countedProgress({
-            done: book.photoProgress?.done ?? 0,
-            total: book.photoProgress?.total ?? null,
+            done: book.photoProgress.done,
+            total: book.photoProgress.total,
+            active: book.photoProgress.active ?? 0,
+            failed: book.photoProgress.failed ?? 0,
             unit: "photos",
           })}
-          label={
-            book.photoProgress
-              ? `Adding photos ${book.photoProgress.done} of ${book.photoProgress.total}`
-              : "Adding photos…"
-          }
+          label={`Adding photos ${book.photoProgress.done} of ${book.photoProgress.total}`}
+          note={formatCountedProgressNote(book.photoProgress, now)}
         />
       ) : photoWarningCount > 0 ? (
         <Description size="xs" className="text-warning-ink">

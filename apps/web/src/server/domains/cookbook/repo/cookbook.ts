@@ -37,13 +37,12 @@ import {
 } from "@cubby/schemas/identifiers";
 import {
   cookbookBundleMetadataSchema,
-  cookbookBundleManifestSchema,
   upsertCookbookInput,
 } from "@cubby/schemas/import-recipe";
 import { type CookbookUpdateInput } from "@cubby/schemas/recipe";
 import { and, eq, inArray, isNull, ne, or, sql } from "drizzle-orm";
 import type { PgTable } from "drizzle-orm/pg-core";
-import type { z } from "zod";
+import { z } from "zod";
 
 import { cookbookRepositoryReadSchema } from "~/entity/generated/entity-schema-bindings.cookbook.gen";
 import type { DrizzleTransaction } from "~/server/db";
@@ -528,11 +527,34 @@ export const cookbookRecipesById = (
     flattenCookbookRecipes(extraction).map((entry) => [entry.recipe.id, entry]),
   );
 
+const COOKBOOK_RECIPE_ITEM_KIND = "recipe";
+
+const cookbookPhotoRefSchema = z.object({
+  path: z.string().min(1),
+  mime: z.string().min(1),
+});
+
+const cookbookRecipePhotoMetaSchema = z.object({
+  name: z.string().min(1),
+  photos: z.array(cookbookPhotoRefSchema).default([]),
+});
+
+const bundleImageAssetSchema = z.object({
+  source_path: z.string(),
+  mime: z.string(),
+  sha256: z.string(),
+  bytes: z.number().int().nonnegative(),
+});
+
 /**
  * Resolve a source recipe's photo only when it still belongs to the requested
  * live recipe (matched by the item's unique `name`, which the import stamps
  * as the recipe name). When `photoPath` is provided, resolves that exact photo
  * in `source.recipe.photos`; otherwise defaults to the hero photo (`photos[0]`).
+ *
+ * Extracts only the single matching recipe item and optional bundle asset
+ * inside Postgres instead of loading and Zod-parsing the entire multi-MB
+ * `Cookbook.rawJson` on every photo attachment.
  */
 export const getCookbookRecipePhotoSource = async (
   db: Database,
@@ -541,21 +563,100 @@ export const getCookbookRecipePhotoSource = async (
   sourceRecipeId: string,
   photoPath?: string,
 ) => {
-  const cb = await getCookbookById(db, cookbookId);
-  if (!cb) {
+  const rows = await getDb(db)
+    .select({
+      id: cookbook.id,
+      rawType: sql<string | null>`jsonb_typeof(${cookbook.rawJson})`,
+      sourceSha256: sql<
+        string | null
+      >`${cookbook.rawJson}->'source'->>'sha256'`,
+      hasBundleManifest: sql<boolean>`(${cookbook.rawJson} ? 'bundleManifest')`,
+      bundleSourceSha256: sql<
+        string | null
+      >`${cookbook.rawJson}->'bundleManifest'->>'source_sha256'`,
+      recipeItem: sql<unknown>`(
+        SELECT jsonb_build_object(
+          'name', item->>'name',
+          'photos', coalesce(item->'photos', '[]'::jsonb)
+        )
+        FROM jsonb_array_elements(
+          CASE WHEN jsonb_typeof(${cookbook.rawJson}->'chapters') = 'array'
+            THEN ${cookbook.rawJson}->'chapters'
+            ELSE '[]'::jsonb
+          END
+        ) AS ch(chapter),
+        LATERAL jsonb_array_elements(
+          CASE WHEN jsonb_typeof(ch.chapter->'items') = 'array'
+            THEN ch.chapter->'items'
+            ELSE '[]'::jsonb
+          END
+        ) AS it(item)
+        WHERE it.item->>'kind' = ${COOKBOOK_RECIPE_ITEM_KIND}
+          AND it.item->>'id' = ${sourceRecipeId}
+        LIMIT 1
+      )`,
+      bundleAsset: sql<unknown>`CASE WHEN ${cookbook.rawJson} ? 'bundleManifest' THEN (
+        SELECT asset
+        FROM jsonb_array_elements(
+          CASE WHEN jsonb_typeof(${cookbook.rawJson}->'bundleManifest'->'images') = 'array'
+            THEN ${cookbook.rawJson}->'bundleManifest'->'images'
+            ELSE '[]'::jsonb
+          END
+        ) AS a(asset)
+        WHERE a.asset->>'source_path' = coalesce(
+          ${photoPath ?? null}::text,
+          (
+            SELECT it.item->'photos'->0->>'path'
+            FROM jsonb_array_elements(
+              CASE WHEN jsonb_typeof(${cookbook.rawJson}->'chapters') = 'array'
+                THEN ${cookbook.rawJson}->'chapters'
+                ELSE '[]'::jsonb
+              END
+            ) AS ch(chapter),
+            LATERAL jsonb_array_elements(
+              CASE WHEN jsonb_typeof(ch.chapter->'items') = 'array'
+                THEN ch.chapter->'items'
+                ELSE '[]'::jsonb
+              END
+            ) AS it(item)
+            WHERE it.item->>'kind' = ${COOKBOOK_RECIPE_ITEM_KIND}
+              AND it.item->>'id' = ${sourceRecipeId}
+            LIMIT 1
+          )
+        )
+        LIMIT 1
+      ) ELSE NULL END`,
+    })
+    .from(cookbook)
+    .where(and(eq(cookbook.id, cookbookId), notDeleted(cookbook)))
+    .limit(1);
+
+  const row = rows[0];
+  if (!row) {
     throw createAppError("COOKBOOK_NOT_FOUND", "Cookbook not found");
   }
-  const parsed = parseStoredExtraction(cookbookId, cb.rawJson);
-  const source = cookbookRecipesById(parsed).get(sourceRecipeId);
-  if (!source) {
+  if (row.rawType === "array") {
+    throw createAppError(
+      "CONSTRAINT_VIOLATION",
+      `Cookbook ${cookbookId} was extracted with a retired format; re-extract it from the EPUB`,
+    );
+  }
+  if (!row.recipeItem) {
     throw createAppError(
       "CONSTRAINT_VIOLATION",
       `Recipe ${sourceRecipeId} is not in this cookbook's extraction`,
     );
   }
-  const heroPhoto = source.recipe.photos[0];
+  const parsedItem = cookbookRecipePhotoMetaSchema.safeParse(row.recipeItem);
+  if (!parsedItem.success) {
+    throw createAppError(
+      "CONSTRAINT_VIOLATION",
+      `Stored extraction for cookbook ${cookbookId} is malformed`,
+    );
+  }
+  const heroPhoto = parsedItem.data.photos[0];
   const photo = photoPath
-    ? source.recipe.photos.find((candidate) => candidate.path === photoPath)
+    ? parsedItem.data.photos.find((candidate) => candidate.path === photoPath)
     : heroPhoto;
   if (!photo) {
     throw createAppError(
@@ -579,7 +680,7 @@ export const getCookbookRecipePhotoSource = async (
               eq(recipe.cookbookSourceRecipeId, sourceRecipeId),
               and(
                 isNull(recipe.cookbookSourceRecipeId),
-                eq(recipe.name, source.recipe.name),
+                eq(recipe.name, parsedItem.data.name),
               ),
             ),
             notDeleted(recipe),
@@ -595,20 +696,19 @@ export const getCookbookRecipePhotoSource = async (
     );
   }
 
-  if (parsed.bundleManifest !== undefined) {
-    const manifest = cookbookBundleManifestSchema.parse(parsed.bundleManifest);
-    const asset = manifest.images.find(
-      (candidate) => candidate.source_path === photo.path,
-    );
+  if (row.hasBundleManifest) {
+    const asset = bundleImageAssetSchema.safeParse(row.bundleAsset).data;
     if (
       !asset ||
       asset.mime !== photo.mime ||
-      manifest.source_sha256 !== parsed.source.sha256
-    )
+      !row.bundleSourceSha256 ||
+      row.bundleSourceSha256 !== row.sourceSha256
+    ) {
       throw createAppError(
         "CONSTRAINT_VIOLATION",
         "Saved bundle image evidence differs from cookbook source",
       );
+    }
     return {
       path: photo.path,
       mime: photo.mime,

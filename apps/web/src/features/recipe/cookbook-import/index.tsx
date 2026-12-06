@@ -17,16 +17,21 @@ import { cookbookBundleManifestSchema } from "@cubby/schemas/import-recipe";
 import { getErrorMessage } from "@cubby/shared";
 import { encodeBase64 } from "@cubby/shared/base64";
 import { WarningIcon } from "@phosphor-icons/react/dist/csr/Warning";
-import { useMutation, useQueries } from "@tanstack/react-query";
+import { useMutation, useQueries, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import { z } from "zod";
 
 import { useBulkStream } from "~/entity/hooks/use-bulk-stream";
+import { ripple } from "~/integrations/tanstack-query/cache-tags";
 import { imageUpload } from "~/integrations/tanstack-query/generated/domains/imageUpload.gen";
 import { recipe } from "~/integrations/tanstack-query/generated/domains/recipe.gen";
 import { recipeStreams } from "~/integrations/tanstack-query/generated/domains/recipeStreams.gen";
-import { mapConcurrently } from "~/lib/concurrency-limiter";
+import { invalidateOperationTags } from "~/integrations/tanstack-query/operation-cache";
+import {
+  createConcurrencyLimiter,
+  mapConcurrently,
+} from "~/lib/concurrency-limiter";
 import {
   addWithDependencies,
   flattenRecipes,
@@ -38,6 +43,10 @@ import {
 } from "~/lib/presigned-upload";
 import { wasm } from "~/lib/wasm";
 import { showErrorToast } from "~/ui/feedback/error-details";
+import {
+  advanceCountedProgress,
+  startCountedProgress,
+} from "~/ui/feedback/progress-eta";
 import { useNavigationGuard } from "~/ui/hooks/use-navigation-guard";
 import { Row } from "~/ui/layout/row";
 import { Stack } from "~/ui/layout/stack";
@@ -71,6 +80,7 @@ import {
   shouldPreparePhoto,
 } from "./photo-lifecycle";
 import { heroPhoto, recipePhotos, selectedPhotoItemIds } from "./photos";
+import { prepareImageForTriage } from "./triage-image";
 import type {
   Book,
   ExtractLiveState,
@@ -129,12 +139,16 @@ export function CookbookImport({
   /** Factory for the Dedicated Web Worker that parses and extracts `.epub`/`.pdf` files. */
   createExtractionWorker?: CreateExtractionWorker;
 }) {
+  const queryClient = useQueryClient();
   const upsertCookbook = useMutation(recipe.upsertCookbook.mutationOptions());
   const startCookbookExtractionRun = useMutation(
     recipe.startCookbookExtractionRun.mutationOptions(),
   );
   const finishCookbookExtractionRun = useMutation(
     recipe.finishCookbookExtractionRun.mutationOptions(),
+  );
+  const reportCookbookRunProgress = useMutation(
+    recipe.reportCookbookRunProgress.mutationOptions(),
   );
   const cookbookDecide = useMutation(recipe.cookbookDecide.mutationOptions());
   const cookbookExtractStructured = useMutation(
@@ -196,6 +210,7 @@ export function CookbookImport({
   const busy = books.some(
     (b) =>
       b.extract.status === "extracting" ||
+      b.importStage !== undefined ||
       b.importProgress !== undefined ||
       b.photoProgress !== undefined,
   );
@@ -601,12 +616,69 @@ export function CookbookImport({
         return;
       }
 
+      let lastReportedPhase: string | null = null;
+      let lastReportedAt = 0;
+      const reportExtractRunProgress = (
+        payload: {
+          phase: string;
+          label: string;
+          unit: string;
+          processed: number;
+          total: number | null;
+          failures?: number;
+          detail?: string;
+          finished?: boolean;
+        },
+        force = false,
+      ) => {
+        const now = Date.now();
+        const phaseChanged = payload.phase !== lastReportedPhase;
+        if (
+          !force &&
+          !phaseChanged &&
+          !payload.finished &&
+          now - lastReportedAt < 4_000
+        ) {
+          return;
+        }
+        lastReportedPhase = payload.phase;
+        lastReportedAt = now;
+        void reportCookbookRunProgress
+          .mutateAsync({
+            runId,
+            phase: payload.phase,
+            label: payload.label,
+            unit: payload.unit,
+            processed: payload.processed,
+            total: payload.total,
+            failures: payload.failures ?? 0,
+            ...(payload.detail ? { detail: payload.detail } : {}),
+            finished: payload.finished ?? false,
+          })
+          .catch(() => {
+            // SILENT: Run progress reporting must never interrupt extraction.
+          });
+      };
+
       const callbacks: CookbookExtractCallbacks = {
         callStructured: async (req) => {
           if (liveState.activeStage === "triage") {
             liveState.startingRun = false;
             liveState.activeStage = "extract";
             syncLive();
+            reportExtractRunProgress(
+              {
+                phase: "extract",
+                label: "Extracting recipes",
+                unit: "chunks",
+                processed: liveState.extractProgress?.done ?? 0,
+                total:
+                  liveState.extractProgress?.total ??
+                  currentBook?.estimate?.chunks ??
+                  null,
+              },
+              true,
+            );
           }
           const response = await cookbookExtractStructured.mutateAsync({
             runId,
@@ -643,9 +715,11 @@ export function CookbookImport({
         },
         decide: async (req, image) => {
           if (req.kind === "triage_section") {
+            const now = Date.now();
             liveState.startingRun = false;
             liveState.activeStage = "triage";
             liveState.triage.started = true;
+            liveState.triage.startedAtMs ??= now;
             liveState.triage.inFlight += 1;
             liveState.triage.total = Math.max(
               liveState.triage.total,
@@ -653,6 +727,13 @@ export function CookbookImport({
               req.doc_index + 1,
             );
             syncLive();
+            reportExtractRunProgress({
+              phase: "triage",
+              label: "Triaging sections",
+              unit: "sections",
+              processed: liveState.triage.done,
+              total: liveState.triage.total || null,
+            });
             try {
               return await cookbookDecide.mutateAsync({
                 kind: "triage_section",
@@ -673,24 +754,45 @@ export function CookbookImport({
                 liveState.triage.inFlight - 1,
               );
               liveState.triage.done += 1;
+              liveState.triage.updatedAtMs = Date.now();
               liveState.triage.total = Math.max(
                 liveState.triage.total,
                 liveState.triage.done,
               );
               syncLive();
+              reportExtractRunProgress({
+                phase: "triage",
+                label: "Triaging sections",
+                unit: "sections",
+                processed: liveState.triage.done,
+                total: liveState.triage.total || null,
+              });
             }
           }
           if (req.kind === "triage_image") {
+            const now = Date.now();
             liveState.startingRun = false;
             liveState.activeStage = "images";
             liveState.images.started = true;
+            liveState.images.startedAtMs ??= now;
             liveState.images.inFlight += 1;
             liveState.images.total = Math.max(
               liveState.images.total,
               liveState.images.done + liveState.images.inFlight,
             );
             syncLive();
+            reportExtractRunProgress({
+              phase: "triage_images",
+              label: "Triaging images",
+              unit: "images",
+              processed: liveState.images.done,
+              total: liveState.images.total || null,
+            });
             try {
+              const preparedImage =
+                image && image.bytes.byteLength > 350 * 1024
+                  ? await prepareImageForTriage(image.bytes, image.mime)
+                  : image;
               return await cookbookDecide.mutateAsync({
                 kind: "triage_image",
                 runId,
@@ -699,10 +801,10 @@ export function CookbookImport({
                 alt: req.alt,
                 caption: req.caption,
                 item_title: req.item_title,
-                ...(image && image.bytes.byteLength > 0
+                ...(preparedImage && preparedImage.bytes.byteLength > 0
                   ? {
-                      imageBase64: encodeBase64(image.bytes),
-                      imageMime: image.mime,
+                      imageBase64: encodeBase64(preparedImage.bytes),
+                      imageMime: preparedImage.mime,
                     }
                   : {}),
               });
@@ -712,11 +814,19 @@ export function CookbookImport({
                 liveState.images.inFlight - 1,
               );
               liveState.images.done += 1;
+              liveState.images.updatedAtMs = Date.now();
               liveState.images.total = Math.max(
                 liveState.images.total,
                 liveState.images.done,
               );
               syncLive();
+              reportExtractRunProgress({
+                phase: "triage_images",
+                label: "Triaging images",
+                unit: "images",
+                processed: liveState.images.done,
+                total: liveState.images.total || null,
+              });
             }
           }
           return cookbookDecide.mutateAsync({
@@ -743,6 +853,7 @@ export function CookbookImport({
           if (phase === "triage") {
             liveState.activeStage = "triage";
             liveState.triage.started = true;
+            liveState.triage.startedAtMs ??= Date.now();
             liveState.triage.done = Math.max(
               liveState.triage.done,
               cloned.done,
@@ -759,6 +870,15 @@ export function CookbookImport({
           ) {
             liveState.activeStage = "extract";
             liveState.extractProgress = cloned;
+            reportExtractRunProgress({
+              phase: "extract",
+              label: "Extracting recipes",
+              unit: "chunks",
+              processed: cloned.done,
+              total: cloned.total > 0 ? cloned.total : null,
+              failures: cloned.failed,
+              detail: `${cloned.recipes_so_far} recipes so far`,
+            });
           } else if (
             phase === "assemble" ||
             phase === "images" ||
@@ -773,6 +893,7 @@ export function CookbookImport({
               cloned.total > 0
             ) {
               liveState.images.started = true;
+              liveState.images.startedAtMs ??= Date.now();
               liveState.images.done = Math.max(
                 liveState.images.done,
                 cloned.done,
@@ -869,6 +990,7 @@ export function CookbookImport({
       cookbookExtractStructured,
       finishCookbookExtractionRun,
       openBook,
+      reportCookbookRunProgress,
       setExtract,
       startCookbookExtractionRun,
       updateBook,
@@ -1160,7 +1282,14 @@ export function CookbookImport({
 
   useEffect(() => {
     for (const book of books) {
-      if (!book.hasArchiveBytes || book.bundleManifest) continue;
+      if (
+        !book.hasArchiveBytes ||
+        book.bundleManifest ||
+        book.importStage !== undefined ||
+        book.importProgress !== undefined ||
+        book.photoProgress !== undefined
+      )
+        continue;
       const unprepared = selectedPhotoItemIds(recipesOf(book), [
         ...book.selected,
       ]).filter((id) => shouldPreparePhoto(book.photos.get(id)));
@@ -1258,9 +1387,14 @@ export function CookbookImport({
   );
 
   const attachPhoto = useCallback(
-    async (book: Book, cookbookId: string, id: string, recipeId: string) => {
+    async (
+      book: Book,
+      cookbookId: string,
+      id: string,
+      recipeId: string,
+    ): Promise<boolean> => {
       const photos = recipePhotos(recipesOf(book).get(id));
-      if (photos.length === 0) return;
+      if (photos.length === 0) return true;
 
       const bundleWorker = book.bundleManifest
         ? bundleWorkersRef.current.get(book.source)
@@ -1274,23 +1408,20 @@ export function CookbookImport({
           status: "missing-bytes",
           message: "Choose the original .cookbook file to add this photo.",
         });
-        return;
+        return false;
       }
       if (!book.bundleManifest && !extractionWorker) {
         setPhotoResult(book.source, id, {
           status: "missing-bytes",
           message: "Choose the original EPUB or PDF to add this photo.",
         });
-        return;
+        return false;
       }
 
       setPhotoResult(book.source, id, { status: "pending" });
       const signal = bundleUploadsRef.current.get(book.source)?.signal;
 
-      const uploadAndAttachOne = async (
-        photo: ArchiveImageRef,
-        isHero: boolean,
-      ) => {
+      const stageOne = async (photo: ArchiveImageRef, isHero: boolean) => {
         signal?.throwIfAborted();
         let bytes: Uint8Array;
         let mime: AllowedImageType;
@@ -1328,6 +1459,17 @@ export function CookbookImport({
 
         const uploadId = await uploadImageBytes(bytes, mime, filename, signal);
         signal?.throwIfAborted();
+        return { photo, uploadId };
+      };
+
+      const attachStaged = ({
+        photo,
+        uploadId,
+      }: {
+        photo: ArchiveImageRef;
+        uploadId: ImageShortcode;
+      }) => {
+        signal?.throwIfAborted();
         return attachCookbookRecipePhoto.mutateAsync({
           cookbookId,
           recipeId,
@@ -1338,11 +1480,15 @@ export function CookbookImport({
       };
 
       try {
-        const [hero, ...rest] = photos;
-        if (!hero) return;
-        // Attach the hero dish photo first so it becomes the primary display
-        // image, then upload and attach any additional dish/step photos in parallel.
-        const heroResult = await uploadAndAttachOne(hero, true);
+        // Upload all of this recipe's photos to R2 in parallel first (pure
+        // presigned object-storage PUTs), then attach the hero first so it
+        // becomes the primary display image, followed by extras in parallel.
+        const staged = await mapConcurrently(photos, 3, (photo, index) =>
+          stageOne(photo, index === 0),
+        );
+        const [stagedHero, ...stagedRest] = staged;
+        if (!stagedHero) return true;
+        const heroResult = await attachStaged(stagedHero);
         if (heroResult.photoUrl) {
           const heroUrl = heroResult.photoUrl;
           updateBook(book.source, (current) => ({
@@ -1354,9 +1500,11 @@ export function CookbookImport({
           }));
         }
         let cleanupWarning = heroResult.cleanupWarning;
-        if (rest.length > 0) {
-          const extraResults = await mapConcurrently(rest, 3, (photo) =>
-            uploadAndAttachOne(photo, false),
+        if (stagedRest.length > 0) {
+          const extraResults = await mapConcurrently(
+            stagedRest,
+            3,
+            attachStaged,
           );
           for (const extra of extraResults) {
             if (!cleanupWarning && extra.cleanupWarning) {
@@ -1368,6 +1516,7 @@ export function CookbookImport({
           status: heroResult.status,
           ...(cleanupWarning ? { cleanupWarning } : {}),
         });
+        return true;
       } catch (error) {
         setPhotoResult(book.source, id, {
           status: "error",
@@ -1375,6 +1524,7 @@ export function CookbookImport({
             ? "Photo upload cancelled"
             : getErrorMessage(error),
         });
+        return false;
       }
     },
     [
@@ -1388,41 +1538,6 @@ export function CookbookImport({
     ],
   );
 
-  const attachImportedPhotos = useCallback(
-    async (
-      book: Book,
-      cookbookId: string,
-      recipeIds: ReadonlyMap<string, { id: string; hasImage: boolean }>,
-    ) => {
-      const ids = selectedPhotoItemIds(recipesOf(book), [
-        ...recipeIds.keys(),
-      ]).filter((id) => !recipeIds.get(id)?.hasImage);
-      if (ids.length === 0) return;
-      updateBook(book.source, (current) => ({
-        ...current,
-        importProgress: undefined,
-        photoProgress: { done: 0, total: ids.length },
-      }));
-      let done = 0;
-      const process = async (id: string) => {
-        const imported = recipeIds.get(id);
-        if (imported) await attachPhoto(book, cookbookId, id, imported.id);
-        done++;
-        updateBook(book.source, (current) => ({
-          ...current,
-          photoProgress: { done, total: ids.length },
-        }));
-      };
-      // Bound worker reads, presigned R2 PUTs, and attach mutations together.
-      await mapConcurrently(ids, 4, process);
-      updateBook(book.source, (current) => ({
-        ...current,
-        photoProgress: undefined,
-      }));
-    },
-    [attachPhoto, recipesOf, updateBook],
-  );
-
   const retryPhoto = useCallback(
     async (source: string, id: string) => {
       const book = books.find((candidate) => candidate.source === source);
@@ -1432,7 +1547,11 @@ export function CookbookImport({
       bundleUploadsRef.current.set(source, new AbortController());
       updateBook(source, (current) => ({
         ...current,
-        photoProgress: { done: 0, total: 1 },
+        photoProgress: advanceCountedProgress(startCountedProgress(1), {
+          done: 0,
+          total: 1,
+          active: 1,
+        }),
       }));
       try {
         await attachPhoto(book, book.cookbookId, id, recipeResult.id);
@@ -1442,9 +1561,10 @@ export function CookbookImport({
           ...current,
           photoProgress: undefined,
         }));
+        void invalidateOperationTags(queryClient, ripple.recipe);
       }
     },
-    [attachPhoto, books, updateBook],
+    [attachPhoto, books, queryClient, updateBook],
   );
 
   const stageCover = useCallback(
@@ -1527,7 +1647,8 @@ export function CookbookImport({
       bundleUploadsRef.current.set(source, controller);
       updateBook(source, (current) => ({
         ...current,
-        importProgress: { done: 0, total: orderedIds.length },
+        importStage: "saving",
+        importProgress: startCountedProgress(orderedIds.length),
       }));
       try {
         // Resolve the cookbook id. When re-opened from stored source the cookbook
@@ -1581,29 +1702,94 @@ export function CookbookImport({
           }
         }
 
-        // Read selected archive images only after the cookbook identity is known,
-        // but before recipe persistence so the review shows the exact photo queued
-        // for each selected recipe. This is off-thread extraction, never an upload.
-        void prepareSelectedPhotos(book, orderedIds);
-
-        const setResult = (id: string, result: ImportResult) =>
-          updateBook(source, (b) => ({
+        const photoCandidateIds = new Set(
+          book.hasArchiveBytes
+            ? selectedPhotoItemIds(recipesOf(book), orderedIds)
+            : [],
+        );
+        // Optimistically mark every selected recipe importing in ONE state
+        // update instead of one per recipe, and seed the import progress meter.
+        updateBook(source, (b) => {
+          const results = new Map(b.results);
+          for (const id of orderedIds) results.set(id, { status: "importing" });
+          return {
             ...b,
-            results: new Map(b.results).set(id, result),
+            importStage: "importing",
+            importProgress: advanceCountedProgress(
+              startCountedProgress(orderedIds.length),
+              {
+                done: 0,
+                total: orderedIds.length,
+                active: Math.min(4, orderedIds.length),
+              },
+            ),
+            results,
+          };
+        });
+
+        // Pipeline photo uploads WITH recipe persistence: as soon as a recipe
+        // commits over the stream, immediately enqueue its R2 PUTs + attach
+        // calls into a bounded pool so network/storage upload latency overlaps
+        // with recipe DB writes without overloading Postgres.
+        const photoLimiter = createConcurrencyLimiter(5);
+        const photoTasks: Promise<void>[] = [];
+        let photoExpectedTotal = photoCandidateIds.size;
+        let photoDone = 0;
+        let photoFailed = 0;
+        let photoActive = 0;
+        let importFailed = 0;
+
+        const syncPhotoProgress = () => {
+          if (photoExpectedTotal <= 0 && photoActive === 0 && photoDone === 0) {
+            return;
+          }
+          const total = Math.max(photoExpectedTotal, photoDone + photoActive);
+          updateBook(source, (current) => ({
+            ...current,
+            photoProgress: advanceCountedProgress(current.photoProgress, {
+              done: photoDone,
+              total,
+              active: photoActive,
+              failed: photoFailed,
+            }),
           }));
+        };
 
-        // Optimistically mark every selected recipe importing + seed the bar, so the
-        // button disables and a card spinner shows the instant the request fires.
-        for (const id of orderedIds) setResult(id, { status: "importing" });
-        updateBook(source, (b) => ({
-          ...b,
-          importProgress: { done: 0, total: orderedIds.length },
-        }));
+        const enqueueRecipePhoto = (
+          sourceRecipeId: string,
+          recipeId: string,
+        ) => {
+          if (
+            controller.signal.aborted ||
+            !photoCandidateIds.has(sourceRecipeId)
+          ) {
+            return;
+          }
+          syncPhotoProgress();
+          const task = photoLimiter
+            .run(async () => {
+              photoActive += 1;
+              syncPhotoProgress();
+              try {
+                const ok = await attachPhoto(
+                  book,
+                  cookbookId,
+                  sourceRecipeId,
+                  recipeId,
+                );
+                if (!ok) photoFailed += 1;
+              } finally {
+                photoActive = Math.max(0, photoActive - 1);
+                photoDone += 1;
+                syncPhotoProgress();
+              }
+            }, controller.signal)
+            .catch(() => {
+              // SILENT: abort rejections are expected on cancellation.
+            });
+          photoTasks.push(task);
+        };
 
-        const persistedRecipeIds = new Map<
-          string,
-          { id: string; hasImage: boolean }
-        >();
         await startCookbookImport(
           (signal) =>
             recipeStreams.importCookbookStream.open(
@@ -1613,34 +1799,54 @@ export function CookbookImport({
           {
             signal: controller.signal,
             onItem: (item) => {
-              if (item.ok) {
-                persistedRecipeIds.set(item.sourceRecipeId, {
-                  id: item.id,
-                  hasImage: item.hasImage,
-                });
-                if (item.hasImage) {
-                  setPhotoResult(source, item.sourceRecipeId, {
-                    status: "skipped-existing",
-                  });
+              if (!item.ok) {
+                importFailed += 1;
+                if (photoCandidateIds.has(item.sourceRecipeId)) {
+                  photoExpectedTotal = Math.max(0, photoExpectedTotal - 1);
+                  syncPhotoProgress();
                 }
+              } else if (item.hasImage) {
+                if (photoCandidateIds.has(item.sourceRecipeId)) {
+                  photoExpectedTotal = Math.max(0, photoExpectedTotal - 1);
+                  syncPhotoProgress();
+                }
+                setPhotoResult(source, item.sourceRecipeId, {
+                  status: "skipped-existing",
+                });
+              } else {
+                enqueueRecipePhoto(item.sourceRecipeId, item.id);
               }
-              setResult(
-                item.sourceRecipeId,
-                item.ok
-                  ? { status: "done", id: item.id, hasImage: item.hasImage }
-                  : { status: "error", message: item.error },
-              );
+              updateBook(source, (b) => ({
+                ...b,
+                results: new Map(b.results).set(
+                  item.sourceRecipeId,
+                  item.ok
+                    ? { status: "done", id: item.id, hasImage: item.hasImage }
+                    : { status: "error", message: item.error },
+                ),
+              }));
             },
             onProgress: (done, total) =>
               updateBook(source, (b) => ({
                 ...b,
-                importProgress: { done, total },
+                importProgress: advanceCountedProgress(b.importProgress, {
+                  done,
+                  total,
+                  active: Math.min(4, Math.max(0, total - done)),
+                  failed: importFailed,
+                }),
               })),
             successToast: (r) => `Imported ${r.succeeded} from ${bookName}`,
           },
         );
-        if (!controller.signal.aborted)
-          await attachImportedPhotos(book, cookbookId, persistedRecipeIds);
+        if (!controller.signal.aborted && photoTasks.length > 0) {
+          updateBook(source, (current) => ({
+            ...current,
+            importStage: "photos",
+            importProgress: undefined,
+          }));
+          await Promise.allSettled(photoTasks);
+        }
       } finally {
         bundleUploadsRef.current.delete(source);
         updateBook(source, (current) => {
@@ -1655,17 +1861,20 @@ export function CookbookImport({
               });
           return {
             ...current,
+            importStage: undefined,
             importProgress: undefined,
             photoProgress: undefined,
             results,
           };
         });
+        void invalidateOperationTags(queryClient, ripple.recipe);
       }
     },
     [
-      attachImportedPhotos,
+      attachPhoto,
       books,
-      prepareSelectedPhotos,
+      queryClient,
+      recipesOf,
       setPhotoResult,
       startCookbookImport,
       updateBook,

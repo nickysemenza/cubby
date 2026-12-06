@@ -345,6 +345,35 @@ describe("cookbook-ai-transport.service", () => {
       expect(calls[0]?.decisionModel).toBe(COOKBOOK_IMAGE_PRIMARY_MODEL);
       expect(calls[0]?.images).toBeUndefined();
     });
+
+    it("drops oversized (> 4 MiB) triage images and falls back to metadata-only classification", async () => {
+      const calls: DecisionChoiceArgs[] = [];
+      const ports = createPorts({
+        runDecisionChoice: vi.fn(async (args) => {
+          calls.push(args);
+          return makeChoiceResult(0, 0.91);
+        }),
+      });
+      const oversizedBase64 = Buffer.alloc(
+        4 * 1024 * 1024 + 4096,
+        0xaa,
+      ).toString("base64");
+
+      const out = await runCookbookDecision(
+        { db: SYNTHETIC_DB, actorContext: SYNTHETIC_ACTOR },
+        {
+          ...baseImage,
+          imageBase64: oversizedBase64,
+          imageMime: "image/jpeg",
+        },
+        ports,
+      );
+
+      expect(out).toEqual({ kind: "image", class: "finished_dish" });
+      expect(calls).toHaveLength(1);
+      expect(calls[0]?.decisionModel).toBe(COOKBOOK_IMAGE_PRIMARY_MODEL);
+      expect(calls[0]?.images).toBeUndefined();
+    });
   });
 
   describe("qa_chunk", () => {

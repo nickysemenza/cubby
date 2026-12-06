@@ -447,6 +447,19 @@ export async function getRunWorkProgress(
       total: photos.total,
       processed: photos.preparing ? photos.processed : photos.settled,
     };
+  if (
+    source === "records" &&
+    previous &&
+    owner.ordersSeen === 0 &&
+    owner.imported + owner.updated + owner.skipped === 0
+  ) {
+    return {
+      current: readRunWorkPhase(previous.current, status, now, hold),
+      completed: previous.completed.map((sample) =>
+        readRunWorkPhase(sample, "completed", now),
+      ),
+    };
+  }
   if (source === "records")
     items = {
       ...items,
