@@ -284,8 +284,8 @@ describe("SourcesObservability", () => {
     const attachmentSearch = screen
       .getByRole("heading", { name: "Attachment search" })
       .closest("section");
-    expect(attachmentSearch).toHaveTextContent(/40 of 50 photos embedded/);
-    expect(attachmentSearch).not.toHaveTextContent(/of 60 photos embedded/);
+    expect(attachmentSearch).toHaveTextContent("40 of 50 photos embedded");
+    expect(attachmentSearch).not.toHaveTextContent("of 60 photos embedded");
   });
 
   it("keeps Mail coverage and explains the cold night when no snapshot exists", async () => {
