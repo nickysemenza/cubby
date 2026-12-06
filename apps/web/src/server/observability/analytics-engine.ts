@@ -183,7 +183,7 @@ export function recordWakeMetric(
   );
 }
 export function recordGateContentionMetric(
-  lane: "money" | "mail" | "catalog",
+  lane: "money" | "mail" | "catalog" | "media",
   dataset: AnalyticsEngineWriter | undefined = getTelemetryDataset(),
 ) {
   writeExecutionMetric("gateContention", [lane], [], dataset);

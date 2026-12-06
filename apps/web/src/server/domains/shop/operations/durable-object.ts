@@ -6,6 +6,7 @@ import { admissionClockOffset, quietHoursEnd } from "~/lib/household-date";
 import { SqlDurableObject } from "~/server/durable-sql-object";
 
 import type {
+  ShopOrders,
   ShopOrderSearch,
   ShopPendingFetchInput,
   ShopRead,
@@ -185,7 +186,29 @@ export class ShopAccountDurableObject
     await this.ctx.storage.deleteAlarm();
     return this.oauth.disconnect();
   }
-  searchOrders(input: ShopOrderSearch) {
+  async searchOrders(
+    input: ShopOrderSearch,
+    options?: { paced?: boolean },
+  ): Promise<ShopRead<ShopOrders>> {
+    if (options?.paced) {
+      const now = Date.now();
+      const paceWait = await this.store.paceDelayMs(now);
+      if (paceWait > 0) {
+        await this.store.recordDeferral();
+        return {
+          ok: false as const,
+          code: "shop_rate_limited",
+          source: "local_gate",
+          retryAfterMs: paceWait,
+          detail: "Shop admission pacing",
+        };
+      }
+      const result = await this.shopRead((shop) => shop.searchOrders(input));
+      if (result.ok) {
+        await this.store.recordPacedFetch(Date.now());
+      }
+      return result;
+    }
     return this.shopRead((shop) => shop.searchOrders(input));
   }
   async schedulePendingFetch(input: ShopPendingFetchInput) {
@@ -196,13 +219,21 @@ export class ShopAccountDurableObject
     await this.store.schedulePendingFetch({ ...input, readyAt });
     await this.rearmAlarm(now);
   }
-  async consumePrefetchedOrders(runId: string, request: ShopOrderSearch) {
-    const result = await this.store.consumePrefetched(runId, request);
+  async consumePrefetchedOrders(
+    runId: string,
+    request: ShopOrderSearch,
+    generation?: number,
+  ) {
+    const result = await this.store.consumePrefetched(
+      runId,
+      request,
+      generation,
+    );
     await this.rearmAlarm();
     return result;
   }
-  async cancelPendingFetch(runId: string) {
-    await this.store.cancelFetch(runId);
+  async cancelPendingFetch(runId: string, generation?: number) {
+    await this.store.cancelFetch(runId, generation);
     await this.rearmAlarm();
   }
   async alarm(): Promise<void> {
@@ -215,6 +246,11 @@ export class ShopAccountDurableObject
     await this.deliverStalePrefetched(now);
     const gateWait = await this.store.retryAfterMs();
     if (gateWait > 0) {
+      await this.rearmAlarm(now);
+      return;
+    }
+    const paceWait = await this.store.paceDelayMs(now);
+    if (paceWait > 0) {
       await this.rearmAlarm(now);
       return;
     }
@@ -238,6 +274,7 @@ export class ShopAccountDurableObject
         return;
       }
       const fetchedAt = Date.now();
+      await this.store.recordPacedFetch(fetchedAt, ALARM_FETCH_PACE_MS);
       const cached: PrefetchedShopFetch = {
         runId: due.runId,
         generation: due.generation,
@@ -245,20 +282,21 @@ export class ShopAccountDurableObject
         fetchedAt,
         lastWakeAt: fetchedAt,
         response,
-        ...(due.host ? { host: due.host } : {}),
       };
-      await this.store.savePrefetched(cached);
-      await this.store.pacePendingFetches(fetchedAt + ALARM_FETCH_PACE_MS);
-      const woke = await this.enqueueRunWake(due.runId);
-      if (!woke)
-        await this.store.updatePrefetched({ ...cached, lastWakeAt: 0 });
+      const saved = await this.store.savePrefetched(cached);
+      if (saved) {
+        const woke = await this.enqueueRunWake(due.runId, due.generation);
+        if (!woke)
+          await this.store.updatePrefetched({ ...cached, lastWakeAt: 0 });
+      }
     } catch (error) {
       log.warn("shop_pending_fetch_failed", {
         runId: due.runId,
+        generation: due.generation,
         error: error instanceof Error ? error.message : String(error),
       });
-      await this.store.deletePendingFetch(due.runId);
-      await this.enqueueRunWake(due.runId);
+      await this.store.deletePendingFetch(due.runId, due.generation);
+      await this.enqueueRunWake(due.runId, due.generation);
     }
     await this.rearmAlarm();
   }
@@ -278,43 +316,49 @@ export class ShopAccountDurableObject
     const prefetched = await this.store.listPrefetched();
     for (const entry of prefetched) {
       if (now - entry.fetchedAt > PREFETCH_TTL_MS) {
-        await this.store.deletePrefetched(entry.runId);
+        await this.store.deletePrefetched(entry.runId, entry.generation);
         continue;
       }
       if (now - entry.lastWakeAt >= PREFETCH_WAKE_RETRY_MS) {
-        const woke = await this.enqueueRunWake(entry.runId);
+        const woke = await this.enqueueRunWake(entry.runId, entry.generation);
         if (woke)
           await this.store.updatePrefetched({ ...entry, lastWakeAt: now });
       }
     }
   }
-  private async enqueueRunWake(runId: string): Promise<boolean> {
+  private async enqueueRunWake(
+    runId: string,
+    generation: number,
+  ): Promise<boolean> {
     const runNamespace = this.env.RUN;
     if (!runNamespace) return false;
     try {
       const stub = runNamespace.get(runNamespace.idFromName(runId), {
         locationHint: "wnam",
       });
-      await stub.wake("shop_prefetch");
+      await stub.wake("shop_prefetch", undefined, { generation });
       return true;
     } catch (error) {
       log.error("shop_run_wake_failed", {
         runId,
+        generation,
         error: error instanceof Error ? error.message : String(error),
       });
       return false;
     }
   }
   private async rearmAlarm(now = Date.now()) {
-    const [pending, prefetched, gateWait] = await Promise.all([
+    const [pending, prefetched, gateWait, nextAllowedAt] = await Promise.all([
       this.store.listPendingFetches(),
       this.store.listPrefetched(),
       this.store.retryAfterMs(),
+      this.store.nextAllowedAtMs(),
     ]);
     const candidates: number[] = [];
     const gateUntil = gateWait > 0 ? now + gateWait : 0;
+    const minFetchAt = Math.max(gateUntil, nextAllowedAt);
     for (const entry of pending) {
-      candidates.push(Math.max(entry.readyAt, gateUntil));
+      candidates.push(Math.max(entry.readyAt, minFetchAt));
     }
     for (const entry of prefetched) {
       if (now - entry.fetchedAt > PREFETCH_TTL_MS) continue;
@@ -335,14 +379,5 @@ export class ShopAccountDurableObject
   }
   getOrder(id: string) {
     return this.shopRead((shop) => shop.getOrder(id));
-  }
-  getAccount() {
-    return this.shopRead((shop) => shop.getAccount());
-  }
-  lookupCatalog(ids: string[]) {
-    return this.shopRead((shop) => shop.lookupCatalog(ids));
-  }
-  getProduct(id: string) {
-    return this.shopRead((shop) => shop.getProduct(id));
   }
 }

@@ -148,7 +148,6 @@ async function parkOnProviderGate(
           priority: options.priority,
           respectQuietHours: !host.meta.memberRequested,
           readyAtMs: options.readyAtMs,
-          host: "run",
         }),
       { maxAttempts: 2 },
     ).catch(() => null);
@@ -198,7 +197,6 @@ async function checkGmailGateBeforeNeon(
         runId: host.meta.runId,
         priority,
         respectQuietHours: !host.meta.memberRequested,
-        host: "run",
       }),
     { maxAttempts: 2 },
   ).catch(() => null);

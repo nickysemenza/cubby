@@ -288,7 +288,6 @@ export class ProviderGateDurableObject
         quietEnd ?? 0,
       );
       const respectQuiet = input.respectQuietHours !== false ? 1 : 0;
-      const host = input.host ?? "run";
       await this.db
         .insert(gateWaiters)
         .values({
@@ -296,7 +295,6 @@ export class ProviderGateDurableObject
           priority: input.priority,
           readyAtMs: targetMs,
           respectQuietHours: respectQuiet,
-          host,
           registeredAtMs: now,
         })
         .onConflictDoUpdate({
@@ -305,7 +303,6 @@ export class ProviderGateDurableObject
             priority: input.priority,
             readyAtMs: targetMs,
             respectQuietHours: respectQuiet,
-            host,
           },
         });
       if (activeBlock !== null) {
@@ -413,6 +410,11 @@ export class ProviderGateDurableObject
         updatedAtMs: now,
       })
       .where(eq(gateState.id, SINGLETON_ROW_ID));
+    // Release waiters whose readyAtMs absorbed the cleared block.
+    await this.db
+      .update(gateWaiters)
+      .set({ readyAtMs: now })
+      .where(lte(gateWaiters.registeredAtMs, now));
     await this.rearmAlarm(now);
     await this.publishGateChange();
     return this.toPublicState(now);

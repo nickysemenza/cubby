@@ -100,6 +100,32 @@ describe("fair-share WDRR scheduler", () => {
       expect(byId.get("shop.discovery")).toBe(1);
       expect(byId.get("bulk.sync")).toBe(5);
     });
+
+    it.each([
+      { capacity: 1, expectedHigh: 80, expectedLow: 20 },
+      { capacity: 2, expectedHigh: 160, expectedLow: 40 },
+      { capacity: 4, expectedHigh: 320, expectedLow: 80 },
+      { capacity: 8, expectedHigh: 640, expectedLow: 160 },
+    ])(
+      "never starves low-weight buckets across 100 ticks at capacity $capacity",
+      ({ capacity, expectedHigh, expectedLow }) => {
+        const state = createFairShareState(0);
+        const buckets: FairShareBucket[] = [
+          { id: "high", item: "high", weight: 4, maxSlots: 100 },
+          { id: "low", item: "low", weight: 1, maxSlots: 100 },
+        ];
+
+        const totals = new Map<string, number>();
+        for (let tick = 0; tick < 100; tick++) {
+          for (const entry of allocateFairSlots(buckets, capacity, state)) {
+            totals.set(entry.id, (totals.get(entry.id) ?? 0) + entry.slots);
+          }
+        }
+
+        expect(totals.get("high")).toBe(expectedHigh);
+        expect(totals.get("low")).toBe(expectedLow);
+      },
+    );
   });
 
   describe("orderFairTurn and recordFairTurn", () => {

@@ -163,28 +163,66 @@ function explainWaitCause(waitCause: string): string {
   }
 }
 
-async function readMachineryLiveState(): Promise<{
+const BACKGROUND_WORK_ACTIVE_RUN_LIMIT = 200;
+
+export interface MachineryLiveState {
   passes: ScheduledPassEntry[];
   runs: ActiveRunSummary[];
-}> {
-  const stub = getHouseholdMachineryStub();
-  if (!stub) return { passes: [], runs: [] };
-  try {
-    const [passes, runs] = await Promise.all([
-      retryDoCall<ScheduledPassEntry[]>(() => stub.listScheduledPasses(), {
-        maxAttempts: 2,
-      }),
-      retryDoCall<ActiveRunSummary[]>(
-        () => stub.listRuns({ includeFinished: false, limit: 200 }),
-        {
-          maxAttempts: 2,
-        },
-      ),
-    ]);
-    return { passes, runs };
-  } catch {
-    return { passes: [], runs: [] };
+  passesAvailable: boolean;
+  runsAvailable: boolean;
+  runsTruncated: boolean;
+}
+
+export async function readMachineryLiveStateFromStub(
+  stub: {
+    listScheduledPasses(): Promise<ScheduledPassEntry[]>;
+    listRuns(options?: {
+      includeFinished?: boolean;
+      limit?: number;
+    }): Promise<ActiveRunSummary[]>;
+  } | null,
+): Promise<MachineryLiveState> {
+  if (!stub) {
+    return {
+      passes: [],
+      runs: [],
+      passesAvailable: false,
+      runsAvailable: false,
+      runsTruncated: false,
+    };
   }
+  const [passesResult, runsResult] = await Promise.allSettled([
+    retryDoCall<ScheduledPassEntry[]>(() => stub.listScheduledPasses(), {
+      maxAttempts: 2,
+    }),
+    retryDoCall<ActiveRunSummary[]>(
+      () =>
+        stub.listRuns({
+          includeFinished: false,
+          limit: BACKGROUND_WORK_ACTIVE_RUN_LIMIT + 1,
+        }),
+      {
+        maxAttempts: 2,
+      },
+    ),
+  ]);
+  const passesAvailable = passesResult.status === "fulfilled";
+  const runsAvailable = runsResult.status === "fulfilled";
+  const rawRuns = runsAvailable ? runsResult.value : [];
+  const runsTruncated = rawRuns.length > BACKGROUND_WORK_ACTIVE_RUN_LIMIT;
+  return {
+    passes: passesAvailable ? passesResult.value : [],
+    runs: runsTruncated
+      ? rawRuns.slice(0, BACKGROUND_WORK_ACTIVE_RUN_LIMIT)
+      : rawRuns,
+    passesAvailable,
+    runsAvailable,
+    runsTruncated,
+  };
+}
+
+async function readMachineryLiveState(): Promise<MachineryLiveState> {
+  return readMachineryLiveStateFromStub(getHouseholdMachineryStub());
 }
 
 type VisibleActiveRunRow = {
@@ -1216,6 +1254,12 @@ export async function readBackgroundWork(
       : null;
 
   const last = mergedItems[limit - 1];
+  const partialReason =
+    !machinery.passesAvailable || !machinery.runsAvailable
+      ? ("machinery_partial" as const)
+      : machinery.runsTruncated
+        ? ("runs_truncated" as const)
+        : undefined;
   return backgroundWork.parse({
     observedAt,
     items: mergedItems.slice(0, limit).map((item) => ({
@@ -1239,6 +1283,12 @@ export async function readBackgroundWork(
     })),
     count: (parsedSql.count ?? 0) + selectedSyntheticRows.length,
     imagesWaitingForDevice: parsedSql.imagesWaitingForDevice,
+    ...(partialReason ? { partialReason } : {}),
+    sources: {
+      passesAvailable: machinery.passesAvailable,
+      runsAvailable: machinery.runsAvailable,
+      runsTruncated: machinery.runsTruncated,
+    },
     nextRelevantAt,
   });
 }

@@ -18,6 +18,7 @@ import { wakeAfterCommit } from "~/server/kernel/wake";
 import { retryDoCall } from "~/server/lib/do-retry";
 import { getHouseholdMachineryStub } from "~/server/machinery/client";
 import type { ScheduleStateSnapshot } from "~/server/machinery/household/rpc";
+import { LIVE_SCHEDULED_JOB_DESCRIPTORS } from "~/server/machinery/schedule-descriptors";
 import {
   mailboxDiscoveryPass,
   purchaseDiscoveryPass,
@@ -25,6 +26,18 @@ import {
 } from "~/server/workflows/purchase-discovery-pass";
 import { retentionPass } from "~/server/workflows/retention-pass";
 import { hostedTurnRetirementPass } from "~/server/workflows/runs/hosted-turn-retirement-pass";
+
+const PASS_BY_NAME = new Map([
+  [shopSyncPass.name, shopSyncPass],
+  [mailboxDiscoveryPass.name, mailboxDiscoveryPass],
+  [recordedOrderHistoryPass.name, recordedOrderHistoryPass],
+  [hostedTurnRetirementPass.name, hostedTurnRetirementPass],
+  [retentionPass.name, retentionPass],
+  [recheckCausePass.name, recheckCausePass],
+  [purchaseDiscoveryPass.name, purchaseDiscoveryPass],
+  [embeddingSyncPass.name, embeddingSyncPass],
+  [photoEmbeddingSyncPass.name, photoEmbeddingSyncPass],
+]);
 
 type MailCheck =
   | { day: string; scheduledKey: string }
@@ -73,31 +86,46 @@ export async function startMailCheck(db: Database, check: MailCheck) {
             "rendition",
             "sweep_turn",
           ]);
-          await scheduleMachineryPass(tx, shopSyncPass, { revive: true });
         }
-        await scheduleMachineryPass(tx, mailboxDiscoveryPass);
-        if (scheduled) {
-          await scheduleMachineryPass(tx, recordedOrderHistoryPass, {
-            revive: true,
-          });
+        for (const descriptor of LIVE_SCHEDULED_JOB_DESCRIPTORS) {
+          if (descriptor.carrier !== "pass" || !descriptor.passName) continue;
+          if (descriptor.cadence === "hourly") {
+            const pass = PASS_BY_NAME.get(descriptor.passName);
+            if (pass) await scheduleMachineryPass(tx, pass);
+          } else if (scheduled && descriptor.cadence === "twice_daily") {
+            const pass = PASS_BY_NAME.get(descriptor.passName);
+            if (pass) {
+              await scheduleMachineryPass(
+                tx,
+                pass,
+                descriptor.revive ? { revive: true } : undefined,
+              );
+            }
+          }
         }
       }
       if (daily) {
-        for (const pass of [
-          hostedTurnRetirementPass,
-          retentionPass,
-          recheckCausePass,
-        ]) {
-          await scheduleMachineryPass(tx, pass, { revive: true });
-        }
-        await scheduleMachineryPass(tx, purchaseDiscoveryPass);
-        for (const pass of [embeddingSyncPass, photoEmbeddingSyncPass]) {
+        for (const descriptor of LIVE_SCHEDULED_JOB_DESCRIPTORS) {
+          if (
+            descriptor.carrier !== "pass" ||
+            descriptor.cadence !== "daily_upkeep" ||
+            !descriptor.passName
+          ) {
+            continue;
+          }
+          if (descriptor.key === "derived-rebuild") {
+            await requestDerivedRebuild(tx, { force: false });
+            continue;
+          }
+          const pass = PASS_BY_NAME.get(descriptor.passName);
+          if (!pass) continue;
           await scheduleMachineryPass(tx, pass, {
-            key: EMBEDDING_SYNC_KEY,
-            revive: true,
+            ...(descriptor.passKey === EMBEDDING_SYNC_KEY
+              ? { key: EMBEDDING_SYNC_KEY }
+              : {}),
+            ...(descriptor.revive ? { revive: true } : {}),
           });
         }
-        await requestDerivedRebuild(tx, { force: false });
       }
       if ("admitted" in check) await check.admitted(tx);
       if (started) await wakeAfterCommit(tx, { routine: true });

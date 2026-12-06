@@ -20,11 +20,7 @@ import { and, eq, gt, inArray, isNotNull, isNull, sql } from "drizzle-orm";
 import { z } from "zod";
 
 import type { Database } from "~/server/db";
-import {
-  getDb,
-  withTransactionDatabase,
-  withTransaction,
-} from "~/server/db/helpers/core";
+import { getDb, withTransaction } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { uuidArrayParam } from "~/server/db/helpers/query";
 import {
@@ -55,7 +51,11 @@ import { constraintViolation, createAppError } from "~/server/errors/app-error";
 import { logAuditEntries } from "~/server/generic/audit-log/repo/audit-log";
 import { recordChange } from "~/server/generic/changes/repo/change";
 import { finalizeMerge, mergeNotes } from "~/server/generic/merge/repo/core";
-import { withPassPageTransaction, type Claim } from "~/server/kernel/api";
+import {
+  householdWrite,
+  withPassPageTransaction,
+  type Claim,
+} from "~/server/kernel/api";
 import { passPageLimit } from "~/server/kernel/context";
 
 import {
@@ -108,7 +108,7 @@ async function writeShipmentEvidence(
   actor: ActorContext,
   authority?: "discovery",
 ) {
-  return withTransactionDatabase(db, async (tdb) => {
+  return householdWrite(db, async (tdb) => {
     await lockShipmentWrites(tdb);
     const { capture, sourceKey, emailId, ownerId, notificationDate } =
       await retainSourceCapture(tdb, input, actor, authority);
@@ -337,7 +337,7 @@ export async function editShipmentObservation(
       "Observation edits require an interactive member decision.",
     );
   const input = editShipmentObservationInput.parse(raw);
-  return withTransactionDatabase(db, async (tdb) => {
+  return householdWrite(db, async (tdb) => {
     await lockShipmentWrites(tdb);
     const row = await canonicalShipment(tdb, input.shipmentId);
     const database = getDb(tdb);
@@ -484,7 +484,7 @@ export async function associateShipment(
   if (actor.agentId?.startsWith("pi:") && !check)
     return constraintViolation("The Run has no approved Shipment assignment.");
   const input = associateShipmentInput.parse(raw);
-  return withTransactionDatabase(db, async (tdb) => {
+  return householdWrite(db, async (tdb) => {
     await lockShipmentWrites(tdb);
     const row = await canonicalShipment(tdb, input.shipmentId);
     const purchaseId = await purchaseReference(tdb, input.purchaseId);
@@ -564,7 +564,7 @@ export async function mergeShipment(
       "Shipment merging requires an interactive member decision.",
     );
   const input = mergeShipmentInput.parse(raw);
-  return withTransactionDatabase(db, async (tdb) => {
+  return householdWrite(db, async (tdb) => {
     await lockShipmentWrites(tdb);
     const source = await canonicalShipment(tdb, input.sourceId);
     const target = await canonicalShipment(tdb, input.targetId);
@@ -688,7 +688,7 @@ export async function reassignShipmentEvidence(
       "Shipment evidence reassignment requires an interactive member decision.",
     );
   const input = reassignShipmentEvidenceInput.parse(raw);
-  return withTransactionDatabase(db, async (tdb) => {
+  return householdWrite(db, async (tdb) => {
     await lockShipmentWrites(tdb);
     const target = await canonicalShipment(tdb, input.targetShipmentId);
     const [binding] = await getDb(tdb)
@@ -772,7 +772,7 @@ export async function editShipmentReferences(
     return constraintViolation(
       "Carrier and tracking reference edits require an interactive member request; automated changes use source intake.",
     );
-  return withTransactionDatabase(db, async (tdb) => {
+  return householdWrite(db, async (tdb) => {
     await lockShipmentWrites(tdb);
     const row = await canonicalShipment(tdb, input.shipmentId);
     const carrierId =

@@ -12,11 +12,13 @@ import { notDeleted } from "~/server/db/helpers/predicates";
 import { textArrayParam } from "~/server/db/helpers/query";
 import type { RepositoryQueryTransaction as DrizzleTransaction } from "~/server/db/repository-access.boundary";
 import { repositoryQueries as unwrapDb } from "~/server/db/repository-access.boundary";
-import { email, purchase, vendor } from "~/server/db/retained-tables";
 import {
-  emailAcceptedEvidenceSql,
-  emailSourceClaimCandidateSql,
-} from "~/server/domains/email/repo/email-sql";
+  email,
+  purchase,
+  vendor,
+  vendorAccount,
+} from "~/server/db/retained-tables";
+import { acceptedOrderPurchasesSql } from "~/server/domains/purchase-import/repo/accepted-order-read";
 type Db = Database | DrizzleTransaction;
 const normalizedSender = sql<
   string | null
@@ -37,63 +39,76 @@ export async function readSenderAttributions(
     ?.map(validAddress)
     .filter((value): value is string => value !== null);
   const client = unwrapDb(db);
-  const [vendors, evidence] = await Promise.all([
-    client
-      .select({
-        id: vendor.id,
-        code: vendor.shortcode,
-        name: vendor.name,
-        senders: vendor.orderEmailSenders,
-        policies: vendor.orderEmailSenderPolicies,
-      })
-      .from(vendor)
-      .where(
-        and(
-          notDeleted(vendor),
-          // Only Vendors naming a requested address can own, dispute or exclude
-          // it; GIN-backed, so a SERIALIZABLE caller reads index pages rather
-          // than the whole Vendor table.
-          requested
-            ? requested.length === 0
-              ? sql`false`
-              : or(
-                  arrayOverlaps(vendor.orderEmailSenders, [...requested]),
-                  sql`${vendor.orderEmailSenderPolicies} ?| ${textArrayParam(requested)}`,
-                )
-            : undefined,
-        ),
+  const vendors = await client
+    .select({
+      id: vendor.id,
+      code: vendor.shortcode,
+      name: vendor.name,
+      senders: vendor.orderEmailSenders,
+      policies: vendor.orderEmailSenderPolicies,
+    })
+    .from(vendor)
+    .where(
+      and(
+        notDeleted(vendor),
+        // Only Vendors naming a requested address can own, dispute or exclude
+        // it; GIN-backed, so a SERIALIZABLE caller reads index pages rather
+        // than the whole Vendor table.
+        requested
+          ? requested.length === 0
+            ? sql`false`
+            : or(
+                arrayOverlaps(vendor.orderEmailSenders, [...requested]),
+                sql`${vendor.orderEmailSenderPolicies} ?| ${textArrayParam(requested)}`,
+              )
+          : undefined,
       ),
-    client
-      .selectDistinct({
-        sender: normalizedSender,
-        emailId: email.shortcode,
-        purchaseId: purchase.shortcode,
-        vendorId: vendor.shortcode,
-        vendorName: vendor.name,
-      })
-      .from(email)
-      .innerJoin(
-        sql`LATERAL (${emailAcceptedEvidenceSql()}) proof`,
-        sql`NOT proof.changed`,
-      )
-      .innerJoin(
-        purchase,
-        and(sql`${purchase.id} = proof."purchaseId"`, notDeleted(purchase)),
-      )
-      .innerJoin(
-        vendor,
-        and(eq(vendor.id, purchase.vendorId), notDeleted(vendor)),
-      )
-      .where(
-        and(
-          notDeleted(email),
-          emailSourceClaimCandidateSql,
-          requested
-            ? sql`${normalizedSender} = ANY(${textArrayParam(requested)})`
-            : undefined,
-        ),
+    );
+  const evidence = await client
+    .selectDistinct({
+      sender: normalizedSender,
+      emailId: email.shortcode,
+      purchaseId: purchase.shortcode,
+      vendorId: vendor.shortcode,
+      vendorName: vendor.name,
+    })
+    .from(sql`${acceptedOrderPurchasesSql} accepted`)
+    .innerJoin(
+      email,
+      and(
+        sql`${email.id} = accepted."emailId"`,
+        sql`${email.ledgerPartyId} = accepted."ledgerPartyId"`,
+        sql`accepted.checksum IS NOT DISTINCT FROM ${email.checksum}`,
+        notDeleted(email),
       ),
-  ]);
+    )
+    .innerJoin(
+      purchase,
+      and(
+        sql`${purchase.id} = accepted."boundPurchaseId"`,
+        notDeleted(purchase),
+      ),
+    )
+    .leftJoin(
+      vendorAccount,
+      and(
+        eq(vendorAccount.id, purchase.vendorAccountId),
+        notDeleted(vendorAccount),
+      ),
+    )
+    .innerJoin(
+      vendor,
+      and(eq(vendor.id, purchase.vendorId), notDeleted(vendor)),
+    )
+    .where(
+      and(
+        sql`accepted."emailId" IS NOT NULL`,
+        sql`(${vendorAccount.ledgerPartyId} IS NULL OR ${vendorAccount.ledgerPartyId} = ${email.ledgerPartyId})`,
+        requested
+          ? sql`${normalizedSender} = ANY(${textArrayParam(requested)})`
+          : undefined,
+      ),
+    );
   const policies = vendors.map((row) => ({
     ...row,
     policies: vendorEmailSenderPolicies.parse(row.policies),

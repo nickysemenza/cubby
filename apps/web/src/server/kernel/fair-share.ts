@@ -103,17 +103,42 @@ export function allocateFairSlots<T>(
   const start = state.cursor % active.length;
   const ordered = [...active.slice(start), ...active.slice(0, start)];
 
-  // Top up deficits by each bucket's weight, capped to prevent post-idle bursts.
+  // Clamp surviving deficits to [-initialTotalWeight, initialTotalWeight] so
+  // membership changes cannot leave unbounded credit or debt from prior turns.
+  const initialTotalWeight = ordered.reduce(
+    (sum, entry) => sum + entry.weight,
+    0,
+  );
   for (const entry of ordered) {
     const prev = state.deficits.get(entry.id) ?? 0;
-    const cap = Math.max(entry.weight * 2, limit);
-    state.deficits.set(entry.id, Math.min(cap, prev + entry.weight));
+    if (prev > initialTotalWeight) {
+      state.deficits.set(entry.id, initialTotalWeight);
+    } else if (prev < -initialTotalWeight) {
+      state.deficits.set(entry.id, -initialTotalWeight);
+    }
   }
 
   let left = limit;
   let lastServedIndex = -1;
 
+  // Smooth weighted round-robin (SWRR): on each slot, credit every remaining
+  // active bucket by its weight, pick the highest deficit (breaking ties in
+  // rotation order), and debit the winner by the active total weight. This
+  // maintains exact weighted proportions and zero starvation at any capacity
+  // (including capacity 1 and 2).
   while (left > 0) {
+    let totalWeight = 0;
+    for (const entry of ordered) {
+      if (entry.remaining > 0) totalWeight += entry.weight;
+    }
+    if (totalWeight === 0) break;
+
+    for (const entry of ordered) {
+      if (entry.remaining <= 0) continue;
+      const prev = state.deficits.get(entry.id) ?? 0;
+      state.deficits.set(entry.id, prev + entry.weight);
+    }
+
     let bestIndex = -1;
     let bestDeficit = -Infinity;
 
@@ -133,25 +158,13 @@ export function allocateFairSlots<T>(
     const chosen = ordered[bestIndex]!;
     chosen.allocated += 1;
     chosen.remaining -= 1;
-    state.deficits.set(chosen.id, bestDeficit - 1);
+    if (chosen.remaining === 0) {
+      state.deficits.delete(chosen.id);
+    } else {
+      state.deficits.set(chosen.id, bestDeficit - totalWeight);
+    }
     left -= 1;
     lastServedIndex = bestIndex;
-
-    // If every remaining active bucket has dropped to <= 0 deficit, top up
-    // another round so work-conserving fill respects relative weights.
-    if (left > 0) {
-      const anyPositive = ordered.some(
-        (entry) =>
-          entry.remaining > 0 && (state.deficits.get(entry.id) ?? 0) > 0,
-      );
-      if (!anyPositive) {
-        for (const entry of ordered) {
-          if (entry.remaining <= 0) continue;
-          const prev = state.deficits.get(entry.id) ?? 0;
-          state.deficits.set(entry.id, prev + entry.weight);
-        }
-      }
-    }
   }
 
   // Advance cursor past the last served bucket in the original active order.
@@ -159,12 +172,6 @@ export function allocateFairSlots<T>(
     const lastId = ordered[lastServedIndex]!.id;
     const originalIdx = active.findIndex((entry) => entry.id === lastId);
     state.cursor = originalIdx >= 0 ? (originalIdx + 1) % active.length : 0;
-  }
-
-  // Zero out deficit for exhausted buckets so they don't carry unused debt or
-  // credit once empty.
-  for (const entry of ordered) {
-    if (entry.remaining === 0) state.deficits.delete(entry.id);
   }
 
   return ordered

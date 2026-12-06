@@ -243,7 +243,6 @@ describe("executeShopSyncTurn (Ship 2 RunDO runner)", () => {
         runId: RUN_ID,
         generation: 2,
         mode: "backfill",
-        host: "run",
       }),
     );
     expect(
@@ -285,7 +284,6 @@ describe("executeShopSyncTurn (Ship 2 RunDO runner)", () => {
       expect(t.schedulePendingFetch).toHaveBeenCalledExactlyOnceWith(
         expect.objectContaining({
           runId: RUN_ID,
-          host: "run",
         }),
       );
     } finally {
@@ -386,6 +384,7 @@ describe("executeShopSyncTurn (Ship 2 RunDO runner)", () => {
     expect(t.cursors.get("main")).toEqual({
       from: "2026-09-03",
       to: "2026-09-04",
+      skippedDays: [{ day: "2026-09-02", detail: "synthetic malformed order" }],
     });
     expect(t.withDatabase).not.toHaveBeenCalled();
   });
@@ -427,7 +426,7 @@ describe("executeShopSyncTurn (Ship 2 RunDO runner)", () => {
     expect(t.consumePrefetchedOrders).not.toHaveBeenCalled();
     expect(t.searchOrders).not.toHaveBeenCalled();
     expect(t.withDatabase).toHaveBeenCalledTimes(1);
-    expect(t.cancelPendingFetch).toHaveBeenCalledWith(RUN_ID);
+    expect(t.cancelPendingFetch).toHaveBeenCalledWith(RUN_ID, 1);
   });
 
   it("stages one fenced commit per order/shipment in a page so each transaction stays short", async () => {
@@ -495,5 +494,111 @@ describe("executeShopSyncTurn (Ship 2 RunDO runner)", () => {
     });
     expect(t.searchOrders).toHaveBeenCalledTimes(1);
     expect(t.withDatabase).toHaveBeenCalledTimes(3);
+  });
+
+  it("terminates incremental sync cleanly on a perpetually rejected day and records skippedDays without looping", async () => {
+    registerShopSyncDomainPorts({
+      intakeShopOrder: async () => ({ purchaseId: null }),
+      attachShopOrderLineThumbnails: async () => {},
+    });
+
+    const t = createTestHost({
+      mode: "incremental",
+      from: "2026-09-01",
+      to: "2026-09-02",
+      generation: 3,
+      account: {
+        searchOrders: async () => ({
+          ok: false,
+          code: "upstream_response_rejected",
+          detail: "synthetic upstream rejection",
+        }),
+      },
+    });
+    t.withDatabase.mockImplementation(async () => {
+      const next = t.pending.find((p) => p.state === "pending");
+      if (next) t.host.markCommitLanded(next.seq, { outcome: "advanced" });
+      return { kind: "advanced" as const, thumbnailTasks: [] } as never;
+    });
+
+    // Turn 1: unbounded in_progress rejected -> falls back to bounded recent: true.
+    const t1 = await executeShopSyncTurn(t.host);
+    expect(t1).toEqual({
+      kind: "continue",
+      detail: "fallback_to_recent_window",
+    });
+    expect(t.cursors.get("main")).toMatchObject({
+      from: "2026-09-01",
+      to: "2026-09-02",
+      recent: true,
+    });
+    expect(t.consumePrefetchedOrders).toHaveBeenCalledWith(
+      RUN_ID,
+      expect.any(Object),
+      3,
+    );
+
+    // Turn 2: bounded 2-day window rejected -> bisects to 2026-09-01 while preserving recent: true.
+    const t2 = await executeShopSyncTurn(t.host);
+    expect(t2).toEqual({ kind: "continue", detail: "bisect_rejected_window" });
+    expect(t.cursors.get("main")).toMatchObject({
+      from: "2026-09-01",
+      to: "2026-09-01",
+      recent: true,
+    });
+
+    // Turn 3: single day rejected once -> marks rejectedOnce AND preserves recent: true.
+    const t3 = await executeShopSyncTurn(t.host);
+    expect(t3).toMatchObject({ kind: "wait", detail: "retry_rejected_day" });
+    expect(t.cursors.get("main")).toMatchObject({
+      from: "2026-09-01",
+      to: "2026-09-01",
+      recent: true,
+      rejectedOnce: true,
+    });
+
+    // Turn 4: single day rejected twice -> records 2026-09-01 in skippedDays and advances to 2026-09-02 with recent: true.
+    const t4 = await executeShopSyncTurn(t.host);
+    expect(t4).toEqual({ kind: "continue", detail: "skip_rejected_day" });
+    expect(t.cursors.get("main")).toMatchObject({
+      from: "2026-09-02",
+      to: "2026-09-02",
+      recent: true,
+      skippedDays: [
+        { day: "2026-09-01", detail: "synthetic upstream rejection" },
+      ],
+    });
+
+    // Turn 5: final day rejected once -> waits for retry with recent: true + skippedDays preserved.
+    const t5 = await executeShopSyncTurn(t.host);
+    expect(t5).toMatchObject({ kind: "wait", detail: "retry_rejected_day" });
+    expect(t.cursors.get("main")).toMatchObject({
+      from: "2026-09-02",
+      to: "2026-09-02",
+      recent: true,
+      rejectedOnce: true,
+      skippedDays: [
+        { day: "2026-09-01", detail: "synthetic upstream rejection" },
+      ],
+    });
+
+    // Turn 6: final day rejected twice -> stages shop_complete with both skippedDays and terminates!
+    const t6 = await executeShopSyncTurn(t.host);
+    expect(t6).toEqual({
+      kind: "terminal",
+      status: "completed",
+      neonTerminalConfirmed: true,
+    });
+    expect(t.pending).toHaveLength(1);
+    expect(t.pending[0]).toMatchObject({
+      kind: "shop_complete",
+      payload: {
+        skippedDays: [
+          { day: "2026-09-01", detail: "synthetic upstream rejection" },
+          { day: "2026-09-02", detail: "synthetic upstream rejection" },
+        ],
+        provenCoveredThrough: null,
+      },
+    });
   });
 });

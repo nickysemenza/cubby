@@ -52,7 +52,7 @@ const LANE_META = {
   },
   catalog: {
     label: "Catalog",
-    scope: "Images, fields, embeddings",
+    scope: "Fields, search, embeddings",
     barClass: "bg-chart-2",
     dotClass: "bg-chart-2",
   },
@@ -61,6 +61,12 @@ const LANE_META = {
     scope: "Mailbox triage and email state",
     barClass: "bg-chart-3",
     dotClass: "bg-chart-3",
+  },
+  media: {
+    label: "Media",
+    scope: "Image processing and photo pipeline",
+    barClass: "bg-chart-4",
+    dotClass: "bg-chart-4",
   },
 } as const satisfies Record<
   SchedulerGateLane,

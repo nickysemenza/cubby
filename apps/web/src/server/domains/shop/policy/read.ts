@@ -9,14 +9,12 @@ export type ShopOrderSearch = {
   };
   pagination?: { cursor?: string; limit?: number };
 };
-export type ShopPendingFetchHost = "pass" | "run";
 export type ShopPendingFetchInput = {
   runId: string;
   generation: number;
   mode: "incremental" | "backfill";
   request: ShopOrderSearch;
   readyAt: number;
-  host?: ShopPendingFetchHost;
 };
 export type ShopRecord = Record<string, z.JSONType>;
 export type ShopOrders = ShopRecord & {

@@ -33,6 +33,7 @@ import type {
   RunEnqueueEventOptions,
   RunResumeInput,
   RunStartInput,
+  RunWakeOptions,
 } from "./rpc";
 import {
   cursorState,
@@ -163,6 +164,7 @@ function emptyPublicState(): RunActorState {
 export class RunDurableObject extends SqlDurableObject implements RunActorRpc {
   private readonly db: RunDb;
   private schemaReady = false;
+  private transientErrorStreak = 0;
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -662,7 +664,11 @@ export class RunDurableObject extends SqlDurableObject implements RunActorRpc {
       .run();
   }
 
-  async wake(reason = "wake", runAfterMs?: number): Promise<RunActorState> {
+  async wake(
+    reason = "wake",
+    runAfterMs?: number,
+    options?: RunWakeOptions,
+  ): Promise<RunActorState> {
     const row = this.readMetaRow();
     if (
       !row ||
@@ -674,9 +680,26 @@ export class RunDurableObject extends SqlDurableObject implements RunActorRpc {
       return this.toPublicState(row);
     }
 
+    // Fence: drop wakes from an older attempt generation.
+    if (
+      options?.generation !== undefined &&
+      row.generation !== options.generation
+    ) {
+      return this.toPublicState(row);
+    }
+
     const isDrain = reason === "drain";
     // Drain wakes only admit quiet-hours waits (or already-running turns), never explicit pauses or gate/retry waits.
     if (isDrain && row.status === "parked" && row.waitCause !== "quiet_hours") {
+      return this.toPublicState(row);
+    }
+    // Shop prefetch wakes must never override an explicit manual pause.
+    if (
+      reason === "shop_prefetch" &&
+      row.status === "parked" &&
+      row.waitCause === null &&
+      row.retryAtMs === null
+    ) {
       return this.toPublicState(row);
     }
 
@@ -1020,10 +1043,15 @@ export class RunDurableObject extends SqlDurableObject implements RunActorRpc {
         ? { ...base, memberRequested: true }
         : base;
     };
+    let turnGeneration = initialRow.generation;
     let snapshot = toHostSnapshot(initialRow);
+    const isCurrentGeneration = () =>
+      this.readMetaRow()?.generation === turnGeneration;
     const refreshSnapshot = () => {
       const latest = this.readMetaRow();
-      if (latest) snapshot = toHostSnapshot(latest);
+      if (latest && latest.generation === turnGeneration) {
+        snapshot = toHostSnapshot(latest);
+      }
     };
 
     return {
@@ -1043,6 +1071,7 @@ export class RunDurableObject extends SqlDurableObject implements RunActorRpc {
         return parseJsonUnknown(row.cursorJson) as T | null;
       },
       writeCursor: (stepKey: string, cursor: unknown): void => {
+        if (!isCurrentGeneration()) return;
         const now = Date.now();
         this.db
           .insert(cursorState)
@@ -1080,6 +1109,7 @@ export class RunDurableObject extends SqlDurableObject implements RunActorRpc {
         requestKey: string,
         page: unknown,
       ): void => {
+        if (!isCurrentGeneration()) return;
         const now = Date.now();
         this.db
           .insert(fetchBuffer)
@@ -1100,6 +1130,7 @@ export class RunDurableObject extends SqlDurableObject implements RunActorRpc {
           .run();
       },
       clearFetchBuffer: (seq?: number): void => {
+        if (!isCurrentGeneration()) return;
         if (seq === undefined) {
           this.db.delete(fetchBuffer).run();
         } else {
@@ -1132,6 +1163,11 @@ export class RunDurableObject extends SqlDurableObject implements RunActorRpc {
           const metaRow = this.readMetaRow();
           if (!metaRow)
             throw new Error("RunActor state missing during stageCommit");
+          if (metaRow.generation !== turnGeneration) {
+            throw new Error(
+              "RunActor generation superseded during stageCommit",
+            );
+          }
           stagedSeq = metaRow.commitSeqNext;
           expectedCommitSeq = metaRow.commitSeqNext - 1;
           this.db
@@ -1177,6 +1213,7 @@ export class RunDurableObject extends SqlDurableObject implements RunActorRpc {
         return { seq: stagedSeq, expectedCommitSeq };
       },
       markCommitLanded: (seq: number, result?: unknown): void => {
+        if (!isCurrentGeneration()) return;
         const now = Date.now();
         this.ctx.storage.transactionSync(() => {
           this.db
@@ -1214,6 +1251,7 @@ export class RunDurableObject extends SqlDurableObject implements RunActorRpc {
         refreshSnapshot();
       },
       markCommitFencedOut: (seq: number): void => {
+        if (!isCurrentGeneration()) return;
         const now = Date.now();
         this.db
           .update(pendingCommit)
@@ -1225,6 +1263,7 @@ export class RunDurableObject extends SqlDurableObject implements RunActorRpc {
           .run();
       },
       bumpPendingCommitAttempts: (seq: number): void => {
+        if (!isCurrentGeneration()) return;
         const [existing] = this.db
           .select({ attempts: pendingCommit.attempts })
           .from(pendingCommit)
@@ -1238,6 +1277,7 @@ export class RunDurableObject extends SqlDurableObject implements RunActorRpc {
           .run();
       },
       recordDirectCommitLanded: (landedSeq: number): void => {
+        if (!isCurrentGeneration()) return;
         const now = Date.now();
         const metaRow = this.readMetaRow();
         if (!metaRow) return;
@@ -1267,6 +1307,7 @@ export class RunDurableObject extends SqlDurableObject implements RunActorRpc {
           })
           .where(eq(runMeta.id, SINGLETON_ROW_ID))
           .run();
+        turnGeneration = nextGeneration;
         this.appendStepLogRow(
           "adopt_generation",
           "running",
@@ -1281,7 +1322,11 @@ export class RunDurableObject extends SqlDurableObject implements RunActorRpc {
       },
       isCancelled: (): boolean => {
         const latest = this.readMetaRow();
-        return !latest || latest.cancelRequestedAtMs !== null;
+        return (
+          !latest ||
+          latest.cancelRequestedAtMs !== null ||
+          latest.generation !== turnGeneration
+        );
       },
       withDatabase: <T>(work: (db: Database) => Promise<T>): Promise<T> =>
         this.withDatabase(work),
@@ -1496,10 +1541,11 @@ export class RunDurableObject extends SqlDurableObject implements RunActorRpc {
       outcome = await this.dispatchTurn(activePurpose, host);
     } catch (error) {
       this.clearDrainAdmittedToken(turnDrainToken);
-      await this.handleTurnError(error, turnGeneration);
+      await this.handleTurnError(error, turnGeneration, turnControlVersion);
       return;
     }
 
+    this.transientErrorStreak = 0;
     if (outcome.kind !== "continue") {
       this.clearDrainAdmittedToken(turnDrainToken);
     }
@@ -1509,12 +1555,14 @@ export class RunDurableObject extends SqlDurableObject implements RunActorRpc {
   private async handleTurnError(
     error: unknown,
     turnGeneration: number,
+    turnControlVersion: number,
   ): Promise<void> {
     const message = error instanceof Error ? error.message : String(error);
     const latest = this.readMetaRow();
     if (!latest) return;
     // Discard error from an older generation superseded mid-turn.
     if (latest.generation !== turnGeneration) {
+      this.transientErrorStreak = 0;
       if (latest.status === "running") {
         await this.armAlarm(Date.now() + IMMEDIATE_ALARM_DELAY_MS);
       }
@@ -1529,13 +1577,31 @@ export class RunDurableObject extends SqlDurableObject implements RunActorRpc {
       );
       return;
     }
+    // Preserve an explicit manual pause that raced with this turn's throw.
+    if (
+      latest.controlVersion !== turnControlVersion &&
+      latest.status === "parked" &&
+      latest.retryAtMs === null
+    ) {
+      return;
+    }
     const failNow = Date.now();
     const transient = isTransientDatabaseError(error);
     const nextAttempts = transient ? latest.attempts : latest.attempts + 1;
+    if (transient) {
+      this.transientErrorStreak += 1;
+    } else {
+      this.transientErrorStreak = 0;
+    }
     this.appendStepLogRow(
       "alarm_error",
       transient ? "transient_db_error" : "error",
-      { attempts: nextAttempts, transient, message },
+      {
+        attempts: nextAttempts,
+        transient,
+        transientStreak: this.transientErrorStreak,
+        message,
+      },
       failNow,
     );
     if (!transient && nextAttempts >= MAX_UNCAUGHT_ATTEMPTS) {
@@ -1549,8 +1615,12 @@ export class RunDurableObject extends SqlDurableObject implements RunActorRpc {
       return;
     }
     const exponent = Math.min(Math.max(0, nextAttempts), 7);
+    const transientExponent = Math.min(
+      Math.max(0, this.transientErrorStreak - 1),
+      5,
+    );
     const backoffMs = transient
-      ? Math.min(300_000, 10_000 * 2 ** Math.min(exponent, 5))
+      ? Math.min(300_000, 10_000 * 2 ** transientExponent)
       : Math.min(300_000, 2_000 * 2 ** Math.max(0, exponent - 1));
     const retryAtMs = failNow + backoffMs;
     this.db

@@ -23,17 +23,7 @@ import {
 import type { Database } from "~/server/db/database";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
-import { HOSTED_TURN_RETIREMENT_PASS } from "~/server/domains/run/repo/run-work-retirement";
-import {
-  DERIVED_SNAPSHOT_KEY,
-  DERIVED_SNAPSHOT_PASS,
-} from "~/server/generic/derived/repo/snapshot-state";
-import {
-  EMBEDDING_SYNC_KEY,
-  EMBEDDING_SYNC_PASS,
-} from "~/server/generic/embedding/module";
 import { machineryErrorText } from "~/server/kernel/error-presentation";
-import { recheckCausePass } from "~/server/kernel/recheck-cause";
 import { isoText } from "~/server/kernel/sql-time";
 import { retryDoCall } from "~/server/lib/do-retry";
 import { getHouseholdMachineryStub } from "~/server/machinery/client";
@@ -41,219 +31,19 @@ import type {
   ScheduledPassEntry,
   ScheduleStateSnapshot,
 } from "~/server/machinery/household/rpc";
+import {
+  LIVE_SCHEDULED_JOB_DESCRIPTORS,
+  STALE_RUN_CHECK_INTERVAL_MS,
+  STATIC_EVENT_DRIVEN_JOB_DESCRIPTORS,
+  type ScheduledJobDescriptor,
+} from "~/server/machinery/schedule-descriptors";
 
 const log = createLogger("scheduled-jobs");
 
-type ScheduledJobEntry = Pick<
-  ScheduledJob,
-  | "key"
-  | "label"
-  | "description"
-  | "cadence"
-  | "carrier"
-  | "schedule"
-  | "quietHoursGated"
-  | "passName"
-> & {
-  /** The scheduled pass key; defaults to `default`. */
-  passKey?: string;
-};
-
-const TWICE_DAILY = "07:00 & 19:00 PT";
-const DAILY = "Daily 07:00 PT";
-
-/**
- * Every scheduled or recurring job admitted by `HouseholdMachineryDO`
- * (`admitDaytimeSlot` & `checkStaleRuns`) or driven by events.
- */
-const SCHEDULED_JOBS = [
-  {
-    key: "mailbox-discovery",
-    label: "Gmail discovery",
-    description:
-      "Scans each connected Gmail mailbox for new order mail every daytime hour, skipping Run creation when there are no new messages.",
-    cadence: "hourly",
-    carrier: "pass",
-    schedule: "Hourly 07:00–22:00 PT",
-    quietHoursGated: true,
-    passName: "purchase.mailbox-discovery",
-  },
-  {
-    key: "shop-sync",
-    label: "Shop MCP sync",
-    description:
-      "Syncs recent Shop orders for every Member with a connected Shop account.",
-    cadence: "twice_daily",
-    carrier: "pass",
-    schedule: TWICE_DAILY,
-    quietHoursGated: true,
-    passName: "shop.discovery",
-  },
-  {
-    key: "order-history-sync",
-    label: "Order history sync",
-    description:
-      "Reviews retained order evidence against recorded orders in bounded pages.",
-    cadence: "twice_daily",
-    carrier: "pass",
-    schedule: TWICE_DAILY,
-    quietHoursGated: true,
-    passName: "purchase.recorded-order-history",
-  },
-  {
-    key: "parked-probe-release",
-    label: "Parked probe release",
-    description:
-      "Releases parked configuration, rendition and sweep probes in daylight; skipped when HouseholdMachineryDO reports no parked probes.",
-    cadence: "twice_daily",
-    carrier: "pass",
-    schedule: TWICE_DAILY,
-    quietHoursGated: true,
-    passName: "probe.release",
-  },
-  {
-    key: "funding-resume",
-    label: "Funding resume",
-    description:
-      "Wakes work paused for AI funding once a funding source is usable again; skipped when HouseholdMachineryDO reports no funding waiters.",
-    cadence: "twice_daily",
-    carrier: "pass",
-    schedule: TWICE_DAILY,
-    quietHoursGated: true,
-    passName: "funding.resume",
-  },
-  {
-    key: "stall-watchdog",
-    label: "Stall watchdog",
-    description:
-      "Nudges running Run actors whose progress stalled, driven by HouseholdMachineryDO alarms and the hourly watchdog tick.",
-    cadence: "hourly",
-    carrier: "durable_object",
-    schedule: "Hourly 07:00–22:00 PT",
-    quietHoursGated: true,
-    passName: null,
-  },
-  {
-    key: "oauth-client-prune",
-    label: "OAuth client cleanup",
-    description:
-      "Deletes self-registered OAuth clients that never reached consent within a day.",
-    cadence: "twice_daily",
-    carrier: "pass",
-    schedule: TWICE_DAILY,
-    quietHoursGated: true,
-    passName: "oauth.prune",
-  },
-  {
-    key: "daily-maintenance",
-    label: "Daily maintenance",
-    description: "Runs the household maintenance Run once a day.",
-    cadence: "daily_upkeep",
-    carrier: "run",
-    schedule: DAILY,
-    quietHoursGated: true,
-    passName: "daily.maintenance",
-  },
-  {
-    key: "hosted-turn-retirement",
-    label: "Hosted turn retirement",
-    description: "Retires hosted agent turns whose Runs no longer need them.",
-    cadence: "daily_upkeep",
-    carrier: "pass",
-    schedule: DAILY,
-    quietHoursGated: true,
-    passName: HOSTED_TURN_RETIREMENT_PASS,
-  },
-  {
-    key: "retention",
-    label: "Retention",
-    description:
-      "Prunes expired execution history while keeping answers, decisions, evidence and unfinished work.",
-    cadence: "daily_upkeep",
-    carrier: "pass",
-    schedule: DAILY,
-    quietHoursGated: true,
-    passName: "retention",
-  },
-  {
-    key: "recheck-cause",
-    label: "Cause recheck",
-    description:
-      "Rechecks records holding a gap from an older revision of its cause.",
-    cadence: "daily_upkeep",
-    carrier: "pass",
-    schedule: DAILY,
-    quietHoursGated: true,
-    passName: recheckCausePass.name,
-  },
-  {
-    key: "purchase-discovery",
-    label: "Purchase discovery",
-    description:
-      "Admits retained mail and order evidence for purchase import in bounded pages.",
-    cadence: "daily_upkeep",
-    carrier: "pass",
-    schedule: DAILY,
-    quietHoursGated: true,
-    passName: "purchase.discovery",
-  },
-  {
-    key: "embedding-sync",
-    label: "Embedding sync",
-    description: "Drains pending search embeddings and vector deletions.",
-    cadence: "daily_upkeep",
-    carrier: "pass",
-    schedule: DAILY,
-    quietHoursGated: true,
-    passName: EMBEDDING_SYNC_PASS,
-    passKey: EMBEDDING_SYNC_KEY,
-  },
-  {
-    key: "photo-embedding-sync",
-    label: "Photo embedding sync",
-    description: "Drains pending photo vectors and vector deletions.",
-    cadence: "daily_upkeep",
-    carrier: "pass",
-    schedule: DAILY,
-    quietHoursGated: true,
-    passName: "photo-embedding.sync",
-    passKey: EMBEDDING_SYNC_KEY,
-  },
-  {
-    key: "derived-rebuild",
-    label: "Derived rebuild",
-    description:
-      "Requests a fresh cycle of derived snapshots such as quality scores and gap views.",
-    cadence: "daily_upkeep",
-    carrier: "pass",
-    schedule: DAILY,
-    quietHoursGated: true,
-    passName: DERIVED_SNAPSHOT_PASS,
-    passKey: DERIVED_SNAPSHOT_KEY,
-  },
-  {
-    key: "calendar-feed",
-    label: "Calendar feed",
-    description:
-      "CalendarFeedDurableObject publishes the household CalDAV and VTODO feed as records change.",
-    cadence: "event_driven",
-    carrier: "durable_object",
-    schedule: "On demand",
-    quietHoursGated: false,
-    passName: null,
-  },
-  {
-    key: "shop-rate-limit",
-    label: "Shop rate-limit gate",
-    description:
-      "ShopAccountDurableObject holds each Member's Shop session and spaces calls under Shop's rate limit.",
-    cadence: "event_driven",
-    carrier: "durable_object",
-    schedule: "On demand",
-    quietHoursGated: false,
-    passName: null,
-  },
-] as const satisfies readonly ScheduledJobEntry[];
+const SCHEDULED_JOBS: readonly ScheduledJobDescriptor[] = [
+  ...LIVE_SCHEDULED_JOB_DESCRIPTORS,
+  ...STATIC_EVENT_DRIVEN_JOB_DESCRIPTORS,
+];
 
 type MaintenanceRow = {
   shortcode: string;
@@ -407,100 +197,120 @@ export async function readScheduledJobs(db: Database): Promise<ScheduledJobs> {
     ? householdDateTime(shiftPlainDate(day, 1), QUIET_HOURS_END * 60)
     : nextHourlyTick(now);
 
-  const nextRunAt = (job: ScheduledJobEntry): string | null => {
+  const nextWatchdogAt = (() => {
+    const lastCheckedMs = machinery.schedule?.lastStaleRunCheckAt
+      ? Date.parse(machinery.schedule.lastStaleRunCheckAt)
+      : null;
+    const candidate = new Date(
+      lastCheckedMs !== null && Number.isFinite(lastCheckedMs)
+        ? Math.max(nowMs, lastCheckedMs + STALE_RUN_CHECK_INTERVAL_MS)
+        : nowMs + STALE_RUN_CHECK_INTERVAL_MS,
+    );
+    return quietHoursEnd(candidate) ?? candidate;
+  })();
+
+  const nextRunAt = (job: ScheduledJobDescriptor): string | null => {
     if (job.cadence === "event_driven") return null;
+    if (job.key === "stall-watchdog") return nextWatchdogAt.toISOString();
     if (job.cadence === "hourly") return nextHourlyTick(now).toISOString();
     return (
       job.cadence === "daily_upkeep" ? nextUpkeepAt : nextTickAt
     ).toISOString();
   };
 
-  const jobs = SCHEDULED_JOBS.map((job: ScheduledJobEntry): ScheduledJob => {
-    const base = {
-      key: job.key,
-      label: job.label,
-      description: job.description,
-      cadence: job.cadence,
-      carrier: job.carrier,
-      schedule: job.schedule,
-      quietHoursGated: job.quietHoursGated,
-      passName: job.passName,
-      nextRunAt: nextRunAt(job),
-    };
-    const empty = {
-      lastStartedAt: null,
-      lastDoneAt: null,
-      lastDurationMs: null,
-      durationHistoryMs: [],
-      availableAt: null,
-      waitCause: null,
-      attempts: null,
-      lastError: null,
-    };
-    if (job.key === "stall-watchdog") {
-      const checkedAt = machinery.schedule?.lastStaleRunCheckAt ?? null;
-      return {
-        ...base,
-        ...empty,
-        outcome: checkedAt
-          ? "done"
-          : machinery.available
-            ? "never"
-            : "unobserved",
-        lastStartedAt: checkedAt,
-        lastDoneAt: checkedAt,
+  const jobs = SCHEDULED_JOBS.map(
+    (job: ScheduledJobDescriptor): ScheduledJob => {
+      const base = {
+        key: job.key,
+        label: job.label,
+        description: job.description,
+        cadence: job.cadence,
+        carrier: job.carrier,
+        schedule: job.schedule,
+        quietHoursGated: job.quietHoursGated,
+        passName: job.passName,
+        nextRunAt: nextRunAt(job),
       };
-    }
-    if (job.carrier === "run") {
-      const triggerPass = job.passName
-        ? passes.get(`${job.passName}\u0000${job.passKey ?? "default"}`)
-        : undefined;
-      if (!latestRun) {
-        return triggerPass
-          ? { ...base, ...projectScheduledPass(triggerPass, nowMs) }
-          : { ...base, ...empty, outcome: "never" };
+      const empty = {
+        lastStartedAt: null,
+        lastDoneAt: null,
+        lastDurationMs: null,
+        durationHistoryMs: [],
+        availableAt: null,
+        waitCause: null,
+        attempts: null,
+        lastError: null,
+      };
+      if (job.key === "stall-watchdog") {
+        const checkedAt = machinery.schedule?.lastStaleRunCheckAt ?? null;
+        return {
+          ...base,
+          ...empty,
+          outcome: checkedAt
+            ? "done"
+            : machinery.available
+              ? "never"
+              : "unobserved",
+          lastStartedAt: checkedAt,
+          lastDoneAt: checkedAt,
+        };
       }
-      const outcome = runOutcome(latestRun.status);
-      const durations = maintenanceRuns
-        .filter((run) => run.status === "completed" && run.durationMs !== null)
-        .map((run) => run.durationMs ?? 0)
-        .reverse();
-      const triggerFailed =
-        triggerPass?.state === "failed" &&
-        triggerPass.lastError !== null &&
-        (!latestRun.startedAt ||
-          Date.parse(triggerPass.updatedAt) > Date.parse(latestRun.startedAt));
+      if (job.carrier === "run") {
+        const triggerPass = job.passName
+          ? passes.get(`${job.passName}\u0000${job.passKey ?? "default"}`)
+          : undefined;
+        if (!latestRun) {
+          return triggerPass
+            ? { ...base, ...projectScheduledPass(triggerPass, nowMs) }
+            : { ...base, ...empty, outcome: "never" };
+        }
+        const outcome = runOutcome(latestRun.status);
+        const durations = maintenanceRuns
+          .filter(
+            (run) => run.status === "completed" && run.durationMs !== null,
+          )
+          .map((run) => run.durationMs ?? 0)
+          .reverse();
+        const triggerFailed =
+          triggerPass?.state === "failed" &&
+          triggerPass.lastError !== null &&
+          (!latestRun.startedAt ||
+            Date.parse(triggerPass.updatedAt) >
+              Date.parse(latestRun.startedAt));
+        return {
+          ...base,
+          ...empty,
+          outcome: triggerFailed ? "failed" : outcome,
+          lastStartedAt: latestRun.startedAt,
+          lastDoneAt:
+            maintenanceRuns.find((run) => run.status === "completed")
+              ?.endedAt ?? null,
+          lastDurationMs: durations.at(-1) ?? null,
+          durationHistoryMs: durations,
+          waitCause:
+            !triggerFailed && outcome === "waiting" ? latestRun.status : null,
+          attempts: triggerFailed ? triggerPass.attempts : null,
+          lastError: triggerFailed
+            ? machineryErrorText(triggerPass.lastError)
+            : outcome === "failed"
+              ? machineryErrorText(
+                  latestRun.failureCode ?? latestRun.dispatchError,
+                )
+              : null,
+        };
+      }
+      if (job.carrier !== "pass" || !job.passName)
+        return { ...base, ...empty, outcome: "unobserved" };
+      const pass = passes.get(
+        `${job.passName}\u0000${job.passKey ?? "default"}`,
+      );
+      if (!pass) return { ...base, ...empty, outcome: "never" };
       return {
         ...base,
-        ...empty,
-        outcome: triggerFailed ? "failed" : outcome,
-        lastStartedAt: latestRun.startedAt,
-        lastDoneAt:
-          maintenanceRuns.find((run) => run.status === "completed")?.endedAt ??
-          null,
-        lastDurationMs: durations.at(-1) ?? null,
-        durationHistoryMs: durations,
-        waitCause:
-          !triggerFailed && outcome === "waiting" ? latestRun.status : null,
-        attempts: triggerFailed ? triggerPass.attempts : null,
-        lastError: triggerFailed
-          ? machineryErrorText(triggerPass.lastError)
-          : outcome === "failed"
-            ? machineryErrorText(
-                latestRun.failureCode ?? latestRun.dispatchError,
-              )
-            : null,
+        ...projectScheduledPass(pass, nowMs),
       };
-    }
-    if (job.carrier !== "pass" || !job.passName)
-      return { ...base, ...empty, outcome: "unobserved" };
-    const pass = passes.get(`${job.passName}\u0000${job.passKey ?? "default"}`);
-    if (!pass) return { ...base, ...empty, outcome: "never" };
-    return {
-      ...base,
-      ...projectScheduledPass(pass, nowMs),
-    };
-  });
+    },
+  );
 
   return {
     observedAt: now.toISOString(),

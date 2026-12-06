@@ -2,6 +2,7 @@ import { buildActorContext, type ActorContext } from "@cubby/schemas/context";
 import type { LedgerPartyId } from "@cubby/schemas/identifiers";
 import { shopSyncInput } from "@cubby/schemas/run-fields";
 import { and, eq, desc, isNotNull, isNull, sql } from "drizzle-orm";
+import { z } from "zod";
 
 import { householdLocalDate, shiftPlainDate } from "~/lib/household-date";
 import { getShopAccountNamespace } from "~/server/cf-env";
@@ -20,7 +21,7 @@ import { retryDoCall } from "~/server/lib/do-retry";
 import { getRunStub } from "~/server/machinery/client";
 import { registerShopSyncDomainPorts } from "~/server/machinery/run/shop-sync-runner";
 
-import { intakeShopOrder } from "./order-intake";
+import { intakeShopOrder, relinkUnlinkedShopOrdersPage } from "./order-intake";
 
 registerShopSyncDomainPorts({
   intakeShopOrder,
@@ -68,7 +69,7 @@ export async function startShopSync(
 ) {
   const to = householdLocalDate();
   const [last] = await getDb(db)
-    .select({ input: run.input })
+    .select({ input: run.input, progress: run.progress })
     .from(run)
     .where(
       and(
@@ -83,11 +84,31 @@ export async function startShopSync(
     .limit(1);
   const latest = shopSyncInput.safeParse(last?.input).data;
   const recent = shiftPlainDate(to, -13);
+  let incrementalAnchor: string | null = null;
+  if (latest?.mode === "incremental") {
+    const progressCoverageSchema = z.object({
+      partialCoverage: z.boolean().optional(),
+      provenCoveredThrough: z.iso.date().nullable().optional(),
+      skippedDays: z.array(z.object({ day: z.iso.date() })).optional(),
+    });
+    const parsedProgress = progressCoverageSchema.safeParse(
+      last?.progress,
+    ).data;
+    const skipped = (parsedProgress?.skippedDays ?? [])
+      .map((entry) => entry.day)
+      .sort();
+    // Never advance incremental coverage past an unproven skipped day.
+    incrementalAnchor =
+      skipped[0] ??
+      (parsedProgress?.partialCoverage === true
+        ? (parsedProgress.provenCoveredThrough ?? latest.from)
+        : latest.to);
+  }
   const since =
     mode === "backfill"
       ? (from ?? shiftPlainDate(to, -364))
-      : latest?.mode === "incremental" && latest.to < recent
-        ? latest.to
+      : incrementalAnchor && incrementalAnchor < recent
+        ? incrementalAnchor
         : recent;
   if (since > to) throw new Error("The start date is after today.");
   const ensureInput = {
@@ -232,6 +253,8 @@ export const shopSyncPass = definePass({
         }
       }
     }
+    // Re-link durable unlinked ShopOrders when late email or bank evidence landed.
+    await relinkUnlinkedShopOrdersPage(db, null, claim);
     return { cursor: raw, done: true };
   },
 });

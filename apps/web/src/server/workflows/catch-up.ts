@@ -263,11 +263,12 @@ export async function discoverPurchases(
     .object({
       emailAfter: z.uuid().nullable().default(null),
       shipmentAfter: z.uuid().nullable().default(null),
+      shopOrderAfter: z.uuid().nullable().default(null),
       retained: retainedAdmissionCursor.nullable().default(null),
     })
     .parse(raw ?? {});
   try {
-    if (!cursor.emailAfter && !cursor.retained) {
+    if (!cursor.emailAfter && !cursor.retained && !cursor.shopOrderAfter) {
       const { linkShipmentsByOrderIdPage } =
         await import("~/server/domains/shipment/repo/evidence");
       const shipmentAfter = await linkShipmentsByOrderIdPage(
@@ -278,7 +279,26 @@ export async function discoverPurchases(
         claim,
       );
       if (shipmentAfter)
-        return { cursor: { emailAfter: null, shipmentAfter }, done: false };
+        return {
+          cursor: { emailAfter: null, shipmentAfter, shopOrderAfter: null },
+          done: false,
+        };
+    }
+    if (!cursor.emailAfter && !cursor.retained) {
+      const { relinkUnlinkedShopOrdersPage } =
+        await import("~/server/domains/shop/operations/order-intake");
+      const shopOrderAfter = await relinkUnlinkedShopOrdersPage(
+        db,
+        cursor.shopOrderAfter
+          ? parseEntityId("shopOrder", cursor.shopOrderAfter)
+          : null,
+        claim,
+      );
+      if (shopOrderAfter)
+        return {
+          cursor: { emailAfter: null, shipmentAfter: null, shopOrderAfter },
+          done: false,
+        };
     }
     const pending = await importPendingEmails(db, {
       after: cursor.emailAfter,
@@ -290,6 +310,7 @@ export async function discoverPurchases(
       cursor: {
         emailAfter: pending.after,
         shipmentAfter: null,
+        shopOrderAfter: null,
         ...(pending.resume ? { retained: pending.resume } : {}),
       },
       done: !pending.after && !pending.resume,

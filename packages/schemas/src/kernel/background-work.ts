@@ -33,6 +33,13 @@ export const drainProgress = z.object({
   processed: z.number().int().nonnegative(),
 });
 
+export const backgroundWorkSources = z.object({
+  passesAvailable: z.boolean(),
+  runsAvailable: z.boolean(),
+  runsTruncated: z.boolean(),
+});
+export type BackgroundWorkSources = z.infer<typeof backgroundWorkSources>;
+
 /** A bounded observation of work, with public identities and no frozen inputs. */
 export const backgroundWork = z.object({
   observedAt: z.iso.datetime(),
@@ -65,7 +72,15 @@ export const backgroundWork = z.object({
   imagesWaitingForDevice: z.number().int().nonnegative().optional(),
   nextCursor: z.string().nullable(),
   groupKey: z.string().optional(),
-  partialReason: z.enum(["time_budget", "statement_budget"]).optional(),
+  partialReason: z
+    .enum([
+      "time_budget",
+      "statement_budget",
+      "machinery_partial",
+      "runs_truncated",
+    ])
+    .optional(),
+  sources: backgroundWorkSources.optional(),
   nextRelevantAt: z.iso.datetime().nullable(),
 });
 export type BackgroundWork = z.infer<typeof backgroundWork>;

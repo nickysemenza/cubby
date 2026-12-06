@@ -142,11 +142,11 @@ describe("kernel graph", () => {
       expect(kind, `missing ask feature ${feature}`).toBeDefined();
       return askGateLane(registry, kind!);
     };
-    expect(laneOf("image.process")).toBe("catalog");
-    expect(laneOf("image.cloud")).toBe("catalog");
-    expect(laneOf("image.device")).toBe("catalog");
-    expect(laneOf("image.process.lift")).toBe("catalog");
-    expect(laneOf("image.metadata")).toBe("catalog");
+    expect(laneOf("image.process")).toBe("media");
+    expect(laneOf("image.cloud")).toBe("media");
+    expect(laneOf("image.device")).toBe("media");
+    expect(laneOf("image.process.lift")).toBe("media");
+    expect(laneOf("image.metadata")).toBe("media");
     expect(laneOf("semantic-query")).toBe("catalog");
     expect(laneOf("field-suggestion")).toBe("catalog");
     expect(laneOf(RETAINED_MAIL_CLASSIFICATION_FEATURE)).toBe("mail");

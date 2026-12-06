@@ -5,7 +5,6 @@ import type { ShopStatus } from "~/contracts/shop.contract";
 import type {
   ShopOrders,
   ShopOrderSearch,
-  ShopPendingFetchHost,
   ShopPendingFetchInput,
   ShopRead,
 } from "../policy/read";
@@ -46,7 +45,6 @@ export type PrefetchedShopFetch = {
   fetchedAt: number;
   lastWakeAt: number;
   response: ShopRead<ShopOrders>;
-  host?: ShopPendingFetchHost;
 };
 
 export function shopSearchCacheKey(request: ShopOrderSearch): string {
@@ -77,6 +75,29 @@ export class ShopAccountStore {
   async retryAfterMs() {
     const until = await this.storage.get<number>("retryAt");
     return Math.max(0, (until ?? 0) - Date.now());
+  }
+  async nextAllowedAtMs(): Promise<number> {
+    return (await this.storage.get<number>("nextAllowedAt")) ?? 0;
+  }
+  async paceDelayMs(now = Date.now()): Promise<number> {
+    const until = await this.nextAllowedAtMs();
+    return Math.max(0, until - now);
+  }
+  async recordPacedFetch(now = Date.now(), paceMs = ALARM_FETCH_PACE_MS) {
+    const target = now + paceMs;
+    await this.storage.transaction(async (tx) => {
+      const prev = (await tx.get<number>("nextAllowedAt")) ?? 0;
+      const next = Math.max(prev, target);
+      await tx.put("nextAllowedAt", next);
+      const pending = await tx.list<PendingShopFetch>({
+        prefix: PENDING_FETCH_PREFIX,
+      });
+      for (const [key, entry] of pending) {
+        if (entry.readyAt < next) {
+          await tx.put(key, { ...entry, readyAt: next });
+        }
+      }
+    });
   }
   async gate() {
     const stats = await this.storage.get<number>([
@@ -158,7 +179,12 @@ export class ShopAccountStore {
   }
   async clearRateLimit(now = Date.now()) {
     await this.storage.transaction(async (tx) => {
-      await tx.delete(["retryAt", "consecutiveLimits", "lastErrorDetail"]);
+      await tx.delete([
+        "retryAt",
+        "nextAllowedAt",
+        "consecutiveLimits",
+        "lastErrorDetail",
+      ]);
       await tx.put("gateUpdatedAt", now);
       const pending = await tx.list<PendingShopFetch>({
         prefix: PENDING_FETCH_PREFIX,
@@ -196,10 +222,30 @@ export class ShopAccountStore {
       }
     });
   }
-  async schedulePendingFetch(entry: PendingShopFetch) {
-    await this.storage.transaction(async (tx) => {
-      await tx.put(PENDING_FETCH_PREFIX + entry.runId, entry);
-      await tx.delete(PREFETCHED_PREFIX + entry.runId);
+  async schedulePendingFetch(entry: PendingShopFetch): Promise<boolean> {
+    return this.storage.transaction(async (tx) => {
+      const pendingKey = PENDING_FETCH_PREFIX + entry.runId;
+      const prefetchedKey = PREFETCHED_PREFIX + entry.runId;
+      const [existingPending, existingPrefetched, nextAllowedAt] =
+        await Promise.all([
+          tx.get<PendingShopFetch>(pendingKey),
+          tx.get<PrefetchedShopFetch>(prefetchedKey),
+          tx.get<number>("nextAllowedAt"),
+        ]);
+      // Fence: never let an older generation overwrite a newer pending or prefetched entry.
+      if (
+        (existingPending && existingPending.generation > entry.generation) ||
+        (existingPrefetched && existingPrefetched.generation > entry.generation)
+      ) {
+        return false;
+      }
+      const readyAt =
+        nextAllowedAt && nextAllowedAt > entry.readyAt
+          ? nextAllowedAt
+          : entry.readyAt;
+      await tx.put(pendingKey, { ...entry, readyAt });
+      await tx.delete(prefetchedKey);
+      return true;
     });
   }
   async listPendingFetches(): Promise<PendingShopFetch[]> {
@@ -208,13 +254,45 @@ export class ShopAccountStore {
     });
     return [...entries.values()];
   }
-  async deletePendingFetch(runId: string) {
-    await this.storage.delete(PENDING_FETCH_PREFIX + runId);
-  }
-  async savePrefetched(entry: PrefetchedShopFetch) {
+  async deletePendingFetch(runId: string, generation?: number) {
+    const key = PENDING_FETCH_PREFIX + runId;
+    if (generation === undefined) {
+      await this.storage.delete(key);
+      return;
+    }
     await this.storage.transaction(async (tx) => {
-      await tx.put(PREFETCHED_PREFIX + entry.runId, entry);
-      await tx.delete(PENDING_FETCH_PREFIX + entry.runId);
+      const existing = await tx.get<PendingShopFetch>(key);
+      if (existing && existing.generation <= generation) {
+        await tx.delete(key);
+      }
+    });
+  }
+  async savePrefetched(entry: PrefetchedShopFetch): Promise<boolean> {
+    return this.storage.transaction(async (tx) => {
+      const pendingKey = PENDING_FETCH_PREFIX + entry.runId;
+      const prefetchedKey = PREFETCHED_PREFIX + entry.runId;
+      const [existingPending, existingPrefetched] = await Promise.all([
+        tx.get<PendingShopFetch>(pendingKey),
+        tx.get<PrefetchedShopFetch>(prefetchedKey),
+      ]);
+      // Fence: a newer generation scheduled or prefetched while this request was in flight.
+      if (
+        (existingPending && existingPending.generation > entry.generation) ||
+        (existingPrefetched && existingPrefetched.generation > entry.generation)
+      ) {
+        return false;
+      }
+      // If pending was already cancelled or replaced by a different request at the same generation, drop stale result.
+      if (
+        !existingPending ||
+        existingPending.generation !== entry.generation ||
+        shopSearchCacheKey(existingPending.request) !== entry.requestKey
+      ) {
+        return false;
+      }
+      await tx.put(prefetchedKey, entry);
+      await tx.delete(pendingKey);
+      return true;
     });
   }
   async listPrefetched(): Promise<PrefetchedShopFetch[]> {
@@ -224,32 +302,79 @@ export class ShopAccountStore {
     return [...entries.values()];
   }
   async updatePrefetched(entry: PrefetchedShopFetch) {
-    await this.storage.put(PREFETCHED_PREFIX + entry.runId, entry);
+    const key = PREFETCHED_PREFIX + entry.runId;
+    await this.storage.transaction(async (tx) => {
+      const existing = await tx.get<PrefetchedShopFetch>(key);
+      if (
+        existing &&
+        existing.generation === entry.generation &&
+        existing.requestKey === entry.requestKey
+      ) {
+        await tx.put(key, entry);
+      }
+    });
   }
-  async deletePrefetched(runId: string) {
-    await this.storage.delete(PREFETCHED_PREFIX + runId);
+  async deletePrefetched(runId: string, generation?: number) {
+    const key = PREFETCHED_PREFIX + runId;
+    if (generation === undefined) {
+      await this.storage.delete(key);
+      return;
+    }
+    await this.storage.transaction(async (tx) => {
+      const existing = await tx.get<PrefetchedShopFetch>(key);
+      if (existing && existing.generation <= generation) {
+        await tx.delete(key);
+      }
+    });
   }
   async consumePrefetched(
     runId: string,
     request: ShopOrderSearch,
+    generation?: number,
     now = Date.now(),
   ): Promise<ShopRead<ShopOrders> | null> {
     const key = PREFETCHED_PREFIX + runId;
-    const entry = await this.storage.get<PrefetchedShopFetch>(key);
-    if (!entry) return null;
-    await this.storage.delete(key);
-    if (
-      entry.requestKey !== shopSearchCacheKey(request) ||
-      now - entry.fetchedAt > PREFETCH_TTL_MS
-    )
-      return null;
-    return entry.response;
+    return this.storage.transaction(async (tx) => {
+      const entry = await tx.get<PrefetchedShopFetch>(key);
+      if (!entry) return null;
+      if (generation !== undefined && entry.generation !== generation) {
+        // Only purge entries from an older generation; never delete a newer generation's prefetch.
+        if (entry.generation < generation) {
+          await tx.delete(key);
+        }
+        return null;
+      }
+      await tx.delete(key);
+      if (
+        entry.requestKey !== shopSearchCacheKey(request) ||
+        now - entry.fetchedAt > PREFETCH_TTL_MS
+      ) {
+        return null;
+      }
+      return entry.response;
+    });
   }
-  async cancelFetch(runId: string) {
-    await this.storage.delete([
-      PENDING_FETCH_PREFIX + runId,
-      PREFETCHED_PREFIX + runId,
-    ]);
+  async cancelFetch(runId: string, generation?: number) {
+    const pendingKey = PENDING_FETCH_PREFIX + runId;
+    const prefetchedKey = PREFETCHED_PREFIX + runId;
+    if (generation === undefined) {
+      await this.storage.delete([pendingKey, prefetchedKey]);
+      return;
+    }
+    await this.storage.transaction(async (tx) => {
+      const [pending, prefetched] = await Promise.all([
+        tx.get<PendingShopFetch>(pendingKey),
+        tx.get<PrefetchedShopFetch>(prefetchedKey),
+      ]);
+      const toDelete: string[] = [];
+      if (pending && pending.generation <= generation) {
+        toDelete.push(pendingKey);
+      }
+      if (prefetched && prefetched.generation <= generation) {
+        toDelete.push(prefetchedKey);
+      }
+      if (toDelete.length) await tx.delete(toDelete);
+    });
   }
   async clearAllFetches() {
     const [pending, prefetched] = await Promise.all([

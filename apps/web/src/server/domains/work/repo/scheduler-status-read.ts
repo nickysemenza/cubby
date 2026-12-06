@@ -39,7 +39,12 @@ import type {
   ScheduledPassEntry,
 } from "~/server/machinery/household/rpc";
 
-const LANES: readonly SchedulerGateLane[] = ["money", "catalog", "mail"];
+const LANES: readonly SchedulerGateLane[] = [
+  "money",
+  "catalog",
+  "mail",
+  "media",
+];
 const ASK_BATCH_SIZE = 4;
 const SCOPE_BATCH_SIZE = 32;
 const PASS_CAPACITY = 8;
@@ -91,9 +96,11 @@ function passGateLane(
   if (declared) return declared;
   if (
     passName.startsWith("image.") ||
-    passName.startsWith("embedding.") ||
-    passName.startsWith("location.")
+    passName.startsWith("photo-embedding.")
   ) {
+    return "media";
+  }
+  if (passName.startsWith("embedding.") || passName.startsWith("location.")) {
     return "catalog";
   }
   if (passName.startsWith("mail.") || passName.includes("mailbox")) {

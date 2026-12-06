@@ -2606,18 +2606,22 @@ export async function settleExternalAsk<I, O>(
     validate(tx: Database, input: I): Promise<boolean>;
     evidence(tx: Database, output: O): Promise<readonly EvidenceRow[]>;
     runId?: string | null;
+    mode?: WriteMode;
   },
 ): Promise<
   { status: "settled" | "replayed"; output: O } | { status: "refused" }
 > {
-  return runInBatchGate(() =>
+  const mode = options.mode ?? "background";
+  const execute = (): Promise<
+    { status: "settled" | "replayed"; output: O } | { status: "refused" }
+  > =>
     repositoryTransactionDatabase(db, async (tx) => {
       const q = repositoryQueries(tx);
       const lane = askGateLane(registry, kind);
       // The gate precedes the Ask row: commitAnswer and batch filing take the
       // gate before they touch Ask rows.
       if (!anyGateHeld(q)) {
-        await enterHouseholdGate(tx, "background", undefined, lane);
+        await enterHouseholdGate(tx, mode, undefined, lane);
       }
       const result = await q.execute<{
         inputHash: string;
@@ -2664,12 +2668,12 @@ export async function settleExternalAsk<I, O>(
         { id: claim.id, inputHash: row.inputHash },
         { ...produced, output },
         options.runId ?? null,
-        "background",
+        mode,
       );
       await q.execute(
         sql`UPDATE "Answer" SET "claimToken"=${claim.token}::uuid,executor=${claim.executor} WHERE "inputHash"=${row.inputHash}`,
       );
       return { status: "settled", output };
-    }),
-  );
+    });
+  return mode === "member" ? execute() : runInBatchGate(execute);
 }
