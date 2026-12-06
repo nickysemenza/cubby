@@ -406,8 +406,9 @@ it("converges Shop order, email order and standalone tracking snapshots onto the
     ],
   };
   searchOrders.mockReset().mockResolvedValue({ ok: true, data: page });
-  await runner.step();
-  await runner.step();
+  while ((await runner.step()).kind === "continue") {
+    // Drain staged single-record commits across in_progress and recent pages.
+  }
   const q = getDb(ctx.db);
   const [booked] = await q.select().from(purchase);
   expect(booked).toBeDefined();
