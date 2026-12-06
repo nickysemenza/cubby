@@ -4,7 +4,6 @@ import { entityRoster } from "@cubby/schemas/entity-roster";
 import { fieldValueOf } from "@cubby/schemas/field-envelope";
 import type { QueryClient } from "@tanstack/react-query";
 import { Fragment, type ReactNode } from "react";
-import { z } from "zod";
 
 import { renderCompactFieldValue } from "~/entity/display/entity-display";
 import {
@@ -15,9 +14,6 @@ import { fieldResolutionFor } from "~/entity/fields/field-resolution";
 import { entityMetadata, entityMetadataQueryOptions } from "~/entity/metadata";
 import { readPathValue } from "~/entity/read-path";
 import type { ImagePreviewMeta } from "~/ui/media/image";
-
-/** A list row as card/hover summaries read it: an id and whichever fields it carries. */
-const captionRowSchema = z.looseObject({ id: z.string() });
 
 const qualitySummarySchema = dataQuality
   .pick({ status: true, gaps: true })
@@ -41,14 +37,14 @@ const SKIPPED_CARD_FIELD_KEYS = new Set([
   "externalIds",
 ]);
 
-export interface RecordCardFact {
+interface RecordCardFact {
   key: string;
   label: string;
   node: ReactNode;
   isFigure: boolean;
 }
 
-export interface RecordCardMetadata {
+interface RecordCardMetadata {
   figure?: RecordCardFact;
   facts: RecordCardFact[];
   quality?: { status: DataQuality["status"]; missing: number };
@@ -248,34 +244,4 @@ export function recordHoverPreviewMeta(
     meta: metaParts.length > 0 ? metaParts.join(" · ") : undefined,
     photoCount: options?.photoCount,
   };
-}
-
-/**
- * A record's single-line caption: the first declared `shelf.subtitle` field
- * with a value, rendered through its declared format.
- */
-export function recordCaption(
-  queryClient: QueryClient,
-  entity: Entity,
-  row: z.infer<typeof captionRowSchema>,
-): ReactNode {
-  const metadata = tryEntityMetadata(queryClient, entity);
-  if (!metadata) return undefined;
-  const subtitle = metadata.summary.list.shelf?.subtitle ?? [];
-  const fields = metadata.fields.fields;
-  for (const key of subtitle) {
-    const field = fields.find((candidate) => candidate.key === key);
-    if (!field) continue;
-    const resolution = fieldResolutionFor(row, field.key);
-    if (resolution?.result.kind === "missing") continue;
-    const value = readPathValue(row, field.readKey ?? field.key);
-    if (
-      value == null ||
-      value === "" ||
-      (Array.isArray(value) && value.length === 0)
-    )
-      continue;
-    return renderCompactFieldValue(queryClient, entity, row, field);
-  }
-  return undefined;
 }

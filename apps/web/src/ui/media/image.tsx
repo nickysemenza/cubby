@@ -260,19 +260,19 @@ export function Image({
 
 const GENERIC_ALT_TEXT = new Set(["image", "photo", "thumbnail", "cover"]);
 
-function ImagePreviewPopup({
+/** Shared surface styling for rich image + metadata hover preview popups. */
+export const IMAGE_PREVIEW_POPUP_CLASS =
+  "pointer-events-none w-64 max-w-none overflow-hidden rounded-lg border border-hairline-strong bg-popover p-0 text-popover-foreground data-open:zoom-in-95 data-closed:zoom-out-95";
+
+export function ImagePreviewCard({
   src,
   alt,
   fit = "contain",
-  side = "right",
-  positionerClassName,
   previewMeta,
 }: {
   src: string;
   alt: string;
   fit?: "cover" | "contain";
-  side?: "top" | "right" | "bottom" | "left";
-  positionerClassName?: string;
   previewMeta?: ImagePreviewMeta;
 }) {
   const meaningfulAlt =
@@ -285,17 +285,7 @@ function ImagePreviewPopup({
   const photoCount = previewMeta?.photoCount;
   const hasFooter = Boolean(title || subtitle || meta);
   return (
-    <TooltipContent
-      side={side}
-      sideOffset={8}
-      hideArrow
-      positionerClassName={positionerClassName}
-      // pointer-events-none: the popup is purely a look at the image, and it
-      // is portalled over whatever surface the thumbnail sits in — on the
-      // arrange board that surface is a drag-and-drop hit-test area, and on a
-      // combobox it is the option list.
-      className="pointer-events-none w-64 max-w-none overflow-hidden rounded-lg border border-hairline-strong bg-popover p-0 text-popover-foreground data-open:zoom-in-95 data-closed:zoom-out-95"
-    >
+    <>
       <div
         className={cn("relative w-64 bg-muted/35", hasFooter ? "h-52" : "h-64")}
       >
@@ -342,6 +332,43 @@ function ImagePreviewPopup({
           )}
         </div>
       )}
+    </>
+  );
+}
+
+function ImagePreviewPopup({
+  src,
+  alt,
+  fit = "contain",
+  side = "right",
+  positionerClassName,
+  previewMeta,
+}: {
+  src: string;
+  alt: string;
+  fit?: "cover" | "contain";
+  side?: "top" | "right" | "bottom" | "left";
+  positionerClassName?: string;
+  previewMeta?: ImagePreviewMeta;
+}) {
+  return (
+    <TooltipContent
+      side={side}
+      sideOffset={8}
+      hideArrow
+      positionerClassName={positionerClassName}
+      // pointer-events-none: the popup is purely a look at the image, and it
+      // is portalled over whatever surface the thumbnail sits in — on the
+      // arrange board that surface is a drag-and-drop hit-test area, and on a
+      // combobox it is the option list.
+      className={IMAGE_PREVIEW_POPUP_CLASS}
+    >
+      <ImagePreviewCard
+        src={src}
+        alt={alt}
+        fit={fit}
+        previewMeta={previewMeta}
+      />
     </TooltipContent>
   );
 }

@@ -28,9 +28,9 @@ import { useInfiniteScrollSentinel } from "./use-infinite-scroll-sentinel";
  */
 const shelfGridClass = (compact = false, contactSheet = false) =>
   contactSheet
-    ? "grid gap-px [grid-template-columns:repeat(auto-fill,36px)]"
+    ? "grid gap-px [grid-template-columns:repeat(auto-fill,32px)]"
     : compact
-      ? "grid gap-1.5 [grid-template-columns:repeat(auto-fill,minmax(min(100%,7.5rem),1fr))]"
+      ? "grid gap-1.5 [grid-template-columns:repeat(auto-fill,minmax(min(100%,6.5rem),1fr))]"
       : "grid gap-2 [grid-template-columns:repeat(auto-fill,minmax(min(11.5rem,calc((100%_-_0.5rem)/2)),1fr))]";
 
 /** The largest display transform the standard shelf card needs. */
@@ -279,7 +279,7 @@ function ShelfSkeleton({
     <div className={shelfGridClass(compact, contactSheet)}>
       {Array.from({ length: 12 }, (_, i) =>
         contactSheet ? (
-          <Skeleton key={i} className="size-9 rounded-none" />
+          <Skeleton key={i} className="size-8 rounded-none" />
         ) : (
           <Panel key={i} tone="default" flush className="rounded-md">
             <Skeleton

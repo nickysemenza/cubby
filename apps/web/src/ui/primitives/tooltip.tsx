@@ -76,11 +76,15 @@ function LazyTooltip({
   content,
   className,
   side = "top",
+  sideOffset,
+  hideArrow = false,
 }: {
   children: ReactElement;
   content: ReactNode | (() => ReactNode);
   className?: string;
   side?: TooltipPrimitive.Positioner.Props["side"];
+  sideOffset?: number;
+  hideArrow?: boolean;
 }) {
   const id = useId();
   const [anchor, setAnchor] = useState<HTMLElement | null>(null);
@@ -119,6 +123,8 @@ function LazyTooltip({
           <TooltipContent
             anchor={anchor}
             side={side}
+            sideOffset={sideOffset}
+            hideArrow={hideArrow}
             id={id}
             role="tooltip"
             className={className}

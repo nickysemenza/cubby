@@ -21,7 +21,12 @@ import { EntityEmptyState } from "~/entity/table/entity-empty-states";
 import { ShelfCard, ShelfGrid } from "~/entity/table/shelf";
 import { Picker } from "~/ui/combobox/picker";
 import type { GroupConfig } from "~/ui/data-table/use-grouped-list";
-import { Image } from "~/ui/media/image";
+import {
+  Image,
+  IMAGE_PREVIEW_POPUP_CLASS,
+  ImagePreviewCard,
+} from "~/ui/media/image";
+import { LazyTooltip } from "~/ui/primitives/tooltip";
 
 import { recordCardMetadata, recordHoverPreviewMeta } from "./record-caption";
 
@@ -139,49 +144,65 @@ export function EntityShelf<TRow extends ShelfRow>({
                 ? images.length
                 : rowDisplayCover(record).count;
             return (
-              <Link
+              <LazyTooltip
                 key={record.id}
-                to={entities[entity].routes.detail}
-                params={params}
-                aria-label={title}
-                aria-current={currentRowId === record.id ? "true" : undefined}
-                className="relative block size-9 overflow-hidden bg-muted/20 [contain:strict] hover:outline hover:outline-1 hover:-outline-offset-1 hover:outline-ring focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring aria-current:outline-2 aria-current:-outline-offset-2 aria-current:outline-ring"
-                onMouseEnter={onRowHover ? () => onRowHover(record) : undefined}
-                onMouseLeave={
-                  onRowHoverEnd ? () => onRowHoverEnd(record) : undefined
-                }
-                onClick={(event) => {
-                  if (
-                    !onInspect ||
-                    event.button !== 0 ||
-                    event.metaKey ||
-                    event.ctrlKey ||
-                    event.altKey ||
-                    event.shiftKey
-                  )
-                    return;
-                  event.preventDefault();
-                  onInspect(record);
-                }}
+                side="right"
+                sideOffset={8}
+                hideArrow
+                className={IMAGE_PREVIEW_POPUP_CLASS}
+                content={() => (
+                  <ImagePreviewCard
+                    src={image.url}
+                    alt={title}
+                    fit={imageFit === "fit" ? "contain" : "cover"}
+                    previewMeta={recordHoverPreviewMeta(
+                      queryClient,
+                      entity,
+                      record,
+                      { photoCount: totalPhotos },
+                    )}
+                  />
+                )}
               >
-                <Image
-                  src={image.url}
-                  alt={title}
-                  displayWidth={36}
-                  preview
-                  previewMeta={recordHoverPreviewMeta(
-                    queryClient,
-                    entity,
-                    record,
-                    { photoCount: totalPhotos },
-                  )}
-                  className={
-                    imageFit === "fit"
-                      ? "absolute inset-0 size-full object-contain"
-                      : "absolute inset-0 size-full object-cover"
+                <Link
+                  to={entities[entity].routes.detail}
+                  params={params}
+                  aria-label={title}
+                  aria-current={currentRowId === record.id ? "true" : undefined}
+                  className="relative block size-8 overflow-hidden bg-muted/20 [contain:strict] hover:outline hover:outline-1 hover:-outline-offset-1 hover:outline-ring focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring aria-current:outline-2 aria-current:-outline-offset-2 aria-current:outline-ring"
+                  onMouseEnter={
+                    onRowHover ? () => onRowHover(record) : undefined
                   }
-                />
-              </Link>
+                  onMouseLeave={
+                    onRowHoverEnd ? () => onRowHoverEnd(record) : undefined
+                  }
+                  onClick={(event) => {
+                    if (
+                      !onInspect ||
+                      event.button !== 0 ||
+                      event.metaKey ||
+                      event.ctrlKey ||
+                      event.altKey ||
+                      event.shiftKey
+                    )
+                      return;
+                    event.preventDefault();
+                    onInspect(record);
+                  }}
+                >
+                  <Image
+                    src={image.url}
+                    alt=""
+                    preview={false}
+                    displayWidth={32}
+                    className={
+                      imageFit === "fit"
+                        ? "absolute inset-0 size-full object-contain"
+                        : "absolute inset-0 size-full object-cover"
+                    }
+                  />
+                </Link>
+              </LazyTooltip>
             );
           }
           const cardMeta = recordCardMetadata(
