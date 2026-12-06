@@ -75,7 +75,7 @@ import { evidenceVisibleTo } from "~/server/kernel/define";
 import { productionKernel } from "~/server/kernel/kernel";
 import type { KernelRegistry } from "~/server/kernel/registry";
 import { isoText } from "~/server/kernel/sql-time";
-import { passWork } from "~/server/kernel/work-state";
+import { askWork, passWork } from "~/server/kernel/work-state";
 import { retryDoCall } from "~/server/lib/do-retry";
 import { jsonCursor } from "~/server/lib/json-cursor";
 import { getHouseholdMachineryStub } from "~/server/machinery/client";
@@ -1067,8 +1067,7 @@ export async function readBackgroundWork(
               AND j."processorRevision" = ${IMAGE_APPLE_DESCRIPTION_PROCESSOR_REVISION}
             ))
             AND NOT EXISTS (SELECT 1 FROM "Ask" a
-              WHERE a.id = j."askId" AND a."cancelledAt" IS NULL
-                AND a.state <> ${askState.enum.answered})
+              WHERE a.id = j."askId" AND ${askWork.open.sql(sql`a`)})
         )`
         } AS "imagesWaitingForDevice",
         (SELECT ${isoText(sql`min(at)`)} FROM (
