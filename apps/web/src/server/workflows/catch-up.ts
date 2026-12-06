@@ -4,7 +4,7 @@ import type { ActiveRunSummary } from "@cubby/schemas/provider-gate";
 import { purchaseAgentEvent } from "@cubby/schemas/purchase-import";
 import { runStatus, runWorkClass } from "@cubby/schemas/run-fields";
 import { createLogger } from "@cubby/worker-tracing";
-import { and, asc, eq, isNotNull, isNull, lt } from "drizzle-orm";
+import { and, asc, eq, inArray, isNotNull, isNull, lt, or } from "drizzle-orm";
 import { z } from "zod";
 
 import {
@@ -33,7 +33,7 @@ import type { RunActorState } from "~/server/machinery/run/rpc";
 const log = createLogger("catch-up");
 const LIVE_HOSTED_COORDINATOR_WINDOW_MS = 10 * 60_000;
 const ORPHAN_HOSTED_RUN_AGE_MS = 2 * 60_000;
-const ORPHAN_HOSTED_RUN_LIMIT = 10;
+const ORPHAN_HOSTED_RUN_LIMIT = 50;
 
 const progressAttemptSchema = z.object({
   attempt: z.number().int().nonnegative(),
@@ -47,12 +47,6 @@ function hasMemberRequestProgress(progress: unknown): boolean {
     progress[PASS_MEMBER_KEY] !== null &&
     progress[PASS_MEMBER_KEY] !== undefined
   );
-}
-
-/** Bring stopped-execution reconciliation forward; Pass admission owns its wake. */
-export async function recoverMissedWork(db: Database) {
-  const { scheduleRunsReconcile } = await import("./runs/reconcile-pass");
-  await scheduleRunsReconcile(db);
 }
 
 /**
@@ -132,8 +126,25 @@ export async function reconcileOrphanedHostedRuns(
     .where(
       and(
         isNotNull(runTable.commitSeq),
-        eq(runTable.status, runStatus.enum.running),
-        lt(runTable.updatedAt, cutoff),
+        or(
+          and(
+            eq(runTable.status, runStatus.enum.running),
+            lt(runTable.updatedAt, cutoff),
+          ),
+          and(
+            eq(runTable.commitSeq, 0),
+            or(
+              inArray(runTable.status, [
+                runStatus.enum.running,
+                runStatus.enum.paused,
+              ]),
+              and(
+                eq(runTable.status, runStatus.enum.paused_auth),
+                eq(runTable.failureCode, "execution_limit"),
+              ),
+            ),
+          ),
+        ),
         notDeleted(runTable),
         isNull(runTable.retiredAt),
       ),

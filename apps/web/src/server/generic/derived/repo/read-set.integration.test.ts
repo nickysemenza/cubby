@@ -11,7 +11,7 @@ import { taxonomyShortcode } from "tooling/product-category-fixtures";
 import { seedPerformanceCorpus } from "tooling/scenarios/performance";
 import { seedFieldSuggestion } from "tooling/shared-suggestion-fixtures";
 import { seedEntity, withTestDb } from "tooling/test-setup";
-import { describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { z } from "zod";
 
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
@@ -41,6 +41,7 @@ import { readSnapshotState as readDerivedRebuildStatus } from "~/server/generic/
 import { runSnapshotPage } from "~/server/generic/derived/snapshot.fixtures";
 import { prepareProductConversionCoverage } from "~/server/generic/problems/service/problems.service";
 import { reconcileNow } from "~/server/kernel/api";
+import { captureBackgroundQueue } from "~/server/testing/background-queue";
 import {
   createProductFixture,
   makeProductInput,
@@ -73,6 +74,11 @@ const computes = new Map<string, DerivedAdapter>([
 /** Rebuild every deterministic cache from retained synthetic household inputs. */
 describe("deterministic cache rebuild", () => {
   const ctx = withTestDb();
+  let backgroundQueue: ReturnType<typeof captureBackgroundQueue>;
+  beforeEach(() => {
+    backgroundQueue = captureBackgroundQueue();
+  });
+  afterEach(() => backgroundQueue.restore());
 
   const firstCode = async (table: string) => {
     const [row] = await getDb(ctx.db).execute(

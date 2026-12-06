@@ -21,7 +21,7 @@ import { workRead } from "~/server/generic/work-queue/repo/work-read";
 import {
   checkWorkItemConsistency,
   rebuildWorkItems,
-  startPass,
+  scheduleMachineryPass,
 } from "~/server/kernel/api";
 import { implementOperationDomain } from "~/server/operation-runtime/operation-domain.server";
 import {
@@ -68,7 +68,9 @@ export const workQueueHandlers = implementOperationDomain(workQueueContract, {
     return withTransactionDatabase(context.db, async (tx) => {
       const result = await retryKernelWork(tx, input, context.actorContext);
       if (result.retried)
-        await startPass(tx, mailboxDiscoveryPass, { memberRequested: true });
+        await scheduleMachineryPass(tx, mailboxDiscoveryPass, {
+          memberRequested: true,
+        });
       return result;
     });
   },

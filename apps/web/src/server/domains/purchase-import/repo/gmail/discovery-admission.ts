@@ -8,8 +8,10 @@ import {
 } from "@cubby/schemas/mailbox-research";
 import {
   RUN_ASK_OUTCOME_WAIT,
+  runCause,
   runStatus,
   runPurpose,
+  runTrigger,
 } from "@cubby/schemas/run-fields";
 import { and, eq, inArray, sql, or, isNull, notExists } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
@@ -18,17 +20,21 @@ import type { Database } from "~/server/db/database";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { repositoryQueries as getDb } from "~/server/db/repository-access.boundary";
 import { run } from "~/server/db/retained-tables";
+import { sqlEnumConstant } from "~/server/db/sql-enum";
 import { historicalMailImportEnabledSql } from "~/server/domains/purchase-import/repo/mail-import-settings";
-import {
-  RUN_EXECUTE_PASS,
-  runHasLivePass,
-  runPassMemberRequestedSql,
-} from "~/server/domains/run/repo/run-execution";
-import { passRoutineSql } from "~/server/kernel/pass-timing";
+import { runHasLivePass } from "~/server/domains/run/repo/run-execution";
+import { PASS_MEMBER_KEY } from "~/server/kernel/pass-timing";
 import { firstStartAtSql } from "~/server/kernel/quiet-hours";
 
-const pass = sql`p`;
 const clock = sql`statement_timestamp() AT TIME ZONE 'UTC'`;
+const memberCause = sqlEnumConstant(runCause, "member_request");
+const manualTrigger = sqlEnumConstant(runTrigger, "manual");
+const foregroundTrigger = sqlEnumConstant(runTrigger, "foreground");
+const runMemberRequestedSql = sql<boolean>`(${run.commitSeq} IS NOT NULL AND (
+  (${run.progress}->>${PASS_MEMBER_KEY}) IS NOT NULL
+  OR ${run.cause} = ${memberCause}
+  OR ${run.trigger} IN (${manualTrigger}, ${foregroundTrigger})
+))`;
 
 /** One transaction-scoped advisory lock per mailbox serializes discovery admission. */
 export async function lockMailDiscoveryAdmission(
@@ -199,21 +205,11 @@ async function readMailboxDiscoveryRuns(
       status: run.status,
       failureCode: run.failureCode,
       controlled: sql<boolean>`${run.input}->'controlled' IS NOT NULL`,
-      memberRequested: runPassMemberRequestedSql(sql`${run.id}::text`),
+      memberRequested: runMemberRequestedSql,
       live: sql<boolean>`(${notDeleted(run)} AND ${run.retiredAt} IS NULL AND ${runHasLivePass(execution)})`,
-      admissionReady: sql<boolean>`coalesce(
-        (SELECT ${firstStartAtSql(
-          clock,
-          passRoutineSql(pass),
-        )} <= ${clock} FROM "Pass" p
-          WHERE p.name=${RUN_EXECUTE_PASS} AND p.key=${run.id}::text),
-        CASE WHEN ${run.commitSeq} IS NOT NULL
-          THEN ${firstStartAtSql(
-            clock,
-            sql`NOT ${runPassMemberRequestedSql(sql`${run.id}::text`)}`,
-          )} <= ${clock}
-          ELSE true END
-      )`,
+      admissionReady: sql<boolean>`CASE WHEN ${run.commitSeq} IS NOT NULL
+        THEN ${firstStartAtSql(clock, sql`NOT ${runMemberRequestedSql}`)} <= ${clock}
+        ELSE true END`,
       pageScopedKey: sql<
         string | null
       >`${run.progress}->${mailboxDiscoveryProgress.keyof().enum.page}->>'scopedKey'`,

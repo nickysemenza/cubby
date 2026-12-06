@@ -35,7 +35,6 @@ import type {
   DomainModule,
   EvidenceRow,
   FactRef,
-  Json,
   Key,
   Outcome,
   Pass,
@@ -55,7 +54,10 @@ import { mergeRecords, type MergeVerdict } from "./identity";
 import { membershipKeys, reindexRows, relatedMemberships } from "./index-keys";
 import { rowKey, tableKey, columnKey } from "./keys";
 import { machinery } from "./machinery";
-import { startPass } from "./pass";
+import {
+  scheduleMachineryPass,
+  type ScheduleMachineryPassOptions,
+} from "./pass";
 import { loadMachineryRows, type MachineryListRow } from "./projection";
 import { idColumn } from "./reads";
 import { buildRegistry, ownedColumns, type KernelRegistry } from "./registry";
@@ -182,16 +184,10 @@ export type Kernel = {
   previewDrift: (
     ...args: [Database, ScopeRef, string, string | null, boolean]
   ) => ReturnType<typeof previewDrift>;
-  startPass(
+  scheduleMachineryPass(
     db: Database,
     pass: Pass,
-    options?: {
-      key?: string;
-      cursor?: Json | null;
-      runId?: string | null;
-      availableAt?: Date;
-      revive?: boolean;
-    },
+    options?: ScheduleMachineryPassOptions,
   ): Promise<boolean>;
   repointOwnedReference(
     tx: Database,
@@ -470,7 +466,7 @@ export function createKernel(modules: readonly DomainModule[]): Kernel {
     ) => approveReviewedDrift(db, bound, actor, reviewed, group, keepRecorded),
     previewDrift: (db, scope, proposalHash, memberPartyId, group) =>
       previewDrift(db, bound, scope, proposalHash, memberPartyId, group),
-    startPass,
+    scheduleMachineryPass,
     repointOwnedReference: (tx, request) =>
       [...bound.reconcilers.values()].some(
         (reconciler) =>

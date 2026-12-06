@@ -37,7 +37,6 @@ import { historyDeferredEmailSql } from "~/server/domains/email/repo/email-sql";
 import { vendorSearchTerms } from "~/server/domains/purchase-import/repo/gmail/vendor-identity";
 import { readMailImportSettings } from "~/server/domains/purchase-import/repo/mail-import-settings";
 import { HISTORICAL_MAIL_SOURCE_IDENTITY_VERSION } from "~/server/domains/purchase-import/repo/mail-source-identity";
-import { runPassWorking } from "~/server/domains/run/repo/run-execution";
 import { WorkDeferredError } from "~/server/kernel/work-errors";
 
 type ControlledMailScope = z.infer<typeof mailboxDiscoveryInput> & {
@@ -329,7 +328,7 @@ export async function waitForActiveMailboxImports(
         eq(run.ledgerPartyId, parseEntityId("ledgerParty", input.memberId)),
         or(isNull(run.parentRunId), ne(run.parentRunId, input.controlRunId)),
         eq(run.status, "running"),
-        or(isNotNull(run.coordinatorStartedAt), runPassWorking(sql`${run.id}`)),
+        isNotNull(run.coordinatorStartedAt),
         notDeleted(run),
         exists(
           getDb(db)

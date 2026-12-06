@@ -19,6 +19,23 @@ const AI_USAGE_RAW_RETENTION_DAYS = 30;
 const MAIL_DISCOVERY_INPUT_RETENTION_DAYS = 14;
 const FAILED_AI_REFRESH_INPUT_RETENTION_DAYS = 30;
 
+/**
+ * Bulky checkpoint and transient coordination keys stripped from ended
+ * `mail_discovery` `Run.progress` while preserving summary/provenance fields
+ * so `mailboxDiscoveryProgress.safeParse` continues to pass.
+ */
+export const MAIL_DISCOVERY_COMPACT_PROGRESS_KEYS = [
+  "page",
+  "admissionRecovery",
+  "databaseRetry",
+  "slotYield",
+  "historyPause",
+  "admissionRequestedAt",
+  "fundingWaitUntil",
+  "fundingReleasedAt",
+  "memberRequestedAt",
+] as const;
+
 const RETIRED_ASK_FEATURES = ["entity.embedding", "run-summary"] as const;
 
 const IMAGE_ASK_FEATURES = [
@@ -43,6 +60,7 @@ export type MachineryRetentionPage = {
   answersPruned: number;
   aiUsageRolledUp: number;
   runInputsStripped: number;
+  runProgressCompacted: number;
   more: boolean;
 };
 
@@ -289,9 +307,9 @@ export async function rollupOldAiUsage(
 }
 
 /**
- * Strip bulky JSONB input payloads from settled mail_discovery and failed
- * ai_refresh Runs while retaining the lightweight Run rows and leaving
- * mail_import sources intact.
+ * Strip bulky JSONB input payloads from completed mail_discovery and failed
+ * ai_refresh Runs while retaining the lightweight Run rows, failed
+ * mail_discovery inputs (for in-place retry), and mail_import sources intact.
  */
 export async function stripOldRunInputs(
   db: Database,
@@ -307,23 +325,31 @@ export async function stripOldRunInputs(
   );
   const { rows } = await getDb(db).execute<{ affected: number }>(sql`
     WITH targets AS (
-      SELECT id
-      FROM "Run"
-      WHERE input IS NOT NULL
+      SELECT r.id
+      FROM "Run" r
+      WHERE r.input IS NOT NULL
         AND (
           (
-            purpose = ${runPurpose.enum.mail_discovery}
-            AND status = ${runStatus.enum.completed}
-            AND coalesce("endedAt", "createdAt") < ${discoveryCutoff}
+            r.purpose = ${runPurpose.enum.mail_discovery}
+            AND r.status = ${runStatus.enum.completed}
+            AND coalesce(r."endedAt", r."createdAt") < ${discoveryCutoff}
+            AND NOT EXISTS (
+              SELECT 1
+              FROM "Run" succ
+              WHERE succ."predecessorRunId" = r.id
+                AND ${notDeleted("succ")}
+                AND succ."retiredAt" IS NULL
+                AND NOT (succ.status = ANY(${textArrayParam(ENDED_RUN_STATUSES)}))
+            )
           )
           OR (
-            purpose = ${runPurpose.enum.ai_refresh}
-            AND status = ${runStatus.enum.failed}
-            AND coalesce("endedAt", "createdAt") < ${failedRefreshCutoff}
+            r.purpose = ${runPurpose.enum.ai_refresh}
+            AND r.status = ${runStatus.enum.failed}
+            AND coalesce(r."endedAt", r."createdAt") < ${failedRefreshCutoff}
           )
         )
       LIMIT ${batchSize}
-      FOR UPDATE SKIP LOCKED
+      FOR UPDATE OF r SKIP LOCKED
     ),
     stripped AS (
       UPDATE "Run" r
@@ -338,6 +364,47 @@ export async function stripOldRunInputs(
   return { affected, more: affected >= batchSize };
 }
 
+/**
+ * Compact bulky `page` and transient coordination keys from ended
+ * `mail_discovery` `Run.progress` rows older than the retention window while
+ * keeping lightweight summary and provenance counters intact.
+ */
+export async function compactFinishedMailDiscoveryProgress(
+  db: Database,
+  options: { now?: Date; batchSize?: number } = {},
+): Promise<RetentionBatchOutcome> {
+  const now = options.now ?? new Date();
+  const batchSize = options.batchSize ?? 1_000;
+  const discoveryCutoff = new Date(
+    now.getTime() - MAIL_DISCOVERY_INPUT_RETENTION_DAYS * DAY_MS,
+  );
+  const compactKeys = textArrayParam(MAIL_DISCOVERY_COMPACT_PROGRESS_KEYS);
+  const { rows } = await getDb(db).execute<{ affected: number }>(sql`
+    WITH targets AS (
+      SELECT id
+      FROM "Run"
+      WHERE purpose = ${runPurpose.enum.mail_discovery}
+        AND status = ANY(${textArrayParam(ENDED_RUN_STATUSES)})
+        AND coalesce("endedAt", "createdAt") < ${discoveryCutoff}
+        AND progress IS NOT NULL
+        AND jsonb_typeof(progress) = 'object'
+        AND progress ?| ${compactKeys}
+      LIMIT ${batchSize}
+      FOR UPDATE SKIP LOCKED
+    ),
+    compacted AS (
+      UPDATE "Run" r
+      SET progress = r.progress - ${compactKeys}
+      FROM targets t
+      WHERE r.id = t.id
+      RETURNING r.id
+    )
+    SELECT count(*)::int AS affected FROM compacted
+  `);
+  const affected = rows[0]?.affected ?? 0;
+  return { affected, more: affected >= batchSize };
+}
+
 /** Run one bounded retention page across Ask, Answer, AiUsage, and Run. */
 export async function runMachineryRetentionPage(
   db: Database,
@@ -347,11 +414,13 @@ export async function runMachineryRetentionPage(
   const answers = await pruneRetiredAndEphemeralAnswers(db, options);
   const usage = await rollupOldAiUsage(db, options);
   const runs = await stripOldRunInputs(db, options);
+  const progress = await compactFinishedMailDiscoveryProgress(db, options);
   return {
     asksPruned: asks.affected,
     answersPruned: answers.affected,
     aiUsageRolledUp: usage.affected,
     runInputsStripped: runs.affected,
-    more: asks.more || answers.more || usage.more || runs.more,
+    runProgressCompacted: progress.affected,
+    more: asks.more || answers.more || usage.more || runs.more || progress.more,
   };
 }

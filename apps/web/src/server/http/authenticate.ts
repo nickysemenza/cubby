@@ -634,30 +634,12 @@ export const authenticate = createAuthenticator({
       scope.public.status !== "running" ||
       scope.deletedAt !== null ||
       scope.retiredAt !== null ||
+      scope.commitSeq === null ||
       !delegation.generation ||
       scope.public.dispatchEventId !== delegation.generation ||
       !delegatedRunHolds(scope, actorUserId, party)
     )
       return false;
-    if (scope.commitSeq !== null) {
-      return true;
-    }
-    if (!delegation.passToken) return false;
-    const [{ fenceClaim, ClaimLapsedError }, { repositoryQueries }] =
-      await Promise.all([
-        import("~/server/kernel/claim"),
-        import("~/server/db/repository-access.boundary"),
-      ]);
-    try {
-      await fenceClaim(
-        repositoryQueries(context.db),
-        { table: "Pass", name: "run.execute", key: delegation.runId },
-        delegation.passToken,
-      );
-      return true;
-    } catch (error) {
-      if (error instanceof ClaimLapsedError) return false;
-      throw error;
-    }
+    return true;
   },
 });

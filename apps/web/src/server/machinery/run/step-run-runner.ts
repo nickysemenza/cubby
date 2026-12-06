@@ -21,14 +21,17 @@ import {
   type RunRow,
 } from "~/server/domains/run/repo/ai-work-state";
 import { pendingFundingResumeAt } from "~/server/domains/run/repo/execution-context";
-import { RUN_EXECUTE_PASS } from "~/server/domains/run/repo/run-execution";
 import {
   listRunSteps,
   scheduledSweepAhead,
   wakeNextScheduledSweep,
   withHostedRunInputSnapshot,
 } from "~/server/domains/run/repo/run-step";
-import { AskUnknownError, registerUnknownAskWait } from "~/server/kernel/api";
+import {
+  AskUnknownError,
+  enterHouseholdGate,
+  registerUnknownAskWait,
+} from "~/server/kernel/api";
 import { classifyWorkFailure } from "~/server/kernel/failure";
 import { retryDoCall } from "~/server/lib/do-retry";
 import type { ProviderGateAcquireResult } from "~/server/machinery/provider-gate/rpc";
@@ -37,10 +40,10 @@ import {
   isWorkflowInterrupted,
 } from "~/server/workflows/runs/execution";
 import {
+  advanceHostedStepRun,
   resumeClaimedWorkflowRun,
   runFailureText,
 } from "~/server/workflows/runs/lifecycle";
-import { advanceHostedStepRun } from "~/server/workflows/runs/run-pass";
 
 import { withHostedRunExecution } from "./fence";
 import type { RunActorHost, RunTurnOutcome } from "./host";
@@ -140,50 +143,6 @@ async function parkOnProviderGate(
     gateKey,
     detail: options.detail ?? null,
   };
-}
-
-async function parkRelayPass(
-  tx: Database,
-  input: {
-    runId: RunId;
-    purpose: StepRunnerPurpose;
-    generation: number;
-    availableAt: Date | "infinity";
-    waitCause: KernelWaitCause | null;
-  },
-): Promise<void> {
-  const cursor = {
-    runId: input.runId,
-    purpose: input.purpose,
-    generation: input.generation,
-  };
-  const availableExpr =
-    input.availableAt === "infinity"
-      ? sql`'infinity'::timestamp`
-      : sql`${input.availableAt.toISOString()}::timestamptz AT TIME ZONE 'UTC'`;
-  await getDb(tx).execute(sql`
-    INSERT INTO "Pass" (name, key, "runId", cursor, "availableAt", "waitCause")
-    VALUES (
-      ${RUN_EXECUTE_PASS},
-      ${input.runId},
-      ${input.runId}::uuid,
-      ${JSON.stringify(cursor)}::jsonb,
-      ${availableExpr},
-      ${input.waitCause}
-    )
-    ON CONFLICT (name, key) DO UPDATE SET
-      cursor = excluded.cursor,
-      "availableAt" = excluded."availableAt",
-      "waitCause" = excluded."waitCause",
-      "doneAt" = NULL,
-      "cancelledAt" = NULL,
-      "claimToken" = NULL,
-      "claimDeadline" = NULL,
-      attempts = 0,
-      "transientFailures" = 0,
-      "wakeVersion" = "Pass"."wakeVersion" + 1,
-      "updatedAt" = now()
-  `);
 }
 
 async function wakeNextSweepIfNeeded(
@@ -419,12 +378,12 @@ async function handleUnknownAskError(
   ask: AskUnknownError,
 ): Promise<RunTurnOutcome> {
   const outcome = await withTransactionDatabase(ctx.db, async (tx) => {
+    await enterHouseholdGate(tx, "queued");
     const registered = await registerUnknownAskWait(
       tx,
       ask.inputHash,
       {
         runId: ctx.runId,
-        pass: { name: RUN_EXECUTE_PASS, key: ctx.runId },
         record: { entity: "run", id: ctx.runId },
       },
       () =>
@@ -435,17 +394,8 @@ async function handleUnknownAskError(
             "Waiting for you to settle an AI request with an unknown outcome",
         }),
     );
-    if (registered === "waiting") {
-      await parkRelayPass(tx, {
-        runId: ctx.runId,
-        purpose: ctx.purpose,
-        generation: ctx.generation,
-        availableAt: "infinity",
-        waitCause: null,
-      });
-      if (ctx.purpose === "sweep") {
-        await wakeNextScheduledSweep(tx, ctx.runId);
-      }
+    if (registered === "waiting" && ctx.purpose === "sweep") {
+      await wakeNextScheduledSweep(tx, ctx.runId);
     }
     return registered;
   });
@@ -486,31 +436,13 @@ async function handleFundingOrProviderStop(
           progress: sql`coalesce(${runTable.progress}, '{}'::jsonb) || jsonb_build_object('fundingWaitUntil', ${funding.until.toISOString()}::text)`,
         })
         .where(eq(runTable.id, ctx.runId));
-      await parkRelayPass(tx, {
-        runId: ctx.runId,
-        purpose: ctx.purpose,
-        generation: ctx.generation,
-        availableAt: funding.until,
-        waitCause: "funding",
-      });
       if (ctx.purpose === "sweep") {
         await wakeNextScheduledSweep(tx, ctx.runId);
       }
     });
   }
   if (providerStop?.probe === "configuration") {
-    await withTransactionDatabase(ctx.db, async (tx) => {
-      await parkRelayPass(tx, {
-        runId: ctx.runId,
-        purpose: ctx.purpose,
-        generation: ctx.generation,
-        availableAt: "infinity",
-        waitCause: "configuration",
-      });
-      if (ctx.purpose === "sweep") {
-        await wakeNextScheduledSweep(tx, ctx.runId);
-      }
-    });
+    await wakeNextSweepIfNeeded(ctx.db, ctx.purpose, ctx.runId);
     return {
       kind: "wait",
       cause: "configuration",
@@ -578,18 +510,7 @@ async function handleTurnError(
   if (failure.kind === "deferred") {
     const probe = failure.probe;
     if (probe === "configuration" || probe === "rendition") {
-      await withTransactionDatabase(ctx.db, async (tx) => {
-        await parkRelayPass(tx, {
-          runId: ctx.runId,
-          purpose: ctx.purpose,
-          generation: ctx.generation,
-          availableAt: "infinity",
-          waitCause: probe,
-        });
-        if (ctx.purpose === "sweep") {
-          await wakeNextScheduledSweep(tx, ctx.runId);
-        }
-      });
+      await wakeNextSweepIfNeeded(ctx.db, ctx.purpose, ctx.runId);
       return {
         kind: "wait",
         cause: probe,
@@ -795,21 +716,12 @@ export async function executeStepRunTurn(
               const cause = mapWaitReason(next.waitReason);
               if (cause === "funding") {
                 const pausedUntil = paused.pausedUntil;
-                await withTransactionDatabase(db, async (tx) => {
-                  await getDb(tx)
-                    .update(runTable)
-                    .set({
-                      progress: sql`coalesce(${runTable.progress}, '{}'::jsonb) || jsonb_build_object('fundingWaitUntil', ${pausedUntil.toISOString()}::text)`,
-                    })
-                    .where(eq(runTable.id, runId));
-                  await parkRelayPass(tx, {
-                    runId,
-                    purpose,
-                    generation,
-                    availableAt: pausedUntil,
-                    waitCause: "funding",
-                  });
-                });
+                await getDb(db)
+                  .update(runTable)
+                  .set({
+                    progress: sql`coalesce(${runTable.progress}, '{}'::jsonb) || jsonb_build_object('fundingWaitUntil', ${pausedUntil.toISOString()}::text)`,
+                  })
+                  .where(eq(runTable.id, runId));
                 return parkOnProviderGate(host, AI_GATEWAY_KEY, {
                   priority,
                   readyAtMs: pausedUntil.getTime(),
@@ -839,18 +751,7 @@ export async function executeStepRunTurn(
               seconds * 1000,
             );
             const recoveryAt = new Date(Date.now() + recoveryMs);
-            await withTransactionDatabase(db, async (tx) => {
-              await parkRelayPass(tx, {
-                runId,
-                purpose,
-                generation,
-                availableAt: recoveryAt,
-                waitCause: "in_flight",
-              });
-              if (purpose === "sweep") {
-                await wakeNextScheduledSweep(tx, runId);
-              }
-            });
+            await wakeNextSweepIfNeeded(db, purpose, runId);
             return {
               kind: "wait",
               cause: "in_flight",

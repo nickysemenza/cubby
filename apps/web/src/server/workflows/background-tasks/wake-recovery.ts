@@ -2,8 +2,8 @@ import { backgroundTaskMessageSchema } from "@cubby/schemas/queue-messages";
 import { retryWithBackoff } from "@cubby/shared/retry";
 import { createLogger } from "@cubby/worker-tracing";
 
-import { getDatabaseFreshnessNamespace } from "~/server/cf-env";
-import type { DatabaseFreshnessRpc } from "~/server/db/freshness/rpc";
+import { getHouseholdMachineryStub } from "~/server/machinery/client";
+import type { HouseholdMachineryRpc } from "~/server/machinery/household/rpc";
 
 import type { BackgroundQueueBatch } from "../background-queue-types";
 
@@ -23,21 +23,19 @@ export async function armWakeRecovery(input: {
   /** A device ring permit; its recovery must ring as well as wake. */
   ring?: true;
 }): Promise<string | undefined> {
-  const namespace = getDatabaseFreshnessNamespace();
-  if (!namespace) return undefined;
+  const stub = getHouseholdMachineryStub();
+  if (!stub) return undefined;
   // Repeating an RPC after a lost response retains the same recovery record.
   const token = crypto.randomUUID();
   try {
     await retryWithBackoff(
       () =>
-        namespace
-          .getByName("household", { locationHint: "wnam" })
-          .armWakeRecovery({
-            token,
-            admitted: true,
-            at: input.at?.toISOString() ?? null,
-            ...(input.ring ? { ring: input.ring } : {}),
-          }),
+        stub.armWakeRecovery({
+          token,
+          admitted: true,
+          at: input.at?.toISOString() ?? null,
+          ...(input.ring ? { ring: input.ring } : {}),
+        }),
       {
         delayFor: (outcome, attempt) =>
           outcome.ok ? null : (ARM_RETRY_DELAYS_MS[attempt] ?? null),
@@ -55,14 +53,14 @@ export async function armWakeRecovery(input: {
 }
 
 const household = () => {
-  const namespace = getDatabaseFreshnessNamespace();
-  if (!namespace) throw new Error("DB_FRESHNESS is not bound");
-  return namespace.getByName("household", { locationHint: "wnam" });
+  const stub = getHouseholdMachineryStub();
+  if (!stub) throw new Error("HOUSEHOLD_MACHINERY is not bound");
+  return stub;
 };
 
 /** Offer the single pending future wake; a winning `arm` also retains its recovery. */
 export async function offerKernelWake(
-  input: Parameters<DatabaseFreshnessRpc["offerKernelWake"]>[0],
+  input: Parameters<HouseholdMachineryRpc["offerKernelWake"]>[0],
 ): Promise<string | null> {
   const stub = household();
   // A retry after a lost response carries the same token, so a win stays a win.
@@ -85,15 +83,14 @@ export async function clearKernelWake(
 export async function admitRecoveryMessages(
   messages: BackgroundQueueBatch["messages"],
 ): Promise<BackgroundQueueBatch["messages"]> {
-  const namespace = getDatabaseFreshnessNamespace();
-  if (!namespace) return messages;
+  const stub = getHouseholdMachineryStub();
+  if (!stub) return messages;
   const admitted = await Promise.all(
     messages.map(async (message) => {
       const body = backgroundTaskMessageSchema.safeParse(message.body).data;
       if (!body) return message;
       if (!body.recoveryBatch && !body.recovery) return message;
       try {
-        const stub = namespace.getByName("household", { locationHint: "wnam" });
         if (body.recoveryBatch) {
           const { id, wakes } = body.recoveryBatch;
           const claimed = new Set(
@@ -135,10 +132,9 @@ export async function ackWakeRecovery(
   batchId?: string,
 ): Promise<void> {
   if (!tokens.length) return;
-  const namespace = getDatabaseFreshnessNamespace();
-  if (!namespace) return;
+  const stub = getHouseholdMachineryStub();
+  if (!stub) return;
   // A failed acknowledgement leaves the alarm's recovery live for another delivery.
-  const stub = namespace.getByName("household", { locationHint: "wnam" });
   const unique = [...new Set(tokens)];
   if (batchId) await stub.ackWakeRecovery(unique, batchId);
   else await stub.ackWakeRecovery(unique);

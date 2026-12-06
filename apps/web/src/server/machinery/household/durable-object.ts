@@ -1,6 +1,8 @@
 import type { DurableObjectState } from "@cloudflare/workers-types";
 import {
+  kernelJson,
   kernelWaitCause,
+  type KernelJson,
   type KernelWaitCause,
 } from "@cubby/schemas/kernel/machinery";
 import {
@@ -10,44 +12,140 @@ import {
 } from "@cubby/schemas/provider-gate";
 import {
   BACKGROUND_TASK_MESSAGE_VERSION,
+  DISPATCH_PASS_BATCH_SIZE,
+  WAKE_RECOVERY_BATCH_SIZE,
   type BackgroundTaskMessageInput,
 } from "@cubby/schemas/queue-messages";
 import { createLogger } from "@cubby/worker-tracing";
 import {
   and,
+  asc,
   desc,
   eq,
+  gt,
+  gte,
   inArray,
   isNotNull,
   isNull,
+  lt,
   lte,
+  max,
   min,
+  ne,
   or,
 } from "drizzle-orm";
 import {
   drizzle,
   type DrizzleSqliteDODatabase,
 } from "drizzle-orm/durable-sqlite";
+import { z } from "zod";
 
-import { admissionClockOffset, quietHoursEnd } from "~/lib/household-date";
+import {
+  admissionClockOffset,
+  householdDateTime,
+  householdLocalDate,
+  nextMailCheck,
+  quietHoursEnd,
+} from "~/lib/household-date";
 import { SqlDurableObject } from "~/server/durable-sql-object";
 
 import { initializeHouseholdMachinery } from "./initialization";
+import { kernelWakeOfferWins, type KernelWakeMarker } from "./kernel-wake";
 import type {
+  ArmWakeRecoveryInput,
+  CheckpointPassInput,
   CoordinatorSlotResult,
+  DrainProgressState,
   HouseholdMachineryRpc,
+  MarkDirtyDrainedInput,
+  NotifyDirtyInput,
+  OfferKernelWakeInput,
+  PassDurationSample,
+  PassHistoryEntry,
   ScheduledPassEntry,
+  ScheduledPassState,
+  SchedulePassInput,
+  SchedulePassResult,
+  ScheduleStateSnapshot,
+  SettlePassInput,
+  SettlePassResult,
+  StartDrainResult,
+  WakePassesResult,
+  WakePassTarget,
+  WakeWaitingByCauseInput,
+  WakeWaitingByCauseResult,
+  WatchdogTickResult,
 } from "./rpc";
 import {
   activeRuns,
   coordinatorSlots,
   dirtySignal,
+  passHistory,
   scheduledPasses,
+  scheduleState,
+  wakeRecovery,
 } from "./sql-schema";
 
 const log = createLogger("household-machinery.do");
 const HOT_FINISHED_RUN_LIMIT = 100;
+const PASS_HISTORY_LIMIT = 500;
+const DURATION_HISTORY_LIMIT = 12;
 const DIRTY_ROW_ID = 1;
+const SCHEDULE_STATE_ROW_ID = 1;
+const PASS_CLAIM_LEASE_MS = 180_000;
+const FAILED_EPHEMERAL_PRUNE_AGE_MS = 7 * 86_400_000;
+const DEFAULT_MAX_ATTEMPTS = 5;
+const PASS_TRANSIENT_FAILURES_PER_ATTEMPT = 5;
+const BACKOFF_BASE_MS = 30_000;
+const BACKOFF_MAX_MS = 60 * 60_000;
+const STALE_RUN_CHECK_INTERVAL_MS = 15 * 60_000;
+const STALE_RUN_GRACE_MS = 15 * 60_000;
+const RECOVERY_GRACE_MS = 60_000;
+const RECOVERY_MAX_BACKOFF_MS = 5 * 60_000;
+const CALENDAR_INVALIDATE_PASS = "calendar.invalidate";
+const DRAIN_PASS = "household.drain";
+const STATEMENT_HISTORY_PASS = "statement.classify-history";
+const IMAGE_METADATA_PASS = "image.metadata";
+
+const STALLED_QUIET_HOURS_WAIT_CAUSES = new Set<KernelWaitCause>([
+  "rate_limited",
+  "rate_limit",
+  "provider_capacity",
+  "funding",
+  "gate_contention",
+]);
+
+const scheduledPassStateSchema = z.enum([
+  "idle",
+  "due",
+  "running",
+  "waiting",
+  "failed",
+]);
+
+const durationSampleSchema = z.object({
+  ms: z.number(),
+  at: z.string(),
+});
+
+const drainProgressSchema = z.object({
+  id: z.string().min(1),
+  phase: z.enum(["admitting", "draining", "idle", "failed"]),
+  startedAt: z.string().min(1),
+  processed: z.number().int().nonnegative(),
+});
+
+const calendarInvalidateCursorSchema = z.object({
+  origin: z.url(),
+  reason: z.string(),
+});
+
+function backoffMs(attempts: number): number {
+  return Math.min(
+    BACKOFF_MAX_MS,
+    BACKOFF_BASE_MS * 2 ** Math.max(0, attempts - 1),
+  );
+}
 
 function quietHoursEndAt(ms: number): number | null {
   const offset = admissionClockOffset();
@@ -55,10 +153,73 @@ function quietHoursEndAt(ms: number): number | null {
   return end ? end.getTime() - offset : null;
 }
 
+function nextDaytimeSlotMs(now: number): number {
+  const offset = admissionClockOffset();
+  return nextMailCheck(new Date(now + offset)).getTime() - offset;
+}
+
+function currentDaytimeSlot(now: number): { day: string; slot: string } | null {
+  const offset = admissionClockOffset();
+  const effective = new Date(now + offset);
+  if (quietHoursEnd(effective) !== null) return null;
+  const day = householdLocalDate(effective);
+  const evening = householdDateTime(day, 19 * 60);
+  const slot = effective >= evening ? `${day}/19` : `${day}/07`;
+  return { day, slot };
+}
+
 function parseWaitCause(value: string | null): KernelWaitCause | null {
   if (!value) return null;
   const parsed = kernelWaitCause.safeParse(value);
   return parsed.success ? parsed.data : null;
+}
+
+function parsePassState(value: string): ScheduledPassState {
+  const parsed = scheduledPassStateSchema.safeParse(value);
+  return parsed.success ? parsed.data : "idle";
+}
+
+function parseJson(raw: string | null): KernelJson | null {
+  if (!raw) return null;
+  try {
+    const parsed = kernelJson.safeParse(JSON.parse(raw));
+    return parsed.success ? parsed.data : null;
+  } catch {
+    return null;
+  }
+}
+
+function parseDurationHistory(raw: string | null): PassDurationSample[] {
+  if (!raw) return [];
+  try {
+    const parsed = z.array(durationSampleSchema).safeParse(JSON.parse(raw));
+    return parsed.success ? parsed.data : [];
+  } catch {
+    return [];
+  }
+}
+
+function isJsonObject(
+  value: KernelJson | null | undefined,
+): value is Record<string, KernelJson> {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+function mergeResultCursorField(
+  fresh: KernelJson | null,
+  previous: KernelJson | null,
+  field: string | null | undefined,
+): KernelJson | null {
+  if (!field || !isJsonObject(previous) || !(field in previous)) return fresh;
+  const base: Record<string, KernelJson> = isJsonObject(fresh)
+    ? { ...fresh }
+    : {};
+  base[field] = previous[field] ?? null;
+  return base;
+}
+
+function toIso(ms: number | null): string | null {
+  return ms !== null ? new Date(ms).toISOString() : null;
 }
 
 function toActiveRunSummary(
@@ -73,14 +234,42 @@ function toActiveRunSummary(
     waitingCause: parseWaitCause(row.waitingCause),
     waitingGateKey: row.waitingGateKey,
     waitingDetail: row.waitingDetail,
-    retryAt:
-      row.retryAtMs !== null ? new Date(row.retryAtMs).toISOString() : null,
+    retryAt: toIso(row.retryAtMs),
     yieldedToDaylight: row.yieldedToDaylight !== 0,
     updatedAt: new Date(row.updatedAtMs).toISOString(),
-    finishedAt:
-      row.finishedAtMs !== null
-        ? new Date(row.finishedAtMs).toISOString()
-        : null,
+    finishedAt: toIso(row.finishedAtMs),
+  };
+}
+
+function toScheduledPassEntry(
+  row: typeof scheduledPasses.$inferSelect,
+): ScheduledPassEntry {
+  return {
+    name: row.name,
+    key: row.key,
+    state: parsePassState(row.state),
+    routine: row.routine !== 0,
+    priority: row.priority,
+    admittedAt: toIso(row.admittedAtMs),
+    nextDueAt: toIso(row.nextDueAtMs),
+    waitCause: parseWaitCause(row.waitCause),
+    yieldedToDaylight: row.yieldedToDaylight !== 0,
+    claimToken: row.claimToken,
+    claimDeadline: toIso(row.claimDeadlineMs),
+    attempts: row.attempts,
+    maxAttempts: row.maxAttempts,
+    transientFailures: row.transientFailures,
+    lastStartedAt: toIso(row.lastStartedAtMs),
+    lastDoneAt: toIso(row.lastDoneAtMs),
+    lastError: row.lastError,
+    durationHistory: parseDurationHistory(row.durationHistoryJson),
+    cursor: parseJson(row.cursorJson),
+    restartPending: row.restartPending !== 0,
+    restartCursor: parseJson(row.restartCursorJson),
+    restartFloorMs: row.restartFloorMs,
+    censusStartedAt: toIso(row.censusStartedAtMs),
+    ephemeral: row.ephemeral !== 0,
+    updatedAt: new Date(row.updatedAtMs).toISOString(),
   };
 }
 
@@ -117,11 +306,39 @@ export class HouseholdMachineryDurableObject
       neonHasDirty: 0,
       lastNotifiedAtMs: null,
       lastDrainedAtMs: null,
+      immediateDirty: 0,
+      routineDirty: 0,
+      nextImmediateWakeAtMs: null,
+      nextRoutineWakeAtMs: null,
+      pendingWakeAtMs: null,
+      pendingWakeToken: null,
     };
     await this.db
       .insert(dirtySignal)
       .values(initial)
       .onConflictDoNothing({ target: dirtySignal.id });
+    return initial;
+  }
+
+  private async ensureScheduleStateRow() {
+    await this.ensureInitialized();
+    const existing = await this.db
+      .select()
+      .from(scheduleState)
+      .where(eq(scheduleState.id, SCHEDULE_STATE_ROW_ID))
+      .limit(1);
+    if (existing[0]) return existing[0];
+    const initial: typeof scheduleState.$inferSelect = {
+      id: SCHEDULE_STATE_ROW_ID,
+      lastMailCheckSlot: null,
+      lastUpkeepDay: null,
+      lastOauthPruneSlot: null,
+      lastStaleRunCheckMs: null,
+    };
+    await this.db
+      .insert(scheduleState)
+      .values(initial)
+      .onConflictDoNothing({ target: scheduleState.id });
     return initial;
   }
 
@@ -138,26 +355,144 @@ export class HouseholdMachineryDurableObject
     }
   }
 
-  private async rearmAlarm(now = Date.now(), minDelayMs = 1_000) {
-    await this.ensureInitialized();
-    const [earliestPass] = await this.db
-      .select({ earliest: min(scheduledPasses.nextDueAtMs) })
-      .from(scheduledPasses)
-      .where(isNotNull(scheduledPasses.nextDueAtMs));
-
-    const nextAt = earliestPass?.earliest ?? null;
-    if (nextAt === null) {
-      await this.ctx.storage.deleteAlarm();
-      return;
+  private async recordPassHistory(
+    name: string,
+    startedAtMs: number,
+    doneAtMs: number,
+  ) {
+    await this.db.insert(passHistory).values({
+      name,
+      startedAtMs,
+      doneAtMs,
+    });
+    const recent = await this.db
+      .select({ id: passHistory.id })
+      .from(passHistory)
+      .orderBy(desc(passHistory.id))
+      .limit(PASS_HISTORY_LIMIT);
+    if (recent.length >= PASS_HISTORY_LIMIT) {
+      const oldestKept = recent[recent.length - 1];
+      if (oldestKept) {
+        await this.db
+          .delete(passHistory)
+          .where(lt(passHistory.id, oldestKept.id));
+      }
     }
-    const quietEnd = quietHoursEndAt(Math.max(nextAt, now));
-    const scheduled = quietEnd !== null ? Math.max(nextAt, quietEnd) : nextAt;
-    await this.ctx.storage.setAlarm(Math.max(scheduled, now + minDelayMs));
   }
 
-  protected override onOperatorWrite() {
-    return this.rearmAlarm();
+  private async rearmAlarm(
+    now = Date.now(),
+    minDelayMs = 100,
+    options: { includeDaytimeSlot?: boolean } = {},
+  ): Promise<boolean> {
+    await this.ensureInitialized();
+    const dirty = await this.ensureDirtyRow();
+    const candidates: number[] = [];
+    const addCandidate = (atMs: number | null | undefined, routine = false) => {
+      if (atMs === null || atMs === undefined) return;
+      if (!routine) {
+        candidates.push(atMs);
+        return;
+      }
+      const quietEnd = quietHoursEndAt(Math.max(atMs, now));
+      candidates.push(quietEnd !== null ? Math.max(atMs, quietEnd) : atMs);
+    };
+
+    // 1. Dirty signal (Neon ScopeDirty / Ask / Drift)
+    if (dirty.immediateDirty !== 0) addCandidate(now, false);
+    addCandidate(dirty.nextImmediateWakeAtMs, false);
+    if (dirty.routineDirty !== 0) addCandidate(now, true);
+    addCandidate(dirty.nextRoutineWakeAtMs, true);
+
+    // 2. Scheduled passes (due/waiting + running claim leases)
+    const passes = await this.db
+      .select({
+        name: scheduledPasses.name,
+        state: scheduledPasses.state,
+        routine: scheduledPasses.routine,
+        admittedAtMs: scheduledPasses.admittedAtMs,
+        nextDueAtMs: scheduledPasses.nextDueAtMs,
+        claimDeadlineMs: scheduledPasses.claimDeadlineMs,
+      })
+      .from(scheduledPasses)
+      .where(
+        or(
+          and(
+            inArray(scheduledPasses.state, ["due", "waiting"]),
+            isNotNull(scheduledPasses.nextDueAtMs),
+          ),
+          and(
+            eq(scheduledPasses.state, "running"),
+            isNotNull(scheduledPasses.claimDeadlineMs),
+          ),
+        ),
+      );
+    const activeRunning = passes.filter(
+      (pass) =>
+        pass.state === "running" &&
+        pass.claimDeadlineMs !== null &&
+        pass.claimDeadlineMs > now,
+    ).length;
+    const atPassCapacity = activeRunning >= DISPATCH_PASS_BATCH_SIZE;
+    for (const pass of passes) {
+      if (pass.state === "running") {
+        addCandidate(pass.claimDeadlineMs, false);
+      } else if (pass.name === CALENDAR_INVALIDATE_PASS || !atPassCapacity) {
+        const isRoutine = pass.routine !== 0 && pass.admittedAtMs === null;
+        addCandidate(pass.nextDueAtMs, isRoutine);
+      }
+    }
+
+    // 3. Pending wake_recovery replays
+    const [earliestRecovery] = await this.db
+      .select({ earliest: min(wakeRecovery.nextAttemptAtMs) })
+      .from(wakeRecovery);
+    addCandidate(earliestRecovery?.earliest ?? null, false);
+
+    // 4. Stale-run daytime watchdog when active runs exist
+    const [activeRun] = await this.db
+      .select({ runId: activeRuns.runId })
+      .from(activeRuns)
+      .where(isNull(activeRuns.finishedAtMs))
+      .limit(1);
+    if (activeRun) {
+      const sched = await this.ensureScheduleStateRow();
+      const nextWatchdogAt =
+        sched.lastStaleRunCheckMs !== null
+          ? sched.lastStaleRunCheckMs + STALE_RUN_CHECK_INTERVAL_MS
+          : now + STALE_RUN_CHECK_INTERVAL_MS;
+      addCandidate(nextWatchdogAt, true);
+    }
+
+    // 5. Next 07:00 / 19:00 PT daytime slot (always armed once schedule state exists or explicitly requested)
+    if (options.includeDaytimeSlot) {
+      addCandidate(nextDaytimeSlotMs(now), false);
+    } else {
+      const [sched] = await this.db
+        .select({ id: scheduleState.id })
+        .from(scheduleState)
+        .where(eq(scheduleState.id, SCHEDULE_STATE_ROW_ID))
+        .limit(1);
+      if (sched) {
+        addCandidate(nextDaytimeSlotMs(now), false);
+      }
+    }
+
+    if (candidates.length === 0) {
+      await this.ctx.storage.deleteAlarm();
+      return false;
+    }
+
+    const earliest = candidates.reduce((a, b) => Math.min(a, b));
+    await this.ctx.storage.setAlarm(Math.max(earliest, now + minDelayMs));
+    return true;
   }
+
+  protected override async onOperatorWrite() {
+    await this.rearmAlarm();
+  }
+
+  // --- Active Runs ---
 
   async upsertRun(summary: ActiveRunSummary): Promise<void> {
     await this.ensureInitialized();
@@ -254,113 +589,7 @@ export class HouseholdMachineryDurableObject
     return rows.map(toActiveRunSummary);
   }
 
-  async notifyDirty(now = Date.now()): Promise<MachineryDirtyStatus> {
-    const current = await this.ensureDirtyRow();
-    await this.db
-      .update(dirtySignal)
-      .set({
-        neonHasDirty: 1,
-        lastNotifiedAtMs: now,
-      })
-      .where(eq(dirtySignal.id, DIRTY_ROW_ID));
-    await this.rearmAlarm(now);
-    return {
-      neonHasDirty: true,
-      lastNotifiedAt: new Date(now).toISOString(),
-      lastDrainedAt:
-        current.lastDrainedAtMs !== null
-          ? new Date(current.lastDrainedAtMs).toISOString()
-          : null,
-    };
-  }
-
-  async markDirtyDrained(now = Date.now()): Promise<MachineryDirtyStatus> {
-    const current = await this.ensureDirtyRow();
-    await this.db
-      .update(dirtySignal)
-      .set({
-        neonHasDirty: 0,
-        lastDrainedAtMs: now,
-      })
-      .where(eq(dirtySignal.id, DIRTY_ROW_ID));
-    await this.rearmAlarm(now);
-    return {
-      neonHasDirty: false,
-      lastNotifiedAt:
-        current.lastNotifiedAtMs !== null
-          ? new Date(current.lastNotifiedAtMs).toISOString()
-          : null,
-      lastDrainedAt: new Date(now).toISOString(),
-    };
-  }
-
-  async dirtyStatus(): Promise<MachineryDirtyStatus> {
-    const row = await this.ensureDirtyRow();
-    return {
-      neonHasDirty: row.neonHasDirty !== 0,
-      lastNotifiedAt:
-        row.lastNotifiedAtMs !== null
-          ? new Date(row.lastNotifiedAtMs).toISOString()
-          : null,
-      lastDrainedAt:
-        row.lastDrainedAtMs !== null
-          ? new Date(row.lastDrainedAtMs).toISOString()
-          : null,
-    };
-  }
-
-  async upsertScheduledPass(entry: {
-    name: string;
-    key: string;
-    nextDueAtMs: number | null;
-    waitCause?: KernelWaitCause | null;
-    yieldedToDaylight?: boolean;
-    cursor?: unknown;
-  }): Promise<void> {
-    await this.ensureInitialized();
-    const now = Date.now();
-    const cursorJson =
-      entry.cursor === undefined ? null : JSON.stringify(entry.cursor);
-    await this.db
-      .insert(scheduledPasses)
-      .values({
-        name: entry.name,
-        key: entry.key,
-        nextDueAtMs: entry.nextDueAtMs,
-        waitCause: entry.waitCause ?? null,
-        yieldedToDaylight: entry.yieldedToDaylight ? 1 : 0,
-        cursorJson,
-        updatedAtMs: now,
-      })
-      .onConflictDoUpdate({
-        target: [scheduledPasses.name, scheduledPasses.key],
-        set: {
-          nextDueAtMs: entry.nextDueAtMs,
-          waitCause: entry.waitCause ?? null,
-          yieldedToDaylight: entry.yieldedToDaylight ? 1 : 0,
-          cursorJson,
-          updatedAtMs: now,
-        },
-      });
-    await this.rearmAlarm(now);
-  }
-
-  async listScheduledPasses(): Promise<ScheduledPassEntry[]> {
-    await this.ensureInitialized();
-    const rows = await this.db.select().from(scheduledPasses);
-    return rows.map((row) => ({
-      name: row.name,
-      key: row.key,
-      nextDueAt:
-        row.nextDueAtMs !== null
-          ? new Date(row.nextDueAtMs).toISOString()
-          : null,
-      waitCause: parseWaitCause(row.waitCause),
-      yieldedToDaylight: row.yieldedToDaylight !== 0,
-      cursor: row.cursorJson ? JSON.parse(row.cursorJson) : null,
-      updatedAt: new Date(row.updatedAtMs).toISOString(),
-    }));
-  }
+  // --- Coordinator Slots ---
 
   async acquireCoordinatorSlot(
     runId: string,
@@ -414,23 +643,2041 @@ export class HouseholdMachineryDurableObject
       .where(eq(coordinatorSlots.runId, runId));
   }
 
-  async alarm(): Promise<void> {
-    const now = Date.now();
-    await this.ctx.storage.deleteAlarm();
-    await this.ensureInitialized();
-    if (quietHoursEndAt(now) !== null) {
-      await this.rearmAlarm(now);
+  // --- Dirty Signal ---
+
+  async notifyDirty(
+    input?: number | NotifyDirtyInput,
+  ): Promise<MachineryDirtyStatus> {
+    const opts = typeof input === "number" ? { now: input } : (input ?? {});
+    const now = opts.now ?? Date.now();
+    const routine = opts.routine === true;
+    const current = await this.ensureDirtyRow();
+    await this.db
+      .update(dirtySignal)
+      .set({
+        neonHasDirty: 1,
+        lastNotifiedAtMs: now,
+        ...(routine ? { routineDirty: 1 } : { immediateDirty: 1 }),
+      })
+      .where(eq(dirtySignal.id, DIRTY_ROW_ID));
+    await this.rearmAlarm(now);
+    return {
+      neonHasDirty: true,
+      lastNotifiedAt: new Date(now).toISOString(),
+      lastDrainedAt: toIso(current.lastDrainedAtMs),
+    };
+  }
+
+  async markDirtyDrained(
+    input?: number | MarkDirtyDrainedInput,
+  ): Promise<MachineryDirtyStatus> {
+    const opts = typeof input === "number" ? { now: input } : (input ?? {});
+    const now = opts.now ?? Date.now();
+    const drainStartedAtMs = opts.drainStartedAtMs ?? now;
+    const exhausted = opts.exhausted === true;
+    const nextImmediateWakeAtMs = opts.nextImmediateAtMs ?? null;
+    const nextRoutineWakeAtMs = opts.nextRoutineAtMs ?? null;
+    const current = await this.ensureDirtyRow();
+    const newerNotify = (current.lastNotifiedAtMs ?? 0) > drainStartedAtMs;
+    const immediateDirty =
+      exhausted || (newerNotify && current.immediateDirty !== 0) ? 1 : 0;
+    const routineDirty = newerNotify && current.routineDirty !== 0 ? 1 : 0;
+    const hasRemaining =
+      immediateDirty !== 0 ||
+      routineDirty !== 0 ||
+      nextImmediateWakeAtMs !== null ||
+      nextRoutineWakeAtMs !== null;
+
+    await this.db
+      .update(dirtySignal)
+      .set({
+        neonHasDirty: hasRemaining ? 1 : 0,
+        lastDrainedAtMs: now,
+        immediateDirty,
+        routineDirty,
+        nextImmediateWakeAtMs,
+        nextRoutineWakeAtMs,
+      })
+      .where(eq(dirtySignal.id, DIRTY_ROW_ID));
+    await this.rearmAlarm(now);
+    return {
+      neonHasDirty: hasRemaining,
+      lastNotifiedAt: toIso(current.lastNotifiedAtMs),
+      lastDrainedAt: new Date(now).toISOString(),
+    };
+  }
+
+  async dirtyStatus(): Promise<MachineryDirtyStatus> {
+    const row = await this.ensureDirtyRow();
+    return {
+      neonHasDirty: row.neonHasDirty !== 0,
+      lastNotifiedAt: toIso(row.lastNotifiedAtMs),
+      lastDrainedAt: toIso(row.lastDrainedAtMs),
+    };
+  }
+
+  // --- Scheduled Passes ---
+
+  private computeQuietWait(
+    dueAtMs: number | null,
+    now: number,
+    routine: boolean,
+    admittedAtMs: number | null,
+  ): KernelWaitCause | null {
+    if (!routine || admittedAtMs !== null || dueAtMs === null) return null;
+    const quietEnd = quietHoursEndAt(Math.max(dueAtMs, now));
+    return quietEnd !== null && quietEnd > dueAtMs ? "quiet_hours" : null;
+  }
+
+  private async scheduleNewPass(
+    input: SchedulePassInput,
+    key: string,
+    now: number,
+    routine: boolean,
+    availableAtMs: number,
+  ): Promise<SchedulePassResult> {
+    const priority = input.priority ?? 0;
+    const maxAttempts = input.maxAttempts ?? DEFAULT_MAX_ATTEMPTS;
+    const ephemeral = input.ephemeral === true;
+    const restartFloorMs = input.restartFloorMs ?? null;
+    const admittedAtMs = routine ? null : now;
+    const waitCause = this.computeQuietWait(
+      availableAtMs,
+      now,
+      routine,
+      admittedAtMs,
+    );
+    const state: ScheduledPassState =
+      availableAtMs <= now && waitCause === null ? "due" : "waiting";
+
+    await this.db.insert(scheduledPasses).values({
+      name: input.name,
+      key,
+      state,
+      routine: routine ? 1 : 0,
+      priority,
+      admittedAtMs,
+      nextDueAtMs: availableAtMs,
+      waitCause,
+      yieldedToDaylight: 0,
+      claimToken: null,
+      claimDeadlineMs: null,
+      attempts: 0,
+      maxAttempts,
+      transientFailures: 0,
+      lastStartedAtMs: null,
+      lastDoneAtMs: null,
+      lastError: null,
+      durationHistoryJson: "[]",
+      cursorJson: JSON.stringify(input.cursor ?? null),
+      restartPending: 0,
+      restartCursorJson: null,
+      restartFloorMs,
+      censusStartedAtMs: null,
+      ephemeral: ephemeral ? 1 : 0,
+      updatedAtMs: now,
+    });
+    await this.rearmAlarm(now);
+    return {
+      scheduled: true,
+      live: true,
+      state,
+      nextDueAt: toIso(availableAtMs),
+    };
+  }
+
+  private async restartIdlePass(
+    existing: typeof scheduledPasses.$inferSelect,
+    input: SchedulePassInput,
+    key: string,
+    now: number,
+    routine: boolean,
+    availableAtMs: number,
+  ): Promise<SchedulePassResult> {
+    const existingCursor = parseJson(existing.cursorJson);
+    const mergedCursor = mergeResultCursorField(
+      input.cursor ?? null,
+      existingCursor,
+      input.resultCursorField,
+    );
+    const effectiveFloor = input.restartFloorMs ?? existing.restartFloorMs;
+    const freshDueAtMs =
+      effectiveFloor && existing.censusStartedAtMs !== null
+        ? Math.max(availableAtMs, existing.censusStartedAtMs + effectiveFloor)
+        : availableAtMs;
+    const admittedAtMs = routine ? null : now;
+    const waitCause = this.computeQuietWait(
+      freshDueAtMs,
+      now,
+      routine,
+      admittedAtMs,
+    );
+    const nextState: ScheduledPassState =
+      freshDueAtMs <= now && waitCause === null ? "due" : "waiting";
+
+    await this.db
+      .update(scheduledPasses)
+      .set({
+        state: nextState,
+        routine: routine ? 1 : 0,
+        priority: Math.max(input.priority ?? 0, existing.priority),
+        admittedAtMs,
+        nextDueAtMs: freshDueAtMs,
+        waitCause,
+        yieldedToDaylight: 0,
+        claimToken: null,
+        claimDeadlineMs: null,
+        attempts: 0,
+        maxAttempts: input.maxAttempts ?? DEFAULT_MAX_ATTEMPTS,
+        transientFailures: 0,
+        lastError: null,
+        cursorJson: JSON.stringify(mergedCursor),
+        restartPending: 0,
+        restartCursorJson: null,
+        restartFloorMs: effectiveFloor,
+        censusStartedAtMs: null,
+        ephemeral: input.ephemeral ? 1 : existing.ephemeral,
+        updatedAtMs: now,
+      })
+      .where(
+        and(eq(scheduledPasses.name, input.name), eq(scheduledPasses.key, key)),
+      );
+    await this.rearmAlarm(now);
+    return {
+      scheduled: true,
+      live: true,
+      state: nextState,
+      nextDueAt: toIso(freshDueAtMs),
+    };
+  }
+
+  private applyActiveStartPolicy(
+    state: {
+      isRunning: boolean;
+      cursor: KernelJson | null;
+      restartPending: boolean;
+      restartCursor: KernelJson | null;
+      nextDueAtMs: number | null;
+      waitCause: KernelWaitCause | null;
+      censusStartedAtMs: number | null;
+    },
+    input: SchedulePassInput,
+    now: number,
+    availableAtMs: number,
+    memberRequested: boolean,
+  ): void {
+    const activeStart = input.activeStart;
+    if (activeStart === "restart-now") {
+      if (!state.isRunning) {
+        state.cursor = input.cursor ?? null;
+        state.restartPending = false;
+        state.restartCursor = null;
+        state.nextDueAtMs = Math.min(
+          state.nextDueAtMs ?? now,
+          availableAtMs,
+          now,
+        );
+        state.waitCause = null;
+      } else {
+        state.restartPending = true;
+        state.restartCursor = input.cursor ?? null;
+      }
       return;
     }
+    if (activeStart === "restart-on-member") {
+      if (!memberRequested) return;
+      if (!state.isRunning) {
+        state.cursor =
+          isJsonObject(state.cursor) && isJsonObject(input.cursor)
+            ? { ...state.cursor, ...input.cursor }
+            : (input.cursor ?? state.cursor);
+        state.nextDueAtMs = Math.min(state.nextDueAtMs ?? now, availableAtMs);
+      } else {
+        state.restartPending = true;
+        state.restartCursor = input.cursor ?? null;
+      }
+      return;
+    }
+    if (activeStart === "restart") {
+      const hasStarted =
+        state.isRunning ||
+        state.restartPending ||
+        state.censusStartedAtMs !== null ||
+        (isJsonObject(state.cursor) &&
+          typeof state.cursor.startedAt === "string");
+      if (hasStarted) {
+        state.restartPending = true;
+        state.restartCursor = input.cursor ?? null;
+      }
+    }
+  }
 
-    const duePasses = await this.db
+  async schedulePass(input: SchedulePassInput): Promise<SchedulePassResult> {
+    await this.ensureInitialized();
+    const now = input.now ?? Date.now();
+    const key = input.key ?? "default";
+    const memberRequested = input.memberRequested === true;
+    const routine = memberRequested ? false : (input.routine ?? true);
+    const availableAtMs = input.availableAtMs ?? now;
+
+    const [existing] = await this.db
       .select()
       .from(scheduledPasses)
-      .where(lte(scheduledPasses.nextDueAtMs, now));
+      .where(
+        and(eq(scheduledPasses.name, input.name), eq(scheduledPasses.key, key)),
+      )
+      .limit(1);
 
-    let minDelayMs = 1_000;
-    if (duePasses.length > 0) {
-      const batch = duePasses.slice(0, 20);
+    if (!existing) {
+      return this.scheduleNewPass(input, key, now, routine, availableAtMs);
+    }
+
+    const existingState = parsePassState(existing.state);
+    if (existingState === "idle") {
+      return this.restartIdlePass(
+        existing,
+        input,
+        key,
+        now,
+        routine,
+        availableAtMs,
+      );
+    }
+
+    return this.scheduleLivePass(
+      existing,
+      existingState,
+      input,
+      key,
+      now,
+      routine,
+      memberRequested,
+      availableAtMs,
+    );
+  }
+
+  private async scheduleLivePass(
+    existing: typeof scheduledPasses.$inferSelect,
+    existingState: ScheduledPassState,
+    input: SchedulePassInput,
+    key: string,
+    now: number,
+    routine: boolean,
+    memberRequested: boolean,
+    availableAtMs: number,
+  ): Promise<SchedulePassResult> {
+    if (input.coalesce) {
+      const alreadyQueued =
+        existing.claimToken === null &&
+        existing.censusStartedAtMs === null &&
+        existing.restartPending === 0 &&
+        existingState !== "failed";
+      if (alreadyQueued || existing.restartPending !== 0) {
+        return {
+          scheduled: false,
+          live: existingState !== "failed",
+          state: existingState,
+          nextDueAt: toIso(existing.nextDueAtMs),
+        };
+      }
+    }
+
+    const isExhausted =
+      existingState === "failed" || existing.attempts >= existing.maxAttempts;
+    const reviving = input.revive === true && isExhausted;
+    if (isExhausted && !reviving && !memberRequested) {
+      return {
+        scheduled: false,
+        live: false,
+        state: "failed",
+        nextDueAt: toIso(existing.nextDueAtMs),
+      };
+    }
+
+    let nextAttempts = existing.attempts;
+    let nextTransientFailures = existing.transientFailures;
+    let nextLastError = existing.lastError;
+    let nextRoutine = existing.routine !== 0;
+    let nextAdmittedAtMs = existing.admittedAtMs;
+    let nextYielded = existing.yieldedToDaylight !== 0;
+    let nextClaimToken = existing.claimToken;
+    let nextClaimDeadlineMs = existing.claimDeadlineMs;
+
+    const draft = {
+      isRunning: nextClaimToken !== null,
+      cursor: parseJson(existing.cursorJson),
+      restartPending: existing.restartPending !== 0,
+      restartCursor: parseJson(existing.restartCursorJson),
+      nextDueAtMs: existing.nextDueAtMs,
+      waitCause: parseWaitCause(existing.waitCause),
+      censusStartedAtMs: existing.censusStartedAtMs,
+    };
+
+    if (reviving || (isExhausted && memberRequested)) {
+      nextAttempts = 0;
+      nextTransientFailures = 0;
+      nextClaimToken = null;
+      nextClaimDeadlineMs = null;
+      draft.isRunning = false;
+      if (memberRequested) nextLastError = null;
+      if (draft.nextDueAtMs === null || availableAtMs < draft.nextDueAtMs) {
+        draft.nextDueAtMs = availableAtMs;
+      }
+      if (draft.waitCause === "quiet_hours") draft.waitCause = null;
+    }
+
+    if (memberRequested || !routine) {
+      nextRoutine = false;
+      nextAdmittedAtMs = nextAdmittedAtMs ?? now;
+      nextYielded = false;
+      if (draft.waitCause === "quiet_hours") draft.waitCause = null;
+    }
+
+    this.applyActiveStartPolicy(
+      draft,
+      input,
+      now,
+      availableAtMs,
+      memberRequested,
+    );
+
+    const keepsWait =
+      !memberRequested &&
+      !reviving &&
+      (draft.waitCause === "funding" ||
+        draft.nextDueAtMs === null ||
+        (nextClaimToken === null &&
+          draft.waitCause === null &&
+          nextTransientFailures > 0 &&
+          draft.nextDueAtMs > now));
+
+    if (!keepsWait && (!input.activeStart || reviving || memberRequested)) {
+      draft.nextDueAtMs =
+        draft.nextDueAtMs !== null
+          ? Math.min(draft.nextDueAtMs, availableAtMs)
+          : availableAtMs;
+    }
+
+    if (draft.waitCause === null) {
+      draft.waitCause = this.computeQuietWait(
+        draft.nextDueAtMs,
+        now,
+        nextRoutine,
+        nextAdmittedAtMs,
+      );
+    }
+
+    const nextState: ScheduledPassState = draft.isRunning
+      ? "running"
+      : draft.nextDueAtMs !== null &&
+          draft.nextDueAtMs <= now &&
+          draft.waitCause === null
+        ? "due"
+        : "waiting";
+
+    await this.db
+      .update(scheduledPasses)
+      .set({
+        state: nextState,
+        routine: nextRoutine ? 1 : 0,
+        priority: Math.max(input.priority ?? 0, existing.priority),
+        admittedAtMs: nextAdmittedAtMs,
+        nextDueAtMs: draft.nextDueAtMs,
+        waitCause: draft.waitCause,
+        yieldedToDaylight: nextYielded ? 1 : 0,
+        claimToken: nextClaimToken,
+        claimDeadlineMs: nextClaimDeadlineMs,
+        attempts: nextAttempts,
+        maxAttempts: input.maxAttempts ?? DEFAULT_MAX_ATTEMPTS,
+        transientFailures: nextTransientFailures,
+        lastError: nextLastError,
+        cursorJson: JSON.stringify(draft.cursor),
+        restartPending: draft.restartPending ? 1 : 0,
+        restartCursorJson: draft.restartPending
+          ? JSON.stringify(draft.restartCursor)
+          : null,
+        restartFloorMs: input.restartFloorMs ?? existing.restartFloorMs,
+        ephemeral: input.ephemeral ? 1 : existing.ephemeral,
+        updatedAtMs: now,
+      })
+      .where(
+        and(eq(scheduledPasses.name, input.name), eq(scheduledPasses.key, key)),
+      );
+
+    await this.rearmAlarm(now);
+    return {
+      scheduled: true,
+      live: true,
+      state: nextState,
+      nextDueAt: toIso(draft.nextDueAtMs),
+    };
+  }
+
+  private async settlePassOk(
+    row: typeof scheduledPasses.$inferSelect,
+    input: SettlePassInput,
+    now: number,
+    durationHistoryJson: string,
+  ): Promise<SettlePassResult> {
+    const hasRestart = row.restartPending !== 0;
+    const shouldRestart = hasRestart && (input.done || row.name === DRAIN_PASS);
+
+    if (input.done && !shouldRestart) {
+      await this.recordPassHistory(row.name, row.lastStartedAtMs ?? now, now);
+      if (row.ephemeral !== 0) {
+        await this.db
+          .delete(scheduledPasses)
+          .where(
+            and(
+              eq(scheduledPasses.name, input.name),
+              eq(scheduledPasses.key, input.key),
+            ),
+          );
+        await this.rearmAlarm(now);
+        return { accepted: true, state: "deleted", nextDueAt: null };
+      }
+      await this.db
+        .update(scheduledPasses)
+        .set({
+          state: "idle",
+          cursorJson: JSON.stringify(input.cursor),
+          nextDueAtMs: null,
+          waitCause: null,
+          yieldedToDaylight: 0,
+          admittedAtMs: null,
+          claimToken: null,
+          claimDeadlineMs: null,
+          attempts: 0,
+          transientFailures: 0,
+          lastDoneAtMs: now,
+          lastError: input.error ?? null,
+          durationHistoryJson,
+          restartPending: 0,
+          restartCursorJson: null,
+          updatedAtMs: now,
+        })
+        .where(
+          and(
+            eq(scheduledPasses.name, input.name),
+            eq(scheduledPasses.key, input.key),
+          ),
+        );
+      await this.rearmAlarm(now);
+      return { accepted: true, state: "idle", nextDueAt: null };
+    }
+
+    if (shouldRestart) {
+      if (input.done) {
+        await this.recordPassHistory(row.name, row.lastStartedAtMs ?? now, now);
+      }
+      const baseRestartCursor =
+        input.restartCursorOverride !== undefined
+          ? input.restartCursorOverride
+          : parseJson(row.restartCursorJson);
+      const mergedCursor = mergeResultCursorField(
+        baseRestartCursor,
+        input.cursor,
+        input.resultCursorField,
+      );
+      const due =
+        row.restartFloorMs && row.censusStartedAtMs !== null
+          ? Math.max(now, row.censusStartedAtMs + row.restartFloorMs)
+          : now;
+      const isRoutine = row.routine !== 0;
+      const admittedAtMs = isRoutine ? null : (row.admittedAtMs ?? now);
+      const waitCause = this.computeQuietWait(
+        due,
+        now,
+        isRoutine,
+        admittedAtMs,
+      );
+      const nextState: ScheduledPassState =
+        due <= now && waitCause === null ? "due" : "waiting";
+
+      await this.db
+        .update(scheduledPasses)
+        .set({
+          state: nextState,
+          cursorJson: JSON.stringify(mergedCursor),
+          nextDueAtMs: due,
+          waitCause,
+          yieldedToDaylight: 0,
+          admittedAtMs,
+          claimToken: null,
+          claimDeadlineMs: null,
+          attempts: 0,
+          transientFailures: 0,
+          lastDoneAtMs: input.done ? now : row.lastDoneAtMs,
+          lastError: input.error ?? null,
+          durationHistoryJson,
+          restartPending: 0,
+          restartCursorJson: null,
+          censusStartedAtMs: null,
+          updatedAtMs: now,
+        })
+        .where(
+          and(
+            eq(scheduledPasses.name, input.name),
+            eq(scheduledPasses.key, input.key),
+          ),
+        );
+      await this.rearmAlarm(now);
+      return { accepted: true, state: nextState, nextDueAt: toIso(due) };
+    }
+
+    const morning = quietHoursEndAt(now);
+    const yieldedToDaylight =
+      morning !== null &&
+      (input.waitForDaylight === true ||
+        (input.waitCause != null &&
+          STALLED_QUIET_HOURS_WAIT_CAUSES.has(input.waitCause)));
+
+    const baseDue =
+      input.nextDueAtMs === null ? null : (input.nextDueAtMs ?? now);
+    const nextDueAtMs =
+      baseDue !== null && yieldedToDaylight && morning !== null
+        ? Math.max(baseDue, morning)
+        : baseDue;
+
+    const releasesAdmission =
+      yieldedToDaylight ||
+      input.waitForDaylight === true ||
+      input.waitCause === "sweep_turn" ||
+      (input.waitCause === "in_flight" && row.name !== DRAIN_PASS);
+
+    const nextAdmittedAtMs = releasesAdmission ? null : row.admittedAtMs;
+    const nextRoutine =
+      yieldedToDaylight || input.waitForDaylight === true ? 1 : row.routine;
+
+    const waitCause: KernelWaitCause | null =
+      input.waitCause ??
+      (yieldedToDaylight || input.waitForDaylight === true
+        ? "quiet_hours"
+        : this.computeQuietWait(
+            nextDueAtMs,
+            now,
+            nextRoutine !== 0,
+            nextAdmittedAtMs,
+          ));
+
+    const nextState: ScheduledPassState =
+      nextDueAtMs !== null && nextDueAtMs <= now && waitCause === null
+        ? "due"
+        : "waiting";
+
+    const nextRestartCursorJson =
+      hasRestart && input.restartCursorOverride !== undefined
+        ? JSON.stringify(input.restartCursorOverride)
+        : row.restartCursorJson;
+
+    await this.db
+      .update(scheduledPasses)
+      .set({
+        state: nextState,
+        routine: nextRoutine,
+        admittedAtMs: nextAdmittedAtMs,
+        cursorJson: JSON.stringify(input.cursor),
+        nextDueAtMs,
+        waitCause,
+        yieldedToDaylight: yieldedToDaylight ? 1 : row.yieldedToDaylight,
+        claimToken: null,
+        claimDeadlineMs: null,
+        attempts: input.nextDueAtMs === null ? row.attempts : 0,
+        transientFailures: 0,
+        lastError: input.error ?? null,
+        durationHistoryJson,
+        restartCursorJson: nextRestartCursorJson,
+        updatedAtMs: now,
+      })
+      .where(
+        and(
+          eq(scheduledPasses.name, input.name),
+          eq(scheduledPasses.key, input.key),
+        ),
+      );
+    await this.rearmAlarm(now);
+    return {
+      accepted: true,
+      state: nextState,
+      nextDueAt: toIso(nextDueAtMs),
+    };
+  }
+
+  private async settlePassError(
+    row: typeof scheduledPasses.$inferSelect,
+    input: SettlePassInput,
+    now: number,
+    durationHistoryJson: string,
+  ): Promise<SettlePassResult> {
+    const failureKind = input.failureKind ?? "permanent";
+    if (failureKind === "interrupted") {
+      return {
+        accepted: false,
+        state: parsePassState(row.state),
+        nextDueAt: toIso(row.nextDueAtMs),
+      };
+    }
+
+    if (failureKind === "deferred" || failureKind === "paused") {
+      const cause: KernelWaitCause | null =
+        input.waitCause ??
+        (failureKind === "paused" ? "provider_capacity" : null);
+      const morning =
+        cause && STALLED_QUIET_HOURS_WAIT_CAUSES.has(cause)
+          ? quietHoursEndAt(now)
+          : null;
+      const baseDue =
+        input.nextDueAtMs === undefined
+          ? now + backoffMs(1)
+          : input.nextDueAtMs;
+      const due =
+        baseDue !== null && morning !== null
+          ? Math.max(baseDue, morning)
+          : baseDue;
+      await this.db
+        .update(scheduledPasses)
+        .set({
+          state: "waiting",
+          nextDueAtMs: due,
+          waitCause: cause,
+          yieldedToDaylight: morning !== null ? 1 : row.yieldedToDaylight,
+          admittedAtMs: morning !== null ? null : row.admittedAtMs,
+          routine: morning !== null ? 1 : row.routine,
+          claimToken: null,
+          claimDeadlineMs: null,
+          lastError: input.error ?? null,
+          durationHistoryJson,
+          updatedAtMs: now,
+        })
+        .where(
+          and(
+            eq(scheduledPasses.name, input.name),
+            eq(scheduledPasses.key, input.key),
+          ),
+        );
+      await this.rearmAlarm(now);
+      return { accepted: true, state: "waiting", nextDueAt: toIso(due) };
+    }
+
+    if (failureKind === "transient" && input.waitCause === "gate_contention") {
+      const morning = quietHoursEndAt(now);
+      const retrying =
+        input.retryExhausted === true && row.attempts >= row.maxAttempts;
+      const baseDelay = retrying ? BACKOFF_MAX_MS : backoffMs(1);
+      const due =
+        morning !== null ? Math.max(now + baseDelay, morning) : now + baseDelay;
+      await this.db
+        .update(scheduledPasses)
+        .set({
+          state: "waiting",
+          nextDueAtMs: due,
+          waitCause: "gate_contention",
+          yieldedToDaylight: morning !== null ? 1 : row.yieldedToDaylight,
+          admittedAtMs: morning !== null ? null : row.admittedAtMs,
+          routine: morning !== null ? 1 : row.routine,
+          attempts: retrying ? row.maxAttempts + 1 : row.attempts,
+          claimToken: null,
+          claimDeadlineMs: null,
+          lastError: null,
+          durationHistoryJson,
+          updatedAtMs: now,
+        })
+        .where(
+          and(
+            eq(scheduledPasses.name, input.name),
+            eq(scheduledPasses.key, input.key),
+          ),
+        );
+      await this.rearmAlarm(now);
+      return { accepted: true, state: "waiting", nextDueAt: toIso(due) };
+    }
+
+    const isTransient = failureKind === "transient";
+    const nextTransient = isTransient ? row.transientFailures + 1 : 0;
+    const chargeAttempt =
+      !isTransient || nextTransient % PASS_TRANSIENT_FAILURES_PER_ATTEMPT === 0;
+    const retrying =
+      isTransient &&
+      input.retryExhausted === true &&
+      row.attempts >= row.maxAttempts;
+    const rawAttempts = retrying
+      ? row.maxAttempts + 1
+      : chargeAttempt
+        ? row.attempts + 1
+        : row.attempts;
+    const exhausted = rawAttempts >= row.maxAttempts;
+    const nextState: ScheduledPassState =
+      exhausted && !input.retryExhausted ? "failed" : "waiting";
+    const backoffStep = isTransient
+      ? Math.max(rawAttempts, nextTransient)
+      : rawAttempts;
+    const nextDueAtMs = exhausted
+      ? input.retryExhausted
+        ? now + BACKOFF_MAX_MS
+        : null
+      : now + backoffMs(backoffStep);
+    const nextAttempts = input.retryExhausted
+      ? Math.min(rawAttempts, row.maxAttempts + 1)
+      : rawAttempts;
+
+    await this.db
+      .update(scheduledPasses)
+      .set({
+        state: nextState,
+        nextDueAtMs,
+        waitCause: null,
+        claimToken: null,
+        claimDeadlineMs: null,
+        attempts: nextAttempts,
+        transientFailures: nextTransient,
+        lastError: input.error ?? null,
+        durationHistoryJson,
+        updatedAtMs: now,
+      })
+      .where(
+        and(
+          eq(scheduledPasses.name, input.name),
+          eq(scheduledPasses.key, input.key),
+        ),
+      );
+    await this.rearmAlarm(now);
+    return {
+      accepted: true,
+      state: nextState,
+      nextDueAt: toIso(nextDueAtMs),
+    };
+  }
+
+  async settlePass(input: SettlePassInput): Promise<SettlePassResult> {
+    await this.ensureInitialized();
+    const now = input.now ?? Date.now();
+    const [row] = await this.db
+      .select()
+      .from(scheduledPasses)
+      .where(
+        and(
+          eq(scheduledPasses.name, input.name),
+          eq(scheduledPasses.key, input.key),
+        ),
+      )
+      .limit(1);
+
+    if (!row || row.claimToken !== input.token) {
+      return {
+        accepted: false,
+        state: row ? parsePassState(row.state) : "idle",
+        nextDueAt: row ? toIso(row.nextDueAtMs) : null,
+      };
+    }
+
+    const durationHistory = parseDurationHistory(row.durationHistoryJson);
+    if (input.durationSample) {
+      durationHistory.push(input.durationSample);
+      if (durationHistory.length > DURATION_HISTORY_LIMIT) {
+        durationHistory.splice(
+          0,
+          durationHistory.length - DURATION_HISTORY_LIMIT,
+        );
+      }
+    }
+    const durationHistoryJson = JSON.stringify(durationHistory);
+
+    return input.outcome === "ok"
+      ? this.settlePassOk(row, input, now, durationHistoryJson)
+      : this.settlePassError(row, input, now, durationHistoryJson);
+  }
+
+  async checkpointPass(input: CheckpointPassInput): Promise<{ ok: boolean }> {
+    await this.ensureInitialized();
+    const now = input.now ?? Date.now();
+    const [row] = await this.db
+      .select()
+      .from(scheduledPasses)
+      .where(
+        and(
+          eq(scheduledPasses.name, input.name),
+          eq(scheduledPasses.key, input.key),
+        ),
+      )
+      .limit(1);
+    if (!row || row.claimToken !== input.token) {
+      return { ok: false };
+    }
+    await this.db
+      .update(scheduledPasses)
+      .set({
+        cursorJson: JSON.stringify(input.cursor),
+        ...(input.restartCursorOverride !== undefined &&
+        row.restartPending !== 0
+          ? { restartCursorJson: JSON.stringify(input.restartCursorOverride) }
+          : {}),
+        updatedAtMs: now,
+      })
+      .where(
+        and(
+          eq(scheduledPasses.name, input.name),
+          eq(scheduledPasses.key, input.key),
+          eq(scheduledPasses.claimToken, input.token),
+        ),
+      );
+    return { ok: true };
+  }
+
+  async renewPassClaim(
+    name: string,
+    key: string,
+    token: string,
+    leaseMs = PASS_CLAIM_LEASE_MS,
+  ): Promise<{ ok: boolean; deadlineMs: number | null }> {
+    await this.ensureInitialized();
+    const now = Date.now();
+    const [row] = await this.db
+      .select()
+      .from(scheduledPasses)
+      .where(and(eq(scheduledPasses.name, name), eq(scheduledPasses.key, key)))
+      .limit(1);
+    if (
+      !row ||
+      row.claimToken !== token ||
+      (row.claimDeadlineMs !== null && row.claimDeadlineMs <= now)
+    ) {
+      return { ok: false, deadlineMs: null };
+    }
+    const deadlineMs = now + Math.max(15_000, leaseMs);
+    await this.db
+      .update(scheduledPasses)
+      .set({
+        claimDeadlineMs: deadlineMs,
+        updatedAtMs: now,
+      })
+      .where(
+        and(
+          eq(scheduledPasses.name, name),
+          eq(scheduledPasses.key, key),
+          eq(scheduledPasses.claimToken, token),
+        ),
+      );
+    return { ok: true, deadlineMs };
+  }
+
+  async cancelPass(name: string, key: string): Promise<void> {
+    await this.ensureInitialized();
+    const now = Date.now();
+    const [row] = await this.db
+      .select()
+      .from(scheduledPasses)
+      .where(and(eq(scheduledPasses.name, name), eq(scheduledPasses.key, key)))
+      .limit(1);
+    if (!row) return;
+    if (row.ephemeral !== 0) {
+      await this.db
+        .delete(scheduledPasses)
+        .where(
+          and(eq(scheduledPasses.name, name), eq(scheduledPasses.key, key)),
+        );
+    } else {
+      await this.db
+        .update(scheduledPasses)
+        .set({
+          state: "idle",
+          nextDueAtMs: null,
+          waitCause: null,
+          yieldedToDaylight: 0,
+          admittedAtMs: null,
+          claimToken: null,
+          claimDeadlineMs: null,
+          restartPending: 0,
+          restartCursorJson: null,
+          updatedAtMs: now,
+        })
+        .where(
+          and(eq(scheduledPasses.name, name), eq(scheduledPasses.key, key)),
+        );
+    }
+    await this.rearmAlarm(now);
+  }
+
+  async getScheduledPass(
+    name: string,
+    key = "default",
+  ): Promise<ScheduledPassEntry | null> {
+    await this.ensureInitialized();
+    const [row] = await this.db
+      .select()
+      .from(scheduledPasses)
+      .where(and(eq(scheduledPasses.name, name), eq(scheduledPasses.key, key)))
+      .limit(1);
+    return row ? toScheduledPassEntry(row) : null;
+  }
+
+  async listScheduledPasses(): Promise<ScheduledPassEntry[]> {
+    await this.ensureInitialized();
+    const rows = await this.db.select().from(scheduledPasses);
+    return rows.map(toScheduledPassEntry);
+  }
+
+  async wakePasses(
+    targets: readonly WakePassTarget[],
+    options?: { member?: boolean; now?: number },
+  ): Promise<WakePassesResult> {
+    await this.ensureInitialized();
+    const now = options?.now ?? Date.now();
+    const member = options?.member === true;
+    const expanded = new Map<string, WakePassTarget>();
+    for (const target of targets) {
+      expanded.set(`${target.name}\u0000${target.key}`, target);
+      if (target.name === STATEMENT_HISTORY_PASS && target.key !== "default") {
+        expanded.set(`${STATEMENT_HISTORY_PASS}\u0000default`, {
+          name: STATEMENT_HISTORY_PASS,
+          key: "default",
+        });
+      }
+    }
+
+    let woken = 0;
+    const inQuiet = quietHoursEndAt(now) !== null;
+    for (const target of expanded.values()) {
+      const [row] = await this.db
+        .select()
+        .from(scheduledPasses)
+        .where(
+          and(
+            eq(scheduledPasses.name, target.name),
+            eq(scheduledPasses.key, target.key),
+          ),
+        )
+        .limit(1);
+      if (!row) {
+        if (
+          target.name === STATEMENT_HISTORY_PASS &&
+          target.key === "default"
+        ) {
+          await this.db
+            .insert(scheduledPasses)
+            .values({
+              name: STATEMENT_HISTORY_PASS,
+              key: "default",
+              state: "due",
+              routine: 0,
+              priority: 0,
+              admittedAtMs: now,
+              nextDueAtMs: now,
+              waitCause: null,
+              yieldedToDaylight: 0,
+              claimToken: null,
+              claimDeadlineMs: null,
+              attempts: 0,
+              maxAttempts: DEFAULT_MAX_ATTEMPTS,
+              transientFailures: 0,
+              lastStartedAtMs: null,
+              lastDoneAtMs: null,
+              lastError: null,
+              durationHistoryJson: "[]",
+              cursorJson: JSON.stringify(null),
+              restartPending: 0,
+              restartCursorJson: null,
+              restartFloorMs: null,
+              censusStartedAtMs: null,
+              ephemeral: 0,
+              updatedAtMs: now,
+            })
+            .onConflictDoNothing({
+              target: [scheduledPasses.name, scheduledPasses.key],
+            });
+          woken++;
+          continue;
+        }
+        if (target.name === IMAGE_METADATA_PASS) {
+          const imageId = target.key.split(":")[0]?.trim();
+          if (imageId) {
+            await this.db
+              .insert(scheduledPasses)
+              .values({
+                name: IMAGE_METADATA_PASS,
+                key: target.key,
+                state: "due",
+                routine: 0,
+                priority: 0,
+                admittedAtMs: now,
+                nextDueAtMs: now,
+                waitCause: null,
+                yieldedToDaylight: 0,
+                claimToken: null,
+                claimDeadlineMs: null,
+                attempts: 0,
+                maxAttempts: DEFAULT_MAX_ATTEMPTS,
+                transientFailures: 0,
+                lastStartedAtMs: null,
+                lastDoneAtMs: null,
+                lastError: null,
+                durationHistoryJson: "[]",
+                cursorJson: JSON.stringify({ imageId }),
+                restartPending: 0,
+                restartCursorJson: null,
+                restartFloorMs: null,
+                censusStartedAtMs: null,
+                ephemeral: 1,
+                updatedAtMs: now,
+              })
+              .onConflictDoNothing({
+                target: [scheduledPasses.name, scheduledPasses.key],
+              });
+            woken++;
+          }
+          continue;
+        }
+        continue;
+      }
+      const state = parsePassState(row.state);
+      if (state === "idle" || state === "failed") continue;
+      if (state === "running") {
+        // Still actively executing; don't clobber the active claim.
+        continue;
+      }
+      const nextRoutine = member ? 0 : row.routine;
+      const nextAdmittedAtMs = member
+        ? (row.admittedAtMs ?? now)
+        : row.admittedAtMs;
+      const nextDueAtMs =
+        row.nextDueAtMs !== null ? Math.min(row.nextDueAtMs, now) : now;
+      const gated = nextRoutine !== 0 && nextAdmittedAtMs === null && inQuiet;
+      const nextWaitCause: KernelWaitCause | null = gated
+        ? "quiet_hours"
+        : null;
+      const nextState: ScheduledPassState = gated ? "waiting" : "due";
+
+      await this.db
+        .update(scheduledPasses)
+        .set({
+          state: nextState,
+          routine: nextRoutine,
+          admittedAtMs: nextAdmittedAtMs,
+          nextDueAtMs,
+          waitCause: nextWaitCause,
+          yieldedToDaylight: 0,
+          updatedAtMs: now,
+        })
+        .where(
+          and(
+            eq(scheduledPasses.name, target.name),
+            eq(scheduledPasses.key, target.key),
+          ),
+        );
+      woken++;
+    }
+
+    if (woken > 0) await this.rearmAlarm(now);
+    return { woken };
+  }
+
+  async wakeWaitingByCause(
+    input: WakeWaitingByCauseInput,
+  ): Promise<WakeWaitingByCauseResult> {
+    await this.ensureInitialized();
+    const now = input.now ?? Date.now();
+    if (input.causes.length === 0) {
+      return { runsWoken: 0, passesWoken: 0 };
+    }
+    const causes = [...input.causes];
+    const inQuiet = quietHoursEndAt(now) !== null;
+
+    // 1. Wake matching waiting passes
+    const waitingPasses = await this.db
+      .select()
+      .from(scheduledPasses)
+      .where(
+        and(
+          eq(scheduledPasses.state, "waiting"),
+          inArray(scheduledPasses.waitCause, causes),
+          isNull(scheduledPasses.claimToken),
+        ),
+      );
+    let passesWoken = 0;
+    for (const row of waitingPasses) {
+      if (
+        input.evidence &&
+        !row.lastError?.includes(input.evidence) &&
+        !row.cursorJson?.includes(input.evidence)
+      ) {
+        continue;
+      }
+      const gated = row.routine !== 0 && row.admittedAtMs === null && inQuiet;
+      await this.db
+        .update(scheduledPasses)
+        .set({
+          state: gated ? "waiting" : "due",
+          nextDueAtMs: now,
+          waitCause: gated ? "quiet_hours" : null,
+          yieldedToDaylight: 0,
+          updatedAtMs: now,
+        })
+        .where(
+          and(
+            eq(scheduledPasses.name, row.name),
+            eq(scheduledPasses.key, row.key),
+          ),
+        );
+      passesWoken++;
+    }
+
+    // 2. Wake matching active RunDO actors
+    const waitingRuns = await this.db
+      .select()
+      .from(activeRuns)
+      .where(
+        and(
+          isNull(activeRuns.finishedAtMs),
+          inArray(activeRuns.waitingCause, causes),
+        ),
+      );
+    const matchingRuns = waitingRuns.filter(
+      (run) => !input.evidence || run.waitingDetail?.includes(input.evidence),
+    );
+    let runsWoken = 0;
+    if (matchingRuns.length > 0 && this.env.RUN) {
+      const results = await Promise.allSettled(
+        matchingRuns.map(async (run) => {
+          const stub = this.env.RUN.getByName(run.runId);
+          await stub.wake(`cause:${run.waitingCause ?? "unknown"}`);
+        }),
+      );
+      runsWoken = results.filter((r) => r.status === "fulfilled").length;
+    }
+
+    if (passesWoken > 0) await this.rearmAlarm(now);
+    return { runsWoken, passesWoken };
+  }
+
+  async retryPass(
+    name: string,
+    key: string,
+    now = Date.now(),
+  ): Promise<{ retried: boolean }> {
+    await this.ensureInitialized();
+    const [row] = await this.db
+      .select()
+      .from(scheduledPasses)
+      .where(and(eq(scheduledPasses.name, name), eq(scheduledPasses.key, key)))
+      .limit(1);
+    if (!row) return { retried: false };
+    await this.db
+      .update(scheduledPasses)
+      .set({
+        state: "due",
+        routine: 0,
+        admittedAtMs: now,
+        nextDueAtMs: now,
+        waitCause: null,
+        yieldedToDaylight: 0,
+        claimToken: null,
+        claimDeadlineMs: null,
+        attempts: 0,
+        transientFailures: 0,
+        lastError: null,
+        updatedAtMs: now,
+      })
+      .where(and(eq(scheduledPasses.name, name), eq(scheduledPasses.key, key)));
+    await this.rearmAlarm(now);
+    return { retried: true };
+  }
+
+  async promotePass(
+    name: string,
+    key: string,
+    now = Date.now(),
+  ): Promise<{ promoted: boolean }> {
+    await this.ensureInitialized();
+    const [row] = await this.db
+      .select()
+      .from(scheduledPasses)
+      .where(and(eq(scheduledPasses.name, name), eq(scheduledPasses.key, key)))
+      .limit(1);
+    if (!row) return { promoted: false };
+    const state = parsePassState(row.state);
+    if (state === "idle" || state === "failed") return { promoted: false };
+
+    const isRunning = state === "running";
+    const nextWaitCause =
+      row.waitCause === "quiet_hours" ? null : parseWaitCause(row.waitCause);
+    const nextDueAtMs = isRunning
+      ? row.nextDueAtMs
+      : Math.min(row.nextDueAtMs ?? now, now);
+
+    await this.db
+      .update(scheduledPasses)
+      .set({
+        state: isRunning ? "running" : "due",
+        routine: 0,
+        admittedAtMs: row.admittedAtMs ?? now,
+        yieldedToDaylight: 0,
+        waitCause: nextWaitCause,
+        nextDueAtMs,
+        updatedAtMs: now,
+      })
+      .where(and(eq(scheduledPasses.name, name), eq(scheduledPasses.key, key)));
+    await this.rearmAlarm(now);
+    return { promoted: true };
+  }
+
+  // --- Drain, Schedule State, Watchdog, History ---
+
+  async drainProgress(): Promise<DrainProgressState | null> {
+    await this.ensureInitialized();
+    const [row] = await this.db
+      .select()
+      .from(scheduledPasses)
+      .where(
+        and(
+          eq(scheduledPasses.name, DRAIN_PASS),
+          eq(scheduledPasses.key, "default"),
+        ),
+      )
+      .limit(1);
+    if (!row) return null;
+    const parsed = drainProgressSchema.safeParse(parseJson(row.cursorJson));
+    if (!parsed.success) return null;
+    const state = parsePassState(row.state);
+    if (
+      state === "failed" ||
+      (state !== "idle" && row.attempts >= row.maxAttempts)
+    ) {
+      return { ...parsed.data, phase: "failed" };
+    }
+    if (state === "idle") {
+      return { ...parsed.data, phase: "idle" };
+    }
+    return parsed.data;
+  }
+
+  async startDrain(now = Date.now()): Promise<StartDrainResult> {
+    const active = await this.drainProgress();
+    if (active?.phase === "admitting") {
+      return { id: active.id, existing: true };
+    }
+    if (active?.phase === "failed") {
+      await this.cancelPass(DRAIN_PASS, "default");
+    }
+    const existing = active?.phase === "draining";
+    const id = existing ? active.id : `drain-${crypto.randomUUID()}`;
+    await this.schedulePass({
+      name: DRAIN_PASS,
+      key: "default",
+      memberRequested: true,
+      routine: false,
+      priority: 10,
+      activeStart: "restart-now",
+      cursor: {
+        id,
+        phase: "admitting",
+        startedAt: existing ? active.startedAt : new Date(now).toISOString(),
+        processed: existing ? active.processed : 0,
+      },
+      now,
+    });
+    return { id, existing };
+  }
+
+  async scheduleState(): Promise<ScheduleStateSnapshot> {
+    const row = await this.ensureScheduleStateRow();
+    const [latestHistory] = await this.db
+      .select({ latest: max(passHistory.doneAtMs) })
+      .from(passHistory);
+    return {
+      lastMailCheckSlot: row.lastMailCheckSlot,
+      lastUpkeepDay: row.lastUpkeepDay,
+      lastOauthPruneSlot: row.lastOauthPruneSlot,
+      lastStaleRunCheckAt: toIso(row.lastStaleRunCheckMs),
+      lastPassFinishedAt: toIso(latestHistory?.latest ?? null),
+    };
+  }
+
+  async passHistory(sinceMs?: number): Promise<PassHistoryEntry[]> {
+    await this.ensureInitialized();
+    const rows =
+      sinceMs !== undefined
+        ? await this.db
+            .select()
+            .from(passHistory)
+            .where(gte(passHistory.doneAtMs, sinceMs))
+            .orderBy(desc(passHistory.doneAtMs), desc(passHistory.id))
+            .limit(PASS_HISTORY_LIMIT)
+        : await this.db
+            .select()
+            .from(passHistory)
+            .orderBy(desc(passHistory.doneAtMs), desc(passHistory.id))
+            .limit(PASS_HISTORY_LIMIT);
+    return rows.map((row) => ({
+      id: row.id,
+      name: row.name,
+      startedAt: new Date(row.startedAtMs).toISOString(),
+      doneAt: new Date(row.doneAtMs).toISOString(),
+    }));
+  }
+
+  // --- Wake Recovery & Pending Kernel Wake ---
+
+  private async retainRecovery(
+    input: ArmWakeRecoveryInput,
+    now = Date.now(),
+  ): Promise<void> {
+    const atMs = input.at ? Date.parse(input.at) : null;
+    const nextAttemptAtMs = Math.max(
+      now + RECOVERY_GRACE_MS,
+      atMs !== null ? atMs + RECOVERY_GRACE_MS : 0,
+    );
+    await this.db
+      .insert(wakeRecovery)
+      .values({
+        token: input.token,
+        admitted: input.admitted ? 1 : 0,
+        atMs,
+        ring: input.ring ? 1 : 0,
+        nextAttemptAtMs,
+        attempts: 0,
+        replayBatchId: null,
+        replayClaimed: 0,
+      })
+      .onConflictDoNothing({ target: wakeRecovery.token });
+  }
+
+  async armWakeRecovery(input: ArmWakeRecoveryInput): Promise<void> {
+    await this.ensureInitialized();
+    const wake: ArmWakeRecoveryInput = {
+      token: z.uuid().parse(input.token),
+      ...(input.admitted && { admitted: true as const }),
+      at: input.at === null ? null : z.iso.datetime().parse(input.at),
+      ...(z.literal(true).optional().parse(input.ring) && {
+        ring: true as const,
+      }),
+    };
+    const now = Date.now();
+    await this.retainRecovery(wake, now);
+    await this.rearmAlarm(now);
+  }
+
+  async offerKernelWake(input: OfferKernelWakeInput): Promise<string | null> {
+    const at = z.iso.datetime().parse(input.at);
+    const arm = input.arm && {
+      token: z.uuid().parse(input.arm.token),
+      ...(input.arm.admitted && { admitted: true as const }),
+    };
+    const now = Date.now();
+    const dirty = await this.ensureDirtyRow();
+    const existing: KernelWakeMarker | undefined =
+      dirty.pendingWakeAtMs !== null
+        ? {
+            at: new Date(dirty.pendingWakeAtMs).toISOString(),
+            ...(dirty.pendingWakeToken
+              ? { token: dirty.pendingWakeToken }
+              : {}),
+          }
+        : undefined;
+    if (
+      !kernelWakeOfferWins(
+        existing,
+        { at, ...(arm && { token: arm.token }) },
+        now,
+      )
+    ) {
+      return null;
+    }
+    await this.db
+      .update(dirtySignal)
+      .set({
+        pendingWakeAtMs: Date.parse(at),
+        pendingWakeToken: arm?.token ?? null,
+      })
+      .where(eq(dirtySignal.id, DIRTY_ROW_ID));
+    if (arm) {
+      await this.retainRecovery({ ...arm, at }, now);
+      await this.rearmAlarm(now);
+    }
+    return at;
+  }
+
+  async clearKernelWake(delivered: readonly string[]): Promise<void> {
+    if (!delivered.length) return;
+    const dirty = await this.ensureDirtyRow();
+    if (dirty.pendingWakeAtMs === null) return;
+    const pendingIso = new Date(dirty.pendingWakeAtMs).toISOString();
+    const matches = delivered.some(
+      (ts) => ts === pendingIso || Date.parse(ts) === dirty.pendingWakeAtMs,
+    );
+    if (!matches) return;
+    await this.db
+      .update(dirtySignal)
+      .set({ pendingWakeAtMs: null, pendingWakeToken: null })
+      .where(eq(dirtySignal.id, DIRTY_ROW_ID));
+  }
+
+  async hasPendingWakeRecovery(token: string): Promise<boolean> {
+    await this.ensureInitialized();
+    const [row] = await this.db
+      .select({ token: wakeRecovery.token })
+      .from(wakeRecovery)
+      .where(eq(wakeRecovery.token, token))
+      .limit(1);
+    return Boolean(row);
+  }
+
+  async claimWakeRecoveryBatch(
+    id: string,
+    tokens: readonly string[],
+  ): Promise<string[]> {
+    await this.ensureInitialized();
+    const unique = [...new Set(tokens)];
+    if (!unique.length) return [];
+    return this.ctx.storage.transactionSync(() => {
+      const rows = this.db
+        .select({ token: wakeRecovery.token })
+        .from(wakeRecovery)
+        .where(
+          and(
+            inArray(wakeRecovery.token, unique),
+            eq(wakeRecovery.replayBatchId, id),
+            eq(wakeRecovery.replayClaimed, 0),
+          ),
+        )
+        .all();
+      if (!rows.length) return [];
+      const claimedTokens = rows.map((row) => row.token);
+      this.db
+        .update(wakeRecovery)
+        .set({ replayClaimed: 1 })
+        .where(
+          and(
+            inArray(wakeRecovery.token, claimedTokens),
+            eq(wakeRecovery.replayBatchId, id),
+            eq(wakeRecovery.replayClaimed, 0),
+          ),
+        )
+        .run();
+      return claimedTokens;
+    });
+  }
+
+  async ackWakeRecovery(
+    tokens: readonly string[],
+    batchId?: string,
+  ): Promise<void> {
+    await this.ensureInitialized();
+    const unique = [...new Set(tokens)];
+    if (!unique.length) return;
+    await this.db
+      .delete(wakeRecovery)
+      .where(
+        batchId
+          ? and(
+              inArray(wakeRecovery.token, unique),
+              eq(wakeRecovery.replayBatchId, batchId),
+            )
+          : inArray(wakeRecovery.token, unique),
+      );
+    await this.rearmAlarm();
+  }
+
+  // --- Unified Scheduler Tick (alarm & watchdogTick) ---
+
+  private async admitDaytimeSlot(now: number): Promise<{
+    slotAdmitted: string | null;
+    upkeepAdmittedDay: string | null;
+  }> {
+    const slotInfo = currentDaytimeSlot(now);
+    if (!slotInfo) {
+      return { slotAdmitted: null, upkeepAdmittedDay: null };
+    }
+    const sched = await this.ensureScheduleStateRow();
+    let slotAdmitted: string | null = null;
+    let upkeepAdmittedDay: string | null = null;
+
+    if ((sched.lastMailCheckSlot ?? "") < slotInfo.slot) {
+      slotAdmitted = slotInfo.slot;
+      await this.db
+        .update(scheduleState)
+        .set({
+          lastMailCheckSlot: slotInfo.slot,
+          lastOauthPruneSlot: slotInfo.slot,
+        })
+        .where(eq(scheduleState.id, SCHEDULE_STATE_ROW_ID));
+
+      const slotPasses: SchedulePassInput[] = [
+        {
+          name: "probe.release",
+          key: "default",
+          routine: true,
+          revive: true,
+          now,
+        },
+        {
+          name: "funding.resume",
+          key: "default",
+          routine: true,
+          revive: true,
+          now,
+        },
+        {
+          name: "shop.discovery",
+          key: "default",
+          routine: true,
+          revive: true,
+          now,
+        },
+        {
+          name: "purchase.mailbox-discovery",
+          key: "default",
+          routine: true,
+          activeStart: "restart",
+          now,
+        },
+        {
+          name: "purchase.recorded-order-history",
+          key: "default",
+          routine: true,
+          revive: true,
+          activeStart: "restart",
+          resultCursorField: "waitingFor",
+          now,
+        },
+        {
+          name: "oauth.prune",
+          key: "default",
+          routine: true,
+          revive: true,
+          now,
+        },
+      ];
+      for (const spec of slotPasses) {
+        await this.schedulePass(spec);
+      }
+      // Backstop Neon drain on every daytime slot admission (07:00 / 19:00 PT).
+      await this.ensureDirtyRow();
+      await this.db
+        .update(dirtySignal)
+        .set({
+          routineDirty: 1,
+          neonHasDirty: 1,
+          lastNotifiedAtMs: now,
+        })
+        .where(eq(dirtySignal.id, DIRTY_ROW_ID));
+
+      // Prune failed ephemeral passes older than 7 days.
+      await this.db
+        .delete(scheduledPasses)
+        .where(
+          and(
+            eq(scheduledPasses.ephemeral, 1),
+            eq(scheduledPasses.state, "failed"),
+            lt(
+              scheduledPasses.updatedAtMs,
+              now - FAILED_EPHEMERAL_PRUNE_AGE_MS,
+            ),
+          ),
+        );
+
+      // Also release any DO-parked passes/runs waiting on daytime probe causes.
+      await this.wakeWaitingByCause({
+        causes: ["configuration", "rendition", "sweep_turn"],
+        now,
+      });
+    }
+
+    if ((sched.lastUpkeepDay ?? "") < slotInfo.day) {
+      upkeepAdmittedDay = slotInfo.day;
+      await this.db
+        .update(scheduleState)
+        .set({ lastUpkeepDay: slotInfo.day })
+        .where(eq(scheduleState.id, SCHEDULE_STATE_ROW_ID));
+
+      const upkeepPasses: SchedulePassInput[] = [
+        {
+          name: "runs.retire-hosted-turns",
+          key: "default",
+          routine: true,
+          revive: true,
+          activeStart: "restart",
+          now,
+        },
+        { name: "retention", key: "default", routine: true, revive: true, now },
+        {
+          name: "kernel.recheck-cause",
+          key: "default",
+          routine: true,
+          revive: true,
+          now,
+        },
+        {
+          name: "purchase.discovery",
+          key: "default",
+          routine: true,
+          activeStart: "restart",
+          now,
+        },
+        {
+          name: "embedding.sync",
+          key: "default",
+          routine: true,
+          revive: true,
+          activeStart: "restart",
+          now,
+        },
+        {
+          name: "photo-embedding.sync",
+          key: "default",
+          routine: true,
+          revive: true,
+          activeStart: "restart",
+          now,
+        },
+        {
+          name: "derived.snapshot",
+          key: "default",
+          routine: true,
+          priority: 10,
+          activeStart: "restart",
+          now,
+        },
+        {
+          name: "daily.maintenance",
+          key: "default",
+          routine: true,
+          revive: true,
+          cursor: { householdDate: slotInfo.day },
+          now,
+        },
+        {
+          name: STATEMENT_HISTORY_PASS,
+          key: "default",
+          routine: true,
+          revive: true,
+          now,
+        },
+      ];
+      for (const spec of upkeepPasses) {
+        await this.schedulePass(spec);
+      }
+    }
+
+    return { slotAdmitted, upkeepAdmittedDay };
+  }
+
+  private async checkStaleRuns(now: number): Promise<number> {
+    if (quietHoursEndAt(now) !== null) return 0;
+    const sched = await this.ensureScheduleStateRow();
+    if (
+      sched.lastStaleRunCheckMs !== null &&
+      now - sched.lastStaleRunCheckMs < STALE_RUN_CHECK_INTERVAL_MS
+    ) {
+      return 0;
+    }
+    await this.db
+      .update(scheduleState)
+      .set({ lastStaleRunCheckMs: now })
+      .where(eq(scheduleState.id, SCHEDULE_STATE_ROW_ID));
+
+    const active = await this.db
+      .select()
+      .from(activeRuns)
+      .where(isNull(activeRuns.finishedAtMs));
+    const cutoff = now - STALE_RUN_GRACE_MS;
+    const stale = active.filter((run) => {
+      if (
+        run.status === "running" &&
+        run.waitingCause === null &&
+        run.updatedAtMs <= cutoff
+      ) {
+        return true;
+      }
+      if (
+        run.status === "waiting" &&
+        run.retryAtMs !== null &&
+        run.retryAtMs <= cutoff
+      ) {
+        return true;
+      }
+      return false;
+    });
+    if (!stale.length || !this.env.RUN) return 0;
+    const results = await Promise.allSettled(
+      stale.map(async (run) => {
+        await this.env.RUN.getByName(run.runId).wake("watchdog");
+      }),
+    );
+    return results.filter((r) => r.status === "fulfilled").length;
+  }
+
+  private async reapExpiredPassClaims(now: number): Promise<void> {
+    const expired = await this.db
+      .select()
+      .from(scheduledPasses)
+      .where(
+        and(
+          eq(scheduledPasses.state, "running"),
+          isNotNull(scheduledPasses.claimDeadlineMs),
+          lte(scheduledPasses.claimDeadlineMs, now),
+        ),
+      );
+    for (const row of expired) {
+      const nextAttempts = row.attempts + 1;
+      const exhausted = nextAttempts >= row.maxAttempts;
+      await this.db
+        .update(scheduledPasses)
+        .set({
+          state: exhausted ? "failed" : "waiting",
+          nextDueAtMs: exhausted ? null : now + backoffMs(nextAttempts),
+          claimToken: null,
+          claimDeadlineMs: null,
+          attempts: nextAttempts,
+          transientFailures: 0,
+          lastError: "ClaimLapsedError: claim lease expired",
+          updatedAtMs: now,
+        })
+        .where(
+          and(
+            eq(scheduledPasses.name, row.name),
+            eq(scheduledPasses.key, row.key),
+            eq(scheduledPasses.claimToken, row.claimToken!),
+          ),
+        );
+    }
+  }
+
+  /** Direct zero-Neon execution for calendar.invalidate using lazy imports so workers tests stay hermetic. */
+  private async runDueCalendarInvalidations(now: number): Promise<void> {
+    const due = await this.db
+      .select()
+      .from(scheduledPasses)
+      .where(
+        and(
+          eq(scheduledPasses.name, CALENDAR_INVALIDATE_PASS),
+          inArray(scheduledPasses.state, ["due", "waiting"]),
+          isNotNull(scheduledPasses.nextDueAtMs),
+          lte(scheduledPasses.nextDueAtMs, now),
+          isNull(scheduledPasses.claimToken),
+        ),
+      );
+    if (!due.length) return;
+
+    const [{ withCfEnv }, { calendarFeedStateFor }] = await Promise.all([
+      import("~/server/cf-env"),
+      import("~/server/domains/calendar/repo/client"),
+    ]);
+
+    for (const row of due) {
+      const parsed = calendarInvalidateCursorSchema.safeParse(
+        parseJson(row.cursorJson),
+      );
+      if (!parsed.success) {
+        await this.db
+          .delete(scheduledPasses)
+          .where(
+            and(
+              eq(scheduledPasses.name, row.name),
+              eq(scheduledPasses.key, row.key),
+            ),
+          );
+        continue;
+      }
+      const startedAt = Date.now();
+      try {
+        await withCfEnv(this.env, async () => {
+          const feed = await calendarFeedStateFor(parsed.data.origin);
+          await feed.markDirty(parsed.data.reason);
+        });
+        await this.recordPassHistory(row.name, startedAt, Date.now());
+        await this.db
+          .delete(scheduledPasses)
+          .where(
+            and(
+              eq(scheduledPasses.name, row.name),
+              eq(scheduledPasses.key, row.key),
+            ),
+          );
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        const nextAttempts = row.attempts + 1;
+        const exhausted = nextAttempts >= row.maxAttempts;
+        await this.db
+          .update(scheduledPasses)
+          .set({
+            state: exhausted ? "failed" : "waiting",
+            nextDueAtMs: exhausted ? null : now + backoffMs(nextAttempts),
+            attempts: nextAttempts,
+            lastError: message,
+            updatedAtMs: Date.now(),
+          })
+          .where(
+            and(
+              eq(scheduledPasses.name, row.name),
+              eq(scheduledPasses.key, row.key),
+            ),
+          );
+        log.warn("calendar_invalidate_direct_failed", {
+          key: row.key,
+          error: message,
+        });
+      }
+    }
+  }
+
+  private async replayDueWakeRecoveries(now: number): Promise<boolean> {
+    const due = await this.db
+      .select()
+      .from(wakeRecovery)
+      .where(lte(wakeRecovery.nextAttemptAtMs, now))
+      .orderBy(asc(wakeRecovery.nextAttemptAtMs))
+      .limit(WAKE_RECOVERY_BATCH_SIZE);
+    if (!due.length) return false;
+
+    const inQuiet = quietHoursEndAt(now) !== null;
+    const ready: (typeof wakeRecovery.$inferSelect)[] = [];
+    for (const wake of due) {
+      if (
+        wake.attempts >= 4 ||
+        (wake.admitted === 0 && wake.ring === 0 && inQuiet)
+      ) {
+        const deferredAt = nextDaytimeSlotMs(now);
+        await this.db
+          .update(wakeRecovery)
+          .set({
+            nextAttemptAtMs: deferredAt,
+            attempts: 0,
+            replayBatchId: null,
+            replayClaimed: 0,
+          })
+          .where(eq(wakeRecovery.token, wake.token));
+        continue;
+      }
+      ready.push(wake);
+    }
+    if (!ready.length) return false;
+
+    const batchId = crypto.randomUUID();
+    for (const wake of ready) {
+      const delay = Math.min(
+        RECOVERY_MAX_BACKOFF_MS,
+        RECOVERY_GRACE_MS * 2 ** Math.min(wake.attempts, 3),
+      );
+      await this.db
+        .update(wakeRecovery)
+        .set({
+          attempts: wake.attempts + 1,
+          nextAttemptAtMs: now + delay,
+          replayBatchId: batchId,
+          replayClaimed: 0,
+        })
+        .where(eq(wakeRecovery.token, wake.token));
+    }
+
+    if (!this.env.BACKGROUND_QUEUE) return false;
+    try {
+      await this.env.BACKGROUND_QUEUE.sendBatch([
+        {
+          body: {
+            version: BACKGROUND_TASK_MESSAGE_VERSION,
+            queueType: "background",
+            ...(ready.every((w) => w.admitted === 0 && w.ring === 0)
+              ? { routine: true as const }
+              : {}),
+            recoveryBatch: {
+              id: batchId,
+              wakes: ready.map((w) => ({
+                token: w.token,
+                ...(w.atMs !== null && w.ring === 0
+                  ? { at: new Date(w.atMs).toISOString() }
+                  : {}),
+                ...(w.ring !== 0 ? { ring: true as const } : {}),
+              })),
+            },
+          } satisfies BackgroundTaskMessageInput,
+        },
+      ]);
+      return true;
+    } catch (error) {
+      log.error("wake_recovery_replay_enqueue_failed", {
+        count: ready.length,
+        error: error instanceof Error ? error.message : String(error),
+      });
+      return false;
+    }
+  }
+
+  private async runSchedulerTick(
+    now: number,
+    options: { includeDaytimeSlot?: boolean } = {},
+  ): Promise<WatchdogTickResult> {
+    await this.ensureInitialized();
+
+    const { slotAdmitted, upkeepAdmittedDay } =
+      await this.admitDaytimeSlot(now);
+    const staleRunsWoken = await this.checkStaleRuns(now);
+    await this.reapExpiredPassClaims(now);
+    await this.runDueCalendarInvalidations(now);
+    const replayed = await this.replayDueWakeRecoveries(now);
+
+    const inQuiet = quietHoursEndAt(now) !== null;
+    const dirty = await this.ensureDirtyRow();
+    const immediateDirtyDue =
+      dirty.immediateDirty !== 0 ||
+      (dirty.nextImmediateWakeAtMs !== null &&
+        dirty.nextImmediateWakeAtMs <= now);
+    const routineDirtyDue =
+      !inQuiet &&
+      (dirty.routineDirty !== 0 ||
+        (dirty.nextRoutineWakeAtMs !== null &&
+          dirty.nextRoutineWakeAtMs <= now));
+    const needsDrainScopes = immediateDirtyDue || routineDirtyDue;
+
+    const activeRunningRows = await this.db
+      .select({ name: scheduledPasses.name })
+      .from(scheduledPasses)
+      .where(
+        and(
+          eq(scheduledPasses.state, "running"),
+          isNotNull(scheduledPasses.claimDeadlineMs),
+          gt(scheduledPasses.claimDeadlineMs, now),
+        ),
+      );
+    const passClaimCapacity = Math.max(
+      0,
+      DISPATCH_PASS_BATCH_SIZE - activeRunningRows.length,
+    );
+
+    const duePassRows =
+      passClaimCapacity > 0
+        ? await this.db
+            .select()
+            .from(scheduledPasses)
+            .where(
+              and(
+                ne(scheduledPasses.name, CALENDAR_INVALIDATE_PASS),
+                inArray(scheduledPasses.state, ["due", "waiting"]),
+                isNotNull(scheduledPasses.nextDueAtMs),
+                lte(scheduledPasses.nextDueAtMs, now),
+                isNull(scheduledPasses.claimToken),
+                ...(inQuiet
+                  ? [
+                      or(
+                        eq(scheduledPasses.routine, 0),
+                        isNotNull(scheduledPasses.admittedAtMs),
+                      ),
+                    ]
+                  : []),
+              ),
+            )
+            .orderBy(
+              asc(scheduledPasses.routine),
+              desc(scheduledPasses.priority),
+              asc(scheduledPasses.nextDueAtMs),
+              asc(scheduledPasses.name),
+              asc(scheduledPasses.key),
+            )
+            .limit(passClaimCapacity)
+        : [];
+
+    let dispatched = replayed;
+    let minDelayMs = 100;
+
+    if (needsDrainScopes || duePassRows.length > 0) {
       if (!this.env.BACKGROUND_QUEUE) {
         this.enqueueFailures++;
         minDelayMs = Math.min(
@@ -438,28 +2685,101 @@ export class HouseholdMachineryDurableObject
           5_000 * 2 ** Math.min(this.enqueueFailures - 1, 6),
         );
       } else {
+        const claimed: {
+          row: typeof scheduledPasses.$inferSelect;
+          token: string;
+        }[] = [];
+        for (const row of duePassRows) {
+          const token = crypto.randomUUID();
+          const deadlineMs = now + PASS_CLAIM_LEASE_MS;
+          await this.db
+            .update(scheduledPasses)
+            .set({
+              state: "running",
+              claimToken: token,
+              claimDeadlineMs: deadlineMs,
+              lastStartedAtMs: now,
+              admittedAtMs: row.admittedAtMs ?? now,
+              waitCause: null,
+              censusStartedAtMs:
+                row.restartFloorMs !== null && row.censusStartedAtMs === null
+                  ? now
+                  : row.censusStartedAtMs,
+              updatedAtMs: now,
+            })
+            .where(
+              and(
+                eq(scheduledPasses.name, row.name),
+                eq(scheduledPasses.key, row.key),
+                isNull(scheduledPasses.claimToken),
+              ),
+            );
+          claimed.push({ row, token });
+        }
+
+        const allRoutine =
+          !immediateDirtyDue &&
+          claimed.every(
+            ({ row }) => row.routine !== 0 && row.admittedAtMs === null,
+          );
         const message: BackgroundTaskMessageInput = {
           version: BACKGROUND_TASK_MESSAGE_VERSION,
           queueType: "background",
-          wakePasses: batch.map((p) => ({ name: p.name, key: p.key })),
+          ...(allRoutine
+            ? { routine: true as const }
+            : { admitted: true as const }),
+          ...(needsDrainScopes ? { drainScopes: true as const } : {}),
+          ...(claimed.length > 0
+            ? {
+                dispatchPasses: claimed.map(({ row, token }) => ({
+                  name: row.name,
+                  key: row.key,
+                  token,
+                })),
+              }
+            : {}),
         };
+
         try {
           await this.env.BACKGROUND_QUEUE.sendBatch([{ body: message }]);
           this.enqueueFailures = 0;
-          for (const p of batch) {
-            if (p.nextDueAtMs === null) continue;
+          dispatched = true;
+          if (needsDrainScopes) {
+            await this.db
+              .update(dirtySignal)
+              .set({
+                immediateDirty: 0,
+                routineDirty: 0,
+                ...(dirty.nextImmediateWakeAtMs !== null &&
+                dirty.nextImmediateWakeAtMs <= now
+                  ? { nextImmediateWakeAtMs: null }
+                  : {}),
+                ...(dirty.nextRoutineWakeAtMs !== null &&
+                dirty.nextRoutineWakeAtMs <= now
+                  ? { nextRoutineWakeAtMs: null }
+                  : {}),
+              })
+              .where(eq(dirtySignal.id, DIRTY_ROW_ID));
+          }
+        } catch (error) {
+          // Roll back reserved claims so they can be retried after backoff
+          for (const { row, token } of claimed) {
             await this.db
               .update(scheduledPasses)
-              .set({ nextDueAtMs: null, updatedAtMs: now })
+              .set({
+                state: "due",
+                claimToken: null,
+                claimDeadlineMs: null,
+                updatedAtMs: now,
+              })
               .where(
                 and(
-                  eq(scheduledPasses.name, p.name),
-                  eq(scheduledPasses.key, p.key),
-                  eq(scheduledPasses.nextDueAtMs, p.nextDueAtMs),
+                  eq(scheduledPasses.name, row.name),
+                  eq(scheduledPasses.key, row.key),
+                  eq(scheduledPasses.claimToken, token),
                 ),
               );
           }
-        } catch (error) {
           this.enqueueFailures++;
           minDelayMs = Math.min(
             300_000,
@@ -472,6 +2792,30 @@ export class HouseholdMachineryDurableObject
       }
     }
 
-    await this.rearmAlarm(Date.now(), minDelayMs);
+    const alarmArmed = await this.rearmAlarm(Date.now(), minDelayMs, options);
+    return {
+      alarmArmed,
+      slotAdmitted,
+      upkeepAdmittedDay,
+      staleRunsWoken,
+      dispatched,
+    };
+  }
+
+  async watchdogTick(scheduledTimeMs?: number): Promise<WatchdogTickResult> {
+    const now = scheduledTimeMs ?? Date.now();
+    return this.runSchedulerTick(now, { includeDaytimeSlot: true });
+  }
+
+  async alarm(): Promise<void> {
+    let rearmed = false;
+    try {
+      await this.runSchedulerTick(Date.now());
+      rearmed = true;
+    } finally {
+      if (!rearmed) {
+        await this.rearmAlarm(Date.now());
+      }
+    }
   }
 }

@@ -1,3 +1,4 @@
+import type { KernelJson } from "@cubby/schemas/kernel/machinery";
 import { workQueueGapViews } from "@cubby/schemas/work-queue";
 import { workQueueGapChecks } from "@cubby/schemas/work-queue-policy";
 import { sql, type SQL } from "drizzle-orm";
@@ -12,7 +13,7 @@ import { notDeleted } from "~/server/db/helpers/predicates";
 import { uuidArrayParam } from "~/server/db/helpers/query";
 import { researchQualityGapWhere } from "~/server/db/quality-snapshot-schema";
 import {
-  repositoryBeforeCommit,
+  repositoryAfterCommit,
   repositoryQueries as getDb,
   repositoryTransactionDatabase,
   type RepositoryQueryInput,
@@ -22,25 +23,28 @@ import {
   validateComputedResult,
   type DerivedComputed,
 } from "~/server/generic/derived/repo/compute";
-import type { SnapshotCursor } from "~/server/generic/derived/repo/snapshot-state";
 import {
   DERIVED_SNAPSHOT_KEY,
   DERIVED_SNAPSHOT_PASS,
+  snapshotCursor,
+  type SnapshotCursor,
 } from "~/server/generic/derived/repo/snapshot-state";
-import { memberRunIdSql } from "~/server/kernel/pass-timing";
+import { ClaimLapsedError } from "~/server/kernel/claim";
 import {
-  PASS_MEMBER_KEY,
-  promotedPassCursorSql,
-} from "~/server/kernel/pass-timing";
-import { quietHoursWaitCause } from "~/server/kernel/quiet-hours";
+  checkpointMachineryPassRpc,
+  getScheduledMachineryPassRpc,
+  scheduleMachineryPassRpc,
+} from "~/server/machinery/client";
 
-const HISTORY_KEY = "history";
-const RESTART_KEY = "restartCursor";
-
-const nextCycleSql = (cursor: SQL) => sql`jsonb_build_object(
-  ${HISTORY_KEY}::text, coalesce(${cursor}->${HISTORY_KEY}::text, '[]'::jsonb),
-  'durationsMs', coalesce(${cursor}->'durationsMs', '[]'::jsonb),
-  'cleanAt', ${cursor}->'cleanAt', 'failures', coalesce(${cursor}->'failures', '0'::jsonb))`;
+/** Preserve finished-cycle history fields when starting or restarting a snapshot cycle. */
+export function nextCycleCursor(cursor: SnapshotCursor): KernelJson {
+  return {
+    history: cursor.history,
+    durationsMs: cursor.durationsMs,
+    cleanAt: cursor.cleanAt,
+    failures: cursor.failures,
+  };
+}
 
 const phases = ["facts", "quality", "search", "diagnostics"] as const;
 
@@ -253,13 +257,12 @@ export async function publishRebuiltValues(
 }
 
 /** Whether the singleton bulk pass is still owed. */
-export async function rebuildActive(db: Database): Promise<boolean> {
-  const result = await getDb(db).execute<{
-    active: boolean;
-  }>(sql`SELECT EXISTS (
-    SELECT 1 FROM "Pass" WHERE name = ${DERIVED_SNAPSHOT_PASS} AND key = ${DERIVED_SNAPSHOT_KEY}
-      AND "doneAt" IS NULL AND "cancelledAt" IS NULL) AS active`);
-  return result.rows[0]?.active ?? false;
+export async function rebuildActive(_db?: Database): Promise<boolean> {
+  const entry = await getScheduledMachineryPassRpc(
+    DERIVED_SNAPSHOT_PASS,
+    DERIVED_SNAPSHOT_KEY,
+  );
+  return entry !== null && entry.state !== "idle";
 }
 
 /** A daytime check requests a fresh cycle after any resumed cycle. Repairs promote the current cycle. */
@@ -280,7 +283,7 @@ export async function requestSnapshotForWrite(
   table: string,
   columns: readonly string[],
   created: boolean,
-  onQueued: (tx: RepositoryQueryInput) => Promise<void>,
+  _onQueued?: (tx: RepositoryQueryInput) => Promise<void>,
 ) {
   if (!rebuildInputs) {
     rebuildInputs = new Map();
@@ -301,89 +304,97 @@ export async function requestSnapshotForWrite(
     (!created && fields && !columns.some((column) => fields.has(column)))
   )
     return;
-  await repositoryBeforeCommit(
-    db,
-    async (tx) => {
-      if (await enqueueRebuild(tx, { force: false }, true)) await onQueued(tx);
-    },
-    { phase: "publication", key: DERIVED_SNAPSHOT_PASS },
-  );
+  await enqueueRebuild(db, { force: false }, true);
 }
 
 async function enqueueRebuild(
-  db: RepositoryQueryInput,
+  db: Database,
   options: { force?: boolean; runId?: string },
   coalesce = false,
-) {
+): Promise<boolean> {
   const force = options.force ?? true;
-  const keepsRetry = sql`"Pass"."doneAt" IS NULL AND "Pass"."cancelledAt" IS NULL
-    AND NOT ${force} AND ("Pass"."transientFailures" > 0
-      OR "Pass".attempts >= "Pass"."maxAttempts")`;
-  const promote = (cursor: SQL) =>
-    force ? promotedPassCursorSql(cursor) : cursor;
-  const changed = await getDb(db).execute<{
-    key: string;
-  }>(sql`INSERT INTO "Pass" (name, key, "runId", cursor,"waitCause")
-    VALUES (${DERIVED_SNAPSHOT_PASS}, ${DERIVED_SNAPSHOT_KEY}, ${options.runId ?? null}::uuid, ${promote(sql`'{}'::jsonb`)},${quietHoursWaitCause(sql`now()::timestamp`, sql`NOT ${force} AND NOT ${memberRunIdSql(sql`${options.runId ?? null}::uuid`)}`)})
-    ON CONFLICT (name, key) DO UPDATE SET
-      "admittedAt" = CASE WHEN ${force} THEN now() WHEN "Pass"."doneAt" IS NULL AND "Pass"."cancelledAt" IS NULL THEN "Pass"."admittedAt" END,
-      cursor = ${promote(sql`(CASE
-        WHEN "Pass"."doneAt" IS NOT NULL OR "Pass"."cancelledAt" IS NOT NULL
-          THEN ${nextCycleSql(sql`"Pass".cursor`)}
-        WHEN NOT ${force} AND "Pass".cursor->>'startedAt' IS NOT NULL
-          THEN "Pass".cursor || jsonb_build_object(${RESTART_KEY}::text, '{}'::jsonb)
-        ELSE "Pass".cursor END)`)},
-      "runId" = coalesce(excluded."runId", "Pass"."runId"), "doneAt" = NULL, "cancelledAt" = NULL,
-      attempts = CASE WHEN ${keepsRetry} THEN "Pass".attempts ELSE 0 END,
-      "transientFailures" = CASE WHEN ${keepsRetry} THEN "Pass"."transientFailures" ELSE 0 END,
-      "waitCause" = CASE WHEN ${keepsRetry} THEN "Pass"."waitCause" WHEN "Pass"."admittedAt" IS NULL OR "Pass"."doneAt" IS NOT NULL OR "Pass"."cancelledAt" IS NOT NULL THEN excluded."waitCause" END,
-      "lastError" = CASE WHEN ${keepsRetry} THEN "Pass"."lastError" END,
-      "availableAt" = CASE WHEN ${keepsRetry} THEN "Pass"."availableAt"
-        WHEN "Pass"."doneAt" IS NULL AND "Pass"."cancelledAt" IS NULL THEN least("Pass"."availableAt", now())
-        ELSE now() END,
-      "updatedAt" = now()
-      ${
-        coalesce
-          ? sql`WHERE "Pass"."doneAt" IS NOT NULL OR "Pass"."cancelledAt" IS NOT NULL OR
-        ("Pass".cursor->>'startedAt' IS NOT NULL AND NOT "Pass".cursor ? ${RESTART_KEY})`
-          : sql``
+  let scheduled = false;
+  await repositoryAfterCommit(
+    db,
+    async () => {
+      const existing = await getScheduledMachineryPassRpc(
+        DERIVED_SNAPSHOT_PASS,
+        DERIVED_SNAPSHOT_KEY,
+      );
+      if (coalesce && existing && existing.state !== "idle") {
+        const started = snapshotCursor(existing.cursor).startedAt !== null;
+        if (
+          existing.restartPending ||
+          (!started &&
+            existing.state !== "running" &&
+            existing.state !== "failed")
+        ) {
+          return;
+        }
       }
-      RETURNING key`);
-  return changed.rows.length > 0;
+      const freshCursor: KernelJson =
+        existing && existing.state === "idle"
+          ? nextCycleCursor(snapshotCursor(existing.cursor))
+          : {};
+      const result = await scheduleMachineryPassRpc({
+        name: DERIVED_SNAPSHOT_PASS,
+        key: DERIVED_SNAPSHOT_KEY,
+        cursor: freshCursor,
+        routine: !force,
+        memberRequested: force,
+        activeStart: "restart",
+        priority: 10,
+      });
+      scheduled = result?.scheduled ?? false;
+    },
+    DERIVED_SNAPSHOT_PASS,
+  );
+  return scheduled;
 }
 
 /**
  * Save preparation attempts under the live Pass so isolate deaths remain
- * resumable. It writes only the Pass row, so it fences the claim without the
- * household write gate.
+ * resumable. Checkpoints directly to HouseholdMachineryDO under the live claim token.
  */
 export async function recordSnapshotCursor(
   db: Database,
-  claim: { fence(tx: Database): Promise<void> },
+  claim: { fence(tx: Database): Promise<void>; token?: string },
   cursor: SnapshotCursor,
 ): Promise<void> {
-  await repositoryTransactionDatabase(db, async (tx) => {
-    await claim.fence(tx);
-    await getDb(tx)
-      // New snapshot requests and promotions may arrive while a page prepares.
-      .execute(sql`UPDATE "Pass" SET cursor = ${JSON.stringify(cursor)}::jsonb
-        || jsonb_strip_nulls(jsonb_build_object(
-          ${PASS_MEMBER_KEY}::text, cursor->${PASS_MEMBER_KEY},
-          ${RESTART_KEY}::text, cursor->${RESTART_KEY}))
-      WHERE name = ${DERIVED_SNAPSHOT_PASS} AND key = ${DERIVED_SNAPSHOT_KEY}`);
+  await claim.fence(db);
+  if (!claim.token) return;
+  const result = await checkpointMachineryPassRpc({
+    name: DERIVED_SNAPSHOT_PASS,
+    key: DERIVED_SNAPSHOT_KEY,
+    token: claim.token,
+    cursor,
   });
+  if (result && !result.ok) throw new ClaimLapsedError();
 }
 
-/** Keep the just-finished cycle's coverage when the kernel installs a pending restart. */
+/** Keep the just-finished cycle's coverage when HouseholdMachineryDO installs a pending restart. */
 export async function carrySnapshotHistoryIntoRestart(
   db: Database,
   cursor: SnapshotCursor,
 ): Promise<void> {
-  await getDb(db).execute(sql`UPDATE "Pass"
-    SET cursor = jsonb_set(cursor, ARRAY[${RESTART_KEY}]::text[],
-      ${nextCycleSql(sql`(${JSON.stringify(cursor)}::jsonb)`)})
-    WHERE name = ${DERIVED_SNAPSHOT_PASS} AND key = ${DERIVED_SNAPSHOT_KEY}
-      AND cursor ? ${RESTART_KEY}`);
+  await repositoryAfterCommit(
+    db,
+    async () => {
+      const entry = await getScheduledMachineryPassRpc(
+        DERIVED_SNAPSHOT_PASS,
+        DERIVED_SNAPSHOT_KEY,
+      );
+      if (!entry || !entry.restartPending || !entry.claimToken) return;
+      await checkpointMachineryPassRpc({
+        name: DERIVED_SNAPSHOT_PASS,
+        key: DERIVED_SNAPSHOT_KEY,
+        token: entry.claimToken,
+        cursor: entry.cursor,
+        restartCursorOverride: nextCycleCursor(cursor),
+      });
+    },
+    `${DERIVED_SNAPSHOT_PASS}:carry-history`,
+  );
 }
 
 /** Isolate failed publication and its queued effects in the page's savepoint. */

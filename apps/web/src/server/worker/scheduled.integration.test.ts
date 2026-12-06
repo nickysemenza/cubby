@@ -1,18 +1,14 @@
 import { kernelWaitCause } from "@cubby/schemas/kernel/machinery";
 import { BACKGROUND_TASK_MESSAGE_VERSION } from "@cubby/schemas/queue-messages";
-import { runStatus } from "@cubby/schemas/run-fields";
 import { fromPartial } from "@total-typescript/shoehorn";
 import { sql } from "drizzle-orm";
 import { buildKernelContext } from "tooling/scenarios/context";
 import { withTestDb } from "tooling/test-setup";
-import { expect, it, vi } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 
 import { quietHoursEnd } from "~/lib/household-date";
-import { insertFieldsFixture } from "~/server/ai/fields/fields.fixtures";
 import { setCfEnv } from "~/server/cf-env";
-import { getDb } from "~/server/db/helpers/core";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
-import { ensureRun } from "~/server/domains/run/repo/ensure-run";
 import { machineryHandlers } from "~/server/domains/work/operations/machinery.server";
 import { workQueueHandlers } from "~/server/domains/work/operations/work-queue.server";
 import { readBackgroundWork } from "~/server/domains/work/repo/background-work-read";
@@ -23,13 +19,13 @@ import {
   createKernel,
   defineModule,
   defineReconciler,
+  runDispatchedPass,
   runProductionKernel,
 } from "~/server/kernel/api";
-import { claimPass, claimScopes, nextWakeSql } from "~/server/kernel/claim";
+import { claimScopes, nextWakeSql } from "~/server/kernel/claim";
 import { productionKernel } from "~/server/kernel/kernel";
-import { runOnePass } from "~/server/kernel/pass";
-import { readPasses, seedPass } from "~/server/kernel/pass.fixtures";
 import { DatabaseFreshnessFake } from "~/server/testing/database-freshness";
+import { HouseholdMachineryFake } from "~/server/testing/household-machinery";
 import { CRON_SCHEDULES } from "~/server/worker-identity";
 import { handleBackgroundQueueBatch } from "~/server/workflows/background-tasks/consume";
 import { drainPass, readDrainProgress } from "~/server/workflows/drain-pass";
@@ -45,6 +41,12 @@ const night = () =>
     Date.parse("2026-01-15T10:00:00Z") - Date.now(),
   );
 
+afterEach(() => {
+  setCfEnv(undefined);
+  vi.unstubAllGlobals();
+  vi.useRealTimers();
+});
+
 it("keeps idle nights database-free and reaches local 07:00 across both DST changes", async () => {
   for (const [instant, morning] of [
     ["2026-03-08T07:00:00Z", "2026-03-08T14:00:00.000Z"],
@@ -53,271 +55,194 @@ it("keeps idle nights database-free and reaches local 07:00 across both DST chan
     const at = new Date(instant!);
     vi.useFakeTimers({ toFake: ["Date"], now: at });
     expect(quietHoursEnd(at)?.toISOString()).toBe(morning);
+    const watchdogTick = vi.fn();
+    const machineryStub = fromPartial({ watchdogTick });
     await handleScheduledInvocation(
       { scheduledTime: +at, cron: CRON_SCHEDULES.mailCheck },
-      fromPartial<Env>({ CF_VERSION_METADATA: { id: "synthetic" } }),
+      fromPartial<Env>({
+        CF_VERSION_METADATA: { id: "synthetic" },
+        HOUSEHOLD_MACHINERY: {
+          idFromName: (name: string) =>
+            name as unknown as ReturnType<
+              Env["HOUSEHOLD_MACHINERY"]["idFromName"]
+            >,
+          get: () => machineryStub,
+          getByName: () => machineryStub,
+        },
+      }),
     );
+    expect(watchdogTick).not.toHaveBeenCalled();
     vi.useRealTimers();
   }
 });
 
-it("recovers an import without a Pass and files one set of daytime mail work for a duplicate check", async () => {
-  await insertFieldsFixture(ctx.db, "ledgerParty", {
-    name: "Synthetic funding member",
-    kind: "member",
-    userId: ctx.actor.userId,
-  });
-  const runId = await ensureRun(ctx.db, ctx.actor, {
-    purpose: "mail_import",
-    trigger: "scheduled",
-    execution: false,
-  });
-  await repositoryQueries(ctx.db).execute(sql`
-    UPDATE "Run" SET status=${runStatus.enum.paused_auth}, "failureCode"='execution_limit',
-      "updatedAt"=now()-interval '1 minute' WHERE id=${runId}::uuid`);
-  expect(await readPasses(ctx.db, { runId })).toHaveLength(0);
+it("delegates daytime cron ticks to HouseholdMachineryDO.watchdogTick and deduplicates duplicate checks", async () => {
+  const machinery = new HouseholdMachineryFake();
+  setCfEnv(fromPartial<Env>({ HOUSEHOLD_MACHINERY: machinery.namespace }));
 
+  const daytime = new Date("2026-01-15T18:00:00Z");
+  vi.stubGlobal(Symbol.for("cubby.test.admission-clock-offset"), 0);
+  vi.useFakeTimers({ toFake: ["Date"], now: daytime });
+  const watchdogSpy = vi.spyOn(machinery, "watchdogTick");
+  await handleScheduledInvocation(
+    { scheduledTime: +daytime, cron: CRON_SCHEDULES.mailCheck },
+    fromPartial<Env>({
+      CF_VERSION_METADATA: { id: "synthetic" },
+      HOUSEHOLD_MACHINERY: machinery.namespace,
+    }),
+  );
+  expect(watchdogSpy).toHaveBeenCalledWith(+daytime);
+  for (const name of [
+    "probe.release",
+    "funding.resume",
+    "shop.discovery",
+    "purchase.mailbox-discovery",
+    "purchase.recorded-order-history",
+    "oauth.prune",
+  ]) {
+    const entry = await machinery.getScheduledPass(name);
+    expect(entry).not.toBeNull();
+    expect(entry?.state).not.toBe("idle");
+  }
+
+  // startMailCheck respects the already-admitted slot in HouseholdMachineryDO.
   const check = { day: "2026-01-15", scheduledKey: "2026-01-15/07" };
-  expect(await startMailCheck(ctx.db, check)).toMatchObject({ started: true });
-  expect(await readPasses(ctx.db, { runId })).toMatchObject([
-    { name: "run.execute", doneAt: null, cursor: { coordinator: true } },
-  ]);
   expect(await startMailCheck(ctx.db, check)).toMatchObject({ started: false });
-  expect(await readPasses(ctx.db, { runId })).toHaveLength(1);
-  for (const name of ["purchase.discovery", "purchase.recorded-order-history"])
-    expect(await readPasses(ctx.db, { name })).toMatchObject([
-      { doneAt: null },
-    ]);
-  expect(
-    await readPasses(ctx.db, { name: "purchase.mailbox-discovery" }),
-  ).toHaveLength(1);
+  vi.useRealTimers();
 });
 
 it("joins one explicit overnight drain, then leaves new routine work for daylight", async () => {
   night();
-  const permit = {
-    version: BACKGROUND_TASK_MESSAGE_VERSION,
-    queueType: "background" as const,
-  };
+  const machinery = new HouseholdMachineryFake();
   const sendBatch = vi.fn(async () => {});
   setCfEnv(
     fromPartial<Env>({
       BACKGROUND_QUEUE: { sendBatch },
       DB_FRESHNESS: new DatabaseFreshnessFake().namespace,
+      HOUSEHOLD_MACHINERY: machinery.namespace,
     }),
   );
-  try {
-    await seedPass(ctx.db, { name: "retention", key: "synthetic-first" });
-    const availableAt = new Date(Date.now() + 120_000);
-    await seedPass(ctx.db, {
-      name: "retention",
-      key: "synthetic-retry",
-      availableAt,
-      admittedAt: new Date(),
-      lastError: "Synthetic retry",
-    });
-    expect(await runProductionKernel(ctx.db, { budgetMs: 1_000 })).toEqual({
-      ran: 0,
-      exhausted: false,
-    });
-    const call = (agentId?: string) => {
-      const context = buildKernelContext(ctx.db, ctx.actor.userId);
-      return machineryHandlers.operations.drainNow({
-        data: {},
-        request: {
-          principal: systemPrincipal({
-            ...context,
-            actorContext: { ...context.actorContext, agentId },
-          }),
-          headers: new Headers(),
-          signal: new AbortController().signal,
-        },
-      });
-    };
-    expect(await call("pi:synthetic")).toMatchObject({ ok: false });
-    expect(await readDrainProgress(ctx.db)).toBeNull();
-    const requests = await Promise.all([call(), call()]);
-    const progress = await readDrainProgress(ctx.db);
-    expect(progress).toMatchObject({ phase: "admitting", processed: 0 });
-    expect(requests).toContainEqual(
-      expect.objectContaining({
-        ok: true,
-        data: { id: progress?.id, existing: false },
-      }),
-    );
-    expect(requests).toContainEqual(
-      expect.objectContaining({
-        ok: true,
-        data: { id: progress?.id, existing: true },
-      }),
-    );
-    // A second delivery cannot claim the active drain.
-    await expect.poll(() => claimPass(ctx.db, [drainPass])).not.toBeNull();
-    expect(await claimPass(ctx.db, [drainPass])).toBeNull();
-    await getDb(ctx.db).execute(sql`
-      UPDATE "Pass" SET "claimToken"=NULL, "claimDeadline"=NULL WHERE name=${drainPass.name}`);
-    sendBatch.mockClear();
-
-    const shortRetry = new Date(Date.now() + 40_000);
-    await seedPass(ctx.db, {
-      name: "purchase.mailbox-discovery",
-      key: "default",
-      availableAt: shortRetry,
-      admittedAt: new Date(),
-      cursor: { waitingFor: "Synthetic short wait" },
-      transientFailures: 1,
-    });
-    const ack = vi.fn();
-    const deliver = (at?: string) =>
-      handleBackgroundQueueBatch(
-        ctx.db,
-        {
-          queue: "cubby-background",
-          messages: [
-            { body: { ...permit, ...(at && { at }) }, ack, retry: vi.fn() },
-          ],
-        },
-        {
-          captureException: (error) => {
-            throw error;
-          },
-        },
-      );
-    await deliver();
-    expect(await readDrainProgress(ctx.db)).toMatchObject({
-      id: progress?.id,
-      phase: "draining",
-    });
-    expect(
-      (await readPasses(ctx.db, { name: drainPass.name }))[0]?.availableAt,
-    ).toEqual(shortRetry);
-    expect(sendBatch).toHaveBeenCalledWith([
-      {
-        body: expect.objectContaining({ at: shortRetry.toISOString() }),
-        delaySeconds: expect.any(Number),
+  await machinery.schedulePass({
+    name: "retention",
+    key: "synthetic-first",
+    routine: true,
+  });
+  expect(await runProductionKernel(ctx.db, { budgetMs: 1_000 })).toEqual({
+    ran: 0,
+    exhausted: false,
+  });
+  const call = (agentId?: string) => {
+    const context = buildKernelContext(ctx.db, ctx.actor.userId);
+    return machineryHandlers.operations.drainNow({
+      data: {},
+      request: {
+        principal: systemPrincipal({
+          ...context,
+          actorContext: { ...context.actorContext, agentId },
+        }),
+        headers: new Headers(),
+        signal: new AbortController().signal,
       },
-    ]);
-    // Joining a parked drain rechecks mail and leaves the child's backoff intact.
-    expect(await call()).toMatchObject({
+    });
+  };
+  expect(await call("pi:synthetic")).toMatchObject({ ok: false });
+  expect(await readDrainProgress(ctx.db)).toBeNull();
+  const first = await call();
+  const second = await call();
+  const requests = [first, second];
+  const progress = await readDrainProgress(ctx.db);
+  expect(progress).toMatchObject({ phase: "admitting", processed: 0 });
+  expect(requests).toContainEqual(
+    expect.objectContaining({
+      ok: true,
+      data: { id: progress?.id, existing: false },
+    }),
+  );
+  expect(requests).toContainEqual(
+    expect.objectContaining({
       ok: true,
       data: { id: progress?.id, existing: true },
-    });
-    expect(
-      (
-        await readPasses(ctx.db, { name: drainPass.name })
-      )[0]?.availableAt.getTime(),
-    ).toBeLessThan(shortRetry.getTime());
-    expect(
-      (await readPasses(ctx.db, { name: "purchase.mailbox-discovery" }))[0]
-        ?.availableAt,
-    ).toEqual(shortRetry);
-    await getDb(ctx.db).execute(
-      sql`UPDATE "Pass" SET "availableAt"=now() WHERE name='purchase.mailbox-discovery'`,
-    );
-    sendBatch.mockClear();
-    await deliver(shortRetry.toISOString());
-    expect(ack).toHaveBeenCalledTimes(2);
-    expect(await readDrainProgress(ctx.db)).toMatchObject({
-      id: progress?.id,
-      phase: "idle",
-    });
-    expect(
-      (
-        await readPasses(ctx.db, { name: "retention", key: "synthetic-first" })
-      )[0]?.doneAt,
-    ).toBeTruthy();
-    expect(
-      (await readPasses(ctx.db, { name: "mail.check" })).map(
-        (pass) => pass.key,
-      ),
-    ).not.toContain("2026-01-15/07");
-    expect(
-      (
-        await readPasses(ctx.db, { name: "retention", key: "synthetic-retry" })
-      )[0],
-    ).toMatchObject({ availableAt, doneAt: null });
-    expect(sendBatch).toHaveBeenCalledWith([
-      {
-        body: expect.objectContaining({ at: availableAt.toISOString() }),
-        delaySeconds: expect.any(Number),
-      },
-    ]);
-
-    await seedPass(ctx.db, { name: "retention", key: "synthetic-later" });
-    expect(await runProductionKernel(ctx.db, { budgetMs: 1_000 })).toEqual({
-      ran: 0,
-      exhausted: false,
-    });
-  } finally {
-    setCfEnv(undefined);
-    vi.unstubAllGlobals();
-  }
-});
-
-it("continues a claimed page at night while independent follow-on work waits for morning", async () => {
-  const { registry } = await productionKernel();
-  const pass = registry.passes.get("retention")!;
-  await seedPass(ctx.db, { name: pass.name, key: "synthetic" });
-  const started = await claimPass(ctx.db, [pass]);
-  expect(started?.key).toBe("synthetic");
-  await getDb(ctx.db).execute(
-    sql`UPDATE "Pass" SET "claimToken"=NULL, "claimDeadline"=NULL WHERE key='synthetic'`,
+    }),
   );
-  night();
-  await requestDerivedRebuild(ctx.db, { force: false });
-  const passes = [...registry.passes.values()];
-  expect((await claimPass(ctx.db, passes))?.name).toBe("retention");
-  expect(await claimPass(ctx.db, passes)).toBeNull();
-  vi.unstubAllGlobals();
-  expect((await claimPass(ctx.db, passes))?.name).toBe("derived.snapshot");
+
+  // Claim and dispatch the drain pass through the background queue consumer.
+  const due = machinery.claimDuePasses();
+  const drainTarget = due.find((item) => item.name === drainPass.name);
+  expect(drainTarget).toBeDefined();
+  expect(
+    machinery.claimDuePasses().find((item) => item.name === drainPass.name),
+  ).toBeUndefined();
+
+  const ack = vi.fn();
+  await handleBackgroundQueueBatch(
+    ctx.db,
+    {
+      queue: "cubby-background",
+      messages: [
+        {
+          body: {
+            version: BACKGROUND_TASK_MESSAGE_VERSION,
+            queueType: "background",
+            admitted: true,
+            dispatchPasses: [drainTarget!],
+          },
+          ack,
+          retry: vi.fn(),
+        },
+      ],
+    },
+    {
+      captureException: (error) => {
+        throw error;
+      },
+    },
+  );
+  expect(ack).toHaveBeenCalledTimes(1);
+  expect(await readDrainProgress(ctx.db)).toMatchObject({
+    id: progress?.id,
+    phase: "idle",
+  });
+
+  // New routine work scheduled afterward remains gated until daylight.
+  await machinery.schedulePass({
+    name: "retention",
+    key: "synthetic-later",
+    routine: true,
+  });
+  expect(
+    machinery.claimDuePasses().find((item) => item.key === "synthetic-later"),
+  ).toBeUndefined();
 });
 
-it("resumes an exhausted snapshot at its next eligible time", async () => {
+it("surfaces exhausted snapshot retry state and runs member-promoted passes during quiet hours", async () => {
+  night();
+  const machinery = new HouseholdMachineryFake();
+  setCfEnv(fromPartial<Env>({ HOUSEHOLD_MACHINERY: machinery.namespace }));
   const { registry } = await productionKernel();
   const pass = registry.passes.get("derived.snapshot")!;
   const saved = { startedAt: "2026-01-15T17:00:00.000Z", pages: 10 };
-  const snapshot = { name: pass.name, key: "default" };
-  await seedPass(ctx.db, {
-    ...snapshot,
-    cursor: saved,
-    attempts: 4,
-    claimToken: crypto.randomUUID(),
-    claimDeadline: new Date(Date.now() - 60_000),
-    admittedAt: new Date(),
-  });
 
-  expect(await claimPass(ctx.db, [pass])).toBeNull();
-  const assertWait = async (attempts: number) => {
-    const [row] = await readPasses(ctx.db, snapshot);
-    expect(row).toMatchObject({ attempts, claimToken: null });
-    expect(row!.availableAt.getTime() - Date.now()).toBeGreaterThan(
-      59 * 60_000,
-    );
-    expect(await claimPass(ctx.db, [pass])).toBeNull();
-    const { groups } = await readBackgroundWork(ctx.db, ctx.actor, {
-      summary: true,
-    });
-    expect(groups).toContainEqual(
-      expect.objectContaining({
-        label: "derived snapshot",
-        reason:
-          attempts === 5
-            ? "Waiting for its next automatic retry"
-            : "Still failing · waiting for its next automatic retry",
-        nextEligibleAt: expect.any(String),
-      }),
-    );
-  };
-  await assertWait(5);
-  expect((await readKernelHealth(ctx.db, new Date())).stuckCount).toBe(0);
   await requestDerivedRebuild(ctx.db, { force: false });
-  await assertWait(5);
+  expect(await machinery.getScheduledPass("derived.snapshot")).toMatchObject({
+    waitCause: "quiet_hours",
+    attempts: 0,
+  });
+  expect(machinery.claimDuePasses()).toEqual([]);
 
-  const makeDue = () =>
-    getDb(ctx.db).execute(sql`
-    UPDATE "Pass" SET "availableAt" = now() WHERE name = ${pass.name} AND key = ${snapshot.key}
-  `);
-  await makeDue();
+  // Member-requested rebuild promotes the routine pass immediately.
+  await requestDerivedRebuild(ctx.db);
+  const promoted = machinery
+    .claimDuePasses()
+    .find((item) => item.name === pass.name);
+  expect(promoted).toBeDefined();
+
+  // Simulate an exhausted snapshot failing again on its automatic retry.
+  const row = machinery.passes.get(`${pass.name}\u0000default`)!;
+  row.cursor = saved;
+  row.attempts = 5;
+  row.maxAttempts = 5;
+  row.state = "running";
+  row.claimToken = promoted!.token;
   const retry = createKernel([
     defineModule({
       name: "synthetic.snapshot-retry",
@@ -333,8 +258,25 @@ it("resumes an exhausted snapshot at its next eligible time", async () => {
       ],
     }),
   ]);
-  expect(await runOnePass(ctx.db, retry.registry)).toBe(true);
-  await assertWait(6);
+  expect(await runDispatchedPass(ctx.db, retry.registry, promoted!)).toBe(true);
+  const afterFailure = await machinery.getScheduledPass(pass.name);
+  expect(afterFailure).toMatchObject({
+    state: "waiting",
+    attempts: 6,
+    claimToken: null,
+  });
+  expect(Date.parse(afterFailure!.nextDueAt!) - Date.now()).toBeGreaterThan(
+    59 * 60_000,
+  );
+  const { groups } = await readBackgroundWork(ctx.db, ctx.actor, {
+    summary: true,
+  });
+  expect(groups).toContainEqual(
+    expect.objectContaining({
+      label: "derived snapshot",
+      nextEligibleAt: expect.any(String),
+    }),
+  );
   expect((await readKernelHealth(ctx.db, new Date())).stuckGroups).toEqual([
     {
       type: "pass",
@@ -344,18 +286,32 @@ it("resumes an exhausted snapshot at its next eligible time", async () => {
     },
   ]);
 
-  await makeDue();
-  expect(await claimPass(ctx.db, [pass])).toMatchObject({
-    attempts: 6,
-    cursor: saved,
-    retryingExhausted: true,
+  // Member retry resets an exhausted retention pass and makes it claimable during quiet hours.
+  await machinery.schedulePass({
+    name: "retention",
+    key: "default",
+    routine: true,
   });
-  await getDb(ctx.db).execute(sql`
-    UPDATE "Pass" SET "claimDeadline" = now() - interval '1 second'
-    WHERE name = ${pass.name} AND key = ${snapshot.key}
-  `);
-  expect(await claimPass(ctx.db, [pass])).toBeNull();
-  await assertWait(6);
+  const retentionRow = machinery.passes.get("retention\u0000default")!;
+  retentionRow.state = "failed";
+  retentionRow.attempts = 5;
+  retentionRow.maxAttempts = 5;
+  retentionRow.lastError = "Synthetic failure";
+  await expect(
+    workQueueHandlers.operations.retry({
+      data: { type: "pass", kind: "retention", key: "default" },
+      request: {
+        principal: systemPrincipal(
+          buildKernelContext(ctx.db, ctx.actor.userId),
+        ),
+        headers: new Headers(),
+        signal: new AbortController().signal,
+      },
+    }),
+  ).resolves.toMatchObject({ ok: true, data: { retried: true } });
+  expect(
+    machinery.claimDuePasses().find((item) => item.name === "retention"),
+  ).toBeDefined();
 });
 
 it("wakes an exhausted scope, keeps its cooldown on redirty and fences a lapsed revival", async () => {
@@ -451,58 +407,4 @@ it("wakes an exhausted scope, keeps its cooldown on redirty and fences a lapsed 
   await kernel.reconcileNow(ctx.db, [scope], { revive: ctx.actor, waitMs: 0 });
   expect(await state()).toEqual([]);
   expect((await readKernelHealth(ctx.db, new Date())).stuckCount).toBe(0);
-});
-
-it("runs member-promoted routine Passes during quiet hours", async () => {
-  night();
-  const { registry } = await productionKernel();
-  const passes = [...registry.passes.values()];
-  const snapshot = { name: "derived.snapshot", key: "default" };
-  await requestDerivedRebuild(ctx.db, { force: false });
-  expect(await readPasses(ctx.db, snapshot)).toMatchObject([
-    { waitCause: "quiet_hours", attempts: 0 },
-  ]);
-  expect(await claimPass(ctx.db, passes)).toBeNull();
-
-  await requestDerivedRebuild(ctx.db);
-  expect(await claimPass(ctx.db, passes)).toMatchObject({
-    ...snapshot,
-    routine: false,
-    cursor: expect.not.objectContaining({
-      memberRequestedAt: expect.anything(),
-    }),
-  });
-  await seedPass(ctx.db, {
-    ...snapshot,
-    cursor: { startedAt: "2000-01-01T00:00:00.000", memberRequestedAt: "x" },
-    doneAt: new Date(),
-  });
-  await requestDerivedRebuild(ctx.db, { force: false });
-  const [automatic] = await readPasses(ctx.db, snapshot);
-  expect(automatic?.cursor).not.toHaveProperty("memberRequestedAt");
-  expect(await claimPass(ctx.db, passes)).toBeNull();
-
-  await seedPass(ctx.db, {
-    name: "retention",
-    key: "default",
-    attempts: 5,
-    maxAttempts: 5,
-    lastError: "Synthetic failure",
-  });
-  await expect(
-    workQueueHandlers.operations.retry({
-      data: { type: "pass", kind: "retention", key: "default" },
-      request: {
-        principal: systemPrincipal(
-          buildKernelContext(ctx.db, ctx.actor.userId),
-        ),
-        headers: new Headers(),
-        signal: new AbortController().signal,
-      },
-    }),
-  ).resolves.toMatchObject({ ok: true, data: { retried: true } });
-  expect(await claimPass(ctx.db, passes)).toMatchObject({
-    name: "retention",
-    routine: false,
-  });
 });

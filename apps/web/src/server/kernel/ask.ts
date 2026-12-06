@@ -1,6 +1,10 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 
-import { runEntityId } from "@cubby/schemas/identifiers";
+import {
+  runEntityId,
+  type LedgerPartyId,
+  type UserId,
+} from "@cubby/schemas/identifiers";
 import { recordScopeKey } from "@cubby/schemas/kernel/capability";
 import type { KernelWaitCause } from "@cubby/schemas/kernel/machinery";
 /**
@@ -22,6 +26,7 @@ import {
   MACHINERY_RESPONSE_BYTES,
 } from "@cubby/schemas/kernel/machinery";
 import type { DecisionActorKind } from "@cubby/schemas/kernel/stage";
+import { runStatus, type RunInput } from "@cubby/schemas/run-fields";
 import { createLogger } from "@cubby/worker-tracing";
 import { sql, type SQL } from "drizzle-orm";
 import { z } from "zod";
@@ -38,6 +43,7 @@ import { notDeleted } from "~/server/db/helpers/predicates";
 import { uuidArrayParam } from "~/server/db/helpers/query";
 import { answer } from "~/server/db/kernel-schema";
 import {
+  repositoryAfterCommit,
   repositoryQueries,
   repositoryTransactionDatabase,
   repositoryWritableDatabase,
@@ -67,11 +73,11 @@ import {
 } from "~/server/kernel/ask-rejection";
 import { classifyWorkFailure } from "~/server/kernel/failure";
 import {
+  askRoutineSql,
   backoffInterval,
-  PASS_ANSWER_WAKE_FLOOR_MS,
-  memberRunForPassSql,
+  memberRunIdSql,
+  PASS_MEMBER_KEY,
 } from "~/server/kernel/pass-timing";
-import { askRoutineSql } from "~/server/kernel/pass-timing";
 import { quietHoursWaitCause } from "~/server/kernel/quiet-hours";
 import { isoText } from "~/server/kernel/sql-time";
 import {
@@ -79,7 +85,17 @@ import {
   WorkEvidenceObsoleteError,
   WorkRetryableError,
 } from "~/server/kernel/work-errors";
+import { retryDoCall } from "~/server/lib/do-retry";
 import { call, leased, runEffect } from "~/server/lib/effect-runtime";
+import {
+  getRunStub,
+  isRunActorHostedPurpose,
+  wakeMachineryPasses,
+} from "~/server/machinery/client";
+import type {
+  HostedRunPurpose,
+  RunActorState,
+} from "~/server/machinery/run/rpc";
 
 import { ASK_OUTCOME_FIELD, type AskOutcome } from "./ask-gap";
 import {
@@ -93,7 +109,6 @@ import {
   claimAsk,
   claimExternalAskRow,
   ClaimLapsedError,
-  promotedPassCursorSql,
   rawError,
   runnerAskKinds,
   CLAIM_LEASE_MS,
@@ -293,7 +308,7 @@ async function ensureAsk(
         "availableAt" = now(), "sentAt" = NULL
       FROM (SELECT ${waiters.runId}::uuid AS "runId") requester
       WHERE a.id = ${row.id}::uuid AND a."cancelledAt" IS NULL AND ${settledWithoutAnswerSql(sql`a`)}
-        AND ${waiters.retryUnsent ? sql`a."sentAt" IS NULL` : memberRunForPassSql(sql`requester`)}
+        AND ${waiters.retryUnsent ? sql`a."sentAt" IS NULL` : memberRunIdSql(sql`requester."runId"`)}
         AND EXISTS (SELECT 1 FROM "Run" r WHERE r.id = requester."runId" AND r.status = ${"running"}
           AND r."retiredAt" IS NULL AND ${notDeleted("r")})
         AND NOT EXISTS (SELECT 1 FROM "AskScope" s WHERE s."askId" = a.id AND s."runId" = requester."runId")
@@ -422,8 +437,8 @@ async function retireHostedWaiters(
 }
 
 /**
- * Link a Pass and its record to the unknown Ask. Lock the Ask through
- * commit so a settlement either precedes the check or sees both waiters.
+ * Link a Run or Pass and its record to the unknown Ask. Lock the Ask through
+ * commit so a settlement either precedes the check or sees the waiters.
  */
 export async function registerUnknownAskWait(
   tx: Database,
@@ -435,10 +450,15 @@ export async function registerUnknownAskWait(
   }: {
     runId?: string;
     record: { entity: string; id: string };
-    pass: { name: string; key: string };
+    pass?: { name: string; key: string };
   },
   pause?: () => Promise<boolean>,
 ): Promise<"settled" | "stopped" | "waiting"> {
+  if (!runId && !pass) {
+    throw new KernelContractError(
+      "registerUnknownAskWait requires either runId or pass",
+    );
+  }
   const q = repositoryQueries(tx);
   const locked = await q.execute<{ id: string }>(sql`
     SELECT id FROM "Ask" WHERE "inputHash" = ${inputHash}
@@ -446,17 +466,38 @@ export async function registerUnknownAskWait(
   const ask = locked.rows[0];
   if (!ask) return "settled";
   if (pause && !(await pause())) return "stopped";
-  const passKey = `${pass.name}:${pass.key}`;
-  // A retained page may meet a second unknown Ask after the first settles.
-  // Keep the old record link, but only the current dependency wakes the Pass.
-  await q.execute(sql`
-    UPDATE "AskScope" SET "cancelledAt" = now()
-    WHERE "scopeKind" = ${PASS_WAITER} AND "scopeKey" = ${passKey}
-      AND "askId" <> ${ask.id}::uuid AND "cancelledAt" IS NULL`);
+  const rows: { kind: string; key: string; runId: string | null }[] = [
+    {
+      kind: RECORD_WAITER,
+      key: recordScopeKey(record.entity, record.id),
+      runId: runId ?? null,
+    },
+  ];
+  if (pass) {
+    const passKey = `${pass.name}:${pass.key}`;
+    // A retained page may meet a second unknown Ask after the first settles.
+    // Keep the old record link, but only the current dependency wakes the Pass.
+    await q.execute(sql`
+      UPDATE "AskScope" SET "cancelledAt" = now()
+      WHERE "scopeKind" = ${PASS_WAITER} AND "scopeKey" = ${passKey}
+        AND "askId" <> ${ask.id}::uuid AND "cancelledAt" IS NULL`);
+    rows.push({ kind: PASS_WAITER, key: passKey, runId: runId ?? null });
+  }
+  if (runId) {
+    // Only the current unknown Ask dependency wakes the Run actor; preserve live non-unknown links.
+    await q.execute(sql`
+      UPDATE "AskScope" s SET "cancelledAt" = now()
+      FROM "Ask" a
+      WHERE s."askId" = a.id
+        AND s."scopeKind" = ${RUN_WAITER} AND s."scopeKey" = ${runId}
+        AND s."askId" <> ${ask.id}::uuid AND s."cancelledAt" IS NULL
+        AND a.state = ${ASK.unknown}`);
+    rows.push({ kind: RUN_WAITER, key: runId, runId });
+  }
   await q.execute(sql`
     INSERT INTO "AskScope" ("askId", "scopeKind", "scopeKey", "runId")
-    VALUES (${ask.id}::uuid, ${PASS_WAITER}, ${passKey}, ${runId ?? null}::uuid),
-      (${ask.id}::uuid, ${RECORD_WAITER}, ${recordScopeKey(record.entity, record.id)}, ${runId ?? null}::uuid)
+    SELECT ${ask.id}::uuid, w.kind, w.key, w."runId"::uuid
+    FROM jsonb_to_recordset(${JSON.stringify(rows)}::jsonb) AS w(kind text, key text, "runId" text)
     ON CONFLICT ("askId", "scopeKind", "scopeKey") DO UPDATE
       SET "cancelledAt" = NULL WHERE "AskScope"."cancelledAt" IS NOT NULL`);
   const { productionKernel } = await import("~/server/kernel/kernel");
@@ -464,30 +505,198 @@ export async function registerUnknownAskWait(
   return "waiting";
 }
 
-const answerWakeFloor = sql`p."updatedAt" + make_interval(secs => ${PASS_ANSWER_WAKE_FLOOR_MS / 1000})`;
-/** An `in_flight` wait keeps its cause while its last page is that recent. */
-const answerWakeFloored = sql`(p."waitCause" = ${kernelWaitCause.enum.in_flight} AND ${answerWakeFloor} > now())`;
-
 /**
- * Passes waiting on an ask run as soon as it settles; returns how many became
- * due. A member's settlement promotes them, so a routine Run replays now.
+ * Wake Run actors and machinery passes waiting on an Ask as soon as it settles.
+ * A member's settlement promotes them so routine work replays immediately.
  */
-async function wakeWaitingPasses(
-  q: Q,
+async function wakeWaitingRunActorsAndPasses(
+  tx: Database,
   askId: string | readonly string[],
   options: { member?: boolean } = {},
 ): Promise<number> {
-  const woken = await q.execute<{ woken: number }>(sql`
-    UPDATE "Pass" p SET "availableAt" = CASE WHEN ${answerWakeFloored}
-        THEN least(p."availableAt", ${answerWakeFloor}) ELSE now() END,
-      "waitCause" = CASE WHEN ${answerWakeFloored} THEN p."waitCause" END,
-      "wakeVersion" = p."wakeVersion" + 1
-      ${options.member ? sql`, cursor = ${promotedPassCursorSql(sql`p.cursor`)}` : sql``}
-    FROM "AskScope" s
-    WHERE s."askId" = ANY(${uuidArrayParam(typeof askId === "string" ? [askId] : askId)}) AND s."cancelledAt" IS NULL AND s."scopeKind" = ${PASS_WAITER}
-      AND s."scopeKey" = p.name || ':' || p.key AND p."doneAt" IS NULL AND p."waitCause" IS DISTINCT FROM ${kernelWaitCause.enum.funding}
-    RETURNING 1 AS woken`);
-  return woken.rows.length;
+  const askIds = typeof askId === "string" ? [askId] : askId;
+  if (!askIds.length) return 0;
+  const q = repositoryQueries(tx);
+  const { rows } = await q.execute<{
+    scopeKind: string;
+    scopeKey: string;
+    liveRunId: string | null;
+    purpose: string | null;
+    trigger: string | null;
+    cause: string | null;
+    attempt: number | null;
+    commitSeq: number | null;
+    status: string | null;
+    failureCode: string | null;
+    actorUserId: UserId | null;
+    ledgerPartyId: LedgerPartyId | null;
+    input: RunInput | null;
+    progress: unknown;
+    agentSessionId: string | null;
+    dispatchEventId: string | null;
+  }>(sql`
+    WITH links AS (
+      SELECT DISTINCT s."scopeKind", s."scopeKey", s."runId"
+      FROM "AskScope" s
+      WHERE s."askId" = ANY(${uuidArrayParam(askIds)})
+        AND s."cancelledAt" IS NULL
+        AND s."scopeKind" IN (${RUN_WAITER}, ${PASS_WAITER})
+    )
+    SELECT l."scopeKind", l."scopeKey", r.id AS "liveRunId", r.purpose, r.trigger,
+           r.cause, r.attempt, r."commitSeq", r.status, r."failureCode",
+           r."actorUserId", r."ledgerPartyId", r.input, r.progress,
+           r."agentSessionId", r."dispatchEventId"
+    FROM links l
+    LEFT JOIN "Run" r ON l."scopeKind" = ${RUN_WAITER} AND r.id = l."runId"
+      AND r."commitSeq" IS NOT NULL AND ${notDeleted("r")} AND r."retiredAt" IS NULL
+      AND (r.status IN (${runStatus.enum.running}, ${runStatus.enum.paused})
+        OR (r.status = ${runStatus.enum.paused_auth} AND r."failureCode" IS DISTINCT FROM ${"execution_limit"}))`);
+
+  const runs: Array<{
+    runId: string;
+    purpose: HostedRunPurpose;
+    trigger: string;
+    cause: string;
+    generation: number;
+    commitSeq: number;
+    actorUserId: UserId;
+    ledgerPartyId: LedgerPartyId | null;
+    input: RunInput | null;
+    progress: unknown;
+    agentSessionId: string | null;
+    dispatchEventId: string | null;
+  }> = [];
+  const seenRuns = new Set<string>();
+  const passTargets: { name: string; key: string }[] = [];
+  const seenPasses = new Set<string>();
+
+  for (const row of rows) {
+    if (
+      row.scopeKind === RUN_WAITER &&
+      row.liveRunId &&
+      row.actorUserId &&
+      row.purpose &&
+      isRunActorHostedPurpose(row.purpose) &&
+      !seenRuns.has(row.liveRunId)
+    ) {
+      seenRuns.add(row.liveRunId);
+      const progressAttempt =
+        typeof row.progress === "object" &&
+        row.progress !== null &&
+        "attempt" in row.progress &&
+        typeof row.progress.attempt === "number" &&
+        Number.isInteger(row.progress.attempt) &&
+        row.progress.attempt > 0
+          ? row.progress.attempt
+          : null;
+      const generation =
+        progressAttempt ?? (row.attempt && row.attempt > 0 ? row.attempt : 1);
+      runs.push({
+        runId: row.liveRunId,
+        purpose: row.purpose,
+        trigger: row.trigger ?? "event",
+        cause: row.cause ?? "automatic",
+        generation,
+        commitSeq: row.commitSeq ?? 0,
+        actorUserId: row.actorUserId,
+        ledgerPartyId: row.ledgerPartyId,
+        input: row.input,
+        progress: row.progress,
+        agentSessionId: row.agentSessionId,
+        dispatchEventId: row.dispatchEventId,
+      });
+    } else if (row.scopeKind === PASS_WAITER) {
+      const colon = row.scopeKey.indexOf(":");
+      if (colon > 0 && !seenPasses.has(row.scopeKey)) {
+        seenPasses.add(row.scopeKey);
+        passTargets.push({
+          name: row.scopeKey.slice(0, colon),
+          key: row.scopeKey.slice(colon + 1),
+        });
+      }
+    }
+  }
+
+  const total = runs.length + passTargets.length;
+  if (!total) return 0;
+
+  const member = options.member === true;
+  await repositoryAfterCommit(
+    tx,
+    async () => {
+      if (runs.length) {
+        const wakeReason = member ? "ask_member_settled" : "ask_settled";
+        let lifecyclePromise:
+          | Promise<typeof import("~/server/workflows/runs/lifecycle")>
+          | undefined;
+        await Promise.all(
+          runs.map(async (run) => {
+            const stub = getRunStub(run.runId);
+            if (!stub) return;
+            try {
+              const state = await retryDoCall(
+                async (): Promise<RunActorState> => stub.wake(wakeReason),
+                {
+                  maxAttempts: 2,
+                },
+              );
+              if (state.status === "empty") {
+                lifecyclePromise ??=
+                  import("~/server/workflows/runs/lifecycle");
+                const {
+                  buildRunActorInput,
+                  startOrResumeRunActor,
+                  toRunActorTrigger,
+                } = await lifecyclePromise;
+                const memberProgress =
+                  typeof run.progress === "object" &&
+                  run.progress !== null &&
+                  PASS_MEMBER_KEY in run.progress &&
+                  run.progress[PASS_MEMBER_KEY] != null;
+                const memberRequested =
+                  member ||
+                  run.cause === "member_request" ||
+                  run.trigger === "manual" ||
+                  run.trigger === "foreground" ||
+                  memberProgress;
+                await startOrResumeRunActor({
+                  runId: run.runId,
+                  purpose: run.purpose,
+                  generation: run.generation,
+                  trigger: toRunActorTrigger(run.trigger),
+                  memberRequested,
+                  commitSeqBase: run.commitSeq,
+                  actorInput: buildRunActorInput({
+                    purpose: run.purpose,
+                    actorUserId: run.actorUserId,
+                    ledgerPartyId: run.ledgerPartyId,
+                    input: run.input,
+                    agentSessionId: run.agentSessionId,
+                    dispatchEventId: run.dispatchEventId,
+                  }),
+                  reason: wakeReason,
+                });
+              } else if (member) {
+                await retryDoCall(() => stub.promote(run.generation), {
+                  maxAttempts: 2,
+                });
+              }
+            } catch (error) {
+              log.warn("Failed to wake Run actor after Ask settlement", {
+                runId: run.runId,
+                error: rawError(error),
+              });
+            }
+          }),
+        );
+      }
+      if (passTargets.length) {
+        await wakeMachineryPasses(passTargets, { member });
+      }
+    },
+    "kernel.ask-wake-waiters",
+  );
+  return total;
 }
 
 /** New source evidence replaces the owed question without another send. */
@@ -509,7 +718,7 @@ export async function retireObsoleteAsks(
   const ids = rows.map(({ id }) => id);
   if (!ids.length) return;
   await withdrawUnknownAsks(tx, ids);
-  if (await wakeWaitingPasses(q, ids)) await wakeAfterCommit(tx);
+  await wakeWaitingRunActorsAndPasses(tx, ids);
 }
 
 /**
@@ -562,7 +771,7 @@ export async function settleAskOutcome(
       `The selected Ask is not in a state that "${outcome}" applies to.`,
     );
   await withdrawUnknownAsks(tx, askIds);
-  const passes = await wakeWaitingPasses(q, askIds, {
+  await wakeWaitingRunActorsAndPasses(tx, askIds, {
     member: actor === "member",
   });
   const dirtied = await markDirty(q, registry, {
@@ -578,7 +787,7 @@ export async function settleAskOutcome(
       FROM "Ask" a WHERE s."askId" = a.id AND s."cancelledAt" IS NULL
         AND a.id = ANY(${uuidArrayParam(askIds)})`);
   }
-  if (passes || dirtied.count || outcome === "retry") await wakeAfterCommit(tx);
+  if (dirtied.count || outcome === "retry") await wakeAfterCommit(tx);
 }
 
 /** Scopes waiting on an ask, so its settlement dirties them. */
@@ -667,8 +876,8 @@ async function commitAnswer(
         reason: `answer:${kind.feature}`,
         routine: false,
       }));
-    const passes = await wakeWaitingPasses(q, ask.id);
-    if ((dirtied && dirtied.count) || passes) await wakeAfterCommit(tx);
+    await wakeWaitingRunActorsAndPasses(tx, ask.id);
+    if (dirtied && dirtied.count) await wakeAfterCommit(tx);
     const committed = inserted.length
       ? output
       : await readAnswerOutput(q, ask.inputHash);
@@ -853,8 +1062,8 @@ async function settleSent(
             routine: false,
           })
         ).count;
-      if ((await wakeWaitingPasses(q, ask.id)) || dirtied)
-        await wakeAfterCommit(tx);
+      await wakeWaitingRunActorsAndPasses(tx, ask.id);
+      if (dirtied) await wakeAfterCommit(tx);
       return;
     }
     await settleUncertainSends(
@@ -1367,8 +1576,10 @@ export async function withAsk<I, O>(
   input: I,
   options: AskWaiters = {},
 ): Promise<O> {
-  if (kind.hosted && !options.pass)
-    throw new KernelContractError("A hosted Ask must name its waiting Pass");
+  if (kind.hosted && !options.pass && !options.runId)
+    throw new KernelContractError(
+      "A hosted Ask must name its waiting Pass or Run",
+    );
   const writableDb = await repositoryWritableDatabase(db);
   const untyped: AskKind = kind;
   const q = repositoryQueries(writableDb);
@@ -1763,7 +1974,7 @@ async function recoverTerminalAsks(
           WHERE id = ANY(${uuidArrayParam(retained)})
         `);
           await withdrawUnknownAsks(tx, retained);
-          if (await wakeWaitingPasses(out, retained)) await wakeAfterCommit(tx);
+          await wakeWaitingRunActorsAndPasses(tx, retained);
           for (const id of retained) eligible.delete(id);
         }
         if (waiting.length) {
@@ -1869,7 +2080,7 @@ async function recoverTerminalAsks(
             routine: true,
           });
           if (dirtied.count) await wakeAfterCommit(tx, dirtied);
-          if (await wakeWaitingPasses(out, ids)) await wakeAfterCommit(tx);
+          await wakeWaitingRunActorsAndPasses(tx, ids);
         }
         return locked.length > 0;
       });
@@ -1969,7 +2180,7 @@ async function settleUncertainSends(
   for (const row of result.rows)
     if (row.exhausted)
       await registry.asks.get(row.feature)?.exhausted?.(tx, row.id);
-  await wakeWaitingPasses(q, ids);
+  await wakeWaitingRunActorsAndPasses(tx, ids);
   await markDirty(q, registry, {
     keys: result.rows.map((row) => answerKey(row.inputHash)),
     discovers: await waitingScopes(q, ids),

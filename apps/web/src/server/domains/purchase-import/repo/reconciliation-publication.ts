@@ -634,10 +634,13 @@ export async function publishSourceOrderReconciliation(
       disposition === "keep",
     );
     if (publication.created) {
-      const { startPass } = await import("~/server/kernel/api");
+      const { scheduleMachineryPass } = await import("~/server/kernel/api");
       const { recordedOrderHistoryPass } =
         await import("~/server/workflows/purchase-discovery-pass");
-      await startPass(databaseForTransaction(tx), recordedOrderHistoryPass);
+      await scheduleMachineryPass(
+        databaseForTransaction(tx),
+        recordedOrderHistoryPass,
+      );
     }
     return publication;
   });

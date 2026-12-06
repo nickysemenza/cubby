@@ -304,11 +304,10 @@ describe("search source selection", () => {
         );
       await publish();
       await publish();
-      const passes = await unwrapDb(ctx.db).execute(
-        sql`SELECT count(*)::int AS n FROM "Pass" WHERE name=${EMBEDDING_SYNC_PASS} AND "doneAt" IS NULL`,
-        "objects",
+      const passes = (await queue.machinery.listScheduledPasses()).filter(
+        (entry) => entry.name === EMBEDDING_SYNC_PASS && entry.state !== "idle",
       );
-      expect(passes).toEqual([{ n: 1 }]);
+      expect(passes).toHaveLength(1);
     } finally {
       configured.mockRestore();
     }
@@ -383,11 +382,9 @@ describe("search source selection", () => {
         ),
       );
     const passCount = async () =>
-      (
-        await unwrapDb(ctx.db).execute<{ n: number }>(
-          sql`SELECT count(*)::int AS n FROM "Pass" WHERE name=${EMBEDDING_SYNC_PASS} AND "doneAt" IS NULL`,
-        )
-      ).rows[0]?.n;
+      (await queue.machinery.listScheduledPasses()).filter(
+        (entry) => entry.name === EMBEDDING_SYNC_PASS && entry.state !== "idle",
+      ).length;
     try {
       const first = prepared.entries[0]!;
       // Non-semantic metadata edits (typeHint/subtitle) keep embeddingTextHash unchanged.

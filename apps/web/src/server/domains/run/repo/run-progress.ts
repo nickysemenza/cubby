@@ -15,112 +15,113 @@ import type { Database } from "~/server/db";
 import { getDb, withTransactionDatabase } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { run } from "~/server/db/schema";
-import {
-  isPassRunPurpose,
-  readRunPass,
-  RUN_EXECUTE_PASS,
-} from "~/server/domains/run/repo/run-execution";
 import { recordChange } from "~/server/generic/changes/repo/change";
-import { getRunStub, isRunActorHostedPurpose } from "~/server/machinery/client";
+import {
+  getHouseholdMachineryStub,
+  getRunStub,
+  isRunActorHostedPurpose,
+} from "~/server/machinery/client";
 import {
   assertWorkflowEffect,
   currentRunExecution,
 } from "~/server/workflows/runs/execution";
 
-/** The execution behind a Run's detail: its RunDO host or kernel Pass. */
-async function readRunWorkflow(
-  db: Database,
-  owner: {
-    id: string;
-    purpose: string;
-    status: string;
-    commitSeq: number | null;
-    progress: unknown;
-  },
-) {
-  if (owner.commitSeq !== null && isRunActorHostedPurpose(owner.purpose)) {
-    const stub = getRunStub(owner.id);
-    const actorState = stub ? await stub.state().catch(() => null) : null;
-    const progressAttempt =
-      z
-        .object({ attempt: z.number().int().nonnegative() })
-        .safeParse(owner.progress).data?.attempt ?? 1;
-    const attempt =
-      actorState && actorState.generation > 0
-        ? actorState.generation
-        : progressAttempt;
-    if (actorState && actorState.status !== "empty") {
-      const state =
-        actorState.status === "running" ||
-        actorState.status === "starting" ||
-        actorState.status === "confirmed" ||
-        actorState.status === "flushing"
-          ? "working"
-          : actorState.status === "parked"
-            ? "waiting"
-            : actorState.status === "completed"
-              ? "done"
-              : actorState.status === "cancelled" ||
-                  actorState.status === "finishing"
-                ? "cancelled"
-                : "stuck";
-      return {
-        purpose: owner.purpose,
-        attempt,
-        instanceId: `run:${owner.id}`,
-        instance: {
-          state,
-          error: actorState.lastError,
-        },
-      };
-    }
-    const actorMissingWhileRunning =
-      actorState?.status === "empty" && owner.status === "running";
+/** The execution behind a Run's detail: its RunDO actor or HouseholdMachineryDO summary. */
+async function readRunWorkflow(owner: {
+  id: string;
+  purpose: string;
+  status: string;
+  commitSeq: number | null;
+  progress: unknown;
+}) {
+  if (!isRunActorHostedPurpose(owner.purpose)) return null;
+
+  const stub = getRunStub(owner.id);
+  const actorState = stub ? await stub.state().catch(() => null) : null;
+  const progressAttempt =
+    z
+      .object({ attempt: z.number().int().nonnegative() })
+      .safeParse(owner.progress).data?.attempt ?? 1;
+  const attempt =
+    actorState && actorState.generation > 0
+      ? actorState.generation
+      : progressAttempt;
+
+  if (actorState && actorState.status !== "empty") {
     const state =
-      owner.status === "completed" || owner.status === "needs_review"
-        ? "done"
-        : owner.status === "failed" || owner.status === "dispatch_failed"
-          ? "cancelled"
-          : owner.status === "paused" || owner.status === "paused_auth"
-            ? "waiting"
-            : actorMissingWhileRunning
-              ? "stuck"
-              : "working";
+      actorState.status === "running" ||
+      actorState.status === "starting" ||
+      actorState.status === "confirmed" ||
+      actorState.status === "flushing"
+        ? "working"
+        : actorState.status === "parked"
+          ? "waiting"
+          : actorState.status === "completed"
+            ? "done"
+            : actorState.status === "cancelled" ||
+                actorState.status === "finishing"
+              ? "cancelled"
+              : "stuck";
     return {
       purpose: owner.purpose,
       attempt,
       instanceId: `run:${owner.id}`,
       instance: {
         state,
-        error: actorMissingWhileRunning
-          ? "Run actor missing; retry to relaunch"
-          : null,
+        error: actorState.lastError,
       },
     };
   }
-  if (isPassRunPurpose(owner.purpose)) {
-    const pass = await readRunPass(db, owner.id);
-    // An unclaimed due or waiting Pass still owns durable work. Only a missing
-    // or terminal execution contradicts a running Sweep. Project the reason
-    // on read so a relaunch clears it without rewriting steps or claims.
-    const stale =
-      owner.purpose === "sweep" &&
-      owner.status === "running" &&
-      (!pass || pass.state === "done" || pass.state === "cancelled");
-    if (!pass && !stale) return null;
+
+  const machinery = getHouseholdMachineryStub();
+  const summary = machinery
+    ? await machinery.getRun(owner.id).catch(() => null)
+    : null;
+  if (summary) {
+    const state =
+      summary.status === "running"
+        ? "working"
+        : summary.status === "waiting" || summary.status === "held"
+          ? "waiting"
+          : summary.status === "completed"
+            ? "done"
+            : summary.status === "cancelled" || summary.status === "cancelling"
+              ? "cancelled"
+              : "stuck";
     return {
       purpose: owner.purpose,
-      attempt: pass?.generation ?? 0,
-      instanceId: `${RUN_EXECUTE_PASS}:${owner.id}`,
-      instance: stale
-        ? {
-            state: "stale",
-            error: `Running Sweep has a ${pass?.state ?? "missing"} execution Pass.`,
-          }
-        : { state: pass?.state ?? "stale", error: pass?.lastError ?? null },
+      attempt,
+      instanceId: `run:${owner.id}`,
+      instance: {
+        state,
+        error: summary.status === "failed" ? summary.waitingDetail : null,
+      },
     };
   }
-  return null;
+
+  const actorMissingWhileRunning =
+    actorState?.status === "empty" && owner.status === "running";
+  const state =
+    owner.status === "completed" || owner.status === "needs_review"
+      ? "done"
+      : owner.status === "failed" || owner.status === "dispatch_failed"
+        ? "cancelled"
+        : owner.status === "paused" || owner.status === "paused_auth"
+          ? "waiting"
+          : actorMissingWhileRunning
+            ? "stuck"
+            : "working";
+  return {
+    purpose: owner.purpose,
+    attempt,
+    instanceId: `run:${owner.id}`,
+    instance: {
+      state,
+      error: actorMissingWhileRunning
+        ? "Run actor missing; retry to relaunch"
+        : null,
+    },
+  };
 }
 
 /** The small, durable progress read shared by every Run detail page. */
@@ -149,7 +150,7 @@ export async function getRunLiveProgress(db: Database, shortcode: string) {
     record.run.purpose === "mail_discovery"
       ? mailDiscoveryRunProgress.safeParse(record.run.progress).data
       : undefined;
-  const workflow = await readRunWorkflow(db, record.run);
+  const workflow = await readRunWorkflow(record.run);
   const events = record.run.progressHistory ?? [];
   return {
     status: runStatus.parse(record.run.status),
@@ -193,7 +194,7 @@ export async function recordRunProgress(
   return withTransactionDatabase(db, async (database) => {
     const owner = currentRunExecution();
     const tx = getDb(database);
-    // The Run row before the Pass row, the order a Run cancel takes them.
+    // Lock the Run row for progress serialization and delivery fencing.
     const [current] = await tx
       .select({
         purpose: run.purpose,

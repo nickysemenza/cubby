@@ -7,7 +7,6 @@ import { getDb } from "~/server/db/helpers/core";
 import { ask } from "~/server/db/kernel-schema";
 import { aiUsage, run } from "~/server/db/schema";
 import { ensureRun } from "~/server/domains/run/repo/ensure-run";
-import { seedPass } from "~/server/kernel/pass.fixtures";
 import { captureBackgroundQueue } from "~/server/testing/background-queue";
 
 import { readAiBudget } from "./budget";
@@ -174,14 +173,19 @@ describe("AI funding availability", () => {
           .update(run)
           .set({ status, failureCode: "execution_limit", updatedAt: past })
           .where(eq(run.id, id));
-      await seedPass(ctx.db, {
+      await queue.machinery.schedulePass({
         name: "synthetic.funding",
         key: "future",
-        waitCause: "funding",
-        availableAt: new Date(Date.now() + 60_000),
+        availableAtMs: Date.now() + 60_000,
+        routine: false,
       });
+      const fundingPass = queue.machinery.passes.get(
+        "synthetic.funding\u0000future",
+      )!;
+      fundingPass.waitCause = "funding";
+      fundingPass.state = "waiting";
       const now = new Date(Date.now() + 1000);
-      const waiting = { runs: 2, work: 1 };
+      const waiting = { runs: 2, work: 0 };
       expect(await readFundingWaits(ctx.db, now)).toEqual(waiting);
       const refuse = async () => ({
         until: now.getTime() + 60_000,
@@ -204,6 +208,9 @@ describe("AI funding availability", () => {
       }
       expect(await resumeFundingPausedRuns(ctx.db, now)).toBe(3);
       expect(await readFundingWaits(ctx.db, now)).toEqual({ runs: 0, work: 0 });
+      expect(
+        await queue.machinery.getScheduledPass("synthetic.funding", "future"),
+      ).toMatchObject({ state: "due", waitCause: null });
       const [untouched] = await getDb(ctx.db)
         .select({ status: run.status })
         .from(run)

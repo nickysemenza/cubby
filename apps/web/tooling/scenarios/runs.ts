@@ -1,5 +1,3 @@
-import { seedPass } from "~/server/kernel/pass.fixtures";
-import { kernelPass } from "~/server/db/kernel-schema";
 import type { RunId } from "@cubby/schemas/identifiers";
 import type { RunTrigger } from "@cubby/schemas/purchase-import";
 import type { RunCause, RunPurpose } from "@cubby/schemas/run-fields";
@@ -130,15 +128,6 @@ export async function seedRunPatterns(context: KernelContext): Promise<void> {
     return id;
   };
 
-  const queue = async (runId: RunId, position: number) => {
-    await seedPass(db, {
-      name: "run.execute",
-      key: runId,
-      runId,
-      availableAt: new Date(now - (30 - position) * MINUTE),
-    });
-  };
-
   const scan = await seed({
     purpose: "mail_discovery",
     trigger: "scheduled",
@@ -176,7 +165,7 @@ export async function seedRunPatterns(context: KernelContext): Promise<void> {
     },
   });
   for (const position of [1, 2, 3]) {
-    const queued = await seed({
+    await seed({
       ...found,
       status: "running",
       startedMinutesAgo: 10 - position,
@@ -187,17 +176,7 @@ export async function seedRunPatterns(context: KernelContext): Promise<void> {
         total: position,
       },
     });
-    await queue(queued, position);
   }
-  await getDb(db)
-    .update(kernelPass)
-    .set({
-      durationHistory: [0, 1, 2].map((i) => ({
-        ms: 30_000,
-        at: new Date(now - i * MINUTE).toISOString(),
-      })),
-    })
-    .where(eq(kernelPass.name, "run.execute"));
   await seed({
     ...found,
     status: "completed",
@@ -280,8 +259,8 @@ export async function seedRunPatterns(context: KernelContext): Promise<void> {
       failures: 1,
     },
   });
-  // Stalled: a live Job nobody claimed for longer than the stall window.
-  const stalled = await seed({
+  // Stalled: a live Run with an error recorded on its active state.
+  await seed({
     ...after,
     status: "running",
     startedMinutesAgo: 40,
@@ -291,13 +270,10 @@ export async function seedRunPatterns(context: KernelContext): Promise<void> {
       processed: 5,
       total: 9,
     },
-  });
-  await seedPass(db, {
-    name: "run.execute",
-    key: stalled,
-    runId: stalled,
-    attempts: 5,
-    lastError: "Synthetic exhausted work",
+    failure: {
+      code: "job_failed",
+      detail: "Synthetic exhausted work",
+    },
   });
 
   await seed({

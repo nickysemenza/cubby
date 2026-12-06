@@ -85,11 +85,11 @@ import { createAppError } from "~/server/errors/app-error";
 import type { PassPageTransaction } from "~/server/kernel/api";
 import type { Json } from "~/server/kernel/define";
 import { WorkPausedError } from "~/server/kernel/work-errors";
-import { hasRunActorBinding } from "~/server/machinery/client";
 import type { WorkflowRunParams } from "~/server/workflows/runs/contract";
 import {
   assertWorkflowEffect,
   currentRunExecution,
+  isWorkflowInterrupted,
 } from "~/server/workflows/runs/execution";
 import {
   announceMailDiscoveryVacancy,
@@ -99,7 +99,6 @@ import {
   parkHistoricalMailDiscovery,
   runFailureText,
 } from "~/server/workflows/runs/lifecycle";
-import { startRunPass } from "~/server/workflows/runs/run-pass";
 
 import type { OrderMailAttachmentStorage } from "../../repo/gmail/attachment-storage";
 import {
@@ -463,39 +462,18 @@ async function createDiscoveryPasses(
             input: input.frozen,
             progress,
           });
-          if (hasRunActorBinding()) {
-            await getDb(tx)
-              .update(runTable)
-              .set({
-                status: "paused",
-                endedAt: null,
-                commitSeq: 0,
-                failureCode: MAIL_DISCOVERY_ADMISSION_WAIT,
-                dispatchError:
-                  "Mail discovery is queued for shared search capacity",
-                progress: { ...progress, attempt: 0 },
-              })
-              .where(eq(runTable.id, runId));
-          } else {
-            await startRunPass(tx, {
-              runId,
-              purpose: "mail_discovery",
-              generation: 1,
-              restart: false,
-              memberRequested: input.memberRequested,
-            });
-            await getDb(tx)
-              .update(runTable)
-              .set({
-                status: "paused",
-                endedAt: null,
-                failureCode: MAIL_DISCOVERY_ADMISSION_WAIT,
-                dispatchError:
-                  "Mail discovery is queued for shared search capacity",
-                progress: { ...progress, attempt: 1 },
-              })
-              .where(eq(runTable.id, runId));
-          }
+          await getDb(tx)
+            .update(runTable)
+            .set({
+              status: "paused",
+              endedAt: null,
+              commitSeq: 0,
+              failureCode: MAIL_DISCOVERY_ADMISSION_WAIT,
+              dispatchError:
+                "Mail discovery is queued for shared search capacity",
+              progress: { ...progress, attempt: 0 },
+            })
+            .where(eq(runTable.id, runId));
           await launch(runId);
           scheduled.push(runId);
         }
@@ -506,7 +484,7 @@ async function createDiscoveryPasses(
         trigger: input.trigger,
         cause: input.cause,
         status: "running",
-        ...(hasRunActorBinding() ? { execution: false } : {}),
+        execution: false,
         ...(input.clientKey ? { clientKey: input.clientKey } : {}),
         notes: input.notes,
         input: input.frozen,
@@ -548,7 +526,13 @@ const patchProgress = (
 ) =>
   sql`(coalesce(${runTable.progress}, '{}'::jsonb) ${advances ? sql`- 'databaseRetry'` : sql``}) || ${JSON.stringify(patch)}::jsonb`;
 const claimDiscovery = async (db: Database, params: WorkflowRunParams) => {
-  const row = await claimWorkflowRun(db, params, "discovery");
+  let row;
+  try {
+    row = await claimWorkflowRun(db, params, "discovery");
+  } catch (error) {
+    if (isWorkflowInterrupted(error)) return null;
+    throw error;
+  }
   if (!row?.ledgerPartyId) return null;
   return {
     row,
@@ -559,8 +543,17 @@ const claimDiscovery = async (db: Database, params: WorkflowRunParams) => {
 };
 type ClaimedDiscovery = NonNullable<Awaited<ReturnType<typeof claimDiscovery>>>;
 /** The claim fence alone, without reading the Run's frozen query roster. */
-const discoveryStillClaimed = async (db: Database, params: WorkflowRunParams) =>
-  Boolean(await claimWorkflowRun(db, params, "id"));
+const discoveryStillClaimed = async (
+  db: Database,
+  params: WorkflowRunParams,
+) => {
+  try {
+    return Boolean(await claimWorkflowRun(db, params, "id"));
+  } catch (error) {
+    if (isWorkflowInterrupted(error)) return false;
+    throw error;
+  }
+};
 const eligibleAttempt = (params: WorkflowRunParams) =>
   and(
     eq(runTable.id, runEntityId.parse(params.runId)),
@@ -1326,6 +1319,18 @@ export async function finishMailDiscovery(
     ids: [runEntityId.parse(params.runId)],
     columns: ["status", "endedAt"],
   };
+  await recordRunProgress(
+    db,
+    {
+      runId: claimed.row.id,
+      eventId: `gmail:${params.attempt}:completed`,
+      generation: `job:${params.attempt}`,
+      sequence: claimed.progress.pagesDone + 1,
+      phase: "completed",
+      detail: "Gmail discovery pass completed",
+    },
+    now,
+  );
   const finished = await withTransactionDatabase(db, async (tx) => {
     // The gate before the Run row, the order a kernel apply takes.
     await kernel.lockWrites(tx, write);
@@ -1348,19 +1353,6 @@ export async function finishMailDiscovery(
     }
     return row;
   });
-  if (finished)
-    await recordRunProgress(
-      db,
-      {
-        runId: finished.id,
-        eventId: `gmail:${params.attempt}:completed`,
-        generation: `job:${params.attempt}`,
-        sequence: claimed.progress.pagesDone + 1,
-        phase: "completed",
-        detail: "Gmail discovery pass completed",
-      },
-      now,
-    );
   return finished ? { kind: "done" } : { kind: "stopped" };
 }
 
@@ -1369,6 +1361,14 @@ export async function continueMailDiscovery(
   db: Database,
   params: WorkflowRunParams,
 ): Promise<void> {
+  const runId = runEntityId.parse(params.runId);
+  const execution = currentRunExecution();
+  if (
+    !execution ||
+    execution.runId !== runId ||
+    execution.generation !== params.attempt
+  )
+    return;
   const [previous] = await getDb(db)
     .select({
       id: runTable.id,
@@ -1380,11 +1380,11 @@ export async function continueMailDiscovery(
     .from(runTable)
     .where(
       and(
-        eq(runTable.id, runEntityId.parse(params.runId)),
+        eq(runTable.id, runId),
         eq(runTable.status, "completed"),
         isNull(runTable.deletedAt),
         isNull(runTable.retiredAt),
-        attemptIs(params.attempt),
+        sql`coalesce((${runTable.progress}->>'attempt')::int, 1) = ${params.attempt}`,
       ),
     )
     .limit(1);

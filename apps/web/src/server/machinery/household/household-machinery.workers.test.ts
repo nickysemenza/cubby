@@ -1,8 +1,44 @@
-import { createExecutionContext, runInDurableObject } from "cloudflare:test";
+import { backgroundTaskMessageSchema } from "@cubby/schemas/queue-messages";
+import {
+  createExecutionContext,
+  evictDurableObject,
+  runInDurableObject,
+} from "cloudflare:test";
 import { env } from "cloudflare:workers";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import type { DurableSqlEntrypointRpc } from "~/server/durable-sql-rpc";
+import type { PassHistoryEntry } from "~/server/machinery/household/rpc";
+
+// 2027-01-15 is PST (UTC-8), far in the future so Miniflare never auto-fires alarms during mocked-clock tests:
+// - 18:00Z = 10:00 PT (morning daytime slot 2027-01-15/07)
+// - 2027-01-16T03:30Z = 2027-01-15 19:30 PT (evening daytime slot 2027-01-15/19)
+// - 2027-01-16T07:00Z = 2027-01-15 23:00 PT (quiet hours; ends at 2027-01-16T15:00Z = 07:00 PT)
+const DAYTIME_DAY = "2027-01-15";
+const DAYTIME_MORNING_SLOT = `${DAYTIME_DAY}/07`;
+const DAYTIME_EVENING_SLOT = `${DAYTIME_DAY}/19`;
+const DAYTIME_MORNING_MS = Date.parse("2027-01-15T18:00:00.000Z");
+const DAYTIME_EVENING_MS = Date.parse("2027-01-16T03:30:00.000Z");
+const QUIET_NIGHT_MS = Date.parse("2027-01-16T07:00:00.000Z");
+const NEXT_DAYLIGHT_MS = Date.parse("2027-01-16T15:00:00.000Z");
+
+async function seedScheduleSlot(
+  operator: DurableSqlEntrypointRpc,
+  name: string,
+  slot = DAYTIME_MORNING_SLOT,
+  day = DAYTIME_DAY,
+) {
+  const res = await operator.execute(
+    { binding: "HOUSEHOLD_MACHINERY", name },
+    {
+      kind: "query",
+      sql: "INSERT OR REPLACE INTO schedule_state (id, last_mail_check_slot, last_upkeep_day, last_oauth_prune_slot) VALUES (1, ?, ?, ?)",
+      params: [slot, day, slot],
+      write: true,
+    },
+  );
+  expect(res).toMatchObject({ ok: true });
+}
 
 describe("HouseholdMachineryDurableObject in workerd", () => {
   it("tracks active runs, prunes finished cache to 100, signals dirty Neon work, and rearms on operatorSql write", async () => {
@@ -11,7 +47,7 @@ describe("HouseholdMachineryDurableObject in workerd", () => {
     const operator: DurableSqlEntrypointRpc =
       createExecutionContext().exports.DurableObjectSql;
 
-    const now = Date.now();
+    const now = DAYTIME_MORNING_MS;
     await machinery.upsertRun({
       runId: "run-active-1",
       shortcode: "RUN-ACTV1",
@@ -74,16 +110,16 @@ describe("HouseholdMachineryDurableObject in workerd", () => {
     expect(await machinery.getRun("run-done-0")).toBeNull();
     expect(await machinery.getRun("run-done-104")).not.toBeNull();
 
-    // Dirty signaling records state cleanly without duplicating wakeKernel queue dispatches in Ship 1.
+    // Dirty signaling arms the alarm immediately; markDirtyDrained clears dirty state.
     expect(await machinery.dirtyStatus()).toMatchObject({
       neonHasDirty: false,
     });
-    const dirty = await machinery.notifyDirty(now);
+    const dirty = await machinery.notifyDirty({ now, routine: false });
     expect(dirty.neonHasDirty).toBe(true);
     const alarmAfterDirty = await runInDurableObject(machinery, (_i, state) =>
       state.storage.getAlarm(),
     );
-    expect(alarmAfterDirty).toBeNull();
+    expect(alarmAfterDirty).not.toBeNull();
 
     const drained = await machinery.markDirtyDrained(now + 1_000);
     expect(drained.neonHasDirty).toBe(false);
@@ -93,10 +129,11 @@ describe("HouseholdMachineryDurableObject in workerd", () => {
       { binding: "HOUSEHOLD_MACHINERY", name },
       {
         kind: "query",
-        sql: "INSERT INTO scheduled_passes (name, key, next_due_at_ms, updated_at_ms) VALUES (?, ?, ?, ?)",
+        sql: "INSERT INTO scheduled_passes (name, key, state, next_due_at_ms, updated_at_ms) VALUES (?, ?, ?, ?, ?)",
         params: [
-          "fields.reconcile",
+          "derived.snapshot",
           "default",
+          "due",
           Date.now() + 60_000,
           Date.now(),
         ],
@@ -158,5 +195,926 @@ describe("HouseholdMachineryDurableObject in workerd", () => {
       now: now + 120_000,
     });
     expect(sixthAfterExpiry.ok).toBe(true);
+  });
+
+  it("schedules, dispatches, checkpoints, settles passes and auto-deletes ephemeral passes", async () => {
+    const name = `household-passes-${crypto.randomUUID()}`;
+    const machinery = env.HOUSEHOLD_MACHINERY.getByName(name);
+    const operator: DurableSqlEntrypointRpc =
+      createExecutionContext().exports.DurableObjectSql;
+    await machinery.scheduleState();
+    await seedScheduleSlot(operator, name);
+
+    await runInDurableObject(machinery, async (instance) => {
+      const sendBatch = vi.fn().mockResolvedValue(undefined);
+      Object.defineProperty(instance, "env", {
+        value: { BACKGROUND_QUEUE: { sendBatch } },
+      });
+      const clock = vi.spyOn(Date, "now").mockReturnValue(DAYTIME_MORNING_MS);
+      try {
+        const scheduled = await instance.schedulePass({
+          name: "derived.snapshot",
+          key: "default",
+          routine: false,
+          priority: 10,
+          cursor: { afterId: null },
+          now: DAYTIME_MORNING_MS,
+        });
+        expect(scheduled).toMatchObject({
+          scheduled: true,
+          live: true,
+          state: "due",
+        });
+
+        await instance.schedulePass({
+          name: "location.inventory",
+          key: "loc-1",
+          routine: false,
+          ephemeral: true,
+          cursor: { locationId: "loc-1" },
+          now: DAYTIME_MORNING_MS,
+        });
+
+        await instance.alarm();
+        expect(sendBatch).toHaveBeenCalledTimes(1);
+        const message = backgroundTaskMessageSchema.parse(
+          sendBatch.mock.calls[0]?.[0]?.[0]?.body,
+        );
+        expect(message.admitted).toBe(true);
+        expect(message.dispatchPasses).toHaveLength(2);
+
+        const snapshotDispatch = message.dispatchPasses?.find(
+          (p) => p.name === "derived.snapshot",
+        );
+        const ephemeralDispatch = message.dispatchPasses?.find(
+          (p) => p.name === "location.inventory",
+        );
+        expect(snapshotDispatch).toBeDefined();
+        expect(ephemeralDispatch).toBeDefined();
+
+        // Fenced checkpoint: wrong token rejected, active token updates cursor.
+        expect(
+          await instance.checkpointPass({
+            name: "derived.snapshot",
+            key: "default",
+            token: "wrong-token",
+            cursor: { afterId: "bad" },
+          }),
+        ).toEqual({ ok: false });
+        expect(
+          await instance.checkpointPass({
+            name: "derived.snapshot",
+            key: "default",
+            token: snapshotDispatch!.token,
+            cursor: { afterId: "ent-42" },
+            now: DAYTIME_MORNING_MS + 500,
+          }),
+        ).toEqual({ ok: true });
+        expect(
+          (await instance.getScheduledPass("derived.snapshot"))?.cursor,
+        ).toEqual({ afterId: "ent-42" });
+
+        // Fenced settle: wrong token rejected.
+        expect(
+          await instance.settlePass({
+            name: "derived.snapshot",
+            key: "default",
+            token: "wrong-token",
+            outcome: "ok",
+            done: true,
+            cursor: null,
+          }),
+        ).toMatchObject({ accepted: false });
+
+        // Valid settle records durationHistory, passHistory, and returns to idle.
+        const settled = await instance.settlePass({
+          name: "derived.snapshot",
+          key: "default",
+          token: snapshotDispatch!.token,
+          outcome: "ok",
+          done: true,
+          cursor: {
+            cleanAt: new Date(DAYTIME_MORNING_MS + 1_000).toISOString(),
+          },
+          durationSample: {
+            ms: 250,
+            at: new Date(DAYTIME_MORNING_MS + 1_000).toISOString(),
+          },
+          now: DAYTIME_MORNING_MS + 1_000,
+        });
+        expect(settled).toEqual({
+          accepted: true,
+          state: "idle",
+          nextDueAt: null,
+        });
+
+        const afterSnapshot =
+          await instance.getScheduledPass("derived.snapshot");
+        expect(afterSnapshot).toMatchObject({
+          state: "idle",
+          claimToken: null,
+          durationHistory: [{ ms: 250 }],
+        });
+
+        // Ephemeral pass auto-deletes on completion while recording history.
+        const ephemeralSettled = await instance.settlePass({
+          name: "location.inventory",
+          key: "loc-1",
+          token: ephemeralDispatch!.token,
+          outcome: "ok",
+          done: true,
+          cursor: null,
+          now: DAYTIME_MORNING_MS + 1_500,
+        });
+        expect(ephemeralSettled).toEqual({
+          accepted: true,
+          state: "deleted",
+          nextDueAt: null,
+        });
+        expect(
+          await instance.getScheduledPass("location.inventory", "loc-1"),
+        ).toBeNull();
+
+        const history = await instance.passHistory();
+        expect(history.map((h: PassHistoryEntry) => h.name)).toEqual([
+          "location.inventory",
+          "derived.snapshot",
+        ]);
+      } finally {
+        clock.mockRestore();
+      }
+    });
+  });
+
+  it("gates routine passes and routine dirty signals during quiet hours and records yieldedToDaylight", async () => {
+    const machinery = env.HOUSEHOLD_MACHINERY.getByName(
+      `household-quiet-${crypto.randomUUID()}`,
+    );
+
+    await runInDurableObject(machinery, async (instance, state) => {
+      const sendBatch = vi.fn().mockResolvedValue(undefined);
+      Object.defineProperty(instance, "env", {
+        value: { BACKGROUND_QUEUE: { sendBatch } },
+      });
+      const clock = vi.spyOn(Date, "now").mockReturnValue(QUIET_NIGHT_MS);
+      try {
+        // Routine dirty signal during quiet hours holds until 07:00 PT without sending to queue.
+        await instance.notifyDirty({ routine: true, now: QUIET_NIGHT_MS });
+        expect(await state.storage.getAlarm()).toBe(NEXT_DAYLIGHT_MS);
+
+        // Routine pass scheduled during quiet hours enters waiting/quiet_hours.
+        const routinePass = await instance.schedulePass({
+          name: "retention",
+          key: "default",
+          routine: true,
+          now: QUIET_NIGHT_MS,
+        });
+        expect(routinePass).toMatchObject({
+          scheduled: true,
+          state: "waiting",
+        });
+        expect(await instance.getScheduledPass("retention")).toMatchObject({
+          waitCause: "quiet_hours",
+        });
+
+        // Alarm firing during quiet hours dispatches nothing for routine work.
+        await instance.alarm();
+        expect(sendBatch).not.toHaveBeenCalled();
+
+        // Immediate dirty signal + member pass DO dispatch during quiet hours.
+        await instance.notifyDirty({ routine: false, now: QUIET_NIGHT_MS });
+        await instance.schedulePass({
+          name: "purchase.discovery",
+          key: "default",
+          memberRequested: true,
+          now: QUIET_NIGHT_MS,
+        });
+        await instance.alarm();
+        expect(sendBatch).toHaveBeenCalledTimes(1);
+        const msg = backgroundTaskMessageSchema.parse(
+          sendBatch.mock.calls[0]?.[0]?.[0]?.body,
+        );
+        expect(msg.admitted).toBe(true);
+        expect(msg.drainScopes).toBe(true);
+        expect(msg.dispatchPasses?.map((p) => p.name)).toEqual([
+          "purchase.discovery",
+        ]);
+
+        // Settling with waitForDaylight yields to 07:00 PT and releases admission.
+        const token = msg.dispatchPasses![0]!.token;
+        const yielded = await instance.settlePass({
+          name: "purchase.discovery",
+          key: "default",
+          token,
+          outcome: "ok",
+          done: false,
+          cursor: { emailAfter: null },
+          waitForDaylight: true,
+          now: QUIET_NIGHT_MS + 1_000,
+        });
+        expect(yielded).toEqual({
+          accepted: true,
+          state: "waiting",
+          nextDueAt: new Date(NEXT_DAYLIGHT_MS).toISOString(),
+        });
+        expect(
+          await instance.getScheduledPass("purchase.discovery"),
+        ).toMatchObject({
+          yieldedToDaylight: true,
+          waitCause: "quiet_hours",
+          routine: true,
+          admittedAt: null,
+        });
+
+        // markDirtyDrained with future routine deadline clamps alarm to daylight.
+        await instance.markDirtyDrained({
+          now: QUIET_NIGHT_MS + 2_000,
+          nextRoutineAtMs: QUIET_NIGHT_MS + 60_000,
+        });
+        expect((await instance.dirtyStatus()).neonHasDirty).toBe(true);
+        expect(await state.storage.getAlarm()).toBe(NEXT_DAYLIGHT_MS);
+      } finally {
+        clock.mockRestore();
+      }
+    });
+  });
+
+  it("admits 07:00/19:00 PT slots, daily upkeep once per day, and nudges stale RunDOs in watchdogTick", async () => {
+    const machinery = env.HOUSEHOLD_MACHINERY.getByName(
+      `household-watchdog-${crypto.randomUUID()}`,
+    );
+
+    await runInDurableObject(machinery, async (instance) => {
+      const sendBatch = vi.fn().mockResolvedValue(undefined);
+      const wakeCalls: Array<{ runId: string; reason: string | undefined }> =
+        [];
+      const runNamespace = {
+        getByName: (runId: string) => ({
+          wake: async (reason?: string) => {
+            wakeCalls.push({ runId, reason });
+          },
+        }),
+      };
+      Object.defineProperty(instance, "env", {
+        value: {
+          BACKGROUND_QUEUE: { sendBatch },
+          RUN: runNamespace,
+        },
+      });
+
+      const clock = vi.spyOn(Date, "now").mockReturnValue(DAYTIME_MORNING_MS);
+      try {
+        await instance.upsertRun({
+          runId: "run-stale-1",
+          shortcode: "RUN-STALE",
+          purpose: "mail_discovery",
+          status: "running",
+          waitingCause: null,
+          waitingGateKey: null,
+          waitingDetail: null,
+          retryAt: null,
+          yieldedToDaylight: false,
+          updatedAt: new Date(DAYTIME_MORNING_MS - 20 * 60_000).toISOString(),
+          finishedAt: null,
+        });
+        await instance.upsertRun({
+          runId: "run-fresh-1",
+          shortcode: "RUN-FRESH",
+          purpose: "shop_sync",
+          status: "running",
+          waitingCause: null,
+          waitingGateKey: null,
+          waitingDetail: null,
+          retryAt: null,
+          yieldedToDaylight: false,
+          updatedAt: new Date(DAYTIME_MORNING_MS - 60_000).toISOString(),
+          finishedAt: null,
+        });
+
+        const first = await instance.watchdogTick(DAYTIME_MORNING_MS);
+        expect(first).toEqual({
+          alarmArmed: true,
+          slotAdmitted: DAYTIME_MORNING_SLOT,
+          upkeepAdmittedDay: DAYTIME_DAY,
+          staleRunsWoken: 1,
+          dispatched: true,
+        });
+        expect(wakeCalls).toEqual([
+          { runId: "run-stale-1", reason: "watchdog" },
+        ]);
+        expect(await instance.scheduleState()).toMatchObject({
+          lastMailCheckSlot: DAYTIME_MORNING_SLOT,
+          lastUpkeepDay: DAYTIME_DAY,
+          lastOauthPruneSlot: DAYTIME_MORNING_SLOT,
+        });
+
+        // Second tick in the same slot does not re-admit slot, upkeep, or stale check.
+        clock.mockReturnValue(DAYTIME_MORNING_MS + 60_000);
+        const second = await instance.watchdogTick(DAYTIME_MORNING_MS + 60_000);
+        expect(second.slotAdmitted).toBeNull();
+        expect(second.upkeepAdmittedDay).toBeNull();
+        expect(second.staleRunsWoken).toBe(0);
+
+        // Evening tick admits 19:00 slot without repeating daily upkeep.
+        clock.mockReturnValue(DAYTIME_EVENING_MS);
+        const evening = await instance.watchdogTick(DAYTIME_EVENING_MS);
+        expect(evening.slotAdmitted).toBe(DAYTIME_EVENING_SLOT);
+        expect(evening.upkeepAdmittedDay).toBeNull();
+      } finally {
+        clock.mockRestore();
+      }
+    });
+  });
+
+  it("executes calendar.invalidate directly inside alarm() with backoff on failure and zero queue dispatches", async () => {
+    const name = `household-calendar-${crypto.randomUUID()}`;
+    const machinery = env.HOUSEHOLD_MACHINERY.getByName(name);
+    const operator: DurableSqlEntrypointRpc =
+      createExecutionContext().exports.DurableObjectSql;
+    await machinery.scheduleState();
+    await seedScheduleSlot(operator, name);
+
+    await runInDurableObject(machinery, async (instance) => {
+      const sendBatch = vi.fn().mockResolvedValue(undefined);
+      const markDirty = vi
+        .fn()
+        .mockRejectedValueOnce(new Error("Synthetic calendar DO outage"))
+        .mockResolvedValueOnce(undefined);
+      Object.defineProperty(instance, "env", {
+        value: {
+          BACKGROUND_QUEUE: { sendBatch },
+          CALENDAR_FEED: {
+            getByName: () => ({ markDirty }),
+          },
+        },
+      });
+      const clock = vi.spyOn(Date, "now").mockReturnValue(DAYTIME_MORNING_MS);
+      try {
+        await instance.schedulePass({
+          name: "calendar.invalidate",
+          key: "https://cubby.example.test",
+          routine: false,
+          ephemeral: true,
+          cursor: {
+            origin: "https://cubby.example.test",
+            reason: "task.updated",
+          },
+          now: DAYTIME_MORNING_MS,
+        });
+
+        // First attempt fails -> exponential backoff (30s), zero queue send.
+        await instance.alarm();
+        expect(markDirty).toHaveBeenCalledTimes(1);
+        expect(sendBatch).not.toHaveBeenCalled();
+        const failed = await instance.getScheduledPass(
+          "calendar.invalidate",
+          "https://cubby.example.test",
+        );
+        expect(failed).toMatchObject({
+          state: "waiting",
+          attempts: 1,
+          lastError: "Synthetic calendar DO outage",
+        });
+
+        // Advance past backoff -> direct execution succeeds, row deleted, history recorded.
+        clock.mockReturnValue(DAYTIME_MORNING_MS + 35_000);
+        await instance.alarm();
+        expect(markDirty).toHaveBeenCalledTimes(2);
+        expect(markDirty).toHaveBeenLastCalledWith(
+          "task.updated",
+          "https://cubby.example.test",
+        );
+        expect(sendBatch).not.toHaveBeenCalled();
+        expect(
+          await instance.getScheduledPass(
+            "calendar.invalidate",
+            "https://cubby.example.test",
+          ),
+        ).toBeNull();
+        expect(
+          (await instance.passHistory()).map((h: PassHistoryEntry) => h.name),
+        ).toContain("calendar.invalidate");
+      } finally {
+        clock.mockRestore();
+      }
+    });
+  });
+
+  it("manages pending kernel wake offers and wake_recovery replay/claim/ack across eviction", async () => {
+    const name = `household-wake-${crypto.randomUUID()}`;
+    const machinery = env.HOUSEHOLD_MACHINERY.getByName(name);
+    const operator: DurableSqlEntrypointRpc =
+      createExecutionContext().exports.DurableObjectSql;
+    await machinery.scheduleState();
+    await seedScheduleSlot(operator, name);
+    const minutes = (count: number) =>
+      new Date(DAYTIME_MORNING_MS + count * 60_000).toISOString();
+    const [sooner, later, latest] = [minutes(5), minutes(10), minutes(11)];
+    const token = crypto.randomUUID();
+    const refused = crypto.randomUUID();
+    const arm = (t: string) => ({ token: t, admitted: true as const });
+
+    await runInDurableObject(machinery, async (instance) => {
+      const clock = vi.spyOn(Date, "now").mockReturnValue(DAYTIME_MORNING_MS);
+      try {
+        expect(
+          await instance.offerKernelWake({ at: later, arm: arm(token) }),
+        ).toBe(later);
+        // Retry of the same token wins idempotently.
+        expect(
+          await instance.offerKernelWake({ at: later, arm: arm(token) }),
+        ).toBe(later);
+        // Competing token at same/later time is refused.
+        expect(
+          await instance.offerKernelWake({ at: later, arm: arm(refused) }),
+        ).toBeNull();
+        expect(await instance.offerKernelWake({ at: latest })).toBeNull();
+        expect(await instance.hasPendingWakeRecovery(token)).toBe(true);
+        expect(await instance.hasPendingWakeRecovery(refused)).toBe(false);
+
+        // Sooner wake replaces pending wake; clearing superseded timestamp keeps sooner.
+        expect(await instance.offerKernelWake({ at: sooner })).toBe(sooner);
+        await instance.clearKernelWake([later]);
+        expect(await instance.offerKernelWake({ at: sooner })).toBeNull();
+        await instance.clearKernelWake([sooner]);
+        expect(await instance.offerKernelWake({ at: later })).toBe(later);
+      } finally {
+        clock.mockRestore();
+      }
+    });
+
+    // Arm additional wakes, ack one, evict DO, and verify batched replay + isolated claim.
+    const first = crypto.randomUUID();
+    const second = crypto.randomUUID();
+    await machinery.armWakeRecovery({
+      token: first,
+      admitted: true,
+      at: null,
+    });
+    await machinery.armWakeRecovery({
+      token: second,
+      at: later,
+      ring: true,
+    });
+    await machinery.ackWakeRecovery([first]);
+    await evictDurableObject(machinery);
+
+    await runInDurableObject(machinery, async (instance) => {
+      const sendBatch = vi.fn().mockResolvedValue(undefined);
+      Object.defineProperty(instance, "env", {
+        value: { BACKGROUND_QUEUE: { sendBatch } },
+      });
+      const replayNow = Date.parse(later) + 60_001;
+      const clock = vi.spyOn(Date, "now").mockReturnValue(replayNow);
+      try {
+        await instance.alarm();
+        expect(sendBatch).toHaveBeenCalledTimes(1);
+        const batch = backgroundTaskMessageSchema.parse(
+          sendBatch.mock.calls[0]?.[0]?.[0]?.body,
+        ).recoveryBatch;
+        if (!batch) throw new Error("Expected recoveryBatch publication");
+        expect(batch.wakes).toEqual(
+          expect.arrayContaining([
+            { token, at: later },
+            { token: second, ring: true },
+          ]),
+        );
+
+        const firstClaim = await instance.claimWakeRecoveryBatch(batch.id, [
+          token,
+          second,
+        ]);
+        expect(firstClaim.sort()).toEqual([token, second].sort());
+        const secondClaim = await instance.claimWakeRecoveryBatch(batch.id, [
+          token,
+          second,
+        ]);
+        expect(secondClaim).toEqual([]);
+
+        await instance.ackWakeRecovery([token, second], batch.id);
+        expect(await instance.hasPendingWakeRecovery(token)).toBe(false);
+        expect(await instance.hasPendingWakeRecovery(second)).toBe(false);
+      } finally {
+        clock.mockRestore();
+      }
+    });
+  });
+
+  it("supports startDrain/drainProgress, retryPass, promotePass, wakePasses, and wakeWaitingByCause", async () => {
+    const name = `household-control-${crypto.randomUUID()}`;
+    const machinery = env.HOUSEHOLD_MACHINERY.getByName(name);
+    const operator: DurableSqlEntrypointRpc =
+      createExecutionContext().exports.DurableObjectSql;
+    await machinery.scheduleState();
+    await seedScheduleSlot(operator, name);
+
+    // Drain lifecycle: startDrain -> idempotent second start -> settle -> idle.
+    const started = await machinery.startDrain(DAYTIME_MORNING_MS);
+    expect(started.existing).toBe(false);
+    expect(await machinery.drainProgress()).toMatchObject({
+      id: started.id,
+      phase: "admitting",
+      processed: 0,
+    });
+    const duplicate = await machinery.startDrain(DAYTIME_MORNING_MS + 100);
+    expect(duplicate).toEqual({ id: started.id, existing: true });
+
+    await runInDurableObject(machinery, async (instance) => {
+      const sendBatch = vi.fn().mockResolvedValue(undefined);
+      const runWakes: Array<{ runId: string; reason: string | undefined }> = [];
+      Object.defineProperty(instance, "env", {
+        value: {
+          BACKGROUND_QUEUE: { sendBatch },
+          RUN: {
+            getByName: (runId: string) => ({
+              wake: async (reason?: string) => {
+                runWakes.push({ runId, reason });
+              },
+            }),
+          },
+        },
+      });
+      const clock = vi.spyOn(Date, "now").mockReturnValue(DAYTIME_MORNING_MS);
+      try {
+        await instance.alarm();
+        const drainDispatch = backgroundTaskMessageSchema
+          .parse(sendBatch.mock.calls[0]?.[0]?.[0]?.body)
+          .dispatchPasses?.find((p) => p.name === "household.drain");
+        expect(drainDispatch).toBeDefined();
+
+        await instance.settlePass({
+          name: "household.drain",
+          key: "default",
+          token: drainDispatch!.token,
+          outcome: "ok",
+          done: true,
+          cursor: {
+            id: started.id,
+            phase: "idle",
+            startedAt: new Date(DAYTIME_MORNING_MS).toISOString(),
+            processed: 3,
+          },
+          now: DAYTIME_MORNING_MS + 1_000,
+        });
+        expect(await instance.drainProgress()).toMatchObject({
+          id: started.id,
+          phase: "idle",
+          processed: 3,
+        });
+
+        // promotePass lifts a quiet-hours pass to due immediately.
+        clock.mockReturnValue(QUIET_NIGHT_MS);
+        await instance.schedulePass({
+          name: "embedding.sync",
+          key: "default",
+          routine: true,
+          now: QUIET_NIGHT_MS,
+        });
+        expect(await instance.getScheduledPass("embedding.sync")).toMatchObject(
+          {
+            state: "waiting",
+            waitCause: "quiet_hours",
+          },
+        );
+        expect(
+          await instance.promotePass(
+            "embedding.sync",
+            "default",
+            QUIET_NIGHT_MS,
+          ),
+        ).toEqual({ promoted: true });
+        expect(await instance.getScheduledPass("embedding.sync")).toMatchObject(
+          {
+            state: "due",
+            routine: false,
+            waitCause: null,
+          },
+        );
+
+        // retryPass revives an exhausted failed pass.
+        clock.mockReturnValue(DAYTIME_MORNING_MS + 5_000);
+        await instance.schedulePass({
+          name: "retention",
+          key: "default",
+          routine: false,
+          maxAttempts: 1,
+          now: DAYTIME_MORNING_MS + 5_000,
+        });
+        await instance.alarm();
+        const retentionDispatch = backgroundTaskMessageSchema
+          .parse(
+            sendBatch.mock.calls[sendBatch.mock.calls.length - 1]?.[0]?.[0]
+              ?.body,
+          )
+          .dispatchPasses?.find((p) => p.name === "retention");
+        await instance.settlePass({
+          name: "retention",
+          key: "default",
+          token: retentionDispatch!.token,
+          outcome: "error",
+          done: false,
+          cursor: null,
+          failureKind: "permanent",
+          error: "Synthetic fatal failure",
+          now: DAYTIME_MORNING_MS + 6_000,
+        });
+        expect(await instance.getScheduledPass("retention")).toMatchObject({
+          state: "failed",
+          attempts: 1,
+          lastError: "Synthetic fatal failure",
+        });
+        expect(
+          await instance.retryPass(
+            "retention",
+            "default",
+            DAYTIME_MORNING_MS + 7_000,
+          ),
+        ).toEqual({ retried: true });
+        expect(await instance.getScheduledPass("retention")).toMatchObject({
+          state: "due",
+          attempts: 0,
+          lastError: null,
+        });
+
+        // wakePasses wakes keyed image.metadata and maps statement.classify-history:<selection> to default.
+        await instance.schedulePass({
+          name: "image.metadata",
+          key: "img-1:rev1",
+          routine: false,
+          availableAtMs: DAYTIME_MORNING_MS + 600_000,
+          now: DAYTIME_MORNING_MS + 7_000,
+        });
+        await instance.schedulePass({
+          name: "statement.classify-history",
+          key: "default",
+          routine: false,
+          availableAtMs: DAYTIME_MORNING_MS + 600_000,
+          now: DAYTIME_MORNING_MS + 7_000,
+        });
+        const wakeRes = await instance.wakePasses(
+          [
+            { name: "image.metadata", key: "img-1:rev1" },
+            { name: "statement.classify-history", key: "selection-uuid-1" },
+          ],
+          { member: true, now: DAYTIME_MORNING_MS + 8_000 },
+        );
+        expect(wakeRes).toEqual({ woken: 2 });
+        expect(
+          await instance.getScheduledPass("image.metadata", "img-1:rev1"),
+        ).toMatchObject({ state: "due" });
+        expect(
+          await instance.getScheduledPass(
+            "statement.classify-history",
+            "default",
+          ),
+        ).toMatchObject({ state: "due" });
+
+        // wakeWaitingByCause wakes matching waiting pass and matching active RunDO filtered by evidence.
+        clock.mockReturnValue(DAYTIME_MORNING_MS + 8_000);
+        await instance.schedulePass({
+          name: "shop.discovery",
+          key: "default",
+          routine: false,
+          now: DAYTIME_MORNING_MS + 8_000,
+        });
+        await instance.alarm();
+        const shopDispatch = backgroundTaskMessageSchema
+          .parse(
+            sendBatch.mock.calls[sendBatch.mock.calls.length - 1]?.[0]?.[0]
+              ?.body,
+          )
+          .dispatchPasses?.find((p) => p.name === "shop.discovery");
+        await instance.settlePass({
+          name: "shop.discovery",
+          key: "default",
+          token: shopDispatch!.token,
+          outcome: "error",
+          done: false,
+          cursor: null,
+          failureKind: "deferred",
+          waitCause: "configuration",
+          error: "missing config cfg-1",
+          nextDueAtMs: DAYTIME_MORNING_MS + 600_000,
+          now: DAYTIME_MORNING_MS + 9_000,
+        });
+        await instance.upsertRun({
+          runId: "run-wait-match",
+          shortcode: "RUN-WMAT",
+          purpose: "mail_discovery",
+          status: "waiting",
+          waitingCause: "configuration",
+          waitingGateKey: null,
+          waitingDetail: "needs cfg-1",
+          retryAt: null,
+          yieldedToDaylight: false,
+          updatedAt: new Date(DAYTIME_MORNING_MS + 9_000).toISOString(),
+          finishedAt: null,
+        });
+        await instance.upsertRun({
+          runId: "run-wait-other",
+          shortcode: "RUN-WOTH",
+          purpose: "mail_discovery",
+          status: "waiting",
+          waitingCause: "configuration",
+          waitingGateKey: null,
+          waitingDetail: "needs cfg-2",
+          retryAt: null,
+          yieldedToDaylight: false,
+          updatedAt: new Date(DAYTIME_MORNING_MS + 9_000).toISOString(),
+          finishedAt: null,
+        });
+        const causeWake = await instance.wakeWaitingByCause({
+          causes: ["configuration"],
+          evidence: "cfg-1",
+          now: DAYTIME_MORNING_MS + 10_000,
+        });
+        expect(causeWake).toEqual({ runsWoken: 1, passesWoken: 1 });
+        expect(runWakes).toEqual([
+          { runId: "run-wait-match", reason: "cause:configuration" },
+        ]);
+        expect(await instance.getScheduledPass("shop.discovery")).toMatchObject(
+          {
+            state: "due",
+            waitCause: null,
+          },
+        );
+      } finally {
+        clock.mockRestore();
+      }
+    });
+  });
+
+  it("caps passHistory at 500 entries on completion", async () => {
+    const name = `household-history-cap-${crypto.randomUUID()}`;
+    const machinery = env.HOUSEHOLD_MACHINERY.getByName(name);
+    const operator: DurableSqlEntrypointRpc =
+      createExecutionContext().exports.DurableObjectSql;
+    await machinery.scheduleState();
+    await seedScheduleSlot(operator, name);
+
+    // Seed 505 pass_history rows directly in DO SQLite and verify one settle prunes back to 500.
+    await runInDurableObject(machinery, async (instance, state) => {
+      state.storage.sql.exec(
+        "WITH RECURSIVE cnt(x) AS (SELECT 0 UNION ALL SELECT x + 1 FROM cnt WHERE x < 504) INSERT INTO pass_history (name, started_at_ms, done_at_ms) SELECT 'pass-' || x, ? + x, ? + x + 10 FROM cnt",
+        DAYTIME_MORNING_MS,
+        DAYTIME_MORNING_MS,
+      );
+      const sendBatch = vi.fn().mockResolvedValue(undefined);
+      Object.defineProperty(instance, "env", {
+        value: { BACKGROUND_QUEUE: { sendBatch } },
+      });
+      const clock = vi
+        .spyOn(Date, "now")
+        .mockReturnValue(DAYTIME_MORNING_MS + 20_000);
+      try {
+        await instance.schedulePass({
+          name: "oauth.prune",
+          key: "default",
+          routine: false,
+          now: DAYTIME_MORNING_MS + 20_000,
+        });
+        await instance.alarm();
+        const dispatch = backgroundTaskMessageSchema
+          .parse(sendBatch.mock.calls[0]?.[0]?.[0]?.body)
+          .dispatchPasses?.find((p) => p.name === "oauth.prune");
+        await instance.settlePass({
+          name: "oauth.prune",
+          key: "default",
+          token: dispatch!.token,
+          outcome: "ok",
+          done: true,
+          cursor: null,
+          now: DAYTIME_MORNING_MS + 21_000,
+        });
+      } finally {
+        clock.mockRestore();
+      }
+    });
+
+    const history = await machinery.passHistory();
+    expect(history).toHaveLength(500);
+    expect(history[0]?.name).toBe("oauth.prune");
+    const countHistory = await operator.execute(
+      { binding: "HOUSEHOLD_MACHINERY", name },
+      {
+        kind: "query",
+        sql: "SELECT COUNT(*) FROM pass_history",
+        params: [],
+        write: false,
+      },
+    );
+    expect(countHistory).toMatchObject({ ok: true, rows: [[500]] });
+  });
+
+  it("preserves immediateDirty when notifyDirty arrives after drainStartedAtMs", async () => {
+    const machinery = env.HOUSEHOLD_MACHINERY.getByName(
+      `household-drain-race-${crypto.randomUUID()}`,
+    );
+
+    await runInDurableObject(machinery, async (instance, state) => {
+      const clock = vi.spyOn(Date, "now").mockReturnValue(DAYTIME_MORNING_MS);
+      try {
+        // Initial dirty write before drain starts, then a newer notifyDirty during drain.
+        await instance.notifyDirty({
+          routine: false,
+          now: DAYTIME_MORNING_MS,
+        });
+        const drainStartedAtMs = DAYTIME_MORNING_MS + 1_000;
+        await instance.notifyDirty({
+          routine: false,
+          now: DAYTIME_MORNING_MS + 2_000,
+        });
+
+        // Drain completes and reports drainStartedAtMs before the concurrent notifyDirty.
+        clock.mockReturnValue(DAYTIME_MORNING_MS + 3_000);
+        const drained = await instance.markDirtyDrained({
+          now: DAYTIME_MORNING_MS + 3_000,
+          drainStartedAtMs,
+        });
+        expect(drained.neonHasDirty).toBe(true);
+        expect(await state.storage.getAlarm()).not.toBeNull();
+
+        // A subsequent drain starting after the newer notifyDirty clears it cleanly.
+        const secondDrainStart = DAYTIME_MORNING_MS + 4_000;
+        clock.mockReturnValue(DAYTIME_MORNING_MS + 5_000);
+        const cleared = await instance.markDirtyDrained({
+          now: DAYTIME_MORNING_MS + 5_000,
+          drainStartedAtMs: secondDrainStart,
+        });
+        expect(cleared.neonHasDirty).toBe(false);
+      } finally {
+        clock.mockRestore();
+      }
+    });
+  });
+
+  it("upserts missing statement.classify-history:default and image.metadata:<id>:<k> rows as due in wakePasses", async () => {
+    const machinery = env.HOUSEHOLD_MACHINERY.getByName(
+      `household-wake-upsert-${crypto.randomUUID()}`,
+    );
+
+    await runInDurableObject(machinery, async (instance, state) => {
+      const clock = vi.spyOn(Date, "now").mockReturnValue(DAYTIME_MORNING_MS);
+      try {
+        const res = await instance.wakePasses(
+          [
+            {
+              name: "statement.classify-history",
+              key: "00000000-0000-0000-0000-000000000001",
+            },
+            {
+              name: "image.metadata",
+              key: "00000000-0000-0000-0000-000000000002:rev1",
+            },
+            {
+              name: "image.metadata",
+              key: ":invalid-empty-id",
+            },
+          ],
+          { now: DAYTIME_MORNING_MS },
+        );
+        expect(res).toEqual({ woken: 2 });
+
+        expect(
+          await instance.getScheduledPass(
+            "statement.classify-history",
+            "default",
+          ),
+        ).toMatchObject({
+          state: "due",
+          routine: false,
+          ephemeral: false,
+          nextDueAt: new Date(DAYTIME_MORNING_MS).toISOString(),
+        });
+        expect(
+          await instance.getScheduledPass(
+            "statement.classify-history",
+            "00000000-0000-0000-0000-000000000001",
+          ),
+        ).toBeNull();
+
+        expect(
+          await instance.getScheduledPass(
+            "image.metadata",
+            "00000000-0000-0000-0000-000000000002:rev1",
+          ),
+        ).toMatchObject({
+          state: "due",
+          routine: false,
+          ephemeral: true,
+          cursor: { imageId: "00000000-0000-0000-0000-000000000002" },
+          nextDueAt: new Date(DAYTIME_MORNING_MS).toISOString(),
+        });
+        expect(
+          await instance.getScheduledPass(
+            "image.metadata",
+            ":invalid-empty-id",
+          ),
+        ).toBeNull();
+        expect(await state.storage.getAlarm()).not.toBeNull();
+      } finally {
+        clock.mockRestore();
+      }
+    });
   });
 });

@@ -49,7 +49,7 @@ import {
 import { findActivePurchaseAgentGrant } from "~/server/domains/run/repo/agent-auth";
 import { recordChange } from "~/server/generic/changes/repo/change";
 import { retryDoCall } from "~/server/lib/do-retry";
-import { getRunStub, hasRunActorBinding } from "~/server/machinery/client";
+import { getRunStub } from "~/server/machinery/client";
 
 /**
  * A description waiting for a capable device is not settled either; matches
@@ -518,17 +518,15 @@ export async function admitPhotoRunBatch(
               ),
             ),
           );
-        if (hasRunActorBinding()) {
-          await runAfterCommit(databaseForTransaction(tx), async () => {
-            const stub = getRunStub(run.id);
-            if (!stub) return;
-            await retryDoCall(() => stub.pause("batch_reopened"), {
-              maxAttempts: 2,
-            }).catch(() => {
-              // SILENT: Best-effort pause; clearing dispatchEventId already fences any live turn.
-            });
+        await runAfterCommit(databaseForTransaction(tx), async () => {
+          const stub = getRunStub(run.id);
+          if (!stub) return;
+          await retryDoCall(() => stub.pause("batch_reopened"), {
+            maxAttempts: 2,
+          }).catch(() => {
+            // SILENT: Best-effort pause; clearing dispatchEventId already fences any live turn.
           });
-        }
+        });
       },
     };
   });

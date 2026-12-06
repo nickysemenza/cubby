@@ -1,31 +1,36 @@
 import {
   summarizeRunWait,
+  type RunWaitGroup,
   type WorkWaitingOnReason,
   type RunWaitingOn,
 } from "@cubby/schemas/execution";
 import type { RunId } from "@cubby/schemas/identifiers";
-import { askState } from "@cubby/schemas/kernel/machinery";
+import {
+  askState,
+  kernelWaitCause,
+  type KernelWaitCause,
+} from "@cubby/schemas/kernel/machinery";
+import type { ActiveRunSummary } from "@cubby/schemas/provider-gate";
 import { runPurpose, runStatus } from "@cubby/schemas/run-fields";
+import { QUIET_HOURS_END } from "@cubby/shared/client-constants";
 import { inArray, sql, type SQL } from "drizzle-orm";
 
 import { formatInstant } from "~/lib/date-format";
+import {
+  householdDateTime,
+  householdLocalDate,
+  quietHoursEnd,
+} from "~/lib/household-date";
 import type { Database } from "~/server/db/database";
 import { textArrayParam } from "~/server/db/helpers/array-param";
 import { outer, related } from "~/server/db/helpers/related";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { run } from "~/server/db/retained-tables";
-import { askStuckSql } from "~/server/kernel/ask-rejection";
-
 import {
-  readRunPasses,
   preparedImportWaitingSql,
   PREPARED_IMPORT_WAIT,
-  readDuePassPositions,
-  runPassRollup,
-  runPassStalled,
-  runPassWorking,
   fundingWaitUntilSql,
-} from "./run-execution";
+} from "~/server/domains/run/repo/run-execution";
 import {
   memberStoppedRunPredicate,
   retiredRunPredicate,
@@ -33,7 +38,92 @@ import {
   parkedMailDiscoveryPredicate,
   historicalRoutineRunPredicate,
   settledAiRunPredicate,
-} from "./work-attention";
+} from "~/server/domains/run/repo/work-attention";
+import { askStuckSql } from "~/server/kernel/ask-rejection";
+import { retryDoCall } from "~/server/lib/do-retry";
+import { getHouseholdMachineryStub } from "~/server/machinery/client";
+
+const STALE_RUN_GRACE_MS = 15 * 60_000;
+
+const WAIT_CAUSE_TO_GROUP_REASON: Record<
+  KernelWaitCause,
+  RunWaitGroup["reason"]
+> = {
+  funding: "ai_funding_window",
+  provider_capacity: "provider_capacity",
+  in_flight: "dependency",
+  configuration: "configuration",
+  rendition: "rendition",
+  sweep_turn: "sweep_turn",
+  quiet_hours: "quiet_hours",
+  rate_limit: "rate_limit",
+  rate_limited: "rate_limit",
+  device: "device",
+  gate_contention: "gate_contention",
+};
+
+async function readLiveRuns(): Promise<Map<string, ActiveRunSummary>> {
+  const stub = getHouseholdMachineryStub();
+  if (!stub) return new Map();
+  try {
+    const entries: ActiveRunSummary[] = await retryDoCall(
+      async (): Promise<ActiveRunSummary[]> =>
+        stub.listRuns({ includeFinished: false, limit: 200 }),
+      { maxAttempts: 2 },
+    );
+    return new Map(entries.map((entry) => [entry.runId, entry]));
+  } catch {
+    return new Map();
+  }
+}
+
+function summarizeLiveRunActor(summary: ActiveRunSummary): {
+  reason: WorkWaitingOnReason;
+  group: RunWaitGroup | null;
+} | null {
+  if (summary.finishedAt !== null) return null;
+  if (summary.status === "running" && summary.waitingCause === null) {
+    return { reason: "leased", group: null };
+  }
+  const waitCause = summary.yieldedToDaylight
+    ? kernelWaitCause.enum.quiet_hours
+    : summary.waitingCause;
+  if (waitCause) {
+    const groupReason = WAIT_CAUSE_TO_GROUP_REASON[waitCause];
+    return {
+      reason:
+        groupReason === "ai_funding_window" ? "waiting_funding" : "backing_off",
+      group: {
+        kind: summary.purpose,
+        reason: groupReason,
+        mine: 1,
+        position: null,
+        total: null,
+        nextAt: summary.retryAt ? new Date(summary.retryAt) : null,
+        errorClass: null,
+      },
+    };
+  }
+  if (summary.status === "held") {
+    return { reason: "paused", group: null };
+  }
+  if (summary.status === "waiting") {
+    return {
+      reason: "backing_off",
+      group: {
+        kind: summary.purpose,
+        reason: "turn",
+        mine: 1,
+        position: null,
+        total: null,
+        nextAt: summary.retryAt ? new Date(summary.retryAt) : null,
+        errorClass: null,
+      },
+    };
+  }
+  return null;
+}
+
 export function runStalledSql({
   now = new Date(Math.floor(Date.now() / 60_000) * 60_000),
   population = false,
@@ -52,15 +142,34 @@ export function runStalledSql({
       ) scope
     )`
     : sql`EXISTS (SELECT 1 ${stuck} AND s."runId" = ${id})`;
-  return sql<boolean>`(${run.purpose} <> ${runPurpose.enum.agent_work} AND NOT ${parkedMailDiscoveryPredicate({ purpose: outer(run.purpose), status: outer(run.status), failureCode: outer(run.failureCode) })} AND NOT ${runPassWorking(id, population, sql`${now.toISOString()}::timestamp`)} AND (
-    ${runPassStalled(id, now, population).matches} OR ${hasStuckAsk}))`;
+
+  const cutoff = new Date(now.getTime() - STALE_RUN_GRACE_MS);
+  const morning = householdDateTime(
+    householdLocalDate(now),
+    QUIET_HOURS_END * 60,
+  );
+  const automaticHadTime = !quietHoursEnd(now) && cutoff >= morning;
+  const hasActiveNonStuckAsk = sql`EXISTS (
+    SELECT 1 FROM "AskScope" s JOIN "Ask" a ON a.id = s."askId"
+    WHERE s."runId" = ${id} AND s."cancelledAt" IS NULL
+      AND a."cancelledAt" IS NULL AND a.state <> ${askState.enum.answered}
+      AND NOT ${askStuckSql(sql`a`)}
+  )`;
+  const staleRunning = sql`(${outer(run.status)} = ${runStatus.enum.running}
+    AND (${automaticHadTime} OR NOT ${outer(run.routine)})
+    AND coalesce(${outer(run.heartbeatAt)}, ${outer(run.updatedAt)}) <= ${cutoff.toISOString()}::timestamp
+    AND NOT ${hasActiveNonStuckAsk})`;
+
+  return sql<boolean>`(${run.purpose} <> ${runPurpose.enum.agent_work} AND NOT ${parkedMailDiscoveryPredicate({ purpose: outer(run.purpose), status: outer(run.status), failureCode: outer(run.failureCode) })} AND (${hasStuckAsk} OR ${staleRunning}))`;
 }
+
 export type RunRollup = {
   runId: string;
   waitingOn: RunWaitingOn | null;
   stalled: boolean;
 };
-/** Run waiting state comes from its kernel claims and requesting Ask links. */
+
+/** Run waiting state comes from HouseholdMachineryDO live actors and requesting Ask links. */
 export async function readRunRollups(
   db: Database,
   ids: readonly RunId[],
@@ -68,7 +177,7 @@ export async function readRunRollups(
 ): Promise<RunRollup[]> {
   if (!ids.length) return [];
   const q = repositoryQueries(db);
-  const [owners, passes, positions, asks] = await Promise.all([
+  const [owners, liveRuns, asks] = await Promise.all([
     q
       .select({
         id: run.id,
@@ -88,21 +197,33 @@ export async function readRunRollups(
       })
       .from(run)
       .where(inArray(run.id, [...ids])),
-    readRunPasses(db, ids),
-    readDuePassPositions(db, ids),
-    q.execute<{ runId: string; state: string; waitCause: string | null }>(sql`
-      SELECT DISTINCT s."runId", a.id, a.state, a."waitCause" FROM "AskScope" s JOIN "Ask" a ON a.id = s."askId"
+    readLiveRuns(),
+    q.execute<{
+      runId: string;
+      state: string;
+      waitCause: string | null;
+      stuck: boolean;
+    }>(sql`
+      SELECT DISTINCT s."runId", a.id, a.state, a."waitCause", ${askStuckSql(sql`a`)} AS stuck
+      FROM "AskScope" s JOIN "Ask" a ON a.id = s."askId"
       WHERE s."runId" = ANY(${textArrayParam(ids)}::uuid[]) AND s."cancelledAt" IS NULL
         AND a."cancelledAt" IS NULL AND a.state <> ${askState.enum.answered}`),
   ]);
+  const cutoffMs = now.getTime() - STALE_RUN_GRACE_MS;
+
   return owners.map((owner) => {
-    const pass = runPassRollup(passes.get(owner.id), positions.get(owner.id));
+    const live = liveRuns.get(owner.id);
+    const actorRollup = live ? summarizeLiveRunActor(live) : null;
     const counts: Partial<Record<WorkWaitingOnReason, number>> = {};
-    if (pass) counts[pass.reason] = 1;
-    else if (owner.commitSeq !== null && owner.status === "running") {
+    if (actorRollup) {
+      counts[actorRollup.reason] = 1;
+    } else if (owner.commitSeq !== null && owner.status === "running") {
       counts.leased = 1;
     }
-    for (const ask of asks.rows.filter((item) => item.runId === owner.id)) {
+    const runAsks = asks.rows.filter((item) => item.runId === owner.id);
+    let hasStuckAsk = false;
+    for (const ask of runAsks) {
+      if (ask.stuck) hasStuckAsk = true;
       const reason =
         ask.state === "sent"
           ? "leased"
@@ -112,9 +233,22 @@ export async function readRunRollups(
       counts[reason] = (counts[reason] ?? 0) + 1;
     }
     if (owner.status === "paused") counts.paused = 1;
+
+    let stalled = owner.stalled;
+    if (live && live.finishedAt === null && !hasStuckAsk) {
+      const updatedFresh = Date.parse(live.updatedAt) > cutoffMs;
+      const explicitWait =
+        live.yieldedToDaylight ||
+        (live.waitingCause !== null &&
+          (live.retryAt === null || Date.parse(live.retryAt) > cutoffMs));
+      if (explicitWait || (live.status === "running" && updatedFresh)) {
+        stalled = false;
+      }
+    }
+
     return {
       runId: owner.code,
-      stalled: owner.stalled,
+      stalled,
       waitingOn: owner.prepared
         ? {
             reason: "blocked",
@@ -135,13 +269,9 @@ export async function readRunRollups(
               owner.status === "paused_auth" &&
               owner.failureCode === "execution_limit",
             fundingResumeAt: owner.funding ? new Date(owner.funding) : null,
-            groups: pass?.group ? [pass.group] : [],
-            perMinute: new Map(
-              pass?.group && pass.perMinute
-                ? [[pass.group.kind, pass.perMinute]]
-                : [],
-            ),
-            paceMinutes: pass?.paceMinutes ?? 7 * 24 * 60,
+            groups: actorRollup?.group ? [actorRollup.group] : [],
+            perMinute: new Map(),
+            paceMinutes: 7 * 24 * 60,
             counts,
             expiredLeases: 0,
           }),

@@ -6,10 +6,6 @@ import {
   type ProviderGateState,
   type ProviderGateStatus,
 } from "@cubby/schemas/provider-gate";
-import {
-  BACKGROUND_TASK_MESSAGE_VERSION,
-  type BackgroundTaskMessageInput,
-} from "@cubby/schemas/queue-messages";
 import { createLogger } from "@cubby/worker-tracing";
 import { and, asc, desc, eq, lte, min } from "drizzle-orm";
 import {
@@ -18,7 +14,6 @@ import {
 } from "drizzle-orm/durable-sqlite";
 
 import { admissionClockOffset, quietHoursEnd } from "~/lib/household-date";
-import { RUN_EXECUTE_PASS } from "~/server/domains/run/repo/run-execution";
 import { SqlDurableObject } from "~/server/durable-sql-object";
 
 import { initializeProviderGate } from "./initialization";
@@ -293,7 +288,7 @@ export class ProviderGateDurableObject
         quietEnd ?? 0,
       );
       const respectQuiet = input.respectQuietHours !== false ? 1 : 0;
-      const host = input.host ?? "pass";
+      const host = input.host ?? "run";
       await this.db
         .insert(gateWaiters)
         .values({
@@ -460,10 +455,7 @@ export class ProviderGateDurableObject
 
     let minDelayMs = 1_000;
     if (due) {
-      const sent = await this.enqueueRunWake(
-        due.runId,
-        due.host === "run" ? "run" : "pass",
-      );
+      const sent = await this.enqueueRunWake(due.runId);
       if (sent) {
         this.enqueueFailures = 0;
         await this.db
@@ -480,37 +472,16 @@ export class ProviderGateDurableObject
     await this.rearmAlarm(Date.now(), minDelayMs);
   }
 
-  private async enqueueRunWake(
-    runId: string,
-    host: "pass" | "run",
-  ): Promise<boolean> {
-    if (host === "run") {
-      if (!this.env.RUN) return false;
-      try {
-        const stub = this.env.RUN.get(this.env.RUN.idFromName(runId), {
-          locationHint: "wnam",
-        });
-        await stub.wake("provider_gate");
-        return true;
-      } catch (error) {
-        log.warn("provider_gate_run_wake_failed", {
-          runId,
-          error: error instanceof Error ? error.message : String(error),
-        });
-        return false;
-      }
-    }
-    if (!this.env.BACKGROUND_QUEUE) return false;
-    const message: BackgroundTaskMessageInput = {
-      version: BACKGROUND_TASK_MESSAGE_VERSION,
-      queueType: "background",
-      wakePasses: [{ name: RUN_EXECUTE_PASS, key: runId }],
-    };
+  private async enqueueRunWake(runId: string): Promise<boolean> {
+    if (!this.env.RUN) return false;
     try {
-      await this.env.BACKGROUND_QUEUE.sendBatch([{ body: message }]);
+      const stub = this.env.RUN.get(this.env.RUN.idFromName(runId), {
+        locationHint: "wnam",
+      });
+      await stub.wake("provider_gate");
       return true;
     } catch (error) {
-      log.warn("provider_gate_wake_enqueue_failed", {
+      log.warn("provider_gate_run_wake_failed", {
         runId,
         error: error instanceof Error ? error.message : String(error),
       });

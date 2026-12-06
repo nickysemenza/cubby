@@ -10,10 +10,9 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { setCfEnv } from "~/server/cf-env";
 import { withTransactionDatabase } from "~/server/db/helpers/core";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
-import { startPass } from "~/server/kernel/api";
 import { productionKernel } from "~/server/kernel/kernel";
 import { kernelNextSql } from "~/server/kernel/runner";
-import { DatabaseFreshnessFake } from "~/server/testing/database-freshness";
+import { HouseholdMachineryFake } from "~/server/testing/household-machinery";
 import { handleQueueInvocation } from "~/server/worker/queue";
 
 import { handleBackgroundQueueBatch } from "./consume";
@@ -26,15 +25,15 @@ describe("single pending future wake", () => {
 
   it("skips per-delivery wake recovery RPCs on normal offers while still acknowledging recovery batches", async () => {
     const sent: { body: BackgroundTaskMessage; delaySeconds?: number }[] = [];
-    const freshness = new DatabaseFreshnessFake();
-    const offer = vi.spyOn(freshness, "offerKernelWake");
-    const arm = vi.spyOn(freshness, "armWakeRecovery");
-    const acknowledge = freshness.ackWakeRecovery.bind(freshness);
+    const machinery = new HouseholdMachineryFake();
+    const offer = vi.spyOn(machinery, "offerKernelWake");
+    const arm = vi.spyOn(machinery, "armWakeRecovery");
+    const acknowledge = machinery.ackWakeRecovery.bind(machinery);
     const ack = vi
-      .spyOn(freshness, "ackWakeRecovery")
+      .spyOn(machinery, "ackWakeRecovery")
       .mockImplementation(async (tokens) => {
         // Consumer success includes clearing this permit's exact pending wake.
-        expect(freshness.kernelWake).toBeUndefined();
+        expect(machinery.kernelWake).toBeUndefined();
         await acknowledge(tokens);
       });
     setCfEnv(
@@ -49,7 +48,7 @@ describe("single pending future wake", () => {
             for (const entry of messages) sent.push(entry);
           },
         },
-        DB_FRESHNESS: freshness.namespace,
+        HOUSEHOLD_MACHINERY: machinery.namespace,
       }),
     );
     const at = new Date(Date.now() + 5 * 60_000);
@@ -64,7 +63,7 @@ describe("single pending future wake", () => {
     });
     expect(permit?.recovery).toBeUndefined();
     expect(arm).not.toHaveBeenCalled();
-    expect(freshness.recoveries.size).toBe(0);
+    expect(machinery.recoveries.size).toBe(0);
     const acknowledged = vi.fn();
     const retry = vi.fn();
     await handleBackgroundQueueBatch(
@@ -80,7 +79,7 @@ describe("single pending future wake", () => {
       },
     );
     expect(ack).not.toHaveBeenCalled();
-    expect(freshness.kernelWake).toBeUndefined();
+    expect(machinery.kernelWake).toBeUndefined();
     expect(acknowledged).toHaveBeenCalledTimes(1);
     expect(retry).not.toHaveBeenCalled();
 
@@ -91,7 +90,7 @@ describe("single pending future wake", () => {
       delaySeconds: 12 * 3_600,
       body: { at: farFuture.toISOString(), admitted: true },
     });
-    expect(freshness.recoveries.size).toBe(0);
+    expect(machinery.recoveries.size).toBe(0);
     await clearDeliveredWakes([farFuture.toISOString()]);
 
     const staleAt = new Date(at.getTime() - 1_000).toISOString();
@@ -136,32 +135,22 @@ describe("single pending future wake", () => {
     expect(retry).not.toHaveBeenCalled();
   });
 
-  it("arms the recovery backstop when enqueue exhausts retries and runs the Pass on replay", async () => {
-    const freshness = new DatabaseFreshnessFake();
+  it("arms the recovery backstop when enqueue exhausts retries and acknowledges on replay", async () => {
+    const machinery = new HouseholdMachineryFake();
     const sent = vi.fn().mockRejectedValue(new Error("Synthetic queue outage"));
     setCfEnv(
       fromPartial<Env>({
         BACKGROUND_QUEUE: { sendBatch: sent },
-        DB_FRESHNESS: freshness.namespace,
+        HOUSEHOLD_MACHINERY: machinery.namespace,
       }),
     );
-    const key = "synthetic-lost-deadline";
     const at = new Date(Date.now() + 5 * 60_000);
-    await startPass(ctx.db, "retention", {
-      key,
-      availableAt: at,
-      memberRequested: true,
-    });
+    await offerWake(at, "synthetic.lost-deadline");
     expect(sent).toHaveBeenCalledTimes(4);
-    const wake = [...freshness.recoveries.values()].find(
+    const wake = [...machinery.recoveries.values()].find(
       (entry) => entry.at === at.toISOString(),
     );
     expect(wake).toBeDefined();
-    const q = repositoryQueries(ctx.db);
-    // Move the work to the deadline and deliver only the retained recovery alarm.
-    await q.execute(
-      sql`UPDATE "Pass" SET "availableAt"=now() - interval '1 second' WHERE name='retention' AND key=${key}`,
-    );
     const ack = vi.fn();
     const retry = vi.fn();
     await handleBackgroundQueueBatch(
@@ -175,7 +164,7 @@ describe("single pending future wake", () => {
               queueType: "background",
               recoveryBatch: {
                 id: crypto.randomUUID(),
-                wakes: [{ token: wake!.token, at: wake!.at }],
+                wakes: [{ token: wake!.token, at: wake!.at ?? undefined }],
               },
             },
             ack,
@@ -189,16 +178,9 @@ describe("single pending future wake", () => {
         },
       },
     );
-    expect(
-      (
-        await q.execute<{ done: boolean }>(sql`
-      SELECT "doneAt" IS NOT NULL AS done FROM "Pass" WHERE name='retention' AND key=${key}
-    `)
-      ).rows,
-    ).toEqual([{ done: true }]);
     expect(ack).toHaveBeenCalledOnce();
     expect(retry).not.toHaveBeenCalled();
-    expect(freshness.recoveries.has(wake!.token)).toBe(false);
+    expect(machinery.recoveries.has(wake!.token)).toBe(false);
   });
 
   it("skips dispatchBackgroundAlerts on idle immediate deliveries and runs it on scheduled alert wakes", async () => {
@@ -266,7 +248,7 @@ describe("single pending future wake", () => {
 
   it("sends one permit per pending deadline, re-arms on its own delivery and ignores a past one", async () => {
     const sent: BackgroundTaskMessage[] = [];
-    const freshness = new DatabaseFreshnessFake();
+    const machinery = new HouseholdMachineryFake();
     setCfEnv(
       fromPartial<Env>({
         BACKGROUND_QUEUE: {
@@ -276,7 +258,7 @@ describe("single pending future wake", () => {
             for (const { body } of messages) sent.push(body);
           },
         },
-        DB_FRESHNESS: freshness.namespace,
+        HOUSEHOLD_MACHINERY: machinery.namespace,
       }),
     );
     const later = new Date(Date.now() + 10 * 60_000);
@@ -304,7 +286,7 @@ describe("single pending future wake", () => {
     expect(sent).toHaveLength(3);
 
     // A pending wake already past due (its permit lost) no longer blocks.
-    freshness.kernelWake = { at: new Date(Date.now() - 60_000).toISOString() };
+    machinery.kernelWake = { at: new Date(Date.now() - 60_000).toISOString() };
     await offerWake(later, "synthetic.after-loss");
     expect(sent.at(-1)?.at).toBe(later.toISOString());
 
@@ -324,18 +306,6 @@ describe("single pending future wake", () => {
   });
 
   it("offers no successor for due rows no runner claims", async () => {
-    const sent: BackgroundTaskMessage[] = [];
-    setCfEnv(
-      fromPartial<Env>({
-        BACKGROUND_QUEUE: {
-          sendBatch: async (
-            messages: Iterable<{ body: BackgroundTaskMessage }>,
-          ) => {
-            for (const { body } of messages) sent.push(body);
-          },
-        },
-      }),
-    );
     const q = repositoryQueries(ctx.db);
     const next = async () =>
       (
@@ -344,10 +314,7 @@ describe("single pending future wake", () => {
         )
       ).rows[0]?.at ?? null;
     const before = await next();
-    // An exhausted Pass, a hosted Ask and an externally executed Ask, all due.
-    await q.execute(sql`
-      INSERT INTO "Pass" (name, key, cursor, attempts, "maxAttempts", "availableAt")
-      VALUES ('retention', 'synthetic-exhausted', '{}'::jsonb, 5, 5, now() - interval '1 hour')`);
+    // A hosted Ask and an externally executed Ask, both due.
     for (const [hash, feature, producer, executor, hosted] of [
       ["synthetic-hosted", "purchase.agent-turn", "model", null, true],
       ["synthetic-external", "image.device", "image", "external", false],
@@ -359,11 +326,6 @@ describe("single pending future wake", () => {
           RETURNING id
         ) INSERT INTO "AskScope" ("askId", "scopeKind", "scopeKey") SELECT id, 'fields', ${hash} FROM ask`);
     expect(await next()).toBe(before);
-
-    // Starting the exhausted Pass again leaves it unclaimable and sends nothing.
-    await startPass(ctx.db, "retention", { key: "synthetic-exhausted" });
-    expect(await next()).toBe(before);
-    expect(sent).toEqual([]);
   });
 });
 
@@ -393,13 +355,18 @@ describe("routine permits", () => {
   it("acknowledges a routine-only batch outside a window without opening the database", async () => {
     const checkPending = vi.fn(async (_token: string) => false);
     const checkReplay = vi.fn(async () => []);
+    const machineryStub = fromPartial({
+      hasPendingWakeRecovery: checkPending,
+      claimWakeRecoveryBatch: checkReplay,
+    });
     const env = fromPartial<Env>({
-      DB_FRESHNESS: {
-        getByName: () =>
-          fromPartial({
-            hasPendingWakeRecovery: checkPending,
-            claimWakeRecoveryBatch: checkReplay,
-          }),
+      HOUSEHOLD_MACHINERY: {
+        idFromName: (name: string) =>
+          name as unknown as ReturnType<
+            Env["HOUSEHOLD_MACHINERY"]["idFromName"]
+          >,
+        get: () => machineryStub,
+        getByName: () => machineryStub,
       },
       HYPERDRIVE_BACKGROUND: {
         connectionString: "postgres://synthetic:synthetic@127.0.0.1:1/none",

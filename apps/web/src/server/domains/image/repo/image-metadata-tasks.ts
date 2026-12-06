@@ -15,8 +15,8 @@ export async function publishImageMetadataExtraction(
   if (!isImageContentType(contentType)) return;
   const row = await getImageMetadataExtractionRow(db, imageId);
   if (!row) return;
-  const { startPass } = await import("~/server/kernel/api");
-  await startPass(db, "image.metadata", {
+  const { scheduleMachineryPass } = await import("~/server/kernel/api");
+  await scheduleMachineryPass(db, "image.metadata", {
     key: `${imageId}:${row.key}`,
     cursor: { imageId },
   });

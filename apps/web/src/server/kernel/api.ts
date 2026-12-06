@@ -34,14 +34,14 @@ import type {
   DecisionRef,
   EvidenceRow,
   FactRef,
-  Json,
   Key,
+  MachineryPass,
   Outcome,
-  Pass,
   ScopeRef,
 } from "./define";
 import type { MergeVerdict } from "./identity";
 import { productionKernel, type Kernel } from "./kernel";
+import type { ScheduleMachineryPassOptions } from "./pass";
 import type { MachineryListRow } from "./projection";
 import type { OwnedReferenceRepoint } from "./repoint";
 import type { KernelRun } from "./runner";
@@ -87,6 +87,8 @@ export {
   type FactRef,
   type GapOptions,
   type Key,
+  type MachineryPass,
+  type MachineryPassClaim,
   type MergePort,
   type Missing,
   type Outcome,
@@ -106,8 +108,11 @@ export {
   PassPageBudgetError,
   rethrowPassPageControl,
   runClaimedPages,
+  runDispatchedPass,
   withPassPageTransaction,
+  type DispatchedPassTarget,
   type PassPageTransaction,
+  type ScheduleMachineryPassOptions,
 } from "./pass";
 export type { DecisionWriters, StoredDecision } from "./decide";
 export { isDriftGap } from "./held-gap";
@@ -413,24 +418,17 @@ export async function approveReviewedDrift(
   return (await productionKernel()).approveReviewedDrift(...args);
 }
 
-/** Start a pass instance and return whether it has attempts left. */
-export async function startPass(
+/** Schedule a machinery pass in HouseholdMachineryDO after commit and return whether it is live. */
+export async function scheduleMachineryPass(
   db: Database,
-  pass: Pass | string,
-  options?: {
-    key?: string;
-    cursor?: Json | null;
-    runId?: string | null;
-    availableAt?: Date;
-    revive?: boolean;
-    memberRequested?: boolean;
-  },
+  pass: MachineryPass | string,
+  options?: ScheduleMachineryPassOptions,
 ): Promise<boolean> {
   const kernel = await productionKernel();
   const registered =
     typeof pass === "string" ? kernel.registry.passes.get(pass) : pass;
   if (!registered) throw new Error(`Unknown pass ${pass}`);
-  return kernel.startPass(db, registered, options);
+  return kernel.scheduleMachineryPass(db, registered, options);
 }
 
 /** The batched list binding for one entity's page of records. */
@@ -449,6 +447,12 @@ export async function cancelWork(
     | { table: "Ask"; id: string }
     | { table: "Pass"; name: string; key: string },
 ): Promise<void> {
+  if (target.table === "Pass") {
+    const { cancelMachineryPassRpc } =
+      await import("~/server/machinery/client");
+    await cancelMachineryPassRpc(target.name, target.key);
+    return;
+  }
   await cancelClaimable(repositoryQueries(db), target);
 }
 
@@ -564,12 +568,7 @@ export {
   settleExternalAsk,
   type ExternalAskClaim,
 } from "./ask";
-export {
-  awaitRunAsks,
-  cancelRunAsks,
-  retryRunAsks,
-  runAnswerRecovery,
-} from "./requesters";
+export { awaitRunAsks, cancelRunAsks, retryRunAsks } from "./requesters";
 export { releaseFundingWaits } from "./claim";
 
 export { defineReadIndex } from "./define";

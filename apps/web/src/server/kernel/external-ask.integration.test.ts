@@ -5,13 +5,7 @@ import { z } from "zod";
 
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 
-import {
-  defineAsk,
-  createKernel,
-  defineModule,
-  definePass,
-  evidenceRow,
-} from "./api";
+import { defineAsk, createKernel, defineModule, evidenceRow } from "./api";
 import {
   AskUnknownError,
   queueAsk,
@@ -23,7 +17,7 @@ import {
   expireAsks,
   markExternalAskSent,
 } from "./ask";
-import { nextWakeSql, claimAsk, claimPass, releaseClaim } from "./claim";
+import { nextWakeSql, claimAsk } from "./claim";
 import {
   fixtureModule,
   chargeEvidence,
@@ -200,24 +194,14 @@ describe("external Ask lifecycle", () => {
     },
   );
 
-  it("shares partition slots with Passes and inline Asks under concurrent external claims", async () => {
+  it("shares partition slots with inline Asks under concurrent external claims", async () => {
     await resetFixtureTables(ctx.db);
     const claimLimit = { partition: "synthetic-image-executors", slots: 1 };
     const limited = defineAsk({ ...kind, claimLimit });
-    const pass = definePass({
-      name: "synthetic.image-pass",
-      claimLimit,
-      async run() {
-        return { cursor: null, done: true };
-      },
-    });
-    const kernel = createKernel([
+    createKernel([
       fixtureModule().module,
-      defineModule({ name: "device", asks: [limited], passes: [pass] }),
+      defineModule({ name: "device", asks: [limited] }),
     ]);
-    await kernel.startPass(ctx.db, pass);
-    const held = await claimPass(ctx.db, [pass]);
-    if (!held) throw new Error("Expected Pass claim");
     const ids = await Promise.all(
       ["one", "two", "three"].map((revision) =>
         queueAsk(ctx.db, limited, { revision }),
@@ -229,15 +213,6 @@ describe("external Ask lifecycle", () => {
         executor: "synthetic-device",
         leaseMs: 60000,
       });
-    expect(await claim(ids[0]!)).toBeNull();
-    await releaseClaim(
-      repositoryQueries(ctx.db),
-      { table: "Pass", name: pass.name, key: "default" },
-      held.token,
-    );
-    await repositoryQueries(ctx.db).execute(
-      sql`UPDATE "Ask" SET "availableAt"=now()`,
-    );
     const claims = await Promise.all(ids.slice(0, 2).map(claim));
     expect(claims.filter(Boolean)).toHaveLength(1);
     const owned = claims.find((entry) => entry !== null);

@@ -35,10 +35,7 @@ import {
   type ShortcodeGeneratorPort,
 } from "~/server/generic/shortcode/repo/shortcode-utils";
 import { PASS_MEMBER_KEY } from "~/server/kernel/pass-timing";
-import {
-  hasRunActorBinding,
-  isRunActorHostedPurpose,
-} from "~/server/machinery/client";
+import { isRunActorHostedPurpose } from "~/server/machinery/client";
 
 const completedRun = sqlEnumConstant(runStatus, runStatus.enum.completed);
 
@@ -127,7 +124,6 @@ export async function ensureRun(
     !completed &&
     input.execution !== false &&
     isExecutedRunPurpose(input.purpose) &&
-    hasRunActorBinding() &&
     isRunActorHostedPurpose(input.purpose);
   const cause =
     input.cause ?? (trigger === "scheduled" ? "scheduled" : "member_request");
@@ -210,46 +206,30 @@ export async function ensureRun(
           )
         ).row;
     if (
-      !completed &&
-      input.execution !== false &&
-      isExecutedRunPurpose(input.purpose)
+      useRunActor &&
+      isRunActorHostedPurpose(input.purpose) &&
+      row.status === runStatus.enum.running
     ) {
-      if (useRunActor && isRunActorHostedPurpose(input.purpose)) {
-        if (row.status === runStatus.enum.running) {
-          const actorPurpose = input.purpose;
-          const {
-            buildRunActorInput,
-            startOrResumeRunActor,
-            toRunActorTrigger,
-          } = await import("~/server/workflows/runs/lifecycle");
-          const actorInput = buildRunActorInput(row);
-          const actorTrigger = toRunActorTrigger(row.trigger);
-          const commitSeqBase = row.commitSeq ?? 0;
-          const storedGeneration = readProgressAttempt(row.progress);
-          await runAfterCommit(tx, async () => {
-            await startOrResumeRunActor({
-              runId: row.id,
-              purpose: actorPurpose,
-              generation: storedGeneration,
-              trigger: actorTrigger,
-              memberRequested,
-              commitSeqBase,
-              actorInput,
-              preferStart: true,
-              reason: "ensure_run",
-            });
-          });
-        }
-      } else {
-        const { startRunPass } =
-          await import("~/server/workflows/runs/run-pass");
-        await startRunPass(tx, {
+      const actorPurpose = input.purpose;
+      const { buildRunActorInput, startOrResumeRunActor, toRunActorTrigger } =
+        await import("~/server/workflows/runs/lifecycle");
+      const actorInput = buildRunActorInput(row);
+      const actorTrigger = toRunActorTrigger(row.trigger);
+      const commitSeqBase = row.commitSeq ?? 0;
+      const storedGeneration = readProgressAttempt(row.progress);
+      await runAfterCommit(tx, async () => {
+        await startOrResumeRunActor({
           runId: row.id,
-          purpose: input.purpose,
-          generation: 1,
-          restart: false,
+          purpose: actorPurpose,
+          generation: storedGeneration,
+          trigger: actorTrigger,
+          memberRequested,
+          commitSeqBase,
+          actorInput,
+          preferStart: true,
+          reason: "ensure_run",
         });
-      }
+      });
     }
     // Refresh telemetry must not invalidate the family that is publishing it.
     await recordChange(tx, {

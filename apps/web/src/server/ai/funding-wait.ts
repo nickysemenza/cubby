@@ -12,7 +12,10 @@ import type { Database } from "~/server/db";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { retryDoCall } from "~/server/lib/do-retry";
-import { getProviderGateStub } from "~/server/machinery/client";
+import {
+  getProviderGateStub,
+  wakeMachineryByCause,
+} from "~/server/machinery/client";
 
 /** Preserve the raw refusal and fence a stale Run report when given its generation. */
 export async function stopForFunding(
@@ -60,10 +63,10 @@ const fundingWaiters: readonly FundingWait[] = [
     async count(db) {
       const result = await repositoryQueries(db).execute<{
         n: number;
-      }>(sql`SELECT (
-        (SELECT count(*) FROM "Ask" WHERE state = ${askState.enum.queued} AND "waitCause" = ${kernelWaitCause.enum.funding} AND "cancelledAt" IS NULL)
-        + (SELECT count(*) FROM "Pass" WHERE "waitCause" = ${kernelWaitCause.enum.funding} AND "doneAt" IS NULL AND "cancelledAt" IS NULL)
-      )::int AS n`);
+      }>(sql`SELECT count(*)::int AS n FROM "Ask"
+        WHERE state = ${askState.enum.queued}
+          AND "waitCause" = ${kernelWaitCause.enum.funding}
+          AND "cancelledAt" IS NULL`);
       return result.rows[0]?.n ?? 0;
     },
     async wake(db, now) {
@@ -131,20 +134,25 @@ export async function resumeFundingPausedRuns(db: Database, now = new Date()) {
   let woken = 0;
   let failed = true;
   try {
+    const { runsWoken, passesWoken } = await wakeMachineryByCause({
+      causes: ["funding"],
+      now: now.getTime(),
+    });
+    woken += runsWoken + passesWoken;
     for (const entry of fundingWaiters) woken += await entry.wake(db, now);
     failed = false;
   } finally {
     // A failing waiter may follow another's committed release.
     if (woken || failed) {
       await (await import("~/server/kernel/wake")).wakeAfterCommit(db);
-      const aiGate = getProviderGateStub("ai:gateway");
-      if (aiGate) {
-        await retryDoCall(() => aiGate.clearGate(now.getTime()), {
-          maxAttempts: 2,
-        }).catch(() => {
-          // SILENT: Best-effort ProviderGate clear; RunDOs also have their own retry alarms.
-        });
-      }
+    }
+    const aiGate = getProviderGateStub("ai:gateway");
+    if (aiGate) {
+      await retryDoCall(() => aiGate.clearGate(now.getTime()), {
+        maxAttempts: 2,
+      }).catch(() => {
+        // SILENT: Best-effort ProviderGate clear; RunDOs also have their own retry alarms.
+      });
     }
   }
   return woken;

@@ -8,7 +8,6 @@ import type { Database } from "~/server/db";
 import type { OwnedEmail } from "~/server/domains/purchase-import/repo/gmail/reclassify-state";
 import { readRetainedClassificationQuestion } from "~/server/domains/purchase-import/repo/gmail/retained-classification-admission";
 import type { RunRow } from "~/server/domains/run/repo/ai-work-state";
-import { RUN_EXECUTE_PASS } from "~/server/domains/run/repo/run-execution";
 import {
   AskAbandonedError,
   AskExhaustedError,
@@ -57,7 +56,6 @@ export async function classifyRetainedEmail(
     try {
       await withAsk(db, uncertainMailAsk, question, {
         runId: owner.id,
-        pass: { name: RUN_EXECUTE_PASS, key: owner.id },
         record: { entity: "email", id: email.id },
         retryUnsent: true,
         waitForUnknown: true,

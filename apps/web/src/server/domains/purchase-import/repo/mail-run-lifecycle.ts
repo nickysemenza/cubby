@@ -28,7 +28,6 @@ import type {
 import { scheduleCoordinatorExecution } from "~/server/domains/run/repo/run-control";
 import { listRunTargetOutcomes } from "~/server/domains/run/repo/run-target";
 import { insertWithShortcode } from "~/server/generic/shortcode/repo/shortcode-utils";
-import { hasRunActorBinding } from "~/server/machinery/client";
 
 /**
  * A Mail import Run's frozen roster with each source's latest applicable
@@ -190,7 +189,7 @@ async function retryTransientMailImport(tx: DrizzleTransaction, runId: RunId) {
       ),
     }),
     dispatchEventId,
-    commitSeq: hasRunActorBinding() ? 0 : null,
+    commitSeq: 0,
     coordinatorModel: manifest.model,
     skillRevision: locked.skillRevision,
     runtimeRevision: locked.runtimeRevision,

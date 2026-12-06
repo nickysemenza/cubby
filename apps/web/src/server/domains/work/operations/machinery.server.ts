@@ -8,6 +8,7 @@ import {
   type LedgerPartyId,
   parseShortcodeFor,
 } from "@cubby/schemas/identifiers";
+import { drainProgress } from "@cubby/schemas/kernel/background-work";
 import type { MachineryCapability } from "@cubby/schemas/kernel/capability";
 import type { Machinery } from "@cubby/schemas/kernel/machinery";
 import {
@@ -53,6 +54,8 @@ import {
 } from "~/server/generic/work-queue/repo/work-read";
 import { buildCrudServices } from "~/server/http/request-context";
 import { getAuthSecret } from "~/server/lib/auth-configuration";
+import { retryDoCall } from "~/server/lib/do-retry";
+import { getHouseholdMachineryStub } from "~/server/machinery/client";
 import { implementOperationDomain } from "~/server/operation-runtime/operation-domain.server";
 
 const shortcodeEntity = z.enum(shortcodeEntities);
@@ -851,6 +854,21 @@ async function decideCluster(
   });
 }
 
+async function readMachineryDrainProgress() {
+  const stub = getHouseholdMachineryStub();
+  if (!stub) return null;
+  try {
+    const state = await retryDoCall(() => stub.drainProgress(), {
+      maxAttempts: 2,
+    });
+    if (!state) return null;
+    const parsed = drainProgress.safeParse(state);
+    return parsed.success ? parsed.data : null;
+  } catch {
+    return null;
+  }
+}
+
 export const machineryHandlers = implementOperationDomain(machineryContract, {
   healthDigest: async (ctx) => healthDigest.parse(await memberPulse(ctx)),
   scheduledJobs: (context) =>
@@ -869,9 +887,7 @@ export const machineryHandlers = implementOperationDomain(machineryContract, {
     workRead(context.db, async (db) => {
       const drain =
         !input.groupKey && !context.actorContext.agentId?.startsWith("pi:")
-          ? await (
-              await import("~/server/workflows/drain-pass")
-            ).readDrainProgress(db)
+          ? await readMachineryDrainProgress()
           : undefined;
       try {
         const snapshot = await readBackgroundWork(db, context.actorContext, {
@@ -897,8 +913,11 @@ export const machineryHandlers = implementOperationDomain(machineryContract, {
     }),
   drainNow: async (context) => {
     requireMemberControl(context.actorContext);
-    const { requestDrainNow } = await import("~/server/workflows/drain-pass");
-    return requestDrainNow(context.db);
+    const stub = getHouseholdMachineryStub();
+    if (!stub) {
+      throw new Error("Household machinery binding is unavailable.");
+    }
+    return retryDoCall(() => stub.startDrain(), { maxAttempts: 2 });
   },
   runNow: (context, input) =>
     runBackgroundWorkNow(context.db, context.actorContext, input.itemId),

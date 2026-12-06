@@ -10,8 +10,7 @@ import {
   type PassResult,
 } from "~/server/kernel/api";
 
-import { discoverPurchases, recoverMissedWork } from "./catch-up";
-import { reconcileRunPasses } from "./runs/reconcile-pass";
+import { discoverPurchases } from "./catch-up";
 
 const log = createLogger("catch-up");
 const PURCHASE_CENSUS_RESTART_FLOOR_MS = 15 * 60_000;
@@ -41,7 +40,6 @@ export const purchaseDiscoveryPass = definePass({
   activeStart: "restart",
   restartFloorMs: PURCHASE_CENSUS_RESTART_FLOOR_MS,
   async run(db, raw, claim) {
-    await recoverMissedWork(db);
     const { admitRetainedMailClassification } =
       await import("~/server/domains/purchase-import/service/gmail/retained-classification-admission");
     await admitRetainedMailClassification(db, claim.fenced);
@@ -62,8 +60,6 @@ export const mailboxDiscoveryPass = definePass({
       const historyEnabled = Boolean(
         (await pageTransaction(readMailImportSettings)).historyEnabledAt,
       );
-      // Resolve terminal execution before checking for history admission.
-      if (historyEnabled) await reconcileRunPasses(db, pageTransaction);
       const { startMailDiscovery, reconcileHistoricalMailDiscovery } =
         await import("~/server/domains/purchase-import/operations/gmail/discovery");
       const after = z.object({ historyAfter: runEntityId }).safeParse(cursor)
@@ -74,7 +70,6 @@ export const mailboxDiscoveryPass = definePass({
         { after, historyEnabled },
       );
       if (historyAfter) return { cursor: { historyAfter }, done: false };
-      if (!historyEnabled) await reconcileRunPasses(db, pageTransaction);
       const mail = await startMailDiscovery(db, { pageTransaction });
       log.info("purchase discovery", {
         mailPassesStarted: mail.started,

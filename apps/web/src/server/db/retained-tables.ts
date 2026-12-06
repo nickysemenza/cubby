@@ -11,13 +11,13 @@ export {
   drift,
   evidenceBinding,
   factKey,
-  kernelPass,
   keyRev,
   manualEntry,
   recordKey,
   scopeDep,
   scopeDirty,
   scopeState,
+  statementHistorySelection,
   workItem,
 } from "./kernel-schema";
 import { type AiAnalysisRuntime } from "@cubby/schemas/ai";

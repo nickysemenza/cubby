@@ -86,23 +86,16 @@ import { recordChange } from "~/server/generic/changes/repo/change";
 import { insertWithShortcode } from "~/server/generic/shortcode/repo/shortcode-utils";
 import { admitRunSlices } from "~/server/kernel/requesters";
 import { retryDoCall } from "~/server/lib/do-retry";
-import {
-  getRunStub,
-  hasRunActorBinding,
-  isRunActorHostedPurpose,
-} from "~/server/machinery/client";
+import { getRunStub } from "~/server/machinery/client";
 import { runPurposeLifecycle } from "~/server/workflows/runs/run-purposes";
 
-const initialCoordinatorCommitSeq = () => (hasRunActorBinding() ? 0 : null);
-const coordinatorCommitSeqUpdate = () =>
-  hasRunActorBinding()
-    ? { commitSeq: sql`coalesce(${runTable.commitSeq}, 0)` }
-    : {};
+const initialCoordinatorCommitSeq = () => 0;
+const coordinatorCommitSeqUpdate = () => ({
+  commitSeq: sql`coalesce(${runTable.commitSeq}, 0)`,
+});
 
 /**
- * Schedule a coordinator Run (`mail_import` / `photo_inventory`) on `RunDurableObject`
- * when the `RUN` binding is available, falling back to a coordinator `run.execute` Pass
- * when running without Durable Object bindings.
+ * Schedule a coordinator Run (`mail_import` / `photo_inventory`) on `RunDurableObject`.
  */
 export async function scheduleCoordinatorExecution(
   db: Database,
@@ -116,15 +109,6 @@ export async function scheduleCoordinatorExecution(
     isNewRun?: boolean;
   },
 ): Promise<void> {
-  if (!hasRunActorBinding()) {
-    const { startRunPass } = await import("~/server/workflows/runs/run-pass");
-    await startRunPass(db, {
-      runId: input.runId,
-      coordinator: { eventId: input.eventId, purpose: input.purpose },
-      memberRequested: input.memberRequested,
-    });
-    return;
-  }
   const parsedPurpose = agentImportRunPurpose.parse(input.purpose);
   const event = purchaseAgentEvent.parse({
     version: 1,
@@ -441,7 +425,7 @@ export async function pauseRunForAuthorization(db: Database, runId: RunId) {
       ),
     )
     .returning({ publicId: runTable.shortcode, commitSeq: runTable.commitSeq });
-  if (run && run.commitSeq !== null && hasRunActorBinding()) {
+  if (run && run.commitSeq !== null) {
     await runAfterCommit(db, async () => {
       const stub = getRunStub(runId);
       if (!stub) return;
@@ -462,7 +446,6 @@ export async function resumeAuthorizedRuns(
 ) {
   const owner = userId.parse(actorUserId);
   const repairCutoff = new Date(now.getTime() - 60_000);
-  const useRunActor = hasRunActorBinding();
   return withTransaction(db, async (tx) => {
     const resumed = await tx
       .update(runTable)
@@ -473,9 +456,7 @@ export async function resumeAuthorizedRuns(
         failureCode: null,
         endedAt: null,
         coordinatorStartedAt: null,
-        ...(useRunActor
-          ? { commitSeq: sql`coalesce(${runTable.commitSeq}, 0)` }
-          : {}),
+        commitSeq: sql`coalesce(${runTable.commitSeq}, 0)`,
         updatedAt: now,
       })
       .where(
@@ -517,16 +498,14 @@ export async function resumeAuthorizedRuns(
           lt(runTable.updatedAt, repairCutoff),
         ),
       );
-    if (useRunActor) {
-      const unhostedIds = interrupted
-        .filter((item) => item.commitSeq === null)
-        .map((item) => item.id);
-      if (unhostedIds.length > 0) {
-        await tx
-          .update(runTable)
-          .set({ commitSeq: sql`coalesce(${runTable.commitSeq}, 0)` })
-          .where(inArray(runTable.id, unhostedIds));
-      }
+    const unhostedIds = interrupted
+      .filter((item) => item.commitSeq === null)
+      .map((item) => item.id);
+    if (unhostedIds.length > 0) {
+      await tx
+        .update(runTable)
+        .set({ commitSeq: sql`coalesce(${runTable.commitSeq}, 0)` })
+        .where(inArray(runTable.id, unhostedIds));
     }
     const txDb = databaseForTransaction(tx);
     for (const item of [...resumed, ...interrupted])
@@ -575,7 +554,6 @@ export async function redispatchFundingPausedImports(
   db: Database,
   now = new Date(),
 ) {
-  const useRunActor = hasRunActorBinding();
   return withTransaction(db, async (tx) => {
     const resumed = await tx
       .update(runTable)
@@ -587,9 +565,7 @@ export async function redispatchFundingPausedImports(
         endedAt: null,
         coordinatorStartedAt: null,
         progress: sql`CASE WHEN ${runTable.progress} IS NOT NULL THEN ${runTable.progress} - 'fundingWaitUntil' ELSE NULL END`,
-        ...(useRunActor
-          ? { commitSeq: sql`coalesce(${runTable.commitSeq}, 0)` }
-          : {}),
+        commitSeq: sql`coalesce(${runTable.commitSeq}, 0)`,
         updatedAt: now,
       })
       .where(fundingStoppedImports(now))
@@ -626,23 +602,21 @@ export async function pauseAuthorizedRuns(db: Database, actorUserId: string) {
       ),
     )
     .returning({ id: runTable.id, commitSeq: runTable.commitSeq });
-  if (hasRunActorBinding()) {
-    const hostedIds = paused
-      .filter((row) => row.commitSeq !== null)
-      .map((row) => row.id);
-    if (hostedIds.length > 0) {
-      await runAfterCommit(db, async () => {
-        await Promise.allSettled(
-          hostedIds.map(async (id) => {
-            const stub = getRunStub(id);
-            if (!stub) return;
-            await retryDoCall(() => stub.pause("paused_auth"), {
-              maxAttempts: 2,
-            });
-          }),
-        );
-      });
-    }
+  const hostedIds = paused
+    .filter((row) => row.commitSeq !== null)
+    .map((row) => row.id);
+  if (hostedIds.length > 0) {
+    await runAfterCommit(db, async () => {
+      await Promise.allSettled(
+        hostedIds.map(async (id) => {
+          const stub = getRunStub(id);
+          if (!stub) return;
+          await retryDoCall(() => stub.pause("paused_auth"), {
+            maxAttempts: 2,
+          });
+        }),
+      );
+    });
   }
   return paused.map(({ id }) => ({ id }));
 }
@@ -943,34 +917,31 @@ export async function controlRun(
           "This Run is no longer active",
         );
       const txDb = databaseForTransaction(tx);
-      const isRunActorHosted =
-        hasRunActorBinding() &&
-        (locked.commitSeq !== null || isRunActorHostedPurpose(locked.purpose));
-      if (isRunActorHosted) {
-        if (input.action === "wake_now") {
-          await admitRunSlices(txDb, scope.runId, "wake_now");
-        } else {
-          await admitRunSlices(txDb, scope.runId, "retry_failed_slice").catch(
-            () => {
-              // SILENT: RunDO-hosted Runs retry their slice in the RunDO even when no Pass/Ask slice failed.
-            },
-          );
-        }
-        const action = input.action;
-        await runAfterCommit(txDb, async () => {
-          const stub = getRunStub(scope.runId);
-          if (!stub) return;
-          await retryDoCall(
-            () =>
-              action === "wake_now"
-                ? stub.wake("member_wake")
-                : stub.retrySlice(),
-            { maxAttempts: 2 },
-          );
-        });
+      if (input.action === "wake_now") {
+        await admitRunSlices(txDb, scope.runId, "wake_now");
       } else {
-        await admitRunSlices(txDb, scope.runId, input.action);
+        await admitRunSlices(txDb, scope.runId, "retry_failed_slice").catch(
+          () => {
+            // SILENT: RunDO-hosted Runs retry their slice in the RunDO even when no Ask slice failed.
+          },
+        );
       }
+      const action = input.action;
+      await runAfterCommit(txDb, async () => {
+        const stub = getRunStub(scope.runId);
+        if (!stub) return;
+        await retryDoCall(
+          async () => {
+            if (action === "wake_now") {
+              await stub.promote();
+              await stub.wake("member_wake");
+            } else {
+              await stub.retrySlice();
+            }
+          },
+          { maxAttempts: 2 },
+        );
+      });
       return { publicId: input.runPublicId, status: locked.status };
     }
     if (input.action === "retry_dispatch") {

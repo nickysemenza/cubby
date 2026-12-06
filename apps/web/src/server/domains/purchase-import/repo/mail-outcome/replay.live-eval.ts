@@ -33,7 +33,6 @@ import { insertFieldsFixture } from "~/server/ai/fields/fields.fixtures";
 import { user } from "~/server/db/auth.schema";
 import { getDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
-import { kernelPass } from "~/server/db/kernel-schema";
 import {
   aiUsage,
   email as emailTable,
@@ -447,19 +446,25 @@ describe("isolated Mail coordinator replay", () => {
             userId: ctx.actor.userId,
             messageIds: mails.map((source) => source.id),
           });
-          const [dispatch] = await getDb(ctx.db)
-            .select()
-            .from(kernelPass)
-            .where(eq(kernelPass.runId, started!.runId));
-          const event = dispatch
-            ? z
-                .object({
-                  events: z
-                    .tuple([purchaseAgentEvent])
-                    .rest(purchaseAgentEvent),
+          const [runRow] = started
+            ? await getDb(ctx.db)
+                .select({
+                  dispatchEventId: runTable.dispatchEventId,
                 })
-                .parse(dispatch.cursor).events[0]
-            : null;
+                .from(runTable)
+                .where(eq(runTable.id, parseEntityId("run", started.runId)))
+            : [];
+          const event =
+            started && runRow?.dispatchEventId
+              ? purchaseAgentEvent.parse({
+                  version: 1,
+                  runId: started.runId,
+                  purpose: "mail_import",
+                  eventId: runRow.dispatchEventId,
+                  generation: runRow.dispatchEventId,
+                  type: "start_or_resume",
+                })
+              : null;
           if (!started || !event)
             throw new Error(
               "Replay admission did not produce a coordinator event",

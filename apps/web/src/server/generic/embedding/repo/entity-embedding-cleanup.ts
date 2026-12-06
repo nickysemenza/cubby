@@ -76,10 +76,12 @@ async function retireSearchArtifactsTx(
     });
   if (changed.length) {
     if (changed.some((row) => row.embeddedAt !== null)) {
-      const { startPass } = await import("~/server/kernel/api");
-      await startPass(databaseForTransaction(tx), "embedding.sync", {
-        key: "default",
-      });
+      const { scheduleMachineryPass } = await import("~/server/kernel/api");
+      await scheduleMachineryPass(
+        databaseForTransaction(tx),
+        "embedding.sync",
+        { key: "default" },
+      );
     }
     await recordChange(tx, {
       kind: "projection",

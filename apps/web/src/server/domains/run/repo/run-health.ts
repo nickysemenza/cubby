@@ -1,6 +1,9 @@
 import { askState, kernelWaitCause } from "@cubby/schemas/kernel/machinery";
 import { kernelStage } from "@cubby/schemas/kernel/stage";
-import type { ProviderGateState } from "@cubby/schemas/provider-gate";
+import type {
+  ActiveRunSummary,
+  ProviderGateState,
+} from "@cubby/schemas/provider-gate";
 import type { RunProgressEvent } from "@cubby/schemas/run-fields";
 import { type RunHealth, type RunWaitingOn } from "@cubby/schemas/run-health";
 import { runStatusEnded } from "@cubby/schemas/run-work-progress";
@@ -10,22 +13,18 @@ import {
   repositoryQueries,
   type RepositoryQueryInput,
 } from "~/server/db/repository-access.boundary";
-import {
-  askEligibleAt,
-  passEligibleAt,
-  passFreeAt,
-  freeAt,
-} from "~/server/kernel/pass-timing";
+import { askEligibleAt, freeAt } from "~/server/kernel/pass-timing";
 import { firstStartAtSql } from "~/server/kernel/quiet-hours";
 import { isoText } from "~/server/kernel/sql-time";
-
-import { runPassStalled } from "./run-execution";
+import { retryDoCall } from "~/server/lib/do-retry";
+import { getHouseholdMachineryStub } from "~/server/machinery/client";
 
 /** Matches `RUN_WAITER` in `server/kernel/vocab.ts` without crossing the repository boundary. */
 const RUN_WAITER = "run";
+const STALE_RUN_GRACE_MS = 15 * 60_000;
 
 /** Only live waiter links authorize attribution of a shared Ask to a Run. */
-export const runOwnsAsk = (runId: SQL) =>
+const runOwnsAsk = (runId: SQL) =>
   sql`EXISTS (SELECT FROM "AskScope" s WHERE s."askId"=a.id AND s."runId"=${runId} AND s."cancelledAt" IS NULL)`;
 const runScopes = (
   runId: SQL,
@@ -33,12 +32,10 @@ const runScopes = (
   UNION SELECT s."scopeKind",s."scopeKey" FROM "AskScope" s WHERE s."runId"=${runId} AND s."cancelledAt" IS NULL) owned
   JOIN "ScopeDirty" d ON (d."scopeKind",d."scopeKey")=(owned.kind,owned.key)`;
 
-/** Combine timers and parked conditions, including work admitted before typed quiet-hour holds. */
+/** Combine timers and parked conditions across Ask and ScopeDirty rows owned by a Run. */
 export const runWaitSql = (id: SQL) => sql`
   SELECT cause, ${isoText(sql`nullif(at,'infinity'::timestamp)`)} AS until, label AS detail FROM (
-    SELECT name AS label, "waitCause", "availableAt" AS free, ${passEligibleAt(sql`p`)} AS at FROM "Pass" p
-      WHERE p."runId"=${id} AND p."claimToken" IS NULL AND p."doneAt" IS NULL AND p."cancelledAt" IS NULL AND attempts < "maxAttempts"
-    UNION ALL SELECT feature, "waitCause", "availableAt", ${askEligibleAt(sql`a`)} FROM "Ask" a
+    SELECT feature AS label, "waitCause", "availableAt" AS free, ${askEligibleAt(sql`a`)} AS at FROM "Ask" a
       WHERE ${runOwnsAsk(id)} AND a."claimToken" IS NULL AND a.state=${askState.enum.queued} AND a."cancelledAt" IS NULL AND attempts < "maxAttempts"
     UNION ALL SELECT "scopeKind", "waitCause", "availableAt", ${firstStartAtSql(freeAt(sql`d`), sql`d."admittedAt" IS NULL`)} FROM ${runScopes(id)}
       WHERE d."claimToken" IS NULL
@@ -53,6 +50,113 @@ type WorkOperation = {
   startedAt: Date;
   completedAt: Date | null;
 };
+
+async function readActiveRunSummary(
+  runId: string,
+): Promise<ActiveRunSummary | null> {
+  const stub = getHouseholdMachineryStub();
+  if (!stub) return null;
+  try {
+    return await retryDoCall(() => stub.getRun(runId), { maxAttempts: 2 });
+  } catch {
+    return null;
+  }
+}
+
+function summarizeActorHealth(
+  summary: ActiveRunSummary | null,
+  nowMs: number,
+): {
+  passes: PassDebug[];
+  waitingOn: RunWaitingOn | null;
+  stallReason: string | null;
+} {
+  if (!summary) {
+    return { passes: [], waitingOn: null, stallReason: null };
+  }
+  const updatedMs = Date.parse(summary.updatedAt) || nowMs;
+  const cutoff = nowMs - STALE_RUN_GRACE_MS;
+  const liveRunning =
+    summary.finishedAt === null &&
+    summary.status === "running" &&
+    summary.waitingCause === null;
+  const stage: PassDebug["stage"] =
+    summary.status === "completed"
+      ? kernelStage.enum.done
+      : summary.status === "cancelled" || summary.status === "cancelling"
+        ? kernelStage.enum.ended
+        : summary.status === "failed"
+          ? kernelStage.enum.stuck
+          : liveRunning
+            ? kernelStage.enum.working
+            : kernelStage.enum.waiting;
+
+  const synthetic: PassDebug = {
+    name: summary.purpose,
+    key: summary.runId,
+    stage,
+    cursor: null,
+    claimToken: liveRunning ? "run_actor" : null,
+    claimDeadline: liveRunning
+      ? new Date(updatedMs + STALE_RUN_GRACE_MS).toISOString()
+      : null,
+    availableAt: summary.retryAt,
+    waitCause: summary.yieldedToDaylight
+      ? kernelWaitCause.enum.quiet_hours
+      : summary.waitingCause,
+    attempts: 0,
+    maxAttempts: 1,
+    durationHistory: [],
+    lastError: summary.status === "failed" ? summary.waitingDetail : null,
+  };
+
+  let waitingOn: RunWaitingOn | null = null;
+  if (summary.finishedAt === null) {
+    if (
+      summary.yieldedToDaylight ||
+      summary.waitingCause === kernelWaitCause.enum.quiet_hours
+    ) {
+      waitingOn = {
+        cause: kernelWaitCause.enum.quiet_hours,
+        until: summary.retryAt,
+        detail: summary.waitingDetail ?? summary.purpose,
+      };
+    } else if (summary.waitingCause !== null) {
+      waitingOn = {
+        cause: summary.waitingCause,
+        until: summary.retryAt,
+        detail:
+          summary.waitingDetail ?? summary.waitingGateKey ?? summary.purpose,
+      };
+    } else if (
+      summary.status === "waiting" &&
+      summary.retryAt !== null &&
+      Date.parse(summary.retryAt) > nowMs
+    ) {
+      waitingOn = {
+        cause: "timer",
+        until: summary.retryAt,
+        detail: summary.waitingDetail ?? summary.purpose,
+      };
+    }
+  }
+
+  let stallReason: string | null = null;
+  if (summary.finishedAt === null) {
+    if (liveRunning && updatedMs <= cutoff) {
+      stallReason = "Run actor has not reported progress within 15 minutes";
+    } else if (
+      summary.status === "waiting" &&
+      summary.retryAt !== null &&
+      Date.parse(summary.retryAt) <= cutoff
+    ) {
+      stallReason = "Run actor retry remained overdue beyond 15 minutes";
+    }
+  }
+
+  return { passes: [synthetic], waitingOn, stallReason };
+}
+
 export async function readRunHealthRows(
   db: RepositoryQueryInput,
   runId: string,
@@ -60,15 +164,10 @@ export async function readRunHealthRows(
 ) {
   const q = repositoryQueries(db);
   const id = sql`${runId}::uuid`;
-  const [passes, facts, asks] = await Promise.all([
-    q.execute<PassDebug>(sql`SELECT p.name,p.key,p.cursor,p."claimToken",${isoText(sql`p."claimDeadline"`)} AS "claimDeadline",
-      ${isoText(passEligibleAt(sql`p`))} AS "availableAt",
-      CASE WHEN p."doneAt" IS NOT NULL THEN ${kernelStage.enum.done}::text WHEN p."cancelledAt" IS NOT NULL THEN ${kernelStage.enum.ended}::text
-        WHEN p."claimDeadline">now() THEN ${kernelStage.enum.working}::text WHEN attempts >= "maxAttempts" THEN ${kernelStage.enum.stuck}::text ELSE ${kernelStage.enum.waiting}::text END AS stage,
-      CASE WHEN ${passEligibleAt(sql`p`)} > ${passFreeAt(sql`p`)} THEN ${kernelWaitCause.enum.quiet_hours} ELSE nullif(p."waitCause",${kernelWaitCause.enum.quiet_hours}) END AS "waitCause",
-      attempts,"maxAttempts","durationHistory","lastError" FROM "Pass" p WHERE p."runId"=${id} ORDER BY p.name,p.key`),
-    q.execute<{ waitingOn: RunWaitingOn | null; stallReason: string | null }>(
-      sql`SELECT (SELECT row_to_json(w) FROM (${runWaitSql(id)}) w) AS "waitingOn", ${runPassStalled(id, now).reason} AS "stallReason"`,
+  const [activeRun, facts, asks] = await Promise.all([
+    readActiveRunSummary(runId),
+    q.execute<{ waitingOn: RunWaitingOn | null }>(
+      sql`SELECT (SELECT row_to_json(w) FROM (${runWaitSql(id)}) w) AS "waitingOn"`,
     ),
     q.execute<{
       executor: string | null;
@@ -83,10 +182,11 @@ export async function readRunHealthRows(
       UNION ALL SELECT d."scopeKind",d."claimDeadline",coalesce(d."claimDeadline"<=now(),false),false,false FROM ${runScopes(id)} WHERE d."claimToken" IS NOT NULL) leases
       ORDER BY (deadline>now()) DESC NULLS LAST, "needsDecision" DESC, exhausted DESC, deadline DESC NULLS LAST LIMIT 1`),
   ]);
+  const actor = summarizeActorHealth(activeRun, now.getTime());
   return {
-    passes: passes.rows,
-    waitingOn: facts.rows[0]?.waitingOn ?? null,
-    stallReason: facts.rows[0]?.stallReason ?? null,
+    passes: actor.passes,
+    waitingOn: actor.waitingOn ?? facts.rows[0]?.waitingOn ?? null,
+    stallReason: actor.stallReason,
     ask: asks.rows[0],
   };
 }
@@ -143,7 +243,7 @@ export function buildRunHealth(
       ? null
       : (rows.stallReason ??
         (active.some((p) => p.stage === "stuck")
-          ? "Pass attempts exhausted"
+          ? "Run actor failed"
           : ask?.exhausted
             ? "Ask attempts exhausted"
             : null));

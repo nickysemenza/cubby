@@ -3,21 +3,16 @@ import {
   vendorAccountShortcode,
 } from "@cubby/schemas/identifiers";
 import { agentImportRunPurpose } from "@cubby/schemas/import-run-agent";
-import { kernelWaitCause } from "@cubby/schemas/kernel/machinery";
 import { purchaseAgentEvent } from "@cubby/schemas/purchase-import";
 import { fromPartial } from "@total-typescript/shoehorn";
 import { eq, sql } from "drizzle-orm";
 import { withTestDb } from "tooling/test-setup";
-import { describe, expect, it, vi } from "vitest";
-import { z } from "zod";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { setCfEnv } from "~/server/cf-env";
 import { account } from "~/server/db/auth.schema";
 import { getDb, withTransaction } from "~/server/db/helpers/core";
-import {
-  ask as askTable,
-  askScope,
-  kernelPass,
-} from "~/server/db/kernel-schema";
+import { ask as askTable, askScope } from "~/server/db/kernel-schema";
 import { run as runTable } from "~/server/db/schema";
 import { deliverPurchaseDispatch } from "~/server/domains/purchase-agent/service/dispatch";
 import type {
@@ -53,6 +48,7 @@ import { coordinatorRetired } from "./run-retirement";
 
 describe("purchase import run admission", () => {
   const ctx = withTestDb();
+  afterEach(() => setCfEnv(undefined));
 
   const createMember = async () => {
     const { insertWithShortcode } =
@@ -64,78 +60,32 @@ describe("purchase import run admission", () => {
     });
   };
 
-  it("nudges a stalled Run once across concurrent checks and keeps watchdog identity in its history", async () => {
+  it("re-admits only the Run's exhausted slice and wakes its Run actor", async () => {
+    const wake = vi.fn(async () => ({ status: "running" }));
+    const promote = vi.fn(async () => ({ status: "running" }));
+    const retrySlice = vi.fn(async () => ({ status: "running" }));
+    const start = vi.fn(async () => ({ status: "running" }));
+    const runStub = fromPartial({ start, wake, promote, retrySlice });
+    setCfEnv(
+      fromPartial<Env>({
+        RUN: {
+          idFromName: (name: string) =>
+            name as unknown as ReturnType<Env["RUN"]["idFromName"]>,
+          get: () => runStub,
+          getByName: () => runStub,
+        },
+      }),
+    );
     await createMember();
     const id = await ensureRun(ctx.db, ctx.actor, {
       purpose: "sweep",
       trigger: "manual",
       status: "running",
     });
-    const { seedPass } = await import("~/server/kernel/pass.fixtures");
-    await seedPass(ctx.db, {
-      name: "run.execute",
-      key: id,
-      runId: id,
-      availableAt: new Date(Date.now() - 3_600_000),
-    });
     const [owner] = await getDb(ctx.db)
       .select({ code: runTable.shortcode })
       .from(runTable)
       .where(eq(runTable.id, id));
-    const { loadRunDetail } =
-      await import("~/server/domains/run/repo/run-detail");
-    const { nudgeStalledRuns } =
-      await import("~/server/domains/run/repo/stall-watchdog");
-    const noon = new Date("2030-06-03T19:00:00Z");
-    expect(
-      await nudgeStalledRuns(ctx.db, new Date("2030-06-03T08:00:00Z")),
-    ).toBe(0);
-    const counts = await Promise.all([
-      nudgeStalledRuns(ctx.db, noon),
-      nudgeStalledRuns(ctx.db, noon),
-    ]);
-    expect(counts.sort()).toEqual([0, 1]);
-    expect(await nudgeStalledRuns(ctx.db, noon)).toBe(0);
-    const detail = await loadRunDetail(ctx.db, owner!.code);
-    expect(detail.health).toMatchObject({
-      verdict: "stalled",
-      lastWatchdogNudgeAt: expect.any(String),
-      debug: { passes: [expect.objectContaining({ key: id })] },
-    });
-    expect(detail.controlHistory).toMatchObject([
-      { action: "watchdog_nudge", name: "Cubby watchdog", ledgerParty: null },
-    ]);
-    expect(detail.controllingMembers).toEqual([]);
-  });
-
-  it("re-admits only the Run's exhausted slice and preserves a funding hold on wake", async () => {
-    await createMember();
-    const id = await ensureRun(ctx.db, ctx.actor, {
-      purpose: "sweep",
-      trigger: "manual",
-      status: "running",
-    });
-    const { seedPass, readPasses } =
-      await import("~/server/kernel/pass.fixtures");
-    const [owner] = await getDb(ctx.db)
-      .select({ code: runTable.shortcode })
-      .from(runTable)
-      .where(eq(runTable.id, id));
-    await seedPass(ctx.db, {
-      name: "run.execute",
-      key: id,
-      runId: id,
-      attempts: 3,
-      maxAttempts: 3,
-      cursor: { page: 4 },
-    });
-    await seedPass(ctx.db, {
-      name: "fixture.funding",
-      key: id,
-      runId: id,
-      waitCause: "funding",
-      availableAt: new Date(Date.now() + 3_600_000),
-    });
     const [owed] = await getDb(ctx.db)
       .insert(askTable)
       .values({
@@ -163,24 +113,14 @@ describe("purchase import run admission", () => {
       action: "wake_now",
     });
     expect(
-      await readPasses(ctx.db, { name: "run.execute", key: id }),
-    ).toMatchObject([
-      {
-        attempts: 0,
-        cursor: { page: 4 },
-        waitCause: null,
-        admittedAt: expect.any(Date),
-      },
-    ]);
-    expect(
       await getDb(ctx.db)
         .select({ attempts: askTable.attempts, lastError: askTable.lastError })
         .from(askTable)
         .where(eq(askTable.id, owed!.id)),
     ).toEqual([{ attempts: 0, lastError: null }]);
-    expect(
-      await readPasses(ctx.db, { name: "fixture.funding", key: id }),
-    ).toMatchObject([{ waitCause: "funding", admittedAt: null }]);
+    expect(wake.mock.calls.length + promote.mock.calls.length).toBeGreaterThan(
+      0,
+    );
   });
 
   const startAgentRun = async (
@@ -231,16 +171,14 @@ describe("purchase import run admission", () => {
 
   it("retries the same operation after a lost submission and never resubmits a started coordinator", async () => {
     const subject = await startAgentRun(await createMember());
-    const [intent] = await getDb(ctx.db)
-      .select()
-      .from(kernelPass)
-      .where(eq(kernelPass.key, subject.id));
-    if (!intent) throw new Error("Expected transactional dispatch intent");
-    const event = z
-      .object({
-        events: z.tuple([purchaseAgentEvent]).rest(purchaseAgentEvent),
-      })
-      .parse(intent.cursor).events[0];
+    const event = purchaseAgentEvent.parse({
+      version: 1,
+      runId: subject.id,
+      purpose: "mail_import",
+      eventId: subject.dispatchEventId,
+      generation: subject.dispatchEventId,
+      type: "start_or_resume",
+    });
     const dispatch = vi
       .fn<PurchaseImportRunAgentRpc["dispatch"]>()
       .mockRejectedValueOnce(new Error("Synthetic lost RPC reply"))
@@ -749,12 +687,6 @@ describe("purchase import run admission", () => {
         },
         fundingUnavailable,
       });
-    const resumes = () =>
-      getDb(ctx.db)
-        .select({ key: kernelPass.key })
-        .from(kernelPass)
-        .where(eq(kernelPass.waitCause, kernelWaitCause.enum.funding));
-
     // The pause names the gateway's own refusal.
     it("pauses when that submission's own turn found none", async () => {
       const run = await startAgentRun(await createMember());
@@ -764,13 +696,18 @@ describe("purchase import run admission", () => {
         failureCode: "execution_limit",
       });
       const [paused] = await getDb(ctx.db)
-        .select({ dispatchError: runTable.dispatchError })
+        .select({
+          dispatchError: runTable.dispatchError,
+          progress: runTable.progress,
+        })
         .from(runTable)
         .where(eq(runTable.id, runEntityId.parse(run.id)));
       expect(paused?.dispatchError).toMatch(
         /^Paid models unavailable: AI Gateway balance empty \(.*Insufficient balance; add money to your gateway.*\); retrying at /u,
       );
-      expect(await resumes()).toHaveLength(1);
+      expect(paused?.progress).toMatchObject({
+        fundingWaitUntil: expect.any(String),
+      });
     });
 
     it("cannot pause a newer generation from a stale report", async () => {
@@ -786,7 +723,13 @@ describe("purchase import run admission", () => {
         crypto.randomUUID(),
       );
       expect(await stored(run.id)).toMatchObject({ status: "running" });
-      expect(await resumes()).toEqual([]);
+      const [current] = await getDb(ctx.db)
+        .select({ progress: runTable.progress })
+        .from(runTable)
+        .where(eq(runTable.id, runEntityId.parse(run.id)));
+      expect(current?.progress).not.toMatchObject({
+        fundingWaitUntil: expect.any(String),
+      });
     });
   });
 

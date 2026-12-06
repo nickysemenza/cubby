@@ -125,7 +125,8 @@ function isStaleRoutinePermits(
         body.emptyTurns ||
         body.recovery ||
         body.recoveryBatch ||
-        body.wakePasses
+        body.dispatchPasses ||
+        body.drainScopes
       )
     );
   });

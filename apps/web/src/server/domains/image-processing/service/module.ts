@@ -12,6 +12,7 @@ import {
 import { defineModule, definePass } from "~/server/kernel/api";
 const metadataPass = definePass({
   continuation: true,
+  ephemeral: true,
   name: "image.metadata",
   async run(db, cursor, claim) {
     const { parseEntityId } = await import("@cubby/schemas/identifiers");

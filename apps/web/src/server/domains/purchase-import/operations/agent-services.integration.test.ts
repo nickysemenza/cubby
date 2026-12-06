@@ -1,7 +1,7 @@
 import { cubbyPiProviders, piTokenUsage } from "@cubby/shared/ai/pi-providers";
 import { createModels } from "@earendil-works/pi-ai";
 import { fromPartial } from "@total-typescript/shoehorn";
-import { eq, sql } from "drizzle-orm";
+import { eq } from "drizzle-orm";
 import { withTestDb } from "tooling/test-setup";
 import {
   afterAll,
@@ -17,7 +17,6 @@ import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/f
 import { setCfEnv } from "~/server/cf-env";
 import { withDatabaseOperationMetrics } from "~/server/db/db-observability";
 import { getDb } from "~/server/db/helpers/core";
-import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { run, aiUsage } from "~/server/db/schema";
 
 import { authorizePurchaseAgent } from "../repo/purchase-agent-workerd.fixtures";
@@ -222,15 +221,10 @@ describe("non-agent host service authority", () => {
       })
       .where(eq(run.id, owned.id));
     await authorizePurchaseAgent(ctx.db, ctx.actor.userId);
-    const passToken = crypto.randomUUID();
-    await repositoryQueries(ctx.db).execute(sql`
-      INSERT INTO "Pass" (name, key, cursor, "runId", "claimToken", "claimDeadline")
-      VALUES ('run.execute', ${owned.id}, '{}'::jsonb, ${owned.id}::uuid, ${passToken}::uuid, now() + interval '5 minutes')
-      ON CONFLICT (name, key) DO UPDATE
-        SET "claimToken" = excluded."claimToken",
-            "claimDeadline" = excluded."claimDeadline",
-            "doneAt" = NULL,
-            "cancelledAt" = NULL`);
+    await getDb(ctx.db)
+      .update(run)
+      .set({ commitSeq: 0 })
+      .where(eq(run.id, owned.id));
     // Route explicitly through HYPERDRIVE_BACKGROUND; HYPERDRIVE points nowhere.
     const telemetryEvents: unknown[] = [];
     const pendingBackground: Promise<unknown>[] = [];
@@ -247,7 +241,7 @@ describe("non-agent host service authority", () => {
         },
       }),
     });
-    let activeToken: string | undefined = passToken;
+    let activeGeneration: string | undefined = owned.dispatchEventId!;
     const host = runServicesFor(
       bgEnv,
       {
@@ -258,10 +252,16 @@ describe("non-agent host service authority", () => {
       owned.id,
       {
         fence: (db) => {
-          if (!activeToken) throw new Error("Coordinator has no Pass claim");
-          return fenceDispatchOnDb(db, owned.id, activeToken);
+          if (!activeGeneration)
+            throw new Error("Coordinator has no Run claim");
+          return fenceDispatchOnDb(
+            db,
+            owned.id,
+            activeGeneration,
+            activeGeneration,
+          );
         },
-        claimToken: () => activeToken,
+        claimToken: () => activeGeneration,
       },
     );
 
@@ -362,10 +362,10 @@ describe("non-agent host service authority", () => {
     // Single transaction (BEGIN, Run FOR NO KEY UPDATE, folded Pass fence, work progress, UPDATE, ChangeLog, COMMIT).
     expect(progressRes.queries).toBeLessThanOrEqual(10);
 
-    // 5. Lapsed Pass claim still blocks updateAgentProgress and mcpFetch, and missing claimToken blocks usage.
+    // 5. Lapsed Run generation still blocks updateAgentProgress and mcpFetch, and missing claimToken blocks usage.
     const { ClaimLapsedError } = await import("~/server/kernel/claim");
     const supersededToken = crypto.randomUUID();
-    activeToken = supersededToken;
+    activeGeneration = supersededToken;
     await expect(
       host.updateAgentProgress({
         eventId: crypto.randomUUID(),
@@ -388,9 +388,9 @@ describe("non-agent host service authority", () => {
         "synthetic-model",
       ),
     ).rejects.toThrow(ClaimLapsedError);
-    activeToken = undefined;
+    activeGeneration = undefined;
     await expect(
       host.recordAgentUsage(usageInput("synthetic-usage-3")),
-    ).rejects.toThrow(/no Pass claim/i);
+    ).rejects.toThrow(/no (?:active|Run) claim/i);
   }, 60_000);
 });

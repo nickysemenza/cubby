@@ -1,3 +1,4 @@
+import { mailboxDiscoveryProgress } from "@cubby/schemas/mailbox-research";
 import { generateShortcode } from "@cubby/shared";
 import { sql } from "drizzle-orm";
 import { withTestDb } from "tooling/test-setup";
@@ -22,6 +23,7 @@ import {
 import { insertEntityFixtures } from "~/server/testing/repo.fixtures";
 
 import {
+  compactFinishedMailDiscoveryProgress,
   pruneRetiredAndEphemeralAnswers,
   pruneRetiredAndSettledAsks,
   rollupOldAiUsage,
@@ -394,7 +396,7 @@ describe("machinery retention", () => {
     expect(options.model).toEqual(["gpt-synthetic", "gpt-synthetic-fresh"]);
   });
 
-  it("strips input from old mail_discovery and failed ai_refresh Runs while keeping mail_import", async () => {
+  it("strips input from completed mail_discovery and failed ai_refresh Runs while keeping failed mail_discovery, mail_import, and active successors", async () => {
     const db = getDb(ctx.db);
     const party = await makeParty();
     const syntheticChecksum = "a".repeat(64);
@@ -416,77 +418,143 @@ describe("machinery retention", () => {
         },
       ],
     };
-    const [oldDiscovery, freshDiscovery, oldFailedRefresh, oldImport] =
-      await insertEntityFixtures(ctx.db, run, "run", [
+    const failedDiscoveryInput = {
+      kind: "mail_research" as const,
+      sources: [
         {
-          shortcode: generateShortcode("run"),
-          ledgerPartyId: party.id,
-          actorLedgerPartyShortcode: party.shortcode,
-          actorName: "Synthetic",
-          actorUserId: ctx.actor.userId,
-          actorEmail: "synthetic@example.test",
-          purpose: "mail_discovery",
-          status: "completed",
-          trigger: "scheduled",
-          input: {
-            kind: "mail_research",
-            sources: [
-              {
-                orderMailId: "00000000-0000-4000-8000-000000000001",
-                checksum: syntheticChecksum,
-              },
-            ],
-          },
-          endedAt: daysAgo(20),
+          orderMailId: "00000000-0000-4000-8000-000000000005",
+          checksum: syntheticChecksum,
         },
+      ],
+    };
+    const completedWithSuccessorInput = {
+      kind: "mail_research" as const,
+      sources: [
         {
-          shortcode: generateShortcode("run"),
-          ledgerPartyId: party.id,
-          actorLedgerPartyShortcode: party.shortcode,
-          actorName: "Synthetic",
-          actorUserId: ctx.actor.userId,
-          actorEmail: "synthetic@example.test",
-          purpose: "mail_discovery",
-          status: "completed",
-          trigger: "scheduled",
-          input: freshDiscoveryInput,
-          endedAt: daysAgo(3),
+          orderMailId: "00000000-0000-4000-8000-000000000006",
+          checksum: syntheticChecksum,
         },
-        {
-          shortcode: generateShortcode("run"),
-          ledgerPartyId: party.id,
-          actorLedgerPartyShortcode: party.shortcode,
-          actorName: "Synthetic",
-          actorUserId: ctx.actor.userId,
-          actorEmail: "synthetic@example.test",
-          purpose: "ai_refresh",
-          status: "failed",
-          trigger: "manual",
-          input: {
-            kind: "mail_research",
-            sources: [
-              {
-                orderMailId: "00000000-0000-4000-8000-000000000003",
-                checksum: syntheticChecksum,
-              },
-            ],
-          },
-          endedAt: daysAgo(40),
+      ],
+    };
+    const [
+      oldDiscovery,
+      oldFailedDiscovery,
+      oldCompletedWithActiveSuccessor,
+      freshDiscovery,
+      oldFailedRefresh,
+      oldImport,
+    ] = await insertEntityFixtures(ctx.db, run, "run", [
+      {
+        shortcode: generateShortcode("run"),
+        ledgerPartyId: party.id,
+        actorLedgerPartyShortcode: party.shortcode,
+        actorName: "Synthetic",
+        actorUserId: ctx.actor.userId,
+        actorEmail: "synthetic@example.test",
+        purpose: "mail_discovery",
+        status: "completed",
+        trigger: "scheduled",
+        input: {
+          kind: "mail_research",
+          sources: [
+            {
+              orderMailId: "00000000-0000-4000-8000-000000000001",
+              checksum: syntheticChecksum,
+            },
+          ],
         },
-        {
-          shortcode: generateShortcode("run"),
-          ledgerPartyId: party.id,
-          actorLedgerPartyShortcode: party.shortcode,
-          actorName: "Synthetic",
-          actorUserId: ctx.actor.userId,
-          actorEmail: "synthetic@example.test",
-          purpose: "mail_import",
-          status: "completed",
-          trigger: "manual",
-          input: oldImportInput,
-          endedAt: daysAgo(60),
+        endedAt: daysAgo(20),
+      },
+      {
+        shortcode: generateShortcode("run"),
+        ledgerPartyId: party.id,
+        actorLedgerPartyShortcode: party.shortcode,
+        actorName: "Synthetic",
+        actorUserId: ctx.actor.userId,
+        actorEmail: "synthetic@example.test",
+        purpose: "mail_discovery",
+        status: "failed",
+        trigger: "scheduled",
+        input: failedDiscoveryInput,
+        endedAt: daysAgo(20),
+      },
+      {
+        shortcode: generateShortcode("run"),
+        ledgerPartyId: party.id,
+        actorLedgerPartyShortcode: party.shortcode,
+        actorName: "Synthetic",
+        actorUserId: ctx.actor.userId,
+        actorEmail: "synthetic@example.test",
+        purpose: "mail_discovery",
+        status: "completed",
+        trigger: "scheduled",
+        input: completedWithSuccessorInput,
+        endedAt: daysAgo(20),
+      },
+      {
+        shortcode: generateShortcode("run"),
+        ledgerPartyId: party.id,
+        actorLedgerPartyShortcode: party.shortcode,
+        actorName: "Synthetic",
+        actorUserId: ctx.actor.userId,
+        actorEmail: "synthetic@example.test",
+        purpose: "mail_discovery",
+        status: "completed",
+        trigger: "scheduled",
+        input: freshDiscoveryInput,
+        endedAt: daysAgo(3),
+      },
+      {
+        shortcode: generateShortcode("run"),
+        ledgerPartyId: party.id,
+        actorLedgerPartyShortcode: party.shortcode,
+        actorName: "Synthetic",
+        actorUserId: ctx.actor.userId,
+        actorEmail: "synthetic@example.test",
+        purpose: "ai_refresh",
+        status: "failed",
+        trigger: "manual",
+        input: {
+          kind: "mail_research",
+          sources: [
+            {
+              orderMailId: "00000000-0000-4000-8000-000000000003",
+              checksum: syntheticChecksum,
+            },
+          ],
         },
-      ]);
+        endedAt: daysAgo(40),
+      },
+      {
+        shortcode: generateShortcode("run"),
+        ledgerPartyId: party.id,
+        actorLedgerPartyShortcode: party.shortcode,
+        actorName: "Synthetic",
+        actorUserId: ctx.actor.userId,
+        actorEmail: "synthetic@example.test",
+        purpose: "mail_import",
+        status: "completed",
+        trigger: "manual",
+        input: oldImportInput,
+        endedAt: daysAgo(60),
+      },
+    ]);
+
+    await insertEntityFixtures(ctx.db, run, "run", [
+      {
+        shortcode: generateShortcode("run"),
+        ledgerPartyId: party.id,
+        actorLedgerPartyShortcode: party.shortcode,
+        actorName: "Synthetic",
+        actorUserId: ctx.actor.userId,
+        actorEmail: "synthetic@example.test",
+        purpose: "mail_discovery",
+        status: "running",
+        trigger: "manual",
+        predecessorRunId: oldCompletedWithActiveSuccessor!.id,
+        input: null,
+      },
+    ]);
 
     const outcome = await stripOldRunInputs(ctx.db, { now });
     expect(outcome).toEqual({ affected: 2, more: false });
@@ -499,11 +567,179 @@ describe("machinery retention", () => {
       ).rows.map((r) => [r.id, r.input]),
     );
     expect(inputs.get(oldDiscovery!.id)).toBeNull();
+    expect(inputs.get(oldFailedDiscovery!.id)).toEqual(failedDiscoveryInput);
+    expect(inputs.get(oldCompletedWithActiveSuccessor!.id)).toEqual(
+      completedWithSuccessorInput,
+    );
     expect(inputs.get(oldFailedRefresh!.id)).toBeNull();
     expect(inputs.get(freshDiscovery!.id)).toEqual(freshDiscoveryInput);
     expect(inputs.get(oldImport!.id)).toEqual(oldImportInput);
 
     const page = await runMachineryRetentionPage(ctx.db, { now });
     expect(page.more).toBe(false);
+    expect(page.runProgressCompacted).toBe(0);
+  });
+
+  it("compacts bulky page and transient keys from ended mail_discovery progress idempotently while keeping failed Run input for in-place retry", async () => {
+    const db = getDb(ctx.db);
+    const party = await makeParty();
+    const syntheticChecksum = "b".repeat(64);
+    const retryableFailedInput = {
+      kind: "mail_research" as const,
+      sources: [
+        {
+          orderMailId: "00000000-0000-4000-8000-000000000007",
+          checksum: syntheticChecksum,
+        },
+      ],
+    };
+    const syntheticCoverage = {
+      version: 1 as const,
+      baselineHistoryId: "100",
+      broad: { pageToken: null, completed: false },
+      scoped: [],
+      history: {
+        historyId: "100",
+        pageToken: null,
+        targetHistoryId: null,
+      },
+    };
+    const bulkyProgress = {
+      attempt: 2,
+      phase: "failed" as const,
+      discoveryScope: { kind: "mailbox" as const, mode: "broad" as const },
+      admissionClass: "automatic" as const,
+      pagesDone: 7,
+      saved: 12,
+      deleted: 1,
+      excluded: 3,
+      unrelated: 18,
+      events: 9,
+      droppedEvents: 2,
+      page: {
+        messageIds: ["msg-1", "msg-2"],
+        events: [],
+        startCoverage: syntheticCoverage,
+        nextCoverage: syntheticCoverage,
+        retainedOrderMailIds: [],
+      },
+      admissionRecovery: { reason: "capacity" as const, checks: 2 },
+      databaseRetry: { failures: 1, until: "2026-11-10T00:00:00.000Z" },
+      slotYield: "quiet_hours" as const,
+      historyPause: { kind: "funding" as const, dispatchError: "paused" },
+      admissionRequestedAt: "2026-11-10T00:00:00.000Z",
+      fundingWaitUntil: "2026-11-11T00:00:00.000Z",
+      fundingReleasedAt: "2026-11-12T00:00:00.000Z",
+      memberRequestedAt: "2026-11-10T01:00:00.000Z",
+    };
+
+    const [oldFailed, oldCompleted, freshCompleted, runningOld] =
+      await insertEntityFixtures(ctx.db, run, "run", [
+        {
+          shortcode: generateShortcode("run"),
+          ledgerPartyId: party.id,
+          actorLedgerPartyShortcode: party.shortcode,
+          actorName: "Synthetic",
+          actorUserId: ctx.actor.userId,
+          actorEmail: "synthetic@example.test",
+          purpose: "mail_discovery",
+          status: "failed",
+          trigger: "scheduled",
+          input: retryableFailedInput,
+          progress: bulkyProgress,
+          endedAt: daysAgo(20),
+        },
+        {
+          shortcode: generateShortcode("run"),
+          ledgerPartyId: party.id,
+          actorLedgerPartyShortcode: party.shortcode,
+          actorName: "Synthetic",
+          actorUserId: ctx.actor.userId,
+          actorEmail: "synthetic@example.test",
+          purpose: "mail_discovery",
+          status: "completed",
+          trigger: "scheduled",
+          input: null,
+          progress: { ...bulkyProgress, phase: "completed" as const },
+          endedAt: daysAgo(25),
+        },
+        {
+          shortcode: generateShortcode("run"),
+          ledgerPartyId: party.id,
+          actorLedgerPartyShortcode: party.shortcode,
+          actorName: "Synthetic",
+          actorUserId: ctx.actor.userId,
+          actorEmail: "synthetic@example.test",
+          purpose: "mail_discovery",
+          status: "completed",
+          trigger: "scheduled",
+          input: null,
+          progress: { ...bulkyProgress, phase: "completed" as const },
+          endedAt: daysAgo(5),
+        },
+        {
+          shortcode: generateShortcode("run"),
+          ledgerPartyId: party.id,
+          actorLedgerPartyShortcode: party.shortcode,
+          actorName: "Synthetic",
+          actorUserId: ctx.actor.userId,
+          actorEmail: "synthetic@example.test",
+          purpose: "mail_discovery",
+          status: "running",
+          trigger: "scheduled",
+          input: null,
+          progress: { ...bulkyProgress, phase: "fetching" as const },
+          createdAt: daysAgo(30),
+        },
+      ]);
+
+    const page = await runMachineryRetentionPage(ctx.db, { now });
+    expect(page.runInputsStripped).toBe(0);
+    expect(page.runProgressCompacted).toBe(2);
+    expect(page.more).toBe(false);
+
+    const rowsById = new Map(
+      (
+        await db.execute<{
+          id: string;
+          input: unknown;
+          progress: Record<string, unknown>;
+        }>(sql`SELECT id, input, progress FROM "Run"`)
+      ).rows.map((r) => [r.id, r]),
+    );
+
+    const compactedFailed = rowsById.get(oldFailed!.id);
+    expect(compactedFailed?.input).toEqual(retryableFailedInput);
+    expect(compactedFailed?.progress).toEqual({
+      attempt: 2,
+      phase: "failed",
+      discoveryScope: { kind: "mailbox", mode: "broad" },
+      admissionClass: "automatic",
+      pagesDone: 7,
+      saved: 12,
+      deleted: 1,
+      excluded: 3,
+      unrelated: 18,
+      events: 9,
+      droppedEvents: 2,
+    });
+    expect(
+      mailboxDiscoveryProgress.safeParse(compactedFailed?.progress).success,
+    ).toBe(true);
+
+    const compactedCompleted = rowsById.get(oldCompleted!.id)?.progress;
+    expect(compactedCompleted).not.toHaveProperty("page");
+    expect(compactedCompleted).not.toHaveProperty("fundingWaitUntil");
+    expect(mailboxDiscoveryProgress.safeParse(compactedCompleted).success).toBe(
+      true,
+    );
+
+    // Recent ended run and active running run retain their page blob.
+    expect(rowsById.get(freshCompleted!.id)?.progress).toHaveProperty("page");
+    expect(rowsById.get(runningOld!.id)?.progress).toHaveProperty("page");
+
+    // Strictly idempotent on second call.
+    const second = await compactFinishedMailDiscoveryProgress(ctx.db, { now });
+    expect(second).toEqual({ affected: 0, more: false });
   });
 });

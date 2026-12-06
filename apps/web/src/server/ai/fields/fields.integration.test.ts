@@ -56,11 +56,9 @@ import {
   emitWrites,
   loadMachineryRows,
   reconcileNow,
-  startPass,
   withAsk,
 } from "~/server/kernel/api";
 import { computeBatch } from "~/server/kernel/compute";
-import { readPasses } from "~/server/kernel/pass.fixtures";
 import type { Reads, ScopeReads } from "~/server/kernel/reads";
 import { gatewayEgressEnv } from "~/server/testing/ai-gateway-egress";
 import {
@@ -68,7 +66,6 @@ import {
   createProductIdentityFixture,
   makeProductInput,
 } from "~/server/testing/repo.fixtures";
-import { fieldsReconcilePass } from "~/server/workflows/fields-reconcile-pass";
 
 import { fieldAsk, fieldAskInput, type FieldAskInput } from "./ask";
 import { insertFieldsFixture } from "./fields.fixtures";
@@ -149,7 +146,6 @@ describe("fields scope", () => {
       defineModule({
         name: "fields",
         asks: [ask],
-        passes: [fieldsReconcilePass],
         reconcilers: [fieldsReconciler(ask)],
         machinery: fieldsCapabilities(),
       }),
@@ -622,14 +618,10 @@ describe("fields scope", () => {
         outcome: "pick",
       },
     });
-    await startPass(ctx.db, fieldsReconcilePass, {
-      key: "synthetic.field-request",
-      cursor: { key: `project:${id}`, runId: null },
-    });
+    await kernel.reconcileNow(ctx.db, [
+      { kind: FIELDS_SCOPE, key: `project:${id}` },
+    ]);
     await kernel.run(ctx.db, RUN);
-    expect(
-      (await readPasses(ctx.db, { name: "fields.reconcile" }))[0],
-    ).toMatchObject({ doneAt: expect.any(Date), lastError: null });
     // The creator set the kind: a person holds it, so Cubby's confident
     // answer never replaces it.
     expect(await stored(id)).toEqual({ kind: "household", emoji: "🛠️" });

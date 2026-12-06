@@ -134,7 +134,7 @@ const enrollBeforeCommit = (
 };
 
 /** Metadata follows all business writes, including successfully released savepoints. */
-export const runBeforeCommit = async (
+const runBeforeCommit = async (
   db: Database | RepositoryQueryTransaction,
   effect: BeforeCommitEffect,
   options: {

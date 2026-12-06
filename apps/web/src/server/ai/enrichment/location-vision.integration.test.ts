@@ -12,7 +12,7 @@ import {
 import { deleteImages } from "~/server/domains/image/repo/image";
 import { ensureRun } from "~/server/domains/run/repo/ensure-run";
 import { buildEntityReport } from "~/server/generic/entity-report/repo";
-import { seedPass, claimPassFixture } from "~/server/kernel/pass.fixtures";
+import { withTestRunExecution } from "~/server/testing/background-queue";
 import {
   createImageFixture,
   createLocationFixture,
@@ -21,6 +21,7 @@ import {
   createProductIdentityFixture,
   makeProductInput,
 } from "~/server/testing/repo.fixtures";
+import { assertWorkflowEffect } from "~/server/workflows/runs/execution";
 
 import {
   approveDetectedInventoryItem,
@@ -66,17 +67,16 @@ describe("describeLocation previous description", () => {
         purpose: "background",
         trigger: "manual",
       });
-      const saved = await seedPass(ctx.db, {
-        key: `synthetic-location:${location.entityId}`,
-        name: "location-ai.description.refresh",
-        cursor: {},
-      });
-      const claim = await claimPassFixture(ctx.db, saved);
-      if (!claim) throw new Error("Expected location Job");
+      let cancelled = false;
+      const fenced = <T>(work: (tx: typeof ctx.db) => Promise<T>) =>
+        withTransactionDatabase(ctx.db, async (tx) => {
+          await assertWorkflowEffect(tx);
+          return work(tx);
+        });
       const ai: LocationVisionAiPort = {
         ...portSaying("Synthetic stale answer"),
         describeLocation: async () => {
-          if (change === "cancelled") await claim.cancel();
+          if (change === "cancelled") cancelled = true;
           else
             await getDb(ctx.db)
               .update(locationTable)
@@ -86,19 +86,17 @@ describe("describeLocation previous description", () => {
         },
       };
       await expect(
-        claim.owned(() =>
-          describeLocation(
-            ctx.db,
-            location.entityId,
-            { runId },
-            ai,
-            claim.fenced,
-          ),
+        withTestRunExecution(
+          ctx.db,
+          runId,
+          () =>
+            describeLocation(ctx.db, location.entityId, { runId }, ai, fenced),
+          { isCancelled: () => cancelled },
         ),
       ).rejects.toThrow(
         change === "cancelled"
-          ? "Work claim is obsolete"
-          : "Location inputs changed",
+          ? /Workflow execution interrupted: cancelled/
+          : /Location inputs changed/,
       );
       expect(
         await getDb(ctx.db)
@@ -130,13 +128,11 @@ describe("describeLocation previous description", () => {
       purpose: "background",
       trigger: "manual",
     });
-    const saved = await seedPass(ctx.db, {
-      key: `synthetic-location-overlap:${location.entityId}`,
-      name: "location-ai.description.refresh",
-      cursor: {},
-    });
-    const claim = await claimPassFixture(ctx.db, saved);
-    if (!claim) throw new Error("Expected location Job");
+    const fenced = <T>(work: (tx: typeof ctx.db) => Promise<T>) =>
+      withTransactionDatabase(ctx.db, async (tx) => {
+        await assertWorkflowEffect(tx);
+        return work(tx);
+      });
     const deleted = Promise.withResolvers<void>();
     const allowCommit = Promise.withResolvers<void>();
     const deletion = withTransactionDatabase(ctx.db, async (tx) => {
@@ -146,26 +142,24 @@ describe("describeLocation previous description", () => {
     });
     await deleted.promise;
     let settled = false;
-    const analysis = claim
-      .owned(() =>
-        describeLocation(
-          ctx.db,
-          location.entityId,
-          { runId },
-          portSaying("Synthetic removed-photo answer"),
-          claim.fenced,
-        ),
-      )
-      .then(
-        () => {
-          settled = true;
-          return null;
-        },
-        (error: unknown) => {
-          settled = true;
-          return error;
-        },
-      );
+    const analysis = withTestRunExecution(ctx.db, runId, () =>
+      describeLocation(
+        ctx.db,
+        location.entityId,
+        { runId },
+        portSaying("Synthetic removed-photo answer"),
+        fenced,
+      ),
+    ).then(
+      () => {
+        settled = true;
+        return null;
+      },
+      (error: unknown) => {
+        settled = true;
+        return error;
+      },
+    );
     try {
       await expect
         .poll(async () => {

@@ -1,18 +1,12 @@
 import type { DurableObjectState } from "@cloudflare/workers-types";
 import type { ProviderGateState } from "@cubby/schemas/provider-gate";
-import {
-  BACKGROUND_TASK_MESSAGE_VERSION,
-  type BackgroundTaskMessageInput,
-} from "@cubby/schemas/queue-messages";
 import { createLogger } from "@cubby/worker-tracing";
 
 import { admissionClockOffset, quietHoursEnd } from "~/lib/household-date";
-import { RUN_EXECUTE_PASS } from "~/server/domains/run/repo/run-execution";
 import { SqlDurableObject } from "~/server/durable-sql-object";
 
 import type {
   ShopOrderSearch,
-  ShopPendingFetchHost,
   ShopPendingFetchInput,
   ShopRead,
 } from "../policy/read";
@@ -246,7 +240,7 @@ export class ShopAccountDurableObject
         ...(due.host ? { host: due.host } : {}),
       };
       await this.store.savePrefetched(cached);
-      const woke = await this.enqueueRunWake(due.runId, due.host);
+      const woke = await this.enqueueRunWake(due.runId);
       if (!woke)
         await this.store.updatePrefetched({ ...cached, lastWakeAt: 0 });
     } catch (error) {
@@ -255,7 +249,7 @@ export class ShopAccountDurableObject
         error: error instanceof Error ? error.message : String(error),
       });
       await this.store.deletePendingFetch(due.runId);
-      await this.enqueueRunWake(due.runId, due.host);
+      await this.enqueueRunWake(due.runId);
     }
     await this.rearmAlarm();
   }
@@ -279,49 +273,23 @@ export class ShopAccountDurableObject
         continue;
       }
       if (now - entry.lastWakeAt >= PREFETCH_WAKE_RETRY_MS) {
-        const woke = await this.enqueueRunWake(entry.runId, entry.host);
+        const woke = await this.enqueueRunWake(entry.runId);
         if (woke)
           await this.store.updatePrefetched({ ...entry, lastWakeAt: now });
       }
     }
   }
-  private async enqueueRunWake(
-    runId: string,
-    host?: ShopPendingFetchHost,
-  ): Promise<boolean> {
-    if (host === "run") {
-      const runNamespace = this.env.RUN;
-      if (!runNamespace) return false;
-      try {
-        const stub = runNamespace.get(runNamespace.idFromName(runId), {
-          locationHint: "wnam",
-        });
-        await stub.wake("shop_prefetch");
-        return true;
-      } catch (error) {
-        log.error("shop_run_wake_failed", {
-          runId,
-          error: error instanceof Error ? error.message : String(error),
-        });
-        return false;
-      }
-    }
-    const queue = this.env.BACKGROUND_QUEUE;
-    if (!queue) return false;
+  private async enqueueRunWake(runId: string): Promise<boolean> {
+    const runNamespace = this.env.RUN;
+    if (!runNamespace) return false;
     try {
-      await queue.sendBatch([
-        {
-          body: {
-            version: BACKGROUND_TASK_MESSAGE_VERSION,
-            queueType: "background",
-            admitted: true,
-            wakePasses: [{ name: RUN_EXECUTE_PASS, key: runId }],
-          } satisfies BackgroundTaskMessageInput,
-        },
-      ]);
+      const stub = runNamespace.get(runNamespace.idFromName(runId), {
+        locationHint: "wnam",
+      });
+      await stub.wake("shop_prefetch");
       return true;
     } catch (error) {
-      log.error("shop_wake_enqueue_failed", {
+      log.error("shop_run_wake_failed", {
         runId,
         error: error instanceof Error ? error.message : String(error),
       });

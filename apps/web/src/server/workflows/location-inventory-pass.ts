@@ -9,6 +9,7 @@ const input = z.object({ locationId, runId: runEntityId.optional() });
 /** The model turn is an Ask; this Pass owns its requested inventory-evidence publication. */
 export const locationInventoryPass = definePass({
   name: "location.inventory",
+  ephemeral: true,
   async run(db, cursor, claim) {
     const task = input.parse(cursor);
     const vision = await import("~/server/ai/enrichment/location-vision");

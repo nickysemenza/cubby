@@ -15,10 +15,11 @@ import {
   retainedMailClassificationWait,
 } from "@cubby/schemas/mailbox-research";
 import { mailResearchRunInput } from "@cubby/schemas/run-fields";
-import { eq, sql } from "drizzle-orm";
+import { fromPartial } from "@total-typescript/shoehorn";
+import { and, eq, isNotNull, sql } from "drizzle-orm";
 import { buildKernelContext } from "tooling/scenarios/context";
 import { withTestDb } from "tooling/test-setup";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
@@ -31,9 +32,10 @@ import {
   MAILBOX_RELEVANCE_FEATURE,
   MAILBOX_TRIAGE_FEATURE,
 } from "~/server/ai/policy/features";
+import { setCfEnv } from "~/server/cf-env";
 import { account } from "~/server/db/auth.schema";
 import { getDb, withTransactionDatabase } from "~/server/db/helpers/core";
-import { ask as askTable, kernelPass } from "~/server/db/kernel-schema";
+import { ask as askTable } from "~/server/db/kernel-schema";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import {
   mailboxCursor,
@@ -50,15 +52,17 @@ import {
   setMailImport,
 } from "~/server/domains/purchase-import/repo/mail-import-settings";
 import { ensureRun } from "~/server/domains/run/repo/ensure-run";
-import { readRunPass } from "~/server/domains/run/repo/run-execution";
 import { machineryHandlers } from "~/server/domains/work/operations/machinery.server";
 import { readBackgroundWork } from "~/server/domains/work/repo/background-work-read";
 import { systemPrincipal } from "~/server/http/authenticate";
 import { createKernel, defineModule, readAskAnswer } from "~/server/kernel/api";
 import { queueAsk, runQueuedAsks } from "~/server/kernel/ask";
-import { claimPass, releaseClaim } from "~/server/kernel/claim";
 import { withExplicitDrain } from "~/server/kernel/context";
 import { PASS_MEMBER_KEY } from "~/server/kernel/pass-timing";
+import type { RunActorHost } from "~/server/machinery/run/host";
+import { executeMailDiscoveryTurn } from "~/server/machinery/run/mail-discovery-runner";
+import { withTestRunExecution } from "~/server/testing/background-queue";
+import { HouseholdMachineryFake } from "~/server/testing/household-machinery";
 import {
   controlWorkflowRun,
   promoteMailDiscovery,
@@ -67,16 +71,6 @@ import {
   launchWorkflowRun,
   MailDiscoveryBackpressureError,
 } from "~/server/workflows/runs/lifecycle";
-import {
-  advanceRunPass,
-  runPassFixture,
-  withRunPassFixture,
-} from "~/server/workflows/runs/pass.fixtures";
-import {
-  cancelRunPass,
-  runExecutePass,
-  startRunPass,
-} from "~/server/workflows/runs/run-pass";
 
 import { GmailAuthorizationError } from "../../repo/gmail/tokens";
 import type { GmailProvider } from "../../repo/gmail/types";
@@ -117,48 +111,192 @@ const gmail = (overrides: Partial<GmailProvider> = {}): GmailProvider => ({
 const listMailDiscovery = (
   ...args: Parameters<typeof listMailDiscoveryImplementation>
 ) =>
-  withRunPassFixture(args[0], args[1].runId, () =>
-    listMailDiscoveryImplementation(...args),
+  withTestRunExecution(
+    args[0],
+    args[1].runId,
+    () => listMailDiscoveryImplementation(...args),
+    { generation: args[1].attempt },
   );
 const saveMailDiscoveryBatch = (
   ...args: Parameters<typeof saveMailDiscoveryBatchImplementation>
 ) =>
-  withRunPassFixture(args[0], args[1].runId, () =>
-    saveMailDiscoveryBatchImplementation(...args),
+  withTestRunExecution(
+    args[0],
+    args[1].runId,
+    () => saveMailDiscoveryBatchImplementation(...args),
+    { generation: args[1].attempt },
   );
 const finishMailDiscovery = (
   ...args: Parameters<typeof finishMailDiscoveryImplementation>
 ) =>
-  withRunPassFixture(args[0], args[1].runId, () =>
-    finishMailDiscoveryImplementation(...args),
+  withTestRunExecution(
+    args[0],
+    args[1].runId,
+    () => finishMailDiscoveryImplementation(...args),
+    { generation: args[1].attempt },
   );
 const continueMailDiscovery = (
   ...args: Parameters<typeof continueMailDiscoveryImplementation>
 ) =>
-  withRunPassFixture(args[0], args[1].runId, () =>
-    continueMailDiscoveryImplementation(...args),
+  withTestRunExecution(
+    args[0],
+    args[1].runId,
+    () => continueMailDiscoveryImplementation(...args),
+    { generation: args[1].attempt },
   );
 describe("scheduled Gmail discovery", () => {
   const ctx = withTestDb();
-  const created = async () => {
-    const discovery = new Set(
-      (
-        await getDb(ctx.db)
-          .select({ id: run.id })
-          .from(run)
-          .where(eq(run.purpose, "mail_discovery"))
-      ).map((row) => row.id),
+  let machinery: HouseholdMachineryFake;
+  let runActions: Array<{ runId: string; action: string; reason?: string }>;
+  let runCursors: Map<string, Map<string, unknown>>;
+  let runGenerations: Map<string, number>;
+
+  beforeEach(() => {
+    machinery = new HouseholdMachineryFake();
+    runActions = [];
+    runCursors = new Map();
+    runGenerations = new Map();
+    setCfEnv(
+      fromPartial<Env>({
+        HOUSEHOLD_MACHINERY: machinery.namespace,
+        RUN: {
+          idFromName: (name: string) =>
+            name as unknown as ReturnType<Env["RUN"]["idFromName"]>,
+          get: (id: ReturnType<Env["RUN"]["idFromName"]>) => {
+            const targetId = String(id);
+            const stateSnapshot = {
+              runId: targetId,
+              purpose: "mail_discovery" as const,
+              status: "running" as const,
+              generation: 1,
+              attempts: 0,
+              commitSeq: 0,
+              waitingCause: null,
+              retryAt: null,
+              gateKey: null,
+              detail: null,
+              lastError: null,
+              memberRequested: false,
+              yieldedToDaylight: false,
+              startedAt: new Date().toISOString(),
+              updatedAt: new Date().toISOString(),
+              finishedAt: null,
+            };
+            return {
+              start: async () => {
+                runActions.push({ runId: targetId, action: "start" });
+                return stateSnapshot;
+              },
+              resume: async () => {
+                runActions.push({ runId: targetId, action: "resume" });
+                return stateSnapshot;
+              },
+              wake: async (reason?: string) => {
+                runActions.push({ runId: targetId, action: "wake", reason });
+                return stateSnapshot;
+              },
+              promote: async () => {
+                runActions.push({ runId: targetId, action: "promote" });
+                return stateSnapshot;
+              },
+              pause: async (reason?: string) => {
+                runActions.push({ runId: targetId, action: "pause", reason });
+                return stateSnapshot;
+              },
+              cancel: async (reason?: string) => {
+                runActions.push({ runId: targetId, action: "cancel", reason });
+                return stateSnapshot;
+              },
+              state: async () => stateSnapshot,
+            };
+          },
+        },
+      }),
     );
+  });
+  afterEach(() => setCfEnv(undefined));
+
+  const runDiscoveryTurn = async (
+    id: string,
+    options: { memberRequested?: boolean } = {},
+  ) => {
+    const parsedId = runEntityId.parse(id);
+    const owner = await readRun(parsedId);
+    const parsedProgress = mailboxDiscoveryProgress.safeParse(
+      owner.progress,
+    ).data;
+    const existingGen = runGenerations.get(parsedId);
+    const generation = existingGen ?? parsedProgress?.attempt ?? 1;
+    const cursors =
+      runCursors.get(parsedId) ??
+      (() => {
+        const map = new Map<string, unknown>();
+        runCursors.set(parsedId, map);
+        return map;
+      })();
+    const memberRequested =
+      options.memberRequested ??
+      (owner.trigger === "manual" ||
+        owner.trigger === "foreground" ||
+        owner.cause === "member_request" ||
+        (owner.progress !== null &&
+          typeof owner.progress === "object" &&
+          PASS_MEMBER_KEY in owner.progress));
+    const nowMs = Date.now();
+    const host: RunActorHost = fromPartial<RunActorHost>({
+      meta: {
+        runId: parsedId,
+        purpose: "mail_discovery",
+        generation,
+        trigger: owner.trigger,
+        memberRequested,
+        status: "running",
+        waitCause: null,
+        gateKey: null,
+        retryAtMs: null,
+        attempts: 0,
+        lastError: null,
+        commitSeqLanded: owner.commitSeq ?? 0,
+        commitSeqNext: (owner.commitSeq ?? 0) + 1,
+        cancelRequestedAtMs: null,
+        confirmDeadlineMs: null,
+        input: {
+          actorUserId: owner.actorUserId,
+          ledgerPartyId: owner.ledgerPartyId ?? undefined,
+          channel: owner.channel,
+        },
+        createdAtMs: nowMs,
+        updatedAtMs: nowMs,
+      },
+      env: fromPartial<Env>({
+        HOUSEHOLD_MACHINERY: machinery.namespace,
+      }),
+      readCursor: <T = unknown>(key: string): T | null =>
+        (cursors.get(key) as T | undefined) ?? null,
+      writeCursor: (key: string, value: unknown) => {
+        cursors.set(key, value);
+      },
+      isCancelled: () => false,
+      adoptGeneration: (nextGeneration: number) => {
+        runGenerations.set(parsedId, nextGeneration);
+      },
+      withDatabase: async <T>(fn: (db: typeof ctx.db) => Promise<T>) =>
+        fn(ctx.db),
+    });
+    return executeMailDiscoveryTurn(host);
+  };
+
+  const created = async () => {
     return (
       await repositoryQueries(ctx.db).execute<{
         runId: string;
         attempt: number;
       }>(sql`
-      SELECT p.key AS "runId", (p.cursor->>'generation')::int AS attempt FROM "Pass" p
-      WHERE p.name = 'run.execute' ORDER BY p."createdAt", p.key`)
-    ).rows
-      .filter((row) => discovery.has(runEntityId.parse(row.runId)))
-      .map((row) => ({ ...row, runId: runEntityId.parse(row.runId) }));
+      SELECT id AS "runId", coalesce((progress->>'attempt')::int, 1) AS attempt
+      FROM "Run"
+      WHERE purpose = 'mail_discovery'
+      ORDER BY "createdAt", id`)
+    ).rows.map((row) => ({ ...row, runId: runEntityId.parse(row.runId) }));
   };
   const seed = async ({ targeted = true } = {}) => {
     const party = await insertWithShortcode(ctx.db, "ledgerParty", {
@@ -304,8 +442,11 @@ describe("scheduled Gmail discovery", () => {
         throw new Error("Synthetic mailbox coverage missing");
       // A retry can arrive after completion committed and before its successor was launched.
       await expect(
-        withRunPassFixture(ctx.db, state.params.runId, () =>
-          advanceMailDiscoveryPage(ctx.db, state.params, null, seam),
+        withTestRunExecution(
+          ctx.db,
+          state.params.runId,
+          () => advanceMailDiscoveryPage(ctx.db, state.params, null, seam),
+          { generation: state.params.attempt },
         ),
       ).resolves.toMatchObject({ done: true });
       const successor = (await created())[1];
@@ -320,9 +461,9 @@ describe("scheduled Gmail discovery", () => {
       const frozen = mailboxDiscoveryProgress.parse(frozenRun.progress).page;
       if (!frozen?.scopedKey)
         throw new Error("Synthetic targeted page missing");
-      const finishedExecution = await readRunPass(ctx.db, successor.runId);
-      if (!finishedExecution)
-        throw new Error("Synthetic retained execution missing");
+      const previousAttempt = mailboxDiscoveryProgress.parse(
+        frozenRun.progress,
+      ).attempt;
       await getDb(ctx.db)
         .update(run)
         .set({
@@ -331,30 +472,27 @@ describe("scheduled Gmail discovery", () => {
           endedAt: new Date(),
         })
         .where(eq(run.id, runEntityId.parse(successor.runId)));
-      // A terminal transport receipt does not settle the Run's frozen page.
-      await repositoryQueries(ctx.db).execute(
-        sql`UPDATE "Pass" SET "doneAt" = now(), "claimToken" = NULL, "claimDeadline" = NULL WHERE name = 'run.execute' AND key = ${successor.runId}`,
-      );
+      runActions.length = 0;
       await controlWorkflowRun(
         ctx.db,
         ctx.actor,
         { runPublicId: frozenRun.shortcode, action: "retry" },
         "mail_discovery",
       );
-      const retriedExecution = await readRunPass(ctx.db, successor.runId);
-      expect(retriedExecution).toMatchObject({
-        runId: successor.runId,
-        state: "due",
-        generation: (finishedExecution.generation ?? 0) + 1,
-      });
-      if (!retriedExecution)
-        throw new Error("Synthetic retried execution missing");
+      const nextAttempt = previousAttempt + 1;
       expect(await readRun(successor.runId)).toMatchObject({
         status: "running",
         input: frozenRun.input,
-        progress: { page: frozen, attempt: retriedExecution.generation ?? 1 },
+        progress: { page: frozen, attempt: nextAttempt },
       });
-      const retry = { ...successor, attempt: retriedExecution.generation ?? 1 };
+      expect(
+        runActions.some(
+          (entry) =>
+            entry.runId === successor.runId &&
+            (entry.action === "resume" || entry.action === "start"),
+        ),
+      ).toBe(true);
+      const retry = { ...successor, attempt: nextAttempt };
       const [cursor] = await getDb(ctx.db)
         .select()
         .from(mailboxCursor)
@@ -393,9 +531,6 @@ describe("scheduled Gmail discovery", () => {
         status: "completed",
         progress: { pagesDone: 1 },
       });
-      expect(await readRunPass(ctx.db, successor.runId)).toMatchObject({
-        targetedSearchesCompleted: 1,
-      });
       expect(completed.input).toEqual(frozenRun.input);
       expect(completed.progressHistory).toEqual(
         expect.arrayContaining([
@@ -418,10 +553,8 @@ describe("scheduled Gmail discovery", () => {
       });
     },
   );
-  it("retains a provider page and its funding deadline as a Pass wait", async () => {
+  it("retains a provider page and its funding deadline as a Run wait", async () => {
     const state = await seed();
-    const { advanceRunPass } =
-      await import("~/server/workflows/runs/pass.fixtures");
     const { AiBudgetExhaustedError } = await import("~/server/ai/budget");
     const { pauseForFunding, releaseFundingPausedDiscovery } =
       await import("~/server/domains/run/repo/execution-context");
@@ -460,43 +593,42 @@ describe("scheduled Gmail discovery", () => {
         real(db, params, cursor, seam),
       );
     try {
-      await advanceRunPass(ctx.db);
+      expect(await runDiscoveryTurn(state.params.runId)).toMatchObject({
+        kind: "continue",
+      });
       const frozen = await readRun(state.params.runId);
-      await advanceRunPass(ctx.db);
+      expect(await runDiscoveryTurn(state.params.runId)).toMatchObject({
+        kind: "wait",
+        cause: "funding",
+        retryAtMs: budget.until.getTime(),
+      });
       expect(await readRun(state.params.runId)).toMatchObject({
         status: "paused_auth",
         failureCode: "execution_limit",
         input: frozen.input,
-        progress: frozen.progress,
-      });
-      expect(await readRunPass(ctx.db, state.params.runId)).toMatchObject({
-        state: "waiting",
-        waitCause: "funding",
-        attempts: 0,
-        availableAt: budget.until,
+        progress: expect.objectContaining({
+          ...(frozen.progress as Record<string, unknown>),
+          fundingWaitUntil: budget.until.toISOString(),
+        }),
       });
       const calls = relevance.mock.calls.length;
-      const { startPass } = await import("~/server/kernel/api");
-      const { runExecutePass } =
-        await import("~/server/workflows/runs/run-pass");
-      await startPass(ctx.db, runExecutePass, { key: state.params.runId });
-      await advanceRunPass(ctx.db);
-      expect(relevance).toHaveBeenCalledTimes(calls);
-      expect(await readRunPass(ctx.db, state.params.runId)).toMatchObject({
-        waitCause: "funding",
-        availableAt: budget.until,
-        attempts: 0,
+      expect(await runDiscoveryTurn(state.params.runId)).toMatchObject({
+        kind: "wait",
+        cause: "funding",
+        retryAtMs: budget.until.getTime(),
       });
+      expect(relevance).toHaveBeenCalledTimes(calls);
+      runActions.length = 0;
       expect(
         await releaseFundingPausedDiscovery(ctx.db, new Date(Date.now() + 1)),
       ).toBe(1);
-      expect(await readRunPass(ctx.db, state.params.runId)).toMatchObject({
-        state: "due",
-        waitCause: null,
-        attempts: 0,
+      expect(runActions).toContainEqual({
+        runId: state.params.runId,
+        action: "wake",
+        reason: "funding_ready",
       });
       relevance.mockResolvedValue({ classification: "related" });
-      await advanceRunPass(ctx.db);
+      await runDiscoveryTurn(state.params.runId);
       expect(relevance).toHaveBeenCalledTimes(calls + 1);
       expect((await readRun(state.params.runId)).status).not.toBe(
         "paused_auth",
@@ -511,17 +643,18 @@ describe("scheduled Gmail discovery", () => {
     async (workClass) => {
       const { params } = await seed();
       const memberRequested = workClass === "member-promoted";
-      if (memberRequested)
-        await startRunPass(ctx.db, {
-          runId: params.runId,
-          purpose: "mail_discovery",
-          generation: params.attempt,
-          restart: false,
-          memberRequested,
-        });
-      const { advanceRunPass } =
-        await import("~/server/workflows/runs/pass.fixtures");
-      const runPage = () => withExplicitDrain(() => advanceRunPass(ctx.db));
+      if (memberRequested) {
+        await getDb(ctx.db)
+          .update(run)
+          .set({
+            progress: sql`coalesce(${run.progress}, '{}'::jsonb) || ${JSON.stringify({ [PASS_MEMBER_KEY]: new Date().toISOString() })}::jsonb`,
+          })
+          .where(eq(run.id, params.runId));
+      }
+      const runPage = () =>
+        withExplicitDrain(() =>
+          runDiscoveryTurn(params.runId, { memberRequested }),
+        );
       const discovery = await import("./discovery");
       const original = discovery.advanceMailDiscoveryPage;
       const socketFailure = Object.assign(
@@ -536,13 +669,8 @@ describe("scheduled Gmail discovery", () => {
           if (cursor) throw socketFailure;
           return original(db, args, cursor, ports(gmail()));
         });
-      const wakePass = () =>
-        getDb(ctx.db)
-          .update(kernelPass)
-          .set({ availableAt: new Date(0) })
-          .where(eq(kernelPass.key, params.runId));
       try {
-        expect(await runPage()).toBe(true);
+        expect(await runPage()).toMatchObject({ kind: "continue" });
         const frozen = mailboxDiscoveryProgress.parse(
           (await readRun(params.runId)).progress,
         );
@@ -552,34 +680,33 @@ describe("scheduled Gmail discovery", () => {
           failures <= (memberRequested ? 2 : 6);
           failures++
         ) {
-          expect(await runPage()).toBe(true);
+          const outcome = await runPage();
           const owner = await readRun(params.runId);
           const progress = mailboxDiscoveryProgress.parse(owner.progress);
           expect(progress.page).toEqual(frozen.page);
           expect(progress.pagesDone).toBe(frozen.pagesDone);
-          const pass = await readRunPass(ctx.db, params.runId);
-          const [stored] = await getDb(ctx.db)
-            .select({ cursor: kernelPass.cursor })
-            .from(kernelPass)
-            .where(eq(kernelPass.key, params.runId));
           const retry = progress.databaseRetry;
+          const retryAtMs = outcome.kind === "wait" ? outcome.retryAtMs : null;
           history.push({
             status: owner.status,
             failureCode: owner.failureCode,
             phase: progress.phase,
-            passState: pass?.state,
-            waitCause: pass?.waitCause,
+            outcomeKind: outcome.kind,
+            waitCause: outcome.kind === "wait" ? outcome.cause : null,
+            recheckKind: null as string | null,
             promoted:
-              !!stored?.cursor &&
-              typeof stored.cursor === "object" &&
-              PASS_MEMBER_KEY in stored.cursor,
+              owner.progress !== null &&
+              typeof owner.progress === "object" &&
+              PASS_MEMBER_KEY in owner.progress,
             failures: retry?.failures,
-            deadlineMatches: pass?.availableAt?.toISOString() === retry?.until,
-            delay: (pass?.availableAt?.getTime() ?? 0) - Date.now(),
+            deadlineMatches:
+              retryAtMs !== null &&
+              new Date(retryAtMs).toISOString() === retry?.until,
+            delay: (retryAtMs ?? 0) - Date.now(),
           });
+          let recheckKind: string | null = null;
           if (retry && owner.status === "paused") {
-            await wakePass();
-            await runPage();
+            recheckKind = (await runPage()).kind;
             await getDb(ctx.db)
               .update(run)
               .set({
@@ -590,19 +717,20 @@ describe("scheduled Gmail discovery", () => {
               })
               .where(eq(run.id, params.runId));
           }
-          await wakePass();
+          history[history.length - 1]!.recheckKind = recheckKind;
         }
         const deadlineWait = {
           status: "paused",
           failureCode: "mail_discovery_queued",
-          passState: "waiting",
-          waitCause: null,
+          outcomeKind: "wait",
+          waitCause: "provider_capacity",
+          recheckKind: "wait",
           promoted: false,
           deadlineMatches: true,
         };
         const promotedWait = {
           status: "running",
-          passState: "waiting",
+          outcomeKind: "wait",
           waitCause: "provider_capacity",
           promoted: true,
         };
@@ -618,7 +746,7 @@ describe("scheduled Gmail discovery", () => {
                   status: "failed",
                   failureCode: "mail_discovery_connection_failed",
                   phase: "failed",
-                  passState: "done",
+                  outcomeKind: "terminal",
                 },
               ],
         );
@@ -635,9 +763,8 @@ describe("scheduled Gmail discovery", () => {
 
   it("backs off a yielded routine discovery after a database lock timeout", async () => {
     const { params } = await seed();
-    const { advanceRunPass } =
-      await import("~/server/workflows/runs/pass.fixtures");
-    const runPage = () => withExplicitDrain(() => advanceRunPass(ctx.db));
+    const runPage = () =>
+      withExplicitDrain(() => runDiscoveryTurn(params.runId));
     const discovery = await import("./discovery");
     const original = discovery.advanceMailDiscoveryPage;
     const lockTimeout = Object.assign(
@@ -653,28 +780,25 @@ describe("scheduled Gmail discovery", () => {
         return original(db, args, cursor, ports(gmail()));
       });
     try {
-      expect(await runPage()).toBe(true);
-      expect(await runPage()).toBe(true);
+      expect(await runPage()).toMatchObject({ kind: "continue" });
+      const before = Date.now();
+      const yielded = await runPage();
+      expect(yielded).toMatchObject({
+        kind: "wait",
+        cause: "provider_capacity",
+      });
+      expect(yielded.kind === "wait" ? yielded.retryAtMs : 0).toBeGreaterThan(
+        before,
+      );
       expect(await readRun(params.runId)).toMatchObject({
         status: "paused",
         failureCode: MAIL_DISCOVERY_ADMISSION_WAIT,
       });
-      expect(await readRunPass(ctx.db, params.runId)).toMatchObject({
-        state: "waiting",
-        waitCause: "provider_capacity",
-        attempts: 0,
+      const retried = await runPage();
+      expect(retried).toMatchObject({
+        kind: "wait",
+        cause: "provider_capacity",
       });
-      // Make a 30-second previous wait due without discarding its delay.
-      const due = new Date(Date.now() - 1_000);
-      await getDb(ctx.db)
-        .update(kernelPass)
-        .set({ availableAt: due, updatedAt: new Date(due.getTime() - 30_000) })
-        .where(eq(kernelPass.key, params.runId));
-      const before = Date.now();
-      expect(await runPage()).toBe(true);
-      const wait = await readRunPass(ctx.db, params.runId);
-      expect(wait?.waitCause).toBe("provider_capacity");
-      expect(wait?.availableAt?.getTime()).toBeGreaterThan(before + 45_000);
     } finally {
       page.mockRestore();
     }
@@ -685,8 +809,6 @@ describe("scheduled Gmail discovery", () => {
     async (classifier) => {
       const state = await seed();
       const runId = state.params.runId;
-      const { advanceRunPass } =
-        await import("~/server/workflows/runs/pass.fixtures");
       const discovery = await import("./discovery");
       const produce = vi.fn(async () => ({
         output: { value: "related", model: null },
@@ -748,7 +870,9 @@ describe("scheduled Gmail discovery", () => {
           }),
         );
       try {
-        expect(await advanceRunPass(ctx.db)).toBe(true);
+        expect(await runDiscoveryTurn(runId)).toMatchObject({
+          kind: "continue",
+        });
         const frozen = await readRun(runId);
         const frozenPage = mailboxDiscoveryProgress.parse(frozen.progress).page;
         const queryKey = frozenPage?.scopedKey;
@@ -777,28 +901,25 @@ describe("scheduled Gmail discovery", () => {
           runId: waitingRun,
           purpose: "mail_discovery",
         });
-        expect(await advanceRunPass(ctx.db)).toBe(true);
-        expect(await readRunPass(ctx.db, waitingRun)).toMatchObject({
-          state: "waiting",
+        expect(await runDiscoveryTurn(waitingRun)).toMatchObject({
+          kind: "wait",
+          detail: "mail_admission",
         });
 
-        await getDb(ctx.db)
-          .update(kernelPass)
-          .set({ attempts: 1 })
-          .where(eq(kernelPass.key, runId));
-        expect(await advanceRunPass(ctx.db)).toBe(true);
+        runActions.length = 0;
+        expect(await runDiscoveryTurn(runId)).toMatchObject({
+          kind: "paused",
+          detail: "ask_outcome",
+        });
         expect(await readRun(runId)).toMatchObject({
           status: "paused",
           failureCode: "ask_outcome",
           progress: frozen.progress,
         });
-        expect(await readRunPass(ctx.db, runId)).toMatchObject({
-          state: "waiting",
-          attempts: 1,
-          availableAt: null,
-        });
-        expect(await readRunPass(ctx.db, waitingRun)).toMatchObject({
-          state: "due",
+        expect(runActions).toContainEqual({
+          runId: waitingRun,
+          action: "wake",
+          reason: "mail_admission",
         });
         await controlWorkflowRun(
           ctx.db,
@@ -828,15 +949,6 @@ describe("scheduled Gmail discovery", () => {
         );
         expect(await created()).toHaveLength(3);
 
-        const { startRunPass } =
-          await import("~/server/workflows/runs/run-pass");
-        await startRunPass(ctx.db, {
-          runId,
-          generation: state.params.attempt,
-          purpose: "mail_discovery",
-          restart: false,
-        });
-        expect(await advanceRunPass(ctx.db)).toBe(false);
         expect(classify).toHaveBeenCalledOnce();
         expect(produce).not.toHaveBeenCalled();
 
@@ -919,17 +1031,23 @@ describe("scheduled Gmail discovery", () => {
             request,
           }),
         ).toMatchObject({ ok: false });
+        runActions.length = 0;
         expect(
           await machineryHandlers.operations.decide({
             data: { ...target, decisions: [decision], basis },
             request,
           }),
         ).toMatchObject({ ok: true });
-        expect(await readRunPass(ctx.db, failedRunId)).toBeNull();
-        expect(await readRunPass(ctx.db, runId)).toMatchObject({
-          state: "due",
+        expect(runActions.some((entry) => entry.runId === failedRunId)).toBe(
+          false,
+        );
+        expect(runActions).toContainEqual(
+          expect.objectContaining({ runId, action: "wake" }),
+        );
+        expect(await runDiscoveryTurn(runId)).toMatchObject({
+          kind: "terminal",
+          status: "completed",
         });
-        expect(await advanceRunPass(ctx.db)).toBe(true);
         expect(produce).not.toHaveBeenCalled();
         expect(await queryCoverage()).toMatchObject({
           completed: true,
@@ -1077,10 +1195,15 @@ describe("scheduled Gmail discovery", () => {
     expect(message?.runId).not.toBeNull();
     expect(
       await getDb(ctx.db)
-        .select()
-        .from(kernelPass)
+        .select({ id: run.id })
+        .from(run)
         .where(
-          sql`${kernelPass.name} = ${"run.execute"} AND ${kernelPass.cursor} ? ${"coordinator"}`,
+          and(
+            eq(run.purpose, "mail_import"),
+            eq(run.status, "running"),
+            isNotNull(run.commitSeq),
+            isNotNull(run.dispatchEventId),
+          ),
         ),
     ).toHaveLength(1);
     const search = async () =>
@@ -1097,10 +1220,15 @@ describe("scheduled Gmail discovery", () => {
     expect(await getDb(ctx.db).select().from(orderMail)).toHaveLength(1);
     expect(
       await getDb(ctx.db)
-        .select()
-        .from(kernelPass)
+        .select({ id: run.id })
+        .from(run)
         .where(
-          sql`${kernelPass.name} = ${"run.execute"} AND ${kernelPass.cursor} ? ${"coordinator"}`,
+          and(
+            eq(run.purpose, "mail_import"),
+            eq(run.status, "running"),
+            isNotNull(run.commitSeq),
+            isNotNull(run.dispatchEventId),
+          ),
         ),
     ).toHaveLength(1);
     expect((await search())?.emailCount).toBe(1);
@@ -1387,9 +1515,9 @@ describe("scheduled Gmail discovery", () => {
           .where(eq(run.id, broad.runId));
         if (settlement === "exhausted")
           await getDb(ctx.db)
-            .update(kernelPass)
-            .set({ attempts: sql`${kernelPass.maxAttempts}` })
-            .where(eq(kernelPass.key, broad.runId));
+            .update(run)
+            .set({ commitSeq: null })
+            .where(eq(run.id, broad.runId));
       }
       // A routine continuation has a covered new-mail checkpoint and a pending search.
       await continueMailDiscovery(ctx.db, state.params);
@@ -1439,13 +1567,15 @@ describe("scheduled Gmail discovery", () => {
         if (!broad) throw new Error("Synthetic broad Run missing");
         const shortCode = (await readRun(broad.runId)).shortcode;
         page.mockRejectedValueOnce(connectionLost);
-        await advanceRunPass(ctx.db);
-        const pass = await readRunPass(ctx.db, broad.runId);
-        expect(pass).toMatchObject({
-          state: "waiting",
-          waitCause: null,
-          attempts: 0,
+        const firstOutcome = await runDiscoveryTurn(broad.runId);
+        expect(firstOutcome).toMatchObject({
+          kind: "wait",
+          cause: "provider_capacity",
         });
+        const retryAtIso =
+          firstOutcome.kind === "wait" && firstOutcome.retryAtMs !== null
+            ? new Date(firstOutcome.retryAtMs).toISOString()
+            : null;
         const waiting = await readRun(broad.runId);
         expect(waiting).toMatchObject({
           status: "paused",
@@ -1454,30 +1584,50 @@ describe("scheduled Gmail discovery", () => {
           progress: {
             databaseRetry: {
               failures: 1,
-              until: pass?.availableAt?.toISOString(),
+              until: retryAtIso,
             },
           },
+        });
+        await machinery.upsertRun({
+          runId: broad.runId,
+          shortcode: shortCode,
+          purpose: "mail_discovery",
+          status: "waiting",
+          waitingCause: "provider_capacity",
+          waitingGateKey: null,
+          waitingDetail: null,
+          retryAt: retryAtIso,
+          yieldedToDaylight: false,
+          updatedAt: new Date().toISOString(),
+          finishedAt: null,
         });
         const work = await readBackgroundWork(ctx.db, ctx.actor, {});
         expect(work.groups).toContainEqual(
           expect.objectContaining({
-            kind: "pass",
+            kind: "run",
             samples: expect.arrayContaining([
               expect.objectContaining({
                 run: { entity: "run", id: shortCode },
               }),
             ]),
             reason: "Waiting to retry a database connection",
-            nextEligibleAt: pass?.availableAt?.toISOString(),
+            nextEligibleAt: retryAtIso,
           }),
         );
+        runActions.length = 0;
         await expect(
           promoteMailDiscovery(ctx.db, ctx.actor, {
             runPublicId: shortCode,
             ledgerPartyId: target.ledgerPartyId,
           }),
         ).resolves.toMatchObject({ status: "running", failureCode: null });
-        expect((await readRunPass(ctx.db, broad.runId))?.state).toBe("due");
+        expect(
+          runActions.some(
+            (entry) =>
+              entry.runId === broad.runId &&
+              (entry.action === "promote" || entry.action === "wake"),
+          ),
+        ).toBe(true);
         const progress = mailboxDiscoveryProgress.parse(waiting.progress);
         await getDb(ctx.db)
           .update(run)
@@ -1488,10 +1638,6 @@ describe("scheduled Gmail discovery", () => {
             },
           })
           .where(eq(run.id, broad.runId));
-        await getDb(ctx.db)
-          .update(kernelPass)
-          .set({ availableAt: new Date(0) })
-          .where(eq(kernelPass.key, broad.runId));
         page.mockImplementationOnce(async () => {
           if (cancel)
             await controlWorkflowRun(
@@ -1502,7 +1648,7 @@ describe("scheduled Gmail discovery", () => {
             );
           throw connectionLost;
         });
-        await advanceRunPass(ctx.db);
+        await runDiscoveryTurn(broad.runId);
         expect(await readRun(broad.runId)).toMatchObject({
           status: "failed",
           failureCode: cancel
@@ -1586,18 +1732,12 @@ describe("scheduled Gmail discovery", () => {
     );
     if (!broad) throw new Error("Synthetic broad Run missing");
     expect((await readRun(broad.runId)).status).toBe("running");
-    await getDb(ctx.db)
-      .update(kernelPass)
-      .set({ availableAt: new Date(0), admittedAt: new Date(0) })
-      .where(eq(kernelPass.key, state.params.runId));
-    await getDb(ctx.db)
-      .update(kernelPass)
-      .set({ availableAt: sql`now() + interval '1 hour'` })
-      .where(eq(kernelPass.key, broad.runId));
-    expect(await withExplicitDrain(() => advanceRunPass(ctx.db))).toBe(true);
     expect(
-      (await readRunPass(ctx.db, state.params.runId))?.availableAt,
-    ).toBeNull();
+      await withExplicitDrain(() => runDiscoveryTurn(state.params.runId)),
+    ).toMatchObject({
+      kind: "paused",
+      detail: "mail_admission_vacancy",
+    });
     expect((await readRun(state.params.runId)).progress).toMatchObject({
       admissionRecovery: { reason: "broad_busy" },
     });
@@ -1730,16 +1870,13 @@ describe("scheduled Gmail discovery", () => {
         { disposition: "exception", reason: "original_changed" },
       );
       expect(model).toHaveBeenCalledTimes(1);
-      // An overnight drain can park a first start without promoting it.
-      await getDb(ctx.db)
-        .update(kernelPass)
-        .set({ admittedAt: null })
-        .where(eq(kernelPass.key, state.params.runId));
+      // Cancelling the broad crawl during quiet hours releases the vacancy and wakes the waiter.
       vi.stubGlobal(
         Symbol.for("cubby.test.admission-clock-offset"),
         Date.parse("2026-01-15T09:00:00Z") - Date.now(),
       );
       try {
+        runActions.length = 0;
         await controlWorkflowRun(
           ctx.db,
           ctx.actor,
@@ -1751,9 +1888,10 @@ describe("scheduled Gmail discovery", () => {
           },
           "mail_discovery",
         );
-        expect(await readRunPass(ctx.db, state.params.runId)).toMatchObject({
-          availableAt: expect.any(Date),
-          waitCause: "quiet_hours",
+        expect(runActions).toContainEqual({
+          runId: state.params.runId,
+          action: "wake",
+          reason: "mail_admission",
         });
       } finally {
         vi.unstubAllGlobals();
@@ -2027,7 +2165,7 @@ describe("scheduled Gmail discovery", () => {
             { emailId: retry.id },
           ],
         });
-        await withRunPassFixture(ctx.db, roster.id, () =>
+        await withTestRunExecution(ctx.db, roster.id, () =>
           advanceReclassificationRun(ctx.db, { runId: roster.id, attempt: 1 }),
         );
         const [classified] = await getDb(ctx.db)
@@ -2040,10 +2178,10 @@ describe("scheduled Gmail discovery", () => {
         });
         expect(gmailClient).not.toHaveBeenCalled();
         expect(model).not.toHaveBeenCalled();
-        await withRunPassFixture(ctx.db, roster.id, () =>
+        await withTestRunExecution(ctx.db, roster.id, () =>
           advanceReclassificationRun(ctx.db, { runId: roster.id, attempt: 1 }),
         );
-        await withRunPassFixture(ctx.db, roster.id, () =>
+        await withTestRunExecution(ctx.db, roster.id, () =>
           advanceReclassificationRun(ctx.db, { runId: roster.id, attempt: 1 }),
         );
         expect(model).not.toHaveBeenCalled();
@@ -2052,7 +2190,7 @@ describe("scheduled Gmail discovery", () => {
           kind: "other",
           evidence: [],
         });
-        await withRunPassFixture(ctx.db, roster.id, () =>
+        await withTestRunExecution(ctx.db, roster.id, () =>
           advanceReclassificationRun(ctx.db, { runId: roster.id, attempt: 1 }),
         );
         const [recovered] = await getDb(ctx.db)
@@ -2165,24 +2303,9 @@ describe("scheduled Gmail discovery", () => {
       ({ runId }) => ![state.params.runId, firstBroad.runId].includes(runId),
     );
     if (!broad) throw new Error("Synthetic broad Run missing");
-    expect(
-      (
-        await getDb(ctx.db)
-          .select({ cursor: kernelPass.cursor })
-          .from(kernelPass)
-          .where(eq(kernelPass.key, broad.runId))
-      )[0]?.cursor,
-    ).toMatchObject({ broadMail: true });
-    await cancelRunPass(ctx.db, state.params.runId);
-    const claimed = await withExplicitDrain(() =>
-      claimPass(ctx.db, [runExecutePass]),
-    );
-    expect(claimed?.key).toBe(broad.runId);
-    await releaseClaim(
-      repositoryQueries(ctx.db),
-      { table: "Pass", name: runExecutePass.name, key: broad.runId },
-      claimed!.token,
-    );
+    expect((await readRun(broad.runId)).progress).toMatchObject({
+      discoveryScope: { kind: "mailbox", mode: "broad" },
+    });
     const search = vi.fn(async () => ({
       messages: [{ id: "source-one" }],
       resultSizeEstimate: 100,
@@ -2197,21 +2320,19 @@ describe("scheduled Gmail discovery", () => {
     const frozen = mailboxDiscoveryProgress.parse(
       (await readRun(broad.runId)).progress,
     ).page;
-    const inFlight = await runPassFixture(ctx.db, broad.runId);
-    try {
-      await setHistoricalMailImport(ctx.db, false);
-      await reconcileHistoricalMailDiscovery(ctx.db, (work) => work(ctx.db));
-      expect((await readRun(broad.runId)).status).toBe("running");
-    } finally {
-      await inFlight.release();
-    }
-    expect(await withExplicitDrain(() => advanceRunPass(ctx.db))).toBe(true);
+    await setHistoricalMailImport(ctx.db, false);
+    // While the hosted Run is actively running (commitSeq set), reconciler defers to its turn.
+    await reconcileHistoricalMailDiscovery(ctx.db, (work) => work(ctx.db));
+    expect((await readRun(broad.runId)).status).toBe("running");
     expect(
-      await getDb(ctx.db)
-        .select({ name: kernelPass.name })
-        .from(kernelPass)
-        .where(eq(kernelPass.name, "purchase.mailbox-discovery")),
-    ).toEqual([{ name: "purchase.mailbox-discovery" }]);
+      await withExplicitDrain(() => runDiscoveryTurn(broad.runId)),
+    ).toMatchObject({
+      kind: "paused",
+      detail: "historical_mail_import_off",
+    });
+    expect(
+      await machinery.getScheduledPass("purchase.mailbox-discovery"),
+    ).toBeDefined();
     expect(await readRun(broad.runId)).toMatchObject({
       status: "paused",
       failureCode: "historical_mail_import_off",
@@ -2311,12 +2432,16 @@ describe("scheduled Gmail discovery", () => {
       .where(eq(mailboxCursor.id, cursor.id));
     const { resumeClaimedWorkflowRun } =
       await import("~/server/workflows/runs/lifecycle");
-    await withRunPassFixture(ctx.db, broad.runId, () =>
-      resumeClaimedWorkflowRun(
-        ctx.db,
-        { ...broad, purpose: "mail_discovery" },
-        "mail_admission",
-      ),
+    await withTestRunExecution(
+      ctx.db,
+      broad.runId,
+      () =>
+        resumeClaimedWorkflowRun(
+          ctx.db,
+          { ...broad, purpose: "mail_discovery" },
+          "mail_admission",
+        ),
+      { generation: broad.attempt },
     );
     expect(await saveMailDiscoveryBatch(ctx.db, broad, 0, seam)).toEqual({
       kind: "relist",

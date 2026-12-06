@@ -1,11 +1,11 @@
 import { entitySchema } from "@cubby/schemas/entity";
-import { eq, sql } from "drizzle-orm";
+import { fromPartial } from "@total-typescript/shoehorn";
+import { sql } from "drizzle-orm";
 import { withTestDb } from "tooling/test-setup";
-import { describe, expect, it } from "vitest";
-import { z } from "zod";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
+import { setCfEnv } from "~/server/cf-env";
 import { getDb } from "~/server/db/helpers/core";
-import { kernelPass } from "~/server/db/kernel-schema";
 import { setDataException } from "~/server/generic/data-quality/repo/exceptions";
 import {
   derivedSink,
@@ -14,11 +14,14 @@ import {
 import {
   readSnapshotState,
   snapshotCursor,
+  DERIVED_SNAPSHOT_KEY,
   DERIVED_SNAPSHOT_PASS,
   SNAPSHOT_FOLLOW_UP_LIMIT,
+  type SnapshotCursor,
 } from "~/server/generic/derived/repo/snapshot-state";
 import { runSnapshotPage } from "~/server/generic/derived/snapshot.fixtures";
 import { QueuedHouseholdGateBusyError } from "~/server/kernel/gate";
+import { HouseholdMachineryFake } from "~/server/testing/household-machinery";
 import { storedQuality } from "~/server/testing/quality.fixtures";
 import {
   createProductIdentityFixture,
@@ -30,12 +33,34 @@ import { rebuildDeclarations, requestDerivedRebuild } from "./rebuild";
 
 describe("hourly deterministic snapshot Pass", () => {
   const ctx = withTestDb();
+  let machinery: HouseholdMachineryFake;
+  beforeEach(() => {
+    machinery = new HouseholdMachineryFake();
+    setCfEnv(fromPartial<Env>({ HOUSEHOLD_MACHINERY: machinery.namespace }));
+  });
+  afterEach(() => {
+    setCfEnv(undefined);
+  });
+
+  const passKey = `${DERIVED_SNAPSHOT_PASS}\u0000${DERIVED_SNAPSHOT_KEY}`;
   const cursor = async () => {
-    const [row] = await getDb(ctx.db)
-      .select()
-      .from(kernelPass)
-      .where(eq(kernelPass.name, DERIVED_SNAPSHOT_PASS));
-    return snapshotCursor(z.json().parse(row?.cursor ?? null));
+    const entry = await machinery.getScheduledPass(
+      DERIVED_SNAPSHOT_PASS,
+      DERIVED_SNAPSHOT_KEY,
+    );
+    return snapshotCursor(entry?.cursor ?? null);
+  };
+  const setCursor = (next: Partial<SnapshotCursor>) => {
+    const row = machinery.passes.get(passKey);
+    if (!row) throw new Error("Expected scheduled derived.snapshot pass");
+    row.cursor = next;
+  };
+  const makeDueNow = () => {
+    const row = machinery.passes.get(passKey);
+    if (!row) throw new Error("Expected scheduled derived.snapshot pass");
+    row.nextDueAt = new Date(0).toISOString();
+    row.state = "due";
+    row.waitCause = null;
   };
   const stubbed = (): DerivedComputes =>
     Object.fromEntries(
@@ -83,32 +108,22 @@ describe("hourly deterministic snapshot Pass", () => {
     const price = rebuildDeclarations().find(
       (entry) => entry.compute === "product.price",
     )!;
-    await getDb(ctx.db)
-      .update(kernelPass)
-      .set({
-        cursor: {
-          ...(await cursor()),
-          target: price.target,
-          cursorAttempts: 3,
-        },
-      })
-      .where(eq(kernelPass.name, DERIVED_SNAPSHOT_PASS));
+    setCursor({
+      ...(await cursor()),
+      target: price.target,
+      cursorAttempts: 3,
+    });
     await runSnapshotPage(ctx.db, computes);
     expect(seen[0]).toEqual([ids[0]]);
     await getDb(ctx.db).execute(
       sql`INSERT INTO "ProductReadSnapshot" ("entityId", price, "priceComputedAt") VALUES (${ids[1]}::uuid, 12, now()) ON CONFLICT ("entityId") DO UPDATE SET price = excluded.price`,
     );
-    await getDb(ctx.db)
-      .update(kernelPass)
-      .set({
-        cursor: {
-          ...(await cursor()),
-          target: price.target,
-          afterId: ids[0]!,
-          cursorAttempts: 7,
-        },
-      })
-      .where(eq(kernelPass.name, DERIVED_SNAPSHOT_PASS));
+    setCursor({
+      ...(await cursor()),
+      target: price.target,
+      afterId: ids[0]!,
+      cursorAttempts: 7,
+    });
     seen.length = 0;
     await complete(computes);
     expect(seen.some((page) => page.includes(ids[1]!))).toBe(false);
@@ -194,10 +209,8 @@ describe("hourly deterministic snapshot Pass", () => {
       "quality.product": derivedComputes["quality.product"]!,
     };
     await requestDerivedRebuild(ctx.db, { force: false });
-    await getDb(ctx.db)
-      .update(kernelPass)
-      .set({ cursor: { target: "product.dataQuality" } })
-      .where(eq(kernelPass.name, DERIVED_SNAPSHOT_PASS));
+    setCursor({ target: "product.dataQuality" });
+    makeDueNow();
     expect(await runSnapshotPage(ctx.db, computes)).toBe(true);
     expect(
       (await storedQuality(ctx.db, row.entityId))?.checks.product_brand,
@@ -219,17 +232,12 @@ describe("hourly deterministic snapshot Pass", () => {
     await getDb(ctx.db).execute(sql`
       UPDATE "Product" SET "updatedAt" = clock_timestamp() AT TIME ZONE 'UTC'
       WHERE id = ${row.entityId}`);
-    await getDb(ctx.db)
-      .update(kernelPass)
-      .set({
-        cursor: {
-          ...(await cursor()),
-          target: "email.dataQuality",
-          afterId: "00000000-0000-4000-8000-000000000001",
-          pages: 20,
-        },
-      })
-      .where(eq(kernelPass.name, DERIVED_SNAPSHOT_PASS));
+    setCursor({
+      ...(await cursor()),
+      target: "email.dataQuality",
+      afterId: "00000000-0000-4000-8000-000000000001",
+      pages: 20,
+    });
     const saved = await cursor();
     await requestDerivedRebuild(ctx.db, { force: false });
     await requestDerivedRebuild(ctx.db, { force: false });
@@ -269,16 +277,12 @@ describe("hourly deterministic snapshot Pass", () => {
     );
     if (!search) throw new Error("Missing search declaration");
     const position = crypto.randomUUID();
-    await getDb(ctx.db)
-      .update(kernelPass)
-      .set({
-        cursor: {
-          target: search.target,
-          afterId: position,
-          startedAt: "2026-09-02T00:00:00.000Z",
-        },
-      })
-      .where(eq(kernelPass.name, DERIVED_SNAPSHOT_PASS));
+    setCursor({
+      target: search.target,
+      afterId: position,
+      startedAt: "2026-09-02T00:00:00.000Z",
+    });
+    makeDueNow();
     const computes = {
       ...stubbed(),
       "quality.product": derivedComputes["quality.product"]!,
@@ -328,10 +332,7 @@ describe("hourly deterministic snapshot Pass", () => {
       "Connection terminated unexpectedly",
     );
     for (let retry = 0; retry < 3; retry++) {
-      await getDb(ctx.db)
-        .update(kernelPass)
-        .set({ availableAt: new Date(0) })
-        .where(eq(kernelPass.name, DERIVED_SNAPSHOT_PASS));
+      makeDueNow();
       await runSnapshotPage(ctx.db, computes);
     }
     expect(await cursor()).toMatchObject({
@@ -375,10 +376,7 @@ describe("hourly deterministic snapshot Pass", () => {
       }),
     };
     await requestDerivedRebuild(ctx.db);
-    await getDb(ctx.db)
-      .update(kernelPass)
-      .set({ cursor: { ...(await cursor()), target: price.target } })
-      .where(eq(kernelPass.name, DERIVED_SNAPSHOT_PASS));
+    setCursor({ ...(await cursor()), target: price.target });
     for (let retry = 0; retry < 2; retry++) {
       await runSnapshotPage(ctx.db, computes);
       expect(await cursor()).toMatchObject({
@@ -391,10 +389,7 @@ describe("hourly deterministic snapshot Pass", () => {
         running: true,
         error: expect.stringContaining(retry === 0 ? "25P04" : "57014"),
       });
-      await getDb(ctx.db)
-        .update(kernelPass)
-        .set({ availableAt: new Date(0) })
-        .where(eq(kernelPass.name, DERIVED_SNAPSHOT_PASS));
+      makeDueNow();
     }
     await runSnapshotPage(ctx.db, computes);
     expect(seen).toEqual([ids, [ids[0]], [ids[0]]]);
@@ -411,16 +406,11 @@ describe("hourly deterministic snapshot Pass", () => {
       (entry) => entry.compute === "product.price",
     )!;
     await requestDerivedRebuild(ctx.db);
-    await getDb(ctx.db)
-      .update(kernelPass)
-      .set({
-        cursor: {
-          ...(await cursor()),
-          target: price.target,
-          cursorAttempts: 2,
-        },
-      })
-      .where(eq(kernelPass.name, DERIVED_SNAPSHOT_PASS));
+    setCursor({
+      ...(await cursor()),
+      target: price.target,
+      cursorAttempts: 2,
+    });
     const computes = {
       ...stubbed(),
       [price.compute]: Object.assign(
@@ -434,10 +424,7 @@ describe("hourly deterministic snapshot Pass", () => {
       ),
     };
     await runSnapshotPage(ctx.db, computes);
-    await getDb(ctx.db)
-      .update(kernelPass)
-      .set({ availableAt: new Date(0) })
-      .where(eq(kernelPass.name, DERIVED_SNAPSHOT_PASS));
+    makeDueNow();
     await runSnapshotPage(ctx.db, computes);
     expect(await cursor()).toMatchObject({
       afterId: record!.entityId,
@@ -464,17 +451,12 @@ describe("hourly deterministic snapshot Pass", () => {
       }),
     };
     await requestDerivedRebuild(ctx.db);
-    await getDb(ctx.db)
-      .update(kernelPass)
-      .set({
-        cursor: {
-          ...(await cursor()),
-          target: price.target,
-          cursorAttempts: 2,
-          followUps: SNAPSHOT_FOLLOW_UP_LIMIT - 1,
-        },
-      })
-      .where(eq(kernelPass.name, DERIVED_SNAPSHOT_PASS));
+    setCursor({
+      ...(await cursor()),
+      target: price.target,
+      cursorAttempts: 2,
+      followUps: SNAPSHOT_FOLLOW_UP_LIMIT - 1,
+    });
     await runSnapshotPage(ctx.db, computes);
     expect(await cursor()).toMatchObject({
       target: price.target,
@@ -485,10 +467,7 @@ describe("hourly deterministic snapshot Pass", () => {
       followUps: SNAPSHOT_FOLLOW_UP_LIMIT - 1,
     });
     busy = false;
-    await getDb(ctx.db)
-      .update(kernelPass)
-      .set({ availableAt: new Date(0) })
-      .where(eq(kernelPass.name, DERIVED_SNAPSHOT_PASS));
+    makeDueNow();
     await runSnapshotPage(ctx.db, computes);
     expect(await cursor()).toMatchObject({
       cursorAttempts: 0,

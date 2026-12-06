@@ -28,6 +28,7 @@ import { requestDerivedRebuild } from "~/server/generic/derived/repo/rebuild";
 import { runSnapshotPage } from "~/server/generic/derived/snapshot.fixtures";
 import { prepareProductConversionCoverage } from "~/server/generic/problems/service/problems.service";
 import { DatabaseFreshnessFake } from "~/server/testing/database-freshness";
+import { HouseholdMachineryFake } from "~/server/testing/household-machinery";
 import { derivedComputes } from "~/server/workflows/derived-computes";
 
 /** Database-only journeys have no Worker binding; configured USDA fixtures retain their exact port. */
@@ -209,10 +210,11 @@ export async function drainRecipeRefreshJobs(
   });
 }
 
-/** Permits wake the kernel; persisted Ask and Pass rows own work. */
+/** Permits wake the kernel; persisted Ask rows and HouseholdMachineryDO own work. */
 export function captureBackgroundQueue() {
   const messages: BackgroundTaskMessage[] = [];
   const freshness = new DatabaseFreshnessFake();
+  const machinery = new HouseholdMachineryFake();
   setCfEnv(
     fromPartial<Env>({
       BACKGROUND_QUEUE: {
@@ -222,24 +224,79 @@ export function captureBackgroundQueue() {
         },
       },
       DB_FRESHNESS: freshness.namespace,
+      HOUSEHOLD_MACHINERY: machinery.namespace,
     }),
   );
   return {
     messages,
     freshness,
+    machinery,
     async drain(
       db: Database,
       options: { maxTasks?: number } = {},
     ): Promise<number> {
-      const { runProductionKernel } = await import("~/server/kernel/api");
+      const [{ runDispatchedPass, runProductionKernel }, { productionKernel }] =
+        await Promise.all([
+          import("~/server/kernel/api"),
+          import("~/server/kernel/kernel"),
+        ]);
       const { ran } = await runProductionKernel(db, {
         budgetMs: options.maxTasks ?? 20_000,
       });
+      let total = ran;
+      const { registry } = await productionKernel();
+      for (let round = 0; round < 10; round++) {
+        const due = machinery.claimDuePasses();
+        if (!due.length) break;
+        for (const target of due) {
+          if (await runDispatchedPass(db, registry, target)) total++;
+        }
+      }
       messages.length = 0;
-      return ran;
+      return total;
     },
     restore: () => setCfEnv(undefined),
   };
+}
+
+export async function withTestRunExecution<T>(
+  db: Database,
+  runId: string,
+  work: (generation: number) => Promise<T>,
+  options: {
+    generation?: number;
+    memberRequested?: boolean;
+    attempts?: number;
+    isCancelled?: () => boolean;
+  } = {},
+): Promise<T> {
+  const { withHostedRunExecution } =
+    await import("~/server/machinery/run/fence");
+  const rows = (
+    await repositoryQueries(db).execute<{
+      commitSeq: number | null;
+      attempt: number | null;
+    }>(
+      sql`SELECT "commitSeq", (progress->>'attempt')::int AS attempt FROM "Run" WHERE id = ${runId}::uuid`,
+    )
+  ).rows;
+  const row = rows[0];
+  const generation = options.generation ?? Math.max(1, row?.attempt ?? 1);
+  if (row && row.commitSeq === null) {
+    await repositoryQueries(db).execute(
+      sql`UPDATE "Run" SET "commitSeq" = 0, progress = coalesce(progress, '{}'::jsonb) || jsonb_build_object('attempt', ${generation}::int) WHERE id = ${runId}::uuid`,
+    );
+  }
+  return withHostedRunExecution(
+    {
+      runId,
+      generation,
+      memberRequested: options.memberRequested ?? true,
+      attempts: options.attempts ?? 0,
+      isCancelled: options.isCancelled ?? (() => false),
+    },
+    () => work(generation),
+  );
 }
 
 /**

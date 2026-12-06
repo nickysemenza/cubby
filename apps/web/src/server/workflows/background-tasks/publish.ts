@@ -12,7 +12,6 @@ import { createLogger } from "@cubby/worker-tracing";
 import { quietHoursEnd } from "~/lib/household-date";
 import { afterResponse, getBackgroundQueue } from "~/server/cf-env";
 import type { Database } from "~/server/db";
-import { runAfterCommit } from "~/server/db/helpers/core";
 import {
   repositoryAfterCommit,
   repositoryTransactionDatabase,
@@ -238,7 +237,7 @@ async function sendRing(at: Date, source: string) {
 
 /**
  * Exactly one future wake is pending (ADR 0029 section 7), held by the
- * household `DB_FRESHNESS` Durable Object. An offer for T sends a delayed
+ * household `HOUSEHOLD_MACHINERY` Durable Object. An offer for T sends a delayed
  * permit carrying T only when it moves the pending wake to T, which it may
  * when none is pending, the pending one is due, or it is later than T. Every
  * other offer is covered by the pending wake, whose delivery clears it while
@@ -381,40 +380,41 @@ export async function publishBackgroundTasks(
       if (task.kind === "maintenance.purchase-discovery") {
         const { mailboxDiscoveryPass, purchaseDiscoveryPass } =
           await import("../purchase-discovery-pass");
-        const { startPass } = await import("~/server/kernel/api");
-        if (await startPass(tx, purchaseDiscoveryPass))
-          await startPass(tx, mailboxDiscoveryPass);
+        const { scheduleMachineryPass } = await import("~/server/kernel/api");
+        if (await scheduleMachineryPass(tx, purchaseDiscoveryPass))
+          await scheduleMachineryPass(tx, mailboxDiscoveryPass);
         continue;
       }
       if (task.kind === "calendar-feed.mark-dirty") {
-        const { calendarInvalidatePass } =
-          await import("../calendar-invalidate-pass");
-        const { startPass } = await import("~/server/kernel/api");
-        await startPass(tx, calendarInvalidatePass, {
-          key: task.origin,
-          cursor: { origin: task.origin, reason: task.reason },
-        });
+        const { scheduleMachineryPassRpc } =
+          await import("~/server/machinery/client");
+        await repositoryAfterCommit(
+          tx,
+          async () => {
+            await scheduleMachineryPassRpc({
+              name: "calendar.invalidate",
+              key: task.origin,
+              cursor: { origin: task.origin, reason: task.reason },
+              routine: false,
+              ephemeral: true,
+            });
+          },
+          "calendar.invalidate",
+        );
         continue;
       }
-      const { startPass } = await import("~/server/kernel/api");
-      await startPass(tx, "location.inventory", {
+      const { scheduleMachineryPass } = await import("~/server/kernel/api");
+      await scheduleMachineryPass(tx, "location.inventory", {
         key: task.locationId,
-        runId: task.runId,
+        memberRequested: true,
         cursor: {
           locationId: task.locationId,
           ...(task.runId ? { runId: task.runId } : {}),
         },
       });
     }
-    if (
-      parsed.some(
-        (task) =>
-          task.kind !== "maintenance.purchase-discovery" &&
-          task.kind !== "calendar-feed.mark-dirty",
-      )
-    )
-      await runAfterCommit(tx, () => wakeKernel(options));
   });
+  void options;
   return { count: tasks.length };
 }
 

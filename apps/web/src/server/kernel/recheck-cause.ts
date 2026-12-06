@@ -6,6 +6,7 @@ import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { passPageLimit } from "./context";
 import { definePass } from "./define";
 import { markDirty } from "./dirty";
+import { wakeAfterCommit } from "./wake";
 
 const PAGE_SIZE = 200;
 const after = z.object({ kind: z.string(), key: z.string() });
@@ -49,13 +50,15 @@ export const recheckCausePass = definePass({
             WHERE d."scopeKind" = s."scopeKind" AND d."scopeKey" = s."scopeKey")
         ORDER BY s."scopeKind", s."scopeKey"
         LIMIT ${limit}`);
-      if (rows.length)
+      if (rows.length) {
         await markDirty(q, registry, {
           keys: [],
           discovers: rows,
           reason: "cause-recheck",
           routine: true,
         });
+        await wakeAfterCommit(tx, { routine: true });
+      }
       const last = rows.at(-1);
       return rows.length < limit || !last
         ? { cursor: null, done: true }

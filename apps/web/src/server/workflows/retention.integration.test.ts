@@ -1,8 +1,10 @@
 import { parseEntityId } from "@cubby/schemas/identifiers";
+import { fromPartial } from "@total-typescript/shoehorn";
 import { and, count, eq, inArray, like, sql } from "drizzle-orm";
 import { withTestDb } from "tooling/test-setup";
-import { describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
+import { setCfEnv } from "~/server/cf-env";
 import { getDb } from "~/server/db/helpers/core";
 import {
   image,
@@ -11,29 +13,49 @@ import {
 } from "~/server/db/schema";
 import { createTransparentDerivativeAndJob } from "~/server/domains/image-processing/repo/image-processing";
 import { createUploadedImageRecord } from "~/server/domains/image/repo/image";
-
-const runRetention = async (db: import("~/server/db").Database) => {
-  const { createKernel, defineModule, startPass } =
-    await import("~/server/kernel/api");
-  const { runOnePass } = await import("~/server/kernel/pass");
-  const { retentionPass } = await import("./retention-pass");
-  await startPass(db, retentionPass);
-  const kernel = createKernel([
-    defineModule({
-      name: "synthetic.retention",
-      entities: [],
-      evidence: [],
-      asks: [],
-      reconcilers: [],
-      passes: [retentionPass],
-    }),
-  ]);
-  await runOnePass(db, kernel.registry);
-  return () => runOnePass(db, kernel.registry);
-};
+import { HouseholdMachineryFake } from "~/server/testing/household-machinery";
 
 describe("Execution retention", () => {
   const ctx = withTestDb();
+  let machinery: HouseholdMachineryFake;
+
+  beforeEach(() => {
+    machinery = new HouseholdMachineryFake();
+    setCfEnv(fromPartial<Env>({ HOUSEHOLD_MACHINERY: machinery.namespace }));
+  });
+  afterEach(() => {
+    setCfEnv(undefined);
+  });
+
+  const runRetention = async (db: import("~/server/db").Database) => {
+    const {
+      createKernel,
+      defineModule,
+      runDispatchedPass,
+      scheduleMachineryPass,
+    } = await import("~/server/kernel/api");
+    const { retentionPass } = await import("./retention-pass");
+    await scheduleMachineryPass(db, retentionPass, { memberRequested: true });
+    const kernel = createKernel([
+      defineModule({
+        name: "synthetic.retention",
+        entities: [],
+        evidence: [],
+        asks: [],
+        reconcilers: [],
+        passes: [retentionPass],
+      }),
+    ]);
+    const step = async () => {
+      const target = machinery
+        .claimDuePasses()
+        .find((item) => item.name === retentionPass.name);
+      if (!target) return false;
+      return runDispatchedPass(db, kernel.registry, target);
+    };
+    await step();
+    return step;
+  };
 
   const subjectLift = async () => {
     const row = await createUploadedImageRecord(ctx.db, {
@@ -56,28 +78,7 @@ describe("Execution retention", () => {
     return scheduled.jobId;
   };
 
-  it("prunes terminal Passes while retaining unfinished work", async () => {
-    const { seedPass, readPasses } =
-      await import("~/server/kernel/pass.fixtures");
-    const old = new Date(Date.now() - 20 * 24 * 60 * 60_000);
-    for (const key of ["completed", "cancelled", "unfinished"])
-      await seedPass(ctx.db, {
-        name: "synthetic.retention",
-        key,
-        updatedAt: old,
-        doneAt: key === "completed" ? old : null,
-        cancelledAt: key === "cancelled" ? old : null,
-      });
-    await runRetention(ctx.db);
-    expect(
-      (await readPasses(ctx.db, { name: "synthetic.retention" })).map(
-        (row) => row.key,
-      ),
-    ).toEqual(["unfinished"]);
-  });
-
   it("advances past a protected page and prunes a superseded receipt on the next page", async () => {
-    const { readPasses } = await import("~/server/kernel/pass.fixtures");
     const jobId = await subjectLift();
     const db = getDb(ctx.db);
     await db
@@ -128,14 +129,12 @@ describe("Execution retention", () => {
         ),
       );
     expect(protectedRows?.total).toBe(pageSize);
-    const [first] = await readPasses(ctx.db, { name: "retention" });
+    const first = await machinery.getScheduledPass("retention");
     expect(first?.cursor).toMatchObject({ occurredAt });
     expect(await runNext()).toBe(true);
     expect(await receiptKeys()).toEqual(["receipt:2"]);
-    const [mid] = await readPasses(ctx.db, { name: "retention" });
-    expect(mid?.cursor).toBe("passes");
-    expect(await runNext()).toBe(true);
-    const [last] = await readPasses(ctx.db, { name: "retention" });
+    const last = await machinery.getScheduledPass("retention");
+    expect(last?.state).toBe("idle");
     expect(last?.cursor).toBeNull();
     expect(await runNext()).toBe(false);
   });

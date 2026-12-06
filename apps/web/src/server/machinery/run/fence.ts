@@ -12,9 +12,11 @@ import {
 import { QueryBuilder } from "drizzle-orm/pg-core";
 
 import type { Database } from "~/server/db";
+import { textArrayParam } from "~/server/db/helpers/array-param";
 import { getDb, withTransactionDatabase } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { run } from "~/server/db/schema";
+import { MAIL_DISCOVERY_COMPACT_PROGRESS_KEYS } from "~/server/domains/maintenance/repo/machinery-retention";
 import { queueMailAdmissionRelease } from "~/server/domains/purchase-import/repo/gmail/mail-admission-release";
 import { withPassPage } from "~/server/kernel/context";
 import {
@@ -179,6 +181,11 @@ export async function flushHostedRunTerminalToNeon(
         endedAt: new Date(),
         ...(failureCode ? { failureCode } : {}),
         ...(input.detail ? { dispatchError: input.detail.slice(0, 500) } : {}),
+        ...(input.purpose === "mail_discovery"
+          ? {
+              progress: sql`CASE WHEN ${run.progress} IS NOT NULL AND jsonb_typeof(${run.progress}) = 'object' THEN ${run.progress} - ${textArrayParam(MAIL_DISCOVERY_COMPACT_PROGRESS_KEYS)} ELSE ${run.progress} END`,
+            }
+          : {}),
         updatedAt: new Date(),
       })
       .where(

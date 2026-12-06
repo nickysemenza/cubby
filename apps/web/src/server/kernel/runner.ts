@@ -35,7 +35,6 @@ import {
 import {
   inExplicitDrain,
   kernelSliceDeadline,
-  kernelSliceExpired,
   withKernelRoundActivity,
   withWorkContext,
 } from "./context";
@@ -46,7 +45,7 @@ import { householdWrite } from "./gate";
 export { nextWakeSql as kernelNextSql } from "./claim";
 import type { Outcome, ScopeRef } from "./define";
 import { markDirty } from "./dirty";
-import { runOnePass, withPassPageTransaction } from "./pass";
+import { withPassPageTransaction } from "./pass";
 import type { KernelRegistry } from "./registry";
 import { wakeAfterCommit, wakeAtDeadline, wakeClaimRecovery } from "./wake";
 
@@ -208,21 +207,8 @@ export async function runKernel(
         let admitted: number | null | undefined;
         let exhausted = true;
         let ran = 0;
-        let independentPages = 0;
-        let ranDrain = false;
-        const onPage = (name: string, trackedByDrain: boolean) => {
-          ranDrain = name === "household.drain";
-          if (inExplicitDrain() && !trackedByDrain) independentPages++;
-        };
-        // Recovery before the first round can exhaust the whole slice.
-        // Preserve one ordinary Pass turn even when no round could start.
-        if (outer && kernelSliceExpired()) {
-          if (await runOnePass(db, registry, onPage, { startAfterSlice: true }))
-            ran++;
-        }
         let scopesEmpty = false;
         let asksEmpty = false;
-        let passesEmpty = false;
         let driftsEmpty = false;
         let roundIndex = 0;
         while (Date.now() < deadline) {
@@ -240,7 +226,6 @@ export async function runKernel(
             scopesEmpty = true;
           } else if (scopes.ran > 0) {
             if (scopes.enqueuedAsks) asksEmpty = false;
-            if (scopes.startedPass) passesEmpty = false;
             if (scopes.queuedDrifts) driftsEmpty = false;
           }
           if (roundIndex > 0 && Date.now() >= deadline) break;
@@ -252,28 +237,6 @@ export async function runKernel(
             asksEmpty = true;
           } else {
             scopesEmpty = false;
-            passesEmpty = false;
-          }
-          if (roundIndex > 0 && Date.now() >= deadline) break;
-          ranDrain = false;
-          const passes = passesEmpty
-            ? 0
-            : (await runOnePass(
-                  db,
-                  registry,
-                  onPage,
-                  roundIndex === 0 && outer
-                    ? { startAfterSlice: true }
-                    : undefined,
-                ))
-              ? 1
-              : 0;
-          ran += passes;
-          if (passes === 0) {
-            passesEmpty = true;
-          } else {
-            scopesEmpty = false;
-            asksEmpty = false;
           }
           if (roundIndex > 0 && Date.now() >= deadline) break;
           const drifts = driftsEmpty
@@ -303,12 +266,11 @@ export async function runKernel(
               asksEmpty = false;
             }
           }
-          const round = scopes.ran + asks + passes + drifts + retries;
+          const round = scopes.ran + asks + drifts + retries;
           if (!round && !scopes.charged) {
             exhausted = false;
             break;
           }
-          if (ranDrain && !inExplicitDrain()) break;
           roundIndex++;
         }
         if (outer && admitted !== null && (retryCandidates || pending.owed)) {
@@ -324,8 +286,7 @@ export async function runKernel(
         }
         return {
           ran,
-          exhausted:
-            exhausted && (independentPages === 0 || ran > independentPages),
+          exhausted,
         };
       }),
     ),

@@ -1,7 +1,4 @@
-import {
-  kernelWaitCause,
-  type KernelWaitCause,
-} from "@cubby/schemas/kernel/machinery";
+import { kernelWaitCause } from "@cubby/schemas/kernel/machinery";
 import {
   HOUSEHOLD_TIMEZONE,
   QUIET_HOURS_END,
@@ -11,27 +8,6 @@ import { sql, type SQL } from "drizzle-orm";
 
 import { admissionClockOffset, quietHoursEnd } from "~/lib/household-date";
 import { inExplicitDrain } from "~/server/kernel/context";
-
-/**
- * Wait causes that mean an active Run cannot make progress right now (rate limit,
- * provider/DB capacity, funding window, gate contention). During quiet hours,
- * even a member-admitted Run releases its overnight admission and parks until
- * 07:00 Pacific so stalled retries never keep Neon awake (ADR 0030).
- */
-const STALLED_QUIET_HOURS_WAIT_CAUSES = new Set<KernelWaitCause>([
-  "rate_limited",
-  "rate_limit",
-  "provider_capacity",
-  "funding",
-  "gate_contention",
-]);
-
-export const stallsForDaylight = (
-  waitCause: KernelWaitCause | null | undefined,
-  waitForDaylight?: boolean,
-): boolean =>
-  waitForDaylight === true ||
-  (waitCause != null && STALLED_QUIET_HOURS_WAIT_CAUSES.has(waitCause));
 
 /** Only a claimed explicit drain may admit fresh routine work at night. */
 export const workAdmissionQuietHoursEnd = () =>

@@ -1,10 +1,12 @@
 /**
- * The one claim module for the kernel's three work forms (ADR 0029 section
- * 7): a dirty scope, an Ask, a Pass. A claim is a token with a deadline; it
- * renews, counts attempts, backs off through `availableAt`, waits with a
- * cause, honours cancellation, and is classified by the single failure
- * classifier. A claim past its deadline cannot publish: every publishing
- * write checks the token and a live deadline under a row lock.
+ * The one claim module for Postgres kernel work (ADR 0029 section 7):
+ * dirty scopes and Asks. A claim is a token with a deadline; it renews,
+ * counts attempts, backs off through `availableAt`, waits with a cause,
+ * honours cancellation, and is classified by the single failure classifier.
+ * A claim past its deadline cannot publish: every publishing write checks
+ * the token and a live deadline under a row lock.
+ *
+ * Scheduled Passes live in HouseholdMachineryDO (`machinery/household`).
  */
 import type { ExecutionWaitReason } from "@cubby/schemas/execution";
 import {
@@ -26,6 +28,7 @@ import type { Database } from "~/server/db/database";
 import { textArrayParam } from "~/server/db/helpers/array-param";
 import { cubbyDriftCheckWhere } from "~/server/db/kernel-schema";
 import {
+  repositoryAfterCommit,
   repositoryQueries,
   repositoryTransactionDatabase,
   type RepositoryQueryClient,
@@ -42,34 +45,20 @@ import {
   terminalAskRecovery,
   terminalAskRecoveryAt,
 } from "~/server/kernel/ask-rejection";
+import { classifyWorkFailure, type WorkFailure } from "~/server/kernel/failure";
 import {
-  classifyWorkFailure,
-  databaseBudgetExpired,
-  type WorkFailure,
-} from "~/server/kernel/failure";
-import { contentionBackoff } from "~/server/kernel/pass-timing";
-import {
-  PASS_TRANSIENT_FAILURES_PER_ATTEMPT,
   backoffInterval,
   BACKOFF_MAX_MS,
   backoffMs,
   askEligibleAt,
   askRoutineSql,
   coalesceAskAvailability,
-  daylightYieldedPassCursorSql,
+  contentionBackoff,
   freeAt,
-  memberRunForPassSql,
-  PASS_DEPLOY_FENCE,
-  PASS_MEMBER_KEY,
-  passFreeAt,
-  passEligibleAt,
-  passRoutineSql,
-  passRecoveryAt,
 } from "~/server/kernel/pass-timing";
 import {
   drainAdmitsOvernight,
   firstStartAtSql,
-  stallsForDaylight,
   workAdmissionQuietHoursEnd,
 } from "~/server/kernel/quiet-hours";
 import { isoInstant, int8, decodeRows } from "~/server/kernel/sql-scalars";
@@ -83,8 +72,8 @@ import {
   workItemConsumers,
 } from "~/server/kernel/work-item-projection";
 
-import { inExplicitDrain, touchDrainWork, touchedDrainWork } from "./context";
-import type { AskKind, ClaimLimit, Pass, Reconciler } from "./define";
+import { touchDrainWork, touchedDrainWork } from "./context";
+import type { AskKind, ClaimLimit, Reconciler } from "./define";
 import type { KernelRegistry } from "./registry";
 import { ASK, UNREGISTERED_ASK_KIND } from "./vocab";
 import { wakeAfterCommit, wakeClaimRecovery } from "./wake";
@@ -129,8 +118,7 @@ export class ClaimLapsedError extends WorkSupersededError {
 
 export type ClaimTarget =
   | { table: "ScopeDirty"; kind: string; key: string }
-  | { table: "Ask"; id: string }
-  | { table: "Pass"; name: string; key: string };
+  | { table: "Ask"; id: string };
 
 const identity = (target: ClaimTarget): SQL => {
   switch (target.table) {
@@ -138,15 +126,13 @@ const identity = (target: ClaimTarget): SQL => {
       return sql`"scopeKind" = ${target.kind} AND "scopeKey" = ${target.key}`;
     case "Ask":
       return sql`id = ${target.id}::uuid`;
-    case "Pass":
-      return sql`name = ${target.name} AND key = ${target.key}`;
   }
 };
 const tableOf = (target: ClaimTarget) => sql.raw(`"${target.table}"`);
 const cancellable = (target: ClaimTarget) => target.table !== "ScopeDirty";
 const leaseInterval = (ms: number) => sql`make_interval(secs => ${ms / 1000})`;
 
-/** Passes that opt in and dirty scopes share the same bounded revival. */
+/** Dirty scopes share bounded hourly revival after exhausting immediate attempts. */
 function exhaustionRetry(limit: SQL) {
   return {
     attempts: (next: SQL) => sql`least(${next}, ${limit} + 1)`,
@@ -157,7 +143,6 @@ function exhaustionRetry(limit: SQL) {
 }
 
 const scopeRetry = exhaustionRetry(sql`${MAX_SCOPE_ATTEMPTS}`);
-const passRetry = exhaustionRetry(sql`"maxAttempts"`);
 
 /** Preserve the first exhaustion separately from a failed revival. */
 export const exhaustionWaitCause = (d: SQL, max: SQL, revives: SQL): SQL =>
@@ -244,7 +229,7 @@ export async function releaseClaim(
 /** Request cancellation; a live holder sees it on its next renewal or fence. */
 export async function cancelClaimable(
   q: Q,
-  target: Extract<ClaimTarget, { table: "Ask" | "Pass" }>,
+  target: Extract<ClaimTarget, { table: "Ask" }>,
 ): Promise<void> {
   await q.execute(sql`
     UPDATE ${tableOf(target)} SET "cancelledAt" = coalesce("cancelledAt", now())
@@ -253,10 +238,8 @@ export async function cancelClaimable(
 
 /**
  * Settle a failed claim through the single classifier. Waits spend no
- * attempt and lost claims settle nothing. Transient Pass failures spend one
- * attempt per group of consecutive failures. Other transient claims back off
- * without spending an attempt. Pass admission charges an expired token under
- * the row lock even when the old holder never reached settlement.
+ * attempt and lost claims settle nothing. Transient claims back off
+ * without spending an attempt.
  */
 export async function settleFailure(
   q: Q,
@@ -265,22 +248,12 @@ export async function settleFailure(
   attempts: number,
   error: UnparsedError,
   wakeVersion?: number,
-  canShrink = false,
-  retryExhausted = false,
 ): Promise<WorkFailure> {
   const failure = classifyWorkFailure(error);
   const raw = rawError(error);
   const owned = sql`${identity(target)} AND "claimToken" = ${token}::uuid
-    ${target.table !== "Ask" ? sql`AND "claimDeadline" > now()` : sql``}
-    ${target.table === "Pass" ? sql`AND "cancelledAt" IS NULL` : sql``}`;
-  const cappedPassRetry = retryExhausted && target.table === "Pass";
-  const retry =
-    target.table === "ScopeDirty"
-      ? scopeRetry
-      : cappedPassRetry
-        ? passRetry
-        : null;
-  const retrying = sql`${cappedPassRetry} AND attempts >= "maxAttempts"`;
+    ${target.table !== "Ask" ? sql`AND "claimDeadline" > now()` : sql``}`;
+  const retry = target.table === "ScopeDirty" ? scopeRetry : null;
   const retryAt = (nextAttempts: SQL, fallback: SQL) =>
     retry?.at(nextAttempts, fallback) ?? fallback;
   const settle = async (statement: SQL): Promise<WorkFailure> => {
@@ -319,62 +292,17 @@ export async function settleFailure(
         target.table !== "ScopeDirty"
           ? sql`"wakeVersion" <> ${wakeVersion}`
           : sql`false`;
-      const morning =
-        target.table === "Pass" && stallsForDaylight(cause)
-          ? workAdmissionQuietHoursEnd()
-          : null;
-      const daylightFloor =
-        morning && next !== "infinity"
-          ? sql`${morning.toISOString()}::timestamp`
-          : sql`'-infinity'::timestamp`;
       return settle(sql`
         UPDATE ${tableOf(target)} SET "claimToken" = NULL, "claimDeadline" = NULL,
           "availableAt" = CASE WHEN ${released} THEN now() ELSE greatest(${next}::timestamp,
-            ${daylightFloor},
             ${target.table === "ScopeDirty" ? scopeRetry.at(sql`attempts`, sql`'-infinity'::timestamp`) : sql`'-infinity'::timestamp`},
             ${cause === "provider_capacity" ? sql`now() + ${contentionBackoff(tableOf(target))}` : sql`'-infinity'::timestamp`}) END,
-          ${
-            morning
-              ? sql`"admittedAt" = CASE WHEN ${released} THEN "admittedAt" ELSE NULL END,
-                cursor = CASE WHEN ${released} THEN cursor ELSE ${daylightYieldedPassCursorSql(sql`cursor`)} END,`
-              : sql``
-          }
           "waitCause" = CASE WHEN ${released} THEN NULL ELSE ${cause} END,
           "lastError" = ${raw}, "updatedAt" = now()
         WHERE ${owned}`);
     }
     case "transient": {
       const contention = gateContention(error);
-      if (target.table === "Pass") {
-        if (contention) {
-          const morning = workAdmissionQuietHoursEnd();
-          const retryTarget = retryAt(
-            sql`attempts`,
-            sql`now() + ${contentionBackoff(sql`"Pass"`)}`,
-          );
-          await q.execute(sql`
-            UPDATE "Pass" SET "claimToken" = NULL, "claimDeadline" = NULL,
-              attempts = CASE WHEN ${retrying} THEN "maxAttempts" + 1 ELSE attempts END,
-              "availableAt" = ${morning ? sql`greatest(${retryTarget}, ${morning.toISOString()}::timestamp)` : retryTarget},
-              ${morning ? sql`"admittedAt" = NULL, cursor = ${daylightYieldedPassCursorSql(sql`cursor`)},` : sql``}
-              "updatedAt" = now(),
-              "waitCause" = ${kernelWaitCause.enum.gate_contention}, "lastError" = NULL
-            WHERE ${owned}`);
-          return failure;
-        }
-        const streak = sql`("transientFailures" + 1)`;
-        const chargesAttempt = !canShrink || !databaseBudgetExpired(error);
-        const nextAttempts = sql`CASE WHEN ${retrying} THEN "maxAttempts" + 1
-          ELSE attempts + (${chargesAttempt} AND ${streak} % ${PASS_TRANSIENT_FAILURES_PER_ATTEMPT} = 0)::int END`;
-        await q.execute(sql`
-          UPDATE "Pass" SET "claimToken" = NULL, "claimDeadline" = NULL,
-            "transientFailures" = ${streak},
-            attempts = ${nextAttempts},
-            "availableAt" = ${retryAt(nextAttempts, sql`now() + ${backoffInterval(sql`greatest(attempts, ${streak})`)}`)},
-            "waitCause" = NULL, "lastError" = ${raw}
-          WHERE ${owned}`);
-        return failure;
-      }
       const next =
         target.table === "ScopeDirty"
           ? scopeRetry.attempts(
@@ -393,7 +321,6 @@ export async function settleFailure(
       return settle(sql`
         UPDATE ${tableOf(target)} SET "claimToken" = NULL, "claimDeadline" = NULL,
           attempts = ${retry?.attempts(sql`attempts + 1`) ?? sql`attempts + 1`},
-          ${target.table === "Pass" ? sql`"transientFailures" = 0,` : sql``}
           "availableAt" = ${retryAt(sql`attempts + 1`, sql`now() + ${leaseInterval(backoffMs(attempts + 1))}`)},
           "waitCause" = NULL, "lastError" = ${raw}
         WHERE ${owned}`);
@@ -519,29 +446,6 @@ export const runnerAsk = (
 export const askHasLiveWaiter = (a: SQL): SQL =>
   sql`EXISTS (SELECT 1 FROM "AskScope" s WHERE s."askId" = ${a}.id AND s."cancelledAt" IS NULL)`;
 
-export const passRetriesExhaustion = (p: SQL, passes: Iterable<Pass>): SQL =>
-  sql`${p}.name = ANY(${textArrayParam([...passes].filter((pass) => pass.retryExhausted).map((pass) => pass.name))})`;
-
-/** Unfinished Passes with attempts left or a declared automatic retry. */
-const runnerPass = (p: SQL, passes: readonly Pass[]): SQL => {
-  const withinDrain = inExplicitDrain();
-  const eligible = withinDrain
-    ? passes.filter((pass) => pass.separateFromDrain !== true)
-    : passes;
-  const allowed = eligible.map(({ name }) => name);
-  const exclusions = withinDrain
-    ? eligible.flatMap(({ name, separateFromDrain }) =>
-        typeof separateFromDrain === "object"
-          ? [
-              sql`AND (${p}.name <> ${name} OR NOT coalesce(${p}.cursor ?| ${textArrayParam(separateFromDrain.cursorFlags)}, false))`,
-            ]
-          : [],
-      )
-    : [];
-  return sql`${p}."doneAt" IS NULL AND ${p}."cancelledAt" IS NULL AND (${p}.attempts < ${p}."maxAttempts" OR ${passRetriesExhaustion(p, eligible)})
-    AND ${p}.name = ANY(${textArrayParam(allowed)}) ${sql.join(exclusions, sql` `)}`;
-};
-
 /** The Ask kinds the background runner produces. */
 export const runnerAskKinds = (registry: KernelRegistry): AskKind[] =>
   [...registry.asks.values()].filter(
@@ -557,12 +461,6 @@ export const scopeClaimOrder = (registry: KernelRegistry): Reconciler[] =>
       (a.scope < b.scope ? -1 : 1),
   );
 
-/**
- * Claim up to `limit` dirty scopes of one kind and class. Immediate work takes
- * precedence, then the first kind in `kinds`, then `availableAt` and `seq`. Each kind's head comes from
- * `ScopeDirty_claim_idx`; the queue is never read whole. The caller's order is
- * the whole scheduling preference: no kind waits on another's backlog.
- */
 /** A lapsed lease is released with a NULL deadline: that row is reported, not claimed. */
 const scopeClaimRow = z.object({
   scopeKind: z.string(),
@@ -690,10 +588,9 @@ export const claimScopes = (
     { revive },
   );
 
-/** Count the shared live slots used by both admission and Background Work. */
+/** Count live partition claims held by Ask rows. */
 export const livePartitionClaims = (partition: SQL, at: SQL): SQL => sql`(
-  (SELECT count(*) FROM "Ask" WHERE "claimPartition" = ${partition} AND "claimToken" IS NOT NULL AND "claimDeadline" > ${at} AND "cancelledAt" IS NULL)
-  + (SELECT count(*) FROM "Pass" WHERE "claimPartition" = ${partition} AND "claimToken" IS NOT NULL AND "claimDeadline" > ${at} AND "cancelledAt" IS NULL)
+  SELECT count(*) FROM "Ask" WHERE "claimPartition" = ${partition} AND "claimToken" IS NOT NULL AND "claimDeadline" > ${at} AND "cancelledAt" IS NULL
 )::int`;
 
 /** Serialize only slot admission; no network work holds this transaction. */
@@ -729,28 +626,22 @@ async function withPartition<T>(
 async function parkPartition(
   q: Q,
   match: SQL,
-  table: "Ask" | "Pass",
   limit?: ClaimLimit,
 ): Promise<boolean> {
   const result = await q.execute<{
-    name: string;
     key: string;
-  }>(sql`UPDATE ${sql.raw(`"${table}"`)} SET "claimPartition" = ${limit?.partition ?? null},
-    "waitCause" = ${kernelWaitCause.enum.provider_capacity}, ${table === "Ask" ? sql`"lastError" = NULL,` : sql``}
-    "availableAt" = now() + ${contentionBackoff(sql`${sql.identifier(table)}`)}, "updatedAt" = now()
+  }>(sql`UPDATE "Ask" SET "claimPartition" = ${limit?.partition ?? null},
+    "waitCause" = ${kernelWaitCause.enum.provider_capacity}, "lastError" = NULL,
+    "availableAt" = now() + ${contentionBackoff(sql`"Ask"`)}, "updatedAt" = now()
     WHERE ${match} AND "cancelledAt" IS NULL AND "availableAt" <= now()
       AND attempts < "maxAttempts"
-      AND ${
-        table === "Ask"
-          ? sql`state = ${ASK.queued} AND ("claimToken" IS NULL OR "claimDeadline" <= now())`
-          : sql`"doneAt" IS NULL AND ${passFreeAt(sql`"Pass"`)} <= now()`
-      } RETURNING ${table === "Ask" ? sql`''::text AS name, id::text AS key` : sql`name, key`}`);
-  for (const row of result.rows)
-    touchDrainWork(table === "Ask" ? "ask" : "pass", row.name, row.key);
+      AND state = ${ASK.queued} AND ("claimToken" IS NULL OR "claimDeadline" <= now())
+    RETURNING id::text AS key`);
+  for (const row of result.rows) touchDrainWork("ask", "", row.key);
   return result.rows.length > 0;
 }
 
-/** Inline withAsk uses the same slot admission as queued Ask and Pass claims. */
+/** Inline withAsk uses the same slot admission as queued Ask claims. */
 export async function claimAsk(
   db: Database,
   id: string,
@@ -790,12 +681,7 @@ export async function claimAsk(
       return result.rows[0] ?? null;
     },
     async (q) => {
-      return parkPartition(
-        q,
-        sql`id = ${id}::uuid AND ${eligible}`,
-        "Ask",
-        limit,
-      );
+      return parkPartition(q, sql`id = ${id}::uuid AND ${eligible}`, limit);
     },
   );
   if (!row) return null;
@@ -804,7 +690,7 @@ export async function claimAsk(
   return { ...row, token, deadline };
 }
 
-/** External dispatch shares Ask and Pass partition admission before marking sent. */
+/** External dispatch shares Ask partition admission before marking sent. */
 export async function claimExternalAskRow(
   db: Database,
   kind: AskKind,
@@ -849,7 +735,6 @@ export async function claimExternalAskRow(
       return parkPartition(
         q,
         sql`id=${options.id}::uuid AND feature=${kind.feature}`,
-        "Ask",
         kind.claimLimit,
       );
     },
@@ -891,8 +776,6 @@ export async function claimAsks(
     groups.set(key, group);
   }
   if (!groups.size) return [];
-  // Only active partitions need an admission lock. A new due Ask also wakes
-  // the runner, while each claim still rechecks its deadline under the lock.
   const { rows } = await repositoryQueries(db).execute<{ feature: string }>(
     sql`SELECT DISTINCT feature FROM "Ask"
     WHERE ${runnerAsk(
@@ -965,221 +848,16 @@ async function claimAskGroup(
       return parkPartition(
         q,
         sql`feature = ANY(${textArrayParam(features)})`,
-        "Ask",
         partition,
       );
     },
   );
 }
 
-export type ClaimedPass = {
-  wakeVersion: number;
-  name: string;
-  key: string;
-  cursor: unknown;
-  attempts: number;
-  transientFailures: number;
-  token: string;
-  deadline: Date;
-  recoveryAt: Date;
-  retryingExhausted: boolean;
-  /** Routine work: its waits and recovery fall in work windows. */
-  routine: boolean;
-  /** When the admitting window closes, for routine work. */
-};
-
-/** Priority follows the originating Run's member request. */
-export const passOrder = (): SQL =>
-  sql`${memberRunForPassSql(sql`"Pass"`)} DESC, "availableAt", "createdAt", name, key`;
-
-export {
-  PASS_MEMBER_KEY,
-  promotedPassCursorSql,
-} from "~/server/kernel/pass-timing";
-
 /**
- * SQL true when a Pass row is routine work (ADR 0030): its declaration says
- * `routine`, or says `run` and no member requested its Run, and no member
- * promoted the row.
- */
-
-/** A Run requester is immediate if the member started or promoted its work. */
-
-/** The Pass name each isolate served last; the next claim starts after it. */
-let lastPassName: string | undefined;
-
-/**
- * Due Pass names in claim order: a member's Run first, then every other name
- * in turn after the one served last, so a name with many due rows cannot
- * hold the others back. A new isolate starts at a random name, as scope
- * batches do.
- */
-function passTurnOrder(
-  due: readonly { name: string; member: boolean }[],
-  served: string | undefined,
-  priority: ReadonlySet<string>,
-  random = Math.random,
-): string[] {
-  const names = [...new Set(due.map((row) => row.name))].sort();
-  if (!names.length) return [];
-  const after = served === undefined ? -1 : names.findIndex((n) => n > served);
-  const start =
-    served === undefined
-      ? Math.floor(random() * names.length)
-      : after < 0
-        ? 0
-        : after;
-  const turn = (name: string) =>
-    (names.indexOf(name) - start + names.length) % names.length;
-  const member = new Set(
-    due.filter((row) => row.member).map((row) => row.name),
-  );
-  const rank = (name: string) =>
-    member.has(name)
-      ? 2
-      : !priority.has(served ?? "") && priority.has(name)
-        ? 1
-        : 0;
-  return [...names].sort((a, b) => rank(b) - rank(a) || turn(a) - turn(b));
-}
-
-/**
- * Claim one due Pass page. Routine pages are due only inside a work window's
- * admission period, so a closed window claims only immediate work. Pass names
- * take turns ({@link passTurnOrder}); within a name, rows claim in
- * {@link passOrder}.
- */
-export async function claimPass(
-  db: Database,
-  passes: readonly Pass[],
-): Promise<ClaimedPass | null> {
-  const candidates = await repositoryQueries(db).execute<{
-    name: string;
-    member: boolean;
-  }>(sql`SELECT name, bool_or(${memberRunForPassSql(sql`"Pass"`)}) AS member FROM "Pass"
-    WHERE ${runnerPass(
-      sql`"Pass"`,
-      passes,
-    )} AND ${passFreeAt(sql`"Pass"`)} <= now() AND ${firstStartAllowed(passRoutineSql(sql`"Pass"`))}
-    GROUP BY name`);
-  const priority = new Set(
-    passes.filter((pass) => pass.routinePriority).map((pass) => pass.name),
-  );
-  for (const name of passTurnOrder(candidates.rows, lastPassName, priority)) {
-    const pass = passes.find((entry) => entry.name === name);
-    if (!pass) continue;
-    // Unrestricted Run pages still use the two deliveries reserved from
-    // coordinator work and get first choice within their Pass name.
-    const claimed =
-      (pass.claimLimit?.cursorFlag
-        ? await claimPassGroup(db, pass, true)
-        : null) ?? (await claimPassGroup(db, pass));
-    if (claimed) {
-      lastPassName = claimed.name;
-      await wakeClaimRecovery(claimed.recoveryAt, db);
-      return claimed;
-    }
-  }
-  return null;
-}
-
-// A revival keeps its exhausted count while it holds a claim. A failed
-// revival advances to maxAttempts + 1 until a successful page resets it.
-async function claimPassGroup(
-  db: Database,
-  pass: Pass,
-  unrestricted = false,
-): Promise<ClaimedPass | null> {
-  const limit = unrestricted ? undefined : pass.claimLimit;
-  const cursorFlag = pass.claimLimit?.cursorFlag;
-  const matches = cursorFlag
-    ? sql`coalesce("Pass".cursor ? ${cursorFlag}, false) = ${!unrestricted}`
-    : sql`true`;
-  return withPartition<ClaimedPass | null>(
-    db,
-    limit,
-    null,
-    async (q) => {
-      const token = crypto.randomUUID();
-      const result = await q.execute<{
-        wakeVersion: number;
-        name: string;
-        key: string;
-        cursor: unknown;
-        attempts: number;
-        transientFailures: number;
-        deadline: string | null;
-        recoveryAt: string;
-        retryingExhausted: boolean;
-        routine: boolean;
-      }>(sql`
-    WITH picked AS (
-      SELECT name, key,
-        ${passRetry.attempts(sql`attempts + ("claimToken" IS NOT NULL AND "claimPartition" IS DISTINCT FROM ${PASS_DEPLOY_FENCE})::int`)} AS spent,
-        ${pass.retryExhausted === true} AND attempts >= "maxAttempts" AND "claimToken" IS NULL AS reviving,
-        "claimToken" IS NOT NULL AND "claimPartition" IS DISTINCT FROM ${PASS_DEPLOY_FENCE} AS lapsed, "maxAttempts",
-        ${passRoutineSql(sql`"Pass"`)} AS routine
-      FROM "Pass"
-      WHERE ${runnerPass(sql`"Pass"`, [pass])} AND ${matches} AND ${passFreeAt(sql`"Pass"`)} <= now() AND ${firstStartAllowed(passRoutineSql(sql`"Pass"`))}
-      ORDER BY ${passOrder()} LIMIT 1
-      FOR UPDATE SKIP LOCKED
-    )
-    UPDATE "Pass" p SET attempts = picked.spent, "waitCause" = CASE WHEN p."waitCause" NOT IN (${kernelWaitCause.enum.quiet_hours},${kernelWaitCause.enum.gate_contention}) THEN p."waitCause" END,
-      "transientFailures" = CASE WHEN picked.lapsed OR picked.reviving THEN 0 ELSE p."transientFailures" END,
-      "availableAt" = CASE WHEN ${pass.retryExhausted === true} AND NOT picked.reviving
-        THEN ${exhaustionRetry(sql`picked."maxAttempts"`).at(sql`picked.spent`, sql`p."availableAt"`)} ELSE p."availableAt" END,
-      "lastError" = CASE WHEN picked.lapsed THEN ${rawError(new ClaimLapsedError())} ELSE p."lastError" END,
-      "admittedAt" = CASE WHEN picked.routine AND ${drainAdmitsOvernight()} THEN p."admittedAt"
-        ELSE coalesce(p."admittedAt", now()) END,
-      "claimToken" = CASE WHEN picked.reviving OR picked.spent < picked."maxAttempts" THEN ${token}::uuid END,
-      "claimPartition" = ${limit?.partition ?? null},
-      "claimDeadline" = CASE WHEN picked.reviving OR picked.spent < picked."maxAttempts" THEN now() + ${leaseInterval(CLAIM_LEASE_MS)} END
-      ${
-        pass.restartFloorMs
-          ? sql`, cursor = CASE WHEN picked.reviving OR picked.spent < picked."maxAttempts"
-              AND NOT coalesce(p.cursor ? 'censusStartedAt', false)
-            THEN coalesce(nullif(p.cursor, 'null'::jsonb), '{}'::jsonb)
-              || jsonb_build_object('censusStartedAt', now()::timestamp)
-            ELSE p.cursor END`
-          : sql``
-      }
-    FROM picked WHERE p.name = picked.name AND p.key = picked.key
-    RETURNING p.name, p.key, CASE WHEN jsonb_typeof(p.cursor) = 'object'
-      THEN p.cursor - ${PASS_MEMBER_KEY}::text ${pass.restartFloorMs ? sql`- 'censusStartedAt'::text` : sql``}
-      ELSE p.cursor END AS cursor, p."wakeVersion", p.attempts, p."transientFailures", ${isoText(sql`p."claimDeadline"`)} AS deadline,
-      ${isoText(passRecoveryAt(sql`p`))} AS "recoveryAt", picked.reviving AS "retryingExhausted", picked.routine`);
-      const row = result.rows[0];
-      return row?.deadline
-        ? {
-            ...row,
-            token,
-            deadline: new Date(row.deadline),
-            recoveryAt: new Date(row.recoveryAt),
-          }
-        : null;
-    },
-    async (q) => {
-      return parkPartition(
-        q,
-        sql`name = ${pass.name} AND ${matches}`,
-        "Pass",
-        limit,
-      );
-    },
-  );
-}
-
-/**
- * The next time the runner can claim work: the least `freeAt` over the rows
- * its claim statements select, built from the same predicates
- * (`claimableScope`, `runnerAsk`, `runnerPass`), plus the deadline of a sent
- * Ask's claim, whose expiry `expireAsks` settles at the runner's start. Rows no
- * runner claim selects (terminal, hosted, externally executed, unregistered,
- * cancelled or done work) never count, so a delivery offers a successor only
- * for claimable work. Scope heads come from `ScopeDirty_claim_idx` and held
- * claims from `ScopeDirty_held_idx`. Work counts at the eligibility time its
- * claim uses. A closed window offers no routine wake.
- * Scalar SQL, also the drain's `next`.
+ * The next time the runner can claim Postgres work (`ScopeDirty`, `Ask`, `Drift`),
+ * plus the deadline of a sent Ask's claim, whose expiry `expireAsks` settles at the
+ * runner's start. Scalar SQL, also the drain's `next`.
  */
 export const nextWakeSql = async (
   registry: KernelRegistry,
@@ -1195,9 +873,6 @@ export const nextWakeSql = async (
       : options.only === "immediate"
         ? sql`AND NOT ${routine}`
         : sql``;
-  const passTerm = sql`(SELECT min(${passEligibleAt(sql`"Pass"`)}) FROM "Pass"
-      WHERE ${runnerPass(sql`"Pass"`, [...registry.passes.values()])}
-        ${ofClass(passRoutineSql(sql`"Pass"`))})`;
   const askTerm = sql`(SELECT min(${askEligibleAt(sql`"Ask"`)}) FROM "Ask"
       WHERE ${runnerAsk(
         sql`"Ask"`,
@@ -1242,7 +917,7 @@ export const nextWakeSql = async (
           WHERE ${cubbyDriftCheckWhere(sql`s."firstGap"`)}
           LIMIT 1)`;
   if (options.only === "routine")
-    return sql`(SELECT least(${scopes}, ${askTerm}, ${passTerm}, ${recoveryTerm})::timestamp)`;
+    return sql`(SELECT least(${scopes}, ${askTerm}, ${recoveryTerm})::timestamp)`;
   return sql`(
   SELECT least(
     ${scopes},
@@ -1250,24 +925,18 @@ export const nextWakeSql = async (
     ${recoveryTerm},
     ${driftTerm},
     (SELECT min("claimDeadline") FROM "Ask" WHERE state = ${ASK.sent} AND "cancelledAt" IS NULL
-      AND feature = ANY(${textArrayParam([...registry.asks.keys()])})),
-    ${passTerm}
+      AND feature = ANY(${textArrayParam([...registry.asks.keys()])}))
   )::timestamp)`;
 };
 
 /**
  * Retain orphaned work for inspection without spinning the queue on
- * unclaimable rows. A dirty scope of a kind this runtime has no reconciler for
- * is reported Stuck once, through ScopeState, without spending attempts:
- * during a deploy the previous Worker meets scopes queued for the next one's
- * reconcilers, which must stay claimable once that Worker runs. Claims and the
- * next wake already skip unregistered kinds.
+ * unclaimable rows.
  */
 export async function stopUnregisteredWork(
   db: Database,
   registry: KernelRegistry,
 ): Promise<void> {
-  // Its predicates cannot use an index, so each isolate checks on an interval.
   const checked = lastUnregisteredCheck.get(registry) ?? 0;
   if (Date.now() - checked < UNREGISTERED_CHECK_MS) return;
   const unregistered = await repositoryQueries(db).execute<{
@@ -1285,17 +954,6 @@ export async function stopUnregisteredWork(
         "claimToken" = NULL, "claimDeadline" = NULL
       WHERE NOT (feature = ANY(${textArrayParam([...registry.asks.keys()])})) AND attempts < "maxAttempts"
         AND state IN (${ASK.queued}, ${ASK.sent}) AND ("claimToken" IS NULL OR "claimDeadline" <= now())
-    ), retired_passes AS (
-      UPDATE "Pass" SET "cancelledAt" = now(),
-        "claimToken" = NULL, "claimDeadline" = NULL
-      WHERE name = 'needs-you.decide'
-        AND "doneAt" IS NULL AND "cancelledAt" IS NULL AND ("claimToken" IS NULL OR "claimDeadline" <= now())
-    ), passes AS (
-      UPDATE "Pass" SET attempts = "maxAttempts", "lastError" = 'Unregistered Pass: ' || name,
-        "claimToken" = NULL, "claimDeadline" = NULL
-      WHERE name <> 'needs-you.decide'
-        AND NOT (name = ANY(${textArrayParam([...registry.passes.keys()])})) AND attempts < "maxAttempts"
-        AND "doneAt" IS NULL AND "cancelledAt" IS NULL AND ("claimToken" IS NULL OR "claimDeadline" <= now())
     ) INSERT INTO "ScopeState" ("scopeKind", "scopeKey", version, rules, stage, "errorClass", error)
       SELECT "scopeKind", "scopeKey", 0, 'unregistered', ${"stuck"}, ${"failed"}, "lastError" FROM scopes
       ON CONFLICT ("scopeKind", "scopeKey") DO UPDATE SET stage = ${"stuck"}, "errorClass" = ${"failed"}, error = excluded.error
@@ -1309,12 +967,11 @@ export async function stopUnregisteredWork(
   lastUnregisteredCheck.set(registry, Date.now());
 }
 
-/** Clear funding waits atomically; version live holders so an older refusal cannot put them back. */
+/** Clear funding waits on Ask rows atomically; version live holders so an older refusal cannot put them back. */
 export async function releaseFundingWaits(
   db: Database,
   now = new Date(),
 ): Promise<number> {
-  // Reset is immediate in database time, even when the caller’s clock is ahead.
   const available = sql`least(${now.toISOString()}::timestamp, now())`;
   const result = await repositoryQueries(db).execute<{ n: number }>(sql`
     WITH asks AS (
@@ -1324,19 +981,20 @@ export async function releaseFundingWaits(
       WHERE state IN (${ASK.queued}, ${ASK.sent}) AND "cancelledAt" IS NULL
         AND ("waitCause" = ${kernelWaitCause.enum.funding} OR "claimToken" IS NOT NULL)
       RETURNING id
-    ), passes AS (
-      UPDATE "Pass" SET "availableAt" = ${available},
-        "waitCause" = CASE WHEN "waitCause" = ${kernelWaitCause.enum.funding} THEN NULL ELSE "waitCause" END,
-        "wakeVersion" = "wakeVersion" + 1, "updatedAt" = ${now.toISOString()}::timestamp
-      WHERE "doneAt" IS NULL AND "cancelledAt" IS NULL
-        AND "waitCause" = ${kernelWaitCause.enum.funding}
-        AND ("claimToken" IS NULL OR "claimDeadline" <= now())
-      RETURNING name
-    ) SELECT ((SELECT count(*) FROM asks) + (SELECT count(*) FROM passes))::int AS n`);
+    ) SELECT (SELECT count(*) FROM asks)::int AS n`);
+  await repositoryAfterCommit(
+    db,
+    async () => {
+      const { wakeMachineryByCause } =
+        await import("~/server/machinery/client");
+      await wakeMachineryByCause({ causes: [kernelWaitCause.enum.funding] });
+    },
+    "release_funding_waits",
+  );
   return result.rows[0]?.n ?? 0;
 }
 
-/** A matching writer can release a parked probe. External configuration is also checked in daylight. */
+/** A matching writer can release a parked probe in Neon and HouseholdMachineryDO. */
 export async function releaseParkedProbes(
   db: Database,
   causes: readonly KernelWaitCause[],
@@ -1344,7 +1002,7 @@ export async function releaseParkedProbes(
 ): Promise<void> {
   let released = false;
   let admitted = false;
-  for (const table of ["Ask", "Pass", "ScopeDirty"] as const) {
+  for (const table of ["Ask", "ScopeDirty"] as const) {
     const result = await repositoryQueries(db).execute<{
       admitted: boolean;
     }>(sql`UPDATE ${sql.identifier(table)} SET
@@ -1357,12 +1015,20 @@ export async function releaseParkedProbes(
     admitted ||= result.rows.some((row) => row.admitted);
   }
   if (released) await wakeAfterCommit(db, { routine: !admitted });
+  await repositoryAfterCommit(
+    db,
+    async () => {
+      const { wakeMachineryByCause } =
+        await import("~/server/machinery/client");
+      await wakeMachineryByCause({ causes, evidence });
+    },
+    "kernel.release-parked-probes",
+  );
 }
 
-/** Short waits on work visited by this drain. Routine work keeps its class. */
+/** Short waits on Postgres work visited by this drain. Routine work keeps its class. */
 export async function drainWorkState(db: Database, registry: KernelRegistry) {
   const recovery = askRecoveryPolicies(registry.asks.values());
-  const passes = [...registry.passes.values()];
   const features = runnerAskKinds(registry).map(({ feature }) => feature);
   const scopes = scopeClaimOrder(registry).map(({ scope }) => scope);
   const touched = touchedDrainWork();
@@ -1377,15 +1043,12 @@ export async function drainWorkState(db: Database, registry: KernelRegistry) {
     WITH touched AS (SELECT * FROM jsonb_to_recordset(${JSON.stringify(touched)}::jsonb)
       AS t(kind text,name text,key text)),
     work AS (
-      SELECT ${passFreeAt(sql`p`)} AS at, ${"pass"}::text AS kind, p.name, p.key FROM "Pass" p
-      WHERE ${runnerPass(sql`p`, passes)} AND ${match("pass", sql`p.name`, sql`p.key`)}
-      UNION ALL
       SELECT CASE WHEN ${terminalAskRecovery(sql`a`, recovery)} THEN ${terminalAskRecoveryAt(sql`a`)}
-        ELSE ${coalesceAskAvailability(sql`a`)} END, ${"ask"}::text, '', a.id::text FROM "Ask" a
+        ELSE ${coalesceAskAvailability(sql`a`)} END AS at, ${"ask"}::text AS kind, ''::text AS name, a.id::text AS key FROM "Ask" a
       WHERE (${runnerAsk(sql`a`, features, recovery)} OR ${terminalAskRecovery(sql`a`, recovery)})
         AND ${match("ask", sql`''::text`, sql`a.id::text`)}
       UNION ALL
-      SELECT ${freeAt(sql`d`)} , ${"scope"}::text, d."scopeKind", d."scopeKey" FROM "ScopeDirty" d
+      SELECT ${freeAt(sql`d`)}, ${"scope"}::text, d."scopeKind", d."scopeKey" FROM "ScopeDirty" d
       WHERE d."scopeKind" = ANY(${textArrayParam(scopes)})
         AND NOT ${allocationWaitsForSettlement(sql`d`, sql``)}
         AND ${match("scope", sql`d."scopeKind"`, sql`d."scopeKey"`)}

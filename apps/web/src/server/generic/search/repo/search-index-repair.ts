@@ -1,8 +1,7 @@
 import type { Database } from "~/server/db/database";
 import { requestDerivedRebuild } from "~/server/generic/derived/repo/rebuild";
 import { readSnapshotState as readDerivedRebuildStatus } from "~/server/generic/derived/repo/snapshot-state";
-import { startPass } from "~/server/kernel/api";
-import { wakeAfterCommit } from "~/server/kernel/wake";
+import { scheduleMachineryPass } from "~/server/kernel/api";
 
 /**
  * Explicit search repair joins the same coarse Worker pass and schedules
@@ -10,15 +9,14 @@ import { wakeAfterCommit } from "~/server/kernel/wake";
  */
 export async function scheduleSearchRepair(db: Database): Promise<void> {
   await requestDerivedRebuild(db);
-  await startPass(db, "embedding.sync", {
+  await scheduleMachineryPass(db, "embedding.sync", {
     key: "default",
     memberRequested: true,
   });
-  await startPass(db, "photo-embedding.sync", {
+  await scheduleMachineryPass(db, "photo-embedding.sync", {
     key: "default",
     memberRequested: true,
   });
-  await wakeAfterCommit(db);
 }
 export async function readSearchRepairProgress(db: Database) {
   const pass = await readDerivedRebuildStatus(db);

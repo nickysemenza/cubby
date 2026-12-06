@@ -3,7 +3,6 @@ import { sql, type SQL } from "drizzle-orm";
 
 import type { UnparsedError } from "~/lib/error-utils";
 import type { Database } from "~/server/db";
-import { textArrayParam } from "~/server/db/helpers/array-param";
 
 import type { BackgroundQueueBatch } from "../background-queue-types";
 import {
@@ -37,7 +36,8 @@ export async function handleBackgroundQueueBatch(
   batch: BackgroundQueueBatch,
   ports: BackgroundQueueConsumerPorts,
 ) {
-  const { runProductionKernel } = await import("~/server/kernel/api");
+  const { runDispatchedPass, runProductionKernel } =
+    await import("~/server/kernel/api");
   const { KERNEL_SLICE_MS, kernelNextSql } =
     await import("~/server/kernel/runner");
   const { productionKernel } = await import("~/server/kernel/kernel");
@@ -68,38 +68,45 @@ export async function handleBackgroundQueueBatch(
       await (
         await import("~/server/domains/image-processing/repo/image-processing-ring")
       ).ringDueDeviceWork(db);
-    const wakePasses = bodies.flatMap((body) => body?.wakePasses ?? []);
-    if (wakePasses.length > 0) {
-      const { PASS_DAYLIGHT_KEY } = await import("~/server/kernel/pass-timing");
-      const unique = [
-        ...new Map(
-          wakePasses.map((target) => [
-            `${target.name}\u0000${target.key}`,
+    const dispatchPasses = [
+      ...new Map(
+        bodies
+          .flatMap((body) => body?.dispatchPasses ?? [])
+          .map((target) => [
+            `${target.name}\u0000${target.key}\u0000${target.token}`,
             target,
           ]),
-        ).values(),
-      ];
-      const names = unique.map((target) => target.name);
-      const keys = unique.map((target) => target.key);
-      await repositoryQueries(db).execute(sql`
-        UPDATE "Pass" p
-        SET "availableAt" = now(),
-          "admittedAt" = coalesce(p."admittedAt", now()),
-          "waitCause" = NULL,
-          cursor = CASE WHEN jsonb_typeof(p.cursor) = 'object' THEN p.cursor - ${PASS_DAYLIGHT_KEY} ELSE p.cursor END,
-          "wakeVersion" = p."wakeVersion" + 1,
-          "updatedAt" = now()
-        FROM unnest(${textArrayParam(names)}, ${textArrayParam(keys)}) AS target(name, key)
-        WHERE p.name = target.name
-          AND p.key = target.key
-          AND p."doneAt" IS NULL
-          AND p."cancelledAt" IS NULL
-          AND (p."availableAt" = 'infinity'::timestamp OR p."availableAt" > now())`);
-    }
+      ).values(),
+    ];
+    let shouldDrainScopes =
+      dispatchPasses.length === 0 ||
+      bodies.some((body) => !body?.dispatchPasses || body.drainScopes === true);
+    let drainStartedAtMs: number | undefined;
+    const { registry } = await productionKernel();
     const { result, future } = await collectDeliveryWakes(async () => {
-      const { ran, exhausted } = await runProductionKernel(db, {
-        budgetMs: KERNEL_SLICE_MS,
-      });
+      let passesRan = 0;
+      if (dispatchPasses.length > 0) {
+        const { kernelSliceDeadline, withWorkContext } =
+          await import("~/server/kernel/context");
+        await kernelSliceDeadline.run(Date.now() + KERNEL_SLICE_MS, () =>
+          withWorkContext(async () => {
+            for (const target of dispatchPasses) {
+              if (await runDispatchedPass(db, registry, target)) passesRan++;
+            }
+          }),
+        );
+      }
+      shouldDrainScopes = shouldDrainScopes || passesRan > 0;
+      if (shouldDrainScopes) {
+        drainStartedAtMs = Date.now();
+      }
+      const kernelResult = shouldDrainScopes
+        ? await runProductionKernel(db, {
+            budgetMs: KERNEL_SLICE_MS,
+          })
+        : { ran: 0, exhausted: false };
+      const ran = passesRan + kernelResult.ran;
+      const exhausted = kernelResult.exhausted;
       let alertAt: Date | null = null;
       if (ran > 0 || hasRing || hasScheduledWake) {
         try {
@@ -113,47 +120,57 @@ export async function handleBackgroundQueueBatch(
       }
       return { ran, exhausted, alertAt };
     });
-    const { registry } = await productionKernel();
-    const iso = (at: SQL) =>
-      sql`to_char((${at}), 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`;
-    const kernel = await repositoryQueries(db).execute<{
-      immediate: string | null;
-      routine: string | null;
-    }>(
-      sql`SELECT ${iso(await kernelNextSql(registry, { only: "immediate" }))} AS immediate,
-        ${iso(await kernelNextSql(registry, { only: "routine" }))} AS routine`,
-    );
-    const immediate = earliestOf([
-      fromIso(kernel.rows[0]?.immediate),
-      result.alertAt,
-      future,
-    ]);
-    const routine = fromIso(kernel.rows[0]?.routine);
     const now = Date.now();
-    // One immediate continuation drains both classes.
-    const continuing =
-      result.exhausted && !!immediate && immediate.getTime() <= now;
-    for (const [next, isRoutine] of [
-      [immediate, false],
-      [routine, true],
-    ] as const) {
-      if (!next) continue;
-      const options = { routine: isRoutine };
-      if (next.getTime() > now) await offerWake(next, "kernel.next", options);
-      else if (result.exhausted) {
-        if (!isRoutine || !continuing)
-          await wakeKernel({ source: "kernel.continuation", ...options });
-      } else if (result.ran || emptyTurns < 4)
-        await offerWake(
-          new Date(
-            now +
-              DUE_UNCLAIMED_RETRY_MS *
-                2 ** (result.ran ? 0 : emptyTurns) *
-                (0.75 + Math.random() / 2),
-          ),
-          "kernel.due-unclaimed",
-          { ...options, emptyTurns: result.ran ? 1 : emptyTurns + 1 },
-        );
+    let immediate: Date | null = null;
+    let routine: Date | null = null;
+    let continuing = false;
+    if (shouldDrainScopes) {
+      const iso = (at: SQL) =>
+        sql`to_char((${at}), 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`;
+      const kernel = await repositoryQueries(db).execute<{
+        immediate: string | null;
+        routine: string | null;
+      }>(
+        sql`SELECT ${iso(await kernelNextSql(registry, { only: "immediate" }))} AS immediate,
+          ${iso(await kernelNextSql(registry, { only: "routine" }))} AS routine`,
+      );
+      immediate = earliestOf([
+        fromIso(kernel.rows[0]?.immediate),
+        result.alertAt,
+        future,
+      ]);
+      routine = fromIso(kernel.rows[0]?.routine);
+      // One immediate continuation drains both classes.
+      continuing =
+        result.exhausted && !!immediate && immediate.getTime() <= now;
+      for (const [next, isRoutine] of [
+        [immediate, false],
+        [routine, true],
+      ] as const) {
+        if (!next) continue;
+        const options = { routine: isRoutine };
+        if (next.getTime() > now) await offerWake(next, "kernel.next", options);
+        else if (result.exhausted) {
+          if (!isRoutine || !continuing)
+            await wakeKernel({ source: "kernel.continuation", ...options });
+        } else if (result.ran || emptyTurns < 4)
+          await offerWake(
+            new Date(
+              now +
+                DUE_UNCLAIMED_RETRY_MS *
+                  2 ** (result.ran ? 0 : emptyTurns) *
+                  (0.75 + Math.random() / 2),
+            ),
+            "kernel.due-unclaimed",
+            { ...options, emptyTurns: result.ran ? 1 : emptyTurns + 1 },
+          );
+      }
+    } else {
+      const next = earliestOf([result.alertAt, future]);
+      if (next) {
+        if (next.getTime() > now) await offerWake(next, "kernel.next");
+        else await wakeKernel({ source: "kernel.next" });
+      }
     }
     const recovery = bodies.flatMap((body) =>
       body?.recovery ? [body.recovery] : [],
@@ -171,10 +188,36 @@ export async function handleBackgroundQueueBatch(
       ]).catch((error: unknown) => ports.captureException(error));
     }
     for (const message of batch.messages) message.ack();
-    if (!continuing && (!immediate || immediate.getTime() > now)) {
+    if (shouldDrainScopes) {
       const { markHouseholdMachineryDirtyDrained } =
         await import("~/server/machinery/client");
-      await markHouseholdMachineryDirtyDrained(now);
+      const dueUnclaimedRetryMs =
+        DUE_UNCLAIMED_RETRY_MS * 2 ** (result.ran ? 0 : emptyTurns);
+      const nextImmediateAtMs = immediate
+        ? immediate.getTime() > now
+          ? immediate.getTime()
+          : continuing
+            ? null
+            : result.ran || emptyTurns < 4
+              ? now + dueUnclaimedRetryMs
+              : null
+        : null;
+      const nextRoutineAtMs = routine
+        ? routine.getTime() > now
+          ? routine.getTime()
+          : result.exhausted
+            ? now
+            : result.ran || emptyTurns < 4
+              ? now + dueUnclaimedRetryMs
+              : null
+        : null;
+      await markHouseholdMachineryDirtyDrained({
+        now,
+        drainStartedAtMs,
+        nextImmediateAtMs,
+        nextRoutineAtMs,
+        exhausted: continuing,
+      });
     }
     if (result.ran) await ports.afterSuccess?.();
   } catch (error) {

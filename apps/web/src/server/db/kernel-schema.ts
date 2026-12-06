@@ -93,7 +93,7 @@ const updatedAt = () =>
     .defaultNow()
     .$onUpdate(() => new Date());
 
-/** The claim columns one module owns for `ScopeDirty`, `Ask` and `Pass`. */
+/** The claim columns one module owns for `ScopeDirty` and `Ask`. */
 const claimColumns = () => ({
   admittedAt: timestamp("admittedAt", { mode: "date", precision: 3 }),
   claimToken: uuid("claimToken"),
@@ -533,46 +533,28 @@ export const evidenceBinding = pgTable(
   ],
 );
 
-/** One row per registered pass instance. */
-export const kernelPass = pgTable(
-  "Pass",
+/** Durable domain state for a member's accepted statement-history selection. */
+export const statementHistorySelection = pgTable(
+  "StatementHistorySelection",
   {
-    name: text("name").notNull(),
-    key: text("key").notNull(),
-    cursor: jsonb("cursor"),
-    durationHistory: jsonb("durationHistory")
-      .$type<{ ms: number; at: string }[]>()
-      .notNull()
-      .default([]),
-    ...claimColumns(),
-    transientFailures: integer("transientFailures").notNull().default(0),
-    wakeVersion: integer("wakeVersion").notNull().default(0),
-    claimPartition: text("claimPartition"),
-    maxAttempts: integer("maxAttempts").notNull().default(5),
+    selection: uuid("selection").primaryKey(),
+    memberUserId: text("memberUserId").notNull(),
     runId: uuid("runId"),
+    cursor: jsonb("cursor").notNull().$type<KernelJson>(),
     doneAt: timestamp("doneAt", { mode: "date" }),
-    cancelledAt: timestamp("cancelledAt", { mode: "date" }),
+    failureWorkPublished: boolean("failureWorkPublished")
+      .notNull()
+      .default(false),
     createdAt: createdAt(),
     updatedAt: updatedAt(),
   },
   (table) => [
-    primaryKey({ name: "Pass_pkey", columns: [table.name, table.key] }),
-    index("Pass_doneAt_idx")
-      .on(table.doneAt.desc())
-      .where(
-        sql`${table.doneAt} IS NOT NULL AND ${table.name} <> 'mail.check'`,
-      ),
-    index("Pass_name_updatedAt_hist_idx")
-      .on(table.name, table.updatedAt.desc())
-      .where(sql`jsonb_array_length(${table.durationHistory}) > 0`),
-    index("Pass_claim_idx")
-      .on(table.availableAt)
-      .where(sql`${table.doneAt} IS NULL AND ${table.cancelledAt} IS NULL`),
-    check("Pass_waitCause_check", waitCauseCheck(table.waitCause)),
-    check(
-      "Pass_retired_name_check",
-      sql`${table.name} NOT IN ('version.sweep', 'drift.reclassify', 'purchase.dispatch', 'email.purchase-discovery')`,
-    ),
+    index("StatementHistorySelection_open_idx")
+      .on(table.createdAt.asc(), table.selection.asc())
+      .where(sql`${table.doneAt} IS NULL`),
+    index("StatementHistorySelection_unpublished_failures_idx")
+      .on(table.selection.asc())
+      .where(sql`NOT ${table.failureWorkPublished}`),
   ],
 );
 
