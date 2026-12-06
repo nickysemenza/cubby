@@ -198,6 +198,7 @@ struct WhyThisValueView: View {
         #endif
         .accessibilityIdentifier("field.explanation.popover")
         .presentationCompactAdaptation(.sheet)
+        .restorePresentationColorScheme()
         .task(id: subject.stableKey + field.key) {
             machinery = MachineryModel()
             await machinery.load(appModel, subject: subject, field: field.key)
@@ -389,7 +390,7 @@ struct WhyThisValueView: View {
         if let imageChain = explanation.imageChain {
             Divider()
             sectionLabel("Display image sources")
-            DisplayImageChainStack(chain: imageChain)
+            DisplayImageChainStack(chain: imageChain, subject: subject)
         }
         if let breakdown = explanation.qualityBreakdown {
             qualityBreakdown(breakdown)
@@ -936,9 +937,10 @@ private struct DataExceptionControl: View {
 
 // MARK: - Display image chain
 
-/// A display image's precedence chain, through the shared source stack; images are view only.
+/// A display image's precedence chain, through the shared source stack; tiles open the lightbox.
 struct DisplayImageChainStack: View {
     let chain: ImageChainExplanation
+    var subject: EntityRef? = nil
 
     var body: some View {
         if chain.levels.isEmpty {
@@ -946,10 +948,41 @@ struct DisplayImageChainStack: View {
         } else {
             SourceStackView(label: "Display image chain", levels: SourceStack.levels(imageChain: chain)) {
                 level in
-                let images = chain.levels[level.index].images
+                let rawLevel = chain.levels[level.index]
+                let images = rawLevel.images
                 SourceStackImageStrip(
                     label: level.title,
-                    images: images.map { .init(id: $0.id, url: URL(string: $0.url), chosen: $0.chosen) })
+                    images: images.map { item in
+                        let original = item.representations.flatMap { URL(string: $0.original) }
+                        let transparent = item.representations?.transparent.flatMap(URL.init(string:))
+                        let owner: EntityRef? =
+                            if case .value(let ref) = item.owner { ref } else { rawLevel.source }
+                        let ownerLabel: String? =
+                            if case .value(let label) = item.ownerLabel { label } else { nil }
+                        let observedAt: String? =
+                            if case .value(let date) = item.observedAt { date } else { nil }
+                        let deviceLabel: String? =
+                            if case .value(let device) = item.captureDeviceLabel { device } else { nil }
+                        let displayURL = DisplayMediaRepresentation.url(
+                            original: original,
+                            transparent: transparent,
+                            preferred: URL(string: item.url),
+                            surface: .strip,
+                            entityKind: subject?.entity)
+                        return .init(
+                            id: item.id,
+                            url: displayURL,
+                            originalURL: original ?? URL(string: item.url),
+                            transparentURL: transparent,
+                            chosen: item.chosen,
+                            isBorrowed: item.isOwn == false || rawLevel.sourceClass != .own,
+                            ownerEntity: owner?.entity,
+                            ownerID: owner?.id,
+                            ownerLabel: ownerLabel,
+                            observedAt: observedAt,
+                            captureDeviceLabel: deviceLabel)
+                    },
+                    subject: subject)
             }
         }
     }
@@ -982,7 +1015,7 @@ struct DisplayImageChainView: View {
                     .accessibilityLabel("Close image sources")
                 }
                 if let chain {
-                    DisplayImageChainStack(chain: chain)
+                    DisplayImageChainStack(chain: chain, subject: subject)
                 } else if let loadError {
                     InlineLoadFailure(diagnostic: loadError) { await load() }
                 } else {
@@ -997,6 +1030,7 @@ struct DisplayImageChainView: View {
         #endif
         .accessibilityIdentifier("image.chain.popover")
         .presentationCompactAdaptation(.sheet)
+        .restorePresentationColorScheme()
         .task { await load() }
     }
 

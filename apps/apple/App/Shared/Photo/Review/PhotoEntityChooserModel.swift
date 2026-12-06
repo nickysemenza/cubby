@@ -43,13 +43,30 @@ final class PhotoEntityChooserModel {
     var search: EntityListSearchModel? { recentLane.searchModel }
     var isSearching: Bool { recentLane.isSearching }
     var searchRows: [EntityRow] { search?.rows ?? [] }
-    var dateMatches: [EntityRow] { hasDateMatches ? dateLane.rows : [] }
+    var dateMatches: [EntityRow] {
+        guard hasDateMatches, let captureDate else { return [] }
+        let rows = dateLane.rows
+        guard Self.isIntervalCaptureDayFilter(for: descriptor) else { return rows }
+        let captureDay = Self.plainDate(captureDate, calendar: calendar)
+        var sameDay: [EntityRow] = []
+        var activeOnly: [EntityRow] = []
+        for row in rows {
+            if Self.isTouchedOnCaptureDay(row, descriptor: descriptor, captureDay: captureDay) {
+                sameDay.append(row)
+            } else {
+                activeOnly.append(row)
+            }
+        }
+        return sameDay + activeOnly
+    }
     var recentRows: [EntityRow] {
         guard let captureDate, let key = semanticDateKey else { return recentLane.rows }
         let captureDay = Self.plainDate(captureDate, calendar: calendar)
-        return recentLane.rows.filter {
-            !Self.isSameSemanticDay(
-                $0, key: key, captureDate: captureDate, captureDay: captureDay, calendar: calendar)
+        let dateMatchIDs = Set(dateLane.rows.map(\.id))
+        return recentLane.rows.filter { row in
+            if dateMatchIDs.contains(row.id) { return false }
+            return !Self.isSameSemanticDay(
+                row, key: key, captureDate: captureDate, captureDay: captureDay, calendar: calendar)
         }
     }
     var hasMoreDateMatches: Bool { hasDateMatches && dateLane.hasMore }
@@ -258,12 +275,39 @@ final class PhotoEntityChooserModel {
         return calendar.isDate(parsed, inSameDayAs: captureDate)
     }
 
-    /// The routing policy's first temporal field the descriptor can actually filter by (a
-    /// declared `.date`/`.timestamp` field with a `.range` list filter). Shared by
+    private nonisolated static func isIntervalCaptureDayFilter(for descriptor: EntityDescriptor) -> Bool {
+        guard let filterKey = PhotoImportCatalog.routingPolicies[descriptor.key]?.captureDayFilter,
+            let filter = descriptor.filter(filterKey),
+            case .range = filter.wire
+        else { return false }
+        return true
+    }
+
+    private nonisolated static func isTouchedOnCaptureDay(
+        _ row: EntityRow, descriptor: EntityDescriptor, captureDay: String
+    ) -> Bool {
+        if row.raw["updatedAt"]?.stringValue?.hasPrefix(captureDay) == true { return true }
+        if row.raw["observedOn"]?.stringValue?.hasPrefix(captureDay) == true { return true }
+        if row.raw["lastObservedOn"]?.stringValue?.hasPrefix(captureDay) == true { return true }
+        let temporalFields = PhotoImportCatalog.routingPolicies[descriptor.key]?.temporalFields ?? []
+        return temporalFields.contains { field in
+            row.raw.pathText(field)?.hasPrefix(captureDay) == true
+        }
+    }
+
+    /// The routing policy's capture-day filter (`activeSpan` on Planting, `dateRange` on Project,
+    /// `dueDate` on Task) when declared, otherwise the first temporal field the descriptor can
+    /// filter by (a declared `.date`/`.timestamp` field with a `.range` list filter). Shared by
     /// `PhotoEntityChooserModel`'s own date lane and `PhotoRelatedDestinationChooser`'s related
     /// list filters — the two other places a photo's capture date narrows an entity list.
     static func semanticDateKey(for descriptor: EntityDescriptor) -> String? {
-        PhotoImportCatalog.routingPolicies[descriptor.key]?.temporalFields.first { key in
+        if let captureDayFilter = PhotoImportCatalog.routingPolicies[descriptor.key]?.captureDayFilter,
+            let filter = descriptor.filter(captureDayFilter),
+            case .range = filter.wire
+        {
+            return captureDayFilter
+        }
+        return PhotoImportCatalog.routingPolicies[descriptor.key]?.temporalFields.first { key in
             guard let field = descriptor.field(key), let filter = descriptor.filter(key),
                 case .range = filter.wire
             else { return false }

@@ -558,6 +558,62 @@ struct PhotoEntityChooserModelTests {
             credentials: CredentialProvider(host: "localhost:3000", store: store))
     }
 
+    @Test func plantingUsesActiveSpanDeduplicatesRecentsAndRanksSameDayTouchedFirst() async throws {
+        let captureDate = Self.day("2026-09-10")
+        let descriptor = EntityCatalog[.planting]
+        let untouchedActive = EntityRow(
+            id: "PLT-active",
+            title: "Active Basil",
+            subtitle: nil,
+            imageURL: nil,
+            raw: .object([
+                "id": .string("PLT-active"),
+                "updatedAt": .string("2026-08-20T12:00:00Z"),
+                "transplantedOn": .string("2026-08-01"),
+            ]))
+        let editedSameDay = EntityRow(
+            id: "PLT-touched",
+            title: "Edited Tomato",
+            subtitle: nil,
+            imageURL: nil,
+            raw: .object([
+                "id": .string("PLT-touched"),
+                "updatedAt": .string("2026-09-10T15:30:00Z"),
+                "transplantedOn": .string("2026-07-15"),
+            ]))
+        let olderPlanting = EntityRow(
+            id: "PLT-older",
+            title: "Dormant Garlic",
+            subtitle: nil,
+            imageURL: nil,
+            raw: .object([
+                "id": .string("PLT-older"),
+                "updatedAt": .string("2026-06-01T08:00:00Z"),
+            ]))
+        let recorder = FilterRecorder()
+        let model = PhotoEntityChooserModel(
+            descriptor: descriptor,
+            client: try makeClient(),
+            captureDates: [captureDate],
+            calendar: Self.utcCalendar,
+            now: Self.day("2026-09-17"),
+            loader: { filters, query, page, sort in
+                recorder.append(filters: filters, query: query, page: page, sort: sort)
+                if !filters.isEmpty {
+                    return Self.page([untouchedActive, editedSameDay], page: page, total: 2)
+                }
+                return Self.page([untouchedActive, olderPlanting], page: page, total: 2)
+            })
+
+        await model.loadInitial()
+
+        #expect(model.hasDateMatches)
+        #expect(model.dateMatches.map(\.id) == ["PLT-touched", "PLT-active"])
+        #expect(model.recentRows.map(\.id) == ["PLT-older"])
+        let dateCall = recorder.snapshot().first { !$0.filters.isEmpty }
+        #expect(dateCall?.filters.names.isEmpty == false)
+    }
+
     private nonisolated static func day(_ value: String) -> Date {
         let formatter = DateFormatter()
         formatter.calendar = Calendar(identifier: .gregorian)

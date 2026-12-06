@@ -266,10 +266,13 @@ final class CompanionActivitySource: BackgroundActivitySource {
     var currentActivities: [BackgroundActivity] {
         let activity = self.activity()
         guard activity.phase == .processing, let queue = activity.queueProgress else { return [] }
+        let running = max(1, activity.processingCount)
+        let title =
+            running == 1 ? "Analyzing 1 photo" : "Analyzing \(running) photos"
         return [
             BackgroundActivity(
                 id: DeviceWorkIdentity.imageQueueActivityID, kind: .companionJob,
-                title: "Processing image queue", phase: .running,
+                title: title, phase: .running,
                 progress: nil, detail: queue.detail(running: activity.processingCount),
                 startedAt: queue.startedAt, link: .activity,
                 isUserInitiated: false, isCancellable: false)

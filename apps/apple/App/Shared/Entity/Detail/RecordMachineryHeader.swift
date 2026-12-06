@@ -54,6 +54,7 @@ struct RecordMachineryHeader: View {
                             .frame(minWidth: 360, idealWidth: 480, minHeight: 320, idealHeight: 600)
                         #endif
                         .presentationCompactAdaptation(.sheet)
+                        .restorePresentationColorScheme()
                     }
             } else if model.output == nil && model.error == nil {
                 ProgressView("Loading machinery").controlSize(.small)

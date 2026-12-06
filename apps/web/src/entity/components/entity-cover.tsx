@@ -1,6 +1,7 @@
 import type { Entity } from "@cubby/schemas/entity";
 import {
-  preferredImageUrl,
+  selectImageRepresentationUrl,
+  shouldContainImageFit,
   type ImageUrlSummary,
 } from "@cubby/schemas/image-summary";
 import { ImageBrokenIcon } from "@phosphor-icons/react/dist/csr/ImageBroken";
@@ -41,7 +42,7 @@ export function EntityCover({
   alt = "",
   size,
   className,
-  fit = "contain",
+  fit,
   preview = (size ?? 64) <= 96,
   previewMeta,
   totalCount,
@@ -87,11 +88,20 @@ export function EntityCover({
     </div>
   );
 
+  const effectiveFit =
+    fit ??
+    (shouldContainImageFit({ entityKind: entity }) ? "contain" : "cover");
+  const surface = size != null && size < 96 ? "avatar" : "hero";
+  const resolvedSrc = selectImageRepresentationUrl(image, {
+    surface,
+    entityKind: entity,
+  });
   const count = totalCount ?? images.length;
   const representation =
-    image.representations?.preferredKind === "transparent"
+    image.representations?.transparent &&
+    resolvedSrc === image.representations.transparent
       ? "Cutout"
-      : image.representations?.preferredKind === "original"
+      : image.representations?.original
         ? "Original"
         : undefined;
   const resolvedPreviewMeta: ImagePreviewMeta | undefined =
@@ -106,7 +116,7 @@ export function EntityCover({
   return (
     <div className={shellClassName} style={style}>
       <Image
-        src={preferredImageUrl(image)}
+        src={resolvedSrc}
         alt={alt}
         to={to}
         params={params}
@@ -115,7 +125,7 @@ export function EntityCover({
         fallback={mediaFallback}
         loadingFallback={mediaFallback}
         displayWidth={size ?? 64}
-        fit={fit}
+        fit={effectiveFit}
         className="absolute inset-0 h-full w-full bg-card"
       />
       {/* A row-height or inline cover has no room for "+N" beside the

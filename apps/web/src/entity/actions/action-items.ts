@@ -4,6 +4,7 @@ import { browserRoutedEntities } from "@cubby/schemas/entity-roster";
 import { PlusIcon } from "@phosphor-icons/react/dist/csr/Plus";
 import { ShoppingCartIcon } from "@phosphor-icons/react/dist/csr/ShoppingCart";
 import { SparkleIcon } from "@phosphor-icons/react/dist/csr/Sparkle";
+import { UploadSimpleIcon } from "@phosphor-icons/react/dist/csr/UploadSimple";
 import type { Icon } from "@phosphor-icons/react/lib";
 
 import { entities, isBrowserRoutedEntity } from "~/entity/entities";
@@ -61,7 +62,8 @@ export interface ActionItem {
 }
 
 type EntityCreateSearch = {
-  create: true;
+  create?: true;
+  upload?: true;
 };
 
 /**
@@ -147,6 +149,15 @@ export const actionItems: ActionItem[] = [
     surfaces: ["palette-quick", "home-quick"],
   },
   ...genericEntityCreateActions,
+  {
+    id: "upload-photos",
+    name: "Upload photos",
+    path: "/images",
+    search: { upload: true },
+    icon: UploadSimpleIcon,
+    keywords: ["upload", "photo", "image", "unattached", "camera", "drop"],
+    surfaces: ["navbar-create", "palette-quick"],
+  },
   verbAction(
     "printLabels",
     "print-labels",

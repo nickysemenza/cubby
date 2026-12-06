@@ -280,6 +280,10 @@ final class PhotoCaptureModel {
                 Task { @MainActor in self?.report(step, generation: generation) }
             }
             guard canPublish(generation) else { return }
+            if lifted?.foundSubject == true {
+                let patch = EntityPatch(values: ["useOriginal": .bool(!useLifted)])
+                try? await client.update(EntityCatalog[.image], id: outcome.imageID.rawValue, patch: patch)
+            }
             if entity == .product, let preview = original {
                 try? await featurePrints.add(
                     productID: ProductCode(entityID), name: entityTitle, imageURL: outcome.url,

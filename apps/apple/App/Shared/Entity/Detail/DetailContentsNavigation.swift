@@ -165,6 +165,7 @@ struct DetailContentsNavigation: ViewModifier {
                                 .presentationCompactAdaptation(.sheet)
                                 .presentationDetents([.medium, .large])
                             #endif
+                            .restorePresentationColorScheme()
                         }
                     }
                 }

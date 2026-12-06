@@ -34,6 +34,8 @@ interface UploadImageDialogProps {
     typeof imageUpload,
     "uploadImage" | "markUploaded" | "importFromUrl"
   >;
+  defaultOpen?: boolean;
+  onOpenChange?: (open: boolean) => void;
 }
 
 type UploadDraft = {
@@ -47,10 +49,19 @@ type UploadDraft = {
 
 export function UploadImageDialog({
   operations = imageUpload,
+  defaultOpen = false,
+  onOpenChange,
 }: UploadImageDialogProps) {
   const queryClient = useQueryClient();
   const urlInputId = useId();
-  const [open, setOpen] = useState(false);
+  const [open, setOpenState] = useState(defaultOpen);
+  const setOpen = (next: boolean) => {
+    setOpenState(next);
+    onOpenChange?.(next);
+  };
+  useEffect(() => {
+    if (defaultOpen) setOpenState(true);
+  }, [defaultOpen]);
   const [url, setUrl] = useState("");
   const { uploadFile, isUploading } = useImageUpload(operations);
   const [drafts, setDrafts] = useState<UploadDraft[]>([]);
@@ -153,8 +164,8 @@ export function UploadImageDialog({
     <Overlay
       open={open}
       onOpenChange={setOpen}
-      title="Upload images"
-      description="Add one or more image files, or import from a URL."
+      title="Upload photos"
+      description="Upload without attaching yet, or import from a URL. Unattached photos surface in Needs you until linked."
       size="md"
       trigger={
         <DialogTrigger
@@ -167,95 +178,107 @@ export function UploadImageDialog({
         />
       }
     >
-      <Stack gap="md">
-        <Stack gap="xs">
-          <Label>From your device</Label>
-          <FileDropField
-            accept="image/*"
-            label="Choose images"
-            description="JPEG, PNG, GIF, WebP, or HEIC"
-            mode="compact"
-            multiple
-            onFilesAdded={(files) => void handleFilesSelected(files)}
-            disabled={busy}
-          />
-          {drafts.length > 0 ? (
-            <PhotoGrid
+      <div
+        onPaste={(event) => {
+          const files = Array.from(event.clipboardData?.files ?? []).filter(
+            (file) => file.type.startsWith("image/"),
+          );
+          if (files.length > 0) {
+            event.preventDefault();
+            void handleFilesSelected(files);
+          }
+        }}
+      >
+        <Stack gap="md">
+          <Stack gap="xs">
+            <Label>From your device</Label>
+            <FileDropField
+              accept="image/*"
+              label="Choose images"
+              description="JPEG, PNG, GIF, WebP, or HEIC"
+              mode="compact"
+              multiple
+              onFilesAdded={(files) => void handleFilesSelected(files)}
+              disabled={busy}
+            />
+            {drafts.length > 0 ? (
+              <PhotoGrid
+                imageUrl={(image) => image.url}
+                images={drafts}
+                className="mt-2"
+                onSelect={(_draft, index) => setViewingDraftIndex(index)}
+                renderOverlay={(draft) => (
+                  <div className="absolute inset-x-1 bottom-1 z-20 flex items-center justify-between gap-1 rounded bg-background/90 p-1 text-xs">
+                    <span>
+                      {draft.state === "uploading"
+                        ? "Uploading…"
+                        : "Upload failed"}
+                    </span>
+                    <div className="flex gap-1">
+                      {draft.state === "failed" ? (
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="secondary"
+                          onClick={() => void uploadDraft(draft)}
+                          disabled={busy}
+                        >
+                          Retry
+                        </Button>
+                      ) : null}
+                      <RemoveButton
+                        type="button"
+                        size="icon"
+                        className="size-6"
+                        aria-label={`Remove ${draft.filename}`}
+                        onClick={() => removeDraft(draft.id)}
+                      />
+                    </div>
+                  </div>
+                )}
+              />
+            ) : null}
+            <PhotoViewer
               imageUrl={(image) => image.url}
               images={drafts}
-              className="mt-2"
-              onSelect={(_draft, index) => setViewingDraftIndex(index)}
-              renderOverlay={(draft) => (
-                <div className="absolute inset-x-1 bottom-1 z-20 flex items-center justify-between gap-1 rounded bg-background/90 p-1 text-xs">
-                  <span>
-                    {draft.state === "uploading"
-                      ? "Uploading…"
-                      : "Upload failed"}
-                  </span>
-                  <div className="flex gap-1">
-                    {draft.state === "failed" ? (
-                      <Button
-                        type="button"
-                        size="sm"
-                        variant="secondary"
-                        onClick={() => void uploadDraft(draft)}
-                        disabled={busy}
-                      >
-                        Retry
-                      </Button>
-                    ) : null}
-                    <RemoveButton
-                      type="button"
-                      size="icon"
-                      className="size-6"
-                      aria-label={`Remove ${draft.filename}`}
-                      onClick={() => removeDraft(draft.id)}
-                    />
-                  </div>
-                </div>
-              )}
-            />
-          ) : null}
-          <PhotoViewer
-            imageUrl={(image) => image.url}
-            images={drafts}
-            index={viewingDraftIndex}
-            onOpenChange={(nextOpen) => {
-              if (!nextOpen) setViewingDraftIndex(null);
-            }}
-            onIndexChange={setViewingDraftIndex}
-          />
-        </Stack>
-        <Stack gap="xs">
-          <Label htmlFor={urlInputId}>From a URL</Label>
-          <Row gap="sm">
-            <Input
-              id={urlInputId}
-              type="url"
-              placeholder="https://example.com/photo.jpg"
-              value={url}
-              onChange={(e) => setUrl(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === "Enter") {
-                  e.preventDefault();
-                  handleImportUrl();
-                }
+              index={viewingDraftIndex}
+              onOpenChange={(nextOpen) => {
+                if (!nextOpen) setViewingDraftIndex(null);
               }}
-              disabled={busy}
-              className="flex-1"
+              onIndexChange={setViewingDraftIndex}
             />
-            <Button
-              type="button"
-              variant="secondary"
-              onClick={handleImportUrl}
-              disabled={busy || !url.trim()}
-            >
-              <LinkIcon className="size-3.5" />
-              Import
-            </Button>
-          </Row>
+          </Stack>
+          <Stack gap="xs">
+            <Label htmlFor={urlInputId}>From a URL</Label>
+            <Row gap="sm">
+              <Input
+                id={urlInputId}
+                type="url"
+                placeholder="https://example.com/photo.jpg"
+                value={url}
+                onChange={(e) => setUrl(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") {
+                    e.preventDefault();
+                    handleImportUrl();
+                  }
+                }}
+                disabled={busy}
+                className="flex-1"
+              />
+              <Button
+                type="button"
+                variant="secondary"
+                onClick={handleImportUrl}
+                disabled={busy || !url.trim()}
+              >
+                <LinkIcon className="size-3.5" />
+                Import
+              </Button>
+            </Row>
+          </Stack>
         </Stack>
-      </Stack>
+      </div>
     </Overlay>
   );
 }

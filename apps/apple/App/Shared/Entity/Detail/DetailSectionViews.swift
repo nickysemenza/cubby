@@ -122,25 +122,32 @@ struct EntityHeroView<Actions: View>: View {
     }
 
     private func photoButton(_ photo: PhotoAttachment, fullWidth: Bool) -> some View {
-        Button {
+        let contentMode: ContentMode =
+            DisplayMediaRepresentation.prefersContainFit(entityKind: descriptor.key) ? .fit : .fill
+        return Button {
             showingPhoto = true
         } label: {
             Group {
                 if fullWidth {
                     // Capped near a third of the viewport so the glance stays on the first screen.
-                    PhotoAttachmentImage(photo: photo, renderedWidth: 430)
+                    PhotoAttachmentImage(photo: photo, renderedWidth: 430, contentMode: contentMode)
                         .frame(maxWidth: .infinity)
                         .containerRelativeFrame(.vertical) { length, _ in min(320, length / 3) }
                 } else {
-                    PhotoAttachmentImage(photo: photo, renderedWidth: imageSize)
+                    PhotoAttachmentImage(photo: photo, renderedWidth: imageSize, contentMode: contentMode)
                         .frame(width: imageSize, height: imageSize)
                 }
             }
-            .clipShape(RoundedRectangle(cornerRadius: FieldGuideTokens.radiusControl))
             .background(FieldGuideTokens.inset)
+            .clipShape(RoundedRectangle(cornerRadius: FieldGuideTokens.radiusControl))
             .clipped()
+            .overlay(alignment: .topLeading) {
+                if photo.isBorrowed {
+                    PhotoCornerPill(text: "Borrowed").padding(6)
+                }
+            }
             .overlay {
-                Rectangle().strokeBorder(
+                RoundedRectangle(cornerRadius: FieldGuideTokens.radiusControl).strokeBorder(
                     FieldGuideTokens.hairline, lineWidth: FieldGuideTokens.hairlineWidth)
             }
         }
@@ -171,8 +178,45 @@ struct EntityHeroView<Actions: View>: View {
                 .padding(.vertical, 2)
             }
             headerMetadata
+            if explainsImage {
+                Button {
+                    showingImageChain = true
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(
+                            systemName: heroPhoto?.isBorrowed == true
+                                ? "arrow.turn.down.right" : "photo.stack"
+                        )
+                        .font(.caption2)
+                        Text(heroSourcePillLabel)
+                            .font(.caption2.weight(.medium))
+                    }
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3)
+                    .background(Capsule().fill(FieldGuideTokens.inset))
+                    .overlay(
+                        Capsule().strokeBorder(
+                            FieldGuideTokens.hairline, lineWidth: FieldGuideTokens.hairlineWidth))
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Why this cover image")
+                .accessibilityIdentifier("detail.hero.whyImage")
+                .padding(.top, 2)
+            }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private var heroSourcePillLabel: String {
+        guard let photo = heroPhoto else { return "Why this cover" }
+        if photo.isBorrowed {
+            if let owner = photo.ownerLabel, !owner.isEmpty {
+                return "Borrowed · \(owner)"
+            }
+            return "Borrowed cover"
+        }
+        return "Why this cover"
     }
 
     @ViewBuilder private var headerMetadata: some View {
@@ -190,14 +234,26 @@ struct EntityHeroView<Actions: View>: View {
     private var explainsImage: Bool { row.imageURL != nil && descriptor.key != .image }
 
     private var heroPhoto: PhotoAttachment? {
-        guard presentation.heroImages, let url = row.imageURL else { return nil }
+        guard presentation.heroImages else { return nil }
+        if let first = displayImageAttachments(surface: .hero).first {
+            return first
+        }
+        guard let url = row.imageURL else { return nil }
         return PhotoAttachment(
-            id: row.id, filename: row.title, source: .remote(url),
-            imageID: descriptor.key == .image ? nil : row.raw["coverImageId"]?.stringValue)
+            id: row.id,
+            filename: row.title,
+            source: .remote(url),
+            imageID: descriptor.key == .image ? nil : row.raw["coverImageId"]?.stringValue,
+            originalURL: url,
+            isCover: true,
+            subjectEntity: descriptor.key,
+            subjectID: row.id)
     }
 
-    /// The full-screen gallery: the cover, then the record's other uploaded photos.
+    /// The full-screen gallery: resolved display images with provenance, or uploaded attachments.
     private var gallery: [PhotoAttachment] {
+        let display = displayImageAttachments(surface: .viewer)
+        if !display.isEmpty { return display }
         guard let cover = heroPhoto else { return [] }
         let others = (row.raw["attachments"]?.arrayValue ?? []).compactMap { attachment -> PhotoAttachment? in
             guard attachment["status"]?.stringValue?.uppercased() == "UPLOADED",
@@ -206,10 +262,64 @@ struct EntityHeroView<Actions: View>: View {
                 url != row.imageURL
             else { return nil }
             return PhotoAttachment(
-                id: id, filename: attachment["filename"]?.stringValue ?? row.title, source: .remote(url),
-                imageID: id)
+                id: id,
+                filename: attachment["filename"]?.stringValue ?? row.title,
+                source: .remote(url),
+                imageID: id,
+                originalURL: url,
+                subjectEntity: descriptor.key,
+                subjectID: row.id)
         }
         return [cover] + others
+    }
+
+    private func displayImageAttachments(surface: DisplayMediaSurface) -> [PhotoAttachment] {
+        let rawItems = row.raw.recordValue("displayImages")?.arrayValue ?? []
+        return rawItems.enumerated().compactMap { index, item -> PhotoAttachment? in
+            let originalURL =
+                (item["representations"]?["original"]?.stringValue ?? item["url"]?.stringValue)
+                .flatMap(URL.init(string:))
+            let transparentURL =
+                item["representations"]?["transparent"]?.stringValue.flatMap(URL.init(string:))
+            let preferredURL =
+                (item["representations"]?["preferred"]?.stringValue ?? item["url"]?.stringValue)
+                .flatMap(URL.init(string:))
+            let useOriginal = item["useOriginal"]?.boolValue ?? false
+            guard
+                let resolvedURL = DisplayMediaRepresentation.url(
+                    original: originalURL,
+                    transparent: transparentURL,
+                    preferred: preferredURL,
+                    surface: surface,
+                    entityKind: descriptor.key,
+                    useOriginal: useOriginal)
+            else { return nil }
+            let imageID = item["id"]?.stringValue
+            let sourceClass = item["sourceClass"]?.stringValue
+            let ownerEntity = item["owner"]?["entity"]?.stringValue.flatMap(EntityKey.init(rawValue:))
+            let ownerID = item["owner"]?["id"]?.stringValue
+            let isOwn =
+                item["isOwn"]?.boolValue
+                ?? (sourceClass == "own" || (sourceClass == nil && (ownerID == nil || ownerID == row.id)))
+            return PhotoAttachment(
+                id: imageID ?? "\(row.id)-\(index)",
+                filename: item["ownerLabel"]?.stringValue ?? row.title,
+                source: .remote(resolvedURL),
+                imageID: imageID,
+                originalURL: originalURL ?? resolvedURL,
+                transparentURL: transparentURL,
+                isCover: index == 0,
+                isBorrowed: !isOwn,
+                sourceClass: sourceClass,
+                ownerEntity: ownerEntity,
+                ownerID: ownerID,
+                ownerLabel: item["ownerLabel"]?.stringValue,
+                capturedAt: item["observedAt"]?.stringValue ?? item["capturedAt"]?.stringValue,
+                cameraLabel: item["captureDeviceLabel"]?.stringValue,
+                subjectEntity: descriptor.key,
+                subjectID: row.id,
+                useOriginal: useOriginal)
+        }
     }
 
 }
@@ -971,6 +1081,7 @@ extension RelationSectionModel {
 /// The journal variant's leading section: the first relation's rows as entry cards, newest first.
 struct EntityJournalSectionView: View {
     let model: RelationSectionModel
+    @Environment(AppModel.self) private var appModel
 
     var body: some View {
         Section {
@@ -980,6 +1091,16 @@ struct EntityJournalSectionView: View {
         }
         .task {
             await model.list.loadInitial()
+            await model.loadConnectionEvidence()
+        }
+        .task(id: appModel.entityMutationRevision) {
+            guard appModel.entityMutationRevision > 0,
+                model.list.phase == .loaded,
+                appModel.entityMutationKeys.contains(model.target.key)
+                    || appModel.entityMutationKeys.contains(model.source.key)
+                    || appModel.entityMutationKeys.contains(.image)
+            else { return }
+            await model.list.refresh()
             await model.loadConnectionEvidence()
         }
     }
@@ -1019,27 +1140,97 @@ struct EntityJournalSectionView: View {
     }
 }
 
-/// One journal entry: title, observed day, kind chip, note, and the entry's image strip.
+/// One journal entry: title, observed day, kind chip, note, and the entry's own-photo strip.
 struct EntityJournalEntryRow: View {
     let descriptor: EntityDescriptor
     let row: EntityRow
     var columns: [String]? = nil
     var contextFields: Set<String> = []
+    @Environment(AppModel.self) private var appModel
+    @State private var selectedPhoto: Selection?
+    private struct Selection: Identifiable { let id: String }
 
-    private var images: [URL] {
-        row.raw.recordValue("displayImages")?.arrayValue?.compactMap { image in
-            let value =
-                image["representations"]?["preferred"]?.stringValue
-                ?? image["url"]?.stringValue
-            return value.flatMap(URL.init(string:))
-        } ?? []
+    private var pendingPhotos: [PendingLocalPhoto] {
+        appModel.pendingLocalPhotos(for: descriptor.key, id: row.id)
+    }
+
+    /// Own photos ONLY — never append borrowed location, plant, or catalog photos to journal rows.
+    private var ownPhotos: [PhotoAttachment] {
+        let observedDate = row.raw["observedOn"]?.stringValue ?? row.raw["date"]?.stringValue
+        let kindLabel = descriptor.recordKind(in: row.raw)?.label ?? "Own"
+        let rawImages = row.raw.recordValue("displayImages")?.arrayValue ?? []
+        var result: [PhotoAttachment] = []
+        for (index, image) in rawImages.enumerated() {
+            let sourceClass = image["sourceClass"]?.stringValue
+            let ownerID = image["owner"]?["id"]?.stringValue
+            let isOwn =
+                image["isOwn"]?.boolValue
+                ?? (sourceClass == "own" || (sourceClass == nil && (ownerID == nil || ownerID == row.id)))
+            guard isOwn else { continue }
+            let originalURL =
+                (image["representations"]?["original"]?.stringValue ?? image["url"]?.stringValue)
+                .flatMap(URL.init(string:))
+            let transparentURL =
+                image["representations"]?["transparent"]?.stringValue.flatMap(URL.init(string:))
+            let preferredURL =
+                (image["representations"]?["preferred"]?.stringValue ?? image["url"]?.stringValue)
+                .flatMap(URL.init(string:))
+            guard
+                let url = DisplayMediaRepresentation.url(
+                    original: originalURL,
+                    transparent: transparentURL,
+                    preferred: preferredURL,
+                    surface: .strip,
+                    entityKind: descriptor.key)
+            else { continue }
+            let imageID = image["id"]?.stringValue
+            result.append(
+                PhotoAttachment(
+                    id: imageID ?? "\(row.id)-own-\(index)",
+                    filename: row.title,
+                    source: .remote(url),
+                    imageID: imageID,
+                    originalURL: originalURL ?? url,
+                    transparentURL: transparentURL,
+                    isCover: result.isEmpty,
+                    isBorrowed: false,
+                    sourceClass: "own",
+                    ownerEntity: descriptor.key,
+                    ownerID: row.id,
+                    ownerLabel: kindLabel,
+                    capturedAt: image["observedAt"]?.stringValue ?? observedDate,
+                    cameraLabel: image["captureDeviceLabel"]?.stringValue,
+                    subjectEntity: descriptor.key,
+                    subjectID: row.id,
+                    useOriginal: image["useOriginal"]?.boolValue ?? false))
+        }
+        for pending in pendingPhotos {
+            result.append(
+                PhotoAttachment(
+                    id: "pending-\(pending.id)",
+                    filename: row.title,
+                    source: .local(pending.image),
+                    status: pending.statusLabel,
+                    isCover: result.isEmpty,
+                    isBorrowed: false,
+                    ownerLabel: kindLabel,
+                    capturedAt: observedDate,
+                    subjectEntity: descriptor.key,
+                    subjectID: row.id))
+        }
+        return result
     }
 
     var body: some View {
+        let photos = ownPhotos
         VStack(alignment: .leading, spacing: FieldGuideTokens.Space.sm) {
             NavigationLink(value: Route.entityDetail(descriptor.key, id: row.id)) {
                 EntityRowView(
-                    key: descriptor.key, row: row, columns: columns, contextFields: contextFields)
+                    key: descriptor.key,
+                    row: row,
+                    columns: columns,
+                    contextFields: contextFields,
+                    showsLeadingImage: photos.isEmpty)
             }
             .navigationLinkIndicatorVisibility(.hidden)
 
@@ -1049,18 +1240,48 @@ struct EntityJournalEntryRow: View {
             if let amount = row.raw["harvestAmount"]?.stringValue, !amount.isEmpty {
                 Text("Harvest: \(amount)").font(.fieldGuideLabel)
             }
-            if !images.isEmpty {
+            if !photos.isEmpty {
                 ScrollView(.horizontal) {
-                    HStack(spacing: FieldGuideTokens.Space.sm) {
-                        ForEach(images, id: \.self) { url in
-                            Thumb(url: url, size: 88)
+                    HStack(alignment: .top, spacing: FieldGuideTokens.Space.sm) {
+                        ForEach(photos) { photo in
+                            Button {
+                                selectedPhoto = Selection(id: photo.id)
+                            } label: {
+                                VStack(alignment: .leading, spacing: 4) {
+                                    journalTile(photo)
+                                        .overlay(alignment: .topLeading) {
+                                            if photo.isCover {
+                                                PhotoCornerPill(text: "Cover", prominent: true).padding(5)
+                                            }
+                                        }
+                                    PhotoMetadataFooter(
+                                        primary: photo.primaryMetadataLine,
+                                        secondary: photo.secondaryMetadataLine)
+                                }
+                                .frame(width: 104, alignment: .leading)
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("Preview \(photo.filename)")
                         }
                     }
                 }
                 .scrollIndicators(.hidden)
+                .photoPreviewPresentation(item: $selectedPhoto) { selection in
+                    PhotoPreview(photos: photos, selectedID: selection.id)
+                }
             }
         }
         .padding(.vertical, FieldGuideTokens.Space.xs)
+    }
+
+    @ViewBuilder
+    private func journalTile(_ photo: PhotoAttachment) -> some View {
+        switch photo.source {
+        case .local(let image):
+            Thumb(url: nil, localImage: image, width: 104, height: 92, contentMode: .fill, isUploading: true)
+        case .remote(let url):
+            Thumb(url: url, width: 104, height: 92, contentMode: .fill)
+        }
     }
 }
 

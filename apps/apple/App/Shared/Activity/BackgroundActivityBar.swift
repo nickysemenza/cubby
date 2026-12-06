@@ -52,9 +52,16 @@ struct BackgroundActivityBar: View {
                 if visible.count > 1 {
                     Text("\(visible.count) tasks")
                         .font(.caption).foregroundStyle(.secondary)
+                } else if let detail = primary.detail, !detail.isEmpty {
+                    Text(detail)
+                        .font(.caption).foregroundStyle(.secondary).lineLimit(1)
                 }
             }
             Spacer(minLength: 0)
+            Image(systemName: "chevron.right")
+                .font(.caption2.weight(.semibold))
+                .foregroundStyle(.tertiary)
+                .accessibilityHidden(true)
         }
         .padding(.horizontal, 4)
     }

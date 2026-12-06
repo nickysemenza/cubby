@@ -37,6 +37,7 @@ struct EntityRowView: View {
     /// Facts supplied by the containing section need no second copy in the row.
     var contextFields: Set<String> = []
     var showsFallbackImage = true
+    var showsLeadingImage = true
     @Environment(\.dynamicTypeSize) private var textSize
 
     /// One manifest projection feeds both visible lines and the complete spoken row label.
@@ -150,10 +151,11 @@ struct EntityRowView: View {
         let layout = layout
         let presentation = layout.presentation
         RecordListRow(
-            title: layout.title, imageURL: presentation.imageURL,
-            symbol: EntityCatalog[key].recordSymbol(in: row), emoji: EntityCatalog[key].recordEmoji(in: row),
+            title: layout.title, imageURL: showsLeadingImage ? presentation.imageURL : nil,
+            symbol: EntityCatalog[key].recordSymbol(in: row),
+            emoji: showsLeadingImage ? EntityCatalog[key].recordEmoji(in: row) : nil,
             titleIdentifier: "entity.row.title.\(key.rawValue).\(row.id)",
-            showsFallbackImage: showsFallbackImage
+            showsFallbackImage: showsLeadingImage && showsFallbackImage
         ) {
             // RecordListRow owns line 2's clamp (one line, unbounded at accessibility sizes); a
             // nested limit here would still truncate context there. Accessibility sizes stack

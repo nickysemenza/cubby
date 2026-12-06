@@ -6,13 +6,10 @@ struct PhotosRootView: View {
     @Environment(AppModel.self) private var appModel
     @State private var destination: PhotoSelectionBatch?
     @State private var runBatch: PhotoImportRunBatch?
-    @State private var analysisReady = false
 
     var body: some View {
         PhotoLibraryBrowser(
-            maxSelectionCount: SharedConstants.photoRunImageLimit, picker: false,
-            analysisStore: analysisReady ? appModel.photoAnalysisStore : nil,
-            sweep: analysisReady ? appModel.photoClassificationSweep : nil
+            maxSelectionCount: SharedConstants.photoRunImageLimit, picker: false
         ) { items in
             destination = PhotoSelectionBatch(items: items, appModel: appModel)
         }
@@ -43,10 +40,6 @@ struct PhotosRootView: View {
                 .padding(FieldGuideTokens.Space.sm)
             }
         }
-        .task {
-            await appModel.preparePhotoSubsystem()
-            analysisReady = true
-        }
     }
 }
 
@@ -73,6 +66,7 @@ struct LibraryPickerSheet: View {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
             }
         }
+        .nativeSheet(.picker)
     }
 }
 
@@ -118,18 +112,21 @@ private struct PhotoLibraryBrowser: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let maxSelectionCount: Int
     let picker: Bool
-    let analysisStore: PhotoAnalysisStore?
-    let sweep: PhotoClassificationSweep?
     let onSelection: ([PhotoSelectionItem]) -> Void
 
+    @State private var analysisReady = false
+    private var analysisStore: PhotoAnalysisStore? {
+        analysisReady ? appModel.photoAnalysisStore : nil
+    }
+    private var sweep: PhotoClassificationSweep? {
+        (!picker && analysisReady) ? appModel.photoClassificationSweep : nil
+    }
+
     init(
-        maxSelectionCount: Int, picker: Bool, analysisStore: PhotoAnalysisStore? = nil,
-        sweep: PhotoClassificationSweep? = nil, onSelection: @escaping ([PhotoSelectionItem]) -> Void
+        maxSelectionCount: Int, picker: Bool, onSelection: @escaping ([PhotoSelectionItem]) -> Void
     ) {
         self.maxSelectionCount = maxSelectionCount
         self.picker = picker
-        self.analysisStore = analysisStore
-        self.sweep = sweep
         self.onSelection = onSelection
     }
     @State private var filter: PhotoLibraryFilter = .all
@@ -335,6 +332,8 @@ private struct PhotoLibraryBrowser: View {
             }
         }
         .task {
+            await appModel.preparePhotoSubsystem()
+            analysisReady = true
             if !picker && appModel.participation.automaticWork {
                 appModel.requestAutomaticPhotoMatching()
             } else {

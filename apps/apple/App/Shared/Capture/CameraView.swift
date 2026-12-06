@@ -188,7 +188,8 @@ private struct CameraSurface: View {
                 }
             }
             // Controls sit on a live picture, so they keep the dark appearance in either theme.
-            .environment(\.colorScheme, .dark)
+            // Presented sheets restore the root appearance through `NativeSheetPresentation`.
+            .darkChromeOverMedia()
             .toolbar(.hidden, for: .navigationBar)
         }
 

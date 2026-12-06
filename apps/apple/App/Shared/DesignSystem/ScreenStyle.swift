@@ -335,9 +335,34 @@ enum NativeSheetPurpose {
     case adjustment, picker, editor, photo, photoImport, photoReview, preview, errorReport
 }
 
+extension EnvironmentValues {
+    /// Captures the app root's system color scheme so sheets and popovers presented from dark
+    /// overlays (such as the live camera surface) restore the active Light/Dark appearance.
+    @Entry var presentationColorScheme: ColorScheme?
+}
+
 extension View {
+    /// Keeps live camera chrome dark over video without leaking dark mode into presented sheets.
+    func darkChromeOverMedia() -> some View {
+        environment(\.colorScheme, .dark)
+    }
+
+    /// Restores the root presentation color scheme on sheets, full-screen covers, and popovers.
+    func restorePresentationColorScheme() -> some View {
+        modifier(RestorePresentationColorScheme())
+    }
+
     func nativeSheet(_ purpose: NativeSheetPurpose) -> some View {
         modifier(NativeSheetPresentation(purpose: purpose))
+    }
+}
+
+private struct RestorePresentationColorScheme: ViewModifier {
+    @Environment(\.presentationColorScheme) private var presentationColorScheme
+    @Environment(\.colorScheme) private var colorScheme
+
+    func body(content: Content) -> some View {
+        content.environment(\.colorScheme, presentationColorScheme ?? colorScheme)
     }
 }
 
@@ -354,29 +379,30 @@ private struct NativeSheetPresentation: ViewModifier {
     #endif
 
     func body(content: Content) -> some View {
+        let base = content.restorePresentationColorScheme()
         #if os(macOS)
             switch purpose {
             case .errorReport:
-                content.presentationSizing(.form)
+                base.presentationSizing(.form)
                     .frame(minWidth: 420, idealWidth: 560, minHeight: 380, idealHeight: 580)
             case .adjustment:
-                content.presentationSizing(.form)
+                base.presentationSizing(.form)
                     .frame(minWidth: 320, idealWidth: 380, minHeight: 220)
             case .picker, .editor:
-                content.presentationSizing(.form)
+                base.presentationSizing(.form)
                     .frame(minWidth: 360, idealWidth: 560, minHeight: 360, idealHeight: 620)
             case .photoImport:
-                content.presentationSizing(.form)
+                base.presentationSizing(.form)
                     .frame(minWidth: 420, idealWidth: 580, minHeight: 320, idealHeight: 520)
             case .photoReview:
-                content.presentationSizing(.page)
+                base.presentationSizing(.page)
                     .frame(
                         minWidth: 480, idealWidth: photoReviewSheetSize.width,
                         minHeight: 420, idealHeight: photoReviewSheetSize.height
                     )
                     .task { windowSize = NSApp.keyWindow?.frame.size ?? windowSize }
             case .photo, .preview:
-                content.presentationSizing(.page)
+                base.presentationSizing(.page)
                     .frame(
                         minWidth: 480, idealWidth: photoSheetSize.width,
                         minHeight: 420, idealHeight: photoSheetSize.height
@@ -386,7 +412,7 @@ private struct NativeSheetPresentation: ViewModifier {
         #else
             switch purpose {
             case .adjustment, .errorReport:
-                content.presentationSizing(.form)
+                base.presentationSizing(.form)
                     .presentationDetents(
                         textSize.isAccessibilitySize ? [.large] : [.medium, .large], selection: $detent
                     )
@@ -394,9 +420,9 @@ private struct NativeSheetPresentation: ViewModifier {
                     .onAppear { detent = textSize.isAccessibilitySize ? .large : .medium }
                     .onChange(of: textSize) { if textSize.isAccessibilitySize { detent = .large } }
             case .picker, .editor:
-                content.presentationSizing(.form).presentationDetents([.large])
+                base.presentationSizing(.form).presentationDetents([.large])
             case .photoImport:
-                content.presentationSizing(.form)
+                base.presentationSizing(.form)
                     .presentationBackground(FieldGuideTokens.canvas)
                     .presentationDetents(
                         textSize.isAccessibilitySize ? [.large] : [.medium, .large],
@@ -406,7 +432,7 @@ private struct NativeSheetPresentation: ViewModifier {
                     .onAppear { detent = textSize.isAccessibilitySize ? .large : .medium }
                     .onChange(of: textSize) { if textSize.isAccessibilitySize { detent = .large } }
             case .photo, .photoReview, .preview:
-                content.presentationSizing(.page).presentationDetents([.large])
+                base.presentationSizing(.page).presentationDetents([.large])
             }
         #endif
     }

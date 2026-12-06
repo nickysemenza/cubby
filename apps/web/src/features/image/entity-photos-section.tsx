@@ -1,7 +1,10 @@
+import type { EntityImageCoverMode } from "@cubby/schemas/display-images";
 import type { GalleryEntity } from "@cubby/schemas/entity-manifest";
 import type { ImageOut } from "@cubby/schemas/image";
 import { CameraPlusIcon } from "@phosphor-icons/react/dist/csr/CameraPlus";
-import { useRef } from "react";
+import { UploadSimpleIcon } from "@phosphor-icons/react/dist/csr/UploadSimple";
+import { cn } from "cn";
+import { useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 
 import {
@@ -9,6 +12,7 @@ import {
   type EntityMutationVariables,
 } from "~/entity/entity-contracts";
 import { type EntityMutationTransport } from "~/entity/entity-mutation-command";
+import type { ImageChainQueryOptions } from "~/entity/fields/explanation/image-chain";
 import type { imageUpload } from "~/integrations/tanstack-query/generated/domains/imageUpload.gen";
 import { showErrorToast } from "~/ui/feedback/error-details";
 import { Stack } from "~/ui/layout/stack";
@@ -31,105 +35,249 @@ interface EntityPhotosSectionProps<E extends GalleryEntity> {
   entity: E;
   id: GalleryUpdateVariables<E>["id"];
   images: ImageOut[];
+  coverImageId?: string | null;
+  coverMode?: EntityImageCoverMode;
+  explainImageChain?: ImageChainQueryOptions;
   /** Injectable transport seams for tests; production keeps the real ones. */
   transport?: EntityMutationTransport;
   uploadImageOperation?: typeof imageUpload.uploadImage;
   readImages?: UseEntityPhotoCaptureOptions["readImages"];
 }
 
+type OptimisticUploadTile = {
+  id: string;
+  previewUrl: string;
+  filename: string;
+};
+
 /**
- * A reusable "Photos" detail section for a gallery entity whose detail page
- * edits inline rather than through a full edit form (meal, task, planting —
- * see `entity-edit-dialog-content.tsx` for the create-time equivalent).
- *
- * Modeled on `LocationPhotoAction`: a hidden multi-select file input (no
- * `capture` attribute, so iOS offers camera *or* library) behind an "Add
- * photos" button. Files upload through `useEntityPhotoCapture` one at a time,
- * `asCover: false` — a batch keeps its pick order rather than each file
- * briefly becoming the cover.
- *
- * Sequential on purpose, not `Promise.all`: `associatePendingImages` has no
- * on-conflict clause, so two attaches racing the same (entity, imageId)
- * partial unique index would fail one of them, and a batch failing partway
- * must leave every already-attached photo attached (`entry-form.tsx` runs
- * the identical policy for its own photo batch) — stop and toast on the
- * first failure, keep what already landed.
+ * Reusable media-owner "Photos" band: featured 2x2 cover tile, drag-to-reorder
+ * (`imageOrder`), dropzone + Cmd+V paste, optimistic upload tiles, undo toast
+ * on removal, and unified lightbox with cover pin / cutout toggle / info panel.
  */
 export function EntityPhotosSection<E extends GalleryEntity>({
   entity,
   id,
   images,
+  coverImageId,
+  coverMode,
+  explainImageChain,
   transport,
   uploadImageOperation,
   readImages,
 }: EntityPhotosSectionProps<E>) {
   const inputRef = useRef<HTMLInputElement>(null);
+  const [draggingOver, setDraggingOver] = useState(false);
+  const [optimisticTiles, setOptimisticTiles] = useState<
+    OptimisticUploadTile[]
+  >([]);
   const { capture, isCapturing } = useEntityPhotoCapture(entity, {
     transport,
     uploadImageOperation,
     readImages,
   });
-  const remove = useActionMutation({
+
+  const updateGallery = useActionMutation({
     mutationFn: entityMutationOptionsFactory(entity, "update", transport),
-    success: "Photo removed",
   });
 
+  const optimisticRef = useRef(optimisticTiles);
+  optimisticRef.current = optimisticTiles;
+  useEffect(
+    () => () => {
+      for (const tile of optimisticRef.current) {
+        URL.revokeObjectURL(tile.previewUrl);
+      }
+    },
+    [],
+  );
+
   const addPhotos = async (files: File[]) => {
-    for (const file of files) {
+    const imageFiles = files.filter((file) => file.type.startsWith("image/"));
+    if (imageFiles.length === 0) return;
+    const tiles: OptimisticUploadTile[] = imageFiles.map((file, idx) => ({
+      id: `opt-${Date.now()}-${idx}`,
+      previewUrl: URL.createObjectURL(file),
+      filename: file.name || "pasted-photo.png",
+    }));
+    setOptimisticTiles((prev) => [...prev, ...tiles]);
+
+    let added = 0;
+    for (let i = 0; i < imageFiles.length; i++) {
+      const file = imageFiles[i]!;
+      const tile = tiles[i]!;
       try {
-        // Sequential by design — see the doc comment above.
         await capture(id, file, { asCover: false });
+        added++;
       } catch (error) {
         showErrorToast(error, "Photo failed");
-        return;
+        break;
+      } finally {
+        URL.revokeObjectURL(tile.previewUrl);
+        setOptimisticTiles((prev) =>
+          prev.filter((item) => item.id !== tile.id),
+        );
       }
     }
-    toast.success(files.length > 1 ? "Photos added." : "Photo added.");
+    if (added > 0) {
+      toast.success(added > 1 ? `${added} photos added.` : "Photo added.");
+    }
+  };
+
+  const handleRemove = (imageId: string) => {
+    // SAFETY: every gallery entity's generated update schema accepts
+    // `{ id, data: { removeImageIds } }` and `{ id, data: { pendingImageIds } }`.
+    updateGallery.mutate(
+      {
+        id,
+        data: { removeImageIds: [imageId] },
+      } as GalleryUpdateVariables<E>,
+      {
+        onSuccess: () => {
+          toast.success("Photo removed", {
+            action: {
+              label: "Undo",
+              onClick: () => {
+                // SAFETY: every gallery entity's generated update schema accepts `pendingImageIds`.
+                updateGallery.mutate({
+                  id,
+                  data: { pendingImageIds: [imageId] },
+                } as GalleryUpdateVariables<E>);
+              },
+            },
+          });
+        },
+      },
+    );
+  };
+
+  const handleReorder = (orderedImageIds: string[]) => {
+    // SAFETY: every gallery entity's generated update schema accepts `imageOrder`.
+    updateGallery.mutate(
+      {
+        id,
+        data: { imageOrder: orderedImageIds },
+      } as GalleryUpdateVariables<E>,
+      {
+        onSuccess: () => {
+          toast.success("Photo order updated");
+        },
+      },
+    );
   };
 
   return (
-    <Stack gap="md">
-      <EntityImageList
-        images={images}
-        showViewAllButton={false}
-        onRemove={(imageId) =>
-          // SAFETY: every gallery entity's generated update schema accepts
-          // `{ id, data: { removeImageIds } }` — the per-entity shapes only
-          // differ in fields this section never sets.
-          remove.mutate({
-            id,
-            data: { removeImageIds: [imageId] },
-          } as GalleryUpdateVariables<E>)
+    <div
+      tabIndex={-1}
+      onPaste={(event) => {
+        const files = Array.from(event.clipboardData?.files ?? []).filter(
+          (file) => file.type.startsWith("image/"),
+        );
+        if (files.length > 0) {
+          event.preventDefault();
+          void addPhotos(files);
         }
-      />
-      <input
-        ref={inputRef}
-        type="file"
-        accept="image/*"
-        multiple
-        hidden
-        aria-label="Choose photos"
-        onChange={(event) => {
-          const files = Array.from(event.target.files ?? []);
-          event.target.value = "";
-          if (files.length > 0) void addPhotos(files);
-        }}
-      />
-      <Button
-        type="button"
-        variant="outline"
-        size="sm"
-        disabled={isCapturing}
-        onClick={() => inputRef.current?.click()}
-      >
-        {isCapturing ? (
-          <Spinner className="size-4" aria-hidden="true" />
-        ) : (
-          <CameraPlusIcon />
-        )}
-        Add photos
-      </Button>
-    </Stack>
+      }}
+      onDragOver={(event) => {
+        if (event.dataTransfer?.types.includes("Files")) {
+          event.preventDefault();
+          setDraggingOver(true);
+        }
+      }}
+      onDragLeave={(event) => {
+        if (
+          !(event.relatedTarget instanceof Node) ||
+          !event.currentTarget.contains(event.relatedTarget)
+        ) {
+          setDraggingOver(false);
+        }
+      }}
+      onDrop={(event) => {
+        setDraggingOver(false);
+        const files = Array.from(event.dataTransfer?.files ?? []).filter(
+          (file) => file.type.startsWith("image/"),
+        );
+        if (files.length > 0) {
+          event.preventDefault();
+          void addPhotos(files);
+        }
+      }}
+      className={cn(
+        "rounded-md transition-colors outline-none",
+        draggingOver && "ring-dashed bg-primary/5 ring-2 ring-primary/40",
+      )}
+    >
+      <Stack gap="md">
+        {images.length > 0 ? (
+          <EntityImageList
+            images={images}
+            showViewAllButton={false}
+            featuredCover
+            entity={entity}
+            recordId={String(id)}
+            coverImageId={coverImageId}
+            coverMode={coverMode}
+            explainImageChain={explainImageChain}
+            onRemove={handleRemove}
+            onReorder={images.length > 1 ? handleReorder : undefined}
+          />
+        ) : null}
+
+        {optimisticTiles.length > 0 ? (
+          <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+            {optimisticTiles.map((tile) => (
+              <div
+                key={tile.id}
+                className="relative aspect-square overflow-hidden rounded-md border bg-muted/30"
+              >
+                <img
+                  src={tile.previewUrl}
+                  alt={tile.filename}
+                  className="h-full w-full object-cover opacity-70"
+                />
+                <div className="absolute inset-0 flex items-center justify-center bg-background/40">
+                  <Spinner className="size-5" aria-label="Uploading photo" />
+                </div>
+              </div>
+            ))}
+          </div>
+        ) : null}
+
+        <input
+          ref={inputRef}
+          type="file"
+          accept="image/*"
+          multiple
+          hidden
+          aria-label="Choose photos"
+          onChange={(event) => {
+            const files = Array.from(event.target.files ?? []);
+            event.target.value = "";
+            if (files.length > 0) void addPhotos(files);
+          }}
+        />
+        <div className="flex flex-wrap items-center gap-2">
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            disabled={isCapturing}
+            onClick={() => inputRef.current?.click()}
+          >
+            {isCapturing ? (
+              <Spinner className="size-4" aria-hidden="true" />
+            ) : (
+              <CameraPlusIcon />
+            )}
+            Add photos
+          </Button>
+          <span className="inline-flex items-center gap-1 text-xs text-muted-foreground">
+            <UploadSimpleIcon className="size-3.5" />
+            Drop files or paste (⌘V)
+          </span>
+        </div>
+      </Stack>
+    </div>
   );
 }
 

@@ -416,6 +416,7 @@ struct PhotoLibraryHeader: View {
         .popover(isPresented: $showsBadgeKey) {
             PhotoBadgeKey()
                 .presentationCompactAdaptation(.sheet)
+                .restorePresentationColorScheme()
         }
     }
 

@@ -16,6 +16,7 @@ struct AddPhotoSheet: View {
     @State private var draftDismissal = DraftDismissalState()
     @State private var deliveredResult = false
     @State private var detection: LocationDetectionModel?
+    @State private var pendingPhotoID = UUID().uuidString
 
     var body: some View {
         NavigationStack(path: $path) {
@@ -173,6 +174,7 @@ struct AddPhotoSheet: View {
         .onDisappear {
             operationTask?.cancel()
             operationTask = nil
+            appModel.removePendingLocalPhoto(id: pendingPhotoID)
             capture.cancelPendingWork()
         }
     }
@@ -249,7 +251,7 @@ struct AddPhotoSheet: View {
                     .pickerStyle(.segmented)
                     .padding(FieldGuideTokens.Space.md)
                     PanelDivider()
-                    Text("Preview only. Cubby uploads the original and stores the cutout with it.")
+                    Text("Cubby uploads the original and saves your display preference with it.")
                         .font(.fieldGuideLabel)
                         .foregroundStyle(FieldGuideTokens.graphiteSecondary)
                         .padding(FieldGuideTokens.Space.md)
@@ -322,9 +324,20 @@ struct AddPhotoSheet: View {
     }
 
     private func uploadAndRefreshMatches() async {
+        if let localImage = capture.chosen ?? capture.original {
+            appModel.addPendingLocalPhoto(
+                PendingLocalPhoto(
+                    id: pendingPhotoID,
+                    entity: capture.entity,
+                    entityID: capture.entityID,
+                    image: localImage,
+                    statusLabel: "Uploading…"))
+        }
+        defer { appModel.removePendingLocalPhoto(id: pendingPhotoID) }
         await capture.upload()
         guard !Task.isCancelled, capture.uses(client: appModel.client) else { return }
         if case .done(let id) = capture.phase {
+            appModel.recordEntityMutation(keys: [capture.entity, .image])
             deliverResult(id)
             // A Location photo stays open on its done state so it can offer item detection.
             if capture.entity != .location { dismiss() }

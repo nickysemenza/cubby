@@ -71,6 +71,11 @@ if grep -rnE --include='*.swift' 'api/operations/' "${targets[@]}" | grep -v '/T
   exit 1
 fi
 
+if grep -rnE --include='*.swift' '(\.environment|environment)\(\\\.colorScheme\s*,' "${targets[@]}" | grep -v '/Tests/' | grep -v 'ScreenStyle\.swift'; then
+  echo "Do not call .environment(\\.colorScheme, ...) directly in production views; use darkChromeOverMedia() or restorePresentationColorScheme() in ScreenStyle.swift." >&2
+  exit 1
+fi
+
 exit 0
 fi
 
