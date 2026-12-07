@@ -1021,7 +1021,7 @@ async function carrierRuled(db: Database, shipmentId: string) {
  * assignment on the Shipment's `carrierId`, which the Shipment reconciler
  * applies and this intake honors on its next pass.
  */
-export async function carrierConflictActions(
+async function carrierConflictActions(
   db: Database,
   row: Pick<ShipmentRow, "id" | "carrierId">,
   claimed: readonly (string | null)[],

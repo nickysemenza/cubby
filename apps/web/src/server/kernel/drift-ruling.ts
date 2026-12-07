@@ -282,7 +282,7 @@ function isolatedInsert(computed: Computed, diff: Difference) {
  * attachment, ask or disagreement. Null otherwise. Whether the inserts
  * conserve money already recorded is the reconciler's own read-back.
  */
-export function firstAllocationRows(computed: Computed, diff: Difference) {
+function firstAllocationRows(computed: Computed, diff: Difference) {
   const prefix = `baseline:empty:${computed.scope.kind}:`;
   const emptyBaseline = (binding: { basis: string; eventKey: string }) =>
     binding.basis === "baseline" && binding.eventKey.startsWith(prefix);

@@ -109,10 +109,7 @@ const copySourceRank = (source: string) => {
 };
 
 /** Two occurrences from different exports that record one charge. */
-export function isCrossSourceCopy(
-  left: StatementCopy,
-  right: StatementCopy,
-): boolean {
+function isCrossSourceCopy(left: StatementCopy, right: StatementCopy): boolean {
   return (
     left.occurrenceId !== right.occurrenceId &&
     left.source !== right.source &&

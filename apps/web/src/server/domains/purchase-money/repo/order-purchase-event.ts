@@ -1759,42 +1759,39 @@ export function reconcileOrderPurchase(
       ),
     );
     if (!recordedItemization) {
-      // Both questions are answered by `line-record:` assignments on this
-      // scope's subject; once every source line is mapped the conflict ends.
-      const correspondence = lineRecordActions(
-        `purchaseEvent:${input.key}`,
-        accepted.lines.filter(
-          (line) =>
-            !line.binding?.legacyExpenseId &&
-            !lineMatch.originalExpenses.has(line.lineIndex) &&
-            !scopeChoices.has(
-              `line-record:${line.binding?.stableLineId ?? line.lineIndex}`,
-            ),
-        ),
-        currentLines,
-      );
-      const [firstAction, ...moreActions] = correspondence;
       const question =
         "how the new source corresponds to recorded item spending";
-      if (!firstAction)
+      if (sameTotal)
         c.gap.evidence(question, "agent", {
           cause:
             "purchaseEvent.order.how-new-source-corresponds-recorded-item-spe",
         });
-      else if (sameTotal)
-        c.gap.agent(question, {
-          cause:
-            "purchaseEvent.order.how-new-source-corresponds-recorded-item-spe",
-          roster: "candidates",
-          actions: correspondence,
-        });
-      else
-        c.gap.hold(question, {
-          cause: "purchaseEvent.order.unequal-total-item-correspondence",
-          roster: "candidates",
-          holdKind: "settlement_conflict",
-          actions: [firstAction, ...moreActions],
-        });
+      else {
+        const correspondence = lineRecordActions(
+          `purchaseEvent:${input.key}`,
+          accepted.lines.filter(
+            (line) =>
+              !line.binding?.legacyExpenseId &&
+              !lineMatch.originalExpenses.has(line.lineIndex) &&
+              !scopeChoices.has(
+                `line-record:${line.binding?.stableLineId ?? line.lineIndex}`,
+              ),
+          ),
+          currentLines,
+        );
+        if (correspondence.length > 0)
+          c.gap.agent(question, {
+            cause:
+              "purchaseEvent.order.how-new-source-corresponds-recorded-item-spe",
+            roster: "candidates",
+            actions: correspondence,
+          });
+        else
+          c.gap.evidence(question, "agent", {
+            cause:
+              "purchaseEvent.order.how-new-source-corresponds-recorded-item-spe",
+          });
+      }
       if (memberCorrection)
         return keepMemberCorrection(input, c, manualSeeds, write);
       c.disagree("new source itemization contradicts recorded spending", {

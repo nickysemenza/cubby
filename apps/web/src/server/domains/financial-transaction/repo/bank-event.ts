@@ -1173,7 +1173,7 @@ const retained = (c: Pure) => {
  * sign. Each sets the bank subject's `kind`, which the scope reads before it
  * counts votes, so choosing one settles the review.
  */
-export function statementKindActions(
+function statementKindActions(
   subject: string,
   /** Cubby convention: positive is money out of the account. */
   amountMinor: bigint,
