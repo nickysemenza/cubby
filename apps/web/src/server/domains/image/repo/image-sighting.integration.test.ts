@@ -51,13 +51,8 @@ describe("image-sighting", () => {
     const device = await createDevice(
       ctx.db,
       {
-        installationId: crypto.randomUUID(),
         name,
         platform: "ios",
-        appVersion: null,
-        osVersion: null,
-        automaticWork: true,
-        remotePaused: false,
         ledgerPartyId,
       },
       ctx.actor,

@@ -1,18 +1,15 @@
-import { booleanOptions, presenceOptions } from "./filter-helpers";
+import { presenceOptions } from "./filter-helpers";
 import { fkEdge, unsupported } from "./edges";
 import { attachedImageInputs } from "./image-description-inputs";
 import {
-  defaultVal,
   entitySelect,
-  hiddenField,
   optionalVal,
-  readField,
   readOnly,
   recordBaseFields,
 } from "./field-policy";
 import { z } from "zod";
 import { dateTime } from "../codec";
-import { devicePushRegistration, devicePlatform } from "../device-fields.js";
+import { devicePlatform } from "../device-fields.js";
 import {
   deviceShortcode,
   ledgerPartyShortcode,
@@ -25,6 +22,78 @@ export const { definition, readSchemas } = defineEntityModel({
   key: "device",
   edges: [
     fkEdge({
+      column: "DeviceInstall.deviceId",
+      from: "deviceInstall",
+      to: "device",
+      inverse: "device.installs",
+      fromEnd: {
+        role: "reference",
+        label: "device",
+        description: "The physical device this app installation belongs to.",
+      },
+      toEnd: {
+        role: "owned-child",
+        label: "installs",
+        description:
+          "An app or CLI installation registered on this physical device.",
+      },
+      order: 0,
+      onDelete: {
+        code: "soft-delete-installs",
+        effect: "soft-delete",
+        description:
+          "Deleting a device retires all of its installs and revokes their push credentials and pending deliveries.",
+      },
+      onMerge: {
+        code: "repoint-installs",
+        effect: "repoint",
+        description:
+          "A merged device's app installations move to the surviving device.",
+      },
+      fromPolicies: unsupported(
+        "This is an outgoing column; the source operation owns its row.",
+      ),
+    }),
+    fkEdge({
+      column: "DeviceMachineKey.deviceId",
+      from: "row:DeviceMachineKey",
+      to: "device",
+      inverse: "device.DeviceMachineKey",
+      ownership: {
+        kind: "excluded",
+        reason:
+          "Hardware machine keys owned by the device for auto-attaching installs.",
+      },
+      fromEnd: {
+        role: "metadata",
+        label: "device references",
+        description:
+          "A hardware machine key that auto-attaches installs to this device.",
+      },
+      toEnd: {
+        role: "owned-child",
+        label: "machine keys",
+        description:
+          "A machine identifier that maps future installs on this hardware to this device.",
+      },
+      order: 1,
+      onDelete: {
+        code: "cascade-machine-keys",
+        effect: "hard-delete",
+        description:
+          "A removed device releases its machine keys so the hardware can register fresh if it returns.",
+      },
+      onMerge: {
+        code: "repoint-machine-keys",
+        effect: "repoint",
+        description:
+          "A merged device's machine keys move to the surviving device so future installs keep attaching here.",
+      },
+      fromPolicies: unsupported(
+        "Child rows have no independently exposed lifecycle operation.",
+      ),
+    }),
+    fkEdge({
       column: "AuditLog.deviceId",
       from: "row:AuditLog",
       to: "device",
@@ -33,27 +102,32 @@ export const { definition, readSchemas } = defineEntityModel({
       fromEnd: {
         role: "metadata",
         label: "device references",
-        description: "A row naming the install associated with its event.",
+        description: "A row naming the device associated with its event.",
       },
       toEnd: {
         role: "history",
         label: "audit entries",
         description:
-          "An audit entry written from this install; the column is cleared when the device goes.",
+          "An audit entry written from this device; the column is cleared when the device goes.",
         liveness: {
           kind: "allow-target-deleted",
           reason:
-            "Audit attribution can name a retired install; explicit device removal clears this pointer.",
+            "Audit attribution can name a retired device; explicit device removal clears this pointer.",
         },
       },
-      order: 0,
+      order: 2,
       onDelete: {
         code: "clearFk",
         effect: "detach",
         description:
-          "Audit entries outlive the install; they keep their other attribution.",
+          "Audit entries outlive the device; they keep their other attribution.",
       },
-      onMerge: unsupported("Devices cannot be merged."),
+      onMerge: {
+        code: "repoint-audit-log",
+        effect: "repoint",
+        description:
+          "Audit entries attributed to a merged device move to the surviving device.",
+      },
       fromPolicies: unsupported(
         "Child rows have no independently exposed lifecycle operation.",
       ),
@@ -67,15 +141,15 @@ export const { definition, readSchemas } = defineEntityModel({
       fromEnd: {
         role: "metadata",
         label: "device references",
-        description: "A row naming the install associated with its event.",
+        description: "A row naming the device associated with its event.",
       },
       toEnd: {
         role: "owned-child",
         label: "image sightings",
         description:
-          "A sighting reported by this device; meaningless without the reporting install.",
+          "A sighting reported by this device; meaningless without the reporting device.",
       },
-      order: 1,
+      order: 3,
       onDelete: {
         code: "cascade-sightings",
         effect: "hard-delete",
@@ -86,79 +160,12 @@ export const { definition, readSchemas } = defineEntityModel({
           export: "deleteDeviceSightings",
         },
       },
-      onMerge: unsupported("Devices cannot be merged."),
-      fromPolicies: unsupported(
-        "Child rows have no independently exposed lifecycle operation.",
-      ),
-    }),
-    fkEdge({
-      column: "DeviceAlertDelivery.deviceId",
-      from: "row:DeviceAlertDelivery",
-      to: "device",
-      inverse: "device.DeviceAlertDelivery",
-      ownership: {
-        kind: "excluded",
-        reason: "Alert delivery state owned by the install.",
-      },
-      fromEnd: {
-        role: "metadata",
-        label: "device references",
-        description: "A row naming the install associated with its event.",
-      },
-      toEnd: {
-        role: "owned-child",
-        label: "push registrations",
-        description: "A pending background-result alert for this install.",
-      },
-      order: 2,
-      onDelete: {
-        code: "cascade-alert-deliveries",
-        effect: "hard-delete",
+      onMerge: {
+        code: "repoint-image-sightings",
+        effect: "repoint",
         description:
-          "A removed install retains no pending alerts or push credentials.",
-        handler: {
-          module: "~/server/domains/device/repo/edge-policies",
-          export: "deleteDeviceAlertDeliveries",
-        },
+          "Image sightings reported by a merged device move to the surviving device.",
       },
-      onMerge: unsupported("Devices cannot be merged."),
-      fromPolicies: unsupported(
-        "Child rows have no independently exposed lifecycle operation.",
-      ),
-    }),
-    fkEdge({
-      column: "RunPushRegistration.deviceId",
-      from: "row:RunPushRegistration",
-      to: "device",
-      inverse: "device.RunPushRegistration",
-      ownership: {
-        kind: "excluded",
-        reason:
-          "Push delivery state for a device's Run registration, not a relationship.",
-      },
-      fromEnd: {
-        role: "metadata",
-        label: "device references",
-        description: "A row naming the install associated with its event.",
-      },
-      toEnd: {
-        role: "owned-child",
-        label: "push registrations",
-        description:
-          "A Live Activity or notification push registration this install made for a Run it started.",
-      },
-      order: 2,
-      onDelete: {
-        code: "cascade-push-registrations",
-        effect: "hard-delete",
-        description:
-          "A removed install receives no more Run pushes; its registrations go with it.",
-        handler: {
-          module: "~/server/domains/device/repo/edge-policies",
-          export: "deleteDevicePushRegistrations",
-        },
-      },
-      onMerge: unsupported("Devices cannot be merged."),
       fromPolicies: unsupported(
         "Child rows have no independently exposed lifecycle operation.",
       ),
@@ -178,7 +185,8 @@ export const { definition, readSchemas } = defineEntityModel({
     },
     titleField: "name",
     domain: null,
-    description: "One install of the native companion app.",
+    description:
+      "One physical device (Mac, iPhone, or Simulator) grouping its Cubby app installs.",
     emptyState: {
       title: "No devices yet",
       description:
@@ -200,10 +208,10 @@ export const { definition, readSchemas } = defineEntityModel({
           viewKey: "relation:hardware",
         },
         {
-          kind: "fields",
-          id: "app-version",
-          title: "App version",
-          fields: ["appVersion"],
+          kind: "records",
+          id: "installs",
+          title: "Installs",
+          viewKey: "relation:installs",
         },
         {
           kind: "fields",
@@ -213,34 +221,32 @@ export const { definition, readSchemas } = defineEntityModel({
         },
         {
           kind: "fields",
-          id: "automatic-work",
-          title: "Automatic work",
-          fields: ["automaticWork"],
-        },
-        {
-          kind: "fields",
           id: "update-required",
           title: "Update required",
           fields: ["updateRequired"],
         },
       ],
+      omitRelations: {
+        installs:
+          "The installs slot presents this device's installs with per-install pause toggles and Pause all / Resume all controls.",
+      },
       sections: [
+        {
+          kind: "slot",
+          id: "installs",
+          title: "Installs",
+        },
         { kind: "slot", id: "notifications", title: "Notifications" },
         {
           kind: "fields",
           id: "overview",
           title: "Record",
           fields: [
-            "installationId",
             "name",
             "platform",
-            "appVersion",
-            "osVersion",
-            "lastSeenAt",
-            "automaticWork",
-            "remotePaused",
             "ledgerPartyId",
             "productId",
+            "lastSeenAt",
           ],
         },
         {
@@ -248,8 +254,8 @@ export const { definition, readSchemas } = defineEntityModel({
           id: "coverage",
           title: "Coverage and summaries",
           fields: [
-            "appleIntelligenceAvailable",
-            "backgroundAlerts",
+            "installCount",
+            "activeInstallCount",
             "updateRequired",
             "inactive",
             "createdAt",
@@ -261,19 +267,6 @@ export const { definition, readSchemas } = defineEntityModel({
   },
   model: {
     fields: [
-      {
-        audit: false,
-        key: "installationId",
-        semanticRole: "externalIdentifier",
-        kind: "text",
-        control: { kind: "text", placeholder: "Installation identifier" },
-        display: { list: false },
-        validation: {
-          read: z.string().min(1),
-          create: z.string().trim().min(1),
-          update: null,
-        },
-      },
       {
         key: "name",
         kind: "text",
@@ -317,63 +310,50 @@ export const { definition, readSchemas } = defineEntityModel({
         },
       },
       {
-        key: "appVersion",
-        control: { kind: "text" },
-        kind: "text",
-        nullable: true,
-        display: { list: false },
-        validation: {
-          read: z.string().nullable(),
-          create: z.string().trim().nullable().optional(),
-          update: z.string().trim().nullable().optional(),
-        },
-      },
-      {
-        key: "osVersion",
-        control: { kind: "text" },
-        kind: "text",
-        nullable: true,
-        display: { list: false },
-        validation: {
-          read: z.string().nullable(),
-          create: z.string().trim().nullable().optional(),
-          update: z.string().trim().nullable().optional(),
-        },
-      },
-      {
         key: "lastSeenAt",
-        control: { kind: "text", placeholder: "ISO date and time" },
         kind: "timestamp",
         nullable: true,
-        display: { columnGroup: "Background work", format: "timestamp" },
-        validation: {
-          read: dateTime.nullable(),
-          create: null,
-          update: dateTime.nullable().optional(),
+        provenance: {
+          kind: "derived",
+          sources: [{ label: "Installs" }],
         },
+        explanation: {
+          ruleId: "device.last-seen",
+          description:
+            "The most recent time any live install on this device was seen.",
+        },
+        display: { columnGroup: "Background work", format: "timestamp" },
+        validation: readOnly(dateTime.nullable()),
       },
       {
-        key: "automaticWork",
-        kind: "boolean",
-        control: { kind: "checkbox" },
-        display: { columnGroup: "Background work", columnLabel: "Automatic" },
-        validation: defaultVal(z.boolean(), true),
+        key: "installCount",
+        kind: "number",
+        label: "Installs",
+        provenance: {
+          kind: "derived",
+          sources: [{ label: "Installs" }],
+        },
+        explanation: {
+          ruleId: "device.install-count",
+          description: "Live app and CLI installs registered on this device.",
+        },
+        display: { columnGroup: "Installs", columnLabel: "Installs" },
+        validation: readOnly(z.number().int().nonnegative().default(0)),
       },
       {
-        key: "remotePaused",
-        kind: "boolean",
-        control: { kind: "checkbox" },
-        display: { columnGroup: "Background work", columnLabel: "Paused" },
-        validation: defaultVal(z.boolean(), false),
-      },
-      {
-        // Written by the companion hello; null until a hello reports it.
-        key: "appleIntelligenceAvailable",
-        kind: "boolean",
-        nullable: true,
-        label: "Apple Intelligence",
-        display: { columnGroup: "Background work" },
-        validation: readOnly(z.boolean().nullable()),
+        key: "activeInstallCount",
+        kind: "number",
+        label: "Active installs",
+        provenance: {
+          kind: "derived",
+          sources: [{ label: "Installs" }],
+        },
+        explanation: {
+          ruleId: "device.active-install-count",
+          description: "Installs on this device seen within the last 7 days.",
+        },
+        display: { list: false },
+        validation: readOnly(z.number().int().nonnegative().default(0)),
       },
       {
         key: "updateRequired",
@@ -381,12 +361,12 @@ export const { definition, readSchemas } = defineEntityModel({
         display: { columnGroup: "Background work", columnLabel: "Update" },
         provenance: {
           kind: "derived",
-          sources: [{ label: "App version" }],
+          sources: [{ label: "Installs" }],
         },
         explanation: {
           ruleId: "device.update-required",
           description:
-            "The install's app version is older than the oldest app build Cubby accepts writes from. An app install cannot process images until it updates; a CLI companion keeps working but should be rebuilt from a current checkout.",
+            "True when an active install on this device is older than the oldest app build Cubby accepts writes from.",
         },
         validation: readOnly(z.boolean().default(false)),
       },
@@ -401,7 +381,7 @@ export const { definition, readSchemas } = defineEntityModel({
         explanation: {
           ruleId: "device.inactive",
           description:
-            "Not seen for 7 days, or never. Inactive installs are left out of Apple queue device counts.",
+            "No install on this device has been seen for 7 days, or ever.",
         },
         validation: readOnly(z.boolean().default(false)),
       },
@@ -462,26 +442,6 @@ export const { definition, readSchemas } = defineEntityModel({
         },
         validation: readOnly(z.string().nullable()),
       },
-      hiddenField("pushRegistered", "boolean", z.boolean().default(false)),
-      readField("backgroundAlerts", "boolean", z.boolean().default(false), {
-        display: { list: false },
-      }),
-      hiddenField("pushLastError", "text", z.string().nullable(), {
-        audit: false,
-        nullable: true,
-      }),
-      {
-        key: "pushRegistration",
-        audit: false,
-        kind: "json",
-        nullable: true,
-        output: false,
-        validation: {
-          read: devicePushRegistration.nullable(),
-          create: null,
-          update: null,
-        },
-      },
       ...recordBaseFields(deviceShortcode),
     ],
     storage: [
@@ -490,18 +450,8 @@ export const { definition, readSchemas } = defineEntityModel({
         specialized: "primary-key:DeviceId",
       },
       { key: "shortcode", specialized: "shortcode" },
-      { key: "backgroundAlerts", defaultValue: false },
-      "pushRegistration",
-      "pushLastError",
-      "installationId",
       "name",
       { key: "platform", specialized: "enum:platform" },
-      "appVersion",
-      "osVersion",
-      "lastSeenAt",
-      { key: "automaticWork", defaultValue: true },
-      { key: "remotePaused", defaultValue: false },
-      "appleIntelligenceAvailable",
       "ledgerPartyId",
       "productId",
       { key: "createdAt" },
@@ -509,25 +459,18 @@ export const { definition, readSchemas } = defineEntityModel({
       "deletedAt",
     ],
 
+    derived: {
+      lastSeenAt: { type: "date" },
+    },
+
     sort: {
       fields: ["lastSeenAt", "name", "updatedAt"],
     },
     intents: {
       fields: {
-        capture: ["installationId", "name", "platform"],
-        full: [
-          "installationId",
-          "name",
-          "platform",
-          "appVersion",
-          "osVersion",
-          "lastSeenAt",
-          "automaticWork",
-          "remotePaused",
-          "ledgerPartyId",
-          "productId",
-        ],
-        identity: ["installationId", "name"],
+        capture: ["name", "platform"],
+        full: ["name", "platform", "ledgerPartyId", "productId"],
+        identity: ["name"],
       },
       create: ["capture", "full"],
       update: ["full", "identity"],
@@ -535,22 +478,16 @@ export const { definition, readSchemas } = defineEntityModel({
   },
 
   storage: {
-    indexes: [
-      { on: ["installationId"], unique: true, where: "{deletedAt} IS NULL" },
-    ],
     checks: [{ column: "platform" }],
+    relations: {
+      installs: { many: "deviceInstall" },
+      machineKeys: { many: "deviceMachineKey" },
+    },
   },
   filters: {
     audit: true,
 
     descriptors: [
-      {
-        columnId: "appleIntelligenceAvailable",
-        kind: "boolean",
-        deriveSchema: true,
-        placeholder: "Filter by Apple Intelligence...",
-        options: booleanOptions("Available", "Unavailable"),
-      },
       {
         columnId: "name",
         field: "search",
@@ -559,13 +496,6 @@ export const { definition, readSchemas } = defineEntityModel({
         placeholder: "Search devices...",
         deriveSchema: true,
         anyOf: ["name"],
-      },
-      {
-        columnId: "installationId",
-        kind: "text",
-        placeholder: "Filter by installation ID...",
-        deriveSchema: true,
-        anyOf: ["installationId"],
       },
       {
         columnId: "platform",
@@ -577,20 +507,6 @@ export const { definition, readSchemas } = defineEntityModel({
           { value: "ios", label: "iOS" },
           { value: "macos", label: "macOS" },
         ],
-      },
-      {
-        columnId: "automaticWork",
-        kind: "boolean",
-        placeholder: "Filter by automatic work...",
-        deriveSchema: true,
-        options: booleanOptions("Automatic work on", "Automatic work off"),
-      },
-      {
-        columnId: "remotePaused",
-        kind: "boolean",
-        placeholder: "Filter by paused state...",
-        deriveSchema: true,
-        options: booleanOptions("Paused", "Not paused"),
       },
       {
         columnId: "ledgerPartyId",
@@ -605,7 +521,7 @@ export const { definition, readSchemas } = defineEntityModel({
         label: "Last seen",
         kind: "range",
         deriveSchema: true,
-        stored: true,
+        derived: true,
         wire: {
           kind: "range",
           from: "lastSeenAtFrom",
@@ -636,7 +552,7 @@ export const { definition, readSchemas } = defineEntityModel({
     },
     countable: false,
     delete: { mode: "soft", bulk: true },
-    merge: false,
+    merge: true,
     dataQuality: {
       inputs: [
         {
@@ -704,6 +620,14 @@ export default defineEntity(
       r.declare(
         r.field("productId").named("hardware", "Hardware"),
         "product.devices",
+      ),
+      r.declare(
+        r
+          .path("deviceInstall", "many", [
+            { edge: "DeviceInstall.deviceId", direction: "incoming" },
+          ])
+          .named("installs", "Installs"),
+        "deviceInstall.device",
       ),
     ],
   }),

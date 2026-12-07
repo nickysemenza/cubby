@@ -171,11 +171,13 @@ struct EntityHeroView<Actions: View>: View {
                     .fixedSize(horizontal: false, vertical: true)
                     .textSelection(.enabled)
             }
-            // The declared kind and state, each drawn once.
+            // The declared kind and state, each drawn once, plus Apple's current-device marker.
             let kind = descriptor.recordKind(in: row.raw)
             let state = descriptor.recordState(in: row.raw)
-            if kind != nil || state != nil {
+            let currentMarker = app.currentMarkerLabel(for: descriptor.key, row: row)
+            if kind != nil || state != nil || currentMarker != nil {
                 WrappingFactsLayout(spacing: FieldGuideTokens.Space.sm) {
+                    if let currentMarker { CurrentDeviceBadge(label: currentMarker) }
                     if let kind { KindTag(option: kind) }
                     if displayedMachinery.read == nil, let state { StateBadge(state: state, size: .header) }
                 }

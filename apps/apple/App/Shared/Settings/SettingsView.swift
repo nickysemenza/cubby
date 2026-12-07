@@ -24,6 +24,7 @@ struct SettingsView: View {
     var body: some View {
         Form {
             ServerSettingsSection()
+            ThisDeviceSettingsSection()
             NotificationSettingsSection()
             if model.phase == .signedIn {
                 AdvancedSettingsSection(openDeveloperTools: openDeveloperTools)
@@ -76,6 +77,14 @@ struct SettingsView: View {
             TabView {
                 Tab("Server", systemImage: "server.rack") {
                     pane { ServerSettingsSection() }
+                }
+                Tab("This device", systemImage: "laptopcomputer") {
+                    pane {
+                        ThisDeviceSettingsSection { selection in
+                            model.navigator.openRecord(selection)
+                            openWindow(id: "main")
+                        }
+                    }
                 }
                 Tab("Notifications", systemImage: "bell.badge") {
                     pane { NotificationSettingsSection() }
@@ -248,6 +257,83 @@ private struct ServerSettingsSection: View {
         let server = SettingsServer(baseURL: model.baseURL)
         selectedServer = server
         if server == .custom { draftURL = model.baseURL.absoluteString }
+    }
+}
+
+/// This physical machine (`DEV-…`) and running app copy (`DVI-…`), plus the selectable bundle
+/// and installation identifier for troubleshooting.
+private struct ThisDeviceSettingsSection: View {
+    var openRecord: ((RecordSelection) -> Void)? = nil
+    @Environment(AppModel.self) private var model
+    @State private var registering = false
+
+    var body: some View {
+        Section {
+            if model.phase == .signedIn {
+                if let registered = model.registeredDevice {
+                    let deviceRef = RecordReference(
+                        entity: .device,
+                        id: registered.deviceId,
+                        title: registered.deviceName,
+                        qualifier: registered.deviceId)
+                    let installRef = RecordReference(
+                        entity: .deviceInstall,
+                        id: registered.deviceInstallId,
+                        title: AppMachineIdentity.bundleLabel,
+                        qualifier: registered.deviceInstallId)
+                    LabeledContent("Device") {
+                        RecordReferenceLink(
+                            ref: deviceRef,
+                            style: .chip,
+                            openAction: openAction(for: deviceRef))
+                    }
+                    .settingsRowHeight()
+                    .accessibilityIdentifier("settings.thisDevice.device")
+                    LabeledContent("Install") {
+                        RecordReferenceLink(
+                            ref: installRef,
+                            style: .chip,
+                            openAction: openAction(for: installRef))
+                    }
+                    .settingsRowHeight()
+                    .accessibilityIdentifier("settings.thisDevice.install")
+                } else {
+                    LabeledContent("Device") {
+                        if registering {
+                            LoadingIndicator(label: "Registering device")
+                        } else {
+                            Button("Register now") {
+                                Task { await registerNow() }
+                            }
+                        }
+                    }
+                    .settingsRowHeight()
+                }
+            }
+            Text("\(AppMachineIdentity.bundleLabel) · \(AppInstallationID.current.uuidString.lowercased())")
+                .font(.fieldGuideCode)
+                .foregroundStyle(.secondary)
+                .textSelection(.enabled)
+                .accessibilityIdentifier("settings.thisDevice.identity")
+        } header: {
+            SettingsSectionHeader("This device")
+        }
+        .task(id: "\(model.phase)-\(model.host)") {
+            guard model.phase == .signedIn, model.registeredDevice == nil else { return }
+            await registerNow()
+        }
+    }
+
+    private func openAction(for ref: RecordReference) -> (() -> Void)? {
+        guard let openRecord else { return nil }
+        return { openRecord(RecordSelection(key: ref.entity, id: ref.targetID)) }
+    }
+
+    private func registerNow() async {
+        guard !registering else { return }
+        registering = true
+        defer { registering = false }
+        await model.syncDeviceParticipation()
     }
 }
 

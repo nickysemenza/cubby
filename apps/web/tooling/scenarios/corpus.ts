@@ -495,20 +495,28 @@ async function seedConnectedHousehold(
     categoryId: taxonomyShortcode("electronics"),
     price: 250,
   });
-  await create("device", {
-    installationId: "synthetic-household-ios",
+  const phoneDevice = await create("device", {
     name: "Cedar Exploration Phone",
     platform: "ios",
     productId: phone.id,
     ledgerPartyId: memberCode,
+  });
+  await create("deviceInstall", {
+    deviceId: phoneDevice.id,
+    installationId: "synthetic-household-ios",
+    bundle: "release",
     automaticWork: false,
     remotePaused: true,
   });
-  await create("device", {
-    installationId: "synthetic-household-macos",
+  const macDevice = await create("device", {
     name: "Cedar Exploration Mac",
     platform: "macos",
     ledgerPartyId: memberCode,
+  });
+  await create("deviceInstall", {
+    deviceId: macDevice.id,
+    installationId: "synthetic-household-macos",
+    bundle: "dev",
     automaticWork: false,
     remotePaused: true,
   });

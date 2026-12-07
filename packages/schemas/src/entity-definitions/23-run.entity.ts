@@ -1590,7 +1590,10 @@ export const { definition, readSchemas } = defineEntityModel({
       {
         key: "deviceId",
         kind: "identifier",
-        type: { module: "@cubby/schemas/identifiers", export: "DeviceId" },
+        type: {
+          module: "@cubby/schemas/identifiers",
+          export: "DeviceInstallId",
+        },
       },
       // Client-minted grouping key, e.g. one decision pass per page mount.
       { key: "clientKey", kind: "text" },

@@ -2,6 +2,10 @@ import CubbyKit
 import Foundation
 import Security
 
+#if os(iOS)
+    import UIKit
+#endif
+
 protocol InstallationIDStore {
     func load() throws -> UUID?
     func save(_ id: UUID) throws
@@ -114,5 +118,59 @@ enum AppInstallationID {
 
     private static func id(for key: String, in defaults: UserDefaults) -> UUID? {
         defaults.string(forKey: key).flatMap(UUID.init(uuidString:))
+    }
+}
+
+/// Compile-time bundle classification, machine identity key, and suggested Device name for this
+/// app process.
+///
+/// - Simulators share `DeviceMachineIdentity.simulatorMachineKey` so every simulator attaches to
+///   one `"Simulator"` `Device`.
+/// - The E2E fixture (`com.nickysemenza.cubby.e2e`) mints an ephemeral key per launch so test runs
+///   never attach to a real Mac.
+/// - macOS uses hashed `IOPlatformUUID` + `SCDynamicStoreCopyComputerName`.
+/// - Physical iOS uses a UUID stored in the shared Keychain access group (`ThisDeviceOnly`).
+enum AppMachineIdentity {
+    static var isE2EFixture: Bool {
+        Bundle.main.bundleIdentifier == AppleAppIdentity.e2eBundleIdentifier
+    }
+
+    static var bundle: DeviceInstallBundle {
+        #if targetEnvironment(simulator)
+            return .simulator
+        #elseif DEBUG
+            return isE2EFixture ? .e2e : .dev
+        #else
+            return .release
+        #endif
+    }
+
+    static var bundleLabel: String {
+        DeviceMachineIdentity.displayLabel(for: bundle)
+    }
+
+    static let machineKey: String? = {
+        #if targetEnvironment(simulator)
+            return DeviceMachineIdentity.simulatorMachineKey
+        #elseif os(macOS)
+            #if DEBUG
+                if isE2EFixture { return "e2e:\(UUID().uuidString.lowercased())" }
+            #endif
+            return DeviceMachineIdentity.macMachineKey()
+        #else
+            return DeviceMachineIdentity.iosSharedKeychainMachineKey()
+        #endif
+    }()
+
+    /// Only a first-registration suggestion; Cubby's edited Device name is authoritative.
+    @MainActor
+    static var suggestedDeviceName: String {
+        #if targetEnvironment(simulator)
+            return DeviceMachineIdentity.simulatorDeviceName
+        #elseif os(macOS)
+            return DeviceMachineIdentity.suggestedMacComputerName()
+        #else
+            return UIDevice.current.model
+        #endif
     }
 }

@@ -7,6 +7,8 @@ import type { OperationIdOfKind } from "~/lib/generated/operation-registry.gen";
 const transportOnlyMutations: ReadonlySet<string> = new Set([
   "imageProcessing.renew",
   "imageProcessing.release",
+  "device.register",
+  "device.setAllPaused",
   "devicePush.end",
 ] satisfies OperationIdOfKind<"mutation">[]);
 

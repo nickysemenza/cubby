@@ -100,7 +100,7 @@ describe("background result alerts", () => {
     const { createRepoEntity } = await import("tooling/factories/repo");
     const { getDb, withTransactionDatabase } =
       await import("~/server/db/helpers/core");
-    const { deviceAlertDelivery, device, run } =
+    const { deviceAlertDelivery, deviceInstall, run } =
       await import("~/server/db/schema");
     const { logAuditEntry } =
       await import("~/server/generic/audit-log/repo/audit-log");
@@ -122,14 +122,17 @@ describe("background result alerts", () => {
       kind: "member",
       userId: ctx.actor.userId,
     });
-    const install = await insertWithShortcode(ctx.db, "device", {
+    const phone = await insertWithShortcode(ctx.db, "device", {
       name: "Alert phone",
-      installationId: randomUUID(),
       platform: "ios",
       ledgerPartyId: owner.id,
     });
+    const install = await insertWithShortcode(ctx.db, "deviceInstall", {
+      deviceId: phone.id,
+      installationId: randomUUID(),
+    });
     await getDb(ctx.db)
-      .update(device)
+      .update(deviceInstall)
       .set({
         backgroundAlerts: true,
         pushRegistration: {
@@ -141,7 +144,7 @@ describe("background result alerts", () => {
           appIdentity: "production",
         },
       })
-      .where(eq(device.id, install.id));
+      .where(eq(deviceInstall.id, install.id));
     const discoveryRunId = await ensureRun(ctx.db, ctx.actor, {
       purpose: "mail_discovery",
       trigger: "manual",
@@ -293,7 +296,11 @@ describe("background result alerts", () => {
       await import("~/server/domains/device/repo/device-push");
     const { sendDeviceAlert } =
       await import("~/server/generic/push/repo/delivery");
-    const installActor = { ...ctx.actor, deviceId: install.id };
+    const installActor = {
+      ...ctx.actor,
+      deviceId: phone.id,
+      deviceInstallId: install.id,
+    };
     await getDb(ctx.db)
       .update(run)
       .set({ trigger: "discovery" })
@@ -329,18 +336,18 @@ describe("background result alerts", () => {
     );
     const [rotated] = await getDb(ctx.db)
       .select()
-      .from(device)
-      .where(eq(device.id, install.id));
+      .from(deviceInstall)
+      .where(eq(deviceInstall.id, install.id));
     expect(
       (
         await import("@cubby/schemas/device-fields")
       ).devicePushRegistration.parse(rotated!.pushRegistration).token,
     ).toBe("c".repeat(64));
     expect(rotated!.backgroundAlerts).toBe(true);
-    const { readDeviceById } =
-      await import("~/server/domains/device/repo/device");
+    const { readDeviceInstallById } =
+      await import("~/server/domains/device/repo/device-install");
     expect(
-      JSON.stringify(await readDeviceById(ctx.db, install.id)),
+      JSON.stringify(await readDeviceInstallById(ctx.db, install.id)),
     ).not.toContain("c".repeat(64));
     await endDevicePush(ctx.db, installActor);
     expect((await pending()).filter((row) => !row.acceptedAt)).toHaveLength(0);

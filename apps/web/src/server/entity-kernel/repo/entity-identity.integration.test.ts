@@ -9,6 +9,7 @@ import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/f
 import { getDb, withTransaction } from "~/server/db/helpers/core";
 import {
   device,
+  deviceInstall,
   entityIdentity,
   product as productTable,
   run,
@@ -88,10 +89,19 @@ describe("durable entity identity", () => {
       osVersion: "1.0",
       automaticWork: false,
     });
+    const [createdInstall] = await getDb(ctx.db)
+      .select()
+      .from(deviceInstall)
+      .where(eq(deviceInstall.installationId, installationId));
+    expect(await identityOf(createdInstall!.shortcode)).toMatchObject({
+      id: createdInstall!.id,
+      kind: "deviceInstall",
+      deletedAt: null,
+    });
     const [createdDevice] = await getDb(ctx.db)
       .select()
       .from(device)
-      .where(eq(device.installationId, installationId));
+      .where(eq(device.id, createdInstall!.deviceId));
     expect(await identityOf(createdDevice!.shortcode)).toMatchObject({
       id: createdDevice!.id,
       kind: "device",

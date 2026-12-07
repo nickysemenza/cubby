@@ -1,12 +1,13 @@
-import type { DeviceId } from "@cubby/schemas/identifiers";
+import type { DeviceId, DeviceInstallId } from "@cubby/schemas/identifiers";
 import { parseEntityId } from "@cubby/schemas/identifiers";
-import { inArray } from "drizzle-orm";
+import { and, inArray } from "drizzle-orm";
 import { uniq } from "es-toolkit";
 
 import type { DrizzleTransaction } from "~/server/db";
+import { notDeleted } from "~/server/db/helpers/predicates";
 import {
-  device,
   deviceAlertDelivery,
+  deviceInstall,
   imageSighting,
   runPushRegistration,
 } from "~/server/db/schema";
@@ -30,25 +31,49 @@ export const deleteDeviceSightings = async (
 };
 
 /** A removed install's Run push registrations go with it. */
-export const deleteDevicePushRegistrations = async (
+export const deleteDeviceInstallPushRegistrations = async (
   tx: DrizzleTransaction,
-  ids: DeviceId[],
+  ids: DeviceInstallId[],
 ): Promise<void> => {
+  if (ids.length === 0) return;
   await tx
     .delete(runPushRegistration)
     .where(inArray(runPushRegistration.deviceId, ids));
 };
 
 /** Retiring an install revokes its credential and pending result deliveries. */
-export const deleteDeviceAlertDeliveries = async (
+export const deleteDeviceInstallAlertDeliveries = async (
   tx: DrizzleTransaction,
-  ids: DeviceId[],
+  ids: DeviceInstallId[],
 ): Promise<void> => {
+  if (ids.length === 0) return;
   await tx
     .delete(deviceAlertDelivery)
     .where(inArray(deviceAlertDelivery.deviceId, ids));
   await tx
-    .update(device)
+    .update(deviceInstall)
     .set({ pushRegistration: null, backgroundAlerts: false })
-    .where(inArray(device.id, ids));
+    .where(inArray(deviceInstall.id, ids));
+};
+
+/**
+ * Runs right before deleting Devices so every child install loses its push
+ * credentials, Run push registrations, and pending alert deliveries before the
+ * generic edge cascade soft-deletes the installs and tombstones their identities.
+ */
+export const revokeDeviceInstallsBeforeDelete = async (
+  tx: DrizzleTransaction,
+  ids: DeviceId[],
+): Promise<void> => {
+  if (ids.length === 0) return;
+  const installs = await tx
+    .select({ id: deviceInstall.id })
+    .from(deviceInstall)
+    .where(
+      and(inArray(deviceInstall.deviceId, ids), notDeleted(deviceInstall)),
+    );
+  const installIds = installs.map((row) => row.id);
+  if (installIds.length === 0) return;
+  await deleteDeviceInstallAlertDeliveries(tx, installIds);
+  await deleteDeviceInstallPushRegistrations(tx, installIds);
 };

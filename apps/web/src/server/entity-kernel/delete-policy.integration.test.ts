@@ -38,6 +38,7 @@ import {
 import { parseEntityId, parseShortcodeFor } from "@cubby/schemas/identifiers";
 import type {
   DeviceId,
+  DeviceInstallId,
   ExpenseId,
   FinancialAccountId,
   FinancialTransactionId,
@@ -99,6 +100,7 @@ import {
   imageDerivative,
   runPushRegistration,
   deviceAlertDelivery,
+  deviceMachineKey,
   ledgerSourceClaim,
   mealFoodEntry,
   mealRecipe,
@@ -905,6 +907,7 @@ interface StagingIds {
   // these particular references) — a plain string, not a branded id.
   vendorAccountId: string | null;
   deviceId: DeviceId | null;
+  deviceInstallId: DeviceInstallId | null;
   imageId: ImageId | null;
   productCategoryId: ProductCategoryId | null;
   locationId: LocationId | null;
@@ -1097,7 +1100,14 @@ async function seedRunOwnedRows(db: Database, ids: StagingIds, runId: RunId) {
     productId,
     purchaseId,
     deviceId,
+    deviceInstallId,
   } = ids;
+  if (deviceId) {
+    await insertAndReturn(db, deviceMachineKey, {
+      deviceId,
+      machineKey: "synthetic-delete-policy-machine-key",
+    });
+  }
   for (const [entityKind, entityId] of [
     ["purchase", purchaseId],
     ["product", productId],
@@ -1135,18 +1145,18 @@ async function seedRunOwnedRows(db: Database, ids: StagingIds, runId: RunId) {
       actorLedgerPartyKind: owner.actorLedgerPartyKind,
     });
     if (!photoRun) throw new Error("Delete policy photo Run missing");
-    if (deviceId)
+    if (deviceInstallId)
       await insertAndReturn(db, runPushRegistration, {
         runId: photoRun.id,
-        deviceId,
+        deviceId: deviceInstallId,
         kind: "alert",
         pushToken: "synthetic-delete-policy-token",
         apnsEnvironment: "development",
         appIdentity: "production",
       });
-    if (deviceId)
+    if (deviceInstallId)
       await insertAndReturn(db, deviceAlertDelivery, {
-        deviceId,
+        deviceId: deviceInstallId,
         auditId: crypto.randomUUID(),
         creationKey: "synthetic:created-result",
         registration: crypto.randomUUID(),
@@ -1420,6 +1430,7 @@ async function seedDeletePolicyStagingRows(
     financialTransactionId: await resolve("financialTransaction", "FTX-"),
     vendorAccountId: await resolve("vendorAccount", "VACCT-"),
     deviceId: await resolve("device", "DEV-"),
+    deviceInstallId: await resolve("deviceInstall", "DVI-"),
     imageId: await resolve("image", "IMG-"),
     productCategoryId: await resolve("productCategory", "CAT-"),
     // The last-seeded (non-home) location — see reference-universe.fixtures.ts.

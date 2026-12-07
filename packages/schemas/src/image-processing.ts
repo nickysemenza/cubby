@@ -15,6 +15,7 @@ import {
 export { imageProcessingJobKind } from "./activity-fields";
 export type { ImageProcessingJobKind } from "./activity-fields";
 import { productLabelNutrition } from "./nutrition";
+import { deviceInstallBundle } from "./device-fields";
 
 /**
  * A derivative belongs to an Image; it is never another gallery attachment.
@@ -155,6 +156,8 @@ export const imageProcessingHello = z.object({
   appVersion: z.string().trim().min(1).max(100),
   deviceName: z.string().max(200).optional(),
   osVersion: z.string().max(100).optional(),
+  machineKey: z.string().trim().min(1).max(200).nullable().optional(),
+  bundle: deviceInstallBundle.nullable().optional(),
   capabilities: imageProcessingCapabilities,
   participation: imageProcessingParticipation,
 });

@@ -369,9 +369,14 @@ export const nativeCoverage = {
   detailSlot: {
     "device.notifications": handoff(
       { section: "notifications", label: "Test notifications on web" },
-      "Notification preferences live in Settings; web can send a test to a named device.",
+      "Notification preferences live in Settings; web can send a test to a named install.",
+    ),
+    "deviceInstall.notifications": handoff(
+      { section: "notifications", label: "Test notifications on web" },
+      "Notification preferences live in Settings; web can send a test to this install.",
     ),
     ...implemented([
+      "device.installs",
       "meal.nutrition",
       "run.import-controls",
       "purchase.receiving",

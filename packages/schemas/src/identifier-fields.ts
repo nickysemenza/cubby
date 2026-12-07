@@ -75,6 +75,7 @@ export const vendorAccountId = ENTITY_ID_SCHEMA.vendorAccount;
 export const runEntityId = ENTITY_ID_SCHEMA.run;
 export const purchaseId = ENTITY_ID_SCHEMA.purchase;
 export const deviceId = ENTITY_ID_SCHEMA.device;
+export const deviceInstallId = ENTITY_ID_SCHEMA.deviceInstall;
 export const emailId = ENTITY_ID_SCHEMA.email;
 /** @public Names a generated native model. */
 export const imageJobId = ENTITY_ID_SCHEMA.imageJob;
@@ -107,6 +108,7 @@ export type ShipmentId = EntityId<"shipment">;
 export type PlantingId = EntityId<"planting">;
 export type GardenEntryId = EntityId<"gardenEntry">;
 export type DeviceId = EntityId<"device">;
+export type DeviceInstallId = EntityId<"deviceInstall">;
 export type PlantId = EntityId<"plant">;
 export type EmailId = EntityId<"email">;
 export type ImageJobId = EntityId<"imageJob">;
@@ -210,6 +212,7 @@ export {
   plantingShortcode,
   gardenEntryShortcode,
   deviceShortcode,
+  deviceInstallShortcode,
   plantShortcode,
   emailShortcode,
 } from "@cubby/shared";
@@ -239,6 +242,7 @@ export type {
   VendorAccountShortcode,
   RunShortcode,
   DeviceShortcode,
+  DeviceInstallShortcode,
   PlantShortcode,
   EmailShortcode,
 } from "@cubby/shared";

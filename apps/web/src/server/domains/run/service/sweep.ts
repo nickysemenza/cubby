@@ -15,6 +15,7 @@ import { z } from "zod";
 
 import { settleFieldAnswerEffects } from "~/server/ai/fields/repo/answer-effects";
 import type { Database } from "~/server/db";
+import { resolveDeviceIdForInstall } from "~/server/domains/device/repo/device-participation";
 import { buildCrudServices } from "~/server/http/request-context";
 import {
   runAskSummary,
@@ -184,11 +185,15 @@ const fieldRoster: StepDriversFor<"sweep">["field_roster"] = {
     );
     const target = targets[targetIndex];
     if (!target) return { kind: "progress", done: true };
+    const deviceId = run.deviceId
+      ? await resolveDeviceIdForInstall(db, run.deviceId)
+      : null;
     const context = {
       ...buildCrudServices(db),
       actorContext: buildActorContext(run.actorUserId, run.channel, {
         oauthClientId: run.oauthClientId,
-        deviceId: run.deviceId,
+        deviceId,
+        deviceInstallId: run.deviceId,
         runId: run.id,
       }),
     };

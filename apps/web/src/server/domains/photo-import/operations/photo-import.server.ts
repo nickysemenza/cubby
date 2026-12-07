@@ -338,7 +338,7 @@ export const photoImportHandlers = implementOperationDomain(
           clientBatchId: input.clientBatchId,
           imageCount: input.imageCount,
         },
-        deviceId: context.actorContext.deviceId,
+        deviceId: context.actorContext.deviceInstallId,
       });
       return { runId: run.publicId };
     },

@@ -5,6 +5,7 @@ import {
   testDevicePush,
 } from "~/server/domains/device/repo/device-push";
 import { implementOperationDomain } from "~/server/operation-runtime/operation-domain.server";
+
 export const devicePushHandlers = implementOperationDomain(devicePushContract, {
   register: (context, input) =>
     registerDevicePush(
@@ -14,5 +15,5 @@ export const devicePushHandlers = implementOperationDomain(devicePushContract, {
       input,
     ),
   end: (context) => endDevicePush(context.db, context.actorContext),
-  test: (context, input) => testDevicePush(context.db, input.deviceId),
+  test: (context, input) => testDevicePush(context.db, input.deviceInstallId),
 });

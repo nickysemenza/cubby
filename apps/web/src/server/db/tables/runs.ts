@@ -1,7 +1,7 @@
 import type { ActivityExecutor } from "@cubby/schemas/activity";
 import type { EntityId } from "@cubby/schemas/identifiers";
 import type {
-  DeviceId,
+  DeviceInstallId,
   ImageId,
   LedgerPartyId,
   LocationId,
@@ -54,7 +54,7 @@ import {
 import { z } from "zod";
 
 import {
-  device,
+  deviceInstall,
   image,
   ledgerParty,
   location,
@@ -396,7 +396,7 @@ export const runPushRegistration = pgTable(
       .primaryKey()
       .default(sql`gen_random_uuid()`),
     runId: uuid("runId").notNull().$type<RunId>(),
-    deviceId: uuid("deviceId").notNull().$type<DeviceId>(),
+    deviceId: uuid("deviceId").notNull().$type<DeviceInstallId>(),
     kind: text("kind").notNull().$type<RunPushKind>(),
     pushToken: text("pushToken").notNull(),
     apnsEnvironment: text("apnsEnvironment").notNull().$type<ApnsEnvironment>(),
@@ -423,14 +423,14 @@ export const runPushRegistration = pgTable(
       name: [
         "RunPushRegistration",
         "deviceId",
-        getTableName(device),
+        getTableName(deviceInstall),
         "id",
         "fk",
       ]
         .join("_")
         .slice(0, 63),
       columns: [table.deviceId],
-      foreignColumns: [device.id],
+      foreignColumns: [deviceInstall.id],
     }).onDelete("cascade"),
     uniqueIndex("RunPushRegistration_run_device_kind_key").on(
       table.runId,
@@ -511,7 +511,7 @@ export const deviceAlertDelivery = pgTable(
     id: uuid("id")
       .primaryKey()
       .default(sql`gen_random_uuid()`),
-    deviceId: uuid("deviceId").notNull().$type<DeviceId>(),
+    deviceId: uuid("deviceId").notNull().$type<DeviceInstallId>(),
     auditId: uuid("auditId").notNull(),
     creationKey: text("creationKey").notNull(),
     registration: uuid("registration").notNull(),
@@ -529,14 +529,14 @@ export const deviceAlertDelivery = pgTable(
       name: [
         "DeviceAlertDelivery",
         "deviceId",
-        getTableName(device),
+        getTableName(deviceInstall),
         "id",
         "fk",
       ]
         .join("_")
         .slice(0, 63),
       columns: [table.deviceId],
-      foreignColumns: [device.id],
+      foreignColumns: [deviceInstall.id],
     }).onDelete("cascade"),
     uniqueIndex("DeviceAlertDelivery_device_creation_key").on(
       table.deviceId,

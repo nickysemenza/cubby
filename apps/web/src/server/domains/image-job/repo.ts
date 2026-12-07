@@ -21,7 +21,7 @@ import type { Database, DrizzleTransaction } from "~/server/db";
 import { unwrapDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { uuidArrayParam, textArrayParam } from "~/server/db/helpers/query";
-import { device, imageProcessingJob } from "~/server/db/schema";
+import { device, deviceInstall, imageProcessingJob } from "~/server/db/schema";
 import { imageExecutionReceiptsForJobs } from "~/server/domains/image-processing/repo/execution-receipts";
 import {
   IMAGE_CLOUD_ASK_FEATURE,
@@ -140,11 +140,18 @@ const loadLeaseDevices = async (
     })
     .from(receipts)
     .leftJoin(
-      device,
+      deviceInstall,
       and(
-        eq(device.installationId, sql`${receipts.executor}->>${"deviceId"}`),
-        notDeleted(device),
+        eq(
+          deviceInstall.installationId,
+          sql`${receipts.executor}->>${"deviceId"}`,
+        ),
+        notDeleted(deviceInstall),
       ),
+    )
+    .leftJoin(
+      device,
+      and(eq(device.id, deviceInstall.deviceId), notDeleted(device)),
     )
     .where(
       inArray(

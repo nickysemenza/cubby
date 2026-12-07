@@ -1,12 +1,13 @@
 import { z } from "zod";
 import { SYSTEM_USER_ID } from "./identifier-fields";
-import type { DeviceId, RunId, UserId } from "./identifiers";
+import type { DeviceId, DeviceInstallId, RunId, UserId } from "./identifiers";
 
 /**
  * How a write entered the app. Who and what did it are separate columns:
  * `oauthClientId` names the MCP client (Claude, ChatGPT, Codex, the import-run agent),
- * `deviceId` names the Apple install (`X-Cubby-Device`), and `runId` names the
- * Run that grouped the work. `system` is only for work with no user present
+ * `deviceId` names the physical Apple Device and `deviceInstallId` names the
+ * specific app install (`X-Cubby-Device`), and `runId` names the Run that
+ * grouped the work. `system` is only for work with no user present
  * (crons, retries); anything a member starts is attributed to that member.
  */
 export const AUDIT_CHANNELS = [
@@ -28,12 +29,14 @@ export interface ActorAttribution {
   receiptRunId?: RunId;
   oauthClientId: string | null;
   deviceId: DeviceId | null;
+  deviceInstallId?: DeviceInstallId | null;
   runId: RunId | null;
 }
 
 export interface ActorContext extends ActorAttribution {
   userId: UserId;
   channel: AuditChannel;
+  deviceInstallId: DeviceInstallId | null;
 }
 
 export function buildActorContext(
@@ -48,6 +51,7 @@ export function buildActorContext(
     ...(attribution.generation && { generation: attribution.generation }),
     oauthClientId: attribution.oauthClientId ?? null,
     deviceId: attribution.deviceId ?? null,
+    deviceInstallId: attribution.deviceInstallId ?? null,
     runId: attribution.runId ?? null,
   };
 }

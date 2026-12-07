@@ -3,7 +3,7 @@ import {
   imageId,
   imageShortcode,
   runEntityId,
-  type DeviceId,
+  type DeviceInstallId,
   type LedgerPartyId,
   type RunId,
   type UserId,
@@ -90,7 +90,7 @@ export type StartPhotoInventoryRunInput = {
     imageCount: number;
   };
   /** The initiating install (`X-Cubby-Device`); never an executor. */
-  deviceId?: DeviceId | null;
+  deviceId?: DeviceInstallId | null;
 };
 
 /** `Run.clientKey` of a photo Run: its first batch id makes createRun replay-safe. */

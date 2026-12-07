@@ -1,0 +1,1223 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "78322208-8dc8-420e-ad75-84164ea69ad8",
+  "prevIds": [
+    "8f9f5884-2825-4a5e-ac14-41b5e1333b9a"
+  ],
+  "footprints": [
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "DeviceInstall"
+      ],
+      "writes": [
+        "s|tbl|public.DeviceInstall",
+        "n|tbl|public.DeviceInstall",
+        "e|tbl|public.DeviceInstall",
+        "n|rel|public.DeviceInstall",
+        "n|type|public.DeviceInstall",
+        "n|rel|public.DeviceInstall_pkey"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "DeviceMachineKey"
+      ],
+      "writes": [
+        "s|tbl|public.DeviceMachineKey",
+        "n|tbl|public.DeviceMachineKey",
+        "e|tbl|public.DeviceMachineKey",
+        "n|rel|public.DeviceMachineKey",
+        "n|type|public.DeviceMachineKey",
+        "n|rel|public.DeviceMachineKey_pkey"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "drop_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "DeviceAlertDelivery"
+      ],
+      "writes": [
+        "s|fk|public.DeviceAlertDelivery.DeviceAlertDelivery_deviceId_Device_id_fk",
+        "n|fk|public.DeviceAlertDelivery.DeviceAlertDelivery_deviceId_Device_id_fk",
+        "e|fk|public.DeviceAlertDelivery.DeviceAlertDelivery_deviceId_Device_id_fk",
+        "n|con|public.DeviceAlertDelivery.DeviceAlertDelivery_deviceId_Device_id_fk"
+      ],
+      "reads": [
+        "n|tbl|public.DeviceAlertDelivery",
+        "n|sch|public",
+        "e|col|public.DeviceAlertDelivery.deviceId"
+      ]
+    },
+    {
+      "statementType": "drop_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "RunPushRegistration"
+      ],
+      "writes": [
+        "s|fk|public.RunPushRegistration.RunPushRegistration_deviceId_Device_id_fk",
+        "n|fk|public.RunPushRegistration.RunPushRegistration_deviceId_Device_id_fk",
+        "e|fk|public.RunPushRegistration.RunPushRegistration_deviceId_Device_id_fk",
+        "n|con|public.RunPushRegistration.RunPushRegistration_deviceId_Device_id_fk"
+      ],
+      "reads": [
+        "n|tbl|public.RunPushRegistration",
+        "n|sch|public",
+        "e|col|public.RunPushRegistration.deviceId"
+      ]
+    },
+    {
+      "statementType": "drop_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "Device",
+        "Device_installationId_key"
+      ],
+      "writes": [
+        "s|idx|public.Device_installationId_key",
+        "n|idx|public.Device_installationId_key",
+        "e|idx|public.Device_installationId_key",
+        "n|rel|public.Device_installationId_key"
+      ],
+      "reads": [
+        "e|tbl|public.Device",
+        "n|sch|public",
+        "e|col|public.Device.installationId"
+      ],
+      "sharedWrites": []
+    },
+    {
+      "statementType": "drop_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "Device",
+        "backgroundAlerts"
+      ],
+      "writes": [
+        "s|col|public.Device.backgroundAlerts",
+        "n|col|public.Device.backgroundAlerts",
+        "e|col|public.Device.backgroundAlerts"
+      ],
+      "reads": [
+        "n|tbl|public.Device",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "drop_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "Device",
+        "pushRegistration"
+      ],
+      "writes": [
+        "s|col|public.Device.pushRegistration",
+        "n|col|public.Device.pushRegistration",
+        "e|col|public.Device.pushRegistration"
+      ],
+      "reads": [
+        "n|tbl|public.Device",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "drop_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "Device",
+        "pushLastError"
+      ],
+      "writes": [
+        "s|col|public.Device.pushLastError",
+        "n|col|public.Device.pushLastError",
+        "e|col|public.Device.pushLastError"
+      ],
+      "reads": [
+        "n|tbl|public.Device",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "drop_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "Device",
+        "installationId"
+      ],
+      "writes": [
+        "s|col|public.Device.installationId",
+        "n|col|public.Device.installationId",
+        "e|col|public.Device.installationId"
+      ],
+      "reads": [
+        "n|tbl|public.Device",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "drop_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "Device",
+        "appVersion"
+      ],
+      "writes": [
+        "s|col|public.Device.appVersion",
+        "n|col|public.Device.appVersion",
+        "e|col|public.Device.appVersion"
+      ],
+      "reads": [
+        "n|tbl|public.Device",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "drop_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "Device",
+        "osVersion"
+      ],
+      "writes": [
+        "s|col|public.Device.osVersion",
+        "n|col|public.Device.osVersion",
+        "e|col|public.Device.osVersion"
+      ],
+      "reads": [
+        "n|tbl|public.Device",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "drop_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "Device",
+        "lastSeenAt"
+      ],
+      "writes": [
+        "s|col|public.Device.lastSeenAt",
+        "n|col|public.Device.lastSeenAt",
+        "e|col|public.Device.lastSeenAt"
+      ],
+      "reads": [
+        "n|tbl|public.Device",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "drop_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "Device",
+        "automaticWork"
+      ],
+      "writes": [
+        "s|col|public.Device.automaticWork",
+        "n|col|public.Device.automaticWork",
+        "e|col|public.Device.automaticWork"
+      ],
+      "reads": [
+        "n|tbl|public.Device",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "drop_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "Device",
+        "remotePaused"
+      ],
+      "writes": [
+        "s|col|public.Device.remotePaused",
+        "n|col|public.Device.remotePaused",
+        "e|col|public.Device.remotePaused"
+      ],
+      "reads": [
+        "n|tbl|public.Device",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "drop_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "Device",
+        "appleIntelligenceAvailable"
+      ],
+      "writes": [
+        "s|col|public.Device.appleIntelligenceAvailable",
+        "n|col|public.Device.appleIntelligenceAvailable",
+        "e|col|public.Device.appleIntelligenceAvailable"
+      ],
+      "reads": [
+        "n|tbl|public.Device",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "DeviceInstall",
+        "DeviceInstall_shortcode_unique"
+      ],
+      "writes": [
+        "s|idx|public.DeviceInstall_shortcode_unique",
+        "n|idx|public.DeviceInstall_shortcode_unique",
+        "e|idx|public.DeviceInstall_shortcode_unique",
+        "n|rel|public.DeviceInstall_shortcode_unique"
+      ],
+      "reads": [
+        "n|tbl|public.DeviceInstall",
+        "n|sch|public",
+        "n|col|public.DeviceInstall.shortcode"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "DeviceInstall",
+        "DeviceInstall_installationId_key"
+      ],
+      "writes": [
+        "s|idx|public.DeviceInstall_installationId_key",
+        "n|idx|public.DeviceInstall_installationId_key",
+        "e|idx|public.DeviceInstall_installationId_key",
+        "n|rel|public.DeviceInstall_installationId_key"
+      ],
+      "reads": [
+        "n|tbl|public.DeviceInstall",
+        "n|sch|public",
+        "n|col|public.DeviceInstall.installationId"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "DeviceInstall",
+        "DeviceInstall_deviceId_idx"
+      ],
+      "writes": [
+        "s|idx|public.DeviceInstall_deviceId_idx",
+        "n|idx|public.DeviceInstall_deviceId_idx",
+        "e|idx|public.DeviceInstall_deviceId_idx",
+        "n|rel|public.DeviceInstall_deviceId_idx"
+      ],
+      "reads": [
+        "n|tbl|public.DeviceInstall",
+        "n|sch|public",
+        "n|col|public.DeviceInstall.deviceId"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "DeviceMachineKey",
+        "DeviceMachineKey_machineKey_key"
+      ],
+      "writes": [
+        "s|idx|public.DeviceMachineKey_machineKey_key",
+        "n|idx|public.DeviceMachineKey_machineKey_key",
+        "e|idx|public.DeviceMachineKey_machineKey_key",
+        "n|rel|public.DeviceMachineKey_machineKey_key"
+      ],
+      "reads": [
+        "n|tbl|public.DeviceMachineKey",
+        "n|sch|public",
+        "n|col|public.DeviceMachineKey.machineKey"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "DeviceMachineKey",
+        "DeviceMachineKey_deviceId_idx"
+      ],
+      "writes": [
+        "s|idx|public.DeviceMachineKey_deviceId_idx",
+        "n|idx|public.DeviceMachineKey_deviceId_idx",
+        "e|idx|public.DeviceMachineKey_deviceId_idx",
+        "n|rel|public.DeviceMachineKey_deviceId_idx"
+      ],
+      "reads": [
+        "n|tbl|public.DeviceMachineKey",
+        "n|sch|public",
+        "n|col|public.DeviceMachineKey.deviceId"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "DeviceInstall"
+      ],
+      "writes": [
+        "s|fk|public.DeviceInstall.DeviceInstall_deviceId_Device_id_fk",
+        "n|fk|public.DeviceInstall.DeviceInstall_deviceId_Device_id_fk",
+        "e|fk|public.DeviceInstall.DeviceInstall_deviceId_Device_id_fk",
+        "n|con|public.DeviceInstall.DeviceInstall_deviceId_Device_id_fk"
+      ],
+      "reads": [
+        "n|tbl|public.DeviceInstall",
+        "n|sch|public",
+        "n|tbl|public.Device",
+        "n|sch|public",
+        "n|col|public.DeviceInstall.deviceId",
+        "n|col|public.Device.id",
+        "e|uniqueness|public.Device.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "DeviceInstall"
+      ],
+      "writes": [
+        "s|fk|public.DeviceInstall.DeviceInstall_entity_identity_fk",
+        "n|fk|public.DeviceInstall.DeviceInstall_entity_identity_fk",
+        "e|fk|public.DeviceInstall.DeviceInstall_entity_identity_fk",
+        "n|con|public.DeviceInstall.DeviceInstall_entity_identity_fk"
+      ],
+      "reads": [
+        "n|tbl|public.DeviceInstall",
+        "n|sch|public",
+        "n|tbl|public.Entity",
+        "n|sch|public",
+        "n|col|public.DeviceInstall.id",
+        "n|col|public.DeviceInstall.shortcode",
+        "n|col|public.Entity.id",
+        "n|col|public.Entity.shortcode",
+        "e|uniqueness|public.Entity.id.shortcode"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "DeviceMachineKey"
+      ],
+      "writes": [
+        "s|fk|public.DeviceMachineKey.DeviceMachineKey_deviceId_Device_id_fk",
+        "n|fk|public.DeviceMachineKey.DeviceMachineKey_deviceId_Device_id_fk",
+        "e|fk|public.DeviceMachineKey.DeviceMachineKey_deviceId_Device_id_fk",
+        "n|con|public.DeviceMachineKey.DeviceMachineKey_deviceId_Device_id_fk"
+      ],
+      "reads": [
+        "n|tbl|public.DeviceMachineKey",
+        "n|sch|public",
+        "n|tbl|public.Device",
+        "n|sch|public",
+        "n|col|public.DeviceMachineKey.deviceId",
+        "n|col|public.Device.id",
+        "e|uniqueness|public.Device.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "DeviceAlertDelivery"
+      ],
+      "writes": [
+        "s|fk|public.DeviceAlertDelivery.DeviceAlertDelivery_deviceId_DeviceInstall_id_fk",
+        "n|fk|public.DeviceAlertDelivery.DeviceAlertDelivery_deviceId_DeviceInstall_id_fk",
+        "e|fk|public.DeviceAlertDelivery.DeviceAlertDelivery_deviceId_DeviceInstall_id_fk",
+        "n|con|public.DeviceAlertDelivery.DeviceAlertDelivery_deviceId_DeviceInstall_id_fk"
+      ],
+      "reads": [
+        "n|tbl|public.DeviceAlertDelivery",
+        "n|sch|public",
+        "n|tbl|public.DeviceInstall",
+        "n|sch|public",
+        "n|col|public.DeviceAlertDelivery.deviceId",
+        "n|col|public.DeviceInstall.id",
+        "e|uniqueness|public.DeviceInstall.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "RunPushRegistration"
+      ],
+      "writes": [
+        "s|fk|public.RunPushRegistration.RunPushRegistration_deviceId_DeviceInstall_id_fk",
+        "n|fk|public.RunPushRegistration.RunPushRegistration_deviceId_DeviceInstall_id_fk",
+        "e|fk|public.RunPushRegistration.RunPushRegistration_deviceId_DeviceInstall_id_fk",
+        "n|con|public.RunPushRegistration.RunPushRegistration_deviceId_DeviceInstall_id_fk"
+      ],
+      "reads": [
+        "n|tbl|public.RunPushRegistration",
+        "n|sch|public",
+        "n|tbl|public.DeviceInstall",
+        "n|sch|public",
+        "n|col|public.RunPushRegistration.deviceId",
+        "n|col|public.DeviceInstall.id",
+        "e|uniqueness|public.DeviceInstall.id"
+      ]
+    },
+    {
+      "statementType": "alter_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "Entity"
+      ],
+      "writes": [
+        "s|ck|public.Entity.Entity_kind_check"
+      ],
+      "reads": [
+        "n|tbl|public.Entity",
+        "n|sch|public",
+        "n|col|public.Entity.kind",
+        "e|col|public.Entity.kind"
+      ],
+      "sqlHash": "e8f0f9d8a81c730e"
+    },
+    {
+      "statementType": "alter_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "Entity"
+      ],
+      "writes": [
+        "s|ck|public.Entity.Entity_shortcode_prefix_check"
+      ],
+      "reads": [
+        "n|tbl|public.Entity",
+        "n|sch|public",
+        "n|col|public.Entity.shortcode",
+        "n|col|public.Entity.kind",
+        "e|col|public.Entity.shortcode",
+        "e|col|public.Entity.kind"
+      ],
+      "sqlHash": "ae9d9775d5e4d720"
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "DeviceInstall",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "DeviceMachineKey",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "DeviceInstall",
+        "name": "id",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "gen_random_uuid()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "DeviceInstall",
+        "name": "shortcode",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "DeviceInstall",
+        "name": "deviceId",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "DeviceInstall",
+        "name": "installationId",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "DeviceInstall",
+        "name": "bundle",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "DeviceInstall",
+        "name": "appVersion",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "DeviceInstall",
+        "name": "osVersion",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "DeviceInstall",
+        "name": "lastSeenAt",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "DeviceInstall",
+        "name": "automaticWork",
+        "type": "boolean",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "true",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "DeviceInstall",
+        "name": "remotePaused",
+        "type": "boolean",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "false",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "DeviceInstall",
+        "name": "appleIntelligenceAvailable",
+        "type": "boolean",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "DeviceInstall",
+        "name": "backgroundAlerts",
+        "type": "boolean",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "false",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "DeviceInstall",
+        "name": "pushRegistration",
+        "type": "jsonb",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "DeviceInstall",
+        "name": "pushLastError",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "DeviceInstall",
+        "name": "createdAt",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "DeviceInstall",
+        "name": "updatedAt",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "DeviceInstall",
+        "name": "deletedAt",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "DeviceMachineKey",
+        "name": "id",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "gen_random_uuid()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "DeviceMachineKey",
+        "name": "deviceId",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "DeviceMachineKey",
+        "name": "machineKey",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "DeviceMachineKey",
+        "name": "createdAt",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "DeviceInstall",
+        "name": "DeviceInstall_shortcode_unique",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "shortcode",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": true,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "DeviceInstall",
+        "name": "DeviceInstall_installationId_key",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "installationId",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": true,
+        "where": "\"deletedAt\" IS NULL",
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "DeviceInstall",
+        "name": "DeviceInstall_deviceId_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "deviceId",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "DeviceMachineKey",
+        "name": "DeviceMachineKey_machineKey_key",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "machineKey",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": true,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "DeviceMachineKey",
+        "name": "DeviceMachineKey_deviceId_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "deviceId",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "DeviceInstall",
+        "name": "DeviceInstall_deviceId_Device_id_fk",
+        "nameExplicit": true,
+        "columns": [
+          "deviceId"
+        ],
+        "schemaTo": "public",
+        "tableTo": "Device",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "NO ACTION",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "DeviceInstall",
+        "name": "DeviceInstall_entity_identity_fk",
+        "nameExplicit": true,
+        "columns": [
+          "id",
+          "shortcode"
+        ],
+        "schemaTo": "public",
+        "tableTo": "Entity",
+        "columnsTo": [
+          "id",
+          "shortcode"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "NO ACTION",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "DeviceMachineKey",
+        "name": "DeviceMachineKey_deviceId_Device_id_fk",
+        "nameExplicit": true,
+        "columns": [
+          "deviceId"
+        ],
+        "schemaTo": "public",
+        "tableTo": "Device",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "DeviceAlertDelivery",
+        "name": "DeviceAlertDelivery_deviceId_DeviceInstall_id_fk",
+        "nameExplicit": true,
+        "columns": [
+          "deviceId"
+        ],
+        "schemaTo": "public",
+        "tableTo": "DeviceInstall",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "RunPushRegistration",
+        "name": "RunPushRegistration_deviceId_DeviceInstall_id_fk",
+        "nameExplicit": true,
+        "columns": [
+          "deviceId"
+        ],
+        "schemaTo": "public",
+        "tableTo": "DeviceInstall",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "DeviceInstall",
+        "name": "DeviceInstall_pkey",
+        "columns": [
+          "id"
+        ],
+        "nameExplicit": false,
+        "entityType": "pks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "DeviceMachineKey",
+        "name": "DeviceMachineKey_pkey",
+        "columns": [
+          "id"
+        ],
+        "nameExplicit": false,
+        "entityType": "pks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "DeviceInstall",
+        "name": "DeviceInstall_bundle_check",
+        "value": "\"bundle\" IS NULL OR \"bundle\" IN ('release', 'dev', 'cli', 'simulator', 'e2e')",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"Device\",\"backgroundAlerts\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"Device\",\"pushRegistration\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"Device\",\"pushLastError\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"Device\",\"installationId\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"Device\",\"appVersion\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"Device\",\"osVersion\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"Device\",\"lastSeenAt\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"Device\",\"automaticWork\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"Device\",\"remotePaused\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"Device\",\"appleIntelligenceAvailable\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"Device_installationId_key\"]"
+    },
+    {
+      "op": "drop",
+      "key": "fks\u0000[\"public\",\"DeviceAlertDelivery\",\"DeviceAlertDelivery_deviceId_Device_id_fk\"]"
+    },
+    {
+      "op": "drop",
+      "key": "fks\u0000[\"public\",\"RunPushRegistration\",\"RunPushRegistration_deviceId_Device_id_fk\"]"
+    },
+    {
+      "op": "alter",
+      "key": "checks\u0000[\"public\",\"Entity\",\"Entity_kind_check\"]",
+      "set": {
+        "value": "\"kind\" IN ('product', 'recipe', 'ingredient', 'cookbook', 'location', 'inventory', 'meal', 'ledgerParty', 'ledgerTransfer', 'project', 'task', 'vendor', 'purchase', 'financialAccount', 'financialTransaction', 'expense', 'image', 'planting', 'gardenEntry', 'vendorAccount', 'productCategory', 'run', 'device', 'deviceInstall', 'plant', 'spendingCategory', 'email', 'imageJob', 'sourceTransactionRecord', 'transactionImport', 'shipment', 'sourceOccurrence', 'shopOrder')"
+      }
+    },
+    {
+      "op": "alter",
+      "key": "checks\u0000[\"public\",\"Entity\",\"Entity_shortcode_prefix_check\"]",
+      "set": {
+        "value": "\"shortcode\" IS NULL OR CASE \"kind\" WHEN 'product' THEN \"shortcode\" LIKE 'PRD-%' WHEN 'recipe' THEN \"shortcode\" LIKE 'RCP-%' WHEN 'ingredient' THEN \"shortcode\" LIKE 'ING-%' WHEN 'cookbook' THEN \"shortcode\" LIKE 'CKB-%' WHEN 'location' THEN \"shortcode\" LIKE 'LOC-%' WHEN 'inventory' THEN \"shortcode\" LIKE 'INV-%' WHEN 'meal' THEN \"shortcode\" LIKE 'MEL-%' WHEN 'ledgerParty' THEN \"shortcode\" LIKE 'LPY-%' WHEN 'ledgerTransfer' THEN \"shortcode\" LIKE 'LTR-%' WHEN 'project' THEN \"shortcode\" LIKE 'PRJ-%' WHEN 'task' THEN \"shortcode\" LIKE 'TSK-%' WHEN 'vendor' THEN \"shortcode\" LIKE 'VEN-%' WHEN 'purchase' THEN \"shortcode\" LIKE 'PUR-%' WHEN 'financialAccount' THEN \"shortcode\" LIKE 'FAC-%' WHEN 'financialTransaction' THEN \"shortcode\" LIKE 'FTX-%' WHEN 'expense' THEN \"shortcode\" LIKE 'EXP-%' WHEN 'image' THEN \"shortcode\" LIKE 'IMG-%' WHEN 'planting' THEN \"shortcode\" LIKE 'PLT-%' WHEN 'gardenEntry' THEN \"shortcode\" LIKE 'GDE-%' WHEN 'vendorAccount' THEN \"shortcode\" LIKE 'VACCT-%' WHEN 'productCategory' THEN \"shortcode\" LIKE 'CAT-%' WHEN 'run' THEN \"shortcode\" LIKE 'RUN-%' WHEN 'device' THEN \"shortcode\" LIKE 'DEV-%' WHEN 'deviceInstall' THEN \"shortcode\" LIKE 'DVI-%' WHEN 'plant' THEN \"shortcode\" LIKE 'PLANT-%' WHEN 'spendingCategory' THEN \"shortcode\" LIKE 'SPC-%' WHEN 'email' THEN \"shortcode\" LIKE 'EML-%' WHEN 'imageJob' THEN \"shortcode\" LIKE 'IPR-%' WHEN 'sourceTransactionRecord' THEN \"shortcode\" LIKE 'STR-%' WHEN 'transactionImport' THEN \"shortcode\" LIKE 'TIM-%' WHEN 'shipment' THEN \"shortcode\" LIKE 'SHIP-%' WHEN 'sourceOccurrence' THEN \"shortcode\" LIKE 'SOC-%' WHEN 'shopOrder' THEN \"shortcode\" LIKE 'SHO-%' ELSE false END"
+      }
+    }
+  ]
+}

@@ -66,6 +66,7 @@ const SYNTHETIC_ACTOR: ActorContext = {
   channel: "web",
   oauthClientId: null,
   deviceId: null,
+  deviceInstallId: null,
   agentId: null,
   runId: null,
 };

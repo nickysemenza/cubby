@@ -5,6 +5,7 @@ import {
 } from "@cubby/schemas/context";
 import {
   type DeviceId,
+  type DeviceInstallId,
   parseEntityId,
   type RunId,
   type UserId,
@@ -148,35 +149,83 @@ export type RequestActor = {
   runId?: RunId | null;
 };
 
+type ResolvedRequestDevice = {
+  deviceId: DeviceId | null;
+  deviceInstallId: DeviceInstallId | null;
+};
+
 /**
- * The Apple install behind `X-Cubby-Device`; null for unknown or absent. Only
- * endpoints that can short-circuit in the companion doorbell check its device
- * cache; other requests already query PostgreSQL, and calling a hibernated
- * Durable Object adds ~2 s of cold-wake latency after brief idle gaps.
+ * The Apple Device + DeviceInstall behind `X-Cubby-Device`; nulls for unknown
+ * or absent. Only endpoints that can short-circuit in the companion doorbell
+ * check its device cache; other requests already query PostgreSQL, and calling
+ * a hibernated Durable Object adds ~2 s of cold-wake latency after brief idle
+ * gaps. When `bumpLastSeen` is true (authenticated non-quiet, non-doorbell
+ * requests already hitting primary Postgres), `DeviceInstall.lastSeenAt` is
+ * conditionally bumped in the same round trip with a 5-minute throttle.
  */
 async function resolveRequestDevice(
   database: Database,
   headers: Headers,
-  preferDoorbellDeviceCache = false,
-): Promise<DeviceId | null> {
+  options: {
+    preferDoorbellDeviceCache?: boolean;
+    bumpLastSeen?: boolean;
+  } = {},
+): Promise<ResolvedRequestDevice> {
   const installationId = headers.get("x-cubby-device")?.trim().toLowerCase();
-  if (!installationId) return null;
-  if (preferDoorbellDeviceCache) {
-    const cached = await callCompanionDoorbell(
-      "getCachedDeviceId",
-      (doorbell) => doorbell.getCachedDeviceId(installationId),
+  if (!installationId) return { deviceId: null, deviceInstallId: null };
+  if (options.preferDoorbellDeviceCache) {
+    const cached = await callCompanionDoorbell("getCachedDevice", (doorbell) =>
+      doorbell.getCachedDevice(installationId),
     );
-    if (cached) return parseEntityId("device", cached);
+    if (cached) {
+      return {
+        deviceId: parseEntityId("device", cached.deviceId),
+        deviceInstallId: parseEntityId("deviceInstall", cached.deviceInstallId),
+      };
+    }
   }
-  const result = await getDb(database).execute<{ id: string }>(sql`
-    SELECT d.id
-    FROM "Device" d
-    WHERE d."installationId" = ${installationId}
-      AND ${notDeleted("d")}
-    LIMIT 1
-  `);
-  const id = result.rows[0]?.id;
-  return id ? parseEntityId("device", id) : null;
+  const result = options.bumpLastSeen
+    ? await getDb(database).execute<{
+        deviceId: string;
+        deviceInstallId: string;
+      }>(sql`
+        WITH found AS (
+          SELECT di.id AS "deviceInstallId", d.id AS "deviceId"
+          FROM "DeviceInstall" di
+          INNER JOIN "Device" d ON d.id = di."deviceId"
+          WHERE di."installationId" = ${installationId}
+            AND ${notDeleted("di")}
+            AND ${notDeleted("d")}
+          LIMIT 1
+        ),
+        touched AS (
+          UPDATE "DeviceInstall" di
+          SET "lastSeenAt" = now()
+          FROM found f
+          WHERE di.id = f."deviceInstallId"
+            AND (di."lastSeenAt" IS NULL OR di."lastSeenAt" < now() - interval '5 minutes')
+        )
+        SELECT "deviceId", "deviceInstallId" FROM found
+      `)
+    : await getDb(database).execute<{
+        deviceId: string;
+        deviceInstallId: string;
+      }>(sql`
+        SELECT di.id AS "deviceInstallId", d.id AS "deviceId"
+        FROM "DeviceInstall" di
+        INNER JOIN "Device" d ON d.id = di."deviceId"
+        WHERE di."installationId" = ${installationId}
+          AND ${notDeleted("di")}
+          AND ${notDeleted("d")}
+        LIMIT 1
+      `);
+  const row = result.rows[0];
+  return row
+    ? {
+        deviceId: parseEntityId("device", row.deviceId),
+        deviceInstallId: parseEntityId("deviceInstall", row.deviceInstallId),
+      }
+    : { deviceId: null, deviceInstallId: null };
 }
 
 export type { CurrentParty } from "~/server/domains/ledger-party/repo/current-member-party";
@@ -210,6 +259,7 @@ export const actorSpanAttributes = (
     "cubby.auth.oauth_client_id": actor.oauthClientId ?? undefined,
     "cubby.run.id": actor.runId ?? undefined,
     "cubby.device.id": actor.deviceId ?? undefined,
+    "cubby.device.install_id": actor.deviceInstallId ?? undefined,
   }) satisfies Record<string, SpanAttr>;
 
 export const createRequestContext = async ({
@@ -226,12 +276,15 @@ export const createRequestContext = async ({
     reason: "authoritative-operation",
   };
 
-  const deviceId = await resolveRequestDevice(
-    crudServices.db,
-    opts.headers,
-    preferDoorbellDeviceCache,
-  );
   if (opts.actor) {
+    const { deviceId, deviceInstallId } = await resolveRequestDevice(
+      crudServices.db,
+      opts.headers,
+      {
+        preferDoorbellDeviceCache,
+        bumpLastSeen: !preferDoorbellDeviceCache,
+      },
+    );
     const {
       userId,
       sessionId,
@@ -248,6 +301,7 @@ export const createRequestContext = async ({
       generation,
       oauthClientId,
       deviceId,
+      deviceInstallId,
       runId,
     });
     crudServices.upcLookupClient.bindActorContext(actorContext);
@@ -269,11 +323,22 @@ export const createRequestContext = async ({
   const authenticatedUserId = betterSession?.user?.id
     ? userId.parse(betterSession.user.id)
     : null;
+  const { deviceId, deviceInstallId } = await resolveRequestDevice(
+    crudServices.db,
+    opts.headers,
+    {
+      preferDoorbellDeviceCache,
+      bumpLastSeen: authenticatedUserId !== null && !preferDoorbellDeviceCache,
+    },
+  );
 
   const requestOrigin: RequestOrigin = "ui";
   const sessionId = betterSession?.session?.id ?? null;
   const actorContext = authenticatedUserId
-    ? buildActorContext(authenticatedUserId, "web", { deviceId })
+    ? buildActorContext(authenticatedUserId, "web", {
+        deviceId,
+        deviceInstallId,
+      })
     : null;
   if (actorContext) crudServices.upcLookupClient.bindActorContext(actorContext);
   if (actorContext)

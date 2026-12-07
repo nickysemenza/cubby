@@ -18,6 +18,11 @@ import {
   readDeviceById,
   updateDevice,
 } from "~/server/domains/device/repo/device";
+import {
+  createDeviceInstall,
+  readDeviceInstallById,
+  updateDeviceInstall,
+} from "~/server/domains/device/repo/device-install";
 import { upsertDeviceFromHello } from "~/server/domains/device/repo/device-participation";
 import { imageExecutionReceipts } from "~/server/domains/image-processing/repo/execution-receipts";
 import { completeCompanionImageProcessingResult } from "~/server/domains/image-processing/service/image-processing.service";
@@ -117,9 +122,16 @@ describe("image execution history conservation", () => {
     const created = await createDevice(
       ctx.db,
       {
-        installationId,
         name: "iPhone",
         platform: "ios",
+      },
+      TEST_ACTOR,
+    );
+    await createDeviceInstall(
+      ctx.db,
+      {
+        deviceId: created.output.id,
+        installationId,
         appVersion: null,
         osVersion: null,
         automaticWork: true,
@@ -306,12 +318,19 @@ describe("image execution history conservation", () => {
   it("refuses a device assignment its own Device row has opted out of, and re-permits it once re-enabled", async () => {
     const { jobId } = await setup();
     const installationId = crypto.randomUUID();
-    const { entityId: deviceEntityId } = await createDevice(
+    const parent = await createDevice(
       ctx.db,
       {
-        installationId,
         name: "Test Mac",
         platform: "macos",
+      },
+      TEST_ACTOR,
+    );
+    const { entityId: installEntityId } = await createDeviceInstall(
+      ctx.db,
+      {
+        deviceId: parent.output.id,
+        installationId,
         appVersion: null,
         osVersion: null,
         automaticWork: false,
@@ -337,19 +356,31 @@ describe("image execution history conservation", () => {
     // attempt are otherwise perfectly leasable — the authoritative re-check
     // `dispatch()`'s cached socket attachment cannot substitute for.
     expect(await assignImageProcessingExecutor(ctx.db, assignment)).toBe(false);
-    const created = await readDeviceById(ctx.db, deviceEntityId);
-    await updateDevice(ctx.db, created.id, { automaticWork: true }, TEST_ACTOR);
+    const created = await readDeviceInstallById(ctx.db, installEntityId);
+    await updateDeviceInstall(
+      ctx.db,
+      created.id,
+      { automaticWork: true },
+      TEST_ACTOR,
+    );
     expect(await assignImageProcessingExecutor(ctx.db, assignment)).toBe(true);
   });
   it("refuses a device assignment while its Device row is remotely paused", async () => {
     const { jobId } = await setup();
     const installationId = crypto.randomUUID();
-    await createDevice(
+    const parent = await createDevice(
       ctx.db,
       {
-        installationId,
         name: "Test iPhone",
         platform: "ios",
+      },
+      TEST_ACTOR,
+    );
+    await createDeviceInstall(
+      ctx.db,
+      {
+        deviceId: parent.output.id,
+        installationId,
         appVersion: null,
         osVersion: null,
         automaticWork: true,

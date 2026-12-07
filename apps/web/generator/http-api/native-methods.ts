@@ -140,6 +140,8 @@ export const CLIENT_PASSTHROUGH_METHODS = {
     method: "endPhotoRunLiveActivity",
     doc: null,
   },
+  "device.register": { method: "registerDevice", doc: null },
+  "device.setAllPaused": { method: "setAllDeviceInstallsPaused", doc: null },
   "devicePush.register": { method: "registerDevicePush", doc: null },
   "devicePush.end": { method: "endDevicePush", doc: null },
   "photoImport.registerNotification": {

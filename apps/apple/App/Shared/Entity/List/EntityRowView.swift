@@ -39,6 +39,7 @@ struct EntityRowView: View {
     var showsFallbackImage = true
     var showsLeadingImage = true
     @Environment(\.dynamicTypeSize) private var textSize
+    @Environment(AppModel.self) private var appModel: AppModel?
 
     /// One manifest projection feeds both visible lines and the complete spoken row label.
     private struct Layout {
@@ -165,6 +166,7 @@ struct EntityRowView: View {
                 ? AnyLayout(VStackLayout(alignment: .leading, spacing: 2))
                 : AnyLayout(HStackLayout(spacing: FieldGuideTokens.Space.xs))
             lineLayout {
+                if let marker = currentMarker { CurrentDeviceBadge(label: marker) }
                 FieldValueStatus(raw: row.raw)
                 if let status = layout.status { statusMark(status) }
                 if layout.needsData {
@@ -251,10 +253,15 @@ struct EntityRowView: View {
         .fixedSize()
     }
 
+    private var currentMarker: String? {
+        appModel?.currentMarkerLabel(for: key, row: row)
+    }
+
     private func accessibilityText(for layout: Layout) -> String {
         let descriptor = EntityCatalog[key]
         func label(_ id: String) -> String { descriptor.field(id)?.label ?? id }
         var parts = [layout.title]
+        if let marker = currentMarker { parts.append(marker) }
         if let status = layout.status { parts.append(status.text) }
         if let state = layout.state {
             parts.append(([state.label] + [state.trailing].compactMap { $0 }).joined(separator: ", "))

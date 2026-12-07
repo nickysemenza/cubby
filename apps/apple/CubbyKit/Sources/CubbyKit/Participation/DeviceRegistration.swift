@@ -11,54 +11,60 @@ extension DevicePlatform {
     }
 }
 
-/// Mirrors this install's participation switch onto its `Device` row, through the generic
-/// generated client only (no bespoke op): list by `installationId`, then create or update.
+/// Registers or refreshes this app installation and attaches it to its physical `Device` via the
+/// atomic `device.register` operation.
 public enum DeviceRegistration {
     public struct Info: Sendable {
         public let installationID: UUID
         public let name: String
         public let platform: DevicePlatform
+        public let machineKey: String?
+        public let bundle: DeviceInstallBundle?
         public let appVersion: String?
         public let osVersion: String?
         public let automaticWork: Bool
+        public let appleIntelligenceAvailable: Bool?
 
         public init(
-            installationID: UUID, name: String, platform: DevicePlatform, appVersion: String?,
-            osVersion: String?, automaticWork: Bool
+            installationID: UUID,
+            name: String,
+            platform: DevicePlatform,
+            machineKey: String? = nil,
+            bundle: DeviceInstallBundle? = nil,
+            appVersion: String?,
+            osVersion: String?,
+            automaticWork: Bool,
+            appleIntelligenceAvailable: Bool? = nil
         ) {
             self.installationID = installationID
             self.name = name
             self.platform = platform
+            self.machineKey = machineKey
+            self.bundle = bundle
             self.appVersion = appVersion
             self.osVersion = osVersion
             self.automaticWork = automaticWork
+            self.appleIntelligenceAvailable = appleIntelligenceAvailable
         }
     }
 
-    /// Finds this install's `Device` row by `installationId`. `name` is only a
-    /// creation hint; later syncs preserve the name edited in Cubby.
-    /// A kernel create on the first call (`name`, `platform`, `appVersion`, `osVersion`,
-    /// `automaticWork`); a kernel update on every later one (`lastSeenAt`, `appVersion`,
-    /// `osVersion`, `automaticWork`) — callers report a thrown error via `Diagnostics.report` and
-    /// otherwise ignore it; this never blocks the UI by itself.
-    public static func sync(_ info: Info, client: CubbyClient) async throws {
-        let descriptor = EntityCatalog[.device]
-        let installationID = info.installationID.uuidString.lowercased()
-        let filters = EntityFilterState([EntityFilterParameter.Device.installationId: [installationID]])
-        let page = try await client.list(descriptor, page: 1, pageSize: 1, filters: filters)
-
-        var body: [String: JSONValue] = ["automaticWork": .bool(info.automaticWork)]
-        if let appVersion = info.appVersion { body["appVersion"] = .string(appVersion) }
-        if let osVersion = info.osVersion { body["osVersion"] = .string(osVersion) }
-
-        if let existing = page.items.first {
-            body["lastSeenAt"] = .string(try LenientISO8601DateTranscoder().encode(.now))
-            try await client.update(descriptor, id: existing.id, patch: EntityPatch(values: body))
-        } else {
-            body["installationId"] = .string(installationID)
-            body["name"] = .string(info.name)
-            body["platform"] = .string(info.platform.rawValue)
-            _ = try await client.create(descriptor, body: body)
-        }
+    /// Atomically finds or creates this install's `Device` (by `installationId`, then `machineKey`)
+    /// and upserts its `DeviceInstall` row. `name` is only a creation hint; later syncs preserve
+    /// the name edited in Cubby.
+    @discardableResult
+    public static func sync(_ info: Info, client: CubbyClient) async throws -> DeviceRegisterOutput {
+        try await client.registerDevice(
+            DeviceRegisterInput(
+                installationId: info.installationID.uuidString.lowercased(),
+                name: info.name,
+                platform: CubbyAPI.DevicePlatform(rawValue: info.platform.rawValue),
+                machineKey: info.machineKey.map { .value($0) } ?? .absent,
+                bundle: info.bundle.map { .value($0) } ?? .absent,
+                appVersion: info.appVersion.map { .value($0) } ?? .absent,
+                osVersion: info.osVersion.map { .value($0) } ?? .absent,
+                automaticWork: info.automaticWork,
+                appleIntelligenceAvailable: info.appleIntelligenceAvailable.map { .value($0) } ?? .absent
+            )
+        )
     }
 }

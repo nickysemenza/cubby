@@ -498,6 +498,9 @@ export const ripple = {
     ["dashboard"],
   ]),
 
+  /** Device and DeviceInstall state move together on install writes and merges. */
+  device: rippleTags([["device"], ["deviceInstall"]]),
+
   /** Not an entity — the Problems page's own detector cards, resolved by a fix
    * that touched nothing else. */
   problems: rippleTags([["problems"]]),

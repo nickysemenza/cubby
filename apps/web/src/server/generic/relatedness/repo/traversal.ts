@@ -335,9 +335,7 @@ const relationshipRootColumns = (
 ): readonly string[] | "all" => {
   switch (kind) {
     case "imageLeaseDevice":
-      return outgoing
-        ? ["id", "attemptId", "state", "leaseUntil"]
-        : ["id", "installationId"];
+      return outgoing ? ["id", "attemptId", "state", "leaseUntil"] : ["id"];
     case "memberPurchases":
       return outgoing ? ["id", "shortcode"] : "all";
     case "purchaseEmails":
