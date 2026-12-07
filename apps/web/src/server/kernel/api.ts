@@ -115,6 +115,15 @@ export {
   type ScheduleMachineryPassOptions,
 } from "./pass";
 export type { DecisionWriters, StoredDecision } from "./decide";
+export {
+  knownScopeKeys,
+  recordOwners,
+  rowRule,
+  uuidValues,
+  valuesAsScopeKeys,
+  type DependentRule,
+  type Dependents,
+} from "./dependents";
 export { isDriftGap } from "./held-gap";
 export { ASK_OUTCOME_FIELD, askSubject } from "./ask-gap";
 export type { Reads, ScopeReads } from "./reads";

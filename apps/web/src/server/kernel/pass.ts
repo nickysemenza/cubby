@@ -14,6 +14,7 @@ import type { UnparsedError } from "~/lib/error-utils";
 import { quietHoursEnd } from "~/lib/household-date";
 import type { Database } from "~/server/db/database";
 import { withDatabaseRequestMetrics } from "~/server/db/db-observability";
+import { passEffectReceipt } from "~/server/db/kernel-schema";
 import {
   repositoryAfterCommit,
   repositoryParentDatabase,
@@ -324,14 +325,12 @@ async function runIdempotentPassEffect(
     await publish(tx);
     return true;
   }
-  const receiptKey = `pass-effect:${passName}:${passKey}:${effectKey}`;
-  const { rows } = await repositoryQueries(tx).execute<{ key: string }>(sql`
-    INSERT INTO "KeyRev" (key, rev)
-    VALUES (${receiptKey}, 1)
-    ON CONFLICT (key) DO NOTHING
-    RETURNING key
-  `);
-  if (rows.length === 0) return false;
+  const [receipt] = await repositoryQueries(tx)
+    .insert(passEffectReceipt)
+    .values({ key: `${passName}:${passKey}:${effectKey}` })
+    .onConflictDoNothing()
+    .returning({ key: passEffectReceipt.key });
+  if (!receipt) return false;
   await publish(tx);
   return true;
 }

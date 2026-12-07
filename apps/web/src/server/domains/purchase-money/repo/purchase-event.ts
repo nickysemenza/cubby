@@ -133,6 +133,10 @@ import {
   orderEvidence,
   retainedPaymentEvidence,
 } from "~/server/domains/purchase-money/repo/order-evidence";
+import {
+  orderScopeKeysNamingSql,
+  orderScopeKeysOfObservationsSql,
+} from "~/server/domains/purchase-money/repo/order-observation-keys";
 import { reconcileOrderPurchase } from "~/server/domains/purchase-money/repo/order-purchase-event";
 import {
   orderProofDependencies,
@@ -170,10 +174,15 @@ import {
   bindingWrites,
   defineReconciler,
   indexKey,
+  knownScopeKeys,
   recordSubject,
+  rowRule,
   scopeOwnerKey,
   source,
+  uuidValues,
+  valuesAsScopeKeys,
   type ColumnRef,
+  type Dependents,
   type Pure,
   type ScopeReads,
 } from "~/server/kernel/api";
@@ -1120,6 +1129,75 @@ const expensePrefix = "work:expense:";
 function isPurchaseProblemScope(key: string) {
   return key.startsWith(purchasePrefix) || key.startsWith(expensePrefix);
 }
+
+const prefixed = (prefix: string, values: readonly string[]) =>
+  sql`SELECT ${prefix} || value AS key FROM unnest(${textArrayParam(values)}) AS value`;
+const PURCHASE_SCOPE = "purchaseEvent";
+
+/**
+ * Order scopes are keyed by their order scope key (`order:vendor:`,
+ * `order:occurrence:`, `order:source:`), payment scopes by their payment key
+ * and charge scopes by the FinancialTransaction id. Order observations reach
+ * their scopes only through the `orderObservation` key seam.
+ */
+const purchaseEventDependents: Dependents = {
+  rules: [
+    { family: "order:", scopes: (values) => prefixed("order:", values) },
+    {
+      family: "order-identity:",
+      scopes: (values) =>
+        orderScopeKeysNamingSql(
+          values.map((value) => `order-identity:${value}`),
+        ),
+    },
+    rowRule("row:SourceOrderObservation:", orderScopeKeysOfObservationsSql),
+    {
+      family: `binding:fact:${orderEvidence.kind}:`,
+      scopes: (ids) => orderScopeKeysOfObservationsSql(uuidValues(ids)),
+    },
+    {
+      family: "payment:",
+      scopes: (values) => sql`
+        SELECT state."scopeKey" AS key FROM "ScopeState" state
+        WHERE state."scopeKind" = ${PURCHASE_SCOPE}
+          AND state."scopeKey" = ANY(${textArrayParam(values.map((value) => `payment:${value}`))})`,
+    },
+    { family: "purchaseEvent:", scopes: valuesAsScopeKeys },
+    rowRule(
+      "row:ManualEntry:",
+      (ids) => sql`
+        SELECT entry.payload->>'purchaseEvent' AS key FROM "ManualEntry" entry
+        WHERE entry.id = ANY(${uuidArrayParam(ids)})
+          AND entry.payload->>'purchaseEvent' IS NOT NULL`,
+    ),
+    // A charge scope reads its own transaction, its decisions and allocations.
+    rowRule("row:FinancialTransaction:", (ids) =>
+      knownScopeKeys(PURCHASE_SCOPE, ids),
+    ),
+    rowRule("decision:financialTransaction:", (ids) =>
+      knownScopeKeys(PURCHASE_SCOPE, ids),
+    ),
+    rowRule(`index:${transactionAllocations.name}:`, (ids) =>
+      knownScopeKeys(PURCHASE_SCOPE, ids),
+    ),
+  ],
+  unread: ["table:", "column:"],
+  unresolved: {
+    "payment:":
+      "partial: charge scopes matching orders by amount or payment source",
+    "index:":
+      "partial: candidate, vendor, product and allocation lookups across orders and charges",
+    "accepted-content:index:": "accepted content of the same lookups",
+    "row:":
+      "partial: Purchases, Expenses, Products and peers read across scopes",
+    "decision:":
+      "partial: purchase, expense and vendor subjects shared by orders",
+    "record:financialTransaction:": "bank owners of allocated transactions",
+    "vendor:": "Vendor-wide standing facts",
+    "beneficiary:": "beneficiary standing facts",
+    "binding:": "partial: bindings of bank facts and peers' events",
+  },
+};
 
 function discoverPurchaseProblems(keys: readonly string[]) {
   const purchases = [
@@ -3860,6 +3938,7 @@ export function createPurchaseEvent({
     lane: purchaseEvent.lane,
     version: 25,
     discover: discoverPurchaseProblems,
+    dependents: purchaseEventDependents,
     drift: {
       ...purchaseEvent.drift,
       // A charge's reviewed first booking, from an empty baseline or a Sweep.

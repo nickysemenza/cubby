@@ -101,10 +101,16 @@ import type { Desired, ReadIndex, Reads } from "~/server/kernel/api";
 import {
   defineReconciler,
   defineReadIndex,
+  knownScopeKeys,
+  recordOwners,
+  rowRule,
+  type Dependents,
   type ScopeReads,
   policyRemoval,
   recordSubject,
   source,
+  uuidValues,
+  valuesAsScopeKeys,
   writes,
 } from "~/server/kernel/api";
 import type { Pure } from "~/server/kernel/api";
@@ -178,6 +184,65 @@ function discoverBankProblems(keys: readonly string[]) {
       OR EXISTS (SELECT 1 FROM (${transactionRefClaimants(sql`affected.source`, sql`affected.value`)}) claim OFFSET 1)
     ${accountClaims ? sql`UNION ${accountClaims}` : sql``}`;
 }
+
+/** Statement scopes (occurrence ids) and manual scopes accepting `ids`. */
+const acceptingScopes = (ids: readonly string[]) => sql`
+  SELECT occurrence.id::text AS key FROM "SourceOccurrence" occurrence
+  WHERE occurrence."acceptedTransactionId" = ANY(${uuidArrayParam(ids)})
+  UNION SELECT 'manual:' || id FROM unnest(${textArrayParam(ids)}) AS id`;
+
+/**
+ * A statement scope is keyed by its SourceOccurrence id and a manual scope by
+ * `manual:<ManualEntry id>`; both read their observations, manual entry,
+ * `bank:` and record decisions and owned transaction.
+ */
+const bankEventDependents: Dependents = {
+  rules: [
+    { family: "occurrence:", scopes: valuesAsScopeKeys },
+    rowRule("row:SourceOccurrence:", valuesAsScopeKeys),
+    rowRule(
+      "row:SourceTransactionRecord:",
+      (ids) => sql`
+        SELECT observation."occurrenceId"::text AS key FROM "SourceTransactionRecord" observation
+        WHERE observation.id = ANY(${uuidArrayParam(ids)})`,
+    ),
+    rowRule("manual:", acceptingScopes),
+    rowRule("row:ManualEntry:", acceptingScopes),
+    rowRule("row:FinancialTransaction:", acceptingScopes),
+    {
+      family: "decision:bank:",
+      scopes: (keys) => knownScopeKeys("bankEvent", keys),
+    },
+    rowRule("decision:sourceOccurrence:", valuesAsScopeKeys),
+    {
+      family: "record:financialTransaction:",
+      scopes: (ids) =>
+        recordOwners("bankEvent", "financialTransaction", uuidValues(ids)),
+    },
+  ],
+  unread: ["table:", "column:"],
+  unresolved: {
+    "presentation:account-choices":
+      "every statement scope offering an account choice",
+    "index:":
+      "candidate, account, alias, notice and history lookups across statements",
+    "accepted-content:index:": "accepted content of the same lookups",
+    "row:FinancialTransaction:":
+      "partial: candidate and peer transactions read by problem and pairing scopes",
+    "row:FinancialAccount:": "accounts of candidate transactions",
+    "row:FinancialEvidenceAlias:": "transaction-ref problem scopes",
+    "row:LedgerParty:": "account owners",
+    "row:LedgerTransfer:": "linked transfers",
+    "row:Vendor:": "payment-notice issuers",
+    "row:Email:": "payment-notice Emails",
+    "row:Decision:": "decision rows read by subject",
+    "row:RecordKey:": "owners of shared transactions",
+    "row:TransactionImport:": "import date kinds",
+    "work:payment-notice:": "payment-notice problem scopes",
+    "decision:":
+      "partial: decisions on peers' `bank:` subjects and statement selections",
+  },
+};
 
 type RefProblem = {
   source: string;
@@ -1141,6 +1206,7 @@ export function createBankEvent(
     lane: "money",
     version: 13,
     discover: discoverBankProblems,
+    dependents: bankEventDependents,
     drift: {
       // A reviewed acceptance over an empty baseline records the member's
       // acceptance of the bank event before it re-derives.

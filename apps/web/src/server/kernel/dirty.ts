@@ -37,6 +37,7 @@ import {
   type GateLane,
 } from "./gate";
 import type { KernelRegistry } from "./registry";
+import { reportShadowDiscoverMisses } from "./shadow-discover";
 import { int8, int8Map, decodeRows } from "./sql-scalars";
 
 type Q = Pick<RepositoryQueryClient, "execute">;
@@ -240,6 +241,9 @@ export async function markDirty(
     result,
     z.object({ count: int8, routine: z.boolean() }),
   );
+  // Shadow mode: `ScopeDep` above stays the only wake; this only reports
+  // the scopes row-derived discovery would have missed.
+  await reportShadowDiscoverMisses(q, registry, input);
   return {
     count: upserted?.count ?? 0,
     routine: upserted?.routine ?? false,

@@ -19,7 +19,7 @@ import { mailOutcomeSnapshot } from "@cubby/schemas/mail-import-outcome";
 import { emailStatus } from "@cubby/schemas/mailbox-research";
 import { runStatusEnded } from "@cubby/schemas/run-work-progress";
 import { mailImportOutcome } from "@cubby/schemas/suggestion";
-import { sql } from "drizzle-orm";
+import { sql, type SQL } from "drizzle-orm";
 import { isEqual } from "es-toolkit";
 import { z } from "zod";
 
@@ -93,11 +93,15 @@ import {
   defineReconciler,
   indexKey,
   rowKey,
+  rowRule,
   scopeOwnerKey,
   source,
+  uuidValues,
+  valuesAsScopeKeys,
   writes,
   recordSubject,
   type Binding,
+  type Dependents,
   type Pure,
   type ScopeReads,
 } from "~/server/kernel/api";
@@ -897,6 +901,112 @@ async function scopedPurchaserQuestionActions(
   return actions.get(shortcode) ?? [];
 }
 
+const emailsOf = (where: SQL) => sql`
+  SELECT mail.id::text AS key FROM "Email" mail WHERE ${where}`;
+/** Emails whose original carries one of the order mail events `ids`. */
+const emailsOfEvents = (ids: readonly string[]) => sql`
+  SELECT mail.id::text AS key FROM "OrderMailEvent" event
+  JOIN "Email" mail ON mail."orderMailId" = event."orderMailId"
+  WHERE event.id = ANY(${uuidArrayParam(ids)})`;
+const ownEmailIds = (ids: readonly string[]) =>
+  valuesAsScopeKeys(uuidValues(ids));
+
+/**
+ * An emailState scope is keyed by its Email id and reads its own Email,
+ * predictions, observations, outcomes, original, run and ledger party, plus
+ * the shared purchase and identity projections its link choices reach.
+ */
+const emailStateDependents: Dependents = {
+  rules: [
+    { family: "row:Email:", scopes: ownEmailIds },
+    { family: "row:EmailReadSnapshot:", scopes: ownEmailIds },
+    { family: `index:${emailPredictions.name}:`, scopes: ownEmailIds },
+    { family: `index:${emailOrderObservations.name}:`, scopes: ownEmailIds },
+    { family: `index:${emailOutcomes.name}:`, scopes: ownEmailIds },
+    { family: "decision:email:", scopes: ownEmailIds },
+    rowRule(
+      "row:EmailClassificationObservation:",
+      (ids) =>
+        sql`SELECT prediction."emailId"::text AS key FROM "EmailClassificationObservation" prediction
+        WHERE prediction.id = ANY(${uuidArrayParam(ids)})`,
+    ),
+    rowRule(
+      "row:SourceOrderObservation:",
+      (ids) =>
+        sql`SELECT observation."emailId"::text AS key FROM "SourceOrderObservation" observation
+        WHERE observation.id = ANY(${uuidArrayParam(ids)}) AND observation."emailId" IS NOT NULL`,
+    ),
+    rowRule("row:OrderMail:", (ids) =>
+      emailsOf(sql`mail."orderMailId" = ANY(${uuidArrayParam(ids)})`),
+    ),
+    rowRule(`index:${originalEvents.name}:`, (ids) =>
+      emailsOf(sql`mail."orderMailId" = ANY(${uuidArrayParam(ids)})`),
+    ),
+    rowRule("row:LedgerParty:", (ids) =>
+      emailsOf(sql`mail."ledgerPartyId" = ANY(${uuidArrayParam(ids)})`),
+    ),
+    rowRule(
+      "row:Run:",
+      (ids) => sql`
+        ${emailsOf(sql`mail."runId" = ANY(${uuidArrayParam(ids)})`)}
+        UNION
+        SELECT operation.result #>> '{target,entityId}' FROM "RunOperation" operation
+        WHERE operation."runId" = ANY(${uuidArrayParam(ids)})
+          AND operation.kind = 'target_outcome' AND operation.result->'mailOutcome' IS NOT NULL`,
+    ),
+    rowRule("row:OrderMailEvent:", emailsOfEvents),
+    rowRule("decision:emailEvent:", emailsOfEvents),
+    rowRule(`index:${eventLinkDecisions.name}:`, emailsOfEvents),
+    // Bindings of this Email's order observations and order events, whoever
+    // owns them, and the purchaseEvent scopes that own them.
+    {
+      family: `binding:fact:${orderEvidence.kind}:`,
+      scopes: (ids) => sql`
+        SELECT observation."emailId"::text AS key FROM "SourceOrderObservation" observation
+        WHERE observation.id = ANY(${uuidArrayParam(uuidValues(ids))}) AND observation."emailId" IS NOT NULL`,
+    },
+    {
+      family: `binding:fact:${emailLinkEventEvidence.kind}:`,
+      scopes: (ids) => emailsOfEvents(uuidValues(ids)),
+    },
+    {
+      family: "owned:purchaseEvent:",
+      scopes: (keys) => sql`
+        SELECT observation."emailId"::text AS key FROM "EvidenceBinding" bound
+        JOIN "SourceOrderObservation" observation
+          ON bound."factKind" = ${orderEvidence.kind} AND observation.id::text = bound."factId"
+        WHERE observation."emailId" IS NOT NULL
+          AND (bound."eventKey" = ANY(${textArrayParam(keys)})
+            OR (bound."scopeKind" = 'purchaseEvent' AND bound."scopeKey" = ANY(${textArrayParam(keys)})))`,
+    },
+  ],
+  unread: ["table:", "column:", "row:Decision:", "row:Vendor:"],
+  unresolved: {
+    "decision:email:":
+      "partial: another Email's link decision naming one of this Email's order events",
+    "row:Purchase:":
+      "Purchases named by bindings, observations and link choices",
+    [`index:${orderPurchaseCandidates.name}:`]:
+      "Purchases sharing an order id with this Email's events",
+    [`index:${vendorPurchaseCandidates.name}:`]:
+      "Purchases of the original's Vendor for amount-and-date links",
+    [`index:${emailLinkGroups.name}:`]:
+      "link groups offered as standing answers",
+    [`index:${standingPurchasers.name}:`]:
+      "standing purchaser of a recorded mail outcome group",
+    [`index:${purchaserMembers.name}:`]: "purchaser members of the mailbox",
+    [`index:${purchaserSender.name}:`]: "sender Vendors of the original",
+    "index:entity.shortcode:": "shortcodes named by link choices",
+    "row:Entity:": "identity rows named by link choices",
+    "row:EntityIdentity:": "identity rows named by link choices",
+    "accepted-content:index:": "accepted lookup content of the same indexes",
+    "row:RecordKey:": "Purchases owned by bound purchaseEvent scopes",
+    "row:RunOperation:": "outcome operations of this Email",
+    "row:VendorAccount:": "standing purchaser accounts",
+    "row:user:": "member users behind a purchaser question",
+  },
+};
+
 export const emailState = defineReconciler<Input>({
   scope: "emailState",
   lane: "money",
@@ -1025,6 +1135,7 @@ export const emailState = defineReconciler<Input>({
     emailStateSnapshot,
     bindingWritesFor(emailLinkEventEvidence),
   ],
+  dependents: emailStateDependents,
   drift: {
     async keyedMatch(tx, computed, diff) {
       const changed = [...diff.bindingsAdd, ...diff.bindingsRemove];

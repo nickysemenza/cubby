@@ -64,7 +64,7 @@ import { decisionKey } from "~/server/kernel/keys";
 export const paymentNoticeCohort = "bankPaymentNotice";
 const noticeField = "bankPaymentNotice";
 
-export const noticeAccountsByIssuer = defineReadIndex(financialAccount, {
+const noticeAccountsByIssuer = defineReadIndex(financialAccount, {
   name: "financialAccount.noticeIssuer",
   values: (row) =>
     !row.deletedAt && row.providerVendorId ? [row.providerVendorId] : [],
@@ -235,7 +235,7 @@ async function checkNotice(db: Database, id: EmailId, admission: Admission) {
 
 type NoticePlan = BankPaymentNoticePlan;
 
-export async function loadBankPaymentNotice(
+async function loadBankPaymentNotice(
   scoped: ScopeReads,
   key: string,
 ): Promise<NoticePlan> {
@@ -318,11 +318,7 @@ export async function loadBankPaymentNotice(
       };
 }
 
-export function declareBankPaymentNotice(
-  key: string,
-  plan: NoticePlan,
-  c: Pure,
-) {
+function declareBankPaymentNotice(key: string, plan: NoticePlan, c: Pure) {
   if (plan) {
     const options = {
       cohort: paymentNoticeCohort,

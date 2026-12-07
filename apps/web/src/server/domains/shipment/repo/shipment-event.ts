@@ -6,6 +6,7 @@ import { sql } from "drizzle-orm";
 import { z } from "zod";
 
 import { textArrayParam } from "~/server/db/helpers/array-param";
+import { uuidArrayParam } from "~/server/db/helpers/query";
 import { recordKey } from "~/server/db/kernel-schema";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { shipment, shipmentPackageObservation } from "~/server/db/schema";
@@ -14,8 +15,10 @@ import {
   defineReconciler,
   recordIdentity,
   rowKey,
+  rowRule,
   recordSubject,
   source,
+  valuesAsScopeKeys,
   writes,
 } from "~/server/kernel/api";
 
@@ -87,6 +90,21 @@ export const shipmentEvent = defineReconciler<Input>({
     source.table(shipment, [...shipmentColumns, "deletedAt"]),
   ],
   writes: [shipmentRecords],
+  dependents: {
+    rules: [
+      // The package facts keyed by the scope itself.
+      { family: "shipment:", scopes: valuesAsScopeKeys },
+      rowRule(
+        "row:ShipmentPackageObservation:",
+        (ids) => sql`
+          SELECT observation."scopeKey" AS key
+          FROM "ShipmentPackageObservation" observation
+          WHERE observation.id = ANY(${uuidArrayParam(ids)})`,
+      ),
+    ],
+    // Shipment rows are read only by the ids the scope owns or would mint.
+    unread: ["table:Shipment", "column:Shipment:"],
+  },
   async load(reads, keys) {
     // A scope reads only its own Shipment: the records it owns, or the one it
     // would create. Its RecordKey rows change only through its own

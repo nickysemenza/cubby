@@ -37,6 +37,7 @@ import type { Database } from "~/server/db/database";
 import type { AskRecoveryPolicy } from "~/server/kernel/ask-rejection";
 
 import type { Computed } from "./compute";
+import type { Dependents } from "./dependents";
 import type { Difference } from "./diff";
 import type { DriftPlan } from "./drift-ruling";
 import type { GateLane } from "./gate";
@@ -776,6 +777,12 @@ export type Reconciler<In = unknown> = {
   readonly causes?: Readonly<Record<string, number>>;
   /** Find new scopes from committed output keys, including when no prior scope read them. */
   discover?(keys: readonly Key[]): SQL | null;
+  /**
+   * The scopes that read a raised key, resolved from current rows instead of
+   * `ScopeDep`. Shadow mode compares them with `ScopeDep` until the rollout
+   * gate passes (ADR 0029).
+   */
+  readonly dependents?: Dependents;
   load(reads: Reads, keys: readonly string[]): Promise<Map<string, In>>;
   /** Publish owned gap effects in the fenced transaction. */
   publishGaps?(
@@ -869,6 +876,7 @@ export function defineReconciler<In>(spec: {
   drift?: DriftPolicy;
   causes?: Reconciler<In>["causes"];
   discover?: Reconciler<In>["discover"];
+  dependents?: Dependents;
   publishGaps?: Reconciler<In>["publishGaps"];
   load(reads: Reads, keys: readonly string[]): Promise<Map<string, In>>;
   reconcile(input: In, c: Pure): Desired;

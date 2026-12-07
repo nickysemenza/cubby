@@ -39,6 +39,26 @@ export const orderScopeSubjectsOfObservationSql = (
     AND ${orderScopeKeySql(sql`order_fact.key`)}
 )`;
 
+/** `SELECT key` of the order scope keys the observations `ids` reach. */
+export const orderScopeKeysOfObservationsSql = (ids: readonly string[]): SQL =>
+  sql`
+  SELECT order_fact.key FROM "FactKey" order_fact
+  WHERE order_fact."factKind" = ${ORDER_OBSERVATION}
+    AND order_fact."factId" = ANY(${textArrayParam(ids)})
+    AND ${orderScopeKeySql(sql`order_fact.key`)}`;
+
+/**
+ * `SELECT key` of the order scope keys reached by every observation naming
+ * one of `keys` (an alternate `order-identity:` token or an order scope key).
+ */
+export const orderScopeKeysNamingSql = (keys: readonly string[]): SQL => sql`
+  SELECT order_scope.key FROM "FactKey" named
+  JOIN "FactKey" order_scope ON order_scope."factKind" = named."factKind"
+    AND order_scope."factId" = named."factId"
+    AND ${orderScopeKeySql(sql`order_scope.key`)}
+  WHERE named."factKind" = ${ORDER_OBSERVATION}
+    AND named.key = ANY(${textArrayParam(keys)})`;
+
 /** Order scope keys any observation names that match one of `patterns` (SQL LIKE). */
 export const orderObservationKeysLikeSql = (
   patterns: readonly string[],

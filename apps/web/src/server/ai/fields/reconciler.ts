@@ -58,8 +58,10 @@ import {
   writes,
   indexKey,
   rowKey,
+  rowRule,
   type AskKind,
   type ColumnRef,
+  type DependentRule,
   type Reads,
   type ScopeReads,
   type Pure,
@@ -1030,6 +1032,30 @@ export function fieldsReconciler(
       ...analysisSources,
     ],
     writes: [...writeRefs.values()],
+    // A fields scope `<entity>:<id>` reads its own row and the decisions,
+    // audit history and analysis answers of that record.
+    dependents: {
+      rules: plans.flatMap((plan): DependentRule[] => {
+        const scopes = (ids: readonly string[]) =>
+          sql`SELECT ${`${plan.entity}:`} || id AS key FROM unnest(${textArrayParam(ids)}) AS id`;
+        return [
+          rowRule(`row:${plan.tableName}:`, scopes),
+          rowRule(`decision:${plan.entity}:`, scopes),
+        ];
+      }),
+      unread: ["table:"],
+      unresolved: {
+        "column:":
+          "pre-rollout field subscriptions; `markDirty` already ignores them",
+        "index:": "label, identity-name and brand-alias lookups across records",
+        "accepted-content:index:": "accepted content of the same lookups",
+        "row:AuditLog:": "audit history read by the record's row key",
+        "row:Decision:": "field assignments and vetoes read by subject",
+        "decision:":
+          "partial: decisions on related records (parents, brands, locations)",
+        "row:": "partial: parent, analysis and history rows of related records",
+      },
+    },
     asks: [
       ask,
       fieldBaselineAsk,

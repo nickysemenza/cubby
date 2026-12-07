@@ -364,6 +364,18 @@ export const keyRev = pgTable(
   (table) => [check("KeyRev_retired_key_check", liveKey(table.key))],
 );
 
+/**
+ * One row per applied non-idempotent pass page effect
+ * (`<pass name>:<pass key>:<effect key>`). The page's publication inserts the
+ * receipt in its own transaction, so a crash between the Neon commit and the
+ * Durable Object checkpoint cannot apply the effect twice. Receipts are not
+ * kernel keys: nothing reads their revision and no scope depends on them.
+ */
+export const passEffectReceipt = pgTable("PassEffectReceipt", {
+  key: text("key").primaryKey(),
+  createdAt: createdAt(),
+});
+
 /** One row per scope that must run. */
 export const scopeDirty = pgTable(
   "ScopeDirty",
