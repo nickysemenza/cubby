@@ -166,6 +166,8 @@ export interface MarkDirtyDrainedInput {
   nextRoutineAtMs?: number | null;
   /** True if the consumer hit its budget with immediate work still due. */
   exhausted?: boolean;
+  /** Whether routine work was eligible during this drain (defaults to outside quiet hours at start and finish). */
+  routineDrained?: boolean;
 }
 
 export interface WatchdogTickResult {

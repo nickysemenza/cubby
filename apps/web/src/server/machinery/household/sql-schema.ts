@@ -55,6 +55,8 @@ export const dirtySignal = sqliteTable("dirty_signal", {
   id: integer("id").primaryKey(),
   neonHasDirty: integer("neon_has_dirty").notNull().default(0),
   dirtySeq: integer("dirty_seq").notNull().default(0),
+  immediateDirtySeq: integer("immediate_dirty_seq").notNull().default(0),
+  routineDirtySeq: integer("routine_dirty_seq").notNull().default(0),
   lastNotifiedAtMs: integer("last_notified_at_ms"),
   lastDrainedAtMs: integer("last_drained_at_ms"),
   immediateDirty: integer("immediate_dirty").notNull().default(0),

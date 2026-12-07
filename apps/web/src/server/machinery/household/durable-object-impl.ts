@@ -34,7 +34,6 @@ import {
   min,
   ne,
   or,
-  sql,
 } from "drizzle-orm";
 import {
   drizzle,
@@ -166,6 +165,12 @@ function backoffMs(attempts: number): number {
     BACKOFF_MAX_MS,
     BACKOFF_BASE_MS * 2 ** Math.max(0, attempts - 1),
   );
+}
+
+function minNonNull(a: number | null, b: number | null): number | null {
+  if (a === null) return b;
+  if (b === null) return a;
+  return Math.min(a, b);
 }
 
 function nextDaytimeSlotMs(now: number): number {
@@ -343,6 +348,8 @@ export class HouseholdMachineryDurableObjectImpl implements HouseholdMachineryRp
       id: DIRTY_ROW_ID,
       neonHasDirty: 0,
       dirtySeq: 0,
+      immediateDirtySeq: 0,
+      routineDirtySeq: 0,
       lastNotifiedAtMs: null,
       lastDrainedAtMs: null,
       immediateDirty: 0,
@@ -695,21 +702,36 @@ export class HouseholdMachineryDurableObjectImpl implements HouseholdMachineryRp
     const opts = typeof input === "number" ? { now: input } : (input ?? {});
     const now = opts.now ?? Date.now();
     const routine = opts.routine === true;
-    const current = await this.ensureDirtyRow();
-    await this.db
-      .update(dirtySignal)
-      .set({
-        neonHasDirty: 1,
-        dirtySeq: sql`${dirtySignal.dirtySeq} + 1`,
-        lastNotifiedAtMs: now,
-        ...(routine ? { routineDirty: 1 } : { immediateDirty: 1 }),
-      })
-      .where(eq(dirtySignal.id, DIRTY_ROW_ID));
+    await this.ensureDirtyRow();
+    const lastDrainedAt = this.ctx.storage.transactionSync(() => {
+      const [current] = this.db
+        .select()
+        .from(dirtySignal)
+        .where(eq(dirtySignal.id, DIRTY_ROW_ID))
+        .all();
+      if (!current) {
+        throw new Error("dirty_signal singleton row missing");
+      }
+      const nextSeq = current.dirtySeq + 1;
+      this.db
+        .update(dirtySignal)
+        .set({
+          neonHasDirty: 1,
+          dirtySeq: nextSeq,
+          lastNotifiedAtMs: now,
+          ...(routine
+            ? { routineDirty: 1, routineDirtySeq: nextSeq }
+            : { immediateDirty: 1, immediateDirtySeq: nextSeq }),
+        })
+        .where(eq(dirtySignal.id, DIRTY_ROW_ID))
+        .run();
+      return toIso(current.lastDrainedAtMs);
+    });
     await this.rearmAlarm(now);
     return {
       neonHasDirty: true,
       lastNotifiedAt: new Date(now).toISOString(),
-      lastDrainedAt: toIso(current.lastDrainedAtMs),
+      lastDrainedAt,
     };
   }
 
@@ -720,41 +742,96 @@ export class HouseholdMachineryDurableObjectImpl implements HouseholdMachineryRp
     const now = opts.now ?? Date.now();
     const drainStartedAtMs = opts.drainStartedAtMs ?? now;
     const exhausted = opts.exhausted === true;
-    const nextImmediateWakeAtMs = opts.nextImmediateAtMs ?? null;
-    const nextRoutineWakeAtMs = opts.nextRoutineAtMs ?? null;
-    const current = await this.ensureDirtyRow();
-    // Prefer the DO-local monotonic sequence when present to avoid Worker-vs-DO clock skew.
-    const newerNotify =
-      opts.dirtySeq !== undefined
-        ? current.dirtySeq > opts.dirtySeq
-        : (current.lastNotifiedAtMs ?? 0) > drainStartedAtMs;
-    const immediateDirty =
-      exhausted || (newerNotify && current.immediateDirty !== 0) ? 1 : 0;
-    const routineDirty = newerNotify && current.routineDirty !== 0 ? 1 : 0;
-    const hasRemaining =
-      immediateDirty !== 0 ||
-      routineDirty !== 0 ||
-      nextImmediateWakeAtMs !== null ||
-      nextRoutineWakeAtMs !== null;
+    const incomingNextImmediate = opts.nextImmediateAtMs ?? null;
+    const incomingNextRoutine = opts.nextRoutineAtMs ?? null;
+    const routineDrained =
+      opts.routineDrained ??
+      (quietHoursEndAt(drainStartedAtMs) === null &&
+        quietHoursEndAt(now) === null);
 
-    await this.db
-      .update(dirtySignal)
-      .set({
-        neonHasDirty: hasRemaining ? 1 : 0,
-        lastDrainedAtMs: now,
-        immediateDirty,
-        routineDirty,
-        dirtySeq: exhausted ? current.dirtySeq + 1 : current.dirtySeq,
-        nextImmediateWakeAtMs,
-        nextRoutineWakeAtMs,
-      })
-      .where(eq(dirtySignal.id, DIRTY_ROW_ID));
+    await this.ensureDirtyRow();
+    const settled = this.ctx.storage.transactionSync(() => {
+      const [current] = this.db
+        .select()
+        .from(dirtySignal)
+        .where(eq(dirtySignal.id, DIRTY_ROW_ID))
+        .all();
+      if (!current) {
+        throw new Error("dirty_signal singleton row missing");
+      }
+      // Prefer the DO-local monotonic sequence when present to avoid Worker-vs-DO clock skew.
+      // Without dirtySeq, treat a drain that started before a newer notify or settled drain as stale.
+      const stale =
+        opts.dirtySeq !== undefined
+          ? current.dirtySeq > opts.dirtySeq
+          : (current.lastNotifiedAtMs ?? 0) > drainStartedAtMs ||
+            (current.lastDrainedAtMs ?? 0) > drainStartedAtMs;
+      const preserveRoutine = stale || !routineDrained;
+
+      const immediateDirty =
+        exhausted || (stale && current.immediateDirty !== 0) ? 1 : 0;
+      const routineDirty =
+        preserveRoutine && current.routineDirty !== 0 ? 1 : 0;
+
+      // Never let a stale or quiet-hours consumer wipe wakes written by a newer or
+      // routine-eligible drain; merge conservatively to the earliest deadline instead.
+      const nextImmediateWakeAtMs = stale
+        ? minNonNull(current.nextImmediateWakeAtMs, incomingNextImmediate)
+        : incomingNextImmediate;
+      const nextRoutineWakeAtMs = preserveRoutine
+        ? minNonNull(current.nextRoutineWakeAtMs, incomingNextRoutine)
+        : incomingNextRoutine;
+
+      const immediateWakeTightened =
+        nextImmediateWakeAtMs !== null &&
+        nextImmediateWakeAtMs !== current.nextImmediateWakeAtMs;
+      const routineWakeTightened =
+        nextRoutineWakeAtMs !== null &&
+        nextRoutineWakeAtMs !== current.nextRoutineWakeAtMs;
+      const bumpsSeq =
+        exhausted || immediateWakeTightened || routineWakeTightened;
+      const nextDirtySeq = bumpsSeq ? current.dirtySeq + 1 : current.dirtySeq;
+      const nextImmediateDirtySeq = exhausted
+        ? nextDirtySeq
+        : current.immediateDirtySeq;
+
+      const hasRemaining =
+        immediateDirty !== 0 ||
+        routineDirty !== 0 ||
+        nextImmediateWakeAtMs !== null ||
+        nextRoutineWakeAtMs !== null;
+
+      // Only advance lastDrainedAtMs on a fresh drain or when recording/tightening a wake,
+      // so a delayed stale completion cannot push the fallback watermark past an in-flight drain.
+      const nextLastDrainedAtMs =
+        !stale || bumpsSeq
+          ? Math.max(current.lastDrainedAtMs ?? 0, now)
+          : current.lastDrainedAtMs;
+
+      this.db
+        .update(dirtySignal)
+        .set({
+          neonHasDirty: hasRemaining ? 1 : 0,
+          lastDrainedAtMs: nextLastDrainedAtMs,
+          immediateDirty,
+          routineDirty,
+          dirtySeq: nextDirtySeq,
+          immediateDirtySeq: nextImmediateDirtySeq,
+          nextImmediateWakeAtMs,
+          nextRoutineWakeAtMs,
+        })
+        .where(eq(dirtySignal.id, DIRTY_ROW_ID))
+        .run();
+
+      return {
+        neonHasDirty: hasRemaining,
+        lastNotifiedAt: toIso(current.lastNotifiedAtMs),
+        lastDrainedAt: toIso(nextLastDrainedAtMs),
+      };
+    });
+
     await this.rearmAlarm(now);
-    return {
-      neonHasDirty: hasRemaining,
-      lastNotifiedAt: toIso(current.lastNotifiedAtMs),
-      lastDrainedAt: new Date(now).toISOString(),
-    };
+    return settled;
   }
 
   async dirtyStatus(): Promise<MachineryDirtyStatus> {
@@ -2453,15 +2530,26 @@ export class HouseholdMachineryDurableObjectImpl implements HouseholdMachineryRp
       }
       // Backstop Neon drain on every daytime slot admission (07:00 / 19:00 PT).
       await this.ensureDirtyRow();
-      await this.db
-        .update(dirtySignal)
-        .set({
-          routineDirty: 1,
-          neonHasDirty: 1,
-          dirtySeq: sql`${dirtySignal.dirtySeq} + 1`,
-          lastNotifiedAtMs: now,
-        })
-        .where(eq(dirtySignal.id, DIRTY_ROW_ID));
+      this.ctx.storage.transactionSync(() => {
+        const [current] = this.db
+          .select()
+          .from(dirtySignal)
+          .where(eq(dirtySignal.id, DIRTY_ROW_ID))
+          .all();
+        if (!current) return;
+        const nextSeq = current.dirtySeq + 1;
+        this.db
+          .update(dirtySignal)
+          .set({
+            routineDirty: 1,
+            routineDirtySeq: nextSeq,
+            neonHasDirty: 1,
+            dirtySeq: nextSeq,
+            lastNotifiedAtMs: now,
+          })
+          .where(eq(dirtySignal.id, DIRTY_ROW_ID))
+          .run();
+      });
 
       // Prune failed ephemeral passes older than 7 days.
       await this.db
@@ -3040,36 +3128,54 @@ export class HouseholdMachineryDurableObjectImpl implements HouseholdMachineryRp
           this.enqueueFailures = 0;
           dispatched = true;
           if (needsDrainScopes) {
-            const clearFields: Partial<typeof dirtySignal.$inferInsert> = {};
-            if (immediateDirtyDue) {
-              clearFields.immediateDirty = 0;
-              if (
-                dirty.nextImmediateWakeAtMs !== null &&
-                dirty.nextImmediateWakeAtMs <= now
-              ) {
-                clearFields.nextImmediateWakeAtMs = null;
+            this.ctx.storage.transactionSync(() => {
+              const [live] = this.db
+                .select()
+                .from(dirtySignal)
+                .where(eq(dirtySignal.id, DIRTY_ROW_ID))
+                .all();
+              if (!live) return;
+              const clearFields: Partial<typeof dirtySignal.$inferInsert> = {};
+              if (immediateDirtyDue) {
+                if (
+                  dirty.immediateDirty !== 0 &&
+                  live.immediateDirty !== 0 &&
+                  live.immediateDirtySeq === dirty.immediateDirtySeq
+                ) {
+                  clearFields.immediateDirty = 0;
+                }
+                if (
+                  dirty.nextImmediateWakeAtMs !== null &&
+                  dirty.nextImmediateWakeAtMs <= now &&
+                  live.nextImmediateWakeAtMs === dirty.nextImmediateWakeAtMs
+                ) {
+                  clearFields.nextImmediateWakeAtMs = null;
+                }
               }
-            }
-            if (routineDirtyDue) {
-              clearFields.routineDirty = 0;
-              if (
-                dirty.nextRoutineWakeAtMs !== null &&
-                dirty.nextRoutineWakeAtMs <= now
-              ) {
-                clearFields.nextRoutineWakeAtMs = null;
+              if (routineDirtyDue) {
+                if (
+                  dirty.routineDirty !== 0 &&
+                  live.routineDirty !== 0 &&
+                  live.routineDirtySeq === dirty.routineDirtySeq
+                ) {
+                  clearFields.routineDirty = 0;
+                }
+                if (
+                  dirty.nextRoutineWakeAtMs !== null &&
+                  dirty.nextRoutineWakeAtMs <= now &&
+                  live.nextRoutineWakeAtMs === dirty.nextRoutineWakeAtMs
+                ) {
+                  clearFields.nextRoutineWakeAtMs = null;
+                }
               }
-            }
-            if (Object.keys(clearFields).length > 0) {
-              await this.db
-                .update(dirtySignal)
-                .set(clearFields)
-                .where(
-                  and(
-                    eq(dirtySignal.id, DIRTY_ROW_ID),
-                    eq(dirtySignal.dirtySeq, dirty.dirtySeq),
-                  ),
-                );
-            }
+              if (Object.keys(clearFields).length > 0) {
+                this.db
+                  .update(dirtySignal)
+                  .set(clearFields)
+                  .where(eq(dirtySignal.id, DIRTY_ROW_ID))
+                  .run();
+              }
+            });
           }
         } catch (error) {
           // Roll back reserved claims so they can be retried after backoff

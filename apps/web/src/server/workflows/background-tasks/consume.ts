@@ -9,6 +9,7 @@ import { dispatchBackgroundAlerts } from "~/server/generic/push/repo/delivery";
 import { runDispatchedPass, runProductionKernel } from "~/server/kernel/api";
 import { kernelSliceDeadline, withWorkContext } from "~/server/kernel/context";
 import { productionKernel } from "~/server/kernel/kernel";
+import { workAdmissionQuietHoursEnd } from "~/server/kernel/quiet-hours";
 import { KERNEL_SLICE_MS, kernelNextSql } from "~/server/kernel/runner";
 import { markHouseholdMachineryDirtyDrained } from "~/server/machinery/client";
 
@@ -86,6 +87,7 @@ export async function handleBackgroundQueueBatch(
       dispatchPasses.length === 0 ||
       bodies.some((body) => !body?.dispatchPasses || body.drainScopes === true);
     let drainStartedAtMs: number | undefined;
+    let routineAdmittedAtDrainStart = false;
     const { registry } = await productionKernel();
     const { result, future } = await collectDeliveryWakes(async () => {
       let passesRan = 0;
@@ -114,6 +116,7 @@ export async function handleBackgroundQueueBatch(
       shouldDrainScopes = shouldDrainScopes || passesRan > 0;
       if (shouldDrainScopes) {
         drainStartedAtMs = Date.now();
+        routineAdmittedAtDrainStart = workAdmissionQuietHoursEnd() === null;
       }
       const kernelResult = shouldDrainScopes
         ? await runProductionKernel(db, {
@@ -228,6 +231,8 @@ export async function handleBackgroundQueueBatch(
         nextImmediateAtMs,
         nextRoutineAtMs,
         exhausted: continuing,
+        routineDrained:
+          routineAdmittedAtDrainStart && workAdmissionQuietHoursEnd() === null,
       });
     }
     if (result.ran) await ports.afterSuccess?.();
