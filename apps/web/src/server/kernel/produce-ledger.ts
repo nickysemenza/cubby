@@ -1,7 +1,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 
 import type { UnparsedError } from "~/lib/error-utils";
-import { REJECTED_CONTENT } from "~/server/kernel/ask-rejection";
+import { REJECTED_CONTENT } from "~/server/kernel/work-errors";
 
 /**
  * What one producer call did on the wire (ADR 0029 section 8). The kernel

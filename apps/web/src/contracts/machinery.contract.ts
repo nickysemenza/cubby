@@ -1,5 +1,5 @@
 import { entitySchema } from "@cubby/schemas/entity";
-import { shortcodeEntities } from "@cubby/schemas/entity-manifest";
+import { shortcodeEntities } from "@cubby/schemas/entity-roster";
 import { anyShortcodeSchema } from "@cubby/schemas/identifiers";
 import { runShortcode } from "@cubby/schemas/identifiers";
 import {

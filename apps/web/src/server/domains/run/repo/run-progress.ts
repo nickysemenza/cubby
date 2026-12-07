@@ -26,6 +26,8 @@ import {
   currentRunExecution,
 } from "~/server/workflows/runs/execution";
 
+import { getRunWorkProgress } from "./work-progress";
+
 /** The execution behind a Run's detail: its RunDO actor or HouseholdMachineryDO summary. */
 async function readRunWorkflow(owner: {
   id: string;
@@ -154,9 +156,7 @@ export async function getRunLiveProgress(db: Database, shortcode: string) {
   const events = record.run.progressHistory ?? [];
   return {
     status: runStatus.parse(record.run.status),
-    workProgress: await (
-      await import("./work-progress")
-    ).getRunWorkProgress(db, shortcode),
+    workProgress: await getRunWorkProgress(db, shortcode),
     progress: events.map((event) => ({
       id: event.eventId,
       phase: event.phase,
@@ -228,9 +228,7 @@ export async function recordRunProgress(
     });
     const work = isStepRunPurpose(current.purpose)
       ? null
-      : await (
-          await import("./work-progress")
-        ).getRunWorkProgress(database, current.shortcode, now);
+      : await getRunWorkProgress(database, current.shortcode, now);
     await tx
       .update(run)
       .set({

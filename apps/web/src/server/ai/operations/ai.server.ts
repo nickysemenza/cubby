@@ -5,6 +5,7 @@ import {
 import type { FieldSuggestionsInput } from "@cubby/schemas/ai";
 
 import { aiContract, aiStreamsContract } from "~/contracts/ai.contract";
+import { decisionCatalog } from "~/server/ai/decision-catalog";
 import {
   approveDetectedInventoryItem,
   describeLocation,
@@ -16,6 +17,7 @@ import { suggestUsdaFood } from "~/server/ai/enrichment/usda-match";
 import { withAiInputs } from "~/server/ai/evaluation-inputs";
 import { suggestExternalIdKind } from "~/server/ai/external-id-kind";
 import { suggestFields } from "~/server/ai/fields/suggest";
+import { readFundingWaits } from "~/server/ai/funding-wait";
 import { aiCallOwner } from "~/server/ai/policy/call-owner";
 import { compiledRefreshManifest } from "~/server/ai/policy/refresh-manifest";
 import {
@@ -30,6 +32,7 @@ import { publicFieldEnvelopeBatch } from "~/server/generic/derived/repo/public-r
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
 import { streamCoordinator } from "~/server/lib/bulk-stream";
 import { readDbMetrics } from "~/server/observability/db-metrics";
+import { readExecutionMetrics } from "~/server/observability/execution-metrics";
 import { implementOperationDomain } from "~/server/operation-runtime/operation-domain.server";
 import type { AuthenticatedOperationContext } from "~/server/operation-runtime/operation.server";
 import { implementSubscriptionDomain } from "~/server/operation-runtime/subscription-domain.server";
@@ -81,9 +84,6 @@ export const inferFieldSuggestions = async (
 
 export const aiHandlers = implementOperationDomain(aiContract, {
   executionMetrics: async (context) => {
-    const { readExecutionMetrics } =
-      await import("~/server/observability/execution-metrics");
-    const { readFundingWaits } = await import("~/server/ai/funding-wait");
     const [metrics, funding] = await Promise.all([
       readExecutionMetrics(),
       readFundingWaits(context.db),
@@ -157,7 +157,6 @@ export const aiHandlers = implementOperationDomain(aiContract, {
   applyFinanceCategorySuggestion: (context, input) =>
     applyFinanceCategorySuggestion(context, input),
   decisionCatalog: async (context) => {
-    const { decisionCatalog } = await import("~/server/ai/decision-catalog");
     return decisionCatalog(context.db);
   },
   // Both presentations share the page run grouping and authoritative inference.

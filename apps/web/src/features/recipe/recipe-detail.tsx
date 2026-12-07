@@ -52,6 +52,7 @@ import { Section } from "~/ui/layout/section";
 import { Stack } from "~/ui/layout/stack";
 import { Button } from "~/ui/primitives/button";
 import { Badge } from "~/ui/reui/badge";
+import NutritionBars from "~/ui/visualizations/nutrition-bars";
 
 import EntityImageList from "../../entity/components/entity-image-list";
 import { useRecipeCostingData } from "../../entity/hooks/use-recipe-costing-data";
@@ -75,7 +76,6 @@ import type { RecipeTreeNode } from "./recipe-tree";
 import { RecipeIngredientList } from "./recipeingredientlist";
 import { useRecipeTree } from "./use-recipe-tree";
 
-const NutritionBars = lazy(() => import("~/ui/visualizations/nutrition-bars"));
 const RecipeCostTreemap = lazy(() => import("./recipe-cost-treemap"));
 
 export type RecipeViewMode = "standard" | "prep";

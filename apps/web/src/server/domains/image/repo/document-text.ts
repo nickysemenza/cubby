@@ -11,6 +11,7 @@ import {
 } from "~/server/db/repository-access.boundary";
 import { aiAnalysis, image } from "~/server/db/schema";
 import { createAppError } from "~/server/errors/app-error";
+import { refreshSearchDocument } from "~/server/generic/search/repo/search-document";
 
 const feature = "pdf-markdown";
 const model = "workers-ai-to-markdown";
@@ -100,8 +101,6 @@ export function retainDocumentText(
         result,
       })
       .onConflictDoNothing();
-    const { refreshSearchDocument } =
-      await import("~/server/generic/search/repo/search-document");
     await refreshSearchDocument(tx, "image", id);
   });
 }

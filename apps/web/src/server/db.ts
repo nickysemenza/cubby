@@ -1,15 +1,6 @@
-import { AsyncLocalStorage } from "node:async_hooks";
-
-import { createLogger } from "@cubby/worker-tracing";
 import { drizzle as drizzleNodePostgres } from "drizzle-orm/node-postgres";
 import pg from "pg";
 
-import { observeResponseBody } from "~/lib/response-body-observer";
-
-import {
-  afterExecutionTasks,
-  getBackgroundDatabaseConnectionString,
-} from "./cf-env";
 import { Database } from "./db/database";
 import {
   createDatabase,
@@ -23,19 +14,15 @@ import {
   type RequestDbRole,
   tracePool,
 } from "./db/db-pg-tracing";
+import { DatabaseRuntimeResolver } from "./db/db-runtime-resolver";
 import {
-  DatabaseRuntimeResolver,
-  type RequestDatabaseRuntimeScope,
-  type RequestDbConnections,
-} from "./db/db-runtime-resolver";
-import { withoutInteractiveReadBudget } from "./db/interactive-read-budget";
+  getRequestDbScope,
+  withInvocationDb,
+  withRequestDb,
+} from "./db/request-scope";
 import { relationalSchema } from "./db/schema";
 
-export { Database };
-export type { RequestDbConnections };
-
-const requestDbStore = new AsyncLocalStorage<RequestDatabaseRuntimeScope>();
-const log = createLogger("db");
+export { Database, withInvocationDb, withRequestDb };
 
 const runtimeForClient = (client: DatabaseClient): DatabaseRuntime => ({
   client,
@@ -94,85 +81,6 @@ const createPoolRuntime = (
     originStatementTimeoutMs,
   );
 
-async function closeScope(holder: RequestDatabaseRuntimeScope) {
-  holder.closed = true;
-  const closed = await Promise.allSettled(
-    Object.values(holder.runtimes).map((runtime) => runtime.close?.()),
-  );
-  for (const result of closed) {
-    if (result.status === "rejected")
-      log.error("Failed closing database pool", { error: result.reason });
-  }
-}
-
-/**
- * Run a request with per-request strong and bounded-stale database bindings.
- * Pool construction remains lazy: requests that never resolve a Database
- * handle never create a local pg pool or wake the origin database. The pools
- * close once the response body finishes (or the handler throws) and every
- * `waitUntil` task the request registered has settled; an upgraded socket
- * keeps pg's idle timeout instead.
- */
-export const withRequestDb = async (
-  connections: RequestDbConnections,
-  fn: () => Promise<Response>,
-): Promise<Response> => {
-  const holder: RequestDatabaseRuntimeScope = {
-    kind: "http",
-    connections,
-    runtimes: {},
-  };
-  let response: Response;
-  try {
-    response = await requestDbStore.run(holder, fn);
-  } catch (error) {
-    // A handler that failed may still have registered waitUntil tasks using
-    // these pools: close after they settle, and surface the original error.
-    if (!afterExecutionTasks(Promise.resolve(), () => closeScope(holder)))
-      await closeScope(holder);
-    throw error;
-  }
-  if (response.status === 101) return response;
-  const finished = Promise.withResolvers<void>();
-  if (!afterExecutionTasks(finished.promise, () => closeScope(holder))) {
-    await closeScope(holder);
-    return response;
-  }
-  return observeResponseBody(response, () => finished.resolve());
-};
-
-/**
- * Background work leases clients through HYPERDRIVE_BACKGROUND inside a
- * Worker; non-Worker tests/scripts use the supplied connection string. A
- * standalone client cannot isolate concurrent transactions by serializing
- * individual statements. One invocation holds one pool, closed when it
- * finishes; a nested call (a Durable Object service invoked inline from a
- * queue permit) reuses the open scope instead of opening a second pool.
- */
-export const withInvocationDb = async <T>(
-  connectionString: string,
-  fn: () => Promise<T>,
-): Promise<T> => {
-  const active = requestDbStore.getStore();
-  const run = () => withoutInteractiveReadBudget(fn);
-  if (active && !active.closed) return run();
-  const invocationConnection =
-    getBackgroundDatabaseConnectionString() ?? connectionString;
-  const holder: RequestDatabaseRuntimeScope = {
-    kind: "background",
-    connections: {
-      strong: invocationConnection,
-      boundedStale: invocationConnection,
-    },
-    runtimes: {},
-  };
-  try {
-    return await requestDbStore.run(holder, run);
-  } finally {
-    await closeScope(holder);
-  }
-};
-
 declare const __CF_WORKERS__: boolean | undefined;
 const isCloudflareWorkerBuild = (
   flag: boolean | undefined = typeof __CF_WORKERS__ === "undefined"
@@ -202,7 +110,7 @@ if (!isCFWorkers) {
 }
 
 const runtimeResolver = new DatabaseRuntimeResolver({
-  requestScope: () => requestDbStore.getStore(),
+  requestScope: getRequestDbScope,
   moduleRuntime: () => moduleRuntime,
   createRuntime: createPoolRuntime,
 });

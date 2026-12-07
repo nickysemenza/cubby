@@ -12,6 +12,8 @@ import type { Database } from "~/server/db";
 import { loadCandidateSource } from "~/server/domains/purchase-import/repo/gmail/candidate-source";
 import { prepareEmailEvidenceCandidates } from "~/server/domains/purchase-import/repo/gmail/evidence-candidates";
 
+import { productionCandidateChoice } from "./candidate-extraction-runtime";
+
 export type EmailCandidateChoice = (prompt: {
   subject: string;
   rules: string;
@@ -124,8 +126,6 @@ export async function extractEmailCandidatePreview(
   },
   ports: { choose?: EmailCandidateChoice } = {},
 ): Promise<EmailCandidatePreview> {
-  const { productionCandidateChoice } =
-    await import("./candidate-extraction-runtime");
   const readCurrent = () => loadCandidateSource(db, input);
   const prepared = await prepareEmailEvidenceCandidates(await readCurrent());
   const production = input.runId

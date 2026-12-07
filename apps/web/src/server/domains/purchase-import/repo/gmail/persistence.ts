@@ -86,20 +86,24 @@ import {
   HISTORICAL_MAIL_SOURCE_IDENTITY_VERSION,
   mailSourceIdentityBlocked,
 } from "~/server/domains/purchase-import/repo/mail-source-identity";
+import {
+  appendEmailIdentity,
+  mailOriginalEvidence,
+} from "~/server/domains/purchase-money/repo/order-evidence";
 import { recordChange } from "~/server/generic/changes/repo/change";
 import { append, changed, enterHouseholdGate } from "~/server/kernel/api";
 import { evidenceRow } from "~/server/kernel/declare";
 import { enterWriteTransaction } from "~/server/kernel/gate";
+import { isHouseholdWriteBusy } from "~/server/kernel/gate";
 
-import {
-  deferClassificationRefresh,
-  joinGmailPublication,
-} from "./admitted-source";
+import { deferClassificationRefresh } from "./admitted-source";
 import {
   orderMailAttachmentKey,
   type OrderMailAttachmentStorage,
 } from "./attachment-storage";
 import { wakeRetainedMailClassification } from "./execution-policy";
+import { supersedeLegacyEmail } from "./legacy-email-supersession";
+import { joinGmailPublication } from "./publication-context";
 import { GmailAuthorizationError } from "./tokens";
 import type {
   GmailAccountTokenPatch,
@@ -211,75 +215,6 @@ const messageWhere = (input: {
     eq(emailTable.mailboxId, input.mailboxId),
     eq(emailTable.messageId, input.messageId),
   );
-/** Migrated rows carry `legacy:<ledgerPartyId>` because their mailbox was unknown. */
-const LEGACY_MAILBOX_PREFIX = "legacy:";
-
-/**
- * A current mailbox's copy supersedes the migrated legacy row of the same
- * message, which no sync writes again: a pending one is excluded. Rows held
- * for historical ownership review stay as they are.
- */
-async function supersedeLegacyEmail(
-  tx: DrizzleTransaction,
-  input: { ledgerPartyId: string; mailboxId: string; messageId: string },
-) {
-  return supersedeLegacyEmails(tx, {
-    ledgerPartyId: input.ledgerPartyId,
-    mailboxId: input.mailboxId,
-    messageIds: [input.messageId],
-  });
-}
-
-/** Set-based legacy supersession for a batch of newly observed mailbox messages. */
-export async function supersedeLegacyEmails(
-  tx: DrizzleTransaction,
-  input: {
-    ledgerPartyId: string;
-    mailboxId: string;
-    messageIds: readonly string[];
-  },
-) {
-  if (
-    !input.messageIds.length ||
-    input.mailboxId.startsWith(LEGACY_MAILBOX_PREFIX)
-  )
-    return false;
-  const superseded = await tx
-    .update(emailTable)
-    .set({ status: "excluded", updatedAt: new Date() })
-    .where(
-      and(
-        eq(
-          emailTable.ledgerPartyId,
-          parseEntityId("ledgerParty", input.ledgerPartyId),
-        ),
-        eq(emailTable.provider, "gmail"),
-        // Migration 0025 wrote exactly `legacy:<ledgerPartyId>`; an exact key
-        // uses the mailbox/message index instead of scanning the party.
-        eq(
-          emailTable.mailboxId,
-          `${LEGACY_MAILBOX_PREFIX}${input.ledgerPartyId}`,
-        ),
-        inArray(emailTable.messageId, [...input.messageIds]),
-        eq(emailTable.status, "pending"),
-        isNull(emailTable.deletedAt),
-        or(
-          isNull(emailTable.classificationVersion),
-          ne(
-            emailTable.classificationVersion,
-            HISTORICAL_MAIL_SOURCE_IDENTITY_VERSION,
-          ),
-        ),
-      ),
-    )
-    .returning({ id: emailTable.id });
-  await emitEmailRunAssignment(
-    tx,
-    superseded.map(({ id }) => id),
-  );
-  return superseded.length > 0;
-}
-
 export async function readExistingGmailMessageIds(
   db: Database,
   input: {
@@ -363,19 +298,20 @@ export async function saveEmail(
   };
   return publicationTransaction(db, async (tx) => {
     await enterWriteTransaction(tx, { lane: "mail", mode: "member" });
-    const { row, created } = await (
-      await import("~/server/domains/purchase-money/repo/order-evidence")
-    ).appendEmailIdentity(databaseForTransaction(tx), {
-      where: messageWhere(input),
-      values: () => ({
-        ledgerPartyId: parseEntityId("ledgerParty", input.ledgerPartyId),
-        mailboxId: input.mailboxId,
-        provider: "gmail",
-        messageId: input.messageId,
-        checksum: input.checksum,
-        ...fields,
-      }),
-    });
+    const { row, created } = await appendEmailIdentity(
+      databaseForTransaction(tx),
+      {
+        where: messageWhere(input),
+        values: () => ({
+          ledgerPartyId: parseEntityId("ledgerParty", input.ledgerPartyId),
+          mailboxId: input.mailboxId,
+          provider: "gmail",
+          messageId: input.messageId,
+          checksum: input.checksum,
+          ...fields,
+        }),
+      },
+    );
     await supersedeLegacyEmail(tx, input);
     await recordChange(tx, { kind: "source", categories: ["email"] });
     if (created) return row;
@@ -451,9 +387,7 @@ export async function markEmailRemoved(
 ) {
   await publicationTransaction(db, async (tx) => {
     await enterWriteTransaction(tx, { lane: "mail", mode: "member" });
-    const { row } = await (
-      await import("~/server/domains/purchase-money/repo/order-evidence")
-    ).appendEmailIdentity(databaseForTransaction(tx), {
+    const { row } = await appendEmailIdentity(databaseForTransaction(tx), {
       where: messageWhere(input),
       values: () => ({
         ledgerPartyId: parseEntityId("ledgerParty", input.ledgerPartyId),
@@ -496,24 +430,25 @@ export async function saveMailboxMetadata(
   };
   return publicationTransaction(db, async (tx) => {
     await enterWriteTransaction(tx, { lane: "mail", mode: "member" });
-    const { row, created } = await (
-      await import("~/server/domains/purchase-money/repo/order-evidence")
-    ).appendEmailIdentity(databaseForTransaction(tx), {
-      where: messageWhere(identity),
-      values: () =>
-        ({
-          ledgerPartyId: parseEntityId("ledgerParty", input.ledgerPartyId),
-          provider: "gmail",
-          mailboxId: identity.mailboxId,
-          messageId: identity.messageId,
-          checksum: input.checksum,
-          sender: input.mail.headers.from?.trim() || null,
-          subject: input.mail.headers.subject?.trim() || null,
-          receivedAt: dateFromInternalDate(input.mail.internalDate),
-          threadId: input.mail.threadId ?? null,
-          status: "pending",
-        }) satisfies Omit<typeof emailTable.$inferInsert, "shortcode">,
-    });
+    const { row, created } = await appendEmailIdentity(
+      databaseForTransaction(tx),
+      {
+        where: messageWhere(identity),
+        values: () =>
+          ({
+            ledgerPartyId: parseEntityId("ledgerParty", input.ledgerPartyId),
+            provider: "gmail",
+            mailboxId: identity.mailboxId,
+            messageId: identity.messageId,
+            checksum: input.checksum,
+            sender: input.mail.headers.from?.trim() || null,
+            subject: input.mail.headers.subject?.trim() || null,
+            receivedAt: dateFromInternalDate(input.mail.internalDate),
+            threadId: input.mail.threadId ?? null,
+            status: "pending",
+          }) satisfies Omit<typeof emailTable.$inferInsert, "shortcode">,
+      },
+    );
     const superseded = await supersedeLegacyEmail(tx, identity);
     // Keep the first observed headers, including absent headers, on re-fetch.
     const fields = mailboxMetadataFields(input, row);
@@ -871,7 +806,6 @@ export async function disposeUnrelatedOriginalsPage(
       .limit(limit + 1);
     moreEmails = retainedRows.length > limit;
     const retained = moreEmails ? retainedRows.slice(0, limit) : retainedRows;
-    const { isHouseholdWriteBusy } = await import("~/server/kernel/gate");
     let lastCompletedId: string | null = afterId;
     for (const message of retained) {
       try {
@@ -958,7 +892,6 @@ export async function disposeExpiredSearchOriginalsPage(
   let gateBusy = false;
   let lastCompletedId: string | null = afterId;
   const failures: unknown[] = [];
-  const { isHouseholdWriteBusy } = await import("~/server/kernel/gate");
   for (const candidate of expired) {
     try {
       const disposed = await withTransactionDatabase(db, async (tx) => {
@@ -1260,20 +1193,15 @@ export const upsertOrderMail = async (
       } else {
         id = staged.orderMailId;
         const facts = await append(databaseForTransaction(tx), [
-          evidenceRow(
-            (
-              await import("~/server/domains/purchase-money/repo/order-evidence")
-            ).mailOriginalEvidence,
-            {
-              id,
-              ledgerPartyId: ownerId,
-              rawChecksum,
-              contentObjectKey: staged.key,
-              hasRetainedText: staged.hasRetainedText,
-              hasRetainedBody: staged.hasRetainedBody,
-              headers: staged.headers,
-            },
-          ),
+          evidenceRow(mailOriginalEvidence, {
+            id,
+            ledgerPartyId: ownerId,
+            rawChecksum,
+            contentObjectKey: staged.key,
+            hasRetainedText: staged.hasRetainedText,
+            hasRetainedBody: staged.hasRetainedBody,
+            headers: staged.headers,
+          }),
         ]);
         if (!facts.some((fact) => fact.id === id))
           throw new GmailPersistenceError("Gmail mail upsert returned no id");

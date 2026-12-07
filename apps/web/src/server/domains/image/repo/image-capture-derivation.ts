@@ -25,6 +25,13 @@ import type {
 
 import type { Database, DrizzleTransaction } from "~/server/db";
 
+import {
+  getImageCaptureState,
+  getImageEmbeddedMetadataForCapture,
+  getLiveSightingsForCapture,
+  setImageCaptureState,
+} from "./image";
+
 /** `ImageSource` isn't exported as a standalone type; this mirrors
  * `imageSourceValues` in `18-image.entity.ts`. Not exported — nothing outside
  * this file constructs a bare source value; every external caller goes
@@ -366,12 +373,6 @@ export async function deriveAndStoreImageCapture(
   tx: Database | DrizzleTransaction,
   imageId: ImageId,
 ): Promise<void> {
-  const {
-    getImageCaptureState,
-    getImageEmbeddedMetadataForCapture,
-    getLiveSightingsForCapture,
-    setImageCaptureState,
-  } = await import("./image");
   const currentRow = await getImageCaptureState(tx, imageId);
   // The image was hard-deleted in the same transaction (e.g. cascaded from
   // a sighting delete that emptied it) — nothing to derive.

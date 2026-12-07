@@ -1,7 +1,7 @@
 import type { ShortcodeType } from "@cubby/shared";
 import type { PgColumn, PgTable } from "drizzle-orm/pg-core";
 
-import { SHORTCODE_TABLE as GENERATED_SHORTCODE_TABLE } from "~/server/generated/shortcode-tables.gen";
+import { SHORTCODE_TABLE } from "~/server/generated/shortcode-tables.gen";
 
 /** A table carrying a public shortcode column. */
 export type ShortcodeTable = PgTable & {
@@ -10,17 +10,18 @@ export type ShortcodeTable = PgTable & {
   deletedAt?: PgColumn;
 };
 
+type VerifiedShortcodeTables<
+  T extends Record<ShortcodeType, ShortcodeTable> = typeof SHORTCODE_TABLE,
+> = T;
+
 /**
  * The manifest-generated shortcode table registry. Keep this module free of
  * repository helpers so readers and writers can share it without a cycle.
  */
-export const SHORTCODE_TABLE = GENERATED_SHORTCODE_TABLE satisfies Record<
-  ShortcodeType,
-  ShortcodeTable
->;
+export { SHORTCODE_TABLE };
 
 export type ShortcodeTableFor<T extends ShortcodeType> =
-  (typeof SHORTCODE_TABLE)[T];
+  VerifiedShortcodeTables[T];
 
 /** Cross-kind payload locks precede identity locks. Parents precede children;
  * the remaining kinds have a deterministic order shared by all publishers. */

@@ -1,8 +1,10 @@
 import { systemActor } from "@cubby/schemas/context";
 import * as Sentry from "@sentry/cloudflare";
 
+import { resumeFundingPausedRuns } from "~/server/ai/funding-wait";
 import type { Database } from "~/server/db/database";
 import { repositoryTransactionDatabase } from "~/server/db/repository-access.boundary";
+import { launchMaintenanceRun } from "~/server/domains/maintenance/service/maintenance.service";
 import { shopSyncPass } from "~/server/domains/shop/operations/sync";
 import { requestDerivedRebuild } from "~/server/generic/derived/repo/rebuild";
 import {
@@ -49,8 +51,6 @@ type MailCheck =
  */
 export async function startMailCheck(db: Database, check: MailCheck) {
   const scheduled = "scheduledKey" in check;
-  const { launchMaintenanceRun } =
-    await import("~/server/domains/maintenance/service/maintenance.service");
   const launch = (tx: Database) =>
     launchMaintenanceRun(tx, systemActor(), { householdDate: check.day });
   const explicitUpkeep =
@@ -134,8 +134,6 @@ export async function startMailCheck(db: Database, check: MailCheck) {
   );
 
   if (scheduled && started) {
-    const { resumeFundingPausedRuns } =
-      await import("~/server/ai/funding-wait");
     await resumeFundingPausedRuns(db);
   }
 

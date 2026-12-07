@@ -69,7 +69,6 @@ import {
   withTransaction,
   withTransactionDatabase,
   withTransactionOn,
-  withHouseholdWrite,
 } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import {
@@ -117,6 +116,10 @@ import {
 } from "~/server/domains/purchase/repo/purchase-evidence-policy";
 import { vendorEvidenceFieldResolutionsSql } from "~/server/domains/purchase/repo/purchase-evidence-policy";
 import type { DuplicateSourceOrderPlan } from "~/server/domains/purchase/repo/source-order-fold";
+import {
+  planDuplicateSourceOrder,
+  verifyDuplicateSourceOrder,
+} from "~/server/domains/purchase/repo/source-order-fold";
 import { repointShipmentCarrierReferences } from "~/server/domains/shipment/repo/carrier-references";
 import { assertReviewedSpendingClassification } from "~/server/domains/spending-category/repo/spending-classification-review-authorization";
 import { foldVendorAccountsInto } from "~/server/domains/vendor-account/repo/vendor-account";
@@ -170,6 +173,8 @@ import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolv
 import { insertWithShortcode } from "~/server/generic/shortcode/repo/shortcode-utils";
 import { decide, changed } from "~/server/kernel/api";
 import { recordSubject } from "~/server/kernel/declare";
+import { withHouseholdWrite } from "~/server/kernel/household-write";
+import { publishBackgroundTasks } from "~/server/workflows/background-tasks/publish";
 
 import { loadVendorCategoryEvidence } from "./vendor-suggestion-context";
 
@@ -1007,9 +1012,7 @@ export const updateVendor = defineMutationWriter({
     });
 
     if (data.orderEmailSenders !== undefined)
-      await (
-        await import("~/server/workflows/background-tasks/publish")
-      ).publishBackgroundTasks(
+      await publishBackgroundTasks(
         db,
         [
           {
@@ -1272,8 +1275,6 @@ async function planVendorPurchaseFolds(
     )
       continue;
     try {
-      const { planDuplicateSourceOrder } =
-        await import("~/server/domains/purchase/repo/source-order-fold");
       const source = await planDuplicateSourceOrder(
         db,
         slot.survivorId,
@@ -1751,8 +1752,6 @@ export const mergeVendors = async (
     planSummary.merged = removed;
     for (const { booking, sourceConvergence } of plan.folded)
       if (sourceConvergence && booking.rule !== "c") {
-        const { verifyDuplicateSourceOrder } =
-          await import("~/server/domains/purchase/repo/source-order-fold");
         await verifyDuplicateSourceOrder(
           databaseForTransaction(tx),
           sourceConvergence,

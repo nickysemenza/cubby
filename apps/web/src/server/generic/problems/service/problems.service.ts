@@ -1,4 +1,5 @@
 /** Problems service composes detector repos and cross-entity services without direct database access. */
+import { problemQuery } from "@cubby/schemas/entity-definitions/problems/problem-registry";
 import {
   parseEntityId,
   type ProductId,
@@ -380,7 +381,7 @@ const presentCoverageExactRows = async (
 };
 
 /** Execute only one registry entry for focused MCP/problem consumers. */
-export const findEntityProblemByType = async (
+const findEntityProblemByType = async (
   db: Database,
   key: ProblemKey,
   upcLookupClient: UpcLookupBatchPort,
@@ -418,4 +419,29 @@ export const findEntityProblemByType = async (
       ? { incompleteProjectIds: attentionItems.incompleteProjectIds }
       : {}),
   };
+};
+
+/** Focused derived reads skip attention projection unless required. */
+export const findProblemByType = async (
+  db: Database,
+  key: ProblemKey,
+  upcLookupClient: UpcLookupBatchPort,
+  usdaClient: UsdaFoodBatchPort,
+  page?: { pageIndex: number; pageSize: number },
+): Promise<{
+  type: ProblemKey;
+  items: unknown[];
+  total: number;
+  incompleteProjectIds?: ProjectAttentionIncompleteIds;
+}> => {
+  const definition = problemQuery(key);
+  if (!definition) throw new Error(`No registered Problem declares "${key}"`);
+  if (definition.source.kind === "derived" && key !== "projectsWithDateDrift") {
+    const result = await executeProblem(db, key, {
+      diagnostic: { upcLookupClient },
+      ...(page ? { pageIndex: page.pageIndex, sampleSize: page.pageSize } : {}),
+    });
+    return { type: key, items: [...result.items], total: result.count };
+  }
+  return findEntityProblemByType(db, key, upcLookupClient, usdaClient, page);
 };

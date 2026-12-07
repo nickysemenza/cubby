@@ -21,6 +21,7 @@ import {
   releaseUnsettledMailRunSources,
   transferMailRunSources,
 } from "~/server/domains/purchase-import/repo/mail-run-membership";
+import { finishEmptyMailRun } from "~/server/domains/purchase-import/repo/mail-run-settlement";
 import type {
   RunPurposeLifecycle,
   RunTargetRow,
@@ -269,8 +270,6 @@ export const mailRunLifecycle: RunPurposeLifecycle = {
     );
   },
   beforeCoordinatorAdmission: async (db, runId, eventId) => {
-    const { finishEmptyMailRun } =
-      await import("~/server/domains/purchase-import/repo/mail-run-settlement");
     await finishEmptyMailRun(db, runId, eventId);
     await waitForMailImportPermission(db, runId);
   },

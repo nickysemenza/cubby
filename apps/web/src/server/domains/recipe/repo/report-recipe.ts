@@ -32,7 +32,7 @@ const STATUS_TONE = {
  * could not expand, so its ingredients are unknown: it is left out of coverage and out of the
  * "need to buy" list (you cannot score what you cannot see).
  */
-export function recipeAvailabilityVerdict(
+function recipeAvailabilityVerdict(
   rows: readonly IngredientAvailability[],
   unexpandedSubRecipes: number,
 ) {

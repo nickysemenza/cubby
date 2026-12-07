@@ -33,6 +33,7 @@ import {
 } from "./rules/generic-paths.ts";
 import { noOrdinaryDialogBypassRule } from "./rules/no-ordinary-dialog-bypass.ts";
 import { domainLayersRule } from "./rules/domain-layers.ts";
+import { noArbitraryDynamicImportRule } from "./rules/no-arbitrary-dynamic-import.ts";
 import { noDomainBarrelRule } from "./rules/no-domain-barrel.ts";
 import { noDeepRelativeImportsRule } from "./rules/no-deep-relative-imports.ts";
 import { noErrorToastInHandlerRule } from "./rules/no-error-toast-in-handler.ts";
@@ -65,6 +66,7 @@ const cubbyPlugin = eslintCompatPlugin({
   rules: {
     "no-ordinary-dialog-bypass": noOrdinaryDialogBypassRule,
     "domain-layers": domainLayersRule,
+    "no-arbitrary-dynamic-import": noArbitraryDynamicImportRule,
     "no-domain-barrel": noDomainBarrelRule,
     "no-deep-relative-imports": noDeepRelativeImportsRule,
     "no-ad-hoc-calendar-day": noAdHocCalendarDayRule,

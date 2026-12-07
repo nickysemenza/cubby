@@ -1,8 +1,6 @@
 import { deleteS3Object, getS3Object, uploadToS3 } from "~/server/clients/s3";
-import {
-  registerProductionBlobStorage,
-  type ObjectBlobStorage,
-} from "~/server/generic/blob-storage/repo/blob-storage";
+import type { ObjectBlobStorage } from "~/server/generic/blob-storage/repo/blob-storage";
+import { registerMediaBlobStorage } from "~/server/generic/blob-storage/repo/media-bucket-storage";
 
 /**
  * Object-storage seam for pending order-mail attachment bytes (the PDF a mail
@@ -35,10 +33,5 @@ export const productionOrderMailAttachmentStorage: OrderMailAttachmentStorage =
     },
     delete: deleteS3Object,
   };
-
-/** Wire generic R2 blob storage (`productionBlobStorage`) to `MEDIA_BUCKET` via `s3.ts`. */
-export function registerMediaBlobStorage(): void {
-  registerProductionBlobStorage(productionOrderMailAttachmentStorage);
-}
 
 registerMediaBlobStorage();

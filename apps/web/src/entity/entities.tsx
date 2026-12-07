@@ -2,12 +2,11 @@ import { purchaseFieldEnvelopeSchemas } from "@cubby/schemas/compiler/generated/
 import { vendorFieldEnvelopeSchemas } from "@cubby/schemas/compiler/generated/entity-field-envelopes/vendor";
 import { productListItemOut } from "@cubby/schemas/entities/product";
 import type { Entity } from "@cubby/schemas/entity";
-import {
-  type BrowserRoutedEntity,
-  type ShortcodeEntity,
-  shortcodeEntities,
+import type {
+  BrowserRoutedEntity,
+  ShortcodeEntity,
 } from "@cubby/schemas/entity-manifest";
-import { entityRoster } from "@cubby/schemas/entity-roster";
+import { entityRoster, shortcodeEntities } from "@cubby/schemas/entity-roster";
 import { displayGtin } from "@cubby/schemas/external-id";
 import { fieldValueOf } from "@cubby/schemas/field-envelope";
 import { productShortcode } from "@cubby/schemas/identifiers";

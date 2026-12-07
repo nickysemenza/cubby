@@ -16,7 +16,6 @@ import { askResponseClaims } from "~/server/ai/response-cache";
 import { withCfEnv } from "~/server/cf-env";
 import type { Database } from "~/server/db/database";
 import { entityIdentity } from "~/server/db/entity-identity-schema";
-import { withHouseholdWrite } from "~/server/db/helpers/core";
 import { withKernelApply } from "~/server/db/kernel-apply-context";
 import {
   answer,
@@ -74,6 +73,7 @@ import {
   withPassPage,
   withWorkContext,
 } from "~/server/kernel/context";
+import { withHouseholdWrite } from "~/server/kernel/household-write";
 import {
   recordProviderResponse,
   refusedBeforeSending,
@@ -83,7 +83,7 @@ import {
   WorkEvidenceObsoleteError,
 } from "~/server/kernel/work-errors";
 import { HouseholdMachineryFake } from "~/server/testing/household-machinery";
-import * as backgroundTasks from "~/server/workflows/background-tasks/publish";
+import * as backgroundTasks from "~/server/workflows/background-tasks/wake-transport";
 import { retireHostedTurnPage } from "~/server/workflows/runs/hosted-turn-retirement-pass";
 
 import {

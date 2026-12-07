@@ -26,7 +26,7 @@ import { recordChange } from "~/server/generic/changes/repo/change";
 import { admitBackgroundAlerts } from "~/server/generic/push/repo/admission";
 import type { RemovalAuditEntry } from "~/server/generic/removal/repo/core";
 import { jsonCursor } from "~/server/lib/json-cursor";
-import { wakeAt } from "~/server/workflows/background-tasks/publish";
+import { wakeAt } from "~/server/workflows/background-tasks/wake-transport";
 
 /** Fence preflight reads against newer writes under the household gate. */
 export async function assertRecordWorkUnchanged(

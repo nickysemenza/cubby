@@ -46,6 +46,7 @@ import {
   IMAGE_APPLE_DESCRIPTION_PROCESSOR_REVISION,
   IMAGE_SUBJECT_LIFT_PROCESSOR_REVISION,
 } from "~/server/domains/image-processing/repo/processor-policy";
+import { prepareCompanionImageCommand } from "~/server/domains/image-processing/service/dispatch";
 import { safeImageProcessingError } from "~/server/domains/image-processing/service/safe-error";
 import { inspectImageFile } from "~/server/domains/image/repo/image-integrity";
 import { hasMeaningfulPngTransparency } from "~/server/domains/image/service/image-transparency";
@@ -488,8 +489,6 @@ export async function claimCompanionImageCommands(
   const { device } = input;
   const { revisions, kinds } = companionClaimCapabilities(device);
   if (!kinds.length) return { commands: [], drained: true };
-  const { prepareCompanionImageCommand } =
-    await import("~/server/domains/image-processing/service/dispatch");
   const batch = await withImageProcessingTransaction(db, async (tx) => {
     await lockDevicePulls(tx);
     const claimBatch: DeviceImageClaimBatch = {

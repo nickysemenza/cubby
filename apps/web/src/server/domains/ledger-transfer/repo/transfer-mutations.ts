@@ -12,6 +12,8 @@ import {
   financialTransactionAllocation,
   expense,
 } from "~/server/db/schema";
+import { updateBankTransactions } from "~/server/domains/financial-transaction/repo/bank-mutations";
+import { manualTransactionEvidence } from "~/server/domains/financial-transaction/repo/manual-evidence";
 import { isTransferPairKind } from "~/server/domains/ledger-transfer/policy/transfer-kind";
 import { createAppError } from "~/server/errors/app-error";
 import {
@@ -126,8 +128,6 @@ async function admitTransferLegs(
     );
   const changed = rows.filter((row) => !isTransferPairKind(row.kind));
   if (changed.length) {
-    const { updateBankTransactions } =
-      await import("~/server/domains/financial-transaction/repo/bank-mutations");
     await updateBankTransactions(
       db,
       changed.map((row) => ({
@@ -148,8 +148,6 @@ export async function createTransferEvent(
   transactionIds: readonly string[],
   actor: ActorContext,
 ) {
-  const { manualTransactionEvidence } =
-    await import("~/server/domains/financial-transaction/repo/manual-evidence");
   return householdWrite(db, async (database) => {
     await admitTransferLegs(database, transactionIds, actor, values);
     const id = crypto.randomUUID();

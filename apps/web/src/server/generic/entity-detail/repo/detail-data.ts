@@ -32,6 +32,7 @@ import type { Database } from "~/server/db";
 import { unwrapDb } from "~/server/db/helpers/core";
 import { notDeleted, actualExpenseSql } from "~/server/db/helpers/predicates";
 import { expenseMonthlySummary } from "~/server/domains/expense/repo/analytics";
+import { kernelScaffold } from "~/server/entity-kernel/scaffolds";
 import { labelSql } from "~/server/generic/entity-graph/repo/record-label";
 import { compiledConnectedRoutes } from "~/server/generic/entity-links/repo/connected-records";
 import { resolvePublicEntityDisplayImagesWithAvatars } from "~/server/generic/entity-links/repo/entity-media";
@@ -110,7 +111,6 @@ export async function getMonthlyExpenseSpend(
     throw new Error(
       `Monthly spend must target Expense: ${entityKind}.${chart.viewKey}`,
     );
-  const { kernelScaffold } = await import("~/server/entity-kernel/scaffolds");
   const scopedSpend = kernelScaffold(entityKind)?.monthlySpendScope?.(entityId);
   if (scopedSpend) {
     const current = startOfMonth(parseISO(today));
@@ -167,7 +167,6 @@ export async function getDetailActivity(
   rawInput: DetailActivityInput,
 ): Promise<DetailActivityPage> {
   const input = detailActivityInputSchema.parse(rawInput);
-  const { kernelScaffold } = await import("~/server/entity-kernel/scaffolds");
   const { entityKind, entityId } = input.source;
   const source = root(entityKind, entityId);
   const queries: SQL[] = [];

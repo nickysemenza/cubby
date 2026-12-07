@@ -11,6 +11,7 @@ import {
 import type { z } from "zod";
 
 import { computeParseDrift } from "~/lib/parse-drift";
+import { wasm } from "~/lib/wasm";
 import { findExactIngredientCandidatesBatch } from "~/server/domains/ingredient/repo/search";
 import { resolveIngredientLinesBatch } from "~/server/domains/ingredient/service/ingredient-resolver.service";
 import type { EntityKernelContext } from "~/server/entity-kernel/adapter";
@@ -130,7 +131,6 @@ export async function reparseRecipeLine(
     );
 
   // The parser is loaded here, not at the top: it stays off the Worker's first-request path.
-  const { wasm } = await import("~/lib/wasm");
   const fresh = wasm.parse_ingredient(line.rawLine);
   const primaryItem = fresh.items[0];
   const primaryName = primaryItem?.name ?? "";

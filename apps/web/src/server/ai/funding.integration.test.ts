@@ -11,6 +11,7 @@ import { captureBackgroundQueue } from "~/server/testing/background-queue";
 
 import { readAiBudget } from "./budget";
 import * as funding from "./funding";
+import * as fundingSources from "./funding-sources";
 import { readFundingWaits, resumeFundingPausedRuns } from "./funding-wait";
 
 describe("AI window spend", () => {
@@ -191,14 +192,14 @@ describe("AI funding availability", () => {
         until: now.getTime() + 60_000,
         reason: "Synthetic funding refusal",
       });
-      const unavailable = await funding.readAiFundingSources({
+      const unavailable = await fundingSources.readAiFundingSources({
         creditRefusal: refuse,
         openaiCreditRefusal: refuse,
         paidRefusal: refuse,
         planAvailability: async () => null,
       });
       const sources = vi
-        .spyOn(funding, "readAiFundingSources")
+        .spyOn(fundingSources, "readAiFundingSources")
         .mockResolvedValueOnce(unavailable);
       try {
         expect(await resumeFundingPausedRuns(ctx.db, now)).toBe(0);

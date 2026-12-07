@@ -23,6 +23,7 @@ import type {
 } from "@cubby/schemas/product";
 import { productCategorySummary } from "@cubby/schemas/product-category-fields";
 import { productSearchInput } from "@cubby/schemas/product-workflow";
+import { sha256Hex } from "@cubby/shared/sha256";
 import type { z } from "zod";
 
 import {
@@ -31,7 +32,9 @@ import {
 } from "~/contracts/product.contract";
 import { abortError } from "~/lib/concurrency-limiter";
 import { fetchPageMarkdownWithBrowserFallback } from "~/server/clients/scraper";
+import { getDb } from "~/server/db/helpers/core";
 import { recomputeRecipesForPriceAffectedProducts } from "~/server/domains/expense/repo/price-affected-recipes";
+import { withImageVerificationScope } from "~/server/domains/image/repo/image";
 import { verifyProductImages } from "~/server/domains/image/service/image-verification.service";
 import { previewProductAddToInventory } from "~/server/domains/product/repo/add-to-inventory-preview";
 import {
@@ -79,6 +82,7 @@ import {
   getProductWithFood,
 } from "~/server/domains/product/repo/write/product-writes";
 import { listProductProjectUses } from "~/server/domains/project/repo/tools";
+import { insertOperation } from "~/server/domains/run/repo/run-operation";
 import { lookupShopifyVariants } from "~/server/domains/shop/service/catalog";
 import { publicFieldEnvelopeRows } from "~/server/generic/derived/repo/public-read";
 import {
@@ -564,12 +568,6 @@ export const productHandlers = implementOperationDomain(productContract, {
       verified.length &&
       verified.every((row) => row.storageStatus === "available")
     ) {
-      const { withImageVerificationScope } =
-        await import("~/server/domains/image/repo/image");
-      const { getDb } = await import("~/server/db/helpers/core");
-      const { insertOperation } =
-        await import("~/server/domains/run/repo/run-operation");
-      const { sha256Hex } = await import("@cubby/shared/sha256");
       const fingerprint = await sha256Hex(JSON.stringify(verified));
       await withImageVerificationScope(context.db, async (tx, delegated) => {
         if (delegated)

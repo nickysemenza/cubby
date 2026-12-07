@@ -17,6 +17,7 @@ import {
   type ColumnRef,
   type DomainModule,
   type EvidenceKind,
+  type NeedsYouOfferProvider,
   type Pass,
   type Reconciler,
   type ReadIndex,
@@ -94,6 +95,7 @@ export type KernelRegistry = {
   readonly reconcilers: ReadonlyMap<string, Reconciler>;
   readonly passes: ReadonlyMap<string, Pass>;
   readonly machinery: ReadonlyMap<string, MachineryCapability>;
+  readonly needsYouOffers: readonly NeedsYouOfferProvider[];
   laneOf(kind: string): KernelLane;
   /** Kinds this kind must not run ahead of, transitively, in its lane. */
   upstream(kind: string): readonly string[];
@@ -380,6 +382,7 @@ export function buildRegistry(
       (capability) => capability.entity,
       "machinery capability",
     ),
+    needsYouOffers: modules.flatMap((module) => module.needsYouOffers),
     laneOf(kind) {
       const reconciler = reconcilers.get(kind);
       if (!reconciler) throw new KernelGraphError(`Unknown scope kind ${kind}`);

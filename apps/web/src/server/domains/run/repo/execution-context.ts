@@ -1,7 +1,6 @@
 import type { RunId } from "@cubby/schemas/identifiers";
 import {
   runPurpose,
-  isMemberStartedRun,
   FUNDING_RECOVERABLE_PURPOSES,
   runStatus,
   STEP_RUN_PURPOSES,
@@ -29,78 +28,23 @@ import {
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { run } from "~/server/db/schema";
 import { fundingWaitUntilSql } from "~/server/domains/run/repo/run-execution";
+import { requestHostedTurnRetirement } from "~/server/domains/run/repo/run-work-retirement";
 import { PASS_MEMBER_KEY } from "~/server/kernel/pass-timing";
 import { retryDoCall } from "~/server/lib/do-retry";
 import { getRunStub } from "~/server/machinery/client";
 import type { RunActorState } from "~/server/machinery/run/rpc";
+import {
+  buildRunActorInput,
+  startOrResumeRunActor,
+  toRunActorTrigger,
+} from "~/server/workflows/runs/run-actor";
+import { runPurposePaused } from "~/server/workflows/runs/run-purposes";
 
-/** Paid work belongs to a live running Run. */
-export async function assertRunExecutable(db: Database, runId: RunId) {
-  return assertExecutableRun(await readExecutionRun(db, runId));
-}
-
-/** Upload work keeps its requester fence after the Run stops. */
-export async function readImageWorkRequester(
-  db: Database,
-  runId: RunId | null,
-) {
-  const owner = runId ? await readExecutionRun(db, runId) : undefined;
-  return {
-    cancelled:
-      owner?.failureCode === "user_cancelled" ||
-      owner?.failureCode === "dispatch_aborted",
-    activeRunId: owner?.status === "running" && !owner.retiredAt ? runId : null,
-    memberStarted: Boolean(owner && isMemberStartedRun(owner)),
-  };
-}
-
-async function readExecutionRun(db: Database, runId: RunId) {
-  const [current] = await unwrapDb(db)
-    .select({
-      status: run.status,
-      endedAt: run.endedAt,
-      failureCode: run.failureCode,
-      retiredAt: run.retiredAt,
-      trigger: run.trigger,
-      purpose: run.purpose,
-      cause: run.cause,
-    })
-    .from(run)
-    .where(and(eq(run.id, runId), notDeleted(run)))
-    .limit(1);
-  return current;
-}
-
-/** Queued work can outlive its admitting Run. Active work retains its Run's grant and fence. */
-export async function askFundingRun(
-  db: Database,
-  runId: RunId,
-): Promise<RunId | null> {
-  const owner = await readExecutionRun(db, runId);
-  if (
-    owner?.endedAt &&
-    owner.trigger !== "ephemeral" &&
-    owner.failureCode !== "user_cancelled" &&
-    owner.failureCode !== "execution_limit"
-  )
-    return null;
-  assertExecutableRun(owner);
-  return runId;
-}
-
-/** {@link assertRunExecutable} over a live Run row the caller already holds locked. */
-export function assertExecutableRun<
-  T extends Pick<typeof run.$inferSelect, "status" | "retiredAt" | "trigger">,
->(current: T | undefined): T {
-  if (!current || current.retiredAt)
-    throw new Error("Run is no longer available for paid work.");
-  if (
-    current.status !== "running" &&
-    !(current.trigger === "ephemeral" && current.status === "completed")
-  )
-    throw new Error("Run is no longer executable.");
-  return current;
-}
+export {
+  assertExecutableRun,
+  assertRunExecutable,
+  readImageWorkRequester,
+} from "./execution-read";
 
 /** A budget stop survives a Worker stop before the driver catches its typed error. */
 export async function pauseExecutionRun(
@@ -145,14 +89,9 @@ export async function pauseExecutionRun(
       )
       .returning({ id: run.id, purpose: run.purpose, status: run.status });
     if (paused[0]?.status === "needs_review") {
-      const { requestHostedTurnRetirement } =
-        await import("~/server/domains/run/repo/run-work-retirement");
       await requestHostedTurnRetirement(tx);
     }
-    if (paused[0])
-      await (
-        await import("~/server/workflows/runs/run-purposes")
-      ).runPurposePaused(tx, paused[0]);
+    if (paused[0]) await runPurposePaused(tx, paused[0]);
     return paused.length > 0;
   });
 }
@@ -218,9 +157,6 @@ export async function releaseFundingPausedDiscovery(db: Database, now: Date) {
     });
   if (released.length > 0) {
     await runAfterCommit(db, async () => {
-      let lifecyclePromise:
-        | Promise<typeof import("~/server/workflows/runs/lifecycle")>
-        | undefined;
       await Promise.allSettled(
         released.map(async (row) => {
           const stub = getRunStub(row.id);
@@ -232,12 +168,6 @@ export async function releaseFundingPausedDiscovery(db: Database, now: Date) {
             },
           );
           if (state.status === "empty") {
-            lifecyclePromise ??= import("~/server/workflows/runs/lifecycle");
-            const {
-              buildRunActorInput,
-              startOrResumeRunActor,
-              toRunActorTrigger,
-            } = await lifecyclePromise;
             const progressObj =
               typeof row.progress === "object" && row.progress !== null
                 ? row.progress

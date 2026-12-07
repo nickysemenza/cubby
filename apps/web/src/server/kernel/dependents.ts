@@ -5,7 +5,7 @@ import { uuidArrayParam } from "~/server/db/helpers/query";
 
 import type { Key, Reconciler } from "./define";
 import { entityShortcodes } from "./identity-keys";
-import { acceptedContentKey } from "./reads";
+import { acceptedContentKey } from "./keys";
 
 /**
  * Reverse dependency discovery (ADR 0029, "Shadow-mode rollout gate").

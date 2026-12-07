@@ -77,6 +77,7 @@ import {
   loadExpenseAllocations,
   type ExpenseAllocationRow,
 } from "~/server/domains/household-contribution/repo/allocation";
+import { convergePhysicalCopyLinksForPurchases } from "~/server/domains/inventory/repo/acquisition-convergence";
 import {
   RETAINED_MAIL_PROVIDERS,
   retainedMailJoin,
@@ -167,6 +168,11 @@ import {
   assertAllocationInvariance,
   redistributeBoundReplacementAttributions,
 } from "./aggregate-replacement";
+import {
+  lockHistoricalSettlement,
+  publishHistoricalDiscrepancy,
+  refreshPurchaseReviews,
+} from "./reconciliation-historical-publication";
 import {
   acceptedSiblingConflicts,
   freezePreparedNewProductLine,
@@ -1793,9 +1799,7 @@ async function applySourceOrderReconciliation(
       discovers: [scope],
     });
   }
-  await (
-    await import("~/server/domains/inventory/repo/acquisition-convergence")
-  ).convergePhysicalCopyLinksForPurchases(tx, [state.target.id], actor);
+  await convergePhysicalCopyLinksForPurchases(tx, [state.target.id], actor);
 }
 
 async function readHistoricalFinding(
@@ -3025,11 +3029,9 @@ export async function commitAcceptedSourceOrderReconciliation(
   const input = commitAcceptedSourceOrderReconciliationInput.parse(raw);
   return householdWrite(db, async (database) => {
     const authority = input.reviewedPreparation
-      ? await withTransaction(database, async (tx) => {
-          const { lockHistoricalSettlement } =
-            await import("./reconciliation-publication");
-          return lockHistoricalSettlement(tx, input.sourceOrderId, actor);
-        })
+      ? await withTransaction(database, (tx) =>
+          lockHistoricalSettlement(tx, input.sourceOrderId, actor),
+        )
       : null;
     const state = await acceptedState(
       database,
@@ -3197,20 +3199,15 @@ export async function commitAcceptedSourceOrderReconciliation(
       throw new Error(
         "Accepted Product association must preserve money, item ownership and settlement",
       );
-    await (
-      await import("~/server/domains/inventory/repo/acquisition-convergence")
-    ).convergePhysicalCopyLinksForPurchases(database, [state.target.id], actor);
+    await convergePhysicalCopyLinksForPurchases(
+      database,
+      [state.target.id],
+      actor,
+    );
     if (authority)
-      await withTransaction(database, async (tx) => {
-        const { refreshPurchaseReviews } =
-          await import("./reconciliation-publication");
-        await refreshPurchaseReviews(
-          tx,
-          authority.id,
-          authority.purchaseId,
-          actor,
-        );
-      });
+      await withTransaction(database, (tx) =>
+        refreshPurchaseReviews(tx, authority.id, authority.purchaseId, actor),
+      );
     return commitAcceptedSourceOrderReconciliationOut.parse({
       purchaseId: parseShortcodeFor("purchase", state.target.shortcode),
       alreadyApplied: !changed,
@@ -3220,8 +3217,6 @@ export async function commitAcceptedSourceOrderReconciliation(
       error instanceof ItemCorrespondenceMismatch &&
       input.reviewedPreparation
     ) {
-      const { publishHistoricalDiscrepancy } =
-        await import("./reconciliation-publication");
       const finding = await publishHistoricalDiscrepancy(
         db,
         input.sourceOrderId,

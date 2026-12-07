@@ -2,7 +2,7 @@ import { createLogger } from "@cubby/worker-tracing";
 
 import { TELEMETRY_SCHEMA_VERSION } from "~/lib/http-cache";
 import { withCfEnv } from "~/server/cf-env";
-import { db, withInvocationDb, type Database } from "~/server/db";
+import type { Database } from "~/server/db";
 import { recordDatabaseWrite } from "~/server/db/freshness/client";
 import {
   INBOUND_EMAIL_MAX_RAW_BYTES,
@@ -111,8 +111,9 @@ export async function runEmailInvocation(
           return;
         }
 
+        // Defer database, MIME parser, and ingestion modules until an authorized message passes.
+        const { db, withInvocationDb } = await import("~/server/db");
         const runWithDb = ports.withDb ?? withInvocationDb;
-        // Defer MIME parser and ingestion modules until an authorized message passes.
         const ingest =
           ports.ingest ??
           (await import("~/server/domains/mail/service/inbound-email"))

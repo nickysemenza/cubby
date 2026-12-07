@@ -1,7 +1,9 @@
 import { aiFundingContract } from "~/contracts/ai.contract";
 import { readAiFundingStatus, resetFundingRefusal } from "~/server/ai/funding";
+import { readAiFundingSources } from "~/server/ai/funding";
 import { resumeFundingPausedRuns } from "~/server/ai/funding-wait";
 import { requireMemberControl } from "~/server/domains/run/repo/agent-capabilities";
+import { redispatchFundingPausedImports } from "~/server/domains/run/repo/run-control";
 import type { AuthenticatedRequestContext } from "~/server/http/request-context";
 import { implementOperationDomain } from "~/server/operation-runtime/operation-domain.server";
 
@@ -25,12 +27,9 @@ export const aiFundingHandlers = implementOperationDomain(aiFundingContract, {
   status: async (context) => readAiFundingStatus(context.db),
   redispatchFundingPausedImports: async (context) => {
     await assertMember(context);
-    const { readAiFundingSources } = await import("~/server/ai/funding");
     const sources = await readAiFundingSources({ now: new Date() });
     if (!Object.values(sources).some((source) => source.availability.usable))
       return { resumed: 0 };
-    const { redispatchFundingPausedImports } =
-      await import("~/server/domains/run/repo/run-control");
     return { resumed: await redispatchFundingPausedImports(context.db) };
   },
   resetFundingRefusal: async (context, input) => {

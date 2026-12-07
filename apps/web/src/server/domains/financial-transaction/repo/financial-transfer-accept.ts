@@ -18,6 +18,7 @@ import {
   ledgerParty,
   ledgerTransfer,
 } from "~/server/db/schema";
+import { updateBankTransactions } from "~/server/domains/financial-transaction/repo/bank-mutations";
 import {
   transferEvidenceLegFields,
   transferEvidenceLegProblem,
@@ -118,8 +119,6 @@ export async function acceptFinancialTransferPair(
         scopes: [scope],
       },
     ]);
-    const { updateBankTransactions } =
-      await import("~/server/domains/financial-transaction/repo/bank-mutations");
     await updateBankTransactions(
       database,
       [outflow, inflow]

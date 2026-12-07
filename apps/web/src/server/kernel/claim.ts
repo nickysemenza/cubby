@@ -72,6 +72,10 @@ import {
   workItemConsumers,
 } from "~/server/kernel/work-item-projection";
 import { askWork, claimWork, scopeWork } from "~/server/kernel/work-state";
+import {
+  noteHouseholdMachineryParkedCause,
+  wakeMachineryByCause,
+} from "~/server/machinery/client";
 
 import { touchDrainWork, touchedDrainWork } from "./context";
 import type { AskKind, ClaimLimit, Reconciler } from "./define";
@@ -313,8 +317,6 @@ export async function settleFailure(
           cause === "configuration" ||
           cause === "rendition")
       ) {
-        const { noteHouseholdMachineryParkedCause } =
-          await import("~/server/machinery/client");
         await noteHouseholdMachineryParkedCause(
           cause === "funding" ? "funding" : "probe",
         );
@@ -1124,8 +1126,6 @@ export async function releaseFundingWaits(
   await repositoryAfterCommit(
     db,
     async () => {
-      const { wakeMachineryByCause } =
-        await import("~/server/machinery/client");
       await wakeMachineryByCause({ causes: [kernelWaitCause.enum.funding] });
     },
     "release_funding_waits",
@@ -1157,8 +1157,6 @@ export async function releaseParkedProbes(
   await repositoryAfterCommit(
     db,
     async () => {
-      const { wakeMachineryByCause } =
-        await import("~/server/machinery/client");
       await wakeMachineryByCause({ causes, evidence });
     },
     "kernel.release-parked-probes",

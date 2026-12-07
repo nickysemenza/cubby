@@ -48,6 +48,7 @@ import type {
   KernelMcpAction,
   KernelUnitRunner,
 } from "~/server/mcp/kernel-actions";
+import { assertPiWriteScope } from "~/server/mcp/pi-write-scope";
 import {
   executePurchaseAgentMutation,
   purchaseAgentSelfGoverned,
@@ -1238,8 +1239,6 @@ function registerCompiledTool(
           item?: { action: string; args: ToolArguments },
         ) => {
           if (delegation && mutation) {
-            const { assertPiWriteScope } =
-              await import("~/server/mcp/pi-write-scope");
             return assertPiWriteScope(
               db,
               delegation,

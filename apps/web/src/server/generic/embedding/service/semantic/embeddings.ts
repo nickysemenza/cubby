@@ -1,5 +1,5 @@
 import type { OptionalAiUnavailable } from "@cubby/schemas/ai";
-import type { RunId } from "@cubby/schemas/identifiers";
+import { runEntityId, type RunId } from "@cubby/schemas/identifiers";
 import type { AiUsageTransport } from "@cubby/schemas/telemetry";
 import { getErrorMessage } from "@cubby/shared";
 import {
@@ -35,7 +35,10 @@ import { recordFeatureUsage } from "~/server/ai/usage";
 import { afterResponse } from "~/server/cf-env";
 import type { Database } from "~/server/db";
 import { findPgError } from "~/server/errors/db-errors";
+import { formatQueryEmbeddingText } from "~/server/generic/embedding/repo/semantic/hash";
 import { readAskAnswer, withAsk } from "~/server/kernel/api";
+import { defineAsk } from "~/server/kernel/declare";
+import { WorkPausedError } from "~/server/kernel/work-errors";
 import { TraceNames, withTrace } from "~/server/observability/tracing";
 
 import { getSemanticEmbeddingConfig } from "./config";
@@ -258,13 +261,56 @@ type QueryEmbeddingOptions = {
   interactive?: boolean;
 };
 
+const queryEmbeddingConfig = getSemanticEmbeddingConfig();
+
+export const queryEmbeddingAsk = defineAsk({
+  feature: SEMANTIC_QUERY_FEATURE.feature,
+  producer: "embedding",
+  gateLane: "catalog",
+  schedulingWeight: 2,
+  promptVersion: SEMANTIC_QUERY_FEATURE.promptVersion,
+  input: z.object({
+    text: z
+      .string()
+      .trim()
+      .min(1)
+      .transform((text) => text.replace(/\s+/g, " ").toLowerCase()),
+    interactive: z.boolean().default(false),
+  }),
+  output: z.array(z.number().finite()).length(queryEmbeddingConfig.dimensions),
+  policy: {
+    model: queryEmbeddingConfig.model,
+    parameters: { dimensions: queryEmbeddingConfig.dimensions },
+    outputRevision: "2",
+  },
+  label: "search candidates",
+  async admit() {
+    if (!semanticEmbeddingsConfigured())
+      throw new WorkPausedError("Semantic search is not configured");
+  },
+  async produce(input, { db, runId }) {
+    const [output] = await embedTexts([formatQueryEmbeddingText(input.text)], {
+      db,
+      config: queryEmbeddingConfig,
+      feature: SEMANTIC_QUERY_FEATURE.feature,
+      operation: "queryEmbedding",
+      interactive: input.interactive,
+      ...(runId
+        ? {
+            runId: runEntityId.parse(runId),
+          }
+        : {}),
+    });
+    if (!output) throw new Error("Embedding provider returned no query vector");
+    return { output, model: queryEmbeddingConfig.model };
+  },
+});
+
 export async function embedQueryWithMeta(
   query: string,
   opts?: QueryEmbeddingOptions,
 ): Promise<QueryEmbeddingResult | null> {
   if (!query.trim()) return null;
-  const { queryEmbeddingAsk } =
-    await import("~/server/generic/embedding/module");
   const input = queryEmbeddingAsk.input.parse({
     text: query,
     interactive: opts?.interactive ?? false,

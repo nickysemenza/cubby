@@ -23,7 +23,7 @@ import { sameLineTitle } from "~/server/domains/purchase-money/policy/import-lin
 import { receiptProductQuantity } from "~/server/domains/purchase-money/repo/writer-plan";
 import { assertClassificationPolicies } from "~/server/domains/spending-category/repo/classification-field-policy";
 
-import { reconciliationFingerprint } from "./reconciliation-observations";
+import { reconciliationFingerprint } from "./reconciliation-fingerprint";
 import type {
   ReconciliationFix,
   ReconciliationState,

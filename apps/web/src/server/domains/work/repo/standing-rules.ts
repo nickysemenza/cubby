@@ -17,13 +17,14 @@ import type {
   standingRuleRef,
 } from "~/contracts/work-queue.contract";
 import type { Database } from "~/server/db/database";
-import { getDb, withHouseholdWriteDatabase } from "~/server/db/helpers/core";
+import { getDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { cashPurchaserSubject } from "~/server/domains/financial-account/policy/purchaser";
 import { updateFinancialAccount } from "~/server/domains/financial-account/repo/financial-account";
 import { updateVendorAccount } from "~/server/domains/vendor-account/repo/vendor-account";
 import { updateVendor } from "~/server/domains/vendor/repo/vendor";
 import { decide } from "~/server/kernel/api";
+import { withHouseholdWriteDatabase } from "~/server/kernel/household-write";
 import { isoText } from "~/server/kernel/sql-time";
 
 type Rule = z.output<typeof standingRule>;

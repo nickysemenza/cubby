@@ -23,18 +23,12 @@ import {
   parseShortcodeFor,
   type VendorId,
 } from "@cubby/schemas/identifiers";
-import {
-  GROUP_ANSWER_FIELD,
-  groupAnswer,
-  type GroupAnswer,
-  type KernelGapAction,
-} from "@cubby/schemas/kernel/stage";
+import { groupAnswer, type GroupAnswer } from "@cubby/schemas/kernel/stage";
 import { qualityOverviewData } from "@cubby/schemas/observability";
 import {
   STATEMENT_SELLER_RESEARCH,
   STATEMENT_SELLER_UNKNOWN,
   statementMerchantKey,
-  statementSellerKey,
   statementSellerResearch,
   statementSellerSubject,
 } from "@cubby/schemas/statement-answers";
@@ -52,23 +46,14 @@ import {
   sourceTransactionRecord,
   vendor,
 } from "~/server/db/schema";
-import { cashPurchaserSubject } from "~/server/domains/financial-account/policy/purchaser";
 import { updateFinancialAccount } from "~/server/domains/financial-account/repo/financial-account";
 import {
   canonicalDescriptor,
-  descriptionAlias,
   descriptorLast4,
-  externalAlias,
 } from "~/server/domains/financial-transaction/policy/statement-account";
-import {
-  accountAliases,
-  vendorMerchants,
-} from "~/server/domains/financial-transaction/repo/money-read-indexes";
+import { ensureMailVendorAccount } from "~/server/domains/purchase-import/repo/gmail/mail-account";
+import { readStandingPurchaserBasis } from "~/server/domains/purchase-import/repo/purchaser-evidence";
 import { statementProviderAccountId } from "~/server/domains/transaction-import/policy/source-transaction-record-identity";
-import {
-  purchaserKey,
-  standingPurchasers,
-} from "~/server/domains/vendor-account/repo/purchaser-key";
 import { updateVendorAccount } from "~/server/domains/vendor-account/repo/vendor-account";
 import {
   updateVendor,
@@ -77,59 +62,35 @@ import {
 import { createAppError } from "~/server/errors/app-error";
 import { changed, decide, householdWrite } from "~/server/kernel/api";
 import type { DecisionInput } from "~/server/kernel/declare";
-import type { KernelChange, Key, ReadIndex } from "~/server/kernel/define";
-import { groupAnswerFor, indexKey } from "~/server/kernel/keys";
+import type { KernelChange, Key } from "~/server/kernel/define";
+import { indexKey } from "~/server/kernel/keys";
 import { dependentScopeCounts } from "~/server/kernel/work-state-read";
 
-/** What identifies one standing fact, per kind. */
-type Identities = {
-  /** A source account, by provider account id or else its descriptor. */
-  statementAccountAlias: {
-    source: string;
-    providerAccountId: string | null;
-    descriptor: string;
-  };
-  /** A statement seller, by its bank description. */
-  vendorMerchant: { description: string | null | undefined };
-  /** One household cash account. */
-  cashPurchaser: { accountId: string };
-  /** One member's own mail from one proven seller. */
-  mailPurchaser: { partyId: string; vendorId: string };
-};
+import {
+  standingFactAnswerFor,
+  standingFactKey,
+  standingFactKinds,
+  standingFactSpecs,
+  standingFactSubject,
+  type StandingFactKind,
+} from "./standing-fact-keys";
 
-/** The evidence an offered answer was computed from, per kind. */
-type Evidence = {
-  statementAccountAlias: { observationId: string };
-  vendorMerchant: {
-    transactionId: string;
-    rawDescription: string | null;
-    merchant: string | null;
-  };
-  cashPurchaser: { transactionId: string };
-  mailPurchaser: { questionId: string };
-};
+export {
+  isStandingFactAnswer,
+  offerStandingFact,
+  standingFactKey,
+  standingFactRef,
+  standingFactSubject,
+} from "./standing-fact-keys";
 
-export type StandingFactKind = keyof Identities;
-
-type Declaration<K extends StandingFactKind> = {
-  /** The record a Group answer of this kind chooses. */
-  answerTarget: GroupAnswer["answerTarget"];
-  /** The scope kind whose subject offers this kind's answer. */
-  scope: string;
-  /** The read index a standing input of this kind cites, if it has one. */
-  index(): ReadIndex | null;
-  key(identity: Identities[K]): string | null;
-  evidence(evidence: Evidence[K]): readonly (string | null)[];
-  /** Validate one answer against current evidence and save it. */
-  record(
-    ports: StandingFactPorts,
-    tx: Database,
-    actor: ActorContext,
-    id: string,
-    answer: GroupAnswer,
-    value: unknown,
-  ): Promise<Saved>;
-};
+type Recorder = (
+  ports: StandingFactPorts,
+  tx: Database,
+  actor: ActorContext,
+  id: string,
+  answer: GroupAnswer,
+  value: unknown,
+) => Promise<Saved>;
 
 /**
  * The kernel effects and record writers recording reaches for. Production
@@ -171,11 +132,7 @@ export type StandingFactPorts = {
   ) => Promise<{ shortcode: string; standingMailPurchaser: boolean }>;
 };
 
-async function productionPorts(): Promise<StandingFactPorts> {
-  const [purchaserEvidence, mailAccount] = await Promise.all([
-    import("~/server/domains/purchase-import/repo/purchaser-evidence"),
-    import("~/server/domains/purchase-import/repo/gmail/mail-account"),
-  ]);
+function productionPorts(): StandingFactPorts {
   return {
     householdWrite,
     changed,
@@ -184,8 +141,8 @@ async function productionPorts(): Promise<StandingFactPorts> {
     updateVendor,
     vendorIdentityMatches,
     updateVendorAccount,
-    readStandingPurchaserBasis: purchaserEvidence.readStandingPurchaserBasis,
-    ensureMailVendorAccount: mailAccount.ensureMailVendorAccount,
+    readStandingPurchaserBasis,
+    ensureMailVendorAccount,
   };
 }
 
@@ -200,138 +157,12 @@ export type StandingFactRecorded = Saved & {
   woke: number;
 };
 
-const declarations: { [K in StandingFactKind]: Declaration<K> } = {
-  statementAccountAlias: {
-    answerTarget: "financialAccount",
-    scope: "bank",
-    index: () => accountAliases,
-    key: ({ source, providerAccountId, descriptor }) =>
-      providerAccountId
-        ? externalAlias(source, providerAccountId)
-        : descriptor.trim()
-          ? descriptionAlias(source, descriptor)
-          : null,
-    evidence: ({ observationId }) => [observationId],
-    record: recordAccountAlias,
-  },
-  vendorMerchant: {
-    answerTarget: "vendor",
-    scope: "purchaseEvent",
-    index: () => vendorMerchants,
-    key: ({ description }) => statementSellerKey(description),
-    evidence: ({ transactionId, rawDescription, merchant }) => [
-      transactionId,
-      rawDescription,
-      merchant,
-    ],
-    record: recordVendorMerchant,
-  },
-  cashPurchaser: {
-    answerTarget: "financialAccount",
-    scope: "purchaseEvent",
-    index: () => null,
-    key: ({ accountId }) => cashPurchaserSubject(accountId),
-    evidence: ({ transactionId }) => [transactionId],
-    record: recordCashPurchaser,
-  },
-  mailPurchaser: {
-    answerTarget: "vendorAccount",
-    scope: "email",
-    index: () => standingPurchasers,
-    key: ({ partyId, vendorId }) => purchaserKey(partyId, vendorId),
-    evidence: ({ questionId }) => [questionId],
-    record: recordMailPurchaser,
-  },
+const recorders: Record<StandingFactKind, Recorder> = {
+  statementAccountAlias: recordAccountAlias,
+  vendorMerchant: recordVendorMerchant,
+  cashPurchaser: recordCashPurchaser,
+  mailPurchaser: recordMailPurchaser,
 };
-
-// SAFETY: `declarations` is a mapped object over exactly the StandingFactKind keys.
-const kinds = Object.keys(declarations) as StandingFactKind[];
-
-/** Statement identities can lack a key; account and purchaser identities always have one. */
-type KeyOf<K extends StandingFactKind> = K extends
-  | "statementAccountAlias"
-  | "vendorMerchant"
-  ? string | null
-  : string;
-
-/** The retained identity key one standing fact is saved under, or null when the record has none. */
-export function standingFactKey<K extends StandingFactKind>(
-  kind: K,
-  identity: Identities[K],
-): KeyOf<K> {
-  // SAFETY: only the statement kinds' key functions return null.
-  return declarations[kind].key(identity) as KeyOf<K>;
-}
-
-/** The read index holding one kind's standing facts. */
-function standingFactIndex(
-  kind: "statementAccountAlias" | "vendorMerchant" | "mailPurchaser",
-): ReadIndex {
-  return declarations[kind].index()!;
-}
-
-/** The index key a standing input cites as its provenance. */
-export function standingFactRef(
-  kind: "statementAccountAlias" | "vendorMerchant" | "mailPurchaser",
-  key: string,
-): Key {
-  return indexKey(standingFactIndex(kind).name, key);
-}
-
-/**
- * The Decision subject a kind kept as a Decision is stored under: the cash
- * account's purchaser, or the researched Vendor candidates of one seller.
- */
-export function standingFactSubject(
-  kind: "vendorMerchant" | "cashPurchaser",
-  key: string,
-): string {
-  return kind === "cashPurchaser"
-    ? key
-    : statementSellerSubject(
-        groupAnswerFor("vendor", key, STATEMENT_SELLER_RESEARCH).groupKey,
-      );
-}
-
-const answerFor = <K extends StandingFactKind>(
-  kind: K,
-  key: string,
-  choice: string,
-  evidence: Evidence[K],
-): GroupAnswer =>
-  groupAnswerFor(
-    declarations[kind].answerTarget,
-    key,
-    choice,
-    ...declarations[kind].evidence(evidence),
-  );
-
-/** The Group answer action that saves `choice` for every record sharing `key`. */
-export function offerStandingFact<K extends StandingFactKind>(
-  kind: K,
-  key: string,
-  choice: string,
-  evidence: Evidence[K],
-  action: { subject: string; label: string },
-): KernelGapAction {
-  return {
-    channel: "assignment",
-    kind: "set",
-    subject: action.subject,
-    field: GROUP_ANSWER_FIELD,
-    value: answerFor(kind, key, choice, evidence),
-    label: action.label,
-  };
-}
-
-/** Whether a question offers a Group answer among its actions. */
-export const offersStandingFact = (
-  actions: readonly Pick<KernelGapAction, "field">[],
-) => actions.some(({ field }) => field === GROUP_ANSWER_FIELD);
-
-/** Whether one decision answers a Group answer rather than its own record. */
-export const isStandingFactAnswer = (decision: { field?: string | null }) =>
-  decision.field === GROUP_ANSWER_FIELD;
 
 const stale = () =>
   createAppError(
@@ -353,10 +184,10 @@ function kindOf(subject: string, answer: GroupAnswer) {
   const split = subject.indexOf(":");
   const scope = split < 0 ? "" : subject.slice(0, split);
   const id = subject.slice(split + 1);
-  const kind = kinds.find(
+  const kind = standingFactKinds.find(
     (candidate) =>
-      declarations[candidate].scope === scope &&
-      declarations[candidate].answerTarget === answer.answerTarget,
+      standingFactSpecs[candidate].scope === scope &&
+      standingFactSpecs[candidate].answerTarget === answer.answerTarget,
   );
   if (!kind || !id) throw stale();
   return { kind, id };
@@ -380,19 +211,13 @@ export async function recordStandingFact(
 ): Promise<StandingFactRecorded> {
   const answer = groupAnswer.parse(input.value);
   const { kind, id } = kindOf(input.subject, answer);
-  const declaration = declarations[kind];
-  const ports = options.ports ?? (await productionPorts());
+  const spec = standingFactSpecs[kind];
+  const record = recorders[kind];
+  const ports = options.ports ?? productionPorts();
   return ports.householdWrite(db, async (tx) => {
     await options.guard?.(tx);
-    const saved = await declaration.record(
-      ports,
-      tx,
-      actor,
-      id,
-      answer,
-      input.value,
-    );
-    const index = declaration.index();
+    const saved = await record(ports, tx, actor, id, answer, input.value);
+    const index = spec.index();
     const raised =
       index && saved.kept !== "decision"
         ? [indexKey(index.name, saved.key)]
@@ -455,8 +280,9 @@ async function recordAccountAlias(
   const choice = parseShortcodeFor("financialAccount", answer.choice);
   if (
     !key ||
-    answerFor("statementAccountAlias", key, choice, { observationId: head.id })
-      .revision !== answer.revision
+    standingFactAnswerFor("statementAccountAlias", key, choice, {
+      observationId: head.id,
+    }).revision !== answer.revision
   )
     throw stale();
 
@@ -584,7 +410,7 @@ async function recordVendorMerchant(
   });
   if (
     !key ||
-    answerFor("vendorMerchant", key, answer.choice, {
+    standingFactAnswerFor("vendorMerchant", key, answer.choice, {
       transactionId: transaction.id,
       rawDescription: transaction.rawDescription,
       merchant: transaction.merchant,
@@ -678,8 +504,8 @@ async function recordCashPurchaser(
     : null;
   if (
     !key ||
-    answerFor("cashPurchaser", key, choice, { transactionId }).revision !==
-      answer.revision
+    standingFactAnswerFor("cashPurchaser", key, choice, { transactionId })
+      .revision !== answer.revision
   )
     throw stale();
   const [purchaser] = await q
@@ -724,7 +550,7 @@ async function recordMailPurchaser(
   if (
     !basis ||
     !key ||
-    answerFor("mailPurchaser", key, basis.partyShortcode, {
+    standingFactAnswerFor("mailPurchaser", key, basis.partyShortcode, {
       questionId: basis.questionId,
     }).revision !== answer.revision
   )
@@ -755,8 +581,8 @@ const impactRow = qualityOverviewData.shape.standingAnswerImpact.element;
 export async function readStandingFactImpact(
   db: Database,
 ): Promise<z.output<typeof impactRow>[]> {
-  const indexes = kinds.flatMap((kind) => {
-    const index = declarations[kind].index();
+  const indexes = standingFactKinds.flatMap((kind) => {
+    const index = standingFactSpecs[kind].index();
     return index ? [index] : [];
   });
   const counts = await dependentScopeCounts(db, {

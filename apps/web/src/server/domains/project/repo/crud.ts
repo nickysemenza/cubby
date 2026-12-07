@@ -21,7 +21,6 @@ import { DECLARED_EDGE_DELETE_POLICIES } from "~/server/db/generated/declared-ed
 import { DECLARED_EDGE_DELETE_HOOKS } from "~/server/db/generated/declared-edges.gen";
 import {
   databaseForTransaction,
-  withHouseholdWrite,
   withTransaction,
 } from "~/server/db/helpers/core";
 import { updateLiveAndReturn } from "~/server/db/helpers/crud";
@@ -67,6 +66,7 @@ import {
   resolveRowOrThrow,
 } from "~/server/generic/shortcode/repo/shortcode-resolver";
 import { insertWithShortcode } from "~/server/generic/shortcode/repo/shortcode-utils";
+import { withHouseholdWrite } from "~/server/kernel/household-write";
 
 import { projectDependencyIds } from "./analytics";
 import { projectScaffold } from "./lookup";

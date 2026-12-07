@@ -39,6 +39,7 @@ import {
   type FieldsChanges,
   type FieldsRow,
 } from "./plan";
+import { readStoredRows } from "./stored-field";
 
 /** Records one correction rechecks (ADR 0028 item 5). */
 const RECHECK_LIMIT = 25;
@@ -351,9 +352,12 @@ export function holdFieldsValues<V extends object>(
         before ??
           (mode === "update" && plan && Object.keys(owned).length
             ? ((
-                await (
-                  await import("./stored-field")
-                ).readStoredRows(database, plan, [recordId], Object.keys(owned))
+                await readStoredRows(
+                  database,
+                  plan,
+                  [recordId],
+                  Object.keys(owned),
+                )
               ).get(recordId) ?? {})
             : {}),
         owned,

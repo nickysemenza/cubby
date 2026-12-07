@@ -10,7 +10,7 @@ import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import {
   hostedTurnRetiringSql,
   PURCHASE_AGENT_TURN_FEATURE,
-} from "~/server/domains/run/repo/run-work-retirement";
+} from "~/server/domains/run/repo/hosted-turn-predicates";
 import {
   askAutomaticRetryRecorded,
   askStuckSql,

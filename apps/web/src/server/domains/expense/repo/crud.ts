@@ -50,6 +50,7 @@ import {
   createPurchaseEventRecords,
   updatePurchaseEventRecords,
 } from "~/server/domains/financial-transaction/repo/purchase-event-mutations";
+import { rejectPurchaseEventWhere } from "~/server/domains/financial-transaction/repo/purchase-event-mutations";
 import {
   assertExplicitSourceClaimsForAmountChange,
   replaceLedgerSourceClaims,
@@ -1119,8 +1120,6 @@ export const deleteExpensesWithPurchaseEffects = async (
     await enterWriteTransaction(tx, { lane: "money", mode: "member" });
     const ids = await resolveAllOrThrow(tx, "expense", shortcodes);
     const result = await removeExpensesWithPurchaseEffects(tx, ids, actor);
-    const { rejectPurchaseEventWhere } =
-      await import("~/server/domains/financial-transaction/repo/purchase-event-mutations");
     await rejectPurchaseEventWhere(
       tx,
       "expense",

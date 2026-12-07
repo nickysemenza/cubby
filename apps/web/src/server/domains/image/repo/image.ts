@@ -123,6 +123,10 @@ import {
   imageProcessingJob,
 } from "~/server/db/image-processing-schema";
 import {
+  checkPiWriteScope,
+  hasPiWriteScope,
+} from "~/server/db/pi-write-context";
+import {
   aiAnalysis,
   entityAttachment,
   image,
@@ -142,6 +146,7 @@ import {
   imageProcessingIssueExpression,
   loadImageProcessingIssues,
 } from "~/server/domains/image-processing/repo/image-processing-issues";
+import { scheduleAutomaticSubjectLiftIfEligible } from "~/server/domains/image-processing/repo/image-processing-submission";
 import { loadImageAnalysisSummaries } from "~/server/domains/image/repo/image-analysis-summary";
 import type {
   DeriveImageCaptureCurrent as ImageCaptureStateRow,
@@ -180,6 +185,8 @@ import {
   type ShortcodeTable,
 } from "~/server/generic/shortcode/repo/shortcode-tables";
 import { insertWithShortcode } from "~/server/generic/shortcode/repo/shortcode-utils";
+import { withdrawUnknownAsks } from "~/server/kernel/ask-retry-publication";
+import { householdWrite } from "~/server/kernel/gate";
 
 /** The attachment role already chose gallery storage for this target. */
 const galleryTarget = (entity: AttachableImageEntity): GalleryEntity => {
@@ -1953,8 +1960,6 @@ const deleteImagesTx = async (
     FROM "ImageProcessingJob" j
     WHERE j."imageId" = ANY(${uuidArrayParam(ids)})
       AND j."askId" = a.id AND a."cancelledAt" IS NULL AND a."answeredAt" IS NULL RETURNING a.id, a.state`);
-  const { withdrawUnknownAsks } =
-    await import("~/server/kernel/ask-retry-publication");
   await withdrawUnknownAsks(
     tx,
     retiredAsks.filter((row) => row.state === "unknown").map(({ id }) => id),
@@ -2151,8 +2156,6 @@ export const associateImagesWithProduct = async (
     productId,
     resolvedImageIds,
   );
-  const { scheduleAutomaticSubjectLiftIfEligible } =
-    await import("~/server/domains/image-processing/repo/image-processing-submission");
   await scheduleAutomaticSubjectLiftIfEligible(db, resolvedImageIds);
 };
 
@@ -2310,10 +2313,7 @@ export async function withImageVerificationScope<T>(
   db: Database,
   work: (database: Database, delegated: boolean) => Promise<T>,
 ) {
-  const { checkPiWriteScope, hasPiWriteScope } =
-    await import("~/server/db/pi-write-context");
   if (!hasPiWriteScope()) return work(db, false);
-  const { householdWrite } = await import("~/server/kernel/gate");
   return householdWrite(
     db,
     async (tx) => {

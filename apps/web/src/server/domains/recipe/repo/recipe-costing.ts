@@ -70,6 +70,7 @@ import {
 import type { UsdaFoodBatchPort } from "~/server/domains/usda-food/repo/usda-helpers";
 import { createAppError } from "~/server/errors/app-error";
 import { recordChange } from "~/server/generic/changes/repo/change";
+import { requestDerivedCatchUp } from "~/server/generic/derived/repo/rebuild";
 import {
   resolveAllPresent,
   resolveLiveShortcodes,
@@ -637,8 +638,6 @@ export class RecipeCostingService {
     const ids = uniq(recipeIds);
     if (ids.length === 0) return 0;
     await markRecipesStale(this.db, ids);
-    const { requestDerivedCatchUp } =
-      await import("~/server/generic/derived/repo/rebuild");
     await requestDerivedCatchUp(this.db);
     return ids.length;
   }

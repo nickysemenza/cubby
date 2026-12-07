@@ -16,6 +16,8 @@ import {
 import { withDigest } from "~/server/generic/entity-report/repo/digest";
 import { foldRepeatedRows } from "~/server/generic/entity-report/repo/fold-repeats";
 import { type ReportViewer } from "~/server/generic/entity-report/repo/records";
+
+import { buildCollectionReport } from "./collection";
 /** The blocks both clients draw for one detail slot of one record. */
 export async function buildEntityReport(
   db: Database,
@@ -25,7 +27,6 @@ export async function buildEntityReport(
   services?: ReportServices,
 ): Promise<EntityReportOut> {
   if (input.scope.kind !== "record") {
-    const { buildCollectionReport } = await import("./collection");
     return withDigest(foldRepeatedRows(await buildCollectionReport(db, input)));
   }
   if (input.slot === "task.briefing")

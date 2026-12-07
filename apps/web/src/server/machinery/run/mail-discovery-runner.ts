@@ -42,12 +42,15 @@ import { classifyWorkFailure } from "~/server/kernel/failure";
 import { workAdmissionQuietHoursEnd } from "~/server/kernel/quiet-hours";
 import { retryDoCall } from "~/server/lib/do-retry";
 import type { ProviderGateAcquireResult } from "~/server/machinery/provider-gate/rpc";
+import { MAILBOX_DISCOVERY_PASS } from "~/server/workflows/pass-names";
 import { computeBroadMailDelayMs } from "~/server/workflows/runs/broad-mail-pacing";
 import { isWorkflowInterrupted } from "~/server/workflows/runs/execution";
 import {
   advanceHostedMailDiscoveryPage,
-  announceMailDiscoveryVacancy,
   continueHostedMailDiscovery,
+} from "~/server/workflows/runs/hosted-mail-discovery";
+import {
+  announceMailDiscoveryVacancy,
   mailAdmissionRecoveryAt,
   mailDiscoveryBackpressure,
   MailDiscoveryBackpressureError,
@@ -351,9 +354,7 @@ async function resolveAdmissionAndFunding(
     (await parkHistoricalMailDiscovery(ctx.db, ctx.runId, ctx.params)) !==
       "enabled"
   ) {
-    const { mailboxDiscoveryPass } =
-      await import("~/server/workflows/purchase-discovery-pass");
-    await scheduleMachineryPass(ctx.db, mailboxDiscoveryPass, {
+    await scheduleMachineryPass(ctx.db, MAILBOX_DISCOVERY_PASS, {
       memberRequested: true,
     }).catch(() => undefined);
     await cancelGmailGateWaiter(ctx.host, ctx.effectiveActorUserId);

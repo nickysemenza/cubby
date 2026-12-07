@@ -97,14 +97,23 @@ import {
   recordFeatureUsage,
   type UsageCallContext,
 } from "~/server/ai/usage";
+import {
+  isOurBucketUrl,
+  extractKeyFromUrl,
+  getR2PublicUrl,
+} from "~/server/clients/r2-public-url";
 import type { Database } from "~/server/db";
+import { getVerifiedImageRendition } from "~/server/domains/image/repo/image-identification";
 import { inspectImageFile } from "~/server/domains/image/repo/image-integrity";
 import { withAsk } from "~/server/kernel/api";
 import { insideProduce } from "~/server/kernel/produce-ledger";
 import { WorkDeferredError } from "~/server/kernel/work-errors";
 import { call, traced, Wave } from "~/server/lib/effect-runtime";
 
+import { captureAiInput, preparingAiInputs } from "./evaluation-inputs";
 import { isGatewayAdmissionWait } from "./gateway-egress-client";
+import { modelAskSpecFor, structuredModelInput } from "./model-ask-spec";
+import { retainModelMedia } from "./model-media";
 
 interface Answered<T> {
   value: T;
@@ -256,8 +265,6 @@ async function resolveImageContent(
   db?: Database,
 ): Promise<ImageContent> {
   let bytes: Uint8Array;
-  const { isOurBucketUrl, extractKeyFromUrl, getR2PublicUrl } =
-    await import("~/server/clients/r2-public-url");
   const sourceUrl =
     part.source.type === "url" &&
     part.type === "image" &&
@@ -306,9 +313,7 @@ async function resolveImageContent(
       const sourceKey = extractKeyFromUrl(sourceUrl);
       const retained =
         db && sourceKey
-          ? await (
-              await import("~/server/domains/image/repo/image-identification")
-            ).getVerifiedImageRendition(db, {
+          ? await getVerifiedImageRendition(db, {
               sourceKey,
               sourceHash: inspected.sha256,
             })
@@ -757,8 +762,6 @@ async function structuredFeature<T>(
   ctx: AiRunContext<T>,
   ports: StructuredRunPorts,
 ): Promise<T> {
-  const { captureAiInput, preparingAiInputs } =
-    await import("./evaluation-inputs");
   await captureAiInput(spec, ctx.operation, request);
   if (preparingAiInputs()) {
     if (spec.feature !== "selection-overflow")
@@ -775,17 +778,16 @@ async function structuredFeature<T>(
     !insideProduce() &&
     ports === productionStructuredRunPorts
   ) {
-    const { modelAskFor, structuredModelInput } = await import("./model-asks");
     const media = await identifyMedia(request, ctx.db);
-    const kind = modelAskFor(spec);
+    const kind = modelAskSpecFor(spec);
     // Domain validation also applies to replayed Answers. A repair changes
     // the question and therefore has its own durable Ask and paid result.
     let question = media.sent;
     for (let attempt = 0; attempt < 2; attempt++) {
       const sent = question;
-      const input = await (
-        await import("./model-media")
-      ).retainModelMedia(structuredModelInput(spec, sent, ctx.answerRevision));
+      const input = await retainModelMedia(
+        structuredModelInput(spec, sent, ctx.answerRevision),
+      );
       const result = await withAsk(
         ctx.db,
         {

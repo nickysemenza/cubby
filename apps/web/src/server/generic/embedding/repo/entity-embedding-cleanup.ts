@@ -17,6 +17,10 @@ import { searchDocument } from "~/server/db/schema";
 import { recordChange } from "~/server/generic/changes/repo/change";
 import { getOrphanedSearchDocumentRefs } from "~/server/generic/search/repo/search-document";
 import { scheduleMachineryPass } from "~/server/kernel/api";
+import {
+  productionEmbeddingRefreshPort,
+  schedulePhotoEmbeddingSync,
+} from "~/server/workflows/background-tasks/embedding";
 
 /** Revalidate persisted candidates and retire orphaned search documents atomically. */
 export async function retireStillOrphanedSearchArtifacts(
@@ -86,8 +90,6 @@ async function retireSearchArtifactsTx(
     });
   }
   if (entityKind === "image") {
-    const { productionEmbeddingRefreshPort, schedulePhotoEmbeddingSync } =
-      await import("~/server/workflows/background-tasks/embedding");
     if (productionEmbeddingRefreshPort.configured()) {
       await schedulePhotoEmbeddingSync(databaseForTransaction(tx));
     }

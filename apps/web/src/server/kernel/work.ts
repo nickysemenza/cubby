@@ -52,7 +52,7 @@ type Q = Pick<RepositoryQueryClient, "execute">;
 
 type WorkItem = NeedsYouPage["items"][number];
 type WorkAction = WorkItem["actions"][number];
-type NeedsYouSupplement = { cohort?: string } & Pick<
+export type NeedsYouSupplement = { cohort?: string } & Pick<
   WorkItem,
   "entity" | "shortcode" | "firstGap" | "since" | "reconciler" | "gapKind"
 > &

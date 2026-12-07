@@ -1,4 +1,5 @@
 import type { ActorContext } from "@cubby/schemas/context";
+import { systemActor } from "@cubby/schemas/context";
 import {
   type LocationCreateInput,
   type LocationUpdateInput,
@@ -1077,7 +1078,6 @@ export const updateLocationAiDescription = async (
   actor?: ActorContext,
 ) => {
   await withTransactionOn(db, async (tx) => {
-    const { systemActor } = await import("@cubby/schemas/context");
     const target = databaseForTransaction(tx);
     await decide(target, systemActor(), [
       {

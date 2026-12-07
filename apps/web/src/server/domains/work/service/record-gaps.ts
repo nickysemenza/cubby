@@ -12,6 +12,7 @@ import type { RecordGapsPage } from "@cubby/schemas/kernel/work";
 
 import type { Database } from "~/server/db/database";
 import { readOwedFieldAsks } from "~/server/domains/work/repo/record-gap-asks";
+import { liveFailingChecks } from "~/server/generic/data-quality/repo/stored";
 
 import { readWorkCauses } from "./work-queue-read";
 
@@ -64,8 +65,6 @@ export async function readRecordGaps(
   );
   // Published quality gaps come from their owners. Recheck other scored
   // records against current evidence before offering their checks.
-  const { liveFailingChecks } =
-    await import("~/server/generic/data-quality/repo/stored");
   const live = await liveFailingChecks(
     db,
     listed

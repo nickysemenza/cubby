@@ -56,6 +56,7 @@ import {
   registerPhotoRunLiveActivity,
   registerPhotoRunNotification,
 } from "~/server/domains/photo-import/repo/run/run-push";
+import { recordOfferedPhotoPage } from "~/server/domains/photo-import/repo/run/run-state";
 import { commitPhotoGroup } from "~/server/domains/photo-import/repo/run/writer";
 import { reconcilePhotoImport } from "~/server/domains/photo-import/service/photo-import-reconcile.service";
 import { manifestPhotoImportRouteAdapter } from "~/server/domains/photo-import/service/photo-import-route.adapter";
@@ -484,9 +485,7 @@ export const photoImportHandlers = implementOperationDomain(
         context.actorContext.generation &&
         cursor === 0
       ) {
-        await (
-          await import("~/server/domains/photo-import/repo/run/run-state")
-        ).recordOfferedPhotoPage(
+        await recordOfferedPhotoPage(
           context.db,
           context.actorContext.runId,
           context.actorContext.generation,

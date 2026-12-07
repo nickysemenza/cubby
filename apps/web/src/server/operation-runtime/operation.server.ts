@@ -23,6 +23,7 @@ import type {
   OperationResult,
 } from "~/lib/operation-result";
 import { isShellBadgeRead } from "~/lib/read-consistency";
+import { getSourceRelease } from "~/server/cf-env";
 import { noteRequestOperation } from "~/server/db/db-observability";
 import {
   recordDatabaseWrite,
@@ -69,6 +70,7 @@ import {
 } from "~/server/http/request-context";
 import type { RequestOrigin, Workload } from "~/server/http/workload";
 import { withExternalOAuthMember } from "~/server/lib/external-oauth-member";
+import { recordMcpToolCall } from "~/server/observability/analytics-engine";
 import {
   type ObservedFailure,
   type OperationObservation,
@@ -964,12 +966,6 @@ export function createOperationExecutor(runtime: OperationExecutorRuntime) {
       );
       const actor = principal.context.actorContext;
       if (principal.channel === "cli" && actor.agentId) {
-        const [{ recordMcpToolCall }, { getSourceRelease }] = await Promise.all(
-          [
-            import("~/server/observability/analytics-engine"),
-            import("~/server/cf-env"),
-          ],
-        );
         recordMcpToolCall({
           eventId: crypto.randomUUID(),
           release: getSourceRelease().commit,

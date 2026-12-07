@@ -12,6 +12,7 @@ import {
 import { runStepState } from "@cubby/schemas/run-step";
 import { and, eq, inArray, sql } from "drizzle-orm";
 
+import { getShopAccountNamespace } from "~/server/cf-env";
 import type { Database } from "~/server/db";
 import {
   getDb,
@@ -20,6 +21,12 @@ import {
 } from "~/server/db/helpers/core";
 import { outer, related } from "~/server/db/helpers/related";
 import { ledgerParty, runStep, run as runTable } from "~/server/db/schema";
+import {
+  lockMailDiscoveryRunAdmission,
+  mailDiscoveryLineFront,
+  retainedMailDiscoveryScope,
+} from "~/server/domains/purchase-import/repo/gmail/discovery-admission";
+import { listMemberMailboxes } from "~/server/domains/purchase-import/repo/gmail/targets";
 import { workflowRunControlledBy } from "~/server/domains/run/repo/control-scope";
 import { wakeNextScheduledSweep } from "~/server/domains/run/repo/run-step";
 import { reopenRunStep } from "~/server/domains/run/repo/run-step";
@@ -97,7 +104,6 @@ async function stopHostedRunWork(
       }
     }
     if (owner.purpose === "shop_sync" && owner.ledgerPartyId) {
-      const { getShopAccountNamespace } = await import("~/server/cf-env");
       await getShopAccountNamespace()
         ?.getByName(owner.ledgerPartyId)
         .cancelPendingFetch(owner.id)
@@ -343,17 +349,6 @@ export async function promoteMailDiscovery(
     .limit(1);
   if (!target) throw createAppError("RUN_NOT_FOUND", "Run was not found");
   return withTransactionDatabase(db, async (tx) => {
-    const [
-      {
-        lockMailDiscoveryRunAdmission,
-        mailDiscoveryLineFront,
-        retainedMailDiscoveryScope,
-      },
-      { listMemberMailboxes },
-    ] = await Promise.all([
-      import("~/server/domains/purchase-import/repo/gmail/discovery-admission"),
-      import("~/server/domains/purchase-import/repo/gmail/targets"),
-    ]);
     const refuse = (reason: string) =>
       createAppError("RUN_CONTROL_REFUSED", reason);
     const mailbox = await lockMailDiscoveryRunAdmission(tx, target.id);

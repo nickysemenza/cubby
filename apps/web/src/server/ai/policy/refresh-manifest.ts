@@ -25,7 +25,7 @@ const fieldPolicyKey = (entity: string, field: string) =>
   `field:${entity}.${field}`;
 
 /** Field work depends on review and automatic assignment policy as well as inference. */
-export function fieldPolicyFingerprint(
+function fieldPolicyFingerprint(
   row: ReturnType<typeof fieldDecisionRows>[number],
 ) {
   return sha256Hex(

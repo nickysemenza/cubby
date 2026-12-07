@@ -78,7 +78,20 @@ import {
   imageProcessingSubmissionJob,
 } from "~/server/db/image-processing-schema";
 import { ask } from "~/server/db/kernel-schema";
+import {
+  repositoryQueries,
+  repositoryAfterCommit,
+  repositoryParentDatabase,
+} from "~/server/db/repository-access.boundary";
 import { aiAnalysis, image } from "~/server/db/schema";
+import {
+  imageLiftAsk,
+  imageProcessAsk,
+  deviceImageAsk,
+  cloudImageAsk,
+  imageExecutionEvidence,
+  imageObservationEvidence,
+} from "~/server/domains/image-processing/module";
 import { appendExecutionReceipt } from "~/server/domains/image-processing/repo/execution-receipt-write";
 import { latestImageExecutionReceipt } from "~/server/domains/image-processing/repo/execution-receipts";
 import {
@@ -98,7 +111,9 @@ import {
 } from "~/server/domains/image-processing/repo/processor-policy";
 import { readConfirmedDescription } from "~/server/domains/image/repo/image-description-read";
 import { MAIL_UPLOAD_REASONS } from "~/server/domains/mail/repo/mail-attachment-uploads";
+import { advancePhotoRunsForImageWithRepair } from "~/server/domains/photo-import/repo/run/photo-run-advance";
 import { recordChange } from "~/server/generic/changes/repo/change";
+import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
 import { findOrCreateWithShortcode } from "~/server/generic/shortcode/repo/shortcode-utils";
 import {
   cancelExternalAsk,
@@ -107,8 +122,12 @@ import {
   releaseExternalAsk,
   settleExternalAsk,
 } from "~/server/kernel/api";
+import { claimExternalAsk, activateExternalAsk } from "~/server/kernel/ask";
+import { withdrawUnknownAsks } from "~/server/kernel/ask-retry-publication";
+import { fenceClaim, livePartitionClaims } from "~/server/kernel/claim";
 import { evidenceRow } from "~/server/kernel/declare";
 import { HouseholdWriteBusyError } from "~/server/kernel/gate";
+import { loadProductionKernel } from "~/server/kernel/production-loader";
 import { UNREGISTERED_ASK_KIND } from "~/server/kernel/vocab";
 import { WorkSupersededError } from "~/server/kernel/work-errors";
 
@@ -120,6 +139,9 @@ import {
 } from "./image-job-state";
 import {
   appendInitialImageReceipt,
+  attachSubmissionJobs,
+  createImageProcessingSubmission,
+  readImageSubmissionJobIds,
   recordImageProcessingEvent,
 } from "./image-processing-history";
 import {
@@ -367,8 +389,6 @@ async function ensureImageProcessingJob(
         WHERE id IN (SELECT "askId" FROM obsolete)
           AND state <> ${askState.enum.answered}
         RETURNING id, state`);
-      const { withdrawUnknownAsks } =
-        await import("~/server/kernel/ask-retry-publication");
       await withdrawUnknownAsks(
         transactionDb,
         rows.filter((row) => row.state === "unknown").map(({ id }) => id),
@@ -612,9 +632,6 @@ export async function assertImageLeaseHeld(
       ),
     );
   if (!held) throw new WorkSupersededError();
-  const { fenceClaim } = await import("~/server/kernel/claim");
-  const { repositoryQueries } =
-    await import("~/server/db/repository-access.boundary");
   await fenceClaim(
     repositoryQueries(db),
     { table: "Ask", id: claim.id },
@@ -668,14 +685,10 @@ export async function claimImageProcessingJob(
       const batch = input.deviceBatch;
       const liftLimit =
         batch && !batch.subjectLiftFull && input.kinds.includes("subject_lift")
-          ? (await import("~/server/domains/image-processing/module"))
-              .imageLiftAsk.claimLimit
+          ? imageLiftAsk.claimLimit
           : undefined;
       const liftCapacity = liftLimit
-        ? (await import("~/server/kernel/claim")).livePartitionClaims(
-            sql`${liftLimit.partition}`,
-            sql`now()`,
-          )
+        ? livePartitionClaims(sql`${liftLimit.partition}`, sql`now()`)
         : undefined;
       const ranOnThisDevice = input.deviceId
         ? sql<boolean>`coalesce((
@@ -841,8 +854,6 @@ export async function claimImageProcessingJob(
           (previousAsk.state === askState.enum.answered && !previousLease))
           ? candidate.askId
           : null;
-      const { claimExternalAsk, activateExternalAsk } =
-        await import("~/server/kernel/ask");
       const executor =
         input.deviceId ?? (input.runnerClaim ? "kernel" : "cloud");
       const receipt = candidate;
@@ -1231,8 +1242,6 @@ export async function refileUnregisteredImageAsks(
   db: Database,
   limit: number,
 ): Promise<number> {
-  const { imageProcessAsk } =
-    await import("~/server/domains/image-processing/module");
   return withTransaction(db, async (tx) => {
     const jobs = await tx
       .select({ job: imageProcessingJob, oldAskId: ask.id })
@@ -1919,8 +1928,6 @@ async function applyImageCompletion(
     return { adopted: true, orphanKey: null };
   });
   if (settledImageId) {
-    const { repositoryAfterCommit, repositoryParentDatabase } =
-      await import("~/server/db/repository-access.boundary");
     let committedDb = db;
     for (
       let parent = repositoryParentDatabase(committedDb);
@@ -1930,12 +1937,52 @@ async function applyImageCompletion(
       committedDb = parent;
     const imageId: ImageId = settledImageId;
     await repositoryAfterCommit(db, async () => {
-      await (
-        await import("~/server/domains/photo-import/repo/run/lifecycle")
-      ).advancePhotoRunsForImage(committedDb, imageId);
+      await advancePhotoRunsForImageWithRepair(
+        committedDb,
+        imageId,
+        schedulePhotoRunDescriptionsForAdvance,
+      );
     });
   }
   return completion;
+}
+
+async function schedulePhotoRunDescriptionsForAdvance(
+  db: Database,
+  runId: RunId,
+  imageCodes: readonly string[],
+) {
+  const submission = await createImageProcessingSubmission(db);
+  for (const shortcode of imageCodes) {
+    await withTransactionDatabase(db, async (tx) => {
+      const targetImageId = await resolveOrThrow(tx, "image", shortcode);
+      const source = await getUploadedImageProcessingSource(
+        tx,
+        targetImageId,
+        true,
+      );
+      if (!source)
+        throw new Error("Image must be uploaded and integrity-verified first");
+      const existingIds = await readImageSubmissionJobIds(tx, targetImageId);
+      const jobIds: ImageJobId[] = [];
+      for (const [kind, processorRevision] of [
+        ["describe_image", IMAGE_DESCRIPTION_PROCESSOR_REVISION],
+        ["subject_lift", IMAGE_SUBJECT_LIFT_PROCESSOR_REVISION],
+        ["identify_image", IMAGE_IDENTIFICATION_PROCESSOR_REVISION],
+      ] as const) {
+        const id = await createImageProcessingJob(tx, {
+          imageId: source.id,
+          kind,
+          sourceContentHash: source.sha256,
+          processorRevision,
+          runId,
+        });
+        if (id) jobIds.push(id);
+      }
+      await attachSubmissionJobs(tx, submission.id, jobIds, existingIds);
+    });
+  }
+  return submission;
 }
 
 /** Claim orphan keys in a transaction before best-effort post-commit deletion. */
@@ -2415,15 +2462,6 @@ export async function completeImageProcessingJob(
       );
       const row = rows.rows[0];
       if (!row?.executor) return { adopted: false, orphanKey: null };
-      const {
-        deviceImageAsk,
-        cloudImageAsk,
-        imageProcessAsk,
-        imageLiftAsk,
-        imageExecutionEvidence,
-        imageObservationEvidence,
-      } = await import("~/server/domains/image-processing/module");
-      const { productionKernel } = await import("~/server/kernel/kernel");
       const usage = await q.execute<{
         cost: number | null;
         standard: number | null;
@@ -2440,7 +2478,7 @@ export async function completeImageProcessingJob(
       if (!kind) return { adopted: false, orphanKey: null };
       const settled = await settleExternalAsk(
         tx,
-        (await productionKernel()).registry,
+        (await loadProductionKernel()).registry,
         kind,
         {
           id: reported.result.jobId,

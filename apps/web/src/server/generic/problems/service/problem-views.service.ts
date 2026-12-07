@@ -36,7 +36,7 @@ import {
   type ProblemRunOptions,
   type ProblemRunResult,
   type ProblemRunStatus,
-} from "~/server/generic/problems/service/problem-execution.service";
+} from "~/server/generic/problems/service/problem-types";
 
 const parsedFiltersFor = <E extends ListEntity>(
   entity: E,

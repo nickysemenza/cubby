@@ -5,6 +5,11 @@ import {
   databaseForTransaction,
   withTransactionOn,
 } from "~/server/db/helpers/core";
+import { ensureCurrentImageWork } from "~/server/domains/image-processing/repo/image-processing-submission";
+import {
+  productionEmbeddingRefreshPort,
+  schedulePhotoEmbeddingSync,
+} from "~/server/workflows/background-tasks/embedding";
 
 type Upload = {
   id: ImageId;
@@ -21,8 +26,6 @@ export async function persistVerifiedUpload<Row extends Upload>(
 ): Promise<readonly Row[]> {
   return withTransactionOn(db, async (tx) => {
     const rows = await write(tx);
-    const { ensureCurrentImageWork } =
-      await import("~/server/domains/image-processing/repo/image-processing-submission");
     const transactionDb = databaseForTransaction(tx);
     let hasEmbeddablePhoto = false;
     for (const row of rows)
@@ -35,8 +38,6 @@ export async function persistVerifiedUpload<Row extends Upload>(
         hasEmbeddablePhoto = true;
       }
     if (hasEmbeddablePhoto) {
-      const { productionEmbeddingRefreshPort, schedulePhotoEmbeddingSync } =
-        await import("~/server/workflows/background-tasks/embedding");
       if (productionEmbeddingRefreshPort.configured()) {
         await schedulePhotoEmbeddingSync(transactionDb);
       }

@@ -1,4 +1,4 @@
-import { parseEntityId } from "@cubby/schemas/identifiers";
+import { parseEntityId, type PurchaseId } from "@cubby/schemas/identifiers";
 import {
   importExtractionOutcome,
   type RetainedImportWriterInput,
@@ -8,8 +8,6 @@ import { and, eq, or, inArray, isNull, sql, type SQL } from "drizzle-orm";
 
 import type { Database } from "~/server/db/database";
 import { entityIdentity } from "~/server/db/entity-identity-schema";
-import { withHouseholdWriteDatabase } from "~/server/db/helpers/core";
-import { notDeleted } from "~/server/db/helpers/predicates";
 import { requestedRows } from "~/server/db/helpers/requested";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import {
@@ -18,6 +16,11 @@ import {
   sourceOrderObservation,
   purchasePaymentEvidence,
 } from "~/server/db/schema";
+import {
+  emailEvidence,
+  mailOwnerUserIdSql,
+} from "~/server/domains/email/repo/email-evidence";
+import { updateEmailStateWhere } from "~/server/domains/email/repo/email-state-mutations";
 import { paymentAmountKey } from "~/server/domains/financial-transaction/policy/payment-amount-key";
 import {
   orderEventKey,
@@ -34,37 +37,20 @@ import {
   rowKey,
   type ScopeReads,
 } from "~/server/kernel/declare";
+import { withHouseholdWriteDatabase } from "~/server/kernel/household-write";
 import {
   canonicalJson,
   jsonSnapshot,
   sha256CanonicalJson,
 } from "~/server/lib/canonical-json";
 export {
+  emailEvidence,
+  mailOwnerUserIdSql,
+} from "~/server/domains/email/repo/email-evidence";
+export {
   orderEventKey,
   orderPaymentKeys,
-  paymentOrderKey,
 } from "~/server/domains/purchase-money/policy/payment-keys";
-
-/** Immutable mail sources resolve through the current, live member party. */
-export function mailOwnerUserIdSql(partyId: SQL): SQL {
-  return sql`(SELECT owner."userId" FROM "LedgerParty" owner
-    WHERE owner.id=${partyId} AND ${notDeleted("owner")})`;
-}
-
-export const emailEvidence = defineEvidence({
-  kind: "email",
-  table: email,
-  entity: "email",
-  keys: (row) => [
-    rowKey("Email", row.id),
-    `mail:${row.ledgerPartyId}:${row.provider}:${row.mailboxId}:${row.messageId}`,
-  ],
-  discovers: (row) => [{ kind: "emailState", key: row.id }],
-  ownership: {
-    key: sql`${email.ledgerPartyId}`,
-    userId: mailOwnerUserIdSql(sql`${email.ledgerPartyId}`),
-  },
-});
 
 export async function appendEmailIdentity(
   db: Database,
@@ -93,9 +79,6 @@ export async function appendEmailIdentity(
   const [row] = await q.select().from(email).where(options.where).limit(1);
   if (!row) throw new Error("Appended Email identity is missing");
   if (facts.some((fact) => fact.id === id) && classification !== undefined) {
-    const { updateEmailStateWhere } =
-      await import("~/server/domains/email/repo/email-state-mutations");
-    const { eq } = await import("drizzle-orm");
     const [projected] = await updateEmailStateWhere(
       db,
       {
@@ -262,7 +245,7 @@ type OrderEvidenceInput = {
   answerHash?: string | null;
   retainedSubject?: {
     sourceClaimId: string;
-    purchaseId: import("@cubby/schemas/identifiers").PurchaseId;
+    purchaseId: PurchaseId;
   };
 };
 

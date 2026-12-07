@@ -5,7 +5,7 @@ import {
 import { entitySchema } from "@cubby/schemas/entity";
 import { entityConnectionsInput } from "@cubby/schemas/entity-connections";
 import { entityGraphInputSchema } from "@cubby/schemas/entity-graph";
-import { shortcodeEntities } from "@cubby/schemas/entity-manifest";
+import { shortcodeEntities } from "@cubby/schemas/entity-roster";
 import { fieldExplanationInput } from "@cubby/schemas/field-explanation";
 import { anyShortcodeSchema } from "@cubby/schemas/identifiers";
 import {

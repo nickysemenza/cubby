@@ -18,6 +18,7 @@ import { notDeleted } from "~/server/db/helpers/predicates";
 import { run } from "~/server/db/schema";
 import { MAIL_DISCOVERY_COMPACT_PROGRESS_KEYS } from "~/server/domains/maintenance/repo/machinery-retention";
 import { queueMailAdmissionRelease } from "~/server/domains/purchase-import/repo/gmail/mail-admission-release";
+import { wakeNextScheduledSweep } from "~/server/domains/run/repo/run-step";
 import { withPassPage } from "~/server/kernel/context";
 import {
   WorkflowInterruptedError,
@@ -236,8 +237,6 @@ export async function flushHostedRunTerminalToNeon(
     (outcome === "flushed" || outcome === "already_terminal")
   ) {
     try {
-      const { wakeNextScheduledSweep } =
-        await import("~/server/domains/run/repo/run-step");
       await withTransactionDatabase(db, (tx) => wakeNextScheduledSweep(tx, id));
     } catch {
       // SILENT: Best-effort sweep handoff; scheduled sweep recheck wakes the next sweep on failure.

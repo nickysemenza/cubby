@@ -113,6 +113,7 @@ import {
   mailHolderColumns,
   mailHolderOut,
 } from "~/server/domains/purchase-import/repo/mail-run-membership";
+import { readPurchaserGroup } from "~/server/domains/purchase-import/repo/purchaser-evidence";
 import { learnAcceptedSender } from "~/server/domains/purchase-import/repo/sender-attribution";
 import { normalizeOrderKey } from "~/server/domains/purchase-money/policy/order-identity";
 import {
@@ -149,6 +150,7 @@ import {
   HouseholdWriteBusyError,
   enterHouseholdGate,
 } from "~/server/kernel/gate";
+import { publishBackgroundTasks } from "~/server/workflows/background-tasks/publish";
 import { assertWorkflowEffect } from "~/server/workflows/runs/execution";
 
 import { loadMailAttachmentOriginal } from "../repo/gmail/attachment-original";
@@ -160,6 +162,7 @@ import { recordEmailClassificationObservation } from "../repo/gmail/observations
 import { clearUnrelatedOriginal } from "../repo/gmail/persistence";
 import { gmailProviderForUser } from "../repo/gmail/provider";
 import { fitMailRead, mailReadContent } from "../repo/gmail/read-content";
+import { readEmailOriginalTransient } from "../repo/gmail/real-time";
 import { GMAIL_PAGE_SIZE } from "../repo/gmail/sync";
 import { GmailAuthorizationError } from "../repo/gmail/tokens";
 import {
@@ -728,8 +731,6 @@ export async function readMail(
         source.email.classification === "unrelated" ||
         source.email.contentClearedAt)
     ) {
-      const { readEmailOriginalTransient } =
-        await import("../repo/gmail/real-time");
       return fitMailRead(
         mailReadOut.parse({
           ...(await readEmailOriginalTransient(db, input, actor)),
@@ -1250,9 +1251,7 @@ export async function settleMail(
       );
       const purchaserGroup =
         judgment.kind === "unresolved" && judgment.question === "purchaser"
-          ? await (
-              await import("~/server/domains/purchase-import/repo/purchaser-evidence")
-            ).readPurchaserGroup(
+          ? await readPurchaserGroup(
               databaseForTransaction(tx),
               parseEntityId("email", emailId),
               input.mail.rawChecksum,
@@ -2671,9 +2670,7 @@ export async function linkImportedMail(
       uniqueVendors[0],
       buildActorContext(input.actorUserId, "system", { runId: input.runId }),
     );
-    await (
-      await import("~/server/workflows/background-tasks/publish")
-    ).publishBackgroundTasks(
+    await publishBackgroundTasks(
       db,
       [
         {

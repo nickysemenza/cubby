@@ -1,6 +1,5 @@
 import { expenseLineKindSchema } from "@cubby/schemas/expense-line-kind";
 import type { ExpenseId } from "@cubby/schemas/identifiers";
-import type { ExpenseFilters } from "@cubby/schemas/project";
 import { sql, type SQL, type SQLWrapper, type Subquery } from "drizzle-orm";
 import type { SelectedFields } from "drizzle-orm/pg-core";
 
@@ -24,10 +23,13 @@ import {
   expenseJointAllocationSql,
   expenseSelectionConditionSql,
   expenseSelectionIdsSql,
+  parseExpenseJointAllocationRows,
   type ExpenseIdSelection,
   type ExpenseIdRelation,
   type ExpenseAllocationProjectScope,
+  type ExpenseJointAllocationRawRow,
   type ExpenseJointAllocationRow,
+  type ExpenseProjectAllocationRow,
   type ExpenseScopeSet,
 } from "./expense-project-allocation";
 
@@ -357,32 +359,34 @@ export const expenseSelectionForWhere = (where?: SQL): ExpenseIdRelation => ({
   select: sql`SELECT ${expense.id} AS id FROM ${expense} WHERE ${where ?? sql`true`}`,
 });
 
-/** Request-local scope and set-based total relation shared by analytical callers. */
-export async function prepareExpenseDerivedRead(
-  db: Database,
-  filters: ExpenseFilters,
-  prepared?: { scope: ExpenseAllocationProjectScope | undefined },
-) {
-  const { analyticsFilters, expenseAllocationScope, expenseScaffold } =
-    await import("./lookup");
-  const scope = prepared ? prepared.scope : expenseAllocationScope(filters);
-  const where = await expenseScaffold.prepareWhere(
-    db,
-    analyticsFilters(filters),
-  );
-  const selectedIds = expenseSelectionForWhere(where);
-  return {
-    scope,
-    where,
-    expenseIds: selectedIds,
-    ...expenseDerivedCostRead(db, scope, selectedIds),
-    allocations: sql`(${expenseDerivedReadSql("shares", { scope, expenseIds: selectedIds })}) allocation`,
-  };
+export async function loadExpenseProjectAllocations(
+  db: Database | DrizzleTransaction,
+  expenseIds?: readonly ExpenseId[],
+): Promise<ExpenseProjectAllocationRow[]> {
+  const result = await unwrapDb(db).execute<
+    Omit<ExpenseProjectAllocationRow, "sourceCents" | "attributedCents"> & {
+      sourceCents: string | number | null;
+      attributedCents: string | number | null;
+    }
+  >(expenseDerivedReadSql("projects", { expenseIds }));
+  return result.rows.map((row) => ({
+    ...row,
+    sourceCents: row.sourceCents === null ? null : BigInt(row.sourceCents),
+    attributedCents:
+      row.attributedCents === null ? null : BigInt(row.attributedCents),
+  }));
 }
 
-export type PreparedExpenseDerivedRead = Awaited<
-  ReturnType<typeof prepareExpenseDerivedRead>
->;
+export async function loadExpenseJointAllocations(
+  db: Database | DrizzleTransaction,
+  expenseIds?: readonly ExpenseId[],
+  draft?: ExpenseSpendingCategoryResolutionDraft,
+): Promise<ExpenseJointAllocationRow[]> {
+  const result = await unwrapDb(db).execute<ExpenseJointAllocationRawRow>(
+    expenseDerivedReadSql("shares", { expenseIds, draft }),
+  );
+  return parseExpenseJointAllocationRows(result.rows);
+}
 
 export type DerivedProjectionQuery = SQLWrapper & {
   readonly _: { readonly result: object[] };
@@ -394,10 +398,11 @@ type DerivedProjectionResults<
   [K in keyof Queries]: Queries[K]["_"]["result"];
 };
 
-export type ExpenseDerivedReadContext = Pick<
-  PreparedExpenseDerivedRead,
-  "scope" | "where"
-> & { expenseIds: readonly ExpenseId[] | ExpenseIdRelation };
+export type ExpenseDerivedReadContext = {
+  scope: ExpenseAllocationProjectScope | undefined;
+  where: SQL | undefined;
+  expenseIds: readonly ExpenseId[] | ExpenseIdRelation;
+};
 
 const derivedBatchRead = (
   db: Database,

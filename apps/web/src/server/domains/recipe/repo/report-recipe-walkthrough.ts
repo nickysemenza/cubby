@@ -4,6 +4,8 @@ import { recipeShortcode, type RecipeId } from "@cubby/schemas/identifiers";
 import { operationCommandRequest } from "~/contracts/define";
 import { recipeContract } from "~/contracts/recipe.contract";
 import type { Database } from "~/server/db";
+import { readRecipeById } from "~/server/domains/recipe/repo/crud";
+import { getRecipeFlowState } from "~/server/domains/recipe/repo/recipe-flow-state";
 
 /**
  * The AI walkthrough, read from the stored flow (a read never generates one): the overview, what
@@ -16,10 +18,6 @@ export async function recipeWalkthroughReport(
   code: string,
   id: RecipeId,
 ): Promise<ReportBlock[]> {
-  const [{ getRecipeFlowState }, { readRecipeById }] = await Promise.all([
-    import("~/server/domains/recipe/repo/recipe-flow-state"),
-    import("~/server/domains/recipe/repo/crud"),
-  ]);
   const [state, recipe] = await Promise.all([
     getRecipeFlowState(db, id),
     readRecipeById(db, id),

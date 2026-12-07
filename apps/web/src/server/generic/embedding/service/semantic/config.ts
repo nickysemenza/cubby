@@ -4,6 +4,10 @@ import {
   type SupportedEmbeddingModel,
 } from "@cubby/shared/ai/models";
 
+export const EMBEDDING_SYNC_PASS = "embedding.sync";
+export const PHOTO_EMBEDDING_SYNC_PASS = "photo-embedding.sync";
+export const EMBEDDING_SYNC_KEY = "default";
+
 export interface SemanticEmbeddingConfig {
   provider: "cloudflare";
   model: SupportedEmbeddingModel;

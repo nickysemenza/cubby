@@ -24,7 +24,6 @@ import {
   runWithExecutionCtx,
   withCfEnv,
 } from "~/server/cf-env";
-import { withRequestDb } from "~/server/db";
 import {
   requestOperations,
   serverTimingHeader,
@@ -34,6 +33,7 @@ import {
   withMemberFreshness,
   memberWriteCookie,
 } from "~/server/db/freshness/member-marker";
+import { withRequestDb } from "~/server/db/request-scope";
 import {
   reportServerError,
   withErrorReporting,

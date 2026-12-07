@@ -1,5 +1,3 @@
-import { AsyncLocalStorage } from "node:async_hooks";
-
 import type { AiProvenance } from "@cubby/schemas/ai-evaluation";
 import type { EmailExecutionPolicy } from "@cubby/schemas/email-fields";
 import {
@@ -16,7 +14,6 @@ import {
   boundTransaction,
   databaseForTransaction,
   getDb,
-  parentTransactionDatabase,
   withTransaction,
 } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
@@ -26,13 +23,29 @@ import {
   ledgerParty,
   run,
 } from "~/server/db/schema";
+import {
+  recordDiscoveryEmailReceipt,
+  recordDiscoveryEmailReceiptsBatch,
+} from "~/server/domains/email/repo/discovery-email-audit";
+import {
+  emailEvidence,
+  emailPredictionEvidence,
+} from "~/server/domains/email/repo/email-evidence";
 import { readRetainedMailIdentity } from "~/server/domains/mail/repo/retained-mail";
 import {
   assertEmailEvidenceScope,
   withEmailEvidenceWrite,
   type EmailEvidenceWriteScope,
 } from "~/server/domains/purchase-import/repo/email-evidence-write-scope";
+import { supersedeLegacyEmails } from "~/server/domains/purchase-import/repo/gmail/legacy-email-supersession";
+import { runInGmailPublication } from "~/server/domains/purchase-import/repo/gmail/publication-context";
+import {
+  saveReclassificationReceipt,
+  reclassificationReceipt,
+} from "~/server/domains/purchase-import/repo/gmail/reclassification-receipt";
 import { HISTORICAL_MAIL_SOURCE_IDENTITY_VERSION } from "~/server/domains/purchase-import/repo/mail-source-identity";
+import { assertExecutableRun } from "~/server/domains/run/repo/execution-context";
+import { recordChange } from "~/server/generic/changes/repo/change";
 import { append } from "~/server/kernel/api";
 import { evidenceRow, recordIdentity } from "~/server/kernel/declare";
 
@@ -117,74 +130,6 @@ type GmailPublicationContext = {
   recordObservation: (observation: PublishedObservation | null) => void;
   recordEmail: (row: typeof emailTable.$inferSelect | null) => void;
 };
-
-/**
- * The Gmail publication running in this async context: its transaction.
- * Email state writes inside a publication leave `emailState` dirty in
- * `ScopeDirty` so the kernel runner reconciles them asynchronously in batches
- * of 32 instead of running synchronous per-message reconciles under any gate.
- */
-const publications = new AsyncLocalStorage<{
-  tx: DrizzleTransaction;
-  lockedRunIds: ReadonlySet<string>;
-}>();
-
-/**
- * The transaction of the Gmail publication `db` runs inside, if any. A gated
- * writer nested in a publication joins it instead of opening a savepoint:
- * nothing in a publication catches a writer's error, so the whole publication
- * rolls back and a writer savepoint is never rolled back to alone.
- */
-export function gmailPublicationTransaction(
-  db: Database,
-): DrizzleTransaction | undefined {
-  const publication = publications.getStore()?.tx;
-  const tx = boundTransaction(db);
-  let candidate: Database | undefined = publication && tx ? db : undefined;
-  while (candidate && boundTransaction(candidate) !== publication)
-    candidate = parentTransactionDatabase(candidate);
-  return candidate ? tx : undefined;
-}
-
-/** Whether `runId` was already locked and ownership-checked by the enclosing Gmail publication. */
-export function isRunLockedInGmailPublication(
-  db: Database,
-  runId: string,
-): boolean {
-  if (!gmailPublicationTransaction(db)) return false;
-  return (
-    publications.getStore()?.lockedRunIds.has(runId.toLowerCase()) ?? false
-  );
-}
-
-/**
- * Inside a Gmail publication, Email state writes leave `emailState` scopes
- * dirty for batched asynchronous reconciliation instead of reconciling inline.
- * Returns false outside a publication so direct member edits still reconcile.
- */
-export function deferEmailStateReconcile(
-  db: Database,
-  _emailIds: readonly string[],
-): boolean {
-  return Boolean(gmailPublicationTransaction(db));
-}
-
-/**
- * Run a gated writer's `work` joined to its enclosing Gmail publication, or
- * in its own `open` boundary elsewhere.
- */
-export async function joinGmailPublication<T>(
-  db: Database,
-  work: (tx: DrizzleTransaction) => Promise<T>,
-  open: (
-    db: Database,
-    work: (tx: DrizzleTransaction) => Promise<T>,
-  ) => Promise<T>,
-): Promise<T> {
-  const tx = gmailPublicationTransaction(db);
-  if (!tx) return open(db, work);
-  return work(tx);
-}
 
 const reclassificationPublicationSchema = z.object({
   kind: z.string(),
@@ -274,17 +219,13 @@ export async function publishGmailEvidence<T>(
     const requesterId = input.runId?.toLowerCase();
     const requester = lockedRuns.find((row) => row.id === requesterId);
     if (input.runId)
-      (
-        await import("~/server/domains/run/repo/execution-context")
-      ).assertExecutableRun(requester?.deletedAt ? undefined : requester);
+      assertExecutableRun(requester?.deletedAt ? undefined : requester);
     const decline = async (
       reason: "removed" | "frozen" | "changed",
       _current: typeof emailTable.$inferSelect | null,
     ) => {
       if (input.recordHandlingReceipt !== false)
-        await (
-          await import("~/server/domains/email/repo/discovery-email-audit")
-        ).recordDiscoveryEmailReceipt(databaseForTransaction(tx), {
+        await recordDiscoveryEmailReceipt(databaseForTransaction(tx), {
           ...input,
           observationId,
           outcome: reason,
@@ -295,9 +236,7 @@ export async function publishGmailEvidence<T>(
         input.expected &&
         requester?.purpose === "mail_reclassify"
       )
-        await (
-          await import("~/server/domains/purchase-import/repo/gmail/reclassification-receipt")
-        ).saveReclassificationReceipt(
+        await saveReclassificationReceipt(
           databaseForTransaction(tx),
           input.runId,
           input.expected,
@@ -360,7 +299,7 @@ export async function publishGmailEvidence<T>(
         .map((row) => row.id.toLowerCase()),
     );
     let publishedEmail: typeof emailTable.$inferSelect | null = current ?? null;
-    const result = await publications.run({ tx, lockedRunIds }, () =>
+    const result = await runInGmailPublication({ tx, lockedRunIds }, () =>
       publish(txDb, current ?? null, {
         scope,
         recordObservation: (recorded) => {
@@ -375,9 +314,7 @@ export async function publishGmailEvidence<T>(
     // emailState reconciles asynchronously in batches of 32; receipts read the
     // recorded observation and published Email row directly.
     if (input.recordHandlingReceipt !== false)
-      await (
-        await import("~/server/domains/email/repo/discovery-email-audit")
-      ).recordDiscoveryEmailReceipt(txDb, {
+      await recordDiscoveryEmailReceipt(txDb, {
         ...input,
         observationId,
         outcome: input.removed ? "removed" : undefined,
@@ -390,8 +327,6 @@ export async function publishGmailEvidence<T>(
       input.expected &&
       requester?.purpose === "mail_reclassify"
     ) {
-      const { reclassificationReceipt, saveReclassificationReceipt } =
-        await import("~/server/domains/purchase-import/repo/gmail/reclassification-receipt");
       const summary = reclassificationPublicationSchema.safeParse(result);
       await saveReclassificationReceipt(
         txDb,
@@ -491,9 +426,7 @@ export async function publishHistoryAcquisitionBatch(
         )[0]
       : undefined;
     if (input.runId)
-      (
-        await import("~/server/domains/run/repo/execution-context")
-      ).assertExecutableRun(requester?.deletedAt ? undefined : requester);
+      assertExecutableRun(requester?.deletedAt ? undefined : requester);
     if (!party)
       return {
         published: [],
@@ -523,13 +456,6 @@ export async function publishHistoryAcquisitionBatch(
     );
     const pending = input.items.filter((item) => !existing.has(item.messageId));
     if (!pending.length) return { published: [], declined: [] };
-    const { emailEvidence } =
-      await import("~/server/domains/purchase-money/repo/order-evidence");
-    const { emailPredictionEvidence } =
-      await import("~/server/domains/email/repo/email-state");
-    const { supersedeLegacyEmails } = await import("./persistence");
-    const { recordChange } =
-      await import("~/server/generic/changes/repo/change");
     const now = new Date();
     const parsedRunId = input.runId ? runEntityId.parse(input.runId) : null;
     const prepared = pending.map((item) => {
@@ -611,9 +537,7 @@ export async function publishHistoryAcquisitionBatch(
           ),
         );
       const byId = new Map(insertedRows.map((row) => [row.id, row]));
-      await (
-        await import("~/server/domains/email/repo/discovery-email-audit")
-      ).recordDiscoveryEmailReceiptsBatch(
+      await recordDiscoveryEmailReceiptsBatch(
         txDb,
         requester,
         input.mailboxId,

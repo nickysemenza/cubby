@@ -16,7 +16,7 @@ import { HouseholdMachineryFake } from "~/server/testing/household-machinery";
 import { handleQueueInvocation } from "~/server/worker/queue";
 
 import { handleBackgroundQueueBatch } from "./consume";
-import { clearDeliveredWakes, offerWake, wakeAt } from "./publish";
+import { clearDeliveredWakes, offerWake, wakeAt } from "./wake-transport";
 
 // Duplicate and stale permits must not clone wake chains.
 describe("single pending future wake", () => {

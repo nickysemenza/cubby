@@ -5,7 +5,7 @@ import { getExecutionCtx } from "~/server/cf-env";
 import type { Database, DrizzleTransaction } from "~/server/db";
 import { getDb, runAfterCommit } from "~/server/db/helpers/core";
 import { imageProcessingJob } from "~/server/db/image-processing-schema";
-import { wakeAt } from "~/server/workflows/background-tasks/publish";
+import { wakeAt } from "~/server/workflows/background-tasks/wake-transport";
 
 import { companionDoorbell } from "./companion-doorbell";
 import { imageJobDueAt } from "./image-job-state";
@@ -22,7 +22,7 @@ async function ringImageProcessingCompanionsOrThrow(): Promise<number> {
 }
 
 /** Best-effort ring for paths with another wake behind them; failures are logged. */
-export async function ringImageProcessingCompanions(): Promise<number> {
+async function ringImageProcessingCompanions(): Promise<number> {
   try {
     return await ringImageProcessingCompanionsOrThrow();
   } catch (error) {
@@ -70,7 +70,7 @@ export async function ringDeviceWorkAt(
  * Whether parked device work is claimable now (due, or a lapsed lease), and
  * when the earliest later work or lease expiry falls due.
  */
-export async function parkedDeviceWork(
+async function parkedDeviceWork(
   db: Database,
   now: Date,
 ): Promise<{ due: boolean; next: Date | null }> {

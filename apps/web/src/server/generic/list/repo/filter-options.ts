@@ -38,6 +38,7 @@ import {
 import { loadLocationAncestors } from "~/server/domains/location/repo/tree";
 import { resolveEntityDisplayImages } from "~/server/entity-kernel/repo/entity-display-image";
 import type { kernelScaffold as kernelScaffoldType } from "~/server/entity-kernel/scaffolds";
+import { kernelScaffold } from "~/server/entity-kernel/scaffolds";
 import { loadRelatedOptions } from "~/server/generic/entity-links/repo/related-view";
 import type { EntityListScaffold } from "~/server/generic/list/repo/list";
 import {
@@ -235,7 +236,6 @@ async function loadRows(
   selectedOnly: boolean,
 ): Promise<OptionRow[]> {
   const dbClient = getDb(db);
-  const { kernelScaffold } = await import("~/server/entity-kernel/scaffolds");
   const spec = optionSpec(input.kind, kernelScaffold);
   const offset = selectedOnly ? 0 : Number(input.cursor ?? "0");
   const limit = selectedOnly ? undefined : input.limit + 1;
@@ -302,7 +302,6 @@ async function loadEntityRows(
   selectedOnly: boolean,
 ): Promise<EntityOptionRow[]> {
   const entity: ShortcodeEntity = input.entity;
-  const { kernelScaffold } = await import("~/server/entity-kernel/scaffolds");
   const table: ShortcodeTable = SHORTCODE_TABLE[entity];
   const scaffold = kernelScaffold(entity);
   const labelColumn = scaffold?.title() ?? sql`${table.shortcode}`;
@@ -389,7 +388,6 @@ async function withOptionDates(
   input: Extract<FilterOptionsInput, { source: "entity" }>,
   rows: EntityOptionRow[],
 ): Promise<EntityOptionRow[]> {
-  const { kernelScaffold } = await import("~/server/entity-kernel/scaffolds");
   const optionDates = kernelScaffold(input.entity)?.optionDates;
   if (!optionDates)
     throw new Error(`Filter option dates are not defined for ${input.entity}`);

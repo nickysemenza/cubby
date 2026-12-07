@@ -27,9 +27,12 @@ import {
 } from "~/server/domains/purchase-import/operations/mail-tool";
 import { startEmailImport } from "~/server/domains/purchase-import/repo/email-actions";
 import { listEmailDecisions } from "~/server/domains/purchase-import/repo/email-decisions";
+import { reviewImportEvidence } from "~/server/domains/purchase-import/repo/findings";
 import { readMailCoverage } from "~/server/domains/purchase-import/repo/gmail/mail-coverage";
 import { correctEmailRelevance } from "~/server/domains/purchase-import/repo/gmail/relevance-correction";
+import { mailClassificationQueue } from "~/server/domains/purchase-import/repo/gmail/session-classification-read";
 import { reviewEmailEvidence } from "~/server/domains/purchase-import/repo/mail-decision-review";
+import { settleReviewedMailRun } from "~/server/domains/purchase-import/repo/mail-run-settlement";
 import {
   commitAcceptedSourceOrderReconciliation,
   readHistoricalReconciliation,
@@ -44,6 +47,8 @@ import { sweepImportedProductCategories } from "~/server/domains/purchase-import
 import { requireMemberControl } from "~/server/domains/run/repo/agent-capabilities";
 import { resolveVendorNames } from "~/server/domains/vendor/repo/vendor";
 import { implementOperationDomain } from "~/server/operation-runtime/operation-domain.server";
+
+import { classifySessionMail } from "./gmail/session-classification";
 
 export const purchaseImportHandlers = implementOperationDomain(
   purchaseImportContract,
@@ -62,8 +67,6 @@ export const purchaseImportHandlers = implementOperationDomain(
         throw new Error(
           "Reviewing import evidence requires a household member.",
         );
-      const { reviewImportEvidence } =
-        await import("~/server/domains/purchase-import/repo/findings");
       try {
         return await reviewImportEvidence(
           context.db,
@@ -72,8 +75,6 @@ export const purchaseImportHandlers = implementOperationDomain(
         );
       } finally {
         await runAfterCommit(context.db, async (db) => {
-          const { settleReviewedMailRun } =
-            await import("~/server/domains/purchase-import/repo/mail-run-settlement");
           await settleReviewedMailRun(db, input.id, actor.userId);
         });
       }
@@ -117,15 +118,9 @@ export const purchaseImportHandlers = implementOperationDomain(
       };
     },
     mailClassificationQueue: async (context, input) =>
-      (
-        await import("~/server/domains/purchase-import/repo/gmail/session-classification-read")
-      ).mailClassificationQueue(context.db, context.actorContext, input),
+      mailClassificationQueue(context.db, context.actorContext, input),
     classifyMail: async (context, input) =>
-      (await import("./gmail/session-classification")).classifySessionMail(
-        context.db,
-        context.actorContext,
-        input,
-      ),
+      classifySessionMail(context.db, context.actorContext, input),
     mailRead: (context, input) =>
       readMail(context.db, input, context.actorContext),
     mailTriagePreview: (context, input) =>

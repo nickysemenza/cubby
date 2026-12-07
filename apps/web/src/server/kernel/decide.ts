@@ -20,6 +20,7 @@ import { sql } from "drizzle-orm";
 
 import type { Database } from "~/server/db/database";
 import { withKernelApply } from "~/server/db/kernel-apply-context";
+import { recordPiWrites } from "~/server/db/pi-write-context";
 import {
   repositoryQueries,
   repositoryTransactionDatabase,
@@ -239,7 +240,6 @@ export async function decide(
         return record ? [record] : [];
       }),
     );
-    const { recordPiWrites } = await import("~/server/db/pi-write-context");
     await recordPiWrites(
       tx,
       records.map(({ id }) => id),
