@@ -9,7 +9,6 @@ import {
   type VendorId,
 } from "@cubby/schemas/identifiers";
 import { and, eq, inArray, isNull, sql, type SQL } from "drizzle-orm";
-import type { AnyPgColumn } from "drizzle-orm/pg-core";
 import { z } from "zod";
 
 import type { Database, DrizzleTransaction } from "~/server/db";
@@ -38,34 +37,15 @@ import {
 } from "~/server/domains/email/repo/email-decision-sql";
 import { normalizeOrderKey } from "~/server/domains/purchase-money/policy/order-identity";
 import { acceptedOrdersForEmailSql } from "~/server/domains/purchase-money/repo/accepted-order-read";
+import {
+  purchaseOwnerMatchesPartySql,
+  type PurchaseOwnerMatchMode,
+} from "~/server/domains/purchase-money/repo/fulfillment-owner-sql";
 import { matchingOrderIdSql } from "~/server/domains/purchase-money/repo/order-identity-sql";
 import { recordChange } from "~/server/generic/changes/repo/change";
 import { changed } from "~/server/kernel/api";
 
-export type PurchaseOwnerMatchMode = "allowUnowned" | "requireKnownOwner";
-
-/**
- * Canonical SQL predicate checking whether a Purchase's effective owner
- * (`COALESCE(purchase.purchaserOverrideId, vendorAccount.ledgerPartyId)`)
- * matches a target household member `LedgerParty`.
- *
- * - `"allowUnowned"` (default): passes when the Purchase has no owner or its
- *   effective owner equals `partyId`.
- * - `"requireKnownOwner"`: passes only when the Purchase has positive owner
- *   evidence equal to `partyId` (used for heuristic vendor/date/total matches).
- */
-export function purchaseOwnerMatchesPartySql(input: {
-  purchaserOverrideId: SQL | AnyPgColumn;
-  accountPartyId: SQL | AnyPgColumn;
-  partyId: SQL | AnyPgColumn;
-  mode?: PurchaseOwnerMatchMode;
-}): SQL {
-  const effectiveOwner = sql`coalesce(${input.purchaserOverrideId}, ${input.accountPartyId})`;
-  if (input.mode === "requireKnownOwner") {
-    return sql`(${effectiveOwner} = ${input.partyId})`;
-  }
-  return sql`(${effectiveOwner} IS NULL OR ${effectiveOwner} = ${input.partyId})`;
-}
+export { purchaseOwnerMatchesPartySql, type PurchaseOwnerMatchMode };
 
 /** Pure TS companion to {@link purchaseOwnerMatchesPartySql}. */
 export function purchaseOwnerMatchesParty(input: {

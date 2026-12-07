@@ -50,7 +50,7 @@ import {
 import { emailAcceptedEvidenceSql } from "~/server/domains/email/repo/email-sql";
 import { normalizeOrderKey } from "~/server/domains/purchase-money/policy/order-identity";
 import { acceptedOrders } from "~/server/domains/purchase-money/repo/accepted-order-read";
-import { purchaseOwnerMatchesPartySql } from "~/server/domains/purchase-money/repo/fulfillment-graph";
+import { purchaseOwnerMatchesPartySql } from "~/server/domains/purchase-money/repo/fulfillment-owner-sql";
 import { matchingOrderIdSql } from "~/server/domains/purchase-money/repo/order-identity-sql";
 import type { PageStoredMeta } from "~/server/generic/derived/repo/read-context";
 

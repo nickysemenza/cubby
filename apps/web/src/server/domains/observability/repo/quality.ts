@@ -79,16 +79,41 @@ function readLeverage(db: Database) {
   return reportRows(
     db,
     shape.leverageRanking.element,
-    sql`WITH dependencies AS (
- SELECT i.id AS owner,r.id AS affected FROM "RecipeSectionIngredient" l JOIN "Ingredient" i ON i.id=l."ingredientId" AND ${notDeleted("i")} JOIN "RecipeSection" s ON s.id=l."recipeSectionId" AND ${notDeleted("s")} JOIN "Recipe" r ON r.id=s."recipeId" AND ${notDeleted("r")} WHERE ${notDeleted("l")}
- UNION SELECT p.id,r.id FROM "Product" p JOIN "RecipeSectionIngredient" l ON l."ingredientId"=p."ingredientId" AND ${notDeleted("l")} JOIN "RecipeSection" s ON s.id=l."recipeSectionId" AND ${notDeleted("s")} JOIN "Recipe" r ON r.id=s."recipeId" AND ${notDeleted("r")} WHERE ${notDeleted("p")}
- UNION SELECT p."vendorId",p.id FROM "Purchase" p WHERE ${notDeleted("p")}
- UNION SELECT p."categoryId",p.id FROM "Product" p WHERE ${notDeleted("p")}
- ), gaps AS (SELECT q."entityId",e.shortcode,e.kind,c.key FROM "QualitySnapshot" q JOIN "Entity" e ON e.id=q."entityId" AND ${notDeleted("e")}
- CROSS JOIN LATERAL jsonb_each_text(q.checks) c WHERE q.kind IN (${entitySchema.enum.ingredient},${entitySchema.enum.product},${entitySchema.enum.vendor},${entitySchema.enum.productCategory}) AND c.value=${entityQualityCheckState.enum.gap})
- SELECT g.kind AS "entityType",g.shortcode,coalesce(nullif(doc.title,''),g.shortcode) AS label,g.key AS "gapKind",count(DISTINCT d.affected)::int AS "affectedCount",
- count(DISTINCT d.affected)::text || CASE WHEN g.kind=${entitySchema.enum.vendor} THEN ' purchases from this vendor' WHEN g.kind=${entitySchema.enum.productCategory} THEN ' products using this category' ELSE ' recipes using this ingredient or product' END AS "impactSummary"
- FROM gaps g JOIN dependencies d ON d.owner=g."entityId" LEFT JOIN "SearchDocument" doc ON doc."entityId"=g."entityId" AND ${notDeleted("doc")} GROUP BY g.kind,g.shortcode,doc.title,g.key ORDER BY 5 DESC,g.shortcode,g.key LIMIT 15`,
+    sql`WITH ingredient_recipes AS MATERIALIZED (
+ SELECT l."ingredientId" AS id,count(DISTINCT s."recipeId")::int AS cnt
+ FROM "RecipeSectionIngredient" l
+ JOIN "RecipeSection" s ON s.id=l."recipeSectionId" AND ${notDeleted("s")}
+ JOIN "Recipe" r ON r.id=s."recipeId" AND ${notDeleted("r")}
+ WHERE ${notDeleted("l")} AND l."ingredientId" IS NOT NULL
+ GROUP BY l."ingredientId"
+ ),
+ owner_counts AS (
+ SELECT ${entitySchema.enum.ingredient}::text AS kind,ir.id AS owner,ir.cnt FROM ingredient_recipes ir
+ UNION ALL
+ SELECT ${entitySchema.enum.product}::text,p.id,ir.cnt FROM "Product" p JOIN ingredient_recipes ir ON ir.id=p."ingredientId" WHERE ${notDeleted("p")}
+ UNION ALL
+ SELECT ${entitySchema.enum.vendor}::text,p."vendorId",count(*)::int FROM "Purchase" p WHERE ${notDeleted("p")} AND p."vendorId" IS NOT NULL GROUP BY p."vendorId"
+ UNION ALL
+ SELECT ${entitySchema.enum.productCategory}::text,p."categoryId",count(*)::int FROM "Product" p WHERE ${notDeleted("p")} AND p."categoryId" IS NOT NULL GROUP BY p."categoryId"
+ ),
+ top_gaps AS (
+ SELECT q."entityId",e.shortcode,e.kind,c.key,oc.cnt
+ FROM "QualitySnapshot" q
+ JOIN owner_counts oc ON oc.kind=q.kind AND oc.owner=q."entityId"
+ JOIN "Entity" e ON e.id=q."entityId" AND ${notDeleted("e")}
+ CROSS JOIN LATERAL jsonb_each_text(q.checks) c
+ WHERE q.kind IN (${entitySchema.enum.ingredient},${entitySchema.enum.product},${entitySchema.enum.vendor},${entitySchema.enum.productCategory}) AND c.value=${entityQualityCheckState.enum.gap}
+ ORDER BY oc.cnt DESC,e.shortcode,c.key
+ LIMIT 15
+ )
+ SELECT g.kind AS "entityType",g.shortcode,coalesce(nullif(coalesce(i.name,p.name,v.name,pc.name),''),g.shortcode) AS label,g.key AS "gapKind",g.cnt AS "affectedCount",
+ g.cnt::text || CASE WHEN g.kind=${entitySchema.enum.vendor} THEN ' purchases from this vendor' WHEN g.kind=${entitySchema.enum.productCategory} THEN ' products using this category' ELSE ' recipes using this ingredient or product' END AS "impactSummary"
+ FROM top_gaps g
+ LEFT JOIN "Ingredient" i ON g.kind=${entitySchema.enum.ingredient} AND i.id=g."entityId"
+ LEFT JOIN "Product" p ON g.kind=${entitySchema.enum.product} AND p.id=g."entityId"
+ LEFT JOIN "Vendor" v ON g.kind=${entitySchema.enum.vendor} AND v.id=g."entityId"
+ LEFT JOIN "ProductCategory" pc ON g.kind=${entitySchema.enum.productCategory} AND pc.id=g."entityId"
+ ORDER BY g.cnt DESC,g.shortcode,g.key`,
   );
 }
 export async function readQualityOverview(

@@ -291,15 +291,15 @@ describe("emailState reconciliation with shipment-bridged links", () => {
       assignments: () => new Map(),
       existingBindings: () => [],
       decision: () => null,
-      reference: (_entity, ref) => ref,
-      patch: (target, id, values) => {
+      reference: (_entity: unknown, ref: string) => ref,
+      patch: (target: unknown, id: string, values: Record<string, unknown>) => {
         patches.push({ target, id, values });
       },
       gap: {
-        agent: (input) => gaps.push(`agent:${input}`),
-        evidence: (input) => gaps.push(`evidence:${input}`),
-        hold: (input) => gaps.push(`hold:${input}`),
-        decision: (input) => gaps.push(`decision:${input}`),
+        agent: (input: string) => gaps.push(`agent:${input}`),
+        evidence: (input: string) => gaps.push(`evidence:${input}`),
+        hold: (input: string) => gaps.push(`hold:${input}`),
+        answer: (input: string) => gaps.push(`answer:${input}`),
       },
       done: () => fromPartial({}),
     });
@@ -314,7 +314,7 @@ describe("emailState reconciliation with shipment-bridged links", () => {
           checksum: "a".repeat(64),
           status: "unsettled",
           classification: "related",
-          classificationStage: "heuristic",
+          classificationStage: "rule",
           classificationReason: null,
           classificationVersion: null,
           ledgerPartyId: PARTY_A,

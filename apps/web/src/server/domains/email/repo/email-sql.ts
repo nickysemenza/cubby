@@ -23,7 +23,7 @@ import {
   acceptedOrdersBoundToSql,
   acceptedOrdersForEmailSql,
 } from "~/server/domains/purchase-money/repo/accepted-order-read";
-import { purchaseOwnerMatchesPartySql } from "~/server/domains/purchase-money/repo/fulfillment-graph";
+import { purchaseOwnerMatchesPartySql } from "~/server/domains/purchase-money/repo/fulfillment-owner-sql";
 
 const deferredHistoryStatuses = [
   emailStatus.enum.pending,

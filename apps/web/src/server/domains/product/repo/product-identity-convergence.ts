@@ -1,22 +1,15 @@
-import { systemActor } from "@cubby/schemas/context";
 import { comparableModel } from "@cubby/schemas/external-id";
-import {
-  parseEntityId,
-  parseShortcodeFor,
-  type ProductId,
-} from "@cubby/schemas/identifiers";
+import { parseEntityId, type ProductId } from "@cubby/schemas/identifiers";
 import { imageSourceEvidence } from "@cubby/schemas/image-capture-fields";
 import type { ProductVariantComparison } from "@cubby/schemas/product-variant-comparison";
-import { and, asc, eq, inArray, like, sql, type SQLWrapper } from "drizzle-orm";
+import { and, asc, eq, inArray, sql, type SQLWrapper } from "drizzle-orm";
 
 import type { Database } from "~/server/db";
 import { getDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
-import { decision } from "~/server/db/kernel-schema";
 import { entityExternalId, product, vendor } from "~/server/db/schema";
 import { liveAliasSqlText } from "~/server/lib/live-row";
 
-import { mergeProducts } from "./merge";
 import {
   PRODUCT_NON_IDENTITY_QUALIFIERS,
   productIdentityWords,
@@ -34,7 +27,7 @@ const CONVERGENCE_TITLE_REVIEW_JACCARD = 0.4;
 export const CONVERGENCE_AUTO_MATCH_REASON =
   "High-confidence brand, category, and title/model match with compatible variant";
 export const CONVERGENCE_REVIEW_MATCH_REASON =
-  "Plausible same-brand/category catalog match; review before creating a duplicate Product";
+  "Review plausible same-brand/category catalog match before creating a duplicate Product";
 
 export type VariantRelation = "same" | "different" | "unknown";
 export type ConvergenceTier =
@@ -1496,7 +1489,7 @@ const hasInventorySql = (productIdRef: SQLWrapper) => sql<boolean>`EXISTS (
  * Identify already-split existing photo-first <-> purchase-second catalog pairs
  * classified as `autoMerge` vs `reviewQueue` using symmetric ProductIdentity convergence.
  */
-async function findPhotoPurchaseDuplicatePairs(
+export async function findPhotoPurchaseDuplicatePairs(
   db: Database,
   options: FindPhotoPurchaseDuplicatePairsOptions = {},
 ): Promise<FindPhotoPurchaseDuplicatePairsResult> {
@@ -1593,82 +1586,4 @@ async function findPhotoPurchaseDuplicatePairs(
   }));
 
   return findDuplicatePairsFromCatalog(catalogProducts, options);
-}
-
-/**
- * Bounded catch-up pass that auto-merges high-confidence already-split
- * photo-first <-> purchase-second Product pairs (respecting member `distinct`
- * identity decisions and `mergeProducts` safety blockers).
- */
-export async function convergePhotoPurchaseDuplicatesPage(
-  db: Database,
-  options: { maxMerges?: number } = {},
-): Promise<{ merged: number; skipped: number; remaining: number }> {
-  const maxMerges = Math.max(1, Math.min(options.maxMerges ?? 20, 50));
-  const { autoMerge } = await findPhotoPurchaseDuplicatePairs(db, {
-    limit: 5_000,
-  });
-  if (autoMerge.length === 0) return { merged: 0, skipped: 0, remaining: 0 };
-
-  const distinctRows = await getDb(db)
-    .select({
-      subject: decision.subject,
-      field: decision.slot,
-      kind: decision.kind,
-    })
-    .from(decision)
-    .where(
-      and(
-        eq(decision.channel, "identity"),
-        eq(decision.kind, "distinct"),
-        like(decision.subject, "product:%"),
-      ),
-    );
-  const distinctPairs = new Set<string>();
-  for (const row of distinctRows) {
-    if (!row.field.startsWith("product:")) continue;
-    const a = row.subject.slice("product:".length);
-    const b = row.field.slice("product:".length);
-    distinctPairs.add(a < b ? `${a}|${b}` : `${b}|${a}`);
-  }
-
-  const eligible = autoMerge.filter((pair) => {
-    const a = pair.first.id;
-    const b = pair.second.id;
-    const key = a < b ? `${a}|${b}` : `${b}|${a}`;
-    return !distinctPairs.has(key);
-  });
-
-  let merged = 0;
-  let skipped = 0;
-  const actor = systemActor();
-  for (const pair of eligible.slice(0, maxMerges)) {
-    const keepFirst =
-      pair.first.hasPurchase !== pair.second.hasPurchase
-        ? pair.first.hasPurchase
-        : pair.first.hasOwnPhoto !== pair.second.hasOwnPhoto
-          ? pair.first.hasOwnPhoto
-          : pair.first.id < pair.second.id;
-    const keep = keepFirst ? pair.first : pair.second;
-    const lose = keepFirst ? pair.second : pair.first;
-    try {
-      await mergeProducts(
-        db,
-        {
-          keepId: parseShortcodeFor("product", keep.shortcode),
-          mergeIds: [parseShortcodeFor("product", lose.shortcode)],
-        },
-        actor,
-      );
-      merged += 1;
-    } catch {
-      // SILENT: mergeProducts enforces variant/ISBN/kit blockers; skip non-mergeable pair and continue catch-up.
-      skipped += 1;
-    }
-  }
-  return {
-    merged,
-    skipped,
-    remaining: Math.max(0, eligible.length - maxMerges),
-  };
 }

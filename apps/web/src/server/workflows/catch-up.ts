@@ -15,7 +15,7 @@ import type { Database } from "~/server/db";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { run as runTable } from "~/server/db/retained-tables";
-import { convergePhotoPurchaseDuplicatesPage } from "~/server/domains/product/repo/product-identity-convergence";
+import { convergePhotoPurchaseDuplicatesPage } from "~/server/domains/product/operations/converge-duplicates";
 import { expireStaleRunsPage } from "~/server/domains/purchase-import/operations/run-review";
 import { retainedMailDiscoveryScope } from "~/server/domains/purchase-import/repo/gmail/discovery-admission";
 import { gmailOAuthConfigured } from "~/server/domains/purchase-import/repo/gmail/provider";

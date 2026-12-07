@@ -31,7 +31,7 @@ import {
   purchaseEmailSourcesSql,
 } from "~/server/domains/email/repo/email-sql";
 import { normalizeOrderKey } from "~/server/domains/purchase-money/policy/order-identity";
-import { purchaseOwnerMatchesPartySql } from "~/server/domains/purchase-money/repo/fulfillment-graph";
+import { purchaseOwnerMatchesPartySql } from "~/server/domains/purchase-money/repo/fulfillment-owner-sql";
 
 export interface EmailPill {
   id: ShortcodeFor<"email">;
