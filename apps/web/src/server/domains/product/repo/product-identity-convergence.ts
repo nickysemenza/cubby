@@ -17,6 +17,8 @@ import {
 
 /** High-confidence visual ANN similarity threshold for automatic convergence when brand/category align. */
 export const CONVERGENCE_VISUAL_AUTO_THRESHOLD = 0.88;
+/** Visual similarity threshold for automatic convergence when brandId, categoryId, and color all corroborate. */
+const CONVERGENCE_VISUAL_CORROBORATED_AUTO_THRESHOLD = 0.82;
 /** Visual ANN similarity threshold for surfacing a candidate in the review queue. */
 export const CONVERGENCE_VISUAL_REVIEW_THRESHOLD = 0.72;
 /** Minimum distinctive-token Jaccard similarity for high-confidence title convergence. */
@@ -795,10 +797,12 @@ type ConvergenceSignals = {
   sharedDistinctiveCount: number;
   distinctiveJaccard: number;
   colorRelation: VariantRelation;
+  hasSharedColorToken: boolean;
   sizeRelation: VariantRelation;
   hasVariantConflict: boolean;
   visualSimilarity: number | null;
   highVisualMatch: boolean;
+  corroboratedVisualMatch: boolean;
   reviewVisualMatch: boolean;
 };
 
@@ -857,7 +861,8 @@ function classifyConvergenceTier(signals: ConvergenceSignals): ConvergenceTier {
         (signals.exactNameMatch ||
           strongTitleMatch ||
           strongModelMatch ||
-          signals.highVisualMatch)))
+          signals.highVisualMatch ||
+          signals.corroboratedVisualMatch)))
   ) {
     return "auto_merge";
   }
@@ -1002,6 +1007,10 @@ export function evaluateProductIdentityConvergence(
       ? options.visualSimilarity
       : null;
 
+  const hasSharedColorToken = [...a.colorTokens].some((token) =>
+    b.colorTokens.has(token),
+  );
+
   const signals: ConvergenceSignals = {
     exactIdentifierMatch,
     exactNameMatch,
@@ -1016,12 +1025,19 @@ export function evaluateProductIdentityConvergence(
     sharedDistinctiveCount: sharedDistinctiveTokens.length,
     distinctiveJaccard,
     colorRelation,
+    hasSharedColorToken,
     sizeRelation,
     hasVariantConflict,
     visualSimilarity,
     highVisualMatch:
       visualSimilarity !== null &&
       visualSimilarity >= CONVERGENCE_VISUAL_AUTO_THRESHOLD,
+    corroboratedVisualMatch:
+      brandMatch &&
+      categoryMatch &&
+      (colorRelation === "same" || hasSharedColorToken) &&
+      visualSimilarity !== null &&
+      visualSimilarity >= CONVERGENCE_VISUAL_CORROBORATED_AUTO_THRESHOLD,
     reviewVisualMatch:
       visualSimilarity !== null &&
       visualSimilarity >= CONVERGENCE_VISUAL_REVIEW_THRESHOLD,
@@ -1586,4 +1602,82 @@ export async function findPhotoPurchaseDuplicatePairs(
   }));
 
   return findDuplicatePairsFromCatalog(catalogProducts, options);
+}
+
+type EmbeddedPhotoPurchaseCandidate = {
+  photoProductId: ProductId;
+  purchaseProductId: ProductId;
+  photoImageIds: string[];
+  purchaseImageIds: string[];
+};
+
+/**
+ * Load same-brand cross-provenance photo-only <-> purchase-only Product pairs
+ * whose attached Images already have stored visual embeddings (`photoEmbeddedAt`),
+ * so `convergePhotoPurchaseDuplicatesPage` can score exact visual cosine similarity
+ * via Vectorize `getByIds` without scanning unrelated products.
+ */
+export async function loadEmbeddedSameBrandPhotoPurchaseCandidates(
+  db: Database,
+): Promise<EmbeddedPhotoPurchaseCandidate[]> {
+  const result = await getDb(db).execute<{
+    photoProductId: string;
+    purchaseProductId: string;
+    photoImageIds: string[];
+    purchaseImageIds: string[];
+  }>(sql`
+    WITH photo_only AS (
+      SELECT
+        p.id,
+        p."brandId",
+        (
+          SELECT array_agg(i.id::text ORDER BY i.id)
+          FROM "EntityAttachment" ea
+          JOIN "Image" i ON i.id = ea."imageId" AND ${sql.raw(liveAliasSqlText("i"))}
+          WHERE ea."entityId" = p.id
+            AND ${sql.raw(liveAliasSqlText("ea"))}
+            AND i."photoEmbeddedAt" IS NOT NULL
+        ) AS "imageIds"
+      FROM "Product" p
+      WHERE ${sql.raw(liveAliasSqlText("p"))}
+        AND p."brandId" IS NOT NULL
+        AND ${hasOwnPhotoSql(sql`p.id`)}
+        AND NOT ${hasPurchaseSql(sql`p.id`)}
+    ),
+    purchase_only AS (
+      SELECT
+        p.id,
+        p."brandId",
+        (
+          SELECT array_agg(i.id::text ORDER BY i.id)
+          FROM "EntityAttachment" ea
+          JOIN "Image" i ON i.id = ea."imageId" AND ${sql.raw(liveAliasSqlText("i"))}
+          WHERE ea."entityId" = p.id
+            AND ${sql.raw(liveAliasSqlText("ea"))}
+            AND i."photoEmbeddedAt" IS NOT NULL
+        ) AS "imageIds"
+      FROM "Product" p
+      WHERE ${sql.raw(liveAliasSqlText("p"))}
+        AND p."brandId" IS NOT NULL
+        AND ${hasPurchaseSql(sql`p.id`)}
+        AND NOT ${hasOwnPhotoSql(sql`p.id`)}
+    )
+    SELECT
+      po.id::text AS "photoProductId",
+      pu.id::text AS "purchaseProductId",
+      po."imageIds" AS "photoImageIds",
+      pu."imageIds" AS "purchaseImageIds"
+    FROM photo_only po
+    JOIN purchase_only pu ON pu."brandId" = po."brandId"
+    WHERE po."imageIds" IS NOT NULL
+      AND pu."imageIds" IS NOT NULL
+    ORDER BY po.id ASC, pu.id ASC
+    LIMIT 2000
+  `);
+  return result.rows.map((row) => ({
+    photoProductId: parseEntityId("product", row.photoProductId),
+    purchaseProductId: parseEntityId("product", row.purchaseProductId),
+    photoImageIds: row.photoImageIds ?? [],
+    purchaseImageIds: row.purchaseImageIds ?? [],
+  }));
 }

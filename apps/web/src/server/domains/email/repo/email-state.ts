@@ -1508,6 +1508,7 @@ export const emailState = defineReconciler<Input>({
       "runId",
       "executionPolicy",
       "importAttempts",
+      "trackingKeys",
       "deletedAt",
     ]),
     source.table(
@@ -1539,7 +1540,7 @@ export const emailState = defineReconciler<Input>({
       orderPurchaseCandidates,
       vendorPurchaseCandidates,
     ]),
-    source.table(shipment, ["purchaseId", "deletedAt"]),
+    source.table(shipment, ["purchaseId", "trackingNumber", "deletedAt"]),
     source.table(shopOrder, ["linkedPurchaseId", "ledgerPartyId", "deletedAt"]),
     source.table(
       vendorAccount,
