@@ -18,8 +18,6 @@ import {
 } from "@cubby/schemas/spending-classification";
 import { sql, type SQL } from "drizzle-orm";
 
-import type { Database, DrizzleTransaction } from "~/server/db";
-import { unwrapDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { uuidArrayParam, columnArrayParam } from "~/server/db/helpers/query";
 import {
@@ -448,22 +446,6 @@ export const expenseAllocationScopeConditionSql = (
     : sql`(${sql.join(conditions, sql` AND `)})`;
 };
 
-export async function loadExpenseProjectAllocations(
-  db: Database | DrizzleTransaction,
-  expenseIds?: readonly ExpenseId[],
-): Promise<ExpenseProjectAllocationRow[]> {
-  const { expenseDerivedReadSql } = await import("./expense-derived-read");
-  const result = await unwrapDb(db).execute<
-    RawAllocationRow<ExpenseProjectAllocationRow>
-  >(expenseDerivedReadSql("projects", { expenseIds }));
-  return result.rows.map((row) => ({
-    ...row,
-    sourceCents: row.sourceCents === null ? null : BigInt(row.sourceCents),
-    attributedCents:
-      row.attributedCents === null ? null : BigInt(row.attributedCents),
-  }));
-}
-
 export type ExpenseJointAllocationRawRow =
   RawAllocationRow<ExpenseJointAllocationRow>;
 
@@ -477,15 +459,3 @@ export const parseExpenseJointAllocationRows = (
     attributedCents:
       row.attributedCents === null ? null : BigInt(row.attributedCents),
   }));
-
-export async function loadExpenseJointAllocations(
-  db: Database | DrizzleTransaction,
-  expenseIds?: readonly ExpenseId[],
-  draft?: ExpenseSpendingCategoryResolutionDraft,
-): Promise<ExpenseJointAllocationRow[]> {
-  const { expenseDerivedReadSql } = await import("./expense-derived-read");
-  const result = await unwrapDb(db).execute<
-    RawAllocationRow<ExpenseJointAllocationRow>
-  >(expenseDerivedReadSql("shares", { expenseIds, draft }));
-  return parseExpenseJointAllocationRows(result.rows);
-}

@@ -15,27 +15,44 @@ import type { ProjectAttentionReport } from "@cubby/schemas/project";
 
 import { isUnknownBrandName } from "~/lib/brand-name-utils";
 import type { Database } from "~/server/db";
+import {
+  countImageMetadataOutcomes,
+  listImageMetadataOutcomes,
+} from "~/server/domains/image/repo/image";
+import { readCachedUpcLookups } from "~/server/domains/product/repo/upc-lookup-cache";
 import type { UpcLookupService } from "~/server/domains/product/service/upc-lookup";
+import { computeAttentionItems } from "~/server/domains/project/repo/attention";
 import { projectAttention } from "~/server/domains/project/repo/lookup";
-
-// Selecting a diagnostic must not initialize every other detector or provider.
-const loadUpcCache = () =>
-  import("~/server/domains/product/repo/upc-lookup-cache");
-const loadAttention = () => import("~/server/domains/project/repo/attention");
-const loadEntityEdges = () =>
-  import("~/server/generic/entity-links/repo/entity-edge-source");
-const loadCookbookDetectors = () =>
-  import("~/server/generic/problems/repo/detectors-cookbook");
-const loadFinancialDetectors = () =>
-  import("~/server/generic/problems/repo/detectors-financial");
-const loadIntegrityDetectors = () =>
-  import("~/server/generic/problems/repo/detectors-integrity");
-const loadLabelDetectors = () =>
-  import("~/server/generic/problems/repo/detectors-label-variants");
-const loadProductDetectors = () =>
-  import("~/server/generic/problems/repo/detectors-product");
-const loadImageRepo = () => import("~/server/domains/image/repo/image");
-const loadTitleSize = () => import("~/server/lib/title-unit-size");
+import { findOrphanEntities } from "~/server/generic/entity-links/repo/entity-edge-source";
+import { findPartiallyImportedCookbooks } from "~/server/generic/problems/repo/detectors-cookbook";
+import {
+  findIncompleteTransactionImports,
+  findInvalidFinancialJson,
+} from "~/server/generic/problems/repo/detectors-financial";
+import {
+  countDependencyCycles,
+  countReferentialLivenessViolations,
+  findCancellationConservationViolations,
+  findCookbookSourceCoverageGaps,
+  findDependencyCycles,
+  findDuplicateIssuerOrderIds,
+  findDuplicateSettledMoney,
+  findExpenseLabelAndCategoryAnomalies,
+  findRecordKeyLivenessViolations,
+  findReferentialLivenessViolations,
+  findShipmentFulfillmentAnomalies,
+} from "~/server/generic/problems/repo/detectors-integrity";
+import { findDuplicateVendors } from "~/server/generic/problems/repo/detectors-label-variants";
+import {
+  findDuplicateProductIdentities,
+  findOrphanedProducts,
+  findProductIdentifiersOutsideIssuer,
+  findProductsWithUpcGaps,
+  findProductsWithoutUnitMappings,
+  findToolsUsedOutsideOwnership,
+  findWeightSoldProducts,
+} from "~/server/generic/problems/repo/detectors-product";
+import { proposeSizeFromTitle } from "~/server/lib/title-unit-size";
 
 type DiagnosticStatus =
   | { state: "healthy" }
@@ -107,10 +124,7 @@ const listed = (
 const runTitleSizeProposals = async (
   db: Database,
 ): Promise<ProblemItem<"productsWithTitleDerivableSize">[]> => {
-  const { proposeSizeFromTitle } = await loadTitleSize();
-  const candidates = await (
-    await loadProductDetectors()
-  ).findProductsWithoutUnitMappings(db);
+  const candidates = await findProductsWithoutUnitMappings(db);
   return candidates.flatMap((row) => {
     const proposal = proposeSizeFromTitle(row.name);
     return proposal
@@ -134,12 +148,8 @@ const runUpcProposals = async (
   db: Database,
   options: DiagnosticRunOptions,
 ): Promise<unknown[]> => {
-  const candidates = await (
-    await loadProductDetectors()
-  ).findProductsWithUpcGaps(db);
-  const lookups = await (
-    await loadUpcCache()
-  ).readCachedUpcLookups(
+  const candidates = await findProductsWithUpcGaps(db);
+  const lookups = await readCachedUpcLookups(
     db,
     candidates.map((candidate) => candidate.upc),
     (upcs) =>
@@ -180,9 +190,7 @@ const runUpcProposals = async (
 
 /** Date-window drift reads the tracker's attention relation; unknown inputs make it stale. */
 const dateWindowDrift = async (db: Database, options: DiagnosticRunOptions) => {
-  const report =
-    options.attentionItems ??
-    (await (await loadAttention()).computeAttentionItems(db));
+  const report = options.attentionItems ?? (await computeAttentionItems(db));
   const missing = report.incompleteProjectIds.length;
   return {
     items: report.items.filter((item) => item.type === "date_window_drift"),
@@ -198,106 +206,80 @@ const dateWindowDrift = async (db: Database, options: DiagnosticRunOptions) => {
 
 /** Exhaustive adapter registry: a new DiagnosticKey cannot be silently raw. */
 export const diagnosticAdapters = {
-  "product-identifiers-outside-issuer": listed(async (db) =>
-    (await loadProductDetectors()).findProductIdentifiersOutsideIssuer(db),
+  "product-identifiers-outside-issuer": listed((db) =>
+    findProductIdentifiersOutsideIssuer(db),
   ),
-  "duplicate-product-identities": listed(async (db) =>
-    (await loadProductDetectors()).findDuplicateProductIdentities(db),
+  "duplicate-product-identities": listed((db) =>
+    findDuplicateProductIdentities(db),
   ),
-  "orphaned-products": listed(async (db) =>
-    (await loadProductDetectors()).findOrphanedProducts(db),
-  ),
+  "orphaned-products": listed((db) => findOrphanedProducts(db)),
   "unconnected-entities": {
     sample: async (db, _options, limit) => {
-      const { items, count } = await (
-        await loadEntityEdges()
-      ).findOrphanEntities(db, { limit });
+      const { items, count } = await findOrphanEntities(db, { limit });
       return { items, count, status: healthy };
     },
     // `findOrphanEntities` reports the true total via a window function
     // computed before its LIMIT is applied, so one row is enough to read it —
     // LIMIT 0 would return no rows at all, and with them the total.
     count: async (db) => ({
-      count: (
-        await (await loadEntityEdges()).findOrphanEntities(db, { limit: 1 })
-      ).count,
+      count: (await findOrphanEntities(db, { limit: 1 })).count,
       status: healthy,
     }),
   },
-  "partially-imported-cookbooks": listed(async (db) =>
-    (await loadCookbookDetectors()).findPartiallyImportedCookbooks(db),
+  "partially-imported-cookbooks": listed((db) =>
+    findPartiallyImportedCookbooks(db),
   ),
-  "tools-used-outside-ownership": listed(async (db) =>
-    (await loadProductDetectors()).findToolsUsedOutsideOwnership(db),
+  "tools-used-outside-ownership": listed((db) =>
+    findToolsUsedOutsideOwnership(db),
   ),
   "image-metadata-outcomes": {
-    sample: listed(async (db) =>
-      (await loadImageRepo()).listImageMetadataOutcomes(db),
-    ).sample,
+    sample: listed((db) => listImageMetadataOutcomes(db)).sample,
     count: async (db) => {
-      const counts = await (
-        await loadImageRepo()
-      ).countImageMetadataOutcomes(db);
+      const counts = await countImageMetadataOutcomes(db);
       return {
         count: counts.original_missing + counts.extraction_failed,
         status: healthy,
       };
     },
   },
-  "weight-sold-products": listed(async (db) =>
-    (await loadProductDetectors()).findWeightSoldProducts(db),
-  ),
-  "duplicate-vendors": listed(async (db) =>
-    (await loadLabelDetectors()).findDuplicateVendors(db),
-  ),
+  "weight-sold-products": listed((db) => findWeightSoldProducts(db)),
+  "duplicate-vendors": listed((db) => findDuplicateVendors(db)),
   "referential-liveness-violations": {
-    sample: listed(async (db) =>
-      (await loadIntegrityDetectors()).findReferentialLivenessViolations(db),
-    ).sample,
+    sample: listed((db) => findReferentialLivenessViolations(db)).sample,
     count: async (db) => ({
-      count: await (
-        await loadIntegrityDetectors()
-      ).countReferentialLivenessViolations(db),
+      count: await countReferentialLivenessViolations(db),
       status: healthy,
     }),
   },
   "dependency-cycles": {
-    sample: listed(async (db) =>
-      (await loadIntegrityDetectors()).findDependencyCycles(db),
-    ).sample,
+    sample: listed((db) => findDependencyCycles(db)).sample,
     count: async (db) => ({
-      count: await (await loadIntegrityDetectors()).countDependencyCycles(db),
+      count: await countDependencyCycles(db),
       status: healthy,
     }),
   },
-  "duplicate-settled-money": listed(async (db) =>
-    (await loadIntegrityDetectors()).findDuplicateSettledMoney(db),
+  "duplicate-settled-money": listed((db) => findDuplicateSettledMoney(db)),
+  "record-key-liveness-violations": listed((db) =>
+    findRecordKeyLivenessViolations(db),
   ),
-  "record-key-liveness-violations": listed(async (db) =>
-    (await loadIntegrityDetectors()).findRecordKeyLivenessViolations(db),
+  "duplicate-issuer-order-ids": listed((db) => findDuplicateIssuerOrderIds(db)),
+  "shipment-fulfillment-anomalies": listed((db) =>
+    findShipmentFulfillmentAnomalies(db),
   ),
-  "duplicate-issuer-order-ids": listed(async (db) =>
-    (await loadIntegrityDetectors()).findDuplicateIssuerOrderIds(db),
+  "cancellation-conservation-violations": listed((db) =>
+    findCancellationConservationViolations(db),
   ),
-  "shipment-fulfillment-anomalies": listed(async (db) =>
-    (await loadIntegrityDetectors()).findShipmentFulfillmentAnomalies(db),
+  "expense-label-and-category-anomalies": listed((db) =>
+    findExpenseLabelAndCategoryAnomalies(db),
   ),
-  "cancellation-conservation-violations": listed(async (db) =>
-    (await loadIntegrityDetectors()).findCancellationConservationViolations(db),
-  ),
-  "expense-label-and-category-anomalies": listed(async (db) =>
-    (await loadIntegrityDetectors()).findExpenseLabelAndCategoryAnomalies(db),
-  ),
-  "cookbook-source-coverage-gaps": listed(async (db) =>
-    (await loadIntegrityDetectors()).findCookbookSourceCoverageGaps(db),
+  "cookbook-source-coverage-gaps": listed((db) =>
+    findCookbookSourceCoverageGaps(db),
   ),
   "products-with-better-upc-data": listed(runUpcProposals),
   "title-derivable-unit-size": listed(runTitleSizeProposals),
-  "invalid-financial-json": listed(async (db) =>
-    (await loadFinancialDetectors()).findInvalidFinancialJson(db),
-  ),
-  "incomplete-transaction-imports": listed(async (db) =>
-    (await loadFinancialDetectors()).findIncompleteTransactionImports(db),
+  "invalid-financial-json": listed((db) => findInvalidFinancialJson(db)),
+  "incomplete-transaction-imports": listed((db) =>
+    findIncompleteTransactionImports(db),
   ),
   "project-date-window-drift": {
     sample: async (db, options, limit) => {

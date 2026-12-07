@@ -27,6 +27,7 @@ import { and, eq, inArray, isNull } from "drizzle-orm";
 import { z } from "zod";
 
 import { locationDescriptionInput } from "~/server/ai/fields/analysis";
+import { appendPhotoInventoryObservation } from "~/server/ai/fields/repo/photo-evidence";
 import {
   modelAskFor,
   structuredModelInput,
@@ -45,7 +46,6 @@ import {
   databaseForTransaction,
   getDb,
   runBeforeCommitDatabase,
-  withHouseholdWrite,
 } from "~/server/db/helpers/core";
 import {
   entityAttachment,
@@ -75,6 +75,7 @@ import {
   resolveOrThrow,
 } from "~/server/generic/shortcode/repo/shortcode-resolver";
 import { withAsk, reconcileNow } from "~/server/kernel/api";
+import { withHouseholdWrite } from "~/server/kernel/household-write";
 import { publishTransaction } from "~/server/kernel/publication";
 import type { Publication } from "~/server/kernel/publication";
 const log = createLogger("ai.analysis");
@@ -606,9 +607,7 @@ export async function detectInventoryItems(
     },
     inputFingerprint,
     async (tx) => {
-      await (
-        await import("~/server/ai/fields/repo/photo-evidence")
-      ).appendPhotoInventoryObservation(tx, {
+      await appendPhotoInventoryObservation(tx, {
         locationId,
         runId: owner.runId,
         fingerprint: inputFingerprint,

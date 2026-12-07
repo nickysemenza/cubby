@@ -9,7 +9,6 @@ import { z } from "zod";
 import { quietHoursEnd } from "~/lib/household-date";
 import { TELEMETRY_SCHEMA_VERSION } from "~/lib/http-cache";
 import { withCfEnv } from "~/server/cf-env";
-import { db, withInvocationDb } from "~/server/db";
 import { recordDatabaseWrite } from "~/server/db/freshness/client";
 import { withInvocationTrace } from "~/server/observability/tracing";
 import { QUEUE_NAMES } from "~/server/worker-identity";
@@ -213,8 +212,9 @@ async function runQueueInvocation(
                     ?.routine === true,
               ),
           },
-          () =>
-            withInvocationDb(
+          async () => {
+            const { db, withInvocationDb } = await import("~/server/db");
+            await withInvocationDb(
               env.HYPERDRIVE_BACKGROUND.connectionString,
               async () => {
                 if (batch.queue === QUEUE_NAMES.telemetry) {
@@ -266,7 +266,8 @@ async function runQueueInvocation(
                   },
                 );
               },
-            ),
+            );
+          },
         );
       },
       {

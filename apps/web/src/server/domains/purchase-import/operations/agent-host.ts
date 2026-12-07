@@ -30,13 +30,13 @@ import {
   connectedChatGptInference,
   resolveChatGptPlan,
 } from "~/server/ai/chatgpt/client";
-import { gatewayEnvironment } from "~/server/ai/gateway";
 import {
   coordinatedGatewayRequest,
   failedGatewaySend,
   receivedGatewayResponse,
   recordedPlanInference,
 } from "~/server/ai/gateway-egress-client";
+import { gatewayEnvironment } from "~/server/ai/gateway-env";
 import type {
   DispatchInput,
   PurchaseAgentEnvironment,
@@ -54,29 +54,23 @@ import {
   isMaintenanceMode,
   maintenanceResponse,
 } from "~/server/http/maintenance";
-import { HostedAnswerPublicationWait } from "~/server/kernel/ask";
 import { withScopeWorkClass } from "~/server/kernel/context";
 import { refusedBeforeSending } from "~/server/kernel/produce-ledger";
-import { WorkDeferredError } from "~/server/kernel/work-errors";
+import {
+  HostedAnswerPublicationWait,
+  WorkDeferredError,
+} from "~/server/kernel/work-errors";
 import { externalOAuthMember } from "~/server/lib/external-oauth-member";
 import { withInvocationTrace } from "~/server/observability/tracing";
 import { workerSentryOptions } from "~/server/observability/worker-sentry";
 import { testDurationOverrideMs } from "~/server/testing/test-duration-override";
 
 import {
-  authorizeLegacyRetirement,
-  purchaseAgentMcpTools,
-  runServicesFor,
-  wakeWaitingDispatch,
-  fenceDispatch,
-  fenceDispatchOnDb,
-  agentModelTurn,
-} from "./agent-services";
-import {
   CoordinatorTurnBoundary,
   TurnBoundaryReached,
 } from "./coordinator-turn-boundary";
 
+type AgentServicesModule = typeof import("./agent-services");
 type HostContext = { waitUntil(promise: Promise<unknown>): void };
 const retirementLog = createLogger("purchase-agent.retirement");
 
@@ -88,6 +82,7 @@ function purchaseAgentEnvironment(
   env: Env,
   ctx: HostContext,
   runId: string,
+  agentServices: AgentServicesModule,
   fence: (db: import("~/server/db").Database) => Promise<void>,
   claimToken: () => string | undefined,
   beforeTurn: (signal: AbortSignal, until?: Date) => Promise<void>,
@@ -112,7 +107,7 @@ function purchaseAgentEnvironment(
         await beforeTurn(signal);
         signal.throwIfAborted();
         try {
-          return await agentModelTurn(
+          return await agentServices.agentModelTurn(
             env,
             ctx,
             runId,
@@ -172,8 +167,11 @@ function purchaseAgentEnvironment(
       };
     },
     // pi's database work runs only under a live coordinator turn.
-    services: runServicesFor(env, ctx, runId, { fence, claimToken }),
-    mcpTools: purchaseAgentMcpTools,
+    services: agentServices.runServicesFor(env, ctx, runId, {
+      fence,
+      claimToken,
+    }),
+    mcpTools: agentServices.purchaseAgentMcpTools,
     ...((testModel
       ? readCode === "1"
       : Object.values(importRunAgentManifest).some(
@@ -248,6 +246,7 @@ class PurchaseImportRunAgentHost
   implements PurchaseImportRunAgentRpc
 {
   private agent: Promise<RunAgent> | undefined;
+  private agentServices: Promise<AgentServicesModule> | undefined;
   private disposalAttempted = false;
   private retiring = false;
   /** Until when the last database fence read said this Run is live. */
@@ -256,8 +255,18 @@ class PurchaseImportRunAgentHost
   private claimToken: string | undefined;
   private claimGeneration: string | undefined;
   private readonly turns = new CoordinatorTurnBoundary();
+
+  private loadAgentServices(): Promise<AgentServicesModule> {
+    this.agentServices ??= import("./agent-services").catch((error) => {
+      this.agentServices = undefined;
+      throw error;
+    });
+    return this.agentServices;
+  }
+
   private async executionFence(): Promise<void> {
     if (!this.claimToken) throw new Error("Coordinator has no Pass claim");
+    const { fenceDispatch } = await this.loadAgentServices();
     await fenceDispatch(
       this.env,
       this.ctx,
@@ -271,6 +280,7 @@ class PurchaseImportRunAgentHost
     db: import("~/server/db").Database,
   ): Promise<void> {
     if (!this.claimToken) throw new Error("Coordinator has no Pass claim");
+    const { fenceDispatchOnDb } = await this.loadAgentServices();
     await fenceDispatchOnDb(
       db,
       this.runId(),
@@ -323,7 +333,7 @@ class PurchaseImportRunAgentHost
   private async fenced(): Promise<boolean> {
     if (this.retiring) return true;
     if (this.liveUntil > Date.now()) return false;
-    const retired = await this.services().coordinatorRetired();
+    const retired = await (await this.services()).coordinatorRetired();
     if (!retired) this.liveUntil = Date.now() + NOT_RETIRED_TTL_MS;
     return retired || this.retiring;
   }
@@ -335,19 +345,24 @@ class PurchaseImportRunAgentHost
     return runId;
   }
 
-  private services() {
+  private async services() {
+    const { runServicesFor } = await this.loadAgentServices();
     return runServicesFor(this.env, this.ctx, this.runId());
   }
 
   private loaded(): Promise<RunAgent> {
-    this.agent ??= import("~/server/domains/purchase-agent/service/run-agent")
-      .then(({ PurchaseImportRunAgent }) => {
+    this.agent ??= Promise.all([
+      import("~/server/domains/purchase-agent/service/run-agent"),
+      this.loadAgentServices(),
+    ])
+      .then(([{ PurchaseImportRunAgent }, agentServices]) => {
         return new PurchaseImportRunAgent(
           this.ctx,
           purchaseAgentEnvironment(
             this.env,
             this.ctx,
             this.runId(),
+            agentServices,
             (db) => this.executionFenceOnDb(db),
             () => this.claimToken,
             (signal, until) => this.turns.beforeTurn(signal, false, until),
@@ -410,6 +425,7 @@ class PurchaseImportRunAgentHost
       if (request.method === "POST" && pathname === "/abort") {
         if (this.agent) return (await this.agent).fetch(request);
         await this.ctx.storage.put(ABORT_PENDING, true);
+        const { wakeWaitingDispatch } = await this.loadAgentServices();
         await wakeWaitingDispatch(this.env, this.ctx, this.runId(), {
           memberRequested: true,
         });
@@ -441,6 +457,7 @@ class PurchaseImportRunAgentHost
         `${PROMPT_PREFIX}${operationId}`,
         parsed.data.body,
       );
+      const { wakeWaitingDispatch } = await this.loadAgentServices();
       await wakeWaitingDispatch(this.env, this.ctx, this.runId(), {
         memberRequested: true,
       });
@@ -465,7 +482,8 @@ class PurchaseImportRunAgentHost
   private async authorizeRetirement(): Promise<{ current: boolean }> {
     const { name } = this.ctx.id;
     if (!name || importRunIdFromAgentIdentity(name))
-      return this.services().authorizeRetirement();
+      return (await this.services()).authorizeRetirement();
+    const { authorizeLegacyRetirement } = await this.loadAgentServices();
     await authorizeLegacyRetirement(this.env, this.ctx, name);
     return { current: false };
   }
@@ -543,6 +561,7 @@ class PurchaseImportRunAgentHost
     }
     if (await this.fenced()) return;
     // Lifecycle alarms remain durable; loading or resuming Pi requires a Run Pass claim.
+    const { wakeWaitingDispatch } = await this.loadAgentServices();
     await wakeWaitingDispatch(this.env, this.ctx, this.runId());
   }
 
@@ -557,6 +576,7 @@ class PurchaseImportRunAgentHost
           !!claim.drainAdmitted && !!quietHoursEnd(),
           async () => {
             if (await this.fenced()) return refused;
+            const { fenceDispatch } = await this.loadAgentServices();
             await fenceDispatch(
               this.env,
               this.ctx,

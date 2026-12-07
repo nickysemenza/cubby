@@ -169,6 +169,23 @@
       }
     },
     {
+      "files": ["apps/web/src/server/**/*.ts", "apps/web/src/server/**/*.tsx"],
+      "excludeFiles": [
+        "**/*.test.ts",
+        "**/*.test.tsx",
+        "**/*.spec.ts",
+        "**/*.spec.tsx",
+        "**/*.fixtures.ts",
+        "**/*.fixtures.tsx",
+        "**/*.live-eval.ts",
+        "apps/web/src/server/**/generated/**",
+        "apps/web/src/server/**/*.gen.ts"
+      ],
+      "rules": {
+        "cubby/no-arbitrary-dynamic-import": "error"
+      }
+    },
+    {
       "files": ["apps/web/src/server/**/*.ts", "packages/*/src/**/*.ts"],
       "excludeFiles": ["**/*.test.ts"],
       "rules": {

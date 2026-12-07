@@ -15,6 +15,7 @@ import { authoredFieldWriter } from "~/server/generic/machinery/repo/field-decis
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
 import { decide } from "~/server/kernel/api";
 import { householdWrite } from "~/server/kernel/gate";
+import { hashCanonical } from "~/server/kernel/keys";
 import { scopeReadInputCurrently } from "~/server/kernel/work-state-read";
 
 import type { Review } from "./review";
@@ -26,7 +27,6 @@ export async function reviewGap(
   input: Review,
 ) {
   if (!input.suggestionId) return null;
-  const { hashCanonical } = await import("~/server/kernel/keys");
   const operationKey = await hashCanonical({
     actor: context.actorContext.userId,
     operationId: input.operationId,

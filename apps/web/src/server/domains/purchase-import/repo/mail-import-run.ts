@@ -93,11 +93,13 @@ import {
   findControlledMailImport,
   CONTROLLED_MAIL_SOURCE_STATUSES,
 } from "~/server/domains/purchase-import/repo/controlled-mail-import";
+import { retainedEmailImportContentCondition } from "~/server/domains/purchase-import/repo/email-content";
 import { withEmailEvidenceWrite } from "~/server/domains/purchase-import/repo/email-evidence-write-scope";
 import {
   emailHasProtectingIntentSql,
   readEmailProtectingIntent,
 } from "~/server/domains/purchase-import/repo/email-review-intent";
+import { listMemberMailboxes } from "~/server/domains/purchase-import/repo/gmail/targets";
 import { mailImportEnabled } from "~/server/domains/purchase-import/repo/mail-import-settings";
 import { emitEmailRunAssignment } from "~/server/domains/purchase-import/repo/mail-run-kernel";
 import {
@@ -157,6 +159,7 @@ import {
   readEmailMailKeys,
   readEmailMailKeysForMails,
 } from "./mail-rule-evidence";
+import { readStandingPurchaserRecheck } from "./purchaser-evidence";
 
 /** A member's own stop (`controlRun` cancel or abort), not a Run failure. */
 const MEMBER_STOP_FAILURE_CODES = ["user_cancelled", "dispatch_aborted"];
@@ -926,7 +929,6 @@ async function admitStandingPurchaserWait(
   if (!wait?.evidence.startsWith("standing-purchaser:")) return true;
   const [source, other] = sources;
   if (!source || other) return false;
-  const { readStandingPurchaserRecheck } = await import("./purchaser-evidence");
   const standing = await readStandingPurchaserRecheck(
     db,
     source.emailId,
@@ -1663,12 +1665,6 @@ export async function importPendingEmails(
     claim?: Pick<Claim, "deadline">;
   } = {},
 ) {
-  const { listMemberMailboxes } =
-    await import("~/server/domains/purchase-import/repo/gmail/targets");
-  const { mailImportEnabled } =
-    await import("~/server/domains/purchase-import/repo/mail-import-settings");
-  const { retainedEmailImportContentCondition } =
-    await import("~/server/domains/purchase-import/repo/email-content");
   const transaction: PassPageTransaction = (work) =>
     withPassPageTransaction(
       db,
@@ -2097,8 +2093,6 @@ export async function importPendingEmails(
               ? new Date(row.settledAt.replace(" ", "T") + "Z")
               : null;
             if (!evidence) {
-              const { readStandingPurchaserRecheck } =
-                await import("./purchaser-evidence");
               const standing = await readStandingPurchaserRecheck(
                 db,
                 row.emailId,

@@ -26,6 +26,7 @@ import {
   importReviewColumns,
   importReviewHistory,
 } from "~/server/domains/run/repo/import-review-read";
+import { insertOperation } from "~/server/domains/run/repo/run-operation";
 import { recordChange } from "~/server/generic/changes/repo/change";
 
 const prefix = "work:import-review:";
@@ -381,8 +382,6 @@ export async function keepRecordedImportReview(
   const gap = await readGap(tx, id);
   if (gap?.review.evidenceFingerprint !== fingerprint) return false;
   if (gap.review.runId) {
-    const { insertOperation } =
-      await import("~/server/domains/run/repo/run-operation");
     await insertOperation(
       tx,
       {

@@ -11,6 +11,10 @@ import { recordKey } from "~/server/db/kernel-schema";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { shipment } from "~/server/db/schema";
 import {
+  shipmentPackageEvidence,
+  shipmentColumns,
+} from "~/server/domains/shipment/repo/shipment-event";
+import {
   append,
   householdWrite,
   reconcileNow,
@@ -36,8 +40,6 @@ export async function appendShipmentHeader(
   },
   actor: ActorContext = systemActor(),
 ) {
-  const { shipmentPackageEvidence } =
-    await import("~/server/domains/shipment/repo/shipment-event");
   return householdWrite(db, async (database) => {
     const q = repositoryQueries(database);
     const [owner] = input.shipmentId
@@ -130,8 +132,6 @@ export async function updateShipmentWhere(
   actor: ActorContext = systemActor(),
 ) {
   const source = isTransaction(db) ? databaseForTransaction(db) : db;
-  const { shipmentColumns } =
-    await import("~/server/domains/shipment/repo/shipment-event");
   return householdWrite(source, async (database) => {
     const q = repositoryQueries(database);
     const rows = await q.select().from(shipment).where(where);
@@ -152,8 +152,6 @@ export async function updateShipmentWhere(
     if (rows.some((row) => !owners.some((owner) => owner.entityId === row.id)))
       throw new Error("Shipment has no reconciliation scope");
     if (actor.channel === "system" || actor.runId) {
-      const { shipmentPackageEvidence } =
-        await import("~/server/domains/shipment/repo/shipment-event");
       const observed = jsonSnapshot.parse(
         Object.fromEntries(
           Object.entries(values).filter(

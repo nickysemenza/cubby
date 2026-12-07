@@ -1,3 +1,4 @@
+import { parseEntityId } from "@cubby/schemas/identifiers";
 import { z } from "zod";
 
 import {
@@ -9,20 +10,24 @@ import {
   imageMetadataAsk,
   imageObservationEvidence,
 } from "~/server/domains/image-processing/module";
+import { failCurrentImageAsk } from "~/server/domains/image-processing/repo/image-processing";
+import {
+  extractAndStoreImageMetadata,
+  produceImageMetadata,
+} from "~/server/domains/image/service/image-metadata-extraction.service";
 import { AskUnknownError, AskAbandonedError } from "~/server/kernel/api";
 import { defineModule, definePass } from "~/server/kernel/declare";
+
+import { dispatchImageProcessingWakeup } from "./dispatch";
 const metadataPass = definePass({
   continuation: true,
   ephemeral: true,
   gateLane: "catalog",
   name: "image.metadata",
   async run(db, cursor, claim) {
-    const { parseEntityId } = await import("@cubby/schemas/identifiers");
     const { imageId } = z.object({ imageId: z.string() }).parse(cursor);
     try {
-      await (
-        await import("~/server/domains/image/service/image-metadata-extraction.service")
-      ).extractAndStoreImageMetadata(
+      await extractAndStoreImageMetadata(
         db,
         parseEntityId("image", imageId),
         undefined,
@@ -45,28 +50,21 @@ const metadataPass = definePass({
 const metadataProducer: typeof imageMetadataAsk = {
   ...imageMetadataAsk,
   produce: async (input) => ({
-    output: await (
-      await import("~/server/domains/image/service/image-metadata-extraction.service")
-    ).produceImageMetadata(input),
+    output: await produceImageMetadata(input),
   }),
 };
 const imageProcessor: typeof imageProcessAsk = {
   ...imageProcessAsk,
   stopAfterAutomaticRetry: true,
   async executeClaim(db, input, claim) {
-    const { parseEntityId } = await import("@cubby/schemas/identifiers");
-    await (
-      await import("./dispatch")
-    ).dispatchImageProcessingWakeup(
+    await dispatchImageProcessingWakeup(
       db,
       parseEntityId("imageJob", input.receiptId),
       { runnerClaim: claim },
     );
   },
   async exhausted(db, askId, reason) {
-    await (
-      await import("~/server/domains/image-processing/repo/image-processing")
-    ).failCurrentImageAsk(db, askId, reason ?? "attempts_exhausted");
+    await failCurrentImageAsk(db, askId, reason ?? "attempts_exhausted");
   },
 };
 const liftProcessor: typeof imageLiftAsk = {

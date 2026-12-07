@@ -18,6 +18,7 @@ import {
 } from "~/server/db/repository-access.boundary";
 import { askRetryTarget, readAskRetryWork } from "~/server/kernel/ask-gap";
 import { askStuckSql } from "~/server/kernel/ask-rejection";
+import { loadProductionKernel } from "~/server/kernel/production-loader";
 import type { KernelRegistry } from "~/server/kernel/registry";
 import { ASK, STAGE } from "~/server/kernel/vocab";
 import { claimWork } from "~/server/kernel/work-state";
@@ -162,6 +163,5 @@ export async function withdrawUnknownAsks(
     RETURNING 1 AS removed
   `);
   if (!knownUnknown && !rows.length) return;
-  const { productionKernel } = await import("~/server/kernel/kernel");
-  await requestAskRetryPublication(db, (await productionKernel()).registry);
+  await requestAskRetryPublication(db, (await loadProductionKernel()).registry);
 }

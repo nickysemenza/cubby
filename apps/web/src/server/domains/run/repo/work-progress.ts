@@ -39,8 +39,8 @@ import { getDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { textArrayParam } from "~/server/db/helpers/query";
 import { run } from "~/server/db/schema";
-import type { readRunProgressTargets } from "~/server/domains/run/repo/run-detail";
 import { runWaitSql } from "~/server/domains/run/repo/run-health";
+import { readRunProgressTargets } from "~/server/domains/run/repo/run-targets";
 import { passPageStartedAt } from "~/server/kernel/context";
 
 import { listRunSteps, isTerminalStep, type RunStepRow } from "./run-step";
@@ -410,9 +410,7 @@ export async function getRunWorkProgress(
   const missingMailRoster = purpose === "mail_import" && owner.input === null;
   const targetRows =
     source === "targets" && purpose !== "photo_inventory" && !missingMailRoster
-      ? await (
-          await import("~/server/domains/run/repo/run-detail")
-        ).readRunProgressTargets(db, { id: owner.id, purpose })
+      ? await readRunProgressTargets(db, { id: owner.id, purpose })
       : [];
   const targets =
     purpose === "photo_inventory" ? photos : targetWorkCounts(targetRows);

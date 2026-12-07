@@ -32,7 +32,6 @@ import {
   getDb,
   databaseForTransaction,
   runAfterCommit,
-  withHouseholdWrite,
 } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import {
@@ -70,6 +69,7 @@ import {
   resolveAllOrThrow,
   resolveOrThrow,
 } from "~/server/generic/shortcode/repo/shortcode-resolver";
+import { withHouseholdWrite } from "~/server/kernel/household-write";
 import { jsonSnapshot, sha256CanonicalJson } from "~/server/lib/canonical-json";
 import { retryDoCall } from "~/server/lib/do-retry";
 import { getRunStub, hasRunActorBinding } from "~/server/machinery/client";
@@ -88,7 +88,9 @@ type LockedTarget = Pick<
   "id" | "imageId" | "state" | "outcome" | "commitReceipt"
 >;
 
+import { fieldPlan } from "~/server/ai/fields/repo/plan";
 import { effectivePhotoGroupConcern } from "~/server/domains/photo-import/repo/photo-correctness";
+import { reconsiderRetainedImportProductsForProductsAfterCommit } from "~/server/domains/purchase-import/repo/retained-product-reconsideration";
 import { decide, changed } from "~/server/kernel/api";
 
 type ResolvedAttach = {
@@ -409,7 +411,6 @@ async function resolveProduct(
         },
         actor,
       );
-      const { fieldPlan } = await import("~/server/ai/fields/repo/plan");
       const decisions = await Promise.all(
         Object.entries(changes)
           .filter(([, value]) => value !== undefined)
@@ -838,9 +839,7 @@ async function doCommit(
     );
     await attachImages(txDb, attaches, productShortcodeStr, actor);
     await convergePhysicalCopyAcquisitionLinks(tx, [productId], actor);
-    await (
-      await import("~/server/domains/purchase-import/repo/retained-product-reconsideration")
-    ).reconsiderRetainedImportProductsForProductsAfterCommit(tx, actor, [
+    await reconsiderRetainedImportProductsForProductsAfterCommit(tx, actor, [
       productId,
     ]);
   }

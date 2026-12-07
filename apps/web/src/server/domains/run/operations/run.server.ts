@@ -20,6 +20,11 @@ import {
 } from "~/server/domains/run/repo/agent-auth";
 import { requireMemberControl } from "~/server/domains/run/repo/agent-capabilities";
 import {
+  startMemberSession,
+  completeMemberSessionAssignment,
+  readMemberSession,
+} from "~/server/domains/run/repo/member-session";
+import {
   controlRun,
   pauseAuthorizedRuns,
 } from "~/server/domains/run/repo/run-control";
@@ -37,11 +42,21 @@ import {
   resolvePurchaseImportTarget,
 } from "~/server/domains/run/repo/run-target";
 import { getRunWorkProgress } from "~/server/domains/run/repo/work-progress";
+import { memberRecordStillOwed } from "~/server/domains/work/service/member-record-work";
 import { appErrorFromUnknown, createAppError } from "~/server/errors/app-error";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
 import type { AuthenticatedRequestContext } from "~/server/http/request-context";
 import { readExternalGateForRun } from "~/server/machinery/provider-gate/read-all";
 import { implementOperationDomain } from "~/server/operation-runtime/operation-domain.server";
+import { controlWorkflowRun } from "~/server/workflows/runs/control";
+import {
+  readRunConversation,
+  readRunPurposeSnapshot,
+  commitPreparedRunImport,
+} from "~/server/workflows/runs/run-purposes";
+
+import { retryRunStep } from "../service/step-run";
+import { startSweep, estimateSweep } from "../service/sweep";
 
 /** Import runs belong to a household member's ledger party. */
 async function memberParty(context: AuthenticatedRequestContext) {
@@ -107,8 +122,6 @@ async function controlRunOperation(
     input.action !== "wake_now" &&
     input.action !== "retry_failed_slice"
   ) {
-    const { controlWorkflowRun } =
-      await import("~/server/workflows/runs/control");
     await controlWorkflowRun(
       context.db,
       context.actorContext,
@@ -137,17 +150,11 @@ async function controlRunOperation(
 export const runHandlers = implementOperationDomain(runContract, {
   memberSessionStart: async (context, input) => {
     await memberParty(context);
-    return (
-      await import("~/server/domains/run/repo/member-session")
-    ).startMemberSession(context.db, context.actorContext, input.records);
+    return startMemberSession(context.db, context.actorContext, input.records);
   },
   memberSessionComplete: async (context, input) => {
     const party = await memberParty(context);
-    const { memberRecordStillOwed } =
-      await import("~/server/domains/work/service/member-record-work");
-    return (
-      await import("~/server/domains/run/repo/member-session")
-    ).completeMemberSessionAssignment(
+    return completeMemberSessionAssignment(
       context.db,
       context.actorContext,
       input.run,
@@ -161,15 +168,10 @@ export const runHandlers = implementOperationDomain(runContract, {
     );
   },
   memberSessionRead: (context, input) =>
-    import("~/server/domains/run/repo/member-session").then(
-      ({ readMemberSession }) =>
-        readMemberSession(context.db, context.actorContext, input.run),
-    ),
+    readMemberSession(context.db, context.actorContext, input.run),
   transcript: async (context, input) => {
     const party = await memberParty(context);
-    const conversation = await (
-      await import("~/server/workflows/runs/run-purposes")
-    ).readRunConversation(context, input.runId, party);
+    const conversation = await readRunConversation(context, input.runId, party);
     if (!conversation)
       return runContract.ops.transcript.output.parse({
         status: "absent",
@@ -191,14 +193,13 @@ export const runHandlers = implementOperationDomain(runContract, {
   },
   workSnapshot: async (context, input) => {
     const party = await context.currentParty();
-    const { mailDiscovery, mailReclassification } = await (
-      await import("~/server/workflows/runs/run-purposes")
-    ).readRunPurposeSnapshot(
-      context.db,
-      input.runId,
-      party ? { userId: context.auth.userId, ledgerPartyId: party.id } : null,
-      { cursor: input.emailCursor, limit: input.emailLimit },
-    );
+    const { mailDiscovery, mailReclassification } =
+      await readRunPurposeSnapshot(
+        context.db,
+        input.runId,
+        party ? { userId: context.auth.userId, ledgerPartyId: party.id } : null,
+        { cursor: input.emailCursor, limit: input.emailLimit },
+      );
     const run = await loadRunDetail(context.db, input.runId);
     const runId = await resolveOrThrow(context.db, "run", input.runId);
     const workProgress = await getRunWorkProgress(context.db, input.runId);
@@ -279,9 +280,7 @@ export const runHandlers = implementOperationDomain(runContract, {
   },
   commitPrepared: async (context, { runId, operationId, ...input }) => {
     await memberParty(context);
-    return (
-      await import("~/server/workflows/runs/run-purposes")
-    ).commitPreparedRunImport(context, {
+    return commitPreparedRunImport(context, {
       ...input,
       _runExecution: { run: runId, operationId },
     });
@@ -303,7 +302,6 @@ export const runHandlers = implementOperationDomain(runContract, {
         );
       throw error;
     }
-    const { startSweep } = await import("../service/sweep");
     return withTransactionDatabase(context.db, async (database) => {
       const runId = await startSweep(database, context.actorContext, {
         trigger: context.actorContext.runId ? "scheduled" : "manual",
@@ -319,7 +317,6 @@ export const runHandlers = implementOperationDomain(runContract, {
   },
   sweepEstimate: async (context, input) => {
     await memberParty(context);
-    const { estimateSweep } = await import("../service/sweep");
     return {
       families: await estimateSweep(context.db, sweepScopes(input)),
     };
@@ -333,7 +330,6 @@ export const runHandlers = implementOperationDomain(runContract, {
       .where(eq(runTable.shortcode, runShortcode.parse(runId)))
       .limit(1);
     if (!target) throw new Error(`Run ${runId} was not found`);
-    const { retryRunStep } = await import("../service/step-run");
     await retryRunStep(context.db, target.id, stepKey);
     return { run: await loadRunDetail(context.db, runId) };
   },

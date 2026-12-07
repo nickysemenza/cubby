@@ -3,7 +3,6 @@ import {
   imageId,
   imageShortcode,
   runEntityId,
-  userId,
   type DeviceId,
   type LedgerPartyId,
   type RunId,
@@ -15,30 +14,24 @@ import {
 } from "@cubby/schemas/import-run-agent";
 import {
   storedPhotoRunInput,
-  type PhotoInventoryRunInput,
   type PhotoRunDefaults,
   type PhotoRunProcessor,
 } from "@cubby/schemas/photo-import-run";
 import {
   runPurpose,
   runShortcode,
-  runTargetState,
   runTrigger,
 } from "@cubby/schemas/purchase-import";
 import { runTargetEntityKind } from "@cubby/schemas/run-fields";
 import { PHOTO_RUN_IMAGE_LIMIT } from "@cubby/shared/client-constants";
-import { and, count, eq, inArray, isNull, sql, type SQL } from "drizzle-orm";
+import { and, count, eq, inArray, sql } from "drizzle-orm";
 
 import type {
   PhotoImportFinalizeInput,
   PhotoImportFinalizeOutput,
 } from "~/contracts/photo-import.contract";
 import type { Database, DrizzleClient, DrizzleTransaction } from "~/server/db";
-import {
-  databaseForTransaction,
-  getDb,
-  withTransaction,
-} from "~/server/db/helpers/core";
+import { getDb, withTransaction } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import {
   image,
@@ -47,8 +40,6 @@ import {
   run as runTable,
   user,
 } from "~/server/db/schema";
-import { createImageProcessingSubmission } from "~/server/domains/image-processing/repo/image-processing-history";
-import { persistImageProcessingSubmission } from "~/server/domains/image-processing/repo/image-processing-submission";
 import {
   recordImportSightings,
   resolveDeviceSightingContext,
@@ -63,7 +54,6 @@ import {
   type PhotoImportCommitPorts,
 } from "~/server/domains/photo-import/repo/photo-import-commit";
 import { finalizeImportedImages } from "~/server/domains/photo-import/repo/photo-import-finalize";
-import { photoDescriptionReady } from "~/server/domains/photo-import/repo/run/run-state";
 import type {
   RunPurposeLifecycle,
   RunTargetRow,
@@ -72,10 +62,17 @@ import {
   assertRunActive,
   loadRunScope,
   loadRunScopeByShortcode,
-  scheduleCoordinatorExecution,
 } from "~/server/domains/run/repo/run-control";
 import { insertWithShortcode } from "~/server/generic/shortcode/repo/shortcode-utils";
-import { hasRunActorBinding } from "~/server/machinery/client";
+
+import { advancePhotoRunQuietly } from "./lifecycle";
+import { schedulePhotoRunImageProcessing } from "./photo-run-schedule";
+
+export {
+  startGuardedPhotoCoordinator,
+  startPhotoInventoryCoordinator,
+} from "./photo-run-coordinator";
+export { schedulePhotoRunImageProcessing } from "./photo-run-schedule";
 
 export type StartPhotoInventoryRunInput = {
   /** The household member the photos belong to; defaults to the creator's own party. */
@@ -220,125 +217,6 @@ export async function startPhotoInventoryRun(
         : null,
     });
     return { id: run.id, publicId: run.shortcode };
-  });
-}
-
-/** Arm a photo run only after upload has produced pending targets. */
-export async function startPhotoInventoryCoordinator(
-  db: Database,
-  input: { publicId: string; actorUserId: string },
-) {
-  const publicId = runShortcode.parse(input.publicId);
-  const actorUserId = userId.parse(input.actorUserId);
-  const started = await armPhotoCoordinator(db, publicId, actorUserId, []);
-  if (started) return started;
-  const scope = await loadRunScopeByShortcode(db, publicId);
-  if (scope.public.purpose !== "photo_inventory")
-    throw new Error("Import run is not a photo-inventory run");
-  if (scope.actorUserId !== actorUserId)
-    throw new Error("Only the run's initiating member can start its agent");
-  if (scope.public.status !== "running")
-    throw new Error(`Import run is ${scope.public.status}`);
-  if (scope.public.dispatchEventId)
-    return {
-      id: scope.public.runId,
-      publicId,
-      eventId: scope.public.dispatchEventId,
-      created: false as const,
-    };
-  throw new Error(
-    "Upload and finalize photos before asking the agent to group them",
-  );
-}
-
-/**
- * Arm a chosen-processor photo Run's coordinator only if what was judged
- * ready still holds at the write: `Run.input` is unchanged (no new batch,
- * seal or switch to `external`), no batch is open, and every pending photo
- * has a ready current description. Null when any of that moved;
- * the change that moved it runs its own advance.
- */
-export async function startGuardedPhotoCoordinator(
-  db: Database,
-  input: {
-    publicId: string;
-    actorUserId: string;
-    expectedInput: PhotoInventoryRunInput;
-  },
-) {
-  return armPhotoCoordinator(
-    db,
-    runShortcode.parse(input.publicId),
-    userId.parse(input.actorUserId),
-    [
-      sql`${runTable.input} = ${JSON.stringify(input.expectedInput)}::jsonb`,
-      sql`NOT (${runTable.input} @> ${JSON.stringify({ batches: [{ state: "open" }] })}::jsonb)`,
-      // Literal qualified names: the correlation must name the outer Run.
-      sql`NOT EXISTS (
-        SELECT 1 FROM "PhotoRunImage" target
-        JOIN "Image" source ON source."id" = target."imageId" AND ${notDeleted("source")}
-        WHERE target."runId" = "Run"."id"
-          AND target."state" = ${runTargetState.enum.pending}
-          AND NOT ${photoDescriptionReady(sql`source."id"`, sql`source."sha256"`)}
-      )`,
-    ],
-  );
-}
-
-async function armPhotoCoordinator(
-  db: Database,
-  publicId: ReturnType<typeof runShortcode.parse>,
-  actorUserId: UserId,
-  guards: readonly SQL[],
-) {
-  return withTransaction(db, async (tx) => {
-    const eventId = crypto.randomUUID();
-    const useRunActor = hasRunActorBinding();
-    const [started] = await tx
-      .update(runTable)
-      .set({
-        dispatchEventId: eventId,
-        dispatchError: null,
-        ...(useRunActor
-          ? { commitSeq: sql`coalesce(${runTable.commitSeq}, 0)` }
-          : {}),
-        updatedAt: new Date(),
-      })
-      .where(
-        and(
-          eq(runTable.shortcode, publicId),
-          eq(runTable.actorUserId, actorUserId),
-          eq(runTable.purpose, "photo_inventory"),
-          eq(runTable.status, "running"),
-          isNull(runTable.dispatchEventId),
-          sql`EXISTS (SELECT 1 FROM ${photoRunImage} WHERE ${photoRunImage.runId} = ${runTable.id} AND ${photoRunImage.state} = ${runTargetState.enum.pending})`,
-          ...guards,
-        ),
-      )
-      .returning({
-        id: runTable.id,
-        publicId: runTable.shortcode,
-        trigger: runTable.trigger,
-        commitSeq: runTable.commitSeq,
-      });
-    if (started) {
-      await scheduleCoordinatorExecution(databaseForTransaction(tx), {
-        runId: started.id,
-        purpose: "photo_inventory",
-        eventId,
-        trigger: started.trigger,
-        memberRequested: true,
-        commitSeqBase: started.commitSeq,
-      });
-    }
-    return started
-      ? {
-          id: started.id,
-          publicId: runShortcode.parse(started.publicId),
-          eventId,
-          created: true as const,
-        }
-      : null;
   });
 }
 
@@ -557,7 +435,6 @@ export async function finalizePhotoRun(
     scope.public.runId,
     [...finalizedIds, ...alreadyFinalizedIds],
   );
-  const { advancePhotoRunQuietly } = await import("./lifecycle");
   await advancePhotoRunQuietly(db, scope.public.runId);
 
   return {
@@ -567,27 +444,6 @@ export async function finalizePhotoRun(
     ),
     submissionId: submission.publicId,
   };
-}
-
-/**
- * Schedule a photo Run's per-image work (description, subject lift,
- * identification). Idempotent per job identity; the lifecycle's repair and
- * finalize share it.
- */
-export async function schedulePhotoRunImageProcessing(
-  db: Database,
-  runId: RunId,
-  imageCodes: readonly string[],
-) {
-  const submission = await createImageProcessingSubmission(db);
-  for (const shortcode of imageCodes)
-    await persistImageProcessingSubmission(db, {
-      id: shortcode,
-      kinds: ["describe_image", "subject_lift", "identify_image"],
-      submission: { id: submission.id, publicId: submission.publicId },
-      runId,
-    });
-  return submission;
 }
 
 /** Photo coordination reads only its explicit pending image targets. */

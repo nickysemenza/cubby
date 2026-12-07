@@ -1,8 +1,18 @@
+import { afterResponse } from "~/server/cf-env";
 import type { Database } from "~/server/db/database";
 import {
   repositoryAfterCommit,
   type RepositoryQueryInput,
 } from "~/server/db/repository-access.boundary";
+import {
+  getHouseholdMachineryStub,
+  notifyHouseholdMachineryDirty,
+} from "~/server/machinery/client";
+import {
+  wakeAt,
+  wakeKernel,
+  withinDelivery,
+} from "~/server/workflows/background-tasks/wake-transport";
 
 /**
  * Wake the background runner once a transaction that created or brought
@@ -16,15 +26,6 @@ export async function wakeAfterCommit(
   await repositoryAfterCommit(
     db,
     async () => {
-      const [
-        { wakeKernel, withinDelivery },
-        { getHouseholdMachineryStub, notifyHouseholdMachineryDirty },
-        { afterResponse },
-      ] = await Promise.all([
-        import("~/server/workflows/background-tasks/publish"),
-        import("~/server/machinery/client"),
-        import("~/server/cf-env"),
-      ]);
       if (withinDelivery()) return;
       if (getHouseholdMachineryStub()) {
         await afterResponse(async () => {
@@ -54,8 +55,6 @@ export async function wakeAtDeadline(
   source: string,
   { routine = false }: { routine?: boolean } = {},
 ): Promise<void> {
-  const { wakeAt } =
-    await import("~/server/workflows/background-tasks/publish");
   await wakeAt(at, { source, db, routine });
 }
 
@@ -69,8 +68,6 @@ export async function wakeClaimRecovery(
   db?: Database,
   { routine = false }: { routine?: boolean } = {},
 ): Promise<void> {
-  const { wakeAt, withinDelivery } =
-    await import("~/server/workflows/background-tasks/publish");
   if (withinDelivery()) return;
   await wakeAt(deadline, {
     source: "kernel.claim-recovery",

@@ -5,7 +5,10 @@ import type {
   StepRunPurpose,
 } from "@cubby/schemas/run-fields";
 
-import type { StepCounter, StepDriver } from "./step-run";
+import { maintenanceStepDrivers } from "~/server/domains/maintenance/service/maintenance-run";
+
+import type { StepCounter, StepDriver } from "./step-driver";
+import { sweepStepDrivers } from "./sweep";
 
 type DeclaredInput<P extends StepRunPurpose, K extends RunStepKey<P>> = Extract<
   RunStepDeclarationOf<P>,
@@ -26,13 +29,10 @@ export type StepDriversFor<P extends ExecutedStepPurpose> = {
 };
 
 const registry = {
-  maintenance: async () =>
-    (
-      await import("~/server/domains/maintenance/service/maintenance-run")
-    ).maintenanceStepDrivers(),
-  sweep: async () => (await import("./sweep")).sweepStepDrivers,
+  maintenance: () => maintenanceStepDrivers(),
+  sweep: () => sweepStepDrivers,
 } satisfies {
-  [P in ExecutedStepPurpose]: () => Promise<StepDriversFor<P>>;
+  [P in ExecutedStepPurpose]: () => StepDriversFor<P>;
 };
 
 /** The `(purpose, stepKey)` drivers of an executed step-ledger kind. */

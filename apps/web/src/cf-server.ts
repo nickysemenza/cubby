@@ -1,6 +1,6 @@
 import * as Sentry from "@sentry/cloudflare";
 
-import { registerMediaBlobStorage } from "~/server/domains/purchase-import/repo/gmail/attachment-storage";
+import { registerMediaBlobStorage } from "~/server/generic/blob-storage/repo/media-bucket-storage";
 import { workerSentryOptions } from "~/server/observability/worker-sentry";
 import { handleEmailInvocation } from "~/server/worker/email";
 import { handleHttpRequest } from "~/server/worker/http";

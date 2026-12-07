@@ -16,11 +16,7 @@ import { notDeleted } from "~/server/db/helpers/predicates";
 import { sqlEnumConstant } from "~/server/db/sql-enum";
 import { askWork } from "~/server/kernel/work-state";
 
-/**
- * Rejections of the request's own content (malformed, too large, an
- * unsupported or unreadable attachment such as a password-protected PDF).
- */
-export const REJECTED_CONTENT = new Set([400, 413, 415, 422]);
+import { REJECTED_CONTENT } from "./produce-ledger";
 
 const storedCauses = z.object({
   causes: z.array(

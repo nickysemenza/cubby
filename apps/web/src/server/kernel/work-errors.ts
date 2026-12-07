@@ -50,3 +50,10 @@ export class WorkSupersededError extends Error {
     super("Work claim is obsolete");
   }
 }
+
+/** The host can park without turning publication into a provider retry. */
+export class HostedAnswerPublicationWait extends Error {
+  constructor(readonly until: Date) {
+    super("Waiting to publish the retained model response.");
+  }
+}

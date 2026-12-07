@@ -1,6 +1,6 @@
 import { z } from "zod";
 
-import { shortcodeEntities } from "./entity-manifest.js";
+import { shortcodeEntities } from "./generated/entity-roster.gen";
 import { anyShortcodeSchema } from "./identifiers";
 import { RECONCILIATION_SWEEP_LIMIT, sweepFieldTargets } from "./run-fields";
 

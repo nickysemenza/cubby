@@ -21,12 +21,21 @@ import { z } from "zod";
 
 import { machineryContract } from "~/contracts/machinery.contract";
 import type { Database } from "~/server/db/database";
+import { decideEmailPurchase } from "~/server/domains/email/repo/email-purchase-decision";
 import {
   hydrateEmailImportHolds,
   readEmailImportHold,
 } from "~/server/domains/email/service/import-hold";
 import { accountAliasKeeperField } from "~/server/domains/financial-account/repo/account-alias-claims";
+import { keepAccountAlias } from "~/server/domains/financial-account/repo/account-alias-claims";
+import { keepTransactionReference } from "~/server/domains/financial-transaction/service/source-ref-keeper";
 import { memberPulse } from "~/server/domains/observability/operations/observability.server";
+import {
+  RETAINED_ORDER_IDENTITY_FIELD,
+  answerRetainedOrderIdentity,
+  retainedOrderIdentityChoice,
+} from "~/server/domains/purchase-import/repo/reconciliation-publication";
+import { provenPurchasePosting } from "~/server/domains/purchase-money/repo/settlement-proof";
 import { requireMemberControl } from "~/server/domains/run/repo/agent-capabilities";
 import { runBackgroundWorkNow } from "~/server/domains/work/repo/background-work-control";
 /**
@@ -67,7 +76,9 @@ import {
   machineryCapability,
   runWork,
 } from "~/server/kernel/api";
+import { runnerAskKinds } from "~/server/kernel/claim";
 import { recordSubject } from "~/server/kernel/declare";
+import { productionKernel } from "~/server/kernel/kernel";
 import { getAuthSecret } from "~/server/lib/auth-configuration";
 import { retryDoCall } from "~/server/lib/do-retry";
 import { getHouseholdMachineryStub } from "~/server/machinery/client";
@@ -145,12 +156,6 @@ async function decideForRecord(
   input: DecideInput,
   memberPartyId?: LedgerPartyId | null,
 ) {
-  const {
-    RETAINED_ORDER_IDENTITY_FIELD,
-    answerRetainedOrderIdentity,
-    retainedOrderIdentityChoice,
-  } =
-    await import("~/server/domains/purchase-import/repo/reconciliation-publication");
   const retained = input.decisions[0];
   if (retained?.field === RETAINED_ORDER_IDENTITY_FIELD) {
     requireMemberControl(viewer);
@@ -201,8 +206,6 @@ async function decideForRecord(
       );
     const record = await recordOf(db, input.entity, input.id);
     if (accountAlias) {
-      const { keepAccountAlias } =
-        await import("~/server/domains/financial-account/repo/account-alias-claims");
       await keepAccountAlias(
         db,
         viewer,
@@ -212,8 +215,6 @@ async function decideForRecord(
       );
       return { decisions: [], notice: "Account alias keeper saved." };
     }
-    const { keepTransactionReference } =
-      await import("~/server/domains/financial-transaction/service/source-ref-keeper");
     await keepTransactionReference(
       db,
       viewer,
@@ -414,9 +415,7 @@ async function prepareRecordDecision(
             choice.kind === "same" &&
             purchase &&
             input.entity === "financialTransaction" &&
-            (await (
-              await import("~/server/domains/purchase-money/repo/settlement-proof")
-            ).provenPurchasePosting(tx, purchase, record.id))
+            (await provenPurchasePosting(tx, purchase, record.id))
           )
         )
           throw createAppError(
@@ -720,9 +719,11 @@ async function prepareEmailPurchaseLink(
   return {
     record,
     async write(tx) {
-      const result = await (
-        await import("~/server/domains/email/repo/email-purchase-decision")
-      ).decideEmailPurchase(tx, { id: emailId, ...value }, viewer);
+      const result = await decideEmailPurchase(
+        tx,
+        { id: emailId, ...value },
+        viewer,
+      );
       return { decisions: [{ id: result.id, subject: "emailPurchaseLink" }] };
     },
   };
@@ -792,12 +793,6 @@ async function decideCluster(
       );
     return { row, action };
   });
-  const {
-    RETAINED_ORDER_IDENTITY_FIELD,
-    answerRetainedOrderIdentity,
-    retainedOrderIdentityChoice,
-  } =
-    await import("~/server/domains/purchase-import/repo/reconciliation-publication");
   if (input.action.field === RETAINED_ORDER_IDENTITY_FIELD) {
     if (!memberPartyId || viewer.runId)
       throw createAppError(
@@ -906,10 +901,6 @@ export const machineryHandlers = implementOperationDomain(machineryContract, {
   },
   workFlow: (context, input) =>
     workRead(context.db, async (db) => {
-      const [{ productionKernel }, { runnerAskKinds }] = await Promise.all([
-        import("~/server/kernel/kernel"),
-        import("~/server/kernel/claim"),
-      ]);
       const { registry } = await productionKernel();
       const features = runnerAskKinds(registry).map((kind) => kind.feature);
       return readWorkFlow(db, input.days, features);

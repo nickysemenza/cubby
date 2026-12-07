@@ -2,6 +2,8 @@ import { runEntityId } from "@cubby/schemas/identifiers";
 import { z } from "zod";
 
 import type { Database } from "~/server/db/database";
+import { readRun } from "~/server/domains/run/repo/ai-work-state";
+import { pendingFundingResumeAt } from "~/server/domains/run/repo/execution-context";
 import {
   hostedTurnCanPublish,
   PURCHASE_AGENT_TURN_FEATURE,
@@ -53,9 +55,6 @@ async function fundingDeferral(
   db: Database,
   runId: string,
 ): Promise<WorkDeferredError | null> {
-  const { pendingFundingResumeAt } =
-    await import("~/server/domains/run/repo/execution-context");
-  const { readRun } = await import("~/server/domains/run/repo/ai-work-state");
   const owner = await readRun(db, runEntityId.parse(runId));
   const until =
     owner?.status === "paused_auth" && owner.failureCode === "execution_limit"

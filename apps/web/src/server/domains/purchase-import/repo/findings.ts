@@ -72,7 +72,12 @@ import {
   redistributeReplacementAttributions,
 } from "./aggregate-replacement";
 import { commitSourceOrderReconciliation } from "./reconciliation";
+import { refreshPurchaseReviews } from "./reconciliation-publication";
 import { lockFindingSettlement } from "./reconciliation-state";
+import {
+  loadSourceReconciliationState,
+  historicalDiscrepancyFingerprint,
+} from "./reconciliation-state";
 import { existingExpenses, lineProductResolver } from "./writer";
 
 /** A completed command's actual insert receipts, independent of publication channel. */
@@ -562,10 +567,6 @@ export async function reviewImportEvidence(
           id: finding.id,
           status: finding.status,
         });
-      const {
-        loadSourceReconciliationState,
-        historicalDiscrepancyFingerprint,
-      } = await import("./reconciliation-state");
       const state = await loadSourceReconciliationState(
         tx,
         historical,
@@ -637,8 +638,6 @@ export async function reviewImportEvidence(
       historical?.kind === "reconcile_source_order" &&
       historical.retainedPreparation
     ) {
-      const { refreshPurchaseReviews } =
-        await import("./reconciliation-publication");
       await refreshPurchaseReviews(
         tx,
         finding.ledgerPartyId,

@@ -33,9 +33,11 @@ import {
 } from "~/server/db/image-processing-schema";
 import { image } from "~/server/db/schema";
 import { getDeviceParticipation } from "~/server/domains/device/repo/device-participation";
+import { imageExecutionEvidence } from "~/server/domains/image-processing/module";
 import { appendExecutionReceipt } from "~/server/domains/image-processing/repo/execution-receipt-write";
 import { latestImageExecutionReceipt } from "~/server/domains/image-processing/repo/execution-receipts";
 import { releaseExternalAsk } from "~/server/kernel/api";
+import { noteHouseholdMachineryParkedCause } from "~/server/machinery/client";
 
 import { ringDeviceWorkAt } from "./image-processing-ring";
 
@@ -91,8 +93,6 @@ export async function pruneImageProcessingEvents(
   ids: readonly string[],
 ): Promise<void> {
   if (!ids.length) return;
-  const { imageExecutionEvidence } =
-    await import("~/server/domains/image-processing/module");
   const terminal = sql.join(
     (["ready", "skipped", "failed"] as const).map(
       (state) => sql`${imageProcessingJobState.enum[state]}`,
@@ -488,8 +488,6 @@ export async function deferImageProcessingJob(
     return true;
   });
   if (deferred && (parked || waitCause === "funding")) {
-    const { noteHouseholdMachineryParkedCause } =
-      await import("~/server/machinery/client");
     await noteHouseholdMachineryParkedCause(
       waitCause === "funding" ? "funding" : "probe",
     );

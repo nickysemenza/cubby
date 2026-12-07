@@ -1,6 +1,7 @@
 import { runEntityId, locationId } from "@cubby/schemas/identifiers";
 import { z } from "zod";
 
+import * as vision from "~/server/ai/enrichment/location-vision";
 import { aiRunOwner } from "~/server/ai/policy/call-owner";
 import { definePass } from "~/server/kernel/declare";
 import { WorkSupersededError } from "~/server/kernel/work-errors";
@@ -13,7 +14,6 @@ export const locationInventoryPass = definePass({
   gateLane: "catalog",
   async run(db, cursor, claim) {
     const task = input.parse(cursor);
-    const vision = await import("~/server/ai/enrichment/location-vision");
     try {
       await withExecutionFence(
         {

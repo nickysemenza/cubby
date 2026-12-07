@@ -17,8 +17,11 @@ import { relationalSql } from "~/server/db/helpers/relational-sql";
 import { relations } from "~/server/db/helpers/relations";
 import { expense, project, purchase, vendor } from "~/server/db/schema";
 import {
+  expenseDerivedCostRead,
+  expenseDerivedReadSql,
   expenseDerivedValueSql,
   expenseSelectionForWhere,
+  loadExpenseProjectAllocations,
 } from "~/server/domains/expense/repo/expense-derived-read";
 import { expenseSearch } from "~/server/domains/expense/repo/search-read-expense";
 import { disposalPurchaseIds } from "~/server/domains/product/repo/ownership";
@@ -48,7 +51,6 @@ import {
 import {
   type ExpenseAllocationProjectScope,
   expenseJointAllocationSql,
-  loadExpenseProjectAllocations,
 } from "./expense-project-allocation";
 import { loadExpenseSpendingAllocations } from "./expense-spending-allocation";
 import {
@@ -450,6 +452,31 @@ const loadExpenseJoinedRows = async (
     }),
   );
 };
+/** Request-local scope and set-based total relation shared by analytical callers. */
+export async function prepareExpenseDerivedRead(
+  db: Database,
+  filters: ExpenseFilters,
+  prepared?: { scope: ExpenseAllocationProjectScope | undefined },
+) {
+  const scope = prepared ? prepared.scope : expenseAllocationScope(filters);
+  const where = await expenseScaffold.prepareWhere(
+    db,
+    analyticsFilters(filters),
+  );
+  const selectedIds = expenseSelectionForWhere(where);
+  return {
+    scope,
+    where,
+    expenseIds: selectedIds,
+    ...expenseDerivedCostRead(db, scope, selectedIds),
+    allocations: sql`(${expenseDerivedReadSql("shares", { scope, expenseIds: selectedIds })}) allocation`,
+  };
+}
+
+export type PreparedExpenseDerivedRead = Awaited<
+  ReturnType<typeof prepareExpenseDerivedRead>
+>;
+
 type ExpenseJoinedRow =
   Awaited<ReturnType<typeof loadExpenseJoinedRows>> extends Map<
     unknown,

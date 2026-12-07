@@ -63,7 +63,7 @@ import {
   effectiveExpenseProjectSql,
   effectiveExpenseTradeSql,
 } from "~/server/domains/expense/repo/expense-inheritance";
-import { readTaskActionability } from "~/server/domains/task/repo/actionable";
+import { readTaskActionability } from "~/server/domains/task/repo/actionability";
 
 import { loadStoredProjectRollups } from "./subtree";
 

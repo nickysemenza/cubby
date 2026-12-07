@@ -2,7 +2,14 @@ import { runEntityId } from "@cubby/schemas/identifiers";
 import { createLogger } from "@cubby/worker-tracing";
 import { z } from "zod";
 
+import {
+  startMailDiscovery,
+  reconcileHistoricalMailDiscovery,
+} from "~/server/domains/purchase-import/operations/gmail/discovery";
+import { gmailOAuthConfigured } from "~/server/domains/purchase-import/repo/gmail/provider";
 import { readMailImportSettings } from "~/server/domains/purchase-import/repo/mail-import-settings";
+import { keepRecordedOrderReviewPage } from "~/server/domains/purchase-import/repo/reconciliation-publication";
+import { admitRetainedMailClassification } from "~/server/domains/purchase-import/service/gmail/retained-classification-admission";
 import {
   withPassPageTransaction,
   type PassPageTransaction,
@@ -10,19 +17,22 @@ import {
 import { definePass, type PassResult } from "~/server/kernel/declare";
 
 import { discoverPurchases } from "./catch-up";
+import {
+  MAILBOX_DISCOVERY_PASS,
+  PURCHASE_DISCOVERY_PASS,
+  RECORDED_ORDER_HISTORY_PASS,
+} from "./pass-names";
 
 const log = createLogger("catch-up");
 const PURCHASE_CENSUS_RESTART_FLOOR_MS = 24 * 60 * 60_000;
 
 /** Review retained findings in bounded pages on routine wakes. */
 export const recordedOrderHistoryPass = definePass({
-  name: "purchase.recorded-order-history",
+  name: RECORDED_ORDER_HISTORY_PASS,
   resultCursorField: "waitingFor",
   activeStart: "restart",
   async run(db, raw, claim): Promise<PassResult> {
     const after = z.object({ after: z.uuid() }).safeParse(raw).data?.after;
-    const { keepRecordedOrderReviewPage } =
-      await import("~/server/domains/purchase-import/repo/reconciliation-publication");
     const next = await keepRecordedOrderReviewPage(db, after, claim.fenced);
     return next
       ? { cursor: { after: next }, done: false }
@@ -35,12 +45,10 @@ export const recordedOrderHistoryPass = definePass({
 
 /** One bounded admission page; domain repositories retain eligibility and evidence. */
 export const purchaseDiscoveryPass = definePass({
-  name: "purchase.discovery",
+  name: PURCHASE_DISCOVERY_PASS,
   activeStart: "restart",
   restartFloorMs: PURCHASE_CENSUS_RESTART_FLOOR_MS,
   async run(db, raw, claim) {
-    const { admitRetainedMailClassification } =
-      await import("~/server/domains/purchase-import/service/gmail/retained-classification-admission");
     await admitRetainedMailClassification(db, claim.fenced);
     return discoverPurchases(db, raw, claim);
   },
@@ -48,19 +56,15 @@ export const purchaseDiscoveryPass = definePass({
 
 /** Mailbox admission is independent of either retained census cursor. */
 export const mailboxDiscoveryPass = definePass({
-  name: "purchase.mailbox-discovery",
+  name: MAILBOX_DISCOVERY_PASS,
   activeStart: "restart",
   async run(db, cursor, claim) {
-    const { gmailOAuthConfigured } =
-      await import("~/server/domains/purchase-import/repo/gmail/provider");
     if (gmailOAuthConfigured()) {
       const pageTransaction: PassPageTransaction = (work) =>
         withPassPageTransaction(db, work, claim);
       const historyEnabled = Boolean(
         (await pageTransaction(readMailImportSettings)).historyEnabledAt,
       );
-      const { startMailDiscovery, reconcileHistoricalMailDiscovery } =
-        await import("~/server/domains/purchase-import/operations/gmail/discovery");
       const after = z.object({ historyAfter: runEntityId }).safeParse(cursor)
         .data?.historyAfter;
       const historyAfter = await reconcileHistoricalMailDiscovery(

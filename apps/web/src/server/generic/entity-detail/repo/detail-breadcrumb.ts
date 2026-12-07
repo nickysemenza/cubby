@@ -12,6 +12,7 @@ import {
   readRecordField,
 } from "~/entity/entity-references";
 import type { Database } from "~/server/db";
+import { loadKernelScaffoldLookup } from "~/server/entity-kernel/scaffold-loader";
 
 /**
  * The detail read's `breadcrumb`, projected from the declared
@@ -35,7 +36,7 @@ export async function detailBreadcrumb<TRecord extends object>(
     (candidate) => candidate.key === key,
   );
   if (field === undefined) return [];
-  const { kernelScaffold } = await import("~/server/entity-kernel/scaffolds");
+  const kernelScaffold = await loadKernelScaffoldLookup();
   if (field.reference === null) {
     const load = kernelScaffold(entity)?.breadcrumb?.value;
     return load && field.readKey !== null

@@ -1,49 +1,19 @@
-import type { ProblemSource } from "@cubby/schemas/entity-definitions/problems/problem-query";
 import { problemQuery } from "@cubby/schemas/entity-definitions/problems/problem-registry";
 import type { ProblemKey } from "@cubby/schemas/problems-raw-read";
-import type { ProjectAttentionIncompleteIds } from "@cubby/schemas/project";
 
 import type { Database } from "~/server/db";
-import type { ProductConversionCoverageFreshness } from "~/server/domains/product/repo/conversion-coverage";
-import type { UsdaFoodBatchPort } from "~/server/domains/usda-food/repo/usda-helpers";
+import { runDiagnostic } from "~/server/generic/problems/service/problem-diagnostics.service";
 import {
-  runDiagnostic,
-  type DiagnosticRunOptions,
-  type UpcLookupBatchPort,
-} from "~/server/generic/problems/service/problem-diagnostics.service";
+  PROBLEM_SAMPLE_SIZE,
+  type ProblemRunOptions,
+  type ProblemRunResult,
+} from "~/server/generic/problems/service/problem-types";
+import { executeEntityProblem } from "~/server/generic/problems/service/problem-views.service";
 
-export const PROBLEM_SAMPLE_SIZE = 12;
-export type ListRow = { id: string };
-export type ProblemRunStatus =
-  | { state: "healthy" }
-  | {
-      state: "stale";
-      message: string;
-      projection?: ProductConversionCoverageFreshness;
-    }
-  | {
-      state: "unavailable";
-      message: string;
-      projection?: ProductConversionCoverageFreshness;
-    };
-
-/** The exact count describes the population, never the selected rows' length. */
-export type ProblemRunResult = {
-  data: ListRow[];
-  items: readonly unknown[];
-  count: number;
-  source: ProblemSource;
-  status: ProblemRunStatus;
-};
-
-export type ProblemRunOptions = {
-  mode?: "sample" | "count";
-  pageIndex?: number;
-  sampleSize?: number;
-  diagnostic?: DiagnosticRunOptions;
-  projectionFreshness?: ProductConversionCoverageFreshness;
-  fields?: readonly string[];
-};
+export {
+  type ProblemRunOptions,
+  type ProblemRunResult,
+} from "~/server/generic/problems/service/problem-types";
 
 /**
  * Run a registered Problem through its one canonical source declaration.
@@ -82,34 +52,5 @@ export const executeProblem = async (
       status: diagnostic.status,
     };
   }
-  return (
-    await import("~/server/generic/problems/service/problem-views.service")
-  ).executeEntityProblem(db, key, options);
-};
-
-/** Focused derived reads do not initialize entity presenters or maintenance writers. */
-export const findProblemByType = async (
-  db: Database,
-  key: ProblemKey,
-  upcLookupClient: UpcLookupBatchPort,
-  usdaClient: UsdaFoodBatchPort,
-  page?: { pageIndex: number; pageSize: number },
-): Promise<{
-  type: ProblemKey;
-  items: unknown[];
-  total: number;
-  incompleteProjectIds?: ProjectAttentionIncompleteIds;
-}> => {
-  const definition = problemQuery(key);
-  if (!definition) throw new Error(`No registered Problem declares "${key}"`);
-  if (definition.source.kind === "derived" && key !== "projectsWithDateDrift") {
-    const result = await executeProblem(db, key, {
-      diagnostic: { upcLookupClient },
-      ...(page ? { pageIndex: page.pageIndex, sampleSize: page.pageSize } : {}),
-    });
-    return { type: key, items: [...result.items], total: result.count };
-  }
-  return (
-    await import("~/server/generic/problems/service/problems.service")
-  ).findEntityProblemByType(db, key, upcLookupClient, usdaClient, page);
+  return executeEntityProblem(db, key, options);
 };

@@ -20,7 +20,7 @@ import {
 import {
   getCategoryFeature,
   resolveProductCategory,
-} from "~/server/domains/product-category/repo/product-category";
+} from "~/server/domains/product-category/repo/category-feature-read";
 import { createAppError } from "~/server/errors/app-error";
 import { liveLinks } from "~/server/generic/entity-links/repo/entity-links";
 

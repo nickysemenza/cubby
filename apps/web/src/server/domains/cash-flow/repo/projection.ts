@@ -24,7 +24,7 @@ import { plannedExpense } from "~/server/db/computed/expense-aggregate-sql";
 import { unwrapDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { expense, project, spendingCategory } from "~/server/db/schema";
-import { prepareExpenseDerivedRead } from "~/server/domains/expense/repo/expense-derived-read";
+import { prepareExpenseDerivedRead } from "~/server/domains/expense/repo/lookup";
 import {
   rootSpendingCategoryBucketFilter,
   rootSpendingCategoryJoins,

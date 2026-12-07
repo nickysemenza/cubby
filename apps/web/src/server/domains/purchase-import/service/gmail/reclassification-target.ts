@@ -16,6 +16,7 @@ import {
   ingestGmailMessages,
   isHistoryClassificationAvailable,
 } from "./ingest";
+import { classifyRetainedEmail } from "./retained-classification";
 
 export type ReclassificationPorts = Pick<
   Parameters<typeof ingestGmailMessages>[2],
@@ -56,7 +57,6 @@ export async function executeReclassificationTarget(
     );
   if (current.checksum !== target.checksum) return result("changed");
   if (input.retained) {
-    const { classifyRetainedEmail } = await import("./retained-classification");
     return classifyRetainedEmail(
       db,
       owner,

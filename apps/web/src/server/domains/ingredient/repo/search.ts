@@ -55,6 +55,7 @@ import {
 import { buildIngredientNutritionProduct } from "~/server/domains/ingredient/repo/nutrition-product";
 import { ingredientSearch } from "~/server/domains/ingredient/repo/search-read-ingredient";
 import { currentProductConversionCoverageCondition } from "~/server/domains/product/repo/conversion-coverage";
+import { productScaffold } from "~/server/domains/product/repo/crud";
 import { foodLookupParamFromProduct } from "~/server/domains/product/repo/helpers";
 import {
   appearsInRecipesRefsForIngredientSql,
@@ -444,8 +445,6 @@ export const loadIngredientProducts = async <S extends z.ZodObject>(
 ) => {
   // The kernel registry imports every repository. Costing needs only Product;
   // retain lazy loading here to avoid the Ingredient/Product initialization cycle.
-  const { productScaffold } =
-    await import("~/server/domains/product/repo/crud");
   const links = await unwrapDb(db)
     .select({
       shortcode: product.shortcode,

@@ -1,9 +1,7 @@
 import type { AiUsageTransport } from "@cubby/schemas/telemetry";
 import {
   type AiGatewayCallMetadata,
-  type AiGatewayEnvironment,
   type AiGatewayMetadata,
-  aiGatewayEnvironment,
   aiGatewayMetadataSchema,
   aiGatewayId,
   CUBBY_AI_GATEWAY_ID,
@@ -16,10 +14,13 @@ import {
 } from "@cubby/shared/ai/gateway-request";
 import type { GatewayProvider } from "@cubby/shared/ai/models";
 
-import { env } from "~/env";
 import { chatGptInference } from "~/server/ai/chatgpt/client";
 import { getTestAiGateway, getAiGatewayEgress } from "~/server/cf-env";
 import { refusedBeforeSending } from "~/server/kernel/produce-ledger";
+import {
+  recordWorkflowSend,
+  assertWorkflowCurrent,
+} from "~/server/workflows/runs/execution";
 
 import {
   coordinatedGatewayRequest,
@@ -27,6 +28,7 @@ import {
   receivedGatewayResponse,
   recordedPlanInference,
 } from "./gateway-egress-client";
+import { gatewayEnvironment } from "./gateway-env";
 
 /**
  * A call's gateway labels (`feature`, `operation`, optional `entityKind`);
@@ -135,15 +137,6 @@ function outboundMetadata(metadata: GatewayMetadata): AiGatewayMetadata {
   });
 }
 
-/** This runtime's `environment` label, from runtime variables only. */
-export function gatewayEnvironment(): AiGatewayEnvironment {
-  return aiGatewayEnvironment({
-    NODE_ENV: env.NODE_ENV,
-    E2E_AUTH_TEST_MODE: env.E2E_AUTH_TEST_MODE,
-    CI: process.env.CI,
-  });
-}
-
 /** A pre-request admission refusal sent nothing; the Ask that waits on it re-queues. */
 async function admission<T>(admit: () => Promise<T>): Promise<T> {
   try {
@@ -191,11 +184,7 @@ export function gatewayFetch(
           chatGptInference(body, {
             ...planOptions,
             beforeSend: () =>
-              admission(async () =>
-                (
-                  await import("~/server/workflows/runs/execution")
-                ).recordWorkflowSend({ provider }),
-              ),
+              admission(async () => recordWorkflowSend({ provider })),
           }),
         options,
       ),
@@ -204,25 +193,19 @@ export function gatewayFetch(
     flex: opts.flex,
     beforePaidRequest: (request) =>
       admission(async () => {
-        await (
-          await import("~/server/workflows/runs/execution")
-        ).assertWorkflowCurrent();
+        await assertWorkflowCurrent();
         await opts.beforePaidRequest?.(request);
       }),
     beforePlanRequest: (request) =>
       admission(async () => {
-        await (
-          await import("~/server/workflows/runs/execution")
-        ).assertWorkflowCurrent();
+        await assertWorkflowCurrent();
         return (await opts.beforePlanRequest?.(request)) ?? null;
       }),
     // Credits have no budget, but a workflow that lost its Job still must not
     // transmit on them.
     beforeCreditRequest: () =>
       admission(async () => {
-        await (
-          await import("~/server/workflows/runs/execution")
-        ).assertWorkflowCurrent();
+        await assertWorkflowCurrent();
       }),
     testPeer: () => {
       const testGateway = getTestAiGateway();
@@ -231,11 +214,7 @@ export function gatewayFetch(
       // init carries extra properties (and its own AbortSignal) that a
       // binding cannot clone.
       return async (request) => {
-        await admission(async () =>
-          (
-            await import("~/server/workflows/runs/execution")
-          ).recordWorkflowSend({ provider }),
-        );
+        await admission(async () => recordWorkflowSend({ provider }));
         request.headers.set(
           "cf-aig-metadata",
           JSON.stringify(controls.metadata),
@@ -257,7 +236,7 @@ export function gatewayFetch(
       if (!egress)
         throw new Error("AI Gateway requires the AI_GATEWAY_EGRESS binding");
       await admission(async () =>
-        (await import("~/server/workflows/runs/execution")).recordWorkflowSend({
+        recordWorkflowSend({
           provider,
         }),
       );

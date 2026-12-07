@@ -25,6 +25,7 @@ import {
 } from "~/server/generated/entity-relation-bindings.gen";
 import { recordChange } from "~/server/generic/changes/repo/change";
 import { publicFieldEnvelopeRows } from "~/server/generic/derived/repo/public-read";
+import { checkSurvivorValues } from "~/server/generic/merge/repo/merge-preview";
 import {
   findRelatedSearchHits,
   findSearchHits,
@@ -115,13 +116,9 @@ const executeMerge = async (
         ? mergePlanSchema.parse(input.data)
         : null;
     // Checked against the live candidates before the merge removes them.
-    // Loaded lazily: the preview reads the edge source, whose lifecycle
-    // registry needs the kernel bindings this module helps initialize.
     const survivorValues =
       survivor && input.survivorValues
-        ? await (
-            await import("~/server/generic/merge/repo/merge-preview")
-          ).checkSurvivorValues(
+        ? await checkSurvivorValues(
             db,
             {
               entity: input.entity,

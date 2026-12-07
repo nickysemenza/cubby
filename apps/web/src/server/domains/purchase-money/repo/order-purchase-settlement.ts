@@ -30,6 +30,7 @@ import { orderSettlementRoutes } from "~/server/domains/purchase-money/repo/orde
 import { PAYMENT_REVIEW_QUESTIONS } from "~/server/domains/purchase-money/repo/payment-match";
 import { settleOrderEvidence } from "~/server/domains/purchase-money/repo/settle-order-evidence";
 import { planFallbackExpenses } from "~/server/domains/purchase-money/repo/writer-plan";
+import { withAuditReceipts } from "~/server/generic/audit-log/repo/audit-receipts";
 import { decide } from "~/server/kernel/api";
 import { isDriftGap, type DecisionInput } from "~/server/kernel/declare";
 import { canonicalJson, jsonSnapshot } from "~/server/lib/canonical-json";
@@ -122,9 +123,9 @@ export async function commitOrderEvidence(
   for (const row of acceptedCaptures.rows)
     acceptedReplayObservations.add(row.id);
   await decide(database, actor, decisions);
-  const { result: outcomes, auditIds } = await (
-    await import("~/server/generic/audit-log/repo/audit-receipts")
-  ).withAuditReceipts(() => settleOrderEvidence(database, observations));
+  const { result: outcomes, auditIds } = await withAuditReceipts(() =>
+    settleOrderEvidence(database, observations),
+  );
   await verifyDeletedPurchaseReimport(database, reimportProofs);
   if (applyDefaultTrade) {
     const createdExpenses = await getDb(database)

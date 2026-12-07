@@ -13,11 +13,9 @@ import type { Database } from "~/server/db";
 import { unwrapDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { expense, ledgerParty, project } from "~/server/db/schema";
-import {
-  expenseDerivedReadSql,
-  prepareExpenseDerivedRead,
-} from "~/server/domains/expense/repo/expense-derived-read";
+import { expenseDerivedReadSql } from "~/server/domains/expense/repo/expense-derived-read";
 import { expenseAllocationScopeConditionSql } from "~/server/domains/expense/repo/expense-project-allocation";
+import { prepareExpenseDerivedRead } from "~/server/domains/expense/repo/lookup";
 import { loadExpenseAllocations } from "~/server/domains/household-contribution/repo/allocation";
 import { recordEmojiByCode } from "~/server/entity-kernel/repo/entity-emoji";
 

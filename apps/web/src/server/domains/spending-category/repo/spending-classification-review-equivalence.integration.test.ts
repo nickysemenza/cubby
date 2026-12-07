@@ -32,10 +32,8 @@ import {
   expenseSpendingCategoryResolutionSql,
   type ExpenseSpendingCategoryResolutionDraft,
 } from "~/server/domains/expense/repo/expense-category-resolution";
-import {
-  loadExpenseJointAllocations,
-  type ExpenseJointAllocationRow,
-} from "~/server/domains/expense/repo/expense-project-allocation";
+import { loadExpenseJointAllocations } from "~/server/domains/expense/repo/expense-derived-read";
+import { type ExpenseJointAllocationRow } from "~/server/domains/expense/repo/expense-project-allocation";
 import { findOrCreateVendor } from "~/server/domains/vendor/repo/vendor";
 import type { EntityPayloadValues } from "~/server/entity-kernel/repo/entity-identity-writer";
 import { insertEntityFixtures } from "~/server/testing/repo.fixtures";

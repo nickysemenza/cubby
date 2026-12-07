@@ -31,6 +31,7 @@ import {
   createKernelMcpActions,
   type McpEntityExecutor,
 } from "~/server/mcp/kernel-actions";
+import { listMcpToolCatalog } from "~/server/mcp/server";
 import { MCP_TOOL_BINDINGS } from "~/server/mcp/tool-bindings";
 import { observeOperation } from "~/server/observability/observed-request";
 import type { OperationHandler } from "~/server/operation-runtime/operation-handlers.server";
@@ -339,18 +340,16 @@ let readOutputSchemas:
 async function readOutputValidator(toolName: string) {
   const cached = readOutputValidators.get(toolName);
   if (cached) return cached;
-  readOutputSchemas ??= import("~/server/mcp/server").then(
-    async ({ listMcpToolCatalog }) => {
-      const { tools } = await listMcpToolCatalog();
-      return new Map(
+  readOutputSchemas ??= listMcpToolCatalog().then(
+    ({ tools }) =>
+      new Map(
         tools.flatMap((tool) =>
           tool.outputSchema &&
           (tool.name.endsWith("_read") || tool.annotations?.readOnlyHint)
             ? [[tool.name, tool.outputSchema] as const]
             : [],
         ),
-      );
-    },
+      ),
   );
   const schema = (await readOutputSchemas).get(toolName);
   if (!schema) return undefined;

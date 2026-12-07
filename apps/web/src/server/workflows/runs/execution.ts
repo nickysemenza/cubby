@@ -8,7 +8,7 @@ import { withWorkContext, inWorkContext } from "~/server/kernel/context";
 import { WorkSupersededError } from "~/server/kernel/work-errors";
 
 /** What an executing claim lends workflow code: a fence for open transactions and a pre-provider check. */
-export type ExecutionClaim = Readonly<{
+type ExecutionClaim = Readonly<{
   /** Fence a transaction the caller opened (domain locks first); commits only while the claim owns its work. */
   fence(tx: Database): Promise<void>;
   /** Throws once the claim no longer owns its work, before paid or external work. */
@@ -59,7 +59,7 @@ export class WorkflowInterruptedError extends Error {
     super(`Workflow execution interrupted: ${reason}`);
   }
 }
-export function workflowInterruption(
+function workflowInterruption(
   error: UnparsedError,
 ): WorkflowInterruptedError | WorkSupersededError | null {
   const seen = new Set<unknown>();

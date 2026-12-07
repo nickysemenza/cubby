@@ -38,7 +38,9 @@ import {
 import { recordAskCallMetric } from "~/server/observability/analytics-engine";
 import { usageModelTier } from "~/server/observability/execution-tier";
 import { emitTelemetry } from "~/server/observability/telemetry";
+import { persistTelemetryMessages } from "~/server/observability/telemetry-repo";
 
+import { noteChatGptPlanOutcome } from "./chatgpt/client";
 import { snapshotAiUsagePrice } from "./pricing";
 
 const log = createLogger("ai-usage");
@@ -53,8 +55,6 @@ export interface AiUsagePort {
 const inlineBudgetUsage: AiUsagePort = {
   beforeReturn: true,
   emit: async (db, event) => {
-    const { persistTelemetryMessages } =
-      await import("~/server/observability/telemetry-repo");
     await persistTelemetryMessages(db, [event]);
   },
 };
@@ -548,7 +548,6 @@ async function accountWorkersAiUsage(
 /** The plan Durable Object's availability reads the latest call's outcome. */
 async function notePlanOutcome(input: RecordAiUsageInput, occurredAt: Date) {
   try {
-    const { noteChatGptPlanOutcome } = await import("./chatgpt/client");
     await noteChatGptPlanOutcome({
       occurredAtMs: occurredAt.getTime(),
       failure: input.failure ? scrubErrorMessage(input.failure) : null,

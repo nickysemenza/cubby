@@ -1,7 +1,12 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 
 import type { UnparsedError } from "~/lib/error-utils";
-import { REJECTED_CONTENT } from "~/server/kernel/ask-rejection";
+
+/**
+ * Rejections of the request's own content (malformed, too large, an
+ * unsupported or unreadable attachment such as a password-protected PDF).
+ */
+export const REJECTED_CONTENT = new Set([400, 413, 415, 422]);
 
 /**
  * What one producer call did on the wire (ADR 0029 section 8). The kernel

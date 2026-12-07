@@ -12,6 +12,8 @@ import {
   assertWorkflowEffect,
   currentRunExecution,
 } from "~/server/workflows/runs/execution";
+
+import { checkpointRunWorkProgress } from "./work-progress";
 export type RunRow = typeof run.$inferSelect;
 type RunUpdate = PgUpdateSetSource<typeof run>;
 
@@ -60,9 +62,7 @@ export async function writeRunningAttemptProgress(
       });
     if (written[0]) {
       await changed(target, checkpoint);
-      await (
-        await import("./work-progress")
-      ).checkpointRunWorkProgress(target, written[0].shortcode);
+      await checkpointRunWorkProgress(target, written[0].shortcode);
     }
     if (
       written[0] &&

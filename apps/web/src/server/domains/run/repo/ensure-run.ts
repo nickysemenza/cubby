@@ -42,6 +42,11 @@ import {
 } from "~/server/generic/shortcode/repo/shortcode-utils";
 import { PASS_MEMBER_KEY } from "~/server/kernel/pass-timing";
 import { isRunActorHostedPurpose } from "~/server/machinery/client";
+import {
+  buildRunActorInput,
+  startOrResumeRunActor,
+  toRunActorTrigger,
+} from "~/server/workflows/runs/lifecycle";
 
 import { sampleRunWork } from "./work-progress";
 
@@ -219,8 +224,6 @@ export async function ensureRun(
       row.status === runStatus.enum.running
     ) {
       const actorPurpose = input.purpose;
-      const { buildRunActorInput, startOrResumeRunActor, toRunActorTrigger } =
-        await import("~/server/workflows/runs/lifecycle");
       const actorInput = buildRunActorInput(row);
       const actorTrigger = toRunActorTrigger(row.trigger);
       const commitSeqBase = row.commitSeq ?? 0;

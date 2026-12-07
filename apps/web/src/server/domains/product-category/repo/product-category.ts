@@ -26,7 +26,6 @@ import {
   rawProductCategorySummary,
 } from "@cubby/schemas/product-category-fields";
 import { categoryMappingSchema } from "@cubby/schemas/spending-classification";
-import { parseShortcode } from "@cubby/shared";
 import {
   and,
   asc,
@@ -56,13 +55,15 @@ import { DECLARED_EDGE_DELETE_POLICIES } from "~/server/db/generated/declared-ed
 import { DECLARED_EDGE_DELETE_HOOKS } from "~/server/db/generated/declared-edges.gen";
 import { unwrapDb, withTransaction } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
-import { textArrayParam, uuidArrayParam } from "~/server/db/helpers/query";
+import { uuidArrayParam } from "~/server/db/helpers/query";
 import { buildPartialUpdateValues } from "~/server/db/helpers/transform";
 import { product, productCategory } from "~/server/db/schema";
 import { sqlEnumConstant } from "~/server/db/sql-enum";
+import { validateLiveInheritedPolicies } from "~/server/domains/expense/repo/inheritance-validation";
 import { resolveStockTrackingField } from "~/server/domains/inventory/repo/stock-tracking";
 import { categoryMappingSql } from "~/server/domains/product-category/repo/category-connections";
 import { loadCategoryConnections } from "~/server/domains/product-category/repo/category-connections";
+import { assertProductCategoryChange } from "~/server/domains/product/repo/classification";
 import { assertReviewedSpendingClassification } from "~/server/domains/spending-category/repo/spending-classification-review-authorization";
 import { categoryPathLabel } from "~/server/entity-kernel/repo/detail-display-labels";
 import {
@@ -479,8 +480,6 @@ const assertAffectedProductsRemainAdmissible = async (
         sql`${product.categoryId} IN ${hierarchyDescendantsSql("productCategory", [categoryId])}`,
       ),
     );
-  const { assertProductCategoryChange } =
-    await import("~/server/domains/product/repo/classification");
   for (const item of products) {
     if (!item.categoryId) continue;
     const resolved = await assertProductCategoryChange(
@@ -495,8 +494,6 @@ const assertAffectedProductsRemainAdmissible = async (
       );
     }
   }
-  const { validateLiveInheritedPolicies } =
-    await import("~/server/domains/expense/repo/inheritance-validation");
   await validateLiveInheritedPolicies(tx, {
     kind: "productCategory",
     ids: [categoryId],
@@ -688,86 +685,13 @@ export const refuseBoundCategories = async (
 
 // A category's effective feature (`resolution.inherit`), read wherever the
 // list SELECTs categories.
-const effectiveFeature = effectiveFieldSql<string | null>(
-  "productCategory",
-  "feature",
-);
+import { effectiveFeature } from "./category-feature-read";
 
-/** The inherited behavior binding for one category; null means no binding. */
-export async function getCategoryFeature(
-  db: Database | DrizzleTransaction,
-  categoryId: ProductCategoryId | null,
-): Promise<ProductCategoryFeature | null> {
-  if (!categoryId) return null;
-  const rows = await unwrapDb(db).execute<{ feature: string | null }>(
-    sql`SELECT ${effectiveFieldSql("productCategory", "feature", { id: sql`${categoryId}::uuid` })} AS feature`,
-  );
-  return parseFeature(rows.rows[0]?.feature ?? null);
-}
-
-/** Resolve live codes and their effective features in one database snapshot. */
-export async function getCategoryFeaturesByShortcode(
-  db: Database | DrizzleTransaction,
-  codes: readonly string[],
-): Promise<Map<string, ProductCategoryFeature | null>> {
-  const canonicalByInput = new Map<string, ProductCategoryShortcode>();
-  for (const code of codes) {
-    const parsed = parseShortcode(code);
-    if (parsed?.type === "productCategory")
-      canonicalByInput.set(code, parsed.shortcode);
-  }
-  if (canonicalByInput.size === 0) return new Map();
-  const rows = await unwrapDb(db)
-    .select({ shortcode: productCategory.shortcode, feature: effectiveFeature })
-    .from(productCategory)
-    .where(
-      and(
-        sql`${productCategory.shortcode} = ANY(${textArrayParam([...new Set(canonicalByInput.values())])})`,
-        notDeleted(productCategory),
-      ),
-    );
-  const features = new Map(
-    rows.map(({ shortcode, feature }) => [shortcode, parseFeature(feature)]),
-  );
-  const resolved = new Map<string, ProductCategoryFeature | null>();
-  for (const [input, canonical] of canonicalByInput) {
-    const feature = features.get(canonical);
-    if (feature !== undefined) resolved.set(input, feature);
-  }
-  return resolved;
-}
-
-/** SQL predicate: true only when the closest feature binding equals `feature`. */
-/**
- * Keeps an already-selected compatible descendant. If none was selected (or it
- * belongs to another feature tree), selects the category bound to that feature.
- */
-export async function resolveProductCategory(
-  db: Database | DrizzleTransaction,
-  requestedId: ProductCategoryId | null,
-  requiredFeature: ProductCategoryFeature | null,
-): Promise<ProductCategoryId | null> {
-  if (
-    requestedId &&
-    (requiredFeature === null ||
-      (await getCategoryFeature(db, requestedId)) === requiredFeature)
-  ) {
-    return requestedId;
-  }
-  if (requiredFeature === null) return null;
-  const [root] = await unwrapDb(db)
-    .select({ id: productCategory.id })
-    .from(productCategory)
-    .where(
-      and(
-        eq(productCategory.feature, requiredFeature),
-        notDeleted(productCategory),
-      ),
-    )
-    .orderBy(asc(productCategory.sortOrder), asc(productCategory.name))
-    .limit(1);
-  return root ? parseEntityId("productCategory", root.id) : null;
-}
+export {
+  getCategoryFeature,
+  getCategoryFeaturesByShortcode,
+  resolveProductCategory,
+} from "./category-feature-read";
 
 export async function listProductCategoryTreeOptions(db: Database) {
   const rows = await unwrapDb(db)

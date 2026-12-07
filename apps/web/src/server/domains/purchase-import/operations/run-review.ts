@@ -42,6 +42,7 @@ import {
   runOperation,
   photoRunImage,
 } from "~/server/db/schema";
+import { advancePhotoRunQuietly } from "~/server/domains/photo-import/repo/run/lifecycle";
 import { emitEmailRunAssignment } from "~/server/domains/purchase-import/repo/mail-run-kernel";
 import { releaseUnsettledMailRunSources } from "~/server/domains/purchase-import/repo/mail-run-membership";
 import {
@@ -51,6 +52,7 @@ import {
 } from "~/server/domains/run/repo/run-control";
 import { preparedImportWaitingSql } from "~/server/domains/run/repo/run-execution";
 import { failOperationsForRun } from "~/server/domains/run/repo/run-operation";
+import { requestHostedTurnRetirement } from "~/server/domains/run/repo/run-work-retirement";
 import { recordChange } from "~/server/generic/changes/repo/change";
 import { enterHouseholdGate, changed } from "~/server/kernel/api";
 import { isHouseholdWriteBusy } from "~/server/kernel/gate";
@@ -357,7 +359,7 @@ async function staleRunStillEligible(
   return Boolean(current);
 }
 
-export const EXPIRE_STALE_RUNS_LIMIT = 25;
+const EXPIRE_STALE_RUNS_LIMIT = 25;
 
 export type ExpireStaleRunsCursor = {
   updatedAt: string;
@@ -620,8 +622,6 @@ async function stopRunForReviewOnce(
       )
       .returning({ purpose: runTable.purpose, input: runTable.input });
     if (stopped) {
-      const { requestHostedTurnRetirement } =
-        await import("~/server/domains/run/repo/run-work-retirement");
       await requestHostedTurnRetirement(databaseForTransaction(tx));
       await recordChange(tx, { kind: "source", categories: ["run"] });
       // An Email kept on the stopped Run reads its outcome from the Run's status.
@@ -651,8 +651,6 @@ export async function reconcileSettledRun(
   ...args: Parameters<typeof reconcileSettledRunOnce>
 ): ReturnType<typeof reconcileSettledRunOnce> {
   const outcome = await reconcileSettledRunOnce(...args);
-  const { advancePhotoRunQuietly } =
-    await import("~/server/domains/photo-import/repo/run/lifecycle");
   await advancePhotoRunQuietly(args[0], args[1].runId);
   return outcome;
 }
@@ -665,8 +663,6 @@ export async function stopRunForReview(
   ...args: Parameters<typeof stopRunForReviewOnce>
 ): ReturnType<typeof stopRunForReviewOnce> {
   const outcome = await stopRunForReviewOnce(...args);
-  const { advancePhotoRunQuietly } =
-    await import("~/server/domains/photo-import/repo/run/lifecycle");
   await advancePhotoRunQuietly(args[0], args[1].runId);
   return outcome;
 }

@@ -6,12 +6,10 @@ import { sql } from "drizzle-orm";
 
 import type { Database } from "~/server/db/database";
 import { notDeleted } from "~/server/db/helpers/predicates";
-import {
-  repositoryHouseholdWriteDatabase,
-  repositoryQueries,
-} from "~/server/db/repository-access.boundary";
+import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { workflowRunControlledBy } from "~/server/domains/run/repo/control-scope";
 import { readBackgroundWork } from "~/server/domains/work/repo/background-work-read";
+import { withHouseholdWriteDatabase } from "~/server/kernel/household-write";
 import { wakeAfterCommit } from "~/server/kernel/wake";
 import { retryDoCall } from "~/server/lib/do-retry";
 import {
@@ -41,7 +39,7 @@ export async function runBackgroundWorkNow(
   }
 
   if (item.kind === "scope" && item.record && item.record.entity !== "run") {
-    return repositoryHouseholdWriteDatabase(db, async (tx) => {
+    return withHouseholdWriteDatabase(db, async (tx) => {
       const q = repositoryQueries(tx);
       const promoted = await q.execute<{ promoted: number }>(sql`
         WITH candidate AS MATERIALIZED (

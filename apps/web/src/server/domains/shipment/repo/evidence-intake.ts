@@ -84,6 +84,7 @@ import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolv
 import { append } from "~/server/kernel/api";
 import { evidenceRow } from "~/server/kernel/declare";
 import { enterHouseholdGate } from "~/server/kernel/gate";
+import { syncWorkItemsForScopes } from "~/server/kernel/work-item-projection";
 import { publishWorkGap } from "~/server/kernel/work-publication";
 import {
   canonicalJson,
@@ -1684,8 +1685,6 @@ async function admitAndWriteShipment(
         AND "scopeKey" IS DISTINCT FROM ${current}
       RETURNING "scopeKey"`);
     if (deleted.rows.length) {
-      const { syncWorkItemsForScopes } =
-        await import("~/server/kernel/work-item-projection");
       await syncWorkItemsForScopes(
         database,
         deleted.rows.map((row) => ({ kind: scopeKind, key: row.scopeKey })),

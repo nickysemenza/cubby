@@ -25,7 +25,7 @@ import {
   getEmbeddingModelConfig,
 } from "@cubby/shared/ai/models";
 import { sha256Hex } from "@cubby/shared/sha256";
-import { isNull, type SQL, sql } from "drizzle-orm";
+import { type SQL, sql } from "drizzle-orm";
 import { z } from "zod";
 
 import { listEntities } from "~/entity/model/list-contracts";
@@ -50,18 +50,27 @@ import {
 } from "~/server/db/helpers/requested";
 import { sqlEnumConstant } from "~/server/db/sql-enum";
 import { loadSelectedDescriptions } from "~/server/domains/image/repo/image-description-selection";
+import { loadEntityReadBinding } from "~/server/entity-kernel/read-binding";
+import { resolveEntityDisplayImages } from "~/server/entity-kernel/repo/entity-display-image";
+import { loadRecordEmojiReferences } from "~/server/entity-kernel/repo/entity-emoji";
+import { loadKernelScaffoldLookup } from "~/server/entity-kernel/scaffold-loader";
 import { recordChange } from "~/server/generic/changes/repo/change";
+import {
+  publicFieldEnvelopeRows,
+  selectedFieldEnvelopeSchema,
+} from "~/server/generic/derived/repo/public-read";
 import {
   documentEmbeddingHash,
   joinEmbeddingBody,
 } from "~/server/generic/embedding/repo/semantic/hash";
+import { validateListReadRows } from "~/server/generic/list/repo/list-read-schema";
 import { dualSearchVector } from "~/server/generic/search/repo/search-lexical";
 import type {
   SearchFactLoader,
   SearchHitRef,
   SearchableEntityText,
 } from "~/server/generic/search/repo/search-read-port";
-import { liveAliasSql } from "~/server/lib/live-row";
+import { liveAliasSql, liveColumnSql } from "~/server/lib/live-row";
 
 export type { SearchableEntityText } from "~/server/generic/search/repo/search-read-port";
 
@@ -72,9 +81,7 @@ export async function getEmbeddingTextsForRefs(
   db: Database | DrizzleTransaction,
   idsByType: ReadonlyMap<SearchableEntity, string[]>,
 ): Promise<SearchableEntityText[]> {
-  // Lazy: domain repositories reach this module, and the scaffold registry
-  // imports every repository.
-  const { kernelScaffold } = await import("~/server/entity-kernel/scaffolds");
+  const kernelScaffold = await loadKernelScaffoldLookup();
   const chunks = await Promise.all(
     [...idsByType].map(([entityKind, ids]) =>
       ids.length === 0
@@ -253,21 +260,7 @@ async function loadSearchDocumentProjections(
 ): Promise<Map<string, SearchDocumentProjection>> {
   if (sources.length === 0) return new Map();
   const database = asDatabase(db);
-  const [
-    { kernelScaffold },
-    { loadEntityReadBinding },
-    { resolveEntityDisplayImages },
-    { loadRecordEmojiReferences },
-    { publicFieldEnvelopeRows, selectedFieldEnvelopeSchema },
-    { validateListReadRows },
-  ] = await Promise.all([
-    import("~/server/entity-kernel/scaffolds"),
-    import("~/server/entity-kernel/read-binding"),
-    import("~/server/entity-kernel/repo/entity-display-image"),
-    import("~/server/entity-kernel/repo/entity-emoji"),
-    import("~/server/generic/derived/repo/public-read"),
-    import("~/server/generic/list/repo/list-read-schema"),
-  ]);
+  const kernelScaffold = await loadKernelScaffoldLookup();
 
   const refs = sources.map((source) => ({
     entityKind: source.entityKind,
@@ -632,9 +625,7 @@ async function searchDocumentSourceSql(
     createdBefore ? sql`${column} <= ${createdBefore}::timestamp` : sql`TRUE`;
 
   const context = { types, requested, bounded, entityIds, page };
-  // Lazy: domain repositories import this module, and the scaffold registry
-  // imports every repository.
-  const { kernelScaffold } = await import("~/server/entity-kernel/scaffolds");
+  const kernelScaffold = await loadKernelScaffoldLookup();
   const ports = new Map(
     selectedKinds.map((kind) => {
       const port = kernelScaffold(kind)?.search;
@@ -900,7 +891,7 @@ async function upsertSearchDocumentBatch(
       JOIN jsonb_to_recordset(${JSON.stringify(missing)}::jsonb)
         AS wanted("entityKind" text, "entityId" uuid)
         ON d."entityKind" = wanted."entityKind" AND d."entityId" = wanted."entityId"
-      WHERE ${isNull(sql`d."deletedAt"`)}
+      WHERE ${notDeleted("d")}
     ), written AS (
     INSERT INTO "SearchDocument" (
       "entityKind", "entityId", title, subtitle, "typeHint",
@@ -951,7 +942,7 @@ async function upsertSearchDocumentBatch(
         AND current_document."embeddingTextHash" IS NOT DISTINCT FROM input."embeddingTextHash"
       FOR NO KEY UPDATE
     )
-    ON CONFLICT ("entityKind", "entityId") WHERE "deletedAt" IS NULL DO UPDATE SET
+    ON CONFLICT ("entityKind", "entityId") WHERE ${liveColumnSql()} DO UPDATE SET
       title = EXCLUDED.title,
       subtitle = EXCLUDED.subtitle, "typeHint" = EXCLUDED."typeHint",
       aliases = EXCLUDED.aliases, keywords = EXCLUDED.keywords,

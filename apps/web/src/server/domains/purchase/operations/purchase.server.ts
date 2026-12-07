@@ -14,6 +14,7 @@ import { suggestSettlementMatch } from "~/server/ai/settlement-candidate-rank";
 import { withTransactionDatabase } from "~/server/db/helpers/core";
 import { recomputeRecipesForPriceAffectedProducts } from "~/server/domains/expense/repo/price-affected-recipes";
 import { expenseLineRoleClassifier } from "~/server/domains/expense/service/expense-line-role";
+import { searchProducts } from "~/server/domains/product/operations/product.server";
 import {
   readPurchase as readPurchaseByCode,
   linkExpensesToPurchase,
@@ -218,8 +219,6 @@ export const purchaseHandlers = implementOperationDomain(purchaseContract, {
       input.purchaseId,
     );
     // Loaded on demand: the product search pulls in the semantic fallback.
-    const { searchProducts } =
-      await import("~/server/domains/product/operations/product.server");
     const found = await searchProducts(context, {
       filters: { nameFilter: input.search?.trim() || undefined },
       pagination: {

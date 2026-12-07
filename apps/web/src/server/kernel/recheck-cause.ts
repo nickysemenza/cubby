@@ -6,6 +6,7 @@ import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { passPageLimit } from "./context";
 import { definePass } from "./define";
 import { markDirty } from "./dirty";
+import { productionKernel } from "./kernel";
 import { wakeAfterCommit } from "./wake";
 
 const PAGE_SIZE = 200;
@@ -21,7 +22,7 @@ const after = z.object({ kind: z.string(), key: z.string() });
 export const recheckCausePass = definePass({
   name: "kernel.recheck-cause",
   async run(_db, cursor, claim) {
-    const { registry } = await (await import("./kernel")).productionKernel();
+    const { registry } = await productionKernel();
     const revisions = [...registry.reconcilers.values()].flatMap((reconciler) =>
       Object.entries(reconciler.causes ?? {}).map(([cause, rev]) => ({
         kind: reconciler.scope,

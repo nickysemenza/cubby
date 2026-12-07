@@ -49,9 +49,13 @@ import {
 } from "~/server/domains/mail/repo/retained-mail";
 import { normalizeOrderKey } from "~/server/domains/purchase-money/policy/order-identity";
 import {
+  senderProofVendors,
+  senderProofVendor,
+} from "~/server/domains/purchase-money/repo/sender-vendors";
+import {
   offerStandingFact,
   standingFactKey,
-} from "~/server/domains/work/repo/standing-facts";
+} from "~/server/domains/work/repo/standing-fact-keys";
 import { createAppError } from "~/server/errors/app-error";
 import { resolveForWrite } from "~/server/kernel/api";
 import { recordSubject } from "~/server/kernel/declare";
@@ -446,8 +450,6 @@ export async function purchaserQuestionActions(
       : [],
   );
   const originals: RetainedMail[] = await hydrateRetainedMailRows(originalRows);
-  const { senderProofVendors } =
-    await import("~/server/domains/purchase-money/repo/sender-vendors");
   const sellers = await senderProofVendors(
     db,
     originals.map((mail) => mail.sender),
@@ -582,8 +584,6 @@ export async function readPurchaserGroup(
     )
   )
     return;
-  const { senderProofVendor } =
-    await import("~/server/domains/purchase-money/repo/sender-vendors");
   const seller = await senderProofVendor(db, mail.sender);
   return provePurchaserGroup(mail, members, seller?.vendor.id, htmlText);
 }

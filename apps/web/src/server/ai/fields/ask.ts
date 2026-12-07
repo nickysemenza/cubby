@@ -11,6 +11,8 @@ import { precedentSchema } from "~/server/ai/fields/repo/precedents";
 import { FIELD_SUGGESTION_FEATURE } from "~/server/ai/policy/features";
 import { defineAsk } from "~/server/kernel/declare";
 
+import { produceFieldAnswer } from "./produce";
+
 export const fieldAskInput = z.object({
   entity: z.string(),
   field: z.string(),
@@ -49,11 +51,7 @@ export const fieldAsk = defineAsk({
   // Loaded on call: the producer's graph (rosters, domain readers) stays out
   // of the module list the kernel and the write boundary load.
   produce: async (input, context) =>
-    (await import("./produce")).produceFieldAnswer(
-      context.db,
-      input,
-      context.runId,
-    ),
+    produceFieldAnswer(context.db, input, context.runId),
 });
 
 /**

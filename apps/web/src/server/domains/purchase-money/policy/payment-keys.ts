@@ -50,8 +50,6 @@ export const orderEventKey = (
 
 export const orderPurchaseNaturalKey = (scopeKey: string) =>
   scopeKey.startsWith("order:vendor:") ? scopeKey : "purchase";
-export const paymentOrderKey = (vendorId: string, orderId: string) =>
-  `payment:order:${vendorId}:${normalizeOrderKey(orderId)}`;
 
 export const orderPaymentKeys = (
   row: Pick<

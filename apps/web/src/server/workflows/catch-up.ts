@@ -15,6 +15,16 @@ import type { Database } from "~/server/db";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { run as runTable } from "~/server/db/retained-tables";
+import { expireStaleRunsPage } from "~/server/domains/purchase-import/operations/run-review";
+import { retainedMailDiscoveryScope } from "~/server/domains/purchase-import/repo/gmail/discovery-admission";
+import { gmailOAuthConfigured } from "~/server/domains/purchase-import/repo/gmail/provider";
+import {
+  importPendingEmails,
+  retainedAdmissionCursor,
+} from "~/server/domains/purchase-import/repo/mail-import-run";
+import { retireSettledCoordinators } from "~/server/domains/purchase-import/repo/run-retirement";
+import { linkShipmentsByOrderIdPage } from "~/server/domains/shipment/repo/evidence";
+import { relinkUnlinkedShopOrdersPage } from "~/server/domains/shop/operations/order-intake";
 import { PassPageBudgetError } from "~/server/kernel/api";
 import type { Claim, PassResult } from "~/server/kernel/declare";
 import { PASS_MEMBER_KEY } from "~/server/kernel/pass-timing";
@@ -26,6 +36,11 @@ import {
   isRunActorHostedPurpose,
 } from "~/server/machinery/client";
 import type { RunActorState } from "~/server/machinery/run/rpc";
+import {
+  buildRunActorInput,
+  startOrResumeRunActor,
+  toRunActorTrigger,
+} from "~/server/workflows/runs/lifecycle";
 
 const log = createLogger("catch-up");
 const LIVE_HOSTED_COORDINATOR_WINDOW_MS = 10 * 60_000;
@@ -46,23 +61,7 @@ function hasMemberRequestProgress(progress: unknown): boolean {
   );
 }
 
-/**
- * Load coordinator dispatch and host environment functions through the sanctioned
- * `workflows/` entry point so `machinery/run/coordinator-runner.ts` respects
- * `cubby/domain-layers`.
- */
-export async function loadCoordinatorRuntime() {
-  const [{ deliverPurchaseDispatch }, { coordinatorEnvironment }] =
-    await Promise.all([
-      import("~/server/domains/purchase-agent/service/dispatch"),
-      import("~/server/domains/purchase-import/operations/agent-services"),
-    ]);
-  return { deliverPurchaseDispatch, coordinatorEnvironment };
-}
-
-export async function liveHostedCoordinatorRunIds(
-  now: Date,
-): Promise<string[]> {
+async function liveHostedCoordinatorRunIds(now: Date): Promise<string[]> {
   const machinery = getHouseholdMachineryStub();
   if (!machinery) return [];
   try {
@@ -151,14 +150,6 @@ export async function reconcileOrphanedHostedRuns(
 
   if (candidates.length === 0) return 0;
 
-  const [
-    { buildRunActorInput, startOrResumeRunActor, toRunActorTrigger },
-    { retainedMailDiscoveryScope },
-  ] = await Promise.all([
-    import("~/server/workflows/runs/lifecycle"),
-    import("~/server/domains/purchase-import/repo/gmail/discovery-admission"),
-  ]);
-
   let revived = 0;
   for (const row of candidates) {
     if (!isRunActorHostedPurpose(row.purpose)) continue;
@@ -233,8 +224,6 @@ export async function retireCoordinators(db: Database, before: Date) {
       throw new Error("PURCHASE_IMPORT_RUN binding is unavailable");
     return null;
   }
-  const { retireSettledCoordinators } =
-    await import("~/server/domains/purchase-import/repo/run-retirement");
   return retireSettledCoordinators(
     db,
     (agentId) => coordinators.getByName(agentId),
@@ -248,14 +237,10 @@ export async function discoverPurchases(
   raw: KernelJson | null,
   claim: Claim,
 ): Promise<PassResult> {
-  const { gmailOAuthConfigured } =
-    await import("~/server/domains/purchase-import/repo/gmail/provider");
   if (!gmailOAuthConfigured()) {
     log.info("Gmail discovery skipped: Google OAuth is not configured");
     return { cursor: raw, done: true };
   }
-  const { importPendingEmails, retainedAdmissionCursor } =
-    await import("~/server/domains/purchase-import/repo/mail-import-run");
   const cursor = z
     .object({
       emailAfter: z.uuid().nullable().default(null),
@@ -266,8 +251,6 @@ export async function discoverPurchases(
     .parse(raw ?? {});
   try {
     if (!cursor.emailAfter && !cursor.retained && !cursor.shopOrderAfter) {
-      const { linkShipmentsByOrderIdPage } =
-        await import("~/server/domains/shipment/repo/evidence");
       const shipmentAfter = await linkShipmentsByOrderIdPage(
         db,
         cursor.shipmentAfter
@@ -282,8 +265,6 @@ export async function discoverPurchases(
         };
     }
     if (!cursor.emailAfter && !cursor.retained) {
-      const { relinkUnlinkedShopOrdersPage } =
-        await import("~/server/domains/shop/operations/order-intake");
       const shopOrderAfter = await relinkUnlinkedShopOrdersPage(
         db,
         cursor.shopOrderAfter
@@ -324,4 +305,20 @@ export async function discoverPurchases(
     if (!(error instanceof PassPageBudgetError)) throw error;
     return { cursor, done: false };
   }
+}
+
+/**
+ * Bounded stale-Run expiry page for maintenance's `runs` step, preserving
+ * live-coordinator exemptions without running Pass reconciliation per page.
+ */
+export async function expireStaleRunsPageForMaintenance(
+  db: Database,
+  now = new Date(),
+  options: { after?: { updatedAt: string; id: string } | null } = {},
+) {
+  const hostedLive = await liveHostedCoordinatorRunIds(now);
+  return expireStaleRunsPage(db, now, {
+    exempt: hostedLive,
+    after: options.after,
+  });
 }

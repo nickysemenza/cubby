@@ -24,6 +24,7 @@ import { unwrapDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { textArrayParam } from "~/server/db/helpers/query";
 import { resolveEntityDisplayImages } from "~/server/entity-kernel/repo/entity-display-image";
+import { kernelScaffold } from "~/server/entity-kernel/scaffolds";
 import { labelSql } from "~/server/generic/entity-graph/repo/record-label";
 import {
   compileTraversal,
@@ -141,7 +142,6 @@ const canonicalEdge = (
 
 /** Small, universal display facts; relationship-specific views can enrich further. */
 const metadataFor = async (entity: Entity, alias: string) => {
-  const { kernelScaffold } = await import("~/server/entity-kernel/scaffolds");
   const column = (name: string) =>
     alias
       ? sql`${sql.identifier(alias)}.${sql.identifier(name)}`

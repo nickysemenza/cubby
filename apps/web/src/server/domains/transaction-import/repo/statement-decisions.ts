@@ -17,6 +17,8 @@ import {
   sourceTransactionRecord,
   transactionImport,
 } from "~/server/db/schema";
+import { bankTransactionWrites } from "~/server/domains/financial-transaction/repo/bank-event";
+import { updateBankTransactions } from "~/server/domains/financial-transaction/repo/bank-mutations";
 import { createAppError } from "~/server/errors/app-error";
 import {
   householdWrite,
@@ -60,8 +62,6 @@ export async function decideStatement(
   raw: StatementDecisionInput,
 ): Promise<StatementDecisionOut> {
   const input = statementDecisionInput.parse(raw);
-  const { updateBankTransactions } =
-    await import("~/server/domains/financial-transaction/repo/bank-mutations");
   // oxlint-disable-next-line complexity -- rejection, reviewed attachment and booking share one atomic money command.
   return householdWrite(db, async (tx) => {
     const q = repositoryQueries(tx);
@@ -342,8 +342,6 @@ export async function decideStatement(
             field: recordSubject("financialTransaction", targetId),
           },
         ]);
-        const { bankTransactionWrites } =
-          await import("~/server/domains/financial-transaction/repo/bank-event");
         const result = await merge(tx, {
           target: bankTransactionWrites,
           a: id,

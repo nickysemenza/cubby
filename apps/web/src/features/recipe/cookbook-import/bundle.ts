@@ -1,5 +1,8 @@
 import { MAX_IMAGE_UPLOAD_BYTES } from "@cubby/schemas/image";
-import { cookbookBundleMetadataSchema } from "@cubby/schemas/import-recipe";
+import {
+  cookbookBundleManifestSchema,
+  cookbookBundleMetadataSchema,
+} from "@cubby/schemas/import-recipe";
 import { sha256Hex } from "@cubby/shared/sha256";
 
 const READ_CHUNK = 64 * 1024;
@@ -212,8 +215,6 @@ export async function openCookbookBundle(file: Blob, signal?: AbortSignal) {
     decoder.decode(await readEntry("manifest.json", MAX_JSON)),
   );
   // Validate the extraction path before using it for an archive lookup.
-  const { cookbookBundleManifestSchema } =
-    await import("@cubby/schemas/import-recipe");
   const parsedManifest = cookbookBundleManifestSchema.parse(manifest);
   const extraction = JSON.parse(
     decoder.decode(await readEntry(parsedManifest.extraction, MAX_JSON)),

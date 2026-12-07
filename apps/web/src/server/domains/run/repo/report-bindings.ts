@@ -1,13 +1,12 @@
 import type { EntityReportOut } from "@cubby/schemas/entity-report";
 
 import type { RunReportSlot } from "~/server/domains/run/repo/report-run";
+import { RUN_REPORTS } from "~/server/domains/run/repo/report-run-dependencies";
 import { reportDependency } from "~/server/generic/entity-report/repo/dependency";
 
 /** Run service imports remain outside every other report's closure. */
 const runBuilder = (slot: RunReportSlot) =>
   reportDependency(async (execution): Promise<EntityReportOut> => {
-    const { RUN_REPORTS } =
-      await import("~/server/domains/run/repo/report-run-dependencies");
     return execution.read(RUN_REPORTS[slot]);
   });
 

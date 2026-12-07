@@ -11,7 +11,6 @@ import {
   parentTransactionDatabase,
   withTransaction,
   withTransactionDatabase,
-  withHouseholdWriteDatabase,
   runAfterCommit,
 } from "~/server/db/helpers/core";
 
@@ -65,6 +64,8 @@ export function repositoryQueries(
 export async function repositoryWritableDatabase(
   database: Database,
 ): Promise<Database> {
+  // Loaded lazily so callers supplying their own Database do not eagerly
+  // initialize the default pool (which requires DATABASE_URL outside Workers).
   const { boundedStaleDb, db } = await import("~/server/db");
   return database === boundedStaleDb ? db : database;
 }
@@ -112,20 +113,21 @@ export function repositoryTransactionDatabase<T>(
   return withTransactionDatabase(db, run, config);
 }
 
-/** Admit the household gate on the current native SQL transaction. */
+/** Keep repository-layer modules off kernel/gate.ts and cf-env.ts. */
+export async function repositoryHouseholdWriteDatabase<T>(
+  db: Database,
+  run: (transactionDb: Database) => Promise<T>,
+  mode: "member" | "background" | "queued" = "member",
+  lane: "money" | "mail" | "catalog" = "money",
+): Promise<T> {
+  const { withHouseholdWriteDatabase } =
+    await import("~/server/kernel/household-write");
+  return withHouseholdWriteDatabase(db, run, mode, lane);
+}
+
 export async function repositoryAdmitHouseholdGate(
   q: Pick<RepositoryQueryClient, "execute">,
 ): Promise<void> {
   const { admitHouseholdGate } = await import("~/server/kernel/gate");
   await admitHouseholdGate(q);
-}
-
-/** A write under a lane-scoped household gate, taken before any row lock. */
-export function repositoryHouseholdWriteDatabase<T>(
-  db: Database,
-  run: (transactionDb: Database) => Promise<T>,
-  mode?: "member" | "background" | "queued",
-  lane?: "money" | "mail" | "catalog",
-): Promise<T> {
-  return withHouseholdWriteDatabase(db, run, mode, lane);
 }

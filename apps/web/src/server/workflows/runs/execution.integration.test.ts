@@ -21,7 +21,7 @@ import { WorkSupersededError } from "~/server/kernel/work-errors";
 import { withTestRunExecution } from "~/server/testing/background-queue";
 
 import { assertWorkflowEffect, isWorkflowInterrupted } from "./execution";
-import { advanceHostedReclassificationRun } from "./lifecycle";
+import { advanceHostedReclassificationRun } from "./hosted-reclassification";
 
 describe("Workflow effect admission", () => {
   const ctx = withTestDb();

@@ -80,7 +80,7 @@ export async function loadPhotoRun(db: Database, publicId: string) {
 export type LoadedRun = Awaited<ReturnType<typeof loadPhotoRun>>;
 
 /** A current Apple or cloud result can release the description barrier. */
-export const photoDescriptionReady = (
+const photoDescriptionReady = (
   image: SQLWrapper,
   source: SQLWrapper,
 ) => sql<boolean>`EXISTS (

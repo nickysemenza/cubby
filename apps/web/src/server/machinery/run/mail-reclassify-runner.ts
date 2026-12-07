@@ -35,8 +35,8 @@ import { classifyWorkFailure } from "~/server/kernel/failure";
 import { retryDoCall } from "~/server/lib/do-retry";
 import type { ProviderGateAcquireResult } from "~/server/machinery/provider-gate/rpc";
 import { isWorkflowInterrupted } from "~/server/workflows/runs/execution";
+import { advanceHostedReclassificationRun } from "~/server/workflows/runs/hosted-reclassification";
 import {
-  advanceHostedReclassificationRun,
   resumeClaimedWorkflowRun,
   runFailureText,
 } from "~/server/workflows/runs/lifecycle";

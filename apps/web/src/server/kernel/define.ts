@@ -43,6 +43,7 @@ import type { DriftPlan } from "./drift-ruling";
 import type { GateLane } from "./gate";
 import type { Reads } from "./reads";
 import type { ColumnValues } from "./row";
+import type { NeedsYouSupplement } from "./work";
 
 export type { ColumnValues } from "./row";
 
@@ -1074,6 +1075,14 @@ export function definePass(spec: Omit<MachineryPass, "type">): MachineryPass {
   return { type: "pass", ...spec };
 }
 
+export type NeedsYouOfferProvider = {
+  readonly entities: readonly string[];
+  load(
+    db: Database,
+    memberPartyId: string,
+  ): Promise<readonly NeedsYouSupplement[]>;
+};
+
 export type DomainModule = {
   readonly type: "module";
   readonly name: string;
@@ -1084,6 +1093,7 @@ export type DomainModule = {
   readonly reconcilers: readonly Reconciler[];
   readonly passes: readonly Pass[];
   readonly machinery: readonly MachineryCapability[];
+  readonly needsYouOffers: readonly NeedsYouOfferProvider[];
 };
 
 export function defineModule(spec: {
@@ -1095,6 +1105,7 @@ export function defineModule(spec: {
   reconcilers?: readonly Reconciler[];
   passes?: readonly Pass[];
   machinery?: readonly MachineryCapability[];
+  needsYouOffers?: readonly NeedsYouOfferProvider[];
 }): DomainModule {
   return {
     type: "module",
@@ -1106,6 +1117,7 @@ export function defineModule(spec: {
     reconcilers: spec.reconcilers ?? [],
     passes: spec.passes ?? [],
     machinery: spec.machinery ?? [],
+    needsYouOffers: spec.needsYouOffers ?? [],
   };
 }
 

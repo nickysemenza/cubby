@@ -12,6 +12,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, posix, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { recordSourceTransactionRecordsInput } from "@cubby/schemas/source-transaction-record";
+import { parseSync } from "oxc-parser";
 import { test } from "vitest";
 import { z } from "zod";
 
@@ -227,4 +228,136 @@ test("parse_statement_csv.py emits batches matching recordSourceTransactionRecor
   } finally {
     rmSync(work, { recursive: true, force: true });
   }
+});
+
+test("apps/web/src/server non-schema modules have no static import cycles", () => {
+  const webSrc = join(repoRoot, "apps/web/src");
+  const serverRoot = join(webSrc, "server");
+  const files = globSync("**/*.{ts,tsx}", { cwd: serverRoot })
+    .map((rel) => join(serverRoot, rel))
+    .filter(
+      (file) =>
+        !/\.(?:test|spec|fixtures|live-eval)\.tsx?$/u.test(file) &&
+        !file.endsWith(".d.ts"),
+    );
+  const fileSet = new Set(files);
+  const isDrizzleTableSchema = (file: string) => {
+    const rel = posix.normalize(
+      file.slice(serverRoot.length + 1).replaceAll("\\", "/"),
+    );
+    return (
+      rel.startsWith("db/tables/") ||
+      rel === "db/generated/entity-table-definitions.gen.ts" ||
+      rel === "db/observability-schema.ts" ||
+      rel === "db/retained-tables.ts"
+    );
+  };
+  const resolveImport = (from: string, spec: string): string | null => {
+    let base: string | null = null;
+    if (spec.startsWith("~/")) base = join(webSrc, spec.slice(2));
+    else if (spec.startsWith(".")) base = resolve(dirname(from), spec);
+    else return null;
+    const stem = base.replace(/\.(?:[cm]?js|jsx)$/u, "");
+    for (const candidate of [
+      base,
+      `${stem}.ts`,
+      `${stem}.tsx`,
+      join(stem, "index.ts"),
+      join(stem, "index.tsx"),
+    ]) {
+      if (fileSet.has(candidate)) return candidate;
+    }
+    return null;
+  };
+
+  const adj = new Map<string, string[]>();
+  for (const file of files) {
+    const parsed = parseSync(file, readFileSync(file, "utf8"));
+    const targets: string[] = [];
+    for (const stmt of parsed.program.body) {
+      if (
+        stmt.type === "ImportDeclaration" &&
+        stmt.importKind !== "type" &&
+        stmt.source?.value
+      ) {
+        const hasValueSpecifier =
+          stmt.specifiers.length === 0 ||
+          stmt.specifiers.some(
+            (specifier) =>
+              !("importKind" in specifier) || specifier.importKind !== "type",
+          );
+        if (hasValueSpecifier) {
+          const target = resolveImport(file, String(stmt.source.value));
+          if (target) targets.push(target);
+        }
+      } else if (
+        (stmt.type === "ExportAllDeclaration" ||
+          stmt.type === "ExportNamedDeclaration") &&
+        stmt.exportKind !== "type" &&
+        stmt.source?.value
+      ) {
+        const target = resolveImport(file, String(stmt.source.value));
+        if (target) targets.push(target);
+      }
+    }
+    adj.set(file, targets);
+  }
+
+  let index = 0;
+  const indices = new Map<string, number>();
+  const lowlink = new Map<string, number>();
+  const onStack = new Set<string>();
+  const stack: string[] = [];
+  const cycles: string[][] = [];
+
+  const visit = (node: string) => {
+    indices.set(node, index);
+    lowlink.set(node, index);
+    index++;
+    stack.push(node);
+    onStack.add(node);
+
+    for (const next of adj.get(node) ?? []) {
+      if (!indices.has(next)) {
+        visit(next);
+        lowlink.set(node, Math.min(lowlink.get(node)!, lowlink.get(next)!));
+      } else if (onStack.has(next)) {
+        lowlink.set(node, Math.min(lowlink.get(node)!, indices.get(next)!));
+      }
+    }
+
+    if (lowlink.get(node) === indices.get(node)) {
+      const component: string[] = [];
+      while (stack.length > 0) {
+        const member = stack.pop()!;
+        onStack.delete(member);
+        component.push(member);
+        if (member === node) break;
+      }
+      const isSelfCycle =
+        component.length === 1 && (adj.get(node) ?? []).includes(node);
+      if (
+        (component.length > 1 || isSelfCycle) &&
+        !component.every(isDrizzleTableSchema)
+      ) {
+        cycles.push(
+          component
+            .map((member) =>
+              member.slice(serverRoot.length + 1).replaceAll("\\", "/"),
+            )
+            .sort(),
+        );
+      }
+    }
+  };
+
+  for (const file of files) {
+    if (!indices.has(file)) visit(file);
+  }
+
+  assert.deepEqual(
+    cycles,
+    [],
+    `Found static import cycles in apps/web/src/server: ${JSON.stringify(cycles)}`,
+  );
 });

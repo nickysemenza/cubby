@@ -49,7 +49,7 @@ import {
 import { resolveLiveShortcode } from "~/server/generic/shortcode/repo/shortcode-resolver";
 import { jsonCursor } from "~/server/lib/json-cursor";
 
-import { explainImageChain } from "./field-explanation.server";
+import { explainImageChain } from "./image-chain-explanation";
 
 const provenanceCursor = jsonCursor(
   z.object({ offset: z.number().int().nonnegative() }).strict(),

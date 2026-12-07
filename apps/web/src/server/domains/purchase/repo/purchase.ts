@@ -143,6 +143,7 @@ import {
   updatePurchaseEventRecords,
   updatePurchaseEventWhere,
 } from "~/server/domains/financial-transaction/repo/purchase-event-mutations";
+import { purchaseRecords } from "~/server/domains/financial-transaction/repo/purchase-event-records";
 import { syncEntityImages } from "~/server/domains/image/repo/entity-image-sync";
 import {
   resolveMemberAssignee,
@@ -183,6 +184,7 @@ import {
 } from "~/server/domains/purchase/repo/purchase-purchaser";
 import { resolveSplitPartClassification } from "~/server/domains/purchase/repo/purchase-split-draft";
 import { purchaseSearch } from "~/server/domains/purchase/repo/search-read-purchase";
+import { mergeDuplicateOrderSources } from "~/server/domains/purchase/repo/source-order-fold";
 import { loadEmailsByPurchaseIds } from "~/server/domains/shop/repo/shop-order-emails";
 import { assertClassificationPolicies } from "~/server/domains/spending-category/repo/classification-field-policy";
 import {
@@ -2092,8 +2094,6 @@ export const foldChargeInto = async (
   actor: ActorContext,
   options: PurchaseFoldOptions = {},
 ): Promise<void> => {
-  const { purchaseRecords } =
-    await import("~/server/domains/financial-transaction/repo/purchase-event-records");
   const result = await merge(databaseForTransaction(tx), {
     target: {
       ...purchaseRecords,
@@ -2290,8 +2290,6 @@ export const mergePurchases = async (
         "PURCHASE_SOURCE_CONVERGENCE_REFUSED",
         "Review one duplicate Purchase and a different Purchase to keep.",
       );
-    const { mergeDuplicateOrderSources } =
-      await import("~/server/domains/purchase/repo/source-order-fold");
     const sourceOrder = await mergeDuplicateOrderSources(
       db,
       input.keepId,

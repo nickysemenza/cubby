@@ -8,11 +8,9 @@ import {
   HISTORICAL_MAIL_IMPORT_OFF_LABEL,
 } from "@cubby/schemas/mailbox-research";
 import {
-  mailReclassifyRunInput,
   RUN_ASK_OUTCOME_WAIT,
   runStatus,
   runWorkClass,
-  sweepRunInput,
   type ExecutedRunPurpose,
   type RunPurpose,
 } from "@cubby/schemas/run-fields";
@@ -43,7 +41,6 @@ import {
   releaseMailDiscoveryAdmission,
   queueMailAdmissionRelease,
 } from "~/server/domains/purchase-import/repo/gmail/mail-admission-release";
-import type { RunRow } from "~/server/domains/run/repo/ai-work-state";
 import {
   runPassMemberRequested,
   type PassRunPurpose,
@@ -72,238 +69,16 @@ import {
 } from "~/server/workflows/runs/execution";
 
 import { type WorkflowRunParams } from "./contract";
+import {
+  buildRunActorInput,
+  startOrResumeRunActor,
+  toRunActorTrigger,
+} from "./run-actor";
+
+export { buildRunActorInput, startOrResumeRunActor, toRunActorTrigger };
 
 const log = createLogger("workflow");
 const MAIL_DISCOVERY_CONNECTION_FAILURE_LIMIT = 6;
-
-export async function advanceHostedMailDiscoveryPage(
-  db: Database,
-  params: { runId: RunId; attempt: number; purpose: "mail_discovery" },
-  cursor: Parameters<
-    typeof import("~/server/domains/purchase-import/operations/gmail/discovery").advanceMailDiscoveryPage
-  >[2],
-  options?: { signal?: AbortSignal },
-) {
-  const { advanceMailDiscoveryPage } =
-    await import("~/server/domains/purchase-import/operations/gmail/discovery");
-  return advanceMailDiscoveryPage(db, params, cursor, options);
-}
-
-export async function continueHostedMailDiscovery(
-  db: Database,
-  params: { runId: RunId; attempt: number; purpose: "mail_discovery" },
-) {
-  const { continueMailDiscovery } =
-    await import("~/server/domains/purchase-import/operations/gmail/discovery");
-  return continueMailDiscovery(db, params);
-}
-
-export async function advanceHostedStepRun(
-  db: Database,
-  params: { runId: RunId; attempt: number },
-  liveOwner?: RunRow,
-) {
-  const { advanceStepRun } =
-    await import("~/server/domains/run/service/step-run");
-  return advanceStepRun(db, params, undefined, liveOwner);
-}
-
-export async function advanceHostedReclassificationRun(
-  db: Database,
-  params: { runId: RunId; attempt: number },
-) {
-  const { advanceReclassificationRun } =
-    await import("~/server/domains/purchase-import/service/gmail/reclassification-run");
-  return advanceReclassificationRun(db, params);
-}
-
-export function toRunActorTrigger(
-  trigger: string,
-): "manual" | "scheduled" | "event" | "backfill" {
-  if (
-    trigger === "manual" ||
-    trigger === "scheduled" ||
-    trigger === "backfill"
-  ) {
-    return trigger;
-  }
-  if (trigger === "foreground") return "manual";
-  return "event";
-}
-
-export function buildRunActorInput(
-  owner: Pick<
-    typeof runTable.$inferSelect,
-    "purpose" | "actorUserId" | "ledgerPartyId" | "input"
-  > & {
-    agentSessionId?: string | null;
-    dispatchEventId?: string | null;
-  },
-  scope?: ReturnType<typeof retainedMailDiscoveryScope>,
-): Record<string, unknown> {
-  if (owner.purpose === "mail_discovery") {
-    const parsed = mailboxDiscoveryInput.safeParse(owner.input).data;
-    return {
-      kind: "mail_discovery",
-      actorUserId: owner.actorUserId,
-      ledgerPartyId: owner.ledgerPartyId,
-      mailboxId: parsed?.mailboxId ?? null,
-      broadMail: scope?.kind === "mailbox" && scope.mode === "broad",
-    };
-  }
-  if (owner.purpose === "mail_reclassify") {
-    const parsed = mailReclassifyRunInput.safeParse(owner.input).data;
-    return {
-      kind: "mail_reclassify",
-      actorUserId: owner.actorUserId,
-      ledgerPartyId: owner.ledgerPartyId,
-      mailboxId: parsed?.mailboxId ?? null,
-      mode: parsed?.mode ?? "relevance",
-      retained: parsed?.retained === true,
-      fallback: parsed?.fallback === true,
-    };
-  }
-  if (owner.purpose === "sweep") {
-    const parsed = sweepRunInput.safeParse(owner.input).data;
-    return {
-      kind: "sweep",
-      actorUserId: owner.actorUserId,
-      ledgerPartyId: owner.ledgerPartyId,
-      families: parsed?.families.map((entry) => entry.family) ?? [],
-    };
-  }
-  if (owner.purpose === "maintenance") {
-    return {
-      kind: "maintenance",
-      actorUserId: owner.actorUserId,
-      ledgerPartyId: owner.ledgerPartyId,
-    };
-  }
-  if (owner.purpose === "mail_import" || owner.purpose === "photo_inventory") {
-    return {
-      kind: owner.purpose,
-      actorUserId: owner.actorUserId,
-      ledgerPartyId: owner.ledgerPartyId,
-      ...(owner.agentSessionId ? { agentSessionId: owner.agentSessionId } : {}),
-      ...(owner.dispatchEventId
-        ? { dispatchEventId: owner.dispatchEventId }
-        : {}),
-    };
-  }
-  const base =
-    z.record(z.string(), z.unknown()).safeParse(owner.input).data ?? {};
-  return {
-    ...base,
-    kind: owner.purpose,
-    actorUserId: owner.actorUserId,
-    ledgerPartyId: owner.ledgerPartyId,
-  };
-}
-
-/**
- * Start or resume a RunDO-hosted Run after Neon commit.
- * Handles fresh starts, parked resumes, and post-teardown retries transparently.
- */
-export async function startOrResumeRunActor(input: {
-  runId: string;
-  purpose: HostedRunPurpose;
-  generation: number;
-  trigger: "manual" | "scheduled" | "event" | "backfill";
-  memberRequested: boolean;
-  actorInput: Record<string, unknown>;
-  /** Current Neon Run.commitSeq so restarted/resumed actors never replay stale seqs. */
-  commitSeqBase?: number;
-  initialCursor?: Record<string, unknown>;
-  runAfterMs?: number;
-  event?: Record<string, unknown>;
-  drainAdmitted?: boolean;
-  reason?: string;
-  preferStart?: boolean;
-}): Promise<void> {
-  const stub = getRunStub(input.runId);
-  if (!stub) return;
-  const commitSeqBase = Math.max(0, input.commitSeqBase ?? 0);
-  await retryDoCall(
-    async () => {
-      if (input.preferStart) {
-        const started = await stub.start({
-          runId: input.runId,
-          purpose: input.purpose,
-          generation: input.generation,
-          trigger: input.trigger,
-          memberRequested: input.memberRequested,
-          commitSeqBase,
-          neonRowConfirmed: true,
-          input: input.actorInput,
-          ...(input.initialCursor
-            ? { initialCursor: input.initialCursor }
-            : {}),
-          ...(input.runAfterMs !== undefined
-            ? { runAfterMs: input.runAfterMs }
-            : {}),
-        });
-        if (started.status !== "running") {
-          await stub.resume({
-            generation: input.generation,
-            memberRequested: input.memberRequested,
-            commitSeqBase,
-            ...(input.runAfterMs !== undefined
-              ? { runAfterMs: input.runAfterMs }
-              : {}),
-            reason: input.reason ?? "launch",
-          });
-        } else if (input.memberRequested && !started.memberRequested) {
-          await stub.promote(input.generation);
-        }
-        if (input.event) {
-          await stub.enqueueEvent(input.event, {
-            generation: input.generation,
-            memberRequested: input.memberRequested,
-            drainAdmitted: input.drainAdmitted,
-            runAfterMs: input.runAfterMs,
-          });
-        }
-        return;
-      }
-      const resumed = await stub.resume({
-        generation: input.generation,
-        memberRequested: input.memberRequested,
-        commitSeqBase,
-        ...(input.runAfterMs !== undefined
-          ? { runAfterMs: input.runAfterMs }
-          : {}),
-        reason: input.reason ?? "resume",
-      });
-      if (resumed.status === "empty") {
-        await stub.start({
-          runId: input.runId,
-          purpose: input.purpose,
-          generation: input.generation,
-          trigger: input.trigger,
-          memberRequested: input.memberRequested,
-          commitSeqBase,
-          neonRowConfirmed: true,
-          input: input.actorInput,
-          ...(input.initialCursor
-            ? { initialCursor: input.initialCursor }
-            : {}),
-          ...(input.runAfterMs !== undefined
-            ? { runAfterMs: input.runAfterMs }
-            : {}),
-        });
-      }
-      if (input.event) {
-        await stub.enqueueEvent(input.event, {
-          generation: input.generation,
-          memberRequested: input.memberRequested,
-          drainAdmitted: input.drainAdmitted,
-          runAfterMs: input.runAfterMs,
-        });
-      }
-    },
-    { maxAttempts: 3 },
-  );
-}
 
 /** A live mailbox owner releases waiters directly. Repeated capacity denials back off with jitter. */
 export const mailAdmissionRecoveryAt = (checks = 1): Date =>
@@ -1480,25 +1255,4 @@ export async function claimWorkflowRun(
     )
     .limit(1);
   return row ?? null;
-}
-
-/**
- * Bounded stale-Run expiry page for maintenance's `runs` step, preserving
- * live-coordinator exemptions without running Pass reconciliation per page.
- */
-export async function expireStaleRunsPageForMaintenance(
-  db: Database,
-  now = new Date(),
-  options: { after?: { updatedAt: string; id: string } | null } = {},
-) {
-  const [{ expireStaleRunsPage }, { liveHostedCoordinatorRunIds }] =
-    await Promise.all([
-      import("~/server/domains/purchase-import/operations/run-review"),
-      import("~/server/workflows/catch-up"),
-    ]);
-  const hostedLive = await liveHostedCoordinatorRunIds(now);
-  return expireStaleRunsPage(db, now, {
-    exempt: hostedLive,
-    after: options.after,
-  });
 }
