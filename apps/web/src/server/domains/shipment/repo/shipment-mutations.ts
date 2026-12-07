@@ -1,6 +1,6 @@
 import { systemActor, type ActorContext } from "@cubby/schemas/context";
 import { parseEntityId } from "@cubby/schemas/identifiers";
-import { and, eq, inArray, type SQL } from "drizzle-orm";
+import { and, eq, inArray, isNull, type SQL } from "drizzle-orm";
 
 import type { Database, DrizzleTransaction } from "~/server/db";
 import {
@@ -51,6 +51,7 @@ export async function appendShipmentHeader(
             and(
               eq(recordKey.entity, "shipment"),
               eq(recordKey.entityId, input.shipmentId),
+              isNull(recordKey.mergedAt),
             ),
           )
       : [];
@@ -108,6 +109,7 @@ export async function appendShipmentHeader(
           eq(recordKey.entity, "shipment"),
           eq(recordKey.scopeKind, "shipment"),
           eq(recordKey.scopeKey, key),
+          isNull(recordKey.mergedAt),
         ),
       );
     if (!owned)
@@ -143,6 +145,7 @@ export async function updateShipmentWhere(
           .where(
             and(
               eq(recordKey.entity, "shipment"),
+              isNull(recordKey.mergedAt),
               inArray(
                 recordKey.entityId,
                 rows.map((row) => row.id),

@@ -1627,6 +1627,7 @@ export function createPurchaseEvent({
         new Map(
           keys.map((key) => [key, decisionSubjects(key).map(decisionKey)]),
         ),
+        // includes-merged-record-key -- checks historical minting decision at k.createdAt
         sql`${decision.id} = ANY(ARRAY(
                 SELECT d.id FROM "Decision" d WHERE d.subject = ANY(${textArrayParam(allSubjects)})
                 UNION

@@ -247,6 +247,7 @@ export async function mergeRecords(
   const keepId = merge.keepId ?? first!.id;
   const loserId = rows.find((row) => row.id !== keepId)!.id;
   if (merge.basis === "proof") {
+    // includes-merged-record-key -- proof merge checks whether the loser was ever minted
     const [minted] = await q
       .select({ minted: sql<boolean>`bool_or(${recordKey.minted})` })
       .from(recordKey)
@@ -371,6 +372,7 @@ export async function mergeRecords(
     // A grouped accepted scope can still own another primary record. Its
     // surviving records keep their owner and the absorbed key stays rejected.
     if (remaining.length) continue;
+    // includes-merged-record-key -- collision check matches the table-wide unique naturalKey index
     const movedOwners = await q.execute<{
       entity: string;
       entityId: string;

@@ -96,6 +96,7 @@ export async function acceptPage(
     ${history.from ? sql`AND r."statementDate" >= ${history.from}::date` : sql``}
     ${history.to ? sql`AND r."statementDate" <= ${history.to}::date` : sql``}`;
   const readRows = (filter: SQL) =>
+    // includes-merged-record-key -- statement history treats occurrences with a merged RecordKey as booked
     q.execute<HistoryRow>(sql`
     SELECT o.id, o.shortcode, r.id AS head, r.source, r."accountDescriptor" AS descriptor,r."providerAccountId" AS provider, r."providerData" AS "providerData",r."statementDate" AS date, abs(r."providerAmountMinor")::text AS amount, (${selectedDates}) AS "inRange",
       p.cursor ? 'stoppedError' AND o.id::text > p.cursor->>'drained' AS stopped,
@@ -630,6 +631,7 @@ export async function historyBooking(db: Database, occurrenceId: string) {
 /** Restore the open failures from the selection cursor without revisiting a bank record. */
 export async function publishHistoryFailures(db: Database, cursor: Scan) {
   const q = repositoryQueries(db);
+  // includes-merged-record-key -- failure restoration treats occurrences with a merged RecordKey as already booked
   const inserted = await q.execute<{ scopeKey: string }>(sql`
     WITH selections AS (
       SELECT ${cursor.selection}::text AS key, ${JSON.stringify(cursor)}::jsonb AS cursor, now() AS at
@@ -703,6 +705,7 @@ export async function resumeInterruptedHistory(
   options: { schedule?: boolean } = {},
 ) {
   const q = repositoryQueries(db);
+  // includes-merged-record-key -- failure recovery skips occurrences with any booked or merged RecordKey
   const { rows } = await q.execute<{
     resumedCount: number;
     deletedKeys: string[];

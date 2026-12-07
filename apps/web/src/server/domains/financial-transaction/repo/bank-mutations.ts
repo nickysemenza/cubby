@@ -2,7 +2,7 @@ import type { ActorContext } from "@cubby/schemas/context";
 import type { FinancialTransactionCreateInput } from "@cubby/schemas/financial-transaction";
 import { parseEntityId } from "@cubby/schemas/identifiers";
 import { moneyToMinor } from "@cubby/shared";
-import { inArray } from "drizzle-orm";
+import { and, inArray, isNull } from "drizzle-orm";
 
 import type { Database } from "~/server/db/database";
 import { recordKey } from "~/server/db/kernel-schema";
@@ -137,9 +137,12 @@ export async function createBankTransactions(
       .select()
       .from(recordKey)
       .where(
-        inArray(
-          recordKey.scopeKey,
-          entries.map((entry) => entry.key),
+        and(
+          isNull(recordKey.mergedAt),
+          inArray(
+            recordKey.scopeKey,
+            entries.map((entry) => entry.key),
+          ),
         ),
       );
     const ids = entries.map(
@@ -189,9 +192,12 @@ export async function updateBankTransactions(
       .select()
       .from(recordKey)
       .where(
-        inArray(
-          recordKey.entityId,
-          changes.map((change) => change.id),
+        and(
+          isNull(recordKey.mergedAt),
+          inArray(
+            recordKey.entityId,
+            changes.map((change) => change.id),
+          ),
         ),
       );
     const scopes = owners

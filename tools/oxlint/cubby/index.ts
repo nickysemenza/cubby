@@ -50,6 +50,7 @@ import {
   noUnstableHookDefaultRule,
   requireUseQueriesCombineRule,
 } from "./rules/react-query-patterns.ts";
+import { requireLiveRecordKeyFilterRule } from "./rules/require-live-record-key-filter.ts";
 import { requireSoftDeleteFilterRule } from "./rules/require-soft-delete-filter.ts";
 import {
   noRqbObjectWhereRule,
@@ -116,6 +117,7 @@ const cubbyPlugin = eslintCompatPlugin({
     "no-swallowed-catch": noSwallowedCatchRule,
     "no-unsafe-identifiers": noUnsafeIdentifiersRule,
     "purchase-agent-boundary": purchaseAgentBoundaryRule,
+    "require-live-record-key-filter": requireLiveRecordKeyFilterRule,
     "require-soft-delete-filter": requireSoftDeleteFilterRule,
   },
 });

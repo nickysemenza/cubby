@@ -1082,6 +1082,7 @@ const emailsNamingPurchases = (purchases: SQL) => sql`
     SELECT rk."scopeKey" FROM "RecordKey" rk
     WHERE rk."scopeKind" = 'purchaseEvent' AND rk.entity = ${sqlEnumConstant(entitySchema, "purchase")}
       AND rk."entityId" IN (SELECT id FROM target_ids)
+      AND rk."mergedAt" IS NULL
   ),
   bound AS (
     SELECT binding."factId" FROM "EvidenceBinding" binding

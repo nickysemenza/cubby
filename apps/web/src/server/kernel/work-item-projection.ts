@@ -416,6 +416,7 @@ export async function syncWorkItemsForEntities(
       SELECT "scopeKind" AS kind, "scopeKey" AS key
       FROM "RecordKey"
       WHERE "entityId" = ANY(${columnArrayParam(uniqueIds)})
+        AND "mergedAt" IS NULL
       UNION
       SELECT "scopeKind" AS kind, "scopeKey" AS key
       FROM "ScopeState"

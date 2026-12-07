@@ -182,6 +182,7 @@ export async function createTransferEvent(
           eq(recordKey.entity, "ledgerTransfer"),
           eq(recordKey.scopeKind, "transferPair"),
           eq(recordKey.scopeKey, key),
+          isNull(recordKey.mergedAt),
         ),
       );
     if (!owner)
@@ -207,7 +208,11 @@ export async function updateTransferEvent(
       .select()
       .from(recordKey)
       .where(
-        and(eq(recordKey.entity, "ledgerTransfer"), eq(recordKey.entityId, id)),
+        and(
+          eq(recordKey.entity, "ledgerTransfer"),
+          eq(recordKey.entityId, id),
+          isNull(recordKey.mergedAt),
+        ),
       );
     if (!owner)
       throw createAppError(

@@ -8,7 +8,7 @@ import {
 } from "@cubby/schemas/identifiers";
 import { sourceOrderMergeReceipt } from "@cubby/schemas/purchase";
 import { tradeSchema } from "@cubby/schemas/task-fields";
-import { and, eq, inArray, isNotNull, sql } from "drizzle-orm";
+import { and, eq, inArray, isNotNull, isNull, sql } from "drizzle-orm";
 import { groupBy } from "es-toolkit";
 
 import type { Database } from "~/server/db";
@@ -342,6 +342,7 @@ export async function planDuplicateSourceOrder(
     .where(
       and(
         eq(recordKey.entity, "purchase"),
+        isNull(recordKey.mergedAt),
         inArray(recordKey.entityId, [survivorId, duplicateId]),
       ),
     );

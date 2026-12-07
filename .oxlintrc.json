@@ -189,6 +189,7 @@
       "files": ["apps/web/src/server/**/*.ts", "packages/*/src/**/*.ts"],
       "excludeFiles": ["**/*.test.ts"],
       "rules": {
+        "cubby/require-live-record-key-filter": "error",
         "cubby/require-soft-delete-filter": "error",
         "cubby/no-raw-deleted-at-predicate": "error"
       }

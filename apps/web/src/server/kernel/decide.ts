@@ -249,7 +249,8 @@ export async function decide(
       const owners = await q.execute<{ kind: string; key: string }>(sql`
         SELECT DISTINCT rk."scopeKind" AS kind, rk."scopeKey" AS key FROM "RecordKey" rk
         JOIN jsonb_to_recordset(${JSON.stringify(records)}::jsonb) AS r(entity text, id uuid)
-          ON rk.entity = r.entity AND rk."entityId" = r.id`);
+          ON rk.entity = r.entity AND rk."entityId" = r.id
+        WHERE rk."mergedAt" IS NULL`);
       discovered.push(...owners.rows);
       for (const record of records) {
         const capability = registry.machinery.get(record.entity);
