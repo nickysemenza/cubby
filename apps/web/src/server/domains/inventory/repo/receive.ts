@@ -5,6 +5,7 @@ import type { RawInventoryDetail } from "@cubby/schemas/inventory-raw-read";
 import { and, eq } from "drizzle-orm";
 
 import type { Database, DrizzleTransaction } from "~/server/db";
+import { advisoryXactLock } from "~/server/db/advisory-lock";
 import { boundTransaction, getDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { expense, inventoryEntry, product } from "~/server/db/schema";
@@ -35,6 +36,7 @@ export async function assertReceivable(
       | { kind: "add"; entryId: string; amount: { unit: string } };
   },
 ) {
+  await advisoryXactLock(tx, "inventory-receive", productId);
   const [good] = await tx
     .select({ expectedQuantity: product.expectedQuantity })
     .from(product)
