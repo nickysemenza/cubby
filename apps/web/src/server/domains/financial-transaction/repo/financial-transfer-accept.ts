@@ -6,7 +6,7 @@ import {
 } from "@cubby/schemas/household-contribution";
 import { parseEntityId, parseShortcodeFor } from "@cubby/schemas/identifiers";
 import { minorToMoney } from "@cubby/shared";
-import { and, eq, inArray, sql } from "drizzle-orm";
+import { and, eq, inArray, isNull, sql } from "drizzle-orm";
 
 import type { Database } from "~/server/db";
 import { notDeleted } from "~/server/db/helpers/predicates";
@@ -138,6 +138,7 @@ export async function acceptFinancialTransferPair(
           eq(recordKey.entity, "ledgerTransfer"),
           eq(recordKey.scopeKind, scope.kind),
           eq(recordKey.scopeKey, scope.key),
+          isNull(recordKey.mergedAt),
         ),
       );
     if (!owner)

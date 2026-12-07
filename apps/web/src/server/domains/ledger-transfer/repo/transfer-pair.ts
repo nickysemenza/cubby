@@ -273,6 +273,7 @@ function scopesOfLegs(seeds: SQL, named: readonly string[] = []): SQL {
     SELECT owner."scopeKey" FROM near
     JOIN "RecordKey" owner ON owner."scopeKind" = 'transferPair'
       AND owner.entity = 'ledgerTransfer' AND owner."entityId" = near."ledgerTransferId"
+      AND owner."mergedAt" IS NULL
     UNION
     SELECT substr(chosen.subject, length('transferPair:') + 1) FROM "Decision" chosen
     WHERE starts_with(chosen.subject, 'transferPair:') AND chosen.field = 'transactions'
@@ -435,7 +436,7 @@ const transferPair = defineReconciler<Input>({
           .select({ key: recordKey.scopeKey, id: recordKey.entityId })
           .from(recordKey)
           .where(
-            sql`${recordKey.scopeKind} = 'transferPair' AND ${recordKey.scopeKey} = ANY(${textArrayParam(keys)})`,
+            sql`${recordKey.scopeKind} = 'transferPair' AND ${recordKey.scopeKey} = ANY(${textArrayParam(keys)}) AND ${recordKey.mergedAt} IS NULL`,
           ),
       ),
     ]);

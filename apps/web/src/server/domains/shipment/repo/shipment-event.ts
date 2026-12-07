@@ -124,7 +124,7 @@ export const shipmentEvent = defineReconciler<Input>({
         .select({ key: recordKey.scopeKey, id: recordKey.entityId })
         .from(recordKey)
         .where(
-          sql`${recordKey.scopeKind} = ${SHIPMENT_SCOPE} AND ${recordKey.scopeKey} = ANY(${textArrayParam(keys)})`,
+          sql`${recordKey.scopeKind} = ${SHIPMENT_SCOPE} AND ${recordKey.scopeKey} = ANY(${textArrayParam(keys)}) AND ${recordKey.mergedAt} IS NULL`,
         ),
     );
     const loaded = await Promise.all(

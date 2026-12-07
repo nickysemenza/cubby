@@ -104,6 +104,7 @@ export async function decideStatement(
             eq(recordKey.scopeKind, scope.kind),
             eq(recordKey.scopeKey, scope.key),
             eq(recordKey.entity, "financialTransaction"),
+            isNull(recordKey.mergedAt),
           ),
         );
       const recorded = owner ? await resolveForRead(tx, owner.entityId) : null;
@@ -163,6 +164,7 @@ export async function decideStatement(
                   eq(recordKey.entity, "financialTransaction"),
                   eq(recordKey.entityId, recorded.id),
                   ne(recordKey.scopeKey, scope.key),
+                  isNull(recordKey.mergedAt),
                 ),
               ),
           ])
@@ -240,6 +242,7 @@ export async function decideStatement(
             eq(recordKey.scopeKind, scope.kind),
             eq(recordKey.scopeKey, scope.key),
             eq(recordKey.entity, "financialTransaction"),
+            isNull(recordKey.mergedAt),
           ),
         );
       if (!existing) {
@@ -278,6 +281,7 @@ export async function decideStatement(
           eq(recordKey.scopeKind, scope.kind),
           eq(recordKey.scopeKey, scope.key),
           eq(recordKey.entity, "financialTransaction"),
+          isNull(recordKey.mergedAt),
         ),
       );
     let identity = owned ? await resolveForRead(tx, owned.entityId) : null;

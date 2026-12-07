@@ -19,6 +19,7 @@ import { z } from "zod";
 import type { Database } from "~/server/db/database";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
+import { createAppError } from "~/server/errors/app-error";
 
 import type { AskWaiters } from "./ask";
 import { memberAskRetryGaps } from "./ask-retry-publication";
@@ -211,6 +212,88 @@ export async function reconcileNow(
   },
 ): Promise<Outcome[]> {
   return (await productionKernel()).reconcileNow(db, scopes, options);
+}
+
+export interface ReconcileMemberMutationOptions {
+  /** Noun phrase naming the edited record, e.g. `"purchase"` or `"shipment"`. */
+  recordLabel: string;
+  /** Noun phrase naming the owning scope, e.g. `"purchase event"` or `"bank event"`. */
+  scopeLabel: string;
+  /** Refuse `waiting` outcomes that carry gaps (e.g. transfer leg edits). */
+  refuseGaps?: boolean;
+  waitMs?: number;
+  runId?: string;
+  followUp?: boolean;
+}
+
+/**
+ * Verify that every reconciled scope applied a member or agent mutation.
+ * Inside a transaction a scope held by another worker reports `waiting` with no
+ * gaps, and a merged scope reports `clean`: neither ran, so the row is
+ * unchanged and a non-system caller must not be told the edit saved.
+ */
+export function assertMemberMutationReconciled(
+  outcomes: readonly Outcome[],
+  actor: Pick<ActorContext, "channel">,
+  options: Pick<
+    ReconcileMemberMutationOptions,
+    "recordLabel" | "scopeLabel" | "refuseGaps"
+  >,
+): void {
+  const failure = outcomes.find(
+    (outcome) => outcome.status === "failed" || outcome.status === "conflict",
+  );
+  if (failure)
+    throw createAppError(
+      "CONSTRAINT_VIOLATION",
+      failure.error ??
+        `The ${options.scopeLabel} changed while applying the decision.`,
+    );
+  if (options.refuseGaps) {
+    const waitingWithGaps = outcomes.find(
+      (outcome) => outcome.status === "waiting" && outcome.gaps.length > 0,
+    );
+    if (waitingWithGaps)
+      throw createAppError(
+        "CONSTRAINT_VIOLATION",
+        waitingWithGaps.gaps[0]?.input ??
+          waitingWithGaps.error ??
+          `The ${options.scopeLabel} cannot be changed.`,
+      );
+  }
+  if (
+    actor.channel !== "system" &&
+    outcomes.some(
+      (outcome) =>
+        outcome.status === "clean" ||
+        (outcome.status === "waiting" && !outcome.gaps.length),
+    )
+  )
+    throw createAppError(
+      "CONSTRAINT_VIOLATION",
+      `The ${options.recordLabel} edit was not applied because its ${options.scopeLabel} is busy reconciling. Retry the edit.`,
+    );
+}
+
+/**
+ * Run scopes now for a member or agent record update and refuse failed,
+ * conflicted, or unapplied (`clean` / unblocked `waiting`) outcomes.
+ */
+export async function reconcileMemberMutation(
+  db: Database,
+  scopes: readonly ScopeRef[],
+  actor: ActorContext,
+  options: ReconcileMemberMutationOptions,
+): Promise<Outcome[]> {
+  if (!scopes.length) return [];
+  const outcomes = await reconcileNow(db, scopes, {
+    revive: actor,
+    ...(options.waitMs !== undefined ? { waitMs: options.waitMs } : {}),
+    ...(options.runId !== undefined ? { runId: options.runId } : {}),
+    ...(options.followUp !== undefined ? { followUp: options.followUp } : {}),
+  });
+  assertMemberMutationReconciled(outcomes, actor, options);
+  return outcomes;
 }
 
 /** Automated Sweeps leave a scope's existing retry deadline to the runner. */

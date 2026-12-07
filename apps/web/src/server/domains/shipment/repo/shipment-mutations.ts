@@ -1,6 +1,6 @@
 import { systemActor, type ActorContext } from "@cubby/schemas/context";
 import { parseEntityId } from "@cubby/schemas/identifiers";
-import { and, eq, inArray, type SQL } from "drizzle-orm";
+import { and, eq, inArray, isNull, type SQL } from "drizzle-orm";
 
 import type { Database, DrizzleTransaction } from "~/server/db";
 import {
@@ -17,6 +17,7 @@ import {
 import {
   append,
   householdWrite,
+  reconcileMemberMutation,
   reconcileNow,
   decide,
 } from "~/server/kernel/api";
@@ -50,6 +51,7 @@ export async function appendShipmentHeader(
             and(
               eq(recordKey.entity, "shipment"),
               eq(recordKey.entityId, input.shipmentId),
+              isNull(recordKey.mergedAt),
             ),
           )
       : [];
@@ -107,6 +109,7 @@ export async function appendShipmentHeader(
           eq(recordKey.entity, "shipment"),
           eq(recordKey.scopeKind, "shipment"),
           eq(recordKey.scopeKey, key),
+          isNull(recordKey.mergedAt),
         ),
       );
     if (!owned)
@@ -142,6 +145,7 @@ export async function updateShipmentWhere(
           .where(
             and(
               eq(recordKey.entity, "shipment"),
+              isNull(recordKey.mergedAt),
               inArray(
                 recordKey.entityId,
                 rows.map((row) => row.id),
@@ -151,6 +155,7 @@ export async function updateShipmentWhere(
       : [];
     if (rows.some((row) => !owners.some((owner) => owner.entityId === row.id)))
       throw new Error("Shipment has no reconciliation scope");
+    let hasOwnedChanges = false;
     if (actor.channel === "system" || actor.runId) {
       const observed = jsonSnapshot.parse(
         Object.fromEntries(
@@ -161,49 +166,47 @@ export async function updateShipmentWhere(
           ),
         ),
       );
-      await append(
-        database,
-        rows
-          .filter((row) =>
-            shipmentColumns.some(
-              (field) =>
-                values[field] !== undefined &&
-                canonicalJson(jsonSnapshot.parse(row[field])) !==
-                  canonicalJson(jsonSnapshot.parse(values[field])),
-            ),
+      const evidenceRows = rows
+        .filter((row) =>
+          shipmentColumns.some(
+            (field) =>
+              values[field] !== undefined &&
+              canonicalJson(jsonSnapshot.parse(row[field])) !==
+                canonicalJson(jsonSnapshot.parse(values[field])),
+          ),
+        )
+        .map((row) => {
+          const owner = owners.find((owner) => owner.entityId === row.id)!;
+          return evidenceRow(shipmentPackageEvidence, {
+            createdAt: new Date(),
+            scopeKey: owner.scopeKey,
+            sourceKey: `projection:${owner.scopeKey}`,
+            packageKey: "header",
+            actorUserId: actor.userId,
+            values: observed,
+          });
+        });
+      hasOwnedChanges = evidenceRows.length > 0;
+      await append(database, evidenceRows);
+    } else {
+      const decisions = rows.flatMap((row) =>
+        Object.entries(values)
+          .filter(
+            ([field, value]) =>
+              value !== undefined &&
+              shipmentColumns.some((column) => column === field),
           )
-          .map((row) => {
-            const owner = owners.find((owner) => owner.entityId === row.id)!;
-            return evidenceRow(shipmentPackageEvidence, {
-              createdAt: new Date(),
-              scopeKey: owner.scopeKey,
-              sourceKey: `projection:${owner.scopeKey}`,
-              packageKey: "header",
-              actorUserId: actor.userId,
-              values: observed,
-            });
-          }),
+          .map(([field, value]) => ({
+            channel: "assignment" as const,
+            kind: value === null ? ("none" as const) : ("set" as const),
+            subject: recordSubject("shipment", row.id),
+            field,
+            value: jsonSnapshot.parse(value),
+          })),
       );
-    } else
-      await decide(
-        database,
-        actor,
-        rows.flatMap((row) =>
-          Object.entries(values)
-            .filter(
-              ([field, value]) =>
-                value !== undefined &&
-                shipmentColumns.some((column) => column === field),
-            )
-            .map(([field, value]) => ({
-              channel: "assignment" as const,
-              kind: value === null ? ("none" as const) : ("set" as const),
-              subject: recordSubject("shipment", row.id),
-              field,
-              value: jsonSnapshot.parse(value),
-            })),
-        ),
-      );
+      hasOwnedChanges = decisions.length > 0;
+      await decide(database, actor, decisions);
+    }
     const authored = Object.fromEntries(
       Object.entries(values).filter(
         ([field, value]) =>
@@ -221,11 +224,13 @@ export async function updateShipmentWhere(
             rows.map((row) => row.id),
           ),
         );
-    await reconcileNow(
-      database,
-      owners.map((owner) => ({ kind: owner.scopeKind, key: owner.scopeKey })),
-      { revive: actor },
-    );
+    if (hasOwnedChanges)
+      await reconcileMemberMutation(
+        database,
+        owners.map((owner) => ({ kind: owner.scopeKind, key: owner.scopeKey })),
+        actor,
+        { recordLabel: "shipment", scopeLabel: "shipment" },
+      );
     return rows.length
       ? q
           .select()

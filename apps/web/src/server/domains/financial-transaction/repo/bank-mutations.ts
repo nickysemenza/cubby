@@ -2,7 +2,7 @@ import type { ActorContext } from "@cubby/schemas/context";
 import type { FinancialTransactionCreateInput } from "@cubby/schemas/financial-transaction";
 import { parseEntityId } from "@cubby/schemas/identifiers";
 import { moneyToMinor } from "@cubby/shared";
-import { inArray } from "drizzle-orm";
+import { and, inArray, isNull } from "drizzle-orm";
 
 import type { Database } from "~/server/db/database";
 import { recordKey } from "~/server/db/kernel-schema";
@@ -18,6 +18,7 @@ import {
   append,
   householdWrite,
   decide,
+  reconcileMemberMutation,
   reconcileNow,
 } from "~/server/kernel/api";
 import {
@@ -136,9 +137,12 @@ export async function createBankTransactions(
       .select()
       .from(recordKey)
       .where(
-        inArray(
-          recordKey.scopeKey,
-          entries.map((entry) => entry.key),
+        and(
+          isNull(recordKey.mergedAt),
+          inArray(
+            recordKey.scopeKey,
+            entries.map((entry) => entry.key),
+          ),
         ),
       );
     const ids = entries.map(
@@ -188,9 +192,12 @@ export async function updateBankTransactions(
       .select()
       .from(recordKey)
       .where(
-        inArray(
-          recordKey.entityId,
-          changes.map((change) => change.id),
+        and(
+          isNull(recordKey.mergedAt),
+          inArray(
+            recordKey.entityId,
+            changes.map((change) => change.id),
+          ),
         ),
       );
     const scopes = owners
@@ -226,30 +233,9 @@ export async function updateBankTransactions(
         ),
       ),
     );
-    const outcomes = await reconcileNow(db, scopes, { revive: actor });
-    const failure = outcomes.find(
-      (outcome) => outcome.status === "failed" || outcome.status === "conflict",
-    );
-    if (failure)
-      throw createAppError(
-        "CONSTRAINT_VIOLATION",
-        failure.error ?? "The bank event changed while applying the decision.",
-      );
-    // A held scope still applies field Decisions, but only when this call runs
-    // it. Inside a transaction a scope another worker holds reports `waiting`
-    // with no gaps, and a merged scope reports `clean`: neither ran, so the
-    // row is unchanged. A non-system caller must not be told such an edit saved.
-    if (
-      actor.channel !== "system" &&
-      outcomes.some(
-        (outcome) =>
-          outcome.status === "clean" ||
-          (outcome.status === "waiting" && !outcome.gaps.length),
-      )
-    )
-      throw createAppError(
-        "CONSTRAINT_VIOLATION",
-        "The financial transaction edit was not applied because its bank event is busy reconciling. Retry the edit.",
-      );
+    await reconcileMemberMutation(db, scopes, actor, {
+      recordLabel: "financial transaction",
+      scopeLabel: "bank event",
+    });
   });
 }

@@ -120,14 +120,16 @@ function LoadedGraphRecordContent({
             {node.label}
           </div>
           <div className="mt-1 text-2xs text-muted-foreground">
-            {chip && node.preview
-              ? renderCompactFieldValue(
-                  queryClient,
-                  node.entityKind,
-                  node.preview,
-                  chip,
-                )
-              : node.entityId}
+            {chip && node.preview ? (
+              renderCompactFieldValue(
+                queryClient,
+                node.entityKind,
+                node.preview,
+                chip,
+              )
+            ) : (
+              <GraphRecordLink node={node} />
+            )}
           </div>
         </div>
       </div>

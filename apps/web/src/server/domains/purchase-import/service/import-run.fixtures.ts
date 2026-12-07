@@ -9,7 +9,7 @@ import {
   importWriterInput,
   type RunTrigger,
 } from "@cubby/schemas/purchase-import";
-import { and, eq } from "drizzle-orm";
+import { and, eq, isNull } from "drizzle-orm";
 
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
 import { holdFieldsValues } from "~/server/ai/fields/repo/field-decisions";
@@ -337,6 +337,7 @@ export async function retainAcceptedSourceFixture(
       and(
         eq(recordKey.entity, "purchase"),
         eq(recordKey.entityId, accepted.purchaseId),
+        isNull(recordKey.mergedAt),
       ),
     );
   if (!root || !message || !owner)

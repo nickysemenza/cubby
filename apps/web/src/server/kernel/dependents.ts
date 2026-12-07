@@ -125,7 +125,8 @@ export const recordOwners = (
 ) => {
   const uuids = uuidValues(ids);
   return uuids.length
-    ? sql`
+    ? // includes-merged-record-key -- dependent invalidation wakes all owning scopes (merged scopes redirect)
+      sql`
       SELECT owner."scopeKey" AS key FROM "RecordKey" owner
       WHERE owner."scopeKind" = ${scope} AND owner.entity = ${entity}
         AND owner."entityId" = ANY(${uuidArrayParam(uuids)})`
@@ -226,6 +227,7 @@ function kernelDependentRules(reconciler: Reconciler): DependentRule[] {
     rules.push({
       family: families[0]!,
       alsoFamilies: families.slice(1),
+      // includes-merged-record-key -- checks whether a scope has ever owned an entity row
       scopes: () => sql`
         SELECT known.key FROM (${allScopes(scope)}) known
         WHERE NOT EXISTS (

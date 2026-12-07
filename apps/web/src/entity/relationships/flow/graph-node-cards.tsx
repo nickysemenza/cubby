@@ -25,6 +25,7 @@ import {
 import { cn } from "cn";
 import { type CSSProperties, memo } from "react";
 
+import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import {
   entities,
   EntityIcon,
@@ -637,7 +638,13 @@ const GraphRecordNode = memo(function GraphRecordNode({
               </div>
               <div className="mt-0.5 truncate text-2xs text-muted-foreground">
                 {data.chip ?? (
-                  <span className="font-mono">{record.entityId}</span>
+                  <span className="nodrag">
+                    <EntityRefLink
+                      entity={record.entityKind}
+                      id={record.entityId}
+                      name={record.label}
+                    />
+                  </span>
                 )}
               </div>
             </div>

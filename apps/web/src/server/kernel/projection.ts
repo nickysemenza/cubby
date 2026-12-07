@@ -116,6 +116,7 @@ export function machineryStageSql(
   id: SQL,
 ): SQL {
   const scopes = recordScopes(capability, id);
+  // includes-merged-record-key -- checks whether any RecordKey for this record was rejected
   return sql`(
     WITH scopes AS (${scopes}),
     joined AS (

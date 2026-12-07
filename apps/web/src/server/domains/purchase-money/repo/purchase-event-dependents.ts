@@ -273,6 +273,7 @@ const unbookedChargesOfVendors = (vendors: SQL) => sql`
           AND ${coarse(sql`answered.output::text`)} LIKE ANY (ARRAY(SELECT pattern FROM pattern))))`)}`;
 
 /** The scopes owning one of the `entity` records `ids` (a `SELECT` of uuid). */
+// includes-merged-record-key -- dependent invalidation wakes all owning scopes across merged history
 const ownersOf = (entity: string, ids: SQL) => sql`
   SELECT owner."scopeKey" AS key FROM "RecordKey" owner
   WHERE owner."scopeKind" = ${PURCHASE_SCOPE_SQL} AND owner.entity = ${sql.raw(`'${entity}'`)}
@@ -299,6 +300,7 @@ function scopesOfSubjects(subjects: SQL): SQL {
         SELECT substr(name, length('purchaseEvent:') + 1) FROM paired WHERE starts_with(name, 'purchaseEvent:')
         UNION
         SELECT substr(name, length('financialTransaction:') + 1) FROM paired WHERE starts_with(name, 'financialTransaction:')`),
+      // includes-merged-record-key -- dependent invalidation maps bank subjects across merged bankEvent keys
       known(sql`
         SELECT owner."entityId"::text FROM paired
         JOIN "RecordKey" owner ON owner."scopeKind" = 'bankEvent' AND owner.entity = ${FINANCIAL_TRANSACTION_ENTITY_SQL}
@@ -588,6 +590,7 @@ const ofPayments = (ids: SQL) => sql`
   )}`;
 
 /** Movements an occurrence (a `SELECT` of uuid) is accepted into or owned as. */
+// includes-merged-record-key -- dependent invalidation follows occurrence ownership across merged keys
 const occurrenceTransactions = (occurrences: SQL) => sql`
   SELECT occurrence."acceptedTransactionId" FROM "SourceOccurrence" occurrence
   WHERE occurrence.id IN ${select(occurrences)} AND occurrence."acceptedTransactionId" IS NOT NULL

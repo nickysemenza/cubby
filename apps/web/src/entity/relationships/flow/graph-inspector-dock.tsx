@@ -178,7 +178,11 @@ function InspectorHeader({
                 {entityLabel(selected.entityKind)}
               </Badge>
               <span aria-hidden>·</span>
-              <span className="truncate font-mono">{selected.entityId}</span>
+              <EntityRefLink
+                entity={selected.entityKind}
+                id={selected.entityId}
+                name={selected.label}
+              />
             </div>
           </div>
         </>

@@ -1129,6 +1129,7 @@ async function loadOwned(
   const byEntity = new Map(
     targets.map((target) => [recordEntity(target), target]),
   );
+  // includes-merged-record-key -- compute loads merged rows to mark them rejected below
   const keys = await q
     .select()
     .from(recordKey)

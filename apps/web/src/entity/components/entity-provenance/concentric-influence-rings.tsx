@@ -89,11 +89,11 @@ export function ConcentricInfluenceRings({
             x="150"
             y="144"
             textAnchor="middle"
-            fontSize="11"
+            fontSize="12"
             fontWeight="700"
             className="fill-foreground font-mono"
           >
-            {graph.subject.entityId}
+            {graph.summary.resolvedFacts}/{graph.summary.totalFacts}
           </text>
           <text
             x="150"
@@ -102,9 +102,13 @@ export function ConcentricInfluenceRings({
             fontSize="9.5"
             className="fill-muted-foreground"
           >
-            {graph.summary.resolvedFacts}/{graph.summary.totalFacts} facts live
+            facts live
           </text>
         </svg>
+        <EntityRefLink
+          entity={graph.subject.entityKind}
+          id={graph.subject.entityId}
+        />
         <p className="text-center text-[11px] text-muted-foreground">
           Click a ring to filter facts by influence tier
         </p>

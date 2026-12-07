@@ -727,6 +727,8 @@ const ENTITY_DEFINITIONS_DIR = resolve(
 );
 
 const EXTRA_SHORTCODE_ID_FIELDS = [
+  "entityId",
+  "recordId",
   "parentRunId",
   "replacesPurchaseIds",
   "partyId",
@@ -765,10 +767,19 @@ function defaultBasePathForKey(entityKey: string): string {
  * financial transactions, ledger parties, and future entities cannot drift.
  */
 export function buildEntityLintPatterns(
-  definitions: readonly { key: string; basePath?: string | null }[],
-): { rawShortcodeIdentRe: RegExp; entityHrefRe: RegExp } {
+  definitions: readonly {
+    key: string;
+    basePath?: string | null;
+    shortcodePrefix?: string | null;
+  }[],
+): {
+  rawShortcodeIdentRe: RegExp;
+  entityHrefRe: RegExp;
+  shortcodePrefixRe: RegExp;
+} {
   const idFields = new Set<string>(EXTRA_SHORTCODE_ID_FIELDS);
   const routeBases = new Set<string>(EXTRA_ENTITY_ROUTE_SEGMENTS);
+  const prefixes = new Set<string>(["EXP-", "MEM-"]);
 
   for (const def of definitions) {
     if (/^[a-z][A-Za-z0-9]*$/.test(def.key)) {
@@ -779,24 +790,32 @@ export function buildEntityLintPatterns(
       "",
     );
     if (base) routeBases.add(base);
+    if (def.shortcodePrefix && /^[A-Z]+-$/.test(def.shortcodePrefix)) {
+      prefixes.add(def.shortcodePrefix);
+    }
   }
 
   const sortedIds = [...idFields].sort().map(escapeRegexLiteral);
   const sortedRoutes = [...routeBases]
     .sort((a, b) => b.length - a.length || a.localeCompare(b))
     .map(escapeRegexLiteral);
+  const sortedPrefixes = [...prefixes].sort().map(escapeRegexLiteral);
 
   return {
     rawShortcodeIdentRe: new RegExp(
-      `^(?:shortcode|shortCode|[a-z][A-Za-z0-9]*Shortcode|${sortedIds.join("|")})$`,
+      `^(?:shortcode|shortCode|[a-z][A-Za-z0-9]*(?:Shortcode|EntityId|RecordId)|${sortedIds.join("|")})$`,
     ),
     entityHrefRe: new RegExp(`/(?:${sortedRoutes.join("|")})/`),
+    shortcodePrefixRe: new RegExp(
+      `(?:^|[^A-Z0-9])(?:${sortedPrefixes.join("|")})$`,
+    ),
   };
 }
 
 function loadSchemaEntityMetadata(): {
   key: string;
   basePath: string | null;
+  shortcodePrefix: string | null;
 }[] {
   return readdirSync(ENTITY_DEFINITIONS_DIR)
     .filter((name) => name.endsWith(".entity.ts"))
@@ -815,16 +834,21 @@ function loadSchemaEntityMetadata(): {
         )?.[1] ??
         /\bbasePath:\s*["']([^"']+)["']/.exec(source)?.[1] ??
         null;
-      return { key, basePath };
+      const shortcodePrefix =
+        /\bidentifiers:\s*\{[^}]*?\bshortcode:\s*["']([A-Z]+-)["']/s.exec(
+          source,
+        )?.[1] ?? null;
+      return { key, basePath, shortcodePrefix };
     });
 }
 
 const {
   rawShortcodeIdentRe: RAW_SHORTCODE_IDENT_RE,
   entityHrefRe: ENTITY_HREF_RE,
+  shortcodePrefixRe: SHORTCODE_PREFIX_RE,
 } = buildEntityLintPatterns(loadSchemaEntityMetadata());
 
-export { ENTITY_HREF_RE, RAW_SHORTCODE_IDENT_RE };
+export { ENTITY_HREF_RE, RAW_SHORTCODE_IDENT_RE, SHORTCODE_PREFIX_RE };
 
 function rawShortcodeExprName(node: ESTree.Node): string | null {
   const expr = unwrapExpression(node);
@@ -1090,7 +1114,28 @@ export const noRawEntityShortcodeRule = defineRule({
       child: ESTree.JSXExpressionContainer,
       linkCode: string | null,
     ) => {
-      if (child.expression.type === "JSXEmptyExpression") return;
+      if (
+        child.expression.type === "JSXEmptyExpression" ||
+        context.filename
+          .replaceAll("\\", "/")
+          .includes("/apps/web/src/entity/components/ref-link/")
+      )
+        return;
+      const rootExpr = unwrapExpression(child.expression);
+      if (
+        rootExpr.type === "TemplateLiteral" &&
+        rootExpr.quasis.some(
+          (quasi, index) =>
+            index < rootExpr.expressions.length &&
+            SHORTCODE_PREFIX_RE.test(quasi.value.raw),
+        )
+      ) {
+        context.report({
+          node: rootExpr,
+          messageId: linkCode !== null ? "handRolledLink" : "rawText",
+        });
+        return;
+      }
       for (const expr of collectRenderedExpressions(child.expression)) {
         if (
           linkCode !== null &&

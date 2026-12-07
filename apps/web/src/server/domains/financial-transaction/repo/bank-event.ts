@@ -230,6 +230,7 @@ const amountDays = (values: readonly string[]) => sql`
  * looks up candidate transactions and nearby observations within that window
  * of its head.
  */
+// includes-merged-record-key -- dependent invalidation treats any booked or merged bankEvent as already booked
 const statementsNear = (pairs: SQL) => sql`
   SELECT DISTINCT observation."occurrenceId"::text AS key FROM (${pairs}) near
   CROSS JOIN generate_series(${-POSTING_WINDOW_DAYS}::integer, ${POSTING_WINDOW_DAYS}::integer) AS shift(days)
@@ -260,13 +261,16 @@ const statementsReadingOccurrences = (ids: readonly string[]) => sql`
     SELECT abs(observation."providerAmountMinor") AS amount, observation."statementDate" AS day
     FROM "SourceTransactionRecord" observation WHERE observation."occurrenceId" = ANY(${uuidArrayParam(ids)})
     UNION
-    ${transactionDays(sql`
+    ${transactionDays(
+      // includes-merged-record-key -- dependent invalidation follows occurrence ownership across merged keys
+      sql`
       SELECT occurrence."acceptedTransactionId" FROM "SourceOccurrence" occurrence
       WHERE occurrence.id = ANY(${uuidArrayParam(ids)})
       UNION
       SELECT owner."entityId" FROM "RecordKey" owner
       WHERE owner."scopeKind" = 'bankEvent' AND owner.entity = ${"financialTransaction"}
-        AND owner."scopeKey" = ANY(${textArrayParam(ids)})`)}`)}`;
+        AND owner."scopeKey" = ANY(${textArrayParam(ids)})`,
+    )}`)}`;
 
 /** Every known payment-notice scope. */
 const noticeScopes = sql`
@@ -294,6 +298,7 @@ const noticesNear = (pairs: SQL) => sql`
  * selected by `accounts`, via an owned or accepted transaction,
  * `SourceOccurrence.accountId`, or a `bank:` `accountId` decision.
  */
+// includes-merged-record-key -- dependent invalidation wakes bankEvent scopes across merged keys
 const scopesOfAccounts = (accounts: SQL) => sql`
   SELECT key FROM (
     WITH account AS (${accounts})
@@ -472,6 +477,7 @@ const bankEventDependents = (notices: BankPaymentNotices): Dependents => ({
         }
         const parts: SQL[] = [];
         if (externals.length)
+          // includes-merged-record-key -- dependent invalidation treats any booked or merged bankEvent as already booked
           parts.push(sql`
             SELECT observation."occurrenceId"::text AS key
             FROM "SourceTransactionRecord" observation
@@ -484,6 +490,7 @@ const bankEventDependents = (notices: BankPaymentNotices): Dependents => ({
                   AND owner.entity = ${"financialTransaction"}
               )`);
         if (descriptors.length)
+          // includes-merged-record-key -- dependent invalidation treats any booked or merged bankEvent as already booked
           parts.push(sql`
             SELECT observation."occurrenceId"::text AS key
             FROM "SourceTransactionRecord" observation

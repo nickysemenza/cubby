@@ -320,6 +320,7 @@ export async function rekeyMergedVendorOrders(
   if (!retired.length) return;
   const prefixes = retired.map((id) => `order:vendor:${id}:%`);
   const survivingPrefix = `order:vendor:${survivor}:`;
+  // includes-merged-record-key -- vendor merge retires every RecordKey under the old vendor prefix
   await tx.execute(sql`
     WITH retired_keys(old_key) AS (
       SELECT "scopeKey" FROM "ScopeState" WHERE "scopeKind" = 'purchaseEvent'
