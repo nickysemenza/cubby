@@ -331,7 +331,9 @@ describe("incomplete itemized purchase identity", () => {
         checksum: "b".repeat(64),
       };
       const candidate = input.extraction.candidate!;
-      candidate.currency = "EUR";
+      // Non-fiat code (like United PlusPoints) stays on the unpriced fallback path;
+      // ISO-4217 fiat codes like EUR are ingested natively with source amounts.
+      candidate.currency = "UGC";
       candidate.orderedAt = "2032-02-29";
       candidate.printedGrandTotal = 53;
       candidate.lines = [
@@ -398,7 +400,7 @@ describe("incomplete itemized purchase identity", () => {
         })
         .from(sql`${acceptedOrderLinesSql} accepted`)
         .where(
-          sql`accepted."purchaseId"=${purchaseId} AND accepted.extraction#>>'{candidate,currency}'='EUR'`,
+          sql`accepted."purchaseId"=${purchaseId} AND accepted.extraction#>>'{candidate,currency}'='UGC'`,
         )
         .orderBy(sql`accepted."lineIndex"`);
       const original = bindings.map((binding) => {
@@ -563,7 +565,7 @@ describe("incomplete itemized purchase identity", () => {
         .from(acceptedOrders)
         .where(eq(acceptedOrders.purchaseId, purchaseId));
       expect(accepted?.extraction.candidate).toMatchObject({
-        currency: "EUR",
+        currency: "UGC",
         printedGrandTotal: 53,
         lines: candidate.lines,
       });

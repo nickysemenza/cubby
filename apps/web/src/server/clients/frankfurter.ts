@@ -109,6 +109,15 @@ export async function fetchFrankfurterRate(
     return null;
   }
 
+  // Never hit the live Frankfurter API from Vitest unless a test supplies fetchFn.
+  if (
+    !options.fetchFn &&
+    typeof process !== "undefined" &&
+    Boolean(process.env.VITEST)
+  ) {
+    return null;
+  }
+
   const today = options.today ?? currentPlainDate();
   const requestedDate = params.date ?? null;
   const endpointDate =
