@@ -2483,6 +2483,7 @@ async function redirectMergedScopes(
           kind: reconciler.scope,
           key: row.into,
         })),
+        memberDecided: absorbed.some((entry) => entry.memberDecided),
         reason: `merged:${reconciler.scope}`,
         routine: false,
       });

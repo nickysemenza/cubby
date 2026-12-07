@@ -39,8 +39,8 @@ export type DirtyInput = {
   excludes?: readonly ScopeRef[];
   reason: string;
   /**
-   * A member decision addressed the explicitly discovered scopes: their next
-   * visit recomputes even when every input it read before is unchanged.
+   * A decision addressed the explicitly discovered scopes: their next visit
+   * recomputes even when every input it read before is unchanged.
    */
   memberDecided?: boolean;
   /** Member controls and urgent Ask outcomes can override inherited routine work. */

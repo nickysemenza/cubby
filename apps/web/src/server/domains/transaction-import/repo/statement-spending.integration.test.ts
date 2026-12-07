@@ -4895,4 +4895,51 @@ describe("statement spending review and re-import", () => {
       allocated: String(count * 1000 + seededScopes.length * 1250),
     });
   });
+
+  it.each(["member", "agent"] as const)(
+    "voids an already-booked statement transaction via finance.apply (%s)",
+    async (callerKind) => {
+      const setup = await fixture(`void-booked-${callerKind}`);
+      await applyKernelCharge(setup);
+      const [obs] = await getDb(ctx.db).select().from(sourceTransactionRecord);
+      const [before] = await getDb(ctx.db).select().from(financialTransaction);
+      expect(before?.status).toBe("posted");
+      const actor =
+        callerKind === "agent"
+          ? { ...ctx.actor, agentId: "member-session:synthetic" }
+          : ctx.actor;
+      const result = await decideStatement(
+        ctx.db,
+        actor,
+        statementDecisionInput.parse({
+          observationId: obs!.shortcode,
+          application: { action: "void" },
+        }),
+      );
+      expect(result.status).toBe("applied");
+      const [after] = await getDb(ctx.db)
+        .select()
+        .from(financialTransaction)
+        .where(eq(financialTransaction.id, before!.id));
+      expect(after?.status).toBe("void");
+    },
+  );
+
+  it("voids an unaccepted statement observation via finance.apply as an agent", async () => {
+    const setup = await fixture("void-unaccepted-agent");
+    const [obs] = await getDb(ctx.db).select().from(sourceTransactionRecord);
+    const result = await decideStatement(
+      ctx.db,
+      { ...ctx.actor, agentId: "member-session:synthetic" },
+      statementDecisionInput.parse({
+        observationId: obs!.shortcode,
+        accountId: setup.account.output.id,
+        application: { action: "void", kindOverride: "purchase" },
+      }),
+    );
+    expect(result.status).toBe("applied");
+    expect(result.transactionId).toBeTruthy();
+    const [after] = await getDb(ctx.db).select().from(financialTransaction);
+    expect(after?.status).toBe("void");
+  });
 });
