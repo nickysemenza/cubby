@@ -171,6 +171,7 @@ export const createProject = defineMutationWriter({
             data.dates === undefined ? undefined : (data.dates?.end ?? null),
           emoji: data.emoji,
           notes: data.notes,
+          portfolioUrl: data.portfolioUrl,
         },
         "create",
       );
@@ -338,6 +339,7 @@ export const updateProject = defineMutationWriter({
           data.dates === undefined ? undefined : (data.dates?.end ?? null),
         emoji: data.emoji,
         notes: data.notes,
+        portfolioUrl: data.portfolioUrl,
       });
       const beforeWithUrls = { ...before, ...(await projectUrls(tx, id)) };
       await fields.lock(tx, id);

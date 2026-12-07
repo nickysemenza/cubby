@@ -1,0 +1,47 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "da779e7c-1fe4-4e2d-8792-81cad2ee73aa",
+  "prevIds": [
+    "d42cb041-d99d-48c0-b932-0abbe8bc25e9"
+  ],
+  "footprints": [
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "Project",
+        "portfolioUrl"
+      ],
+      "writes": [
+        "s|col|public.Project.portfolioUrl",
+        "n|col|public.Project.portfolioUrl",
+        "e|col|public.Project.portfolioUrl"
+      ],
+      "reads": [
+        "n|tbl|public.Project",
+        "n|sch|public"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "Project",
+        "name": "portfolioUrl",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    }
+  ]
+}

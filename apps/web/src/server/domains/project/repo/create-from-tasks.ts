@@ -82,6 +82,7 @@ export async function createProjectFromTasks(
         endDate: projectInput.dates?.end ?? null,
         emoji: projectInput.emoji ?? null,
         notes: projectInput.notes,
+        portfolioUrl: projectInput.portfolioUrl,
       },
       "create",
     );

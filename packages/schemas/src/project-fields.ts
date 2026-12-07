@@ -33,6 +33,26 @@ export const googleDriveFolderUrl = z
     "Complete HTTPS drive.google.com folder URL; empty input clears the field",
   );
 
+export const portfolioUrl = z
+  .string()
+  .trim()
+  .transform((value) => (value === "" ? null : value))
+  .pipe(z.string().nullable())
+  .nullable()
+  .refine(
+    (value) =>
+      value === null ||
+      isProviderUrl(
+        value,
+        (url) =>
+          url.hostname === "nickysemenza.com" && /^\/[^/]+/.test(url.pathname),
+      ),
+    "Enter a valid nickysemenza.com URL",
+  )
+  .describe(
+    "Complete HTTPS nickysemenza.com URL for the portfolio page; empty input clears the field",
+  );
+
 export const projectStatusValues = [
   "planning",
   "not_started",
