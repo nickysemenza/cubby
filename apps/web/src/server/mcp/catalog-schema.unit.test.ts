@@ -649,6 +649,8 @@ describe("MCP catalog schemas", () => {
       "nutrition.patch_line.lineId",
       "nutrition.patch_line.patch.options[].id",
       "nutrition.reparse_line.lineId",
+      // Cookbook source-tree recipe item ids inside Cookbook.rawJson, never Cubby RCP- shortcodes.
+      "nutrition.import_cookbook_recipes_once.recipeIds",
       "run.commit_prepared.prepareOperationId",
       "run.commit_prepared.resolutions[].stableOrderId",
       "run.commit_prepared.resolutions[].stableLineId",

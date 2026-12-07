@@ -24,6 +24,7 @@ import {
   retainedAdmissionCursor,
 } from "~/server/domains/purchase-import/repo/mail-import-run";
 import { retireSettledCoordinators } from "~/server/domains/purchase-import/repo/run-retirement";
+import { dirtyUnsettledEmailsForLinkedShipmentsPage } from "~/server/domains/purchase-money/repo/fulfillment-graph";
 import { linkShipmentsByOrderIdPage } from "~/server/domains/shipment/repo/evidence";
 import { relinkUnlinkedShopOrdersPage } from "~/server/domains/shop/operations/order-intake";
 import { PassPageBudgetError } from "~/server/kernel/api";
@@ -247,6 +248,7 @@ export async function discoverPurchases(
       emailAfter: z.uuid().nullable().default(null),
       shipmentAfter: z.uuid().nullable().default(null),
       shopOrderAfter: z.uuid().nullable().default(null),
+      shipmentEmailAfter: z.uuid().nullable().default(null),
       productsConverged: z.boolean().default(false),
       retained: retainedAdmissionCursor.nullable().default(null),
     })
@@ -256,6 +258,7 @@ export async function discoverPurchases(
       !cursor.emailAfter &&
       !cursor.retained &&
       !cursor.shopOrderAfter &&
+      !cursor.shipmentEmailAfter &&
       !cursor.productsConverged
     ) {
       const shipmentAfter = await linkShipmentsByOrderIdPage(
@@ -271,12 +274,18 @@ export async function discoverPurchases(
             emailAfter: null,
             shipmentAfter,
             shopOrderAfter: null,
+            shipmentEmailAfter: null,
             productsConverged: false,
           },
           done: false,
         };
     }
-    if (!cursor.emailAfter && !cursor.retained && !cursor.productsConverged) {
+    if (
+      !cursor.emailAfter &&
+      !cursor.retained &&
+      !cursor.shipmentEmailAfter &&
+      !cursor.productsConverged
+    ) {
       const shopOrderAfter = await relinkUnlinkedShopOrdersPage(
         db,
         cursor.shopOrderAfter
@@ -290,6 +299,27 @@ export async function discoverPurchases(
             emailAfter: null,
             shipmentAfter: null,
             shopOrderAfter,
+            shipmentEmailAfter: null,
+            productsConverged: false,
+          },
+          done: false,
+        };
+    }
+    if (!cursor.emailAfter && !cursor.retained && !cursor.productsConverged) {
+      const shipmentEmailAfter =
+        await dirtyUnsettledEmailsForLinkedShipmentsPage(
+          db,
+          cursor.shipmentEmailAfter
+            ? parseEntityId("email", cursor.shipmentEmailAfter)
+            : null,
+        );
+      if (shipmentEmailAfter)
+        return {
+          cursor: {
+            emailAfter: null,
+            shipmentAfter: null,
+            shopOrderAfter: null,
+            shipmentEmailAfter,
             productsConverged: false,
           },
           done: false,
@@ -301,6 +331,7 @@ export async function discoverPurchases(
             emailAfter: null,
             shipmentAfter: null,
             shopOrderAfter: null,
+            shipmentEmailAfter: null,
             productsConverged: false,
           },
           done: false,
@@ -317,6 +348,7 @@ export async function discoverPurchases(
         emailAfter: pending.after,
         shipmentAfter: null,
         shopOrderAfter: null,
+        shipmentEmailAfter: null,
         productsConverged: true,
         ...(pending.resume ? { retained: pending.resume } : {}),
       },

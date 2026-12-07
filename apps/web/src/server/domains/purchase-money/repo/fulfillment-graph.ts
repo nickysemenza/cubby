@@ -8,6 +8,7 @@ import {
   type ShopOrderId,
   type VendorId,
 } from "@cubby/schemas/identifiers";
+import { emailStatus } from "@cubby/schemas/mailbox-research";
 import { and, eq, inArray, isNull, sql, type SQL } from "drizzle-orm";
 import { z } from "zod";
 
@@ -662,58 +663,60 @@ async function findEmailIdsForFulfillmentLinks(
   if (shopOrderIds.length === 0 && shipmentIds.length === 0) return [];
 
   const q = repositoryQueries(db);
-  const branches: SQL[] = [];
+  const shipmentBranches: SQL[] = [];
 
   if (shipmentIds.length > 0) {
-    branches.push(sql`
-      SELECT ssc."emailId"
-      FROM "ShipmentObservation" ob
-      JOIN "ShipmentObservationCapture" soc ON soc."observationId" = ob.id
-      JOIN "ShipmentSourceCapture" ssc ON ssc.id = soc."captureId"
-      WHERE ob."shipmentId" = ANY(${uuidArrayParam(shipmentIds)})
-        AND ssc."emailId" IS NOT NULL
-      UNION
-      SELECT ssc."emailId"
-      FROM "ShipmentObservation" ob
-      JOIN "ShipmentSourceCapture" ssc ON ssc.id = ob."sourceCaptureId"
-      WHERE ob."shipmentId" = ANY(${uuidArrayParam(shipmentIds)})
-        AND ssc."emailId" IS NOT NULL
+    shipmentBranches.push(sql`
+      SELECT unnest(${uuidArrayParam(shipmentIds)}) AS "shipmentId"
     `);
   }
 
   if (shopOrderIds.length > 0) {
-    branches.push(sql`
-      SELECT email_ship."emailId"
-      FROM (
-        SELECT ob."shipmentId"
-        FROM "ShipmentSourceCapture" ssc
-        JOIN "ShipmentObservationCapture" soc ON soc."captureId" = ssc.id
-        JOIN "ShipmentObservation" ob ON ob.id = soc."observationId"
-        WHERE ssc."shopOrderId" = ANY(${uuidArrayParam(shopOrderIds)})
-        UNION
-        SELECT ob."shipmentId"
-        FROM "ShipmentSourceCapture" ssc
-        JOIN "ShipmentObservation" ob ON ob."sourceCaptureId" = ssc.id
-        WHERE ssc."shopOrderId" = ANY(${uuidArrayParam(shopOrderIds)})
-      ) shop_ship
-      JOIN (
-        SELECT ob."shipmentId", ssc."emailId"
-        FROM "ShipmentObservation" ob
-        JOIN "ShipmentObservationCapture" soc ON soc."observationId" = ob.id
-        JOIN "ShipmentSourceCapture" ssc ON ssc.id = soc."captureId"
-        WHERE ssc."emailId" IS NOT NULL
-        UNION
-        SELECT ob."shipmentId", ssc."emailId"
-        FROM "ShipmentObservation" ob
-        JOIN "ShipmentSourceCapture" ssc ON ssc.id = ob."sourceCaptureId"
-        WHERE ssc."emailId" IS NOT NULL
-      ) email_ship ON email_ship."shipmentId" = shop_ship."shipmentId"
+    shipmentBranches.push(sql`
+      SELECT ob."shipmentId"
+      FROM "ShipmentSourceCapture" ssc
+      JOIN "ShipmentObservationCapture" soc ON soc."captureId" = ssc.id
+      JOIN "ShipmentObservation" ob ON ob.id = soc."observationId"
+      WHERE ssc."shopOrderId" = ANY(${uuidArrayParam(shopOrderIds)})
+      UNION
+      SELECT ob."shipmentId"
+      FROM "ShipmentSourceCapture" ssc
+      JOIN "ShipmentObservation" ob ON ob."sourceCaptureId" = ssc.id
+      WHERE ssc."shopOrderId" = ANY(${uuidArrayParam(shopOrderIds)})
     `);
   }
 
   const rows = await q.execute<{ emailId: string }>(sql`
+    WITH target_shipments AS (
+      ${sql.join(shipmentBranches, sql` UNION `)}
+    )
     SELECT DISTINCT e.id AS "emailId"
-    FROM (${sql.join(branches, sql` UNION `)}) candidate
+    FROM (
+      SELECT ssc."emailId"
+      FROM target_shipments ts
+      JOIN "ShipmentObservation" ob ON ob."shipmentId" = ts."shipmentId"
+      JOIN "ShipmentObservationCapture" soc ON soc."observationId" = ob.id
+      JOIN "ShipmentSourceCapture" ssc ON ssc.id = soc."captureId"
+      WHERE ssc."emailId" IS NOT NULL
+      UNION
+      SELECT ssc."emailId"
+      FROM target_shipments ts
+      JOIN "ShipmentObservation" ob ON ob."shipmentId" = ts."shipmentId"
+      JOIN "ShipmentSourceCapture" ssc ON ssc.id = ob."sourceCaptureId"
+      WHERE ssc."emailId" IS NOT NULL
+      UNION
+      SELECT e_tk.id AS "emailId"
+      FROM target_shipments ts
+      JOIN "Shipment" s_tk ON s_tk.id = ts."shipmentId" AND ${notDeleted("s_tk")}
+      JOIN "Email" e_tk
+        ON e_tk.status = ${emailStatus.enum.unsettled}
+       AND ${notDeleted("e_tk")}
+       AND jsonb_typeof(e_tk."trackingKeys") = 'array'
+       AND jsonb_array_length(e_tk."trackingKeys") > 0
+      CROSS JOIN LATERAL jsonb_array_elements(e_tk."trackingKeys") AS tk(entry)
+      WHERE NULLIF(BTRIM(s_tk."trackingNumber"), '') IS NOT NULL
+        AND NULLIF(BTRIM(tk.entry->>'number'), '') = s_tk."trackingNumber"
+    ) candidate
     JOIN "Email" e ON e.id = candidate."emailId" AND ${notDeleted("e")}
   `);
 
@@ -897,6 +900,23 @@ export async function findPurchasesForEmailViaShipment(
       FROM "ShipmentSourceCapture" ssc
       JOIN "ShipmentObservation" ob ON ob."sourceCaptureId" = ssc.id
       WHERE ssc."emailId" = ANY(${uuidArrayParam(uniqueIds)})
+      UNION
+      SELECT DISTINCT
+        e_tk.id AS "emailId",
+        s_tk.id AS "shipmentId"
+      FROM "Email" e_tk
+      CROSS JOIN LATERAL jsonb_array_elements(
+        CASE
+          WHEN jsonb_typeof(e_tk."trackingKeys") = 'array' THEN e_tk."trackingKeys"
+          ELSE '[]'::jsonb
+        END
+      ) AS tk(entry)
+      JOIN "Shipment" s_tk
+        ON s_tk."trackingNumber" = NULLIF(BTRIM(tk.entry->>'number'), '')
+       AND ${notDeleted("s_tk")}
+      WHERE e_tk.id = ANY(${uuidArrayParam(uniqueIds)})
+        AND ${notDeleted("e_tk")}
+        AND NULLIF(BTRIM(tk.entry->>'number'), '') IS NOT NULL
     ),
     shipment_shop_orders AS (
       SELECT DISTINCT ob2."shipmentId", ssc2."shopOrderId"
@@ -968,4 +988,85 @@ export async function findPurchasesForEmailViaShipment(
   }
 
   return out;
+}
+
+/**
+ * Bounded catch-up pass that dirties `emailState` scopes for unsettled live
+ * `Email`s whose tracking numbers or shipment captures match a live linked
+ * `Shipment`, when their `EmailReadSnapshot` does not yet reflect `linked: true`.
+ */
+export async function dirtyUnsettledEmailsForLinkedShipmentsPage(
+  db: Database,
+  after: EmailId | null,
+  options: { limit?: number } = {},
+): Promise<EmailId | null> {
+  const limit = Math.max(1, Math.min(options.limit ?? 50, 100));
+  const q = repositoryQueries(db);
+  const afterFilter = after ? sql`AND e.id > ${after}::uuid` : sql``;
+  const rows = await q.execute<{ id: string }>(sql`
+    WITH candidate_emails AS (
+      SELECT DISTINCT e.id
+      FROM "Email" e
+      CROSS JOIN LATERAL jsonb_array_elements(e."trackingKeys") AS tk(entry)
+      JOIN "Shipment" s
+        ON s."trackingNumber" = NULLIF(BTRIM(tk.entry->>'number'), '')
+       AND ${notDeleted("s")}
+       AND s."purchaseId" IS NOT NULL
+      JOIN "Purchase" p ON p.id = s."purchaseId" AND ${notDeleted("p")}
+      LEFT JOIN "VendorAccount" va
+        ON va.id = p."vendorAccountId" AND ${notDeleted("va")}
+      WHERE ${notDeleted("e")}
+        AND e.status = ${emailStatus.enum.unsettled}
+        AND jsonb_typeof(e."trackingKeys") = 'array'
+        AND jsonb_array_length(e."trackingKeys") > 0
+        AND NULLIF(BTRIM(tk.entry->>'number'), '') IS NOT NULL
+        ${afterFilter}
+        AND ${purchaseOwnerMatchesPartySql({
+          purchaserOverrideId: sql`p."purchaserOverrideId"`,
+          accountPartyId: sql`va."ledgerPartyId"`,
+          partyId: sql`e."ledgerPartyId"`,
+          mode: "allowUnowned",
+        })}
+      UNION
+      SELECT DISTINCT e.id
+      FROM "Email" e
+      JOIN "ShipmentSourceCapture" ssc ON ssc."emailId" = e.id
+      JOIN "ShipmentObservation" ob ON ob."sourceCaptureId" = ssc.id
+      JOIN "Shipment" s
+        ON s.id = ob."shipmentId"
+       AND ${notDeleted("s")}
+       AND s."purchaseId" IS NOT NULL
+      JOIN "Purchase" p ON p.id = s."purchaseId" AND ${notDeleted("p")}
+      LEFT JOIN "VendorAccount" va
+        ON va.id = p."vendorAccountId" AND ${notDeleted("va")}
+      WHERE ${notDeleted("e")}
+        AND e.status = ${emailStatus.enum.unsettled}
+        ${afterFilter}
+        AND ${purchaseOwnerMatchesPartySql({
+          purchaserOverrideId: sql`p."purchaserOverrideId"`,
+          accountPartyId: sql`va."ledgerPartyId"`,
+          partyId: sql`e."ledgerPartyId"`,
+          mode: "allowUnowned",
+        })}
+    )
+    SELECT c.id::text AS id
+    FROM candidate_emails c
+    LEFT JOIN "EmailReadSnapshot" snap ON snap."entityId" = c.id
+    WHERE COALESCE(snap."relationshipFacts"->>'linked', 'false') <> 'true'
+    ORDER BY c.id ASC
+    LIMIT ${limit}
+  `);
+
+  if (rows.rows.length === 0) return null;
+  const emailIds = rows.rows.map((row) => parseEntityId("email", row.id));
+  await changed(db, {
+    table: email,
+    ids: emailIds,
+    columns: ["trackingKeys"],
+    discovers: emailIds.map((id) => ({
+      kind: "emailState" as const,
+      key: id,
+    })),
+  });
+  return rows.rows.length === limit ? emailIds[emailIds.length - 1]! : null;
 }

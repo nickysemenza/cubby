@@ -26,7 +26,6 @@ import type {
   StoredDerivedRead,
   CurrentReadFacts,
 } from "~/server/generic/derived/repo/read-context";
-import { SHORTCODE_TABLE } from "~/server/generic/shortcode/repo/shortcode-tables";
 
 export type {
   PageStoredMeta,
@@ -216,34 +215,29 @@ export async function loadStoredDerived(
   const declarations = keys.map((key) => requireStored(entity, key));
   const out = new Map<string, Map<string, StoredDerivedRead>>();
   if (ids.length === 0 || declarations.length === 0) return out;
-  const sourceTable = declarations[0]?.table;
-  const entityTable = Object.entries(SHORTCODE_TABLE).find(
-    ([key]) => key === entity,
-  )?.[1];
-  const hasUpdatedAt = Boolean(
-    sourceTable && entityTable && "updatedAt" in entityTable,
-  );
-  // Compare each snapshot's observation timestamp against the source record's
-  // updatedAt so edits after the last snapshot read back as stale immediately.
+  // Reconciler-backed snapshots read staleness directly from the kernel's
+  // ScopeDirty table; coarse snapshot tables (QualitySnapshot, *ReadSnapshot)
+  // suppress no-op computedAt writes via IS DISTINCT FROM and belong to the
+  // periodic rebuild pass rather than source.updatedAt comparisons.
   const result = await unwrapDb(db).execute(
     sql`
     WITH keys AS (SELECT * FROM (VALUES ${sql.join(
-      declarations.map(({ key }) => sql`(${key}::text)`),
+      declarations.map(
+        ({ key, reconciler }) =>
+          sql`(${key}::text, ${reconciler ?? null}::text)`,
+      ),
       sql`, `,
-    )}) AS declared(key))
+    )}) AS declared(key, reconciler))
     SELECT i.id AS "entityId", k.key, v.value,
            ${options.includeEvidence ? sql`v."decidedBy"` : sql`v."decidedBy" - ${storedFieldDecision.keyof().enum.evidence}`} AS "decidedBy", v."computedAt",
-           ${
-             hasUpdatedAt
-               ? sql`coalesce(source."updatedAt" > v."computedAt", false)`
-               : sql`false`
-           } AS stale
+           CASE
+             WHEN k.reconciler IS NULL THEN false
+             ELSE EXISTS (
+               SELECT 1 FROM "ScopeDirty" d
+               WHERE d."scopeKind" = k.reconciler AND d."scopeKey" = i.id::text
+             )
+           END AS stale
       FROM unnest(${uuidArrayParam(ids)}) AS i(id)
-     ${
-       hasUpdatedAt && sourceTable
-         ? sql`LEFT JOIN ${sql.identifier(sourceTable)} source ON source.id = i.id`
-         : sql``
-     }
      CROSS JOIN keys k
       LEFT JOIN LATERAL (
         ${sql.join(

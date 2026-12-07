@@ -412,8 +412,9 @@ export const recipeContract = defineContract(
     }),
     /** `importCookbookStream` for one capped chunk of source recipes, answered with its counts. */
     importCookbookRecipesOnce: mutation({
-      exposure: "view",
-      note: "The stream-less chunking of importCookbookStream for the Apple app",
+      exposure: "capability",
+      description:
+        "Import one bounded chunk of missing source recipes from a Cookbook's stored `rawJson` using the hybrid ingredient parser and title normalization, returning imported/failed counts and `remaining`.",
       input: cookbookImportChunkInput,
       output: cookbookImportOnceOut,
       invalidates: ["recipe", "cookbook"],
