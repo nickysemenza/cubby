@@ -10,7 +10,8 @@ export const deriveBookName = (source: string): string => {
  * cookbook upsert (`normalizeTitle`). It is what lets a tree item find the
  * recipe a previous import created from it.
  */
-export const normalize = (value: string): string => value.trim().toLowerCase();
+export const normalize = (value: string): string =>
+  value.trim().replace(/\s+/gu, " ").toLowerCase();
 
 /** `~3–7 min`, the shape an estimate range reads best in. */
 export const formatMinuteRange = (lowMs: number, highMs: number): string => {

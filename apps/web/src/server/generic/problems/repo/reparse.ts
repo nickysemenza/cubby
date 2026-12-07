@@ -7,7 +7,7 @@
  * plus all v2 AST columns atomically on write.
  */
 
-import type { WAmount } from "@cubby/recipebridge";
+import type { WAmount, WIngredient } from "@cubby/recipebridge";
 import type { Amount } from "@cubby/schemas/codec";
 import type { IngredientId, RecipeId } from "@cubby/schemas/identifiers";
 import { parseShortcodeFor } from "@cubby/schemas/identifiers";
@@ -22,6 +22,7 @@ import {
   storedParseQualitySchema,
 } from "@cubby/schemas/recipe-shared";
 import { and, count, eq, inArray, isNotNull, isNull, sql } from "drizzle-orm";
+import type { ReadonlyDeep } from "type-fest";
 
 import { computeParseDrift, hasDrift } from "~/lib/parse-drift";
 import { wasm } from "~/lib/wasm";
@@ -42,6 +43,39 @@ import { TraceNames, withTrace } from "~/server/observability/tracing";
 
 const DEFAULT_REPARSE_SWEEP_LIMIT = 500;
 
+/**
+ * Optional batch parser (e.g. `parseIngredientLinesHybrid`) injected by the
+ * workflow layer while keeping this generic repo free of domain service imports.
+ */
+export type ReparseLinesFn = (
+  rawLines: readonly string[],
+) =>
+  | Promise<readonly ReadonlyDeep<WIngredient>[]>
+  | readonly ReadonlyDeep<WIngredient>[];
+
+export const parsedV2ValuesFromIngredient = (
+  fresh: ReadonlyDeep<WIngredient>,
+): Pick<
+  ReparsedStaleLineWrite["values"],
+  | "parserVersion"
+  | "optional"
+  | "usage"
+  | "form"
+  | "densityQualifier"
+  | "itemsRelation"
+  | "quantity"
+  | "parseQuality"
+> => ({
+  parserVersion: fresh.parser_version,
+  optional: fresh.optional ?? false,
+  usage: fresh.usage,
+  form: fresh.items[0]?.form ?? null,
+  densityQualifier: fresh.density_qualifier ?? null,
+  itemsRelation: fresh.items_relation,
+  quantity: storedIngredientQuantitySchema.parse(fresh.quantity),
+  parseQuality: storedParseQualitySchema.parse(fresh.parse_notes),
+});
+
 const parsedAmountToStored = (parsed: WAmount): Amount => {
   const amount: Amount = { value: parsed.value, unit: parsed.unit };
   if (parsed.upper_value != null && parsed.upper_value > parsed.value) {
@@ -55,15 +89,17 @@ const parserVersionStaleSql = (currentVersion: string) =>
 
 // StaleIngredientParse (staleIngredientParseSchema): a stored ingredient
 // occurrence whose `parserVersion` lags behind `wasm.parser_version()` and
-// whose original raw line, re-parsed with the *current* parser, differs from
-// what's stored on any axis (name, amounts, modifier).
+// whose original raw line, re-parsed with the *current* parser (or hybrid
+// parser when supplied), differs from what's stored on any axis (name, amounts,
+// modifier).
 export const findStaleIngredientParses = async (
   db: Database,
-  options: { limit?: number } = {},
+  options: { limit?: number; parseLines?: ReparseLinesFn } = {},
 ): Promise<
   (StaleIngredientParse & {
     ingredientEntityId: IngredientId;
     recipeEntityId: RecipeId;
+    parsed: ReadonlyDeep<WIngredient>;
   })[]
 > => {
   const currentVersion = wasm.parser_version();
@@ -108,10 +144,15 @@ export const findStaleIngredientParses = async (
     const stale: (StaleIngredientParse & {
       ingredientEntityId: IngredientId;
       recipeEntityId: RecipeId;
+      parsed: ReadonlyDeep<WIngredient>;
     })[] = [];
     const rawLines = rows.map((row) => row.rawLine ?? "");
     const parsedLines =
-      rawLines.length > 0 ? wasm.parse_ingredient_lines(rawLines) : [];
+      rawLines.length > 0
+        ? options.parseLines
+          ? await options.parseLines(rawLines)
+          : wasm.parse_ingredient_lines(rawLines)
+        : [];
 
     for (let i = 0; i < rows.length; i++) {
       const row = rows[i]!;
@@ -152,6 +193,7 @@ export const findStaleIngredientParses = async (
         storedModifier: row.storedModifier,
         parsedModifier: drift.modifier,
         modifierDrift: drift.modifier !== null,
+        parsed: fresh,
       });
     }
     span.setAttributes({
@@ -212,10 +254,12 @@ export interface ReparsedStaleLineWrite {
 }
 
 // Persist the reparsed stale-line writes in ONE transaction, ensuring
-// `parserVersion` and all v2 AST columns are stamped from the current parser.
+// `parserVersion` and all v2 AST columns are stamped from the current parser
+// (batched via `options.parseLines` outside the transaction when omitted).
 export const applyReparsedStaleLines = async (
   db: Database,
   writes: ReparsedStaleLineWrite[],
+  options: { parseLines?: ReparseLinesFn } = {},
 ): Promise<void> => {
   if (writes.length === 0) return;
 
@@ -223,7 +267,7 @@ export const applyReparsedStaleLines = async (
     .filter((w) => w.values.parserVersion === undefined)
     .map((w) => w.recipeSectionIngredientId);
 
-  const rawById = new Map<string, string>();
+  const parsedById = new Map<string, ReadonlyDeep<WIngredient>>();
   if (missingV2Ids.length > 0) {
     const rows = await getDb(db)
       .select({
@@ -237,8 +281,18 @@ export const applyReparsedStaleLines = async (
           notDeleted(recipeSectionIngredient),
         ),
       );
-    for (const row of rows) {
-      if (row.rawLine) rawById.set(row.id, row.rawLine);
+    const withRaw = rows.filter((row): row is { id: string; rawLine: string } =>
+      Boolean(row.rawLine),
+    );
+    if (withRaw.length > 0) {
+      const rawLines = withRaw.map((row) => row.rawLine);
+      const reparsed = options.parseLines
+        ? await options.parseLines(rawLines)
+        : wasm.parse_ingredient_lines(rawLines);
+      for (let i = 0; i < withRaw.length; i += 1) {
+        const fresh = reparsed[i];
+        if (fresh) parsedById.set(withRaw[i]!.id, fresh);
+      }
     }
   }
 
@@ -247,23 +301,10 @@ export const applyReparsedStaleLines = async (
     for (const w of writes) {
       let nextValues: ReparsedStaleLineWrite["values"] = { ...w.values };
       if (nextValues.parserVersion === undefined) {
-        const rawLine = rawById.get(w.recipeSectionIngredientId);
-        if (rawLine) {
-          const fresh = wasm.parse_ingredient(rawLine);
-          nextValues = {
-            parserVersion: fresh.parser_version,
-            optional: fresh.optional ?? false,
-            usage: fresh.usage,
-            form: fresh.items[0]?.form ?? null,
-            densityQualifier: fresh.density_qualifier ?? null,
-            itemsRelation: fresh.items_relation,
-            quantity: storedIngredientQuantitySchema.parse(fresh.quantity),
-            parseQuality: storedParseQualitySchema.parse(fresh.parse_notes),
-            ...nextValues,
-          };
-        } else {
-          nextValues = { parserVersion: currentVersion, ...nextValues };
-        }
+        const fresh = parsedById.get(w.recipeSectionIngredientId);
+        nextValues = fresh
+          ? { ...parsedV2ValuesFromIngredient(fresh), ...nextValues }
+          : { parserVersion: currentVersion, ...nextValues };
       }
       await updateAndReturn(
         tx,

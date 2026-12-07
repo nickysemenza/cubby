@@ -12,7 +12,7 @@ const loadSpendingCategoryQualityRecords = qualityCheck.records(
 );
 
 /** Bump when the rules or their declared scoring metadata change. */
-const SPENDING_CATEGORY_QUALITY_RULES_VERSION = 1;
+const SPENDING_CATEGORY_QUALITY_RULES_VERSION = 2;
 
 type SpendingCategoryQualityRecord = Awaited<
   ReturnType<typeof loadSpendingCategoryQualityRecords>
@@ -26,7 +26,6 @@ export const spendingCategoryChecks = defineStoredEntityChecks({
   rulesVersion: SPENDING_CATEGORY_QUALITY_RULES_VERSION,
   load: loadSpendingCategoryQualityRecords,
   checks: {
-    spendingcategory_display_image: qualityCheck.hasImage,
     spending_category_itemization_expectation:
       qualityCheck.observed<SpendingCategoryQualityRecord>(
         (record) => record.itemizationExpectation !== "unknown",

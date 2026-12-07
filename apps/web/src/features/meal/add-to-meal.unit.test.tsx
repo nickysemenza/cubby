@@ -63,6 +63,7 @@ const tuesdayDinner = entityReadFixture(mealOut, {
   sortOrder: null,
 
   recipes: [],
+  foodEntries: [],
 
   totals: emptyTotals,
   displayName: "Tuesday dinner",
@@ -100,6 +101,7 @@ const cornerDeli = entityReadFixture(mealOut, {
   sortOrder: null,
 
   recipes: [],
+  foodEntries: [],
 
   totals: emptyTotals,
   displayName: "Corner Deli",

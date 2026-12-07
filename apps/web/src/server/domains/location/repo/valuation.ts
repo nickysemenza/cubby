@@ -180,7 +180,10 @@ const loadLocationValuationInputs = async (
         productName: product.name,
       })
       .from(inventoryEntry)
-      .innerJoin(product, eq(inventoryEntry.productId, product.id))
+      .innerJoin(
+        product,
+        and(eq(inventoryEntry.productId, product.id), notDeleted(product)),
+      )
       .where(notDeleted(inventoryEntry));
     const valuations =
       entryValuations ?? (await loadInventoryValuations(db, entryRows));

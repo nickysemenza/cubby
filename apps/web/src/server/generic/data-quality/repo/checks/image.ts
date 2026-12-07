@@ -28,7 +28,7 @@ const missingStorage = sqlEnumConstant(
   ImageStorageStatus.enum.missing,
 );
 
-const IMAGE_QUALITY_RULES_VERSION = 2;
+const IMAGE_QUALITY_RULES_VERSION = 3;
 
 type ImageQualityRecord = Awaited<
   ReturnType<typeof loadImageQualityRecords>
@@ -43,7 +43,11 @@ export const imageChecks = defineStoredEntityChecks({
   rulesVersion: IMAGE_QUALITY_RULES_VERSION,
   load: loadImageQualityRecords,
   checks: {
-    image_display_image: qualityCheck.hasImage,
+    // PDF documents are non-raster attachments, never raster display thumbnails.
+    image_display_image: when(
+      (record) => record.contentType !== PDF_CONTENT_TYPE,
+      qualityCheck.hasImage,
+    ),
     image_provenance_unknown: observed((record) => record.source !== "unknown"),
     // Only the ambiguous derivation result is a defect; a blank attribution
     // has historically remained outside this check.

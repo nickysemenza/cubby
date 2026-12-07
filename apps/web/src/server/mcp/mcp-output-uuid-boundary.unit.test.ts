@@ -40,9 +40,10 @@ const DECLARED_UUID_OUTPUT_PATHS = new Set([
   // and in-place section updates take these child-row ids.
   "nutrition_read.recipes[].usages[].lineId",
   "entity_read.item.sections[].ingredients[].options[].id",
-  // MealRecipe has no shortcode. nutrition.plan_recipe exposes the newly inserted
-  // occurrence handle that nutrition update/remove/save_preparation take.
+  // MealRecipe and MealFoodEntry have no shortcodes. nutrition.plan_recipe and
+  // nutrition.save_food expose the child-row handles that update/remove take.
   "nutrition.recipes[].id",
+  "nutrition.foodEntries[].id",
   "nutrition.mealRecipeId",
   "nutrition_read.preparations[].mealRecipeId",
   "nutrition_read.items[].perMeal[].mealRecipeId",

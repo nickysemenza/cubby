@@ -4,13 +4,15 @@ import { qualityCheck } from "~/server/generic/data-quality/repo/builders";
 import { defineStoredEntityChecks } from "~/server/generic/data-quality/repo/stored-registry";
 
 const loadTaskQualityRecords = qualityCheck.records("task", task, {
+  status: task.status,
+  completedOn: task.completedOn,
   dueDate: task.dueDate,
   dueEndDate: task.dueEndDate,
   trade: effectiveFieldSql<string | null>("task", "trade", "Task"),
 });
 
 /** Bump when the rules or their declared scoring metadata change. */
-const TASK_QUALITY_RULES_VERSION = 2;
+const TASK_QUALITY_RULES_VERSION = 3;
 type TaskQualityRecord = Awaited<
   ReturnType<typeof loadTaskQualityRecords>
 >[number];
@@ -27,5 +29,9 @@ export const taskChecks = defineStoredEntityChecks({
       observed((r) => r.dueEndDate! >= r.dueDate!),
     ),
     task_trade: observed((r) => r.trade !== null),
+    task_completed_on: qualityCheck.when(
+      (r: TaskQualityRecord) => r.status === "done",
+      observed((r) => r.completedOn !== null),
+    ),
   },
 });

@@ -57,6 +57,7 @@ import { lookupShortcodes } from "~/server/generic/shortcode/repo/shortcode-reso
 import {
   type CookbookRef,
   findHouseholdRecipesByExactTitles,
+  normalizeRecipeName,
   normalizeTitle,
   upsertCookbookRecipe,
   upsertRecipe,
@@ -843,15 +844,27 @@ export type CookbookImportContext = {
   extractionNameById?: ReadonlyMap<string, string>;
 };
 
+/**
+ * Optional batch ingredient line parser injected by service/operation callers
+ * (e.g. `parseIngredientLinesHybrid`) while keeping this repo module free of
+ * upward `service/` imports (`cubby/domain-layers`).
+ */
+export type BatchIngredientLineParser = (
+  rawLines: readonly string[],
+) => Promise<readonly ParsedLineLike[]> | readonly ParsedLineLike[];
+
 export type ImportRecipeConvertOptions = {
+  /** Optional batch hybrid parser used when sections lack pre-parsed lines. */
+  parseLines?: BatchIngredientLineParser;
   /** Optional full 4-stage service-layer batch resolver. */
   resolveLines?: BatchIngredientLineResolver;
 };
 
 /**
  * The converter from a raw `ImportRecipe` (scraper) into a
- * `RecipeCreateInput`: parses ingredient lines and the yield via WASM and
- * resolves sub-recipes + ingredients in ONE batch across all sections.
+ * `RecipeCreateInput`: parses ingredient lines and the yield via WASM (or the
+ * injected hybrid parser) and resolves sub-recipes + ingredients in ONE batch
+ * across all sections.
  */
 const importRecipeToRecipeInput = async (
   cr: ImportRecipe,
@@ -860,10 +873,23 @@ const importRecipeToRecipeInput = async (
 ): Promise<RecipeCreateInput> => {
   const normalized = normalizeImportRecipe(cr);
 
+  const missingRawLines = normalized.sections.flatMap((section) =>
+    section.parsedIngredients ? [] : section.ingredients,
+  );
+  const batchParsedMissing =
+    missingRawLines.length > 0
+      ? options.parseLines
+        ? await options.parseLines(missingRawLines)
+        : wasm.parse_ingredient_lines(missingRawLines)
+      : [];
+  let missingCursor = 0;
   const sectionParsed = normalized.sections.map((section) => {
     const parsedLines: readonly ParsedLineLike[] =
       section.parsedIngredients ??
-      wasm.parse_ingredient_lines(section.ingredients);
+      batchParsedMissing.slice(
+        missingCursor,
+        (missingCursor += section.ingredients.length),
+      );
     return { section, parsedLines };
   });
 
@@ -908,22 +934,28 @@ const importRecipeToRecipeInput = async (
 
 export type CookbookRecipeConvertOptions = {
   /**
-   * Re-parse every ingredient line's `raw` text via the current WASM parser
-   * instead of trusting the `line.parsed` snapshot stored in `Cookbook.rawJson`.
-   * Used during cookbook reprocessing so parser upgrades apply without
-   * re-uploading or re-extracting the EPUB.
+   * Re-parse every ingredient line's `raw` text via the current parser
+   * (or `parseLines` when supplied) instead of trusting the `line.parsed`
+   * snapshot stored in `Cookbook.rawJson`. Used during cookbook reprocessing
+   * so parser upgrades apply without re-uploading or re-extracting the EPUB.
    */
   reparseIngredients?: boolean;
+  /**
+   * Optional batch hybrid parser (`parseIngredientLinesHybrid`) applied across
+   * all raw ingredient lines in the recipe so ambiguous/unparsed lines are
+   * repaired before ingredient resolution.
+   */
+  parseLines?: BatchIngredientLineParser;
   /** Optional full 4-stage service-layer batch resolver. */
   resolveLines?: BatchIngredientLineResolver;
 };
 
 /**
- * A recipe item from the extracted book tree → `RecipeCreateInput`. Initial
- * imports reuse the crate's v2 parsed lines (`line.parsed`) and resolved
- * cross-recipe references (`line.refs[]`, by item id); reprocessing passes
- * `reparseIngredients: true` so `line.raw` is freshly parsed through
- * `wasm.parse_ingredient_lines`.
+ * A recipe item from the extracted book tree → `RecipeCreateInput`. When
+ * `parseLines` (e.g. `parseIngredientLinesHybrid`) or `reparseIngredients: true`
+ * is provided, every `line.raw` across all sections is freshly parsed in one
+ * batch; otherwise the stored v2 `line.parsed` snapshot is reused. Cross-recipe
+ * references (`line.refs[]`, by item id) are preserved in both modes.
  */
 export const cookbookRecipeToRecipeInput = async (
   item: CookbookRecipe,
@@ -943,12 +975,25 @@ export const cookbookRecipeToRecipeInput = async (
     );
   const equipment = item.meta.equipment.filter((line) => line.trim() !== "");
 
-  const sectionPrepared = item.sections.map((section) => {
-    const reparsedLines = options.reparseIngredients
-      ? wasm.parse_ingredient_lines(section.ingredients.map((line) => line.raw))
+  const shouldReparse = Boolean(
+    options.parseLines || options.reparseIngredients,
+  );
+  const allRawLines = shouldReparse
+    ? item.sections.flatMap((section) =>
+        section.ingredients.map((line) => line.raw),
+      )
+    : [];
+  const reparsedAll =
+    shouldReparse && allRawLines.length > 0
+      ? options.parseLines
+        ? await options.parseLines(allRawLines)
+        : wasm.parse_ingredient_lines(allRawLines)
       : null;
-    const parsedLines: ParsedLineLike[] = section.ingredients.map((line, i) => {
-      if (reparsedLines) return reparsedLines[i]!;
+
+  let reparseCursor = 0;
+  const sectionPrepared = item.sections.map((section) => {
+    const parsedLines: ParsedLineLike[] = section.ingredients.map((line) => {
+      if (reparsedAll) return reparsedAll[reparseCursor++]!;
       return cookbookParsedToWIngredient(line);
     });
     return { section, parsedLines };
@@ -981,7 +1026,7 @@ export const cookbookRecipeToRecipeInput = async (
 
   let cursor = 0;
   return {
-    name: item.name,
+    name: normalizeRecipeName(item.name),
     meta: {
       url: null,
       times: normalizeImportTimes(item.meta.times),

@@ -6,7 +6,7 @@ import {
 } from "./generated/entity-field-envelope-fields.meal.gen";
 import { ledgerPartyRefOut } from "./ledger-party-fields";
 import { mealFoodAmount } from "./meal-amount";
-import { nutrientKey } from "./nutrition";
+import { mealFoodNutrients, type MealFoodNutrients } from "./meal-fields";
 import {
   ledgerPartyShortcode,
   ingredientShortcode,
@@ -20,14 +20,7 @@ import { mealDate } from "./meal-shared";
 import { generatedMealFieldSchemas } from "./generated/entity-field-schemas.meal.gen";
 import { nutritionTotals, measureEstimate } from "./nutrition";
 
-/** @public Names a generated native model. */
-export const mealFoodNutrients = z
-  .partialRecord(nutrientKey, z.number().nonnegative())
-  .refine(
-    (values) => Object.values(values).some((value) => value != null),
-    "Enter at least one nutrient",
-  );
-export type MealFoodNutrients = z.infer<typeof mealFoodNutrients>;
+export { mealFoodNutrients, type MealFoodNutrients };
 const foodEntryCommon = {
   id: mealFoodEntryId.optional(),
   mealId: mealShortcode,

@@ -91,6 +91,7 @@ import {
   runCookbookStructuredExtraction,
   startCookbookExtractionRun,
 } from "~/server/domains/recipe/service/cookbook-ai-transport.service";
+import { parseIngredientLinesHybrid } from "~/server/domains/recipe/service/hybrid-ingredient-parser";
 import { importSingleRecipe } from "~/server/domains/recipe/service/unified-recipe-import.service";
 import {
   actorWithRun,
@@ -191,6 +192,10 @@ export async function insertImportWorkflow(
     operation.db,
     operation.actorContext,
     {
+      parseLines: (rawLines) =>
+        parseIngredientLinesHybrid(rawLines, {
+          ai: recipeImportAiContext(operation, "recipe.import"),
+        }),
       resolveLines: (lines, opts) =>
         resolveIngredientLinesBatch(lines, {
           db: operation.db,
@@ -484,6 +489,15 @@ export async function* importCookbookWorkflow(
       actor,
       item.importContext,
       {
+        parseLines: (rawLines) =>
+          parseIngredientLinesHybrid(rawLines, {
+            ai: {
+              db: context.db,
+              ...aiCallOwner(actor),
+              operation: "recipe.importCookbook",
+              interactive: false,
+            },
+          }),
         resolveLines: (lines, opts) =>
           resolveIngredientLinesBatch(lines, {
             db: context.db,
@@ -704,6 +718,24 @@ export async function* reprocessCookbookWorkflow(
         selection,
         recipe,
         context.actorContext,
+        {
+          parseLines: (rawLines) =>
+            parseIngredientLinesHybrid(rawLines, {
+              ai: {
+                db: context.db,
+                ...aiCallOwner(context.actorContext),
+                operation: "recipe.reprocessCookbook",
+                interactive: false,
+              },
+            }),
+          resolveLines: (lines, opts) =>
+            resolveIngredientLinesBatch(lines, {
+              db: context.db,
+              owner: aiCallOwner(context.actorContext),
+              cookbookContext: opts.cookbookContext,
+              sharedIngredientCache: opts.sharedIngredientCache,
+            }),
+        },
       ),
     finalize: async ({ succeeded }) => {
       await context.services.recipeCosting.dispatchRecompute(

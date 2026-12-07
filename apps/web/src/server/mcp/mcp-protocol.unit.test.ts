@@ -4,7 +4,7 @@ import {
   productDetailOut as productWithFoodOut,
 } from "@cubby/schemas/entities/product";
 import { entityFieldEnvelopeSchemas } from "@cubby/schemas/entity-field-envelopes";
-import { mealRecipeOut } from "@cubby/schemas/meal";
+import { mealFoodEntryOut, mealRecipeOut } from "@cubby/schemas/meal";
 import {
   buildNutrition,
   type NutritionTotals,
@@ -448,8 +448,20 @@ describe("MCP protocol smoke", () => {
     const mealRecipe = mock(mealRecipeOut, {
       overrides: { scaledTotals: totals },
     });
+    const foodEntry = mock(mealFoodEntryOut, {
+      overrides: {
+        sourceKind: "manual",
+        productId: null,
+        ingredientId: null,
+        name: "Greek yogurt",
+      },
+    });
     const meal = mock(entityFieldEnvelopeSchemas.meal.mcpList, {
-      overrides: { recipes: [mealRecipe], totals },
+      overrides: {
+        recipes: [mealRecipe],
+        foodEntries: [foodEntry],
+        totals,
+      },
     });
     const runEntity: ExecuteEntity = async () => ({
       action: "list",
@@ -469,10 +481,18 @@ describe("MCP protocol smoke", () => {
 
     expect(result.isError).not.toBe(true);
     expect(serialized).not.toContain(mealRecipe.id);
+    expect(serialized).not.toContain(foodEntry.id);
     expect(serialized).toContain(mealRecipe.recipeId);
     expect(result.structuredContent).toMatchObject({
       items: [
         {
+          foodEntries: [
+            {
+              sourceKind: "manual",
+              name: "Greek yogurt",
+              ledgerPartyId: foodEntry.ledgerPartyId,
+            },
+          ],
           totals: {
             nutrition: {
               sodium: { status: "complete", lower: 0 },

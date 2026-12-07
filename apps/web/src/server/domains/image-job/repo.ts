@@ -170,6 +170,17 @@ const loadLeaseDevices = async (
   );
 };
 
+const skipReasonFromResult = (result: ImageJobRow["result"]): string | null =>
+  result &&
+  typeof result === "object" &&
+  "status" in result &&
+  result.status === "skipped" &&
+  "reason" in result &&
+  typeof result.reason === "string" &&
+  result.reason.length > 0
+    ? result.reason
+    : null;
+
 /**
  * An executor's skip reason is stored as a code: on a job that retries it
  * (executor skips are failures now) or on one an older release ended as
@@ -177,7 +188,8 @@ const loadLeaseDevices = async (
  * skipped it. Stored diagnostics stay intact.
  */
 const issueText = (row: ImageJobRow, deviceRan: boolean) => {
-  switch (row.lastError) {
+  const reason = row.lastError ?? skipReasonFromResult(row.result);
+  switch (reason) {
     case "no_subject":
       return "Apple found no foreground subject.";
     case "attempts_exhausted":
@@ -193,7 +205,7 @@ const issueText = (row: ImageJobRow, deviceRan: boolean) => {
     case "Image is attached only as label evidence":
       return "The previous label-only policy skipped subject lift. Queue missing processing to retry.";
     default:
-      return row.lastError;
+      return reason;
   }
 };
 

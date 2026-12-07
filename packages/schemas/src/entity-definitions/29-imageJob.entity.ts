@@ -678,7 +678,7 @@ export const { definition, readSchemas } = defineEntityModel({
         {
           table: "Image",
           match: { id: "imageId" },
-          columns: ["sha256", "deletedAt"],
+          columns: ["sha256", "contentType", "deletedAt"],
           path: [{ table: "ImageProcessingJob", from: "imageId", to: "id" }],
         },
         {

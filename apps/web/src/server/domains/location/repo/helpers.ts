@@ -28,6 +28,7 @@ import type {
   LocationWithParentChild,
 } from "~/server/domains/location/repo/internal-types";
 import { parseLocationType } from "~/server/domains/location/repo/parse-type";
+import type { LocationSubtreeRollup } from "~/server/domains/location/repo/rollup";
 import {
   mapDbProductToInventoryEmbed,
   primaryGtinOf,
@@ -87,6 +88,7 @@ export const buildLocationWithChildren = (
   valuations: ReadonlyMap<LocationId, LocationValuation> | undefined,
   dataQualities: ReadonlyMap<LocationId, DataQuality>,
   displayImages: ReadonlyMap<string, DisplayImageSummary[]>,
+  subtreeRollups?: ReadonlyMap<LocationId, LocationSubtreeRollup>,
 ): RawLocationDetail => {
   const children =
     x.children && x.children.length > 0
@@ -100,14 +102,19 @@ export const buildLocationWithChildren = (
               valuations,
               dataQualities,
               displayImages,
+              subtreeRollups,
             ),
           )
       : [];
 
-  // The count IS the loaded list's length — there is no separate count input,
-  // so a payload cannot report items it does not carry (see `stock-items.ts`).
+  // The direct count IS the loaded list's length — there is no separate count
+  // input, so a payload cannot report items it does not carry (see
+  // `stock-items.ts`). Subtree totals and direct child counts come from the
+  // canonical recursive CTE rollup (`rollup.ts`) when provided so shallow reads
+  // (`loadLocationTree`) count the full recursive descendant subtree.
   const inventoryItems = x.inventoryItems ?? [];
   const directItemCount = inventoryItems.length;
+  const rollup = subtreeRollups?.get(x.id);
   const childrenTotalCount = sumBy(
     children,
     (child) => child.totalItemCount ?? 0,
@@ -139,13 +146,13 @@ export const buildLocationWithChildren = (
             valuations,
             dataQualities,
             displayImages,
+            subtreeRollups,
           )
         : undefined,
-    // loadLocationTree queries childCount directly; the tree builder doesn't,
-    // so fall back to the children it already materialized.
-    childCount: x.childCount ?? children.length,
+    childCount: rollup?.directChildCount ?? x.childCount ?? children.length,
     directItemCount,
-    totalItemCount: directItemCount + childrenTotalCount,
+    totalItemCount:
+      rollup?.totalItemCount ?? directItemCount + childrenTotalCount,
     inventoryItems,
     ...extractDbTimestampsFromDBRec(x),
   };

@@ -68,9 +68,12 @@ import {
   deleteRecipesByCookbookTx,
   getCookbookRecipeCoverageRefs,
   getCookbookRecipeIdsByTitle,
+  normalizeTitle,
+  normalizedTitleSql,
 } from "~/server/domains/recipe/repo/crud";
 import {
   type CookbookImportContext,
+  type CookbookRecipeConvertOptions,
   upsertCookbookRecipeFromCookbook,
 } from "~/server/domains/recipe/repo/import-recipe-convert";
 import { resolveEntityDisplayImages } from "~/server/entity-kernel/repo/entity-display-image";
@@ -681,7 +684,10 @@ export const getCookbookRecipePhotoSource = async (
               eq(recipe.cookbookSourceRecipeId, sourceRecipeId),
               and(
                 isNull(recipe.cookbookSourceRecipeId),
-                eq(recipe.name, parsedItem.data.name),
+                eq(
+                  normalizedTitleSql(recipe.name),
+                  normalizeTitle(parsedItem.data.name),
+                ),
               ),
             ),
             notDeleted(recipe),
@@ -782,8 +788,9 @@ export type CookbookReprocessSelection = {
 
 /**
  * Re-derive a cookbook's already-imported recipes from its stored `rawJson` —
- * re-running the ingredient/yield parser (WASM, **no LLM**) so a parser upgrade
- * applies without re-uploading the EPUB. Recipes are matched by title; recipes in
+ * re-running the ingredient/yield parser (and hybrid LLM repair when supplied
+ * by the workflow) so parser upgrades apply without re-uploading the EPUB.
+ * Recipes are matched by source ID or whitespace-normalized title; recipes in
  * `rawJson` that were never imported are returned as `importableExtras` rather
  * than auto-created, preserving the user's original selection.
  *
@@ -808,14 +815,14 @@ export const prepareCookbookReprocessing = async (
   const legacyImportedTitles = new Set(
     existingRefs
       .filter((row) => row.cookbookSourceRecipeId === null)
-      .map((row) => row.name.trim().toLowerCase()),
+      .map((row) => normalizeTitle(row.name)),
   );
   const cookbook = { id, name: cb.name };
   const extraction = parseStoredExtraction(id, cb.rawJson);
   const all = flattenCookbookRecipes(extraction);
   const matched = (entry: (typeof all)[number]) =>
     importedSourceIds.has(entry.recipe.id) ||
-    legacyImportedTitles.has(entry.recipe.name.trim().toLowerCase());
+    legacyImportedTitles.has(normalizeTitle(entry.recipe.name));
 
   // Already-imported recipes get re-derived; the rest are reported as extras.
   const toReprocess = all.filter(matched);
@@ -845,6 +852,7 @@ export const reprocessCookbookRecipe = async (
   selection: CookbookReprocessSelection,
   entry: CookbookReprocessSelection["recipes"][number],
   actor: ActorContext,
+  options: Omit<CookbookRecipeConvertOptions, "reparseIngredients"> = {},
 ): Promise<RecipeId> =>
   (
     await upsertCookbookRecipeFromCookbook(
@@ -854,7 +862,7 @@ export const reprocessCookbookRecipe = async (
       db,
       actor,
       selection.importContext,
-      { reparseIngredients: true },
+      { ...options, reparseIngredients: true },
     )
   ).id;
 
@@ -876,13 +884,13 @@ export const getCookbookSourceCoverage = async (
   const legacyImportedTitles = new Set(
     existingRefs
       .filter((row) => row.cookbookSourceRecipeId === null)
-      .map((row) => row.name.trim().toLowerCase()),
+      .map((row) => normalizeTitle(row.name)),
   );
   const all = flattenCookbookRecipes(source.cookbook);
   const missing = all.filter(
     (entry) =>
       !importedSourceIds.has(entry.recipe.id) &&
-      !legacyImportedTitles.has(entry.recipe.name.trim().toLowerCase()),
+      !legacyImportedTitles.has(normalizeTitle(entry.recipe.name)),
   );
   return { total: all.length, missing };
 };

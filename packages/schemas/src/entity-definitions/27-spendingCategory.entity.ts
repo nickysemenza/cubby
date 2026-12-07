@@ -607,6 +607,8 @@ export const { definition, readSchemas } = defineEntityModel({
     // A category merge reclassifies past spending; web reviews that preview first.
     mergeFlow: "specialized",
     dataQuality: {
+      // A spending category is a taxonomy label, not a thing to picture.
+      displayImage: false,
       checks: [
         {
           id: "spending_category_itemization_expectation",

@@ -302,8 +302,20 @@ export const getCookbookRecipesForDiff = async (
   });
 };
 
+/**
+ * Canonical recipe display name: trims outer whitespace and collapses internal
+ * runs of whitespace (newlines, tabs, multiple spaces, NBSP) to a single space
+ * so EPUB/PDF line-wrap variations never mint duplicate recipes.
+ */
+export const normalizeRecipeName = (title: string): string =>
+  title.trim().replace(/\s+/gu, " ");
+
 export const normalizeTitle = (title: string): string =>
-  title.trim().toLowerCase();
+  normalizeRecipeName(title).toLowerCase();
+
+/** SQL expression matching {@link normalizeTitle} on a Postgres text column. */
+export const normalizedTitleSql = (column: typeof recipe.name) =>
+  sql`lower(regexp_replace(btrim(${column}), '[[:space:]]+', ' ', 'g'))`;
 
 export const getCookbookRecipeIdsByTitle = async (
   db: Database,
@@ -358,7 +370,7 @@ export const findHouseholdRecipesByExactTitles = async (
     .where(
       and(
         notDeleted(recipe),
-        inArray(sql`lower(btrim(${recipe.name}))`, keys),
+        inArray(normalizedTitleSql(recipe.name), keys),
         excludeRecipeId ? ne(recipe.id, excludeRecipeId) : undefined,
       ),
     );
@@ -1113,9 +1125,13 @@ export const upsertCookbookRecipe = (
   cookbookRef: CookbookRef,
   db: Database,
   actor: ActorContext,
-): Promise<UpsertedRecipe> =>
-  upsertRecipeMatching(
-    input,
+): Promise<UpsertedRecipe> => {
+  const normalizedName = normalizeRecipeName(input.name);
+  const normalizedKey = normalizeTitle(normalizedName);
+  const normalizedInput =
+    normalizedName === input.name ? input : { ...input, name: normalizedName };
+  return upsertRecipeMatching(
+    normalizedInput,
     db,
     actor,
     and(
@@ -1126,10 +1142,10 @@ export const upsertCookbookRecipe = (
             eq(recipe.cookbookSourceRecipeId, cookbookRef.sourceRecipeId),
             and(
               isNull(recipe.cookbookSourceRecipeId),
-              eq(recipe.name, input.name),
+              eq(normalizedTitleSql(recipe.name), normalizedKey),
             ),
           )
-        : eq(recipe.name, input.name),
+        : eq(normalizedTitleSql(recipe.name), normalizedKey),
     ),
     {
       sourceType: "Book",
@@ -1140,6 +1156,7 @@ export const upsertCookbookRecipe = (
     },
     "Recipe_cookbookId_name_key",
   );
+};
 
 export const updateRecipe = defineMutationWriter({
   entity: "recipe",

@@ -1,15 +1,22 @@
+import { optionalAmountFromColumns } from "@cubby/schemas/codec";
 import type { ActorContext } from "@cubby/schemas/context";
+import {
+  type MealId,
+  type MealShortcode,
+  parseShortcodeFor,
+} from "@cubby/schemas/identifiers";
 import {
   mealFoodMutationOut,
   type MealNutritionInput,
   type SaveMealFoodInput,
   type removeMealFoodInput,
 } from "@cubby/schemas/meal";
-import { and, eq, inArray } from "drizzle-orm";
+import type { RawMealFoodEntryOut } from "@cubby/schemas/meal-raw-read";
+import { and, asc, eq, inArray } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 
-import type { Database } from "~/server/db";
-import { getDb, withTransaction } from "~/server/db/helpers/core";
+import type { Database, DrizzleTransaction } from "~/server/db";
+import { getDb, unwrapDb, withTransaction } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import {
   amountJsonSql,
@@ -265,4 +272,96 @@ export async function getMealNutritionRows(
       ])
     : [[], []];
   return { meals, portions, foods };
+}
+
+export interface LoadedMealFoodEntryRow {
+  entry: typeof mealFoodEntry.$inferSelect;
+  eaterId: string;
+  eaterName: string;
+  productId: string | null;
+  productName: string | null;
+  ingredientId: string | null;
+  ingredientName: string | null;
+}
+
+/** Project one joined `MealFoodEntry` row into its public read shape. */
+export function mapMealFoodEntryRow(
+  mealId: MealShortcode,
+  row: LoadedMealFoodEntryRow,
+): RawMealFoodEntryOut {
+  const { entry } = row;
+  const ledgerPartyId = parseShortcodeFor("ledgerParty", row.eaterId);
+  const productId =
+    entry.sourceKind === "product" && row.productId
+      ? parseShortcodeFor("product", row.productId)
+      : null;
+  const ingredientId =
+    entry.sourceKind === "ingredient" && row.ingredientId
+      ? parseShortcodeFor("ingredient", row.ingredientId)
+      : null;
+  const name =
+    entry.sourceKind === "product"
+      ? (row.productName ?? entry.name ?? "")
+      : entry.sourceKind === "ingredient"
+        ? (row.ingredientName ?? entry.name ?? "")
+        : (entry.name ?? "");
+  return {
+    id: entry.id,
+    mealId,
+    sourceKind: entry.sourceKind,
+    ledgerPartyId,
+    eater: {
+      id: ledgerPartyId,
+      name: row.eaterName,
+    },
+    productId,
+    ingredientId,
+    name,
+    amount: optionalAmountFromColumns(entry),
+    nutrients: entry.sourceKind === "manual" ? (entry.nutrients ?? null) : null,
+    createdAt: entry.createdAt,
+    updatedAt: entry.updatedAt,
+  };
+}
+
+/** Batch-load live `MealFoodEntry` rows grouped by internal `mealId`. */
+export async function loadMealFoodEntriesByMealIds(
+  db: Database | DrizzleTransaction,
+  mealIds: readonly MealId[],
+): Promise<Map<MealId, LoadedMealFoodEntryRow[]>> {
+  const grouped = new Map<MealId, LoadedMealFoodEntryRow[]>();
+  if (mealIds.length === 0) return grouped;
+  const rows = await unwrapDb(db)
+    .select({
+      entry: mealFoodEntry,
+      eaterId: ledgerParty.shortcode,
+      eaterName: ledgerParty.name,
+      productId: product.shortcode,
+      productName: product.name,
+      ingredientId: ingredient.shortcode,
+      ingredientName: ingredient.name,
+    })
+    .from(mealFoodEntry)
+    .innerJoin(
+      ledgerParty,
+      and(
+        eq(mealFoodEntry.ledgerPartyId, ledgerParty.id),
+        notDeleted(ledgerParty),
+      ),
+    )
+    // includes-deleted: preserve the recorded food entry after an out-of-band Product deletion.
+    .leftJoin(product, eq(mealFoodEntry.productId, product.id))
+    // includes-deleted: preserve the recorded food entry after an out-of-band Ingredient deletion.
+    .leftJoin(ingredient, eq(mealFoodEntry.ingredientId, ingredient.id))
+    .where(
+      and(inArray(mealFoodEntry.mealId, mealIds), notDeleted(mealFoodEntry)),
+    )
+    .orderBy(asc(mealFoodEntry.createdAt));
+
+  for (const row of rows) {
+    const existing = grouped.get(row.entry.mealId);
+    if (existing) existing.push(row);
+    else grouped.set(row.entry.mealId, [row]);
+  }
+  return grouped;
 }

@@ -450,7 +450,11 @@ export const productScaffold = listScaffold<
     usdaKey: productHasUsdaKey,
     // The shared displayable-image definition: what the thumbnail cell renders.
     image: productHasDisplayableImageSql(product.id),
-    inventoryMultiplicity: sql`(${eq(product.expectedQuantity, 1)} AND ${inArray(
+    // Surfaces both singleton products (`expectedQuantity = 1`) recorded more
+    // than once across any placements (`stock` + `installed`, or multiple rows
+    // within a placement) AND any product recorded under multiple active
+    // placements at the same location (e.g. duplicate `installed`+`stock` pairs).
+    inventoryMultiplicity: sql`((${product.expectedQuantity} IS NOT DISTINCT FROM 1 AND ${inArray(
       product.id,
       qb
         .select({ productId: inventoryEntry.productId })
@@ -460,7 +464,19 @@ export const productScaffold = listScaffold<
           and(eq(location.id, inventoryEntry.locationId), notDeleted(location)),
         )
         .where(notDeleted(inventoryEntry))
-        .groupBy(inventoryEntry.productId, inventoryEntry.placement)
+        .groupBy(inventoryEntry.productId)
+        .having(sql`count(*) > 1`),
+    )}) OR ${inArray(
+      product.id,
+      qb
+        .select({ productId: inventoryEntry.productId })
+        .from(inventoryEntry)
+        .innerJoin(
+          location,
+          and(eq(location.id, inventoryEntry.locationId), notDeleted(location)),
+        )
+        .where(notDeleted(inventoryEntry))
+        .groupBy(inventoryEntry.productId, inventoryEntry.locationId)
         .having(sql`count(*) > 1`),
     )})`,
     conversionCoverage: productIdsWithConversionCoverage(
