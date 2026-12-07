@@ -33,7 +33,7 @@ jobs:
         with:
           package: "@cubby/web"
           workspace-filter: "@cubby/web..."
-          wasm: "false"
+          wasm: "toolchain"
           generate: "false"
           build-command: "pnpm exec nx run @cubby/web:build-cf --outputStyle=stream"
           sentry-auth-token: ${{ secrets.SENTRY_AUTH_TOKEN }}

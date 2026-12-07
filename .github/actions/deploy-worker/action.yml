@@ -14,7 +14,7 @@ inputs:
     description: "Space-separated pnpm workspace filters for setup-node-with-deps"
     required: true
   wasm:
-    description: 'setup-node-with-deps "wasm" input: restore or false'
+    description: 'setup-node-with-deps "wasm" input: restore, toolchain, or false'
     required: false
     default: "false"
   generate:

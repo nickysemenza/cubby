@@ -4,7 +4,6 @@ import {
 } from "@cloudflare/build-output-utils";
 import { execFileSync } from "node:child_process";
 import { existsSync, linkSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
 import path from "node:path";
 
 import { walkFiles } from "cubby/tooling/tree-digest";
@@ -34,7 +33,9 @@ function runSentry(sentryBin: string, args: string[], token: string) {
 }
 
 function stageClientUploadDir(assetsDir: string, mapsDir: string): string {
-  const stageDir = mkdtempSync(path.join(tmpdir(), "cubby-sentry-client-"));
+  const stageDir = mkdtempSync(
+    path.join(webRoot, ".cloudflare/sourcemaps/.stage-"),
+  );
   const linkTree = (sourceRoot: string, extension: string) => {
     for (const file of walkFiles(sourceRoot)) {
       if (!file.endsWith(extension)) continue;
@@ -104,6 +105,7 @@ function main() {
     token,
   );
 
+  runSentry(sentryBin, ["release", "finalize", orgRelease], token);
   runSentry(sentryBin, ["release", "deploy", orgRelease, "production"], token);
 }
 
