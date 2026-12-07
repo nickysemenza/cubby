@@ -28,6 +28,7 @@ export type ProjectRow = {
   emoji?: string | null;
   notes: string | null;
   googleDriveFolderUrl: string | null;
+  portfolioUrl: string | null;
   createdAt: Date;
   updatedAt: Date;
 };

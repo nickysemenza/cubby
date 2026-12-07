@@ -35,6 +35,7 @@ import {
 import { positiveMoneyNullable } from "@cubby/schemas/money";
 import {
   googleDriveFolderUrl,
+  portfolioUrl,
   projectKindSchema,
   projectStatusSchema,
 } from "@cubby/schemas/project-fields";
@@ -377,7 +378,7 @@ export const { definition, readSchemas } = defineEntityModel({
         {
           id: "details",
           title: "Details",
-          fields: ["notes", "googleDriveFolderUrl"],
+          fields: ["notes", "googleDriveFolderUrl", "portfolioUrl"],
         },
       ],
     },
@@ -515,7 +516,7 @@ export const { definition, readSchemas } = defineEntityModel({
           kind: "fields",
           id: "resource-links",
           title: "Resources",
-          fields: ["googleDriveFolderUrl"],
+          fields: ["googleDriveFolderUrl", "portfolioUrl"],
         },
         {
           kind: "slot",
@@ -930,6 +931,14 @@ Rules:
         validation: defaultVal(googleDriveFolderUrl, null),
       },
       {
+        key: "portfolioUrl",
+        kind: "text",
+        nullable: true,
+        control: { kind: "text", renderer: "url" },
+        display: { columnGroup: "References", columnLabel: "Portfolio" },
+        validation: defaultVal(portfolioUrl, null),
+      },
+      {
         audit: false,
         key: "blockedByIds",
         kind: "identifier",
@@ -1079,6 +1088,7 @@ Rules:
       "startDate",
       "endDate",
       "notes",
+      "portfolioUrl",
       { key: "createdAt" },
       { key: "updatedAt", specialized: "updated-at" },
       "deletedAt",
@@ -1348,6 +1358,7 @@ Rules:
           "assigneeMode",
           "defaultTrade",
           "googleDriveFolderUrl",
+          "portfolioUrl",
           "blockedByIds",
           "notes",
         ],
@@ -1436,6 +1447,16 @@ Rules:
         kind: "presence",
         placeholder: "Filter images...",
         options: presenceOptions("Has image"),
+      },
+      {
+        columnId: "portfolioUrl",
+        deriveSchema: true,
+        schemaDescription:
+          "Filter to projects that do / don't link to a portfolio page.",
+        field: "portfolioUrlPresenceFilter",
+        kind: "presence",
+        placeholder: "Filter portfolio link...",
+        options: presenceOptions("Has portfolio link"),
       },
       {
         columnId: "name",

@@ -138,17 +138,48 @@ describe("project resource URLs", () => {
       projectCreateInput.parse({
         name: "Clear links",
         googleDriveFolderUrl: "",
+        portfolioUrl: "",
       }),
     ).toMatchObject({
       googleDriveFolderUrl: null,
+      portfolioUrl: null,
     });
     expect(
       projectUpdateData.parse({
         googleDriveFolderUrl: " ",
+        portfolioUrl: " ",
       }),
     ).toEqual({
       googleDriveFolderUrl: null,
+      portfolioUrl: null,
     });
+  });
+
+  it("accepts nickysemenza.com portfolio URLs and rejects invalid ones", () => {
+    const blogUrl = "https://nickysemenza.com/blog/outdoor-kitchen-island/";
+    const projectUrl = "https://nickysemenza.com/projects/cabinet/";
+
+    expect(
+      projectCreateInput.parse({
+        name: "Portfolio link",
+        portfolioUrl: blogUrl,
+      }).portfolioUrl,
+    ).toBe(blogUrl);
+    expect(
+      projectUpdateData.parse({
+        portfolioUrl: projectUrl,
+      }).portfolioUrl,
+    ).toBe(projectUrl);
+
+    for (const portfolioUrl of [
+      "not a URL",
+      "http://nickysemenza.com/blog/outdoor-kitchen-island/",
+      "https://nickysemenza.com/",
+      "https://cubby.nickysemenza.com/projects/PRJ-TEST",
+      "https://example.com/blog/outdoor-kitchen-island/",
+    ]) {
+      expect(projectUpdateData.safeParse({ portfolioUrl }).success).toBe(false);
+    }
   });
 });
 
