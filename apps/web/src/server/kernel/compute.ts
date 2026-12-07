@@ -464,13 +464,19 @@ async function computeBatchInPhase(
         )
       ) {
         skipped.add(scope.key);
-        ledger.record(
-          scope.key,
-          kernelPrints,
-          acceptedPrints(prior).flatMap(([key]) =>
-            kernelPrints.has(key) ? [key] : [],
-          ),
+        const kept = acceptedPrints(prior).flatMap(([key]) =>
+          kernelPrints.has(key) ? [key] : [],
         );
+        const decisionKeys = kept.filter((key) => key.startsWith("decision:"));
+        const otherKeys = kept.filter((key) => !key.startsWith("decision:"));
+        if (decisionKeys.length)
+          ledger.record(
+            scope.key,
+            kernelPrints,
+            decisionKeys,
+            "table:Decision",
+          );
+        if (otherKeys.length) ledger.record(scope.key, kernelPrints, otherKeys);
       }
     }
   }
@@ -689,8 +695,13 @@ async function computeBatchInPhase(
         ? [...tracked.references.values()].flat().map(identityKey)
         : [];
       ledger.recordLocal([scope.key], identityKeys);
+      ledger.record(
+        scope.key,
+        loadedPrints,
+        [...tracked.subjects].map(decisionKey),
+        "table:Decision",
+      );
       ledger.record(scope.key, loadedPrints, [
-        ...[...tracked.subjects].map(decisionKey),
         ...identityKeys,
         ...[...tracked.answers.keys()].flatMap((text) => {
           const known = answers.get(text);
@@ -1104,7 +1115,7 @@ async function loadDecisions(
   }
   for (const [subject, scopes] of wanted)
     for (const scope of scopes)
-      ledger.record(scope, prints, [decisionKey(subject)]);
+      ledger.record(scope, prints, [decisionKey(subject)], "table:Decision");
 }
 
 async function loadOwned(

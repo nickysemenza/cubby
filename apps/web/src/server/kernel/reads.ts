@@ -623,8 +623,13 @@ export function createReads(
     keys: readonly Key[],
     projection?: TableProjection,
   ) => {
+    const source = `table:${getTableName(table)}${projection === "id" ? ":id" : ""}`;
     const rows = await selectRows(table, where, projection);
-    return { rows, prints: observe(keys, keyPrints(table, rows, keys)) };
+    return {
+      rows,
+      prints: observe(keys, keyPrints(table, rows, keys), source),
+      source,
+    };
   };
   const recordAll = (
     scopes: readonly string[],
@@ -687,6 +692,7 @@ export function createReads(
     // A snapshot table's identity is its entity foreign key, not `id`.
     const identityOf = (row: ColumnValues) =>
       String(row[identityProperty(table)]);
+    const source = `table:${name}`;
     const byId = new Map<string, ColumnValues | null>();
     const reader = coalesced<ColumnValues[]>(async (keys) => {
       const ids = keys.flatMap((key) =>
@@ -756,7 +762,7 @@ export function createReads(
       }
       const read = { rows };
       return {
-        prints: observe(keys, prints),
+        prints: observe(keys, prints, source),
         pick: (requested) => {
           const wanted = new Set(requested);
           const index = requested[0] ? indexOf(requested[0]) : undefined;
@@ -772,7 +778,7 @@ export function createReads(
               });
         },
       };
-    });
+    }, source);
     tableReaders.set(name, reader);
     return reader;
   };
@@ -838,6 +844,7 @@ export function createReads(
             fingerprint(entries.sort()),
           ]),
         ),
+        "binding",
       ),
       pick: (requested) => {
         const wanted = new Set(requested);
@@ -848,7 +855,7 @@ export function createReads(
         );
       },
     };
-  });
+  }, "binding");
 
   const selectKeys = (table: PgTable, keys: readonly Key[]) => {
     const name = requireTable(table);
@@ -986,7 +993,12 @@ export function createReads(
         return (columns ?? declared).map((column) => columnKey(name, column));
       });
       const value = await load(mode.db);
-      recordAll(scopes, observe(keys, fingerprintAll(keys, value)), keys);
+      recordAll(
+        scopes,
+        observe(keys, fingerprintAll(keys, value), "prepare"),
+        keys,
+        "prepare",
+      );
       if (single) ledger.recordLocal(scopes, keys);
       return value;
     },
@@ -1059,8 +1071,12 @@ export function createReads(
       where: SQL,
     ) {
       const predicateKeys = selectKeys(table, keys);
-      const { rows, prints } = await revised(table, where, predicateKeys);
-      recordAll(scopes, prints, predicateKeys);
+      const { rows, prints, source } = await revised(
+        table,
+        where,
+        predicateKeys,
+      );
+      recordAll(scopes, prints, predicateKeys, source);
       if (single) ledger.recordLocal(scopes, keys);
       const name = getTableName(table);
       const evidence =
@@ -1073,8 +1089,13 @@ export function createReads(
 
     async selectIds(table, keys, where) {
       const predicateKeys = selectKeys(table, keys);
-      const { rows, prints } = await revised(table, where, predicateKeys, "id");
-      recordAll(scopes, prints, predicateKeys);
+      const { rows, prints, source } = await revised(
+        table,
+        where,
+        predicateKeys,
+        "id",
+      );
+      recordAll(scopes, prints, predicateKeys, source);
       if (single) ledger.recordLocal(scopes, keys);
       return rows.map((row) => ({ id: String(row.id) }));
     },
@@ -1136,9 +1157,10 @@ export function createReads(
           keys,
           rows.map(({ row }) => row),
         ),
+        "prepareEach",
       );
       for (const [scope, own] of keys) {
-        ledger.record(scope, prints, own);
+        ledger.record(scope, prints, own, "prepareEach");
         ledger.recordLocal([scope], own);
       }
       return rows.flatMap(({ row }) => (row === null ? [] : [row]));
@@ -1151,9 +1173,9 @@ export function createReads(
       requireTable(table);
       const all = [...new Set([...keys.values()].flat())];
       if (!all.length) return [];
-      const { rows, prints } = await revised(table, where, all);
+      const { rows, prints, source } = await revised(table, where, all);
       for (const [scope, own] of keys) {
-        ledger.record(scope, prints, own);
+        ledger.record(scope, prints, own, source);
         ledger.recordLocal([scope], own);
       }
       // SAFETY: rows come from `select().from(table)` of this same table.
