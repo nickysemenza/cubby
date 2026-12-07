@@ -37,6 +37,7 @@ export const ordinaryWriteFields = (
       (storage.specialized !== null &&
         storage.specialized !== "text-array" &&
         storage.specialized !== "double-precision" &&
+        storage.specialized !== "bigint" &&
         !storage.specialized.startsWith("enum:") &&
         !(
           storage.kind === "json" &&

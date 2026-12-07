@@ -33,6 +33,42 @@ describe("proposeSettlementAllocations", () => {
     ).toEqual([{ purchaseId: "PUR-2345", amount: "40.00" }]);
   });
 
+  it("settles an estimated foreign-currency order with its whole charge", () => {
+    expect(
+      proposeSettlementAllocations(
+        "PUR-2345",
+        { amount: 655.18, kind: "purchase" },
+        { statedTotal: 648, sourceCurrency: "EUR", fxStatus: "estimated" },
+      ),
+    ).toEqual([{ purchaseId: "PUR-2345", amount: "655.18" }]);
+  });
+
+  it("still splits a charge far beyond an estimated foreign total", () => {
+    expect(
+      proposeSettlementAllocations(
+        "PUR-2345",
+        { amount: 900, kind: "purchase" },
+        { statedTotal: 648, sourceCurrency: "EUR", fxStatus: "estimated" },
+      ),
+    ).toEqual([
+      { purchaseId: "PUR-2345", amount: "648.00" },
+      { purchaseId: "", amount: "252.00" },
+    ]);
+  });
+
+  it("splits the FX spread off a settled foreign order", () => {
+    expect(
+      proposeSettlementAllocations(
+        "PUR-2345",
+        { amount: 655.18, kind: "purchase" },
+        { statedTotal: 648, sourceCurrency: "EUR", fxStatus: "settled" },
+      ),
+    ).toEqual([
+      { purchaseId: "PUR-2345", amount: "648.00" },
+      { purchaseId: "", amount: "7.18" },
+    ]);
+  });
+
   it("never splits a refund against the stated total", () => {
     expect(
       proposeSettlementAllocations(

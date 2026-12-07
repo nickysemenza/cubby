@@ -11,6 +11,11 @@ import {
   type purchaseSplitCheckOut,
   splitAttributionPolicy,
 } from "@cubby/schemas/purchase";
+import {
+  formatSourceMoney,
+  sourceMajorToMinor,
+  sourceMinorToMajor,
+} from "@cubby/shared";
 import { countLabel } from "@cubby/shared/pluralize";
 import { PlusIcon } from "@phosphor-icons/react/dist/csr/Plus";
 import { useDebouncedValue } from "@tanstack/react-pacer";
@@ -33,6 +38,10 @@ import { useTradeOptions } from "~/entity/presentation/trade-options";
 import { DraftFieldSuggestion } from "~/entity/suggestions/field-suggestion-apply";
 import { purchase } from "~/integrations/tanstack-query/generated/domains/purchase.gen";
 import { formatCurrency } from "~/lib/number-format";
+import {
+  COMMON_FOREIGN_CURRENCY_OPTIONS,
+  ForeignAmountInput,
+} from "~/ui/forms/foreign-amount-field";
 import { draftNumber, NumberInput, numberDraft } from "~/ui/forms/number-input";
 import { RemoveButton } from "~/ui/forms/remove-button";
 import { Row } from "~/ui/layout/row";
@@ -99,9 +108,22 @@ function PartProjectPicker({
 }
 
 /** One part being edited; every change goes up as a patch to the draft. */
+/** Typed source-currency text (`563.5`) as minor units; null while blank or mid-edit. */
+const sourceDraftMinor = (text: string | undefined, currency: string) => {
+  const trimmed = text?.trim().replaceAll(",", "") ?? "";
+  if (trimmed === "" || !Number.isFinite(Number(trimmed))) return null;
+  try {
+    return sourceMajorToMinor(Number(trimmed), currency);
+  } catch {
+    return null;
+  }
+};
+
 function SplitPartCard({
   part,
   index,
+  sourceCurrency,
+  usdPreview,
   canRemove,
   offersProduct,
   productLabel,
@@ -112,6 +134,10 @@ function SplitPartCard({
 }: {
   part: SplitPartDraft;
   index: number;
+  /** The currency parts are typed in; null for an ordinary USD split. */
+  sourceCurrency: string | null;
+  /** The server's pro-rated USD for this part; null until the parts check out. */
+  usdPreview: number | null;
   canRemove: boolean;
   offersProduct: boolean;
   productLabel: string;
@@ -150,15 +176,43 @@ function SplitPartCard({
           className="flex-1"
           aria-label={`Part ${index + 1} name`}
         />
-        <NumberInput
-          value={draftNumber(part.cost)}
-          onValueChange={(value) => onChange({ cost: numberDraft(value) })}
-          step={0.01}
-          format={{ minimumFractionDigits: 2, maximumFractionDigits: 2 }}
-          placeholder="0.00"
-          className="w-28 shrink-0 text-right font-mono tabular-nums"
-          aria-label={`Part ${index + 1} cost`}
-        />
+        {sourceCurrency === null ? (
+          <NumberInput
+            value={draftNumber(part.cost)}
+            onValueChange={(value) => onChange({ cost: numberDraft(value) })}
+            step={0.01}
+            format={{ minimumFractionDigits: 2, maximumFractionDigits: 2 }}
+            placeholder="0.00"
+            className="w-28 shrink-0 text-right font-mono tabular-nums"
+            aria-label={`Part ${index + 1} cost`}
+          />
+        ) : (
+          <Stack gap="tight" className="w-36 shrink-0">
+            <ForeignAmountInput
+              currency={sourceCurrency}
+              minorValue={sourceDraftMinor(part.sourceCost, sourceCurrency)}
+              onMinorChange={(minor) =>
+                onChange({
+                  sourceCost:
+                    minor === null
+                      ? ""
+                      : String(sourceMinorToMajor(minor, sourceCurrency)),
+                })
+              }
+              ariaDescribedBy={`split-part-${index}-usd`}
+            />
+            <span
+              id={`split-part-${index}-usd`}
+              className="text-right font-mono text-xs text-muted-foreground tabular-nums"
+            >
+              {usdPreview === null ? (
+                <NoneValue />
+              ) : (
+                `≈ ${formatCurrency(usdPreview)} USD`
+              )}
+            </span>
+          </Stack>
+        )}
       </Row>
       <Row align="center" gap="sm" wrap>
         <Picker
@@ -269,10 +323,14 @@ function SplitPartCard({
   );
 }
 
-const bare = (part: PartDraft): SplitPartDraft => ({
+const bare = (
+  part: PartDraft,
+  sourceCurrency: string | null,
+): SplitPartDraft => ({
   ...(part.lineKind !== undefined ? { lineKind: part.lineKind } : {}),
   name: part.name,
   cost: part.cost,
+  ...(sourceCurrency !== null ? { sourceCost: part.sourceCost ?? "" } : {}),
   costType: part.costType,
   trade: part.trade,
   projectId: part.projectId,
@@ -306,17 +364,30 @@ function useSplitDraft(expense: ExpenseOut, open: boolean) {
   const [attributionPolicy, setAttributionPolicy] = useState<
     "inherit" | "clear" | undefined
   >(undefined);
+  // Undefined until the person picks: the server's starting currency stands.
+  const [chosenCurrency, setChosenCurrency] = useState<
+    string | null | undefined
+  >(undefined);
+  const startCurrency = start.data?.sourceCurrency ?? null;
+  const sourceCurrency =
+    chosenCurrency === undefined ? startCurrency : chosenCurrency;
 
   const edit = (update: (previous: PartDraft[]) => PartDraft[]) =>
     setEdited(update(parts));
   const maxParts = start.data?.maxParts ?? 0;
 
-  // One primitive key for the whole draft, so an idle dialog never re-renders on a fresh array.
-  const draftKey = JSON.stringify({
+  // A plain USD split sends exactly what it always did; choosing USD on a
+  // foreign Purchase must say so, or the server inherits its currency.
+  const checkInput = () => ({
     expenseId: expense.id,
     attributionPolicy,
-    parts: parts.map(bare),
+    ...(sourceCurrency !== null || startCurrency !== null
+      ? { sourceCurrency }
+      : {}),
+    parts: parts.map((part) => bare(part, sourceCurrency)),
   });
+  // One primitive key for the whole draft, so an idle dialog never re-renders on a fresh array.
+  const draftKey = JSON.stringify(checkInput());
   const [settledKey] = useDebouncedValue(draftKey, { wait: 250 });
   const settled = useMemo(
     () => purchaseSplitCheckInput.parse(JSON.parse(settledKey)),
@@ -335,6 +406,9 @@ function useSplitDraft(expense: ExpenseOut, open: boolean) {
     maxParts,
     attributionPolicy,
     setAttributionPolicy,
+    sourceCurrency,
+    setSourceCurrency: setChosenCurrency,
+    checkInput,
     updatePart: (key: string, patch: Partial<SplitPartDraft>) =>
       edit((previous) =>
         previous.map((part) =>
@@ -368,6 +442,7 @@ function useSplitDraft(expense: ExpenseOut, open: boolean) {
     reset: () => {
       setEdited(null);
       setAttributionPolicy(undefined);
+      setChosenCurrency(undefined);
     },
   };
 }
@@ -376,21 +451,32 @@ function useSplitDraft(expense: ExpenseOut, open: boolean) {
 function SplitTotals({
   result,
   originalCost,
+  originalSourceCostMinor,
 }: {
   result: z.output<typeof purchaseSplitCheckOut> | undefined;
   originalCost: number | null | undefined;
+  originalSourceCostMinor: number | null | undefined;
 }) {
+  const currency = result?.sourceCurrency ?? null;
+  const sourceTotal =
+    currency !== null && result?.sourcePartsTotalMinor != null
+      ? formatSourceMoney(result.sourcePartsTotalMinor, currency)
+      : null;
   return (
     <Stack gap="tight" className="border-t border-[var(--border)] pt-2">
       <Row align="center" justify="between" gap="sm">
         <span className="text-sm text-muted-foreground">Parts total</span>
         <span className="font-mono text-sm tabular-nums">
-          {result ? formatCurrency(result.partsTotal) : <NoneValue />}
+          {sourceTotal ??
+            (result ? formatCurrency(result.partsTotal) : <NoneValue />)}
         </span>
       </Row>
       <Row align="center" justify="between" gap="sm">
         <span className="text-sm text-muted-foreground">Original cost</span>
         <span className="font-mono text-sm tabular-nums">
+          {currency !== null && originalSourceCostMinor != null
+            ? `${formatSourceMoney(originalSourceCostMinor, currency)} · `
+            : null}
           {originalCost != null ? formatCurrency(originalCost) : <NoneValue />}
         </span>
       </Row>
@@ -442,7 +528,7 @@ export function SplitExpenseDialog({
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const draft = useSplitDraft(expense, open);
-  const { start, check, parts, attributionPolicy } = draft;
+  const { start, check, parts, sourceCurrency } = draft;
   const [saveError, setSaveError] = useState<string | null>(null);
 
   const reset = () => {
@@ -485,11 +571,7 @@ export function SplitExpenseDialog({
         onClick: async () => {
           // Ask again with exactly what is typed now: the live check may lag a keystroke.
           const latest = await queryClient.fetchQuery({
-            ...purchase.checkSplit.queryOptions({
-              expenseId: expense.id,
-              attributionPolicy,
-              parts: parts.map(bare),
-            }),
+            ...purchase.checkSplit.queryOptions(draft.checkInput()),
             staleTime: 0,
           });
           if (!latest.split) {
@@ -501,12 +583,30 @@ export function SplitExpenseDialog({
         },
       }}
     >
+      <Picker
+        mode="search"
+        options={COMMON_FOREIGN_CURRENCY_OPTIONS}
+        value={sourceCurrency}
+        onValueChange={(next) => draft.setSourceCurrency(next || null)}
+        label="Currency the parts are entered in"
+        placeholder="USD (default)"
+        clearable
+        compact
+      />
+
       <Stack gap="sm" className="max-h-80 overflow-y-auto">
         {parts.map((part, index) => (
           <SplitPartCard
             key={part.key}
             part={part}
             index={index}
+            sourceCurrency={sourceCurrency}
+            usdPreview={
+              sourceCurrency !== null &&
+              result?.sourceCurrency === sourceCurrency
+                ? (result.split?.parts[index]?.cost ?? null)
+                : null
+            }
             canRemove={parts.length > 2}
             offersProduct={start.data?.productNote != null}
             productLabel={productLabel}
@@ -544,7 +644,7 @@ export function SplitExpenseDialog({
         <Picker
           mode="choose"
           options={ATTRIBUTION_OPTIONS.map((option) => ({ ...option }))}
-          value={attributionPolicy ?? null}
+          value={draft.attributionPolicy ?? null}
           onValueChange={(next) => {
             const parsed = splitAttributionPolicy.safeParse(next);
             draft.setAttributionPolicy(
@@ -557,7 +657,11 @@ export function SplitExpenseDialog({
         />
       ) : null}
 
-      <SplitTotals result={result} originalCost={start.data?.originalCost} />
+      <SplitTotals
+        result={result}
+        originalCost={start.data?.originalCost}
+        originalSourceCostMinor={start.data?.originalSourceCostMinor}
+      />
     </Overlay>
   );
 }

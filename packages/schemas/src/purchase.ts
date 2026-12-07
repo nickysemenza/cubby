@@ -9,7 +9,7 @@ import {
   productFieldEnvelopeFields,
   productPublicReadFields,
 } from "./generated/entity-field-envelope-fields.product.gen";
-import { cents, dollars } from "@cubby/shared";
+import { cents, currencyMinorDigits, dollars } from "@cubby/shared";
 import { z } from "zod";
 import { dateTime } from "./codec";
 import {
@@ -47,7 +47,7 @@ import {
   oneOrMany,
   presenceFilter,
 } from "./pagination";
-import { money, moneyNullable } from "./money";
+import { foreignCurrencyCode, money, moneyNullable } from "./money";
 import {
   costTypeSchema,
   PRODUCT_QUANTITY_DESCRIPTION,
@@ -107,6 +107,8 @@ export const purchaseSettlementCandidate = z.object({
   exactAmount: z.boolean(),
   /** One cent off the stated total: a candidate, never an exact match. */
   nearAmount: z.boolean(),
+  /** For an unsettled foreign-currency purchase, within the ±6% FX tolerance band of the estimated USD total. */
+  fxBandMatch: z.boolean().default(false),
   /**
    * Why this charge's account cannot settle the order (another member's
    * account, or not one the order's payment evidence names). Ranked last;
@@ -146,18 +148,25 @@ export const purchaseSettlementCandidatesOut = z.object({
 type SettlementRankFlags = {
   exactAmount: boolean;
   nearAmount: boolean;
+  fxBandMatch?: boolean;
   merchantMatches: boolean;
   conflicts: readonly SettlementConflictKind[];
 };
 
 /** Deterministic rank tier: a conflicting account ranks below everything; then
- * an exact stated-total charge outranks a one-cent near miss, which outranks a
- * vendor-name match, which outranks a bare date-proximity hit (the repo orders
- * by exactly these flags before days). */
+ * an exact stated-total charge outranks a one-cent near miss or FX-band match,
+ * which outranks a vendor-name match, which outranks a bare date-proximity hit
+ * (the repo orders by exactly these flags before days). */
 function settlementTier(candidate: SettlementRankFlags): number {
   return (
     (candidate.conflicts.length > 0 ? -8 : 0) +
-    (candidate.exactAmount ? 4 : candidate.nearAmount ? 2 : 0) +
+    (candidate.exactAmount
+      ? 4
+      : candidate.nearAmount
+        ? 2
+        : candidate.fxBandMatch
+          ? 2
+          : 0) +
     (candidate.merchantMatches ? 1 : 0)
   );
 }
@@ -329,6 +338,40 @@ export type ReclassifyPurchaseDocumentInput = z.infer<
  */
 export const RECONCILIATION_TOLERANCE = 0.01;
 
+/**
+ * Minor units of slack a source-currency total tolerates: none for a
+ * zero-decimal currency (JPY), one minor unit otherwise.
+ */
+export const sourceReconciliationToleranceMinor = (currency: string): number =>
+  currencyMinorDigits(currency) === 0 ? 0 : 1;
+
+/**
+ * Whether a foreign-currency purchase's posted refunds explain its USD gap,
+ * the same refund rule the USD verdict applies.
+ */
+const usdRefundExplainsGap = (p: {
+  statedTotal: number | null;
+  expenseTotal: number;
+  unpricedExpenseCount?: number;
+  sourceUnpricedExpenseCount?: number;
+  postedRefundTotal?: number;
+  financialReconciliation?: { postedRefundTotal: number };
+}): boolean => {
+  if (p.statedTotal === null) return false;
+  const toleranceInCents = cents(RECONCILIATION_TOLERANCE);
+  const deltaInCents = cents(p.expenseTotal) - cents(p.statedTotal);
+  const postedRefundInCents = Math.round(
+    (p.postedRefundTotal ?? p.financialReconciliation?.postedRefundTotal ?? 0) *
+      100,
+  );
+  return (
+    (p.unpricedExpenseCount ?? 0) === 0 &&
+    (p.sourceUnpricedExpenseCount ?? 0) === 0 &&
+    deltaInCents < -toleranceInCents &&
+    postedRefundInCents === deltaInCents
+  );
+};
+
 export const reconcilePurchase = (p: {
   statedTotal: number | null;
   expenseTotal: number;
@@ -336,7 +379,30 @@ export const reconcilePurchase = (p: {
   unpricedExpenseCount?: number;
   postedRefundTotal?: number;
   financialReconciliation?: { postedRefundTotal: number };
+  /**
+   * A foreign-currency purchase reconciles its paperwork in the currency it
+   * was stated in: the source-priced lines against the source stated total.
+   * USD-native lines (a transfer fee added after the invoice) carry no source
+   * cost and stay out of that comparison.
+   */
+  sourceCurrency?: string | null;
+  sourceStatedTotalMinor?: number | null;
+  /** Sum of the vendor lines' `sourceCostMinor`, priced lines only. */
+  sourceExpenseTotalMinor?: number | null;
+  /** Vendor lines carrying a `sourceCostMinor`. */
+  sourceExpenseCount?: number;
+  /** Vendor lines stated in a foreign currency with no source cost yet. */
+  sourceUnpricedExpenseCount?: number;
 }): PurchaseReconciliation => {
+  if (p.sourceCurrency != null && p.sourceStatedTotalMinor != null) {
+    const toleranceMinor = sourceReconciliationToleranceMinor(p.sourceCurrency);
+    const deltaMinor =
+      (p.sourceExpenseTotalMinor ?? 0) - p.sourceStatedTotalMinor;
+    if (Math.abs(deltaMinor) <= toleranceMinor) return "match";
+    if (p.sourceExpenseCount === 0) return "unknown";
+    if (usdRefundExplainsGap(p)) return "refund_adjusted";
+    return "mismatch";
+  }
   if (p.statedTotal === null) return "unknown";
   const toleranceInCents = cents(RECONCILIATION_TOLERANCE);
   const deltaInCents = cents(p.expenseTotal) - cents(p.statedTotal);
@@ -389,6 +455,12 @@ export const splitExpenseInput = z.object({
    * both defensible, but neither is a safe implicit default.
    */
   attributionPolicy: z.enum(["inherit", "clear"]).optional(),
+  /**
+   * The currency the parts were stated in when the original was a foreign
+   * purchase (or is being itemized from a foreign invoice). Each part then
+   * carries its `sourceCostMinor`; `cost` stays the pro-rated USD.
+   */
+  sourceCurrency: foreignCurrencyCode.nullable().optional(),
   parts: z
     .array(
       z.object({
@@ -398,6 +470,10 @@ export const splitExpenseInput = z.object({
         // matching the parent Expense.cost it divides. See
         // negative-expenses-family-contributions in memory.
         cost: money,
+        /** The part's source-currency code; requires the split's `sourceCurrency`. */
+        sourceCurrency: foreignCurrencyCode.nullable().optional(),
+        /** The part's cost in source-currency minor units (cents for EUR, yen for JPY). */
+        sourceCostMinor: z.number().int().nullable().optional(),
         lineKind: expenseLineKindSchema.optional(),
         costType: costTypeSchema,
         spendingCategoryId: spendingCategoryShortcode
@@ -466,6 +542,8 @@ export const splitPartDraft = z.object({
   lineKind: expenseLineKindSchema.optional(),
   name: z.string(),
   cost: z.string(),
+  /** The part's amount as typed in the split's source currency; USD is pro-rated from it. */
+  sourceCost: z.string().optional(),
   costType: costTypeSchema,
   trade: tradeSchema.nullable(),
   projectId: z.string(),
@@ -484,6 +562,10 @@ export const purchaseSplitStartOut = z.object({
   /** The sentence an explicit confirmation shows before the write. */
   confirm: z.string(),
   originalCost: z.number().nullable(),
+  /** The source currency parts are entered in; null for an ordinary USD split. */
+  sourceCurrency: foreignCurrencyCode.nullable().optional(),
+  /** The original's cost in source-currency minor units, when it carries one. */
+  originalSourceCostMinor: z.number().int().nullable().optional(),
   /** The linked product a part can inherit; null when the expense has none. */
   productName: z.string().nullable(),
   /** The note under the parts when a product can be handed to one part. */
@@ -498,6 +580,12 @@ export const splitAttributionPolicy = z.enum(["inherit", "clear"]);
 export const purchaseSplitCheckInput = z.object({
   expenseId: expenseShortcode,
   attributionPolicy: splitAttributionPolicy.optional(),
+  /**
+   * Enter the parts in this currency: each part's `sourceCost` (or `cost`
+   * when `sourceCost` is absent) is a source amount, and the original's USD
+   * cost is pro-rated across the parts by those amounts.
+   */
+  sourceCurrency: foreignCurrencyCode.nullable().optional(),
   parts: z.array(splitPartDraft).max(MAX_SPLIT_EXPENSE_PARTS),
 });
 export const purchaseSplitCheckOut = z.object({
@@ -508,6 +596,10 @@ export const purchaseSplitCheckOut = z.object({
   originalCost: z.number().nullable(),
   /** `partsTotal` minus `originalCost`; null when the original has no cost. */
   delta: z.number().nullable(),
+  /** The source currency the parts were checked in; null for a USD split. */
+  sourceCurrency: foreignCurrencyCode.nullable().optional(),
+  /** The parts' source-currency total in minor units; null for a USD split. */
+  sourcePartsTotalMinor: z.number().int().nullable().optional(),
   /** Why the parts cannot be saved yet; null when they can. */
   reason: z.string().nullable(),
   /** The line under the totals, already worded. */

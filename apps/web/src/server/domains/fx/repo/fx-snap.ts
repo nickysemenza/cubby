@@ -1,0 +1,323 @@
+import { type ActorContext, systemActor } from "@cubby/schemas/context";
+import type { ExpenseId, PurchaseId } from "@cubby/schemas/identifiers";
+import { fxStatusSchema } from "@cubby/schemas/money";
+import * as Sentry from "@sentry/tanstackstart-react";
+import { and, eq, exists, inArray, isNotNull, ne, sql } from "drizzle-orm";
+import { uniq } from "es-toolkit";
+
+import { scrubbedError } from "~/lib/error-diagnostics";
+import type { FetchFrankfurterOptions } from "~/server/clients/frankfurter";
+import type { Database, DrizzleTransaction } from "~/server/db";
+import {
+  databaseForTransaction,
+  getDb,
+  runAfterCommit,
+  withTransaction,
+} from "~/server/db/helpers/core";
+import { notDeleted } from "~/server/db/helpers/predicates";
+import {
+  entityAttachment,
+  expense,
+  financialTransaction,
+  financialTransactionAllocation,
+  ledgerSourceClaim,
+  purchase,
+} from "~/server/db/schema";
+import { sqlEnumConstant } from "~/server/db/sql-enum";
+import {
+  rejectPurchaseEventWhere,
+  updatePurchaseEventRecords,
+} from "~/server/domains/financial-transaction/repo/purchase-event-mutations";
+import {
+  type FxSnapPlan,
+  planForeignPurchaseFxSnap,
+} from "~/server/domains/fx/policy/fx-snap-policy";
+import { getOrFetchExchangeRate } from "~/server/domains/fx/repo/exchange-rate";
+import {
+  pricingProductIds,
+  syncChangedEffectivePrices,
+} from "~/server/domains/product/repo/price-sync";
+import { loadEffectiveProductPricesById } from "~/server/domains/product/repo/pricing";
+import { householdWrite } from "~/server/kernel/api";
+
+/** Foreign, non-manual live Purchases: the only ones a snap can move. */
+const foreignPurchases = (ids: readonly PurchaseId[]) =>
+  and(
+    inArray(purchase.id, [...ids]),
+    isNotNull(purchase.sourceCurrency),
+    sql`${purchase.fxStatus} IS DISTINCT FROM ${sqlEnumConstant(fxStatusSchema, fxStatusSchema.enum.manual)}`,
+    notDeleted(purchase),
+  );
+
+const rateKey = (currency: string, date: string | null) =>
+  `${currency}:${date ?? "latest"}`;
+
+/**
+ * Move foreign-currency Purchases' USD figures to follow their money: the
+ * posted charge settles them, a pending one or the ECB reference rate
+ * estimates them, and item costs pro-rate by their source amounts. Manual FX
+ * is never touched. Rates resolve before the write opens; a rate or write
+ * failure is reported, never thrown, since this follows an already-committed
+ * write. Returns how many Purchases changed.
+ */
+async function snapForeignPurchasesFx(
+  db: Database,
+  purchaseIds: readonly PurchaseId[],
+  actor: ActorContext,
+  options: Pick<FetchFrankfurterOptions, "fetchFn" | "today"> = {},
+): Promise<number> {
+  const ids = uniq(purchaseIds);
+  if (!ids.length) return 0;
+  try {
+    const candidates = await getDb(db)
+      .select({
+        sourceCurrency: purchase.sourceCurrency,
+        date: purchase.date,
+      })
+      .from(purchase)
+      .where(foreignPurchases(ids));
+    if (!candidates.length) return 0;
+
+    const rates = new Map<
+      string,
+      Awaited<ReturnType<typeof getOrFetchExchangeRate>>
+    >();
+    for (const { sourceCurrency, date } of candidates) {
+      const key = rateKey(sourceCurrency!, date);
+      if (rates.has(key)) continue;
+      rates.set(
+        key,
+        await getOrFetchExchangeRate(
+          db,
+          { baseCurrency: sourceCurrency!, date },
+          options,
+        ).catch((error: unknown) => {
+          Sentry.captureException(scrubbedError(error));
+          return null;
+        }),
+      );
+    }
+
+    return await householdWrite(db, (database) =>
+      withTransaction(database, async (tx) => {
+        const purchases = await tx
+          .select({
+            id: purchase.id,
+            date: purchase.date,
+            statedTotal: purchase.statedTotal,
+            sourceCurrency: purchase.sourceCurrency,
+            sourceStatedTotalMinor: purchase.sourceStatedTotalMinor,
+            fxStatus: purchase.fxStatus,
+            fxRate: purchase.fxRate,
+            fxRateDate: purchase.fxRateDate,
+          })
+          .from(purchase)
+          .where(foreignPurchases(ids))
+          .orderBy(purchase.id)
+          .for("update");
+        if (!purchases.length) return 0;
+        const live = purchases.map((row) => row.id);
+        const expenses = await tx
+          .select({
+            id: expense.id,
+            purchaseId: expense.purchaseId,
+            productId: expense.productId,
+            sourceCurrency: expense.sourceCurrency,
+            sourceCostMinor: expense.sourceCostMinor,
+            cost: expense.cost,
+            lineKind: expense.lineKind,
+            lineBasis: expense.lineBasis,
+            hasSourceClaim: sql<boolean>`${exists(
+              tx
+                .select({ id: ledgerSourceClaim.id })
+                .from(ledgerSourceClaim)
+                .where(
+                  and(
+                    eq(ledgerSourceClaim.expenseId, expense.id),
+                    notDeleted(ledgerSourceClaim),
+                  ),
+                ),
+            )}`,
+            hasAttachment: sql<boolean>`${exists(
+              tx
+                .select({ id: entityAttachment.id })
+                .from(entityAttachment)
+                .where(
+                  and(
+                    eq(entityAttachment.entityKind, "expense"),
+                    eq(entityAttachment.entityId, expense.id),
+                    notDeleted(entityAttachment),
+                  ),
+                ),
+            )}`,
+          })
+          .from(expense)
+          .where(and(inArray(expense.purchaseId, live), notDeleted(expense)))
+          .orderBy(expense.id);
+        const allocations = await tx
+          .select({
+            purchaseId: financialTransactionAllocation.purchaseId,
+            amountMinor: financialTransactionAllocation.amountMinor,
+            transactionStatus: financialTransaction.status,
+            transactionKind: financialTransaction.kind,
+          })
+          .from(financialTransactionAllocation)
+          .innerJoin(
+            financialTransaction,
+            sql`${financialTransaction.id} = ${financialTransactionAllocation.transactionId}`,
+          )
+          .where(
+            and(
+              inArray(financialTransactionAllocation.purchaseId, live),
+              notDeleted(financialTransactionAllocation),
+              notDeleted(financialTransaction),
+              ne(financialTransaction.status, "void"),
+            ),
+          );
+
+        const plans = purchases.flatMap((row) => {
+          const plan = planForeignPurchaseFxSnap({
+            purchase: {
+              sourceCurrency: row.sourceCurrency,
+              sourceStatedTotalMinor: row.sourceStatedTotalMinor,
+              statedTotalMinor: row.statedTotal,
+              fxStatus: row.fxStatus,
+              fxRate: row.fxRate,
+              fxRateDate: row.fxRateDate,
+            },
+            expenses: expenses
+              .filter((line) => line.purchaseId === row.id)
+              .map((line) => ({
+                id: line.id,
+                sourceCurrency: line.sourceCurrency,
+                sourceCostMinor: line.sourceCostMinor,
+                costMinor: line.cost,
+                lineKind: line.lineKind,
+                lineBasis: line.lineBasis,
+                productId: line.productId,
+                canRetireLump:
+                  line.lineBasis === "allocation" &&
+                  line.lineKind === "principal" &&
+                  line.sourceCostMinor === null &&
+                  line.productId === null &&
+                  !line.hasSourceClaim &&
+                  !line.hasAttachment,
+              })),
+            allocations: allocations.filter(
+              (allocation) => allocation.purchaseId === row.id,
+            ),
+            ecbReference:
+              rates.get(rateKey(row.sourceCurrency!, row.date)) ?? null,
+          });
+          return plan ? [{ id: row.id, plan }] : [];
+        });
+        if (!plans.length) return 0;
+
+        const repriced = new Set(
+          plans.flatMap(({ plan }) =>
+            plan.expenseUpdates.map((update) => update.id),
+          ),
+        );
+        const pricesBefore = await loadEffectiveProductPricesById(
+          tx,
+          pricingProductIds(
+            expenses
+              .filter((line) => repriced.has(line.id))
+              .map((line) => line.productId),
+          ),
+        );
+        const transaction = databaseForTransaction(tx);
+        await updatePurchaseEventRecords(
+          transaction,
+          "purchase",
+          plans.map(({ id, plan }) => ({
+            id,
+            values: purchaseValues(plan),
+          })),
+          actor,
+        );
+        await updatePurchaseEventRecords(
+          transaction,
+          "expense",
+          plans.flatMap(({ plan }) =>
+            plan.expenseUpdates.map((update) => ({
+              // SAFETY: the update ids come from the Expense rows read above.
+              id: update.id as ExpenseId,
+              values: { cost: update.costMinor },
+            })),
+          ),
+          actor,
+        );
+        const retired = plans.flatMap(({ plan }) => plan.retireExpenseIds);
+        if (retired.length)
+          await rejectPurchaseEventWhere(
+            transaction,
+            "expense",
+            // SAFETY: the retired ids come from the Expense rows read above.
+            inArray(expense.id, retired as ExpenseId[]),
+            actor,
+          );
+        await syncChangedEffectivePrices(tx, pricesBefore);
+        return plans.length;
+      }),
+    );
+  } catch (error) {
+    Sentry.captureException(scrubbedError(error));
+    return 0;
+  }
+}
+
+const purchaseValues = (plan: FxSnapPlan) => ({
+  statedTotal: plan.statedTotalMinor,
+  fxStatus: plan.fxStatus,
+  fxRate: plan.fxRate,
+  fxRateDate: plan.fxRateDate,
+});
+
+/**
+ * Snap these Purchases once the enclosing write commits: a charge's posting,
+ * amount or allocation moved, so their FX figures may follow. Every write in
+ * one transaction shares a single snap, and the rate fetch never holds a lock.
+ */
+export const snapForeignPurchasesFxAfterCommit = (
+  tx: Database | DrizzleTransaction,
+  purchaseIds: readonly PurchaseId[],
+): Promise<void> =>
+  purchaseIds.length
+    ? runAfterCommit(tx, {
+        key: "fx:snap-foreign-purchases",
+        items: [...purchaseIds],
+        flush: async (committed, ids) => {
+          await snapForeignPurchasesFx(committed, ids, systemActor());
+        },
+      })
+    : Promise.resolve();
+
+/**
+ * Find any live unsettled/estimated foreign Purchases and re-snap them
+ * (e.g. after background bank reconciliation transitions a charge pending -> posted).
+ */
+export async function snapUnsettledForeignPurchasesFx(
+  db: Database,
+  actor: ActorContext = systemActor(),
+  options: Pick<FetchFrankfurterOptions, "fetchFn" | "today"> = {},
+): Promise<number> {
+  const rows = await getDb(db)
+    .select({ id: purchase.id })
+    .from(purchase)
+    .where(
+      and(
+        isNotNull(purchase.sourceCurrency),
+        sql`(${purchase.fxStatus} IS NULL OR ${purchase.fxStatus} = ${sqlEnumConstant(fxStatusSchema, fxStatusSchema.enum.estimated)})`,
+        notDeleted(purchase),
+      ),
+    )
+    .limit(200);
+  if (!rows.length) return 0;
+  return snapForeignPurchasesFx(
+    db,
+    rows.map((row) => row.id),
+    actor,
+    options,
+  );
+}

@@ -38,7 +38,14 @@ import {
   vendorAccountShortcode,
 } from "../identifier-fields.js";
 import { imageUrlSummary } from "@cubby/schemas/image-summary";
-import { money, wholeCentAmount } from "@cubby/schemas/money";
+import {
+  foreignCurrencyCode,
+  fxStatusSchema,
+  money,
+  positiveFxRate,
+  sourceMinorAmount,
+  wholeCentAmount,
+} from "@cubby/schemas/money";
 import {
   purchaseImages,
   purchaseLifecycleDisposition,
@@ -1174,6 +1181,71 @@ export const { definition, readSchemas } = defineEntityModel({
         validation: defaultVal(wholeCentAmount.nullable(), null),
       },
       {
+        key: "sourceCurrency",
+        kind: "text",
+        nullable: true,
+        description:
+          "The non-USD ISO-4217 code the purchase was stated in; null for USD.",
+        control: { kind: "text", placeholder: "EUR" },
+        display: { columnGroup: "Booking", listHidden: true, width: "sm" },
+        validation: defaultVal(foreignCurrencyCode.nullable(), null),
+      },
+      {
+        key: "sourceStatedTotalMinor",
+        kind: "number",
+        nullable: true,
+        label: "Source stated total",
+        description:
+          "The stated total in the source currency's ISO-4217 minor units (cents for EUR, yen for JPY).",
+        control: { kind: "number" },
+        display: { columnGroup: "Booking", listHidden: true, width: "sm" },
+        validation: defaultVal(sourceMinorAmount.nullable(), null),
+      },
+      {
+        key: "fxStatus",
+        kind: "enum",
+        nullable: true,
+        label: "FX status",
+        description:
+          "How the USD figures were reached: estimated from a reference rate, settled from the posted charge, or entered manually.",
+        control: {
+          kind: "select",
+          options: [
+            { value: "estimated", label: "Estimated", color: "warning" },
+            { value: "settled", label: "Settled", color: "positive" },
+            { value: "manual", label: "Manual", color: "info" },
+          ],
+        },
+        display: {
+          columnGroup: "Booking",
+          listHidden: true,
+          width: "sm",
+          optionRole: "status",
+          optionColor: "neutral-status",
+        },
+        validation: defaultVal(fxStatusSchema.nullable(), null),
+      },
+      {
+        key: "fxRate",
+        kind: "number",
+        nullable: true,
+        label: "FX rate",
+        description: "USD per one source-currency unit.",
+        control: { kind: "number" },
+        display: { columnGroup: "Booking", listHidden: true, width: "sm" },
+        validation: defaultVal(positiveFxRate.nullable(), null),
+      },
+      {
+        key: "fxRateDate",
+        kind: "text",
+        nullable: true,
+        label: "FX rate date",
+        description: "The date the FX rate applies to.",
+        control: { kind: "text", placeholder: "YYYY-MM-DD" },
+        display: { columnGroup: "Booking", listHidden: true, width: "sm" },
+        validation: defaultVal(plainDate.nullable(), null),
+      },
+      {
         key: "notes",
         kind: "text",
         nullable: true,
@@ -1587,6 +1659,11 @@ export const { definition, readSchemas } = defineEntityModel({
       "displayLabel",
       "date",
       { key: "statedTotal", specialized: "minor-unit-money" },
+      "sourceCurrency",
+      { key: "sourceStatedTotalMinor", specialized: "bigint" },
+      { key: "fxStatus", specialized: "enum:fxStatus" },
+      { key: "fxRate", specialized: "double-precision" },
+      "fxRateDate",
       "notes",
       { key: "createdAt" },
       { key: "updatedAt", specialized: "updated-at" },
@@ -1659,6 +1736,11 @@ export const { definition, readSchemas } = defineEntityModel({
           "orderId",
           "displayLabel",
           "statedTotal",
+          "sourceCurrency",
+          "sourceStatedTotalMinor",
+          "fxStatus",
+          "fxRate",
+          "fxRateDate",
           "notes",
         ],
         vendor: ["vendorId"],
@@ -1704,6 +1786,26 @@ export const { definition, readSchemas } = defineEntityModel({
       {
         name: "Purchase_statedTotal_minor_range_check",
         sql: "{statedTotal} IS NULL OR abs({statedTotal}) <= 100000000000000",
+      },
+      {
+        name: "Purchase_sourceCurrency_check",
+        sql: "{sourceCurrency} IS NULL OR ({sourceCurrency} ~ '^[A-Z]{3}$' AND {sourceCurrency} <> 'USD')",
+      },
+      {
+        name: "Purchase_sourceStatedTotalMinor_check",
+        sql: "{sourceStatedTotalMinor} IS NULL OR ({sourceCurrency} IS NOT NULL AND abs({sourceStatedTotalMinor}) <= 100000000000000)",
+      },
+      {
+        name: "Purchase_fxStatus_check",
+        sql: "{fxStatus} IS NULL OR ({sourceCurrency} IS NOT NULL AND {fxStatus} IN ('estimated', 'settled', 'manual'))",
+      },
+      {
+        name: "Purchase_fxRate_check",
+        sql: "{fxRate} IS NULL OR ({sourceCurrency} IS NOT NULL AND {fxRate} > 0 AND {fxRate} < 1000000)",
+      },
+      {
+        name: "Purchase_fxRateDate_check",
+        sql: "{fxRateDate} IS NULL OR {sourceCurrency} IS NOT NULL",
       },
     ],
     relations: {

@@ -38,3 +38,26 @@ export const settledMoney = z.number().refine((value) => {
     return false;
   }
 }, "money must be exact whole cents within the supported dollar-number wire range");
+
+/** A non-USD ISO-4217 code a foreign-currency purchase or expense was stated in. */
+export const foreignCurrencyCode = z
+  .string()
+  .trim()
+  .toUpperCase()
+  .regex(/^[A-Z]{3}$/u, "sourceCurrency must be a three-letter ISO-4217 code")
+  .refine((code) => code !== "USD", "sourceCurrency must be non-USD");
+
+/** How a foreign amount's USD figure was reached. */
+export const fxStatusSchema = z.enum(["estimated", "settled", "manual"]);
+
+/** A source-currency amount in that currency's ISO-4217 minor units. */
+export const sourceMinorAmount = z
+  .number()
+  .int()
+  .refine(
+    (value) => Math.abs(value) <= 100_000_000_000_000,
+    "source amount exceeds the supported minor-unit range",
+  );
+
+/** USD per one source-currency unit. */
+export const positiveFxRate = z.number().positive().lt(1_000_000);

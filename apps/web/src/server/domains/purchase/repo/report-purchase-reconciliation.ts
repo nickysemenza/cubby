@@ -1,4 +1,5 @@
 import type { RawPurchaseOut } from "@cubby/schemas/purchase-raw-read";
+import { formatFxRate, formatSourceMoney } from "@cubby/shared";
 
 import {
   optionColor,
@@ -23,22 +24,63 @@ const NOTES = {
     "The expenses don't add up to what the purchase stated, and posted refund evidence doesn't fully explain the difference. Review the expenses, stated total, or settlement evidence.",
 } satisfies Record<RawPurchaseOut["reconciliation"], string>;
 
+type ReconciliationPurchase = Pick<
+  RawPurchaseOut,
+  "statedTotal" | "expenseTotal" | "reconciliation"
+> &
+  Partial<
+    Pick<
+      RawPurchaseOut,
+      "sourceCurrency" | "sourceStatedTotalMinor" | "fxStatus" | "fxRate"
+    >
+  >;
+
+const FX_STATUS_LABEL = {
+  settled: "Settled",
+  estimated: "Estimated",
+  manual: "Manual",
+} satisfies Record<NonNullable<RawPurchaseOut["fxStatus"]>, string>;
+
+/**
+ * `€563.50 · 1 EUR = 1.1627 USD · Settled`: the amount the paperwork was
+ * stated in, the rate its USD figures used, and how that rate was reached.
+ */
+const originalCurrencyText = (
+  purchase: ReconciliationPurchase,
+): string | null => {
+  const currency = purchase.sourceCurrency;
+  if (currency == null) return null;
+  const parts = [
+    purchase.sourceStatedTotalMinor == null
+      ? currency
+      : formatSourceMoney(purchase.sourceStatedTotalMinor, currency),
+  ];
+  if (purchase.fxRate != null && purchase.fxRate > 0)
+    parts.push(formatFxRate(purchase.fxRate, currency));
+  if (purchase.fxStatus != null) parts.push(FX_STATUS_LABEL[purchase.fxStatus]);
+  return parts.join(" · ");
+};
+
 /**
  * What the paperwork said against what the lines add up to. A stated total is a cue, never spend:
  * the two are compared, not reconciled into each other.
  */
-const composeReconciliationSection = (
-  purchase: Pick<
-    RawPurchaseOut,
-    "statedTotal" | "expenseTotal" | "reconciliation"
-  >,
-) =>
-  sectionOut({
+const composeReconciliationSection = (purchase: ReconciliationPurchase) => {
+  const original = originalCurrencyText(purchase);
+  return sectionOut({
     rows: [
       {
         label: "Stated",
         value: { type: "money", amount: purchase.statedTotal },
       },
+      ...(original === null
+        ? []
+        : [
+            {
+              label: "Original currency",
+              value: { type: "text" as const, text: original },
+            },
+          ]),
       {
         label: "Expenses",
         value: { type: "money", amount: purchase.expenseTotal },
@@ -73,10 +115,8 @@ const composeReconciliationSection = (
       },
     ],
   });
+};
 
 export const purchaseReconciliationReport = (
-  purchase: Pick<
-    RawPurchaseOut,
-    "statedTotal" | "expenseTotal" | "reconciliation"
-  >,
+  purchase: ReconciliationPurchase,
 ) => sectionBlocks(composeReconciliationSection(purchase));

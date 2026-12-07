@@ -34,6 +34,7 @@ import {
   purchaseReconciliation,
   RECONCILIATION_TOLERANCE,
   reconcilePurchase,
+  sourceReconciliationToleranceMinor,
   splitExpenseDelta,
 } from "@cubby/schemas/purchase";
 import {
@@ -48,11 +49,22 @@ import {
 import {
   parseShortcode,
   cents,
+  CURRENCY_MINOR_DIGITS,
   moneyToMinor,
   minorToMoney,
   nullableWholeCentToMinor,
+  sourceMinorToMajor,
 } from "@cubby/shared";
-import { and, asc, eq, inArray, isNull, type SQL, sql } from "drizzle-orm";
+import {
+  and,
+  asc,
+  eq,
+  inArray,
+  isNull,
+  type SQL,
+  sql,
+  type SQLWrapper,
+} from "drizzle-orm";
 import type { PgTable } from "drizzle-orm/pg-core";
 import { uniq } from "es-toolkit";
 import { z } from "zod";
@@ -121,12 +133,16 @@ import {
 import { expenseScaffold } from "~/server/domains/expense/repo/lookup";
 import {
   calculateFinancialReconciliation,
+  hasPostedSettlementCharge,
   postedRefundTotal,
   settleableExpenseTotal,
   settleableUnpricedExpenseCount,
   vendorExpenseAggregate,
   vendorExpenseCount,
   vendorExpenseTotal,
+  vendorSourceExpenseCount,
+  vendorSourceExpenseTotalMinor,
+  vendorSourceUnpricedExpenseCount,
   vendorUnpricedExpenseCount,
 } from "~/server/domains/financial-transaction/repo/financial-reconciliation";
 import {
@@ -145,6 +161,7 @@ import {
   updatePurchaseEventWhere,
 } from "~/server/domains/financial-transaction/repo/purchase-event-mutations";
 import { purchaseRecords } from "~/server/domains/financial-transaction/repo/purchase-event-records";
+import { snapForeignPurchasesFxAfterCommit } from "~/server/domains/fx/repo/fx-snap";
 import { syncEntityImages } from "~/server/domains/image/repo/entity-image-sync";
 import {
   resolveMemberAssignee,
@@ -163,6 +180,7 @@ import {
 } from "~/server/domains/purchase-money/repo/order-identity";
 import {
   assertBookingFolds,
+  fxFoldSettledSide,
   planBookingFolds,
   readPurchaseBookings,
 } from "~/server/domains/purchase/repo/booking-fold";
@@ -274,6 +292,12 @@ const purchaseVendorExpenseCount = vendorExpenseCount(purchaseId);
 const purchaseVendorUnpricedExpenseCount =
   vendorUnpricedExpenseCount(purchaseId);
 
+const purchaseVendorSourceExpenseTotalMinor =
+  vendorSourceExpenseTotalMinor(purchaseId);
+const purchaseVendorSourceExpenseCount = vendorSourceExpenseCount(purchaseId);
+const purchaseVendorSourceUnpricedExpenseCount =
+  vendorSourceUnpricedExpenseCount(purchaseId);
+
 const purchasePostedRefundTotal = postedRefundTotal(purchaseId);
 
 const purchaseDocumentCount = declaredRollup(
@@ -365,6 +389,16 @@ const syncPurchaseImages = async (
  * `expected_mismatch` exception, which only the gap condition applies, so an
  * excepted mismatch has no verdict.
  */
+/** `sourceReconciliationToleranceMinor` in SQL: 0 for a zero-decimal code, else 1. */
+const ZERO_DECIMAL_CURRENCIES = Object.entries(CURRENCY_MINOR_DIGITS)
+  .filter(([, digits]) => digits === 0)
+  .map(([code]) => code);
+const sourceToleranceMinorSql = (currency: SQLWrapper): SQL =>
+  sql`(CASE WHEN ${currency} IN (${sql.join(
+    ZERO_DECIMAL_CURRENCIES.map((code) => sql`${code}`),
+    sql`, `,
+  )}) THEN 0 ELSE ${sourceReconciliationToleranceMinor("EUR")} END)`;
+
 const reconciliationSql = (): SQL => {
   const tolerance = cents(RECONCILIATION_TOLERANCE);
   const aggregate = vendorExpenseAggregate(purchaseId);
@@ -373,8 +407,17 @@ const reconciliationSql = (): SQL => {
   // whole cents, as `reconcilePurchase` compares them. Mirrors its
   // zero-expense guard: once the totals fail to match, a purchase with no
   // lines is `unknown` rather than a mismatch.
+  // A foreign purchase reconciles in its source currency, to one minor unit
+  // (none for a zero-decimal currency); USD-native lines carry no source cost
+  // and stay out of the comparison. A posted refund explains only a USD gap.
   return sql`(SELECT CASE
     WHEN ${gapCondition("purchase", "paperwork_mismatch", purchase)} THEN ${purchaseReconciliation.enum.mismatch}::text
+    WHEN verdict."sourceCurrency" IS NOT NULL AND verdict."sourceStated" IS NOT NULL THEN CASE
+      WHEN abs(verdict."sourceDelta") <= verdict."sourceTolerance" THEN ${purchaseReconciliation.enum.match}::text
+      WHEN verdict."sourceExpenseCount" = 0 THEN ${purchaseReconciliation.enum.unknown}::text
+      WHEN verdict.stated IS NOT NULL AND verdict."unpricedCount" = 0 AND verdict."sourceUnpricedCount" = 0
+        AND verdict.delta < ${-tolerance} AND verdict.refund = verdict.delta THEN ${purchaseReconciliation.enum.refund_adjusted}::text
+    END
     WHEN verdict.stated IS NULL OR NOT (abs(verdict.delta) <= ${tolerance} OR verdict."expenseCount" > 0) THEN ${purchaseReconciliation.enum.unknown}::text
     WHEN abs(verdict.delta) <= ${tolerance} THEN ${purchaseReconciliation.enum.match}::text
     WHEN verdict."unpricedCount" = 0 AND verdict.delta < ${-tolerance}
@@ -383,7 +426,12 @@ const reconciliationSql = (): SQL => {
     SELECT ${purchase.statedTotal} AS stated,
       floor((agg.total * 100)::numeric + 0.5) - ${purchase.statedTotal} AS delta,
       agg."expenseCount", agg."unpricedCount",
-      floor((${refund} * 100)::numeric + 0.5) AS refund
+      floor((${refund} * 100)::numeric + 0.5) AS refund,
+      ${purchase.sourceCurrency} AS "sourceCurrency",
+      ${purchase.sourceStatedTotalMinor} AS "sourceStated",
+      agg."sourceTotalMinor" - ${purchase.sourceStatedTotalMinor} AS "sourceDelta",
+      ${sourceToleranceMinorSql(purchase.sourceCurrency)} AS "sourceTolerance",
+      agg."sourceExpenseCount", agg."sourceUnpricedCount"
     FROM (${aggregate}) agg
   ) verdict)`;
 };
@@ -483,6 +531,11 @@ export const purchaseScaffold = listScaffold("purchase", purchase, {
             vendorExpenseTotal: purchaseVendorExpenseTotal,
             vendorExpenseCount: purchaseVendorExpenseCount,
             vendorUnpricedExpenseCount: purchaseVendorUnpricedExpenseCount,
+            vendorSourceExpenseTotalMinor:
+              purchaseVendorSourceExpenseTotalMinor,
+            vendorSourceExpenseCount: purchaseVendorSourceExpenseCount,
+            vendorSourceUnpricedExpenseCount:
+              purchaseVendorSourceUnpricedExpenseCount,
             settleableExpenseTotal: purchaseSettleableExpenseTotal,
             settleableUnpricedExpenseCount:
               purchaseSettleableUnpricedExpenseCount,
@@ -657,6 +710,18 @@ export const purchaseScaffold = listScaffold("purchase", purchase, {
               expenseCount: Number(value.vendorExpenseCount),
               unpricedExpenseCount: Number(value.vendorUnpricedExpenseCount),
               postedRefundTotal: financial.postedRefundTotal,
+              sourceCurrency: row.sourceCurrency,
+              sourceStatedTotalMinor:
+                row.sourceStatedTotalMinor == null
+                  ? null
+                  : Number(row.sourceStatedTotalMinor),
+              sourceExpenseTotalMinor: Number(
+                value.vendorSourceExpenseTotalMinor,
+              ),
+              sourceExpenseCount: Number(value.vendorSourceExpenseCount),
+              sourceUnpricedExpenseCount: Number(
+                value.vendorSourceUnpricedExpenseCount,
+              ),
             });
             const financialReconciliation = calculateFinancialReconciliation({
               settleableExpenseTotal: Number(value.settleableExpenseTotal),
@@ -866,8 +931,19 @@ const purchaseInsertValues = (
     data.statedTotal == null
       ? data.statedTotal
       : moneyToMinor(data.statedTotal),
+  sourceCurrency: data.sourceCurrency,
+  sourceStatedTotalMinor: data.sourceStatedTotalMinor,
+  fxStatus: data.fxStatus,
+  fxRate: data.fxRate,
+  fxRateDate: data.fxRateDate,
   notes: data.notes,
 });
+
+/** A foreign Purchase whose USD figures still follow its money. */
+const followsFx = (row: {
+  sourceCurrency: string | null;
+  fxStatus: string | null;
+}) => row.sourceCurrency !== null && row.fxStatus !== "manual";
 
 export async function createPurchases(
   tx: DrizzleTransaction,
@@ -954,6 +1030,10 @@ export async function createPurchases(
       entityId: row.id,
       action: "create" as const,
     })),
+  );
+  await snapForeignPurchasesFxAfterCommit(
+    tx,
+    created.filter(followsFx).map((row) => row.id),
   );
   // An order Email can arrive before its Purchase exists.
   const ordered = created.filter((row) => row.orderId);
@@ -1066,6 +1146,18 @@ export const updatePurchase = defineMutationWriter({
         data.imageOrder,
       );
 
+      // An explicit USD total or rate on a foreign Purchase is the member's
+      // figure; marking it manual keeps the FX snap from overwriting it.
+      const nextStatedTotal =
+        data.statedTotal == null ? null : moneyToMinor(data.statedTotal);
+      const fxOverridden =
+        data.fxStatus === undefined &&
+        (data.sourceCurrency === undefined
+          ? before.sourceCurrency
+          : data.sourceCurrency) !== null &&
+        ((nextStatedTotal !== null && nextStatedTotal !== before.statedTotal) ||
+          (data.fxRate != null && data.fxRate !== before.fxRate));
+
       const [after] = await updatePurchaseEventWhere(
         tx,
         "purchase",
@@ -1103,6 +1195,11 @@ export const updatePurchase = defineMutationWriter({
             data.statedTotal == null
               ? data.statedTotal
               : moneyToMinor(data.statedTotal),
+          sourceCurrency: data.sourceCurrency,
+          sourceStatedTotalMinor: data.sourceStatedTotalMinor,
+          fxStatus: fxOverridden ? "manual" : data.fxStatus,
+          fxRate: data.fxRate,
+          fxRateDate: data.fxRateDate,
           notes: data.notes,
         }),
         eq(purchase.id, id),
@@ -1113,6 +1210,7 @@ export const updatePurchase = defineMutationWriter({
           "PURCHASE_NOT_FOUND",
           "The Purchase no longer exists.",
         );
+      if (followsFx(after)) await snapForeignPurchasesFxAfterCommit(tx, [id]);
 
       if (
         [
@@ -1274,6 +1372,66 @@ export const linkExpensesToPurchase = async (
 };
 
 /** A split replaces one ledger amount with parts that conserve its exact cents. */
+/**
+ * The source-currency half of a split, checked where it is written: every
+ * part carries a source amount in one currency, a foreign original's own
+ * source cost is conserved exactly (as its USD cost is), and a Purchase
+ * already stated in another currency refuses it. Null for a USD split.
+ */
+function assertSplitSourceAmounts(
+  input: SplitExpenseInput,
+  original: { sourceCurrency: string | null; sourceCostMinor: number | null },
+  purchaseSourceCurrency: string | null,
+): { currency: string; totalMinor: number } | null {
+  const currency = input.sourceCurrency ?? null;
+  const refuse = (message: string): never => {
+    throw createAppError("CONSTRAINT_VIOLATION", message);
+  };
+  if (currency === null) {
+    if (
+      input.parts.some(
+        (part) => part.sourceCostMinor != null || part.sourceCurrency != null,
+      )
+    )
+      refuse(
+        "Split parts carry source amounts but the split names no currency.",
+      );
+    if (original.sourceCurrency !== null && original.sourceCostMinor !== null)
+      refuse(
+        `This expense was stated in ${original.sourceCurrency}; split it in that currency so each part keeps its ${original.sourceCurrency} amount.`,
+      );
+    return null;
+  }
+  const conflict =
+    (original.sourceCurrency !== null && original.sourceCurrency !== currency
+      ? original.sourceCurrency
+      : null) ??
+    (purchaseSourceCurrency !== null && purchaseSourceCurrency !== currency
+      ? purchaseSourceCurrency
+      : null);
+  if (conflict !== null)
+    refuse(
+      `This expense was stated in ${conflict}; split it in that currency.`,
+    );
+  let totalMinor = 0;
+  for (const [index, part] of input.parts.entries()) {
+    if (part.sourceCurrency != null && part.sourceCurrency !== currency)
+      refuse(`Part ${index + 1} names a different currency than the split.`);
+    if (part.sourceCostMinor == null || part.sourceCostMinor === 0)
+      refuse(`Part ${index + 1} needs its ${currency} amount.`);
+    totalMinor += part.sourceCostMinor ?? 0;
+  }
+  if (
+    original.sourceCurrency === currency &&
+    original.sourceCostMinor !== null &&
+    totalMinor !== original.sourceCostMinor
+  )
+    refuse(
+      `Split parts must conserve the original ${currency} amount exactly.`,
+    );
+  return { currency, totalMinor };
+}
+
 export const splitExpense = async (
   db: Database,
   input: SplitExpenseInput,
@@ -1364,6 +1522,19 @@ export const splitExpense = async (
           `Cannot split an expense with no purchase attached (${expenseId}) — record its vendor first.`,
         );
       }
+      const [charge] = await tx
+        .select({
+          sourceCurrency: purchase.sourceCurrency,
+          hasPostedCharge: sql<boolean>`${hasPostedSettlementCharge(sql`${purchase.id}`)}`,
+        })
+        .from(purchase)
+        .where(eq(purchase.id, chargeId))
+        .limit(1);
+      const splitSource = assertSplitSourceAmounts(
+        input,
+        original,
+        charge?.sourceCurrency ?? null,
+      );
 
       const [originalAttributions, sourceRefs] = await Promise.all([
         tx
@@ -1593,11 +1764,46 @@ export const splitExpense = async (
             productId,
             productQuantity: part.productQuantity,
             purchaseId: chargeId,
+            sourceCurrency: splitSource ? splitSource.currency : null,
+            sourceCostMinor: splitSource
+              ? (part.sourceCostMinor ?? null)
+              : null,
           },
           actor,
           { basis: "decision" },
         );
         inserted.push(row.id);
+      }
+      // Itemizing a USD aggregate from a foreign invoice makes the Purchase
+      // foreign: its source total is what the parts were stated in, and the
+      // rate is the one the USD cost implies.
+      if (splitSource && charge && charge.sourceCurrency === null) {
+        const sourceMajor = sourceMinorToMajor(
+          splitSource.totalMinor,
+          splitSource.currency,
+        );
+        const fxRate =
+          original.cost === null || sourceMajor === 0
+            ? null
+            : minorToMoney(original.cost) / sourceMajor;
+        await updatePurchaseEventWhere(
+          tx,
+          "purchase",
+          {
+            sourceCurrency: splitSource.currency,
+            sourceStatedTotalMinor: splitSource.totalMinor,
+            fxStatus: charge.hasPostedCharge ? "settled" : "estimated",
+            fxRate:
+              fxRate !== null &&
+              Number.isFinite(fxRate) &&
+              fxRate > 0 &&
+              fxRate < 1_000_000
+                ? fxRate
+                : null,
+          },
+          eq(purchase.id, chargeId),
+          actor,
+        );
       }
       await validateProductPolicy(tx, { expenseIds: inserted });
 
@@ -1844,6 +2050,43 @@ const discardedStatedTotalOf = (
   dead: number | null | undefined,
 ) => (survivor != null && dead != null && survivor !== dead ? dead : undefined);
 
+type SourceCurrencyGroup = {
+  sourceCurrency: string | null;
+  sourceStatedTotalMinor: number | null;
+  fxStatus: "estimated" | "settled" | "manual" | null;
+  fxRate: number | null;
+  fxRateDate: string | null;
+};
+
+/**
+ * The foreign-currency fields move as one group so every Purchase CHECK that
+ * ties them to `sourceCurrency` holds: a USD survivor takes the whole group
+ * from a foreign loser; a survivor in the same currency fills only its gaps.
+ */
+const carrySourceCurrency = (
+  survivor: SourceCurrencyGroup,
+  dead: SourceCurrencyGroup,
+): Partial<SourceCurrencyGroup> => {
+  if (dead.sourceCurrency == null) return {};
+  if (survivor.sourceCurrency == null)
+    return {
+      sourceCurrency: dead.sourceCurrency,
+      sourceStatedTotalMinor: dead.sourceStatedTotalMinor ?? undefined,
+      fxStatus: dead.fxStatus ?? undefined,
+      fxRate: dead.fxRate ?? undefined,
+      fxRateDate: dead.fxRateDate ?? undefined,
+    };
+  return {
+    sourceStatedTotalMinor: carryMissing(
+      survivor.sourceStatedTotalMinor,
+      dead.sourceStatedTotalMinor,
+    ),
+    fxStatus: carryMissing(survivor.fxStatus, dead.fxStatus),
+    fxRate: carryMissing(survivor.fxRate, dead.fxRate),
+    fxRateDate: carryMissing(survivor.fxRateDate, dead.fxRateDate),
+  };
+};
+
 const carryChargeMetadata = async (
   tx: DrizzleTransaction,
   deadId: PurchaseId,
@@ -1855,13 +2098,18 @@ const carryChargeMetadata = async (
     spendingCategoryId: purchase.spendingCategoryId,
     spendingCategoryOrigin: purchase.spendingCategoryOrigin,
     itemizationExpectation: purchase.itemizationExpectation,
-
+    shortcode: purchase.shortcode,
     statedTotal: sql<
       number | null
     >`${minorToDollarsSql(purchase.statedTotal, "numeric")}`.mapWith(Number),
     displayLabel: purchase.displayLabel,
     notes: purchase.notes,
     date: purchase.date,
+    sourceCurrency: purchase.sourceCurrency,
+    sourceStatedTotalMinor: purchase.sourceStatedTotalMinor,
+    fxStatus: purchase.fxStatus,
+    fxRate: purchase.fxRate,
+    fxRateDate: purchase.fxRateDate,
   };
   const [dead] = await tx
     .select(selection)
@@ -1902,11 +2150,31 @@ const carryChargeMetadata = async (
       "CONSTRAINT_VIOLATION",
       "These Purchases have conflicting purchaser overrides. Reconcile them before merging.",
     );
+  if (
+    survivor.sourceCurrency != null &&
+    dead.sourceCurrency != null &&
+    survivor.sourceCurrency !== dead.sourceCurrency
+  )
+    throw createAppError(
+      "CONSTRAINT_VIOLATION",
+      `These Purchases were stated in different currencies (${survivor.sourceCurrency} and ${dead.sourceCurrency}). Reconcile them before merging.`,
+    );
   const notes =
     options.notes === undefined
       ? mergeNotes(survivor.notes, dead.notes)
       : options.notes;
+  // An FX fold keeps the settled charge's USD total over a foreign estimate.
+  const fxHeader = (row: typeof survivor) => ({
+    ...row,
+    statedTotal: row.statedTotal == null ? null : moneyToMinor(row.statedTotal),
+  });
+  const settledFromDead =
+    fxFoldSettledSide(fxHeader(survivor), fxHeader(dead))?.shortcode ===
+      dead.shortcode &&
+    dead.statedTotal != null &&
+    dead.statedTotal !== survivor.statedTotal;
   const carried = buildPartialUpdateValues({
+    ...carrySourceCurrency(survivor, dead),
     purchaserOverrideId: carryMissing(
       survivor.purchaserOverrideId,
       dead.purchaserOverrideId,
@@ -1924,7 +2192,9 @@ const carryChargeMetadata = async (
       dead.itemizationExpectation,
     ),
 
-    statedTotal: carryMissing(survivor.statedTotal, dead.statedTotal),
+    statedTotal: settledFromDead
+      ? dead.statedTotal
+      : carryMissing(survivor.statedTotal, dead.statedTotal),
     displayLabel: carryMissing(survivor.displayLabel, dead.displayLabel),
     notes: notes !== survivor.notes ? notes : undefined,
     date: carryMissing(survivor.date, dead.date),
@@ -1945,11 +2215,12 @@ const carryChargeMetadata = async (
   }
   return {
     carried,
-    discardedStatedTotal: discardedStatedTotalOf(
-      survivor.statedTotal,
-      dead.statedTotal,
-    ),
-    survivorStatedTotal: survivor.statedTotal,
+    discardedStatedTotal: settledFromDead
+      ? discardedStatedTotalOf(dead.statedTotal, survivor.statedTotal)
+      : discardedStatedTotalOf(survivor.statedTotal, dead.statedTotal),
+    survivorStatedTotal: settledFromDead
+      ? dead.statedTotal
+      : survivor.statedTotal,
   };
 };
 
@@ -2433,6 +2704,16 @@ export const mergePurchases = async (
         changes: { mergedFrom: { from: null, to: losers } },
       },
     ]);
+    // Folded lines and carried currency can move the survivor's FX figures.
+    const [survivor] = await tx
+      .select({
+        sourceCurrency: purchase.sourceCurrency,
+        fxStatus: purchase.fxStatus,
+      })
+      .from(purchase)
+      .where(eq(purchase.id, keepId));
+    if (survivor && followsFx(survivor))
+      await snapForeignPurchasesFxAfterCommit(tx, [keepId]);
   });
 
   return {

@@ -225,7 +225,8 @@ export const amountJsonSql = (
 
 /**
  * A stored field's saved scalar from its table's columns: an amount pair as
- * JSON, minor units as dollars, else the column itself. Undefined when the
+ * JSON, minor-unit money as dollars, else the column itself (a `bigint` field
+ * is already a plain safe integer, never divided). Undefined when the
  * table holds no column for `key`. The stored value, never an inherited one.
  */
 export const storedScalarSql = (

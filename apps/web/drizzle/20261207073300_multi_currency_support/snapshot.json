@@ -1,0 +1,752 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "d42cb041-d99d-48c0-b932-0abbe8bc25e9",
+  "prevIds": [
+    "52cdccc0-3647-4ab6-bd4f-b348205b43a2"
+  ],
+  "footprints": [
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "ExchangeRate"
+      ],
+      "writes": [
+        "s|tbl|public.ExchangeRate",
+        "n|tbl|public.ExchangeRate",
+        "e|tbl|public.ExchangeRate",
+        "n|rel|public.ExchangeRate",
+        "n|type|public.ExchangeRate",
+        "n|rel|public.ExchangeRate_pkey"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "Expense",
+        "sourceCurrency"
+      ],
+      "writes": [
+        "s|col|public.Expense.sourceCurrency",
+        "n|col|public.Expense.sourceCurrency",
+        "e|col|public.Expense.sourceCurrency"
+      ],
+      "reads": [
+        "n|tbl|public.Expense",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "Expense",
+        "sourceCostMinor"
+      ],
+      "writes": [
+        "s|col|public.Expense.sourceCostMinor",
+        "n|col|public.Expense.sourceCostMinor",
+        "e|col|public.Expense.sourceCostMinor"
+      ],
+      "reads": [
+        "n|tbl|public.Expense",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "Purchase",
+        "sourceCurrency"
+      ],
+      "writes": [
+        "s|col|public.Purchase.sourceCurrency",
+        "n|col|public.Purchase.sourceCurrency",
+        "e|col|public.Purchase.sourceCurrency"
+      ],
+      "reads": [
+        "n|tbl|public.Purchase",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "Purchase",
+        "sourceStatedTotalMinor"
+      ],
+      "writes": [
+        "s|col|public.Purchase.sourceStatedTotalMinor",
+        "n|col|public.Purchase.sourceStatedTotalMinor",
+        "e|col|public.Purchase.sourceStatedTotalMinor"
+      ],
+      "reads": [
+        "n|tbl|public.Purchase",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "Purchase",
+        "fxStatus"
+      ],
+      "writes": [
+        "s|col|public.Purchase.fxStatus",
+        "n|col|public.Purchase.fxStatus",
+        "e|col|public.Purchase.fxStatus"
+      ],
+      "reads": [
+        "n|tbl|public.Purchase",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "Purchase",
+        "fxRate"
+      ],
+      "writes": [
+        "s|col|public.Purchase.fxRate",
+        "n|col|public.Purchase.fxRate",
+        "e|col|public.Purchase.fxRate"
+      ],
+      "reads": [
+        "n|tbl|public.Purchase",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "Purchase",
+        "fxRateDate"
+      ],
+      "writes": [
+        "s|col|public.Purchase.fxRateDate",
+        "n|col|public.Purchase.fxRateDate",
+        "e|col|public.Purchase.fxRateDate"
+      ],
+      "reads": [
+        "n|tbl|public.Purchase",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "ExchangeRate",
+        "ExchangeRate_date_pair_key"
+      ],
+      "writes": [
+        "s|idx|public.ExchangeRate_date_pair_key",
+        "n|idx|public.ExchangeRate_date_pair_key",
+        "e|idx|public.ExchangeRate_date_pair_key",
+        "n|rel|public.ExchangeRate_date_pair_key"
+      ],
+      "reads": [
+        "n|tbl|public.ExchangeRate",
+        "n|sch|public",
+        "n|col|public.ExchangeRate.rateDate",
+        "n|col|public.ExchangeRate.baseCurrency",
+        "n|col|public.ExchangeRate.quoteCurrency"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "ExchangeRate",
+        "ExchangeRate_pair_date_idx"
+      ],
+      "writes": [
+        "s|idx|public.ExchangeRate_pair_date_idx",
+        "n|idx|public.ExchangeRate_pair_date_idx",
+        "e|idx|public.ExchangeRate_pair_date_idx",
+        "n|rel|public.ExchangeRate_pair_date_idx"
+      ],
+      "reads": [
+        "n|tbl|public.ExchangeRate",
+        "n|sch|public",
+        "n|col|public.ExchangeRate.baseCurrency",
+        "n|col|public.ExchangeRate.quoteCurrency",
+        "n|col|public.ExchangeRate.rateDate"
+      ]
+    },
+    {
+      "statementType": "add_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "Expense"
+      ],
+      "writes": [
+        "s|ck|public.Expense.Expense_sourceCurrency_check",
+        "n|ck|public.Expense.Expense_sourceCurrency_check",
+        "e|ck|public.Expense.Expense_sourceCurrency_check",
+        "n|con|public.Expense.Expense_sourceCurrency_check"
+      ],
+      "reads": [
+        "n|tbl|public.Expense",
+        "n|sch|public",
+        "n|col|public.Expense.sourceCurrency"
+      ]
+    },
+    {
+      "statementType": "add_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "Expense"
+      ],
+      "writes": [
+        "s|ck|public.Expense.Expense_sourceCostMinor_check",
+        "n|ck|public.Expense.Expense_sourceCostMinor_check",
+        "e|ck|public.Expense.Expense_sourceCostMinor_check",
+        "n|con|public.Expense.Expense_sourceCostMinor_check"
+      ],
+      "reads": [
+        "n|tbl|public.Expense",
+        "n|sch|public",
+        "n|col|public.Expense.sourceCostMinor",
+        "n|col|public.Expense.sourceCurrency"
+      ]
+    },
+    {
+      "statementType": "add_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "Purchase"
+      ],
+      "writes": [
+        "s|ck|public.Purchase.Purchase_sourceCurrency_check",
+        "n|ck|public.Purchase.Purchase_sourceCurrency_check",
+        "e|ck|public.Purchase.Purchase_sourceCurrency_check",
+        "n|con|public.Purchase.Purchase_sourceCurrency_check"
+      ],
+      "reads": [
+        "n|tbl|public.Purchase",
+        "n|sch|public",
+        "n|col|public.Purchase.sourceCurrency"
+      ]
+    },
+    {
+      "statementType": "add_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "Purchase"
+      ],
+      "writes": [
+        "s|ck|public.Purchase.Purchase_sourceStatedTotalMinor_check",
+        "n|ck|public.Purchase.Purchase_sourceStatedTotalMinor_check",
+        "e|ck|public.Purchase.Purchase_sourceStatedTotalMinor_check",
+        "n|con|public.Purchase.Purchase_sourceStatedTotalMinor_check"
+      ],
+      "reads": [
+        "n|tbl|public.Purchase",
+        "n|sch|public",
+        "n|col|public.Purchase.sourceStatedTotalMinor",
+        "n|col|public.Purchase.sourceCurrency"
+      ]
+    },
+    {
+      "statementType": "add_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "Purchase"
+      ],
+      "writes": [
+        "s|ck|public.Purchase.Purchase_fxStatus_check",
+        "n|ck|public.Purchase.Purchase_fxStatus_check",
+        "e|ck|public.Purchase.Purchase_fxStatus_check",
+        "n|con|public.Purchase.Purchase_fxStatus_check"
+      ],
+      "reads": [
+        "n|tbl|public.Purchase",
+        "n|sch|public",
+        "n|col|public.Purchase.fxStatus",
+        "n|col|public.Purchase.sourceCurrency"
+      ]
+    },
+    {
+      "statementType": "add_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "Purchase"
+      ],
+      "writes": [
+        "s|ck|public.Purchase.Purchase_fxRate_check",
+        "n|ck|public.Purchase.Purchase_fxRate_check",
+        "e|ck|public.Purchase.Purchase_fxRate_check",
+        "n|con|public.Purchase.Purchase_fxRate_check"
+      ],
+      "reads": [
+        "n|tbl|public.Purchase",
+        "n|sch|public",
+        "n|col|public.Purchase.fxRate",
+        "n|col|public.Purchase.sourceCurrency"
+      ]
+    },
+    {
+      "statementType": "add_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "Purchase"
+      ],
+      "writes": [
+        "s|ck|public.Purchase.Purchase_fxRateDate_check",
+        "n|ck|public.Purchase.Purchase_fxRateDate_check",
+        "e|ck|public.Purchase.Purchase_fxRateDate_check",
+        "n|con|public.Purchase.Purchase_fxRateDate_check"
+      ],
+      "reads": [
+        "n|tbl|public.Purchase",
+        "n|sch|public",
+        "n|col|public.Purchase.fxRateDate",
+        "n|col|public.Purchase.sourceCurrency"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "ExchangeRate",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "Expense",
+        "name": "sourceCurrency",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "Expense",
+        "name": "sourceCostMinor",
+        "type": "bigint",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "Purchase",
+        "name": "sourceCurrency",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "Purchase",
+        "name": "sourceStatedTotalMinor",
+        "type": "bigint",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "Purchase",
+        "name": "fxStatus",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "Purchase",
+        "name": "fxRate",
+        "type": "double precision",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "Purchase",
+        "name": "fxRateDate",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "ExchangeRate",
+        "name": "id",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "gen_random_uuid()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "ExchangeRate",
+        "name": "rateDate",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "ExchangeRate",
+        "name": "baseCurrency",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "ExchangeRate",
+        "name": "quoteCurrency",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "ExchangeRate",
+        "name": "rate",
+        "type": "double precision",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "ExchangeRate",
+        "name": "source",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "ExchangeRate",
+        "name": "fetchedAt",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "ExchangeRate",
+        "name": "ExchangeRate_date_pair_key",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "rateDate",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "baseCurrency",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "quoteCurrency",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": true,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "ExchangeRate",
+        "name": "ExchangeRate_pair_date_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "baseCurrency",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "quoteCurrency",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "rateDate",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "ExchangeRate",
+        "name": "ExchangeRate_pkey",
+        "columns": [
+          "id"
+        ],
+        "nameExplicit": false,
+        "entityType": "pks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "Expense",
+        "name": "Expense_sourceCurrency_check",
+        "value": "\"sourceCurrency\" IS NULL OR (\"sourceCurrency\" ~ '^[A-Z]{3}$' AND \"sourceCurrency\" <> 'USD')",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "Expense",
+        "name": "Expense_sourceCostMinor_check",
+        "value": "\"sourceCostMinor\" IS NULL OR (\"sourceCurrency\" IS NOT NULL AND abs(\"sourceCostMinor\") <= 100000000000000)",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "Purchase",
+        "name": "Purchase_sourceCurrency_check",
+        "value": "\"sourceCurrency\" IS NULL OR (\"sourceCurrency\" ~ '^[A-Z]{3}$' AND \"sourceCurrency\" <> 'USD')",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "Purchase",
+        "name": "Purchase_sourceStatedTotalMinor_check",
+        "value": "\"sourceStatedTotalMinor\" IS NULL OR (\"sourceCurrency\" IS NOT NULL AND abs(\"sourceStatedTotalMinor\") <= 100000000000000)",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "Purchase",
+        "name": "Purchase_fxStatus_check",
+        "value": "\"fxStatus\" IS NULL OR (\"sourceCurrency\" IS NOT NULL AND \"fxStatus\" IN ('estimated', 'settled', 'manual'))",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "Purchase",
+        "name": "Purchase_fxRate_check",
+        "value": "\"fxRate\" IS NULL OR (\"sourceCurrency\" IS NOT NULL AND \"fxRate\" > 0 AND \"fxRate\" < 1000000)",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "Purchase",
+        "name": "Purchase_fxRateDate_check",
+        "value": "\"fxRateDate\" IS NULL OR \"sourceCurrency\" IS NOT NULL",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "ExchangeRate",
+        "name": "ExchangeRate_currency_check",
+        "value": "\"baseCurrency\" ~ '^[A-Z]{3}$' AND \"quoteCurrency\" ~ '^[A-Z]{3}$' AND \"baseCurrency\" <> \"quoteCurrency\"",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "ExchangeRate",
+        "name": "ExchangeRate_rate_check",
+        "value": "\"rate\" > 0 AND \"rate\" < 1000000",
+        "entityType": "checks"
+      }
+    }
+  ]
+}

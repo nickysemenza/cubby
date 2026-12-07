@@ -4,6 +4,7 @@ import {
 } from "@cubby/schemas/financial-transaction";
 import { financialTransactionStatus } from "@cubby/schemas/financial-transaction-fields";
 import type { PurchaseShortcode } from "@cubby/schemas/identifiers";
+import { fxStatusSchema } from "@cubby/schemas/money";
 import { parseShortcode } from "@cubby/shared";
 import { and, inArray, type SQL, sql } from "drizzle-orm";
 import { uniq } from "es-toolkit";
@@ -31,6 +32,10 @@ const refundTransaction = sqlEnumConstant(
   financialTransactionKind,
   financialTransactionKind.enum.refund,
 );
+const estimatedFx = sqlEnumConstant(
+  fxStatusSchema,
+  fxStatusSchema.enum.estimated,
+);
 const voidTransaction = sqlEnumConstant(
   financialTransactionStatus,
   financialTransactionStatus.enum.void,
@@ -57,6 +62,7 @@ const candidateRow = z.object({
   merchantMatches: z.boolean(),
   exactAmount: z.boolean(),
   nearAmount: z.boolean(),
+  fxBandMatch: z.boolean(),
   partyConflict: z.boolean(),
   tenderConflict: z.boolean(),
 });
@@ -85,6 +91,8 @@ async function listPurchasesSettlementCandidates(
           shortcode: purchaseTable.shortcode,
           date: purchaseTable.date,
           statedTotal: purchaseTable.statedTotal,
+          sourceCurrency: purchaseTable.sourceCurrency,
+          fxStatus: purchaseTable.fxStatus,
           vendorName: sql<string | null>`(SELECT v."name" FROM "Vendor" v
             WHERE v."id" = ${purchaseTable.vendorId} AND ${notDeleted("v")})`,
         })
@@ -113,7 +121,9 @@ async function listPurchasesSettlementCandidates(
       (subject, ordinal) =>
         sql`(${ordinal}::int, ${subject.code}::text, ${subject.date}::date,
           ${subject.statedTotal}::numeric,
-          ${subject.vendorName}::text)`,
+          ${subject.vendorName}::text,
+          ${subject.sourceCurrency}::text,
+          ${subject.fxStatus}::text)`,
     ),
     sql`, `,
   );
@@ -144,6 +154,18 @@ async function listPurchasesSettlementCandidates(
   )`;
   const exactAmount = amountWithin(0);
   const nearAmount = sql`(${amountWithin(1)} AND NOT ${exactAmount})`;
+  // An estimated foreign-currency total is a reference-rate guess: the card's
+  // settled charge lands within a few percent of it, never to the cent.
+  const fxTolerance = sql`greatest(100, ceil(abs(subject.stated_cents) * 0.06))`;
+  const fxBandMatch = sql`(
+    subject.source_currency IS NOT NULL
+    AND subject.fx_status = ${estimatedFx}
+    AND subject.stated_cents IS NOT NULL
+    AND "FinancialTransaction".kind = ${financialTransactionKind.enum.purchase}
+    AND NOT ${exactAmount} AND NOT ${nearAmount}
+    AND (${centsOff(sql`(${minorToDollarsSql(sql`"FinancialTransaction"."amountMinor"`, "numeric")})`)} <= ${fxTolerance}
+      OR ${centsOff(residual)} <= ${fxTolerance})
+  )`;
   const conflictWith = (kind: SettlementConflictKind) => sql`EXISTS (
     SELECT 1 FROM "Purchase" settle_target
     WHERE settle_target.shortcode = subject.code
@@ -158,18 +180,19 @@ async function listPurchasesSettlementCandidates(
     sql`
     SELECT subject.code AS "purchaseCode", ranked."transactionId", ranked.days,
       ranked."merchantMatches", ranked."exactAmount", ranked."nearAmount",
-      ranked."partyConflict", ranked."tenderConflict"
-    FROM (VALUES ${subjectRows}) subject(ordinal, code, date, stated_cents, vendor_name)
+      ranked."fxBandMatch", ranked."partyConflict", ranked."tenderConflict"
+    FROM (VALUES ${subjectRows}) subject(ordinal, code, date, stated_cents, vendor_name, source_currency, fx_status)
     CROSS JOIN LATERAL (
       SELECT scored.*, row_number() OVER (ORDER BY
         (scored."partyConflict" OR scored."tenderConflict") ASC,
         scored."exactAmount" DESC, scored."nearAmount" DESC,
-        scored."merchantMatches" DESC, scored.days ASC,
+        scored."fxBandMatch" DESC, scored."merchantMatches" DESC, scored.days ASC,
         scored."transactionId" ASC) AS rank
       FROM (
         SELECT "FinancialTransaction".shortcode AS "transactionId",
           ${days} AS days, ${merchantMatches} AS "merchantMatches",
           ${exactAmount} AS "exactAmount", ${nearAmount} AS "nearAmount",
+          ${fxBandMatch} AS "fxBandMatch",
           ${conflictWith("party")} AS "partyConflict",
           ${conflictWith("tender")} AS "tenderConflict"
         FROM "FinancialTransaction"
@@ -206,5 +229,7 @@ type Candidate = {
   merchantMatches: boolean;
   exactAmount: boolean;
   nearAmount: boolean;
+  /** Within ±6% of an estimated foreign-currency total. */
+  fxBandMatch: boolean;
   conflicts: SettlementConflictKind[];
 };

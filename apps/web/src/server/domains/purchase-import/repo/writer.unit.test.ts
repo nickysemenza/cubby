@@ -70,11 +70,20 @@ describe("purchase import semantic plan", () => {
     allShipmentsDelivered: true,
   };
 
-  it("carries the writer's foreign-currency refusal into validation", () => {
+  it("books a fully priced foreign order in its source currency", () => {
     expect(
       buildPurchaseImportPlan({
         status: "ready",
         candidate: { ...candidate, currency: "EUR" },
+      }).writeBlockReason,
+    ).toBeNull();
+  });
+
+  it("carries the writer's foreign-currency refusal for an unrecognized code", () => {
+    expect(
+      buildPurchaseImportPlan({
+        status: "ready",
+        candidate: { ...candidate, currency: "UGC" },
       }).writeBlockReason,
     ).toBe("foreign_currency");
   });

@@ -312,3 +312,69 @@ describe("tiedTopSettlementCandidates", () => {
     expect(tied.map((c) => c.id)).toEqual(["b", "c"]);
   });
 });
+
+describe("reconcilePurchase in a foreign source currency", () => {
+  // A synthetic €563.50 invoice booked as two EUR lines plus a USD-native
+  // $23.33 transfer fee that carries no source cost.
+  const eur = {
+    statedTotal: 655.18,
+    expenseTotal: 631.85 + 23.33,
+    expenseCount: 3,
+    unpricedExpenseCount: 0,
+    sourceCurrency: "EUR",
+    sourceStatedTotalMinor: 56_350,
+    sourceExpenseTotalMinor: 56_350,
+    sourceExpenseCount: 2,
+    sourceUnpricedExpenseCount: 0,
+  };
+
+  it("matches the source lines against the source total, ignoring a USD-native fee", () => {
+    expect(reconcilePurchase(eur)).toBe("match");
+    // The USD figures alone would not reconcile; the source comparison decides.
+    expect(reconcilePurchase({ ...eur, statedTotal: 600 })).toBe("match");
+  });
+
+  it("tolerates one cent of the source currency, no more", () => {
+    expect(reconcilePurchase({ ...eur, sourceExpenseTotalMinor: 56_351 })).toBe(
+      "match",
+    );
+    expect(reconcilePurchase({ ...eur, sourceExpenseTotalMinor: 56_348 })).toBe(
+      "mismatch",
+    );
+  });
+
+  it("matches JPY to the yen and flags a one-yen gap", () => {
+    const jpy = {
+      ...eur,
+      sourceCurrency: "JPY",
+      sourceStatedTotalMinor: 12_800,
+      sourceExpenseTotalMinor: 12_800,
+    };
+    expect(reconcilePurchase(jpy)).toBe("match");
+    expect(reconcilePurchase({ ...jpy, sourceExpenseTotalMinor: 12_799 })).toBe(
+      "mismatch",
+    );
+  });
+
+  it('is "unknown" when no line carries a source amount yet', () => {
+    expect(
+      reconcilePurchase({
+        ...eur,
+        sourceExpenseTotalMinor: 0,
+        sourceExpenseCount: 0,
+      }),
+    ).toBe("unknown");
+  });
+
+  it("keeps a USD refund explanation for a foreign mismatch", () => {
+    expect(
+      reconcilePurchase({
+        ...eur,
+        statedTotal: 655.18,
+        expenseTotal: 600,
+        sourceExpenseTotalMinor: 50_000,
+        postedRefundTotal: -55.18,
+      }),
+    ).toBe("refund_adjusted");
+  });
+});

@@ -11,7 +11,15 @@ import {
 } from "@cubby/schemas/financial-transaction-fields";
 import { expenseCreateInput } from "@cubby/schemas/project";
 import { cents } from "@cubby/shared";
-import { and, eq, isNull, sql, type SQL, type SQLWrapper } from "drizzle-orm";
+import {
+  and,
+  eq,
+  isNotNull,
+  isNull,
+  sql,
+  type SQL,
+  type SQLWrapper,
+} from "drizzle-orm";
 
 import { actualExpense } from "~/server/db/computed/expense-aggregate-sql";
 import { minorToDollarsSql } from "~/server/db/computed/money";
@@ -119,14 +127,37 @@ export const vendorUnpricedExpenseCount = (purchaseId: SQL) =>
     .where((e) => isNull(e.cost))
     .count();
 
-/** One scan when a verdict needs the total and both line counts together. */
+/** Source-currency minor units across the vendor lines that carry one. */
+export const vendorSourceExpenseTotalMinor = (purchaseId: SQL) =>
+  vendorExpenses(purchaseId)
+    .where((e) => isNotNull(e.sourceCostMinor))
+    .sum((e) => sql`${e.sourceCostMinor}`);
+
+export const vendorSourceExpenseCount = (purchaseId: SQL) =>
+  vendorExpenses(purchaseId)
+    .where((e) => isNotNull(e.sourceCostMinor))
+    .count();
+
+/** Vendor lines stated in a foreign currency whose source cost is unknown. */
+export const vendorSourceUnpricedExpenseCount = (purchaseId: SQL) =>
+  vendorExpenses(purchaseId)
+    .where((e) => and(isNotNull(e.sourceCurrency), isNull(e.sourceCostMinor)))
+    .count();
+
+/**
+ * One scan when a verdict needs the total and both line counts together, plus
+ * the source-currency total and counts a foreign purchase reconciles by.
+ */
 export const vendorExpenseAggregate = (purchaseId: SQL) =>
   vendorExpenses(purchaseId).aggregate(
     (
       e,
     ) => sql`COALESCE(sum(${vendorExpenseCost(e.cost)}), 0)::double precision AS total,
     count(*)::int AS "expenseCount",
-    count(*) FILTER (WHERE ${e.cost} IS NULL)::int AS "unpricedCount"`,
+    count(*) FILTER (WHERE ${e.cost} IS NULL)::int AS "unpricedCount",
+    COALESCE(sum(${e.sourceCostMinor}) FILTER (WHERE ${e.sourceCostMinor} IS NOT NULL), 0)::bigint AS "sourceTotalMinor",
+    count(*) FILTER (WHERE ${e.sourceCostMinor} IS NOT NULL)::int AS "sourceExpenseCount",
+    count(*) FILTER (WHERE ${e.sourceCurrency} IS NOT NULL AND ${e.sourceCostMinor} IS NULL)::int AS "sourceUnpricedCount"`,
   );
 
 const status = financialTransactionStatus.enum;
@@ -288,6 +319,22 @@ export const postedRefundPredicate = (ftxAlias: string) =>
  * `purchaseId`, with the same contract: the enclosing query owns Purchase
  * liveness.
  */
+/** Whether a posted, non-refund settling charge is allocated to the purchase. */
+export const hasPostedSettlementCharge = (purchaseId: SQL) =>
+  related(financialTransactionAllocation, (a) => eq(a.purchaseId, purchaseId))
+    .where((a) =>
+      related(financialTransaction, (ft) => eq(ft.id, a.transactionId))
+        .where((ft) =>
+          and(
+            sql`${ft.kind} IN (${settlementKindList})`,
+            sql`${ft.kind} <> ${financialTransactionKind.enum.refund}`,
+            eq(ft.status, status.posted),
+          ),
+        )
+        .exists(),
+    )
+    .exists();
+
 export const postedRefundTotal = (purchaseId: SQL) =>
   related(financialTransactionAllocation, (a) => eq(a.purchaseId, purchaseId))
     .where((a) =>

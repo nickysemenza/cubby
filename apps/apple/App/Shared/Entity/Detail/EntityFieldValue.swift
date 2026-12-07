@@ -60,7 +60,40 @@ nonisolated enum EntityFieldValue {
         // A declared server-composed sentence is the whole detail answer: the structure behind it
         // is never re-worded here, and with no sentence the row is empty.
         if surface == "detail", field.detailLabelPath != nil { return field.detailLabel(in: raw) }
-        return text(field.surfaceValue(in: raw, surface: surface), field: field)
+        let base = text(field.surfaceValue(in: raw, surface: surface), field: field)
+        if surface == "detail",
+            let subtext = sourceMoneySubtext(in: raw, field: field, includeRate: true)
+        {
+            if let base { return "\(base) (\(subtext))" }
+            return subtext
+        }
+        return base
+    }
+
+    /// Original-currency subtext for a foreign-denominated Purchase (`statedTotal`) or Expense (`cost`).
+    static func sourceMoneySubtext(
+        in raw: JSONValue, field: FieldDescriptor, includeRate: Bool = false
+    ) -> String? {
+        guard let currency = raw["sourceCurrency"]?.stringValue, !currency.isEmpty else { return nil }
+        let minorKey: String
+        switch field.key {
+        case "statedTotal", "expenseTotal": minorKey = "sourceStatedTotalMinor"
+        case "cost": minorKey = "sourceCostMinor"
+        default: return nil
+        }
+        guard let minorDouble = number(raw[minorKey]) else { return nil }
+        let minor = Int64(minorDouble.rounded())
+        var parts = [SourceMoneyFormat.formatMinor(minor, currency: currency)]
+        if field.key == "statedTotal" || field.key == "expenseTotal" {
+            let fxStatus = raw["fxStatus"]?.stringValue
+            if fxStatus == "estimated" {
+                parts.append("Est.")
+            }
+            if includeRate, let fxRate = number(raw["fxRate"]), fxRate > 0 {
+                parts.append(SourceMoneyFormat.formatRate(fxRate, sourceCurrency: currency))
+            }
+        }
+        return parts.joined(separator: " · ")
     }
 
     static func text(_ value: JSONValue?, field: FieldDescriptor) -> String? {

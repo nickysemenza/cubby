@@ -38,6 +38,10 @@ import {
   renderScalarValue,
   type ScalarDisplayValue,
 } from "~/ui/values/scalar-value";
+import {
+  readSourceMoneyMeta,
+  SourceMoneySubtext,
+} from "~/ui/values/source-money-subtext";
 
 import {
   entities,
@@ -737,14 +741,33 @@ function renderFieldValue<TRecord extends object>(
   singleLine = false,
 ): ReactNode {
   const reference = readDisplayReferenceField(record, field);
-  if (reference === null)
-    return renderFieldScalar(
+  if (reference === null) {
+    const rendered = renderFieldScalar(
       queryClient,
       entity,
       field,
       readScalarField(queryClient, entity, record, field),
       surface,
     );
+    const sourceMeta = readSourceMoneyMeta(entity, field.key, record);
+    if (!sourceMeta) return rendered;
+    return (
+      <span
+        className={
+          singleLine
+            ? "inline-flex items-baseline gap-1.5"
+            : "inline-flex flex-col items-end gap-0.5"
+        }
+      >
+        <span>{rendered}</span>
+        <SourceMoneySubtext
+          {...sourceMeta}
+          showRate={surface === "detail" && field.key === "statedTotal"}
+          inline={singleLine}
+        />
+      </span>
+    );
+  }
 
   const allocations =
     surface === "detail" ? reference.unclassifiedAllocations : undefined;

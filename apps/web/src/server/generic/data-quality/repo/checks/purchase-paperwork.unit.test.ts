@@ -83,3 +83,58 @@ describe("paperworkReconciles", () => {
     expect(paperworkReconciles({ ...refunded, vendorCount: 0 })).toBe(true);
   });
 });
+
+describe("paperworkReconciles in a foreign source currency", () => {
+  /** A synthetic €563.50 invoice: two EUR lines and a USD-native $23.33 fee. */
+  const eur: PurchasePaperworkTotals = {
+    statedTotal: 655.18,
+    vendorCount: 3,
+    vendorUnpricedCount: 0,
+    vendorTotal: 655.18,
+    vendorGrossTotal: 655.18,
+    vendorRefundCount: 0,
+    postedRefundTotal: 0,
+    postedChargeTotal: 655.18,
+    sourceCurrency: "EUR",
+    sourceStatedTotalMinor: 56_350,
+    vendorSourceTotalMinor: 56_350,
+    vendorSourceGrossTotalMinor: 56_350,
+    vendorSourceCount: 2,
+    vendorSourceUnpricedCount: 0,
+  };
+
+  it("reconciles in EUR with a USD-native Wise fee beside the lines", () => {
+    expect(paperworkReconciles(eur)).toBe(true);
+    // A USD total off by the FX spread does not raise a mismatch.
+    expect(paperworkReconciles({ ...eur, vendorTotal: 640 })).toBe(true);
+  });
+
+  it("flags an EUR gap the refunds do not explain", () => {
+    expect(
+      paperworkReconciles({ ...eur, vendorSourceTotalMinor: 56_000 }),
+    ).toBe(false);
+  });
+
+  it("matches JPY exactly and flags a one-yen gap", () => {
+    const jpy = {
+      ...eur,
+      sourceCurrency: "JPY",
+      sourceStatedTotalMinor: 12_800,
+      vendorSourceTotalMinor: 12_800,
+    };
+    expect(paperworkReconciles(jpy)).toBe(true);
+    expect(
+      paperworkReconciles({ ...jpy, vendorSourceTotalMinor: 12_799 }),
+    ).toBe(false);
+  });
+
+  it("does not flag a foreign purchase with no source-priced lines yet", () => {
+    expect(
+      paperworkReconciles({
+        ...eur,
+        vendorSourceTotalMinor: 0,
+        vendorSourceCount: 0,
+      }),
+    ).toBe(true);
+  });
+});

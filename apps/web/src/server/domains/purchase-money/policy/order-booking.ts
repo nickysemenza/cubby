@@ -3,7 +3,10 @@ import { moneyToMinor } from "@cubby/shared";
 
 import { householdLocalDate } from "~/lib/household-date";
 import type { sourceOrderObservation } from "~/server/db/retained-tables";
-import { importLineWritePolicy } from "~/server/domains/purchase-money/policy/import-plan";
+import {
+  importLineWritePolicy,
+  sourceMinorOrNull,
+} from "~/server/domains/purchase-money/policy/import-plan";
 
 type OrderExtraction =
   (typeof sourceOrderObservation.$inferSelect)["extraction"];
@@ -68,8 +71,22 @@ export function orderBookingInput(
         }
       : observation.extraction,
   );
+  // A priced foreign order books its source amounts; its USD stays unknown
+  // here and is filled by the FX layer (estimated, then settled).
+  const sourceCurrency =
+    policy.foreignPriced && candidate?.currency && candidate.currency !== "USD"
+      ? candidate.currency
+      : null;
   return {
     purchaseOwner: context.purchaseOwner,
+    sourceCurrency,
+    sourceStatedTotalMinor:
+      sourceCurrency === null
+        ? null
+        : sourceMinorOrNull(
+            candidate?.printedGrandTotal ?? null,
+            sourceCurrency,
+          ),
     observation,
     policy,
     refund: candidate?.sourceEvent === "refunded",
@@ -91,6 +108,10 @@ export function orderBookingInput(
         policy.valuation === "unknown" || line.amount === null
           ? null
           : moneyToMinor(line.amount),
+      sourceCostMinor:
+        sourceCurrency === null
+          ? null
+          : sourceMinorOrNull(line.amount, sourceCurrency),
       productId:
         observation.productBindings.find(
           (binding) => binding.lineIndex === lineIndex,

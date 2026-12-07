@@ -142,6 +142,8 @@ export const purchaseHandlers = implementOperationDomain(purchaseContract, {
         id: input.purchaseId,
         date: purchase.date,
         statedTotal: purchase.statedTotal,
+        sourceCurrency: purchase.sourceCurrency,
+        fxStatus: purchase.fxStatus,
       },
       ranked,
     );

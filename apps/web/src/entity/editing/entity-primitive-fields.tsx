@@ -67,6 +67,10 @@ export function EntityEditFieldScopeProvider({
 import type { SearchProviderProps } from "~/entity/picker/with-search-hook";
 import { AliasesField } from "~/ui/forms/aliases-field";
 import { DateRangeField } from "~/ui/forms/date-span-field";
+import {
+  COMMON_FOREIGN_CURRENCY_OPTIONS,
+  ForeignAmountInput,
+} from "~/ui/forms/foreign-amount-field";
 import { FormFieldGroup } from "~/ui/forms/form-field-group";
 import {
   NullableNumericField,
@@ -336,6 +340,21 @@ function renderPrimitiveField({
   const errorId = `${controlId}-error`;
   const placeholder = fieldOptions.placeholder ?? control.placeholder ?? null;
   const description = selectDescriptionFor(fieldOptions, presentation);
+  if (
+    (entity === "purchase" || entity === "expense") &&
+    field.key === "sourceCurrency"
+  ) {
+    return (
+      <SourceCurrencyFormField
+        key={field.key}
+        entity={entity}
+        name={name}
+        form={form}
+        label={presentation.label}
+        description={description}
+      />
+    );
+  }
   if (control.kind === "text") {
     // SAFETY: The generated text-control declaration selects a string
     // field. RHF's conditional string path cannot express a dynamic model.
@@ -497,6 +516,24 @@ function renderPrimitiveField({
       />
     );
   }
+  if (
+    (entity === "purchase" && field.key === "sourceStatedTotalMinor") ||
+    (entity === "expense" && field.key === "sourceCostMinor")
+  ) {
+    return (
+      <ForeignMinorAmountFormField
+        key={field.key}
+        controlId={controlId}
+        descriptionId={descriptionId}
+        errorId={errorId}
+        name={name}
+        form={form}
+        label={presentation.label}
+        description={description}
+        placeholder={placeholder ?? undefined}
+      />
+    );
+  }
   // `control.kind === "number"`: a `renderer: "money"` field defaults to a
   // dollar prefix and cent-precision step — the two conventions every money
   // field in the manifest already renders with — unless a caller overrides
@@ -549,6 +586,114 @@ function renderPrimitiveField({
               }
             />
           </div>
+        </FormFieldGroup>
+      )}
+    />
+  );
+}
+
+function SourceCurrencyFormField({
+  entity,
+  name,
+  form,
+  label,
+  description,
+}: {
+  entity: "purchase" | "expense";
+  name: string;
+  form: UseFormReturn<FieldValues>;
+  label: string;
+  description?: ReactNode;
+}) {
+  const watchedCurrency = useWatch({ control: form.control, name });
+  useEffect(() => {
+    if (watchedCurrency !== null && watchedCurrency !== "") return;
+    if (entity === "purchase") {
+      if (form.getValues("sourceStatedTotalMinor") != null)
+        form.setValue("sourceStatedTotalMinor", null);
+      if (form.getValues("fxStatus") != null) form.setValue("fxStatus", null);
+      if (form.getValues("fxRate") != null) form.setValue("fxRate", null);
+      if (form.getValues("fxRateDate") != null)
+        form.setValue("fxRateDate", null);
+    } else if (form.getValues("sourceCostMinor") != null) {
+      form.setValue("sourceCostMinor", null);
+    }
+  }, [entity, form, watchedCurrency]);
+
+  return (
+    <PickerField
+      form={form}
+      name={name}
+      store="option"
+      mode="search"
+      nullable
+      noneLabel="USD (default)"
+      label={label}
+      description={description}
+      placeholder="USD (default)"
+      options={COMMON_FOREIGN_CURRENCY_OPTIONS}
+    />
+  );
+}
+
+function ForeignMinorAmountFormField({
+  controlId,
+  descriptionId,
+  errorId,
+  name,
+  form,
+  label,
+  description,
+  placeholder,
+}: {
+  controlId: string;
+  descriptionId: string;
+  errorId: string;
+  name: string;
+  form: UseFormReturn<FieldValues>;
+  label: string;
+  description?: ReactNode;
+  placeholder?: string;
+}) {
+  const watchedCurrency = useWatch({
+    control: form.control,
+    name: "sourceCurrency",
+  });
+  const currency = typeof watchedCurrency === "string" ? watchedCurrency : null;
+  return (
+    <Controller
+      control={form.control}
+      name={name}
+      render={({ field: rhfField, fieldState }) => (
+        <FormFieldGroup
+          htmlFor={controlId}
+          descriptionId={descriptionId}
+          errorId={errorId}
+          label={label}
+          description={description}
+          invalid={fieldState.invalid}
+          error={fieldState.error}
+        >
+          <ForeignAmountInput
+            id={controlId}
+            name={rhfField.name}
+            currency={currency}
+            minorValue={
+              typeof rhfField.value === "number" ? rhfField.value : null
+            }
+            onBlur={rhfField.onBlur}
+            placeholder={placeholder}
+            onMinorChange={(nextMinor) => rhfField.onChange(nextMinor)}
+            ariaInvalid={fieldState.invalid}
+            ariaDescribedBy={
+              [
+                description ? descriptionId : null,
+                fieldState.error ? errorId : null,
+              ]
+                .filter(Boolean)
+                .join(" ") || undefined
+            }
+          />
         </FormFieldGroup>
       )}
     />

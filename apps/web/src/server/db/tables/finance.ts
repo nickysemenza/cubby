@@ -22,6 +22,7 @@ import {
   bigint,
   boolean,
   check,
+  doublePrecision,
   foreignKey,
   index,
   integer,
@@ -412,6 +413,46 @@ export const transactionImportRecord = pgTable(
     check(
       "TransactionImportRecord_position_check",
       sql`${table.rowPosition} IS NULL OR ${table.rowPosition} > 0`,
+    ),
+  ],
+);
+
+/**
+ * One daily reference FX rate: `rate` quote units per one base unit on
+ * `rateDate` (YYYY-MM-DD), from `source`. Estimates for foreign-currency
+ * purchases read it; settled amounts come from the posted charge instead.
+ */
+export const exchangeRate = pgTable(
+  "ExchangeRate",
+  {
+    id: uuid("id")
+      .primaryKey()
+      .default(sql`gen_random_uuid()`),
+    rateDate: text("rateDate").notNull(),
+    baseCurrency: text("baseCurrency").notNull(),
+    quoteCurrency: text("quoteCurrency").notNull(),
+    rate: doublePrecision("rate").notNull(),
+    source: text("source").notNull(),
+    fetchedAt: timestamp("fetchedAt", { mode: "date" }).notNull().defaultNow(),
+  },
+  (table) => [
+    uniqueIndex("ExchangeRate_date_pair_key").on(
+      table.rateDate,
+      table.baseCurrency,
+      table.quoteCurrency,
+    ),
+    index("ExchangeRate_pair_date_idx").on(
+      table.baseCurrency,
+      table.quoteCurrency,
+      table.rateDate,
+    ),
+    check(
+      "ExchangeRate_currency_check",
+      sql`${table.baseCurrency} ~ '^[A-Z]{3}$' AND ${table.quoteCurrency} ~ '^[A-Z]{3}$' AND ${table.baseCurrency} <> ${table.quoteCurrency}`,
+    ),
+    check(
+      "ExchangeRate_rate_check",
+      sql`${table.rate} > 0 AND ${table.rate} < 1000000`,
     ),
   ],
 );

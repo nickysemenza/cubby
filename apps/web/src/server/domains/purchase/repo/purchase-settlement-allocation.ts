@@ -22,7 +22,9 @@ const centsToInput = (value: number) => {
  * The first rows to show once a statement entry is chosen: a charge is
  * allocated to this Purchase up to its stated total and the rest is left for
  * another Purchase (a charge can settle several orders). A refund is never
- * capped by the stated total.
+ * capped by the stated total. An estimated foreign-currency total is only a
+ * reference-rate guess, so a first charge up to 15% over it settles the whole
+ * order rather than splitting the FX spread onto a blank row.
  */
 export function proposeSettlementAllocations(
   purchaseId: string,
@@ -31,7 +33,11 @@ export function proposeSettlementAllocations(
     kind: string;
     allocations?: readonly { purchaseId: string; amount: number }[];
   },
-  purchase: { statedTotal: number | null },
+  purchase: {
+    statedTotal: number | null;
+    sourceCurrency?: string | null;
+    fxStatus?: string | null;
+  },
 ): SettlementAllocationDraft[] {
   const existing = transaction.allocations ?? [];
   const rows: SettlementAllocationDraft[] = existing.map((allocation) => ({
@@ -57,8 +63,13 @@ export function proposeSettlementAllocations(
         : sum,
     0,
   );
+  const fxEstimate =
+    purchase.sourceCurrency != null &&
+    purchase.fxStatus === "estimated" &&
+    acceptedTargetCents === 0 &&
+    totalCents <= Math.round(statedCents * 1.15);
   const firstCents =
-    transaction.kind === "purchase" && statedCents > 0
+    transaction.kind === "purchase" && statedCents > 0 && !fxEstimate
       ? Math.min(totalCents, Math.max(0, statedCents - acceptedTargetCents))
       : totalCents;
   if (firstCents !== 0) {

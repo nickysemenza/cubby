@@ -871,9 +871,13 @@ const compileFieldModel = (
       throw new EntityDeclarationError(
         `${fieldContext}.enum requires an enum field.`,
       );
-    if (field.specialized === "minor-unit-money" && declared.kind !== "number")
+    if (
+      (field.specialized === "minor-unit-money" ||
+        field.specialized === "bigint") &&
+      declared.kind !== "number"
+    )
       throw new EntityDeclarationError(
-        `${fieldContext}: minor-unit-money requires a number field.`,
+        `${fieldContext}: ${field.specialized} requires a number field.`,
       );
     const defaultKind =
       field.default ??

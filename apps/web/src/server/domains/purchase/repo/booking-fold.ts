@@ -38,6 +38,11 @@ type PurchaseHeader = Pick<
   | "defaultProjectId"
   | "defaultTrade"
   | "date"
+  | "sourceCurrency"
+  | "sourceStatedTotalMinor"
+  | "fxStatus"
+  | "fxRate"
+  | "fxRateDate"
 >;
 type Allocation = { transactionId: string; amountMinor: bigint };
 type Booking = PurchaseHeader & {
@@ -66,6 +71,11 @@ export async function readPurchaseBookings(
       defaultProjectId: purchase.defaultProjectId,
       defaultTrade: purchase.defaultTrade,
       date: purchase.date,
+      sourceCurrency: purchase.sourceCurrency,
+      sourceStatedTotalMinor: purchase.sourceStatedTotalMinor,
+      fxStatus: purchase.fxStatus,
+      fxRate: purchase.fxRate,
+      fxRateDate: purchase.fxRateDate,
     })
     .from(purchase)
     .where(and(inArray(purchase.id, ids), notDeleted(purchase)));
@@ -212,6 +222,158 @@ function isLumpFor(lump: BookingLine[], items: BookingLine[]): boolean {
   );
 }
 
+/** How far an estimated foreign total may sit from the settled USD charge. */
+const FX_FOLD_TOLERANCE_PERCENT = 15n;
+
+type FxHeader = Pick<
+  PurchaseHeader,
+  "sourceCurrency" | "sourceStatedTotalMinor" | "fxStatus" | "statedTotal"
+>;
+
+/** A foreign Purchase whose USD figure is only an estimate, or not known yet. */
+const isUnsettledForeign = (side: FxHeader) =>
+  side.sourceCurrency !== null &&
+  (side.fxStatus === "estimated" || side.statedTotal === null);
+
+/** A Purchase whose USD total is what the card actually charged. */
+const isSettledUsd = (side: FxHeader) =>
+  side.sourceCurrency === null ||
+  side.fxStatus === "settled" ||
+  side.fxStatus === "manual";
+
+const withinFxBand = (estimate: bigint | null, settled: bigint | null) => {
+  if (estimate === null || settled === null) return true;
+  const gap = estimate > settled ? estimate - settled : settled - estimate;
+  const base = settled < 0n ? -settled : settled;
+  return gap * 100n <= base * FX_FOLD_TOLERANCE_PERCENT;
+};
+
+/**
+ * The same foreign order booked twice: once from its invoice in the source
+ * currency (an estimate, or an unpriced stub) and once from the settled USD
+ * charge. Their USD totals legitimately differ by the FX spread, so the pair
+ * folds when the estimate sits within the band of the settled charge, or
+ * when both name the same source currency and source total. Returns the side
+ * whose USD total is settled, or undefined when this is no FX fold.
+ */
+export function fxFoldSettledSide<T extends FxHeader>(
+  survivor: T,
+  absorbed: T,
+): T | undefined {
+  if (
+    survivor.sourceCurrency !== null &&
+    absorbed.sourceCurrency !== null &&
+    (survivor.sourceCurrency !== absorbed.sourceCurrency ||
+      differs(survivor.sourceStatedTotalMinor, absorbed.sourceStatedTotalMinor))
+  )
+    return undefined;
+  for (const [foreign, settled] of [
+    [survivor, absorbed],
+    [absorbed, survivor],
+  ] as const) {
+    if (
+      isUnsettledForeign(foreign) &&
+      isSettledUsd(settled) &&
+      (settled.sourceCurrency === null
+        ? withinFxBand(foreign.statedTotal, settled.statedTotal)
+        : settled.sourceStatedTotalMinor !== null &&
+          settled.sourceStatedTotalMinor === foreign.sourceStatedTotalMinor)
+    )
+      return settled;
+  }
+  return undefined;
+}
+
+/** The foreign-currency fields from whichever side carries them, settled first. */
+const foldedFx = (
+  settled: PurchaseHeader,
+  other: PurchaseHeader,
+): Pick<
+  PurchaseHeader,
+  | "sourceCurrency"
+  | "sourceStatedTotalMinor"
+  | "fxStatus"
+  | "fxRate"
+  | "fxRateDate"
+> => {
+  const [first, second] =
+    settled.sourceCurrency !== null ? [settled, other] : [other, settled];
+  return {
+    sourceCurrency: first.sourceCurrency ?? second.sourceCurrency,
+    sourceStatedTotalMinor:
+      first.sourceStatedTotalMinor ?? second.sourceStatedTotalMinor,
+    fxStatus: first.fxStatus ?? second.fxStatus,
+    fxRate: first.fxRate ?? second.fxRate,
+    fxRateDate: first.fxRateDate ?? second.fxRateDate,
+  };
+};
+
+/**
+ * The FX half of a fold: whether the pair is one foreign order booked from
+ * its invoice and from its settled charge, the USD total the fold keeps (the
+ * settled one), the foreign fields it carries, and why it cannot fold.
+ */
+function fxFoldTerms(survivor: Booking, absorbed: Booking) {
+  const settled = fxFoldSettledSide(survivor, absorbed);
+  const other = settled === survivor ? absorbed : survivor;
+  const reason =
+    differs(survivor.sourceCurrency, absorbed.sourceCurrency) ||
+    differs(survivor.sourceStatedTotalMinor, absorbed.sourceStatedTotalMinor)
+      ? "The Purchases were stated in different currencies or source totals."
+      : !settled && differs(survivor.statedTotal, absorbed.statedTotal)
+        ? "The Purchases have different stated totals."
+        : null;
+  return {
+    settled,
+    reason,
+    // An FX fold keeps the settled charge's USD total; the estimate yields.
+    statedTotal: settled
+      ? (settled.statedTotal ?? other.statedTotal)
+      : (survivor.statedTotal ?? absorbed.statedTotal),
+    after: settled ? foldedFx(settled, other) : {},
+  };
+}
+
+/**
+ * Whether two non-empty bookings book the same order. Ordinarily both sum to
+ * the stated total with equivalent amounts (or one is a lump for the other's
+ * items). Across an FX spread the USD lines cannot sum alike, so equivalent
+ * amounts or a lump for the foreign items suffice.
+ */
+function bookingsEquivalent(
+  survivor: Booking,
+  absorbed: Booking,
+  statedTotal: bigint | null,
+  matchingAmounts: boolean,
+  acrossFx: boolean,
+): boolean {
+  const survivorLines = survivor.lines;
+  const absorbedLines = absorbed.lines;
+  const sameShape =
+    matchingAmounts ||
+    isLumpFor(survivorLines, absorbedLines) ||
+    isLumpFor(absorbedLines, survivorLines);
+  const singleLineAcrossFx =
+    acrossFx &&
+    survivorLines.length === 1 &&
+    absorbedLines.length === 1 &&
+    survivorLines[0] !== undefined &&
+    absorbedLines[0] !== undefined &&
+    !isRefund(survivorLines[0]) &&
+    !isRefund(absorbedLines[0]) &&
+    survivorLines[0].future === absorbedLines[0].future &&
+    survivorLines[0].economicRole === absorbedLines[0].economicRole;
+  if (acrossFx && (sameShape || singleLineAcrossFx)) return true;
+  return !(
+    survivor.statedTotal === null ||
+    absorbed.statedTotal === null ||
+    bookingSum(survivorLines) !== statedTotal ||
+    bookingSum(absorbedLines) !== statedTotal ||
+    [...survivorLines, ...absorbedLines].some((line) => line.cost === null) ||
+    !sameShape
+  );
+}
+
 export type BookingFold = {
   survivor: Booking;
   absorbed: Booking;
@@ -237,8 +399,8 @@ export function planFold(
   const reasons: string[] = [];
   if (absorbed.hasDrift || survivor.hasDrift)
     reasons.push("A Purchase has a pending Drift proposal.");
-  if (differs(survivor.statedTotal, absorbed.statedTotal))
-    reasons.push("The Purchases have different stated totals.");
+  const fx = fxFoldTerms(survivor, absorbed);
+  if (fx.reason) reasons.push(fx.reason);
   if (differs(survivor.itemizationExpectation, absorbed.itemizationExpectation))
     reasons.push("The Purchases have conflicting itemization expectations.");
   if (differs(survivor.spendingCategoryId, absorbed.spendingCategoryId))
@@ -261,21 +423,16 @@ export function planFold(
   const survivorLines = survivor.lines;
   const absorbedLines = absorbed.lines;
   const emptySide = survivorLines.length === 0 || absorbedLines.length === 0;
-  const statedTotal = survivor.statedTotal ?? absorbed.statedTotal;
+  const statedTotal = fx.statedTotal;
   const matchingAmounts = sameLineAmounts(survivorLines, absorbedLines);
   const equivalent =
     !emptySide &&
-    !(
-      survivor.statedTotal === null ||
-      absorbed.statedTotal === null ||
-      bookingSum(survivorLines) !== statedTotal ||
-      bookingSum(absorbedLines) !== statedTotal ||
-      [...survivorLines, ...absorbedLines].some((line) => line.cost === null) ||
-      !(
-        matchingAmounts ||
-        isLumpFor(survivorLines, absorbedLines) ||
-        isLumpFor(absorbedLines, survivorLines)
-      )
+    bookingsEquivalent(
+      survivor,
+      absorbed,
+      statedTotal,
+      matchingAmounts,
+      fx.settled !== undefined,
     );
   if (!emptySide && !equivalent)
     reasons.push(
@@ -333,6 +490,7 @@ export function planFold(
           lines,
           survivor.parties,
           sourceBindings,
+          fx.settled !== undefined,
         )
       : { reasons: [], carries: [] };
   reasons.push(...retirement.reasons);
@@ -374,6 +532,7 @@ export function planFold(
     after: {
       ...survivor,
       statedTotal,
+      ...fx.after,
       itemizationExpectation:
         survivor.itemizationExpectation ?? absorbed.itemizationExpectation,
       spendingCategoryId:

@@ -94,6 +94,7 @@ import {
 } from "~/server/domains/financial-transaction/repo/settlement-conflicts";
 import type { FinancialTransactionDollars } from "~/server/domains/financial-transaction/repo/transaction-money";
 import { transactionDollars } from "~/server/domains/financial-transaction/repo/transaction-money";
+import { snapForeignPurchasesFxAfterCommit } from "~/server/domains/fx/repo/fx-snap";
 import {
   financialTransactionCoverageSql,
   financialTransactionEvidenceFieldResolutionsSql,
@@ -460,11 +461,12 @@ export async function createFinancialTransactions(
       })),
     );
     await writeAllocationSets(tx, sets, new Map(), actor);
-    await applyAllocationChanges(tx, {
+    const { affectedPurchaseIds } = await applyAllocationChanges(tx, {
       transactionIds: sets.map(({ transactionId }) => transactionId),
       before: new Map(),
       actor,
     });
+    await snapForeignPurchasesFxAfterCommit(tx, affectedPurchaseIds);
   }
   return created.map((row) => row.id);
 }
@@ -794,7 +796,14 @@ const applyUpdatedAllocations = async (
     }
     await refuseSettlementConflictsFor(tx, checks);
   }
-  await applyAllocationChanges(tx, { transactionIds: ids, before, actor });
+  // Status, amount and allocation changes all move what a foreign Purchase
+  // settled for; its prior and next Purchases both re-snap after commit.
+  const { affectedPurchaseIds } = await applyAllocationChanges(tx, {
+    transactionIds: ids,
+    before,
+    actor,
+  });
+  await snapForeignPurchasesFxAfterCommit(tx, affectedPurchaseIds);
 };
 
 /**
@@ -910,6 +919,10 @@ export async function allocateFreshFinancialBookings(
     return { transactionId: row.id, next };
   });
   await writeAllocationSets(layer.tx, sets, new Map(), actor);
+  await snapForeignPurchasesFxAfterCommit(
+    layer.tx,
+    bookings.map(({ purchase }) => purchase.id),
+  );
   layer.audit(
     actor,
     allocationChangeAudits(

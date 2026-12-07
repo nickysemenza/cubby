@@ -96,11 +96,14 @@ export const renderStorageColumn = (
     expression =
       field.specialized === "minor-unit-money"
         ? `bigint(${column},{mode:"bigint"})`
-        : field.specialized === "real"
-          ? `real(${column})`
-          : field.specialized === "double-precision"
-            ? `doublePrecision(${column})`
-            : `integer(${column})`;
+        : // A plain safe integer (no `/ 100`), e.g. foreign minor units.
+          field.specialized === "bigint"
+          ? `bigint(${column},{mode:"number"})`
+          : field.specialized === "real"
+            ? `real(${column})`
+            : field.specialized === "double-precision"
+              ? `doublePrecision(${column})`
+              : `integer(${column})`;
   } else if (field.kind === "boolean") {
     expression = `boolean(${column})`;
   } else if (field.kind === "date") {

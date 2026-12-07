@@ -139,7 +139,11 @@ async function loadPurchaseQualityRecords(
     (coalesce(sum(qe."costMinor") FILTER (WHERE qe."economicRole" = ${vendorRole} AND qe."costMinor" > 0), 0) / 100.0)::double precision AS "vendorGrossTotal",
     count(*) FILTER (WHERE qe."economicRole" = ${vendorRole} AND qe."costMinor" < 0)::int AS "vendorRefundCount",
     count(*) FILTER (WHERE qe."economicRole" = ${vendorRole})::int AS "vendorCount",
-    count(*) FILTER (WHERE qe."economicRole" = ${vendorRole} AND qe."costMinor" IS NULL)::int AS "vendorUnpricedCount"
+    count(*) FILTER (WHERE qe."economicRole" = ${vendorRole} AND qe."costMinor" IS NULL)::int AS "vendorUnpricedCount",
+    coalesce(sum(qe."sourceCostMinor") FILTER (WHERE qe."economicRole" = ${vendorRole} AND qe."sourceCostMinor" IS NOT NULL), 0)::double precision AS "vendorSourceTotalMinor",
+    coalesce(sum(qe."sourceCostMinor") FILTER (WHERE qe."economicRole" = ${vendorRole} AND qe."sourceCostMinor" > 0), 0)::double precision AS "vendorSourceGrossTotalMinor",
+    count(*) FILTER (WHERE qe."economicRole" = ${vendorRole} AND qe."sourceCostMinor" IS NOT NULL)::int AS "vendorSourceCount",
+    count(*) FILTER (WHERE qe."economicRole" = ${vendorRole} AND qe."sourceCurrency" IS NOT NULL AND qe."sourceCostMinor" IS NULL)::int AS "vendorSourceUnpricedCount"
     FROM "Expense" qe
     WHERE ${notDeleted("qe")} AND qe."purchaseId" IN (SELECT id FROM ${requested})
     GROUP BY qe."purchaseId"
@@ -275,6 +279,8 @@ async function loadPurchaseQualityRecords(
       statedTotal: sql<
         number | null
       >`${purchase.statedTotal}::numeric / 100`.mapWith(Number),
+      sourceCurrency: purchase.sourceCurrency,
+      sourceStatedTotalMinor: purchase.sourceStatedTotalMinor,
       spendingCategoryId: purchase.spendingCategoryId,
       spendingCategoryOrigin: purchase.spendingCategoryOrigin,
       lifecycleDisposition: purchase.lifecycleDisposition,
@@ -291,6 +297,10 @@ async function loadPurchaseQualityRecords(
       vendorRefundCount: sql<number>`coalesce(quality_expenses."vendorRefundCount", 0)`,
       vendorCount: sql<number>`coalesce(quality_expenses."vendorCount", 0)`,
       vendorUnpricedCount: sql<number>`coalesce(quality_expenses."vendorUnpricedCount", 0)`,
+      vendorSourceTotalMinor: sql<number>`coalesce(quality_expenses."vendorSourceTotalMinor", 0)`,
+      vendorSourceGrossTotalMinor: sql<number>`coalesce(quality_expenses."vendorSourceGrossTotalMinor", 0)`,
+      vendorSourceCount: sql<number>`coalesce(quality_expenses."vendorSourceCount", 0)`,
+      vendorSourceUnpricedCount: sql<number>`coalesce(quality_expenses."vendorSourceUnpricedCount", 0)`,
       hasSettlement: sql<boolean>`coalesce(quality_settlements."hasSettlement", false)`,
       comparisonTotal: sql<number>`coalesce(quality_settlements."comparisonTotal", 0)`,
       postedRefundTotal: sql<number>`coalesce(quality_settlements."postedRefundTotal", 0)`,
