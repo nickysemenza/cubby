@@ -12,8 +12,6 @@ function makeOutcome(
   return {
     scope,
     status,
-    written: [],
-    retired: [],
     gaps: extra.gaps ?? [],
     ...(extra.error !== undefined ? { error: extra.error } : {}),
   };
@@ -80,10 +78,17 @@ describe("assertMemberMutationReconciled", () => {
     const waitingWithGap = makeOutcome("waiting", {
       gaps: [
         {
-          id: "gap-1",
-          kind: "settlement_conflict",
+          kind: "decision",
           input: "Transfer legs do not match.",
+          workClass: "member_hold",
+          holdKind: "settlement_conflict",
+          cause: "transfer.synthetic-conflict",
+          roster: "stable",
+          actor: "you",
+          since: "2026-01-01T00:00:00.000Z",
+          until: null,
           actions: [],
+          inputHash: null,
         },
       ],
     });

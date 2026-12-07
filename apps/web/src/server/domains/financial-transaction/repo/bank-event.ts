@@ -261,14 +261,16 @@ const statementsReadingOccurrences = (ids: readonly string[]) => sql`
     SELECT abs(observation."providerAmountMinor") AS amount, observation."statementDate" AS day
     FROM "SourceTransactionRecord" observation WHERE observation."occurrenceId" = ANY(${uuidArrayParam(ids)})
     UNION
-    // includes-merged-record-key -- dependent invalidation follows occurrence ownership across merged keys
-    ${transactionDays(sql`
+    ${transactionDays(
+      // includes-merged-record-key -- dependent invalidation follows occurrence ownership across merged keys
+      sql`
       SELECT occurrence."acceptedTransactionId" FROM "SourceOccurrence" occurrence
       WHERE occurrence.id = ANY(${uuidArrayParam(ids)})
       UNION
       SELECT owner."entityId" FROM "RecordKey" owner
       WHERE owner."scopeKind" = 'bankEvent' AND owner.entity = ${"financialTransaction"}
-        AND owner."scopeKey" = ANY(${textArrayParam(ids)})`)}`)}`;
+        AND owner."scopeKey" = ANY(${textArrayParam(ids)})`,
+    )}`)}`;
 
 /** Every known payment-notice scope. */
 const noticeScopes = sql`
