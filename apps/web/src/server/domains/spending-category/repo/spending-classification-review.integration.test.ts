@@ -12,6 +12,7 @@ import { setFieldsFixture } from "~/server/ai/fields/fields.fixtures";
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
 import { unwrapDb } from "~/server/db/helpers/core";
 import { relationalSql } from "~/server/db/helpers/relational-sql";
+import { getRelationalDb } from "~/server/db/relational";
 import { effectiveExpenseSpendingCategorySql } from "~/server/domains/expense/repo/expense-category-resolution";
 import { updatePurchaseEventWhere } from "~/server/domains/financial-transaction/repo/purchase-event-mutations";
 import { findOrCreateVendor } from "~/server/domains/vendor/repo/vendor";
@@ -368,7 +369,7 @@ describe("reviewed spending classification", () => {
   });
 
   it("refuses taxonomy changes that would change Food allocation semantics", async () => {
-    const food = await unwrapDb(ctx.db).query.productCategory.findFirst({
+    const food = await getRelationalDb(ctx.db).query.productCategory.findFirst({
       where: {
         RAW: (category, { eq }) =>
           relationalSql(category, eq(category.feature, "food")),

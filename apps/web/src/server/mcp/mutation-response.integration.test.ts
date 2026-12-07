@@ -12,6 +12,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { setCfEnv } from "~/server/cf-env";
 import { getDb } from "~/server/db/helpers/core";
 import { relationalSql } from "~/server/db/helpers/relational-sql";
+import { getRelationalDb } from "~/server/db/relational";
 import { product, ingredient as ingredientTable } from "~/server/db/schema";
 import { findOrCreateIngredient } from "~/server/domains/ingredient/repo/crud";
 import {
@@ -164,7 +165,7 @@ describe("mutation response demand", () => {
       ),
     ).rejects.toThrow("expected array");
     expect(
-      await getDb(ctx.db).query.product.findFirst({
+      await getRelationalDb(ctx.db).query.product.findFirst({
         where: {
           RAW: (table: PgTable) => relationalSql(table, eq(product.name, name)),
         },
@@ -191,7 +192,7 @@ describe("mutation response demand", () => {
       ),
     ).rejects.toThrow("Unknown mutation response field");
     expect(
-      await getDb(ctx.db).query.product.findFirst({
+      await getRelationalDb(ctx.db).query.product.findFirst({
         where: {
           RAW: (table: PgTable) => relationalSql(table, eq(product.name, name)),
         },
@@ -302,7 +303,9 @@ describe("mutation response demand", () => {
             ) => {
               for (const { body } of messages) {
                 // The queue consumer uses a fresh connection, outside the write transaction.
-                const visible = await getDb(ctx.db).query.product.findFirst({
+                const visible = await getRelationalDb(
+                  ctx.db,
+                ).query.product.findFirst({
                   where: {
                     RAW: (table: PgTable) =>
                       relationalSql(table, eq(product.name, expectedName)),

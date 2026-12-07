@@ -26,7 +26,6 @@ import { DECLARED_EDGE_DELETE_HOOKS } from "~/server/db/generated/declared-edges
 import {
   databaseForTransaction,
   getDb,
-  unwrapDb,
   withTransaction,
 } from "~/server/db/helpers/core";
 import {
@@ -40,6 +39,7 @@ import { notDeleted } from "~/server/db/helpers/predicates";
 import { relationalSql } from "~/server/db/helpers/relational-sql";
 import { relations } from "~/server/db/helpers/relations";
 import { mapImages } from "~/server/db/helpers/transform";
+import { getRelationalDb } from "~/server/db/relational";
 import { meal, mealRecipe, mealRecipePortion } from "~/server/db/schema";
 import { syncEntityImages } from "~/server/domains/image/repo/entity-image-sync";
 import { mealSearch } from "~/server/domains/meal/repo/search-read-meal";
@@ -114,7 +114,7 @@ export const mealScaffold = listScaffold("meal", meal, {
     media: true,
     bindings: (bind) => {
       const planned = bind.ids(async ({ db, ids }) => {
-        const rows = await unwrapDb(db).query.meal.findMany({
+        const rows = await getRelationalDb(db).query.meal.findMany({
           where: {
             RAW: (table: PgTable) =>
               relationalSql(
@@ -131,7 +131,7 @@ export const mealScaffold = listScaffold("meal", meal, {
         return new Map(rows.map((row) => [row.id, mealRecipeFields(row)]));
       });
       const attachments = bind.ids(async ({ db, ids }) => {
-        const rows = await unwrapDb(db).query.meal.findMany({
+        const rows = await getRelationalDb(db).query.meal.findMany({
           where: {
             RAW: (table: PgTable) =>
               relationalSql(
@@ -233,7 +233,7 @@ export const getUpcomingMealSummary = async (
   to: string,
   limit = 4,
 ): Promise<RawUpcomingMealSummary[]> => {
-  const rows = await getDb(db).query.meal.findMany({
+  const rows = await getRelationalDb(db).query.meal.findMany({
     where: {
       RAW: (table: PgTable) =>
         relationalSql(
@@ -499,7 +499,7 @@ const getMealIdForRecipe = async (
   db: Database,
   id: MealRecipeId,
 ): Promise<MealId> => {
-  const row = await getDb(db).query.mealRecipe.findFirst({
+  const row = await getRelationalDb(db).query.mealRecipe.findFirst({
     where: {
       RAW: (table: PgTable) =>
         relationalSql(

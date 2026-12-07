@@ -107,8 +107,6 @@ export const docSections: DocSection[] = [
   ...referenceSections,
 ];
 
-export const DEFAULT_DOC_SLUG = docSlug("README.md");
-
 export function getDocSection(slug: string): DocSection | undefined {
   return docSections.find((section) => section.slug === slug);
 }

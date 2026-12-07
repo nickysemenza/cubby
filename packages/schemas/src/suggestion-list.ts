@@ -9,17 +9,15 @@ import { suggestionReviewRowSchema, suggestionStatus } from "./ai";
 import { suggestionChildHandle } from "./suggestion-reference";
 import { suggestionReviewInput, suggestionSuppression } from "./suggestion";
 import { dataCheck } from "./data-quality";
+import {
+  suggestionListFamily,
+  type SuggestionListFamily,
+} from "./suggestion-list-declarations";
 import { shortcodeEntities } from "./generated/entity-roster.gen";
 import { anyShortcodeSchema, nonEmptyTuple } from "./identifier-fields";
 import { runShortcode } from "./identifiers";
 
-/** Suggestion families the Suggestions page lists. */
-export const suggestionListFamily = z.enum([
-  "field",
-
-  "transfer_pair",
-]);
-export type SuggestionListFamily = z.infer<typeof suggestionListFamily>;
+export { suggestionListFamily, type SuggestionListFamily };
 
 /**
  * How well a Suggestion's own evidence supports it, judged by its family.

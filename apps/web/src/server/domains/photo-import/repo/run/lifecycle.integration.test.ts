@@ -13,6 +13,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
 import { getDb } from "~/server/db/helpers/core";
 import { relationalSql } from "~/server/db/helpers/relational-sql";
+import { getRelationalDb } from "~/server/db/relational";
 import {
   image,
   imageProcessingJob,
@@ -128,7 +129,7 @@ describe("photo run lifecycle", () => {
   }) => {
     // One member party per login; a test seeding two Runs reuses it.
     const party =
-      (await getDb(ctx.db).query.ledgerParty.findFirst({
+      (await getRelationalDb(ctx.db).query.ledgerParty.findFirst({
         where: {
           RAW: (table: PgTable) =>
             relationalSql(

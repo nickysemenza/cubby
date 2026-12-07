@@ -9,6 +9,7 @@ import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/f
 import { decideProductVariantComparisons } from "~/server/ai/semantic-decisions";
 import { getDb } from "~/server/db/helpers/core";
 import { evidenceBinding } from "~/server/db/kernel-schema";
+import { getRelationalDb } from "~/server/db/relational";
 import {
   entityExternalId,
   image,
@@ -323,7 +324,7 @@ describe("photo product candidates", () => {
       .select()
       .from(acceptedOrders)
       .limit(1);
-    const line = await getDb(ctx.db).query.expense.findFirst();
+    const line = await getRelationalDb(ctx.db).query.expense.findFirst();
     if (!association || !line)
       throw new Error("Known accepted fixture missing");
     const input = { name: item.name, brandName: "Synthetic Outfit" };
@@ -424,8 +425,10 @@ describe("photo product candidates", () => {
       .select()
       .from(acceptedOrders)
       .limit(1);
-    const originalPurchase = await getDb(ctx.db).query.purchase.findFirst();
-    const line = await getDb(ctx.db).query.expense.findFirst();
+    const originalPurchase = await getRelationalDb(
+      ctx.db,
+    ).query.purchase.findFirst();
+    const line = await getRelationalDb(ctx.db).query.expense.findFirst();
     if (!association || !originalPurchase || !line)
       throw new Error("Synthetic accepted merge fixture missing");
     const [originalEvidence] = await getDb(ctx.db)

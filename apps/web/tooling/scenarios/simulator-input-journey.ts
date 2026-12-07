@@ -8,7 +8,7 @@ import { pollUntil } from "@cubby/shared/retry";
 import { APPLE_APP_IDENTITIES } from "@cubby/shared/apple-app-identity";
 import { z } from "zod";
 import { imageId } from "@cubby/schemas/identifiers";
-import { getDb } from "~/server/db/helpers/core";
+import { getRelationalDb } from "~/server/db/relational";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { listPhotoRunImages } from "~/server/domains/photo-import/repo/run/proposals";
 import { listImageSightings } from "~/server/domains/image/repo/image";
@@ -94,7 +94,7 @@ export async function createSimulatorInputJourney(input: {
   run: Run;
 }) {
   const db = buildScenarioDatabase(input.pool);
-  const database = getDb(db);
+  const database = getRelationalDb(db);
   const inputs = path.join(input.artifacts, "inputs");
   mkdirSync(inputs, { recursive: true });
   const imageInputs = Array.from({ length: 25 }, (_, index) => {

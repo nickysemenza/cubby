@@ -8,8 +8,8 @@ import { withTestDb } from "tooling/test-setup";
 import { describe, expect, it } from "vitest";
 
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
-import { getDb } from "~/server/db/helpers/core";
 import { relationalSql } from "~/server/db/helpers/relational-sql";
+import { getRelationalDb } from "~/server/db/relational";
 import { expenseHandlers } from "~/server/domains/expense/operations/expense.server";
 import { readExpense, updateExpense } from "~/server/domains/expense/repo/crud";
 import { resolveDraftExpenseFields } from "~/server/domains/expense/repo/expense-inheritance";
@@ -228,7 +228,7 @@ describe("purchase inheritance lifecycle", () => {
       expectedInherited,
     );
     expect(
-      await getDb(ctx.db).query.expense.findFirst({
+      await getRelationalDb(ctx.db).query.expense.findFirst({
         where: {
           RAW: (row, { eq }) => relationalSql(row, eq(row.id, item.id)),
         },
@@ -336,7 +336,7 @@ describe("purchase inheritance lifecycle", () => {
       trade: null,
     });
     const readStored = () =>
-      getDb(ctx.db).query.expense.findMany({
+      getRelationalDb(ctx.db).query.expense.findMany({
         orderBy: (row, { asc }) => [asc(row.id)],
       });
     const before = await readStored();
@@ -602,7 +602,7 @@ describe("purchase inheritance lifecycle", () => {
       purchaseId: keeper.shortcode,
     });
     expect(
-      await getDb(ctx.db).query.purchase.findFirst({
+      await getRelationalDb(ctx.db).query.purchase.findFirst({
         where: {
           RAW: (table, { eq }) => relationalSql(table, eq(table.id, keeper.id)),
         },
@@ -697,7 +697,7 @@ describe("purchase inheritance lifecycle", () => {
       ),
     ).rejects.toMatchObject({ reason: "CONSTRAINT_VIOLATION" });
     expect(
-      await getDb(ctx.db).query.purchase.findFirst({
+      await getRelationalDb(ctx.db).query.purchase.findFirst({
         where: {
           RAW: (table, { eq }) => relationalSql(table, eq(table.id, keeper.id)),
         },

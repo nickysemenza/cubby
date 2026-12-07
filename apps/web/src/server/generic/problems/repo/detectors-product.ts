@@ -48,6 +48,7 @@ import { categorySummarySql } from "~/server/db/computed/product-category-sql";
 import { getDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { relationalSql } from "~/server/db/helpers/relational-sql";
+import { getRelationalDb } from "~/server/db/relational";
 import {
   entityExternalId,
   entityLink,
@@ -363,7 +364,7 @@ export const loadProductsForCoverage = async (
   db: Database,
   productIds: readonly ProductId[],
 ) => {
-  const rows = await getDb(db).query.product.findMany({
+  const rows = await getRelationalDb(db).query.product.findMany({
     where: {
       RAW: (table: PgTable) =>
         relationalSql(
@@ -492,7 +493,7 @@ export const findLinkedProductIds = async (
   db: Database,
   ingredientId: IngredientId,
 ): Promise<ProductId[]> => {
-  const linked = await getDb(db).query.product.findMany({
+  const linked = await getRelationalDb(db).query.product.findMany({
     where: {
       RAW: (table: PgTable) =>
         relationalSql(

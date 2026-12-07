@@ -16,6 +16,7 @@ import type { DecisionPort } from "~/server/ai/decision-model";
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
 import { getDb } from "~/server/db/helpers/core";
 import { relationalSql } from "~/server/db/helpers/relational-sql";
+import { getRelationalDb } from "~/server/db/relational";
 import {
   expense,
   financialTransaction,
@@ -398,7 +399,7 @@ describe("reviewed linked finance category suggestions", () => {
       spendingProfile: "food_retail",
     });
     const vendorDefaults = () =>
-      getDb(ctx.db).query.vendor.findFirst({
+      getRelationalDb(ctx.db).query.vendor.findFirst({
         where: {
           RAW: (table: PgTable) =>
             relationalSql(table, eq(vendorTable.id, f.vendor.id)),

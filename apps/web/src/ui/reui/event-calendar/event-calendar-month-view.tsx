@@ -19,7 +19,7 @@ import {
   useEventCalendarSelector,
   useEventCalendarSettings,
   useEventCalendarWeek,
-} from "~/ui/reui/event-calendar/event-calendar";
+} from "~/ui/reui/event-calendar/event-calendar-context";
 import {
   useEventCalendarDrop,
   wasRecentChipPress,

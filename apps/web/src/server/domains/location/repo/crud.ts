@@ -61,6 +61,7 @@ import {
   buildPartialUpdateValues,
   mapImages,
 } from "~/server/db/helpers/transform";
+import { getRelationalDb } from "~/server/db/relational";
 import {
   inventoryReadSnapshot,
   entityAttachment,
@@ -149,7 +150,7 @@ const throwIfDuplicateLocation = async (
   if (!isUniqueViolation(error, "Location_name_key")) return;
   // `lower(name) = lower($1)` rather than ilike, so the planner uses the same
   // functional index that raised the violation (see findOrCreateLocationByName).
-  const existing = await unwrapDb(db).query.location.findFirst({
+  const existing = await getRelationalDb(db).query.location.findFirst({
     where: {
       RAW: (table: PgTable) =>
         relationalSql(
@@ -342,7 +343,7 @@ export const ensureGlobalUnknownLocation = async (
   actor: ActorContext,
 ) => {
   const findUnknown = () =>
-    getDb(db).query.location.findFirst({
+    getRelationalDb(db).query.location.findFirst({
       where: {
         RAW: (table: PgTable) =>
           relationalSql(table, isGlobalUnknownLocation()),
@@ -468,7 +469,7 @@ export const updateLocation = defineMutationWriter({
     };
 
     const runUpdate = async (tx: DrizzleTransaction) => {
-      const before = await tx.query.location.findFirst({
+      const before = await getRelationalDb(tx).query.location.findFirst({
         where: {
           RAW: (table: PgTable) =>
             relationalSql(
@@ -700,7 +701,7 @@ const loadLocationRelation = async <
   ids: readonly string[],
   key: K,
 ) => {
-  const rows = await unwrapDb(db).query.location.findMany({
+  const rows = await getRelationalDb(db).query.location.findMany({
     where: {
       RAW: (table: PgTable) =>
         relationalSql(
@@ -924,7 +925,7 @@ const loadLocationCoverImages = async (
     ),
   ];
   if (!codes.length) return new Map();
-  const rows = await getDb(db).query.image.findMany({
+  const rows = await getRelationalDb(db).query.image.findMany({
     where: {
       RAW: (table: PgTable) =>
         relationalSql(table, inArray(image.shortcode, codes)),
@@ -1105,7 +1106,7 @@ export const findLocationsNeedingAiDescription = async (
 ): Promise<Array<{ id: LocationId; name: string; imageUrls: string[] }>> => {
   const dbClient = getDb(db);
 
-  const locations = await dbClient.query.location.findMany({
+  const locations = await getRelationalDb(dbClient).query.location.findMany({
     where: {
       RAW: (table: PgTable) =>
         relationalSql(
@@ -1143,7 +1144,7 @@ const loadLocationTree = async (
   db: Database | DrizzleTransaction,
   id: LocationId,
 ): Promise<RawLocationDetail> => {
-  const res = await unwrapDb(db).query.location.findFirst({
+  const res = await getRelationalDb(db).query.location.findFirst({
     where: {
       RAW: (table: PgTable) =>
         relationalSql(table, and(eq(location.id, id), notDeleted(location))),
@@ -1179,7 +1180,7 @@ const loadLocationTree = async (
   if (parentChainIds.length > 0) {
     const parentsById = new Map(
       (
-        await unwrapDb(db).query.location.findMany({
+        await getRelationalDb(db).query.location.findMany({
           where: {
             RAW: (table: PgTable) =>
               relationalSql(table, inArray(location.id, parentChainIds)),

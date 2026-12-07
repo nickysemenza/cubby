@@ -1,4 +1,3 @@
-import { relationalSchema } from "~/server/db/schema";
 import { drizzle } from "drizzle-orm/node-postgres";
 import pg, { type Pool } from "pg";
 import { afterAll, afterEach, vi } from "vitest";
@@ -87,7 +86,6 @@ const createModuleDatabase = (): ModuleDatabase => {
       get client() {
         return (state.client ??= drizzle({
           client: connectModulePool(state),
-          relations: relationalSchema,
           paramsInErrors: true,
         }));
       },
@@ -97,7 +95,6 @@ const createModuleDatabase = (): ModuleDatabase => {
           return await fn(
             drizzle({
               client: connection,
-              relations: relationalSchema,
               paramsInErrors: true,
             }),
           );

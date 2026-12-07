@@ -9,6 +9,7 @@ import { getDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { setMemberLoginParty } from "~/server/domains/ledger-party/repo/member-login";
 import { account as googleAccount } from "~/server/db/auth.schema";
+import { getRelationalDb } from "~/server/db/relational";
 import { GMAIL_READONLY_SCOPE } from "~/lib/google-auth-constants";
 import { resolveDateRange } from "~/lib/date-range-presets";
 import { householdLocalDate } from "~/lib/household-date";
@@ -132,7 +133,7 @@ test("connects Google and retains Gmail MIME evidence without economic writes", 
   expect(accounts.some((account) => account.providerId === "google")).toBe(
     true,
   );
-  const connected = await database.query.account.findFirst({
+  const connected = await getRelationalDb(database).query.account.findFirst({
     where: {
       RAW: (table: PgTable) =>
         relationalSql(
@@ -182,7 +183,7 @@ test("connects Google and retains Gmail MIME evidence without economic writes", 
   expect(retained).toHaveLength(1);
   // Acquiring an original must not book spend or claim household ownership.
   expect(
-    await database.query.purchase.findMany({
+    await getRelationalDb(database).query.purchase.findMany({
       where: {
         RAW: (table: PgTable) =>
           relationalSql(table, notDeleted(schema.purchase)),
@@ -191,7 +192,7 @@ test("connects Google and retains Gmail MIME evidence without economic writes", 
     }),
   ).toEqual([]);
   expect(
-    await database.query.expense.findMany({
+    await getRelationalDb(database).query.expense.findMany({
       where: {
         RAW: (table: PgTable) =>
           relationalSql(table, notDeleted(schema.expense)),
@@ -200,7 +201,7 @@ test("connects Google and retains Gmail MIME evidence without economic writes", 
     }),
   ).toEqual([]);
   expect(
-    await database.query.inventoryEntry.findMany({
+    await getRelationalDb(database).query.inventoryEntry.findMany({
       where: {
         RAW: (table: PgTable) =>
           relationalSql(table, notDeleted(schema.inventoryEntry)),

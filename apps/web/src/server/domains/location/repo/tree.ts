@@ -26,10 +26,11 @@ import { stockOnly } from "~/server/db/computed/inventory-placement";
 import { locationAiDescriptionSql } from "~/server/db/computed/location-ai-description";
 import { productBrandNameSql } from "~/server/db/computed/product-brand-sql";
 import { categorySummarySql } from "~/server/db/computed/product-category-sql";
-import { getDb, unwrapDb } from "~/server/db/helpers/core";
+import { getDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { relationalSql } from "~/server/db/helpers/relational-sql";
 import { relations } from "~/server/db/helpers/relations";
+import { getRelationalDb } from "~/server/db/relational";
 import {
   entityAttachment,
   type image,
@@ -139,7 +140,7 @@ export const buildLocationTree = async (db: Database, rootId?: LocationId) => {
   ];
   const loadIdentityProducts = () =>
     productIds.length > 0
-      ? getDb(db).query.product.findMany({
+      ? getRelationalDb(db).query.product.findMany({
           where: {
             RAW: (table: PgTable) =>
               relationalSql(
@@ -166,7 +167,7 @@ export const buildLocationTree = async (db: Database, rootId?: LocationId) => {
   const locationIds = locationRows.map((loc) => loc.id);
   const loadLocationImages = () =>
     locationIds.length > 0
-      ? getDb(db).query.entityAttachment.findMany({
+      ? getRelationalDb(db).query.entityAttachment.findMany({
           // Spread first, then override `where`: the preset carries its own
           // `notDeleted` filter, which would otherwise clobber the id predicate
           // and fetch every location's images.
@@ -508,7 +509,7 @@ export const wouldCreateParentCycle = async (
     }
     const ancestorId: LocationId = currentId;
     const parentLocation: { parentId: LocationId | null } | undefined =
-      await unwrapDb(db).query.location.findFirst({
+      await getRelationalDb(db).query.location.findFirst({
         where: {
           RAW: (table: PgTable) =>
             relationalSql(table, eq(location.id, ancestorId)),

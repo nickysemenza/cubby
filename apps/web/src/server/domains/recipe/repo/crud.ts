@@ -57,7 +57,6 @@ import {
 } from "~/server/db/generated/declared-edges.gen";
 import {
   databaseForTransaction,
-  getDb,
   unwrapDb,
   withTransaction,
 } from "~/server/db/helpers/core";
@@ -73,6 +72,7 @@ import {
   recipeSourceRelations,
 } from "~/server/db/helpers/relations";
 import { mapImages } from "~/server/db/helpers/transform";
+import { getRelationalDb } from "~/server/db/relational";
 import {
   entityAttachment,
   image,
@@ -171,7 +171,7 @@ export const getRecipesByIDs = async (
   return withTrace(TraceNames.db("recipe.getRecipesByIDs"), async (span) => {
     span.setAttribute("db.table", "recipe");
     span.setAttribute("db.requested_count", ids.length);
-    const rows = await getDb(db).query.recipe.findMany({
+    const rows = await getRelationalDb(db).query.recipe.findMany({
       where: {
         RAW: (table: PgTable) =>
           relationalSql(
@@ -239,7 +239,7 @@ export const getCookbookRecipeCoverageRefs = async (
   db: Database,
   cookbookId: CookbookId,
 ): Promise<CookbookRecipeCoverageRef[]> => {
-  const rows = await getDb(db).query.recipe.findMany({
+  const rows = await getRelationalDb(db).query.recipe.findMany({
     where: {
       RAW: (table: PgTable) =>
         relationalSql(
@@ -267,7 +267,7 @@ export const getCookbookRecipesForDiff = async (
     hasImage: boolean;
   }>
 > => {
-  const rows = await getDb(db).query.recipe.findMany({
+  const rows = await getRelationalDb(db).query.recipe.findMany({
     where: {
       RAW: (table: PgTable) =>
         relationalSql(
@@ -309,7 +309,7 @@ export const getCookbookRecipeIdsByTitle = async (
   db: Database,
   cookbookId: CookbookId,
 ): Promise<Map<string, RecipeId>> => {
-  const rows = await getDb(db).query.recipe.findMany({
+  const rows = await getRelationalDb(db).query.recipe.findMany({
     where: {
       RAW: (table: PgTable) =>
         relationalSql(
@@ -555,7 +555,7 @@ const loadRecipeDetail = async (
   db: Database | DrizzleTransaction,
   ids: readonly string[],
 ) => {
-  const rows = await unwrapDb(db).query.recipe.findMany({
+  const rows = await getRelationalDb(db).query.recipe.findMany({
     where: {
       RAW: (table: PgTable) =>
         relationalSql(
@@ -1061,7 +1061,7 @@ const upsertRecipeMatching = async (
       return { id: updatedRecipe.id, shortcode: updatedRecipe.shortcode };
     });
 
-  const existingRecipe = await getDb(db).query.recipe.findFirst({
+  const existingRecipe = await getRelationalDb(db).query.recipe.findFirst({
     where: { RAW: (table: PgTable) => relationalSql(table, matchWhere) },
     columns: { id: true, shortcode: true },
   });
@@ -1078,7 +1078,7 @@ const upsertRecipeMatching = async (
       return await createRecipeReturningId(db, input, actor, provenance);
     },
     async (error) => {
-      const winner = await getDb(db).query.recipe.findFirst({
+      const winner = await getRelationalDb(db).query.recipe.findFirst({
         where: { RAW: (table: PgTable) => relationalSql(table, matchWhere) },
         columns: { id: true, shortcode: true },
       });
@@ -1168,13 +1168,13 @@ export const updateRecipe = defineMutationWriter({
     let detachedImageKeys: string[] = [];
     const existingRecipe =
       updates.sections !== undefined
-        ? await getDb(db).query.recipe.findFirst({
+        ? await getRelationalDb(db).query.recipe.findFirst({
             where: {
               RAW: (table: PgTable) => relationalSql(table, eq(recipe.id, id)),
             },
             with: { sections: { with: { ingredients: true } } },
           })
-        : await getDb(db)
+        : await getRelationalDb(db)
             .query.recipe.findFirst({
               where: {
                 RAW: (table: PgTable) =>
@@ -1362,7 +1362,7 @@ export const deleteRecipesByCookbookTx = async (
   cookbookId: CookbookId,
   actor: ActorContext,
 ): Promise<{ recipeIds: RecipeId[]; detachedImageKeys: string[] }> => {
-  const rows = await tx.query.recipe.findMany({
+  const rows = await getRelationalDb(tx).query.recipe.findMany({
     where: {
       RAW: (table: PgTable) =>
         relationalSql(

@@ -37,6 +37,7 @@ import { getDb, withTransaction } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { quotedTable } from "~/server/db/helpers/related";
 import { relationalSql } from "~/server/db/helpers/relational-sql";
+import { getRelationalDb } from "~/server/db/relational";
 import {
   entityLink,
   expense,
@@ -577,7 +578,7 @@ async function preflightAttachPurchaseProducts(
   const { rows, codeById } = await loadRelationProducts(dbc, requested);
   const liveIds = new Set(rows.filter((row) => row.live).map((row) => row.id));
 
-  const livePurchase = await dbc.query.purchase.findFirst({
+  const livePurchase = await getRelationalDb(dbc).query.purchase.findFirst({
     where: {
       RAW: (table: PgTable) =>
         relationalSql(

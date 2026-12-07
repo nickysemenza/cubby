@@ -23,7 +23,7 @@
  */
 
 import { getWorkerBundleDir } from "@cloudflare/build-output-utils";
-import { readdirSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 
@@ -149,7 +149,115 @@ export function findSentryOrchestrionInjection(root: string): string[] {
   );
 }
 
-/** Logs closure sizes; throws on leaked test code or unwanted instrumentation. */
+type ClosureBan = {
+  scope: ClosureScope;
+  label: string;
+  test: RegExp;
+};
+
+/**
+ * Modules that must stay out of each Worker closure. Checked against chunk
+ * source maps so Rolldown chunk renaming or merging cannot bypass a ban.
+ */
+const SERVER_CLOSURE_BANS: readonly ClosureBan[] = [
+  {
+    scope: "entry",
+    label: "Drizzle Postgres table or relational schema",
+    test: /(?:^|\/)apps\/web\/src\/server\/db\/(?:schema|relational|retained-tables|kernel-schema|generated\/entity-table-definitions\.gen)\.ts$/,
+  },
+  {
+    scope: "entry",
+    label: "better-auth or jose runtime",
+    test: /(?:^|\/)node_modules\/(?:better-auth|@better-auth\/|jose\/)/,
+  },
+  {
+    scope: "entry",
+    label: "generated operation registry",
+    test: /(?:^|\/)apps\/web\/src\/lib\/generated\/operation-registry\.gen\.ts$/,
+  },
+  {
+    scope: "entry",
+    label: "generated entity roster or metadata",
+    test: /(?:^|\/)packages\/schemas\/src\/generated\/(?:entity-roster|entity-record-metadata|entity-list-fields)\.gen\.ts$/,
+  },
+  {
+    scope: "browserDispatch",
+    label: "Drizzle Postgres table or relational schema",
+    test: /(?:^|\/)apps\/web\/src\/server\/db\/(?:schema|relational|retained-tables|generated\/entity-table-definitions\.gen)\.ts$/,
+  },
+  {
+    scope: "browserDispatch",
+    label: "generated entity metadata",
+    test: /(?:^|\/)packages\/schemas\/src\/generated\/(?:entity-record-metadata|entity-list-fields)\.gen\.ts$/,
+  },
+  {
+    scope: "firstRequest",
+    label: "Drizzle Postgres table or relational schema",
+    test: /(?:^|\/)apps\/web\/src\/server\/db\/(?:schema|relational|retained-tables|generated\/entity-table-definitions\.gen)\.ts$/,
+  },
+  {
+    scope: "firstRequest",
+    label: "generated entity metadata",
+    test: /(?:^|\/)packages\/schemas\/src\/generated\/(?:entity-record-metadata|entity-list-fields)\.gen\.ts$/,
+  },
+];
+
+/** Bundler-synthesized runtime helpers emitted without user source maps. */
+const VIRTUAL_BUNDLER_HELPER =
+  /^assets\/(?:rolldown-runtime|_rolldown_dynamic_import_helper|__23tanstack-start-server-fn-resolver|_tanstack-start-manifest_v)-[^/]+\.js$/;
+
+function readMapSources(root: string, file: string): string[] {
+  const mapPath = path.join(root, `${file}.map`);
+  if (!existsSync(mapPath)) {
+    if (VIRTUAL_BUNDLER_HELPER.test(file)) return [];
+    throw new Error(
+      `Missing source map for measured Worker chunk ${file} (${mapPath}); cannot verify closure bans.`,
+    );
+  }
+  const parsed: unknown = JSON.parse(readFileSync(mapPath, "utf8"));
+  if (
+    typeof parsed !== "object" ||
+    parsed === null ||
+    !("sources" in parsed) ||
+    !Array.isArray(parsed.sources)
+  )
+    throw new Error(
+      `Malformed source map for measured Worker chunk ${file} (${mapPath}); expected a sources array.`,
+    );
+  return parsed.sources
+    .filter((source): source is string => typeof source === "string")
+    .map((source) => source.replaceAll("\\", "/"));
+}
+
+export function findClosureViolations(
+  root: string,
+  report: ReturnType<typeof measureServerClosure>,
+): string[] {
+  const sourcesByFile = new Map<string, string[]>();
+  const getSources = (file: string) => {
+    let sources = sourcesByFile.get(file);
+    if (!sources) {
+      sources = readMapSources(root, file);
+      sourcesByFile.set(file, sources);
+    }
+    return sources;
+  };
+  const violations: string[] = [];
+  for (const ban of SERVER_CLOSURE_BANS) {
+    for (const file of report[ban.scope].files) {
+      const hit = getSources(file).find((source) => ban.test.test(source));
+      if (!hit) continue;
+      const chain = report.chainTo(file, ban.scope).join(" -> ");
+      violations.push(
+        `[${ban.scope}] ${ban.label} reached ${file} (${hit}) via ${chain}`,
+      );
+      break;
+    }
+  }
+  return violations;
+}
+
+/** Logs closure sizes; throws on leaked test code, unwanted instrumentation, or banned modules. */
 export function checkServerClosure(cwd: string, previewBuild: boolean) {
   const serverRoot = getWorkerBundleDir(cwd);
   // Local fixture routes belong to preview builds, whose provenance is separate.
@@ -167,6 +275,11 @@ export function checkServerClosure(cwd: string, previewBuild: boolean) {
   if (report.browserDispatch.files.length === report.entry.files.length)
     throw new Error(
       "Browser dispatch chunk was not reached from the Worker entry. Update BROWSER_DISPATCH_CHUNK to match the emitted adapter before measuring its closure.",
+    );
+  const violations = findClosureViolations(serverRoot, report);
+  if (violations.length > 0)
+    throw new Error(
+      `Banned modules reached Worker closures:\n  ${violations.join("\n  ")}`,
     );
   const mb = (bytes: number) => `${(bytes / MB).toFixed(2)} MB`;
   console.log(

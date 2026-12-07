@@ -3,7 +3,7 @@ import { REQUEST_ID_HEADER } from "./request-id";
 const HTML_CACHE_CONTROL = "private, no-cache, must-revalidate";
 const WORKER_VERSION_HEADER = "x-cubby-worker-version";
 const TELEMETRY_SCHEMA_HEADER = "x-cubby-telemetry-schema";
-export const TELEMETRY_SCHEMA_VERSION = "1";
+const TELEMETRY_SCHEMA_VERSION = "1";
 
 export function withResponseDiagnostics(
   response: Response,

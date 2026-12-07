@@ -21,15 +21,15 @@ import { sourceRefImports } from "./filters.ts";
 import { resolvedPrimarySearch } from "./shared.ts";
 
 /**
- * The search-param spec for one filter descriptor. Every codec is built on
- * `urlStringParam` (never a bare `z.string()`): the router JSON-parses each
+ * The compact search-param spec for one filter descriptor. Every codec is built
+ * on `urlStringParam` (never a bare `z.string()`): the router JSON-parses each
  * param first, so `?q=486242` arrives as a number and `?future=true` as a
  * boolean, and a plain string schema would drop both silently.
  */
 const searchCodecSpec = (
   descriptor: FilterDescriptor,
   alias: (ref: SourceRef) => string,
-) => {
+): unknown => {
   // The non-value items the filter UI writes into this key's list: Any /
   // No value, Match all, `@me` (resolved server-side) and declared sentinels.
   const tokens = [
@@ -40,37 +40,118 @@ const searchCodecSpec = (
   ];
   switch (descriptor.kind) {
     case "idMulti": {
-      if (descriptor.brandRef === null) return { kind: "string" };
-      return {
-        kind: "shortcodeList",
-        entity: descriptor.brandRef.entity,
-        ...(tokens.length > 0 ? { sentinels: tokens } : {}),
-      };
+      if (descriptor.brandRef === null) return "s";
+      return tokens.length > 0
+        ? ["i", descriptor.brandRef.entity, tokens]
+        : ["i", descriptor.brandRef.entity];
     }
     case "multiselect": {
       // Options resolved at runtime (`optionsKey` / `optionsRef`) have no
       // static roster to validate against.
       if (descriptor.schemaRef === null && descriptor.options === null)
-        return { kind: "string" };
-      return {
-        kind: "enumList",
-        ...(descriptor.schemaRef !== null
-          ? { schema: tsReference(alias(descriptor.schemaRef)) }
-          : { options: descriptor.options!.map(({ value }) => value) }),
-        ...(tokens.length > 0 ? { tokens } : {}),
-      };
+        return "s";
+      const base =
+        descriptor.options !== null
+          ? descriptor.options.map(({ value }) => value)
+          : tsReference(alias(descriptor.schemaRef!));
+      return tokens.length > 0 ? ["e", base, tokens] : ["e", base];
     }
     default:
-      return { kind: "string" };
+      return "s";
   }
 };
 
 /**
- * `entity-search.gen.ts`: one `{ schema, defaults }` per entity. `schema` is
- * the list route's `validateSearch` (manifest filter keys, the shared table
- * keys, and `create` for a dialog-created entity); `defaults` names every
- * key, because `stripSearchParams(defaults)` strips only the keys it is
- * given. Hand-written routes compose route-only keys on top of `schema.shape`.
+ * Intern string arrays that appear more than once across entities (shared
+ * sentinel lists, machinery stages, data-quality statuses, exclude twins,
+ * share modes, view sets) so the generated route-tree module stays compact.
+ */
+function internRepeatedStringArrays(
+  specs: Record<string, Record<string, unknown>>,
+) {
+  const isStringArray = (value: unknown): value is readonly string[] =>
+    Array.isArray(value) &&
+    value.length > 0 &&
+    value.every((entry) => typeof entry === "string");
+
+  const counts = new Map<string, { value: readonly string[]; count: number }>();
+  const countLeafArrays = (value: unknown) => {
+    if (isStringArray(value)) {
+      // Only intern actual option/sentinel/value arrays, never a 2-element
+      // `["i", entity]` tuple whose first element is a tag.
+      const key = JSON.stringify(value);
+      const existing = counts.get(key);
+      if (existing) existing.count += 1;
+      else counts.set(key, { value, count: 1 });
+      return;
+    }
+    if (Array.isArray(value)) {
+      // Spec tuple `[tag, ...args]`: inspect args (skip tag at index 0).
+      for (let i = 1; i < value.length; i += 1) countLeafArrays(value[i]);
+    } else if (
+      value !== null &&
+      typeof value === "object" &&
+      Object.getPrototypeOf(value) === Object.prototype
+    ) {
+      for (const entry of Object.values(value)) countLeafArrays(entry);
+    }
+  };
+  countLeafArrays(specs);
+
+  const pool = new Map<string, string>();
+  const poolConsts: {
+    name: string;
+    exported: false;
+    value: readonly string[];
+  }[] = [];
+  let index = 0;
+  for (const [key, { value, count }] of [...counts.entries()].sort((a, b) =>
+    a[0].localeCompare(b[0]),
+  )) {
+    if (count > 1 && key.length > 10) {
+      const name = `a${index}`;
+      index += 1;
+      pool.set(key, name);
+      poolConsts.push({ name, exported: false, value });
+    }
+  }
+
+  const replaceLeafArrays = (value: unknown): unknown => {
+    if (isStringArray(value)) {
+      const pooled = pool.get(JSON.stringify(value));
+      return pooled ? tsReference(pooled) : value;
+    }
+    if (Array.isArray(value)) {
+      return [value[0], ...value.slice(1).map(replaceLeafArrays)];
+    }
+    if (
+      value !== null &&
+      typeof value === "object" &&
+      Object.getPrototypeOf(value) === Object.prototype
+    ) {
+      return Object.fromEntries(
+        Object.entries(value).map(([k, entry]) => [
+          k,
+          replaceLeafArrays(entry),
+        ]),
+      );
+    }
+    return value;
+  };
+
+  return {
+    poolConsts,
+    specs: replaceLeafArrays(specs),
+  };
+}
+
+/**
+ * `entity-search.gen.ts`: one `{ schema, validate, defaults }` per entity.
+ * `validate` / `schema` are the list route's `validateSearch` (manifest filter
+ * keys, the shared table keys, and `create` for a dialog-created entity);
+ * `defaults` names every key, because `stripSearchParams(defaults)` strips only
+ * the keys it is given. Hand-written routes compose route-only keys on top of
+ * `schema`.
  */
 export const renderSearchArtifacts = (
   entities: readonly CompiledEntity[],
@@ -78,8 +159,10 @@ export const renderSearchArtifacts = (
   const { filters: filterEntities } = entityProjectionMaps(entities);
   const refs = sourceRefImports(
     filterEntities.flatMap(({ filterDescriptors }) =>
-      filterDescriptors.flatMap(({ kind, schemaRef }) =>
-        kind === "multiselect" && schemaRef !== null ? [schemaRef] : [],
+      filterDescriptors.flatMap(({ kind, options, schemaRef }) =>
+        kind === "multiselect" && options === null && schemaRef !== null
+          ? [schemaRef]
+          : [],
       ),
     ),
     "searchRef",
@@ -98,15 +181,15 @@ export const renderSearchArtifacts = (
     "timelineOrder",
     "timelineMode",
   ];
-  const specs = Object.fromEntries(
+  const rawSpecs = Object.fromEntries(
     filterEntities.map((entity) => {
       const primarySearch = resolvedPrimarySearch(entity);
       const filterDescriptors = entity.filterDescriptors.filter(
         (descriptor) => descriptor.urlKey !== primarySearch?.key,
       );
-      const fields: [string, Record<string, unknown>][] = [];
+      const fields: [string, unknown][] = [];
       if (primarySearch) {
-        fields.push([primarySearch.key, { kind: "string" }]);
+        fields.push([primarySearch.key, "s"]);
       }
       for (const descriptor of filterDescriptors) {
         fields.push([
@@ -154,38 +237,24 @@ export const renderSearchArtifacts = (
         .map(({ key }) => key);
       const pivot = groupKeys.length >= 2;
       const viewChoices = [...viewIds, ...(pivot ? ["pivot"] : [])];
-      if (dialog) fields.push(["create", { kind: "booleanFlag" }]);
+      if (dialog) fields.push(["create", "b"]);
       if (viewChoices.length > 1)
-        fields.push([
-          "view",
-          { kind: "enumCatch", values: [...viewChoices, ...viewAliases] },
-        ]);
-      for (const key of slotKeys) fields.push([key, { kind: "string" }]);
+        fields.push(["view", ["c", [...viewChoices, ...viewAliases]]]);
+      for (const key of slotKeys) fields.push([key, "s"]);
       if (timeline) {
-        fields.push(["timelineFrom", { kind: "plainDate" }]);
-        fields.push(["timelineTo", { kind: "plainDate" }]);
-        fields.push([
-          "timelineOrder",
-          { kind: "enumCatch", values: ["asc", "desc"] },
-        ]);
-        fields.push([
-          "timelineMode",
-          { kind: "enumCatch", values: ["events", "lifecycles"] },
-        ]);
+        fields.push(["timelineFrom", "d"]);
+        fields.push(["timelineTo", "d"]);
+        fields.push(["timelineOrder", ["c", ["asc", "desc"]]]);
+        fields.push(["timelineMode", ["c", ["events", "lifecycles"]]]);
       }
       // The nested/flat switch and the Group by choice are URL state, so a
       // reload or shared link keeps the presentation; absent is the default.
       const nestToggle = entity.inspector.list.tree?.toggle === true;
       const grouped = groupKeys.length > 0;
-      if (nestToggle)
-        fields.push(["nest", { kind: "enumCatch", values: ["on", "off"] }]);
-      if (grouped)
-        fields.push(["groupBy", { kind: "groupBy", keys: groupKeys }]);
+      if (nestToggle) fields.push(["nest", ["c", ["on", "off"]]]);
+      if (grouped) fields.push(["groupBy", ["g", groupKeys]]);
       if (pivot)
-        fields.push([
-          "share",
-          { kind: "enumCatch", values: ["count", "row", "column", "total"] },
-        ]);
+        fields.push(["share", ["c", ["count", "row", "column", "total"]]]);
 
       const keys = [
         ...(primarySearch ? [primarySearch.key] : []),
@@ -209,6 +278,7 @@ export const renderSearchArtifacts = (
       return [entity.key, Object.fromEntries(fields)] as const;
     }),
   );
+  const { poolConsts, specs } = internRepeatedStringArrays(rawSpecs);
   return [
     {
       relativePath: "apps/web/src/entity/generated/entity-search.gen.ts",
@@ -221,6 +291,7 @@ export const renderSearchArtifacts = (
           },
         ],
         consts: [
+          ...poolConsts,
           {
             name: "entitySearchSpecs",
             exported: false,

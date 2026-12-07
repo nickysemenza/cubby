@@ -12,6 +12,7 @@ import { setCfEnv } from "~/server/cf-env";
 import { account, user } from "~/server/db/auth.schema";
 import { getDb } from "~/server/db/helpers/core";
 import { relationalSql } from "~/server/db/helpers/relational-sql";
+import { getRelationalDb } from "~/server/db/relational";
 import { appSettings, run as runTable } from "~/server/db/schema";
 import { retainedMailFixture } from "~/server/domains/purchase-import/operations/order-import.fixtures";
 import { admitMailImport } from "~/server/domains/purchase-import/repo/mail-import-run";
@@ -83,7 +84,7 @@ describe("Run lifecycle through MCP", () => {
     const original = await prepare();
     const stopped = await call(original.shortcode, "cancel");
     expect(stopped.isError).not.toBe(true);
-    const persisted = await getDb(ctx.db).query.run.findFirst({
+    const persisted = await getRelationalDb(ctx.db).query.run.findFirst({
       where: {
         RAW: (table: PgTable) =>
           relationalSql(table, eq(runTable.id, original.id)),
@@ -107,7 +108,7 @@ describe("Run lifecycle through MCP", () => {
       successor: { publicId: successor.publicId, created: false },
     });
     expect(
-      await getDb(ctx.db).query.run.findFirst({
+      await getRelationalDb(ctx.db).query.run.findFirst({
         where: {
           RAW: (table: PgTable) =>
             relationalSql(table, eq(runTable.id, original.id)),
@@ -125,13 +126,13 @@ describe("Run lifecycle through MCP", () => {
       .object({ successor: z.object({ publicId: runShortcode }) })
       .parse(restarted.structuredContent).successor;
     expect(next.publicId).not.toBe(successor.publicId);
-    const nextRow = await getDb(ctx.db).query.run.findFirst({
+    const nextRow = await getRelationalDb(ctx.db).query.run.findFirst({
       where: {
         RAW: (table: PgTable) =>
           relationalSql(table, eq(runTable.shortcode, next.publicId)),
       },
     });
-    const previous = await getDb(ctx.db).query.run.findFirst({
+    const previous = await getRelationalDb(ctx.db).query.run.findFirst({
       where: {
         RAW: (table: PgTable) =>
           relationalSql(table, eq(runTable.shortcode, successor.publicId)),
@@ -159,7 +160,7 @@ describe("Run lifecycle through MCP", () => {
       .where(eq(runTable.id, original.id));
     expect((await call(original.shortcode, "cancel")).isError).toBe(true);
     expect(
-      await getDb(ctx.db).query.run.findFirst({
+      await getRelationalDb(ctx.db).query.run.findFirst({
         where: {
           RAW: (table: PgTable) =>
             relationalSql(table, eq(runTable.id, original.id)),

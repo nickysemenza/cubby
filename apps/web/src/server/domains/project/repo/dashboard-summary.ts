@@ -43,6 +43,7 @@ import { getDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { countWhere } from "~/server/db/helpers/query";
 import { relationalSql } from "~/server/db/helpers/relational-sql";
+import { getRelationalDb } from "~/server/db/relational";
 import { expense, project, task } from "~/server/db/schema";
 import { expenseDerivedCostRead } from "~/server/domains/expense/repo/expense-derived-read";
 import { projectScaffold } from "~/server/domains/project/repo/lookup";
@@ -127,7 +128,7 @@ export async function projectDashboardSummary(
     taskYearRows,
     projectYearRows,
   ] = await Promise.all([
-    getDb(db).query.project.findMany({
+    getRelationalDb(db).query.project.findMany({
       where: { RAW: (table: PgTable) => relationalSql(table, scopedWhere) },
       orderBy: (table: PgTable) =>
         [[asc(project.name)]]

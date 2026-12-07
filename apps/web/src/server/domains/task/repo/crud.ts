@@ -40,6 +40,7 @@ import {
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { relationalSql } from "~/server/db/helpers/relational-sql";
 import { buildPartialUpdateValues } from "~/server/db/helpers/transform";
+import { getRelationalDb } from "~/server/db/relational";
 import { product, task } from "~/server/db/schema";
 import { validateLiveEffectiveTrades } from "~/server/domains/expense/repo/inheritance-validation";
 import { syncEntityImages } from "~/server/domains/image/repo/entity-image-sync";
@@ -100,7 +101,7 @@ async function validateParentTask(
   id: TaskId;
   parentTaskId: TaskId | null;
 }> {
-  const parent = await tx.query.task.findFirst({
+  const parent = await getRelationalDb(tx).query.task.findFirst({
     where: {
       RAW: (table: PgTable) =>
         relationalSql(table, and(eq(task.id, parentId), notDeleted(task))),
@@ -162,7 +163,7 @@ async function assertSubjectProductLive(
   tx: DrizzleTransaction,
   id: ProductId,
 ): Promise<void> {
-  const subject = await tx.query.product.findFirst({
+  const subject = await getRelationalDb(tx).query.product.findFirst({
     where: {
       RAW: (table: PgTable) =>
         relationalSql(table, and(eq(product.id, id), notDeleted(product))),
@@ -187,7 +188,7 @@ async function assertNoLiveSubtasks(
   tx: DrizzleTransaction,
   id: TaskId,
 ): Promise<void> {
-  const subtasks = await tx.query.task.findMany({
+  const subtasks = await getRelationalDb(tx).query.task.findMany({
     where: {
       RAW: (table: PgTable) =>
         relationalSql(table, and(eq(task.parentTaskId, id), notDeleted(task))),
@@ -681,7 +682,7 @@ export const reorderTasks = async (
         trade: move.patch.trade,
       });
       if (Object.keys(axisValues).length > 0) {
-        const before = await tx.query.task.findFirst({
+        const before = await getRelationalDb(tx).query.task.findFirst({
           where: {
             RAW: (table: PgTable) =>
               relationalSql(table, and(eq(task.id, moveId), notDeleted(task))),
@@ -801,7 +802,7 @@ type TaskQueryClient = DrizzleClient | DrizzleTransaction;
  * `deleteTasks`' one-level cascade expansion.
  */
 const liveSubtasks = (dbc: TaskQueryClient, ids: TaskId[]) =>
-  dbc.query.task.findMany({
+  getRelationalDb(dbc).query.task.findMany({
     where: {
       RAW: (table: PgTable) =>
         relationalSql(

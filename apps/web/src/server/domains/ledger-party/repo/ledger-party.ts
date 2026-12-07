@@ -32,6 +32,7 @@ import {
   amountToColumns,
   buildPartialUpdateValues,
 } from "~/server/db/helpers/transform";
+import { getRelationalDb } from "~/server/db/relational";
 import {
   expenseAttribution,
   financialAccount,
@@ -594,7 +595,9 @@ export const ledgerPartyMergeEdgeHandlers = (context: {
       onPortions(await foldMealRecipePortions(tx, keepId, loserIds));
     },
     moveInventoryOwnership: async () => {
-      const ownedInventory = await tx.query.inventoryEntry.findMany({
+      const ownedInventory = await getRelationalDb(
+        tx,
+      ).query.inventoryEntry.findMany({
         where: {
           RAW: (table: PgTable) =>
             relationalSql(

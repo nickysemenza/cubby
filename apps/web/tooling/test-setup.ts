@@ -80,17 +80,15 @@ async function ensureTestMailContentStorage() {
   });
 }
 
-// globalSetup runs before test.env; the full relational schema and owned-column
-// guard must stay lazy so they load only after the test environment is active.
-async function loadTestRelations() {
+// globalSetup runs before test.env; the owned-column guard must stay lazy so
+// it loads only after the test environment is active.
+async function ensureOwnedWriteGuard() {
   if (!ownedWriteGuardInstalled) {
     ownedWriteGuardInstalled = true;
     // oxlint-disable-next-line no-restricted-imports -- Called only after the test environment is installed.
     const { guardOwnedWrites } = await import("../src/server/db/owned-columns");
     setOwnedWriteGuard(guardOwnedWrites);
   }
-  // oxlint-disable-next-line no-restricted-imports -- Called only after the test environment is installed.
-  return (await import("../src/server/db/schema")).relationalSchema;
 }
 
 const toTestDatabase = (
@@ -102,12 +100,12 @@ const toTestDatabase = (
   const runtime: DatabaseRuntime = {
     client: value,
     withConnection: async (fn) => {
+      await ensureOwnedWriteGuard();
       const connection = await pool.connect();
       try {
         return await fn(
           drizzle({
             client: connection,
-            relations: await loadTestRelations(),
             paramsInErrors: true,
           }),
         );
@@ -243,9 +241,9 @@ async function getFileDb() {
     }
   });
   resetSql = reset;
+  await ensureOwnedWriteGuard();
   const rawDb = drizzle({
     client: pool,
-    relations: await loadTestRelations(),
     paramsInErrors: true,
   });
 
@@ -390,9 +388,9 @@ function fixtureTemplate<T extends FixtureJson>(
     await ensureTestMailContentStorage();
     const pool = openTestPool(databaseUrl);
     try {
+      await ensureOwnedWriteGuard();
       const rawDb = drizzle({
         client: pool,
-        relations: await loadTestRelations(),
         paramsInErrors: true,
       });
       await seedTestUser(rawDb);
@@ -437,9 +435,9 @@ async function leaseFixtureDb<T extends FixtureJson>(
       }
     },
   );
+  await ensureOwnedWriteGuard();
   const rawDb = drizzle({
     client: prepared.pool,
-    relations: await loadTestRelations(),
     paramsInErrors: true,
   });
   return {

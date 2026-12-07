@@ -40,6 +40,7 @@ import {
   scopeDirty,
   scopeState,
 } from "~/server/db/kernel-schema";
+import { getRelationalDb } from "~/server/db/relational";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import {
   expense,
@@ -269,7 +270,7 @@ describe("statement spending review and re-import", () => {
         "applied",
       );
       const transactions = () =>
-        getDb(ctx.db).query.financialTransaction.findMany();
+        getRelationalDb(ctx.db).query.financialTransaction.findMany();
       const before = await transactions();
       expect(before).toEqual([
         expect.objectContaining({
@@ -648,7 +649,7 @@ describe("statement spending review and re-import", () => {
       }),
     );
     expect(applied.status).toBe("applied");
-    const transactions = await getDb(
+    const transactions = await getRelationalDb(
       ctx.db,
     ).query.financialTransaction.findMany();
     expect(transactions).toHaveLength(1);
@@ -2392,7 +2393,9 @@ describe("statement spending review and re-import", () => {
     expect((await ledgerRows()).transactions).toHaveLength(0);
 
     const db = getDb(ctx.db);
-    const observation = await db.query.sourceTransactionRecord.findFirst({
+    const observation = await getRelationalDb(
+      db,
+    ).query.sourceTransactionRecord.findFirst({
       where: { occurrenceId: first.id },
     });
     const accepted = await decideStatement(
@@ -2409,7 +2412,7 @@ describe("statement spending review and re-import", () => {
       db.select().from(scopeState).where(eq(scopeState.scopeKey, first.id));
     const acceptedScope = await readAcceptedScope();
     const pendingSeq = await bankEventSeq(first.id);
-    const loser = (await db.query.financialAccount.findFirst({
+    const loser = (await getRelationalDb(db).query.financialAccount.findFirst({
       where: { shortcode: setup.account.output.id },
     }))!;
     expect(before.transactions[0]?.accountId).toBe(loser.id);

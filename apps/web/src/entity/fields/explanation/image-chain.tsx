@@ -20,7 +20,7 @@ import { LazyPopover, PopoverTitle } from "~/ui/primitives/popover";
 import { Badge } from "~/ui/reui/badge";
 import { Description } from "~/ui/text/description";
 
-import { ExplanationEntityLink } from "./why-value";
+import { ExplanationEntityLink } from "./explanation-primitives";
 
 export type ImageChainQueryOptions =
   typeof fieldExplanation.imageChain.queryOptions;

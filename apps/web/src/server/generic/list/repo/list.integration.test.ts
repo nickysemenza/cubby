@@ -13,6 +13,7 @@ import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/f
 import { getDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { relationalSql } from "~/server/db/helpers/relational-sql";
+import { getRelationalDb } from "~/server/db/relational";
 import {
   email,
   expense,
@@ -96,7 +97,7 @@ describe("list selection and relation loading", () => {
           ],
           load: async (where) =>
             (
-              await getDb(ctx.db).query.task.findMany({
+              await getRelationalDb(ctx.db).query.task.findMany({
                 where: { RAW: (table: PgTable) => relationalSql(table, where) },
                 with: { parentTask: true },
               })

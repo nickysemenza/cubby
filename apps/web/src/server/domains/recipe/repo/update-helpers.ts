@@ -27,10 +27,10 @@ import type { PgTable } from "drizzle-orm/pg-core";
 import type { z } from "zod";
 
 import type { Database, DrizzleTransaction } from "~/server/db";
-import { unwrapDb } from "~/server/db/helpers/core";
 import { insertAndReturn } from "~/server/db/helpers/crud";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { relationalSql } from "~/server/db/helpers/relational-sql";
+import { getRelationalDb } from "~/server/db/relational";
 import {
   cookbook,
   ingredient,
@@ -80,7 +80,7 @@ const findOrCreateRecipeLinkIngredient = async (
   const { row } = await findOrCreateWithShortcode(db, "ingredient", {
     where: and(eq(ingredient.recipeId, recipeId), notDeleted(ingredient)),
     values: async () => {
-      const recipeRecord = await unwrapDb(db).query.recipe.findFirst({
+      const recipeRecord = await getRelationalDb(db).query.recipe.findFirst({
         where: {
           RAW: (table: PgTable) =>
             relationalSql(table, eq(recipe.id, recipeId)),
@@ -345,7 +345,7 @@ export async function resolveDefaultSubstituteIngredientId(
     "ingredient",
     defaultSubstituteIngredientId,
   );
-  const target = await tx.query.ingredient.findFirst({
+  const target = await getRelationalDb(tx).query.ingredient.findFirst({
     where: {
       RAW: (table: PgTable) =>
         relationalSql(
@@ -423,7 +423,7 @@ async function resolveCookbookRepoint(
   if (cookbookId === existingRecipe.cookbookId) return undefined;
   const name = updates.name || existingRecipe.name;
   if (cookbookId !== null) {
-    const holder = await tx.query.recipe.findFirst({
+    const holder = await getRelationalDb(tx).query.recipe.findFirst({
       where: {
         RAW: (table: PgTable) =>
           relationalSql(
@@ -439,7 +439,7 @@ async function resolveCookbookRepoint(
       columns: { shortcode: true },
     });
     if (holder) {
-      const book = await tx.query.cookbook.findFirst({
+      const book = await getRelationalDb(tx).query.cookbook.findFirst({
         where: {
           RAW: (table: PgTable) =>
             relationalSql(table, eq(cookbook.id, cookbookId)),
@@ -457,7 +457,7 @@ async function resolveCookbookRepoint(
       cookbookId,
     });
   }
-  const holder = await tx.query.recipe.findFirst({
+  const holder = await getRelationalDb(tx).query.recipe.findFirst({
     where: {
       RAW: (table: PgTable) =>
         relationalSql(
@@ -672,7 +672,9 @@ export async function replaceRecipeSections(
   recipeId: RecipeId,
   sections: RecipeCreateInput["sections"],
 ): Promise<void> {
-  const existingSections = await tx.query.recipeSection.findMany({
+  const existingSections = await getRelationalDb(
+    tx,
+  ).query.recipeSection.findMany({
     where: {
       RAW: (table: PgTable) =>
         relationalSql(table, eq(recipeSection.recipeId, recipeId)),

@@ -21,7 +21,7 @@ import { match } from "ts-pattern";
 
 import type { Database, DrizzleTransaction } from "~/server/db";
 import { stockOnly } from "~/server/db/computed/inventory-placement";
-import { getDb, withTransaction } from "~/server/db/helpers/core";
+import { withTransaction } from "~/server/db/helpers/core";
 import { updateAndReturn } from "~/server/db/helpers/crud";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { relationalSql } from "~/server/db/helpers/relational-sql";
@@ -30,6 +30,7 @@ import {
   amountToColumns,
   parseInventoryAmount,
 } from "~/server/db/helpers/transform";
+import { getRelationalDb } from "~/server/db/relational";
 import { inventoryEntry, location, product } from "~/server/db/schema";
 import {
   inventorySlotKey,
@@ -81,7 +82,7 @@ export const getInventoryLocationSnapshotToken = async (
   locationId: LocationId,
   placement: InventoryPlacement | "all" = "stock",
 ): Promise<string> => {
-  const rows = await getDb(db).query.inventoryEntry.findMany({
+  const rows = await getRelationalDb(db).query.inventoryEntry.findMany({
     where: {
       RAW: (table: PgTable) =>
         relationalSql(
@@ -216,7 +217,7 @@ const loadAddedInventoryTargets = async (
   productIds: ProductId[],
 ) => {
   if (productIds.length === 0) return [];
-  return await tx.query.inventoryEntry.findMany({
+  return await getRelationalDb(tx).query.inventoryEntry.findMany({
     where: {
       RAW: (table: PgTable) =>
         relationalSql(
@@ -689,7 +690,9 @@ export const moveInventoryEntries = async (
       const sourceIds = uniq(
         payload.items.map((item) => item.inventoryEntryId),
       );
-      const sourceEntries = await tx.query.inventoryEntry.findMany({
+      const sourceEntries = await getRelationalDb(
+        tx,
+      ).query.inventoryEntry.findMany({
         where: {
           RAW: (table: PgTable) =>
             relationalSql(
@@ -717,7 +720,7 @@ export const moveInventoryEntries = async (
       // plus the sources are every row the plan can read or write.
       const destinationEntries =
         productIds.length > 0
-          ? await tx.query.inventoryEntry.findMany({
+          ? await getRelationalDb(tx).query.inventoryEntry.findMany({
               where: {
                 RAW: (table: PgTable) =>
                   relationalSql(
@@ -823,7 +826,7 @@ export const reconcileLocationSession = async (
       // The converse — flipping a row stock→installed mid-session — SHOULD
       // throw: the row leaves `liveIds` while still in `expectedIds`, so the
       // snapshot genuinely changed. That is asserted, not accidental.
-      const existing = await tx.query.inventoryEntry.findMany({
+      const existing = await getRelationalDb(tx).query.inventoryEntry.findMany({
         where: {
           RAW: (table: PgTable) =>
             relationalSql(

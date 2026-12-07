@@ -1,8 +1,8 @@
 import { shortcodeEntities } from "@cubby/schemas/entity-roster";
 import { suggestionFamily } from "@cubby/schemas/suggestion";
-import { suggestionListFamily } from "@cubby/schemas/suggestion-list";
 import {
   suggestionFilterDeclaration,
+  suggestionListFamily,
   type SuggestionFilterSearchKey,
 } from "@cubby/schemas/suggestion-list-declarations";
 import { parseShortcode } from "@cubby/shared";

@@ -19,7 +19,6 @@ import { Database } from "~/server/db/database";
  * test double — it cannot execute anything, only build query text.
  */
 import { createDatabase } from "~/server/db/database-runtime";
-import { relationalSchema } from "~/server/db/schema";
 
 const dialect = new PgDialect();
 
@@ -27,7 +26,6 @@ const dialect = new PgDialect();
 export const mockWhereDatabase = (): Database =>
   createDatabase(() => {
     const client = drizzle.mock({
-      relations: relationalSchema,
       paramsInErrors: true,
     });
     return { client, withConnection: (fn) => fn(client) };

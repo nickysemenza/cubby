@@ -5,13 +5,13 @@ import { fireEvent, render, screen } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { describe, expect, it, vi } from "vitest";
 
-import { entities } from "~/entity/entities";
 import {
   entityReadFixture,
   fieldValueFixture,
 } from "~/entity/fields/field-envelope.fixtures";
 import { entityGraph } from "~/integrations/tanstack-query/generated/domains/entityGraph.gen";
 
+import { mergeConfigFor } from "./entity-merge-config";
 import { EntityMergeDialog } from "./entity-merge-dialog";
 
 /**
@@ -127,7 +127,7 @@ describe("EntityMergeDialog impact preview", () => {
       },
     );
 
-    const config = entities.vendor.mergeable;
+    const config = mergeConfigFor("vendor");
     if (!config?.candidateQuery) {
       throw new Error("vendor merge config must declare a candidateQuery");
     }
@@ -227,7 +227,7 @@ describe("EntityMergeDialog generic kernel merge", () => {
         },
       },
     );
-    const config = entities.purchase.mergeable;
+    const config = mergeConfigFor("purchase");
     if (!config?.candidateQuery)
       throw new Error("Purchase candidate query missing");
     const queryClient = new QueryClient({

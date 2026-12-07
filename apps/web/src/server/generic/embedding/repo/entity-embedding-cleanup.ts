@@ -8,11 +8,11 @@ import type { PgTable } from "drizzle-orm/pg-core";
 import type { Database, DrizzleTransaction } from "~/server/db";
 import {
   databaseForTransaction,
-  unwrapDb,
   withTransaction,
 } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { relationalSql } from "~/server/db/helpers/relational-sql";
+import { getRelationalDb } from "~/server/db/relational";
 import { searchDocument } from "~/server/db/schema";
 import { recordChange } from "~/server/generic/changes/repo/change";
 import { getOrphanedSearchDocumentRefs } from "~/server/generic/search/repo/search-document";
@@ -100,7 +100,7 @@ export async function getSearchDocumentDeletedAtForRef(
   db: Database | DrizzleTransaction,
   ref: SearchableEntityRef,
 ): Promise<Date | null | undefined> {
-  const row = await unwrapDb(db).query.searchDocument.findFirst({
+  const row = await getRelationalDb(db).query.searchDocument.findFirst({
     where: {
       RAW: (table: PgTable) =>
         relationalSql(

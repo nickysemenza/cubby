@@ -44,11 +44,12 @@ import type { PgTable } from "drizzle-orm/pg-core";
 import { uniq } from "es-toolkit";
 
 import type { Database, DrizzleTransaction } from "~/server/db";
-import { getDb, withTransaction } from "~/server/db/helpers/core";
+import { withTransaction } from "~/server/db/helpers/core";
 import { touchUpdatedAt } from "~/server/db/helpers/crud";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { relationalSql } from "~/server/db/helpers/relational-sql";
 import { amountFromColumns } from "~/server/db/helpers/transform";
+import { getRelationalDb } from "~/server/db/relational";
 import { inventoryEntry, product } from "~/server/db/schema";
 import { validateProductPolicy } from "~/server/domains/expense/repo/inheritance-validation";
 import { createPurchaseEventRecord } from "~/server/domains/financial-transaction/repo/purchase-event-mutations";
@@ -116,7 +117,7 @@ const writeDiscardLine = async (
 ): Promise<DiscardLineResult> => {
   // Re-checked inside the transaction even though the router resolved the
   // shortcode: a preview or a resolve is advisory, the mutation is not.
-  const prod = await tx.query.product.findFirst({
+  const prod = await getRelationalDb(tx).query.product.findFirst({
     where: {
       RAW: (table: PgTable) =>
         relationalSql(
@@ -163,7 +164,7 @@ const writeDiscardLine = async (
   if (inventoryEntryId !== null) {
     // includes-installed: caller names an exact entry by id — an
     // installed fixture must be dischargeable the same as shelf stock.
-    const entry = await tx.query.inventoryEntry.findFirst({
+    const entry = await getRelationalDb(tx).query.inventoryEntry.findFirst({
       where: {
         RAW: (table: PgTable) =>
           relationalSql(
@@ -271,7 +272,7 @@ const resolveDiscardShelf = async (
   if (input.inventoryEntryId !== null || !input.adjustInventory) {
     return input.inventoryEntryId;
   }
-  const live = await tx.query.inventoryEntry.findMany({
+  const live = await getRelationalDb(tx).query.inventoryEntry.findMany({
     where: {
       RAW: (table: PgTable) =>
         relationalSql(
@@ -375,7 +376,7 @@ export const discardFromInventoryEntries = async (
       seen.add(item.inventoryEntryId);
     }
 
-    const entries = await tx.query.inventoryEntry.findMany({
+    const entries = await getRelationalDb(tx).query.inventoryEntry.findMany({
       where: {
         RAW: (table: PgTable) =>
           relationalSql(
@@ -475,7 +476,7 @@ export const previewProductDiscard = async (
     "quantity" | "adjustInventory" | "inventoryEntryId" | "requestedQuantity"
   >,
 ): Promise<ProductDiscardPreviewOut> => {
-  const prod = await getDb(db).query.product.findFirst({
+  const prod = await getRelationalDb(db).query.product.findFirst({
     where: {
       RAW: (table: PgTable) =>
         relationalSql(

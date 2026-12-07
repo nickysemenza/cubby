@@ -13,10 +13,8 @@ import {
   attachedImageInputs,
   imageDescriptionInputs,
 } from "./image-description-inputs";
-import {
-  locationReadSchemas,
-  MAX_LOCATION_TREE_DEPTH,
-} from "../location-fields";
+import { MAX_LOCATION_TREE_DEPTH } from "../location-fields";
+import { locationReadSchemas } from "./location-read-schemas";
 import { labelField } from "./label-field.js";
 import { defineEntity, defineEntityModel } from "./definition.js";
 import { selectControlOptions } from "./select-control-options.js";

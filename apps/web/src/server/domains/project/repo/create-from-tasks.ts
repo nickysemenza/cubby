@@ -20,6 +20,7 @@ import type { Database } from "~/server/db";
 import { withTransaction } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { relationalSql } from "~/server/db/helpers/relational-sql";
+import { getRelationalDb } from "~/server/db/relational";
 import { task } from "~/server/db/schema";
 import { setProjectExternalUrls } from "~/server/domains/project/repo/external-links";
 import { readTasksByIds } from "~/server/domains/task/repo/crud";
@@ -95,7 +96,7 @@ export async function createProjectFromTasks(
       action: "create",
     });
 
-    const before = await tx.query.task.findMany({
+    const before = await getRelationalDb(tx).query.task.findMany({
       where: {
         RAW: (table: PgTable) =>
           relationalSql(

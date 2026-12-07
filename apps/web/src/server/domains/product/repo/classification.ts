@@ -11,6 +11,7 @@ import type { PgTable } from "drizzle-orm/pg-core";
 import type { DrizzleTransaction } from "~/server/db";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { relationalSql } from "~/server/db/helpers/relational-sql";
+import { getRelationalDb } from "~/server/db/relational";
 import {
   entityExternalId,
   entityLink,
@@ -36,7 +37,7 @@ export async function assertProductCategoryChange(
   productId: ProductId,
   requestedCategoryId: ProductCategoryId | null,
 ): Promise<ProductCategoryId | null> {
-  const current = await tx.query.product.findFirst({
+  const current = await getRelationalDb(tx).query.product.findFirst({
     where: {
       RAW: (table: PgTable) =>
         relationalSql(
@@ -47,18 +48,20 @@ export async function assertProductCategoryChange(
     columns: { fdc_id: true, ingredientId: true },
   });
   if (!current) throw createAppError("PRODUCT_NOT_FOUND", "Product not found");
-  const externalIds = await tx.query.entityExternalId.findMany({
-    where: {
-      RAW: (table: PgTable) =>
-        relationalSql(
-          table,
-          and(
-            eq(entityExternalId.entityId, productId),
-            notDeleted(entityExternalId),
+  const externalIds = await getRelationalDb(tx).query.entityExternalId.findMany(
+    {
+      where: {
+        RAW: (table: PgTable) =>
+          relationalSql(
+            table,
+            and(
+              eq(entityExternalId.entityId, productId),
+              notDeleted(entityExternalId),
+            ),
           ),
-        ),
+      },
     },
-  });
+  );
   const requiredFeature = impliedProductFeature({
     fdc_id: current.fdc_id,
     ingredientId: current.ingredientId,
@@ -73,7 +76,7 @@ export async function assertProductCategoryChange(
   const feature = categoryId
     ? (requiredFeature ?? (await getCategoryFeature(tx, categoryId)))
     : null;
-  const projectUsage = await tx.query.entityLink.findFirst({
+  const projectUsage = await getRelationalDb(tx).query.entityLink.findFirst({
     where: {
       RAW: (table: PgTable) =>
         relationalSql(
@@ -89,7 +92,7 @@ export async function assertProductCategoryChange(
       `A Product used as a project resource must be in a category that allows project resources (${projectResourceFeatureLabels}).`,
     );
   }
-  const gardenSource = await tx.query.planting.findFirst({
+  const gardenSource = await getRelationalDb(tx).query.planting.findFirst({
     where: {
       RAW: (table: PgTable) =>
         relationalSql(

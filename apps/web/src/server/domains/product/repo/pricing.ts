@@ -21,10 +21,11 @@ import { z } from "zod";
 
 import { formatCurrency } from "~/lib/number-format";
 import type { Database, DrizzleTransaction } from "~/server/db";
-import { getDb, unwrapDb } from "~/server/db/helpers/core";
+import { unwrapDb } from "~/server/db/helpers/core";
 import { notDeleted, actualExpenseSql } from "~/server/db/helpers/predicates";
 import { uuidArrayParam } from "~/server/db/helpers/query";
 import { relationalSql } from "~/server/db/helpers/relational-sql";
+import { getRelationalDb } from "~/server/db/relational";
 import { product } from "~/server/db/schema";
 import {
   costWeighted,
@@ -395,7 +396,7 @@ export const loadEffectiveProductPricesById = async (
   ids: readonly ProductId[],
 ): Promise<Map<ProductId, number | null>> => {
   if (ids.length === 0) return new Map();
-  const rows = await unwrapDb(db).query.product.findMany({
+  const rows = await getRelationalDb(db).query.product.findMany({
     where: {
       RAW: (table: PgTable) =>
         relationalSql(
@@ -417,7 +418,7 @@ export const loadIngredientIdsForProducts = async (
   ids: readonly ProductId[],
 ): Promise<IngredientId[]> => {
   if (ids.length === 0) return [];
-  const rows = await getDb(db).query.product.findMany({
+  const rows = await getRelationalDb(db).query.product.findMany({
     where: {
       RAW: (table: PgTable) =>
         relationalSql(

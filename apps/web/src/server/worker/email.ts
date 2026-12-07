@@ -1,14 +1,7 @@
 import { createLogger } from "@cubby/worker-tracing";
 
-import { TELEMETRY_SCHEMA_VERSION } from "~/lib/http-cache";
 import { withCfEnv } from "~/server/cf-env";
 import type { Database } from "~/server/db";
-import { recordDatabaseWrite } from "~/server/db/freshness/client";
-import {
-  INBOUND_EMAIL_MAX_RAW_BYTES,
-  readBoundedStream,
-  verifyInboundEnvelope,
-} from "~/server/domains/mail/policy/inbound-email";
 import type {
   InboundEmailIngestionResult,
   VerifiedInboundEnvelope,
@@ -17,6 +10,7 @@ import { isMaintenanceMode } from "~/server/http/maintenance";
 import { withInvocationTrace } from "~/server/observability/tracing";
 
 import { withInvocationDbOperationMetric } from "./db-operation-metric";
+import { TELEMETRY_SCHEMA_VERSION } from "./response-headers";
 
 const emailLog = createLogger("cf-email");
 
@@ -70,6 +64,11 @@ export async function runEmailInvocation(
 
         // Fail-closed spam, recipient, sender, Return-Path, SPF/DKIM, and size gate
         // BEFORE reading the body stream, parsing MIME, or waking Neon/Hyperdrive.
+        const {
+          INBOUND_EMAIL_MAX_RAW_BYTES,
+          readBoundedStream,
+          verifyInboundEnvelope,
+        } = await import("~/server/domains/mail/policy/inbound-email");
         const verified = verifyInboundEnvelope({
           from: message.from,
           to: message.to,
@@ -118,7 +117,9 @@ export async function runEmailInvocation(
           ports.ingest ??
           (await import("~/server/domains/mail/service/inbound-email"))
             .ingestVerifiedInboundEmail;
-        const recordWrite = ports.recordWrite ?? recordDatabaseWrite;
+        const recordWrite =
+          ports.recordWrite ??
+          (await import("~/server/db/freshness/client")).recordDatabaseWrite;
 
         const result = await withInvocationDbOperationMetric(
           env,

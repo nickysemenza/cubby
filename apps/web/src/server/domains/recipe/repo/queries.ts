@@ -25,6 +25,7 @@ import type { Database } from "~/server/db";
 import { getDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { relationalSql } from "~/server/db/helpers/relational-sql";
+import { getRelationalDb } from "~/server/db/relational";
 import { cookbook, recipe } from "~/server/db/schema";
 
 /**
@@ -38,7 +39,7 @@ export const getIngredientCooccurrence = async (
   const dbClient = getDb(db);
 
   // Limit the graph source to recent recipes to bound the query.
-  const recipes = await dbClient.query.recipe.findMany({
+  const recipes = await getRelationalDb(dbClient).query.recipe.findMany({
     where: {
       RAW: (table: PgTable) => relationalSql(table, notDeleted(recipe)),
     },
@@ -201,7 +202,7 @@ export const getIngredientCooccurrence = async (
 const getCookbookNameMap = async (
   db: Database,
 ): Promise<Map<CookbookId, { name: string; shortcode: string }>> => {
-  const rows = await getDb(db).query.cookbook.findMany({
+  const rows = await getRelationalDb(db).query.cookbook.findMany({
     where: {
       RAW: (table: PgTable) => relationalSql(table, notDeleted(cookbook)),
     },
@@ -232,7 +233,7 @@ export const getRecipeDependencyGraph = async (
     return shortcode ? parseShortcodeFor("cookbook", shortcode) : null;
   };
 
-  const recipes = await dbClient.query.recipe.findMany({
+  const recipes = await getRelationalDb(dbClient).query.recipe.findMany({
     where: {
       RAW: (table: PgTable) =>
         relationalSql(
@@ -292,7 +293,7 @@ export const getRecipeDependencyGraph = async (
 
   // Resolve names for sub-recipes outside the current scope (cookbook filter).
   if (externalSubIds.size > 0) {
-    const externals = await dbClient.query.recipe.findMany({
+    const externals = await getRelationalDb(dbClient).query.recipe.findMany({
       where: {
         RAW: (table: PgTable) =>
           relationalSql(
@@ -338,7 +339,7 @@ export const getIngredientUsage = async (
   cookbookId?: CookbookId,
 ): Promise<IngredientUsage> => {
   const dbClient = getDb(db);
-  const recipes = await dbClient.query.recipe.findMany({
+  const recipes = await getRelationalDb(dbClient).query.recipe.findMany({
     where: {
       RAW: (table: PgTable) =>
         relationalSql(
@@ -418,12 +419,14 @@ export const getIngredientUsage = async (
 export const getAllTags = async (db: Database): Promise<string[]> => {
   const dbClient = getDb(db);
 
-  const recipesWithTags = await dbClient.query.recipe.findMany({
-    where: {
-      RAW: (table: PgTable) => relationalSql(table, notDeleted(recipe)),
+  const recipesWithTags = await getRelationalDb(dbClient).query.recipe.findMany(
+    {
+      where: {
+        RAW: (table: PgTable) => relationalSql(table, notDeleted(recipe)),
+      },
+      columns: { tags: true },
     },
-    columns: { tags: true },
-  });
+  );
 
   const tagSet = new Set<string>();
   for (const r of recipesWithTags) {

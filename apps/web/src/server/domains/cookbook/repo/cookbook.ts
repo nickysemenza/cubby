@@ -60,6 +60,7 @@ import { notDeleted } from "~/server/db/helpers/predicates";
 import { outer, related } from "~/server/db/helpers/related";
 import { relationalSql } from "~/server/db/helpers/relational-sql";
 import { buildPartialUpdateValues } from "~/server/db/helpers/transform";
+import { getRelationalDb } from "~/server/db/relational";
 import { cookbook, image, product, recipe } from "~/server/db/schema";
 import { cookbookSourceRecipeCountSql } from "~/server/domains/cookbook/repo/cookbook-source-count";
 import { cookbookSearch } from "~/server/domains/cookbook/repo/search-read-cookbook";
@@ -137,7 +138,7 @@ export const upsertCookbook = async (
         await resolveOrThrow(database, "cookbook", input.cookbookId),
       );
     if (sourceHash) {
-      const matches = await getDb(database).query.cookbook.findMany({
+      const matches = await getRelationalDb(database).query.cookbook.findMany({
         where: {
           RAW: (table: PgTable) =>
             relationalSql(
@@ -267,7 +268,7 @@ export const upsertCookbook = async (
 
 /** A non-deleted cookbook by name, or null. */
 export const getCookbookByName = async (db: Database, name: string) => {
-  const row = await getDb(db).query.cookbook.findFirst({
+  const row = await getRelationalDb(db).query.cookbook.findFirst({
     where: {
       RAW: (table: PgTable) =>
         relationalSql(
@@ -281,7 +282,7 @@ export const getCookbookByName = async (db: Database, name: string) => {
 
 /** A non-deleted cookbook by id, or null. */
 const getCookbookById = async (db: Database, id: CookbookId) => {
-  const row = await getDb(db).query.cookbook.findFirst({
+  const row = await getRelationalDb(db).query.cookbook.findFirst({
     where: {
       RAW: (table: PgTable) =>
         relationalSql(table, and(eq(cookbook.id, id), notDeleted(cookbook))),
@@ -668,7 +669,7 @@ export const getCookbookRecipePhotoSource = async (
   }
   const isHero = photo === heroPhoto;
 
-  const target = await getDb(db).query.recipe.findFirst({
+  const target = await getRelationalDb(db).query.recipe.findFirst({
     where: {
       RAW: (table: PgTable) =>
         relationalSql(

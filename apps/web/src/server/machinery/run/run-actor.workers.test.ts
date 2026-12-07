@@ -421,31 +421,39 @@ describe("RunDurableObject in workerd", () => {
       input: { kind: "sweep", families: [] },
     });
 
-    const adoptionResult = await runInDurableObject(runStub, (instance) => {
-      const internal = instance as unknown as {
-        readMetaRow: () => unknown;
-        createHost: (
-          row: unknown,
-          options?: { onAdoptGeneration?: (nextGeneration: number) => void },
-        ) => RunActorHost;
-      };
-      const row = internal.readMetaRow();
-      const observed: number[] = [];
-      const host = internal.createHost(row, {
-        onAdoptGeneration: (next) => {
-          observed.push(next);
-        },
-      });
-      host.adoptGeneration(3);
-      // Lower/equal generations are ignored.
-      host.adoptGeneration(2);
-      host.adoptGeneration(3);
-      return {
-        generationAfter: host.meta.generation,
-        commitSeqLanded: host.meta.commitSeqLanded,
-        observed,
-      };
-    });
+    const adoptionResult = await runInDurableObject(
+      runStub,
+      async (instance) => {
+        const shell = instance as unknown as {
+          getImpl: () => Promise<{
+            readMetaRow: () => unknown;
+            createHost: (
+              row: unknown,
+              options?: {
+                onAdoptGeneration?: (nextGeneration: number) => void;
+              },
+            ) => RunActorHost;
+          }>;
+        };
+        const internal = await shell.getImpl();
+        const row = internal.readMetaRow();
+        const observed: number[] = [];
+        const host = internal.createHost(row, {
+          onAdoptGeneration: (next) => {
+            observed.push(next);
+          },
+        });
+        host.adoptGeneration(3);
+        // Lower/equal generations are ignored.
+        host.adoptGeneration(2);
+        host.adoptGeneration(3);
+        return {
+          generationAfter: host.meta.generation,
+          commitSeqLanded: host.meta.commitSeqLanded,
+          observed,
+        };
+      },
+    );
 
     expect(adoptionResult).toEqual({
       generationAfter: 3,

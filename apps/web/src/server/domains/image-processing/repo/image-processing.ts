@@ -78,6 +78,7 @@ import {
   imageProcessingSubmissionJob,
 } from "~/server/db/image-processing-schema";
 import { ask } from "~/server/db/kernel-schema";
+import { getRelationalDb } from "~/server/db/relational";
 import {
   repositoryQueries,
   repositoryAfterCommit,
@@ -307,7 +308,7 @@ export async function findCachedImageDescriptionAnalysis(
     inputFingerprint: string;
   },
 ): Promise<ImageDescriptionResult | null> {
-  const cached = await getDb(db).query.aiAnalysis.findFirst({
+  const cached = await getRelationalDb(db).query.aiAnalysis.findFirst({
     where: {
       RAW: (table: PgTable) =>
         relationalSql(
@@ -455,7 +456,9 @@ export async function createTransparentDerivativeAndJob(
         processorRevision: IMAGE_SUBJECT_LIFT_PROCESSOR_REVISION,
       })
       .onConflictDoNothing();
-    const derivative = await tx.query.imageDerivative.findFirst({
+    const derivative = await getRelationalDb(
+      tx,
+    ).query.imageDerivative.findFirst({
       where: {
         RAW: (table: PgTable) =>
           relationalSql(
@@ -2226,7 +2229,7 @@ export async function getImageProcessingReadProjection(
   db: Database,
   imageId: ImageId,
 ) {
-  const source = await getDb(db).query.image.findFirst({
+  const source = await getRelationalDb(db).query.image.findFirst({
     where: {
       RAW: (table: PgTable) =>
         relationalSql(table, and(eq(image.id, imageId), notDeleted(image))),

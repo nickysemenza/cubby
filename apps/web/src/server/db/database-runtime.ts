@@ -2,13 +2,9 @@ import type { NodePgQueryResultHKT } from "drizzle-orm/node-postgres";
 import type { PgAsyncDatabase } from "drizzle-orm/pg-core";
 
 import { Database } from "./database";
-import type { relationalSchema } from "./schema";
 
-/** The concrete Drizzle client repository adapters are allowed to use. */
-export type DatabaseClient = PgAsyncDatabase<
-  NodePgQueryResultHKT,
-  typeof relationalSchema
->;
+/** The concrete schema-less Drizzle client repository adapters are allowed to use. */
+export type DatabaseClient = PgAsyncDatabase<NodePgQueryResultHKT>;
 
 export interface DatabaseRuntime {
   readonly client: DatabaseClient;

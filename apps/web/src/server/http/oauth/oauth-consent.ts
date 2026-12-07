@@ -3,13 +3,13 @@ import type { ConnectedApp } from "@cubby/schemas/oauth";
 import { and, count, desc, eq, isNull, lt, sql } from "drizzle-orm";
 
 import type { Database } from "~/server/db";
-import { unwrapDb, withTransaction } from "~/server/db/helpers/core";
 import {
   oauthAccessToken,
   oauthClient,
   oauthConsent,
   oauthRefreshToken,
-} from "~/server/db/schema";
+} from "~/server/db/auth.schema";
+import { unwrapDb, withTransaction } from "~/server/db/helpers/core";
 
 /**
  * OAuth clients the user has granted access to — the MCP connectors

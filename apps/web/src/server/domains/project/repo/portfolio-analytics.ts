@@ -50,6 +50,7 @@ import { getDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { uuidArrayParam } from "~/server/db/helpers/query";
 import { relationalSql } from "~/server/db/helpers/relational-sql";
+import { getRelationalDb } from "~/server/db/relational";
 import { expense, project, task } from "~/server/db/schema";
 import {
   executeExpenseDerivedBatch,
@@ -88,7 +89,7 @@ export async function projectPortfolioAnalytics(
         })
         .map((row) => row.id)
     : undefined;
-  const projectRows = await getDb(db).query.project.findMany({
+  const projectRows = await getRelationalDb(db).query.project.findMany({
     where: {
       RAW: (table: PgTable) =>
         relationalSql(

@@ -1,7 +1,7 @@
 import { capitalize } from "@cubby/shared";
 import type { LinkProps } from "@tanstack/react-router";
 
-import { entities } from "~/entity/entities";
+import { entityIdentity } from "~/entity/entity-identity";
 
 import { hubTabForPath, owningHubTab } from "./hubs";
 import { completeNavLeaves, findActiveTo } from "./nav-items";
@@ -35,7 +35,7 @@ function labelForPath(pathname: string) {
   const activeTo = findActiveTo(pathname);
   const item = completeNavLeaves.find((entry) => entry.to === activeTo);
   return item?.entity
-    ? entities[item.entity].pluralLabel
+    ? entityIdentity[item.entity].pluralLabel
     : (item?.label ?? titleFromPath(pathname));
 }
 

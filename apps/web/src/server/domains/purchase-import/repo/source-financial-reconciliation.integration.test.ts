@@ -22,6 +22,7 @@ import {
   recordKey,
   scopeState,
 } from "~/server/db/kernel-schema";
+import { getRelationalDb } from "~/server/db/relational";
 import {
   email,
   expense,
@@ -128,7 +129,7 @@ describe("accepted source financial reconciliation", () => {
     await submit();
     await submit();
     const database = getDb(ctx.db);
-    const recorded = await database.query.purchase.findFirst({
+    const recorded = await getRelationalDb(database).query.purchase.findFirst({
       where: {
         RAW: (table: PgTable) =>
           relationalSql(table, eq(purchase.orderId, rewardReceipt.orderId!)),
@@ -249,7 +250,7 @@ describe("accepted source financial reconciliation", () => {
       externalKey: "synthetic:workshop:order",
     });
     const database = getDb(ctx.db);
-    const accepted = await database.query.purchase.findFirst({
+    const accepted = await getRelationalDb(database).query.purchase.findFirst({
       where: {
         RAW: (table: PgTable) =>
           relationalSql(table, eq(purchase.orderId, candidate.orderId!)),
@@ -257,7 +258,7 @@ describe("accepted source financial reconciliation", () => {
     });
     if (!accepted) throw new Error("Synthetic accepted Purchase missing");
     const state = async () => ({
-      purchase: await database.query.purchase.findFirst({
+      purchase: await getRelationalDb(database).query.purchase.findFirst({
         where: {
           RAW: (table: PgTable) =>
             relationalSql(table, eq(purchase.id, accepted.id)),
@@ -1843,7 +1844,9 @@ describe("accepted source financial reconciliation", () => {
     expect(
       association.originalOrder?.extraction.candidate?.printedGrandTotal,
     ).toBe(45);
-    const observation = await database.query.sourceOrderObservation.findFirst({
+    const observation = await getRelationalDb(
+      database,
+    ).query.sourceOrderObservation.findFirst({
       where: {
         RAW: (table: PgTable) =>
           relationalSql(

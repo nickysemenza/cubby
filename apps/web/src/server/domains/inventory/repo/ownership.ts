@@ -36,6 +36,7 @@ import { unwrapDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { quotedTable } from "~/server/db/helpers/related";
 import { relationalSql } from "~/server/db/helpers/relational-sql";
+import { getRelationalDb } from "~/server/db/relational";
 import {
   entityLink,
   expense,
@@ -1017,7 +1018,7 @@ export async function loadEffectiveInventoryOwnershipById(
   db: Database | DrizzleTransaction,
   id: InventoryId,
 ): Promise<EffectiveInventoryOwnership | null> {
-  const row = await unwrapDb(db).query.inventoryEntry.findFirst({
+  const row = await getRelationalDb(db).query.inventoryEntry.findFirst({
     where: {
       RAW: (table: PgTable) =>
         relationalSql(
@@ -1042,7 +1043,7 @@ export async function inventoryOwnerResetResolution(
   id: InventoryId,
   patch: Pick<OwnershipEntry, "ownershipMode" | "ownerLedgerPartyId">,
 ): Promise<FieldResolution> {
-  const row = await unwrapDb(db).query.inventoryEntry.findFirst({
+  const row = await getRelationalDb(db).query.inventoryEntry.findFirst({
     where: {
       RAW: (table: PgTable) =>
         relationalSql(
@@ -1064,7 +1065,7 @@ export async function assertIndividualOwner(
   db: DrizzleClient | DrizzleTransaction,
   ownerId: LedgerPartyId,
 ): Promise<void> {
-  const row = await db.query.ledgerParty.findFirst({
+  const row = await getRelationalDb(db).query.ledgerParty.findFirst({
     where: {
       RAW: (table: PgTable) =>
         relationalSql(

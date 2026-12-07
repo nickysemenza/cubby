@@ -20,7 +20,7 @@ export const Route = createFileRoute("/_authenticated/usda/")({
     ensureEntityMetadata(context.queryClient, "usda-food").then(
       () => undefined,
     ),
-  validateSearch: entitySearch["usda-food"].schema,
+  validateSearch: entitySearch["usda-food"].validate,
   search: {
     middlewares: [stripSearchParams(entitySearch["usda-food"].defaults)],
   },

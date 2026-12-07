@@ -6,10 +6,10 @@ import { alias } from "drizzle-orm/pg-core";
 
 import type { Database, DrizzleTransaction } from "~/server/db";
 import { effectiveFieldSql } from "~/server/db/computed/effective-field";
-import { unwrapDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { outer } from "~/server/db/helpers/related";
 import { relationalSql } from "~/server/db/helpers/relational-sql";
+import { getRelationalDb } from "~/server/db/relational";
 import { project as searchTableproject } from "~/server/db/schema";
 import { project } from "~/server/db/schema";
 import { withOptionalLimit } from "~/server/generic/embedding/repo/embedding-load-options";
@@ -61,7 +61,7 @@ async function loadEmbeddingText(
     },
     options.limit,
   );
-  const rows = await unwrapDb(db).query.project.findMany(queryConfig);
+  const rows = await getRelationalDb(db).query.project.findMany(queryConfig);
   return rows.map((row) => ({
     entityKind: "project",
     entityId: row.id,

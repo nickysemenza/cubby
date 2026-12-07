@@ -10,7 +10,6 @@ import { effectiveFieldSql } from "~/server/db/computed/effective-field";
 import {
   databaseForTransaction,
   isTransaction,
-  unwrapDb,
 } from "~/server/db/helpers/core";
 import { relationalSql } from "~/server/db/helpers/relational-sql";
 import { relations } from "~/server/db/helpers/relations";
@@ -20,6 +19,7 @@ import {
   resolveLiveJoinName,
   resolveLiveJoinShortcode,
 } from "~/server/db/helpers/transform";
+import { getRelationalDb } from "~/server/db/relational";
 import { task } from "~/server/db/schema";
 import { projectScaffold } from "~/server/domains/project/repo/lookup";
 import { effectiveTaskDueDateSql } from "~/server/domains/task/repo/helpers";
@@ -63,7 +63,7 @@ export const taskScaffold = listScaffold("task", task, {
           new Map(
             (ids.length === 0
               ? []
-              : await unwrapDb(db).query.task.findMany({
+              : await getRelationalDb(db).query.task.findMany({
                   where: {
                     RAW: (table: PgTable) =>
                       relationalSql(

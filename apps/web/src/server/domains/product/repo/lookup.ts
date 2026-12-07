@@ -28,6 +28,7 @@ import { getDb } from "~/server/db/helpers/core";
 import { escapeLike, notDeleted } from "~/server/db/helpers/predicates";
 import { relationalSql } from "~/server/db/helpers/relational-sql";
 import { requestedRows } from "~/server/db/helpers/requested";
+import { getRelationalDb } from "~/server/db/relational";
 import { inventoryEntry, product, vendor } from "~/server/db/schema";
 import {
   attachInventoryValuations,
@@ -160,7 +161,7 @@ export const countProductsByFoodIdentifiers = async (
 
   const lookups = rawLookups.map((lookup) => foodLookupParam.parse(lookup));
   const linkCondition = productFoodLinkCondition(lookups);
-  const products = await getDb(db).query.product.findMany({
+  const products = await getRelationalDb(db).query.product.findMany({
     where: {
       RAW: (table: PgTable) =>
         relationalSql(table, and(linkCondition, notDeleted(product))),
@@ -189,7 +190,7 @@ export const findProductsByFoodIdentifier = async (
 export const getFoodLookupsForLinkedProducts = async (
   db: Database,
 ): Promise<FoodLookupParam[]> => {
-  const rows = await getDb(db).query.product.findMany({
+  const rows = await getRelationalDb(db).query.product.findMany({
     where: {
       RAW: (table: PgTable) => relationalSql(table, notDeleted(product)),
     },
@@ -306,7 +307,7 @@ export const loadProductInventoryEntries = async (
   const out = new Map<ProductId, RawProductListInventoryEntryOut[]>();
   if (ids.length === 0) return out;
 
-  const rows = await getDb(db).query.inventoryEntry.findMany({
+  const rows = await getRelationalDb(db).query.inventoryEntry.findMany({
     where: {
       RAW: (table: PgTable) =>
         relationalSql(

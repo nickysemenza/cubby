@@ -1,4 +1,4 @@
-import { calendarSourceEntity } from "@cubby/schemas/calendar";
+import { calendarSourceEntity } from "@cubby/schemas/calendar-kinds";
 import { useQueryClient } from "@tanstack/react-query";
 import {
   createFileRoute,

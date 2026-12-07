@@ -12,8 +12,9 @@ import { describe, expect, it } from "vitest";
 
 import { setFieldsFixture } from "~/server/ai/fields/fields.fixtures";
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
-import { getDb, unwrapDb } from "~/server/db/helpers/core";
+import { unwrapDb } from "~/server/db/helpers/core";
 import { relationalSql } from "~/server/db/helpers/relational-sql";
+import { getRelationalDb } from "~/server/db/relational";
 import { updateExpense } from "~/server/domains/expense/repo/crud";
 import { expenseSpendingCategoryResolutionSql } from "~/server/domains/expense/repo/expense-category-resolution";
 import { updateBankTransactionsWhere } from "~/server/domains/financial-transaction/repo/bank.fixtures";
@@ -379,7 +380,7 @@ describe("derived field explanations against canonical records", () => {
     expect(fieldValueOf(refreshed.envelope)).toBe("plumbing");
     expect(refreshed.resolutionEvidence?.outcome).toBe("resolved");
     expect(
-      await getDb(ctx.db).query.expense.findFirst({
+      await getRelationalDb(ctx.db).query.expense.findFirst({
         where: {
           RAW: (expense, { eq }) =>
             relationalSql(expense, eq(expense.id, first.id)),

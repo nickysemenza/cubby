@@ -16,6 +16,7 @@ import { describe, expect, it } from "vitest";
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
 import { getDb } from "~/server/db/helpers/core";
 import { relationalSql } from "~/server/db/helpers/relational-sql";
+import { getRelationalDb } from "~/server/db/relational";
 import { entityLink, image, product } from "~/server/db/schema";
 import { attachPurchaseProducts } from "~/server/domains/purchase/repo/purchase-products";
 import { findOrCreateVendor } from "~/server/domains/vendor/repo/vendor";
@@ -314,7 +315,7 @@ describe("product ⟷ product component links (kit composition)", () => {
         ctx.actor,
       );
 
-      const before = await getDb(ctx.db).query.entityLink.findMany({
+      const before = await getRelationalDb(ctx.db).query.entityLink.findMany({
         where: {
           RAW: (table: PgTable) =>
             relationalSql(
@@ -333,7 +334,7 @@ describe("product ⟷ product component links (kit composition)", () => {
       ).resolves.toMatchObject({ detachedImageKeys: [] });
 
       // The component rows are soft-deleted along with the kit...
-      const after = await getDb(ctx.db).query.entityLink.findMany({
+      const after = await getRelationalDb(ctx.db).query.entityLink.findMany({
         where: {
           RAW: (table: PgTable) =>
             relationalSql(
@@ -354,13 +355,13 @@ describe("product ⟷ product component links (kit composition)", () => {
       // composition edge cascades, it does not retain, and it must never
       // reach past the join row to the parts it names.
       const [liveA, liveB] = await Promise.all([
-        getDb(ctx.db).query.product.findFirst({
+        getRelationalDb(ctx.db).query.product.findFirst({
           where: {
             RAW: (table: PgTable) =>
               relationalSql(table, eq(product.id, partA.entityId)),
           },
         }),
-        getDb(ctx.db).query.product.findFirst({
+        getRelationalDb(ctx.db).query.product.findFirst({
           where: {
             RAW: (table: PgTable) =>
               relationalSql(table, eq(product.id, partB.entityId)),

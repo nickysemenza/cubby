@@ -9,7 +9,6 @@ import {
   type ImpactPreviewOperations,
   MergeImpactPreview,
 } from "~/entity/actions/entity-operation-impact-preview";
-import { mergeConfigFor } from "~/entity/entities";
 import type { MergeDisplayRow, MergeableConfig } from "~/entity/types";
 import { product } from "~/integrations/tanstack-query/generated/domains/product.gen";
 import { StaticTable } from "~/ui/data-table/static-table";
@@ -24,6 +23,8 @@ import { Alert } from "~/ui/reui/alert";
 import { Badge } from "~/ui/reui/badge";
 import { ActionChip } from "~/ui/text/action-chip";
 import { Description } from "~/ui/text/description";
+
+import { mergeConfigFor } from "./entity-merge-config";
 
 /** Display text comes from `mergeable.rowLabel`/`rowStat`, not a hardcoded
  * `name` field — a row shape like `PurchaseOut` (no `name`) works here too. */

@@ -126,6 +126,7 @@ import {
   checkPiWriteScope,
   hasPiWriteScope,
 } from "~/server/db/pi-write-context";
+import { getRelationalDb } from "~/server/db/relational";
 import {
   aiAnalysis,
   entityAttachment,
@@ -508,7 +509,7 @@ export const createUploadedImageRecord = async (
 export const getImageHashIndex = async (
   db: Database,
 ): Promise<ImageHashIndex> => {
-  const rows = await getDb(db).query.image.findMany({
+  const rows = await getRelationalDb(db).query.image.findMany({
     where: {
       RAW: (table: PgTable) =>
         relationalSql(
@@ -706,7 +707,7 @@ export async function getImageCaptureState(
   db: Database | DrizzleTransaction,
   imageId: ImageId,
 ): Promise<ImageCaptureStateRow | undefined> {
-  return unwrapDb(db).query.image.findFirst({
+  return getRelationalDb(db).query.image.findFirst({
     where: {
       RAW: (table: PgTable) => relationalSql(table, eq(image.id, imageId)),
     },
@@ -747,7 +748,7 @@ export async function getImageEmbeddedMetadataForCapture(
   db: Database | DrizzleTransaction,
   imageId: ImageId,
 ): Promise<StoredImageEmbeddedMetadata | null> {
-  const row = await unwrapDb(db).query.image.findFirst({
+  const row = await getRelationalDb(db).query.image.findFirst({
     where: {
       RAW: (table: PgTable) => relationalSql(table, eq(image.id, imageId)),
     },
@@ -819,7 +820,7 @@ export async function getLiveSightingsForCapture(
   db: Database | DrizzleTransaction,
   imageId: ImageId,
 ): Promise<SightingCaptureRow[]> {
-  return unwrapDb(db).query.imageSighting.findMany({
+  return getRelationalDb(db).query.imageSighting.findMany({
     where: {
       RAW: (table: PgTable) =>
         relationalSql(table, and(eq(imageSighting.imageId, imageId))),
@@ -1315,7 +1316,7 @@ const loadImageAttachments = async (
   db: Database | DrizzleTransaction,
   ids: readonly ImageId[],
 ) => {
-  const rows = await unwrapDb(db).query.image.findMany({
+  const rows = await getRelationalDb(db).query.image.findMany({
     where: {
       RAW: (table: PgTable) =>
         relationalSql(table, inArray(image.id, [...ids])),
@@ -1613,7 +1614,7 @@ export const getImageByKey = async (
   url: string;
   key: string;
 } | null> => {
-  const imageRecord = await getDb(db).query.image.findFirst({
+  const imageRecord = await getRelationalDb(db).query.image.findFirst({
     where: {
       RAW: (table: PgTable) => relationalSql(table, eq(image.key, key)),
     },
@@ -1655,7 +1656,7 @@ export const getImageForR2EventByKey = async (
     | null;
   verifiedAt: Date | null;
 } | null> => {
-  const row = await getDb(db).query.image.findFirst({
+  const row = await getRelationalDb(db).query.image.findFirst({
     where: {
       RAW: (table: PgTable) => relationalSql(table, eq(image.key, key)),
     },
@@ -2583,7 +2584,7 @@ export async function getImageMetadataExtractionRow(
   db: Database,
   imageId: ImageId,
 ): Promise<ImageMetadataExtractionRow | undefined> {
-  const row = await unwrapDb(db).query.image.findFirst({
+  const row = await getRelationalDb(db).query.image.findFirst({
     where: {
       RAW: (table: PgTable) =>
         relationalSql(

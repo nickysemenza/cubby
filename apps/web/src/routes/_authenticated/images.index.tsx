@@ -8,15 +8,18 @@ import { z } from "zod";
 import { entityListLoader } from "~/entity/entity-list-ssr";
 import { entitySearch } from "~/entity/generated/entity-search.gen";
 import { ensureEntityMetadata } from "~/entity/metadata";
+import { lazySearchSchema } from "~/entity/model/entity-search-compiler";
 import { listPage } from "~/entity/routing/list-page";
 import { imageListOverride } from "~/features/image/list-columns";
 import { imageListReadProjection } from "~/features/image/list-read";
 import { UploadImageDialog } from "~/features/image/upload-image-dialog";
 import { pageTitle } from "~/lib/page-title";
 
-const imagesRouteSearchSchema = entitySearch.image.schema.extend({
-  upload: z.boolean().optional(),
-});
+const validateImagesRouteSearch = lazySearchSchema(() =>
+  entitySearch.image.schema.extend({
+    upload: z.boolean().optional(),
+  }),
+);
 
 function ImagesUploadAction() {
   const search = Route.useSearch();
@@ -45,14 +48,15 @@ const ImagesPage = listPage({
   readProjection: imageListReadProjection,
   actions: () => <ImagesUploadAction />,
 });
+const loadImages = entityListLoader("image", imageListReadProjection);
 
 export const Route = createFileRoute("/_authenticated/images/")({
   beforeLoad: ({ context }) =>
     ensureEntityMetadata(context.queryClient, "image").then(() => undefined),
-  validateSearch: imagesRouteSearchSchema,
+  validateSearch: validateImagesRouteSearch,
   search: { middlewares: [stripSearchParams(entitySearch.image.defaults)] },
   loaderDeps: ({ search }) => search,
-  loader: entityListLoader("image", imageListReadProjection),
+  loader: loadImages,
   head: () => ({ meta: [{ title: pageTitle("Images") }] }),
   component: ImagesPage,
 });

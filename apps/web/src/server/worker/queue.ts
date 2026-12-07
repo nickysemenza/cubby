@@ -7,15 +7,14 @@ import * as Sentry from "@sentry/cloudflare";
 import { z } from "zod";
 
 import { quietHoursEnd } from "~/lib/household-date";
-import { TELEMETRY_SCHEMA_VERSION } from "~/lib/http-cache";
 import { withCfEnv } from "~/server/cf-env";
-import { recordDatabaseWrite } from "~/server/db/freshness/client";
 import { withInvocationTrace } from "~/server/observability/tracing";
 import { QUEUE_NAMES } from "~/server/worker-identity";
 import type { BackgroundQueueBatch } from "~/server/workflows/background-queue-types";
 
 import { withInvocationDbOperationMetric } from "./db-operation-metric";
 import { forwardToPlaced } from "./placed";
+import { TELEMETRY_SCHEMA_VERSION } from "./response-headers";
 
 type QueueDelivery = Omit<BackgroundQueueBatch, "queue"> & {
   readonly queue: string;
@@ -241,14 +240,23 @@ async function runQueueInvocation(
                       },
                     },
                   );
-                  if (wrote) await recordDatabaseWrite("kernel");
+                  if (wrote) {
+                    const { recordDatabaseWrite } =
+                      await import("~/server/db/freshness/client");
+                    await recordDatabaseWrite("kernel");
+                  }
                 }
 
                 if (activePermits.length === 0) return;
 
                 // Defer domain consumer evaluation until this transport is selected.
-                const { handleBackgroundQueueBatch } =
-                  await import("~/server/workflows/background-tasks/consume");
+                const [
+                  { handleBackgroundQueueBatch },
+                  { recordDatabaseWrite },
+                ] = await Promise.all([
+                  import("~/server/workflows/background-tasks/consume"),
+                  import("~/server/db/freshness/client"),
+                ]);
                 await handleBackgroundQueueBatch(
                   db,
                   {

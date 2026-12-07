@@ -4,6 +4,7 @@ import { recordSourceTransactionRecordsOut } from "@cubby/schemas/source-transac
 import { eq, and, desc } from "drizzle-orm";
 import { getDb } from "~/server/db/helpers/core";
 import * as schema from "~/server/db/schema";
+import { getRelationalDb } from "~/server/db/relational";
 import { createEvidenceHarnessContext } from "./fixtures/core";
 import { dispatchesOperation } from "./support/dispatch-wire";
 import {
@@ -50,14 +51,18 @@ test("source evidence uses generic records while provider facts remain immutable
   const receipt = recordSourceTransactionRecordsOut.parse(recorded.body);
   const batchId = receipt.batchId;
   if (!batchId) throw new Error("Source evidence collection missing");
-  const collection = await getDb(db).query.transactionImport.findFirst({
+  const collection = await getRelationalDb(
+    db,
+  ).query.transactionImport.findFirst({
     where: {
       RAW: (table: PgTable) =>
         relationalSql(table, eq(schema.transactionImport.shortcode, batchId)),
     },
   });
   if (!collection) throw new Error("Retained transaction import missing");
-  const evidence = await getDb(db).query.sourceTransactionRecord.findFirst({
+  const evidence = await getRelationalDb(
+    db,
+  ).query.sourceTransactionRecord.findFirst({
     where: {
       RAW: (table: PgTable) =>
         relationalSql(
@@ -108,7 +113,9 @@ test("source evidence uses generic records while provider facts remain immutable
       .getByText("Synthetic judgment reviewed against source", { exact: true })
       .first(),
   ).toBeVisible();
-  const retained = await getDb(db).query.sourceTransactionRecord.findFirst({
+  const retained = await getRelationalDb(
+    db,
+  ).query.sourceTransactionRecord.findFirst({
     where: {
       RAW: (table: PgTable) =>
         relationalSql(

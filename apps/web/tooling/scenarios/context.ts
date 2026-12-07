@@ -1,4 +1,3 @@
-import { relationalSchema } from "~/server/db/schema";
 import { createDatabase } from "~/server/db/database-runtime";
 import type { UserId } from "@cubby/schemas/identifiers";
 import { drizzle } from "drizzle-orm/node-postgres";
@@ -34,7 +33,6 @@ export function buildScenarioDatabase(pool: Pool): Database {
   // The production wrapper: one statement at a time per connection.
   const client = drizzle({
     client: tracePool(pool, "strong"),
-    relations: relationalSchema,
     paramsInErrors: true,
   });
   return createDatabase(() => ({

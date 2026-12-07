@@ -117,6 +117,7 @@ import { rankOf } from "~/server/db/helpers/related";
 import { relationalSql } from "~/server/db/helpers/relational-sql";
 import { requestedRows } from "~/server/db/helpers/requested";
 import { mapImages } from "~/server/db/helpers/transform";
+import { getRelationalDb } from "~/server/db/relational";
 import {
   cookbook,
   device,
@@ -331,7 +332,7 @@ const liveProductAttachments = (
   client: DrizzleClient | DrizzleTransaction,
   ids: readonly ProductId[],
 ) =>
-  client.query.entityAttachment.findMany({
+  getRelationalDb(client).query.entityAttachment.findMany({
     where: {
       RAW: (table: PgTable) =>
         relationalSql(
@@ -353,7 +354,7 @@ const liveProductExternalIds = (
   client: DrizzleClient | DrizzleTransaction,
   ids: readonly ProductId[],
 ) =>
-  client.query.entityExternalId.findMany({
+  getRelationalDb(client).query.entityExternalId.findMany({
     where: {
       RAW: (table: PgTable) =>
         relationalSql(
@@ -555,7 +556,7 @@ export const productScaffold = listScaffold<
       const unitMappings = bind.ids(async ({ db, ids }) =>
         grouped(
           ids,
-          await unwrapDb(db).query.productUnitMappings.findMany({
+          await getRelationalDb(db).query.productUnitMappings.findMany({
             where: {
               RAW: (table: PgTable) =>
                 relationalSql(
@@ -571,23 +572,25 @@ export const productScaffold = listScaffold<
         ),
       );
       const inventory = bind.ids(async ({ db, ids }) => {
-        const entries = await unwrapDb(db).query.inventoryEntry.findMany({
-          where: {
-            RAW: (table: PgTable) =>
-              relationalSql(
-                table,
-                and(
-                  inArray(inventoryEntry.productId, productIds(ids)),
-                  notDeleted(inventoryEntry),
+        const entries = await getRelationalDb(db).query.inventoryEntry.findMany(
+          {
+            where: {
+              RAW: (table: PgTable) =>
+                relationalSql(
+                  table,
+                  and(
+                    inArray(inventoryEntry.productId, productIds(ids)),
+                    notDeleted(inventoryEntry),
+                  ),
                 ),
-              ),
+            },
+            orderBy: (table: PgTable) =>
+              [inventoryEntry.createdAt]
+                .flat()
+                .map((value) => relationalSql(table, value)),
+            with: { location: true },
           },
-          orderBy: (table: PgTable) =>
-            [inventoryEntry.createdAt]
-              .flat()
-              .map((value) => relationalSql(table, value)),
-          with: { location: true },
-        });
+        );
         const valuations = await loadStoredInventoryValuations(
           db,
           entries.map((row) => row.id),
@@ -673,7 +676,7 @@ export const productScaffold = listScaffold<
         const loaded =
           ids.length === 0
             ? []
-            : await unwrapDb(db).query.ingredient.findMany({
+            : await getRelationalDb(db).query.ingredient.findMany({
                 where: {
                   RAW: (table: PgTable) =>
                     relationalSql(
@@ -773,7 +776,7 @@ export const productScaffold = listScaffold<
           : getProductCoverImageUrlsByProductIds(db, productIds(ids)),
       );
       const servingAsLocations = bind.ids(async ({ db, ids }) => {
-        const rows = await unwrapDb(db).query.location.findMany({
+        const rows = await getRelationalDb(db).query.location.findMany({
           where: {
             RAW: (table: PgTable) =>
               relationalSql(
@@ -822,7 +825,7 @@ export const productScaffold = listScaffold<
       const cookbooks = bind.ids(async ({ db, ids }) =>
         grouped(
           ids,
-          await unwrapDb(db).query.cookbook.findMany({
+          await getRelationalDb(db).query.cookbook.findMany({
             where: {
               RAW: (table: PgTable) =>
                 relationalSql(
@@ -1144,7 +1147,7 @@ export const getProductsForFoodLookup = async (
   ids: ProductId[],
 ) => {
   if (ids.length === 0) return [];
-  const rows = await getDb(db).query.product.findMany({
+  const rows = await getRelationalDb(db).query.product.findMany({
     where: {
       RAW: (table: PgTable) =>
         relationalSql(
@@ -1353,7 +1356,7 @@ export const productSearch = async (
       where: whereClause,
       orderBy: productListOrderBy(sorts),
       load: (where) =>
-        getDb(db).query.product.findMany({
+        getRelationalDb(db).query.product.findMany({
           where: { RAW: (table: PgTable) => relationalSql(table, where) },
           extras: productBrandExtras,
         }),
@@ -1372,7 +1375,7 @@ export const getProductPickerItemsByIds = async (
   ids: ProductId[],
 ): Promise<RawProductPickerItem[]> => {
   if (ids.length === 0) return [];
-  const rows = await getDb(db).query.product.findMany({
+  const rows = await getRelationalDb(db).query.product.findMany({
     // `inArray`, NOT sql`col = ANY(${arr})`: drizzle expands a JS array in a
     // template into a row constructor (`ANY(($1, $2))`), which postgres rejects.
     where: {
@@ -1424,7 +1427,7 @@ async function throwIfDuplicateProduct<TError>(
   // encodings of one barcode both got through.
   const upc = data.upc;
   if (constraint.includes("source_kind_externalId") && upc) {
-    const existing = await getDb(db).query.product.findFirst({
+    const existing = await getRelationalDb(db).query.product.findFirst({
       where: {
         RAW: (table: PgTable) =>
           relationalSql(table, and(productHasGtin(upc), notDeleted(product))),
@@ -1447,7 +1450,7 @@ async function throwIfDuplicateProduct<TError>(
     // message says only that *something* named this exists, and the next step
     // is always a list/search call to find out what — so name it here. The
     // conflicting row is what the caller needs to merge into, rename, or skip.
-    const existing = await getDb(db).query.product.findFirst({
+    const existing = await getRelationalDb(db).query.product.findFirst({
       where: {
         RAW: (table: PgTable) =>
           relationalSql(
@@ -2040,7 +2043,7 @@ export async function updateProduct<TOutput>(
       await lockProductIdentifierParents(tx, [
         { entityId: id, entityKind: "product" },
       ]);
-      const beforeProduct = await tx.query.product.findFirst({
+      const beforeProduct = await getRelationalDb(tx).query.product.findFirst({
         where: {
           RAW: (table: PgTable) =>
             relationalSql(table, and(eq(product.id, id), notDeleted(product))),
@@ -2088,7 +2091,7 @@ export async function updateProduct<TOutput>(
       // The kernel applied the held `fields` columns in this transaction.
       if (fields.held.length)
         updated =
-          (await tx.query.product.findFirst({
+          (await getRelationalDb(tx).query.product.findFirst({
             where: {
               RAW: (table: PgTable) =>
                 relationalSql(
@@ -2320,7 +2323,7 @@ const addExternalIdToSlot = async (
   item: Extract<ExternalIdPatchItem, { op: "add" }>,
 ) => {
   const { source, kind, externalId } = item.key;
-  const slotRows = await tx.query.entityExternalId.findMany({
+  const slotRows = await getRelationalDb(tx).query.entityExternalId.findMany({
     where: {
       RAW: (table: PgTable) =>
         relationalSql(
@@ -2434,7 +2437,7 @@ const applyPrimaryBarcode = async (
 ) => {
   const primary =
     value === null
-      ? await tx.query.entityExternalId.findFirst({
+      ? await getRelationalDb(tx).query.entityExternalId.findFirst({
           where: {
             RAW: (table: PgTable) =>
               relationalSql(
@@ -2633,7 +2636,7 @@ export const refuseProductDeletion = async (
   await assertNoDependents({
     offendingParentIds: (await fetch(tx, ids)).map((row) => row.productId),
     fetchNames: (failedIds) =>
-      tx.query.product.findMany({
+      getRelationalDb(tx).query.product.findMany({
         where: {
           RAW: (table: PgTable) =>
             relationalSql(table, inArray(product.id, failedIds)),
@@ -2659,7 +2662,7 @@ export const deleteProducts = (
   withTransaction(db, async (tx) => {
     const ingredientIds = uniq(
       (
-        await tx.query.product.findMany({
+        await getRelationalDb(tx).query.product.findMany({
           where: {
             RAW: (table: PgTable) =>
               relationalSql(table, inArray(product.id, ids)),

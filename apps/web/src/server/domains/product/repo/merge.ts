@@ -48,6 +48,7 @@ import {
   amountToColumns,
   buildPartialUpdateValues,
 } from "~/server/db/helpers/transform";
+import { getRelationalDb } from "~/server/db/relational";
 import {
   cookbook,
   entityAttachment,
@@ -698,7 +699,7 @@ async function buildProductMergePlan(
   // client, and pg deprecates submitting another query while that client is
   // already executing one.
   const productRows = (
-    await db.query.product.findMany({
+    await getRelationalDb(db).query.product.findMany({
       where: {
         RAW: (table: PgTable) =>
           relationalSql(
@@ -746,7 +747,7 @@ async function buildProductMergePlan(
   const liveLoserIds = losers.map((row) => row.id);
   const ids = [input.keepId, ...liveLoserIds];
   const inventoryRows = (
-    await db.query.inventoryEntry.findMany({
+    await getRelationalDb(db).query.inventoryEntry.findMany({
       where: {
         RAW: (table: PgTable) =>
           relationalSql(
@@ -776,7 +777,7 @@ async function buildProductMergePlan(
   }));
   const componentRows = await loadComponentRows(db);
   const unitMappingRows = (
-    await db.query.productUnitMappings.findMany({
+    await getRelationalDb(db).query.productUnitMappings.findMany({
       where: {
         RAW: (table: PgTable) =>
           relationalSql(
@@ -808,7 +809,7 @@ async function buildProductMergePlan(
     source: row.source,
   }));
   const externalIdRows = (
-    await db.query.entityExternalId.findMany({
+    await getRelationalDb(db).query.entityExternalId.findMany({
       where: {
         RAW: (table: PgTable) =>
           relationalSql(
@@ -847,7 +848,7 @@ async function buildProductMergePlan(
     isPrimary: row.isPrimary === true,
   }));
   const imageRows = (
-    await db.query.entityAttachment.findMany({
+    await getRelationalDb(db).query.entityAttachment.findMany({
       where: {
         RAW: (table: PgTable) =>
           relationalSql(
@@ -1076,19 +1077,21 @@ const admitMergedProductCategory = async (
     }),
   );
   const feature = await getCategoryFeature(tx, categoryId);
-  const keeperGardenSource = await tx.query.planting.findFirst({
-    where: {
-      RAW: (table: PgTable) =>
-        relationalSql(
-          table,
-          and(
-            eq(planting.sourceProductId, plan.keeper.id),
-            notDeleted(planting),
+  const keeperGardenSource = await getRelationalDb(tx).query.planting.findFirst(
+    {
+      where: {
+        RAW: (table: PgTable) =>
+          relationalSql(
+            table,
+            and(
+              eq(planting.sourceProductId, plan.keeper.id),
+              notDeleted(planting),
+            ),
           ),
-        ),
+      },
+      columns: { id: true },
     },
-    columns: { id: true },
-  });
+  );
   return {
     categoryId,
     feature,
@@ -2185,7 +2188,9 @@ export const productMergeEdgeHandlers = (context: ProductMergeEdgeContext) => {
         const survivorFirst = new Set(
           survivorImagesBefore.map((row) => row.id),
         );
-        const afterFold = await tx.query.entityAttachment.findMany({
+        const afterFold = await getRelationalDb(
+          tx,
+        ).query.entityAttachment.findMany({
           where: {
             RAW: (table: PgTable) =>
               relationalSql(

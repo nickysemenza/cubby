@@ -34,7 +34,7 @@ import {
   type EventCalendarInstance,
   useEventCalendar,
   useEventCalendarSelector,
-} from "./event-calendar";
+} from "./event-calendar-context";
 import { toZoned, zonedStartOfDay } from "./event-calendar-lib";
 import type {
   EventCalendarProposedUpdate,

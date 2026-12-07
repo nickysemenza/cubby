@@ -11,7 +11,7 @@ import {
   useEventCalendarRenderEvent,
   useEventCalendarRenderEventRoot,
   useEventCalendarSelector,
-} from "~/ui/reui/event-calendar/event-calendar";
+} from "~/ui/reui/event-calendar/event-calendar-context";
 import {
   beginBlockedEventCalendarGesture,
   markChipPress,

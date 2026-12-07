@@ -5,7 +5,7 @@ import { fieldValueOf } from "@cubby/schemas/field-envelope";
 import type { QueryClient } from "@tanstack/react-query";
 import { Fragment, type ReactNode } from "react";
 
-import { renderCompactFieldValue } from "~/entity/display/entity-display";
+import { renderCompactFieldValue } from "~/entity/display/field-value-renderers";
 import {
   readDisplayReferenceField,
   readRecordField,

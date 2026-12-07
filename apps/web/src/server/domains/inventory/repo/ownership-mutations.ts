@@ -14,6 +14,7 @@ import {
   parseInventoryAmount,
 } from "~/server/db/helpers/transform";
 import { piPublicationCheck } from "~/server/db/pi-write-context";
+import { getRelationalDb } from "~/server/db/relational";
 import {
   expense,
   expenseAttribution,
@@ -258,7 +259,7 @@ const loadConfirmedInventoryOwner = async (
   missingOwnerMessage: string,
   beforeEvidence?: (row: typeof inventoryEntry.$inferSelect) => Promise<void>,
 ) => {
-  const row = await tx.query.inventoryEntry.findFirst({
+  const row = await getRelationalDb(tx).query.inventoryEntry.findFirst({
     where: {
       RAW: (table: PgTable) =>
         relationalSql(
@@ -377,16 +378,18 @@ export const confirmInventoryExpenseBeneficiary = async (
       expectedEvidenceFingerprint,
       "There is no individual inventory owner to record as the beneficiary.",
       async (inventory) => {
-        const targetExpense = await tx.query.expense.findFirst({
-          where: {
-            RAW: (table: PgTable) =>
-              relationalSql(
-                table,
-                and(eq(expense.id, expenseId), notDeleted(expense)),
-              ),
+        const targetExpense = await getRelationalDb(tx).query.expense.findFirst(
+          {
+            where: {
+              RAW: (table: PgTable) =>
+                relationalSql(
+                  table,
+                  and(eq(expense.id, expenseId), notDeleted(expense)),
+                ),
+            },
+            columns: { productId: true },
           },
-          columns: { productId: true },
-        });
+        );
         if (!targetExpense) {
           throw createAppError("EXPENSE_NOT_FOUND", "Expense not found");
         }

@@ -28,6 +28,7 @@ import { effectiveFieldSql } from "~/server/db/computed/effective-field";
 import { getDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { relationalSql } from "~/server/db/helpers/relational-sql";
+import { getRelationalDb } from "~/server/db/relational";
 import { ledgerParty, product, project, task } from "~/server/db/schema";
 import { inheritedFieldResolutionsSql } from "~/server/generic/derived/repo/inherited-resolution";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
@@ -108,7 +109,7 @@ async function assignmentReferences(
   ];
   const [projects, products, assignees] = await Promise.all([
     projectIds.length
-      ? getDb(db).query.project.findMany({
+      ? getRelationalDb(db).query.project.findMany({
           where: {
             RAW: (table: PgTable) =>
               relationalSql(
@@ -120,7 +121,7 @@ async function assignmentReferences(
         })
       : [],
     productIds.length
-      ? getDb(db).query.product.findMany({
+      ? getRelationalDb(db).query.product.findMany({
           where: {
             RAW: (table: PgTable) =>
               relationalSql(
@@ -132,7 +133,7 @@ async function assignmentReferences(
         })
       : [],
     assigneeIds.length
-      ? getDb(db).query.ledgerParty.findMany({
+      ? getRelationalDb(db).query.ledgerParty.findMany({
           where: {
             RAW: (table: PgTable) =>
               relationalSql(

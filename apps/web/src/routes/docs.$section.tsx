@@ -2,7 +2,8 @@ import { createFileRoute, Link, notFound } from "@tanstack/react-router";
 import { cn } from "cn";
 import { useId } from "react";
 
-import { DEFAULT_DOC_SLUG, getDocSection } from "~/features/docs/docs-registry";
+import { DEFAULT_DOC_SLUG } from "~/features/docs/doc-paths";
+import { getDocSection } from "~/features/docs/docs-registry";
 import { pageTitle } from "~/lib/page-title";
 import { QuerySection } from "~/ui/feedback/query-section";
 import { Button } from "~/ui/primitives/button";
@@ -10,11 +11,10 @@ import { Skeleton } from "~/ui/primitives/skeleton";
 import { Description } from "~/ui/text/description";
 
 export const Route = createFileRoute("/docs/$section")({
-  // The registry's own title, not the raw slug — the section is already
-  // resolved synchronously below, so the tab can say "Concepts" over
-  // "concepts". An unknown slug renders the not-found body; leave it unnamed.
-  head: ({ params }) => ({
-    meta: [{ title: pageTitle(getDocSection(params.section)?.title, "Docs") }],
+  // The loader resolves the section lazily so the markdown glob registry stays
+  // out of the initial client entry closure.
+  head: ({ loaderData }) => ({
+    meta: [{ title: pageTitle(loaderData?.title, "Docs") }],
   }),
   loader: loadDocsSection,
   notFoundComponent: DocsSectionNotFound,
@@ -25,8 +25,10 @@ interface DocsSectionLoaderArgs {
   params: { section: string };
 }
 
-function loadDocsSection({ params }: DocsSectionLoaderArgs): void {
-  if (!getDocSection(params.section)) throw notFound();
+function loadDocsSection({ params }: DocsSectionLoaderArgs): { title: string } {
+  const section = getDocSection(params.section);
+  if (!section) throw notFound();
+  return { title: section.title };
 }
 
 function DocsSectionNotFound() {

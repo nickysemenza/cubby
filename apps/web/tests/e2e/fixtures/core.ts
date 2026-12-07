@@ -13,6 +13,7 @@ import { drizzle } from "drizzle-orm/node-postgres";
 import { z } from "zod";
 import { Database } from "~/server/db";
 import * as schema from "~/server/db/schema";
+import { getRelationalDb } from "~/server/db/relational";
 import {
   entityBrowserMutationCommandSchema,
   type EntityBrowserMutationCommand,
@@ -24,7 +25,6 @@ import {
   buildEntity,
 } from "#web/tooling/factories/build.ts";
 import { buildKernelContext } from "#web/tooling/scenarios/context.ts";
-import { getDb } from "~/server/db/helpers/core";
 import { insertWithShortcode } from "~/server/generic/shortcode/repo/shortcode-utils";
 import { drainDerivedRefreshFrontier } from "~/server/testing/background-queue";
 import { householdWrite } from "~/server/kernel/gate";
@@ -194,7 +194,7 @@ export async function createFixtureGraph<Result>(
 export async function ensureMemberParty(page: Page, name: string) {
   const db = getFixtureDb();
   const userId = await fixtureUserId(page);
-  const existing = await getDb(db).query.ledgerParty.findFirst({
+  const existing = await getRelationalDb(db).query.ledgerParty.findFirst({
     where: {
       RAW: (table: PgTable) =>
         relationalSql(

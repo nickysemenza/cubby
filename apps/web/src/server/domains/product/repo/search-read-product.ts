@@ -9,9 +9,9 @@ import { wasm, wasmFormat } from "~/lib/wasm";
 import type { Database, DrizzleTransaction } from "~/server/db";
 import { productBrandNameSql } from "~/server/db/computed/product-brand-sql";
 import { categorySummarySql } from "~/server/db/computed/product-category-sql";
-import { unwrapDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { relationalSql } from "~/server/db/helpers/relational-sql";
+import { getRelationalDb } from "~/server/db/relational";
 import {
   entityExternalId as searchTableentityExternalId,
   product as searchTableproduct,
@@ -74,7 +74,7 @@ async function loadEmbeddingText(
     },
     options.limit,
   );
-  const rows = await unwrapDb(db).query.product.findMany(queryConfig);
+  const rows = await getRelationalDb(db).query.product.findMany(queryConfig);
   return rows.map((row) => ({
     entityKind: "product",
     entityId: row.id,

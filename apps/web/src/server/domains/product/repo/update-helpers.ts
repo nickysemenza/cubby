@@ -20,6 +20,7 @@ import {
 } from "~/server/db/helpers/crud";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { relationalSql } from "~/server/db/helpers/relational-sql";
+import { getRelationalDb } from "~/server/db/relational";
 import {
   entityAttachment,
   entityExternalId,
@@ -114,7 +115,9 @@ export async function syncProductUnitMappings(
   productId: ProductId,
   unitMappings: UnitMappingInput[],
 ): Promise<void> {
-  const existingMappings = await tx.query.productUnitMappings.findMany({
+  const existingMappings = await getRelationalDb(
+    tx,
+  ).query.productUnitMappings.findMany({
     where: {
       RAW: (table: PgTable) =>
         relationalSql(table, eq(productUnitMappings.productId, productId)),
@@ -189,7 +192,7 @@ export async function ensureSlotPrimaries(
     const key = `${source}\u0000${slot.kind}`;
     if (seen.has(key)) continue;
     seen.add(key);
-    const live = await tx.query.entityExternalId.findMany({
+    const live = await getRelationalDb(tx).query.entityExternalId.findMany({
       where: {
         RAW: (table: PgTable) =>
           relationalSql(
@@ -320,7 +323,9 @@ export async function syncProductExternalIds(
   await lockProductIdentifierParents(tx, [
     { entityId: productId, entityKind: "product" },
   ]);
-  const existingExternalIds = await tx.query.entityExternalId.findMany({
+  const existingExternalIds = await getRelationalDb(
+    tx,
+  ).query.entityExternalId.findMany({
     where: {
       RAW: (table: PgTable) =>
         relationalSql(

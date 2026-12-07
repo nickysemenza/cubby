@@ -7,7 +7,10 @@ import { SparkleIcon } from "@phosphor-icons/react/dist/csr/Sparkle";
 import { UploadSimpleIcon } from "@phosphor-icons/react/dist/csr/UploadSimple";
 import type { Icon } from "@phosphor-icons/react/lib";
 
-import { entities, isBrowserRoutedEntity } from "~/entity/entities";
+import {
+  entityIdentity,
+  isBrowserRoutedEntity,
+} from "~/entity/entity-identity";
 
 import { type ActionVerbId, verbDef } from "./action-verbs";
 
@@ -75,7 +78,7 @@ function entityCreate(
   entity: BrowserRoutedEntity,
   surfaces: ActionSurface[] = ["navbar-create", "palette-quick"],
 ): ActionItem {
-  const def = entities[entity];
+  const def = entityIdentity[entity];
   const { routes } = def;
   const create = "create" in routes ? routes.create : undefined;
   if (create === undefined) {
@@ -96,7 +99,7 @@ function entityCreate(
 }
 
 const genericEntityCreateActions = browserRoutedEntities
-  .filter((entity) => "create" in entities[entity].routes)
+  .filter((entity) => "create" in entityIdentity[entity].routes)
   .map((entity) => entityCreate(entity));
 
 /**
@@ -168,7 +171,7 @@ export const actionItems: ActionItem[] = [
   {
     id: "single-item",
     name: "Single Item",
-    path: entities.inventory.routes.list,
+    path: entityIdentity.inventory.routes.list,
     search: { create: true },
     icon: PlusIcon,
     keywords: ["inventory", "add", "manual"],
@@ -201,7 +204,7 @@ export function createActionFor(entity: Entity): CreateTarget | null {
   if (!isBrowserRoutedEntity(entity)) return null;
   const action = actionItems.find((item) => item.entity === entity);
   if (action) return { to: action.path, search: action.search };
-  const routes = entities[entity].routes;
+  const routes = entityIdentity[entity].routes;
   const newRoute = "new" in routes ? routes.new : undefined;
   return newRoute ? { to: newRoute } : null;
 }

@@ -1,6 +1,6 @@
 import { createFileRoute, redirect } from "@tanstack/react-router";
 
-import { DEFAULT_DOC_SLUG } from "~/features/docs/docs-registry";
+import { DEFAULT_DOC_SLUG } from "~/features/docs/doc-paths";
 
 export const Route = createFileRoute("/docs/")({
   beforeLoad: () => {
