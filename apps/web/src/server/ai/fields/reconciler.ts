@@ -1269,7 +1269,7 @@ export function fieldsReconciler(
       source.table(auditLog, ["changes"], undefined, ["entityId"]),
       source.table(
         decision,
-        ["subject", "slot", "field", "channel", "kind", "at"],
+        ["subject", "slot", "field", "channel", "kind", "at", "value"],
         [fieldAssignments, fieldVetoes],
       ),
       ...analysisSources,

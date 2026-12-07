@@ -137,7 +137,7 @@ const STANDARD_METADATA = [
 ] as const;
 
 /** Columns `tableReader` selects for `table` under `reconciler`, or undefined for all. */
-export function projectedTableColumns(
+function projectedTableColumns(
   reconciler: Reconciler,
   table: PgTable,
 ): Record<string, PgColumn> | undefined {

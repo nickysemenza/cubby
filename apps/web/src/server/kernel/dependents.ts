@@ -398,3 +398,26 @@ export function dependentsSql(
   }
   return parts.length ? sql.join(parts, sql` UNION `) : null;
 }
+
+/**
+ * `SELECT kind, key` of every scope that reads one of `keys`, resolved from
+ * current rows by each reconciler's `discover` and `dependents`.
+ */
+export function scopesReadingSql(
+  reconcilers: Iterable<Reconciler>,
+  keys: readonly Key[],
+): SQL {
+  const parts = keys.length
+    ? [...reconcilers].flatMap((reconciler) =>
+        [reconciler.discover?.(keys), dependentsSql(reconciler, keys)]
+          .filter((from) => from != null)
+          .map(
+            (from) =>
+              sql`SELECT ${sqlText(reconciler.scope)}::text AS kind, found.key FROM (${from}) found`,
+          ),
+      )
+    : [];
+  return parts.length
+    ? sql.join(parts, sql` UNION `)
+    : sql`SELECT NULL::text AS kind, NULL::text AS key WHERE false`;
+}

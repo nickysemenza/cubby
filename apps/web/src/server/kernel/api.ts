@@ -51,7 +51,6 @@ import type { MachineryListRow } from "./projection";
 import type { OwnedReferenceRepoint } from "./repoint";
 import type { KernelRun } from "./runner";
 import type { NeedsYouOptions, RunAskSummary } from "./work";
-import { dependentScopeCounts as readDependentScopeCounts } from "./work-state-read";
 
 export {
   checkWorkItemConsistency,
@@ -500,6 +499,9 @@ export async function dependentScopeCounts(
   db: Database,
   input: { indexes: readonly ReadIndex[]; limit: number },
 ) {
-  const { registry } = await productionKernel();
+  const [{ registry }, { readDependentScopeCounts }] = await Promise.all([
+    productionKernel(),
+    import("./work"),
+  ]);
   return readDependentScopeCounts(db, registry, input);
 }

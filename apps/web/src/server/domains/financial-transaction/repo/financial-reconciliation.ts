@@ -105,7 +105,7 @@ export const settleableUnpricedExpenseCount = (purchaseId: SQL) =>
 const vendorExpenses = (purchaseId: SQL) =>
   related(expense, (e) => eq(e.purchaseId, purchaseId)).where(
     (e) =>
-      sql`${e.economicRole} = ${sqlEnumConstant(expenseCreateInput.shape.economicRole, VENDOR_ROLE)}`,
+      sql`${e.economicRole} = ${sqlEnumConstant(expenseCreateInput.shape.economicRole.unwrap(), VENDOR_ROLE)}`,
   );
 
 export const vendorExpenseTotal = (purchaseId: SQL) =>

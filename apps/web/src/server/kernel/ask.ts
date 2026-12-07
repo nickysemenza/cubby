@@ -135,7 +135,8 @@ import type {
   ScopeRef,
   EvidenceRow,
 } from "./define";
-import { markDirty, scopesReadingSql } from "./dirty";
+import { scopesReadingSql } from "./dependents";
+import { markDirty } from "./dirty";
 import {
   answerRequestColumns,
   askEnvelope,
@@ -2088,7 +2089,7 @@ async function recoverTerminalAsks(
             ended.map(
               ({ inputHash }) => sql`
             SELECT reader.kind, reader.key, ${inputHash}::text AS hash
-            FROM (${scopesReadingSql(registry, [answerKey(inputHash)])}) reader`,
+            FROM (${scopesReadingSql(registry.reconcilers.values(), [answerKey(inputHash)])}) reader`,
             ),
             sql` UNION ALL `,
           )}) reader

@@ -24,7 +24,7 @@ import {
   type SweepFamily,
 } from "@cubby/schemas/run-fields";
 import { getTableColumns, getTableName, sql, type SQL } from "drizzle-orm";
-import { getTableConfig } from "drizzle-orm/pg-core";
+import { getTableConfig, type PgTable } from "drizzle-orm/pg-core";
 import { z } from "zod";
 
 import type { UnparsedError } from "~/lib/error-utils";
@@ -3014,7 +3014,7 @@ async function runLocked(
         "conflict",
         error instanceof HouseholdWriteBusyError ? HOUSEHOLD_GATE_RETRY_MS : 0,
       );
-      return outcome(scope, "conflict");
+      return conflictOutcome(scope, error);
     }
     const [failed] = await settleBatchFailure(
       db,

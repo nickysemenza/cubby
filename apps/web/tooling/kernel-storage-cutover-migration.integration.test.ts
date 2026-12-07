@@ -4,8 +4,9 @@ import { expect, it } from "vitest";
 import { migrateDatabase } from "./db-migrate";
 import { withMigrationDatabase } from "./test-database-lease";
 
-const predecessor = "20261207001900_pass_effect_receipt";
-const cutover = "20261207032709_kernel_storage_cutover";
+const predecessor =
+  "20261207031843_cooked_yield_derived_ingredients_and_staples";
+const cutover = "20261207051749_kernel_storage_cutover";
 const ENTRY = "00000000-0000-4000-8000-0000000000e1";
 
 it("moves stored fact keys onto their rows and retires the dependency tables", async () => {

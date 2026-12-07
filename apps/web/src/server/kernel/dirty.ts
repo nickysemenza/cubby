@@ -23,7 +23,7 @@ import { workAdmissionQuietHoursEnd } from "~/server/kernel/quiet-hours";
 import { MAX_SCOPE_ATTEMPTS } from "./claim";
 import { isRoutineScopeWork } from "./context";
 import type { Key, ScopeRef } from "./define";
-import { dependentsSql } from "./dependents";
+import { scopesReadingSql } from "./dependents";
 import { admitHouseholdGate, anyGateHeld, type GateLane } from "./gate";
 import { reconcilerGate, type KernelRegistry } from "./registry";
 import { int8, decodeRows } from "./sql-scalars";
@@ -77,31 +77,10 @@ export type DirtiedScopes = {
   routine: boolean;
 };
 
-const sqlTextLiteral = (value: string) =>
-  sql.raw(`'${value.replaceAll("'", "''")}'`);
-
-/**
- * `SELECT kind, key` of every scope that reads one of `keys`, resolved from
- * current rows by each reconciler's `discover` and `dependents`.
- */
-export function scopesReadingSql(
+const registryScopesReadingSql = (
   registry: KernelRegistry,
   keys: readonly Key[],
-): SQL {
-  const parts = keys.length
-    ? [...registry.reconcilers.values()].flatMap((reconciler) =>
-        [reconciler.discover?.(keys), dependentsSql(reconciler, keys)]
-          .filter((from) => from != null)
-          .map(
-            (from) =>
-              sql`SELECT ${sqlTextLiteral(reconciler.scope)}::text AS kind, found.key FROM (${from}) found`,
-          ),
-      )
-    : [];
-  return parts.length
-    ? sql.join(parts, sql` UNION `)
-    : sql`SELECT NULL::text AS kind, NULL::text AS key WHERE false`;
-}
+): SQL => scopesReadingSql(registry.reconcilers.values(), keys);
 
 const keyObservers = new Set<(keys: readonly Key[]) => void>();
 
@@ -165,7 +144,7 @@ export async function markDirty(
     targets AS (
       SELECT DISTINCT found.kind, found.key FROM (
         SELECT kind, key FROM explicit
-        UNION ${scopesReadingSql(registry, input.keys)}
+        UNION ${registryScopesReadingSql(registry, input.keys)}
       ) found
     ), upserted AS (
       INSERT INTO "ScopeDirty" ("scopeKind", "scopeKey", lane, seq, reason, "availableAt", "admittedAt", "waitCause", "memberDecided")

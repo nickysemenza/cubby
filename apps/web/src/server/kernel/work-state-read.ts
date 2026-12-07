@@ -5,17 +5,12 @@
  * indexed keys.
  */
 import { kernelStage } from "@cubby/schemas/kernel/stage";
-import { and, inArray, isNull, sql } from "drizzle-orm";
+import { sql } from "drizzle-orm";
 
 import type { Database } from "~/server/db/database";
-import { entityIdentity } from "~/server/db/entity-identity-schema";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { sqlEnumConstant } from "~/server/db/sql-enum";
 
-import type { ColumnValues, Key, ReadIndex } from "./define";
-import { scopesReadingSql } from "./dirty";
-import { indexKey } from "./keys";
-import type { KernelRegistry } from "./registry";
 import { isoText } from "./sql-time";
 import { askWork, scopeWork } from "./work-state";
 
@@ -100,70 +95,3 @@ export async function scopeReadInputCurrently(
   );
   return result.rows[0]?.current ?? false;
 }
-
-/**
- * How many scopes read each indexed key, per record holding it: each record
- * of the `indexes` tables, with the scopes its memberships reach resolved
- * from current rows, largest dependents first.
- */
-export async function dependentScopeCounts(
-  db: Database,
-  registry: KernelRegistry,
-  input: { indexes: readonly ReadIndex[]; limit: number },
-): Promise<{ shortcode: string; label: string; affectedCount: number }[]> {
-  const q = repositoryQueries(db);
-  const entries: { shortcode: string; label: string; keys: Key[] }[] = [];
-  for (const index of input.indexes) {
-    const rows: ColumnValues[] = await q.select().from(index.table);
-    const ids = rows.map((row) => String(row.id));
-    if (!ids.length) continue;
-    const entities = await q
-      .select({ id: entityIdentity.id, shortcode: entityIdentity.shortcode })
-      .from(entityIdentity)
-      .where(
-        and(inArray(entityIdentity.id, ids), isNull(entityIdentity.deletedAt)),
-      );
-    const shortcodes = new Map(
-      entities.flatMap(({ id, shortcode }) =>
-        shortcode ? [[id, shortcode] as const] : [],
-      ),
-    );
-    for (const row of rows) {
-      const shortcode = shortcodes.get(String(row.id));
-      const keys = index
-        .values(row)
-        .map((value) => indexKey(index.name, value));
-      if (shortcode && keys.length)
-        entries.push({ shortcode, label: index.name, keys });
-    }
-  }
-  const counts: { shortcode: string; label: string; affectedCount: number }[] =
-    [];
-  for (let start = 0; start < entries.length; start += COUNT_PAGE) {
-    const page = entries.slice(start, start + COUNT_PAGE);
-    const { rows } = await q.execute<{ entry: number; affectedCount: number }>(
-      sql`SELECT entry, count(DISTINCT (kind, key))::int AS "affectedCount" FROM (${sql.join(
-        page.map(
-          (entry, offset) =>
-            sql`SELECT ${offset}::int AS entry, reader.kind, reader.key FROM (${scopesReadingSql(registry, entry.keys)}) reader`,
-        ),
-        sql` UNION ALL `,
-      )}) readers WHERE key IS NOT NULL GROUP BY entry`,
-    );
-    for (const { entry, affectedCount } of rows) {
-      const { shortcode, label } = page[entry]!;
-      counts.push({ shortcode, label, affectedCount });
-    }
-  }
-  return counts
-    .sort(
-      (a, b) =>
-        b.affectedCount - a.affectedCount ||
-        (a.shortcode < b.shortcode ? -1 : a.shortcode > b.shortcode ? 1 : 0) ||
-        (a.label < b.label ? -1 : a.label > b.label ? 1 : 0),
-    )
-    .slice(0, input.limit);
-}
-
-/** Records one dependent-count statement resolves. */
-const COUNT_PAGE = 50;

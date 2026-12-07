@@ -13,12 +13,12 @@ import { shipment, shipmentPackageObservation } from "~/server/db/schema";
 import {
   defineEvidence,
   defineReconciler,
+  knownScopeKeys,
   recordIdentity,
   rowKey,
   rowRule,
   recordSubject,
   source,
-  valuesAsScopeKeys,
   writes,
 } from "~/server/kernel/declare";
 
@@ -97,8 +97,13 @@ export const shipmentEvent = defineReconciler<Input>({
   writes: [shipmentRecords],
   dependents: {
     rules: [
-      // The package facts keyed by the scope itself.
-      { family: "shipment:", scopes: valuesAsScopeKeys },
+      // The package facts keyed by the scope itself (capture `shipment:source:`
+      // keys do not name a package scope; `shipmentPackageEvidence.discovers`
+      // introduces every package scope).
+      {
+        family: "shipment:",
+        scopes: (values) => knownScopeKeys(SHIPMENT_SCOPE, values),
+      },
       rowRule(
         "row:ShipmentPackageObservation:",
         (ids) => sql`

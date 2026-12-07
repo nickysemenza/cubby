@@ -204,15 +204,15 @@ export const vendorPurchases = defineReadIndex(purchase, {
 // A SQL prefilter for positive partially paid spending. The reconciler checks
 // the complete graph with availableSpendingMinor before offering a match.
 const VENDOR_ROLE_SQL = sqlEnumConstant(
-  expenseCreateInput.shape.economicRole,
+  expenseCreateInput.shape.economicRole.unwrap(),
   "vendor",
 );
 const REIMBURSEMENT_ROLE_SQL = sqlEnumConstant(
-  expenseCreateInput.shape.economicRole,
+  expenseCreateInput.shape.economicRole.unwrap(),
   "reimbursement",
 );
 const PRINCIPAL_LINE_KIND_SQL = sqlEnumConstant(
-  expenseCreateInput.shape.lineKind,
+  expenseCreateInput.shape.lineKind.unwrap(),
   "principal",
 );
 const INCOME_KIND_SQL = sqlEnumConstant(financialTransactionKind, "income");

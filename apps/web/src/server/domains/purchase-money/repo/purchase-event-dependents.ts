@@ -300,7 +300,10 @@ function scopesOfPurchases(
       "FinancialTransactionAllocation",
       sql`SELECT paid.id FROM "FinancialTransactionAllocation" paid WHERE paid."purchaseId" IN (SELECT id FROM held)`,
     ),
-    known(sql`SELECT id::text FROM held`),
+    known(sql`
+      SELECT id::text FROM held
+      UNION
+      SELECT 'work:purchase:' || id::text FROM held`),
     scopesOfSubjects(sql`SELECT 'purchase:' || id::text FROM held`),
     chargesAmong(
       sql`SELECT paid."transactionId" FROM "FinancialTransactionAllocation" paid WHERE paid."purchaseId" IN (SELECT id FROM held)`,
@@ -399,6 +402,7 @@ const scopesOfExpenses = (expenses: SQL) => sql`
   ${union(
     scopesOfPurchases(sql`SELECT id FROM exp_pur`),
     ownersOf("expense", sql`SELECT id FROM exp_ids`),
+    known(sql`SELECT 'work:expense:' || id::text FROM exp_ids`),
     scopesOfSubjects(sql`SELECT 'expense:' || id::text FROM exp_ids`),
     scopesOfTransactions(sql`SELECT id FROM exp_tx`, { purchases: false }),
   )}`;
