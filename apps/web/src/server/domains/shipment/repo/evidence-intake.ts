@@ -41,6 +41,7 @@ import { z } from "zod";
 
 import { householdLocalDate } from "~/lib/household-date";
 import type { Database } from "~/server/db";
+import { textArrayParam } from "~/server/db/helpers/array-param";
 import { getDb, withTransaction } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { requested, requestedRows } from "~/server/db/helpers/requested";
@@ -1073,6 +1074,14 @@ async function carrierConflictActions(
   return actions;
 }
 
+const LEGACY_CARRIER_CONFLICT_INPUTS = [
+  "Explicit package-specific carrier claims conflict; retain them for handoff review.",
+  "Carrier evidence exceeds the bounded history scan; review before correction.",
+  "Conflicting explicit carrier evidence may describe a handoff; review before association or correction.",
+  "Carrier claims disagree; inspect the retained source before replacing the stored carrier.",
+  "Nearby tracking evidence has conflicting carrier identity; review before association.",
+] as const;
+
 /**
  * Retire every source's carrier-conflict gap on a Shipment whose carrier is
  * settled: by this intake pass, or by a member's or Pi's carrier ruling.
@@ -1084,7 +1093,15 @@ export async function retireCarrierConflicts(db: Database, shipmentId: string) {
       AND starts_with("scopeKey", 'work:shipment-packet:')
       AND split_part("scopeKey", ':', 5) = ${entitySchema.enum.shipment}
       AND split_part("scopeKey", ':', 6) = ${shipmentId}
-      AND gaps @> ${JSON.stringify([{ cause: SHIPMENT_CARRIER_CONFLICT_CAUSE }])}::jsonb
+      AND (
+        gaps @> ${JSON.stringify([{ cause: SHIPMENT_CARRIER_CONFLICT_CAUSE }])}::jsonb
+        OR EXISTS (
+          SELECT 1
+          FROM jsonb_array_elements(gaps) AS gap
+          WHERE gap->>'cause' = ${SHIPMENT_CAPTURE_AMBIGUITY_CAUSE}
+            AND gap->>'input' = ANY(${textArrayParam(LEGACY_CARRIER_CONFLICT_INPUTS)})
+        )
+      )
     RETURNING "scopeKey"`);
   if (retired.rows.length)
     await syncWorkItemsForScopes(

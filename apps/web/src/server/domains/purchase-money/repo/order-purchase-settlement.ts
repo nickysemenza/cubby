@@ -356,7 +356,9 @@ export async function readOrderSettlement(
       includeAgentGaps && !acceptedReplay && needsDecision
         ? new Set([
             ...decisionGaps.map((gap) => gap.input),
-            ...relatedOutcomes.flatMap((row) => row.disagreements ?? []),
+            ...(decisionGaps.length
+              ? []
+              : relatedOutcomes.flatMap((row) => row.disagreements ?? [])),
             ...relatedOutcomes.flatMap((row) =>
               row.status === "failed" || row.status === "conflict"
                 ? [
