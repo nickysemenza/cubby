@@ -1,4 +1,4 @@
-import type { WFoodInput, WUnitMapping } from "@cubby/recipebridge";
+import type { WFoodInput, WFoodState, WUnitMapping } from "@cubby/recipebridge";
 import {
   type ProductShortcode,
   parseShortcodeFor,
@@ -23,20 +23,48 @@ import { wasm } from "~/lib/wasm";
 // engine all derive conversion edges from one implementation. This module is
 // the thin boundary wrapper: project inputs, recast outputs.
 
+const RAW_CLAUSE_RE = /\b(raw|uncooked)\b/u;
+const DRY_CLAUSE_RE = /\bdry\b/u;
+const DRY_EXCLUDE_RE =
+  /\b(dry[- ]roasted|dry mix|sun[- ]dried|freeze[- ]dried)\b/u;
+const COOKED_CLAUSE_RE =
+  /\b(cooked|boiled|steamed|roasted|baked|braised|broiled|grilled|fried|pan[- ]fried|pan[- ]browned|simmered|poached|stewed|microwaved|rotisserie)\b/u;
+
+/**
+ * Derive unambiguous thermal/preparation state (`raw` vs `cooked`) from a USDA
+ * food description's comma-separated clauses. Returns `null` when absent or
+ * ambiguous (e.g. `"prepared from dry"`).
+ */
+export const usdaFoodState = (description: string): WFoodState | null => {
+  let sawRaw = false;
+  let sawCooked = false;
+  for (const rawClause of description.split(",")) {
+    const clause = rawClause.trim().toLowerCase();
+    if (!clause) continue;
+    if (
+      RAW_CLAUSE_RE.test(clause) ||
+      (DRY_CLAUSE_RE.test(clause) &&
+        !DRY_EXCLUDE_RE.test(clause) &&
+        !clause.includes("prepared"))
+    ) {
+      sawRaw = true;
+    }
+    if (COOKED_CLAUSE_RE.test(clause)) {
+      sawCooked = true;
+    }
+  }
+  if (sawRaw && !sawCooked) return "raw";
+  if (sawCooked && !sawRaw) return "cooked";
+  return null;
+};
+
 /**
  * Project a `FoodSummary` down to the WASM synthesis input (the
  * mapping-relevant subset). Tier-1 filtering and conversion-target labeling
  * ("g protein", "kcal") happen here so `TIER1_NUTRIENTS` stays TS-owned.
  */
-export const toWFoodInput = (food: FoodSummaryCompact): WFoodInput => ({
-  fdc_id: food.fdc_id,
-  portions: food.portionInfoRaw.map((p) => ({
-    amount: p.amount,
-    modifier: p.modifier,
-    gram_weight: p.gram_weight,
-  })),
-  serving: food.brandedFoodInfo?.serving ?? null,
-  nutrients_per_100: Object.entries(
+export const toWFoodInput = (food: FoodSummaryCompact): WFoodInput => {
+  const nutrients_per_100 = Object.entries(
     food.nutritionInfo?.nutrientsPer100 ?? {},
   ).flatMap(([code, amount]) =>
     amount >= 0 && Number.isFinite(amount) && isTier1Nutrient(code)
@@ -47,8 +75,23 @@ export const toWFoodInput = (food: FoodSummaryCompact): WFoodInput => ({
           },
         ]
       : [],
-  ),
-});
+  );
+  const food_state =
+    nutrients_per_100.length > 0
+      ? usdaFoodState(food.foodInfo.description)
+      : null;
+  return {
+    fdc_id: food.fdc_id,
+    portions: food.portionInfoRaw.map((p) => ({
+      amount: p.amount,
+      modifier: p.modifier,
+      gram_weight: p.gram_weight,
+    })),
+    serving: food.brandedFoodInfo?.serving ?? null,
+    nutrients_per_100,
+    ...(food_state ? { food_state } : {}),
+  };
+};
 
 /**
  * Recast a WASM-synthesized mapping to the TS `UnitMapping`: brand the product
@@ -139,7 +182,11 @@ export const productWasmInputs = (product: {
       ...labelNutritionMappings(product.id, product.labelNutrition),
     ],
     food: product.food
-      ? { ...toWFoodInput(product.food), nutrients_per_100: [] }
+      ? {
+          ...toWFoodInput(product.food),
+          nutrients_per_100: [],
+          food_state: null,
+        }
       : null,
   };
 };

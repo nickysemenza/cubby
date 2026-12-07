@@ -59,6 +59,15 @@ pub struct WNutrientPer100 {
     pub amount: f64,
 }
 
+/// Thermal/preparation state inferred from a USDA food description (`raw` vs `cooked`).
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug)]
+#[cfg_attr(feature = "wasm", derive(Tsify))]
+#[serde(rename_all = "lowercase")]
+pub enum WFoodState {
+    Raw,
+    Cooked,
+}
+
 /// The mapping-relevant subset of a USDA `FoodSummary`.
 #[derive(Serialize, Deserialize)]
 #[cfg_attr(feature = "wasm", derive(Tsify), tsify(from_wasm_abi))]
@@ -69,6 +78,9 @@ pub struct WFoodInput {
     #[cfg_attr(feature = "wasm", tsify(type = "WFoodServing | null"))]
     pub serving: Option<WFoodServing>,
     pub nutrients_per_100: Vec<WNutrientPer100>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "wasm", tsify(optional, type = "WFoodState | null"))]
+    pub food_state: Option<WFoodState>,
 }
 
 /// A product as mapping synthesis sees it: stored mapping rows plus the data
@@ -481,6 +493,7 @@ mod tests {
                     household_serving_fulltext: Some(household_text.to_string()),
                 }),
                 nutrients_per_100: vec![],
+                food_state: None,
             }),
         }
     }
@@ -589,6 +602,7 @@ mod tests {
                 unit: "g protein".to_string(),
                 amount: 5.42,
             }],
+            food_state: None,
         }
     }
 
@@ -702,6 +716,7 @@ mod tests {
                         amount: 0.0,
                     },
                 ],
+                food_state: None,
             }),
         };
         let mappings = product_mappings(&product);
@@ -740,6 +755,7 @@ mod tests {
             portions,
             serving: None,
             nutrients_per_100: vec![],
+            food_state: None,
         }
     }
 

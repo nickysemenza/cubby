@@ -124,6 +124,7 @@ type ProcessedIngredient = {
   itemsRelation: ItemsRelation | null;
   quantity: StoredIngredientQuantity | null;
   parseQuality: StoredParseQuality | null;
+  retainedFraction: number | null | undefined;
   hasV2Metadata: boolean;
 };
 
@@ -193,6 +194,7 @@ const processIngredient = async (
     itemsRelation: ingredientInput.itemsRelation ?? null,
     quantity: ingredientInput.quantity ?? null,
     parseQuality: ingredientInput.parseQuality ?? null,
+    retainedFraction: ingredientInput.retainedFraction,
     hasV2Metadata,
   };
 
@@ -271,6 +273,7 @@ const sectionIngredientValues = (
     itemsRelation?: ItemsRelation | null;
     quantity?: StoredIngredientQuantity | null;
     parseQuality?: StoredParseQuality | null;
+    retainedFraction?: number | null;
   },
   sortOrder: number,
 ) => ({
@@ -287,6 +290,7 @@ const sectionIngredientValues = (
   itemsRelation: ing.itemsRelation ?? null,
   quantity: ing.quantity ?? null,
   parseQuality: ing.parseQuality ?? null,
+  retainedFraction: ing.retainedFraction ?? null,
   sortOrder,
 });
 
@@ -487,6 +491,7 @@ const hasBasicUpdates = (updates: RecipeUpdateInput["data"]): boolean =>
     updates.servings,
     updates.tags,
     updates.notes,
+    updates.isStaple,
     updates.forkedFromRecipeId,
     updates.defaultSubstituteIngredientId,
     updates.cookbookId,
@@ -544,6 +549,7 @@ export async function updateRecipeBasicProperties(
     servings?: number | null;
     tags?: string[];
     notes?: string | null;
+    isStaple?: boolean;
     forkedFromRecipeId?: RecipeId | null;
     defaultSubstituteIngredientId?: IngredientId | null;
   } & Partial<RecipeMetaColumns> = {};
@@ -570,6 +576,9 @@ export async function updateRecipeBasicProperties(
   }
   if (updates.notes !== undefined) {
     updateData.notes = updates.notes;
+  }
+  if (updates.isStaple !== undefined) {
+    updateData.isStaple = updates.isStaple;
   }
   if (forkedFromRecipeId !== undefined) {
     updateData.forkedFromRecipeId = forkedFromRecipeId;
@@ -754,6 +763,7 @@ async function updateSectionIngredients(
             parseQuality: processedIngredient.hasV2Metadata
               ? processedIngredient.parseQuality
               : (processedIngredient.parseQuality ?? undefined),
+            retainedFraction: processedIngredient.retainedFraction,
             sortOrder: i,
           })
           .where(eq(recipeSectionIngredient.id, ingredientUpdate.id)),

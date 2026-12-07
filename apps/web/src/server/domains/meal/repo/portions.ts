@@ -75,20 +75,28 @@ const gramsForRecipeYield = (
   upper: number | null;
 } | null => {
   if (!yieldAmount) return null;
-  const lowerResult = safeConvertAmount(yieldAmount, [], "weight");
-  if (lowerResult.isErr()) return null;
-  if (yieldAmount.upperValue == null)
-    return { lower: lowerResult.value.value, upper: null };
-  const upperResult = safeConvertAmount(
-    { value: yieldAmount.upperValue, unit: yieldAmount.unit },
-    [],
-    "weight",
-  );
-  if (upperResult.isErr()) return null;
-  return {
-    lower: lowerResult.value.value,
-    upper: upperResult.value.value,
-  };
+  const candidates: Array<{
+    value: number;
+    unit: string;
+    upperValue?: number;
+  }> = [yieldAmount, ...(yieldAmount.equivalents ?? [])];
+  for (const candidate of candidates) {
+    const lowerResult = safeConvertAmount(candidate, [], "weight");
+    if (lowerResult.isErr()) continue;
+    if (candidate.upperValue == null)
+      return { lower: lowerResult.value.value, upper: null };
+    const upperResult = safeConvertAmount(
+      { value: candidate.upperValue, unit: candidate.unit },
+      [],
+      "weight",
+    );
+    if (upperResult.isErr()) continue;
+    return {
+      lower: lowerResult.value.value,
+      upper: upperResult.value.value,
+    };
+  }
+  return null;
 };
 
 export const yieldBasisFor = (

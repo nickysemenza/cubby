@@ -580,6 +580,12 @@ export const ingredientScaffold = listScaffold("ingredient", ingredient, {
   },
   read: {
     search: ingredientSearch,
+    references: {
+      derivedFromIngredientId: {
+        kind: "lookup",
+        missing: "null",
+      },
+    },
     evidence: {
       recipeCount: loadIngredientRecipeEvidence,
       appearsInRecipes: loadIngredientRecipeEvidence,

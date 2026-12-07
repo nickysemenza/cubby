@@ -105,7 +105,8 @@ export const hasNutritionAffectingDecisions = (
       d.optionIndex !== undefined ||
       d.excluded === true ||
       d.substituteIngredientId !== undefined ||
-      (d.amountsOverride !== undefined && d.amountsOverride.length > 0)
+      (d.amountsOverride !== undefined && d.amountsOverride.length > 0) ||
+      d.retainedFraction !== undefined
     ) {
       return true;
     }
@@ -142,6 +143,9 @@ export const pruneDefaultDecisions = (
       entry.amountsOverride.length > 0
     ) {
       cleaned.amountsOverride = entry.amountsOverride;
+    }
+    if (entry.retainedFraction !== undefined) {
+      cleaned.retainedFraction = entry.retainedFraction;
     }
     if (Object.keys(cleaned).length > 0) {
       out[path] = cleaned;
@@ -191,6 +195,9 @@ export const toWRecipeDecisions = (
     }
     if (entry.amountsOverride && entry.amountsOverride.length > 0) {
       w.amounts_override = entry.amountsOverride.map(toWAmountLocal);
+    }
+    if (entry.retainedFraction !== undefined) {
+      w.retained_fraction = entry.retainedFraction;
     }
     if (Object.keys(w).length > 0) {
       out[path] = w;

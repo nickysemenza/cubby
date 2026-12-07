@@ -762,6 +762,7 @@ const createRecipeReturningId = async (
       servings: recipeInput.servings ?? null,
       tags: recipeInput.tags ?? [],
       notes: recipeInput.notes ?? null,
+      isStaple: recipeInput.isStaple ?? false,
       forkedFromRecipeId,
       defaultSubstituteIngredientId,
       ...recipeMetaToColumns(recipeInput.meta),
@@ -822,6 +823,7 @@ const createRecipeReturningId = async (
         "servings",
         "tags",
         "notes",
+        "isStaple",
         "forkedFromRecipeId",
       ],
       created: true,
@@ -927,6 +929,7 @@ export const duplicateRecipe = async (
     servings: source.servings,
     tags: source.tags,
     notes: source.notes,
+    isStaple: source.isStaple,
     defaultSubstituteIngredientId: source.defaultSubstituteIngredientId ?? null,
     sections: source.sections.map((section) => ({
       name: section.name,
@@ -947,6 +950,7 @@ export const duplicateRecipe = async (
           itemsRelation: ing.itemsRelation,
           quantity: ing.quantity,
           parseQuality: ing.parseQuality,
+          retainedFraction: ing.retainedFraction,
         };
         return ing.type === "ingredient"
           ? {
@@ -1039,6 +1043,7 @@ const upsertRecipeMatching = async (
         updatedAt: new Date(),
       };
       if (input.tags !== undefined) recipeUpdates.tags = input.tags ?? [];
+      if (input.isStaple !== undefined) recipeUpdates.isStaple = input.isStaple;
       const updatedRecipe = await updateLiveAndReturn(
         tx,
         recipe,
@@ -1189,6 +1194,7 @@ export const updateRecipe = defineMutationWriter({
     // uuids, like every other FK in an audit roster (e.g. Task.parentTaskId).
     const beforeState = {
       name: existingRecipe.name,
+      isStaple: existingRecipe.isStaple,
       forkedFromRecipeId: existingRecipe.forkedFromRecipeId,
       defaultSubstituteIngredientId:
         existingRecipe.defaultSubstituteIngredientId,
@@ -1215,6 +1221,7 @@ export const updateRecipe = defineMutationWriter({
 
       const afterState = {
         name: updates.name ?? existingRecipe.name,
+        isStaple: updates.isStaple ?? existingRecipe.isStaple,
         forkedFromRecipeId:
           propertyUpdates.forkedFromRecipeId !== undefined
             ? propertyUpdates.forkedFromRecipeId

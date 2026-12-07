@@ -1,0 +1,332 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "dd8bf691-36b4-4072-a42f-e539ccdc0de0",
+  "prevIds": [
+    "d918ee3f-599a-4fe3-9c08-7593b2a31874"
+  ],
+  "footprints": [
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "Ingredient",
+        "derivedFromIngredientId"
+      ],
+      "writes": [
+        "s|col|public.Ingredient.derivedFromIngredientId",
+        "n|col|public.Ingredient.derivedFromIngredientId",
+        "e|col|public.Ingredient.derivedFromIngredientId"
+      ],
+      "reads": [
+        "n|tbl|public.Ingredient",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "Ingredient",
+        "yieldFactor"
+      ],
+      "writes": [
+        "s|col|public.Ingredient.yieldFactor",
+        "n|col|public.Ingredient.yieldFactor",
+        "e|col|public.Ingredient.yieldFactor"
+      ],
+      "reads": [
+        "n|tbl|public.Ingredient",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "Ingredient",
+        "nutritionMode"
+      ],
+      "writes": [
+        "s|col|public.Ingredient.nutritionMode",
+        "n|col|public.Ingredient.nutritionMode",
+        "e|col|public.Ingredient.nutritionMode"
+      ],
+      "reads": [
+        "n|tbl|public.Ingredient",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "Recipe",
+        "isStaple"
+      ],
+      "writes": [
+        "s|col|public.Recipe.isStaple",
+        "n|col|public.Recipe.isStaple",
+        "e|col|public.Recipe.isStaple"
+      ],
+      "reads": [
+        "n|tbl|public.Recipe",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "RecipeSectionIngredient",
+        "retainedFraction"
+      ],
+      "writes": [
+        "s|col|public.RecipeSectionIngredient.retainedFraction",
+        "n|col|public.RecipeSectionIngredient.retainedFraction",
+        "e|col|public.RecipeSectionIngredient.retainedFraction"
+      ],
+      "reads": [
+        "n|tbl|public.RecipeSectionIngredient",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "Ingredient",
+        "Ingredient_derivedFromIngredientId_idx"
+      ],
+      "writes": [
+        "s|idx|public.Ingredient_derivedFromIngredientId_idx",
+        "n|idx|public.Ingredient_derivedFromIngredientId_idx",
+        "e|idx|public.Ingredient_derivedFromIngredientId_idx",
+        "n|rel|public.Ingredient_derivedFromIngredientId_idx"
+      ],
+      "reads": [
+        "n|tbl|public.Ingredient",
+        "n|sch|public",
+        "n|col|public.Ingredient.derivedFromIngredientId"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "Ingredient"
+      ],
+      "writes": [
+        "s|fk|public.Ingredient.Ingredient_derivedFromIngredientId_Ingredient_id_fk",
+        "n|fk|public.Ingredient.Ingredient_derivedFromIngredientId_Ingredient_id_fk",
+        "e|fk|public.Ingredient.Ingredient_derivedFromIngredientId_Ingredient_id_fk",
+        "n|con|public.Ingredient.Ingredient_derivedFromIngredientId_Ingredient_id_fk"
+      ],
+      "reads": [
+        "n|tbl|public.Ingredient",
+        "n|sch|public",
+        "n|tbl|public.Ingredient",
+        "n|sch|public",
+        "n|col|public.Ingredient.derivedFromIngredientId",
+        "n|col|public.Ingredient.id",
+        "e|uniqueness|public.Ingredient.id"
+      ]
+    },
+    {
+      "statementType": "add_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "Ingredient"
+      ],
+      "writes": [
+        "s|ck|public.Ingredient.Ingredient_derived_transform_check",
+        "n|ck|public.Ingredient.Ingredient_derived_transform_check",
+        "e|ck|public.Ingredient.Ingredient_derived_transform_check",
+        "n|con|public.Ingredient.Ingredient_derived_transform_check"
+      ],
+      "reads": [
+        "n|tbl|public.Ingredient",
+        "n|sch|public",
+        "n|col|public.Ingredient.derivedFromIngredientId",
+        "n|col|public.Ingredient.yieldFactor",
+        "n|col|public.Ingredient.nutritionMode",
+        "n|col|public.Ingredient.id",
+        "n|col|public.Ingredient.recipeId"
+      ]
+    },
+    {
+      "statementType": "add_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "RecipeSectionIngredient"
+      ],
+      "writes": [
+        "s|ck|public.RecipeSectionIngredient.RecipeSectionIngredient_retainedFraction_check",
+        "n|ck|public.RecipeSectionIngredient.RecipeSectionIngredient_retainedFraction_check",
+        "e|ck|public.RecipeSectionIngredient.RecipeSectionIngredient_retainedFraction_check",
+        "n|con|public.RecipeSectionIngredient.RecipeSectionIngredient_retainedFraction_check"
+      ],
+      "reads": [
+        "n|tbl|public.RecipeSectionIngredient",
+        "n|sch|public",
+        "n|col|public.RecipeSectionIngredient.retainedFraction"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "Ingredient",
+        "name": "derivedFromIngredientId",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "Ingredient",
+        "name": "yieldFactor",
+        "type": "double precision",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "Ingredient",
+        "name": "nutritionMode",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "Recipe",
+        "name": "isStaple",
+        "type": "boolean",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "false",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "RecipeSectionIngredient",
+        "name": "retainedFraction",
+        "type": "double precision",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "Ingredient",
+        "name": "Ingredient_derivedFromIngredientId_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "derivedFromIngredientId",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "Ingredient",
+        "name": "Ingredient_derivedFromIngredientId_Ingredient_id_fk",
+        "nameExplicit": true,
+        "columns": [
+          "derivedFromIngredientId"
+        ],
+        "schemaTo": "public",
+        "tableTo": "Ingredient",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "NO ACTION",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "Ingredient",
+        "name": "Ingredient_derived_transform_check",
+        "value": "(\"derivedFromIngredientId\" IS NULL AND \"yieldFactor\" IS NULL AND \"nutritionMode\" IS NULL) OR (\"derivedFromIngredientId\" IS NOT NULL AND \"derivedFromIngredientId\" <> \"id\" AND \"recipeId\" IS NULL AND \"yieldFactor\" IS NOT NULL AND \"yieldFactor\" > 0 AND \"yieldFactor\" < 'Infinity'::double precision AND \"nutritionMode\" IN ('conserved', 'override'))",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "RecipeSectionIngredient",
+        "name": "RecipeSectionIngredient_retainedFraction_check",
+        "value": "\"retainedFraction\" IS NULL OR (\"retainedFraction\" > 0 AND \"retainedFraction\" <= 1)",
+        "entityType": "checks"
+      }
+    }
+  ]
+}

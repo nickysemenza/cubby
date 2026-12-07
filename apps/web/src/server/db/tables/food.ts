@@ -179,6 +179,7 @@ export const recipeSectionIngredient = pgTable(
     itemsRelation: text("itemsRelation").$type<ItemsRelation>(),
     quantity: jsonb("quantity").$type<StoredIngredientQuantity>(),
     parseQuality: jsonb("parseQuality").$type<StoredParseQuality>(),
+    retainedFraction: doublePrecision("retainedFraction"),
     sortOrder: integer("sortOrder"),
     createdAt: timestamp("createdAt", { mode: "date" }).notNull().defaultNow(),
     updatedAt: timestamp("updatedAt", { mode: "date" })
@@ -188,6 +189,10 @@ export const recipeSectionIngredient = pgTable(
     deletedAt: timestamp("deletedAt", { mode: "date" }),
   },
   (table): PgTableExtraConfigValue[] => [
+    check(
+      "RecipeSectionIngredient_retainedFraction_check",
+      sql`${table.retainedFraction} IS NULL OR (${table.retainedFraction} > 0 AND ${table.retainedFraction} <= 1)`,
+    ),
     foreignKey({
       name: [
         "RecipeSectionIngredient",

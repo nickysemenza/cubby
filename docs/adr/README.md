@@ -45,3 +45,4 @@ live contract details in place.
 | [0032](0032-accepted-history-stands.md)                       | Accepted history stands                                                            |
 | [0033](0033-multi-source-orders-and-shop-mcp.md)              | Multi-source order convergence and Shop MCP                                        |
 | [0034](0034-durable-object-run-actors-and-provider-gates.md)  | Run actors, provider gates and household machinery on Durable Objects              |
+| [0035](0035-cooked-vs-raw-nutrition-and-yield-transforms.md)  | Cooked-vs-raw nutrition, yield transforms, and costing guardrails                  |

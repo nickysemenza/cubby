@@ -72,10 +72,19 @@ pub struct WCostingRow {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "wasm", tsify(optional, type = "IngredientUsage | null"))]
     pub usage: Option<IngredientUsage>,
+    /// Optional persisted parsed form (e.g. "cooked", "raw", "canned").
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "wasm", tsify(optional, type = "string | null"))]
+    pub form: Option<String>,
     /// Optional volume-to-weight density qualifier (chopped, sifted, packed, ...).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "wasm", tsify(optional, type = "DensityQualifier | null"))]
     pub density_qualifier: Option<DensityQualifier>,
+    /// Optional explicit edible/retained fraction override in `(0, 1]`.
+    /// Keeps purchased cost at 100% while scaling eaten weight and nutrients.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "wasm", tsify(optional, type = "number | null"))]
+    pub retained_fraction: Option<f64>,
     /// Ordered alternative options (`options[0]` is Option 1; Option 0 is the primary row).
     #[serde(default)]
     #[cfg_attr(feature = "wasm", tsify(optional))]
@@ -106,6 +115,26 @@ pub struct WCostingRecipe {
     pub rows: Vec<WCostingRow>,
 }
 
+/// How a derived ingredient resolves nutrition relative to its source ingredient.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "wasm", derive(Tsify))]
+#[serde(rename_all = "snake_case")]
+pub enum WDerivedNutritionMode {
+    /// Scale source ingredient nutrients by `1 / yield_factor` (water-only hydration/evaporation).
+    Conserved,
+    /// Use this derived ingredient's own linked food for nutrients while keeping source cost.
+    Override,
+}
+
+/// Single-hop derivation from a raw/dry source ingredient via mass `yield_factor` (`cooked_g / raw_g`).
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[cfg_attr(feature = "wasm", derive(Tsify))]
+pub struct WDerivedFrom {
+    pub source_ingredient_id: String,
+    pub yield_factor: f64,
+    pub nutrition_mode: WDerivedNutritionMode,
+}
+
 /// An ingredient with its linked products (each serialized ONCE per call,
 /// however many rows reference it).
 #[derive(Serialize, Deserialize)]
@@ -116,6 +145,9 @@ pub struct WCostingIngredient {
     #[serde(default)]
     #[cfg_attr(feature = "wasm", tsify(optional))]
     pub nutrient_opt_out_codes: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "wasm", tsify(optional, type = "WDerivedFrom | null"))]
+    pub derived_from: Option<WDerivedFrom>,
 }
 
 /// One nutrient conversion target. TS stays the source of truth for the tier-1
@@ -262,6 +294,23 @@ pub struct WRowPaths {
     pub calories: Option<Vec<WConversionStep>>,
 }
 
+/// Machine-readable costing warning codes surfaced in diagnostics/explain.
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug)]
+#[cfg_attr(feature = "wasm", derive(Tsify))]
+#[serde(rename_all = "snake_case")]
+pub enum WRowWarningCode {
+    RawCookedMismatch,
+    SubrecipeWeightYieldMissing,
+}
+
+/// Non-fatal per-row diagnostic warning (e.g. cooked line linked to raw USDA food).
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "wasm", derive(Tsify))]
+pub struct WRowWarning {
+    pub code: WRowWarningCode,
+    pub message: String,
+}
+
 /// Per-row totals completeness. A measure can carry a numeric value and still be
 /// incomplete when it comes from a sub-recipe whose own totals are partial.
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, Default)]
@@ -326,6 +375,10 @@ pub struct WRowResult {
     /// Effective resolved target id (ingredient or sub-recipe) after decision/default resolution.
     #[serde(default)]
     pub effective_target_id: String,
+    /// Non-fatal diagnostic warnings for this row (omitted when empty).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(feature = "wasm", tsify(optional))]
+    pub warnings: Vec<WRowWarning>,
 }
 
 /// Baker's percentage per row: own grams ÷ total flour grams × 100. None when

@@ -128,6 +128,7 @@ const normalizeIngredientForComparison = (ing: ComparableIngredient) => ({
   options: (ing.options ?? []).map(normalizeOptionForComparison),
   quantity: ing.quantity ?? null,
   parseQuality: ing.parseQuality ?? null,
+  retainedFraction: ing.retainedFraction ?? null,
 });
 
 /**

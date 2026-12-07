@@ -1,4 +1,10 @@
-import type { WFoodAmountInput, WNutritionTotals } from "@cubby/recipebridge";
+import type {
+  WFoodAmountInput,
+  WFoodDerivedFrom,
+  WNutritionTotals,
+  WProductInput,
+} from "@cubby/recipebridge";
+import type { DerivedNutritionMode } from "@cubby/schemas/codec";
 import type { IngredientWithFoodLeanOut } from "@cubby/schemas/ingredient";
 import type {
   MealFoodAmount,
@@ -41,6 +47,13 @@ export type FoodAmountSource =
       ingredient: Pick<IngredientWithFoodLeanOut, "naKinds"> & {
         product: NutritionProduct[];
       };
+      derivedSource?: {
+        ingredient: Pick<IngredientWithFoodLeanOut, "naKinds"> & {
+          product: NutritionProduct[];
+        };
+        yieldFactor: number;
+        nutritionMode: DerivedNutritionMode;
+      };
     }
   | {
       kind: "recipe";
@@ -78,13 +91,8 @@ const fromWTotals = (totals: WNutritionTotals): NutritionTotals =>
     nutrition: fromNamedEstimates(totals.nutrition),
   });
 
-const mappedSource = (
-  products: NutritionProduct[],
-  optOuts: readonly string[] = [],
-): WFoodAmountInput["source"] => ({
-  kind: "mapped",
-  nutrient_opt_out_codes: nutrientOptOutCodes(optOuts),
-  products: products.map((product) => {
+const toMappedProducts = (products: NutritionProduct[]): WProductInput[] =>
+  products.map((product) => {
     const input = toWProductInput(product);
     return product.labelNutrition
       ? {
@@ -102,12 +110,25 @@ const mappedSource = (
                 unit: "g",
               },
               source: "label serving",
-              sourceMetadata: { type: "product", productId: product.id },
+              sourceMetadata: {
+                type: "product" as const,
+                productId: product.id,
+              },
             },
           ],
         }
       : input;
-  }),
+  });
+
+const mappedSource = (
+  products: NutritionProduct[],
+  optOuts: readonly string[] = [],
+  derivedFrom?: WFoodDerivedFrom,
+): WFoodAmountInput["source"] => ({
+  kind: "mapped",
+  nutrient_opt_out_codes: nutrientOptOutCodes(optOuts),
+  products: toMappedProducts(products),
+  ...(derivedFrom ? { derived_from: derivedFrom } : {}),
 });
 
 const toWSource = (source: FoodAmountSource): WFoodAmountInput["source"] => {
@@ -118,6 +139,18 @@ const toWSource = (source: FoodAmountSource): WFoodAmountInput["source"] => {
       return mappedSource(
         source.ingredient.product,
         source.ingredient.naKinds ?? [],
+        source.derivedSource
+          ? {
+              source_products: toMappedProducts(
+                source.derivedSource.ingredient.product,
+              ),
+              source_nutrient_opt_out_codes: nutrientOptOutCodes(
+                source.derivedSource.ingredient.naKinds ?? [],
+              ),
+              yield_factor: source.derivedSource.yieldFactor,
+              nutrition_mode: source.derivedSource.nutritionMode,
+            }
+          : undefined,
       );
     case "recipe":
       return {

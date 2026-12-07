@@ -5,7 +5,13 @@ import {
 } from "./filter-helpers";
 import { fkEdge } from "./edges";
 import { borrowedImagesField } from "./image-fields";
-import { aliasList, idField, readOnly, timestampField } from "./field-policy";
+import {
+  aliasList,
+  entitySelect,
+  idField,
+  readOnly,
+  timestampField,
+} from "./field-policy";
 import {
   attachedImageInputs,
   imageDescriptionInputs,
@@ -13,7 +19,7 @@ import {
 import { ingredientReadSchemas } from "../ingredient-read-fields";
 import { defineEntity, defineEntityModel } from "./definition.js";
 import { ingredientShortcode, productShortcode } from "../identifier-fields.js";
-import { ingredientApplicabilityKey } from "../codec.js";
+import { derivedNutritionMode, ingredientApplicabilityKey } from "../codec.js";
 import { z } from "zod";
 
 export const { definition, readSchemas } = defineEntityModel(
@@ -180,6 +186,30 @@ export const { definition, readSchemas } = defineEntityModel(
             "Option rows pointing to a merged ingredient move to the surviving ingredient, deduplicating collisions.",
         },
       }),
+      fkEdge({
+        column: "Ingredient.derivedFromIngredientId",
+        from: "ingredient",
+        to: "ingredient",
+        toEnd: {
+          role: "hierarchy",
+          label: "derived ingredients",
+          description:
+            "A cooked or prepared ingredient derived from this source ingredient via a mass yield factor.",
+        },
+        order: 6,
+        onDelete: {
+          code: "block-live-derived-ingredient",
+          effect: "block",
+          description:
+            "An ingredient that other live ingredients derive from can't be deleted — clear or delete the derived ingredients first.",
+        },
+        onMerge: {
+          code: "repoint-to-survivor",
+          effect: "repoint",
+          description:
+            "Derived ingredients pointing to a merged source ingredient move to the surviving ingredient (or clear the derivation if merged into their own source).",
+        },
+      }),
     ],
 
     names: { singular: "Ingredient", plural: "Ingredients" },
@@ -259,7 +289,14 @@ export const { definition, readSchemas } = defineEntityModel(
             kind: "fields",
             id: "overview",
             title: "Record",
-            fields: ["name", "aliases", "usuallyOnHand"],
+            fields: [
+              "name",
+              "aliases",
+              "usuallyOnHand",
+              "derivedFromIngredientId",
+              "yieldFactor",
+              "nutritionMode",
+            ],
           },
           {
             kind: "fields",
@@ -412,6 +449,70 @@ export const { definition, readSchemas } = defineEntityModel(
             update: z.boolean().optional(),
           },
         },
+        {
+          key: "derivedFromIngredientId",
+          label: "Derived from",
+          description:
+            "Source raw/dry ingredient this cooked or prepared ingredient derives cost, inventory, and (in conserved mode) nutrition from.",
+          kind: "identifier",
+          nullable: true,
+          reference: { entity: "ingredient" },
+          control: entitySelect(),
+          display: { list: false },
+          validation: {
+            read: ingredientShortcode.nullable(),
+            create: ingredientShortcode.nullable().optional(),
+            update: ingredientShortcode.nullable().optional(),
+          },
+        },
+        {
+          key: "yieldFactor",
+          description:
+            "Cooked-to-raw mass ratio (cooked grams / raw grams) when derived from another ingredient. E.g. 2.3 for cooked white rice, 0.30 for cooked crisp bacon.",
+          kind: "number",
+          nullable: true,
+          control: { kind: "number" },
+          display: { list: false },
+          validation: {
+            read: z.number().positive().nullable(),
+            create: z.number().positive().finite().nullable().optional(),
+            update: z.number().positive().finite().nullable().optional(),
+          },
+        },
+        {
+          key: "nutritionMode",
+          description:
+            "conserved: scale the source ingredient's nutrients by 1/yieldFactor (water-only hydration/evaporation). override: use this ingredient's own linked food for nutrients while keeping source cost/inventory.",
+          kind: "enum",
+          nullable: true,
+          control: {
+            kind: "select",
+            options: [
+              {
+                value: "conserved",
+                label: "Conserved from source",
+                color: "info",
+                glyph: { phosphor: "Scales", sfSymbol: "scalemass" },
+              },
+              {
+                value: "override",
+                label: "Override with own food",
+                color: "warning",
+                glyph: { phosphor: "ForkKnife", sfSymbol: "fork.knife" },
+              },
+            ],
+          },
+          display: {
+            list: false,
+            optionRole: "category",
+            optionColor: "neutral-status",
+          },
+          validation: {
+            read: derivedNutritionMode.nullable(),
+            create: derivedNutritionMode.nullable().optional(),
+            update: derivedNutritionMode.nullable().optional(),
+          },
+        },
         idField(ingredientShortcode),
         timestampField("createdAt"),
         timestampField("updatedAt"),
@@ -450,6 +551,13 @@ export const { definition, readSchemas } = defineEntityModel(
           },
         },
         { key: "usuallyOnHand", defaultValue: false },
+        "derivedFromIngredientId",
+        { key: "yieldFactor", specialized: "double-precision" },
+        {
+          key: "nutritionMode",
+          specialized: "enum:nutritionMode",
+          enum: { values: [...derivedNutritionMode.options] },
+        },
         { key: "createdAt" },
         { key: "updatedAt", specialized: "updated-at" },
         "deletedAt",
@@ -482,7 +590,15 @@ export const { definition, readSchemas } = defineEntityModel(
       intents: {
         fields: {
           capture: ["name", "aliases", "usuallyOnHand"],
-          full: ["name", "aliases", "naKinds", "usuallyOnHand"],
+          full: [
+            "name",
+            "aliases",
+            "naKinds",
+            "usuallyOnHand",
+            "derivedFromIngredientId",
+            "yieldFactor",
+            "nutritionMode",
+          ],
           identity: ["name", "aliases"],
         },
         create: ["capture", "full"],
@@ -536,8 +652,22 @@ export const { definition, readSchemas } = defineEntityModel(
           where: "{deletedAt} IS NULL",
         },
       ],
+      checks: [
+        {
+          name: "Ingredient_derived_transform_check",
+          sql: "({derivedFromIngredientId} IS NULL AND {yieldFactor} IS NULL AND {nutritionMode} IS NULL) OR ({derivedFromIngredientId} IS NOT NULL AND {derivedFromIngredientId} <> {id} AND {recipeId} IS NULL AND {yieldFactor} IS NOT NULL AND {yieldFactor} > 0 AND {yieldFactor} < 'Infinity'::double precision AND {nutritionMode} IN ('conserved', 'override'))",
+        },
+      ],
       relations: {
         recipe: "recipeId",
+        derivedFrom: {
+          field: "derivedFromIngredientId",
+          relationName: "IngredientDerivedFrom",
+        },
+        derivedIngredients: {
+          many: "ingredient",
+          relationName: "IngredientDerivedFrom",
+        },
         recipeSectionIngredient: { many: "recipeSectionIngredient" },
         recipeSectionIngredientOptions: {
           many: "recipeSectionIngredientOption",
@@ -849,6 +979,15 @@ export default defineEntity(
             "The recipe page is custom; its workflow slot shows where a recipe is used as an ingredient.",
         }),
         "recipe.ingredient.recipe",
+      ),
+      r.declare(
+        r
+          .field("derivedFromIngredientId")
+          .named("derivedFrom", "Derived from", {
+            inverseOmit:
+              "Derived cooked/prepared states are configured on each derived ingredient.",
+          }),
+        "ingredient.ingredient.derivedFrom",
       ),
       r.declare(
         r

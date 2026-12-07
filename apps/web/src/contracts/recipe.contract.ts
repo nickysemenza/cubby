@@ -123,6 +123,15 @@ export const recipeLinePatchFields = z
       .boolean()
       .optional()
       .describe("Whether this ingredient line is optional"),
+    retainedFraction: z
+      .number()
+      .gt(0)
+      .lte(1)
+      .nullable()
+      .optional()
+      .describe(
+        "Optional edible/retained fraction override in (0, 1] (scales eaten weight and nutrients while keeping purchased cost at 100%; pass null to clear)",
+      ),
     options: z
       .array(recipeLineOptionInput)
       .optional()
