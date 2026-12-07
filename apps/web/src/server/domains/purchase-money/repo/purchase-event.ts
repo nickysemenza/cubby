@@ -155,6 +155,7 @@ import type {
 import {
   purchaseEventTargets,
   recordPurchaseValue as record,
+  rejectedRecord,
 } from "~/server/domains/purchase-money/repo/purchase-record";
 import { purchaserMembers } from "~/server/domains/purchase-money/repo/purchaser-read-indexes";
 import { independentBankOccurrences } from "~/server/domains/transaction-import/repo/statement-evidence";
@@ -2481,12 +2482,6 @@ export function createPurchaseEvent({
         const acceptedTransaction = input.transactions.find(
           (row) => row.id === input.key && !row.deletedAt,
         );
-        const aggregateSeeds = seeds.filter(
-          (seed) =>
-            seed.target === expenseRecords &&
-            seed.values.lineBasis === "allocation" &&
-            seed.values.economicRole !== "reimbursement",
-        );
         const slices = input.allocations.filter(
           (row) => !row.deletedAt && row.transactionId === input.key,
         );
@@ -2504,6 +2499,15 @@ export function createPurchaseEvent({
               );
           }
         }
+        // Read after field decisions apply: a member who itemizes the bank
+        // lump re-bases it to an item line, and it stops being an aggregate.
+        const aggregateSeeds = seeds.filter(
+          (seed) =>
+            seed.target === expenseRecords &&
+            !rejectedRecord(c, seed.target, seed.naturalKey) &&
+            seed.values.lineBasis === "allocation" &&
+            seed.values.economicRole !== "reimbursement",
+        );
         const projectedAmount = (slice: Input["allocations"][number]) => {
           const seed = seeds.find(
             (seed) =>
@@ -2530,13 +2534,44 @@ export function createPurchaseEvent({
                 )
                 .reduce((sum, row) => sum + projectedAmount(row), 0n)
             : null;
+        // The aggregate holds the spending no other line records: beside a
+        // tax line or friends' reimbursement lines, the Purchase's lines
+        // together, not the aggregate alone, settle its allocations.
+        const purchaseLinesTotal = () => {
+          const purchaseId = aggregateSeeds[0]!.values.purchaseId;
+          const costs = new Map<string, bigint | null>();
+          for (const row of input.expenses)
+            if (!row.deletedAt && !row.future && row.purchaseId === purchaseId)
+              costs.set(row.id, row.cost);
+          for (const seed of seeds) {
+            if (
+              seed.target !== expenseRecords ||
+              rejectedRecord(c, seed.target, seed.naturalKey)
+            )
+              continue;
+            const id = c.identity(seed.target, seed.naturalKey).id;
+            costs.delete(id);
+            if (seed.values.purchaseId === purchaseId && !seed.values.future)
+              costs.set(
+                id,
+                typeof seed.values.cost === "bigint" ? seed.values.cost : null,
+              );
+          }
+          let total = 0n;
+          for (const cost of costs.values()) {
+            if (cost === null) return null;
+            total += cost;
+          }
+          return total;
+        };
         if (
           acceptedTransaction &&
           slices.length &&
           (projectedSlices.reduce((sum, value) => sum + value, 0n) !==
             acceptedTransaction.amount ||
             (aggregateSeeds.length === 1 &&
-              aggregateSeeds[0]!.values.cost !== purchaseTotal))
+              aggregateSeeds[0]!.values.cost !== purchaseTotal &&
+              purchaseLinesTotal() !== purchaseTotal))
         ) {
           c.disagree(
             "the recorded spending and allocation slices disagree with the statement movement",
@@ -3905,8 +3940,10 @@ export function createPurchaseEvent({
     lane: purchaseEvent.lane,
     version: 25,
     causes: {
+      "kernel.disagreement": 1,
       "kernel.held-baseline": 3,
       "purchaseEvent.order.how-new-source-corresponds-recorded-item-spe": 2,
+      "purchaseEvent.order.reviewed-product-identity-accepted-item": 1,
       "purchaseEvent.order.which-recorded-item-order-line": 2,
     },
     discover: discoverPurchaseProblems,

@@ -114,6 +114,96 @@ describe("unexplainedSettlements", () => {
   });
 });
 
+describe("unexplainedSettlements for split settlement legs", () => {
+  const split = [
+    allocation("own", "charge-1", 4979n),
+    allocation("sibling", "charge-2", 403n),
+  ];
+  const owns = (id: string) => id === "own";
+
+  it("leaves a second charge to the scope that booked it when the charges settle the order", () => {
+    expect(
+      unexplainedSettlements({
+        purchaseId: "purchase-1",
+        allocations: split,
+        transactions,
+        explained: new Set(["charge-1"]),
+        ownedHere: owns,
+        orderTotalMinor: 5382n,
+      }),
+    ).toEqual([]);
+  });
+
+  it("leaves friends' reimbursements to their own scopes beside the conserved charge", () => {
+    expect(
+      unexplainedSettlements({
+        purchaseId: "purchase-1",
+        allocations: [
+          allocation("charge", "charge-1", 481200n),
+          allocation("own", "payout-1", -120300n),
+          allocation("friend", "payout-2", -120300n),
+        ],
+        transactions: [...transactions, { id: "payout-2", kind: "income" }],
+        explained: new Set(["payout-1"]),
+        ownedHere: owns,
+        orderTotalMinor: 481200n,
+      }),
+    ).toEqual([]);
+  });
+
+  it("flags sibling charges that do not settle the order total", () => {
+    expect(
+      unexplainedSettlements({
+        purchaseId: "purchase-1",
+        allocations: split,
+        transactions,
+        explained: new Set(["charge-1"]),
+        ownedHere: owns,
+        orderTotalMinor: 4979n,
+      }).map((row) => row.id),
+    ).toEqual(["sibling"]);
+  });
+
+  it("flags a sibling leg this scope owns", () => {
+    expect(
+      unexplainedSettlements({
+        purchaseId: "purchase-1",
+        allocations: split,
+        transactions,
+        explained: new Set(["charge-1"]),
+        ownedHere: () => true,
+        orderTotalMinor: 5382n,
+      }).map((row) => row.id),
+    ).toEqual(["sibling"]);
+  });
+
+  it("flags charges when no leg is this scope's own", () => {
+    expect(
+      unexplainedSettlements({
+        purchaseId: "purchase-1",
+        allocations: split,
+        transactions,
+        explained: new Set(),
+        ownedHere: () => false,
+        orderTotalMinor: 5382n,
+      }).map((row) => row.id),
+    ).toEqual(["own", "sibling"]);
+  });
+
+  it("flags a negative sibling leg that is not a reimbursement", () => {
+    expect(
+      unexplainedSettlements({
+        purchaseId: "purchase-1",
+        allocations: [...split, allocation("reversal", "charge-3", -100n)],
+        transactions: [...transactions, { id: "charge-3", kind: "purchase" }],
+        explained: new Set(["charge-1"]),
+        ownedHere: owns,
+        orderTotalMinor: 5382n,
+      }).map((row) => row.id),
+    ).toEqual(["sibling", "reversal"]);
+  });
+});
+
 describe("memberCorrectsRecordedSpending", () => {
   it("lets a member-entered Expense correct a contradicted Purchase", () => {
     expect(

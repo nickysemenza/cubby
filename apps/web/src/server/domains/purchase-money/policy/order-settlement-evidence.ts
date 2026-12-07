@@ -30,6 +30,13 @@ export function refundLegElsewhere(
  * Live settlement on the Purchase that neither current order payment
  * evidence, a member's allocation, the adopted statement charge, nor its own
  * refund scope explains.
+ *
+ * A scope that explains one leg of a split settlement leaves the other legs
+ * to the scopes that booked them (a second shipment's charge, a second wire,
+ * another passenger's fare, friends' reimbursements) when the Purchase's
+ * charges together settle exactly the accepted order total. A leg this scope
+ * owns, or a negative leg that is neither a refund nor an income
+ * reimbursement, still needs its own evidence.
  */
 export function unexplainedSettlements(input: {
   purchaseId: string;
@@ -40,15 +47,37 @@ export function unexplainedSettlements(input: {
   /** The statement charge this scope adopted, if any. */
   adoptedId?: string;
   ownedHere: (allocationId: string) => boolean;
+  /** The accepted order's printed total, when it has one. */
+  orderTotalMinor?: bigint | null;
 }) {
-  return input.allocations.filter(
+  const live = input.allocations.filter(
+    (row) => !row.deletedAt && row.purchaseId === input.purchaseId,
+  );
+  const explainedHere = (row: SettlementRow) =>
+    row.id === input.adoptedId || input.explained.has(row.transactionId);
+  const unexplained = live.filter(
     (row) =>
-      !row.deletedAt &&
-      row.purchaseId === input.purchaseId &&
-      row.id !== input.adoptedId &&
-      !input.explained.has(row.transactionId) &&
+      !explainedHere(row) &&
       !refundLegElsewhere(row, input.transactions, input.ownedHere(row.id)),
   );
+  const kind = (row: SettlementRow) =>
+    input.transactions.find(
+      (transaction) => transaction.id === row.transactionId,
+    )?.kind;
+  const siblingLegs =
+    unexplained.length > 0 &&
+    input.orderTotalMinor != null &&
+    live.some(explainedHere) &&
+    unexplained.every(
+      (row) =>
+        !input.ownedHere(row.id) &&
+        (row.amountMinor > 0n || kind(row) === "income"),
+    ) &&
+    live
+      .filter((row) => row.amountMinor > 0n)
+      .reduce((sum, row) => sum + row.amountMinor, 0n) ===
+      input.orderTotalMinor;
+  return siblingLegs ? [] : unexplained;
 }
 
 /**

@@ -20,6 +20,17 @@ export const purchaseEventTargets = [
   bookingVendors,
 ];
 
+/**
+ * A record this scope owns but no longer lists was rejected or merged away:
+ * its seed never writes again, so it plans no spending or settlement.
+ */
+export function rejectedRecord(c: Pure, target: ColumnRef, naturalKey: string) {
+  return (
+    c.recordId(target, naturalKey) !== null &&
+    !c.existing(target).includes(naturalKey)
+  );
+}
+
 function purchaseValuesWithDecisions(
   c: Pure,
   target: ColumnRef,
