@@ -18,7 +18,10 @@ const recovery = (action: "readmit" | "skip") => ({
 });
 
 function read(
-  gap: { actor: string; workClass: string },
+  gap: {
+    actor: Machinery["gaps"]["items"][number]["actor"];
+    workClass: Machinery["gaps"]["items"][number]["workClass"];
+  },
   actions: readonly object[],
 ): Machinery {
   return fromPartial<Machinery>({
