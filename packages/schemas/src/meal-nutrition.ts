@@ -20,7 +20,7 @@ import { mealDate } from "./meal-shared";
 import { generatedMealFieldSchemas } from "./generated/entity-field-schemas.meal.gen";
 import { nutritionTotals, measureEstimate } from "./nutrition";
 
-export { mealFoodNutrients, type MealFoodNutrients };
+export { type MealFoodNutrients };
 const foodEntryCommon = {
   id: mealFoodEntryId.optional(),
   mealId: mealShortcode,

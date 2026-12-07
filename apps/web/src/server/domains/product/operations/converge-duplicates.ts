@@ -19,7 +19,7 @@ export async function convergePhotoPurchaseDuplicatesPage(
 ): Promise<{ merged: number; skipped: number; remaining: number }> {
   const maxMerges = Math.max(1, Math.min(options.maxMerges ?? 20, 50));
   const { autoMerge } = await findPhotoPurchaseDuplicatePairs(db, {
-    limit: 5_000,
+    limit: 15_000,
   });
   if (autoMerge.length === 0) return { merged: 0, skipped: 0, remaining: 0 };
 

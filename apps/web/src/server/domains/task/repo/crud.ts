@@ -245,8 +245,9 @@ function resolveCreatedCompletedOn(
 
 /**
  * Auto-stamp today's household date when transitioning into `done` without an
- * explicit `completedOn`, and clear `completedOn` when reopening away from
- * `done` (matching CalDAV's `todoCompletion` boundary).
+ * explicit `completedOn`. Reopening away from `done` preserves any prior
+ * `completedOn` unless explicitly cleared (recurring maintenance tasks keep
+ * their last completion date).
  */
 function resolveUpdatedCompletedOn(
   nextStatus: TaskUpdateData["status"],
@@ -256,12 +257,6 @@ function resolveUpdatedCompletedOn(
   if (explicitCompletedOn !== undefined) return explicitCompletedOn;
   if (nextStatus === "done" && before.status !== "done")
     return before.completedOn ?? householdLocalDate();
-  if (
-    nextStatus !== undefined &&
-    nextStatus !== "done" &&
-    before.status === "done"
-  )
-    return null;
   return undefined;
 }
 

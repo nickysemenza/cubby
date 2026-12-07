@@ -28,8 +28,7 @@ export const mealFoodNutrients = z
   );
 export type MealFoodNutrients = z.infer<typeof mealFoodNutrients>;
 
-export const mealFoodSourceKind = z.enum(["ingredient", "product", "manual"]);
-export type MealFoodSourceKind = z.infer<typeof mealFoodSourceKind>;
+const mealFoodSourceKind = z.enum(["ingredient", "product", "manual"]);
 
 export const rawMealFoodEntryOut = z.object({
   id: mealFoodEntryId,

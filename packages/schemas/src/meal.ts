@@ -309,7 +309,6 @@ export const mealRecipeOut = mealListItemOut.shape.recipes.element;
 export const mealRecipeSummary = mealRecipeOut.shape.recipe;
 export type MealRecipeOut = z.output<typeof mealRecipeOut>;
 export const mealFoodEntryOut = mealListItemOut.shape.foodEntries.element;
-export type MealFoodEntryOut = z.output<typeof mealFoodEntryOut>;
 
 export const upcomingMealSummaryOut = rawUpcomingMealSummary
   .omit({ mealType: true, mealKind: true })

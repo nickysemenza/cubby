@@ -849,7 +849,7 @@ export type CookbookImportContext = {
  * (e.g. `parseIngredientLinesHybrid`) while keeping this repo module free of
  * upward `service/` imports (`cubby/domain-layers`).
  */
-export type BatchIngredientLineParser = (
+type BatchIngredientLineParser = (
   rawLines: readonly string[],
 ) => Promise<readonly ParsedLineLike[]> | readonly ParsedLineLike[];
 
