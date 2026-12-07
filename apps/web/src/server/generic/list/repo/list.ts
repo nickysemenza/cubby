@@ -2001,15 +2001,28 @@ export function listScaffold<
         context,
         stored,
       );
-      const hydrate = () =>
-        plan.read(db, rows, projection, context, "live", prefetched, "detail");
-      return includeFieldReads
-        ? withPageFields(db, entity, rows, hydrate, {
-            stored,
-            demand,
-            physicalColumns: selection.physicalColumns,
-          })
-        : { data: await hydrate() };
+      try {
+        const hydrate = () =>
+          plan.read(
+            db,
+            rows,
+            projection,
+            context,
+            "live",
+            prefetched,
+            "detail",
+          );
+        return includeFieldReads
+          ? await withPageFields(db, entity, rows, hydrate, {
+              stored,
+              demand,
+              physicalColumns: selection.physicalColumns,
+            })
+          : { data: await hydrate() };
+      } finally {
+        await prefetched.abandon();
+        await stored?.catch(() => undefined);
+      }
     },
 
     /** {@link get} by internal ids, for writers that hold the row they wrote. */
@@ -2435,196 +2448,207 @@ export function listScaffold<
                 return { data, count, hasNextPage };
               })
           : undefined;
-      const [pageResult, unresolvedCount] = await Promise.all([
-        withListReadTracing({ entity, fields: projection.length }, async () => {
-          const groupedPage =
-            readIntent === "page" &&
-            (group.length > 0 ||
-              (request.includeMetrics !== false &&
-                generatedEntityListFields[entity].evidenceMetrics.length > 0))
-              ? await readGroupedQuery({
-                  db,
-                  source,
-                  id: sql`${table.id}`,
-                  code: sql`${table.shortcode}`,
-                  where,
-                  joins: spec.joins,
-                  groups: group,
-                  evidence: compileEvidenceMetrics({
-                    entity,
-                    groupBy: listGroupByFromFilters(request.filters),
-                    rows: rowsSql,
-                    context,
-                  }),
-                  // Evidence refinements own their sums and coverage; do not
-                  // compute the replaced root rollup over the full population.
-                  metrics: generatedEntityListFields[entity].metrics
-                    .filter(
-                      ({ key }) =>
-                        !generatedEntityListFields[entity].evidenceMetrics.some(
-                          (metric) => metric.key === key,
-                        ),
-                    )
-                    .map(({ key }) => ({
-                      key,
-                      value: listMetricSql(
+      try {
+        const [pageResult, unresolvedCount] = await Promise.all([
+          withListReadTracing(
+            { entity, fields: projection.length },
+            async () => {
+              const groupedPage =
+                readIntent === "page" &&
+                (group.length > 0 ||
+                  (request.includeMetrics !== false &&
+                    generatedEntityListFields[entity].evidenceMetrics.length >
+                      0))
+                  ? await readGroupedQuery({
+                      db,
+                      source,
+                      id: sql`${table.id}`,
+                      code: sql`${table.shortcode}`,
+                      where,
+                      joins: spec.joins,
+                      groups: group,
+                      evidence: compileEvidenceMetrics({
                         entity,
-                        key,
-                        derivedSql,
-                        table,
+                        groupBy: listGroupByFromFilters(request.filters),
+                        rows: rowsSql,
                         context,
-                      ),
-                    })),
-                  order: recordOrder,
-                  limit: take,
-                  offset: skip,
-                })
-              : null;
-          if (groupedPage?.ids.length) prefetchPage(groupedPage.ids);
-          const result = groupedPage
-            ? {
-                count:
-                  includeCount || group.length > 0
-                    ? groupedPage.count
-                    : undefined,
-                // A zero page size reads only the summaries; it has no next page.
-                hasNextPage:
-                  take > 0 && skip + take < groupedPage.membershipCount,
-                data:
-                  groupedPage.ids.length === 0
-                    ? []
-                    : await (
-                        loadIds
-                          ? loadIds(groupedPage.ids, projection)
-                          : selectRows(
-                              {
-                                ...page,
-                                where: and(
-                                  where,
-                                  inArray(table.id, groupedPage.ids),
-                                ),
-                                orderBy: [],
-                                limit: groupedPage.ids.length,
-                                offset: 0,
-                              },
-                              projection,
-                            )
-                      ).then((rows) => {
-                        const keyed = new Map(
-                          rows.map((row) => [
-                            listRowIdSchema.parse(row).id,
-                            row,
-                          ]),
-                        );
-                        return groupedPage.ids.flatMap((id) => {
-                          const row = keyed.get(id);
-                          return row === undefined ? [] : [row];
-                        });
                       }),
-              }
-            : readIntent !== "count" && readLoadedPage
-              ? await readLoadedPage()
-              : !includeCount
-                ? await executeListQueryWithoutCount({
-                    rows: () =>
-                      selectRows({ ...page, limit: take + 1 }, projection),
-                    pageSize: take,
-                  })
-                : await executeListQueryWithCount({
-                    kind: readIntent,
-                    rows: () => selectRows(page, projection),
+                      // Evidence refinements own their sums and coverage; do not
+                      // compute the replaced root rollup over the full population.
+                      metrics: generatedEntityListFields[entity].metrics
+                        .filter(
+                          ({ key }) =>
+                            !generatedEntityListFields[
+                              entity
+                            ].evidenceMetrics.some(
+                              (metric) => metric.key === key,
+                            ),
+                        )
+                        .map(({ key }) => ({
+                          key,
+                          value: listMetricSql(
+                            entity,
+                            key,
+                            derivedSql,
+                            table,
+                            context,
+                          ),
+                        })),
+                      order: recordOrder,
+                      limit: take,
+                      offset: skip,
+                    })
+                  : null;
+              if (groupedPage?.ids.length) prefetchPage(groupedPage.ids);
+              const result = groupedPage
+                ? {
                     count:
-                      spec.count ??
-                      (() => countWhere(db, table, where, source)),
-                  });
-          const { data, count } = result;
-          const hasNextPage =
-            "hasNextPage" in result
-              ? result.hasNextPage
-              : count !== undefined && skip + take < count;
-          const batches = await batchRows;
-          const grouped = {
-            ...(groupedPage === null
-              ? {}
-              : {
-                  metrics: groupedPage.metrics,
-                  ...(group.length
-                    ? {
-                        groups: groupedPage.groups,
-                        margins: groupedPage.margins,
-                        memberships: groupedPage.memberships,
-                        membershipCount: groupedPage.membershipCount,
-                      }
-                    : {}),
-                }),
-            ...(batches === undefined ? {} : { batches }),
-          };
-          if (readIntent === "count" || data.length === 0)
-            return {
-              data: [],
-              count,
-              hasNextPage,
-              ...grouped,
-            };
-          return withListReadTracing({ rows: data.length }, async () => {
-            const context = await hydrationContext;
-            if (withEnvelope || storedKeys.length) {
-              const ids = data.map((row) => listRowIdSchema.parse(row).id);
-              storedMeta ??= loadStoredDerived(db, entity, ids, storedKeys);
-              storedMeta.catch(() => {
-                // SILENT: withPageFields awaits this same promise and surfaces its failure.
-              });
-              prefetched ??= spec.prefetch?.(ids, projection, storedMeta);
-            }
-            const hydrate = () =>
-              spec.hydrate(data, projection, context, prefetched);
-            const complete = withEnvelope
-              ? await withPageFields(db, entity, data, hydrate, {
-                  stored: storedMeta,
-                  physicalColumns: spec.physicalColumns,
-                  projection,
-                  demand,
-                })
-              : { data: await hydrate(), fieldReads: undefined };
-            const hydrated = complete.data;
-            if (!parent)
-              return {
-                ...complete,
-                count,
-                hasNextPage,
-                ...grouped,
+                      includeCount || group.length > 0
+                        ? groupedPage.count
+                        : undefined,
+                    // A zero page size reads only the summaries; it has no next page.
+                    hasNextPage:
+                      take > 0 && skip + take < groupedPage.membershipCount,
+                    data:
+                      groupedPage.ids.length === 0
+                        ? []
+                        : await (
+                            loadIds
+                              ? loadIds(groupedPage.ids, projection)
+                              : selectRows(
+                                  {
+                                    ...page,
+                                    where: and(
+                                      where,
+                                      inArray(table.id, groupedPage.ids),
+                                    ),
+                                    orderBy: [],
+                                    limit: groupedPage.ids.length,
+                                    offset: 0,
+                                  },
+                                  projection,
+                                )
+                          ).then((rows) => {
+                            const keyed = new Map(
+                              rows.map((row) => [
+                                listRowIdSchema.parse(row).id,
+                                row,
+                              ]),
+                            );
+                            return groupedPage.ids.flatMap((id) => {
+                              const row = keyed.get(id);
+                              return row === undefined ? [] : [row];
+                            });
+                          }),
+                  }
+                : readIntent !== "count" && readLoadedPage
+                  ? await readLoadedPage()
+                  : !includeCount
+                    ? await executeListQueryWithoutCount({
+                        rows: () =>
+                          selectRows({ ...page, limit: take + 1 }, projection),
+                        pageSize: take,
+                      })
+                    : await executeListQueryWithCount({
+                        kind: readIntent,
+                        rows: () => selectRows(page, projection),
+                        count:
+                          spec.count ??
+                          (() => countWhere(db, table, where, source)),
+                      });
+              const { data, count } = result;
+              const hasNextPage =
+                "hasNextPage" in result
+                  ? result.hasNextPage
+                  : count !== undefined && skip + take < count;
+              const batches = await batchRows;
+              const grouped = {
+                ...(groupedPage === null
+                  ? {}
+                  : {
+                      metrics: groupedPage.metrics,
+                      ...(group.length
+                        ? {
+                            groups: groupedPage.groups,
+                            margins: groupedPage.margins,
+                            memberships: groupedPage.memberships,
+                            membershipCount: groupedPage.membershipCount,
+                          }
+                        : {}),
+                    }),
+                ...(batches === undefined ? {} : { batches }),
               };
-            const codeOf = (row: Out) => {
-              const { id } = listRowIdSchema.parse(row);
-              return parseShortcode(id)?.shortcode ?? id;
-            };
-            const counts = await childCounts(
-              db,
-              parent,
-              filtered,
-              hydrated.map(codeOf),
-            );
-            return {
-              // SAFETY: `codeOf` parsed each hydrated row as an object; adding
-              // `childCount` keeps every field the row's `Out` type declares.
-              data: hydrated.map(
-                (row) =>
-                  Object.assign({}, row as object, {
-                    childCount: counts.get(codeOf(row)) ?? 0,
-                  }) as Out,
-              ),
-              fieldReads: complete.fieldReads,
-              count,
-              hasNextPage,
-              ...grouped,
-            };
-          });
-        }),
-        includeCount
-          ? scaffold.unresolvedCount(db, request.filters, context)
-          : undefined,
-      ]);
-      return { ...pageResult, unresolvedCount };
+              if (readIntent === "count" || data.length === 0)
+                return {
+                  data: [],
+                  count,
+                  hasNextPage,
+                  ...grouped,
+                };
+              return withListReadTracing({ rows: data.length }, async () => {
+                const context = await hydrationContext;
+                if (withEnvelope || storedKeys.length) {
+                  const ids = data.map((row) => listRowIdSchema.parse(row).id);
+                  storedMeta ??= loadStoredDerived(db, entity, ids, storedKeys);
+                  storedMeta.catch(() => {
+                    // SILENT: withPageFields awaits this same promise and surfaces its failure.
+                  });
+                  prefetched ??= spec.prefetch?.(ids, projection, storedMeta);
+                }
+                const hydrate = () =>
+                  spec.hydrate(data, projection, context, prefetched);
+                const complete = withEnvelope
+                  ? await withPageFields(db, entity, data, hydrate, {
+                      stored: storedMeta,
+                      physicalColumns: spec.physicalColumns,
+                      projection,
+                      demand,
+                    })
+                  : { data: await hydrate(), fieldReads: undefined };
+                const hydrated = complete.data;
+                if (!parent)
+                  return {
+                    ...complete,
+                    count,
+                    hasNextPage,
+                    ...grouped,
+                  };
+                const codeOf = (row: Out) => {
+                  const { id } = listRowIdSchema.parse(row);
+                  return parseShortcode(id)?.shortcode ?? id;
+                };
+                const counts = await childCounts(
+                  db,
+                  parent,
+                  filtered,
+                  hydrated.map(codeOf),
+                );
+                return {
+                  // SAFETY: `codeOf` parsed each hydrated row as an object; adding
+                  // `childCount` keeps every field the row's `Out` type declares.
+                  data: hydrated.map(
+                    (row) =>
+                      Object.assign({}, row as object, {
+                        childCount: counts.get(codeOf(row)) ?? 0,
+                      }) as Out,
+                  ),
+                  fieldReads: complete.fieldReads,
+                  count,
+                  hasNextPage,
+                  ...grouped,
+                };
+              });
+            },
+          ),
+          includeCount
+            ? scaffold.unresolvedCount(db, request.filters, context)
+            : undefined,
+        ]);
+        return { ...pageResult, unresolvedCount };
+      } finally {
+        await prefetched?.abandon();
+        await storedMeta?.catch(() => undefined);
+      }
     },
   };
   const { list: _executeList, ...publicScaffold } = scaffold;

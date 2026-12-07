@@ -81,6 +81,8 @@ type ListIdPage = {
 
 type PageLimiter = {
   run: <V>(fn: () => Promise<V>) => Promise<V>;
+  /** Cancel queued tasks before they touch `db` and wait for any in-flight tasks. */
+  abandon: () => Promise<void>;
 };
 
 /**
@@ -89,8 +91,14 @@ type PageLimiter = {
  */
 function createPageLimiter(max: number): PageLimiter {
   let active = 0;
+  let cancelled = false;
+  const inFlight = new Set<Promise<unknown>>();
   const waiters: Array<() => void> = [];
   const release = () => {
+    if (cancelled) {
+      active -= 1;
+      return;
+    }
     // Transfer the slot directly to the next waiter so active stays reserved
     // across the microtask hop and a new submission cannot exceed `max`.
     const next = waiters.shift();
@@ -98,6 +106,8 @@ function createPageLimiter(max: number): PageLimiter {
     else active -= 1;
   };
   const invoke = <V>(fn: () => Promise<V>): Promise<V> => {
+    if (cancelled)
+      return Promise.reject(new Error("List page prefetch abandoned"));
     let promise: Promise<V>;
     try {
       promise = fn();
@@ -105,10 +115,17 @@ function createPageLimiter(max: number): PageLimiter {
       release();
       return Promise.reject(error);
     }
-    return promise.finally(release);
+    const tracked = promise.finally(() => {
+      inFlight.delete(tracked);
+      release();
+    });
+    inFlight.add(tracked);
+    return tracked;
   };
   return {
     run: <V>(fn: () => Promise<V>): Promise<V> => {
+      if (cancelled)
+        return Promise.reject(new Error("List page prefetch abandoned"));
       if (active < max) {
         active += 1;
         return invoke(fn);
@@ -116,6 +133,11 @@ function createPageLimiter(max: number): PageLimiter {
       return new Promise<void>((resolve) => {
         waiters.push(resolve);
       }).then(() => invoke(fn));
+    },
+    abandon: async () => {
+      cancelled = true;
+      while (waiters.length) waiters.shift()?.();
+      if (inFlight.size) await Promise.allSettled(inFlight);
     },
   };
 }
@@ -128,6 +150,8 @@ export type ListPagePrefetch = {
   limiter: PageLimiter;
   /** Prefetched binding promises so `read` awaits them instead of re-launching. */
   prefetchedBindings: Map<unknown, Promise<void>>;
+  /** Cancel queued prefetch tasks and drain any in-flight DB reads before scope exit. */
+  abandon: () => Promise<void>;
 };
 
 export type ListReadValueContext = {
@@ -649,6 +673,9 @@ export function listReadPlan<Row>(
       page,
       limiter,
       prefetchedBindings,
+      abandon: async () => {
+        await Promise.allSettled([limiter.abandon(), page.stored]);
+      },
       media:
         resolvesDisplayImages(projection) && ids.length
           ? settled(
@@ -767,97 +794,108 @@ export function listReadPlan<Row>(
         [key, instruction.name, instruction.emoji].some(
           (output) => output !== undefined && wanted(projection, output),
         );
-      // Materialize only demanded to-one relation UUIDs; public values still go
-      // through the same canonical resolver as stored foreign keys.
-      await mapConcurrently(references, 2, async (reference) => {
-        if (!referenceWanted(reference.key, reference.instruction)) return;
-        if (
-          "via" in reference &&
-          reference.via?.shape === "via" &&
-          !reference.via.many &&
-          reference.via.terminal.kind === "record" &&
-          reference.target !== null
-        ) {
-          const related = await loadRelationProjection(
-            db,
-            entity,
-            reference.via,
-            reference.target,
-            sources.map(({ identity }) => identity.id),
-          );
-          for (const { source, identity } of sources)
-            source[reference.key] = related.get(identity.id) ?? null;
-        } else if ("column" in reference && reference.column !== undefined) {
-          for (const { source } of sources)
-            if (!Object.hasOwn(source, reference.key))
-              source[reference.key] = source[reference.column];
-        }
-      });
       const readQualities =
         qualitySource === "stored" ? loadPageDataQualities : loadDataQualities;
       const runBounded = <V>(fn: () => Promise<V>) => early.limiter.run(fn);
-      const [qualities, media, links] = await Promise.all([
-        isScored(entity) && wanted(projection, "dataQuality")
-          ? runBounded(() =>
-              readQualities(
-                db,
-                entity,
-                sources.map(({ identity }) =>
-                  parseEntityId(entity, identity.id),
-                ),
-              ),
-            )
-          : undefined,
-        early.media,
-        Promise.all(
-          references.map(async (reference) => {
-            const { instruction, key, target } = reference;
-            if (
-              instruction.kind !== "lookup" ||
-              target === null ||
-              ![key, instruction.name, instruction.emoji].some(
-                (output) => output !== undefined && wanted(projection, output),
-              )
-            )
-              return undefined;
-            const lookupKey = `${target}:${instruction.includeDeleted === true}`;
-            let pending = lookups.get(lookupKey);
-            if (!pending) {
-              const keys = references
-                .filter(
-                  (candidate) =>
-                    candidate.target === target &&
-                    candidate.instruction.kind === "lookup" &&
-                    (candidate.instruction.includeDeleted === true) ===
-                      (instruction.includeDeleted === true) &&
-                    referenceWanted(candidate.key, candidate.instruction),
-                )
-                .map((candidate) => candidate.key);
-              pending = runBounded(() =>
-                lookupEntityReferences(
+      let qualities: Awaited<ReturnType<typeof readQualities>> | undefined;
+      let media: EntityDisplayMedia | EntityDisplayCovers | undefined;
+      let links: (
+        | Awaited<ReturnType<typeof lookupEntityReferences>>
+        | undefined
+      )[];
+      try {
+        // Materialize only demanded to-one relation UUIDs; public values still go
+        // through the same canonical resolver as stored foreign keys.
+        await mapConcurrently(references, 2, async (reference) => {
+          if (!referenceWanted(reference.key, reference.instruction)) return;
+          if (
+            "via" in reference &&
+            reference.via?.shape === "via" &&
+            !reference.via.many &&
+            reference.via.terminal.kind === "record" &&
+            reference.target !== null
+          ) {
+            const related = await loadRelationProjection(
+              db,
+              entity,
+              reference.via,
+              reference.target,
+              sources.map(({ identity }) => identity.id),
+            );
+            for (const { source, identity } of sources)
+              source[reference.key] = related.get(identity.id) ?? null;
+          } else if ("column" in reference && reference.column !== undefined) {
+            for (const { source } of sources)
+              if (!Object.hasOwn(source, reference.key))
+                source[reference.key] = source[reference.column];
+          }
+        });
+        [qualities, media, links] = await Promise.all([
+          isScored(entity) && wanted(projection, "dataQuality")
+            ? runBounded(() =>
+                readQualities(
                   db,
-                  target,
-                  sources.flatMap(({ source }) =>
-                    keys.map((key) => nullableString.parse(source[key])),
+                  entity,
+                  sources.map(({ identity }) =>
+                    parseEntityId(entity, identity.id),
                   ),
-                  { includeDeleted: instruction.includeDeleted },
                 ),
-              );
-              lookups.set(lookupKey, pending);
-            }
-            return pending;
-          }),
-        ),
-        Promise.all(
-          admitted.map(async (binding) => {
-            const prefetchedBinding = early.prefetchedBindings.get(binding);
-            if (prefetchedBinding) return prefetchedBinding;
-            if (!binding.prepare) return undefined;
-            const prepare = binding.prepare;
-            return runBounded(() => prepare(page));
-          }),
-        ),
-      ]);
+              )
+            : undefined,
+          early.media,
+          Promise.all(
+            references.map(async (reference) => {
+              const { instruction, key, target } = reference;
+              if (
+                instruction.kind !== "lookup" ||
+                target === null ||
+                ![key, instruction.name, instruction.emoji].some(
+                  (output) =>
+                    output !== undefined && wanted(projection, output),
+                )
+              )
+                return undefined;
+              const lookupKey = `${target}:${instruction.includeDeleted === true}`;
+              let pending = lookups.get(lookupKey);
+              if (!pending) {
+                const keys = references
+                  .filter(
+                    (candidate) =>
+                      candidate.target === target &&
+                      candidate.instruction.kind === "lookup" &&
+                      (candidate.instruction.includeDeleted === true) ===
+                        (instruction.includeDeleted === true) &&
+                      referenceWanted(candidate.key, candidate.instruction),
+                  )
+                  .map((candidate) => candidate.key);
+                pending = runBounded(() =>
+                  lookupEntityReferences(
+                    db,
+                    target,
+                    sources.flatMap(({ source }) =>
+                      keys.map((key) => nullableString.parse(source[key])),
+                    ),
+                    { includeDeleted: instruction.includeDeleted },
+                  ),
+                );
+                lookups.set(lookupKey, pending);
+              }
+              return pending;
+            }),
+          ),
+          Promise.all(
+            admitted.map(async (binding) => {
+              const prefetchedBinding = early.prefetchedBindings.get(binding);
+              if (prefetchedBinding) return prefetchedBinding;
+              if (!binding.prepare) return undefined;
+              const prepare = binding.prepare;
+              return runBounded(() => prepare(page));
+            }),
+          ),
+        ]);
+      } finally {
+        if (!prefetched) await early.abandon();
+      }
       const images =
         media && "displayImages" in media ? media.displayImages : undefined;
       const dateRanges = (model?.fields ?? []).flatMap((field) =>
