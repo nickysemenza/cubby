@@ -8,7 +8,7 @@ import type { Database } from "~/server/db";
 import { textArrayParam } from "~/server/db/helpers/array-param";
 import { getDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
-import { householdDaySql } from "~/server/db/helpers/query";
+import { householdDaySql, uuidArrayParam } from "~/server/db/helpers/query";
 import { openScopeWorkWhere } from "~/server/db/kernel-schema";
 import { aiUsage } from "~/server/db/schema";
 import { answerRequestColumns } from "~/server/kernel/envelope";
@@ -216,101 +216,128 @@ export async function backfillAnswerRequestIdentity(
  * so a drain walks the table once instead of re-evaluating every retained
  * Ask (and detoasting its input) on each batch.
  */
+/**
+ * Answer `inputHash` values currently cited by any open (non-merged,
+ * gap-holding) `ScopeState`. Computed once per retention page rather than
+ * inside an `OR`-nested `NOT EXISTS`, which Postgres turns into a correlated
+ * SubPlan that rescans `ScopeState` once per candidate `Ask`.
+ */
+async function loadOpenAnswerInputHashes(db: Database): Promise<Set<string>> {
+  const { rows } = await getDb(db).execute<{ hash: string }>(sql`
+    SELECT DISTINCT entry->>'inputHash' AS hash
+    FROM "ScopeState" s
+    CROSS JOIN LATERAL jsonb_array_elements(s.inputs) entry
+    WHERE ${openScopeWorkWhere(sql`s.gaps`, sql`s."mergedIntoKey"`)}
+      AND entry->>'kind' = ${"answer" satisfies ScopeInputRef["kind"]}
+      AND entry->>'inputHash' IS NOT NULL
+  `);
+  return new Set(rows.map((row) => row.hash));
+}
+
 export async function pruneRetiredAndSettledAsks(
   db: Database,
-  options: { now?: Date; after?: string | null; windowSize?: number } = {},
+  options: {
+    now?: Date;
+    after?: string | null;
+    windowSize?: number;
+    openInputHashes?: ReadonlySet<string>;
+  } = {},
 ): Promise<KeysetBatchOutcome> {
   const now = options.now ?? new Date();
   const windowSize = options.windowSize ?? ASK_PRUNE_WINDOW;
   const after = options.after ?? null;
   const cutoff = new Date(now.getTime() - SETTLED_ASK_RETENTION_DAYS * DAY_MS);
-  const { rows } = await getDb(db).execute<{
-    affected: number;
-    last: string | null;
-    scanned: number;
+  const q = getDb(db);
+  const { rows: windowRows } = await q.execute<{
+    id: string;
+    inputHash: string;
   }>(sql`
-    WITH win AS MATERIALIZED (
+    SELECT a.id::text AS id, a."inputHash"
+    FROM "Ask" a
+    ${after === null ? sql`` : sql`WHERE a.id > ${after}::uuid`}
+    ORDER BY a.id
+    LIMIT ${windowSize}
+  `);
+  if (!windowRows.length) return { affected: 0, more: false, after };
+  const openInputHashes =
+    options.openInputHashes ?? (await loadOpenAnswerInputHashes(db));
+  const winIds = windowRows.map((row) => row.id);
+  const openBlockedIds = windowRows
+    .filter((row) => openInputHashes.has(row.inputHash))
+    .map((row) => row.id);
+  const { rows } = await q.execute<{ affected: number }>(sql`
+    WITH doomed AS (
       SELECT a.id
       FROM "Ask" a
-      ${after === null ? sql`` : sql`WHERE a.id > ${after}::uuid`}
-      ORDER BY a.id
-      LIMIT ${windowSize}
-    ),
-    open_inputs AS (
-      SELECT DISTINCT entry->>'inputHash' AS hash
-      FROM "ScopeState" s
-      CROSS JOIN LATERAL jsonb_array_elements(s.inputs) entry
-      WHERE ${openScopeWorkWhere(sql`s.gaps`, sql`s."mergedIntoKey"`)}
-        AND entry->>'kind' = ${"answer" satisfies ScopeInputRef["kind"]}
-    ),
-    doomed AS (
-      SELECT a.id
-      FROM win
-      JOIN "Ask" a ON a.id = win.id
-      WHERE (
-        (
-          a.feature = ${"purchase.agent-turn"}
-          AND NOT EXISTS (
-            SELECT 1
-            FROM "AskScope" s
-            JOIN "Run" r ON r.id = s."runId"
-            WHERE s."askId" = a.id
-              AND s."cancelledAt" IS NULL
-              AND ${notDeleted("r")}
-              AND r."retiredAt" IS NULL
-              AND NOT (r.status = ANY(${textArrayParam(ENDED_RUN_STATUSES)}))
+      WHERE a.id = ANY(${uuidArrayParam(winIds)})
+        AND (
+          (
+            a.feature = ${"purchase.agent-turn"}
+            AND NOT EXISTS (
+              SELECT 1
+              FROM "AskScope" s
+              JOIN "Run" r ON r.id = s."runId"
+              WHERE s."askId" = a.id
+                AND s."cancelledAt" IS NULL
+                AND ${notDeleted("r")}
+                AND r."retiredAt" IS NULL
+                AND NOT (r.status = ANY(${textArrayParam(ENDED_RUN_STATUSES)}))
+            )
           )
-        )
-        OR a.feature = ANY(${textArrayParam(RETIRED_ASK_FEATURES)})
-        OR (
-          a.feature = ${"field-suggestion"}
-          AND a.state = ${askState.enum.unknown}
-          AND a."createdAt" < ${cutoff}
-        )
-        OR (
-          (a.state = ${askState.enum.answered} OR a."cancelledAt" IS NOT NULL)
-          AND a."createdAt" < ${cutoff}
-          AND NOT (a.feature = ANY(${textArrayParam(IMAGE_ASK_FEATURES)}))
-          -- Scope history, field provenance and recipe flow history read a
-          -- retained request from its Ask until the Answer carries it.
-          AND NOT EXISTS (
-            SELECT 1 FROM "Answer" ans
-            WHERE ans."inputHash" = a."inputHash"
-              AND (
-                (ans."requestIdentity" IS NULL AND a.input ? ${"outputRevision"})
-                OR ${answerMetadataPendingSql(sql`ans`, sql`a`)}
-              )
+          OR a.feature = ANY(${textArrayParam(RETIRED_ASK_FEATURES)})
+          OR (
+            a.feature = ${"field-suggestion"}
+            AND a.state = ${askState.enum.unknown}
+            AND a."createdAt" < ${cutoff}
           )
-          AND NOT EXISTS (SELECT 1 FROM open_inputs o WHERE o.hash = a."inputHash")
-          AND NOT EXISTS (
-            SELECT 1
-            FROM "AskScope" l
-            LEFT JOIN "ScopeState" s
-              ON (s."scopeKind", s."scopeKey") = (l."scopeKind", l."scopeKey")
-            LEFT JOIN "Run" r ON r.id = l."runId"
-            WHERE l."askId" = a.id
-              AND (
-                (s."scopeKey" IS NOT NULL
-                  AND ${openScopeWorkWhere(sql`s.gaps`, sql`s."mergedIntoKey"`)})
-                -- A linked scope that has not reconciled since the Answer, or a live Run.
-                OR (l."cancelledAt" IS NULL AND (
-                  (l."scopeKind" <> ${RUN_WAITER} AND s."scopeKey" IS NOT NULL AND (
-                    s."reconciledAt" IS NULL
-                    OR s."reconciledAt" < coalesce(a."answeredAt", a."updatedAt")
+          OR (
+            (a.state = ${askState.enum.answered} OR a."cancelledAt" IS NOT NULL)
+            AND a."createdAt" < ${cutoff}
+            AND NOT (a.feature = ANY(${textArrayParam(IMAGE_ASK_FEATURES)}))
+            ${
+              openBlockedIds.length
+                ? sql`AND NOT (a.id = ANY(${uuidArrayParam(openBlockedIds)}))`
+                : sql``
+            }
+            -- Scope history, field provenance and recipe flow history read a
+            -- retained request from its Ask until the Answer carries it.
+            AND NOT EXISTS (
+              SELECT 1 FROM "Answer" ans
+              WHERE ans."inputHash" = a."inputHash"
+                AND (
+                  (ans."requestIdentity" IS NULL AND a.input ? ${"outputRevision"})
+                  OR ${answerMetadataPendingSql(sql`ans`, sql`a`)}
+                )
+            )
+            AND NOT EXISTS (
+              SELECT 1
+              FROM "AskScope" l
+              LEFT JOIN "ScopeState" s
+                ON (s."scopeKind", s."scopeKey") = (l."scopeKind", l."scopeKey")
+              LEFT JOIN "Run" r ON r.id = l."runId"
+              WHERE l."askId" = a.id
+                AND (
+                  (s."scopeKey" IS NOT NULL
+                    AND ${openScopeWorkWhere(sql`s.gaps`, sql`s."mergedIntoKey"`)})
+                  -- A linked scope that has not reconciled since the Answer, or a live Run.
+                  OR (l."cancelledAt" IS NULL AND (
+                    (l."scopeKind" <> ${RUN_WAITER} AND s."scopeKey" IS NOT NULL AND (
+                      s."reconciledAt" IS NULL
+                      OR s."reconciledAt" < coalesce(a."answeredAt", a."updatedAt")
+                    ))
+                    OR (r.id IS NOT NULL AND ${notDeleted("r")}
+                      AND r."retiredAt" IS NULL
+                      AND NOT (r.status = ANY(${textArrayParam(ENDED_RUN_STATUSES)})))
                   ))
-                  OR (r.id IS NOT NULL AND ${notDeleted("r")}
-                    AND r."retiredAt" IS NULL
-                    AND NOT (r.status = ANY(${textArrayParam(ENDED_RUN_STATUSES)})))
-                ))
-              )
+                )
+            )
           )
         )
-      )
-      AND NOT EXISTS (
-        SELECT 1
-        FROM "ImageProcessingJob" j
-        WHERE j."askId" = a.id AND ${notDeleted("j")}
-      )
+        AND NOT EXISTS (
+          SELECT 1
+          FROM "ImageProcessingJob" j
+          WHERE j."askId" = a.id AND ${notDeleted("j")}
+        )
       FOR UPDATE OF a SKIP LOCKED
     ),
     removed AS (
@@ -319,16 +346,13 @@ export async function pruneRetiredAndSettledAsks(
       WHERE a.id = d.id
       RETURNING a.id
     )
-    SELECT
-      (SELECT count(*)::int FROM removed) AS affected,
-      (SELECT w.id::text FROM win w ORDER BY w.id DESC LIMIT 1) AS last,
-      (SELECT count(*)::int FROM win) AS scanned
+    SELECT count(*)::int AS affected FROM removed
   `);
-  const row = rows[0];
+  const last = windowRows[windowRows.length - 1]!.id;
   return {
-    affected: Number(row?.affected ?? 0),
-    more: Number(row?.scanned ?? 0) >= windowSize,
-    after: row?.last ?? after,
+    affected: Number(rows[0]?.affected ?? 0),
+    more: windowRows.length >= windowSize,
+    after: last,
   };
 }
 
@@ -626,6 +650,10 @@ export async function compactFinishedMailDiscoveryProgress(
  * against it. Each phase drains before the next starts, so a page never
  * re-runs a drained phase's full-table predicate.
  */
+type PageContext = {
+  openInputHashes?: ReadonlySet<string>;
+};
+
 const RETENTION_PHASES: readonly {
   phase: MachineryRetentionPhase;
   count: keyof RetentionCounts;
@@ -633,6 +661,7 @@ const RETENTION_PHASES: readonly {
     db: Database,
     after: string | null,
     now: Date,
+    ctx: PageContext,
   ) => Promise<RetentionBatchOutcome & { after?: string | null }>;
 }[] = [
   {
@@ -643,7 +672,14 @@ const RETENTION_PHASES: readonly {
   {
     phase: "asks",
     count: "asksPruned",
-    batch: (db, after, now) => pruneRetiredAndSettledAsks(db, { now, after }),
+    batch: async (db, after, now, ctx) => {
+      ctx.openInputHashes ??= await loadOpenAnswerInputHashes(db);
+      return pruneRetiredAndSettledAsks(db, {
+        now,
+        after,
+        openInputHashes: ctx.openInputHashes,
+      });
+    },
   },
   {
     phase: "answers",
@@ -700,9 +736,10 @@ export async function runMachineryRetentionPage(
     ),
   );
   let after = options.cursor?.after ?? null;
+  const ctx: PageContext = {};
   do {
     const entry = RETENTION_PHASES[index]!;
-    const outcome = await entry.batch(db, after, now);
+    const outcome = await entry.batch(db, after, now, ctx);
     counts[entry.count] += outcome.affected;
     if (outcome.more) {
       after = outcome.after ?? null;
