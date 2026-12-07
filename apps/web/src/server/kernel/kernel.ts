@@ -249,7 +249,10 @@ function writeGateLane(
       const reconciler = bound.reconcilers.get(reader.scope);
       if (reconciler) allTableGates.add(reconcilerGate(reconciler));
     }
-    if (allTableGates.size === 1) return [...allTableGates][0]!;
+    if (allTableGates.has("money")) return "money";
+    if (allTableGates.has("mail")) return "mail";
+    if (allTableGates.has("catalog")) return "catalog";
+    if (allTableGates.has("media")) return "media";
     return "money";
   }
   if (gates.has("money")) return "money";
