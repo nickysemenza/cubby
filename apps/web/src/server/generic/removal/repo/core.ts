@@ -74,6 +74,7 @@ import {
 } from "~/server/generic/removal/repo/kernel-writes";
 import { SHORTCODE_TABLE } from "~/server/generic/shortcode/repo/shortcode-tables";
 import { retireSuggestionTargetsTx } from "~/server/generic/suggestions/repo/suggestion-state";
+import { retireRemovedFieldKeys } from "~/server/kernel/api";
 import type { ColumnValues } from "~/server/kernel/define";
 
 import { assertNoOrdinaryReferences } from "./ordinary-reference-guard";
@@ -184,6 +185,9 @@ export const cascadeRemoval = async <E extends RemovableEntity>(
   await assertNoOrdinaryReferences(tx, entity, ids);
   await reportChangedRows(tx, SHORTCODE_TABLE[entity], args.removed);
   await reportIdentityWrites(tx, await tombstoneEntityIdentities(tx, ids));
+  // A `fields` scope keeps its keys on every visit; a removed record's key
+  // retires here, or it would stay active on a dead row.
+  await retireRemovedFieldKeys(databaseForTransaction(tx), entity, ids);
   if (entity === "product" || entity === "vendor")
     await retireResearchDuplicates(databaseForTransaction(tx), entity, ids);
   if (isSearchable(entity)) {

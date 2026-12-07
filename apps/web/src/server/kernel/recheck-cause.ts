@@ -4,6 +4,7 @@ import { z } from "zod";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 
 import { passPageLimit } from "./context";
+import { retireDeadFieldKeys } from "./dead-field-keys";
 import { definePass } from "./define";
 import { markDirty } from "./dirty";
 import { productionKernel } from "./kernel";
@@ -17,7 +18,8 @@ const after = z.object({ kind: z.string(), key: z.string() });
  * reconciler bumps `causes[cause]` after a producer fix; a visit stamps the
  * current revision, so a visited scope leaves the selection. Admission is an
  * ordinary visit, so accepted inputs stand (ADR 0032), and a scope already
- * queued keeps its queued work and reason.
+ * queued keeps its queued work and reason. Each page also retires a bounded
+ * batch of `fields` keys left active on removed records.
  */
 export const recheckCausePass = definePass({
   name: "kernel.recheck-cause",
@@ -30,11 +32,13 @@ export const recheckCausePass = definePass({
         rev,
       })),
     );
-    if (!revisions.length) return { cursor: null, done: true };
     const from = after.safeParse(cursor).data;
     const limit = passPageLimit(PAGE_SIZE);
     return claim.fenced(async (tx) => {
       const q = repositoryQueries(tx);
+      const swept =
+        (await retireDeadFieldKeys(tx, registry, { limit })) >= limit;
+      if (!revisions.length) return { cursor: null, done: !swept };
       const { rows } = await q.execute<{ kind: string; key: string }>(sql`
         WITH revision AS (
           SELECT * FROM jsonb_to_recordset(${JSON.stringify(revisions)}::jsonb)
@@ -61,9 +65,8 @@ export const recheckCausePass = definePass({
         await wakeAfterCommit(tx, { routine: true });
       }
       const last = rows.at(-1);
-      return rows.length < limit || !last
-        ? { cursor: null, done: true }
-        : { cursor: last, done: false };
+      if (rows.length >= limit && last) return { cursor: last, done: false };
+      return { cursor: null, done: !swept };
     });
   },
 });

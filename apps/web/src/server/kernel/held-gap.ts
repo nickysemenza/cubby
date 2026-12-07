@@ -214,23 +214,29 @@ export function heldBaselineHold(
   return null;
 }
 
+/** The cause of a held baseline's gap; a reconciler's `causes` revisions it. */
+export const HELD_BASELINE_CAUSE = "kernel.held-baseline";
+
 /**
  * The Member hold of a scope whose accepted baseline holds a proposed change
  * that Cubby's Drift rules leave to a member (ADR 0029 section 11), with the
  * approval it offers alongside the exact Drift proposal. `difference` is the
- * stored Drift difference it classifies against the reconciler's `writes`.
+ * stored Drift difference it classifies against the reconciler's `writes`;
+ * `causeRev` is the reconciler's revision of {@link HELD_BASELINE_CAUSE}.
  */
 export const heldBaselineGap = (
   scope: ScopeRef,
   proposalHash: string,
   difference: unknown,
   writes: readonly ColumnRef[],
+  causeRev?: number,
 ): KernelGap => {
   const holdKind = heldBaselineHold(difference, writes);
   return {
     kind: "decision",
     input: HELD_BASELINE_INPUT,
-    cause: "kernel.held-baseline",
+    cause: HELD_BASELINE_CAUSE,
+    ...(causeRev !== undefined && { causeRev }),
     roster: "stable",
     ...(holdKind
       ? { workClass: "member_hold" as const, holdKind, actor: "you" as const }

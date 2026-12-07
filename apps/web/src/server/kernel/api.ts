@@ -24,6 +24,7 @@ import type { AskWaiters } from "./ask";
 import { memberAskRetryGaps } from "./ask-retry-publication";
 import { MAX_SCOPE_ATTEMPTS, cancelClaimable } from "./claim";
 import { computeBatch } from "./compute";
+import { retireDeadFieldKeys } from "./dead-field-keys";
 import type { DecisionWriters } from "./decide";
 import type {
   AskKind,
@@ -392,6 +393,20 @@ export async function runProductionKernel(
   options: { budgetMs: number },
 ): Promise<KernelRun> {
   return (await productionKernel()).run(db, options);
+}
+
+/**
+ * Retire the `fields` keys of records a removal or merge just removed, inside
+ * its transaction under the household write gate.
+ */
+export async function retireRemovedFieldKeys(
+  tx: Database,
+  entity: string,
+  ids: readonly string[],
+): Promise<void> {
+  if (!ids.length) return;
+  const { registry } = await productionKernel();
+  await retireDeadFieldKeys(tx, registry, { entity, ids });
 }
 
 /** Repoint a reconciler-owned foreign key inside a merge/removal policy transaction. */

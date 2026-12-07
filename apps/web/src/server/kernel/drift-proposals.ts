@@ -33,6 +33,7 @@ import {
 import {
   DRIFT_GAP_INPUTS,
   cubbyDriftCheckGap,
+  HELD_BASELINE_CAUSE,
   heldBaselineGap,
   disagreementGaps,
 } from "./held-gap";
@@ -270,6 +271,7 @@ export function driftGaps(
       proposal.proposalHash,
       { ...proposal.difference, memberSweep },
       computed.reconciler.writes,
+      computed.reconciler.causes?.[HELD_BASELINE_CAUSE],
     ),
   ];
 }

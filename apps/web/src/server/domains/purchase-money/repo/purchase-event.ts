@@ -3889,6 +3889,11 @@ export function createPurchaseEvent({
     scope: purchaseEvent.scope,
     lane: purchaseEvent.lane,
     version: 25,
+    causes: {
+      "kernel.held-baseline": 2,
+      "purchaseEvent.order.how-new-source-corresponds-recorded-item-spe": 2,
+      "purchaseEvent.order.which-recorded-item-order-line": 2,
+    },
     discover: discoverPurchaseProblems,
     dependents: purchaseEventDependents,
     drift: {
