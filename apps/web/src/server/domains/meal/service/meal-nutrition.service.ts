@@ -31,6 +31,7 @@ import {
   type UsdaFoodBatchPort,
 } from "~/server/domains/usda-food/repo/usda-helpers";
 import { publicFieldEnvelopeRows } from "~/server/generic/derived/repo/public-read";
+import { resolveAllPresent } from "~/server/generic/shortcode/repo/shortcode-resolver";
 
 const nutritionProduct = rawProductDetail.pick({
   id: true,
@@ -84,7 +85,7 @@ export async function getMealNutrition(
     usdaClient,
   );
   const productById = new Map(products.map((p) => [p.id, p]));
-  const ingredients = await getIngredientsByIDs(db, usdaClient, [
+  const initialIngredients = await getIngredientsByIDs(db, usdaClient, [
     ...new Set(
       rows.foods.flatMap((row) =>
         row.entry.ingredientId && row.ingredientDeletedAt == null
@@ -93,7 +94,28 @@ export async function getMealNutrition(
       ),
     ),
   ]);
-  const ingredientById = new Map(ingredients.map((i) => [i.id, i]));
+  const loadedIngCodes = new Set(initialIngredients.map((i) => i.id));
+  const derivedSourceCodes = [
+    ...new Set(
+      initialIngredients.flatMap((i) =>
+        i.derivedFromIngredientId &&
+        !loadedIngCodes.has(i.derivedFromIngredientId)
+          ? [i.derivedFromIngredientId]
+          : [],
+      ),
+    ),
+  ];
+  const derivedSources =
+    derivedSourceCodes.length > 0
+      ? await getIngredientsByIDs(
+          db,
+          usdaClient,
+          await resolveAllPresent(db, "ingredient", derivedSourceCodes),
+        )
+      : [];
+  const ingredientById = new Map(
+    [...initialIngredients, ...derivedSources].map((i) => [i.id, i]),
+  );
   const people = new Map<string, MealNutritionPerson>();
   const append = (
     eaterId: string,
@@ -221,6 +243,12 @@ export async function getMealNutrition(
               parseShortcodeFor("ingredient", row.ingredientId),
             )
           : undefined;
+      const derivedParent =
+        source?.derivedFromIngredientId &&
+        source.yieldFactor != null &&
+        source.nutritionMode
+          ? ingredientById.get(source.derivedFromIngredientId)
+          : undefined;
       append(
         row.eaterId,
         row.eaterName,
@@ -232,7 +260,21 @@ export async function getMealNutrition(
           ...calculateFoodAmount(
             amount,
             source
-              ? { kind: "ingredient", ingredient: source }
+              ? {
+                  kind: "ingredient",
+                  ingredient: source,
+                  ...(derivedParent &&
+                  source.yieldFactor != null &&
+                  source.nutritionMode
+                    ? {
+                        derivedSource: {
+                          ingredient: derivedParent,
+                          yieldFactor: source.yieldFactor,
+                          nutritionMode: source.nutritionMode,
+                        },
+                      }
+                    : {}),
+                }
               : { kind: "unavailable" },
           ),
         }),

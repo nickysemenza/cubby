@@ -38,15 +38,17 @@ use ingredient::{DensityQualifier, classify_usage};
 use super::consumption::{ComponentSource, PlanTrio, plan_for};
 use super::graphs::{ProductGraphs, ResolvedConversion, resolve_on_graph};
 use super::types::{
-    WBakerPct, WCostingInput, WCostingRecipe, WCostingRow, WMeasureOk, WMeasureResult,
-    WMissingByType, WNutrientAmount, WNutrientCoverage, WNutrientTarget, WNutrientsOk,
-    WNutrientsResult, WRecipeCosting, WRowKind, WRowMissing, WRowPaths, WRowResult,
+    WBakerPct, WCostingInput, WCostingRecipe, WCostingRow, WDerivedFrom, WDerivedNutritionMode,
+    WMeasureOk, WMeasureResult, WMissingByType, WNutrientAmount, WNutrientCoverage,
+    WNutrientTarget, WNutrientsOk, WNutrientsResult, WRecipeCosting, WRowKind, WRowMissing,
+    WRowPaths, WRowResult, WRowWarning, WRowWarningCode,
 };
 use crate::WConversionStep;
 use crate::decisions::{
     PrimaryLine, ResolvedLine, WRecipeDecisions, has_scoped_decisions, join_path, resolve_line,
 };
-use crate::food_mappings::WProductInput;
+use crate::food_calculation::WFoodDerivedFrom;
+use crate::food_mappings::{WFoodState, WProductInput};
 use crate::reconcile::finite;
 use crate::{
     WAmount, WMeasureEstimate, WNamedEstimate, WNutritionTotals, WUnavailableReason,
@@ -93,6 +95,46 @@ fn has_word(haystack: &str, word: &str) -> bool {
         start = pos + 1;
     }
     false
+}
+
+fn infer_row_state(p: &Planned<'_>) -> Option<WFoodState> {
+    if p.resolved.active_option_index == Some(0)
+        && let Some(form) = p.row.form.as_deref()
+    {
+        match form.trim().to_ascii_lowercase().as_str() {
+            "cooked" => return Some(WFoodState::Cooked),
+            "raw" | "uncooked" => return Some(WFoodState::Raw),
+            _ => {}
+        }
+    }
+    let mut saw_cooked = false;
+    let mut saw_raw = false;
+    for text in [
+        Some(p.resolved.name.as_str()),
+        p.resolved.modifier.as_deref(),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        let lower = text.to_ascii_lowercase();
+        if has_word(&lower, "uncooked") || has_word(&lower, "raw") {
+            saw_raw = true;
+        }
+        if (has_word(&lower, "cooked") && !has_word(&lower, "uncooked"))
+            || has_word(&lower, "steamed")
+            || has_word(&lower, "hard-boiled")
+            || has_word(&lower, "soft-boiled")
+            || has_word(&lower, "precooked")
+            || has_word(&lower, "pre-cooked")
+        {
+            saw_cooked = true;
+        }
+    }
+    match (saw_raw, saw_cooked) {
+        (true, false) => Some(WFoodState::Raw),
+        (false, true) => Some(WFoodState::Cooked),
+        _ => None,
+    }
 }
 
 /// The flour that forms a baker's-percentage base. Word-anchored so words like
@@ -320,10 +362,32 @@ struct IngredientCtx {
     graphs: ProductGraphs,
     priced: Vec<PricedProduct>,
     opted_out_nutrient_codes: HashSet<String>,
+    /// Unambiguous USDA thermal state across nutrient-bearing products (None if mixed/absent/label-only).
+    food_state: Option<WFoodState>,
+    /// Optional single-hop derivation from a raw/dry source ingredient.
+    derived_from: Option<WDerivedFrom>,
 }
 
 impl IngredientCtx {
     fn new(products: &[WProductInput]) -> Self {
+        let mut saw_raw = false;
+        let mut saw_cooked = false;
+        for product in products {
+            if let Some(food) = &product.food
+                && !food.nutrients_per_100.is_empty()
+            {
+                match food.food_state {
+                    Some(WFoodState::Raw) => saw_raw = true,
+                    Some(WFoodState::Cooked) => saw_cooked = true,
+                    None => {}
+                }
+            }
+        }
+        let food_state = match (saw_raw, saw_cooked) {
+            (true, false) => Some(WFoodState::Raw),
+            (false, true) => Some(WFoodState::Cooked),
+            _ => None,
+        };
         Self {
             graphs: ProductGraphs::new(products),
             priced: products
@@ -334,6 +398,8 @@ impl IngredientCtx {
                 })
                 .collect(),
             opted_out_nutrient_codes: HashSet::new(),
+            food_state,
+            derived_from: None,
         }
     }
 
@@ -396,6 +462,10 @@ struct SubRecipePairs {
     inferred_nutrient_codes: HashSet<String>,
     opted_out_nutrient_codes: HashSet<String>,
     pairs: Vec<(Measure, Measure)>,
+    /// Output-only raw ingredient weight per batch when the sub-recipe has no
+    /// declared weight yield. Used strictly to report grams for volume/batch
+    /// parent references — never as a reverse `g -> batch` denominator.
+    fallback_batch_weight: Option<(f64, Option<f64>)>,
     missing: WRowMissing,
     missing_nutrient_codes: HashSet<String>,
 }
@@ -425,6 +495,7 @@ impl<'a> Engine<'a> {
                     let mut ctx = IngredientCtx::new(&i.products);
                     ctx.opted_out_nutrient_codes
                         .extend(i.nutrient_opt_out_codes.iter().cloned());
+                    ctx.derived_from = i.derived_from.clone();
                     (i.id.as_str(), ctx)
                 })
                 .collect(),
@@ -491,6 +562,7 @@ impl<'a> Engine<'a> {
                     quantity: row.quantity.as_ref(),
                     modifier: row.modifier.as_deref(),
                     density_qualifier: row.density_qualifier,
+                    retained_fraction: row.retained_fraction,
                     options: &row.options,
                 };
                 let resolved = resolve_line(&primary, &line_path, decisions, default_sub);
@@ -510,7 +582,23 @@ impl<'a> Engine<'a> {
                         ),
                     },
                 };
-                let plan = plan_for(usage, !measures.is_empty());
+                let mut plan = plan_for(usage, !measures.is_empty());
+                if !measures.is_empty()
+                    && let Some(fraction) = resolved
+                        .retained_fraction
+                        .filter(|f| f.is_finite() && *f > 0.0 && *f <= 1.0)
+                {
+                    let eaten = if (fraction - 1.0).abs() < f64::EPSILON {
+                        ComponentSource::OwnFull
+                    } else {
+                        ComponentSource::OwnFraction { fraction }
+                    };
+                    plan = PlanTrio {
+                        cost: ComponentSource::OwnFull,
+                        weight: eaten,
+                        nutrients: eaten,
+                    };
+                }
                 let flour = !resolved.excluded && is_flour(&resolved.name);
                 Planned {
                     row,
@@ -525,17 +613,85 @@ impl<'a> Engine<'a> {
             .collect()
     }
 
+    fn subrecipe_lacks_weight_yield_for_row(&self, p: &Planned<'_>) -> bool {
+        if p.resolved.kind != WRowKind::Recipe
+            || p.measures.is_empty()
+            || has_positive_batch_measure(&p.measures)
+        {
+            return false;
+        }
+        let all_weight = p
+            .measures
+            .iter()
+            .all(|m| matches!(m.kind(), MeasureKind::Weight));
+        if !all_weight {
+            return false;
+        }
+        self.recipe(&p.resolved.target_id).is_some_and(|recipe| {
+            let yields = usable_yield_measures(recipe);
+            !yields.is_empty()
+                && !yields
+                    .iter()
+                    .any(|y| matches!(y.kind(), MeasureKind::Weight))
+        })
+    }
+
     fn unavailable_reason_for_row(&self, p: &Planned<'_>) -> WUnavailableReason {
         if p.resolved.kind == WRowKind::Recipe
             && !has_positive_batch_measure(&p.measures)
-            && self
+            && (self
                 .recipe(&p.resolved.target_id)
                 .is_some_and(|recipe| usable_yield_measures(recipe).is_empty())
+                || self.subrecipe_lacks_weight_yield_for_row(p))
         {
             WUnavailableReason::YieldMissing
         } else {
             WUnavailableReason::NoData
         }
+    }
+
+    fn warnings_for_row(&self, p: &Planned<'_>) -> Vec<WRowWarning> {
+        let mut warnings = Vec::new();
+        match p.resolved.kind {
+            WRowKind::Recipe => {
+                if self.subrecipe_lacks_weight_yield_for_row(p) {
+                    warnings.push(WRowWarning {
+                        code: WRowWarningCode::SubrecipeWeightYieldMissing,
+                        message: "Sub-recipe has no weight yield; add a gram/weight yield to scale by weight."
+                            .to_string(),
+                    });
+                }
+            }
+            WRowKind::Ingredient => {
+                let ctx = self.ctx_for(&p.resolved.target_id);
+                let skip_raw_cooked = ctx
+                    .derived_from
+                    .as_ref()
+                    .is_some_and(|d| d.nutrition_mode == WDerivedNutritionMode::Conserved);
+                if !skip_raw_cooked
+                    && let (Some(line_state), Some(food_state)) =
+                        (infer_row_state(p), ctx.food_state)
+                {
+                    let message = match (line_state, food_state) {
+                        (WFoodState::Cooked, WFoodState::Raw) => {
+                            Some("Line specifies cooked state, but linked USDA food is raw.")
+                        }
+                        (WFoodState::Raw, WFoodState::Cooked) => Some(
+                            "Line specifies raw/uncooked state, but linked USDA food is cooked.",
+                        ),
+                        (WFoodState::Cooked, WFoodState::Cooked)
+                        | (WFoodState::Raw, WFoodState::Raw) => None,
+                    };
+                    if let Some(message) = message {
+                        warnings.push(WRowWarning {
+                            code: WRowWarningCode::RawCookedMismatch,
+                            message: message.to_string(),
+                        });
+                    }
+                }
+            }
+        }
+        warnings
     }
 
     fn estimate_for_measure(
@@ -668,7 +824,7 @@ impl<'a> Engine<'a> {
         }
     }
 
-    fn ingredient_measures(
+    fn direct_ingredient_measures(
         &self,
         amounts: &[Measure],
         qualifier: Option<DensityQualifier>,
@@ -689,6 +845,133 @@ impl<'a> Engine<'a> {
             entries.retain(|(code, ..)| !trio.opted_out_nutrient_codes.contains(code));
         }
         trio
+    }
+
+    fn prepend_measure_steps(prefix: &[ConversionStep], mut res: MeasureRes) -> MeasureRes {
+        if let Ok(val) = &mut res {
+            let mut steps = Vec::with_capacity(prefix.len() + val.steps.len());
+            steps.extend_from_slice(prefix);
+            steps.append(&mut val.steps);
+            val.steps = steps;
+        }
+        res
+    }
+
+    fn derived_ingredient_measures(
+        &self,
+        amounts: &[Measure],
+        qualifier: Option<DensityQualifier>,
+        ctx: &IngredientCtx,
+        derived: &WDerivedFrom,
+    ) -> Trio {
+        if !derived.yield_factor.is_finite() || derived.yield_factor <= 0.0 {
+            return self.direct_ingredient_measures(amounts, qualifier, ctx);
+        }
+        // Resolve cooked weight strictly on D's own product graph (never borrow
+        // raw source volume densities).
+        let cooked_weight = ctx.graphs.resolve(amounts, qualifier, MeasureKind::Weight);
+        let gram: MeasureRes = cooked_weight
+            .clone()
+            .map(MeasureVal::from)
+            .ok_or_else(|| "Error converting to weight".to_string());
+
+        let inv = 1.0 / derived.yield_factor;
+        let raw_conversion = cooked_weight.as_ref().and_then(|cw| {
+            let raw_lo = cw.measure.value() * inv;
+            if !raw_lo.is_finite() || raw_lo <= 0.0 {
+                return None;
+            }
+            let raw_hi = cw
+                .measure
+                .upper_value()
+                .map(|u| u * inv)
+                .filter(|u| u.is_finite() && *u > raw_lo);
+            let mut prefix_steps = cw.steps.clone();
+            prefix_steps.push(ConversionStep {
+                from_unit: Unit::Gram,
+                to_unit: Unit::Gram,
+                factor: inv,
+            });
+            Some((
+                measure_with_optional_upper("g", raw_lo, raw_hi),
+                prefix_steps,
+            ))
+        });
+
+        // Max depth 1: never chain `source_ctx.derived_from`.
+        let source_ctx = self.ingredients.get(derived.source_ingredient_id.as_str());
+        let source_trio = match (source_ctx, &raw_conversion) {
+            (Some(src), Some((raw_measure, _))) => {
+                Some(self.direct_ingredient_measures(std::slice::from_ref(raw_measure), None, src))
+            }
+            _ => None,
+        };
+
+        let price: MeasureRes = match (&source_trio, &raw_conversion) {
+            (Some(src_trio), Some((_, prefix))) => {
+                Self::prepend_measure_steps(prefix, src_trio.price.clone())
+            }
+            _ => Err("Error converting to money".to_string()),
+        };
+
+        match derived.nutrition_mode {
+            WDerivedNutritionMode::Conserved => match (source_trio, &raw_conversion) {
+                (Some(mut src_trio), Some((_, prefix))) => {
+                    let calorie_steps = src_trio.calorie_steps.map(|steps| {
+                        let mut combined = Vec::with_capacity(prefix.len() + steps.len());
+                        combined.extend_from_slice(prefix);
+                        combined.extend(steps);
+                        combined
+                    });
+                    src_trio
+                        .opted_out_nutrient_codes
+                        .extend(ctx.opted_out_nutrient_codes.iter().cloned());
+                    if let Ok(entries) = &mut src_trio.nutrients {
+                        entries
+                            .retain(|(code, ..)| !src_trio.opted_out_nutrient_codes.contains(code));
+                    }
+                    Trio {
+                        price,
+                        gram,
+                        nutrients: src_trio.nutrients,
+                        calorie_steps,
+                        inferred_nutrient_codes: src_trio.inferred_nutrient_codes,
+                        opted_out_nutrient_codes: src_trio.opted_out_nutrient_codes,
+                    }
+                }
+                _ => Trio {
+                    price,
+                    gram,
+                    nutrients: Err("No nutrient conversions succeeded".to_string()),
+                    calorie_steps: None,
+                    inferred_nutrient_codes: HashSet::new(),
+                    opted_out_nutrient_codes: ctx.opted_out_nutrient_codes.clone(),
+                },
+            },
+            WDerivedNutritionMode::Override => {
+                let own_trio = self.direct_ingredient_measures(amounts, qualifier, ctx);
+                Trio {
+                    price,
+                    gram,
+                    nutrients: own_trio.nutrients,
+                    calorie_steps: own_trio.calorie_steps,
+                    inferred_nutrient_codes: own_trio.inferred_nutrient_codes,
+                    opted_out_nutrient_codes: own_trio.opted_out_nutrient_codes,
+                }
+            }
+        }
+    }
+
+    fn ingredient_measures(
+        &self,
+        amounts: &[Measure],
+        qualifier: Option<DensityQualifier>,
+        ctx: &IngredientCtx,
+    ) -> Trio {
+        match &ctx.derived_from {
+            Some(derived) => self.derived_ingredient_measures(amounts, qualifier, ctx, derived),
+            None => self.direct_ingredient_measures(amounts, qualifier, ctx),
+        }
     }
 
     /// The row's own-amount trio (the old `getIngredientMeasures`): sub-recipe
@@ -736,6 +1019,40 @@ impl<'a> Engine<'a> {
                             |kind| resolve_on_graph(measures, qualifier, &graph, kind),
                             None,
                         );
+                        if trio.gram.is_err()
+                            && let Some((w_lo, w_hi)) = sub.fallback_batch_weight
+                            && let Some(batch_res) = resolve_on_graph(
+                                measures,
+                                qualifier,
+                                &graph,
+                                MeasureKind::Other(SUB_BATCH_UNIT.to_string()),
+                            )
+                        {
+                            let b_lo = batch_res.measure.value();
+                            let b_hi = batch_res.measure.upper_value();
+                            let lo = b_lo * w_lo;
+                            if lo.is_finite() {
+                                let hi = match (b_hi, w_hi) {
+                                    (Some(bh), Some(wh)) => Some(bh * wh),
+                                    (Some(bh), None) => Some(bh * w_lo),
+                                    (None, Some(wh)) => Some(b_lo * wh),
+                                    (None, None) => None,
+                                }
+                                .filter(|u| u.is_finite() && *u > lo);
+                                let mut steps = batch_res.steps;
+                                steps.push(ConversionStep {
+                                    from_unit: Unit::Other(SUB_BATCH_UNIT.to_string()),
+                                    to_unit: Unit::Gram,
+                                    factor: w_lo,
+                                });
+                                trio.gram = Ok(MeasureVal {
+                                    value: lo,
+                                    unit: "g".to_string(),
+                                    upper: hi,
+                                    steps,
+                                });
+                            }
+                        }
                         trio.inferred_nutrient_codes = sub.inferred_nutrient_codes;
                         trio.opted_out_nutrient_codes = sub.opted_out_nutrient_codes;
                         (trio, sub.missing, sub.missing_nutrient_codes)
@@ -928,12 +1245,8 @@ impl<'a> Engine<'a> {
                 measure_with_optional_upper("dollar", totals.price, totals.price_upper),
             ));
         }
-        if totals.weight > 0.0 && !has_weight_yield {
-            pairs.push((
-                batch_anchor.clone(),
-                measure_with_optional_upper("g", totals.weight, totals.weight_upper),
-            ));
-        }
+        let fallback_batch_weight = (totals.weight > 0.0 && !has_weight_yield)
+            .then_some((totals.weight, totals.weight_upper));
         // One mapping per nutrient present in the sub totals, in target order
         // (the kcal target's unit is "kcal", matching the calories path). A
         // ranged sub total makes the edge a range, which the parent conversion
@@ -952,6 +1265,7 @@ impl<'a> Engine<'a> {
             inferred_nutrient_codes: totals.inferred_nutrient_codes,
             opted_out_nutrient_codes: totals.opted_out_nutrient_codes,
             pairs,
+            fallback_batch_weight,
             missing: totals.missing,
             missing_nutrient_codes: totals.missing_nutrient_codes,
         })
@@ -1227,6 +1541,13 @@ impl<'a> Engine<'a> {
 
         // Pass 1: rows whose measures resolve from their own amounts.
         let mut basis_grams = 0.0_f64;
+        let mut section_basis_grams: HashMap<Option<&str>, f64> = HashMap::new();
+        let distinct_sections: HashSet<Option<&str>> = planned
+            .iter()
+            .filter(|p| !p.resolved.excluded)
+            .map(|p| p.row.section_name.as_deref())
+            .collect();
+        let has_multiple_sections = distinct_sections.len() > 1;
         let mut deferred: Vec<usize> = Vec::new();
         for (idx, p) in planned.iter().enumerate() {
             if p.resolved.excluded {
@@ -1243,20 +1564,39 @@ impl<'a> Engine<'a> {
                 && let Ok(g) = &trio.gram
             {
                 basis_grams += g.value;
+                *section_basis_grams
+                    .entry(p.row.section_name.as_deref())
+                    .or_insert(0.0) += g.value;
             }
             outcomes[idx] = Some((trio, own, None, missing_flags, missing_nutrient_codes));
         }
 
         // Pass 2: basis-dependent and flat estimates, now that the basis is known.
+        // Frying medium and dredging scope to their enclosing section in
+        // multi-section recipes (when that section has own-full mass) so
+        // sibling sauces/broths do not inflate absorbed oil or coating.
         for idx in deferred {
             let p = &planned[idx];
+            let effective_basis = if has_multiple_sections
+                && matches!(
+                    p.usage,
+                    IngredientUsage::FryingMedium | IngredientUsage::Dredging
+                ) {
+                let sec = section_basis_grams
+                    .get(&p.row.section_name.as_deref())
+                    .copied()
+                    .unwrap_or(0.0);
+                if sec > 0.0 { sec } else { basis_grams }
+            } else {
+                basis_grams
+            };
             let (trio, own, missing_flags, missing_nutrient_codes) =
-                self.resolve_row(p, basis_grams, visited, taint, decisions);
+                self.resolve_row(p, effective_basis, visited, taint, decisions);
             fold(&trio, missing_flags, &p.resolved.name);
             outcomes[idx] = Some((
                 trio,
                 own,
-                Some(basis_grams),
+                Some(effective_basis),
                 missing_flags,
                 missing_nutrient_codes,
             ));
@@ -1321,6 +1661,7 @@ impl<'a> Engine<'a> {
                     excluded: true,
                     active_option_index: p.resolved.active_option_index,
                     effective_target_id: p.resolved.target_id.clone(),
+                    warnings: Vec::new(),
                 });
                 continue;
             }
@@ -1393,8 +1734,15 @@ impl<'a> Engine<'a> {
                 is_flour: p.is_flour,
                 paths: if explain
                     && p.resolved.kind == WRowKind::Ingredient
-                    && (self.ctx_for(&p.resolved.target_id).graphs.has_mappings()
-                        || !self.ctx_for(&p.resolved.target_id).priced.is_empty())
+                    && {
+                        let ctx = self.ctx_for(&p.resolved.target_id);
+                        let source_has = ctx
+                            .derived_from
+                            .as_ref()
+                            .and_then(|d| self.ingredients.get(d.source_ingredient_id.as_str()))
+                            .is_some_and(|s| s.graphs.has_mappings() || !s.priced.is_empty());
+                        ctx.graphs.has_mappings() || !ctx.priced.is_empty() || source_has
+                    }
                     && (!p.measures.is_empty() || p.plan.is_estimated())
                 {
                     let path = |steps: &[ConversionStep]| {
@@ -1411,6 +1759,7 @@ impl<'a> Engine<'a> {
                 excluded: false,
                 active_option_index: p.resolved.active_option_index,
                 effective_target_id: p.resolved.target_id.clone(),
+                warnings: self.warnings_for_row(p),
             });
         }
 
@@ -1471,17 +1820,31 @@ pub(crate) fn resolve_mapped_food(
     products: &[WProductInput],
     nutrient_targets: &[WNutrientTarget],
     nutrient_opt_out_codes: &[String],
+    derived_from: Option<&WFoodDerivedFrom>,
 ) -> (WNutritionTotals, WMeasureEstimate) {
+    let mut ingredients = HashMap::new();
+    let mut ctx = IngredientCtx::new(products);
+    ctx.opted_out_nutrient_codes
+        .extend(nutrient_opt_out_codes.iter().cloned());
+    if let Some(df) = derived_from {
+        let mut src_ctx = IngredientCtx::new(&df.source_products);
+        src_ctx
+            .opted_out_nutrient_codes
+            .extend(df.source_nutrient_opt_out_codes.iter().cloned());
+        ingredients.insert("__derived_source__", src_ctx);
+        ctx.derived_from = Some(WDerivedFrom {
+            source_ingredient_id: "__derived_source__".to_string(),
+            yield_factor: df.yield_factor,
+            nutrition_mode: df.nutrition_mode,
+        });
+    }
     let engine = Engine {
         recipes: HashMap::new(),
-        ingredients: HashMap::new(),
+        ingredients,
         targets: targets_from(nutrient_targets),
         empty_ctx: IngredientCtx::new(&[]),
         sub_totals: RefCell::new(HashMap::new()),
     };
-    let mut ctx = IngredientCtx::new(products);
-    ctx.opted_out_nutrient_codes
-        .extend(nutrient_opt_out_codes.iter().cloned());
     let amounts = [amount.to_measure()];
     let trio = engine.ingredient_measures(&amounts, None, &ctx);
     let missing_nutrient_codes = engine.missing_nutrient_codes(&trio.nutrients);
@@ -1534,6 +1897,7 @@ mod tests {
     fn multi_priced_ingredients_select_the_cheapest_price() {
         let input = input_with(vec![WCostingIngredient {
             nutrient_opt_out_codes: vec![],
+            derived_from: None,
             id: "ingredient".to_string(),
             products: vec![product("premium", Some(5.0)), product("value", Some(2.0))],
         }]);
@@ -1765,6 +2129,7 @@ mod tests {
                 unit: "g fat".to_string(),
             }],
             &[],
+            None,
         );
         let value = serde_json::to_value(&totals.nutrition[0].estimate).unwrap();
         assert_eq!(value["coverage"]["inferredZero"], 1);
@@ -1804,6 +2169,7 @@ mod tests {
                 &products,
                 &targets,
                 &[],
+                None,
             );
             let value = serde_json::to_value(&totals.nutrition[0].estimate).unwrap();
             assert_eq!(value["lower"], 4.0);
@@ -1831,5 +2197,403 @@ mod tests {
         let value = serde_json::to_value(&result.estimates.nutrition[0].estimate).unwrap();
         assert_eq!(value["status"], "complete");
         assert_eq!(value["coverage"]["inferredZero"], 1);
+    }
+
+    #[test]
+    fn subrecipe_without_weight_yield_does_not_divide_gram_line_by_raw_weight() {
+        let input: WCostingInput = serde_json::from_value(serde_json::json!({
+            "root_ids": ["parent-gram", "parent-volume"],
+            "explain": false,
+            "nutrient_targets": [{"code": "208", "unit": "kcal"}],
+            "ingredients": [{
+                "id": "dry-rice",
+                "products": [{
+                    "id": "bag-rice",
+                    "price": null,
+                    "food": null,
+                    "unit_mappings": [
+                        {"a": {"value": 100, "unit": "g"}, "b": {"value": 0.5, "unit": "dollar"}},
+                        {"a": {"value": 100, "unit": "g"}, "b": {"value": 360.0, "unit": "kcal"}}
+                    ]
+                }]
+            }],
+            "recipes": [
+                {
+                    "id": "steamed-rice",
+                    "recipe_yield": {"value": 2, "unit": "cup"},
+                    "rows": [
+                        {"id": "r1", "kind": "ingredient", "target_id": "dry-rice", "name": "short-grain rice", "amounts": [{"value": 150, "unit": "g"}]}
+                    ]
+                },
+                {
+                    "id": "parent-gram",
+                    "rows": [
+                        {"id": "p1", "kind": "recipe", "target_id": "steamed-rice", "name": "steamed rice", "amounts": [{"value": 200, "unit": "g"}]}
+                    ]
+                },
+                {
+                    "id": "parent-volume",
+                    "rows": [
+                        {"id": "p2", "kind": "recipe", "target_id": "steamed-rice", "name": "steamed rice", "amounts": [{"value": 1, "unit": "cup"}]}
+                    ]
+                }
+            ]
+        }))
+        .unwrap();
+        let engine = Engine::new(&input);
+
+        // Gram-based parent line must NOT divide 200 g by 150 g dry raw weight.
+        let gram_res = engine.cost_recipe(engine.recipe("parent-gram").unwrap(), false);
+        assert_eq!(gram_res.price, 0.0);
+        assert!(gram_res.nutrients.is_empty());
+        assert!(matches!(
+            gram_res.estimates.cost,
+            WMeasureEstimate::Unavailable {
+                reason: WUnavailableReason::YieldMissing,
+                ..
+            }
+        ));
+        assert_eq!(gram_res.rows[0].warnings.len(), 1);
+        assert_eq!(
+            gram_res.rows[0].warnings[0].code,
+            WRowWarningCode::SubrecipeWeightYieldMissing
+        );
+
+        // Volume-based parent line still scales cleanly and reports output weight.
+        let vol_res = engine.cost_recipe(engine.recipe("parent-volume").unwrap(), false);
+        assert!((vol_res.price - 0.375).abs() < 1e-3);
+        assert!((vol_res.weight - 75.0).abs() < 1e-3);
+        assert!(vol_res.rows[0].warnings.is_empty());
+    }
+
+    #[test]
+    fn frying_medium_scopes_basis_to_its_section_in_multi_section_recipes() {
+        let input: WCostingInput = serde_json::from_value(serde_json::json!({
+            "root_ids": ["root"],
+            "explain": false,
+            "nutrient_targets": [{"code": "208", "unit": "kcal"}],
+            "ingredients": [
+                {"id": "chicken", "products": [{"id": "p1", "price": null, "food": null, "unit_mappings": []}]},
+                {"id": "sauce", "products": [{"id": "p2", "price": null, "food": null, "unit_mappings": []}]},
+                {"id": "oil", "products": [{"id": "p3", "price": null, "food": null, "unit_mappings": [
+                    {"a": {"value": 100, "unit": "g"}, "b": {"value": 884.0, "unit": "kcal"}}
+                ]}]}
+            ],
+            "recipes": [{
+                "id": "root",
+                "rows": [
+                    {"id": "r1", "kind": "ingredient", "target_id": "chicken", "name": "chicken", "section_name": "For the chicken", "amounts": [{"value": 400, "unit": "g"}]},
+                    {"id": "r2", "kind": "ingredient", "target_id": "oil", "name": "neutral oil", "modifier": "for frying", "section_name": "For the chicken", "amounts": []},
+                    {"id": "r3", "kind": "ingredient", "target_id": "sauce", "name": "dipping sauce", "section_name": "For the sauce", "amounts": [{"value": 300, "unit": "g"}]}
+                ]
+            }]
+        }))
+        .unwrap();
+        let engine = Engine::new(&input);
+        let result = engine.cost_recipe(engine.recipe("root").unwrap(), false);
+        // Oil basis is 400 g (chicken section), not 700 g (whole recipe): 400 * 0.15 = 60 g.
+        assert_eq!(result.rows[1].basis_grams, Some(400.0));
+        match &result.rows[1].gram {
+            WMeasureResult::Ok(m) => assert!((m.value - 60.0).abs() < 1e-3),
+            other => panic!("expected oil grams ok, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn raw_cooked_mismatch_warns_when_line_state_conflicts_with_usda_food_state() {
+        let input: WCostingInput = serde_json::from_value(serde_json::json!({
+            "root_ids": ["root"],
+            "explain": false,
+            "nutrient_targets": [{"code": "208", "unit": "kcal"}],
+            "ingredients": [{
+                "id": "rice",
+                "products": [{
+                    "id": "p-rice",
+                    "price": null,
+                    "unit_mappings": [],
+                    "food": {
+                        "fdc_id": 168881,
+                        "portions": [],
+                        "serving": null,
+                        "nutrients_per_100": [{"unit": "kcal", "amount": 358}],
+                        "food_state": "raw"
+                    }
+                }]
+            }],
+            "recipes": [{
+                "id": "root",
+                "rows": [
+                    {"id": "r-mismatch", "kind": "ingredient", "target_id": "rice", "name": "cooked short-grain rice", "form": "cooked", "amounts": [{"value": 200, "unit": "g"}]},
+                    {"id": "r-match", "kind": "ingredient", "target_id": "rice", "name": "short-grain rice", "form": "raw", "amounts": [{"value": 150, "unit": "g"}]},
+                    {"id": "r-plain", "kind": "ingredient", "target_id": "rice", "name": "short-grain rice", "amounts": [{"value": 150, "unit": "g"}]}
+                ]
+            }]
+        }))
+        .unwrap();
+        let engine = Engine::new(&input);
+        let result = engine.cost_recipe(engine.recipe("root").unwrap(), false);
+        assert_eq!(result.rows[0].warnings.len(), 1);
+        assert_eq!(
+            result.rows[0].warnings[0].code,
+            WRowWarningCode::RawCookedMismatch
+        );
+        assert!(result.rows[1].warnings.is_empty());
+        assert!(result.rows[2].warnings.is_empty());
+    }
+
+    #[test]
+    fn derived_conserved_ingredient_scales_source_cost_and_nutrition_without_borrowing_raw_cup_density()
+     {
+        let input: WCostingInput = serde_json::from_value(serde_json::json!({
+            "root_ids": ["root"],
+            "explain": true,
+            "nutrient_targets": [{"code": "208", "unit": "kcal"}],
+            "ingredients": [
+                {
+                    "id": "dry-rice",
+                    "products": [{
+                        "id": "p-dry-rice",
+                        "price": 5.0,
+                        "unit_mappings": [
+                            {"a": {"value": 1, "unit": "each"}, "b": {"value": 1000, "unit": "g"}},
+                            {"a": {"value": 1, "unit": "cup"}, "b": {"value": 200, "unit": "g"}}
+                        ],
+                        "food": {
+                            "fdc_id": 168881,
+                            "portions": [],
+                            "serving": null,
+                            "nutrients_per_100": [{"unit": "kcal", "amount": 358}],
+                            "food_state": "raw"
+                        }
+                    }]
+                },
+                {
+                    "id": "cooked-rice-no-cup",
+                    "products": [],
+                    "derived_from": {
+                        "source_ingredient_id": "dry-rice",
+                        "yield_factor": 2.3,
+                        "nutrition_mode": "conserved"
+                    }
+                },
+                {
+                    "id": "cooked-rice-with-cup",
+                    "products": [{
+                        "id": "p-cooked-rice-density",
+                        "price": null,
+                        "unit_mappings": [
+                            {"a": {"value": 1, "unit": "cup"}, "b": {"value": 158, "unit": "g"}}
+                        ],
+                        "food": null
+                    }],
+                    "derived_from": {
+                        "source_ingredient_id": "dry-rice",
+                        "yield_factor": 2.3,
+                        "nutrition_mode": "conserved"
+                    }
+                }
+            ],
+            "recipes": [{
+                "id": "root",
+                "rows": [
+                    {"id": "r-grams", "kind": "ingredient", "target_id": "cooked-rice-no-cup", "name": "cooked white rice", "form": "cooked", "amounts": [{"value": 230, "unit": "g"}]},
+                    {"id": "r-cup-missing", "kind": "ingredient", "target_id": "cooked-rice-no-cup", "name": "cooked white rice", "amounts": [{"value": 1, "unit": "cup"}]},
+                    {"id": "r-cup-cooked", "kind": "ingredient", "target_id": "cooked-rice-with-cup", "name": "cooked white rice", "amounts": [{"value": 1, "unit": "cup"}]}
+                ]
+            }]
+        }))
+        .unwrap();
+        let engine = Engine::new(&input);
+        let result = engine.cost_recipe(engine.recipe("root").unwrap(), true);
+
+        // Row 0: 230 g cooked at 2.3x -> 100 g dry -> $0.50, 358 kcal, 230 g cooked weight, no mismatch warning
+        match &result.rows[0].gram {
+            WMeasureResult::Ok(m) => assert!((m.value - 230.0).abs() < 1e-3),
+            other => panic!("expected cooked grams ok, got {other:?}"),
+        }
+        match &result.rows[0].price {
+            WMeasureResult::Ok(m) => assert!((m.value - 0.50).abs() < 1e-3),
+            other => panic!("expected source price ok, got {other:?}"),
+        }
+        match &result.rows[0].nutrients {
+            WNutrientsResult::Ok(n) => assert!((n.entries[0].value - 358.0).abs() < 0.5),
+            other => panic!("expected conserved kcal ok, got {other:?}"),
+        }
+        assert!(result.rows[0].warnings.is_empty());
+        assert!(result.rows[0].paths.is_some());
+
+        // Row 1: 1 cup on cooked-rice-no-cup MUST NOT borrow dry-rice's 200 g/cup density.
+        assert!(matches!(result.rows[1].gram, WMeasureResult::Err(_)));
+        assert!(matches!(result.rows[1].price, WMeasureResult::Err(_)));
+        assert!(matches!(result.rows[1].nutrients, WNutrientsResult::Err(_)));
+
+        // Row 2: 1 cup on cooked-rice-with-cup uses 158 g cooked / 2.3 = 68.6957 g dry.
+        let expected_raw_g = 158.0 / 2.3;
+        match &result.rows[2].gram {
+            WMeasureResult::Ok(m) => assert!((m.value - 158.0).abs() < 1e-2),
+            other => panic!("expected cooked cup grams ok, got {other:?}"),
+        }
+        match &result.rows[2].price {
+            WMeasureResult::Ok(m) => assert!((m.value - expected_raw_g * 0.005).abs() < 1e-3),
+            other => panic!("expected cooked cup price ok, got {other:?}"),
+        }
+        match &result.rows[2].nutrients {
+            WNutrientsResult::Ok(n) => {
+                assert!((n.entries[0].value - expected_raw_g * 3.58).abs() < 0.5)
+            }
+            other => panic!("expected cooked cup kcal ok, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn derived_override_ingredient_uses_source_cost_and_own_cooked_nutrition() {
+        let input: WCostingInput = serde_json::from_value(serde_json::json!({
+            "root_ids": ["root"],
+            "explain": false,
+            "nutrient_targets": [{"code": "208", "unit": "kcal"}],
+            "ingredients": [
+                {
+                    "id": "raw-bacon",
+                    "products": [{
+                        "id": "p-raw-bacon",
+                        "price": 8.0,
+                        "unit_mappings": [
+                            {"a": {"value": 1, "unit": "each"}, "b": {"value": 454, "unit": "g"}}
+                        ],
+                        "food": {
+                            "fdc_id": 168322,
+                            "portions": [],
+                            "serving": null,
+                            "nutrients_per_100": [{"unit": "kcal", "amount": 417}],
+                            "food_state": "raw"
+                        }
+                    }]
+                },
+                {
+                    "id": "cooked-bacon",
+                    "products": [{
+                        "id": "p-cooked-bacon",
+                        "price": null,
+                        "unit_mappings": [],
+                        "food": {
+                            "fdc_id": 168323,
+                            "portions": [],
+                            "serving": null,
+                            "nutrients_per_100": [{"unit": "kcal", "amount": 541}],
+                            "food_state": "cooked"
+                        }
+                    }],
+                    "derived_from": {
+                        "source_ingredient_id": "raw-bacon",
+                        "yield_factor": 0.30,
+                        "nutrition_mode": "override"
+                    }
+                }
+            ],
+            "recipes": [{
+                "id": "root",
+                "rows": [
+                    {"id": "r-bacon", "kind": "ingredient", "target_id": "cooked-bacon", "name": "cooked bacon", "form": "cooked", "amounts": [{"value": 30, "unit": "g"}]}
+                ]
+            }]
+        }))
+        .unwrap();
+        let engine = Engine::new(&input);
+        let result = engine.cost_recipe(engine.recipe("root").unwrap(), false);
+
+        // 30 g cooked bacon / 0.30 = 100 g raw bacon -> $8 * (100 / 454) = $1.762
+        match &result.rows[0].price {
+            WMeasureResult::Ok(m) => assert!((m.value - (8.0 * 100.0 / 454.0)).abs() < 1e-2),
+            other => panic!("expected raw bacon cost ok, got {other:?}"),
+        }
+        // Nutrition comes from cooked bacon override (30 g * 5.41 kcal/g = 162.3 kcal), NOT raw 417 kcal!
+        match &result.rows[0].nutrients {
+            WNutrientsResult::Ok(n) => assert!((n.entries[0].value - 162.3).abs() < 0.5),
+            other => panic!("expected override cooked kcal ok, got {other:?}"),
+        }
+        assert!(result.rows[0].warnings.is_empty());
+    }
+
+    #[test]
+    fn retained_fraction_overrides_eaten_weight_and_nutrients_while_keeping_full_cost() {
+        let input: WCostingInput = serde_json::from_value(serde_json::json!({
+            "root_ids": ["root"],
+            "explain": false,
+            "nutrient_targets": [{"code": "208", "unit": "kcal"}],
+            "ingredients": [{
+                "id": "chicken",
+                "products": [{
+                    "id": "p-chicken",
+                    "price": 10.0,
+                    "unit_mappings": [
+                        {"a": {"value": 1, "unit": "each"}, "b": {"value": 1000, "unit": "g"}}
+                    ],
+                    "food": {
+                        "fdc_id": 171477,
+                        "portions": [],
+                        "serving": null,
+                        "nutrients_per_100": [{"unit": "kcal", "amount": 200}],
+                        "food_state": "raw"
+                    }
+                }]
+            }],
+            "recipes": [{
+                "id": "root",
+                "rows": [
+                    {
+                        "id": "r-bone-in",
+                        "kind": "ingredient",
+                        "target_id": "chicken",
+                        "name": "bone-in chicken thighs",
+                        "amounts": [{"value": 500, "unit": "g"}],
+                        "retained_fraction": 0.72
+                    },
+                    {
+                        "id": "r-marinade-glaze",
+                        "kind": "ingredient",
+                        "target_id": "chicken",
+                        "name": "marinade base",
+                        "section_name": "For the marinade",
+                        "amounts": [{"value": 100, "unit": "g"}],
+                        "retained_fraction": 1.0
+                    }
+                ]
+            }]
+        }))
+        .unwrap();
+        let engine = Engine::new(&input);
+        let result = engine.cost_recipe(engine.recipe("root").unwrap(), false);
+
+        // Row 0: 500 g purchased -> cost $5.00 (100%), weight 360 g (72%), kcal 720 (72%)
+        match &result.rows[0].price {
+            WMeasureResult::Ok(m) => assert!((m.value - 5.0).abs() < 1e-3),
+            other => panic!("expected full cost, got {other:?}"),
+        }
+        match &result.rows[0].gram {
+            WMeasureResult::Ok(m) => assert!((m.value - 360.0).abs() < 1e-2),
+            other => panic!("expected 72% weight, got {other:?}"),
+        }
+        match &result.rows[0].nutrients {
+            WNutrientsResult::Ok(n) => assert!((n.entries[0].value - 720.0).abs() < 0.5),
+            other => panic!("expected 72% kcal, got {other:?}"),
+        }
+
+        // Row 1: marinade section would default to 20%, but retained_fraction: 1.0 overrides to 100%
+        match &result.rows[1].gram {
+            WMeasureResult::Ok(m) => assert!((m.value - 100.0).abs() < 1e-2),
+            other => panic!("expected 100% marinade glaze weight, got {other:?}"),
+        }
+
+        // Per-cook decision retained_fraction overrides the authored row retained_fraction
+        let decisions: WRecipeDecisions = serde_json::from_value(serde_json::json!({
+            "r-bone-in": {"retained_fraction": 0.5}
+        }))
+        .unwrap();
+        let overridden =
+            engine.cost_recipe_with_decisions(engine.recipe("root").unwrap(), false, &decisions);
+        match &overridden.rows[0].gram {
+            WMeasureResult::Ok(m) => assert!((m.value - 250.0).abs() < 1e-2),
+            other => panic!("expected decision 50% weight, got {other:?}"),
+        }
     }
 }

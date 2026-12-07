@@ -27,7 +27,13 @@ export const ingredientChecks = defineStoredEntityChecks({
   checks: {
     ingredient_display_image: qualityCheck.hasImage,
     ingredient_product: when(
-      (record) => record.recipeId === null && record.usedByOwnRecipe,
+      (record) =>
+        record.recipeId === null &&
+        !(
+          record.derivedFromIngredientId !== null &&
+          record.nutritionMode === "conserved"
+        ) &&
+        record.usedByOwnRecipe,
       observed((record) => record.hasProduct),
     ),
     ingredient_recipe_deleted: when(
@@ -47,6 +53,8 @@ async function loadIngredientQualityRecords(
       id: ingredient.id,
       shortcode: ingredient.shortcode,
       recipeId: ingredient.recipeId,
+      derivedFromIngredientId: ingredient.derivedFromIngredientId,
+      nutritionMode: ingredient.nutritionMode,
       usedByOwnRecipe: sql<boolean>`EXISTS (
         SELECT 1 FROM "RecipeSectionIngredient" dq_ingredient_line
         JOIN "RecipeSection" dq_ingredient_section

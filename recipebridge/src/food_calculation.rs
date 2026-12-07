@@ -12,7 +12,7 @@ use tsify_next::Tsify;
 #[cfg(feature = "wasm")]
 use wasm_bindgen::prelude::*;
 
-use crate::costing::{WNutrientTarget, resolve_mapped_food};
+use crate::costing::{WDerivedNutritionMode, WNutrientTarget, resolve_mapped_food};
 use crate::estimates::scale_totals_impl;
 use crate::needs::{yield_ratio_measure, yield_ratio_measure_multi};
 use crate::{
@@ -51,6 +51,17 @@ pub struct WFoodYieldBasis {
 
 #[derive(Serialize, Deserialize)]
 #[cfg_attr(feature = "wasm", derive(Tsify))]
+pub struct WFoodDerivedFrom {
+    pub source_products: Vec<WProductInput>,
+    #[serde(default)]
+    #[cfg_attr(feature = "wasm", tsify(optional))]
+    pub source_nutrient_opt_out_codes: Vec<String>,
+    pub yield_factor: f64,
+    pub nutrition_mode: WDerivedNutritionMode,
+}
+
+#[derive(Serialize, Deserialize)]
+#[cfg_attr(feature = "wasm", derive(Tsify))]
 #[serde(tag = "kind", rename_all = "lowercase")]
 pub enum WFoodAmountSource {
     Mapped {
@@ -58,6 +69,9 @@ pub enum WFoodAmountSource {
         #[serde(default)]
         #[cfg_attr(feature = "wasm", tsify(optional))]
         nutrient_opt_out_codes: Vec<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "wasm", tsify(optional, type = "WFoodDerivedFrom | null"))]
+        derived_from: Option<WFoodDerivedFrom>,
     },
     Recipe {
         batch: WNutritionTotals,
@@ -164,11 +178,19 @@ fn mapped_food(
     products: Vec<WProductInput>,
     targets: Vec<WNutrientTarget>,
     nutrient_opt_out_codes: Vec<String>,
+    derived_from: Option<WFoodDerivedFrom>,
 ) -> Result<WFoodAmountResult, String> {
     let Some(amount) = amount else {
         let mut totals = unavailable_totals(&targets, WUnavailableReason::NoData);
+        let source_opt_outs = derived_from
+            .as_ref()
+            .filter(|d| d.nutrition_mode == WDerivedNutritionMode::Conserved)
+            .map(|d| d.source_nutrient_opt_out_codes.as_slice())
+            .unwrap_or(&[]);
         for nutrient in &mut totals.nutrition {
-            if nutrient_opt_out_codes.contains(&nutrient.code) {
+            if nutrient_opt_out_codes.contains(&nutrient.code)
+                || source_opt_outs.contains(&nutrient.code)
+            {
                 nutrient.estimate = unavailable(WUnavailableReason::NotApplicable);
             }
         }
@@ -179,8 +201,13 @@ fn mapped_food(
             batch_share: unavailable(WUnavailableReason::NoData),
         });
     };
-    let (totals, weight) =
-        resolve_mapped_food(&amount, &products, &targets, &nutrient_opt_out_codes);
+    let (totals, weight) = resolve_mapped_food(
+        &amount,
+        &products,
+        &targets,
+        &nutrient_opt_out_codes,
+        derived_from.as_ref(),
+    );
     Ok(WFoodAmountResult {
         totals,
         grams: grams_from_estimate(&weight),
@@ -200,6 +227,51 @@ fn scale_amount(amount: &WAmount, factor: f64) -> WAmount {
         upper_value: amount.upper_value.map(|upper| upper * factor),
         unit: amount.unit.clone(),
     }
+}
+
+fn weight_yield_bounds_from_amounts(
+    recipe_yield: Option<&WAmount>,
+    recipe_yield_equivalents: &[WAmount],
+    scale: f64,
+) -> Option<(f64, Option<f64>)> {
+    if !scale.is_finite() || scale <= 0.0 {
+        return None;
+    }
+    let empty_graph = make_graph(&[]);
+    for candidate in recipe_yield
+        .into_iter()
+        .chain(recipe_yield_equivalents.iter())
+    {
+        if !candidate.value.is_finite() || candidate.value <= 0.0 {
+            continue;
+        }
+        let measures = [candidate.to_measure()];
+        let Some(weight) = convert_with_fallback(&measures, &empty_graph, MeasureKind::Weight)
+        else {
+            continue;
+        };
+        let lower = weight.value() * scale;
+        if !lower.is_finite() || lower <= 0.0 {
+            continue;
+        }
+        let upper = weight
+            .upper_value()
+            .map(|u| u * scale)
+            .filter(|u| u.is_finite() && *u >= lower);
+        return Some((lower, upper));
+    }
+    None
+}
+
+fn effective_weight_bounds(
+    yield_basis: &WFoodYieldBasis,
+    recipe_yield: Option<&WAmount>,
+    recipe_yield_equivalents: &[WAmount],
+    scale: f64,
+) -> Option<(f64, Option<f64>)> {
+    yield_basis
+        .bounds()
+        .or_else(|| weight_yield_bounds_from_amounts(recipe_yield, recipe_yield_equivalents, scale))
 }
 
 fn recipe_factor(
@@ -236,7 +308,9 @@ fn recipe_factor(
 
     let measures = [amount.to_measure()];
     if let Some(weight) = convert_with_fallback(&measures, &make_graph(&[]), MeasureKind::Weight) {
-        let Some((lower, upper)) = yield_basis.bounds() else {
+        let Some((lower, upper)) =
+            effective_weight_bounds(yield_basis, recipe_yield, recipe_yield_equivalents, scale)
+        else {
             return Err(WUnavailableReason::YieldMissing);
         };
         let factor_lower = weight.value() / upper.unwrap_or(lower);
@@ -281,13 +355,18 @@ impl WFoodYieldBasis {
 fn recipe_weight(
     amount: &WAmount,
     yield_basis: &WFoodYieldBasis,
+    recipe_yield: Option<&WAmount>,
+    recipe_yield_equivalents: &[WAmount],
+    scale: f64,
     factor: (f64, Option<f64>),
 ) -> WMeasureEstimate {
     let direct = weight_for_amount(Some(amount));
     if matches!(direct, WMeasureEstimate::Complete { .. }) {
         return direct;
     }
-    let Some((basis_lower, basis_upper)) = yield_basis.bounds() else {
+    let Some((basis_lower, basis_upper)) =
+        effective_weight_bounds(yield_basis, recipe_yield, recipe_yield_equivalents, scale)
+    else {
         return unavailable(WUnavailableReason::YieldMissing);
     };
     let lower = basis_lower * factor.0;
@@ -332,7 +411,14 @@ fn recipe_food(
             };
         }
     };
-    let weight = recipe_weight(&amount, &yield_basis, factor);
+    let weight = recipe_weight(
+        &amount,
+        &yield_basis,
+        recipe_yield.as_ref(),
+        &recipe_yield_equivalents,
+        scale,
+        factor,
+    );
     WFoodAmountResult {
         totals: scale_totals_impl(&batch, factor.0, factor.1),
         grams: grams_from_estimate(&weight),
@@ -402,7 +488,14 @@ pub fn calculate_food_amount_impl(input: WFoodAmountInput) -> Result<WFoodAmount
         WFoodAmountSource::Mapped {
             products,
             nutrient_opt_out_codes,
-        } => mapped_food(amount, products, nutrient_targets, nutrient_opt_out_codes),
+            derived_from,
+        } => mapped_food(
+            amount,
+            products,
+            nutrient_targets,
+            nutrient_opt_out_codes,
+            derived_from,
+        ),
         WFoodAmountSource::Recipe {
             batch,
             yield_basis,
@@ -523,6 +616,7 @@ mod tests {
             amount: Some(amount(0.5, "cup")),
             source: WFoodAmountSource::Mapped {
                 nutrient_opt_out_codes: vec![],
+                derived_from: None,
                 products: vec![WProductInput {
                     id: "product".to_string(),
                     price: Some(4.0),
@@ -548,6 +642,7 @@ mod tests {
                             unit: "kcal".to_string(),
                             amount: 300.0,
                         }],
+                        food_state: None,
                     }),
                 }],
             },
@@ -566,6 +661,7 @@ mod tests {
             amount: Some(amount(1.0, "serving")),
             source: WFoodAmountSource::Mapped {
                 nutrient_opt_out_codes: vec![],
+                derived_from: None,
                 products: vec![WProductInput {
                     id: "product".to_string(),
                     price: None,
@@ -595,6 +691,7 @@ mod tests {
                             unit: "kcal".to_string(),
                             amount: 400.0,
                         }],
+                        food_state: None,
                     }),
                 }],
             },
@@ -704,6 +801,27 @@ mod tests {
     }
 
     #[test]
+    fn gram_portion_falls_back_to_weight_in_recipe_yield_equivalents() {
+        let missing_basis = WFoodYieldBasis {
+            kind: WFoodYieldBasisKind::Missing,
+            lower_grams: None,
+            upper_grams: None,
+        };
+        let result = recipe_food(
+            Some(amount(240.0, "g")),
+            batch(),
+            missing_basis,
+            Some(amount(2.0, "cup")),
+            vec![amount(480.0, "g")],
+            None,
+            1.0,
+        );
+        assert_eq!(result.batch_share, complete(0.5));
+        assert_eq!(result.grams, Some(240.0));
+        assert_eq!(result.totals.nutrition[0].estimate, complete(500.0));
+    }
+
+    #[test]
     fn pending_batch_totals_stay_pending_when_scaled() {
         let batch = WNutritionTotals {
             cost: WMeasureEstimate::Pending {
@@ -731,5 +849,51 @@ mod tests {
                 reason: WPendingReason::TotalsStale
             }
         ));
+    }
+
+    #[test]
+    fn mapped_derived_ingredient_conserves_source_nutrients_and_cost() {
+        let source_products: Vec<WProductInput> = serde_json::from_value(serde_json::json!([{
+            "id": "p-dry-rice",
+            "price": 5.0,
+            "unit_mappings": [
+                {"a": {"value": 1, "unit": "each"}, "b": {"value": 1000, "unit": "g"}}
+            ],
+            "food": {
+                "fdc_id": 168881,
+                "portions": [],
+                "serving": null,
+                "nutrients_per_100": [{"unit": "kcal", "amount": 358}],
+                "food_state": "raw"
+            }
+        }]))
+        .unwrap();
+        let result = calculate_food_amount_impl(WFoodAmountInput {
+            amount: Some(amount(230.0, "g")),
+            source: WFoodAmountSource::Mapped {
+                products: vec![],
+                nutrient_opt_out_codes: vec![],
+                derived_from: Some(WFoodDerivedFrom {
+                    source_products,
+                    source_nutrient_opt_out_codes: vec![],
+                    yield_factor: 2.3,
+                    nutrition_mode: WDerivedNutritionMode::Conserved,
+                }),
+            },
+            nutrient_targets: vec![WNutrientTarget {
+                code: "208".to_string(),
+                unit: "kcal".to_string(),
+            }],
+        })
+        .unwrap();
+        assert_eq!(result.grams, Some(230.0));
+        match result.totals.cost {
+            WMeasureEstimate::Complete { lower, .. } => assert!((lower - 0.50).abs() < 1e-3),
+            other => panic!("expected complete cost, got {other:?}"),
+        }
+        match &result.totals.nutrition[0].estimate {
+            WMeasureEstimate::Complete { lower, .. } => assert!((lower - 358.0).abs() < 0.5),
+            other => panic!("expected complete kcal, got {other:?}"),
+        }
     }
 }

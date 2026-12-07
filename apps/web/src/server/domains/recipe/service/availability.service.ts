@@ -3,6 +3,7 @@ import type {
   WAvailabilityGroup,
   WAvailabilityGroupResult,
   WAvailabilityNeed,
+  WDerivedNeedItem,
   WNeedsRecipe,
 } from "@cubby/recipebridge";
 import type {
@@ -34,6 +35,7 @@ import { uniq } from "es-toolkit";
 
 import {
   convertAmountToPrice,
+  convertDerivedNeeds,
   evaluateAvailability,
   expandRecipeNeeds,
   fromWAmount,
@@ -602,15 +604,44 @@ export class AvailabilityService {
       this.db,
       distinctIngredientIds,
     );
-    const [ingredientEntries, inventory] = await Promise.all([
+    const [initialIngredientEntries, initialInventory] = await Promise.all([
       getIngredientAvailabilityInputs(this.db, this.usdaClient, ingredientIds, {
         pricing,
       }),
       getInventoryForIngredients(this.db, ingredientIds),
     ]);
-    const ingMap = new Map<IngredientShortcode, AvailabilityIngredient>(
-      ingredientEntries.map((ing) => [ing.id, ing]),
+    const loadedInternalIds = new Set<IngredientId>(ingredientIds);
+    const derivedSourceInternalIds = uniq(
+      initialIngredientEntries.flatMap((ing) =>
+        ing.derivedFromIngredientInternalId &&
+        !loadedInternalIds.has(ing.derivedFromIngredientInternalId)
+          ? [ing.derivedFromIngredientInternalId]
+          : [],
+      ),
     );
+    const [derivedSourceEntries, derivedSourceInventory] =
+      derivedSourceInternalIds.length > 0
+        ? await Promise.all([
+            getIngredientAvailabilityInputs(
+              this.db,
+              this.usdaClient,
+              derivedSourceInternalIds,
+              { pricing },
+            ),
+            getInventoryForIngredients(this.db, derivedSourceInternalIds),
+          ])
+        : [[], []];
+    const allIngredientEntries = [
+      ...initialIngredientEntries,
+      ...derivedSourceEntries,
+    ];
+    const ingMap = new Map<IngredientShortcode, AvailabilityIngredient>(
+      allIngredientEntries.map((ing) => [ing.id, ing]),
+    );
+    const ingByInternalId = new Map<IngredientId, AvailabilityIngredient>(
+      allIngredientEntries.map((ing) => [ing.internalId, ing]),
+    );
+
     // For ad-hoc decision substitutes that didn't carry a name into WASM,
     // prefer the loaded ingredient's canonical name.
     const substituteIdSet = new Set(
@@ -624,6 +655,94 @@ export class AvailabilityService {
         }
       }
     }
+
+    // Rewrite derived-ingredient needs onto their raw source ingredient
+    // (`cooked_g / yieldFactor`) using ONLY the derived ingredient's own product
+    // graph so raw stock covers cooked needs and raw cup densities are never borrowed.
+    const derivedConversions: Array<{
+      item: WDerivedNeedItem;
+      apply: (sourceAmount: Amount) => void;
+    }> = [];
+    for (const c of contributions) {
+      const derivedIng = ingMap.get(c.ingredientId);
+      const sourceIng = derivedIng?.derivedFromIngredientInternalId
+        ? ingByInternalId.get(derivedIng.derivedFromIngredientInternalId)
+        : undefined;
+      if (
+        derivedIng &&
+        sourceIng &&
+        derivedIng.yieldFactor != null &&
+        derivedIng.yieldFactor > 0
+      ) {
+        if (c.amount == null) {
+          c.ingredientId = sourceIng.id;
+          c.name = sourceIng.name;
+        } else {
+          derivedConversions.push({
+            item: {
+              amount: toWAmount(c.amount),
+              products: derivedIng.product.map(toWProductInput),
+              ...(c.densityQualifier
+                ? { density_qualifier: c.densityQualifier }
+                : {}),
+              yield_factor: derivedIng.yieldFactor,
+            },
+            apply: (sourceAmount) => {
+              c.ingredientId = sourceIng.id;
+              c.name = sourceIng.name;
+              c.amount = sourceAmount;
+              c.densityQualifier = null;
+            },
+          });
+        }
+      }
+      for (const opt of c.alternateOptions) {
+        const altDerived = ingMap.get(opt.ingredientId);
+        const altSource = altDerived?.derivedFromIngredientInternalId
+          ? ingByInternalId.get(altDerived.derivedFromIngredientInternalId)
+          : undefined;
+        const effAmount = opt.amount ?? c.amount;
+        if (
+          altDerived &&
+          altSource &&
+          altDerived.yieldFactor != null &&
+          altDerived.yieldFactor > 0
+        ) {
+          if (effAmount == null) {
+            opt.ingredientId = altSource.id;
+            opt.name = altSource.name;
+          } else {
+            derivedConversions.push({
+              item: {
+                amount: toWAmount(effAmount),
+                products: altDerived.product.map(toWProductInput),
+                ...(c.densityQualifier
+                  ? { density_qualifier: c.densityQualifier }
+                  : {}),
+                yield_factor: altDerived.yieldFactor,
+              },
+              apply: (sourceAmount) => {
+                opt.ingredientId = altSource.id;
+                opt.name = altSource.name;
+                opt.amount = sourceAmount;
+              },
+            });
+          }
+        }
+      }
+    }
+    if (derivedConversions.length > 0) {
+      const converted = convertDerivedNeeds({
+        items: derivedConversions.map((entry) => entry.item),
+      });
+      converted.source_amounts.forEach((sourceAmt, idx) => {
+        if (sourceAmt) {
+          derivedConversions[idx]?.apply(fromWAmount(sourceAmt));
+        }
+      });
+    }
+
+    const inventory = [...initialInventory, ...derivedSourceInventory];
     const inventoryByProduct = new Map<string, Amount[]>();
     for (const { productId, amount } of inventory) {
       const list = inventoryByProduct.get(productId);

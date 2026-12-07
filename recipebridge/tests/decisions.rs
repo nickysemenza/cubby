@@ -35,6 +35,7 @@ fn costing_ing(id: &str, price_per_100g: f64, kcal_per_100g: f64) -> WCostingIng
     WCostingIngredient {
         id: id.to_string(),
         nutrient_opt_out_codes: vec![],
+        derived_from: None,
         products: vec![WProductInput {
             id: format!("prod-{id}"),
             price: None,

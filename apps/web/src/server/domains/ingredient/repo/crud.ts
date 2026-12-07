@@ -1,9 +1,4 @@
-import { ingredientUpdateData } from "@cubby/schemas/entities/ingredient";
-/**
- * Ingredient CRUD operations.
- * Core create / update / read-by-id plus the find-or-create and batch
- * resolve-or-create primitives.
- */
+import type { DerivedNutritionMode } from "@cubby/schemas/codec";
 import { entityFieldModels } from "@cubby/schemas/entity-fields";
 import {
   type IngredientId,
@@ -29,6 +24,7 @@ import {
   createEntityCrud,
   createEntityReader,
 } from "~/server/entity-kernel/repo/repository";
+import { createAppError } from "~/server/errors/app-error";
 import { ENTITY_STORED_WRITES } from "~/server/generated/entity-write-bindings.gen";
 import {
   lexicalEligibility,
@@ -39,12 +35,107 @@ import { findOrCreateWithShortcode } from "~/server/generic/shortcode/repo/short
 import { buildIngredientWhere } from "./internal-types";
 import { ingredientScaffold } from "./search";
 
+type IngredientPreparedUpdate = Awaited<
+  ReturnType<typeof ENTITY_STORED_WRITES.ingredient.updateById>
+>["data"];
+
+type DerivedIngredientTriple = {
+  derivedFromIngredientId: IngredientId | null;
+  yieldFactor: number | null;
+  nutritionMode: DerivedNutritionMode | null;
+};
+
+async function validateDerivedIngredientTriple(
+  tx: DrizzleTransaction,
+  selfId: IngredientId | null,
+  triple: DerivedIngredientTriple,
+): Promise<void> {
+  const { derivedFromIngredientId, yieldFactor, nutritionMode } = triple;
+  const allNull =
+    derivedFromIngredientId === null &&
+    yieldFactor === null &&
+    nutritionMode === null;
+  if (allNull) return;
+
+  if (
+    derivedFromIngredientId === null ||
+    yieldFactor === null ||
+    nutritionMode === null
+  ) {
+    throw createAppError(
+      "CONSTRAINT_VIOLATION",
+      "derivedFromIngredientId, yieldFactor, and nutritionMode must all be set together or all cleared.",
+    );
+  }
+  if (!Number.isFinite(yieldFactor) || yieldFactor <= 0) {
+    throw createAppError(
+      "CONSTRAINT_VIOLATION",
+      "yieldFactor must be a finite positive number (cooked grams / raw grams).",
+    );
+  }
+  if (selfId !== null && derivedFromIngredientId === selfId) {
+    throw createAppError(
+      "SELF_DEPENDENCY",
+      "An ingredient cannot derive from itself.",
+    );
+  }
+
+  const [source] = await tx
+    .select({
+      id: ingredient.id,
+      recipeId: ingredient.recipeId,
+      derivedFromIngredientId: ingredient.derivedFromIngredientId,
+    })
+    .from(ingredient)
+    .where(
+      and(eq(ingredient.id, derivedFromIngredientId), notDeleted(ingredient)),
+    )
+    .limit(1);
+  if (!source) {
+    throw createAppError(
+      "INGREDIENT_NOT_FOUND",
+      "Source ingredient for derivedFromIngredientId not found.",
+    );
+  }
+  if (source.recipeId !== null) {
+    throw createAppError(
+      "CONSTRAINT_VIOLATION",
+      "A derived ingredient cannot derive from a sub-recipe link ingredient.",
+    );
+  }
+  if (source.derivedFromIngredientId !== null) {
+    throw createAppError(
+      "CONSTRAINT_VIOLATION",
+      "Derived ingredients are limited to depth 1 and cannot derive from another derived ingredient.",
+    );
+  }
+
+  if (selfId !== null) {
+    const [child] = await tx
+      .select({ id: ingredient.id })
+      .from(ingredient)
+      .where(
+        and(
+          eq(ingredient.derivedFromIngredientId, selfId),
+          notDeleted(ingredient),
+        ),
+      )
+      .limit(1);
+    if (child) {
+      throw createAppError(
+        "CONSTRAINT_VIOLATION",
+        "An ingredient that other derived ingredients point to cannot itself become a derived ingredient (max depth 1).",
+      );
+    }
+  }
+}
+
 const ingredientCrud = createEntityCrud({
   table: ingredient,
   entity: "ingredient",
   scaffold: ingredientScaffold,
   output: rawIngredientWithRecipesAndProduct,
-  toUpdate: (data: z.infer<typeof ingredientUpdateData>) => data,
+  toUpdate: (data: IngredientPreparedUpdate) => data,
   auditUpdateFields: [...entityFieldModels.ingredient.audit],
 });
 
@@ -62,13 +153,88 @@ export const readIngredientDetail = createEntityReader({
 }).getByIDOrNull;
 
 export const createIngredient = ingredientCrud.createWriter(
-  ENTITY_STORED_WRITES.ingredient.create,
+  async (
+    tx,
+    data: Parameters<typeof ENTITY_STORED_WRITES.ingredient.create>[1],
+  ) => {
+    const values = await ENTITY_STORED_WRITES.ingredient.create(tx, data);
+    await validateDerivedIngredientTriple(tx, null, {
+      derivedFromIngredientId: values.derivedFromIngredientId ?? null,
+      yieldFactor: values.yieldFactor ?? null,
+      nutritionMode: values.nutritionMode ?? null,
+    });
+    return values;
+  },
   (output) => output,
 );
 
 /** Ingredient imports can join the caller's transaction for atomic recipe edits. */
 export const updateIngredient = ingredientCrud.updateWriter(
-  ENTITY_STORED_WRITES.ingredient.updateById,
+  async (
+    tx,
+    id: IngredientId,
+    data: Parameters<typeof ENTITY_STORED_WRITES.ingredient.updateById>[2],
+  ) => {
+    const prepared = await ENTITY_STORED_WRITES.ingredient.updateById(
+      tx,
+      id,
+      data,
+    );
+    const nextData: IngredientPreparedUpdate = { ...prepared.data };
+    const touchesDerived =
+      nextData.derivedFromIngredientId !== undefined ||
+      nextData.yieldFactor !== undefined ||
+      nextData.nutritionMode !== undefined;
+    if (touchesDerived) {
+      const [existing] = await tx
+        .select({
+          recipeId: ingredient.recipeId,
+          derivedFromIngredientId: ingredient.derivedFromIngredientId,
+          yieldFactor: ingredient.yieldFactor,
+          nutritionMode: ingredient.nutritionMode,
+        })
+        .from(ingredient)
+        .where(and(eq(ingredient.id, prepared.id), notDeleted(ingredient)))
+        .limit(1);
+      if (!existing) {
+        throw createAppError(
+          "INGREDIENT_NOT_FOUND",
+          `Ingredient ${prepared.id} not found`,
+        );
+      }
+      // Clearing derivedFromIngredientId to null also clears yieldFactor and
+      // nutritionMode unless explicitly provided, keeping the triple atomic.
+      if (nextData.derivedFromIngredientId === null) {
+        if (nextData.yieldFactor === undefined) nextData.yieldFactor = null;
+        if (nextData.nutritionMode === undefined) nextData.nutritionMode = null;
+      }
+      const nextTriple: DerivedIngredientTriple = {
+        derivedFromIngredientId:
+          nextData.derivedFromIngredientId !== undefined
+            ? nextData.derivedFromIngredientId
+            : existing.derivedFromIngredientId,
+        yieldFactor:
+          nextData.yieldFactor !== undefined
+            ? nextData.yieldFactor
+            : existing.yieldFactor,
+        nutritionMode:
+          nextData.nutritionMode !== undefined
+            ? nextData.nutritionMode
+            : existing.nutritionMode,
+      };
+      if (
+        existing.recipeId !== null &&
+        nextTriple.derivedFromIngredientId !== null
+      ) {
+        throw createAppError(
+          "CONSTRAINT_VIOLATION",
+          "A sub-recipe link ingredient cannot be configured as a derived ingredient.",
+        );
+      }
+      await validateDerivedIngredientTriple(tx, prepared.id, nextTriple);
+    }
+    return { id: prepared.id, data: nextData };
+  },
   (output) => output,
 );
 

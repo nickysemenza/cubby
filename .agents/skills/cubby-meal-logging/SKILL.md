@@ -11,55 +11,58 @@ and stir-fry cannot be one ingredient list.
 
 ## Read and decide
 
-Start with summary/count reads, then page through a narrowed result, then fetch
-the full record only when it is selected. `activity_read.report` defaults to counts;
-to inspect a class, call it with an explicit `type` and `pageSize` (for example
-`{ type: "…", pageSize: 25 }`), passing `nextCursor` back as `cursor` for the
-next page.
-`nutrition_read.costing_explanation` defaults to
-`detail: "lines"`; request `detail: "full"` only when nutrient totals or drift
-are needed.
+Start with summary/count reads, narrow via paging, then fetch the selected
+record. `activity_read.report` defaults to counts; pass `type`, `pageSize`, and
+`nextCursor` to inspect a class. `nutrition_read.costing_explanation` defaults
+to `detail: "lines"`; request `detail: "full"` only for nutrient totals or
+drift.
 
-Reuse an exact named recipe or Product. If several candidates match, ask. A
-repeatable staple deserves instructions; a one-off plate can be an accurately
-named ingredient list. List meals for the date before creating one and choose
-`cooked`, `eating_out`/`takeout`, or `other` to match how it arrived.
+Reuse an exact named recipe or Product; ask if several match. A repeatable
+staple deserves instructions; a one-off plate can be a named ingredient list.
+List meals for the date first and set `cooked`, `eating_out`/`takeout`, or
+`other`.
 
-Search an ingredient before `entity.resolve` (`entity: "ingredient"`): that resolver creates a new
-one without an exact match. Prefer an existing nutrition-linked ingredient; put
-descriptive detail in `rawLine`. Create a distinct ingredient only when a new
-nutrition mapping would alter unrelated recipes using the shared one.
+Search before `entity.resolve` (`entity: "ingredient"`), which creates on miss.
+Prefer an existing nutrition-linked ingredient and put detail in `rawLine`.
+Create a distinct ingredient only when a new mapping would alter unrelated
+recipes.
 
 ## Resolve nutrition and lines
 
-Use the cheapest reliable source: exact existing Product/UPC, exact branded
-label plus USDA (verify GTIN by searching exact product/label), a prep-matched SR
-Legacy/Foundation `fdc_id` (raw nutrition on cooked portions can overstate
-calories; flag when no cooked entry exists), or explicit `labelNutrition` on a
-meal-dated Product for one-off estimates. For fresh generic foods, create
-`"<name> (generic)"` with `fdc_id` and ingredient link. Preserve actual UPC
-identity even when a generic `fdc_id` gives better nutrition. Skip trace
-seasonings and water; include oil or material seasoning. Repoint a wrongly linked
-Product, never a shared ingredient whose existing recipes must keep their
-nutrition.
+Use the cheapest reliable source: exact Product/UPC, branded label plus USDA
+(verify GTIN), prep-matched SR Legacy/Foundation `fdc_id`, or `labelNutrition`
+on a meal-dated Product for one-off estimates. For generic foods, create
+`"<name> (generic)"` with `fdc_id` and ingredient link; preserve actual UPCs.
+Skip trace seasonings and water; include oil or material seasoning. Repoint a
+wrongly linked Product, never a shared ingredient.
 
-Use `nutrition_read.costing_explanation` lines to find missing coverage. A
-nutrient-free item requires a serving mass and all-zero macros in
-`labelNutrition` (rather than `usdaUnavailable`) to clear recipe coverage. Cost
-and volume units require complete conversion mappings to the priced/gram unit
-(e.g., both `1 scoop = 5 g` and `1 each = 500 g`). Read again until
-`persisted.stale: false`; a stale browser recipe table is not a data gap.
+Match cooked vs. raw state (watch `raw_cooked_mismatch` and
+`subrecipe_weight_yield_missing` warnings):
+
+- **Batch-cooked staples** (steamed rice, stocks): `Recipe` with
+  `isStaple: true`, raw/dry ingredients, and gram `yield` (or `actualYieldGrams`).
+- **Standalone cooked ingredients**: set `derivedFromIngredientId` (raw source),
+  `yieldFactor` (`cooked_g / raw_g`, e.g., `2.3` rice, `0.30` bacon), and
+  `nutritionMode`: `"conserved"` (water-only; scales source cost, stock, and
+  nutrients by `1 / yieldFactor`) or `"override"` (fat loss/oil uptake; source
+  cost/stock, own cooked food nutrients). Add cooked volume mappings on the
+  derived ingredient when measured by volume.
+- **Refuse / retention exceptions** (bone-in meat, reduced marinade, drained
+  oil): set `retainedFraction` in `(0, 1]` on the line or per-cook `decisions`
+  to scale eaten weight/nutrients while keeping cost and shopping needs at 100%.
+
+Use `costing_explanation` lines to fix gaps. Nutrient-free items need serving
+mass and zero macros in `labelNutrition` (not `usdaUnavailable`). Cost and
+volume need complete mappings to the priced/gram unit. Re-read until
+`persisted.stale: false`.
 
 ## Log and verify
 
-Add the recipe to the meal (`scale: 1` unless logging a fraction of an authored
-multi-serving recipe), retain `mealRecipeId`, and save each eater's preparation.
-Set `actualYieldGrams` equal to `grams` for a single-eater plate; use
-`estimatedYieldGrams` for guesses and state the basis (ask when unknown yield is
-material). For shared batches, `grams` is each person's share, so enlarge
-ingredient quantities and batch yield proportionally before adding another
-eater's portion (confirmed first-eater grams stay valid).
+Add the recipe (`scale: 1` unless logging a fraction of a multi-serving recipe),
+retain `mealRecipeId`, and save each eater's preparation. Set `actualYieldGrams`
+to `grams` for a single-eater plate; use `estimatedYieldGrams` for guesses and
+state the basis. For shared batches, scale ingredients and yield proportionally
+before adding another eater's portion.
 
-Verify `nutrition_read.daily_intake(date, partyId)` for every eater: it must be `logged`,
-have nutrition, and include the meal. Report per-meal kcal/protein/carbs/fat
-and clearly name every estimate.
+Verify `nutrition_read.daily_intake(date, partyId)` is `logged` with nutrition
+for every eater, then report kcal/protein/carbs/fat and name every estimate.

@@ -15,7 +15,7 @@
 //! instead of silently summing into a meaningless total, and non-finite values
 //! are dropped before they can poison a sum.
 
-use ingredient::unit::Measure;
+use ingredient::unit::{Measure, MeasureKind};
 use ingredient::{DensityQualifier, IngredientUsage};
 use serde::{Deserialize, Serialize};
 #[cfg(feature = "wasm")]
@@ -507,6 +507,71 @@ pub fn evaluate_availability(input: WAvailabilityInput) -> WAvailabilityResult {
     WAvailabilityResult {
         groups: input.groups.iter().map(evaluate_group).collect(),
     }
+}
+
+#[derive(Serialize, Deserialize)]
+#[cfg_attr(feature = "wasm", derive(Tsify), tsify(from_wasm_abi))]
+pub struct WDerivedNeedItem {
+    pub amount: WAmount,
+    pub products: Vec<WProductInput>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "wasm", tsify(optional, type = "DensityQualifier | null"))]
+    pub density_qualifier: Option<DensityQualifier>,
+    pub yield_factor: f64,
+}
+
+#[derive(Serialize, Deserialize)]
+#[cfg_attr(feature = "wasm", derive(Tsify), tsify(from_wasm_abi))]
+pub struct WDerivedNeedsInput {
+    pub items: Vec<WDerivedNeedItem>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[cfg_attr(feature = "wasm", derive(Tsify), tsify(into_wasm_abi))]
+pub struct WDerivedNeedsResult {
+    /// Equivalent source-ingredient gram amounts (`cooked_g / yield_factor`),
+    /// or `null` when the need cannot convert to grams on the derived ingredient's
+    /// own product graph.
+    pub source_amounts: Vec<Option<WAmount>>,
+}
+
+/// Convert derived-ingredient needs to raw source-ingredient gram amounts using
+/// ONLY each derived ingredient's own product graph (never borrowing raw source
+/// volume densities).
+#[cfg_attr(feature = "wasm", wasm_bindgen)]
+pub fn convert_derived_needs(input: WDerivedNeedsInput) -> WDerivedNeedsResult {
+    let source_amounts = input
+        .items
+        .iter()
+        .map(|item| {
+            if !item.yield_factor.is_finite() || item.yield_factor <= 0.0 {
+                return None;
+            }
+            let graphs = ProductGraphs::new(&item.products);
+            let measures = [item.amount.to_measure()];
+            let weight = graphs.resolve(&measures, item.density_qualifier, MeasureKind::Weight)?;
+            let cooked_lo = weight.measure.value();
+            if !cooked_lo.is_finite() || cooked_lo <= 0.0 {
+                return None;
+            }
+            let inv = 1.0 / item.yield_factor;
+            let raw_lo = cooked_lo * inv;
+            if !raw_lo.is_finite() || raw_lo <= 0.0 {
+                return None;
+            }
+            let raw_hi = weight
+                .measure
+                .upper_value()
+                .map(|u| u * inv)
+                .filter(|u| u.is_finite() && *u > raw_lo);
+            Some(WAmount {
+                value: raw_lo,
+                upper_value: raw_hi,
+                unit: "g".to_string(),
+            })
+        })
+        .collect();
+    WDerivedNeedsResult { source_amounts }
 }
 
 #[cfg(test)]
@@ -1073,5 +1138,50 @@ mod tests {
             Some("plain-yogurt")
         );
         assert_eq!(alt_satisfied.satisfied_by_option_index, Some(1));
+    }
+
+    #[test]
+    fn convert_derived_needs_uses_only_derived_product_graph() {
+        let cooked_cup_product = WProductInput {
+            id: "p-cooked-rice".to_string(),
+            price: None,
+            unit_mappings: vec![mapping(1.0, "cup", 158.0, "g")],
+            food: None,
+        };
+        let out = convert_derived_needs(WDerivedNeedsInput {
+            items: vec![
+                // Weight converts directly even with 0 products: 230 g / 2.3 = 100 g
+                WDerivedNeedItem {
+                    amount: amt(230.0, "g"),
+                    products: vec![],
+                    density_qualifier: None,
+                    yield_factor: 2.3,
+                },
+                // Volume with cooked cup mapping: 158 g / 2.3
+                WDerivedNeedItem {
+                    amount: amt(1.0, "cup"),
+                    products: vec![cooked_cup_product],
+                    density_qualifier: None,
+                    yield_factor: 2.3,
+                },
+                // Volume with NO mapping on derived ingredient -> None (never borrows raw density)
+                WDerivedNeedItem {
+                    amount: amt(1.0, "cup"),
+                    products: vec![],
+                    density_qualifier: None,
+                    yield_factor: 2.3,
+                },
+            ],
+        });
+        assert_eq!(out.source_amounts.len(), 3);
+        let first = out.source_amounts[0].as_ref().unwrap();
+        assert_eq!(first.unit, "g");
+        assert!((first.value - 100.0).abs() < 1e-6);
+
+        let second = out.source_amounts[1].as_ref().unwrap();
+        assert_eq!(second.unit, "g");
+        assert!((second.value - 158.0 / 2.3).abs() < 1e-4);
+
+        assert!(out.source_amounts[2].is_none());
     }
 }

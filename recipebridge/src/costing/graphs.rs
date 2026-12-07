@@ -11,7 +11,8 @@ use ingredient::unit::{
 
 use crate::food_mappings::{ProductPairs, WProductInput, product_non_price_mapping_pairs};
 
-pub(super) struct ResolvedConversion {
+#[derive(Clone)]
+pub(crate) struct ResolvedConversion {
     pub measure: Measure,
     pub steps: Vec<ConversionStep>,
 }
@@ -192,7 +193,7 @@ impl ProductGraphs {
 
     /// Resolve the canonical amount first across all eligible graphs, then try
     /// the other authored amounts. A shared route needs no package assumption.
-    pub(super) fn resolve(
+    pub(crate) fn resolve(
         &self,
         amounts: &[Measure],
         qualifier: Option<DensityQualifier>,

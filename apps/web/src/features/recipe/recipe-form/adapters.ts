@@ -79,6 +79,7 @@ const ingredientProvenanceFromRecipe = (
   itemsRelation: ing.itemsRelation ?? null,
   quantity: ing.quantity ?? null,
   parseQuality: ing.parseQuality ?? null,
+  retainedFraction: ing.retainedFraction ?? null,
 });
 
 const mapOptionToApi = (opt: IngOptionDraft): RecipeLineOptionInput => {
@@ -126,6 +127,9 @@ const ingredientProvenanceToApi = (ing: IngItem) => {
       options: options ?? [],
       quantity: ing.quantity ?? null,
       parseQuality: ing.parseQuality ?? null,
+      ...(ing.retainedFraction !== undefined
+        ? { retainedFraction: ing.retainedFraction }
+        : {}),
     };
   }
   return {
@@ -138,6 +142,9 @@ const ingredientProvenanceToApi = (ing: IngItem) => {
       ? { densityQualifier: ing.densityQualifier }
       : {}),
     ...(ing.itemsRelation != null ? { itemsRelation: ing.itemsRelation } : {}),
+    ...(ing.retainedFraction !== undefined
+      ? { retainedFraction: ing.retainedFraction }
+      : {}),
     ...(options !== undefined ? { options } : {}),
   };
 };
