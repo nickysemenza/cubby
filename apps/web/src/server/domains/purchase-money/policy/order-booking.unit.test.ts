@@ -10,7 +10,13 @@ import {
 } from "~/server/domains/purchase-money/policy/order-booking";
 
 type Observation = Parameters<typeof orderBookingInput>[0];
-type Event = "confirmation" | "delivered" | "other" | "refunded" | "cancelled";
+type Event =
+  | "confirmation"
+  | "shipped"
+  | "delivered"
+  | "other"
+  | "refunded"
+  | "cancelled";
 
 const receivedAt = new Date("2026-03-14T19:30:00.000Z");
 const observation = (
@@ -46,6 +52,7 @@ describe("orderDateFallsBackToReceipt", () => {
     ["confirmation", true],
     ["delivered", true],
     ["other", true],
+    ["shipped", false],
     ["refunded", false],
     ["cancelled", false],
   ] as const)("%s → %s", (event, expected) => {

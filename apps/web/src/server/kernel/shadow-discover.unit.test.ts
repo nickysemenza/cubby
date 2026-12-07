@@ -229,6 +229,17 @@ describe("shadow mode in markDirty", () => {
     });
   });
 
+  it("skips the shadow comparison when ScopeDep woke nothing outside discovery", async () => {
+    const { tx, statements } = fakeTransaction((statement) =>
+      statement.sql.includes('INSERT INTO "ScopeDirty"')
+        ? [{ count: 2, routine: false, needsShadow: false }]
+        : [],
+    );
+    const dirtied = await markDirty(tx as never, registry, input);
+    expect(dirtied).toEqual({ count: 2, routine: false });
+    expect(statements.some(isComparison)).toBe(false);
+  });
+
   it("bounds the comparison with a local statement timeout", async () => {
     const { tx, statements } = fakeTransaction((statement) =>
       statement.sql.includes("current_setting") ? [{ previous: "20s" }] : [],

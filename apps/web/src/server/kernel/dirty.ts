@@ -189,22 +189,32 @@ export async function markDirty(
       : sql`NULL::text`;
   const result = await q.execute(sql`
     WITH lanes (kind, lane) AS (VALUES ${lanes}),
-    targets AS (
+    from_dep AS (
       SELECT dep."scopeKind" AS kind, dep."scopeKey" AS key FROM "ScopeDep" dep
       WHERE ${input.keys.length ? sql`dep.key = ANY(${textArrayParam(input.keys)})` : sql`false`}
         -- An old Worker can publish these during a rollout. Keep raising the
         -- keys for other readers while ignoring stale fields subscriptions.
         AND NOT (dep."scopeKind" = ${FIELDS_SCOPE} AND dep.key ~ '^(column|table):')
-      UNION
+    ),
+    from_discover AS (
       SELECT found.kind, found.key FROM jsonb_to_recordset(${discovered}::jsonb) AS found(kind text, key text)
       ${sql.join(fromOutputs, sql` `)}
+    ),
+    excluded_targets AS (
+      SELECT excluded.kind, excluded.key
+      FROM jsonb_to_recordset(${JSON.stringify([...(input.excludes ?? []), ...(input.exclude ? [input.exclude] : []), ...kernelApplyScopes()])}::jsonb) AS excluded(kind text, key text)
+    ),
+    targets AS (
+      SELECT kind, key FROM from_dep
+      UNION
+      SELECT kind, key FROM from_discover
     ), upserted AS (
       INSERT INTO "ScopeDirty" ("scopeKind", "scopeKey", lane, seq, reason, "availableAt", "admittedAt", "waitCause")
       SELECT targets.kind, targets.key, lanes.lane, 1, ${input.reason}, now(), CASE WHEN ${routine} THEN NULL ELSE now() END, ${quietWaitCause}
       FROM targets JOIN lanes ON lanes.kind = targets.kind
       WHERE NOT EXISTS (
-        SELECT 1 FROM jsonb_to_recordset(${JSON.stringify([...(input.excludes ?? []), ...(input.exclude ? [input.exclude] : []), ...kernelApplyScopes()])}::jsonb) AS excluded(kind text, key text)
-        WHERE excluded.kind = targets.kind AND excluded.key = targets.key
+        SELECT 1 FROM excluded_targets
+        WHERE excluded_targets.kind = targets.kind AND excluded_targets.key = targets.key
       )
       ORDER BY targets.kind, targets.key
       ON CONFLICT ("scopeKind", "scopeKey") DO UPDATE SET
@@ -239,14 +249,34 @@ export async function markDirty(
         "updatedAt" = now()
       RETURNING "admittedAt" IS NULL AS routine
     )
-    SELECT count(*) AS count, coalesce(bool_and(routine), false) AS routine FROM upserted`);
+    SELECT
+      count(*) AS count,
+      coalesce(bool_and(routine), false) AS routine,
+      EXISTS (
+        SELECT 1 FROM from_dep
+        JOIN lanes ON lanes.kind = from_dep.kind
+        WHERE NOT EXISTS (
+          SELECT 1 FROM from_discover
+          WHERE from_discover.kind = from_dep.kind AND from_discover.key = from_dep.key
+        )
+        AND NOT EXISTS (
+          SELECT 1 FROM excluded_targets
+          WHERE excluded_targets.kind = from_dep.kind AND excluded_targets.key = from_dep.key
+        )
+      ) AS "needsShadow"
+    FROM upserted`);
   const [upserted] = decodeRows(
     result,
-    z.object({ count: int8, routine: z.boolean() }),
+    z.object({
+      count: int8,
+      routine: z.boolean(),
+      needsShadow: z.boolean().optional(),
+    }),
   );
-  // Shadow mode: `ScopeDep` above stays the only wake; this only reports
-  // the scopes row-derived discovery would have missed.
-  await reportShadowDiscoverMisses(q, registry, input);
+  // Shadow mode: `ScopeDep` above stays the only wake; only compare when
+  // `ScopeDep` actually woke a non-excluded target outside explicit/row discovery.
+  if (upserted?.needsShadow ?? (upserted?.count ?? 0) > 0)
+    await reportShadowDiscoverMisses(q, registry, input);
   return {
     count: upserted?.count ?? 0,
     routine: upserted?.routine ?? false,

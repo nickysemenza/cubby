@@ -10,18 +10,17 @@ type OrderExtraction =
 
 /**
  * Whether the order's date may fall back to the existing Purchase date or the
- * Email's receipt time. Confirmations always can; any other ready,
- * non-reversal capture with parsed lines (a delivered grocery receipt, a
- * billing receipt) books on the day its Email arrived instead of holding on
- * `missing_date` forever.
+ * Email's receipt time. Confirmations always can; delivered grocery receipts
+ * and billing/other receipts with parsed lines book on the day their Email
+ * arrived instead of holding on `missing_date` forever, while shipping and
+ * reversal lifecycle mail (`shipped`, `refunded`, `cancelled`) stay separate.
  */
 export function orderDateFallsBackToReceipt(extraction: OrderExtraction) {
   const event = extraction.candidate?.sourceEvent ?? "confirmation";
   if (event === "confirmation") return true;
   return (
     extraction.status === "ready" &&
-    event !== "refunded" &&
-    event !== "cancelled" &&
+    (event === "delivered" || event === "other") &&
     (extraction.candidate?.lines.length ?? 0) > 0
   );
 }
