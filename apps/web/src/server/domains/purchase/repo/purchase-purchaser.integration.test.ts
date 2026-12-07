@@ -266,7 +266,8 @@ describe("dated card attribution", () => {
           kernelRequestContext(entityKernel),
           { entityKernel },
         ),
-      { statements: 20, parameters: 32 },
+      // Baseline is 17 statements; +5 while ADR 0029 shadow-mode comparison runs on ScopeDep wakes.
+      { statements: 25, parameters: 32 },
     );
     expect(updated.isError).not.toBe(true);
     expect(updated.structuredContent).toMatchObject({
