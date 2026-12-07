@@ -1473,7 +1473,13 @@ async function seedDeletePolicyStagingRows(
       entity: "ingredient",
       data: {
         name: "Synthetic derived delete-policy ingredient",
-        derivedFromIngredientId: ingredientCode,
+        aliases: [],
+        naKinds: [],
+        usuallyOnHand: false,
+        derivedFromIngredientId: parseShortcodeFor(
+          "ingredient",
+          ingredientCode,
+        ),
         yieldFactor: 2.3,
         nutritionMode: "conserved",
       },
