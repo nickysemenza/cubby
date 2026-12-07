@@ -344,7 +344,8 @@ extension LibraryMetadataSync {
     convenience init(
         analysisStore: PhotoAnalysisStore, library: PhotoLibraryStore, matches: PhotoMatchStore,
         client: CubbyClient, host: String, installationID: String, isParticipating: Bool = true,
-        isSignedIn: Bool = false
+        isSignedIn: Bool = false,
+        deviceShortcodeProvider: @escaping @MainActor () async throws -> DeviceShortcode?
     ) {
         self.init(
             analysisStore: analysisStore, host: host, installationID: installationID,
@@ -374,15 +375,7 @@ extension LibraryMetadataSync {
                 guard case .success(let cloudID) = mappings[localIdentifier] else { return nil }
                 return cloudID.stringValue
             },
-            deviceShortcodeProvider: { [weak client] in
-                guard let client else { return nil }
-                let descriptor = EntityCatalog[.device]
-                let filters = EntityFilterState([
-                    EntityFilterParameter.Device.installationId: [installationID]
-                ])
-                return try await client.list(descriptor, page: 1, pageSize: 1, filters: filters).items.first?
-                    .id
-            },
+            deviceShortcodeProvider: deviceShortcodeProvider,
             sendPage: { [weak client] inputs in
                 guard let client else { throw LibraryMetadataSyncError.clientUnavailable }
                 try await client.recordImageSightings(inputs)

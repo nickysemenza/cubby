@@ -93,15 +93,21 @@ struct CompanionCommand: AsyncParsableCommand {
         }
         defer { lock.release() }
         let outbox = CompanionResultOutbox<ImageProcessingResult>(fileURL: outboxURL)
-        // The CLI is its own device: one id per process identity, so the server never treats
-        // the app's and the CLI's sockets as one device. (The app's id additionally lives in a
-        // data-protection Keychain item the CLI has no business reading.)
+        // The CLI is its own install (`bundle: .cli`) that attaches to this Mac's `Device` via the
+        // same hashed `IOPlatformUUID` machine key the macOS app uses. (The app's installation ID
+        // lives in a data-protection Keychain item the CLI does not read.)
         let deviceID = try CompanionDeviceIdentity.loadOrCreate(
             at: URL.applicationSupportDirectory.appending(path: "Cubby/companion-device-id"))
-        let deviceName = "\(ProcessInfo.processInfo.hostName) (cubby CLI)"
+        #if os(macOS)
+            let deviceName = DeviceMachineIdentity.suggestedMacComputerName()
+            let machineKey = DeviceMachineIdentity.macMachineKey()
+        #else
+            let deviceName = ProcessInfo.processInfo.hostName
+            let machineKey: String? = nil
+        #endif
 
         log(
-            "device \(deviceID.uuidString.lowercased()) \"\(deviceName)\" → \(context.baseURL.absoluteString)"
+            "install \(deviceID.uuidString.lowercased()) \"\(deviceName)\" (cli) → \(context.baseURL.absoluteString)"
         )
         if let reason = FoundationModelsImageDescriber().unavailableReason() {
             log("describe_image: unavailable — \(reason); hello advertises actualImageDescription=false")
@@ -115,7 +121,8 @@ struct CompanionCommand: AsyncParsableCommand {
         let (events, continuation) = AsyncStream<Event>.makeStream()
         let worker = CompanionImageWorker(
             baseURL: context.baseURL, credentials: context.credentials, deviceID: deviceID,
-            deviceName: deviceName, foreground: true, maximumConcurrentCommands: slots,
+            deviceName: deviceName, machineKey: machineKey, bundle: .cli, foreground: true,
+            maximumConcurrentCommands: slots,
             outbox: outbox, identity: context.identity,
             failureObserver: { continuation.yield(.failure(String(describing: $0))) },
             activityObserver: { continuation.yield(.activity($0)) },

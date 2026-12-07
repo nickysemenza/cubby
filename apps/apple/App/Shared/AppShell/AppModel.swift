@@ -39,11 +39,7 @@ final class AppModel {
     private static let baseURLKey = "cubby.baseURL"
     /// Only a first-registration suggestion; Cubby's edited Device name is authoritative.
     static var suggestedDeviceName: String {
-        #if os(iOS)
-            UIDevice.current.model
-        #else
-            ProcessInfo.processInfo.hostName
-        #endif
+        AppMachineIdentity.suggestedDeviceName
     }
     static let productionBaseURL = URL(string: SharedConstants.appOrigin)!
     static let localBaseURL = URL(string: "http://localhost:3000")!
@@ -54,9 +50,28 @@ final class AppModel {
     private(set) var client: CubbyClient
     private(set) var auth: AuthFlow
     private(set) var credentials: CredentialProvider
-    /// This device's master "Automatic work on this device" switch, mirrored to its `Device` row.
-    /// Loaded once at init; every change goes through `setParticipation(automaticWork:)`.
+    /// This device's master "Automatic work on this device" switch, mirrored to its `DeviceInstall`
+    /// row. Loaded once at init; every change goes through `setParticipation(automaticWork:)`.
     private(set) var participation: DeviceParticipation
+    /// The server-resolved `Device` and `DeviceInstall` shortcodes for this app copy on the
+    /// active host, populated by `device.register` (`syncDeviceParticipation()`).
+    private(set) var registeredDevice: DeviceRegisterOutput?
+
+    /// Returns `"This device"` for the matching `Device` row and `"This app"` for the matching
+    /// `DeviceInstall` row, or `nil` for every other record.
+    func currentMarkerLabel(for key: EntityKey, row: EntityRow) -> String? {
+        switch key {
+        case .device:
+            return registeredDevice?.deviceId == row.id ? "This device" : nil
+        case .deviceInstall:
+            if registeredDevice?.deviceInstallId == row.id { return "This app" }
+            let localID = AppInstallationID.current.uuidString.lowercased()
+            if row.raw["installationId"]?.stringValue?.lowercased() == localID { return "This app" }
+            return nil
+        default:
+            return nil
+        }
+    }
     let navigator = Navigator()
     let recipeCooking = RecipeCookingState()
     let browseCounts = BrowseCountsModel()
@@ -194,7 +209,12 @@ final class AppModel {
         let sync = LibraryMetadataSync(
             analysisStore: analysisStore, library: photoLibrary, matches: photoMatches, client: client,
             host: host, installationID: AppInstallationID.current.uuidString.lowercased(),
-            isParticipating: participation.automaticWork, isSignedIn: phase == .signedIn)
+            isParticipating: participation.automaticWork, isSignedIn: phase == .signedIn,
+            deviceShortcodeProvider: { [weak self] in
+                guard let self else { return nil }
+                if let deviceID = self.registeredDevice?.deviceId { return deviceID }
+                return await self.syncDeviceParticipation()?.deviceId
+            })
         // Unlike the sweep, there is no "Photos tab appeared" hook driving this — kick it once so
         // any strong matches computed before this instance existed are not missed.
         sync.reconcile()
@@ -514,6 +534,7 @@ final class AppModel {
         }
         photoMatches.reset()
         photoLibrary.reset()
+        registeredDevice = nil
         credential = nil
         phase = .signedOut
         await spotlight.wipe()
@@ -604,28 +625,40 @@ final class AppModel {
         Task { await worker?.setParticipating(automaticWork) }
     }
 
-    /// Mirrors this install's participation onto its `Device` row through the generic generated
-    /// client. Never blocks the UI: a failure is reported and otherwise ignored.
-    private func syncDeviceParticipation() async {
+    /// Registers or refreshes this install's `Device` and `DeviceInstall` rows via `device.register`.
+    /// Never blocks the UI: a failure is reported and otherwise ignored.
+    @discardableResult
+    func syncDeviceParticipation() async -> DeviceRegisterOutput? {
+        guard phase == .signedIn else { return nil }
+        let currentClient = client
         do {
-            try await DeviceRegistration.sync(
+            let registered = try await DeviceRegistration.sync(
                 .init(
                     installationID: AppInstallationID.current,
                     name: Self.suggestedDeviceName,
                     platform: DevicePlatform.current,
+                    machineKey: AppMachineIdentity.machineKey,
+                    bundle: AppMachineIdentity.bundle,
                     appVersion: ClientIdentity.executableVersion,
                     osVersion: ProcessInfo.processInfo.operatingSystemVersionString,
-                    automaticWork: participation.automaticWork
+                    automaticWork: participation.automaticWork,
+                    appleIntelligenceAvailable: FoundationModelsImageDescriber().availability() == .available
                 ),
-                client: client
+                client: currentClient
             )
+            if client === currentClient && phase == .signedIn {
+                registeredDevice = registered
+            }
+            return registered
         } catch {
             Diagnostics.report(error, context: "device.participation.sync")
+            return nil
         }
     }
 
     private func rebindClients() {
         dismissLastError()
+        registeredDevice = nil
         stopAutomaticPhotoMatching()
         storedLibraryMetadataSync?.cancel()
         photoMatches.reset()
@@ -696,6 +729,8 @@ final class AppModel {
                 credentials: credentials,
                 deviceID: AppInstallationID.current,
                 deviceName: Self.suggestedDeviceName,
+                machineKey: AppMachineIdentity.machineKey,
+                bundle: AppMachineIdentity.bundle,
                 foreground: companionSceneActive,
                 isParticipating: participation.automaticWork,
                 maximumConcurrentCommands: CompanionImageConcurrency.slots(

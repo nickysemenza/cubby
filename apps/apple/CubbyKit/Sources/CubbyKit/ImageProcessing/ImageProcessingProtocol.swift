@@ -58,6 +58,8 @@ extension ImageProcessingHello {
     /// This device's capability report, sent with every `imageProcessing.pull`.
     static func companion(
         deviceID: UUID, deviceName: String, foreground: Bool,
+        machineKey: String? = nil,
+        bundle: DeviceInstallBundle? = nil,
         subjectLiftAvailable: Bool = true,
         imageDescriptionAvailable: Bool,
         automaticWork: Bool
@@ -75,6 +77,8 @@ extension ImageProcessingHello {
             appVersion: ClientIdentity.executableVersion,
             deviceName: deviceName,
             osVersion: ProcessInfo.processInfo.operatingSystemVersionString,
+            machineKey: machineKey.map { .value($0) } ?? .absent,
+            bundle: bundle.map { .value($0) } ?? .absent,
             capabilities: ImageProcessingCapabilities(
                 visionSubjectLift: .init(
                     available: subjectLiftAvailable,
@@ -85,7 +89,7 @@ extension ImageProcessingHello {
                 jpegNormalization: .init(available: true, revision: ._1),
                 foreground: foreground),
             // The device owns this switch; the server mirrors it onto the
-            // `Device` row and refuses to assign work when it is off.
+            // `DeviceInstall` row and refuses to assign work when it is off.
             participation: .init(automaticWork: automaticWork))
     }
 }

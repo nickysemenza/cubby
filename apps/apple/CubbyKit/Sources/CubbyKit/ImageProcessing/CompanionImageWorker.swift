@@ -165,6 +165,8 @@ public actor CompanionImageWorker {
     private let jobObserver: JobObserver?
     private let deviceID: UUID
     private let deviceName: String
+    private let machineKey: String?
+    private let bundle: DeviceInstallBundle?
     private var foreground: Bool
     /// The master "Automatic work on this device" switch. `false` keeps `start()`/`stop()` working
     /// normally but never subscribes (`platformAllowsConnection`); flipping it off mid-session
@@ -239,6 +241,8 @@ public actor CompanionImageWorker {
         credentials: CredentialProvider,
         deviceID: UUID,
         deviceName: String,
+        machineKey: String? = nil,
+        bundle: DeviceInstallBundle? = nil,
         foreground: Bool,
         isParticipating: Bool = true,
         maximumConcurrentCommands: Int = CompanionImageConcurrency.automatic,
@@ -255,6 +259,7 @@ public actor CompanionImageWorker {
         // other client the app builds.
         self.init(
             baseURL: baseURL, credentials: credentials, deviceID: deviceID, deviceName: deviceName,
+            machineKey: machineKey, bundle: bundle,
             foreground: foreground, isParticipating: isParticipating,
             maximumConcurrentCommands: maximumConcurrentCommands, outbox: outbox,
             session: session,
@@ -270,6 +275,8 @@ public actor CompanionImageWorker {
         credentials: CredentialProvider,
         deviceID: UUID,
         deviceName: String,
+        machineKey: String? = nil,
+        bundle: DeviceInstallBundle? = nil,
         foreground: Bool,
         isParticipating: Bool = true,
         maximumConcurrentCommands: Int = CompanionImageConcurrency.automatic,
@@ -288,6 +295,8 @@ public actor CompanionImageWorker {
         self.credentials = credentials
         self.deviceID = deviceID
         self.deviceName = deviceName
+        self.machineKey = machineKey
+        self.bundle = bundle
         self.foreground = foreground
         self.isParticipating = isParticipating
         self.maximumConcurrentCommands = CompanionImageConcurrency.slots(for: maximumConcurrentCommands)
@@ -505,6 +514,7 @@ public actor CompanionImageWorker {
     private func hello(foreground: Bool) -> ImageProcessingHello {
         .companion(
             deviceID: deviceID, deviceName: deviceName, foreground: foreground,
+            machineKey: machineKey, bundle: bundle,
             imageDescriptionAvailable: FoundationModelsImageDescriber().availability() == .available,
             automaticWork: isParticipating)
     }

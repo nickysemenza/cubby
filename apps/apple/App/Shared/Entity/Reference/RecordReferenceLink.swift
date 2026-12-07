@@ -17,19 +17,27 @@ struct RecordReferenceLink: View {
     /// False inside a row that already owns a context menu (a detail field's Explain menu): a
     /// nested menu would mask the row's on iOS, so the row adds `RecordReferenceMenuItems` itself.
     var hasMenu = true
+    /// Optional explicit open action for hosts outside the main `NavigationStack` (such as the
+    /// macOS Settings window, which routes into the main window instead of pushing locally).
+    var openAction: (() -> Void)? = nil
 
     var body: some View {
         let link = Group {
             if ref.opens {
-                NavigationLink(value: ref.route) { RecordReferenceLabel(ref: ref, chrome: chrome) }
-                    .buttonStyle(.plain)
+                if let openAction {
+                    Button(action: openAction) { RecordReferenceLabel(ref: ref, chrome: chrome) }
+                        .buttonStyle(.plain)
+                } else {
+                    NavigationLink(value: ref.route) { RecordReferenceLabel(ref: ref, chrome: chrome) }
+                        .buttonStyle(.plain)
+                }
             } else {
                 RecordReferenceLabel(ref: ref, chrome: chrome)
             }
         }
         .multilineTextAlignment(alignment)
         if hasMenu {
-            link.modifier(RecordReferenceMenu(ref: ref))
+            link.modifier(RecordReferenceMenu(ref: ref, openAction: openAction))
         } else {
             link
         }
@@ -84,17 +92,18 @@ struct RecordReferenceLabel: View {
 /// Open / Copy link / Copy shortcode / Share for any reference, with the iOS peek preview.
 struct RecordReferenceMenu: ViewModifier {
     let ref: RecordReference
+    var openAction: (() -> Void)? = nil
     @Environment(AppModel.self) private var appModel
 
     func body(content: Content) -> some View {
         #if os(iOS)
             content.contextMenu {
-                RecordReferenceMenuItems(ref: ref)
+                RecordReferenceMenuItems(ref: ref, openAction: openAction)
             } preview: {
                 RecordPeek(ref: ref).environment(appModel)
             }
         #else
-            content.contextMenu { RecordReferenceMenuItems(ref: ref) }
+            content.contextMenu { RecordReferenceMenuItems(ref: ref, openAction: openAction) }
         #endif
     }
 }
@@ -102,13 +111,18 @@ struct RecordReferenceMenu: ViewModifier {
 /// A reference's menu items, for a row whose own context menu also names the record.
 struct RecordReferenceMenuItems: View {
     let ref: RecordReference
+    var openAction: (() -> Void)? = nil
     @Environment(AppModel.self) private var appModel
 
     var body: some View {
         let url = appModel.webHandoff.url(.record(key: ref.entity, id: ref.targetID))
         if ref.opens {
             Button("Open", systemImage: "arrow.right.circle") {
-                appModel.navigator.openRecord(RecordSelection(key: ref.entity, id: ref.targetID))
+                if let openAction {
+                    openAction()
+                } else {
+                    appModel.navigator.openRecord(RecordSelection(key: ref.entity, id: ref.targetID))
+                }
             }
             #if os(macOS)
                 OpenInNewWindowButton(record: RecordSelection(key: ref.entity, id: ref.targetID))

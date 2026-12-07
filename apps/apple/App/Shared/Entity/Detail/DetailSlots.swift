@@ -10,6 +10,8 @@ enum DetailSlotRegistry {
     @MainActor
     private static func build(_ slot: ImplementedDetailSlotID, _ row: EntityRow) -> AnyView? {
         switch slot {
+        case .deviceInstalls:
+            return AnyView(DeviceInstallsDetailSlot(row: row))
         case .productNutrition:
             return AnyView(ProductNutritionDetailSlot(row: row))
         case .productUnitMappings:
