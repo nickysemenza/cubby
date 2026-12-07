@@ -178,7 +178,7 @@ describe("machinery retention", () => {
     ]);
 
     const outcome = await pruneRetiredAndSettledAsks(ctx.db, { now });
-    expect(outcome).toEqual({ affected: 4, more: false });
+    expect(outcome).toMatchObject({ affected: 4, more: false });
 
     const remaining = (
       await db.select({ inputHash: ask.inputHash }).from(ask)
@@ -294,7 +294,7 @@ describe("machinery retention", () => {
       },
     ]);
 
-    expect(await pruneRetiredAndSettledAsks(ctx.db, { now })).toEqual({
+    expect(await pruneRetiredAndSettledAsks(ctx.db, { now })).toMatchObject({
       affected: 1,
       more: false,
     });
@@ -310,7 +310,7 @@ describe("machinery retention", () => {
     ]);
 
     // The backfill copies each Ask's request onto its Answer; then they go.
-    expect(await backfillAnswerRequestIdentity(ctx.db)).toEqual({
+    expect(await backfillAnswerRequestIdentity(ctx.db)).toMatchObject({
       affected: 2,
       more: false,
     });
@@ -335,12 +335,102 @@ describe("machinery retention", () => {
       field: "brand",
       recordKey: "product:synthetic-record",
     });
-    expect(await backfillAnswerRequestIdentity(ctx.db)).toEqual({
+    expect(await backfillAnswerRequestIdentity(ctx.db)).toMatchObject({
       affected: 0,
       more: false,
     });
-    expect(await pruneRetiredAndSettledAsks(ctx.db, { now })).toEqual({
+    expect(await pruneRetiredAndSettledAsks(ctx.db, { now })).toMatchObject({
       affected: 2,
+      more: false,
+    });
+  });
+
+  it("walks Answers once by keyset and resumes retention phases from the cursor", async () => {
+    const db = getDb(ctx.db);
+    const keys = [0, 1, 2, 3, 4].map((n) => `syn-keyset-${n}`);
+    const inserted = await db
+      .insert(ask)
+      .values(
+        keys.map((inputHash, n) => ({
+          feature: "mailbox-triage",
+          producer: "model" as const,
+          promptVersion: "1",
+          inputHash,
+          // Odd rows declare no field: their Answer keeps `field` null.
+          input: {
+            feature: "mailbox-triage",
+            input: n % 2 ? { entity: "product" } : { field: `f${n}` },
+            outputRevision: "rev-1",
+          },
+          state: "answered" as const,
+          answeredAt: daysAgo(1),
+          createdAt: daysAgo(1),
+        })),
+      )
+      .returning({ id: ask.id, inputHash: ask.inputHash });
+    await db.insert(answer).values(
+      inserted.map((row) => ({
+        inputHash: row.inputHash,
+        feature: "mailbox-triage",
+        producer: "model" as const,
+        promptVersion: "1",
+        output: { ok: true },
+        askId: row.id,
+      })),
+    );
+
+    const seen: (string | null)[] = [];
+    let after: string | null = null;
+    let affected = 0;
+    for (;;) {
+      const batch = await backfillAnswerRequestIdentity(ctx.db, {
+        after,
+        windowSize: 2,
+      });
+      affected += batch.affected;
+      seen.push(batch.after);
+      after = batch.after;
+      if (!batch.more) break;
+    }
+    expect(affected).toBe(5);
+    expect(seen).toEqual(["syn-keyset-1", "syn-keyset-3", "syn-keyset-4"]);
+    const filled = await db
+      .select({ inputHash: answer.inputHash, field: answer.field })
+      .from(answer)
+      .where(sql`${answer.requestIdentity} IS NOT NULL`);
+    expect(filled.map((row) => row.field).sort()).toEqual([
+      "f0",
+      "f2",
+      "f4",
+      null,
+      null,
+    ]);
+
+    // Past the cursor nothing is re-inspected, even a row that reads pending.
+    await db.execute(
+      sql`UPDATE "Answer" SET "requestIdentity" = NULL WHERE "inputHash" = 'syn-keyset-0'`,
+    );
+    expect(
+      await backfillAnswerRequestIdentity(ctx.db, { after, windowSize: 2 }),
+    ).toEqual({ affected: 0, more: false, after: "syn-keyset-4" });
+
+    // A zero budget runs one batch and hands back where to resume.
+    const first = await runMachineryRetentionPage(ctx.db, {
+      now,
+      budgetMs: 0,
+    });
+    expect(first).toMatchObject({
+      answerIdentitiesBackfilled: 1,
+      cursor: { phase: "asks", after: null },
+      more: true,
+    });
+    const rest = await runMachineryRetentionPage(ctx.db, {
+      now,
+      cursor: first.cursor,
+    });
+    expect(rest).toMatchObject({
+      answerIdentitiesBackfilled: 0,
+      cursor: null,
       more: false,
     });
   });

@@ -45,6 +45,7 @@ import {
   run as runTable,
   runControlEvent,
   runOperation,
+  runStep,
   vendorAccount,
 } from "~/server/db/schema";
 import type { RunTargetRow } from "~/server/domains/run/repo/purpose-lifecycle";
@@ -370,6 +371,7 @@ export async function loadRunDetail(
     targets,
     agentModelUsage,
     gapCategories,
+    [lastStep],
   ] = await Promise.all([
     readRunHealthRows(db, run.id, now),
     database
@@ -430,6 +432,14 @@ export async function loadRunDetail(
     run.purpose === "mail_import"
       ? readMailRunGapCategories(database, run.id)
       : Promise.resolve(new Map<string, never>()),
+    database
+      .select({
+        at: sql<Date | null>`max(${runStep.updatedAt})`.mapWith(
+          runStep.updatedAt,
+        ),
+      })
+      .from(runStep)
+      .where(eq(runStep.runId, run.id)),
   ]);
   const { lookupEntityLabels } =
     await import("~/server/generic/shortcode/repo/shortcode-resolver");
@@ -489,6 +499,7 @@ export async function loadRunDetail(
     heartbeat: run.heartbeatAt,
     endedAt: header.endedAt,
     progress,
+    lastStepAt: lastStep?.at ?? null,
     lastTool: operations.at(-1),
     cost,
     lastWatchdogNudgeAt:
