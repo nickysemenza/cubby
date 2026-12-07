@@ -106,6 +106,7 @@ export const repositoryOwners = [
   "src/server/generic/shortcode/repo/shortcode-resolver.ts",
   "src/server/domains/product/repo/field-envelope.ts",
   "src/server/domains/email/repo/field-envelope.ts",
+  "src/server/domains/inventory/repo/field-envelope.ts",
   "src/server/generic/derived/repo/inherited-resolution.ts",
   "src/server/generic/entity-graph/repo/record-label.ts",
   "src/server/generic/derived/repo/envelope.ts",
