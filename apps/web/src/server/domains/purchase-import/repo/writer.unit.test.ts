@@ -1,8 +1,13 @@
-import { importExtractionOutcome } from "@cubby/schemas/purchase-import";
+import {
+  extractedPurchaseLine,
+  importExtractionOutcome,
+} from "@cubby/schemas/purchase-import";
 import { describe, expect, it } from "vitest";
 
 import { buildPurchaseImportPlan } from "~/server/domains/purchase-money/policy/import-plan";
 import { lineExternalIdentity } from "~/server/domains/purchase-money/repo/writer-decisions";
+
+import { extractApparelFields, missingApparelFieldsPatch } from "./writer";
 
 describe("purchase import line identity", () => {
   it("groups duplicate vendor SKUs before independent identity decisions", () => {
@@ -128,5 +133,50 @@ describe("purchase import semantic plan", () => {
         detail: "Synthetic priced lines disagreeing with the total.",
       }).success,
     ).toBe(false);
+  });
+});
+
+describe("purchase import structured apparel fields", () => {
+  it("parses optional structured apparel fields on extractedPurchaseLine", () => {
+    const parsed = extractedPurchaseLine.parse({
+      title: "Synthetic Trail Jacket",
+      amount: 199,
+      size: "M",
+      sizeSystem: "Alpha",
+      color: "Slate",
+      fit: "Regular",
+      materialComposition: "100% Recycled Nylon",
+    });
+    expect(extractApparelFields(parsed)).toEqual({
+      size: "M",
+      sizeSystem: "Alpha",
+      color: "Slate",
+      fit: "Regular",
+      materialComposition: "100% Recycled Nylon",
+    });
+  });
+
+  it("backfills only missing apparel fields without clobbering existing member-set values", () => {
+    const patch = missingApparelFieldsPatch(
+      {
+        size: "M",
+        sizeSystem: null,
+        color: "Deep Slate",
+        fit: "",
+        materialComposition: null,
+      },
+      {
+        size: "L",
+        sizeSystem: "Alpha",
+        color: "Slate",
+        fit: "Regular",
+        materialComposition: "100% Recycled Nylon",
+      },
+    );
+    expect(patch).toEqual({
+      sizeSystem: "Alpha",
+      fit: "Regular",
+      materialComposition: "100% Recycled Nylon",
+    });
   });
 });

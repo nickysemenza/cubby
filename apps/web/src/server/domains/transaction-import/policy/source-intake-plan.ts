@@ -8,8 +8,85 @@ import type {
   transactionImport,
   transactionImportRecord,
 } from "~/server/db/retained-tables";
-import { providerIdentityClaims } from "~/server/domains/transaction-import/policy/source-transaction-record-identity";
+import {
+  matchStatementAccount,
+  type StatementAccountCandidate,
+} from "~/server/domains/financial-transaction/policy/statement-account";
+import {
+  providerIdentityClaims,
+  statementProviderAccountId,
+} from "~/server/domains/transaction-import/policy/source-transaction-record-identity";
 import { constraintViolation } from "~/server/errors/app-error";
+
+const nonEmptyText = (value: unknown): string | null =>
+  typeof value === "string" && value.trim().length > 0 ? value.trim() : null;
+
+const optionalString = z.string().nullish().catch(undefined);
+
+const rawDescriptionPayload = z.object({
+  cleansed_description: optionalString,
+  original_description: optionalString,
+  originalStatement: optionalString,
+  plaidName: optionalString,
+  merchantName: optionalString,
+  merchant: z
+    .union([z.string(), z.object({ name: optionalString })])
+    .nullish()
+    .catch(undefined),
+  transaction: z
+    .object({
+      cleansed_description: optionalString,
+      original_description: optionalString,
+      originalStatement: optionalString,
+      plaidName: optionalString,
+      merchantName: optionalString,
+    })
+    .nullish()
+    .catch(undefined),
+});
+
+/**
+ * Fall back to provider payload description fields or merchant when
+ * `rawDescription` is null/blank so statement observations and derived bank
+ * transactions preserve any description the provider supplied.
+ */
+export function resolveRawDescription({
+  rawDescription,
+  merchant,
+  providerData,
+}: {
+  rawDescription: string | null | undefined;
+  merchant?: string | null;
+  providerData?: unknown;
+}): string {
+  if (nonEmptyText(rawDescription)) return rawDescription!;
+  const parsed = rawDescriptionPayload.safeParse(providerData);
+  const payload = parsed.success ? parsed.data : null;
+  const nestedTx = payload?.transaction ?? null;
+  const payloadMerchant =
+    typeof payload?.merchant === "string"
+      ? payload.merchant
+      : payload?.merchant?.name;
+  const candidates = [
+    payload?.cleansed_description,
+    nestedTx?.cleansed_description,
+    payload?.original_description,
+    nestedTx?.original_description,
+    payload?.originalStatement,
+    nestedTx?.originalStatement,
+    payload?.plaidName,
+    nestedTx?.plaidName,
+    payload?.merchantName,
+    nestedTx?.merchantName,
+    payloadMerchant,
+    merchant,
+  ];
+  for (const candidate of candidates) {
+    const text = nonEmptyText(candidate);
+    if (text) return text;
+  }
+  return rawDescription ?? "";
+}
 
 /**
  * Source intake is two steps: `planSourceIntake` turns the locked rows and the
@@ -44,6 +121,10 @@ export type PreparedRow = {
   legacyExternalId: string;
 };
 
+type IntakeAccountCandidate = Omit<StatementAccountCandidate, "id"> & {
+  id: NonNullable<Owner["accountId"]>;
+};
+
 export type SourceIntakeLoaded = {
   source: string;
   existingBatch: Batch | undefined;
@@ -52,6 +133,7 @@ export type SourceIntakeLoaded = {
   byKey: Map<string, Owner>;
   locked: Owner[];
   retained: Observation[];
+  accounts?: readonly IntakeAccountCandidate[];
 };
 
 /** A stored occurrence, or one this plan mints, named by its identity key. */
@@ -98,6 +180,7 @@ type MintedObservation = {
 type HeadChange = {
   owner: OwnerRef;
   head: ObservationRef | null;
+  accountId: Owner["accountId"];
   reviewState: Owner["reviewState"];
   lastObservedAt: Date;
   version: number;
@@ -330,10 +413,33 @@ const observationRefKey = (ref: ObservationRef) =>
     ? ref.id
     : `minted:${ownerRefKey(ref.minted.owner)}|${ref.minted.factFingerprint}`;
 
+function resolveIntakeAccountId(
+  source: string,
+  row: Row,
+  accounts: readonly IntakeAccountCandidate[] | undefined,
+): Owner["accountId"] {
+  if (!accounts?.length) return null;
+  const match = matchStatementAccount(
+    {
+      source,
+      descriptor: row.accountDescriptor,
+      providerAccountId: statementProviderAccountId(
+        source,
+        row.providerAccountId,
+        row.providerData,
+      ),
+      date: row.statementDate,
+    },
+    accounts,
+  );
+  return match.kind === "matched" ? match.account.id : null;
+}
+
 /** The columns head selection reads; a minted occurrence starts at the column defaults. */
 type HeadState = Pick<
   Owner,
   | "identityScope"
+  | "accountId"
   | "currentObservationId"
   | "reviewState"
   | "withdrawnAt"
@@ -345,20 +451,33 @@ function planHeads(
   chosen: ChosenRow[],
   retained: Observation[],
   observedAt: Date,
+  source: string,
+  accounts: readonly IntakeAccountCandidate[] | undefined,
 ): HeadChange[] {
   // oxlint-disable-next-line complexity -- Head selection combines evidence, ordering, withdrawal and conflict fences.
   return chosen.flatMap((row) => {
     const ownerRef = ownerRefOf(row);
     if (!ownerRef || row.member) return [];
+    const resolvedAccountId = resolveIntakeAccountId(
+      source,
+      row.incoming.row,
+      accounts,
+    );
     const owner: HeadState = row.owner ?? {
       id: ownerRefKey(ownerRef)!,
       identityScope: row.incoming.identity!.scope,
+      accountId: resolvedAccountId,
       currentObservationId: null,
       reviewState: "ready",
       withdrawnAt: null,
       lastObservedAt: observedAt,
       version: 1,
     };
+    const accountId = owner.accountId ?? resolvedAccountId;
+    const accountFilled =
+      row.owner !== undefined &&
+      row.owner.accountId === null &&
+      accountId !== null;
     const observation = observationRefOf(row);
     const observationId = "id" in observation ? observation.id : undefined;
     const differentFacts =
@@ -441,6 +560,7 @@ function planHeads(
     if (
       row.owner &&
       !semantic &&
+      !accountFilled &&
       lastObservedAt.getTime() === owner.lastObservedAt.getTime()
     )
       return [];
@@ -448,6 +568,7 @@ function planHeads(
       {
         owner: ownerRef,
         head,
+        accountId,
         reviewState,
         lastObservedAt,
         version: owner.version + (semantic ? 1 : 0),
@@ -583,6 +704,11 @@ export function planSourceIntake(
           positionedInBatch: identity.kind === "positioned",
           values: {
             source,
+            accountId: resolveIntakeAccountId(
+              source,
+              incoming.row,
+              loaded.accounts,
+            ),
             identityKind: identity.kind,
             identityScope: identity.scope,
             providerIdentity: identity.providerId,
@@ -632,6 +758,7 @@ export function planSourceIntake(
           values: {
             ...incoming.row,
             source,
+            rawDescription: resolveRawDescription(incoming.row),
             factFingerprint: incoming.factFingerprint,
             providerTransactionId: incoming.row.providerTransactionId ?? null,
             providerAccountId: incoming.row.providerAccountId ?? null,
@@ -650,7 +777,13 @@ export function planSourceIntake(
         };
       }),
     });
-  const headChanges = planHeads(chosen, loaded.retained, observedAt);
+  const headChanges = planHeads(
+    chosen,
+    loaded.retained,
+    observedAt,
+    source,
+    loaded.accounts,
+  );
   if (headChanges.length)
     writes.push({ kind: "update_heads", changes: headChanges });
   const memberships = chosen.map((row): PlannedMembership => ({

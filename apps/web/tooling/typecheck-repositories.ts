@@ -47,6 +47,7 @@ export const repositoryOwners = [
   "src/server/domains/purchase-money/policy/order-booking.ts",
   "src/server/domains/purchase-money/policy/order-identity.ts",
   "src/server/domains/purchase-money/repo/order-identity-sql.ts",
+  "src/server/domains/purchase-money/repo/fulfillment-owner-sql.ts",
   "src/server/domains/purchase-money/policy/payment-keys.ts",
   "src/server/domains/financial-transaction/policy/payment-amount-key.ts",
   "src/server/domains/purchase-money/policy/combined-charge.ts",

@@ -265,4 +265,60 @@ describe("photo product candidate ranking", () => {
       points: -80,
     });
   });
+
+  it("converges reordered brand/category titles symmetrically and blocks conflicting structured apparel variants", () => {
+    const categoryId = parseEntityId(
+      "productCategory",
+      "00000000-0000-4000-8000-000000000055",
+    );
+    const matchingPurchase = {
+      id: parseEntityId("product", crypto.randomUUID()),
+      shortcode: "PRD-5M1A",
+      name: "Atelier x ForgeWear Lunar Shoe",
+      brandName: "ForgeWear",
+      brandId,
+      categoryId,
+      color: "Black",
+      size: "9",
+      sizeSystem: "US",
+      hasOwnPhoto: false,
+      hasPhotoImport: false,
+      hasPurchase: true,
+      hasInventory: false,
+    };
+    const conflictingColorPurchase = {
+      id: parseEntityId("product", crypto.randomUUID()),
+      shortcode: "PRD-5M1B",
+      name: "Atelier x ForgeWear Lunar Shoe",
+      brandName: "ForgeWear",
+      brandId,
+      categoryId,
+      color: "Cream",
+      size: "9",
+      sizeSystem: "US",
+      hasOwnPhoto: false,
+      hasPhotoImport: false,
+      hasPurchase: true,
+      hasInventory: false,
+    };
+
+    const ranked = rankPhotoProductCandidates(
+      {
+        name: "ForgeWear x Atelier Lunar Shoe",
+        brandName: "ForgeWear",
+        brandId,
+        categoryId,
+        color: "Black",
+        size: "9",
+        sizeSystem: "US",
+      },
+      [conflictingColorPurchase, matchingPurchase],
+    );
+
+    expect(ranked[0]?.shortcode).toBe("PRD-5M1A");
+    expect(ranked[0]?.convergenceTier).toBe("auto_merge");
+    expect(ranked[1]?.shortcode).toBe("PRD-5M1B");
+    expect(ranked[1]?.convergenceTier).toBe("distinct_variant");
+    expect(ranked[1]?.variant.color.relation).toBe("different");
+  });
 });

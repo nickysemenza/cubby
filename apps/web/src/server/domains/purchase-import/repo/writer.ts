@@ -26,7 +26,10 @@ import {
   product,
   sourceOrderObservation,
 } from "~/server/db/schema";
-import { createProvenProduct } from "~/server/domains/product/repo/crud";
+import {
+  createProvenProduct,
+  updateProduct,
+} from "~/server/domains/product/repo/crud";
 import {
   externalIdKey,
   findProductsByExternalIds,
@@ -235,6 +238,53 @@ async function readLearnedIdentifiers(
   return { owners, primaries };
 }
 
+export type ProductApparelFields = {
+  size?: string | null;
+  sizeSystem?: string | null;
+  color?: string | null;
+  fit?: string | null;
+  materialComposition?: string | null;
+};
+
+const APPAREL_FIELD_KEYS = [
+  "size",
+  "sizeSystem",
+  "color",
+  "fit",
+  "materialComposition",
+] as const;
+
+/** Extract non-empty trimmed apparel fields from an incoming line or photo group. */
+export function extractApparelFields(
+  input: ProductApparelFields,
+): Partial<Record<(typeof APPAREL_FIELD_KEYS)[number], string>> {
+  const fields: Partial<Record<(typeof APPAREL_FIELD_KEYS)[number], string>> =
+    {};
+  for (const key of APPAREL_FIELD_KEYS) {
+    const trimmed = input[key]?.trim();
+    if (trimmed) fields[key] = trimmed;
+  }
+  return fields;
+}
+
+/**
+ * Compute only missing apparel fields to backfill on an existing Product,
+ * preserving every existing member-set or previously recorded value.
+ */
+export function missingApparelFieldsPatch(
+  existing: ProductApparelFields,
+  incoming: ProductApparelFields,
+): Partial<Record<(typeof APPAREL_FIELD_KEYS)[number], string>> {
+  const patch: Partial<Record<(typeof APPAREL_FIELD_KEYS)[number], string>> =
+    {};
+  for (const key of APPAREL_FIELD_KEYS) {
+    const current = existing[key]?.trim();
+    const next = incoming[key]?.trim();
+    if (!current && next) patch[key] = next;
+  }
+  return patch;
+}
+
 /**
  * Resolves each line's Product in line order, as a per-line resolve would,
  * from reads batched across the lines in `requests`. A line whose SKU an
@@ -265,6 +315,7 @@ export function lineProductResolver(
   const sources = new Map<ExtractedPurchaseLine, string>();
   const guards = new Map<ExtractedPurchaseLine, IdentityGuardFacts>();
   let liveReviewed = new Map<string, string>();
+  const liveApparel = new Map<string, ProductApparelFields>();
   let started = false;
   let registered = false;
   const byIdentity = new Map<string, string>();
@@ -302,26 +353,75 @@ export function lineProductResolver(
         return [];
       }
     });
-    if (reviewed.length)
-      liveReviewed = new Map(
-        (
-          await tx
-            .select({ id: product.id, shortcode: product.shortcode })
-            .from(product)
-            .where(
-              and(
-                notDeleted(product),
-                sql`${product.id} = ANY(${uuidArrayParam(reviewed)})`,
-              ),
-            )
-        ).map((row) => [row.id, row.shortcode]),
-      );
+    if (reviewed.length) {
+      const rows = await tx
+        .select({
+          id: product.id,
+          shortcode: product.shortcode,
+          size: product.size,
+          sizeSystem: product.sizeSystem,
+          color: product.color,
+          fit: product.fit,
+          materialComposition: product.materialComposition,
+        })
+        .from(product)
+        .where(
+          and(
+            notDeleted(product),
+            sql`${product.id} = ANY(${uuidArrayParam(reviewed)})`,
+          ),
+        );
+      liveReviewed = new Map(rows.map((row) => [row.id, row.shortcode]));
+      for (const row of rows) {
+        liveApparel.set(row.id, {
+          size: row.size,
+          sizeSystem: row.sizeSystem,
+          color: row.color,
+          fit: row.fit,
+          materialComposition: row.materialComposition,
+        });
+      }
+    }
     const plain = creating.filter((line) => !lineIdentifiers(line).length);
     for (const [line, facts] of await loadOrderProductProof(
       tx,
       plain.map((line) => ({ line, source: "" })),
     ))
       guards.set(line, facts);
+  };
+
+  const fillMissingApparel = async (
+    productId: ProductId,
+    line: ExtractedPurchaseLine,
+  ) => {
+    const incoming = extractApparelFields(line);
+    if (!Object.keys(incoming).length) return;
+    let current = liveApparel.get(productId);
+    if (!current) {
+      const [row] = await tx
+        .select({
+          size: product.size,
+          sizeSystem: product.sizeSystem,
+          color: product.color,
+          fit: product.fit,
+          materialComposition: product.materialComposition,
+        })
+        .from(product)
+        .where(and(eq(product.id, productId), notDeleted(product)));
+      if (!row) return;
+      current = row;
+      liveApparel.set(productId, current);
+    }
+    const patch = missingApparelFieldsPatch(current, incoming);
+    if (!Object.keys(patch).length) return;
+    await updateProduct(
+      databaseForTransaction(tx),
+      productId,
+      patch,
+      options.actor,
+      (_tx, row) => Promise.resolve(row),
+    );
+    liveApparel.set(productId, { ...current, ...patch });
   };
 
   // The issuer registers at the first line that needs it; the rest read the
@@ -475,18 +575,35 @@ export function lineProductResolver(
       if (!decision.productId && resolvedEarlier) {
         const id = parseEntityId("product", resolvedEarlier);
         await checkExactOwners(id, line, source, guards.get(line)?.owners);
+        await fillMissingApparel(id, line);
         return id;
       }
       if (decision.productId) {
         const reviewedId = parseEntityId("product", decision.productId);
-        const shortcode =
-          liveReviewed.get(reviewedId) ??
-          (
-            await tx
-              .select({ shortcode: product.shortcode })
-              .from(product)
-              .where(and(eq(product.id, reviewedId), notDeleted(product)))
-          )[0]?.shortcode;
+        let shortcode = liveReviewed.get(reviewedId);
+        if (!shortcode) {
+          const [row] = await tx
+            .select({
+              shortcode: product.shortcode,
+              size: product.size,
+              sizeSystem: product.sizeSystem,
+              color: product.color,
+              fit: product.fit,
+              materialComposition: product.materialComposition,
+            })
+            .from(product)
+            .where(and(eq(product.id, reviewedId), notDeleted(product)));
+          shortcode = row?.shortcode;
+          if (row) {
+            liveApparel.set(reviewedId, {
+              size: row.size,
+              sizeSystem: row.sizeSystem,
+              color: row.color,
+              fit: row.fit,
+              materialComposition: row.materialComposition,
+            });
+          }
+        }
         if (!shortcode)
           throw new Error("The reviewed Product no longer exists.");
         shortcodes.set(reviewedId, shortcode);
@@ -502,6 +619,7 @@ export function lineProductResolver(
           decision.automatic ?? false,
           decision.reviewedExisting,
         );
+        await fillMissingApparel(reviewedId, line);
         if (externalIdentity) byIdentity.set(externalIdentity, reviewedId);
         return reviewedId;
       }
@@ -511,6 +629,7 @@ export function lineProductResolver(
       if (createdEarlier) {
         const id = parseEntityId("product", createdEarlier);
         await checkExactOwners(id, line, source, guards.get(line)?.owners);
+        await fillMissingApparel(id, line);
         return id;
       }
       let facts = guards.get(line);
@@ -527,12 +646,14 @@ export function lineProductResolver(
         seenSlots.add(slot);
         return { ...identifier, isPrimary, url: line.productUrl };
       });
+      const apparelFields = extractApparelFields(line);
       const created = await createProvenProduct(
         tx,
         {
           name: line.title,
           brandId: null,
           externalIds,
+          ...apparelFields,
           notes:
             decision.distinctFrom
               ?.map(({ url, quote }) => [quote, url].filter(Boolean).join("\n"))
@@ -547,6 +668,7 @@ export function lineProductResolver(
         },
         options.actor,
       );
+      liveApparel.set(created.id, apparelFields);
       onCreated?.(created.id);
       shortcodes.set(created.id, created.shortcode);
       for (const identifier of externalIds) {

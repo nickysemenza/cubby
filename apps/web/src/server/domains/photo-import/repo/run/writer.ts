@@ -341,6 +341,31 @@ async function resolvePhotoBrand(
   return resolveProductBrandName(db, selection.brandCreate.name);
 }
 
+function normalizeOptionalApparelFields<
+  T extends {
+    size?: string | null;
+    sizeSystem?: string | null;
+    color?: string | null;
+    fit?: string | null;
+    materialComposition?: string | null;
+  },
+>(fields: T): T {
+  const next = { ...fields };
+  for (const key of [
+    "size",
+    "sizeSystem",
+    "color",
+    "fit",
+    "materialComposition",
+  ] as const) {
+    if (key in next && next[key] !== undefined) {
+      const trimmed = next[key]?.trim();
+      next[key] = trimmed ? trimmed : null;
+    }
+  }
+  return next;
+}
+
 /** Resolve the group's target Product — an existing one by id, or a brand-new one. */
 async function resolveProduct(
   tx: DrizzleTransaction,
@@ -372,8 +397,9 @@ async function resolveProduct(
       const {
         brandCreate: _brandCreate,
         externalIds,
-        ...changes
+        ...rawChanges
       } = input.review.productChanges;
+      const changes = normalizeOptionalApparelFields(rawChanges);
       if (externalIds?.length)
         await assertPhotoIdentifierOwnership(tx, externalIds, id);
       if (brandId !== undefined) changes.brandId = brandId;
@@ -441,8 +467,9 @@ async function resolveProduct(
   const {
     brandCreate: _brandCreate,
     externalIds,
-    ...data
+    ...rawData
   } = input.product.create;
+  const data = normalizeOptionalApparelFields(rawData);
   const created = await createProvenProduct(
     tx,
     {

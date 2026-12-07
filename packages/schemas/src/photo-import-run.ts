@@ -118,6 +118,11 @@ const photoGroupProductFields = z.object({
       "Verified barcodes read from the photographed item. Approval adds them to the Product.",
     ),
   model: z.string().trim().max(200).nullable().optional(),
+  size: z.string().trim().max(100).nullable().optional(),
+  sizeSystem: z.string().trim().max(100).nullable().optional(),
+  color: z.string().trim().max(200).nullable().optional(),
+  fit: z.string().trim().max(100).nullable().optional(),
+  materialComposition: z.string().trim().max(500).nullable().optional(),
   notes: z.string().trim().max(4_000).nullable().optional(),
   tags: z.array(z.string().trim().min(1)).max(50).optional(),
 });

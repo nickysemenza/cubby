@@ -15,6 +15,7 @@ import type { Database } from "~/server/db";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { run as runTable } from "~/server/db/retained-tables";
+import { convergePhotoPurchaseDuplicatesPage } from "~/server/domains/product/operations/converge-duplicates";
 import { expireStaleRunsPage } from "~/server/domains/purchase-import/operations/run-review";
 import { retainedMailDiscoveryScope } from "~/server/domains/purchase-import/repo/gmail/discovery-admission";
 import { gmailOAuthConfigured } from "~/server/domains/purchase-import/repo/gmail/provider";
@@ -246,11 +247,17 @@ export async function discoverPurchases(
       emailAfter: z.uuid().nullable().default(null),
       shipmentAfter: z.uuid().nullable().default(null),
       shopOrderAfter: z.uuid().nullable().default(null),
+      productsConverged: z.boolean().default(false),
       retained: retainedAdmissionCursor.nullable().default(null),
     })
     .parse(raw ?? {});
   try {
-    if (!cursor.emailAfter && !cursor.retained && !cursor.shopOrderAfter) {
+    if (
+      !cursor.emailAfter &&
+      !cursor.retained &&
+      !cursor.shopOrderAfter &&
+      !cursor.productsConverged
+    ) {
       const shipmentAfter = await linkShipmentsByOrderIdPage(
         db,
         cursor.shipmentAfter
@@ -260,11 +267,16 @@ export async function discoverPurchases(
       );
       if (shipmentAfter)
         return {
-          cursor: { emailAfter: null, shipmentAfter, shopOrderAfter: null },
+          cursor: {
+            emailAfter: null,
+            shipmentAfter,
+            shopOrderAfter: null,
+            productsConverged: false,
+          },
           done: false,
         };
     }
-    if (!cursor.emailAfter && !cursor.retained) {
+    if (!cursor.emailAfter && !cursor.retained && !cursor.productsConverged) {
       const shopOrderAfter = await relinkUnlinkedShopOrdersPage(
         db,
         cursor.shopOrderAfter
@@ -274,7 +286,23 @@ export async function discoverPurchases(
       );
       if (shopOrderAfter)
         return {
-          cursor: { emailAfter: null, shipmentAfter: null, shopOrderAfter },
+          cursor: {
+            emailAfter: null,
+            shipmentAfter: null,
+            shopOrderAfter,
+            productsConverged: false,
+          },
+          done: false,
+        };
+      const converged = await convergePhotoPurchaseDuplicatesPage(db);
+      if (converged.merged > 0 && converged.remaining > 0)
+        return {
+          cursor: {
+            emailAfter: null,
+            shipmentAfter: null,
+            shopOrderAfter: null,
+            productsConverged: false,
+          },
           done: false,
         };
     }
@@ -289,6 +317,7 @@ export async function discoverPurchases(
         emailAfter: pending.after,
         shipmentAfter: null,
         shopOrderAfter: null,
+        productsConverged: true,
         ...(pending.resume ? { retained: pending.resume } : {}),
       },
       done: !pending.after && !pending.resume,

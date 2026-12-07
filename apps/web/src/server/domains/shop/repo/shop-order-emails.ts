@@ -31,6 +31,7 @@ import {
   purchaseEmailSourcesSql,
 } from "~/server/domains/email/repo/email-sql";
 import { normalizeOrderKey } from "~/server/domains/purchase-money/policy/order-identity";
+import { purchaseOwnerMatchesPartySql } from "~/server/domains/purchase-money/repo/fulfillment-owner-sql";
 
 export interface EmailPill {
   id: ShortcodeFor<"email">;
@@ -268,7 +269,11 @@ export async function loadEmailsByPurchaseIds(
     JOIN "Email" e ON e.id = source."emailId" AND ${notDeleted("e")}
     JOIN "Purchase" p ON p.id = source."purchaseId" AND ${notDeleted("p")}
     LEFT JOIN "VendorAccount" account ON account.id = p."vendorAccountId" AND ${notDeleted("account")}
-    WHERE account."ledgerPartyId" IS NULL OR account."ledgerPartyId" = e."ledgerPartyId"
+    WHERE ${purchaseOwnerMatchesPartySql({
+      purchaserOverrideId: sql`p."purchaserOverrideId"`,
+      accountPartyId: sql`account."ledgerPartyId"`,
+      partyId: sql`e."ledgerPartyId"`,
+    })}
     ORDER BY source."purchaseId", e.id, e."receivedAt" DESC
   `);
 
@@ -829,13 +834,23 @@ export async function findPurchaseForShopOrderViaEmails(
     const byOrderKey = await q
       .select({ id: purchase.id, orderId: purchase.orderId })
       .from(purchase)
-      .leftJoin(vendorAccount, eq(vendorAccount.id, purchase.vendorAccountId))
+      .leftJoin(
+        vendorAccount,
+        and(
+          eq(vendorAccount.id, purchase.vendorAccountId),
+          notDeleted(vendorAccount),
+        ),
+      )
       .where(
         and(
           notDeleted(purchase),
           isNotNull(purchase.orderId),
           input.vendorId ? eq(purchase.vendorId, input.vendorId) : undefined,
-          sql`coalesce(${purchase.purchaserOverrideId}, ${vendorAccount.ledgerPartyId}, ${input.ledgerPartyId}::uuid) = ${input.ledgerPartyId}::uuid`,
+          purchaseOwnerMatchesPartySql({
+            purchaserOverrideId: purchase.purchaserOverrideId,
+            accountPartyId: vendorAccount.ledgerPartyId,
+            partyId: sql`${input.ledgerPartyId}::uuid`,
+          }),
           sql`upper(regexp_replace(${purchase.orderId}, '[^A-Za-z0-9]', '', 'g')) = ANY(${textArrayParam(
             keyList.map((k) => k.replace(/[^A-Za-z0-9]/gu, "").toUpperCase()),
           )})`,

@@ -27,7 +27,6 @@ import {
   inArray,
   isNotNull,
   isNull,
-  ne,
   notExists,
   or,
   sql,
@@ -56,6 +55,11 @@ import {
 } from "~/server/domains/purchase-import/operations/import-orders";
 import { resolveImportVendor } from "~/server/domains/purchase-import/repo/import-vendor";
 import { acceptedOrdersBoundTo } from "~/server/domains/purchase-money/repo/accepted-order-read";
+import {
+  dirtyEmailStatesForFulfillmentLink,
+  findPurchaseForShopOrderViaShipment,
+  purchaseOwnerMatchesPartySql,
+} from "~/server/domains/purchase-money/repo/fulfillment-graph";
 import {
   purchaseForOrderAliases,
   retainOrderAliases,
@@ -195,19 +199,35 @@ async function emailPurchase(
   const matches = await getDb(db)
     .select({ id: purchase.id })
     .from(purchase)
-    .leftJoin(vendorAccount, eq(vendorAccount.id, purchase.vendorAccountId))
+    .leftJoin(
+      vendorAccount,
+      and(
+        eq(vendorAccount.id, purchase.vendorAccountId),
+        notDeleted(vendorAccount),
+      ),
+    )
     .where(
       and(
         notDeleted(purchase),
         alias
           ? and(
               sql`${purchase.id}=${alias}::uuid`,
-              sql`coalesce(${purchase.purchaserOverrideId},${vendorAccount.ledgerPartyId},${member}::uuid)=${member}::uuid`,
+              purchaseOwnerMatchesPartySql({
+                purchaserOverrideId: purchase.purchaserOverrideId,
+                accountPartyId: vendorAccount.ledgerPartyId,
+                partyId: sql`${member}::uuid`,
+                mode: "allowUnowned",
+              }),
             )
           : and(
               vendorId ? eq(purchase.vendorId, vendorId) : undefined,
               // Heuristic vendor/date/total matching requires positive owner evidence.
-              sql`coalesce(${purchase.purchaserOverrideId},${vendorAccount.ledgerPartyId})=${member}::uuid`,
+              purchaseOwnerMatchesPartySql({
+                purchaserOverrideId: purchase.purchaserOverrideId,
+                accountPartyId: vendorAccount.ledgerPartyId,
+                partyId: sql`${member}::uuid`,
+                mode: "requireKnownOwner",
+              }),
               sql`${purchase.date} BETWEEN ${day}::date - 2 AND ${day}::date + 2`,
               row.total === null
                 ? undefined
@@ -233,7 +253,13 @@ async function legacyMailPurchase(
   const matches = await getDb(db)
     .select({ id: purchase.id, orderId: purchase.orderId })
     .from(purchase)
-    .leftJoin(vendorAccount, eq(vendorAccount.id, purchase.vendorAccountId))
+    .leftJoin(
+      vendorAccount,
+      and(
+        eq(vendorAccount.id, purchase.vendorAccountId),
+        notDeleted(vendorAccount),
+      ),
+    )
     .leftJoin(
       entityExternalId,
       and(
@@ -252,7 +278,12 @@ async function legacyMailPurchase(
         isNull(entityExternalId.id),
         eq(purchase.statedTotal, row.total),
         // Never coalesce unknown owners to the Shop member on heuristic matches.
-        sql`coalesce(${purchase.purchaserOverrideId},${vendorAccount.ledgerPartyId})=${member}::uuid`,
+        purchaseOwnerMatchesPartySql({
+          purchaserOverrideId: purchase.purchaserOverrideId,
+          accountPartyId: vendorAccount.ledgerPartyId,
+          partyId: sql`${member}::uuid`,
+          mode: "requireKnownOwner",
+        }),
         sql`${purchase.date} BETWEEN ${day}::date - 2 AND ${day}::date + 2`,
       ),
     )
@@ -301,7 +332,12 @@ async function matchingStatementLumpPurchase(
         notDeleted(purchase),
         eq(purchase.vendorId, vendorId),
         isNull(purchase.orderId),
-        or(isNull(vendorAccount.id), eq(vendorAccount.ledgerPartyId, member)),
+        purchaseOwnerMatchesPartySql({
+          purchaserOverrideId: purchase.purchaserOverrideId,
+          accountPartyId: vendorAccount.ledgerPartyId,
+          partyId: sql`${member}::uuid`,
+          mode: "allowUnowned",
+        }),
         between(
           purchase.date,
           shiftPlainDate(day, -STATEMENT_LUMP_DAYS_BEFORE),
@@ -567,7 +603,7 @@ export function intakeShopOrder(
       );
     const vendorId = await orderVendor(tx, row, actor);
     const linkedPurchaseId =
-      row.source === "email"
+      (row.source === "email"
         ? ((await emailPurchase(tx, row, vendorId, ledgerPartyId)) ??
           (await findPurchaseForShopOrderViaEmails(tx, {
             ledgerPartyId,
@@ -578,10 +614,16 @@ export function intakeShopOrder(
             sellerDomain: row.sellerDomain,
             placedAt: row.placedAt,
             rawPayload: row.rawPayload,
-          })) ??
-          previous?.linkedPurchaseId ??
-          null)
-        : (previous?.linkedPurchaseId ?? null);
+          })))
+        : null) ??
+      previous?.linkedPurchaseId ??
+      (previous
+        ? await findPurchaseForShopOrderViaShipment(tx, {
+            id: previous.id,
+            ledgerPartyId,
+            vendorId,
+          })
+        : null);
     const values = {
       ...row,
       ledgerPartyId,
@@ -711,31 +753,141 @@ export function intakeShopOrder(
       parseShortcodeFor("shopOrder", saved.shortcode),
     );
     if (captures.length) {
-      const [linked] = shipmentPurchaseId
-        ? await q
-            .select({ code: purchase.shortcode })
-            .from(purchase)
-            .where(eq(purchase.id, shipmentPurchaseId))
-        : [];
-      const purchaseId = linked
-        ? parseShortcodeFor("purchase", linked.code)
-        : null;
-      for (const capture of captures)
+      let currentPurchaseId = shipmentPurchaseId;
+      for (const capture of captures) {
+        const [linked] = currentPurchaseId
+          ? await q
+              .select({ code: purchase.shortcode })
+              .from(purchase)
+              .where(eq(purchase.id, currentPurchaseId))
+          : [];
+        const purchaseId = linked
+          ? parseShortcodeFor("purchase", linked.code)
+          : null;
         await recordShipmentEvidence(
           tx,
           { ...capture, purchaseId },
           actorInRun(actor, runId),
         );
+        if (!currentPurchaseId) {
+          const [refreshed] = await q
+            .select({ linkedPurchaseId: shopOrder.linkedPurchaseId })
+            .from(shopOrder)
+            .where(eq(shopOrder.id, saved.id))
+            .limit(1);
+          if (refreshed?.linkedPurchaseId) {
+            currentPurchaseId = refreshed.linkedPurchaseId;
+            shipmentPurchaseId = refreshed.linkedPurchaseId;
+          }
+        }
+      }
+    }
+    if (!shipmentPurchaseId) {
+      const bridged = await findPurchaseForShopOrderViaShipment(tx, {
+        id: saved.id,
+        ledgerPartyId,
+        vendorId,
+      });
+      if (bridged) {
+        shipmentPurchaseId = bridged;
+        await q
+          .update(shopOrder)
+          .set({ linkedPurchaseId: bridged })
+          .where(
+            and(eq(shopOrder.id, saved.id), isNull(shopOrder.linkedPurchaseId)),
+          );
+      }
+    }
+    if (
+      shipmentPurchaseId &&
+      shipmentPurchaseId !== previous?.linkedPurchaseId
+    ) {
+      await dirtyEmailStatesForFulfillmentLink(tx, {
+        shopOrderIds: [saved.id],
+      });
     }
     await recordChange(tx, { kind: "source", categories: ["shopOrder"] });
     return { purchaseId: shipmentPurchaseId };
   });
 }
 
+async function resolveRelinkPurchaseForShopOrder(
+  db: Database,
+  order: {
+    id: ShopOrderId;
+    shopOrderId: string;
+    ledgerPartyId: LedgerPartyId;
+    vendorId: VendorId | null;
+    source: string;
+    displayName: string;
+    sellerName: string | null;
+    sellerDomain: string | null;
+    orderStatusToken: string | null;
+    placedAt: Date | null;
+    total: bigint | null;
+    currency: string | null;
+    rawPayload: unknown;
+  },
+  candidateAliases: Array<{
+    source: "shopify";
+    kind: "platform_order_id" | "order_status_token";
+    value: string;
+  }>,
+): Promise<{ purchaseId: PurchaseId | null; retainAliases: boolean }> {
+  if (order.source === "email") {
+    const matched =
+      (await emailPurchase(db, order, order.vendorId, order.ledgerPartyId)) ??
+      (await findPurchaseForShopOrderViaEmails(db, {
+        ledgerPartyId: order.ledgerPartyId,
+        vendorId: order.vendorId,
+        source: order.source,
+        displayName: order.displayName,
+        sellerName: order.sellerName,
+        sellerDomain: order.sellerDomain,
+        placedAt: order.placedAt,
+        rawPayload: order.rawPayload,
+      })) ??
+      (await findPurchaseForShopOrderViaShipment(db, {
+        id: order.id,
+        ledgerPartyId: order.ledgerPartyId,
+        vendorId: order.vendorId,
+      }));
+    return { purchaseId: matched, retainAliases: false };
+  }
+  if (order.source !== "shipment") {
+    const aliased = await purchaseForOrderAliases(db, candidateAliases);
+    if (aliased) {
+      return {
+        purchaseId: parseEntityId("purchase", aliased),
+        retainAliases: false,
+      };
+    }
+    if (order.vendorId) {
+      // Only direct-link matches that need no itemization booking.
+      // Statement lump matches stay unlinked until intakeShopOrder books
+      // and itemizes their lines through bookConnectedOrder.
+      const legacy = await legacyMailPurchase(
+        db,
+        order,
+        order.vendorId,
+        order.ledgerPartyId,
+        candidateAliases,
+      );
+      if (legacy) return { purchaseId: legacy.id, retainAliases: true };
+    }
+  }
+  const bridged = await findPurchaseForShopOrderViaShipment(db, {
+    id: order.id,
+    ledgerPartyId: order.ledgerPartyId,
+    vendorId: order.vendorId,
+  });
+  return { purchaseId: bridged, retainAliases: false };
+}
+
 /**
- * Re-evaluate unlinked durable ShopOrder records against late-arriving Email
- * and bank/Purchase evidence in bounded pages so orders imported before their
- * email or statement settlement converge automatically.
+ * Re-evaluate unlinked durable ShopOrder records against late-arriving Email,
+ * Shipment, and bank/Purchase evidence in bounded pages so orders imported
+ * before their email, shipment, or statement settlement converge automatically.
  */
 export async function relinkUnlinkedShopOrdersPage(
   db: Database,
@@ -767,7 +919,6 @@ export async function relinkUnlinkedShopOrdersPage(
       and(
         notDeleted(shopOrder),
         isNull(shopOrder.linkedPurchaseId),
-        ne(shopOrder.source, "shipment"),
         after ? gt(shopOrder.id, after) : undefined,
       ),
     )
@@ -799,35 +950,8 @@ export async function relinkUnlinkedShopOrdersPage(
           ]
         : []),
     ];
-    let matchedPurchaseId: PurchaseId | null = null;
-    if (order.source === "email") {
-      matchedPurchaseId =
-        (await emailPurchase(db, order, order.vendorId, order.ledgerPartyId)) ??
-        (await findPurchaseForShopOrderViaEmails(db, {
-          ledgerPartyId: order.ledgerPartyId,
-          vendorId: order.vendorId,
-          source: order.source,
-          displayName: order.displayName,
-          sellerName: order.sellerName,
-          sellerDomain: order.sellerDomain,
-          placedAt: order.placedAt,
-          rawPayload: order.rawPayload,
-        }));
-    } else {
-      const aliased = await purchaseForOrderAliases(db, candidateAliases);
-      if (aliased) {
-        matchedPurchaseId = parseEntityId("purchase", aliased);
-      } else if (order.vendorId) {
-        const legacy = await legacyMailPurchase(
-          db,
-          order,
-          order.vendorId,
-          order.ledgerPartyId,
-          candidateAliases,
-        );
-        if (legacy) matchedPurchaseId = legacy.id;
-      }
-    }
+    const { purchaseId: matchedPurchaseId } =
+      await resolveRelinkPurchaseForShopOrder(db, order, candidateAliases);
     if (!matchedPurchaseId) {
       lastProcessedId = order.id;
       continue;
@@ -850,52 +974,17 @@ export async function relinkUnlinkedShopOrdersPage(
             .limit(1);
           if (!current) return;
 
-          let resolvedPurchaseId: PurchaseId | null = null;
-          let retainAliases = false;
-          if (order.source === "email") {
-            resolvedPurchaseId =
-              (await emailPurchase(
-                tx,
-                order,
-                order.vendorId,
-                order.ledgerPartyId,
-              )) ??
-              (await findPurchaseForShopOrderViaEmails(tx, {
-                ledgerPartyId: order.ledgerPartyId,
-                vendorId: order.vendorId,
-                source: order.source,
-                displayName: order.displayName,
-                sellerName: order.sellerName,
-                sellerDomain: order.sellerDomain,
-                placedAt: order.placedAt,
-                rawPayload: order.rawPayload,
-              }));
-          } else {
-            const aliased = await purchaseForOrderAliases(tx, candidateAliases);
-            if (aliased) {
-              resolvedPurchaseId = parseEntityId("purchase", aliased);
-            } else if (order.vendorId) {
-              // Only direct-link matches that need no itemization booking.
-              // Statement lump matches stay unlinked until intakeShopOrder books
-              // and itemizes their lines through bookConnectedOrder.
-              const legacy = await legacyMailPurchase(
-                tx,
-                order,
-                order.vendorId,
-                order.ledgerPartyId,
-                candidateAliases,
-              );
-              if (legacy) {
-                resolvedPurchaseId = legacy.id;
-                retainAliases = true;
-              }
-            }
-          }
+          const { purchaseId: resolvedPurchaseId, retainAliases } =
+            await resolveRelinkPurchaseForShopOrder(
+              tx,
+              order,
+              candidateAliases,
+            );
           if (!resolvedPurchaseId) return;
           if (retainAliases) {
             await retainOrderAliases(tx, resolvedPurchaseId, candidateAliases);
           }
-          await q
+          const updated = await q
             .update(shopOrder)
             .set({ linkedPurchaseId: resolvedPurchaseId })
             .where(
@@ -903,7 +992,13 @@ export async function relinkUnlinkedShopOrdersPage(
                 eq(shopOrder.id, order.id),
                 isNull(shopOrder.linkedPurchaseId),
               ),
-            );
+            )
+            .returning({ id: shopOrder.id });
+          if (updated.length > 0) {
+            await dirtyEmailStatesForFulfillmentLink(tx, {
+              shopOrderIds: [order.id],
+            });
+          }
           await recordChange(tx, { kind: "source", categories: ["shopOrder"] });
         },
         { mode: "background" },

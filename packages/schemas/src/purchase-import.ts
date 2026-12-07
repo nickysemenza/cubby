@@ -136,6 +136,11 @@ export const extractedPurchaseLine = z.object({
   itemNumber: z.string().trim().min(1).max(200).optional(),
   sku: z.string().trim().min(1).max(200).optional(),
   seller: z.string().trim().min(1).max(300).optional(),
+  size: z.string().trim().min(1).max(100).nullable().optional(),
+  sizeSystem: z.string().trim().min(1).max(100).nullable().optional(),
+  color: z.string().trim().min(1).max(200).nullable().optional(),
+  fit: z.string().trim().min(1).max(100).nullable().optional(),
+  materialComposition: z.string().trim().min(1).max(500).nullable().optional(),
 });
 export type ExtractedPurchaseLine = z.infer<typeof extractedPurchaseLine>;
 
@@ -1020,6 +1025,10 @@ export const preparedProductCandidate = z.object({
   exactNameMatch: z.boolean().nullable().default(null),
   /** Why a non-exact candidate ranks (e.g. a shared model/style number). */
   matchReason: z.string().max(300).optional(),
+  /** Symmetric ProductIdentity convergence classification, when evaluated. */
+  convergenceTier: z
+    .enum(["auto_merge", "review_queue", "distinct_variant"])
+    .optional(),
 });
 
 /** An existing Vendor an order's named seller might be (see `vendor.distinctFrom`). */

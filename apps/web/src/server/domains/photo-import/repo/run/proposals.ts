@@ -1826,6 +1826,11 @@ export async function updatePhotoGroupProductDraft(
     categoryId?: string | null;
     brandId?: import("@cubby/schemas/identifiers").VendorShortcode | null;
     model?: string | null;
+    size?: string | null;
+    sizeSystem?: string | null;
+    color?: string | null;
+    fit?: string | null;
+    materialComposition?: string | null;
     notes?: string | null;
   },
 ) {
@@ -1870,6 +1875,24 @@ export async function updatePhotoGroupProductDraft(
                   ? group.product.create.brandId
                   : input.brandId,
               model: input.model ?? undefined,
+              size:
+                input.size === undefined
+                  ? group.product.create.size
+                  : input.size,
+              sizeSystem:
+                input.sizeSystem === undefined
+                  ? group.product.create.sizeSystem
+                  : input.sizeSystem,
+              color:
+                input.color === undefined
+                  ? group.product.create.color
+                  : input.color,
+              fit:
+                input.fit === undefined ? group.product.create.fit : input.fit,
+              materialComposition:
+                input.materialComposition === undefined
+                  ? group.product.create.materialComposition
+                  : input.materialComposition,
               notes: input.notes ?? undefined,
             },
           },

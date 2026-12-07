@@ -23,6 +23,7 @@ import {
   acceptedOrdersBoundToSql,
   acceptedOrdersForEmailSql,
 } from "~/server/domains/purchase-money/repo/accepted-order-read";
+import { purchaseOwnerMatchesPartySql } from "~/server/domains/purchase-money/repo/fulfillment-owner-sql";
 
 const deferredHistoryStatuses = [
   emailStatus.enum.pending,
@@ -70,7 +71,15 @@ export const emailAcceptedEvidenceSql = (
  FROM ${acceptedOrdersForEmailSql(sql`"Email".id`, sql`"Email"."ledgerPartyId"`)} accepted
  JOIN "Purchase" p ON p.id=${includeDeleted ? sql`accepted."acceptedPurchaseId"` : sql`accepted."boundPurchaseId"`} AND ${includeDeleted ? sql`true` : notDeleted("p")}
  LEFT JOIN "VendorAccount" account ON account.id=p."vendorAccountId" AND ${notDeleted("account")}
- WHERE ${accountOwnerScope === "respect" ? sql`(account."ledgerPartyId" IS NULL OR account."ledgerPartyId"="Email"."ledgerPartyId")` : sql`true`}
+ WHERE ${
+   accountOwnerScope === "respect"
+     ? purchaseOwnerMatchesPartySql({
+         purchaserOverrideId: sql`p."purchaserOverrideId"`,
+         accountPartyId: sql`account."ledgerPartyId"`,
+         partyId: sql`"Email"."ledgerPartyId"`,
+       })
+     : sql`true`
+ }
    ${purchaseIds ? sql`AND p.id IN (${purchaseIds})` : sql``}
 `;
 
@@ -82,11 +91,27 @@ const emailLinkedDecisionPurchasesSql = (
  JOIN "Purchase" p ON p.id=decision."purchaseId" AND ${includeDeleted ? sql`true` : notDeleted("p")}
  LEFT JOIN "VendorAccount" account ON account.id=p."vendorAccountId" AND ${notDeleted("account")}
  WHERE decision."emailId"="Email".id AND decision.active AND decision.decision=${emailPurchaseLinkState.enum.linked}
-   AND ${accountOwnerScope === "respect" ? sql`(account."ledgerPartyId" IS NULL OR account."ledgerPartyId"="Email"."ledgerPartyId")` : sql`true`}
+   AND ${
+     accountOwnerScope === "respect"
+       ? purchaseOwnerMatchesPartySql({
+           purchaserOverrideId: sql`p."purchaserOverrideId"`,
+           accountPartyId: sql`account."ledgerPartyId"`,
+           partyId: sql`"Email"."ledgerPartyId"`,
+         })
+       : sql`true`
+   }
  UNION SELECT p.id FROM ${emailAutomaticBindingsSql(sql`binding."scopeKey"="Email".id::text`)} bound
  JOIN "Purchase" p ON p.id=bound."purchaseId" AND ${includeDeleted ? sql`true` : notDeleted("p")}
  LEFT JOIN "VendorAccount" account ON account.id=p."vendorAccountId" AND ${notDeleted("account")}
- WHERE ${accountOwnerScope === "respect" ? sql`(account."ledgerPartyId" IS NULL OR account."ledgerPartyId"="Email"."ledgerPartyId")` : sql`true`}
+ WHERE ${
+   accountOwnerScope === "respect"
+     ? purchaseOwnerMatchesPartySql({
+         purchaserOverrideId: sql`p."purchaserOverrideId"`,
+         accountPartyId: sql`account."ledgerPartyId"`,
+         partyId: sql`"Email"."ledgerPartyId"`,
+       })
+     : sql`true`
+ }
 
 `;
 export const emailPurchaseAssociationsSql = (
@@ -117,7 +142,11 @@ export const purchaseAssociatedEmailsSql = (purchaseId: SQL): SQL => sql`
  JOIN "Email" ON "Email".id=source."emailId" AND ${notDeleted("Email")}
  JOIN "Purchase" p ON p.id=source."purchaseId" AND ${notDeleted("p")}
  LEFT JOIN "VendorAccount" account ON account.id=p."vendorAccountId" AND ${notDeleted("account")}
- WHERE account."ledgerPartyId" IS NULL OR account."ledgerPartyId"="Email"."ledgerPartyId"
+ WHERE ${purchaseOwnerMatchesPartySql({
+   purchaserOverrideId: sql`p."purchaserOverrideId"`,
+   accountPartyId: sql`account."ledgerPartyId"`,
+   partyId: sql`"Email"."ledgerPartyId"`,
+ })}
 `;
 
 export const purchaseMailPartiesSql = (purchases: SQL): SQL => sql`

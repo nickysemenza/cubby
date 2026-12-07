@@ -20,13 +20,14 @@ import {
   financialEvidenceAlias,
 } from "~/server/db/schema";
 import { observedReferenceKey } from "~/server/domains/financial-transaction/repo/financial-source-evidence";
-import type {
-  Identity,
-  ObservationRef,
-  OwnerRef,
-  PreparedRow,
-  SourceIntakeLoaded,
-  SourceIntakePlan,
+import {
+  resolveRawDescription,
+  type Identity,
+  type ObservationRef,
+  type OwnerRef,
+  type PreparedRow,
+  type SourceIntakeLoaded,
+  type SourceIntakePlan,
 } from "~/server/domains/transaction-import/policy/source-intake-plan";
 import { sourceTransactionRecordExternalId } from "~/server/domains/transaction-import/policy/source-transaction-record-identity";
 import {
@@ -132,7 +133,11 @@ export async function prepareRows(
       "Every observation must belong to the declared account and date window.",
     );
   const rows = await Promise.all(
-    input.rows.map(async (row) => {
+    input.rows.map(async (rawRow) => {
+      const row =
+        rawRow.rawDescription.trim().length > 0
+          ? rawRow
+          : { ...rawRow, rawDescription: resolveRawDescription(rawRow) };
       const identity = provenIdentity(source, fingerprint, row);
       const facts = await sha256Hex(JSON.stringify(factTuple(source, row)));
       return {
@@ -584,6 +589,7 @@ export async function applySourceIntake(
           write.changes.map((change) => ({
             id: ownerId(change.owner),
             head: change.head ? observationId(change.head) : null,
+            account_id: change.accountId,
             state: change.reviewState,
             observed: change.lastObservedAt.toISOString(),
             version: change.version,
@@ -591,6 +597,7 @@ export async function applySourceIntake(
           {
             id: "uuid",
             head: "uuid",
+            account_id: "uuid",
             state: "text",
             observed: "text",
             version: "int",
@@ -601,6 +608,7 @@ export async function applySourceIntake(
           .update(sourceOccurrence)
           .set({
             currentObservationId: sql`change.head`,
+            accountId: sql`COALESCE(${sourceOccurrence.accountId}, change.account_id)`,
             reviewState: sql`change.state`,
             lastObservedAt: sql`change.observed::timestamp`,
             version: sql`change.version`,

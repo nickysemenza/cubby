@@ -1,4 +1,5 @@
 import {
+  emailImportOutcome,
   emailImportOutcomeDetail,
   type EmailLinkProposer,
   MAIL_IMPORT_GAP_EXECUTOR,
@@ -9,7 +10,7 @@ import {
   emailPurchaseFact,
 } from "@cubby/schemas/email-relationship-facts";
 import { entitySchema } from "@cubby/schemas/entity";
-import { shortcodeSchema } from "@cubby/schemas/identifiers";
+import { parseEntityId, shortcodeSchema } from "@cubby/schemas/identifiers";
 import {
   decisionChannel,
   type KernelGapAction,
@@ -30,6 +31,7 @@ import {
   columnArrayParam,
   textArrayParam,
 } from "~/server/db/helpers/array-param";
+import { notDeleted } from "~/server/db/helpers/predicates";
 import {
   canonicalUuids,
   householdDaySqlText,
@@ -45,6 +47,8 @@ import {
   orderMailEvent,
   sourceOrderObservation,
   purchase,
+  shipment,
+  shopOrder,
   vendorAccount,
   ledgerParty,
   runOperation,
@@ -88,6 +92,11 @@ import {
   releaseRecoveredMailRunEmail,
 } from "~/server/domains/purchase-import/repo/mail-run-membership";
 import { purchaserQuestionActions } from "~/server/domains/purchase-import/repo/purchaser-evidence";
+import {
+  findPurchasesForEmailViaShipment,
+  purchaseOwnerMatchesParty,
+  type EmailShipmentPurchaseLink,
+} from "~/server/domains/purchase-money/repo/fulfillment-graph";
 import { orderEvidence } from "~/server/domains/purchase-money/repo/order-evidence";
 import {
   purchaserMembers,
@@ -195,6 +204,7 @@ const purchaseColumns = [
   "vendorId",
   "orderId",
   "vendorAccountId",
+  "purchaserOverrideId",
   "statedTotal",
   "date",
   "deletedAt",
@@ -260,6 +270,7 @@ type Input = {
     eventId: string;
     automatic: boolean;
   }[];
+  shipmentLinks: EmailShipmentPurchaseLink[];
   snapshot: typeof emailReadSnapshot.$inferSelect | undefined;
   importQuestion: { reason: string; actions: KernelGapAction[] } | undefined;
   at: Date;
@@ -747,6 +758,56 @@ function findAcceptedPurchaseOwner(
   );
 }
 
+function applyShipmentOrderLinks(
+  input: Input,
+  row: NonNullable<Input["row"]>,
+  activeLinks: readonly Input["links"][number][],
+  denied: ReadonlySet<string>,
+  facts: readonly ReturnType<typeof emailPurchaseFact.parse>[],
+  add: (
+    purchaseId: string,
+    kind: "accepted" | "linked" | "dismissed" | "distinct" | "suggested",
+    eventId: string | null,
+    checksum: string | null,
+    proposer?: EmailLinkProposer | null,
+    decisionId?: string,
+  ) => void,
+  c: Pure,
+): Set<string> {
+  const deniedPurchases = new Set(
+    activeLinks
+      .filter(
+        (link) => link.decision === "dismissed" || link.decision === "distinct",
+      )
+      .map(
+        (link) => c.reference("purchase", link.purchaseId) ?? link.purchaseId,
+      ),
+  );
+  const shipmentLinkedPurchases = new Set<string>();
+  for (const shipmentLink of input.shipmentLinks) {
+    const resolved =
+      c.reference("purchase", shipmentLink.purchaseId) ??
+      shipmentLink.purchaseId;
+    if (
+      denied.has(`null:${resolved}`) ||
+      deniedPurchases.has(resolved) ||
+      shipmentLinkedPurchases.has(resolved)
+    )
+      continue;
+    shipmentLinkedPurchases.add(resolved);
+    if (
+      !facts.some(
+        (fact) =>
+          (fact.kind === "accepted" || fact.kind === "linked") &&
+          fact.purchaseId === resolved,
+      )
+    ) {
+      add(shipmentLink.purchaseId, "linked", null, row.checksum, "heuristic");
+    }
+  }
+  return shipmentLinkedPurchases;
+}
+
 function publishOrderLinks(
   input: Input,
   row: NonNullable<Input["row"]>,
@@ -770,10 +831,19 @@ function publishOrderLinks(
       (value) =>
         value.id === c.reference("purchase", purchaseId) && !value.deletedAt,
     );
-    const owner = input.accounts.find(
-      (value) => value.id === target?.vendorAccountId && !value.deletedAt,
-    )?.ledgerPartyId;
-    if (!target || !target.vendorId || (owner && owner !== row.ledgerPartyId))
+    const accountPartyId =
+      input.accounts.find(
+        (value) => value.id === target?.vendorAccountId && !value.deletedAt,
+      )?.ledgerPartyId ?? null;
+    if (
+      !target ||
+      !target.vendorId ||
+      !purchaseOwnerMatchesParty({
+        purchaserOverrideId: target.purchaserOverrideId,
+        accountPartyId,
+        partyId: row.ledgerPartyId,
+      })
+    )
       return;
     facts.push(
       emailPurchaseFact.parse({
@@ -878,6 +948,15 @@ function publishOrderLinks(
       denied.add(`${eventId}:${c.reference("purchase", target) ?? target}`);
     }
   }
+  const shipmentLinkedPurchases = applyShipmentOrderLinks(
+    input,
+    row,
+    activeLinks,
+    denied,
+    facts,
+    add,
+    c,
+  );
   const linkOptions = new Map<string, KernelGapAction[]>();
   for (const candidate of input.suggestions) {
     if (
@@ -887,6 +966,7 @@ function publishOrderLinks(
         "reject"
     )
       continue;
+    if (shipmentLinkedPurchases.has(candidate.purchaseId)) continue;
     const target = input.purchases.find(
       (purchase) => purchase.id === candidate.purchaseId,
     );
@@ -1105,7 +1185,50 @@ const emailsNamingPurchases = (purchases: SQL) => sql`
   UNION
   ${emailsOfEventsWhere(sql`event."orderId" IN (SELECT "orderId" FROM named_purchase WHERE "orderId" IS NOT NULL)`)}
   UNION
-  ${suggestingEmails(sql`SELECT "vendorId", date FROM named_purchase`)}`;
+  ${suggestingEmails(sql`SELECT "vendorId", date FROM named_purchase`)}
+  UNION
+  SELECT capture."emailId"::text AS key
+  FROM "Shipment" s
+  JOIN "ShipmentObservation" ob ON ob."shipmentId" = s.id
+  JOIN "ShipmentObservationCapture" occ ON occ."observationId" = ob.id
+  JOIN "ShipmentSourceCapture" capture ON capture.id = occ."captureId"
+  WHERE s."purchaseId" IN (SELECT id FROM target_ids)
+    AND capture."emailId" IS NOT NULL
+  UNION
+  SELECT capture."emailId"::text AS key
+  FROM "Shipment" s
+  JOIN "ShipmentObservation" ob ON ob."shipmentId" = s.id
+  JOIN "ShipmentSourceCapture" capture ON capture.id = ob."sourceCaptureId"
+  WHERE s."purchaseId" IN (SELECT id FROM target_ids)
+    AND capture."emailId" IS NOT NULL
+  UNION
+  SELECT email_ship."emailId"::text AS key
+  FROM (
+    SELECT ob."shipmentId"
+    FROM "ShopOrder" so
+    JOIN "ShipmentSourceCapture" ssc ON ssc."shopOrderId" = so.id
+    JOIN "ShipmentObservationCapture" soc ON soc."captureId" = ssc.id
+    JOIN "ShipmentObservation" ob ON ob.id = soc."observationId"
+    WHERE so."linkedPurchaseId" IN (SELECT id FROM target_ids)
+    UNION
+    SELECT ob."shipmentId"
+    FROM "ShopOrder" so
+    JOIN "ShipmentSourceCapture" ssc ON ssc."shopOrderId" = so.id
+    JOIN "ShipmentObservation" ob ON ob."sourceCaptureId" = ssc.id
+    WHERE so."linkedPurchaseId" IN (SELECT id FROM target_ids)
+  ) shop_ship
+  JOIN (
+    SELECT ob."shipmentId", ssc."emailId"
+    FROM "ShipmentObservation" ob
+    JOIN "ShipmentObservationCapture" soc ON soc."observationId" = ob.id
+    JOIN "ShipmentSourceCapture" ssc ON ssc.id = soc."captureId"
+    WHERE ssc."emailId" IS NOT NULL
+    UNION
+    SELECT ob."shipmentId", ssc."emailId"
+    FROM "ShipmentObservation" ob
+    JOIN "ShipmentSourceCapture" ssc ON ssc.id = ob."sourceCaptureId"
+    WHERE ssc."emailId" IS NOT NULL
+  ) email_ship ON email_ship."shipmentId" = shop_ship."shipmentId"`;
 
 /**
  * An emailState scope is keyed by its Email id and reads its own Email,
@@ -1203,6 +1326,51 @@ const emailStateDependents: Dependents = {
         sql`SELECT held.id AS id FROM "Purchase" held WHERE held."vendorAccountId" = ANY(${uuidArrayParam(ids)})`,
       ),
     ),
+    rowRule(
+      "row:Shipment:",
+      (ids) => sql`
+        SELECT capture."emailId"::text AS key
+        FROM "ShipmentObservation" observation
+        JOIN "ShipmentObservationCapture" occ ON occ."observationId" = observation.id
+        JOIN "ShipmentSourceCapture" capture ON capture.id = occ."captureId"
+        WHERE observation."shipmentId" = ANY(${uuidArrayParam(ids)})
+          AND capture."emailId" IS NOT NULL
+        UNION
+        SELECT capture."emailId"::text AS key
+        FROM "ShipmentObservation" observation
+        JOIN "ShipmentSourceCapture" capture ON capture.id = observation."sourceCaptureId"
+        WHERE observation."shipmentId" = ANY(${uuidArrayParam(ids)})
+          AND capture."emailId" IS NOT NULL`,
+    ),
+    rowRule(
+      "row:ShopOrder:",
+      (ids) => sql`
+        SELECT email_ship."emailId"::text AS key
+        FROM (
+          SELECT ob."shipmentId"
+          FROM "ShipmentSourceCapture" ssc
+          JOIN "ShipmentObservationCapture" soc ON soc."captureId" = ssc.id
+          JOIN "ShipmentObservation" ob ON ob.id = soc."observationId"
+          WHERE ssc."shopOrderId" = ANY(${uuidArrayParam(ids)})
+          UNION
+          SELECT ob."shipmentId"
+          FROM "ShipmentSourceCapture" ssc
+          JOIN "ShipmentObservation" ob ON ob."sourceCaptureId" = ssc.id
+          WHERE ssc."shopOrderId" = ANY(${uuidArrayParam(ids)})
+        ) shop_ship
+        JOIN (
+          SELECT ob."shipmentId", ssc."emailId"
+          FROM "ShipmentObservation" ob
+          JOIN "ShipmentObservationCapture" soc ON soc."observationId" = ob.id
+          JOIN "ShipmentSourceCapture" ssc ON ssc.id = soc."captureId"
+          WHERE ssc."emailId" IS NOT NULL
+          UNION
+          SELECT ob."shipmentId", ssc."emailId"
+          FROM "ShipmentObservation" ob
+          JOIN "ShipmentSourceCapture" ssc ON ssc.id = ob."sourceCaptureId"
+          WHERE ssc."emailId" IS NOT NULL
+        ) email_ship ON email_ship."shipmentId" = shop_ship."shipmentId"`,
+    ),
     {
       family: `index:${orderPurchaseCandidates.name}:`,
       scopes: (orders) =>
@@ -1285,13 +1453,13 @@ export const emailState = defineReconciler<Input>({
   scope: "emailState",
   lane: "money",
   writeGate: "mail",
-  version: 8,
+  version: 9,
   causes: {
     "emailState.import-research": 2,
     "emailState.recover-mail-import-ended-without-email-outcome": 2,
     "emailState.unresolved-mail-import": 2,
   },
-  after: ["purchaseEvent"],
+  after: ["purchaseEvent", "shipment"],
   reads: [
     source.evidence(emailEvidence),
     source.evidence(emailLinkEventEvidence),
@@ -1371,6 +1539,8 @@ export const emailState = defineReconciler<Input>({
       orderPurchaseCandidates,
       vendorPurchaseCandidates,
     ]),
+    source.table(shipment, ["purchaseId", "deletedAt"]),
+    source.table(shopOrder, ["linkedPurchaseId", "ledgerPartyId", "deletedAt"]),
     source.table(
       vendorAccount,
       [
@@ -1442,6 +1612,18 @@ export const emailState = defineReconciler<Input>({
           resetAttempts: gap.cohort === IMPORT_READMIT_COHORT,
         }),
       );
+    }
+    if (gaps.length === 0) {
+      await repositoryQueries(tx).execute(sql`
+        UPDATE "Email" e
+        SET status = ${emailStatus.enum.completed}, "updatedAt" = now()
+        FROM "EmailReadSnapshot" snapshot
+        WHERE e.id = ${scope.key}::uuid
+          AND e.status = ${emailStatus.enum.unsettled}
+          AND ${notDeleted("e")}
+          AND snapshot."entityId" = e.id
+          AND snapshot."relationshipFacts" #>> '{outcome,outcome}' = ${emailImportOutcome.enum.linked}
+      `);
     }
     return gaps;
   },
@@ -1736,15 +1918,41 @@ export const emailState = defineReconciler<Input>({
         purchaseId: string;
         eventId: string;
         accountId: string | null;
+        purchaserOverrideId: string | null;
       }>(sql`
         WITH link_decisions AS MATERIALIZED ${emailLinkDecisionsForEmailsSql(uuidArrayParam(keys))}
         SELECT "Email".id AS "emailId", matched."purchaseId", matched."eventId",
-          candidate."vendorAccountId" AS "accountId"
+          candidate."vendorAccountId" AS "accountId",
+          candidate."purchaserOverrideId" AS "purchaserOverrideId"
         FROM "Email" CROSS JOIN LATERAL (${emailSuggestedEvidenceSql("ignore", undefined, sql`link_decisions`)}) matched
         JOIN "Purchase" candidate ON candidate.id=matched."purchaseId"
         WHERE "Email".id=ANY(${uuidArrayParam(keys)})`);
       return result.rows;
     });
+    const shipmentLinksByEmail = await reads.prepare([], (db) =>
+      findPurchasesForEmailViaShipment(db, keys),
+    );
+    await Promise.all(
+      keys.map((key) => {
+        const linksForKey =
+          shipmentLinksByEmail.get(parseEntityId("email", key)) ?? [];
+        const scoped = reads.for(key);
+        return Promise.all([
+          scoped.rows(
+            shipment,
+            canonicalUuids(linksForKey.map((link) => link.shipmentId)),
+          ),
+          scoped.rows(
+            shopOrder,
+            canonicalUuids(
+              linksForKey.flatMap((link) =>
+                link.shopOrderId ? [link.shopOrderId] : [],
+              ),
+            ),
+          ),
+        ]);
+      }),
+    );
     const candidateAccounts = await Promise.all(
       keys.map((key, index) => {
         const { orders, ids } = named[index]!;
@@ -1777,28 +1985,35 @@ export const emailState = defineReconciler<Input>({
     const accountsByEmail = new Map(
       keys.map((key, index) => [key, candidateAccounts[index]!]),
     );
-    const suggestions = candidates.flatMap(({ accountId, ...candidate }) => {
-      const account =
-        accountId && accountsByEmail.get(candidate.emailId)?.get(accountId);
-      if (
-        account &&
-        !account.deletedAt &&
-        account.ledgerPartyId &&
-        account.ledgerPartyId !== rows.get(candidate.emailId)?.ledgerPartyId
-      )
-        return [];
-      return [
-        {
-          ...candidate,
-          automatic: exact.some(
-            (match) =>
-              match.emailId === candidate.emailId &&
-              match.purchaseId === candidate.purchaseId &&
-              match.eventId === candidate.eventId,
-          ),
-        },
-      ];
-    });
+    const suggestions = candidates.flatMap(
+      ({ accountId, purchaserOverrideId, ...candidate }) => {
+        const emailRow = rows.get(candidate.emailId);
+        const account =
+          accountId && accountsByEmail.get(candidate.emailId)?.get(accountId);
+        const accountPartyId =
+          account && !account.deletedAt ? account.ledgerPartyId : null;
+        if (
+          emailRow &&
+          !purchaseOwnerMatchesParty({
+            purchaserOverrideId,
+            accountPartyId,
+            partyId: emailRow.ledgerPartyId,
+          })
+        )
+          return [];
+        return [
+          {
+            ...candidate,
+            automatic: exact.some(
+              (match) =>
+                match.emailId === candidate.emailId &&
+                match.purchaseId === candidate.purchaseId &&
+                match.eventId === candidate.eventId,
+            ),
+          },
+        ];
+      },
+    );
     // Purchases a subject's assignment decisions name, by shortcode or id.
     const references = await reads.prepare([], (database) =>
       repositoryQueries(database).execute<{ subject: string; id: string }>(sql`
@@ -1827,14 +2042,26 @@ export const emailState = defineReconciler<Input>({
         ...suggestions.flatMap((row) =>
           row.emailId === key ? [row.purchaseId] : [],
         ),
+        ...(shipmentLinksByEmail.get(parseEntityId("email", key)) ?? []).map(
+          (link) => link.purchaseId,
+        ),
       ]);
     });
     const boundTargets = await Promise.all(
       keys.map((key, index) =>
-        reads.for(key).rows(
-          entityIdentity,
-          autoBindings[index]!.map(({ eventKey }) => eventKey.split(":")[0]!),
-        ),
+        reads
+          .for(key)
+          .rows(
+            entityIdentity,
+            canonicalUuids([
+              ...autoBindings[index]!.map(
+                ({ eventKey }) => eventKey.split(":")[0]!,
+              ),
+              ...(
+                shipmentLinksByEmail.get(parseEntityId("email", key)) ?? []
+              ).map((link) => link.purchaseId),
+            ]),
+          ),
       ),
     );
     for (const [index, refs] of referenced.entries())
@@ -1960,6 +2187,8 @@ export const emailState = defineReconciler<Input>({
             groups: eventGroups[index]!,
             standingLinks: standingLinks[index]!,
             suggestions: suggestions.filter((row) => row.emailId === key),
+            shipmentLinks:
+              shipmentLinksByEmail.get(parseEntityId("email", key)) ?? [],
             snapshot: snapshot.get(key),
             importQuestion: importQuestions.get(key),
             at,
@@ -2019,11 +2248,13 @@ export const emailState = defineReconciler<Input>({
                   id: value.id,
                   vendorId: value.vendorId,
                   ownerId:
+                    value.purchaserOverrideId ??
                     input.accounts.find(
                       (account) =>
                         account.id === value.vendorAccountId &&
                         !account.deletedAt,
-                    )?.ledgerPartyId ?? null,
+                    )?.ledgerPartyId ??
+                    null,
                 },
               ] as const,
             ]

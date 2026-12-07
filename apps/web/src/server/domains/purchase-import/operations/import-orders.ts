@@ -50,7 +50,7 @@ import {
   databaseForTransaction,
 } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
-import { uuidArrayParam } from "~/server/db/helpers/query";
+import { textArrayParam, uuidArrayParam } from "~/server/db/helpers/query";
 import { withKernelApply } from "~/server/db/kernel-apply-context";
 import { checkPiWriteScope } from "~/server/db/pi-write-context";
 import {
@@ -83,6 +83,13 @@ import {
   type ExternalIdPair,
 } from "~/server/domains/product/repo/find-by-external-ids";
 import { resolveVendorProductIdentifierSource } from "~/server/domains/product/repo/product-identifier-source";
+import {
+  CONVERGENCE_AUTO_MATCH_REASON,
+  CONVERGENCE_REVIEW_MATCH_REASON,
+  evaluateProductIdentityConvergence,
+  type ProductConvergenceEvaluation,
+  type ProductIdentityInput,
+} from "~/server/domains/product/repo/product-identity-convergence";
 import { productIdentityOverlap } from "~/server/domains/product/repo/product-identity-overlap";
 import {
   findProductIdentityReviewCandidatesByName,
@@ -303,6 +310,21 @@ async function retainedMailSources(
   return retained;
 }
 
+type CandidateIdentityRow = {
+  id: ProductId;
+  shortcode: string;
+  name: string;
+  aliases: string[];
+  brandId: string | null;
+  brandName: string | null;
+  categoryId: string | null;
+  model: string | null;
+  size: string | null;
+  sizeSystem: string | null;
+  color: string | null;
+  fit: string | null;
+};
+
 export async function prepareProductCandidates(
   db: Database,
   vendorId: VendorId,
@@ -339,6 +361,12 @@ export async function prepareProductCandidates(
   const names = await findProductNameCandidatesByName(db, titles);
   const reviews = await findProductIdentityReviewCandidatesByName(db, titles);
   const database = getDb(db);
+  const [sellerVendor] = await database
+    .select({ name: vendor.name })
+    .from(vendor)
+    .where(and(eq(vendor.id, vendorId), notDeleted(vendor)))
+    .limit(1);
+  const sellerVendorName = sellerVendor?.name ?? null;
   const modelTitle = sql<string>`model_group.title`;
   const modelMatches = database
     .select({
@@ -377,6 +405,92 @@ export async function prepareProductCandidates(
       else modelsByTitle.set(title, [row]);
     }
   }
+  const normalizedTitles = [
+    ...new Set(
+      titles.map((title) =>
+        title
+          .toLowerCase()
+          .replace(/[^a-z0-9]+/gu, " ")
+          .trim(),
+      ),
+    ),
+  ].filter(Boolean);
+  const brandTokenSql = sql<string>`trim(regexp_replace(lower(${vendor.name}), '[^a-z0-9]+', ' ', 'g'))`;
+  const brandPool: CandidateIdentityRow[] = principal.length
+    ? await database
+        .select({
+          id: product.id,
+          shortcode: product.shortcode,
+          name: product.name,
+          aliases: product.aliases,
+          brandId: product.brandId,
+          brandName: vendor.name,
+          categoryId: product.categoryId,
+          model: product.model,
+          size: product.size,
+          sizeSystem: product.sizeSystem,
+          color: product.color,
+          fit: product.fit,
+        })
+        .from(product)
+        .leftJoin(
+          vendor,
+          and(eq(vendor.id, product.brandId), notDeleted(vendor)),
+        )
+        .where(
+          and(
+            notDeleted(product),
+            or(
+              eq(product.brandId, vendorId),
+              normalizedTitles.length
+                ? and(
+                    sql`length(${brandTokenSql}) >= 3`,
+                    sql`EXISTS (SELECT 1 FROM unnest(${textArrayParam(normalizedTitles)}) AS line_title(title)
+                      WHERE strpos(' ' || line_title.title || ' ', ' ' || ${brandTokenSql} || ' ') > 0)`,
+                  )
+                : undefined,
+            ),
+          ),
+        )
+        .orderBy(asc(product.id))
+        .limit(500)
+    : [];
+  const identityById = new Map<ProductId, CandidateIdentityRow>(
+    brandPool.map((row) => [row.id, row]),
+  );
+  const extraCandidateIds = [
+    ...new Set(
+      [
+        ...[...exactHits.values()].flat().map((hit) => hit.id),
+        ...[...names.values()].flatMap((entry) =>
+          entry.candidates.map((hit) => hit.id),
+        ),
+        ...[...reviews.values()].flat().map((hit) => hit.id),
+        ...[...modelsByTitle.values()].flat().map((hit) => hit.id),
+      ].filter((id) => !identityById.has(id)),
+    ),
+  ];
+  if (extraCandidateIds.length) {
+    const extraRows = await database
+      .select({
+        id: product.id,
+        shortcode: product.shortcode,
+        name: product.name,
+        aliases: product.aliases,
+        brandId: product.brandId,
+        brandName: vendor.name,
+        categoryId: product.categoryId,
+        model: product.model,
+        size: product.size,
+        sizeSystem: product.sizeSystem,
+        color: product.color,
+        fit: product.fit,
+      })
+      .from(product)
+      .leftJoin(vendor, and(eq(vendor.id, product.brandId), notDeleted(vendor)))
+      .where(and(notDeleted(product), inArray(product.id, extraCandidateIds)));
+    for (const row of extraRows) identityById.set(row.id, row);
+  }
   return new Map(
     principal.map((line) => {
       const name = names.get(line.title);
@@ -384,12 +498,16 @@ export async function prepareProductCandidates(
         line,
         rankProductCandidates({
           line,
+          vendorId,
+          sellerVendorName,
           requests: requests.get(line) ?? [],
           exactHits,
           fuzzy: name?.candidates ?? [],
           exactNameIds: new Set(name?.exact.map(({ id }) => id)),
           review: reviews.get(line.title) ?? [],
           sharedModel: modelsByTitle.get(line.title) ?? [],
+          brandPool,
+          identityById,
         }),
       ];
     }),
@@ -402,20 +520,28 @@ type NameCandidate = NonNullable<
 
 function rankProductCandidates({
   line,
+  vendorId,
+  sellerVendorName,
   requests,
   exactHits,
   fuzzy,
   exactNameIds,
   review,
   sharedModel,
+  brandPool,
+  identityById,
 }: {
   line: ExtractedPurchaseLine;
+  vendorId: VendorId;
+  sellerVendorName: string | null;
   requests: readonly ExternalIdPair[];
   exactHits: ReadonlyMap<string, ProductHit[]>;
   fuzzy: readonly NameCandidate[];
   exactNameIds: ReadonlySet<ProductId>;
   review: readonly NameCandidate[];
   sharedModel: readonly Omit<NameCandidate, "brandCode">[];
+  brandPool: readonly CandidateIdentityRow[];
+  identityById: ReadonlyMap<ProductId, CandidateIdentityRow>;
 }) {
   const exact = [
     ...new Map(
@@ -433,54 +559,172 @@ function rankProductCandidates({
       sharesModelWithinManufacturer(line.title, hit),
   );
   const modelRankedIds = new Set(modelRanked.map(({ id }) => id));
-  // Exact names rank right after exact identifiers: commit refuses a new
-  // Product beside either without a Distinct-from decision.
-  // Name lookup admits a single shared token; past exact names, a fuzzy hit
-  // must also share the item's identity, its own brand counting only when the
-  // line names it.
-  const fuzzyRest = fuzzy.filter(
-    (hit) =>
-      !exactProductIds.has(hit.id) &&
-      !modelRankedIds.has(hit.id) &&
-      (exactNameIds.has(hit.id) ||
-        productIdentityOverlap(
-          {
-            name: line.title,
-            brandName:
-              hit.brandName &&
-              line.title.toLowerCase().includes(hit.brandName.toLowerCase())
-                ? hit.brandName
-                : null,
-          },
-          hit,
-        ).relevant),
-  );
-  return [
-    ...exact,
-    ...fuzzyRest.filter(({ id }) => exactNameIds.has(id)),
-    ...modelRanked,
-    ...review.filter(
-      ({ id }) =>
-        !exactProductIds.has(id) &&
-        !exactNameIds.has(id) &&
-        !modelRankedIds.has(id),
-    ),
-    ...fuzzyRest.filter(
-      ({ id }) => !exactNameIds.has(id) && !reviewIds.has(id),
-    ),
-  ]
+
+  const incomingIdentity: ProductIdentityInput = {
+    name: line.title,
+    sellerVendorId: vendorId,
+    sellerVendorName,
+    size: line.size,
+    sizeSystem: line.sizeSystem,
+    color: line.color,
+    fit: line.fit,
+    materialComposition: line.materialComposition,
+  };
+
+  type PoolCandidate = {
+    id: ProductId;
+    shortcode: string;
+    name: string;
+    brandName: string | null;
+    model: string | null;
+    identity: CandidateIdentityRow | undefined;
+  };
+  const pool = new Map<ProductId, PoolCandidate>();
+  const addToPool = (item: {
+    id: ProductId;
+    shortcode: string;
+    name: string;
+    brandName: string | null;
+    model: string | null;
+  }) => {
+    if (!pool.has(item.id)) {
+      pool.set(item.id, {
+        ...item,
+        identity: identityById.get(item.id),
+      });
+    }
+  };
+  for (const hit of exact) addToPool(hit);
+  for (const hit of modelRanked) addToPool(hit);
+  for (const hit of review) addToPool(hit);
+  for (const hit of fuzzy) addToPool(hit);
+  for (const hit of brandPool) addToPool(hit);
+
+  const scored: Array<{
+    candidate: PoolCandidate;
+    evaluation: ProductConvergenceEvaluation;
+    exactIdentifier: boolean;
+    exactName: boolean;
+    modelRanked: boolean;
+    reviewMatch: boolean;
+  }> = [];
+
+  for (const candidate of pool.values()) {
+    const exactIdentifier = exactProductIds.has(candidate.id);
+    const exactName = exactNameIds.has(candidate.id);
+    const isModelRanked = modelRankedIds.has(candidate.id);
+    const isReview = reviewIds.has(candidate.id);
+    const identity = candidate.identity;
+    const evaluation = evaluateProductIdentityConvergence(
+      incomingIdentity,
+      {
+        id: candidate.id,
+        shortcode: candidate.shortcode,
+        name: identity?.name ?? candidate.name,
+        aliases: identity?.aliases ?? [],
+        brandId: identity?.brandId ?? null,
+        brandName: identity?.brandName ?? candidate.brandName,
+        categoryId: identity?.categoryId ?? null,
+        model: identity?.model ?? candidate.model,
+        size: identity?.size ?? null,
+        sizeSystem: identity?.sizeSystem ?? null,
+        color: identity?.color ?? null,
+        fit: identity?.fit ?? null,
+      },
+      {
+        exactIdentifierMatch: exactIdentifier,
+        exactNameMatch: exactName,
+      },
+    );
+    const legacyOverlap =
+      !exactIdentifier &&
+      !exactName &&
+      !isModelRanked &&
+      !isReview &&
+      evaluation.tier === "none" &&
+      fuzzy.some((hit) => hit.id === candidate.id) &&
+      productIdentityOverlap(
+        {
+          name: line.title,
+          brandName:
+            candidate.brandName &&
+            line.title.toLowerCase().includes(candidate.brandName.toLowerCase())
+              ? candidate.brandName
+              : null,
+          brandId: identity?.brandId === vendorId ? vendorId : null,
+        },
+        {
+          name: candidate.name,
+          brandName: candidate.brandName,
+          brandId: identity?.brandId ?? null,
+          model: candidate.model,
+          aliases: identity?.aliases,
+        },
+      ).relevant;
+    const include =
+      exactIdentifier ||
+      exactName ||
+      isModelRanked ||
+      isReview ||
+      evaluation.tier === "auto_merge" ||
+      evaluation.tier === "review_queue" ||
+      legacyOverlap;
+    if (!include) continue;
+    scored.push({
+      candidate,
+      evaluation,
+      exactIdentifier,
+      exactName,
+      modelRanked: isModelRanked,
+      reviewMatch: isReview,
+    });
+  }
+
+  const tierPriority = (entry: (typeof scored)[number]) => {
+    if (entry.exactIdentifier) return 5;
+    if (entry.evaluation.tier === "auto_merge") return 4;
+    if (entry.exactName) return 3;
+    if (entry.modelRanked) return 2;
+    if (entry.evaluation.tier === "review_queue" || entry.reviewMatch) return 1;
+    return 0;
+  };
+
+  return scored
+    .sort(
+      (a, b) =>
+        tierPriority(b) - tierPriority(a) ||
+        b.evaluation.score - a.evaluation.score ||
+        a.candidate.shortcode.localeCompare(b.candidate.shortcode),
+    )
     .slice(0, 20)
-    .map(({ id, shortcode, ...candidate }) => ({
-      productId: shortcode,
-      ...candidate,
-      exactIdentifierMatch: exactProductIds.has(id),
-      exactNameMatch: exactNameIds.has(id),
-      matchReason: modelRankedIds.has(id)
-        ? MODEL_STYLE_MATCH_REASON
-        : reviewIds.has(id)
-          ? PRODUCT_IDENTITY_REVIEW_REASON
-          : undefined,
-    }));
+    .map(
+      ({
+        candidate,
+        evaluation,
+        exactIdentifier,
+        exactName,
+        modelRanked: isModelRanked,
+        reviewMatch,
+      }) => ({
+        productId: candidate.shortcode,
+        name: candidate.name,
+        brandName: candidate.brandName,
+        model: candidate.model,
+        exactIdentifierMatch: exactIdentifier,
+        exactNameMatch: exactName,
+        matchReason: isModelRanked
+          ? MODEL_STYLE_MATCH_REASON
+          : evaluation.tier === "auto_merge" && !exactIdentifier && !exactName
+            ? CONVERGENCE_AUTO_MATCH_REASON
+            : evaluation.tier === "review_queue"
+              ? CONVERGENCE_REVIEW_MATCH_REASON
+              : reviewMatch
+                ? PRODUCT_IDENTITY_REVIEW_REASON
+                : undefined,
+        convergenceTier:
+          evaluation.tier !== "none" ? evaluation.tier : undefined,
+      }),
+    );
 }
 
 type PreparedLineChoice = CommitPurchaseImportInput["resolutions"][number];
@@ -519,14 +763,31 @@ function automaticProductChoice(
   )
     return null;
   if (!candidates.length) return { kind: "new" };
-  if (candidates.length !== 1) return null;
-  const [candidate] = candidates;
-  if (!candidate?.exactIdentifierMatch || !candidate.exactNameMatch)
-    return null;
-  return {
-    kind: "existing",
-    productId: parseShortcodeFor("product", candidate.productId),
-  };
+  const autoBindCandidates = candidates.filter(
+    (candidate) =>
+      candidate.convergenceTier !== "distinct_variant" &&
+      ((candidate.exactIdentifierMatch && candidate.exactNameMatch) ||
+        candidate.convergenceTier === "auto_merge"),
+  );
+  const reviewCandidates = candidates.filter(
+    (candidate) =>
+      !autoBindCandidates.includes(candidate) &&
+      (candidate.convergenceTier === "review_queue" ||
+        candidate.exactIdentifierMatch ||
+        candidate.exactNameMatch ||
+        Boolean(candidate.matchReason) ||
+        candidate.convergenceTier === undefined),
+  );
+  if (autoBindCandidates.length === 1 && reviewCandidates.length === 0) {
+    return {
+      kind: "existing",
+      productId: parseShortcodeFor("product", autoBindCandidates[0]!.productId),
+    };
+  }
+  if (autoBindCandidates.length === 0 && reviewCandidates.length === 0) {
+    return { kind: "new" };
+  }
+  return null;
 }
 
 async function priorOrderCaptures(
@@ -872,18 +1133,29 @@ export async function bookConnectedOrder(
     if (order.extraction.candidate?.lines[index]?.lineKind !== "principal")
       return [];
     const exact = line.candidates.filter((hit) => hit.exactIdentifierMatch);
+    const autoMerge = line.candidates.filter(
+      (hit) => hit.convergenceTier === "auto_merge",
+    );
     const strong = line.candidates.filter(
-      (hit) => hit.exactNameMatch || Boolean(hit.matchReason),
+      (hit) =>
+        hit.exactNameMatch ||
+        hit.convergenceTier === "review_queue" ||
+        (Boolean(hit.matchReason) && hit.convergenceTier !== "auto_merge"),
     );
     const resolution =
       exact.length === 1
         ? { kind: "existing" as const, productId: exact[0]!.productId }
-        : exact.length > 1 || strong.length > 0 || !line.identifiers.sku
-          ? {
-              kind: "unresolved" as const,
-              reason: "Shop did not establish a unique catalog match.",
-            }
-          : { kind: "new" as const };
+        : exact.length === 0 && autoMerge.length === 1 && strong.length === 0
+          ? { kind: "existing" as const, productId: autoMerge[0]!.productId }
+          : exact.length > 1 ||
+              autoMerge.length > 1 ||
+              strong.length > 0 ||
+              !line.identifiers.sku
+            ? {
+                kind: "unresolved" as const,
+                reason: "Shop did not establish a unique catalog match.",
+              }
+            : { kind: "new" as const };
     return [
       {
         stableOrderId: order.stableOrderId,

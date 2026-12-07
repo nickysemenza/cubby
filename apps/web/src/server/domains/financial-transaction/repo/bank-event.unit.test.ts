@@ -194,6 +194,12 @@ function reconcile(
     actions?: readonly KernelGapAction[];
   }[] = [];
   const records: { naturalKey: string; values: Record<string, unknown> }[] = [];
+  const patches: {
+    target: unknown;
+    id: string;
+    values: Record<string, unknown>;
+    provenance?: Record<string, string>;
+  }[] = [];
   const attachments: { naturalKey: string; id: string; decision?: string }[] =
     [];
   const emits: ScopeRef[] = [];
@@ -273,6 +279,14 @@ function reconcile(
       records.push({ naturalKey, values });
       return naturalKey;
     },
+    patch: (
+      target: unknown,
+      id: string,
+      values: Record<string, unknown>,
+      options?: { provenance?: Record<string, string> },
+    ) => {
+      patches.push({ target, id, values, provenance: options?.provenance });
+    },
     retire: () => {},
     emit: (scope: ScopeRef) => {
       emits.push(scope);
@@ -288,7 +302,7 @@ function reconcile(
     done: () => fromPartial({}),
   });
   bankEvent.reconcile(input, pure);
-  return { gaps, records, attachments, emits };
+  return { gaps, records, patches, attachments, emits };
 }
 
 describe("bankEvent cross-source copies of one unbooked charge", () => {
@@ -773,5 +787,47 @@ describe("bankEvent kind review", () => {
     });
     expect(settled.gaps).toEqual([]);
     expect(settled.records).toMatchObject([{ values: { kind: "fee" } }]);
+  });
+});
+
+describe("bankEvent durable accountId backfill and rawDescription fallback", () => {
+  it("patches SourceOccurrence.accountId when null and resolved via Monarch descriptor alias", () => {
+    const self = charge("monarch", {
+      accountDescriptor: "Prime Checking (...4779)",
+      rawDescription: "",
+    });
+    self.occurrence.accountId = null;
+    self.observation.providerAccountId = "monarch-prime-4779";
+    self.observation.providerData = {
+      cleansed_description: "SYNTHETIC GROCER 4779",
+    };
+    const checking = fromPartial<BankInput["accounts"][number]>({
+      ...account,
+      id: ACCOUNT_ID,
+      name: "Prime Checking",
+      identity: { kind: "bank_account", accountType: "checking" },
+      sourceAliases: [
+        {
+          source: "monarch",
+          alias: "Prime Checking (4779)",
+          externalAccountId: null,
+        },
+      ],
+    });
+    const input = bankInput(self);
+    input.accounts = [checking];
+    input.aliasAccounts = [checking];
+
+    const result = reconcile(input);
+
+    expect(result.gaps).toEqual([]);
+    expect(result.records).toMatchObject([
+      {
+        values: {
+          accountId: ACCOUNT_ID,
+          rawDescription: "SYNTHETIC GROCER 4779",
+        },
+      },
+    ]);
   });
 });

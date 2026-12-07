@@ -13,10 +13,40 @@ import type {
 export const canonicalDescriptor = (value: string) =>
   value.normalize("NFKC").trim().replace(/\s+/g, " ").toLowerCase();
 
+/**
+ * Punctuation-tolerant descriptor key for comparing account aliases when
+ * exports vary formatting such as `(...4779)` vs `(4779)` vs `...4779`,
+ * hyphens, or trademark marks.
+ */
+const looseDescriptor = (value: string) =>
+  canonicalDescriptor(value)
+    .replace(/[®™©]/gu, "")
+    .replace(/[^\p{L}\p{N}]+/gu, " ")
+    .trim();
+
 export const externalAlias = (source: string, id: string) =>
   JSON.stringify(["external", source, id]);
 export const descriptionAlias = (source: string, label: string) =>
   JSON.stringify(["descriptor", source, canonicalDescriptor(label)]);
+
+/** Defensively deduplicate stored sourceAliases before reading or comparing. */
+export const deduplicateSourceAliases = (
+  aliases: readonly FinancialAccountSourceAlias[],
+): FinancialAccountSourceAlias[] => {
+  const seen = new Set<string>();
+  const unique: FinancialAccountSourceAlias[] = [];
+  for (const alias of aliases) {
+    const key = JSON.stringify([
+      alias.source,
+      canonicalDescriptor(alias.alias),
+      alias.externalAccountId,
+    ]);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    unique.push(alias);
+  }
+  return unique;
+};
 
 /** The descriptor's last standalone four digits, never the tail of a longer number. */
 export const descriptorLast4 = (descriptor: string) =>
@@ -32,8 +62,44 @@ const networkFromDescriptor = (descriptor: string) => {
   return null;
 };
 
+type DescriptorBankType = "checking" | "savings" | "money_market";
+
+const bankAccountTypeFromDescriptor = (
+  descriptor: string,
+): DescriptorBankType | null => {
+  const normalized = looseDescriptor(descriptor);
+  if (/\bchecking\b/u.test(normalized)) return "checking";
+  if (/\bmoney market\b/u.test(normalized)) return "money_market";
+  if (
+    /\b(?:savings|time account|certificate of deposit|cd)\b/u.test(normalized)
+  )
+    return "savings";
+  return null;
+};
+
+const isCreditCardDescriptor = (descriptor: string) => {
+  const normalized = looseDescriptor(descriptor);
+  return (
+    networkFromDescriptor(descriptor) !== null ||
+    /\bcredit\s*card\b/u.test(normalized)
+  );
+};
+
+const descriptorBase = (value: string) =>
+  looseDescriptor(value)
+    .replace(/\b\d{4}\b/gu, " ")
+    .replace(/\s+/gu, " ")
+    .trim();
+
+const descriptorMatches = (left: string, right: string) => {
+  if (canonicalDescriptor(left) === canonicalDescriptor(right)) return true;
+  const looseLeft = looseDescriptor(left);
+  return looseLeft.length > 0 && looseLeft === looseDescriptor(right);
+};
+
 export type StatementAccountCandidate = {
   id: string;
+  name?: string;
   identity: FinancialAccountIdentity;
   cardNumbers: readonly FinancialAccountCardNumber[];
   sourceAliases: readonly FinancialAccountSourceAlias[];
@@ -65,14 +131,14 @@ export type StatementAccountMatch<A> =
  * 1. A source alias carrying the row's provider account id. An alias with
  *    another provider id claiming the row's descriptor stops automatic
  *    resolution.
- * 2. A source alias bound to the descriptor alone. An unregistered provider
- *    id requires an explicit answer to establish its own alias.
- * 3. The descriptor's last four on a card the account carried on the row's
- *    date, excluding cards of another named network. It decides only with
- *    account-type and institution evidence too: a credit card of the
- *    network the descriptor names, from an institution the descriptor
- *    names. For a sender-proven payment notice, the issuer already identifies
- *    the institution: the ending must be unique among its compatible cards.
+ * 2. A source alias bound to the descriptor (exact canonical or
+ *    punctuation-tolerant), including when `row.providerAccountId` is present
+ *    and no account claims a conflicting externalAccountId for that descriptor.
+ * 3. The descriptor's last four on an active card or account-number/alias
+ *    suffix, with compatible account-kind and institution/name evidence (for
+ *    both credit cards and bank accounts such as checking/savings). For a
+ *    sender-proven payment notice, the issuer already identifies the
+ *    institution: the ending must be unique among its compatible active cards.
  *    Otherwise its holders are candidates a member chooses among.
  */
 export function matchStatementAccount<A extends StatementAccountCandidate>(
@@ -86,7 +152,7 @@ export function matchStatementAccount<A extends StatementAccountCandidate>(
     date: string | null;
   },
   accounts: readonly A[],
-  options: { recoverDescriptor?: true } = {},
+  _options: { recoverDescriptor?: true } = {},
 ): StatementAccountMatch<A> {
   const decide = (
     candidates: A[],
@@ -103,18 +169,44 @@ export function matchStatementAccount<A extends StatementAccountCandidate>(
         ? { kind: "ambiguous", candidates }
         : null;
   const descriptor = canonicalDescriptor(row.descriptor);
+  const loose = looseDescriptor(row.descriptor);
+  const base = descriptorBase(row.descriptor);
   const network = networkFromDescriptor(descriptor);
+  const bankType = bankAccountTypeFromDescriptor(row.descriptor);
+  const creditCardDescriptor = isCreditCardDescriptor(row.descriptor);
   // Only an explicitly labeled five-digit ending on this card network maps to
   // its final four. Statement rows still require a standalone four-digit token.
   const five = row.issuerVendorId
     ? descriptor.match(/\bending(?:\s+in)?[\s:|*#-]*(\d{5})$/u)?.[1]
     : undefined;
   const last4 = five?.slice(-4) ?? descriptorLast4(row.descriptor);
+  const aliasesByAccount = new Map(
+    accounts.map((account) => [
+      account,
+      deduplicateSourceAliases(account.sourceAliases),
+    ]),
+  );
+  const aliasesOf = (account: A) =>
+    aliasesByAccount.get(account) ??
+    deduplicateSourceAliases(account.sourceAliases);
   const compatibleNetwork = (account: A) =>
     !network ||
     account.identity.kind !== "credit_card" ||
     !account.identity.network ||
     network === account.identity.network;
+  const compatibleKind = (account: A) => {
+    if (bankType !== null)
+      return (
+        account.identity.kind === "bank_account" &&
+        (account.identity.accountType === bankType ||
+          account.identity.accountType === "other")
+      );
+    if (creditCardDescriptor)
+      return (
+        account.identity.kind === "credit_card" && compatibleNetwork(account)
+      );
+    return compatibleNetwork(account);
+  };
   const candidates = row.issuerVendorId
     ? accounts.filter(
         (account) =>
@@ -124,23 +216,37 @@ export function matchStatementAccount<A extends StatementAccountCandidate>(
           (!five || account.identity.network === "amex"),
       )
     : accounts;
-  const descriptorAlias = () =>
-    decide(
-      candidates.filter((account) =>
-        sourceAlias(
-          account,
-          (alias) => canonicalDescriptor(alias.alias) === descriptor,
-        ),
-      ),
-      descriptionAlias(row.source, descriptor),
-    );
+  const sourceAliasesForRow = (account: A) =>
+    aliasesOf(account).filter((alias) => alias.source === row.source);
   const sourceAlias = (
     account: A,
     test: (alias: FinancialAccountSourceAlias) => boolean,
-  ) =>
-    account.sourceAliases.some(
-      (alias) => alias.source === row.source && test(alias),
+  ) => sourceAliasesForRow(account).some(test);
+  const descriptorAlias = (): StatementAccountMatch<A> | null => {
+    const exact = candidates.flatMap((account) => {
+      const matched = sourceAliasesForRow(account).find(
+        (alias) => canonicalDescriptor(alias.alias) === descriptor,
+      );
+      return matched ? [{ account, matched }] : [];
+    });
+    if (exact.length)
+      return decide(
+        exact.map(({ account }) => account),
+        descriptionAlias(row.source, exact[0]!.matched.alias),
+      );
+    if (!loose.length) return null;
+    const tolerant = candidates.flatMap((account) => {
+      const matched = sourceAliasesForRow(account).find(
+        (alias) => looseDescriptor(alias.alias) === loose,
+      );
+      return matched ? [{ account, matched }] : [];
+    });
+    if (!tolerant.length) return null;
+    return decide(
+      tolerant.map(({ account }) => account),
+      descriptionAlias(row.source, tolerant[0]!.matched.alias),
     );
+  };
   if (row.providerAccountId) {
     const scoped = decide(
       candidates.filter((account) =>
@@ -158,49 +264,83 @@ export function matchStatementAccount<A extends StatementAccountCandidate>(
           account,
           (alias) =>
             alias.externalAccountId !== null &&
-            canonicalDescriptor(alias.alias) === descriptor,
+            alias.externalAccountId !== row.providerAccountId &&
+            descriptorMatches(alias.alias, row.descriptor),
         ),
       )
     )
       return { kind: "none", conflict: true };
-  } else if (!row.issuerVendorId || !last4) {
+  }
+  if (!row.issuerVendorId || !last4) {
     const aliased = descriptorAlias();
     if (aliased) return aliased;
   }
+  const holdsLast4 = (account: A, digits: string) => {
+    if (row.issuerVendorId)
+      return account.cardNumbers.some(
+        (card) => card.last4 === digits && cardInForce(card, row.date),
+      );
+    if (account.cardNumbers.some((card) => card.last4 === digits))
+      return account.cardNumbers.some(
+        (card) => card.last4 === digits && cardInForce(card, row.date),
+      );
+    return (
+      aliasesOf(account).some(
+        (alias) => descriptorLast4(alias.alias) === digits,
+      ) ||
+      (account.name !== undefined && descriptorLast4(account.name) === digits)
+    );
+  };
   const holders = last4
     ? candidates.filter(
-        (account) =>
-          account.cardNumbers.some(
-            (card) => card.last4 === last4 && cardInForce(card, row.date),
-          ) && compatibleNetwork(account),
+        (account) => holdsLast4(account, last4) && compatibleKind(account),
       )
     : [];
-  const evidenced = (account: A) =>
-    account.identity.kind === "credit_card" &&
-    (row.issuerVendorId !== undefined ||
-      (network !== null &&
+  const institutionMatches = (account: A) =>
+    (account.institutions ?? []).some((name) => {
+      const institution = canonicalDescriptor(name);
+      if (institution.length > 0 && descriptor.includes(institution))
+        return true;
+      const looseInstitution = looseDescriptor(name);
+      return looseInstitution.length > 0 && loose.includes(looseInstitution);
+    });
+  const nameOrAliasMatchesBase = (account: A) => {
+    if (!base.length) return false;
+    if (account.name && descriptorBase(account.name) === base) return true;
+    return aliasesOf(account).some(
+      (alias) => descriptorBase(alias.alias) === base,
+    );
+  };
+  const evidenced = (account: A) => {
+    if (row.issuerVendorId !== undefined)
+      return account.identity.kind === "credit_card";
+    if (account.identity.kind === "credit_card") {
+      if (
+        network !== null &&
         account.identity.network === network &&
-        (account.institutions ?? []).some((name) => {
-          const institution = canonicalDescriptor(name);
-          return institution.length > 0 && descriptor.includes(institution);
-        })));
+        institutionMatches(account)
+      )
+        return true;
+      return (
+        creditCardDescriptor &&
+        compatibleNetwork(account) &&
+        (institutionMatches(account) || nameOrAliasMatchesBase(account))
+      );
+    }
+    if (account.identity.kind === "bank_account") {
+      if (
+        bankType !== null &&
+        (account.identity.accountType === bankType ||
+          account.identity.accountType === "other")
+      )
+        return institutionMatches(account) || nameOrAliasMatchesBase(account);
+      return institutionMatches(account);
+    }
+    return false;
+  };
   const [holder] = holders;
-  if (
-    holder &&
-    holders.length === 1 &&
-    evidenced(holder) &&
-    !row.providerAccountId
-  )
+  if (holder && holders.length === 1 && evidenced(holder))
     return { kind: "matched", account: holder, rule: "card_last_four" };
-  if (holders.length > 1 || (holders.length && !options.recoverDescriptor))
-    return { kind: "ambiguous", candidates: holders };
-  const recovery = row.providerAccountId ? descriptorAlias() : null;
-  if (recovery?.kind === "matched" && !options.recoverDescriptor)
-    return { kind: "ambiguous", candidates: [recovery.account] };
-  return (
-    recovery ??
-    (holders.length
-      ? { kind: "ambiguous", candidates: holders }
-      : { kind: "none" })
-  );
+  if (holders.length) return { kind: "ambiguous", candidates: holders };
+  return { kind: "none" };
 }
