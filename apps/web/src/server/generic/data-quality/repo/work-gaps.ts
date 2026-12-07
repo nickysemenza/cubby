@@ -1,82 +1,14 @@
-import {
-  dataCheckMessage,
-  dataExceptionReasonLabel,
-  type DataCheck,
-  type DataExceptionReason,
-} from "@cubby/schemas/data-quality";
 import type { KernelGap } from "@cubby/schemas/kernel/stage";
-import { workQueueGapViews } from "@cubby/schemas/work-queue";
-import {
-  RESEARCH_EVIDENCE_ACTOR,
-  workQueueGapChecks,
-} from "@cubby/schemas/work-queue-policy";
 import { sql } from "drizzle-orm";
 
 import { textArrayParam } from "~/server/db/helpers/array-param";
 import type { RepositoryQueryClient } from "~/server/db/repository-access.boundary";
-import { isResearchWaitReason } from "~/server/generic/data-quality/repo/exception-reasons";
 import { syncWorkItemsForScopes } from "~/server/kernel/work-item-projection";
-
-type WorkQualityKind = (typeof workQueueGapViews)[number]["entity"];
-
-export const qualityWorkGaps = (
-  kind: WorkQualityKind,
-  checks: Readonly<Record<string, string>>,
-  waits: readonly { check: DataCheck; reason: DataExceptionReason }[] = [],
-): KernelGap[] => {
-  const view = workQueueGapViews.find((view) => view.entity === kind)!;
-  const research: KernelGap[] = (
-    kind === "product" || kind === "vendor" ? [] : waits
-  )
-    .filter(({ reason }) => isResearchWaitReason(reason))
-    .map(({ check, reason }) => ({
-      kind: "evidence",
-      input: `${dataExceptionReasonLabel[reason]}. Reopens on new evidence for this record. ${dataCheckMessage[check]}`,
-      actor: RESEARCH_EVIDENCE_ACTOR,
-      workClass: "evidence_wait",
-      holdKind: null,
-      cause: `quality.research-wait.${reason}`.slice(0, 64),
-      roster: "stable",
-      since: null,
-      until: null,
-      inputHash: null,
-      actions: [],
-    }));
-  if (kind !== "email") return research;
-  return [
-    ...research,
-    ...workQueueGapChecks(view).flatMap((check): KernelGap[] =>
-      checks[check] === "gap"
-        ? [
-            {
-              kind: "evidence",
-              input:
-                check === "email_original_missing"
-                  ? "Waiting for the mailbox to supply the retained Email original."
-                  : check === "email_relevance_undecided"
-                    ? "Waiting for an original Email classification with retained proof."
-                    : dataCheckMessage[check],
-              cohort: check,
-              actor: "source:mail import",
-              workClass: "evidence_wait",
-              holdKind: null,
-              cause: `quality.${check}`.slice(0, 64),
-              roster: "stable",
-              since: null,
-              until: null,
-              inputHash: null,
-              actions: [],
-            },
-          ]
-        : [],
-    ),
-  ];
-};
 
 /** Publish a page's Work gaps in the same transaction as its derived inputs. */
 export async function publishDerivedWorkGaps(
   db: Pick<RepositoryQueryClient, "execute">,
-  scopeKind: "quality" | "productConversion",
+  scopeKind: "productConversion",
   coveredKeys: readonly string[],
   rows: readonly { key: string; gaps: readonly KernelGap[] }[],
 ) {

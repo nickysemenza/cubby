@@ -90,6 +90,7 @@ import { auditApply } from "./audit";
 import { insertRows, insertRowsStatement, physicalValues } from "./bulk-write";
 import {
   ClaimLapsedError,
+  isDeterministicPgError,
   LOCKED_RUN_AFTER_CONFLICTS,
   MAX_SCOPE_ATTEMPTS,
   rawError,
@@ -2362,8 +2363,9 @@ async function recordScopeFailure(
   );
   if (failure.kind === "interrupted") return;
   const revivalFailed =
-    (failure.kind === "failed" || failure.kind === "isolated") &&
-    claimed.attempts >= MAX_SCOPE_ATTEMPTS;
+    isDeterministicPgError(error) ||
+    ((failure.kind === "failed" || failure.kind === "isolated") &&
+      claimed.attempts >= MAX_SCOPE_ATTEMPTS);
   await q
     .insert(scopeState)
     .values({
@@ -2835,11 +2837,11 @@ export async function applyComputed(
 }
 
 /**
- * The transaction budget of a background or queued publication (the gate's
- * `scope` and `page` budgets). PostgreSQL ends such a transaction at this
- * deadline; no healthy one outlives it.
+ * The transaction budget of a background or queued publication (matching
+ * `gate.ts`'s `TRANSACTION_TIMEOUT_MS`). PostgreSQL ends such a transaction at
+ * this deadline; no healthy one outlives it.
  */
-const BACKGROUND_PUBLICATION_BUDGET_MS = 1_500;
+const BACKGROUND_PUBLICATION_BUDGET_MS = 25_000;
 
 /**
  * A publication transaction PostgreSQL ended at its budget. Behind a pooler

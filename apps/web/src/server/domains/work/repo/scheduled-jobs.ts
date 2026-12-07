@@ -47,7 +47,8 @@ const SCHEDULED_JOBS: readonly ScheduledJobDescriptor[] = [
   ...STATIC_EVENT_DRIVEN_JOB_DESCRIPTORS,
 ];
 
-type MaintenanceRow = {
+type RecentRunRow = {
+  purpose: string;
   shortcode: string;
   status: string;
   startedAt: string | null;
@@ -56,6 +57,92 @@ type MaintenanceRow = {
   dispatchError: string | null;
   durationMs: number | null;
 };
+
+const JOB_RUN_PURPOSES: Partial<Record<string, string>> = {
+  "mailbox-discovery": runPurpose.enum.mail_discovery,
+  "shop-sync": runPurpose.enum.shop_sync,
+};
+
+function summarizePassRuns(runs: readonly RecentRunRow[]) {
+  const active = runs.filter((run) => run.failureCode !== "user_cancelled");
+  const latest = active[0];
+  if (!latest) return null;
+
+  let consecutiveFailures = 0;
+  for (const run of active) {
+    if (run.status === "failed" || run.status === "dispatch_failed") {
+      consecutiveFailures += 1;
+    } else {
+      break;
+    }
+  }
+
+  const lastCompletedAt =
+    active.find((run) => run.status === "completed")?.endedAt ?? null;
+
+  if (consecutiveFailures > 0) {
+    const rawError =
+      machineryErrorText(latest.dispatchError ?? latest.failureCode) ??
+      latest.status;
+    const lastError =
+      consecutiveFailures > 1
+        ? `${consecutiveFailures} consecutive ${latest.purpose} runs failed (latest ${latest.shortcode}): ${rawError}`
+        : `${latest.purpose} run ${latest.shortcode} failed: ${rawError}`;
+    return {
+      outcome: "failed" as const,
+      consecutiveFailures,
+      latestStartedAt: latest.startedAt,
+      lastCompletedAt,
+      waitCause: null,
+      lastError,
+    };
+  }
+
+  if (latest.status === "paused_auth") {
+    const rawError =
+      machineryErrorText(latest.dispatchError ?? latest.failureCode) ??
+      "Authorization required";
+    return {
+      outcome: "failed" as const,
+      consecutiveFailures: 1,
+      latestStartedAt: latest.startedAt,
+      lastCompletedAt,
+      waitCause: latest.failureCode ?? latest.status,
+      lastError: `${latest.purpose} run ${latest.shortcode} paused for auth: ${rawError}`,
+    };
+  }
+
+  if (latest.status === "running") {
+    return {
+      outcome: "running" as const,
+      consecutiveFailures: 0,
+      latestStartedAt: latest.startedAt,
+      lastCompletedAt,
+      waitCause: null,
+      lastError: null,
+    };
+  }
+
+  if (latest.status === "paused" || latest.status === "needs_review") {
+    return {
+      outcome: "waiting" as const,
+      consecutiveFailures: 0,
+      latestStartedAt: latest.startedAt,
+      lastCompletedAt,
+      waitCause: latest.failureCode ?? latest.status,
+      lastError: machineryErrorText(latest.dispatchError ?? latest.failureCode),
+    };
+  }
+
+  return {
+    outcome: "done" as const,
+    consecutiveFailures: 0,
+    latestStartedAt: latest.startedAt,
+    lastCompletedAt,
+    waitCause: null,
+    lastError: null,
+  };
+}
 
 const HOUR_MS = 60 * 60 * 1000;
 const DO_TIMEOUT_MS = 2_500;
@@ -168,22 +255,38 @@ export async function readScheduledJobs(db: Database): Promise<ScheduledJobs> {
   const now = new Date();
   const nowMs = now.getTime();
   const day = householdLocalDate(now);
-  const [machinery, maintenanceResult] = await Promise.all([
+  const [machinery, recentRunsResult] = await Promise.all([
     readMachinerySchedule(),
-    repositoryQueries(db).execute<MaintenanceRow>(sql`
-      SELECT shortcode, status,
-        ${isoText(sql`"startedAt"`)} AS "startedAt", ${isoText(sql`"endedAt"`)} AS "endedAt",
-        "failureCode", "dispatchError",
-        CASE WHEN "endedAt" IS NOT NULL
-          THEN greatest(0, extract(epoch FROM "endedAt" - "startedAt") * 1000)::float8 END AS "durationMs"
-      FROM "Run" run WHERE purpose = ${runPurpose.enum.maintenance} AND ${notDeleted("run")}
-      ORDER BY "createdAt" DESC, id DESC LIMIT 10`),
+    repositoryQueries(db).execute<RecentRunRow>(sql`
+      WITH ranked AS (
+        SELECT purpose, shortcode, status,
+          ${isoText(sql`"startedAt"`)} AS "startedAt", ${isoText(sql`"endedAt"`)} AS "endedAt",
+          "failureCode", "dispatchError",
+          CASE WHEN "endedAt" IS NOT NULL
+            THEN greatest(0, extract(epoch FROM "endedAt" - "startedAt") * 1000)::float8 END AS "durationMs",
+          row_number() OVER (PARTITION BY purpose ORDER BY "createdAt" DESC, id DESC) AS rn
+        FROM "Run" run
+        WHERE purpose IN (${runPurpose.enum.maintenance}, ${runPurpose.enum.mail_discovery}, ${runPurpose.enum.shop_sync})
+          AND ${notDeleted("run")}
+      )
+      SELECT purpose, shortcode, status, "startedAt", "endedAt", "failureCode", "dispatchError", "durationMs"
+      FROM ranked
+      WHERE rn <= 20
+      ORDER BY purpose, rn`),
   ]);
 
   const passes = new Map(
     machinery.passes.map((pass) => [`${pass.name}\u0000${pass.key}`, pass]),
   );
-  const maintenanceRuns = maintenanceResult.rows;
+  const runsByPurpose = new Map<string, RecentRunRow[]>();
+  for (const row of recentRunsResult.rows) {
+    const list = runsByPurpose.get(row.purpose) ?? [];
+    list.push(row);
+    runsByPurpose.set(row.purpose, list);
+  }
+  const maintenanceRuns = (
+    runsByPurpose.get(runPurpose.enum.maintenance) ?? []
+  ).slice(0, 10);
   const latestRun = maintenanceRuns[0];
   const lastMailCheck = machinery.schedule?.lastMailCheckSlot ?? null;
   const upkeepAdmitted = (machinery.schedule?.lastUpkeepDay ?? "") >= day;
@@ -305,11 +408,53 @@ export async function readScheduledJobs(db: Database): Promise<ScheduledJobs> {
       const pass = passes.get(
         `${job.passName}\u0000${job.passKey ?? "default"}`,
       );
-      if (!pass) return { ...base, ...empty, outcome: "never" };
-      return {
-        ...base,
-        ...projectScheduledPass(pass, nowMs),
-      };
+      const runPurposeKey = JOB_RUN_PURPOSES[job.key];
+      const runSummary = runPurposeKey
+        ? summarizePassRuns(runsByPurpose.get(runPurposeKey) ?? [])
+        : null;
+      if (!pass && !runSummary) return { ...base, ...empty, outcome: "never" };
+      const projected = pass
+        ? projectScheduledPass(pass, nowMs)
+        : { ...empty, outcome: "never" as const };
+      if (!runSummary || projected.outcome === "failed") {
+        return { ...base, ...projected };
+      }
+      if (runSummary.outcome === "failed") {
+        return {
+          ...base,
+          ...projected,
+          outcome: "failed",
+          lastStartedAt: projected.lastStartedAt ?? runSummary.latestStartedAt,
+          waitCause: runSummary.waitCause ?? projected.waitCause,
+          attempts: Math.max(
+            projected.attempts ?? 0,
+            runSummary.consecutiveFailures,
+          ),
+          lastError: runSummary.lastError,
+        };
+      }
+      if (projected.outcome !== "running" && runSummary.outcome === "running") {
+        return {
+          ...base,
+          ...projected,
+          outcome: "running",
+          lastStartedAt: runSummary.latestStartedAt ?? projected.lastStartedAt,
+        };
+      }
+      if (
+        (projected.outcome === "done" || projected.outcome === "never") &&
+        runSummary.outcome === "waiting"
+      ) {
+        return {
+          ...base,
+          ...projected,
+          outcome: "waiting",
+          lastStartedAt: projected.lastStartedAt ?? runSummary.latestStartedAt,
+          waitCause: runSummary.waitCause,
+          lastError: runSummary.lastError ?? projected.lastError,
+        };
+      }
+      return { ...base, ...projected };
     },
   );
 

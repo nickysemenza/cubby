@@ -14,7 +14,6 @@ import type { UnparsedError } from "~/lib/error-utils";
 import { quietHoursEnd } from "~/lib/household-date";
 import type { Database } from "~/server/db/database";
 import { withDatabaseRequestMetrics } from "~/server/db/db-observability";
-import { passEffectReceipt } from "~/server/db/kernel-schema";
 import {
   repositoryAfterCommit,
   repositoryParentDatabase,
@@ -183,7 +182,7 @@ export async function limitPassPageTransaction(
       }
     FROM (SELECT
       least((SELECT nullif(setting::int, 0) FROM pg_settings WHERE name = 'statement_timeout'), ${statementMs}) AS statement,
-      least((SELECT nullif(setting::int, 0) FROM pg_settings WHERE name = 'lock_timeout'), 500) AS lock
+      least((SELECT nullif(setting::int, 0) FROM pg_settings WHERE name = 'lock_timeout'), 2000) AS lock
     ) lim`);
 }
 
@@ -193,7 +192,7 @@ export function withPassPageTransaction<T>(
   work: (tx: Database) => Promise<T>,
   claim?: Pick<Claim, "deadline">,
   statementMs = 20_000,
-  transactionMs = 22_000,
+  transactionMs = 25_000,
 ): Promise<T> {
   checkPassPageTime(claim);
   return repositoryTransactionDatabase(db, async (tx) => {
@@ -310,32 +309,6 @@ async function publishPassPage<T>(
 }
 
 /**
- * Execute a pass page's `publish(tx)` with an atomic Neon receipt when
- * `effectKey` is provided so a crash between Neon commit and DO checkpoint or
- * settlement acknowledgment cannot double-apply non-idempotent effects.
- */
-async function runIdempotentPassEffect(
-  tx: Database,
-  passName: string,
-  passKey: string,
-  effectKey: string | undefined,
-  publish: (tx: Database) => Promise<void>,
-): Promise<boolean> {
-  if (!effectKey) {
-    await publish(tx);
-    return true;
-  }
-  const [receipt] = await repositoryQueries(tx)
-    .insert(passEffectReceipt)
-    .values({ key: `${passName}:${passKey}:${effectKey}` })
-    .onConflictDoNothing()
-    .returning({ key: passEffectReceipt.key });
-  if (!receipt) return false;
-  await publish(tx);
-  return true;
-}
-
-/**
  * Run pages of one claim until a page finishes, waits or skips items, or the
  * claim nears its transaction deadline. Each page but the last publishes with
  * its cursor in its own fenced transaction; the kernel settles the last as for
@@ -358,15 +331,7 @@ export async function runClaimedPages(
     const settled = result;
     await publishPassPage(settled, () =>
       claim.fenced(async (tx) => {
-        if (settled.publish) {
-          await runIdempotentPassEffect(
-            tx,
-            claim.name,
-            claim.key,
-            settled.effectKey,
-            settled.publish,
-          );
-        }
+        if (settled.publish) await settled.publish(tx);
         await claim.checkpoint(tx, settled.cursor);
       }),
     );
@@ -474,13 +439,7 @@ export async function runDispatchedPass(
                 claim.workClass === "routine",
                 entry.transientFailures,
                 async () => {
-                  await runIdempotentPassEffect(
-                    tx,
-                    entry.name,
-                    entry.key,
-                    result.effectKey,
-                    publishPage,
-                  );
+                  await publishPage(tx);
                 },
                 sizing,
               ),

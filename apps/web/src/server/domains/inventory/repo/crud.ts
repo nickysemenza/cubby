@@ -74,7 +74,6 @@ import {
   computeChanges,
   logAuditEntry,
 } from "~/server/generic/audit-log/repo/audit-log";
-import { gapCondition } from "~/server/generic/data-quality/repo/sql";
 import {
   loadStoredDerived,
   storedDerivedSql,
@@ -201,11 +200,12 @@ export const inventoryScaffold = listScaffold<
           ? undefined
           : sql`${ownerGroupKey} IS ${sql.raw(value.presence === "has" ? "NOT NULL" : "NULL")}`,
       ) ?? sql`false`,
-    locationRole: gapCondition(
-      "inventory",
-      "inventory_unknown_location",
-      inventoryEntry,
-    ),
+    locationRole: sql`EXISTS (
+      SELECT 1 FROM "Location" inv_unknown_location
+      WHERE inv_unknown_location."id" = ${inventoryEntry.locationId}
+        AND ${notDeleted("inv_unknown_location")}
+        AND inv_unknown_location."name" = 'Unknown'
+    )`,
     valuation: storedValuation,
     // Amount is stored as a unit + value pair: group by unit, then by size.
     amount: [

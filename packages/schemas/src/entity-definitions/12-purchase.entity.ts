@@ -2199,11 +2199,6 @@ export const { definition, readSchemas } = defineEntityModel({
           where: { channel: "assignment" },
           path: [{ table: "Purchase", from: "id", to: "id" }],
         },
-        {
-          table: "Suggestion",
-          match: { recordId: "id" },
-          where: { entity: "purchase" },
-        },
 
         {
           table: "Expense",

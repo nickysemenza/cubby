@@ -1,21 +1,82 @@
+import type { EmailEvidenceKind } from "@cubby/schemas/email-decision-review";
+import type {
+  EmailId,
+  FinancialAccountId,
+  FinancialTransactionId,
+  UserId,
+} from "@cubby/schemas/identifiers";
 import { bindingBasis } from "@cubby/schemas/kernel/machinery";
 import {
   decisionChannel,
   decisionKind,
   decisionActorKind,
 } from "@cubby/schemas/kernel/stage";
-import { feedbackAuthority } from "@cubby/schemas/suggestion";
+import type { MailboxClassification } from "@cubby/schemas/mailbox-research";
+import {
+  feedbackAuthority,
+  type SuggestionCorrection,
+} from "@cubby/schemas/suggestion";
 import { sql, type SQL } from "drizzle-orm";
-import { QueryBuilder } from "drizzle-orm/pg-core";
+import {
+  jsonb,
+  pgTable,
+  QueryBuilder,
+  text,
+  timestamp,
+  uuid,
+} from "drizzle-orm/pg-core";
 
 import { notDeleted } from "~/server/db/helpers/predicates";
-import {
-  emailReview,
-  emailFinancialAssociation,
-} from "~/server/db/retained-tables";
 import { sqlEnumConstant } from "~/server/db/sql-enum";
 import { decisionProjectionColumns } from "~/server/domains/email/repo/decision-projection";
 import { emailLinkProjection } from "~/server/domains/email/repo/email-link-decision";
+
+/** Decoders for the named SQL projection. No physical table backs this shape. */
+const emailReviewShape = pgTable("EmailReview", {
+  id: uuid("id").notNull(),
+  family: text("family")
+    .notNull()
+    .$type<EmailEvidenceKind | "recommendation">(),
+  subjectId: uuid("subjectId").notNull(),
+  emailId: uuid("emailId"),
+  originalId: uuid("originalId"),
+  checksum: text("checksum"),
+  classification: text("classification").$type<MailboxClassification>(),
+  operationId: text("operationId").notNull(),
+  verdict: text("verdict").notNull(),
+  correction: jsonb("correction").notNull().$type<SuggestionCorrection>(),
+  reason: text("reason"),
+  evidence: jsonb("evidence"),
+  intent: text("intent").notNull(),
+  authority: text("authority").notNull(),
+  actorUserId: text("actorUserId"),
+  subject: jsonb("subject").notNull(),
+  receipt: jsonb("receipt"),
+  metadata: jsonb("metadata"),
+  createdAt: timestamp("createdAt", { mode: "date" }).notNull(),
+});
+
+export type EmailReviewRow = typeof emailReviewShape.$inferSelect;
+
+/** Decoders for the named SQL projection. No physical table backs this shape. */
+const emailFinancialAssociationShape = pgTable("EmailFinancialAssociation", {
+  id: uuid("id").notNull(),
+  emailId: uuid("emailId").notNull().$type<EmailId>(),
+  evidenceChecksum: text("evidenceChecksum").notNull(),
+  transactionId: uuid("transactionId")
+    .notNull()
+    .$type<FinancialTransactionId>(),
+  reviewedAccountId: uuid("reviewedAccountId")
+    .notNull()
+    .$type<FinancialAccountId>(),
+  sourceAccountLabel: text("sourceAccountLabel").notNull(),
+  reviewReason: text("reviewReason").notNull(),
+  decidedByUserId: text("decidedByUserId").notNull().$type<UserId>(),
+  createdAt: timestamp("createdAt", { mode: "date" }).notNull(),
+});
+
+export type EmailFinancialAssociationRow =
+  typeof emailFinancialAssociationShape.$inferSelect;
 
 type LinkSubjects =
   | { purchaseIds: SQL }
@@ -255,7 +316,7 @@ export const emailReviewsForIntentSql = (emailId: SQL, originalId: SQL) =>
   );
 const emailReviewsFrom = sql`${emailReviewsSql} "EmailReview"`;
 export const emailReviewsRead = new QueryBuilder()
-  .select(decisionProjectionColumns(emailReview))
+  .select(decisionProjectionColumns(emailReviewShape))
   .from(emailReviewsFrom)
   .as("EmailReview");
 export const emailReviewsReadFields = emailReviewsRead._.selectedFields;
@@ -297,7 +358,7 @@ export const emailFinancialAssociationsForTargetSql = (
 const emailFinancialAssociationsFrom = sql`${emailFinancialAssociationProjection()} "EmailFinancialAssociation"`;
 export const emailFinancialAssociationsRead = new QueryBuilder()
   .select({
-    ...decisionProjectionColumns(emailFinancialAssociation),
+    ...decisionProjectionColumns(emailFinancialAssociationShape),
     actorKind: sql<string>`"EmailFinancialAssociation"."actorKind"`.as(
       "actorKind",
     ),

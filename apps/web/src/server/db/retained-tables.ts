@@ -11,7 +11,6 @@ export {
   drift,
   evidenceBinding,
   manualEntry,
-  passEffectReceipt,
   recordKey,
   scopeDirty,
   scopeState,

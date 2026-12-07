@@ -19,13 +19,13 @@ import {
 import { notDeleted } from "~/server/db/helpers/predicates";
 import {
   auditLog,
-  emailReview,
   entityExternalId,
   expense,
   ledgerParty,
   purchase,
   sourceOrderObservation,
 } from "~/server/db/schema";
+import { emailReviewsRead as emailReview } from "~/server/domains/email/repo/email-decision-sql";
 import { appendEmailReview } from "~/server/domains/email/repo/email-review-write";
 import { createPurchaseEventRecord } from "~/server/domains/financial-transaction/repo/purchase-event-mutations";
 import { reviewEmailEvidence } from "~/server/domains/purchase-import/repo/mail-decision-review";

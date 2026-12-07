@@ -73,7 +73,6 @@ import {
   reportIdentityWrites,
 } from "~/server/generic/removal/repo/kernel-writes";
 import { SHORTCODE_TABLE } from "~/server/generic/shortcode/repo/shortcode-tables";
-import { retireSuggestionTargetsTx } from "~/server/generic/suggestions/repo/suggestion-state";
 import { retireRemovedFieldKeys } from "~/server/kernel/api";
 import type { ColumnValues } from "~/server/kernel/define";
 
@@ -193,9 +192,6 @@ export const cascadeRemoval = async <E extends RemovableEntity>(
   if (isSearchable(entity)) {
     await softDeleteEntitySearchArtifactsTx(tx, entity, [...ids]);
   }
-  // Retirement covers every review family, including import findings: their
-  // Suggestions and their decisions stay as history.
-  await retireSuggestionTargetsTx(tx, entity, [...ids]);
 
   // An exception is a decision about one entity's evidence (ADR 0006); it
   // goes with the entity rather than carrying onto a merge survivor.

@@ -84,8 +84,8 @@ describe("WorkItem projection parity (#4194)", () => {
     );
     await publishWorkGap(
       ctx.db,
-      { kind: "quality", key: `vendor:${survivor.entityId}` },
-      agentGap("Investigate survivor quality", "2026-04-10T11:00:00.000Z"),
+      { kind: "productConversion", key: `vendor:${survivor.entityId}` },
+      agentGap("Investigate survivor conversion", "2026-04-10T11:00:00.000Z"),
     );
     // Absorbed & deleted entities each get their own open member hold.
     await publishWorkGap(
@@ -157,7 +157,7 @@ describe("WorkItem projection parity (#4194)", () => {
     `);
     await getDb(ctx.db).execute(sql`
       UPDATE "WorkItem" SET "firstGap" = 'drifted-text'
-      WHERE "scopeKind" = 'quality' AND "scopeKey" = ${`vendor:${survivor.entityId}`}
+      WHERE "scopeKind" = 'productConversion' AND "scopeKey" = ${`vendor:${survivor.entityId}`}
     `);
     const drifted = await checkWorkItemConsistency(ctx.db);
     expect(drifted.consistent).toBe(false);
@@ -171,7 +171,7 @@ describe("WorkItem projection parity (#4194)", () => {
           reason: "missing",
         },
         {
-          scopeKind: "quality",
+          scopeKind: "productConversion",
           scopeKey: `vendor:${survivor.entityId}`,
           reason: "mismatched",
         },

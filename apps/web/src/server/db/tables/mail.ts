@@ -1,19 +1,14 @@
 import type { AiProvenance } from "@cubby/schemas/ai-evaluation";
 import type { EmailCandidatePreview } from "@cubby/schemas/email-candidates";
-import type { EmailEvidenceKind } from "@cubby/schemas/email-decision-review";
 import type {
   EmailClassificationApplication,
   EmailClassificationConflict,
   EmailClassificationOperation,
   EmailClassificationPublicationEvidence,
 } from "@cubby/schemas/email-observations";
-import type { EntityId } from "@cubby/schemas/identifiers";
 import type {
-  EmailId,
-  FinancialAccountId,
-  FinancialTransactionId,
+  EntityId,
   LedgerPartyId,
-  UserId,
   VendorId,
 } from "@cubby/schemas/identifiers";
 import {
@@ -23,10 +18,6 @@ import {
   type MailboxClassificationStage,
   type MailboxCoverage,
 } from "@cubby/schemas/mailbox-research";
-import {
-  feedbackVerdict,
-  type SuggestionCorrection,
-} from "@cubby/schemas/suggestion";
 import { sql, getTableName } from "drizzle-orm";
 import {
   type PgTableExtraConfigValue,
@@ -45,7 +36,6 @@ import {
 } from "drizzle-orm/pg-core";
 import { z } from "zod";
 
-import { user } from "../auth.schema";
 import { sqlEnumList } from "../sql-enum";
 
 const emailClassificationOperation = z.enum([
@@ -57,23 +47,8 @@ const emailClassificationApplication = z.enum([
   "applied",
   "unverified",
 ]);
-// Stored CHECK lists retain historical DB values (`recommendation`, no `evaluation`).
-const emailReviewFamilyStored = z.enum([
-  "email_relevance",
-  "email_link",
-  "mail_import_outcome",
-  "recommendation",
-]);
-const emailReviewAuthorityStored = z.enum([
-  "member",
-  "automatic",
-  "unknown",
-  "system",
-]);
 import {
   email,
-  financialAccount,
-  financialTransaction,
   image,
   ledgerParty,
   run,
@@ -265,154 +240,6 @@ export const emailRetrievalFailure = pgTable(
     check(
       "EmailRetrievalFailure_httpStatus_check",
       sql`${table.httpStatus} BETWEEN 100 AND 599`,
-    ),
-  ],
-);
-
-export const emailReview = pgTable(
-  "EmailReview",
-  {
-    id: uuid("id")
-      .primaryKey()
-      .default(sql`gen_random_uuid()`),
-    family: text("family")
-      .notNull()
-      .$type<EmailEvidenceKind | "recommendation">(),
-    subjectId: uuid("subjectId").notNull(),
-    emailId: uuid("emailId"),
-    originalId: uuid("originalId"),
-    checksum: text("checksum"),
-    classification: text("classification").$type<MailboxClassification>(),
-    operationId: text("operationId").notNull(),
-    verdict: text("verdict").notNull(),
-    correction: jsonb("correction").notNull().$type<SuggestionCorrection>(),
-    reason: text("reason"),
-    evidence: jsonb("evidence"),
-    intent: text("intent").notNull(),
-    authority: text("authority").notNull(),
-    actorUserId: text("actorUserId"),
-    subject: jsonb("subject").notNull(),
-    receipt: jsonb("receipt"),
-    metadata: jsonb("metadata"),
-    createdAt: timestamp("createdAt", { mode: "date" }).notNull().defaultNow(),
-  },
-  (table): PgTableExtraConfigValue[] => [
-    uniqueIndex("EmailReview_operation_key").on(
-      table.subjectId,
-      table.operationId,
-    ),
-    index("EmailReview_email_idx").on(table.emailId, table.createdAt.desc()),
-    index("EmailReview_original_idx")
-      .on(table.originalId)
-      .where(sql`${table.emailId} IS NULL`),
-    check(
-      "EmailReview_family_check",
-      sql`${table.family} IN (${sqlEnumList(emailReviewFamilyStored)})`,
-    ),
-    check(
-      "EmailReview_verdict_check",
-      sql`${table.verdict} IN (${sqlEnumList(feedbackVerdict)})`,
-    ),
-    check(
-      "EmailReview_authority_check",
-      sql`${table.authority} IN (${sqlEnumList(emailReviewAuthorityStored)})`,
-    ),
-    check(
-      "EmailReview_classification_check",
-      sql`${table.classification} IN (${sqlEnumList(mailboxClassification)})`,
-    ),
-  ],
-);
-
-export const emailFinancialAssociation = pgTable(
-  "EmailFinancialAssociation",
-  {
-    id: uuid("id")
-      .primaryKey()
-      .default(sql`gen_random_uuid()`),
-    emailId: uuid("emailId").notNull().$type<EmailId>(),
-    evidenceChecksum: text("evidenceChecksum").notNull(),
-    transactionId: uuid("transactionId")
-      .notNull()
-      .$type<FinancialTransactionId>(),
-    reviewedAccountId: uuid("reviewedAccountId")
-      .notNull()
-      .$type<FinancialAccountId>(),
-    sourceAccountLabel: text("sourceAccountLabel").notNull(),
-    reviewReason: text("reviewReason").notNull(),
-    decidedByUserId: text("decidedByUserId").notNull().$type<UserId>(),
-    createdAt: timestamp("createdAt", { mode: "date" }).notNull().defaultNow(),
-  },
-  (table): PgTableExtraConfigValue[] => [
-    foreignKey({
-      name: [
-        "EmailFinancialAssociation",
-        "emailId",
-        getTableName(email),
-        "id",
-        "fk",
-      ]
-        .join("_")
-        .slice(0, 63),
-      columns: [table.emailId],
-      foreignColumns: [email.id],
-    }),
-    foreignKey({
-      name: [
-        "EmailFinancialAssociation",
-        "transactionId",
-        getTableName(financialTransaction),
-        "id",
-        "fk",
-      ]
-        .join("_")
-        .slice(0, 63),
-      columns: [table.transactionId],
-      foreignColumns: [financialTransaction.id],
-    }),
-    foreignKey({
-      name: [
-        "EmailFinancialAssociation",
-        "reviewedAccountId",
-        getTableName(financialAccount),
-        "id",
-        "fk",
-      ]
-        .join("_")
-        .slice(0, 63),
-      columns: [table.reviewedAccountId],
-      foreignColumns: [financialAccount.id],
-    }),
-    foreignKey({
-      name: [
-        "EmailFinancialAssociation",
-        "decidedByUserId",
-        getTableName(user),
-        "id",
-        "fk",
-      ]
-        .join("_")
-        .slice(0, 63),
-      columns: [table.decidedByUserId],
-      foreignColumns: [user.id],
-    }),
-    uniqueIndex("EmailFinancialAssociation_email_evidence_transaction_key").on(
-      table.emailId,
-      table.evidenceChecksum,
-      table.transactionId,
-    ),
-    index("EmailFinancialAssociation_transaction_idx").on(table.transactionId),
-    check(
-      "EmailFinancialAssociation_evidenceChecksum_check",
-      sql`length(btrim(${table.evidenceChecksum})) > 0`,
-    ),
-    check(
-      "EmailFinancialAssociation_sourceAccountLabel_check",
-      sql`length(btrim(${table.sourceAccountLabel})) > 0`,
-    ),
-    check(
-      "EmailFinancialAssociation_reviewReason_check",
-      sql`length(btrim(${table.reviewReason})) > 0`,
     ),
   ],
 );

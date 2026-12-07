@@ -1,76 +1,152 @@
-import { storedFieldDecision } from "@cubby/schemas/derived-value";
-import { parseEntityId } from "@cubby/schemas/identifiers";
-import { HOUSEHOLD_PROJECT_SHORTCODE } from "@cubby/schemas/project-fields";
-import { workDiagnosticCounts } from "@cubby/schemas/work-diagnostic-facts";
-import { and, eq, inArray, sql } from "drizzle-orm";
-import { z } from "zod";
+import {
+  workDiagnosticFacts,
+  type WorkDiagnosticFacts,
+} from "@cubby/schemas/work-diagnostic-facts";
+import { sql, type SQL } from "drizzle-orm";
 
-import type { Database, DrizzleTransaction } from "~/server/db";
-import { declaredStoredSourceSql } from "~/server/db/derived-source-sql";
-import { getDb, isTransaction } from "~/server/db/helpers/core";
-import { notDeleted } from "~/server/db/helpers/predicates";
-import { project } from "~/server/db/schema";
+import type { Database } from "~/server/db";
+import { withTransactionDatabase } from "~/server/db/helpers/core";
+import { repositoryQueries } from "~/server/db/repository-access.boundary";
+import { workAcceptedOrderOwners } from "~/server/domains/purchase/repo/work-owners";
+import { workTenderOwners } from "~/server/domains/work/repo/record-owners";
+import { isStatementTimeout } from "~/server/errors/db-errors";
+import {
+  findCancellationConservationViolations,
+  findDuplicateSettledMoney,
+  findRecordKeyLivenessViolations,
+} from "~/server/generic/problems/repo/detectors-integrity";
+import { SHORTCODE_TABLE } from "~/server/generic/shortcode/repo/shortcode-tables";
+import {
+  selectWorkCandidates,
+  type WorkSource,
+} from "~/server/generic/work-queue/repo/work-source";
 
-const publicationRow = workDiagnosticCounts.extend({
-  counts: workDiagnosticCounts.shape.counts.nullable(),
-  id: z.string(),
-  computedAt: z.coerce.date().nullable(),
-  decidedBy: z.unknown(),
-  pending: z.boolean(),
-  stale: z.boolean(),
-  error: z.string().nullable(),
-});
+export const LIVE_DIAGNOSTIC_BUDGET_MS = 2_000;
 
-/** Keep the unbounded finding payload inside SQL; only compact publication metadata crosses here. */
+type PrivateEntry = WorkDiagnosticFacts["privateEntries"][string][number];
+type PrivateReference = PrivateEntry["refs"][number];
+
+const privateOwnerRelation = (ref: {
+  type: PrivateReference["type"];
+  shortcode: string | SQL;
+}): SQL => {
+  const table = SHORTCODE_TABLE[ref.type];
+  const id = sql`${table.id}`;
+  const scope = sql`${table.shortcode} = ${ref.shortcode} AND ${table.deletedAt} IS NULL`;
+  const owners = workTenderOwners(ref.type, id);
+  // A missing private record or owner poisons the group, rather than making it shared.
+  return sql`coalesce((SELECT CASE WHEN cardinality(authority.owners) > 0 THEN authority.owners ELSE ARRAY[NULL::uuid] END FROM ${table} CROSS JOIN LATERAL (SELECT ${owners} AS owners) authority WHERE ${scope}), ARRAY[NULL::uuid])`;
+};
+
+/**
+ * Run a live diagnostic read under a local statement timeout without letting
+ * the timeout leak into an enclosing transaction.
+ */
+export async function runBoundedDiagnosticRead<T>(
+  db: Database,
+  budgetMs: number,
+  fn: (tx: Database) => Promise<T>,
+): Promise<{ timedOut: true } | { timedOut: false; value: T }> {
+  const setTimeoutSql = (value: string) =>
+    sql`SELECT set_config('statement_timeout', ${value}, true)`;
+  try {
+    const value = await withTransactionDatabase(
+      db,
+      async (tx) => {
+        const q = repositoryQueries(tx);
+        const [prior] = (
+          await q.execute<{ timeout: string }>(
+            sql`SELECT current_setting('statement_timeout') AS timeout`,
+          )
+        ).rows;
+        await q.execute(setTimeoutSql(String(budgetMs)));
+        const out = await fn(tx);
+        await q.execute(setTimeoutSql(prior?.timeout ?? "0"));
+        return out;
+      },
+      { accessMode: "read only" },
+    );
+    return { timedOut: false, value };
+  } catch (error) {
+    if (isStatementTimeout(error)) return { timedOut: true };
+    throw error;
+  }
+}
+
+/**
+ * Live integrity diagnostic counts for Stuck reporting. Replaces the stale
+ * `ProjectReadSnapshot.workDiagnosticFacts` JSON blob so status reflects the
+ * database now rather than an hourly snapshot.
+ */
 export const loadWorkDiagnosticFacts = async (db: Database) => {
-  const result = await getDb(db).execute(
-    sql`
-    SELECT p.id, v.value->'counts' AS counts, v."computedAt", v."decidedBy",
-      false AS pending, false AS stale, NULL::text AS error
-    FROM "Project" p
-    LEFT JOIN LATERAL (${declaredStoredSourceSql("project", "workDiagnosticFacts", sql`p.id`)}) v ON true
-    WHERE p.shortcode = ${HOUSEHOLD_PROJECT_SHORTCODE} AND ${notDeleted("p")}
-    LIMIT 1`,
-    "objects",
-  );
-  const row = z.array(publicationRow).parse(result)[0];
-  if (!row) return null;
-  const decision = storedFieldDecision.safeParse(row.decidedBy);
+  const [cancellations, duplicateMoney, recordKeys] = await Promise.all([
+    runBoundedDiagnosticRead(db, LIVE_DIAGNOSTIC_BUDGET_MS, (tx) =>
+      findCancellationConservationViolations(tx).then((rows) => rows.length),
+    ),
+    runBoundedDiagnosticRead(db, LIVE_DIAGNOSTIC_BUDGET_MS, (tx) =>
+      findDuplicateSettledMoney(tx).then((rows) => rows.length),
+    ),
+    runBoundedDiagnosticRead(db, LIVE_DIAGNOSTIC_BUDGET_MS, (tx) =>
+      findRecordKeyLivenessViolations(tx).then((rows) => rows.length),
+    ),
+  ]);
+  const counts: Record<string, number> = {};
+  if (!cancellations.timedOut)
+    counts.cancellationConservationViolations = cancellations.value;
+  if (!duplicateMoney.timedOut)
+    counts.duplicateSettledMoney = duplicateMoney.value;
+  if (!recordKeys.timedOut)
+    counts.recordKeyLivenessViolations = recordKeys.value;
   return {
-    id: row.id,
-    counts:
-      row.computedAt &&
-      decision.success &&
-      decision.data.outcome.kind === "value"
-        ? (row.counts ?? null)
-        : null,
-    computedAt: row.computedAt?.toISOString() ?? null,
-    stale: row.stale,
-    pending: row.pending,
-    error: row.error,
+    id: "",
+    counts,
+    computedAt: new Date().toISOString(),
+    stale: false,
+    pending: false,
+    error: null,
   };
 };
 
-/** Diagnostics accept mixed-age inputs; records created mid-pass converge on the next pass. */
-export const loadWorkDiagnosticComputeTargets = async (
-  db: Database | DrizzleTransaction,
-  ids: readonly string[],
+/** Filter live private diagnostic findings through current-owner visibility in SQL. */
+export const livePrivateDiagnosticCandidates = (
+  db: Database,
+  source: WorkSource,
+  entries: readonly PrivateEntry[],
 ) => {
-  if (isTransaction(db))
-    throw new Error("Work diagnostics compute outside a transaction");
-  if (ids.length === 0) return { db, ids: [] };
-  const anchors = await getDb(db)
-    .select({ id: project.id })
-    .from(project)
-    .where(
-      and(
-        notDeleted(project),
-        eq(project.shortcode, HOUSEHOLD_PROJECT_SHORTCODE),
-        inArray(
-          project.id,
-          ids.map((id) => parseEntityId("project", id)),
-        ),
+  const ownerCases = [
+    "financialAccount",
+    "financialTransaction",
+    "expense",
+    "purchase",
+  ] as const;
+  const referenceKeys =
+    workDiagnosticFacts.shape.privateEntries.valueType.element.shape.refs.element.keyof()
+      .enum;
+  const owners = sql`ARRAY(
+    SELECT owner FROM jsonb_array_elements(finding.refs) ref
+    CROSS JOIN LATERAL unnest(CASE ${sql.join(
+      ownerCases.map(
+        (type) => sql`
+      WHEN ref->>${referenceKeys.type} = ${type} THEN ${privateOwnerRelation({ type, shortcode: sql`ref->>${referenceKeys.shortcode}` })}`,
       ),
-    );
-  return { db, ids: anchors.map((anchor) => anchor.id) };
+      sql` `,
+    )}
+      ELSE ARRAY[NULL::uuid] END) owner
+  )`;
+  return {
+    ctes: [workAcceptedOrderOwners],
+    query: selectWorkCandidates(db, source, {
+      entity: null,
+      id: null,
+      key: sql`finding.key`,
+      name: sql`finding.name`,
+      reason: sql`finding.reason`,
+      reasonKeys: [source.id],
+      owners,
+      shared: false,
+    }).from(
+      sql`jsonb_to_recordset(${JSON.stringify(entries)}::jsonb)
+        AS finding(key text, name text, reason text, refs jsonb)`,
+    ),
+  };
 };

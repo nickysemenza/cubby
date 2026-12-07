@@ -30,10 +30,9 @@ async function publicProblemGroups<S extends z.ZodType>(
     rowsByKey.set(key, rows);
     for (const [index, row] of rows.entries()) {
       // Detector observations explain membership even if current derived facts have moved on.
+      const shape: Record<string, unknown> = projection.schema.shape;
       const observation =
-        "observation" in projection.schema.shape
-          ? projection.schema.shape.observation
-          : undefined;
+        shape.observation instanceof z.ZodType ? shape.observation : undefined;
       reads.push({
         ...projection,
         row: observation

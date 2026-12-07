@@ -1,11 +1,4 @@
 import type { ActivityExecutor } from "@cubby/schemas/activity";
-import { suggestionStatus } from "@cubby/schemas/ai";
-import type {
-  AiProvenance,
-  SuggestionAcceptanceReceipt,
-  SuggestionSupersessionReceipt,
-} from "@cubby/schemas/ai-evaluation";
-import { emailEvidenceKind } from "@cubby/schemas/email-decision-review";
 import type { EntityId } from "@cubby/schemas/identifiers";
 import type {
   DeviceId,
@@ -44,24 +37,15 @@ import {
   type RunStepMeta,
   type RunStepState,
 } from "@cubby/schemas/run-step";
-import type {
-  SuggestionDecision,
-  SuggestionFamily,
-  SuggestionProducer,
-  SuggestionSubject,
-  SuggestionSuppression,
-} from "@cubby/schemas/suggestion";
 import { sql, getTableName } from "drizzle-orm";
 import {
   type PgTableExtraConfigValue,
-  boolean,
   check,
   foreignKey,
   index,
   integer,
   jsonb,
   pgTable,
-  real,
   text,
   timestamp,
   uniqueIndex,
@@ -84,8 +68,7 @@ import { sqlEnumConstant, sqlEnumList } from "../sql-enum";
 const photoRunImageOutcome = z.enum(["attached", "skipped"]);
 const runOperationState = z.enum(["started", "completed", "failed"]);
 const photoGroupProductKind = z.enum(["existing", "create"]);
-const suggestionKind = z.enum(["correction", "addition"]);
-// Stored CHECK lists retain historical DB values (`prompt`/`approve`, `resolved`).
+// Stored CHECK lists retain historical DB values (`prompt`/`approve`).
 const runControlActionStored = z.enum([
   "prompt",
   "abort",
@@ -102,13 +85,6 @@ const runControlActionStored = z.enum([
   "upload_evidence",
   "no_evidence_available",
   "escalate_sol",
-]);
-const suggestionStatusStored = z.enum([
-  "pending",
-  "applied",
-  "rejected",
-  "superseded",
-  "resolved",
 ]);
 
 export const photoRunImage = pgTable(
@@ -569,147 +545,5 @@ export const deviceAlertDelivery = pgTable(
     index("DeviceAlertDelivery_pending_idx")
       .on(table.availableAt)
       .where(sql`"acceptedAt" IS NULL`),
-  ],
-);
-
-export const suggestionTable = pgTable(
-  "Suggestion",
-  {
-    id: uuid("id")
-      .primaryKey()
-      .default(sql`gen_random_uuid()`),
-    publicationKey: text("publicationKey").notNull(),
-    family: text("family").notNull().$type<SuggestionFamily>(),
-    subject: jsonb("subject").notNull().$type<SuggestionSubject>(),
-    judgment: jsonb("judgment").notNull(),
-    producer: jsonb("producer").$type<SuggestionProducer>(),
-    evidence: jsonb("evidence"),
-    decisions: jsonb("decisions")
-      .notNull()
-      .$type<SuggestionDecision[]>()
-      .default(sql`'[]'::jsonb`),
-    runId: uuid("runId").$type<EntityId<"run">>(),
-    ledgerPartyId: uuid("ledgerPartyId").$type<EntityId<"ledgerParty">>(),
-    entity: text("entity").notNull(),
-    recordId: uuid("recordId"),
-    field: text("field").notNull().default(""),
-    evaluationId: uuid("evaluationId"),
-    provenance: jsonb("provenance").$type<AiProvenance>(),
-    acceptanceReceipt:
-      jsonb("acceptanceReceipt").$type<SuggestionAcceptanceReceipt>(),
-    supersessionReceipt: jsonb(
-      "supersessionReceipt",
-    ).$type<SuggestionSupersessionReceipt>(),
-    currentValue: jsonb("currentValue"),
-    suggestedValue: jsonb("suggestedValue")
-      .notNull()
-      .default(sql`'null'::jsonb`),
-    confidence: real("confidence").notNull().default(0),
-    runnerUpValue: jsonb("runnerUpValue"),
-    runnerUpConfidence: real("runnerUpConfidence"),
-    model: text("model").notNull().default("unknown"),
-    kind: text("kind").notNull().default("addition"),
-    status: text("status")
-      .notNull()
-      .default(sqlEnumConstant(suggestionStatus, "pending")),
-    correctValue: jsonb("correctValue"),
-    data: jsonb("data")
-      .notNull()
-      .default(sql`'{}'::jsonb`),
-    fingerprint: text("fingerprint"),
-    suppression: jsonb("suppression").$type<SuggestionSuppression>(),
-    active: boolean("active").notNull().default(true),
-    createdAt: timestamp("createdAt", { mode: "date" }).notNull().defaultNow(),
-    updatedAt: timestamp("updatedAt", { mode: "date" })
-      .notNull()
-      .defaultNow()
-      .$onUpdate(() => new Date()),
-  },
-  (table): PgTableExtraConfigValue[] => [
-    foreignKey({
-      name: ["Suggestion", "runId", getTableName(run), "id", "fk"]
-        .join("_")
-        .slice(0, 63),
-      columns: [table.runId],
-      foreignColumns: [run.id],
-    }).onDelete("set null"),
-    foreignKey({
-      name: [
-        "Suggestion",
-        "ledgerPartyId",
-        getTableName(ledgerParty),
-        "id",
-        "fk",
-      ]
-        .join("_")
-        .slice(0, 63),
-      columns: [table.ledgerPartyId],
-      foreignColumns: [ledgerParty.id],
-    }),
-    uniqueIndex("Suggestion_publication_key").on(table.publicationKey),
-    index("Suggestion_family_active_idx").on(
-      table.family,
-      table.active,
-      table.status,
-    ),
-    index("Suggestion_run_status_idx").on(table.runId, table.status),
-    index("Suggestion_member_decision_idx")
-      .on(table.entity, table.recordId)
-      .where(
-        sql`${table.status} = ${sqlEnumConstant(suggestionStatus, "superseded")} AND ${table.decisions} <> '[]'::jsonb`,
-      ),
-    index("Suggestion_active_suppression_idx")
-      .on(table.entity, table.recordId)
-      .where(sql`${table.active} AND ${table.suppression} IS NOT NULL`),
-    index("Suggestion_ledger_party_idx").on(
-      table.ledgerPartyId,
-      table.family,
-      table.status,
-    ),
-    index("Suggestion_evaluation_idx").on(table.evaluationId),
-    index("Suggestion_entity_field_status_idx").on(
-      table.entity,
-      table.field,
-      table.status,
-    ),
-    index("Suggestion_entity_record_status_idx").on(
-      table.entity,
-      table.recordId,
-      table.status,
-    ),
-    index("Suggestion_active_value_status_idx")
-      .on(table.status, sql`md5(${table.suggestedValue} #>> '{}')`)
-      .where(sql`${table.active}`),
-    index("Suggestion_served_other_id_idx")
-      .on(sql`md5(${table.subject}->>'otherId')`)
-      .where(sql`(${table.subject}->>'otherId') IS NOT NULL`),
-    index("Suggestion_served_source_ref_idx")
-      .on(
-        sql`md5(${table.judgment} #>> '{create,sourceRef,source}')`,
-        sql`md5(${table.judgment} #>> '{create,sourceRef,externalId}')`,
-      )
-      .where(
-        sql`(${table.judgment} #>> '{create,sourceRef,source}') IS NOT NULL AND (${table.judgment} #>> '{create,sourceRef,externalId}') IS NOT NULL`,
-      ),
-    index("Suggestion_reference_records_idx").using(
-      "gin",
-      sql`(${table.evidence}->'records')`,
-    ),
-    check(
-      "Suggestion_domain_owned_family_check",
-      sql`${table.family} NOT IN (${sqlEnumList(emailEvidenceKind, ["email_relevance", "email_link", "mail_import_outcome"])})`,
-    ),
-    check(
-      "Suggestion_kind_check",
-      sql`${table.kind} IN (${sqlEnumList(suggestionKind)})`,
-    ),
-    check(
-      "Suggestion_status_check",
-      sql`${table.status} IN (${sqlEnumList(suggestionStatusStored)})`,
-    ),
-    check(
-      "Suggestion_confidence_check",
-      sql`${table.confidence} BETWEEN 0 AND 1`,
-    ),
   ],
 );

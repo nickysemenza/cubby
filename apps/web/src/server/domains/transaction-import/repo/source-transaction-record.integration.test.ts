@@ -46,7 +46,6 @@ import {
   financialTransaction,
   expense,
   purchase,
-  sourceObservationAnnotation,
   sourceTransactionRecord,
   transactionImportRecord,
   auditLog,
@@ -557,9 +556,6 @@ describe("statement row ledger", () => {
     const ignoredEvidence = await getDb(ctx.db)
       .select()
       .from(sourceTransactionRecord);
-    const ignoredJudgments = await getDb(ctx.db)
-      .select()
-      .from(sourceObservationAnnotation);
     const moneyBefore = await getDb(ctx.db).execute(
       sql`SELECT (SELECT count(*) FROM "FinancialTransaction") AS transactions,(SELECT count(*) FROM "Expense") AS expenses`,
       "objects",
@@ -584,9 +580,6 @@ describe("statement row ledger", () => {
     expect(await getDb(ctx.db).select().from(sourceTransactionRecord)).toEqual(
       ignoredEvidence,
     );
-    expect(
-      await getDb(ctx.db).select().from(sourceObservationAnnotation),
-    ).toEqual(ignoredJudgments);
     expect(await getDb(ctx.db).select().from(sourceOccurrence)).toEqual(
       ignoredOwners,
     );
@@ -881,17 +874,6 @@ describe("statement row ledger", () => {
         (item) => item.merchant === "Independent synthetic merchant",
       ),
     ).toMatchObject({ matchState: "unmatched", historicalTransactionIds: [] });
-    const retainedJudgments = await getDb(ctx.db)
-      .select()
-      .from(sourceObservationAnnotation);
-    expect(retainedJudgments).toHaveLength(ignoredJudgments.length);
-    expect(
-      retainedJudgments.filter((item) =>
-        ignoredJudgments.some(
-          (original) => original.observationId === item.observationId,
-        ),
-      ),
-    ).toEqual(ignoredJudgments);
     const [conflict] = await getDb(ctx.db)
       .insert(financialEvidenceAlias)
       .values({
@@ -932,9 +914,6 @@ describe("statement row ledger", () => {
         (row) => row.historicalTransactionIds.length === 0,
       ),
     ).toBe(true);
-    expect(
-      await getDb(ctx.db).select().from(sourceObservationAnnotation),
-    ).toEqual(retainedJudgments);
     expect(
       await getDb(ctx.db).execute(
         sql`SELECT count(*)::int AS count FROM "Expense"`,

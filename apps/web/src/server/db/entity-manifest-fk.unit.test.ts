@@ -67,8 +67,6 @@ const NON_ENTITY_FK_TARGETS = {
     "package tracking observations retained as Shipment child evidence",
   ShipmentSourcePackage:
     "stable source package identities for retained tracking evidence",
-  Suggestion:
-    "immutable typed judgment history shared by current projections and Feedback",
   Ask: "the kernel's owed producer call (ADR 0029), not a domain entity",
   // Durable identity (ADR 0006): every payload binds to its own row, and an
   // attachment names its subject here because a subject can be any entity.
@@ -140,24 +138,6 @@ const NON_GRAPH_ENTITY_FK_EXEMPTIONS = {
   "MailHandlingReceipt.emailId": {
     classification: "metadata",
     reason: "retains the original Email addressed by a mail handling receipt",
-  },
-  "SourceObservationAnnotation.observationId": {
-    classification: "ownership",
-    reason:
-      "local notes and original unresolved judgments are owned by their immutable observation",
-  },
-  "SourceObservationAnnotation.accountId": {
-    classification: "metadata",
-    reason:
-      "retains original account judgments without granting proven occurrence ownership",
-  },
-  "SourceObservationAnnotation.supersededByObservationId": {
-    classification: "metadata",
-    reason: "retains the exact original replacement decision as evidence",
-  },
-  "SourceObservationAnnotation.withdrawalImportId": {
-    classification: "metadata",
-    reason: "retains the original collection that attested withdrawal",
   },
   "FinancialEvidenceAlias.observationId": {
     classification: "ownership",
@@ -265,18 +245,6 @@ const NON_GRAPH_ENTITY_FK_EXEMPTIONS = {
     classification: "metadata",
     reason: "records the original Run that produced the evidence",
   },
-  "EmailFinancialAssociation.emailId": {
-    classification: "metadata",
-    reason: "a member-reviewed association owned by its Email",
-  },
-  "EmailFinancialAssociation.transactionId": {
-    classification: "metadata",
-    reason: "reviewed history naming the settlement transaction it links",
-  },
-  "EmailFinancialAssociation.reviewedAccountId": {
-    classification: "metadata",
-    reason: "reviewed history naming the account a member confirmed",
-  },
 
   "ImportPreparedOrder.targetPurchaseId": {
     classification: "metadata",
@@ -315,10 +283,6 @@ const NON_GRAPH_ENTITY_FK_EXEMPTIONS = {
   "RunPushRegistration.deviceId": {
     classification: "metadata",
     reason: "the native install that registered for pushes",
-  },
-  "Suggestion.runId": {
-    classification: "metadata",
-    reason: "records the Sweep or suggestion Run that computed a Suggestion",
   },
   "PhotoGroupProposal.runId": {
     classification: "ownership",
@@ -407,10 +371,6 @@ const NON_GRAPH_ENTITY_FK_EXEMPTIONS = {
     classification: "metadata",
     reason:
       "an original line binding supplies retained variant evidence through Product and Purchase research context; the child row is not a navigable entity",
-  },
-  "Suggestion.ledgerPartyId": {
-    classification: "metadata",
-    reason: "scopes an operational review finding to a household member",
   },
   "MailboxCursor.ledgerPartyId": {
     classification: "metadata",

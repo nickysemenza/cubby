@@ -4,13 +4,12 @@ import {
 } from "@cubby/schemas/audit";
 import type { ReportBlock } from "@cubby/schemas/entity-report";
 import { parseEntityRef, type RunId } from "@cubby/schemas/identifiers";
-import { suggestionListFamily } from "@cubby/schemas/suggestion-list";
 import { and, count, desc, eq, inArray, max, sql } from "drizzle-orm";
 
 import type { RunDetailStep } from "~/contracts/run-detail.contract";
 import type { Database } from "~/server/db/database";
 import { repositoryQueries as getDb } from "~/server/db/repository-access.boundary";
-import { suggestionTable, auditLog } from "~/server/db/retained-tables";
+import { auditLog } from "~/server/db/retained-tables";
 
 const RECORD_LIMIT = 25;
 
@@ -18,7 +17,7 @@ const RECORD_LIMIT = 25;
 export async function runResultsBlocks(
   db: Database,
   runId: RunId,
-  code: string,
+  _code: string,
   steps: readonly Pick<
     RunDetailStep,
     "key" | "label" | "done" | "skipped" | "failed"
@@ -52,11 +51,7 @@ export async function runResultsBlocks(
     )
     .groupBy(auditLog.entityKind, auditLog.entityId)
     .as("changed");
-  const publicationScope = eq(
-    sql<string>`${suggestionTable.producer}->>'runId'`,
-    runId,
-  );
-  const [rows, [totals], publications, [assessed]] = await Promise.all([
+  const [rows, [totals]] = await Promise.all([
     connection
       .select()
       .from(changed)
@@ -78,35 +73,6 @@ export async function runResultsBlocks(
           ),
       })
       .from(changed),
-    connection
-      .select({
-        family: suggestionTable.family,
-        status: suggestionTable.status,
-        active: suggestionTable.active,
-        total: count(),
-      })
-      .from(suggestionTable)
-      // Producer is immutable history; later review or supersession must not erase publication.
-      .where(publicationScope)
-      .groupBy(
-        suggestionTable.family,
-        suggestionTable.status,
-        suggestionTable.active,
-      ),
-    connection
-      .select({
-        records:
-          sql<number>`count(distinct (${suggestionTable.subject}->>'entity', ${suggestionTable.subject}->>'recordId')) filter (where ${suggestionTable.subject}->>'recordId' is not null)`.mapWith(
-            Number,
-          ),
-      })
-      .from(suggestionTable)
-      .where(
-        and(
-          publicationScope,
-          inArray(suggestionTable.family, suggestionListFamily.options),
-        ),
-      ),
   ]);
   const figure = (label: string, value: number) => ({
     label,
@@ -150,75 +116,6 @@ export async function runResultsBlocks(
     blocks.push({
       kind: "note",
       text: "Each record is counted once per action, even if changed repeatedly. A record can be both created and edited. Changes contains the full history and field differences.",
-    });
-  const suggestions = publications.filter((row) =>
-    suggestionListFamily.options.some((family) => family === row.family),
-  );
-  const published = suggestions.reduce((sum, row) => sum + row.total, 0);
-  const statusCount = (status: string) =>
-    suggestions
-      .filter(
-        (row) => row.status === status && (status !== "pending" || row.active),
-      )
-      .reduce((sum, row) => sum + row.total, 0);
-  const inactive = suggestions
-    .filter((row) => row.status === "pending" && !row.active)
-    .reduce((sum, row) => sum + row.total, 0);
-  const historyOnly = suggestions
-    .filter((row) => row.status === null)
-    .reduce((sum, row) => sum + row.total, 0);
-  if (published) {
-    blocks.push(
-      {
-        kind: "stats",
-        title: "Suggestions published",
-        figures: [
-          figure("Published", published),
-          figure("Records assessed", assessed?.records ?? 0),
-          figure("Pending", statusCount("pending")),
-          figure("Applied", statusCount("applied")),
-          figure("Rejected", statusCount("rejected")),
-          figure("Superseded", statusCount("superseded")),
-          figure("Resolved", statusCount("resolved")),
-          ...(inactive ? [figure("Inactive", inactive)] : []),
-          ...(historyOnly ? [figure("History only", historyOnly)] : []),
-        ],
-      },
-      {
-        kind: "note",
-        text: "Suggestion statuses reflect later reviews and applications too. An applied Suggestion does not mean this Run changed its records. Review this Run’s Suggestions to inspect their evidence and application receipts.",
-      },
-      {
-        kind: "table",
-        columns: ["Review"],
-        rows: [
-          {
-            id: "suggestions",
-            cells: ["Review this Run’s Suggestions"],
-            presentation: {
-              "0": {
-                kind: "links",
-                links: [
-                  {
-                    label: "Review this Run’s Suggestions",
-                    href: `/work/handled?runId=${encodeURIComponent(code)}`,
-                  },
-                ],
-              },
-            },
-          },
-        ],
-      },
-    );
-  }
-  const other = publications
-    .filter((row) => !suggestions.includes(row))
-    .reduce((sum, row) => sum + row.total, 0);
-  if (other)
-    blocks.push({
-      kind: "stats",
-      title: "Other decisions published",
-      figures: [figure("Published", other)],
     });
   if (steps.length)
     blocks.push(

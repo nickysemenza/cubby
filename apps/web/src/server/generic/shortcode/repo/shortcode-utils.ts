@@ -339,19 +339,26 @@ export class EntityInsertLayer {
     entity: T,
     values: readonly ShortcodeInsertValues<T>[],
   ): StagedRowFor<T>[] {
+    // SAFETY: Drizzle cannot retain the correlation between generic entity T
+    // and the generated table map's indexed union (see insertManyWithShortcode).
+    const table = SHORTCODE_TABLE[entity] as ShortcodeTable;
+    const hasUpdatedAt = "updatedAt" in getTableColumns(table);
     return values.map((value) => {
       // SAFETY: the insert model for this entity plus its minted code.
       const base = value as ShortcodeInsertValues<T> & {
         id?: string;
         createdAt?: Date;
+        updatedAt?: Date;
         deletedAt?: Date | null;
       };
+      const createdAt = base.createdAt ?? new Date();
       // SAFETY: the same insert model with its identity columns filled.
       const row = {
         ...base,
         id: base.id ?? crypto.randomUUID(),
         shortcode: this.generator.generate(entity),
-        createdAt: base.createdAt ?? new Date(),
+        createdAt,
+        ...(hasUpdatedAt ? { updatedAt: base.updatedAt ?? createdAt } : {}),
         deletedAt: base.deletedAt ?? null,
       } as StagedRowFor<T>;
       this.identities.push({ entity, row, reserved: false });

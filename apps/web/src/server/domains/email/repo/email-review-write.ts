@@ -8,13 +8,15 @@ import { z } from "zod";
 
 import { type Database } from "~/server/db/database";
 import { repositoryQueries as getDb } from "~/server/db/repository-access.boundary";
-import { emailReview } from "~/server/db/retained-tables";
-import { emailReviewsRead } from "~/server/domains/email/repo/email-decision-sql";
+import {
+  emailReviewsRead,
+  type EmailReviewRow,
+} from "~/server/domains/email/repo/email-decision-sql";
 import { decide, householdWrite } from "~/server/kernel/api";
 import { recordSubject } from "~/server/kernel/declare";
 import { jsonSnapshot } from "~/server/lib/canonical-json";
 
-type Row = typeof emailReview.$inferSelect;
+type Row = EmailReviewRow;
 type Input = Pick<
   Row,
   | "family"

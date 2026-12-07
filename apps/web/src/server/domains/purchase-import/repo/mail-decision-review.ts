@@ -18,7 +18,6 @@ import { notDeleted } from "~/server/db/helpers/predicates";
 import {
   email,
   emailClassificationObservation,
-  emailReview,
   purchase,
   ledgerParty,
   orderMail,
@@ -27,8 +26,9 @@ import {
 import {
   emailLinkDecisionHistoryReadForDecision,
   emailLinkDecisionsReadForDecision,
+  emailReviewsRead,
+  type EmailReviewRow,
 } from "~/server/domains/email/repo/email-decision-sql";
-import { emailReviewsRead } from "~/server/domains/email/repo/email-decision-sql";
 import { emailLinkSubject } from "~/server/domains/email/repo/email-link-decision";
 import { decideEmailPurchase } from "~/server/domains/email/repo/email-purchase-decision";
 import { emailPurchaseChoiceBasis } from "~/server/domains/email/repo/email-purchase-links";
@@ -242,9 +242,7 @@ async function applyReview(
   context: EntityKernelContext,
   handle: MailDecisionHandle,
   input: Review,
-  writeReview: (
-    db: Database,
-  ) => Promise<{ event: typeof emailReview.$inferSelect }>,
+  writeReview: (db: Database) => Promise<{ event: EmailReviewRow }>,
   prepared: PreparedEmailRelevanceCorrection | null,
   scope: EmailEvidenceWriteScope | null,
 ): Promise<Outcome> {

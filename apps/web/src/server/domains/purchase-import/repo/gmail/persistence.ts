@@ -102,7 +102,6 @@ import {
   type OrderMailAttachmentStorage,
 } from "./attachment-storage";
 import { wakeRetainedMailClassification } from "./execution-policy";
-import { supersedeLegacyEmail } from "./legacy-email-supersession";
 import { joinGmailPublication } from "./publication-context";
 import { GmailAuthorizationError } from "./tokens";
 import type {
@@ -312,7 +311,6 @@ export async function saveEmail(
         }),
       },
     );
-    await supersedeLegacyEmail(tx, input);
     await recordChange(tx, { kind: "source", categories: ["email"] });
     if (created) return row;
     // Re-observing unchanged content never reopens a settled Email or reads as
@@ -449,7 +447,6 @@ export async function saveMailboxMetadata(
           }) satisfies Omit<typeof emailTable.$inferInsert, "shortcode">,
       },
     );
-    const superseded = await supersedeLegacyEmail(tx, identity);
     // Keep the first observed headers, including absent headers, on re-fetch.
     const fields = mailboxMetadataFields(input, row);
     const changed =
@@ -464,9 +461,8 @@ export async function saveMailboxMetadata(
         { ...fields, updatedAt: nextUpdatedAt },
         eq(emailTable.id, row.id),
       );
-    // A metadata replay saves no source. Legacy supersession still changes a
-    // source row even when this mailbox's metadata is already current.
-    if (created || changed || superseded)
+    // A metadata replay saves no source.
+    if (created || changed)
       await recordChange(tx, { kind: "source", categories: ["email"] });
     return changed ? { ...row, ...fields, updatedAt: nextUpdatedAt } : row;
   });

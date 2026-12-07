@@ -151,17 +151,41 @@ export async function readHouseholdPulse(
         countNeedsYou(db, member.id),
       ]);
       const calendar = await calendarRead;
-      const publishedAt = calendar?.caldav?.ready
-        ? (calendar.snapshot?.generatedAt ?? null)
+      const calendarConnected = Boolean(
+        calendar && (calendar.tokenConfigured || calendar.caldav?.ready),
+      );
+      const publishedAt = calendarConnected
+        ? (calendar?.snapshot?.generatedAt ?? null)
         : null;
+      const refreshFailedAt = calendar?.caldav?.refreshFailedAt ?? null;
+      const refreshFailed = Boolean(
+        refreshFailedAt && (!publishedAt || refreshFailedAt > publishedAt),
+      );
       const calendarFeed = {
         publishedAt,
         changeSeq: calendar?.snapshot?.changeSeq ?? null,
-        statusLabel: publishedAt
-          ? "Published to CalDAV at " +
-            localTime.format(Date.parse(publishedAt))
-          : "No CalDAV publication recorded",
+        statusLabel: refreshFailed
+          ? "CalDAV refresh failed at " +
+            localTime.format(Date.parse(refreshFailedAt!))
+          : publishedAt
+            ? "Published to CalDAV at " +
+              localTime.format(Date.parse(publishedAt))
+            : "No CalDAV publication recorded",
       };
+      const sourceHeartbeats = heartbeats(
+        { ...facts, caldav: publishedAt },
+        now.getTime(),
+      ).map((heartbeat): Heartbeat => {
+        if (heartbeat.key !== "caldav" || !refreshFailed) return heartbeat;
+        return {
+          ...heartbeat,
+          status: "quiet",
+          detail:
+            "Calendar refresh failed " +
+            elapsed(refreshFailedAt!, now.getTime()) +
+            " ago",
+        };
+      });
       return describe(
         {
           statusTone: "ok",
@@ -174,10 +198,7 @@ export async function readHouseholdPulse(
           handledDigest: { sinceAt: member.since, windowDays: 7, items },
           arriving,
           vitals,
-          sourceHeartbeats: heartbeats(
-            { ...facts, caldav: publishedAt },
-            now.getTime(),
-          ),
+          sourceHeartbeats,
           whereIsMyUpdate: {
             photoRun,
             calendarFeed,

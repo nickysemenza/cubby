@@ -14,10 +14,12 @@ import type {
   ActiveRunSummary,
   MachineryDirtyStatus,
 } from "@cubby/schemas/provider-gate";
+import { runPurpose } from "@cubby/schemas/run-fields";
 import { sql } from "drizzle-orm";
 
 import { quietHoursEnd } from "~/lib/household-date";
 import type { Database } from "~/server/db/database";
+import { notDeleted } from "~/server/db/helpers/predicates";
 import { cubbyDriftCheckWhere } from "~/server/db/kernel-schema";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { rebuildDeclarations } from "~/server/generic/derived/repo/rebuild";
@@ -28,6 +30,7 @@ import {
   snapshotCursor,
 } from "~/server/generic/derived/repo/snapshot-state";
 import { scopeClaimOrder } from "~/server/kernel/claim";
+import { machineryErrorText } from "~/server/kernel/error-presentation";
 import {
   allocateFairSlots,
   createFairShareState,
@@ -58,6 +61,59 @@ const RECENT_PASS_LIMIT = 20;
 interface DriftAggregateRow {
   kind: string;
   pending: number;
+}
+
+interface PassRunOutcomeRow {
+  purpose: string;
+  shortcode: string;
+  status: string;
+  failureCode: string | null;
+  dispatchError: string | null;
+}
+
+const PASS_RUN_PURPOSES: Partial<Record<string, string>> = {
+  "purchase.mailbox-discovery": runPurpose.enum.mail_discovery,
+  "shop.discovery": runPurpose.enum.shop_sync,
+  "daily.maintenance": runPurpose.enum.maintenance,
+};
+
+function summarizePassRunFailure(
+  runs: readonly PassRunOutcomeRow[],
+): { count: number; detail: string } | null {
+  const active = runs.filter((row) => row.failureCode !== "user_cancelled");
+  const latest = active[0];
+  if (!latest) return null;
+
+  let consecutive = 0;
+  for (const row of active) {
+    if (row.status === "failed" || row.status === "dispatch_failed") {
+      consecutive += 1;
+    } else {
+      break;
+    }
+  }
+  if (consecutive > 0) {
+    const raw =
+      machineryErrorText(latest.dispatchError ?? latest.failureCode) ??
+      latest.status;
+    return {
+      count: consecutive,
+      detail:
+        consecutive > 1
+          ? `${consecutive} consecutive ${latest.purpose} runs failed (${latest.shortcode}): ${raw}`
+          : `${latest.purpose} run ${latest.shortcode} failed: ${raw}`,
+    };
+  }
+  if (latest.status === "paused_auth") {
+    const raw =
+      machineryErrorText(latest.dispatchError ?? latest.failureCode) ??
+      "Authorization required";
+    return {
+      count: 1,
+      detail: `${latest.purpose} run ${latest.shortcode} paused for auth: ${raw}`,
+    };
+  }
+  return null;
 }
 
 function scopeGateLane(
@@ -282,18 +338,39 @@ export async function readSchedulerStatus(
   const now = new Date();
   const q = repositoryQueries(db);
 
-  const [{ registry }, machinery, backlog, driftRows] = await Promise.all([
-    productionKernel(),
-    readMachineryState(),
-    readWorkBacklog(db),
-    q.execute<DriftAggregateRow>(sql`
-      SELECT p."scopeKind" AS kind, count(*)::int AS pending
-      FROM "Drift" p
-      JOIN "ScopeState" s USING ("scopeKind", "scopeKey")
-      WHERE ${cubbyDriftCheckWhere(sql`s."firstGap"`)}
-      GROUP BY p."scopeKind"
-    `),
-  ]);
+  const [{ registry }, machinery, backlog, driftRows, passRunRows] =
+    await Promise.all([
+      productionKernel(),
+      readMachineryState(),
+      readWorkBacklog(db),
+      q.execute<DriftAggregateRow>(sql`
+        SELECT p."scopeKind" AS kind, count(*)::int AS pending
+        FROM "Drift" p
+        JOIN "ScopeState" s USING ("scopeKind", "scopeKey")
+        WHERE ${cubbyDriftCheckWhere(sql`s."firstGap"`)}
+        GROUP BY p."scopeKind"
+      `),
+      q.execute<PassRunOutcomeRow>(sql`
+        WITH ranked AS (
+          SELECT purpose, shortcode, status, "failureCode", "dispatchError",
+            row_number() OVER (PARTITION BY purpose ORDER BY "createdAt" DESC, id DESC) AS rn
+          FROM "Run" run
+          WHERE purpose IN (${runPurpose.enum.mail_discovery}, ${runPurpose.enum.shop_sync}, ${runPurpose.enum.maintenance})
+            AND ${notDeleted("run")}
+        )
+        SELECT purpose, shortcode, status, "failureCode", "dispatchError"
+        FROM ranked
+        WHERE rn <= 20
+        ORDER BY purpose, rn
+      `),
+    ]);
+
+  const runsByPurpose = new Map<string, PassRunOutcomeRow[]>();
+  for (const row of passRunRows.rows) {
+    const list = runsByPurpose.get(row.purpose) ?? [];
+    list.push(row);
+    runsByPurpose.set(row.purpose, list);
+  }
 
   const scopeAggByKind = new Map(backlog.scopes.map((r) => [r.kind, r]));
   const askAggByFeature = new Map(backlog.asks.map((r) => [r.feature, r]));
@@ -453,6 +530,13 @@ export async function readSchedulerStatus(
           lastDurationMs = entry.durationHistory.at(-1)?.ms ?? null;
         }
       }
+      const runPurposeKey = PASS_RUN_PURPOSES[name];
+      const runFailure = runPurposeKey
+        ? summarizePassRunFailure(runsByPurpose.get(runPurposeKey) ?? [])
+        : null;
+      const effectiveFailed =
+        failed > 0 ? failed : running === 0 && runFailure ? 1 : 0;
+      const baseDetail = describePassDetail(name, entries);
       return {
         name,
         lane: passGateLane(registry, name),
@@ -461,11 +545,13 @@ export async function readSchedulerStatus(
         dueImmediate,
         dueRoutine,
         waiting,
-        failed,
+        failed: effectiveFailed,
         nextTickSlots: passPreviewQuotas.get(name) ?? 0,
         lastDurationMs,
         lastDoneAt,
-        detail: describePassDetail(name, entries),
+        detail:
+          baseDetail ??
+          (running === 0 && runFailure ? runFailure.detail : null),
         actionTarget: pickActionTarget(entries),
       };
     })

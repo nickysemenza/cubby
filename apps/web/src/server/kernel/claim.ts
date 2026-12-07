@@ -33,7 +33,7 @@ import {
   repositoryTransactionDatabase,
   type RepositoryQueryClient,
 } from "~/server/db/repository-access.boundary";
-import { databaseWriteFailure } from "~/server/errors/db-errors";
+import { databaseWriteFailure, findPgError } from "~/server/errors/db-errors";
 import {
   askRecoveryPolicies,
   askFeatureIn,
@@ -154,6 +154,37 @@ function exhaustionRetry(limit: SQL) {
 }
 
 const scopeRetry = exhaustionRetry(sql`${MAX_SCOPE_ATTEMPTS}`);
+
+/**
+ * PostgreSQL SQLSTATE codes for deterministic constraint and input syntax
+ * violations that will fail identically on every retry until inputs change.
+ */
+const DETERMINISTIC_PG_ERROR_CODES = new Set([
+  "23505", // unique_violation
+  "23503", // foreign_key_violation
+  "23514", // check_violation
+  "22P02", // invalid_text_representation
+]);
+
+/**
+ * True when `error` (or its cause chain) is a deterministic PostgreSQL
+ * constraint or input syntax error. Entity shortcode collisions
+ * (`Entity_shortcode_unique` / `*_shortcode_unique`) are excluded so callers
+ * can retry with a freshly minted code.
+ */
+export function isDeterministicPgError(error: UnparsedError): boolean {
+  const pg = findPgError(error);
+  if (!pg?.code || !DETERMINISTIC_PG_ERROR_CODES.has(pg.code)) return false;
+  if (
+    pg.code === "23505" &&
+    (pg.constraint === "Entity_shortcode_unique" ||
+      (pg.constraint?.endsWith("_shortcode_unique") ?? false) ||
+      (pg.message?.includes("Entity_shortcode_unique") ?? false))
+  ) {
+    return false;
+  }
+  return true;
+}
 
 /** Preserve the first exhaustion separately from a failed revival. */
 export const exhaustionWaitCause = (d: SQL, max: SQL, revives: SQL): SQL =>
@@ -340,6 +371,14 @@ export async function settleFailure(
     }
     case "isolated":
     case "failed":
+      if (isDeterministicPgError(error)) {
+        return settle(sql`
+          UPDATE ${tableOf(target)} SET "claimToken" = NULL, "claimDeadline" = NULL,
+            attempts = ${target.table === "ScopeDirty" ? sql`${MAX_SCOPE_ATTEMPTS}` : sql`"maxAttempts"`},
+            "availableAt" = 'infinity'::timestamp,
+            "waitCause" = NULL, "lastError" = ${raw}
+          WHERE ${owned}`);
+      }
       return settle(sql`
         UPDATE ${tableOf(target)} SET "claimToken" = NULL, "claimDeadline" = NULL,
           attempts = ${retry?.attempts(sql`attempts + 1`) ?? sql`attempts + 1`},
@@ -1048,10 +1087,12 @@ export const nextWakeSql = async (
         FROM "ScopeDirty" d
         WHERE d.lane = known.lane AND d."scopeKind" = known.kind
           AND d."claimToken" IS NULL
+          AND isfinite(d."availableAt")
           AND ${unheldScopeEligible} IS NOT NULL ${scopeClass}
         ORDER BY d."availableAt", d.seq LIMIT 1) head),
     (SELECT min(${scopeEligibleAt(sql`d`)}) FROM "ScopeDirty" d
       WHERE d."claimToken" IS NOT NULL
+        AND isfinite(d."availableAt")
         AND (d.lane, d."scopeKind") IN (SELECT lane, kind FROM ${known}) ${scopeClass})`
     : sql`NULL::timestamp`;
   const driftTerm =

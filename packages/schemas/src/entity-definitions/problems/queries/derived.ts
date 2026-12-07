@@ -88,32 +88,6 @@ export const derivedProblemQueries = [
     },
   }),
   defineProblem({
-    key: "partiallyImportedCookbooks",
-    problemClass: PROBLEM_CLASS.partiallyImportedCookbooks,
-    executionLane: "fast",
-    continuation: {
-      kind: "none",
-      reason:
-        "Each result compares a cookbook's retained source extraction with its live imported recipes.",
-    },
-    freshness: { kind: "live" },
-    title: "Partially imported cookbooks",
-    description:
-      "Cookbooks whose retained source has more recipes than are currently imported.",
-    emptyMessage: "Every cookbook's retained source is fully imported.",
-    source: {
-      kind: "derived",
-      diagnostic: "partially-imported-cookbooks",
-      grain: "aggregate",
-      inputs: [{ entity: "cookbook", filters: [] }],
-      operations: [
-        { label: "Count retained source recipes" },
-        { label: "Count live imported recipes" },
-        { label: "Keep cookbooks with missing imports" },
-      ],
-    },
-  }),
-  defineProblem({
     key: "toolsUsedOutsideOwnership",
     problemClass: PROBLEM_CLASS.toolsUsedOutsideOwnership,
     executionLane: "fast",
@@ -138,27 +112,6 @@ export const derivedProblemQueries = [
         { label: "Join tool-use edges to ownership windows" },
         { label: "Keep uses outside the owning interval" },
       ],
-    },
-  }),
-  defineProblem({
-    key: "imageMetadataOutcomes",
-    problemClass: PROBLEM_CLASS.imageMetadataOutcomes,
-    executionLane: "fast",
-    continuation: {
-      kind: "none",
-      reason: "Terminal EXIF/GPS outcomes are not an image list filter.",
-    },
-    freshness: { kind: "live" },
-    title: "Images whose EXIF/GPS extraction ended without metadata",
-    description:
-      "The original is missing from storage, or extraction kept failing. These left the maintenance backlog with their raw error; retry the maintenance step once the cause is fixed.",
-    emptyMessage: "Every image's EXIF/GPS extraction finished or is waiting.",
-    source: {
-      kind: "derived",
-      diagnostic: "image-metadata-outcomes",
-      grain: "row",
-      inputs: [{ entity: "image", filters: [] }],
-      operations: [{ label: "Keep live images with a terminal EXIF outcome" }],
     },
   }),
   defineProblem({
@@ -387,31 +340,6 @@ export const derivedProblemQueries = [
         {
           label: "Check cancelled Purchases for non-zero net cents or quantity",
         },
-      ],
-    },
-  }),
-  defineProblem({
-    key: "expenseLabelAndCategoryAnomalies",
-    problemClass: PROBLEM_CLASS.expenseLabelAndCategoryAnomalies,
-    executionLane: "fast",
-    continuation: {
-      kind: "none",
-      reason:
-        "Each result is a blank expense label or uncategorized cent exposure.",
-    },
-    freshness: { kind: "live" },
-    title: "Expense label and category anomalies",
-    description:
-      "Live Expenses with whitespace-only labels or uncategorized actual spend cents.",
-    emptyMessage:
-      "All audited Expenses have non-blank labels and known categories.",
-    source: {
-      kind: "derived",
-      diagnostic: "expense-label-and-category-anomalies",
-      grain: "row",
-      operations: [
-        { label: "Find whitespace-only Expense names" },
-        { label: "Measure uncategorized actual Expense cents" },
       ],
     },
   }),

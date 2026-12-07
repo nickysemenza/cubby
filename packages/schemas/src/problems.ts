@@ -5,10 +5,6 @@ import {
   productFieldEnvelopeFields,
   productPublicReadFields,
 } from "./generated/entity-field-envelope-fields.product.gen";
-import {
-  cookbookFieldEnvelopeFields,
-  cookbookPublicReadFields,
-} from "./generated/entity-field-envelope-fields.cookbook.gen";
 import { z } from "zod";
 import { locationRefOut } from "./location-fields";
 import { amount, baseKind, dateTime } from "./codec";
@@ -20,7 +16,6 @@ import {
   expenseShortcode,
   financialAccountShortcode,
   financialTransactionShortcode,
-  imageShortcode,
   ingredientShortcode,
   productShortcode,
   projectShortcode,
@@ -30,9 +25,8 @@ import {
   taskShortcode,
   vendorShortcode,
 } from "./identifiers";
-import { plainDate, projectAttentionItemSchema } from "./project";
+import { plainDate } from "./project";
 import type { MemberDecision } from "./work-queue";
-import { imageMetadataOutcome } from "./image-capture-fields";
 
 export { baseKind } from "./codec";
 
@@ -67,28 +61,6 @@ const orphanedProductSchema = withFieldEnvelopes(
   rawOrphanedProductSchema,
   { brandName: productFieldEnvelopeFields.brandName },
   productPublicReadFields,
-);
-
-const rawPartiallyImportedCookbookSchema = z.object({
-  id: cookbookShortcode,
-  name: z.string(),
-  sourceRecipeCount: z.number().int().nonnegative(),
-  recipeCount: z.number().int().nonnegative(),
-  missingRecipeCount: z.number().int().positive(),
-});
-
-const partiallyImportedCookbookSchema = withFieldEnvelopes(
-  rawPartiallyImportedCookbookSchema.extend({
-    observation: rawPartiallyImportedCookbookSchema.pick({
-      sourceRecipeCount: true,
-      recipeCount: true,
-    }),
-  }),
-  {
-    sourceRecipeCount: cookbookFieldEnvelopeFields.sourceRecipeCount,
-    recipeCount: cookbookFieldEnvelopeFields.recipeCount,
-  },
-  cookbookPublicReadFields,
 );
 
 /**
@@ -258,17 +230,6 @@ export const productWithIslandedMappingsSchema = withFieldEnvelopes(
   productPublicReadFields,
 );
 
-// A live image whose EXIF/GPS extraction ended without metadata: its original
-// is missing from storage, or extraction kept failing. Terminal so it leaves
-// the maintenance backlog; the raw error stays for diagnosis, and the
-// maintenance step's "Retry failed" is its re-admit.
-const imageMetadataOutcomeProblemSchema = z.object({
-  id: imageShortcode,
-  name: z.string(),
-  outcome: imageMetadataOutcome,
-  error: z.string(),
-});
-
 // A planned meal whose cost rollup is knowingly incomplete: at least one of
 export const staleIngredientParseSchema = z.object({
   // A RecipeSectionIngredient row id — an internal child row, not one of the
@@ -362,9 +323,9 @@ const sectionTotalsSchema = z.record(z.string(), z.number().int());
 /**
  * Which cost-grouped query a detector runs in. `fast` is DB-only (no WASM, no
  * network); `coverage` tolerates a per-product WASM call; `upc` calls the UPC
- * provider; `tracker` is the derived project-attention drift rule.
+ * provider.
  */
-export type ProblemLane = "fast" | "coverage" | "upc" | "tracker";
+export type ProblemLane = "fast" | "coverage" | "upc";
 
 /**
  * `defect` rows are unambiguously wrong and converge to zero; only they reach
@@ -405,11 +366,6 @@ export const rawProblemDetectors = {
   // from the generic EntityEdge source rather than a product-specific scan.
   // No auto-fix: which side is stale is an operator call.
   unconnectedEntities: detector("fast", "defect", entityConnectionItem),
-  partiallyImportedCookbooks: detector(
-    "fast",
-    "defect",
-    rawPartiallyImportedCookbookSchema,
-  ),
   // The edge asserts something that could not have happened, and the gate that
   // now rejects new ones means the list only shrinks. No auto-fix: detaching is
   // usually right, but a missing acquisition Expense produces the same row and
@@ -418,11 +374,6 @@ export const rawProblemDetectors = {
     "fast",
     "defect",
     rawToolUsedOutsideOwnershipSchema,
-  ),
-  imageMetadataOutcomes: detector(
-    "fast",
-    "defect",
-    imageMetadataOutcomeProblemSchema,
   ),
   // COVERAGE for the same reason as `productsWithTitleDerivableSize` below: a
   // household keeps buying weight-sold groceries, so new rows keep arriving no
@@ -566,19 +517,6 @@ export const rawProblemDetectors = {
       description: z.string().min(1),
     }),
   ),
-  // Whitespace-only expense labels and uncategorized actual expense cents.
-  // Classed as coverage because ongoing uncategorized spending is a standing backlog.
-  expenseLabelAndCategoryAnomalies: detector(
-    "fast",
-    "coverage",
-    z.object({
-      kind: z.enum(["blank_label", "unknown_category_cents"]),
-      expenseId: expenseShortcode,
-      name: z.string(),
-      unknownCategoryCents: z.number().int(),
-      description: z.string().min(1),
-    }),
-  ),
   // Cookbook source-recipe ID coverage: missing persisted IDs, duplicates,
   // orphaned IDs, or uncovered extraction entries.
   cookbookSourceCoverageGaps: detector(
@@ -632,12 +570,6 @@ export const rawProblemDetectors = {
     "coverage",
     rawProductWithBetterUpcDataSchema,
   ),
-  // --- tracker lane ---
-  projectsWithDateDrift: detector(
-    "tracker",
-    "defect",
-    projectAttentionItemSchema,
-  ),
 };
 
 export const problemDetectors = {
@@ -670,10 +602,6 @@ export const problemDetectors = {
     ...rawProblemDetectors.productsWithBetterUpcData,
     item: productWithBetterUpcDataSchema,
   },
-  partiallyImportedCookbooks: {
-    ...rawProblemDetectors.partiallyImportedCookbooks,
-    item: partiallyImportedCookbookSchema,
-  },
 };
 
 /** Live entity projections are explicit; Run proposal evidence is never traversed. */
@@ -699,10 +627,6 @@ export const problemLiveReadProjections = {
   productsWithBetterUpcData: {
     entity: "product",
     schema: productWithBetterUpcDataSchema,
-  },
-  partiallyImportedCookbooks: {
-    entity: "cookbook",
-    schema: partiallyImportedCookbookSchema,
   },
 } as const;
 
@@ -740,7 +664,6 @@ const laneFields = <L extends ProblemLane>(
 const problemsFastFields = laneFields("fast");
 const problemsCoverageFields = laneFields("coverage");
 const problemsUpcFields = laneFields("upc");
-const problemsTrackerFields = laneFields("tracker");
 
 /**
  * The catalog-level truthfulness signal for filters backed by the conversion
@@ -768,7 +691,6 @@ const allProblemArrayFields = {
   ...problemsFastFields,
   ...problemsCoverageFields,
   ...problemsUpcFields,
-  ...problemsTrackerFields,
 } satisfies { [K in ProblemKey]: ProblemRows<K> };
 
 const allProblemsSchema = z.object({
@@ -804,9 +726,7 @@ export const PROBLEM_DECISION = {
   duplicateProductIdentities: "merge",
   orphanedProducts: "delete",
   unconnectedEntities: "delete",
-  partiallyImportedCookbooks: null,
   toolsUsedOutsideOwnership: "contradiction",
-  imageMetadataOutcomes: null,
   weightSoldProducts: null,
   duplicateVendors: "merge",
   productIdentifiersOutsideIssuer: null,
@@ -820,13 +740,11 @@ export const PROBLEM_DECISION = {
   duplicateIssuerOrderIds: "merge",
   shipmentFulfillmentAnomalies: null,
   cancellationConservationViolations: null,
-  expenseLabelAndCategoryAnomalies: null,
   cookbookSourceCoverageGaps: null,
   ingredientsWithPartialCoverage: null,
   productsWithIslandedMappings: null,
   productsWithTitleDerivableSize: null,
   productsWithBetterUpcData: null,
-  projectsWithDateDrift: "contradiction",
 } as const satisfies Record<ProblemKey, MemberDecision | null>;
 
 // SAFETY: one `z.number()` per detector key.

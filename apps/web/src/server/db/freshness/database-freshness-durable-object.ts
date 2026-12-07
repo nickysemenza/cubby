@@ -20,6 +20,107 @@ import type {
   ObservabilitySnapshot,
 } from "./rpc";
 
+const QUALITY_CATEGORIES = new Set([
+  "cookbook",
+  "dataException",
+  "email",
+  "expense",
+  "financialAccount",
+  "financialTransaction",
+  "gardenEntry",
+  "image",
+  "ingredient",
+  "inventory",
+  "ledgerParty",
+  "ledgerTransfer",
+  "location",
+  "meal",
+  "plant",
+  "planting",
+  "product",
+  "productCategory",
+  "project",
+  "purchase",
+  "quality",
+  "qualitySnapshot",
+  "recipe",
+  "shipment",
+  "shopOrder",
+  "sourceOccurrence",
+  "sourceTransactionRecord",
+  "spendingCategory",
+  "task",
+  "transactionImport",
+  "vendor",
+  "vendorAccount",
+  "workItem",
+  "workQueue",
+]);
+
+const SOURCES_CATEGORIES = new Set([
+  "email",
+  "expense",
+  "financialAccount",
+  "financialTransaction",
+  "image",
+  "ledgerParty",
+  "mailboxCursor",
+  "product",
+  "providerGate",
+  "purchase",
+  "run",
+  "shipment",
+  "shopOrder",
+  "sourceOccurrence",
+  "sourceTransactionRecord",
+  "transactionImport",
+  "vendor",
+]);
+
+const NOC_CATEGORIES = new Set([
+  "email",
+  "expense",
+  "financialTransaction",
+  "machinery",
+  "product",
+  "providerGate",
+  "purchase",
+  "run",
+  "shipment",
+  "shopOrder",
+  "sourceOccurrence",
+  "sourceTransactionRecord",
+  "transactionImport",
+  "vendor",
+  "workItem",
+  "workQueue",
+]);
+
+const PULSE_CATEGORIES = new Set([
+  "calendar",
+  "email",
+  "expense",
+  "financialTransaction",
+  "image",
+  "machinery",
+  "meal",
+  "providerGate",
+  "purchase",
+  "run",
+  "shipment",
+  "shopOrder",
+  "sourceOccurrence",
+  "task",
+  "workItem",
+  "workQueue",
+]);
+
+const BACKGROUND_CHURN_CATEGORIES = new Set(["machinery", "run", "auditLog"]);
+/** Cooldown between write-driven `quality` snapshot invalidations; explicit invalidation bypasses this. */
+const QUALITY_INVALIDATION_COOLDOWN_MS = 60_000;
+/** Cooldown for snapshots dirtied only by background run/machinery heartbeats. */
+const BACKGROUND_SNAPSHOT_COOLDOWN_MS = 30_000;
+
 /** Household doorbell notifications, observability snapshots, and doorbell session cache. */
 export class DatabaseFreshnessDurableObject
   extends SqlDurableObject
@@ -85,6 +186,74 @@ export class DatabaseFreshnessDurableObject
         );
   }
 
+  private markObservabilitySnapshotsForChanges(changes: DatabaseChanges) {
+    const categories = Object.keys(changes);
+    if (!categories.length) return;
+    const at = Date.now();
+    const backgroundChurnOnly = categories.every((category) =>
+      BACKGROUND_CHURN_CATEGORIES.has(category),
+    );
+    const backgroundCutoff = new Date(
+      at - BACKGROUND_SNAPSHOT_COOLDOWN_MS,
+    ).toISOString();
+
+    if (categories.some((category) => QUALITY_CATEGORIES.has(category))) {
+      const qualityCutoff = new Date(
+        at - QUALITY_INVALIDATION_COOLDOWN_MS,
+      ).toISOString();
+      this.snapshots.exec(
+        "UPDATE observability_snapshots SET dirty=max(dirty,?) WHERE key='quality' AND (computed_at='' OR computed_at<=?)",
+        at,
+        qualityCutoff,
+      );
+    }
+
+    if (categories.some((category) => SOURCES_CATEGORIES.has(category))) {
+      if (backgroundChurnOnly) {
+        this.snapshots.exec(
+          "UPDATE observability_snapshots SET dirty=max(dirty,?) WHERE key='sources' AND (computed_at='' OR computed_at<=?)",
+          at,
+          backgroundCutoff,
+        );
+      } else {
+        this.snapshots.exec(
+          "UPDATE observability_snapshots SET dirty=max(dirty,?) WHERE key='sources'",
+          at,
+        );
+      }
+    }
+
+    if (categories.some((category) => NOC_CATEGORIES.has(category))) {
+      if (backgroundChurnOnly) {
+        this.snapshots.exec(
+          "UPDATE observability_snapshots SET dirty=max(dirty,?) WHERE key LIKE 'noc:%' AND (computed_at='' OR computed_at<=?)",
+          at,
+          backgroundCutoff,
+        );
+      } else {
+        this.snapshots.exec(
+          "UPDATE observability_snapshots SET dirty=max(dirty,?) WHERE key LIKE 'noc:%'",
+          at,
+        );
+      }
+    }
+
+    if (categories.some((category) => PULSE_CATEGORIES.has(category))) {
+      if (backgroundChurnOnly) {
+        this.snapshots.exec(
+          "UPDATE observability_snapshots SET dirty=max(dirty,?) WHERE key LIKE 'pulse:%' AND (computed_at='' OR computed_at<=?)",
+          at,
+          backgroundCutoff,
+        );
+      } else {
+        this.snapshots.exec(
+          "UPDATE observability_snapshots SET dirty=max(dirty,?) WHERE key LIKE 'pulse:%'",
+          at,
+        );
+      }
+    }
+  }
+
   async fetch(request: Request): Promise<Response> {
     return acceptDoorbell(this.ctx, request);
   }
@@ -99,7 +268,7 @@ export class DatabaseFreshnessDurableObject
       changes,
       origin,
     });
-    await this.markObservabilitySnapshotDirty();
+    this.markObservabilitySnapshotsForChanges(changes);
     ringDoorbell(this.ctx, ring);
   }
 

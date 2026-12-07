@@ -1,4 +1,3 @@
-import { suggestionStatus } from "@cubby/schemas/ai";
 /**
  * The one list module every repository composes: the declared stored-filter
  * predicates (`declaredFilterPredicates`) and the per-entity list scaffold
@@ -23,7 +22,6 @@ import {
   sql,
 } from "drizzle-orm";
 import type { PgTable } from "drizzle-orm/pg-core";
-import { z } from "zod";
 
 import {
   effectiveFieldAnySql,
@@ -31,7 +29,6 @@ import {
   inheritedFieldOfColumn,
 } from "~/server/db/computed/effective-field";
 import { storedDerived } from "~/server/db/derived-declarations";
-import { notDeleted } from "~/server/db/helpers/predicates";
 import {
   flagCondition,
   formatSearchTerm,
@@ -77,14 +74,6 @@ import {
   type AnyRowsSql,
   rowSetSql,
 } from "./field-compiler";
-
-const suggestionKinds = z
-  .union([
-    z.enum(["addition", "correction"]),
-    z.array(z.enum(["addition", "correction"])),
-  ])
-  .optional()
-  .transform((value) => (value === undefined ? [] : [value].flat()));
 
 export const descriptorsFor = (
   entity: Entity,
@@ -914,50 +903,6 @@ const intervalPredicate = (
   );
 };
 
-/**
- * A pending field suggestion of any of the picked kinds, ORed with the
- * generated Any value (any pending suggestion) / No value (none).
- */
-const suggestionPredicate = (
-  entity: Entity,
-  table: PgTable,
-  kinds: readonly ("addition" | "correction")[],
-  presence: PresenceFilter,
-): SQL | undefined => {
-  const pending = (kind: SQL) => sql`EXISTS (
-    SELECT 1 FROM "Suggestion" s
-    INNER JOIN "Run" r ON r."id" = s."runId"
-    WHERE s."entity" = ${entity}
-      AND s."recordId" = ${sql.identifier(getTableName(table))}."id"
-      AND s."status" = ${suggestionStatus.enum.pending}
-      AND ${notDeleted("r")}
-      AND COALESCE((s.data->>'served')::boolean, true)
-      ${kind}
-  )`;
-  return or(
-    kinds.length === 0
-      ? undefined
-      : pending(sql`AND s."kind" = ANY(${columnArrayParam(kinds)})`),
-    presence === undefined
-      ? undefined
-      : presence === "has"
-        ? pending(sql``)
-        : sql`NOT ${pending(sql``)}`,
-  );
-};
-
-/**
- * The predicates of every declared filter. Text is a substring match ORed
- * across its `anyOf` fields (a `text[]` column matches by element, a `via`
- * path by any related record). A `stored` filter is the standard column
- * predicate for its kind: enum filters are equality or
- * membership with the declared nullable presence filter ORed in, a
- * multiselect declared `array` is an overlap with the same presence rule,
- * boolean is equality or presence, presence checks NULL, ranges are
- * inclusive bounds, and an id filter matches a foreign key by the referenced
- * row's shortcode. Anything richer (joins, OR groups across filters) is a
- * `model.derived` value or predicate whose SQL the repository supplies.
- */
 export function declaredFilterPredicates<Filters extends object>(
   entity: Entity,
   table: PgTable & { id: AnyColumn },
@@ -965,9 +910,6 @@ export function declaredFilterPredicates<Filters extends object>(
   derivedInput?: DerivedFilterInput,
   membership: "certain" | "possible" = "certain",
 ): Array<SQL | undefined> {
-  const hasSuggestTargets = fieldModelFor(entity)?.fields.some(
-    (field) => field.control?.suggest != null,
-  );
   const values = listFilterValues.parse(filters);
   const derivedDescriptors = descriptorsFor(entity).filter(
     (
@@ -1000,14 +942,6 @@ export function declaredFilterPredicates<Filters extends object>(
             ? { ...derivedInput, context: derivedInput.context.excluding() }
             : derivedInput;
         return [
-          hasSuggestTargets
-            ? suggestionPredicate(
-                entity,
-                table,
-                suggestionKinds.parse(values.suggestionKind),
-                presenceFilter.parse(values.suggestionPresenceFilter),
-              )
-            : undefined,
           ...derivedDescriptors
             .filter((descriptor) => rowSetOf(descriptor) === null)
             .flatMap((descriptor) => {

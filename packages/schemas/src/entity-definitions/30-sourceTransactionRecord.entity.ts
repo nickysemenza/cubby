@@ -75,59 +75,6 @@ export const { definition, readSchemas } = defineEntityModel({
       },
     }),
     fkEdge({
-      column: "SourceObservationAnnotation.supersededByObservationId",
-      from: "row:SourceObservationAnnotation",
-      to: "sourceTransactionRecord",
-      ownership: {
-        kind: "column",
-        column: "SourceObservationAnnotation.observationId",
-      },
-      toEnd: {
-        role: "history",
-        label: "original replacements",
-        description:
-          "Each original observation preserves its reviewed successor.",
-        liveness: {
-          kind: "allow-target-deleted",
-          reason:
-            "The live replacement guard owns deletion eligibility; retained decisions remain historical evidence.",
-        },
-      },
-      order: 3,
-      onDelete: {
-        code: "retain-replacement-history",
-        effect: "block",
-        description:
-          "A live predecessor retains its exact reviewed replacement observation.",
-      },
-    }),
-    fkEdge({
-      column: "SourceObservationAnnotation.observationId",
-      from: "row:SourceObservationAnnotation",
-      to: "sourceTransactionRecord",
-      ownership: {
-        kind: "column",
-        column: "SourceObservationAnnotation.observationId",
-      },
-      toEnd: {
-        role: "history",
-        label: "observation annotations",
-        description:
-          "Original notes and unresolved judgments survive observation retirement.",
-        liveness: {
-          kind: "allow-target-deleted",
-          reason: "Annotations preserve source history through its tombstone.",
-        },
-      },
-      order: 2,
-      onDelete: {
-        code: "retain-observation-judgments",
-        effect: "preserve",
-        description:
-          "Observation annotations and unresolved decisions remain retained.",
-      },
-    }),
-    fkEdge({
       column: "FinancialEvidenceAlias.observationId",
       from: "row:FinancialEvidenceAlias",
       to: "sourceTransactionRecord",
@@ -1211,16 +1158,7 @@ export const { definition, readSchemas } = defineEntityModel({
     ],
   },
 
-  search: {
-    mode: "lexical",
-    inputs: [
-      {
-        table: "SourceObservationAnnotation",
-        match: { observationId: "id" },
-        columns: ["notes"],
-      },
-    ],
-  },
+  search: "lexical",
   capabilities: {
     images: { storage: false },
     delete: { mode: "soft", bulk: true },

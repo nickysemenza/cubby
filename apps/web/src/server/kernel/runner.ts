@@ -27,6 +27,7 @@ import {
 import {
   claimScopeBatch,
   claimScopes,
+  isDeterministicPgError,
   rawError,
   scopeClaimOrder,
   stopUnregisteredWork,
@@ -63,8 +64,8 @@ import { wakeAfterCommit, wakeAtDeadline, wakeClaimRecovery } from "./wake";
 export const KERNEL_SLICE_MS = 20_000;
 const SCOPE_BATCH = 32;
 const ASK_BATCH = 4;
-const RETRY_READ_STATEMENT_MS = 1_500;
-const RETRY_READ_TRANSACTION_MS = 2_000;
+const RETRY_READ_STATEMENT_MS = 5_000;
+const RETRY_READ_TRANSACTION_MS = 10_000;
 const RETRY_READ_BACKOFF_MS = 30_000;
 const log = createLogger("kernel.ask-retry");
 type KernelFairState = {
@@ -510,7 +511,8 @@ async function reconcileDirtied(
     [...outcomes.values()].some(
       (outcome) =>
         outcome.status === "conflict" ||
-        outcome.status === "failed" ||
+        (outcome.status === "failed" &&
+          !isDeterministicPgError(outcome.cause)) ||
         (outcome.status === "waiting" &&
           (!outcome.gaps.length ||
             outcome.gaps.some((gap) => gap.askState === "queued"))),

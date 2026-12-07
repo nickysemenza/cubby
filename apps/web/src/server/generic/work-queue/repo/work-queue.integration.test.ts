@@ -1,12 +1,5 @@
-import { entitySchema } from "@cubby/schemas/entity-core";
-import { parseShortcodeFor } from "@cubby/schemas/identifiers";
 import { kernelStage } from "@cubby/schemas/kernel/stage";
-import { HOUSEHOLD_PROJECT_SHORTCODE } from "@cubby/schemas/project-fields";
 import { testUserId } from "@cubby/schemas/testing";
-import {
-  workDiagnosticFacts,
-  type WorkDiagnosticFacts,
-} from "@cubby/schemas/work-diagnostic-facts";
 import {
   workQueueInput,
   type WorkQueueInput,
@@ -14,7 +7,7 @@ import {
   type WorkExecutor,
 } from "@cubby/schemas/work-queue";
 import { CURRENT_MEMBER_FILTER } from "@cubby/shared";
-import { eq, sql } from "drizzle-orm";
+import { sql } from "drizzle-orm";
 import { createRepoEntity } from "tooling/factories/repo";
 import { seedFieldSuggestion } from "tooling/shared-suggestion-fixtures";
 import { withTestDb } from "tooling/test-setup";
@@ -25,22 +18,17 @@ import { user } from "~/server/db/auth.schema";
 import { withDatabaseOperationMetrics } from "~/server/db/db-observability";
 import { getDb } from "~/server/db/helpers/core";
 import { ask } from "~/server/db/kernel-schema";
-import { project, financialAccount } from "~/server/db/schema";
 import { writeProductConversionCoverageProjection } from "~/server/domains/product/repo/conversion-coverage";
 import {
   readKernelDiagnostics,
   readKernelHealth,
 } from "~/server/domains/work/repo/kernel-diagnostics";
 import { loadWorkDiagnosticFacts } from "~/server/domains/work/repo/work-diagnostic-facts";
-import {
-  diagnosticWorkSources,
-  computeWorkDiagnosticFacts,
-} from "~/server/domains/work/service/work-diagnostics";
+import { diagnosticWorkSources } from "~/server/domains/work/service/work-diagnostics";
 import { resolveFilterTokens } from "~/server/entity-kernel/filter-tokens";
 import { createAppError } from "~/server/errors/app-error";
 import { needsYou } from "~/server/kernel/api";
 import { askBlockedGap } from "~/server/kernel/ask-gap";
-import { drainStoredDerived } from "~/server/testing/background-queue";
 import {
   createIngredientFixture,
   createProductIdentityFixture,
@@ -593,35 +581,6 @@ describe("composed Work queue engine", () => {
     ]);
   });
 
-  // Copy a writer-created Project through the identity writer to install the reserved system anchor.
-  const diagnosticAnchor = async () => {
-    const created = await createRepoEntity(ctx, "project", {
-      name: "Synthetic diagnostic anchor",
-    });
-    const [row] = await getDb(ctx.db)
-      .select()
-      .from(project)
-      .where(eq(project.shortcode, created.output.id));
-    if (!row) throw new Error("Synthetic project was not persisted");
-    const { id: _id, shortcode: _shortcode, ...values } = row;
-    const anchor = await insertWithShortcode(ctx.db, "project", values, {
-      generate: (entity) =>
-        parseShortcodeFor(entity, HOUSEHOLD_PROJECT_SHORTCODE),
-    });
-    return anchor.id;
-  };
-  const publishDiagnostics = async (
-    id: string,
-    value: WorkDiagnosticFacts,
-    computedAt = new Date(),
-  ) => {
-    const parsed = workDiagnosticFacts.parse(value);
-    await getDb(ctx.db).execute(sql`
-      INSERT INTO "ProjectReadSnapshot" ("entityId", kind, "workDiagnosticFacts", "workDiagnosticFactsComputedAt", "workDiagnosticFactsDecision")
-      VALUES (${id}::uuid, ${entitySchema.enum.project}, ${JSON.stringify(parsed)}::jsonb,
-        ${computedAt.toISOString()}::timestamp, '{"outcome":{"kind":"value"},"provenance":{"kind":"computed"}}'::jsonb)
-      ON CONFLICT ("entityId") DO UPDATE SET "workDiagnosticFacts" = excluded."workDiagnosticFacts", "workDiagnosticFactsComputedAt" = excluded."workDiagnosticFactsComputedAt", "workDiagnosticFactsDecision" = excluded."workDiagnosticFactsDecision"`);
-  };
   const readDiagnostics = (
     input: WorkQueueInput,
     memberPartyId: Parameters<
@@ -635,167 +594,21 @@ describe("composed Work queue engine", () => {
       { input, memberPartyId, memberOnly },
     );
 
-  it("retains published diagnostic counts across missing inputs without read repair", async () => {
-    const anchor = await diagnosticAnchor();
-    const missing = await readDiagnostics({ reason: "dependencyCycles" });
-    expect(missing.items).toEqual([]);
-    expect(missing.meta.incompleteDiagnosticSources).toEqual([
-      expect.objectContaining({
-        key: "dependencyCycles",
-        state: "unavailable",
-      }),
-    ]);
-    await publishDiagnostics(anchor, {
-      counts: { dependencyCycles: 17, unconnectedEntities: 0 },
-      privateEntries: {},
-    });
-    const published = await readDiagnostics({ reason: "dependencyCycles" });
-    expect(published.meta.totalCount).toBe(1);
-    expect(published.items[0]?.reason).toContain("17 work items.");
-    const knownEmpty = await readDiagnostics({ reason: "unconnectedEntities" });
-    expect(knownEmpty.items).toEqual([]);
-    expect(knownEmpty.meta.incompleteDiagnosticSources).not.toContainEqual(
-      expect.objectContaining({ state: "unavailable" }),
-    );
-    // Retained tickets no longer report per-value freshness; the coarse pass owns failures.
-    // A Project created mid-pass leaves that source unavailable without failing the pass.
-    const partial = await computeWorkDiagnosticFacts(ctx.db, [anchor]);
-    const facts = workDiagnosticFacts.parse(partial.get(anchor)?.value);
-    expect(facts.counts).not.toHaveProperty("projectsWithDateDrift");
-    expect(facts.counts.dependencyCycles).toBe(0);
-    expect(
-      (await loadWorkDiagnosticFacts(ctx.db))?.counts?.dependencyCycles,
-    ).toBe(17);
-    await getDb(ctx.db)
-      .update(project)
-      .set({ name: "Synthetic changed diagnostic anchor" })
-      .where(eq(project.id, anchor));
-    expect((await loadWorkDiagnosticFacts(ctx.db))?.pending).toBe(false);
-    // The next pass converges after its upstream roots publish.
-    await drainStoredDerived(ctx.db);
-    const ready = await loadWorkDiagnosticFacts(ctx.db);
-    expect(ready?.counts?.dependencyCycles).toBe(0);
-    expect(ready).toMatchObject({ stale: false, pending: false, error: null });
-    await getDb(ctx.db).execute(
-      sql`INSERT INTO "ExternalSource" (slug, label, "vendorId", issuer) VALUES ('synthetic-work-source', 'Synthetic work source', NULL, false)`,
-    );
-    expect((await loadWorkDiagnosticFacts(ctx.db))?.pending).toBe(false);
-    await getDb(ctx.db).execute(
-      sql`UPDATE "ExternalSource" SET issuer = true WHERE slug = 'synthetic-work-source'`,
-    );
-    expect((await loadWorkDiagnosticFacts(ctx.db))?.pending).toBe(false);
-  });
-
-  it("pages stored private findings under current member ownership instead of private population samples", async () => {
-    const anchor = await diagnosticAnchor();
-    const first = await insertWithShortcode(ctx.db, "ledgerParty", {
-      name: "Synthetic diagnostic member",
-      kind: "member",
-      userId: ctx.actor.userId,
-    });
-    const otherUser = testUserId("synthetic-diagnostic-other");
-    await getDb(ctx.db).insert(user).values({
-      id: otherUser,
-      name: "Synthetic diagnostic other",
-      email: "diagnostic-other@example.test",
-      emailVerified: true,
-      createdAt: new Date(),
-      updatedAt: new Date(),
-    });
-    const second = await insertWithShortcode(ctx.db, "ledgerParty", {
-      name: "Synthetic diagnostic other",
-      kind: "member",
-      userId: otherUser,
-    });
-    const own = await createRepoEntity(ctx, "financialAccount", {
-      name: "Synthetic own account",
-      ledgerPartyId: first.shortcode,
-    });
-    const other = await createRepoEntity(ctx, "financialAccount", {
-      name: "Synthetic other account",
-      ledgerPartyId: second.shortcode,
-    });
-    const ownRef = {
-      type: "financialAccount",
-      shortcode: own.output.id,
-    } as const;
-    const otherRef = {
-      type: "financialAccount",
-      shortcode: other.output.id,
-    } as const;
-    await publishDiagnostics(anchor, {
-      counts: { invalidFinancialJson: 3 },
-      privateEntries: {
-        invalidFinancialJson: [
-          {
-            key: "private:own",
-            name: "Synthetic own finding",
-            reason: "Synthetic private evidence",
-            refs: [ownRef],
-          },
-          {
-            key: "private:other",
-            name: "Synthetic other finding",
-            reason: "Synthetic private evidence",
-            refs: [otherRef],
-          },
-          {
-            key: "private:mixed",
-            name: "Synthetic mixed finding",
-            reason: "Synthetic private evidence",
-            refs: [ownRef, otherRef],
-          },
-        ],
+  it("evaluates live diagnostic counts directly without ProjectReadSnapshot caching", async () => {
+    const empty = await readDiagnostics({ reason: "dependencyCycles" });
+    expect(empty.items).toEqual([]);
+    expect(empty.meta.incompleteDiagnosticSources).toEqual([]);
+    const facts = await loadWorkDiagnosticFacts(ctx.db);
+    expect(facts).toMatchObject({
+      stale: false,
+      pending: false,
+      error: null,
+      counts: {
+        cancellationConservationViolations: 0,
+        duplicateSettledMoney: 0,
+        recordKeyLivenessViolations: 0,
       },
     });
-    const household = await readDiagnostics({
-      reason: "invalidFinancialJson",
-      pageSize: 1,
-      pageIndex: 1,
-      sort: [{ orderBy: "name", direction: "asc" }],
-    });
-    expect(household.meta.totalCount).toBe(3);
-    expect(household.items).toHaveLength(1);
-    const member = await readDiagnostics(
-      { reason: "invalidFinancialJson" },
-      first.id,
-      true,
-    );
-    expect(member.items.map((row) => row.key)).toEqual(["private:own"]);
-    expect(member.meta.totalCount).toBe(1);
-    const searched = await readDiagnostics({
-      reason: "invalidFinancialJson",
-      query: "mixed",
-      group: "reason",
-    });
-    expect(searched.meta.totalCount).toBe(1);
-    expect(searched.causes.map((cause) => cause.count)).toEqual([1]);
-    await getDb(ctx.db).execute(
-      sql`UPDATE "FinancialAccount" SET "ledgerPartyId" = (SELECT id FROM "LedgerParty" WHERE shortcode = ${second.shortcode}) WHERE shortcode = ${own.output.id}`,
-    );
-    expect(
-      (
-        await readDiagnostics(
-          { reason: "invalidFinancialJson" },
-          first.id,
-          true,
-        )
-      ).items,
-    ).toEqual([]);
-    // A deleted reference fails closed even though its published finding remains retained.
-    await getDb(ctx.db)
-      .update(financialAccount)
-      .set({ deletedAt: new Date() })
-      .where(eq(financialAccount.shortcode, own.output.id));
-    expect(
-      (
-        await readDiagnostics(
-          { reason: "invalidFinancialJson" },
-          first.id,
-          true,
-        )
-      ).meta.totalCount,
-    ).toBe(0);
   });
 
   it("composes real gap sources with their declared labels and fresh record facts", async () => {

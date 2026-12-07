@@ -38,7 +38,6 @@ import {
   makeLocationInput,
   makeProductInput,
 } from "~/server/testing/repo.fixtures";
-import { readSuggestionDecisions } from "~/server/testing/suggestion-decisions.fixtures";
 
 import {
   rejectPhotoProductCandidate,
@@ -823,7 +822,6 @@ describe("photo group proposals", () => {
         undefined,
         ctx.actor,
       );
-      expect(await readSuggestionDecisions(ctx.db, suggestion!.id)).toEqual([]);
       await proposePhotoGroups(
         ctx.db,
         buildCrudServices,

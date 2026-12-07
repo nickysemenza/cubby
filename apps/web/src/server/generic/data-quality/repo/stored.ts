@@ -28,10 +28,6 @@ import {
 } from "~/server/generic/data-quality/repo/exception-reasons";
 import { liveQualityRow } from "~/server/generic/data-quality/repo/registry";
 import type { ScoredTable } from "~/server/generic/data-quality/repo/registry";
-import {
-  publishDerivedWorkGaps,
-  qualityWorkGaps,
-} from "~/server/generic/data-quality/repo/work-gaps";
 
 import { storedEntryFor } from "./entry";
 import { currentQualityException } from "./sql";
@@ -311,24 +307,6 @@ export async function publishQualitySnapshots(
     ) SELECT "entityId" FROM written UNION ALL SELECT "entityId" FROM removed`,
     "objects",
   );
-  if (
-    kind === "email" ||
-    kind === "product" ||
-    kind === "expense" ||
-    kind === "purchase" ||
-    kind === "vendor"
-  ) {
-    const qualityKeys = covered.map((id) => `${kind}:${id}`);
-    await publishDerivedWorkGaps(
-      unwrapDb(db),
-      "quality",
-      qualityKeys,
-      settled.map((row) => ({
-        key: `${kind}:${row.entityId}`,
-        gaps: qualityWorkGaps(kind, row.checks, row.researchWaits),
-      })),
-    );
-  }
   const changed = writtenEntityRows.parse(result).map((row) => row.entityId);
   if (changed.length)
     await repositoryAfterCommit(

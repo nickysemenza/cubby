@@ -49,8 +49,6 @@ import {
 import { confirmImageDescription } from "~/server/domains/image/repo/image-description-confirmation";
 import { loadSelectedDescriptionEvidence } from "~/server/domains/image/repo/image-description-selection";
 import { hydrateImageReadProjection } from "~/server/domains/image/repo/image-read-projection";
-import { recordFeedback } from "~/server/generic/suggestions/repo/suggestion";
-import { transitionSuggestionState } from "~/server/generic/suggestions/repo/suggestion-state";
 import { drainDerivedRefreshFrontier } from "~/server/testing/background-queue";
 import {
   createLocationFixture,
@@ -59,7 +57,6 @@ import {
   makeProductInput,
   insertEntityAttachments,
 } from "~/server/testing/repo.fixtures";
-import { insertSuggestionFixture } from "~/server/testing/suggestion.fixtures";
 
 import { dispatchImageProcessingWakeup } from "../service/dispatch";
 import {
@@ -729,31 +726,6 @@ describe("durable image representations", () => {
       entityId: owner.entityId,
       imageId,
       sortOrder: 0,
-    });
-    const unrelated = await insertSuggestionFixture(ctx.db, {
-      publicationKey: "synthetic:image-search-capture:unrelated",
-      family: "recommendation",
-      subject: {
-        kind: "recommendation",
-        entity: "product",
-        recordId: owner.entityId,
-        scope: "product.related",
-        candidateKey: "unrelated",
-      },
-      judgment: { candidateKey: "unrelated" },
-      fingerprint: "synthetic-unrelated",
-      producer: null,
-      evidence: null,
-    });
-    await transitionSuggestionState(ctx.db, unrelated.id, {
-      status: "resolved",
-    });
-    await recordFeedback(ctx.db, {
-      suggestionId: unrelated.id,
-      operationId: crypto.randomUUID(),
-      verdict: "ungraded",
-      authority: "automatic",
-      actorUserId: null,
     });
     await confirmImageDescription(
       ctx.db,

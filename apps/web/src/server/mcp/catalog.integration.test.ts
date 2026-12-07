@@ -234,7 +234,6 @@ describe("MCP catalog", () => {
       db: await getDb(ctx.db).execute(
         sql`
       SELECT (SELECT count(*) FROM "Run") AS runs,
-        (SELECT count(*) FROM "Suggestion") AS suggestions,
         (SELECT coalesce(sum("costMinor"),0) FROM "Expense" WHERE "deletedAt" IS NULL) AS money
     `,
         "objects",

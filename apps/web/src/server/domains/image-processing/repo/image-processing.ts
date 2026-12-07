@@ -1583,6 +1583,26 @@ function canAdoptCompletion(
 const IMAGE_PROCESSING_MAX_FAILURES = 4;
 
 /**
+ * Deterministic on-device model failure reasons (`structured_output_invalid`,
+ * `guardrail_violation`) that fail identically on retries for the same image
+ * and must terminate immediately as non-retryable.
+ */
+const NON_RETRYABLE_IMAGE_FAILURE_PREFIXES = [
+  "structured_output_invalid",
+  "guardrail_violation",
+] as const;
+
+function isNonRetryableImageFailureReason(reason: string): boolean {
+  const normalized = reason.trim().toLowerCase();
+  return NON_RETRYABLE_IMAGE_FAILURE_PREFIXES.some(
+    (prefix) =>
+      normalized === prefix ||
+      normalized.startsWith(`${prefix}:`) ||
+      normalized.startsWith(`${prefix} `),
+  );
+}
+
+/**
  * Transient failures back off, up to `IMAGE_PROCESSING_MAX_FAILURES`. A
  * deterministic refusal, or work that kept failing, retains its evidence for
  * explicit retry rather than repeating the same operation.
@@ -1599,7 +1619,10 @@ async function settleImageProcessingFailure(
   const failures = job.failures + 1;
   const input = {
     ...submitted,
-    retryable: submitted.retryable && failures < IMAGE_PROCESSING_MAX_FAILURES,
+    retryable:
+      submitted.retryable &&
+      !isNonRetryableImageFailureReason(submitted.reason) &&
+      failures < IMAGE_PROCESSING_MAX_FAILURES,
   };
   const runAt = new Date(Date.now() + imageRetryDelayMs(failures));
   // The backoff ends while devices may idle; the ring covers it.
@@ -1676,6 +1699,16 @@ async function adoptFailedCompletion(
  */
 function reportedSkipAsFailure(input: CompletionInput): CompletionInput {
   const outcome = input.result.outcome;
+  if (
+    outcome.status === "failed" &&
+    outcome.retryable &&
+    isNonRetryableImageFailureReason(outcome.reason)
+  ) {
+    return {
+      ...input,
+      result: { ...input.result, outcome: { ...outcome, retryable: false } },
+    };
+  }
   if (outcome.status !== "skipped") return input;
   if (
     outcome.kind === "subject_lift" &&

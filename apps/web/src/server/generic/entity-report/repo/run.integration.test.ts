@@ -6,7 +6,6 @@ import { describe, expect, it } from "vitest";
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
 import { getDb } from "~/server/db/helpers/core";
 import {
-  suggestionTable,
   auditLog,
   run as runTable,
   runOperation,
@@ -14,9 +13,7 @@ import {
 } from "~/server/db/schema";
 import { startPhotoInventoryRun } from "~/server/domains/photo-import/repo/run/photo-run";
 import { startImportRunFixture } from "~/server/domains/purchase-import/service/import-run.fixtures";
-import { recordFeedback } from "~/server/generic/suggestions/repo/suggestion";
 import { seedRunFinding } from "~/server/testing/run-finding.fixtures";
-import { insertSuggestionFixture } from "~/server/testing/suggestion.fixtures";
 
 import {
   buildEntityReport as buildReport,
@@ -84,33 +81,6 @@ describe("Run detail reports", () => {
       found: 2,
       done: 3,
     });
-    const publish = (key: string) =>
-      insertSuggestionFixture(
-        ctx.db,
-        {
-          publicationKey: key,
-          family: "field",
-          subject: {
-            kind: "field",
-            entity: "vendor",
-            recordId: vendor.id,
-            field: "name",
-          },
-          judgment: { value: "Synthetic reviewed vendor" },
-          fingerprint: key,
-          producer: {
-            kind: "agent",
-            model: null,
-            revision: null,
-            runId: run.id,
-            evaluationId: null,
-          },
-          evidence: null,
-        },
-        { runId: run.id },
-      );
-    const first = await publish("synthetic:run-results:first");
-    await publish("synthetic:run-results:second");
     const read = () =>
       buildEntityReport(ctx.db, {
         slot: "run.results",
@@ -126,12 +96,6 @@ describe("Run detail reports", () => {
       value: 0,
       format: "count",
     });
-    expect(figures(before, "Suggestions published")).toEqual(
-      expect.arrayContaining([
-        { label: "Published", value: 2, format: "count" },
-        { label: "Records assessed", value: 1, format: "count" },
-      ]),
-    );
     expect(before.blocks).toContainEqual(
       expect.objectContaining({
         kind: "table",
@@ -141,20 +105,6 @@ describe("Run detail reports", () => {
         ],
       }),
     );
-    await recordFeedback(ctx.db, {
-      suggestionId: first.id,
-      operationId: "synthetic:later-manual",
-      verdict: "correct",
-      correction: { present: false },
-      intent: "apply",
-      authority: "member",
-      actorUserId: ctx.actor.userId,
-      receipt: { kind: "saved_field", recordId: vendor.id },
-    });
-    await getDb(ctx.db)
-      .update(suggestionTable)
-      .set({ status: "applied" })
-      .where(eq(suggestionTable.id, first.id));
     await getDb(ctx.db)
       .insert(auditLog)
       .values({
@@ -171,11 +121,6 @@ describe("Run detail reports", () => {
     expect(figures(after, "Changed by this Run")).toEqual(
       figures(before, "Changed by this Run"),
     );
-    expect(figures(after, "Suggestions published")).toContainEqual({
-      label: "Applied",
-      value: 1,
-      format: "count",
-    });
     expect(
       after.blocks.flatMap((block) =>
         block.kind === "records" ? block.rows : [],

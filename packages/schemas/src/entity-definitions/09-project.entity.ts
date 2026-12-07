@@ -11,7 +11,6 @@ import {
   requiredVal,
   timestampField,
 } from "./field-policy";
-import { workDiagnosticFacts } from "../work-diagnostic-facts";
 import {
   attachedImageInputs,
   imageDescriptionInputs,
@@ -1101,125 +1100,6 @@ Rules:
       },
     },
     stored: {
-      workDiagnosticFacts: {
-        compute: "project.workDiagnosticFacts",
-        snapshotSource: {
-          table: "ProjectReadSnapshot",
-          value: "workDiagnosticFacts",
-          computedAt: "workDiagnosticFactsComputedAt",
-          decidedBy: "workDiagnosticFactsDecision",
-          storage: "json",
-          sort: "workDiagnosticFactsSort",
-        },
-        // This phase is hourly-only; source changes cannot admit legacy fan-out tickets.
-        rebuildPhase: "diagnostics",
-        publishes: "derivedValue",
-        resultSchema: workDiagnosticFacts,
-        clock: "householdDay",
-        inputs: [
-          // Global identity/connectivity diagnostics read physical graph sources
-          // and retained matching evidence. Saves only defer fixed-anchor fanout.
-          ...[
-            "AiAnalysis",
-            "Suggestion",
-            "Cookbook",
-            "Device",
-            "Email",
-            "EntityAttachment",
-            "EntityExternalId",
-            "EntityLink",
-            "Expense",
-            "ExpenseAttribution",
-            "FinancialAccount",
-            "FinancialTransaction",
-            "FinancialTransactionAllocation",
-            "GardenEntry",
-            "Image",
-            "ImageDerivative",
-            "ImageSighting",
-            "ImportSourceClaim",
-            "ImportSourceOrder",
-            "ImportSourceProduct",
-            "Ingredient",
-            "InventoryEntry",
-            "LedgerParty",
-            "LedgerTransfer",
-            "Location",
-            "Meal",
-            "MealFoodEntry",
-            "MealRecipe",
-            "MealRecipePortion",
-            "PhotoGroupProposal",
-            "PhotoRunImage",
-            "Plant",
-            "Planting",
-            "Product",
-            "ProductCategory",
-            "ProductUnitMapping",
-            "Project",
-            "Purchase",
-            "PurchasePaymentEvidence",
-            "Recipe",
-            "RecipeSection",
-            "RecipeSectionIngredient",
-            "Shipment",
-            "SourceTransactionRecord",
-            "SpendingCategory",
-            "Task",
-            "TransactionImport",
-            "Vendor",
-            "VendorAccount",
-          ].map((table) => ({
-            table,
-            match: { id: "id" },
-            targetWhere: { shortcode: HOUSEHOLD_PROJECT_SHORTCODE },
-          })),
-          {
-            table: "Entity",
-            match: { id: "id" },
-            columns: ["kind", "shortcode", "deletedAt"],
-            targetWhere: { shortcode: HOUSEHOLD_PROJECT_SHORTCODE },
-          },
-          {
-            table: "ProductConversionCoverage",
-            match: { productId: "id" },
-            targetWhere: { shortcode: HOUSEHOLD_PROJECT_SHORTCODE },
-          },
-          {
-            table: "TransactionImportRecord",
-            match: { importId: "id" },
-            targetWhere: { shortcode: HOUSEHOLD_PROJECT_SHORTCODE },
-          },
-          // Run progress cannot change connectivity; only its Vendor edge and liveness can.
-          {
-            table: "Run",
-            match: { id: "id" },
-            columns: ["vendorId", "deletedAt"],
-            targetWhere: { shortcode: HOUSEHOLD_PROJECT_SHORTCODE },
-          },
-          // Connectivity uses structural image-job references, never job progress.
-          {
-            table: "ImageProcessingJob",
-            match: { id: "id" },
-            columns: ["imageId"],
-            targetWhere: { shortcode: HOUSEHOLD_PROJECT_SHORTCODE },
-          },
-          {
-            table: "ExternalSource",
-            match: { vendorId: "id" },
-            columns: ["slug", "vendorId", "issuer"],
-            targetWhere: { shortcode: HOUSEHOLD_PROJECT_SHORTCODE },
-          },
-        ],
-        dependsOn: [
-          { entity: "project", key: "rollups" },
-          { entity: "product", key: "dataQuality" },
-          { entity: "cookbook", key: "dataQuality" },
-        ].map((upstream) => ({
-          ...upstream,
-          targetWhere: { shortcode: HOUSEHOLD_PROJECT_SHORTCODE },
-        })),
-      },
       rollups: {
         compute: "project.rollups",
         snapshotSource: {

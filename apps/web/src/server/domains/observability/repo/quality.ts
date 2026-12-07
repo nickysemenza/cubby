@@ -46,7 +46,7 @@ const projections = [
   {
     kind: entitySchema.enum.project,
     table: "ProjectReadSnapshot",
-    fields: ["completionYear", "workDiagnosticFacts", "rollups"],
+    fields: ["completionYear", "rollups"],
   },
   {
     kind: entitySchema.enum.shipment,
@@ -85,7 +85,7 @@ function readLeverage(db: Database) {
  UNION SELECT p."vendorId",p.id FROM "Purchase" p WHERE ${notDeleted("p")}
  UNION SELECT p."categoryId",p.id FROM "Product" p WHERE ${notDeleted("p")}
  ), gaps AS (SELECT q."entityId",e.shortcode,e.kind,c.key FROM "QualitySnapshot" q JOIN "Entity" e ON e.id=q."entityId" AND ${notDeleted("e")}
- CROSS JOIN LATERAL jsonb_each_text(q.checks) c WHERE c.value=${entityQualityCheckState.enum.gap})
+ CROSS JOIN LATERAL jsonb_each_text(q.checks) c WHERE q.kind IN (${entitySchema.enum.ingredient},${entitySchema.enum.product},${entitySchema.enum.vendor},${entitySchema.enum.productCategory}) AND c.value=${entityQualityCheckState.enum.gap})
  SELECT g.kind AS "entityType",g.shortcode,coalesce(nullif(doc.title,''),g.shortcode) AS label,g.key AS "gapKind",count(DISTINCT d.affected)::int AS "affectedCount",
  count(DISTINCT d.affected)::text || CASE WHEN g.kind=${entitySchema.enum.vendor} THEN ' purchases from this vendor' WHEN g.kind=${entitySchema.enum.productCategory} THEN ' products using this category' ELSE ' recipes using this ingredient or product' END AS "impactSummary"
  FROM gaps g JOIN dependencies d ON d.owner=g."entityId" LEFT JOIN "SearchDocument" doc ON doc."entityId"=g."entityId" AND ${notDeleted("doc")} GROUP BY g.kind,g.shortcode,doc.title,g.key ORDER BY 5 DESC,g.shortcode,g.key LIMIT 15`,

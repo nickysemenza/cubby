@@ -5,18 +5,20 @@ import {
 import { entityQualityCheckState } from "@cubby/schemas/data-quality-shape";
 import { entityInspectorMetadata } from "@cubby/schemas/entity-manifest";
 import { qualityOverviewData } from "@cubby/schemas/observability";
+import { researchChecks } from "@cubby/schemas/work-queue-policy";
 import { sql } from "drizzle-orm";
 
 import { householdLocalDate } from "~/lib/household-date";
 import type { Database } from "~/server/db/database";
+import { textArrayParam } from "~/server/db/helpers/array-param";
 import { notDeleted } from "~/server/db/helpers/predicates";
-import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { storedEntryFor } from "~/server/generic/data-quality/repo/entry";
 import { workItemWork } from "~/server/kernel/work-state";
 
 import { reportRows } from "./query";
 const shape = qualityOverviewData.shape;
 const state = entityQualityCheckState.enum;
+const researchCheckKeys = [...researchChecks];
 export function qualityRules() {
   return scoredEntities.flatMap((kind) =>
     dataChecksByEntity[kind].options.map((key) => ({
@@ -28,40 +30,82 @@ export function qualityRules() {
 }
 export async function readCohorts(db: Database) {
   const day = householdLocalDate();
-  const checks = qualityRules();
-  await repositoryQueries(db)
-    .execute(sql`WITH rules AS (SELECT * FROM jsonb_to_recordset(${JSON.stringify(checks)}::jsonb) AS r(kind text,key text,version int))
- INSERT INTO "QualitySnapshotCohort" ("cohortDate","entityType","checkKey","ruleVersion","satisfiedCount","openCount","exceptedCount","unassessedCount")
- SELECT ${day},r.kind,r.key,r.version::text,count(e.id) FILTER(WHERE q.checks->>r.key=${state.pass}),
- count(e.id) FILTER(WHERE q.checks->>r.key=${state.gap}),count(e.id) FILTER(WHERE q.checks->>r.key=${state.waived}),
- count(e.id) FILTER(WHERE q.checks->>r.key IS NULL)
- FROM rules r LEFT JOIN "Entity" e ON e.kind=r.kind AND ${notDeleted("e")}
- LEFT JOIN "QualitySnapshot" q ON q."entityId"=e.id AND q.kind=r.kind AND q."rulesVersion"=r.version
- GROUP BY r.kind,r.key,r.version ORDER BY r.kind,r.key
- ON CONFLICT ("cohortDate","entityType","checkKey") DO UPDATE SET
- "ruleVersion"=excluded."ruleVersion","satisfiedCount"=excluded."satisfiedCount","openCount"=excluded."openCount",
- "exceptedCount"=excluded."exceptedCount","unassessedCount"=excluded."unassessedCount","updatedAt"=now()`);
+  const entitySpecs = scoredEntities.map((kind) => {
+    const keys = dataChecksByEntity[kind].options;
+    return {
+      kind,
+      label: entityInspectorMetadata[kind].singular,
+      version: storedEntryFor(kind).rulesVersion,
+      checkCount: keys.length,
+      keys,
+    };
+  });
   const entityScorecard = await reportRows(
     db,
     shape.entityScorecard.element,
-    sql`WITH daily AS (
- SELECT "entityType",sum("openCount")::int AS open,sum("satisfiedCount")::int AS satisfied,sum("exceptedCount")::int AS excepted,
- sum("unassessedCount")::int AS unassessed
- FROM "QualitySnapshotCohort" WHERE "cohortDate"=${day} GROUP BY 1),
+    sql`WITH specs AS (
+ SELECT r.kind, r.label, r.version, r."checkCount",
+   ARRAY(SELECT jsonb_array_elements_text(r.keys)) AS keys
+ FROM jsonb_to_recordset(${JSON.stringify(entitySpecs)}::jsonb)
+   AS r(kind text, label text, version int, "checkCount" int, keys jsonb)),
  records AS (SELECT kind, count(*)::int AS n FROM "Entity" WHERE ${notDeleted("Entity")} GROUP BY kind),
- work AS (SELECT w.entity,count(*) FILTER(WHERE ${workItemWork.agentWork.sql(sql`w`)}) AS automated,
- count(*) FILTER(WHERE ${workItemWork.held.sql(sql`w`)}) AS member,
- count(*) FILTER(WHERE ${workItemWork.evidenceWait.sql(sql`w`)}) AS waiting FROM "WorkItem" w WHERE w."isPublishedQuality" GROUP BY w.entity)
- SELECT "entityType",(CAST(${JSON.stringify(Object.fromEntries(scoredEntities.map((kind) => [kind, entityInspectorMetadata[kind].singular])))} AS jsonb)->>"entityType") AS label,coalesce(records.n,0) AS "totalRecords",open,satisfied,excepted,unassessed,
- round(100.0*satisfied/nullif(open+satisfied,0),1)::float8 AS "completenessPct",
- jsonb_build_object('autoEnrichable',coalesce(automated,0),'needsYou',coalesce(member,0),'waitingEvidence',coalesce(waiting,0),'terminalExempt',excepted) AS blockers
- FROM daily LEFT JOIN records ON records.kind=daily."entityType" LEFT JOIN work ON work.entity=daily."entityType" ORDER BY "entityType"`,
+ assessed AS (
+ SELECT q.kind,
+   count(*) FILTER (WHERE c.val = ${state.pass})::int AS satisfied,
+   count(*) FILTER (WHERE c.val = ${state.gap})::int AS open,
+   count(*) FILTER (WHERE c.val = ${state.waived})::int AS excepted,
+   count(*) FILTER (WHERE c.val IS NOT NULL)::int AS assessed_checks,
+   count(*) FILTER (WHERE c.val = ${state.gap} AND c.key = ANY(${textArrayParam(researchCheckKeys)}))::int AS research_gaps
+ FROM "QualitySnapshot" q
+ JOIN specs s ON s.kind = q.kind AND s.version = q."rulesVersion"
+ JOIN "Entity" e ON e.id = q."entityId" AND e.kind = q.kind AND ${notDeleted("e")}
+ CROSS JOIN LATERAL jsonb_each_text(q.checks) AS c(key, val)
+ WHERE c.key = ANY(s.keys)
+ GROUP BY q.kind),
+ work AS (SELECT w.entity,
+   count(*) FILTER (WHERE ${workItemWork.agentWork.sql(sql`w`)})::int AS automated,
+   count(*) FILTER (WHERE ${workItemWork.held.sql(sql`w`)})::int AS member,
+   count(*) FILTER (WHERE ${workItemWork.evidenceWait.sql(sql`w`)})::int AS waiting
+ FROM "WorkItem" w GROUP BY w.entity)
+ SELECT s.kind AS "entityType", s.label, coalesce(records.n, 0)::int AS "totalRecords",
+   coalesce(a.open, 0)::int AS open, coalesce(a.satisfied, 0)::int AS satisfied,
+   coalesce(a.excepted, 0)::int AS excepted,
+   greatest(0, coalesce(records.n, 0) * s."checkCount" - coalesce(a.assessed_checks, 0))::int AS unassessed,
+   round(100.0 * coalesce(a.satisfied, 0) / nullif(coalesce(a.open, 0) + coalesce(a.satisfied, 0), 0), 1)::float8 AS "completenessPct",
+   jsonb_build_object(
+     'autoEnrichable', coalesce(work.automated, 0) + coalesce(a.research_gaps, 0),
+     'needsYou', coalesce(work.member, 0),
+     'waitingEvidence', coalesce(work.waiting, 0),
+     'terminalExempt', coalesce(a.excepted, 0)
+   ) AS blockers
+ FROM specs s
+ LEFT JOIN records ON records.kind = s.kind
+ LEFT JOIN assessed a ON a.kind = s.kind
+ LEFT JOIN work ON work.entity = s.kind
+ ORDER BY s.kind`,
   );
-  const cohortTrend = await reportRows(
+  const historicalTrend = await reportRows(
     db,
     shape.cohortTrend.element,
-    sql`SELECT "cohortDate",sum("openCount")::int AS "totalOpen",sum("satisfiedCount")::int AS "totalSatisfied",
- sum("exceptedCount")::int AS "totalExcepted" FROM "QualitySnapshotCohort" WHERE "cohortDate" BETWEEN (${day}::date-29)::text AND ${day} GROUP BY 1 ORDER BY 1`,
+    sql`SELECT "cohortDate", sum("openCount")::int AS "totalOpen", sum("satisfiedCount")::int AS "totalSatisfied",
+ sum("exceptedCount")::int AS "totalExcepted" FROM "QualitySnapshotCohort"
+ WHERE "cohortDate" BETWEEN (${day}::date - 29)::text AND (${day}::date - 1)::text
+ GROUP BY 1 ORDER BY 1`,
   );
+  const cohortTrend = [
+    ...historicalTrend,
+    shape.cohortTrend.element.parse({
+      cohortDate: day,
+      totalOpen: entityScorecard.reduce((sum, row) => sum + row.open, 0),
+      totalSatisfied: entityScorecard.reduce(
+        (sum, row) => sum + row.satisfied,
+        0,
+      ),
+      totalExcepted: entityScorecard.reduce(
+        (sum, row) => sum + row.excepted,
+        0,
+      ),
+    }),
+  ];
   return { entityScorecard, cohortTrend };
 }

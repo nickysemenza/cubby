@@ -2,7 +2,7 @@ import { entitySchema, type Entity } from "@cubby/schemas/entity";
 import { entityManifest } from "@cubby/schemas/entity-manifest";
 import { parseEntityId } from "@cubby/schemas/identifiers";
 import { getColumnTable } from "drizzle-orm";
-import { eq, getTableColumns, getTableName, sql } from "drizzle-orm";
+import { getTableColumns, getTableName, sql } from "drizzle-orm";
 import { withTestDb } from "tooling/test-setup";
 import { describe, expect, it } from "vitest";
 
@@ -16,12 +16,9 @@ import {
   entityAttachment,
   entityLink,
   imageDerivative,
-  suggestionTable as suggestion,
 } from "~/server/db/schema";
-import { ensureRun } from "~/server/domains/run/repo/ensure-run";
 import { findOrCreateVendor } from "~/server/domains/vendor/repo/vendor";
 import { linkValues } from "~/server/generic/entity-links/repo/entity-links";
-import { insertSuggestionFixture } from "~/server/testing/suggestion.fixtures";
 
 import {
   countDependencyCycles,
@@ -229,41 +226,6 @@ describe("findReferentialLivenessViolations", () => {
         (violation) => violation.sourceId,
       ),
     ).toEqual(live.map((edge) => edge.sourceId));
-  });
-
-  it("retains historical Suggestion execution provenance when its Run is soft-deleted", async () => {
-    const runId = await ensureRun(ctx.db, ctx.actor, {
-      purpose: "ai_suggest",
-      trigger: "manual",
-      execution: false,
-    });
-    const product = await mkProduct(ctx.db);
-    const prediction = await insertSuggestionFixture(
-      ctx.db,
-      {
-        publicationKey: uniq("historical-field"),
-        family: "field",
-        subject: {
-          kind: "field",
-          entity: "product",
-          recordId: product.id,
-          field: "categoryId",
-        },
-        judgment: { value: null },
-        producer: null,
-        fingerprint: null,
-        evidence: null,
-      },
-      { runId },
-    );
-    await softDelete(ctx.db, "Run", runId);
-    expect(await findReferentialLivenessViolations(ctx.db)).toEqual([]);
-    expect(
-      await getDb(ctx.db)
-        .select()
-        .from(suggestion)
-        .where(eq(suggestion.id, prediction.id)),
-    ).toMatchObject([{ runId }]);
   });
 });
 

@@ -53,25 +53,6 @@ export const { definition, readSchemas } = defineEntityModel({
       },
     }),
     fkEdge({
-      column: "SourceObservationAnnotation.withdrawalImportId",
-      from: "row:SourceObservationAnnotation",
-      to: "transactionImport",
-      ownership: {
-        kind: "column",
-        column: "SourceObservationAnnotation.observationId",
-      },
-      toEnd: {
-        role: "history",
-        label: "original withdrawal proofs",
-        description:
-          "Original observation withdrawal history preserves its collection identity.",
-        liveness: {
-          kind: "allow-target-deleted",
-          reason: "Historical provenance survives collection retirement.",
-        },
-      },
-    }),
-    fkEdge({
       column: "TransactionImportRecord.importId",
       from: "row:TransactionImportRecord",
       to: "transactionImport",

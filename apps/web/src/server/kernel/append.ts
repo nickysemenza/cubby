@@ -10,6 +10,7 @@
  * commit only when it dirtied one.
  */
 import { generateShortcode } from "@cubby/shared";
+import { retryWithBackoff } from "@cubby/shared/retry";
 import { getTableColumns, getTableName, inArray } from "drizzle-orm";
 
 import type { Database } from "~/server/db/database";
@@ -31,7 +32,12 @@ import type {
 } from "./define";
 import { markDirty } from "./dirty";
 import { storeFactKeys } from "./evidence-keys";
-import { anyGateHeld, enterHouseholdGate, type GateLane } from "./gate";
+import {
+  anyGateHeld,
+  enterHouseholdGate,
+  isPgDeadlock,
+  type GateLane,
+} from "./gate";
 import { membershipKeys, relatedMemberships, rowIndexKeys } from "./index-keys";
 import { tableKey, columnKey } from "./keys";
 import type { KernelRegistry } from "./registry";
@@ -149,79 +155,87 @@ export async function append(
     group.values.push(row.values);
     groups.set(row.evidence.kind, group);
   }
-  return repositoryTransactionDatabase(db, async (tx) => {
-    const q = repositoryQueries(tx);
-    if (!anyGateHeld(q)) {
-      const lane = appendGateLane(groups.keys());
-      await enterHouseholdGate(tx, "member", undefined, lane);
-    }
-    const facts: { kind: string; id: string; keys: Key[] }[] = [];
-    const discovers: ScopeRef[] = [];
-    // A predicate read of an evidence table depends on index membership.
-    const indexKeys: Key[] = [];
-    for (const { evidence, values } of groups.values()) {
-      const hasRun = "runId" in getTableColumns(evidence.table);
-      const insertValues = values.map((value) =>
-        hasRun && options.runId && value.runId === undefined
-          ? { ...value, runId: options.runId }
-          : value,
-      );
-      const inserted = await insertEvidence(tx, evidence, insertValues);
-      await storeFactKeys(q, evidence, inserted);
-      for (const row of inserted) {
-        // SAFETY: returned rows are this evidence table's select model.
-        const typed = row as Parameters<EvidenceKind["keys"]>[0];
-        facts.push({
-          kind: evidence.kind,
-          id: String(row.id),
-          keys: evidence.keys(typed),
-        });
-        discovers.push(...evidence.discovers(typed));
+  const runAppend = () =>
+    repositoryTransactionDatabase(db, async (tx) => {
+      const q = repositoryQueries(tx);
+      if (!anyGateHeld(q)) {
+        const lane = appendGateLane(groups.keys());
+        await enterHouseholdGate(tx, "member", undefined, lane);
       }
-      const name = getTableName(evidence.table);
-      indexKeys.push(
-        ...inserted.flatMap((row) => rowIndexKeys(registry, name, row)),
-        ...membershipKeys(
-          await relatedMemberships(
-            tx,
-            registry,
-            inserted.map((row) => ({
-              table: name,
-              id: String(row.id),
-              before: null,
-              after: row,
-            })),
+      const facts: { kind: string; id: string; keys: Key[] }[] = [];
+      const discovers: ScopeRef[] = [];
+      // A predicate read of an evidence table depends on index membership.
+      const indexKeys: Key[] = [];
+      for (const { evidence, values } of groups.values()) {
+        const hasRun = "runId" in getTableColumns(evidence.table);
+        const insertValues = values.map((value) =>
+          hasRun && options.runId && value.runId === undefined
+            ? { ...value, runId: options.runId }
+            : value,
+        );
+        const inserted = await insertEvidence(tx, evidence, insertValues);
+        await storeFactKeys(q, evidence, inserted);
+        for (const row of inserted) {
+          // SAFETY: returned rows are this evidence table's select model.
+          const typed = row as Parameters<EvidenceKind["keys"]>[0];
+          facts.push({
+            kind: evidence.kind,
+            id: String(row.id),
+            keys: evidence.keys(typed),
+          });
+          discovers.push(...evidence.discovers(typed));
+        }
+        const name = getTableName(evidence.table);
+        indexKeys.push(
+          ...inserted.flatMap((row) => rowIndexKeys(registry, name, row)),
+          ...membershipKeys(
+            await relatedMemberships(
+              tx,
+              registry,
+              inserted.map((row) => ({
+                table: name,
+                id: String(row.id),
+                before: null,
+                after: row,
+              })),
+            ),
+            true,
           ),
-          true,
-        ),
-      );
-    }
-    const dirtied = await markDirty(q, registry, {
-      keys: [
-        ...new Set([
-          ...facts.flatMap((fact) => fact.keys),
-          ...(options.changedKeys ?? []),
-          ...indexKeys,
-          ...[...groups.values()]
-            .filter(({ evidence }) =>
-              facts.some((fact) => fact.kind === evidence.kind),
-            )
-            .flatMap(({ evidence }) => [
-              tableKey(getTableName(evidence.table)),
-              ...registry
-                .readers(getTableName(evidence.table))
-                .flatMap((reader) =>
-                  reader.columns.map((column) =>
-                    columnKey(getTableName(evidence.table), column),
+        );
+      }
+      const dirtied = await markDirty(q, registry, {
+        keys: [
+          ...new Set([
+            ...facts.flatMap((fact) => fact.keys),
+            ...(options.changedKeys ?? []),
+            ...indexKeys,
+            ...[...groups.values()]
+              .filter(({ evidence }) =>
+                facts.some((fact) => fact.kind === evidence.kind),
+              )
+              .flatMap(({ evidence }) => [
+                tableKey(getTableName(evidence.table)),
+                ...registry
+                  .readers(getTableName(evidence.table))
+                  .flatMap((reader) =>
+                    reader.columns.map((column) =>
+                      columnKey(getTableName(evidence.table), column),
+                    ),
                   ),
-                ),
-            ]),
-        ]),
-      ],
-      discovers,
-      reason: `evidence:${[...groups.keys()].join(",")}`,
+              ]),
+          ]),
+        ],
+        discovers,
+        reason: `evidence:${[...groups.keys()].join(",")}`,
+      });
+      if (dirtied.count) await wakeAfterCommit(tx, dirtied);
+      return facts.map((fact) => ({ kind: fact.kind, id: fact.id }));
     });
-    if (dirtied.count) await wakeAfterCommit(tx, dirtied);
-    return facts.map((fact) => ({ kind: fact.kind, id: fact.id }));
+  if ("rollback" in repositoryQueries(db)) return runAppend();
+  return retryWithBackoff(runAppend, {
+    delayFor: (result, attempt) =>
+      !result.ok && isPgDeadlock(result.error) && attempt < 3
+        ? 25 + attempt * 50
+        : null,
   });
 }

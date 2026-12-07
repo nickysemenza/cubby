@@ -1,8 +1,6 @@
 import { entitySchema } from "@cubby/schemas/entity";
 import type { KernelJson } from "@cubby/schemas/kernel/machinery";
 import type { SearchableEntity } from "@cubby/schemas/search";
-import { workQueueGapViews } from "@cubby/schemas/work-queue";
-import { workQueueGapChecks } from "@cubby/schemas/work-queue-policy";
 import { sql, type SQL } from "drizzle-orm";
 
 import type { Database } from "~/server/db/database";
@@ -10,11 +8,9 @@ import {
   entityStoredDerivedDeclarations,
   type EntityStoredDerivedDeclaration,
 } from "~/server/db/derived-declarations";
-import { textArrayParam } from "~/server/db/helpers/array-param";
 import { runAfterCommit } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { uuidArrayParam } from "~/server/db/helpers/query";
-import { researchQualityGapWhere } from "~/server/db/quality-snapshot-schema";
 import {
   repositoryAfterCommit,
   repositoryQueries as getDb,
@@ -36,6 +32,7 @@ import {
   type DirtySearchRef,
   type SnapshotCursor,
 } from "~/server/generic/derived/repo/snapshot-state";
+import { SHORTCODE_TABLE } from "~/server/generic/shortcode/repo/shortcode-tables";
 import { ClaimLapsedError } from "~/server/kernel/claim";
 import {
   checkpointMachineryPassRpc,
@@ -135,33 +132,31 @@ export async function enumerateSnapshotPage(
 
 type ResearchRevision = { id: string; revision: string };
 
-/** Give edited records with a published Research gap one bounded page. */
+/** Give edited or unsnapshotted quality-scored records one bounded page. */
 export async function enumerateEditedResearch(
   db: Database,
   declarations: readonly EntityStoredDerivedDeclaration[],
   limit: number,
 ) {
-  const candidates = workQueueGapViews.flatMap((view) => {
-    if (view.family !== "research") return [];
-    const declaration = declarations.find(
-      (entry) => entry.compute === `quality.${view.entity}`,
-    );
-    if (!declaration) return [];
+  const candidates = declarations.flatMap((declaration) => {
+    const entityTable = Object.entries(SHORTCODE_TABLE).find(
+      ([key]) => key === declaration.entity,
+    )?.[1];
+    if (
+      declaration.rebuildPhase !== "quality" ||
+      !entityTable ||
+      !("updatedAt" in entityTable)
+    )
+      return [];
     return [
-      sql`SELECT p.id, p."updatedAt"::text AS revision, ${declaration.target}::text AS target
-      FROM (
-        SELECT q."entityId", q."computedAt", q.checks
-        FROM "QualitySnapshot" q
-        WHERE q.kind = ${view.entity}
-          AND ${researchQualityGapWhere(sql`q.kind`, sql`q.checks`)}
-        OFFSET 0
-      ) q
-      JOIN ${sql.identifier(declaration.table)} p ON p.id = q."entityId"
-      JOIN "Entity" identity ON identity.id = p.id AND identity.kind = ${view.entity}
-      WHERE p."updatedAt" > q."computedAt"
-        AND ${notDeleted("identity")} AND identity."mergedIntoId" IS NULL
-        AND EXISTS (SELECT FROM unnest(${textArrayParam(workQueueGapChecks(view))}) AS field
-          WHERE q.checks->>field = ${"gap"})`,
+      sql`(SELECT p.id, p."updatedAt"::text AS revision, ${declaration.target}::text AS target
+      FROM ${sql.identifier(declaration.table)} p
+      JOIN "Entity" identity ON identity.id = p.id AND identity.kind = ${declaration.entity}
+      LEFT JOIN "QualitySnapshot" q ON q."entityId" = p.id AND q.kind = ${declaration.entity}
+      WHERE ${notDeleted("identity")} AND identity."mergedIntoId" IS NULL
+        AND (q."computedAt" IS NULL OR p."updatedAt" > q."computedAt")
+      ORDER BY p."updatedAt", p.id
+      LIMIT ${limit})`,
     ];
   });
   if (!candidates.length) return null;
@@ -188,9 +183,10 @@ export async function publishEditedResearch(
   const { rows } = await query.execute<{ id: string }>(sql`
     SELECT p.id FROM jsonb_to_recordset(${JSON.stringify(revisions)}::jsonb) AS seen(id uuid, revision timestamp)
     JOIN ${sql.identifier(declaration.table)} p ON p.id = seen.id AND p."updatedAt" = seen.revision
-    JOIN "QualitySnapshot" q ON q."entityId" = p.id AND q.kind = ${declaration.entity}
+    LEFT JOIN "QualitySnapshot" q ON q."entityId" = p.id AND q.kind = ${declaration.entity}
     JOIN "Entity" identity ON identity.id = p.id
-    WHERE ${notDeleted("identity")} AND identity."mergedIntoId" IS NULL AND q."computedAt" < seen.revision`);
+    WHERE ${notDeleted("identity")} AND identity."mergedIntoId" IS NULL
+      AND (q."computedAt" IS NULL OR q."computedAt" < seen.revision)`);
   const ids = rows.map((row) => row.id);
   if (!ids.length) return;
   const result = await publish(ids);
