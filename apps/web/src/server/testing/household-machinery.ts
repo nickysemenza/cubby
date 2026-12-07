@@ -160,6 +160,8 @@ export class HouseholdMachineryFake implements HouseholdMachineryRpc {
   dirtyState: {
     neonHasDirty: boolean;
     dirtySeq: number;
+    immediateDirtySeq: number;
+    routineDirtySeq: number;
     lastNotifiedAtMs: number | null;
     lastDrainedAtMs: number | null;
     immediateDirty: boolean;
@@ -169,6 +171,8 @@ export class HouseholdMachineryFake implements HouseholdMachineryRpc {
   } = {
     neonHasDirty: false,
     dirtySeq: 0,
+    immediateDirtySeq: 0,
+    routineDirtySeq: 0,
     lastNotifiedAtMs: null,
     lastDrainedAtMs: null,
     immediateDirty: false,
@@ -288,11 +292,17 @@ export class HouseholdMachineryFake implements HouseholdMachineryRpc {
     const opts = typeof input === "number" ? { now: input } : (input ?? {});
     const now = opts.now ?? Date.now();
     const routine = opts.routine === true;
+    const nextSeq = this.dirtyState.dirtySeq + 1;
     this.dirtyState.neonHasDirty = true;
-    this.dirtyState.dirtySeq += 1;
+    this.dirtyState.dirtySeq = nextSeq;
     this.dirtyState.lastNotifiedAtMs = now;
-    if (routine) this.dirtyState.routineDirty = true;
-    else this.dirtyState.immediateDirty = true;
+    if (routine) {
+      this.dirtyState.routineDirty = true;
+      this.dirtyState.routineDirtySeq = nextSeq;
+    } else {
+      this.dirtyState.immediateDirty = true;
+      this.dirtyState.immediateDirtySeq = nextSeq;
+    }
     return this.dirtyStatus();
   }
 
@@ -303,16 +313,47 @@ export class HouseholdMachineryFake implements HouseholdMachineryRpc {
     const now = opts.now ?? Date.now();
     const drainStartedAtMs = opts.drainStartedAtMs ?? now;
     const exhausted = opts.exhausted === true;
-    const nextImmediateWakeAtMs = opts.nextImmediateAtMs ?? null;
-    const nextRoutineWakeAtMs = opts.nextRoutineAtMs ?? null;
-    const newerNotify =
+    const incomingNextImmediate = opts.nextImmediateAtMs ?? null;
+    const incomingNextRoutine = opts.nextRoutineAtMs ?? null;
+    const routineDrained =
+      opts.routineDrained ??
+      (quietHoursEndAt(drainStartedAtMs) === null &&
+        quietHoursEndAt(now) === null);
+    const minNonNull = (a: number | null, b: number | null): number | null =>
+      a === null ? b : b === null ? a : Math.min(a, b);
+    const stale =
       opts.dirtySeq !== undefined
         ? this.dirtyState.dirtySeq > opts.dirtySeq
-        : (this.dirtyState.lastNotifiedAtMs ?? 0) > drainStartedAtMs;
+        : (this.dirtyState.lastNotifiedAtMs ?? 0) > drainStartedAtMs ||
+          (this.dirtyState.lastDrainedAtMs ?? 0) > drainStartedAtMs;
+    const preserveRoutine = stale || !routineDrained;
     const immediateDirty =
-      exhausted || (newerNotify && this.dirtyState.immediateDirty);
-    const routineDirty = newerNotify && this.dirtyState.routineDirty;
-    this.dirtyState.lastDrainedAtMs = now;
+      exhausted || (stale && this.dirtyState.immediateDirty);
+    const routineDirty = preserveRoutine && this.dirtyState.routineDirty;
+    const nextImmediateWakeAtMs = stale
+      ? minNonNull(this.dirtyState.nextImmediateWakeAtMs, incomingNextImmediate)
+      : incomingNextImmediate;
+    const nextRoutineWakeAtMs = preserveRoutine
+      ? minNonNull(this.dirtyState.nextRoutineWakeAtMs, incomingNextRoutine)
+      : incomingNextRoutine;
+    const immediateWakeTightened =
+      nextImmediateWakeAtMs !== null &&
+      nextImmediateWakeAtMs !== this.dirtyState.nextImmediateWakeAtMs;
+    const routineWakeTightened =
+      nextRoutineWakeAtMs !== null &&
+      nextRoutineWakeAtMs !== this.dirtyState.nextRoutineWakeAtMs;
+    const bumpsSeq =
+      exhausted || immediateWakeTightened || routineWakeTightened;
+    const nextDirtySeq = bumpsSeq
+      ? this.dirtyState.dirtySeq + 1
+      : this.dirtyState.dirtySeq;
+    const nextLastDrainedAtMs =
+      !stale || bumpsSeq
+        ? Math.max(this.dirtyState.lastDrainedAtMs ?? 0, now)
+        : this.dirtyState.lastDrainedAtMs;
+    this.dirtyState.lastDrainedAtMs = nextLastDrainedAtMs;
+    this.dirtyState.dirtySeq = nextDirtySeq;
+    if (exhausted) this.dirtyState.immediateDirtySeq = nextDirtySeq;
     this.dirtyState.immediateDirty = immediateDirty;
     this.dirtyState.routineDirty = routineDirty;
     this.dirtyState.nextImmediateWakeAtMs = nextImmediateWakeAtMs;
@@ -1394,9 +1435,11 @@ export class HouseholdMachineryFake implements HouseholdMachineryRpc {
             now,
           });
         }
+        const nextSeq = this.dirtyState.dirtySeq + 1;
         this.dirtyState.routineDirty = true;
+        this.dirtyState.routineDirtySeq = nextSeq;
         this.dirtyState.neonHasDirty = true;
-        this.dirtyState.dirtySeq += 1;
+        this.dirtyState.dirtySeq = nextSeq;
         this.dirtyState.lastNotifiedAtMs = now;
       }
       if ((this.schedule.lastUpkeepDay ?? "") < slotInfo.day) {

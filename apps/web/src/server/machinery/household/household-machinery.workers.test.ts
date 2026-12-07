@@ -1394,4 +1394,293 @@ describe("HouseholdMachineryDurableObject in workerd", () => {
       }
     });
   });
+
+  it("preserves routineDirty and nextRoutineWakeAtMs when an immediate drain completes during quiet hours", async () => {
+    const machinery = env.HOUSEHOLD_MACHINERY.getByName(
+      `household-quiet-routine-preserve-${crypto.randomUUID()}`,
+    );
+
+    await runInDurableObject(machinery, async (instance, state) => {
+      const sendBatch = vi.fn().mockResolvedValue(undefined);
+      Object.defineProperty(instance, "env", {
+        value: {
+          ...env,
+          BACKGROUND_QUEUE: { sendBatch },
+        },
+        configurable: true,
+      });
+
+      const clock = vi.spyOn(Date, "now").mockReturnValue(QUIET_NIGHT_MS);
+      try {
+        // Routine work becomes dirty during quiet hours, followed by an immediate notification.
+        await instance.notifyDirty({ routine: true, now: QUIET_NIGHT_MS });
+        await instance.notifyDirty({
+          routine: false,
+          now: QUIET_NIGHT_MS + 500,
+        });
+
+        // Quiet-hours alarm dispatches immediate drain only; routineDirty stays set.
+        clock.mockReturnValue(QUIET_NIGHT_MS + 1_000);
+        await instance.alarm();
+        expect(sendBatch).toHaveBeenCalledTimes(1);
+        const dispatched = backgroundTaskMessageSchema.parse(
+          sendBatch.mock.calls[0]?.[0]?.[0]?.body,
+        );
+        expect(dispatched.drainScopes).toBe(true);
+        expect(dispatched.dirtySeq).toBe(2);
+
+        // Immediate consumer finishes during quiet hours with matching dirtySeq and null wakes.
+        clock.mockReturnValue(QUIET_NIGHT_MS + 2_000);
+        const afterImmediate = await instance.markDirtyDrained({
+          now: QUIET_NIGHT_MS + 2_000,
+          dirtySeq: dispatched.dirtySeq,
+          drainStartedAtMs: QUIET_NIGHT_MS + 1_000,
+          nextImmediateAtMs: null,
+          nextRoutineAtMs: null,
+          exhausted: false,
+        });
+        expect(afterImmediate.neonHasDirty).toBe(true);
+        expect(await state.storage.getAlarm()).toBe(NEXT_DAYLIGHT_MS);
+
+        // Even a consumer that started during quiet hours and finishes just after 07:00 PT
+        // must not wipe routineDirty because routine work was not eligible when it started.
+        clock.mockReturnValue(NEXT_DAYLIGHT_MS + 2_000);
+        const acrossBoundary = await instance.markDirtyDrained({
+          now: NEXT_DAYLIGHT_MS + 2_000,
+          dirtySeq: dispatched.dirtySeq,
+          drainStartedAtMs: NEXT_DAYLIGHT_MS - 1_000,
+          nextImmediateAtMs: null,
+          nextRoutineAtMs: null,
+          exhausted: false,
+        });
+        expect(acrossBoundary.neonHasDirty).toBe(true);
+        expect(await state.storage.getAlarm()).toBe(
+          NEXT_DAYLIGHT_MS + 2_000 + 100,
+        );
+
+        // Once daylight arrives and the routine drain runs, routineDirty dispatches and clears cleanly.
+        clock.mockReturnValue(NEXT_DAYLIGHT_MS + 3_000);
+        await instance.alarm();
+        expect(sendBatch).toHaveBeenCalledTimes(2);
+        const morningDispatch = backgroundTaskMessageSchema.parse(
+          sendBatch.mock.calls[1]?.[0]?.[0]?.body,
+        );
+        expect(morningDispatch.drainScopes).toBe(true);
+
+        clock.mockReturnValue(NEXT_DAYLIGHT_MS + 4_000);
+        const cleared = await instance.markDirtyDrained({
+          now: NEXT_DAYLIGHT_MS + 4_000,
+          dirtySeq: morningDispatch.dirtySeq,
+          drainStartedAtMs: NEXT_DAYLIGHT_MS + 3_000,
+          nextImmediateAtMs: null,
+          nextRoutineAtMs: null,
+          exhausted: false,
+          routineDrained: true,
+        });
+        expect(cleared.neonHasDirty).toBe(false);
+      } finally {
+        clock.mockRestore();
+      }
+    });
+  });
+
+  it("prevents out-of-order, duplicate, and overlapping markDirtyDrained calls from clobbering scheduled wakes", async () => {
+    const name = `household-out-of-order-drain-${crypto.randomUUID()}`;
+    const machinery = env.HOUSEHOLD_MACHINERY.getByName(name);
+    const operator: DurableSqlEntrypointRpc =
+      createExecutionContext().exports.DurableObjectSql;
+    await machinery.scheduleState();
+    await seedScheduleSlot(operator, name);
+
+    await runInDurableObject(machinery, async (instance, state) => {
+      const sendBatch = vi.fn().mockResolvedValue(undefined);
+      Object.defineProperty(instance, "env", {
+        value: {
+          ...env,
+          BACKGROUND_QUEUE: { sendBatch },
+        },
+        configurable: true,
+      });
+
+      const clock = vi.spyOn(Date, "now").mockReturnValue(DAYTIME_MORNING_MS);
+      try {
+        // Tick 1 dispatches consumer A (dirtySeq = 1).
+        await instance.notifyDirty({ routine: false, now: DAYTIME_MORNING_MS });
+        await instance.alarm();
+        const dispatchA = backgroundTaskMessageSchema.parse(
+          sendBatch.mock.calls[0]?.[0]?.[0]?.body,
+        );
+        expect(dispatchA.dirtySeq).toBe(1);
+
+        // Tick 2 dispatches consumer B (dirtySeq = 2).
+        clock.mockReturnValue(DAYTIME_MORNING_MS + 1_000);
+        await instance.notifyDirty({
+          routine: false,
+          now: DAYTIME_MORNING_MS + 1_000,
+        });
+        await instance.alarm();
+        const dispatchB = backgroundTaskMessageSchema.parse(
+          sendBatch.mock.calls[1]?.[0]?.[0]?.body,
+        );
+        expect(dispatchB.dirtySeq).toBe(2);
+
+        // Consumer B completes first and schedules immediate + routine retry wakes.
+        const immediateRetryAt = DAYTIME_MORNING_MS + 60_000;
+        const routineRetryAt = DAYTIME_MORNING_MS + 120_000;
+        clock.mockReturnValue(DAYTIME_MORNING_MS + 2_000);
+        const afterB = await instance.markDirtyDrained({
+          now: DAYTIME_MORNING_MS + 2_000,
+          dirtySeq: dispatchB.dirtySeq,
+          drainStartedAtMs: DAYTIME_MORNING_MS + 1_000,
+          nextImmediateAtMs: immediateRetryAt,
+          nextRoutineAtMs: routineRetryAt,
+        });
+        expect(afterB.neonHasDirty).toBe(true);
+        expect(await state.storage.getAlarm()).toBe(immediateRetryAt);
+
+        // Stale consumer A (dirtySeq = 1) completes out of order with null wakes:
+        // must preserve consumer B's scheduled wakes and alarm.
+        clock.mockReturnValue(DAYTIME_MORNING_MS + 3_000);
+        const afterStaleA = await instance.markDirtyDrained({
+          now: DAYTIME_MORNING_MS + 3_000,
+          dirtySeq: dispatchA.dirtySeq,
+          drainStartedAtMs: DAYTIME_MORNING_MS,
+          nextImmediateAtMs: null,
+          nextRoutineAtMs: null,
+        });
+        expect(afterStaleA.neonHasDirty).toBe(true);
+        expect(await state.storage.getAlarm()).toBe(immediateRetryAt);
+
+        // Duplicate redelivery of consumer B (same dirtySeq = 2) with null wakes also preserves wakes.
+        clock.mockReturnValue(DAYTIME_MORNING_MS + 3_500);
+        const afterDupB = await instance.markDirtyDrained({
+          now: DAYTIME_MORNING_MS + 3_500,
+          dirtySeq: dispatchB.dirtySeq,
+          drainStartedAtMs: DAYTIME_MORNING_MS + 1_000,
+          nextImmediateAtMs: null,
+          nextRoutineAtMs: null,
+        });
+        expect(afterDupB.neonHasDirty).toBe(true);
+        expect(await state.storage.getAlarm()).toBe(immediateRetryAt);
+
+        // Overlapping consumer without dirtySeq (started before B settled) also preserves wakes.
+        clock.mockReturnValue(DAYTIME_MORNING_MS + 4_000);
+        const afterNoSeq = await instance.markDirtyDrained({
+          now: DAYTIME_MORNING_MS + 4_000,
+          drainStartedAtMs: DAYTIME_MORNING_MS + 500,
+          nextImmediateAtMs: null,
+          nextRoutineAtMs: null,
+        });
+        expect(afterNoSeq.neonHasDirty).toBe(true);
+        expect(await state.storage.getAlarm()).toBe(immediateRetryAt);
+
+        // A stale consumer reporting an EARLIER retry tightens the alarm instead of dropping it.
+        const earlierRetryAt = DAYTIME_MORNING_MS + 30_000;
+        clock.mockReturnValue(DAYTIME_MORNING_MS + 4_500);
+        const afterEarlier = await instance.markDirtyDrained({
+          now: DAYTIME_MORNING_MS + 4_500,
+          dirtySeq: dispatchA.dirtySeq,
+          drainStartedAtMs: DAYTIME_MORNING_MS,
+          nextImmediateAtMs: earlierRetryAt,
+          nextRoutineAtMs: null,
+        });
+        expect(afterEarlier.neonHasDirty).toBe(true);
+        expect(await state.storage.getAlarm()).toBe(earlierRetryAt);
+
+        // When the tightened retry fires and drains cleanly, everything clears.
+        clock.mockReturnValue(earlierRetryAt);
+        await instance.alarm();
+        const dispatchC = backgroundTaskMessageSchema.parse(
+          sendBatch.mock.calls[2]?.[0]?.[0]?.body,
+        );
+        clock.mockReturnValue(earlierRetryAt + 1_000);
+        const cleared = await instance.markDirtyDrained({
+          now: earlierRetryAt + 1_000,
+          dirtySeq: dispatchC.dirtySeq,
+          drainStartedAtMs: earlierRetryAt,
+          nextImmediateAtMs: null,
+          nextRoutineAtMs: null,
+        });
+        expect(cleared.neonHasDirty).toBe(false);
+      } finally {
+        clock.mockRestore();
+      }
+    });
+  });
+
+  it("does not clobber wakes or notifications written concurrently while runSchedulerTick awaits sendBatch", async () => {
+    const name = `household-sendbatch-race-${crypto.randomUUID()}`;
+    const machinery = env.HOUSEHOLD_MACHINERY.getByName(name);
+    const operator: DurableSqlEntrypointRpc =
+      createExecutionContext().exports.DurableObjectSql;
+    await machinery.scheduleState();
+    await seedScheduleSlot(operator, name);
+
+    await runInDurableObject(machinery, async (instance, state) => {
+      let onSendBatch: ((body: unknown) => Promise<void>) | null = null;
+      const sendBatch = vi.fn(
+        async (messages: readonly { body: unknown }[]) => {
+          await onSendBatch?.(messages[0]?.body);
+        },
+      );
+      Object.defineProperty(instance, "env", {
+        value: {
+          ...env,
+          BACKGROUND_QUEUE: { sendBatch },
+        },
+        configurable: true,
+      });
+
+      const clock = vi.spyOn(Date, "now").mockReturnValue(DAYTIME_MORNING_MS);
+      try {
+        // Case 1: Due nextImmediateWakeAtMs dispatches, and a fast consumer settles a new future wake
+        // before sendBatch resolves. runSchedulerTick must not wipe the new wake.
+        const firstDueAt = DAYTIME_MORNING_MS + 10_000;
+        const secondDueAt = DAYTIME_MORNING_MS + 45_000;
+        await instance.markDirtyDrained({
+          now: DAYTIME_MORNING_MS,
+          nextImmediateAtMs: firstDueAt,
+        });
+
+        onSendBatch = async (body) => {
+          const msg = backgroundTaskMessageSchema.parse(body);
+          await instance.markDirtyDrained({
+            now: firstDueAt + 50,
+            dirtySeq: msg.dirtySeq,
+            drainStartedAtMs: firstDueAt,
+            nextImmediateAtMs: secondDueAt,
+          });
+        };
+
+        clock.mockReturnValue(firstDueAt);
+        await instance.alarm();
+        expect((await instance.dirtyStatus()).neonHasDirty).toBe(true);
+        expect(await state.storage.getAlarm()).toBe(secondDueAt);
+
+        // Case 2: During quiet hours, an immediate tick awaits sendBatch while a concurrent
+        // routine notifyDirty arrives. immediateDirty must still clear while routineDirty stays set.
+        clock.mockReturnValue(QUIET_NIGHT_MS);
+        await instance.markDirtyDrained({
+          now: DAYTIME_MORNING_MS + 100_000,
+          dirtySeq: 99,
+          nextImmediateAtMs: null,
+          nextRoutineAtMs: null,
+        });
+        await instance.notifyDirty({ routine: false, now: QUIET_NIGHT_MS });
+        onSendBatch = async () => {
+          await instance.notifyDirty({
+            routine: true,
+            now: QUIET_NIGHT_MS + 10,
+          });
+        };
+        await instance.alarm();
+        expect((await instance.dirtyStatus()).neonHasDirty).toBe(true);
+        // Alarm is clamped to daylight (07:00 PT), proving immediateDirty cleared cleanly
+        // and routineDirty remained armed.
+        expect(await state.storage.getAlarm()).toBe(NEXT_DAYLIGHT_MS);
+      } finally {
+        clock.mockRestore();
+      }
+    });
+  });
 });
