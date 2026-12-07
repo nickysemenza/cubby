@@ -1,6 +1,7 @@
 import { entitySchema } from "@cubby/schemas/entity";
 import { sql } from "drizzle-orm";
 
+import { entityIdentity } from "~/server/db/entity-identity-schema";
 import { textArrayParam } from "~/server/db/helpers/array-param";
 import { isActiveRecordKey } from "~/server/db/helpers/record-key";
 import { requestedRows } from "~/server/db/helpers/requested";
@@ -68,6 +69,41 @@ import { effectiveBindings } from "~/server/kernel/reads";
 const unique = <T extends { id: string }>(rows: readonly T[]): T[] => [
   ...new Map(rows.map((row) => [row.id, row])).values(),
 ];
+
+/**
+ * The live survivor of each merged Purchase among `ids`, following merge
+ * redirects through Entity identities. Unmerged ids are left out.
+ */
+async function purchaseSurvivors(
+  reads: ScopeReads,
+  ids: readonly string[],
+): Promise<Map<string, string>> {
+  const survivors = new Map<string, string>();
+  if (!ids.length) return survivors;
+  const identities = new Map<string, { mergedIntoId: string | null }>();
+  let pending = [...new Set(ids)];
+  while (pending.length) {
+    const rows = await reads.rows(entityIdentity, pending);
+    for (const [id, row] of rows) identities.set(id, row);
+    pending = [...rows.values()].flatMap((row) =>
+      row.mergedIntoId && !identities.has(row.mergedIntoId)
+        ? [row.mergedIntoId]
+        : [],
+    );
+  }
+  for (const id of ids) {
+    const visited = new Set<string>([id]);
+    let current = identities.get(id)?.mergedIntoId ?? null;
+    let survivor: string | null = null;
+    while (current && !visited.has(current)) {
+      visited.add(current);
+      survivor = current;
+      current = identities.get(current)?.mergedIntoId ?? null;
+    }
+    if (survivor) survivors.set(id, survivor);
+  }
+  return survivors;
+}
 
 async function bookingDependents(reads: ScopeReads, ids: string[]) {
   const [attachments, externalIds, links] = await Promise.all([
@@ -392,15 +428,25 @@ export async function loadOrderPurchaseInput(
     ])})
   `,
   );
-  const purchaseIds = [
+  const referencedPurchaseIds = [
     ...new Set([
-      ...input.purchases.map((row) => row.id),
       ...observations.flatMap((row) =>
         row.purchaseId ? [row.purchaseId] : [],
       ),
       ...owners.flatMap((row) =>
         row.entity === "purchase" ? [row.entityId] : [],
       ),
+    ]),
+  ];
+  // A referenced Purchase merged away lives on in its survivor, which holds
+  // the same Vendor and printed order ID: load it so owner resolution sees
+  // the live Purchase instead of inserting a duplicate order identity.
+  const survivorOf = await purchaseSurvivors(reads, referencedPurchaseIds);
+  const purchaseIds = [
+    ...new Set([
+      ...input.purchases.map((row) => row.id),
+      ...referencedPurchaseIds,
+      ...survivorOf.values(),
     ]),
   ];
   const additionalPurchaseIds = purchaseIds.filter(
@@ -531,7 +577,10 @@ export async function loadOrderPurchaseInput(
           !row.mergedAt &&
           !row.rejectedAt,
       );
-      const targetId = owner?.entityId ?? observation.purchaseId;
+      const recordedId = owner?.entityId ?? observation.purchaseId;
+      const targetId = recordedId
+        ? (survivorOf.get(recordedId) ?? recordedId)
+        : null;
       const target = allPurchases.find(
         (row) => row.id === targetId && !row.deletedAt,
       );

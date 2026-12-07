@@ -1209,23 +1209,37 @@ function discoverPurchaseProblems(keys: readonly string[]) {
       FROM candidate_totals
       WHERE COALESCE("statedTotalMinor", COALESCE(line_total, 0)) <> 0
     ),
+    -- Peers near the candidate's day (an indexed range per candidate) or
+    -- printing its order ID (one hashed pass over Purchases): an OR of both
+    -- would rescan every Purchase for each candidate.
+    peer_ids AS MATERIALIZED (
+      SELECT ce.id AS affected_id, peer.id AS peer_id
+      FROM candidate_effective ce
+      JOIN "Purchase" peer
+        ON peer.date BETWEEN ce.date - ${sql.raw(String(DUPLICATE_SPEND_DAY_WINDOW))}::integer
+                         AND ce.date + ${sql.raw(String(DUPLICATE_SPEND_DAY_WINDOW))}::integer
+      UNION
+      SELECT ce.id, printed.id
+      FROM candidate_effective ce
+      JOIN (
+        SELECT peer.id, lower(regexp_replace(peer."orderId", '[^a-zA-Z0-9]', '', 'g')) AS norm_oid
+        FROM "Purchase" peer
+        WHERE peer."orderId" IS NOT NULL
+          AND EXISTS (SELECT 1 FROM candidate_effective given WHERE given.norm_oid <> '')
+      ) printed ON printed.norm_oid = ce.norm_oid
+      WHERE ce.norm_oid <> ''
+    ),
     peer_purchases AS MATERIALIZED (
       SELECT DISTINCT
         ce.id AS affected_id,
         peer.id AS peer_id
-      FROM candidate_effective ce
+      FROM peer_ids
+      JOIN candidate_effective ce ON ce.id = peer_ids.affected_id
       JOIN "Purchase" peer
-        ON peer.id <> ce.id
+        ON peer.id = peer_ids.peer_id
+       AND peer.id <> ce.id
        AND ${notDeleted("peer")}
        AND peer.date IS NOT NULL
-       AND (
-         (peer.date BETWEEN ce.date - ${sql.raw(String(DUPLICATE_SPEND_DAY_WINDOW))}::integer
-                        AND ce.date + ${sql.raw(String(DUPLICATE_SPEND_DAY_WINDOW))}::integer)
-         OR (
-           ce.norm_oid <> ''
-           AND lower(regexp_replace(COALESCE(peer."orderId", ''), '[^a-zA-Z0-9]', '', 'g')) = ce.norm_oid
-         )
-       )
       CROSS JOIN LATERAL (
         SELECT
           lower(regexp_replace(COALESCE(peer."orderId", ''), '[^a-zA-Z0-9]', '', 'g')) AS norm_oid,

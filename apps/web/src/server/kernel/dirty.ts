@@ -1,5 +1,5 @@
 import { kernelWaitCause } from "@cubby/schemas/kernel/machinery";
-import { sql, type SQL } from "drizzle-orm";
+import { sql } from "drizzle-orm";
 import { z } from "zod";
 
 import { kernelApplyScopes } from "~/server/db/kernel-apply-context";
@@ -23,7 +23,7 @@ import { workAdmissionQuietHoursEnd } from "~/server/kernel/quiet-hours";
 import { MAX_SCOPE_ATTEMPTS } from "./claim";
 import { isRoutineScopeWork } from "./context";
 import type { Key, ScopeRef } from "./define";
-import { scopesReadingSql } from "./dependents";
+import { scopesReadingStatements } from "./dependents";
 import { admitHouseholdGate, anyGateHeld, type GateLane } from "./gate";
 import { reconcilerGate, type KernelRegistry } from "./registry";
 import { int8, decodeRows } from "./sql-scalars";
@@ -77,10 +77,30 @@ export type DirtiedScopes = {
   routine: boolean;
 };
 
-const registryScopesReadingSql = (
-  registry: KernelRegistry,
-  keys: readonly Key[],
-): SQL => scopesReadingSql(registry.reconcilers.values(), keys);
+const resolvedScope = z.object({
+  kind: z.string(),
+  key: z.string().nullable(),
+});
+
+/**
+ * The scopes reading `keys` across multiple bounded statements (see
+ * {@link scopesReadingStatements}) so no single statement plans every
+ * reconciler's dependents at once.
+ */
+async function scopesReading(
+  q: Q,
+  statements: readonly ReturnType<typeof scopesReadingStatements>[number][],
+): Promise<ScopeRef[]> {
+  const found = new Map<string, ScopeRef>();
+  for (const statement of statements)
+    for (const row of decodeRows(await q.execute(statement), resolvedScope))
+      if (row.key !== null)
+        found.set(`${row.kind}\u0000${row.key}`, {
+          kind: row.kind,
+          key: row.key,
+        });
+  return [...found.values()];
+}
 
 const keyObservers = new Set<(keys: readonly Key[]) => void>();
 
@@ -126,6 +146,16 @@ export async function markDirty(
       key: scope.key,
     })),
   );
+  const readingStatements = scopesReadingStatements(
+    registry.reconcilers.values(),
+    input.keys,
+  );
+  const readingTargets =
+    readingStatements.length === 0
+      ? null
+      : readingStatements.length === 1
+        ? readingStatements[0]!
+        : sql`SELECT reading.kind, reading.key FROM jsonb_to_recordset(${JSON.stringify(await scopesReading(q, readingStatements))}::jsonb) AS reading(kind text, key text)`;
   const quietWaitCause =
     routine && workAdmissionQuietHoursEnd() !== null
       ? sql`${kernelWaitCause.enum.quiet_hours}::text`
@@ -144,7 +174,7 @@ export async function markDirty(
     targets AS (
       SELECT DISTINCT found.kind, found.key FROM (
         SELECT kind, key FROM explicit
-        UNION ${registryScopesReadingSql(registry, input.keys)}
+        ${readingTargets ? sql`UNION ${readingTargets}` : sql``}
       ) found
     ), upserted AS (
       INSERT INTO "ScopeDirty" ("scopeKind", "scopeKey", lane, seq, reason, "availableAt", "admittedAt", "waitCause", "memberDecided")

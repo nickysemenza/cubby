@@ -381,6 +381,12 @@ export function dependentsSql(
   reconciler: Reconciler,
   keys: readonly Key[],
 ): SQL | null {
+  const parts = dependentsParts(reconciler, keys);
+  return parts.length ? sql.join(parts, sql` UNION `) : null;
+}
+
+/** Each matching rule's parenthesized `SELECT key`, in rule order. */
+function dependentsParts(reconciler: Reconciler, keys: readonly Key[]): SQL[] {
   const parts: SQL[] = [];
   for (const rule of dependentRules(reconciler)) {
     const families = ruleFamilies(rule);
@@ -396,7 +402,7 @@ export function dependentsSql(
     ];
     if (values.length) parts.push(sql`(${rule.scopes(values)})`);
   }
-  return parts.length ? sql.join(parts, sql` UNION `) : null;
+  return parts;
 }
 
 /**
@@ -411,13 +417,56 @@ export function scopesReadingSql(
     ? [...reconcilers].flatMap((reconciler) =>
         [reconciler.discover?.(keys), dependentsSql(reconciler, keys)]
           .filter((from) => from != null)
-          .map(
-            (from) =>
-              sql`SELECT ${sqlText(reconciler.scope)}::text AS kind, found.key FROM (${from}) found`,
-          ),
+          .map((from) => scopeKindSelect(reconciler, from)),
       )
     : [];
   return parts.length
     ? sql.join(parts, sql` UNION `)
     : sql`SELECT NULL::text AS kind, NULL::text AS key WHERE false`;
+}
+
+const scopeKindSelect = (reconciler: Reconciler, from: SQL) =>
+  sql`SELECT ${sqlText(reconciler.scope)}::text AS kind, found.key FROM (${from}) found`;
+
+/**
+ * Dependent branches resolved by one statement. A wide write's keys can match
+ * many rules whose expansions each join several money tables; one statement
+ * over all of them plans and holds every branch at once, which can exhaust
+ * the database's memory or the publication's budget. Packing up to four
+ * branches per statement keeps narrow writes in a single inlined statement
+ * while splitting wide writes into small bounded plans.
+ */
+const DEPENDENT_RULES_PER_STATEMENT = 4;
+
+/**
+ * The resolution {@link scopesReadingSql} performs, split into statements of
+ * at most {@link DEPENDENT_RULES_PER_STATEMENT} branches (`discover` or rule
+ * expansion), each a `SELECT kind, key`.
+ */
+export function scopesReadingStatements(
+  reconcilers: Iterable<Reconciler>,
+  keys: readonly Key[],
+): SQL[] {
+  if (!keys.length) return [];
+  const branches: SQL[] = [];
+  for (const reconciler of reconcilers) {
+    const discovered = reconciler.discover?.(keys);
+    if (discovered != null)
+      branches.push(scopeKindSelect(reconciler, discovered));
+    for (const part of dependentsParts(reconciler, keys))
+      branches.push(scopeKindSelect(reconciler, part));
+  }
+  const statements: SQL[] = [];
+  for (
+    let start = 0;
+    start < branches.length;
+    start += DEPENDENT_RULES_PER_STATEMENT
+  )
+    statements.push(
+      sql.join(
+        branches.slice(start, start + DEPENDENT_RULES_PER_STATEMENT),
+        sql` UNION `,
+      ),
+    );
+  return statements;
 }

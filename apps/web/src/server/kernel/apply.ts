@@ -2925,7 +2925,21 @@ async function applyPage(
         options.mode,
         began === undefined ? undefined : performance.now() - began,
       );
-    const failure: WorkFailure = expired ? { kind: "isolated" } : classified;
+    // A background page that lost its connection before its budget elapsed
+    // splits too: one scope's publication can exhaust the database (memory,
+    // a dependents resolution) and drop the session without naming a budget.
+    // Settling the whole page transient would retry the same page together
+    // forever; alone, each scope publishes or fails on its own.
+    const lostPage =
+      !expired &&
+      classified.kind === "transient" &&
+      computed.length > 1 &&
+      options.mode !== "member" &&
+      repositoryParentDatabase(db) === undefined &&
+      findPgError(error)?.code !== "58000" &&
+      isTransientConnectionError(error);
+    const failure: WorkFailure =
+      expired || lostPage ? { kind: "isolated" } : classified;
     if (
       computed.length > 1 &&
       (failure.kind === "isolated" || failure.kind === "failed")
