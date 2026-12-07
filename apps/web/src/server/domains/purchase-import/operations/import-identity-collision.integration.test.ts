@@ -20,7 +20,8 @@ import {
 } from "~/server/db/schema";
 import * as identifierParents from "~/server/domains/product/repo/identifier-locks";
 import { syncProductExternalIds } from "~/server/domains/product/repo/update-helpers";
-import { acceptedOrders } from "~/server/domains/purchase-import/repo/accepted-order-read";
+import { acceptedOrders } from "~/server/domains/purchase-money/repo/accepted-order-read";
+import { lockPartySettlement } from "~/server/domains/purchase-money/repo/settlement-lock";
 import { findOrCreateVendor } from "~/server/domains/vendor/repo/vendor";
 import {
   decideVendorIdentity,
@@ -35,7 +36,6 @@ import {
   dollarExpenseColumns,
 } from "~/server/testing/repo.fixtures";
 
-import { lockPartySettlement } from "../repo/settlement-lock";
 import { startImportRunFixture } from "../service/import-run.fixtures";
 import { commitPurchaseImport, preparePurchaseImport } from "./import-orders";
 import {

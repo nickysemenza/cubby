@@ -22,7 +22,7 @@ import { createExpense } from "~/server/domains/expense/repo/crud";
 import { attachExistingImageToEntity } from "~/server/domains/image/repo/image";
 import { updateProduct } from "~/server/domains/product/repo/crud";
 import { expireStaleRuns } from "~/server/domains/purchase-import/operations/run-review";
-import { orderEventKey } from "~/server/domains/purchase-import/policy/payment-keys";
+import { orderEventKey } from "~/server/domains/purchase-money/policy/payment-keys";
 import {
   completeMemberSessionAssignment,
   readMemberSession,

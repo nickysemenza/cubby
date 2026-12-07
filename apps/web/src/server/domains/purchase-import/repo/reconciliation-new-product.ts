@@ -21,14 +21,14 @@ import {
 import {
   importedLineMatchesExpense,
   sameLineTitle,
-} from "~/server/domains/purchase-import/policy/import-lines";
+} from "~/server/domains/purchase-money/policy/import-lines";
+import { sourceObservationIdentityMatches } from "~/server/domains/purchase-money/repo/source-observation-identity";
 import { createAppError } from "~/server/errors/app-error";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
 
 import {
   acceptedSourceExtraction,
   reconciliationFingerprint,
-  sourceObservationIdentityMatches,
 } from "./reconciliation-observations";
 import type { ReconciliationState } from "./reconciliation-state";
 import { assertNewLineProductIdentity } from "./writer";

@@ -20,6 +20,7 @@ export {
   type Claim,
   type ColumnRef,
   type DecisionInput,
+  type Desired,
   type DriftPolicy,
   type MergePort,
   type Outcome,
@@ -27,6 +28,7 @@ export {
   type PassResult,
   type Produced,
   type Pure,
+  type ReadIndex,
   type Reconciler,
   type ScopeRef,
 } from "./define";
@@ -42,6 +44,15 @@ export {
   rowKey,
   scopeOwnerKey,
 } from "./keys";
+export {
+  knownScopeKeys,
+  recordOwners,
+  rowRule,
+  uuidValues,
+  valuesAsScopeKeys,
+  type DependentRule,
+  type Dependents,
+} from "./dependents";
 export { isDriftGap } from "./held-gap";
 export { policyRemoval } from "./ports";
 export { effectiveBindings, type Reads, type ScopeReads } from "./reads";

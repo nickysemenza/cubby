@@ -7,7 +7,7 @@ import { unwrapDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { uuidArrayParam } from "~/server/db/helpers/query";
 import { photoRunImage, run, runOperation } from "~/server/db/retained-tables";
-import { acceptedOrderLinesForObservationsSql } from "~/server/domains/purchase-import/repo/accepted-order-read";
+import { acceptedOrderLinesForObservationsSql } from "~/server/domains/purchase-money/repo/accepted-order-read";
 import { qualityCheck } from "~/server/generic/data-quality/repo/builders";
 import { defineStoredEntityChecks } from "~/server/generic/data-quality/repo/stored-registry";
 

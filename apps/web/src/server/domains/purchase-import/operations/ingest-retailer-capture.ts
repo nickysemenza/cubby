@@ -32,8 +32,8 @@ import {
   appendOrderEvidence,
   orderEventKey,
   orderPaymentKeys,
-} from "~/server/domains/purchase-import/repo/order-evidence";
-import { sourceOrderKey } from "~/server/domains/purchase-import/repo/source-order-key";
+} from "~/server/domains/purchase-money/repo/order-evidence";
+import { sourceOrderKey } from "~/server/domains/purchase-money/repo/source-order-key";
 import { createAppError } from "~/server/errors/app-error";
 import {
   resolveAllOrThrow,

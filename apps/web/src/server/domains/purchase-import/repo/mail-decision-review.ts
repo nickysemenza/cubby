@@ -40,7 +40,7 @@ import type { PreparedEmailRelevanceCorrection } from "~/server/domains/purchase
 import {
   mailOutcomeByHandleSql,
   storedMailOutcome,
-} from "~/server/domains/purchase-import/repo/mail-outcome/outcome";
+} from "~/server/domains/purchase-money/repo/mail-outcome";
 import type { EntityKernelContext } from "~/server/entity-kernel/adapter";
 import { decide } from "~/server/kernel/api";
 import { recordSubject } from "~/server/kernel/declare";

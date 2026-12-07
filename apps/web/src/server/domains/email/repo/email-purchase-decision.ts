@@ -55,7 +55,7 @@ import type { RetainedMail } from "~/server/domains/mail/repo/retained-mail";
 import {
   mailOutcomeOfEmailSql,
   storedMailOutcome,
-} from "~/server/domains/purchase-import/repo/mail-outcome/outcome";
+} from "~/server/domains/purchase-money/repo/mail-outcome";
 import { requireMemberControl } from "~/server/domains/run/repo/agent-capabilities";
 import { createAppError } from "~/server/errors/app-error";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";

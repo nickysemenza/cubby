@@ -28,7 +28,7 @@ import {
   lookupBulkProductCandidates,
   productCandidateDedupKey,
 } from "~/server/domains/product/repo/bulk-candidates";
-import { sourceOrderKey } from "~/server/domains/purchase-import/repo/source-order-key";
+import { sourceOrderKey } from "~/server/domains/purchase-money/repo/source-order-key";
 import { purchaseListsItemsSql } from "~/server/domains/purchase/repo/purchase-evidence-policy";
 import {
   resolveAllOrThrow,

@@ -13,7 +13,7 @@ import {
 import {
   acceptedOrderPurchasesSql,
   acceptedOrdersBoundToSql,
-} from "~/server/domains/purchase-import/repo/accepted-order-read";
+} from "~/server/domains/purchase-money/repo/accepted-order-read";
 import { workRunOwners } from "~/server/domains/run/repo/work-owners";
 import type { WorkCte } from "~/server/generic/work-queue/repo/work-source";
 

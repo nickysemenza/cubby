@@ -24,13 +24,11 @@ import {
   readImportSourceClaimFamily,
   readOwnedSourceOrder,
   readSourceFamilyOrder,
-} from "~/server/domains/purchase-import/repo/source-claim-family";
+} from "~/server/domains/purchase-money/repo/source-claim-family";
+import { sourceObservationIdentityMatches } from "~/server/domains/purchase-money/repo/source-observation-identity";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
 
-import {
-  recordSourceOrderObservation,
-  sourceObservationIdentityMatches,
-} from "./reconciliation-observations";
+import { recordSourceOrderObservation } from "./reconciliation-observations";
 
 export class HistoricalOriginalUnavailable extends Error {}
 

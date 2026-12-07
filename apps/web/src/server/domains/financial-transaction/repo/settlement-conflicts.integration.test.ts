@@ -25,6 +25,8 @@ import { insertPurchaseEventRows } from "~/server/domains/financial-transaction/
 import { createPurchaseEventRecord } from "~/server/domains/financial-transaction/repo/purchase-event-mutations";
 import { syntheticRetainedMail } from "~/server/domains/purchase-import/service/gmail/retained-mail.fixtures";
 import { startImportRunFixture } from "~/server/domains/purchase-import/service/import-run.fixtures";
+import { applyFinancialSettlementAllocation } from "~/server/domains/purchase-money/repo/financial-settlement-allocation";
+import { purchaseMoneyFacts } from "~/server/domains/purchase-money/repo/purchase-money-facts";
 import { readPurchase as readPurchaseByShortcode } from "~/server/domains/purchase/repo/purchase";
 import { purchasePaymentAccountsRelationAdapter } from "~/server/domains/purchase/repo/purchase-payment-accounts";
 import { listPurchaseSettlementCandidates } from "~/server/domains/purchase/repo/purchase-settlement-candidates";
@@ -32,9 +34,7 @@ import { householdWrite } from "~/server/kernel/api";
 import { canonicalJson } from "~/server/lib/canonical-json";
 import { publishQualityFixtures } from "~/server/testing/quality.fixtures";
 
-import { applyFinancialSettlementAllocation } from "./financial-settlement-allocation";
 import { updateFinancialTransaction } from "./financial-transaction";
-import { purchaseMoneyFacts } from "./purchase-money-facts";
 
 /**
  * The incident shape, synthetic: member A's gift-card-paid order was settled

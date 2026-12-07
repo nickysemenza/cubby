@@ -28,9 +28,9 @@ import {
   retainedMailFixture,
   mailSource,
 } from "~/server/domains/purchase-import/operations/order-import.fixtures";
-import { normalizePaymentSet } from "~/server/domains/purchase-import/policy/retained-payments";
 import { readMailCoverage } from "~/server/domains/purchase-import/repo/gmail/mail-coverage";
 import { connectedOrderPurchaserProof } from "~/server/domains/purchase-import/repo/purchaser-evidence";
+import { normalizePaymentSet } from "~/server/domains/purchase-money/policy/retained-payments";
 import { recordSourceTransactionRecords } from "~/server/domains/transaction-import/repo/source-transaction-record";
 import { decideStatement } from "~/server/domains/transaction-import/repo/statement-decisions";
 import { resolveVendorNames } from "~/server/domains/vendor/repo/vendor";

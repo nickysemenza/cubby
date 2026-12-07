@@ -48,11 +48,11 @@ import {
   readRetainedMail,
   type RetainedMail,
 } from "~/server/domains/mail/repo/retained-mail";
-import { ORDER_SOURCE_DESCRIPTORS } from "~/server/domains/purchase-import/policy/order-source-descriptors";
 import { gmailExecutionPolicy } from "~/server/domains/purchase-import/repo/gmail/execution-policy";
 import { loadImportScope } from "~/server/domains/purchase-import/repo/import-scope";
 import { assertMailRunMembership } from "~/server/domains/purchase-import/repo/mail-run-membership";
 import { assertMailSourceIdentityReady } from "~/server/domains/purchase-import/repo/mail-source-identity";
+import { ORDER_SOURCE_DESCRIPTORS } from "~/server/domains/purchase-money/policy/order-source-descriptors";
 import { closePacketReview } from "~/server/domains/run/repo/import-review-gaps";
 import { runPurposePolicy } from "~/server/domains/run/repo/purpose-policy";
 import {

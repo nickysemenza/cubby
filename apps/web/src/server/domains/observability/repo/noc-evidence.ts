@@ -15,7 +15,7 @@ import { z } from "zod";
 
 import type { Database } from "~/server/db/database";
 import { notDeleted } from "~/server/db/helpers/predicates";
-import { acceptedOrderPurchasesSql } from "~/server/domains/purchase-import/repo/accepted-order-read";
+import { acceptedOrderPurchasesSql } from "~/server/domains/purchase-money/repo/accepted-order-read";
 import { runStalledSql } from "~/server/domains/run/repo/run-rollup";
 import { productionKernel } from "~/server/kernel/kernel";
 import { scopeGapRecordsSql } from "~/server/kernel/work";

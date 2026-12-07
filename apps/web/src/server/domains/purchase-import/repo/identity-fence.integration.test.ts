@@ -23,6 +23,11 @@ import {
   vendor as vendorTable,
 } from "~/server/db/schema";
 import { createPurchaseEventRecord } from "~/server/domains/financial-transaction/repo/purchase-event-mutations";
+import { readSenderAttributions } from "~/server/domains/purchase-money/repo/sender-attribution-read";
+import {
+  paymentNoticeIssuerVendors,
+  senderProofVendor,
+} from "~/server/domains/purchase-money/repo/sender-vendors";
 import { findOrCreateVendor } from "~/server/domains/vendor/repo/vendor";
 import { ensureExternalSources } from "~/server/generic/entity-links/repo/entity-external-ids";
 import {
@@ -43,12 +48,10 @@ import {
   learnPurchaseProductExternalId,
   PurchaseProductExternalIdCollisionError,
 } from "./external-id-learning";
-import { paymentNoticeIssuerVendors, senderProofVendor } from "./import-vendor";
 import {
   learnAcceptedSenders,
   setSenderAttribution,
 } from "./sender-attribution";
-import { readSenderAttributions } from "./sender-attribution-read";
 
 const checksum = (digit: string) => digit.repeat(64);
 

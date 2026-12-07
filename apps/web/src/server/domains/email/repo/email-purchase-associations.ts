@@ -10,7 +10,7 @@ import {
   emailAcceptedEvidenceSql,
   emailPurchaseAssociationsSql,
 } from "~/server/domains/email/repo/email-sql";
-import { acceptedOrderPurchasesSql } from "~/server/domains/purchase-import/repo/accepted-order-read";
+import { acceptedOrderPurchasesSql } from "~/server/domains/purchase-money/repo/accepted-order-read";
 
 const KIND = emailLinkEvidenceKind.enum;
 

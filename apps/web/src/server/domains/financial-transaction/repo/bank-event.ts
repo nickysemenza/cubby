@@ -48,6 +48,11 @@ import {
   loadAccountAliasClaims,
 } from "~/server/domains/financial-account/repo/account-alias-claims";
 import {
+  paymentNoticePrefix,
+  type BankPaymentNoticePlan,
+} from "~/server/domains/financial-transaction/policy/bank-payment-notice";
+import { paymentAmountKey } from "~/server/domains/financial-transaction/policy/payment-amount-key";
+import {
   POSTING_WINDOW_DAYS,
   withinPostingDateWindow,
 } from "~/server/domains/financial-transaction/policy/settlement-window";
@@ -71,15 +76,7 @@ import {
   matchesCopyDateAndDescriptor,
   renamedReexportAttachmentRule,
 } from "~/server/domains/financial-transaction/repo/keyed-historical-attachment";
-import {
-  declareBankPaymentNotice,
-  loadBankPaymentNotice,
-  noticeAccountsByIssuer,
-  paymentNoticePrefix,
-} from "~/server/domains/financial-transaction/repo/payment-notice";
 import { isTransferPairKind } from "~/server/domains/ledger-transfer/policy/transfer-kind";
-import { paymentAmountKey } from "~/server/domains/purchase-import/policy/payment-keys";
-import { purchaserSender } from "~/server/domains/purchase-import/repo/purchaser-read-indexes";
 import { statementProviderAccountId } from "~/server/domains/transaction-import/policy/source-transaction-record-identity";
 import {
   statementEffectiveMovement,
@@ -103,6 +100,25 @@ import {
   standingFactKey,
   standingFactRef,
 } from "~/server/domains/work/repo/standing-facts";
+import {
+  defineReconciler,
+  defineReadIndex,
+  knownScopeKeys,
+  policyRemoval,
+  recordOwners,
+  recordSubject,
+  rowRule,
+  source,
+  uuidValues,
+  valuesAsScopeKeys,
+  writes,
+  type Dependents,
+  type Desired,
+  type Pure,
+  type ReadIndex,
+  type Reads,
+  type ScopeReads,
+} from "~/server/kernel/declare";
 import { rowKey } from "~/server/kernel/keys";
 import {
   decisionKey,
@@ -174,6 +190,65 @@ function discoverBankProblems(keys: readonly string[]) {
     ${accountClaims ? sql`UNION ${accountClaims}` : sql``}`;
 }
 
+/** Statement scopes (occurrence ids) and manual scopes accepting `ids`. */
+const acceptingScopes = (ids: readonly string[]) => sql`
+  SELECT occurrence.id::text AS key FROM "SourceOccurrence" occurrence
+  WHERE occurrence."acceptedTransactionId" = ANY(${uuidArrayParam(ids)})
+  UNION SELECT 'manual:' || id FROM unnest(${textArrayParam(ids)}) AS id`;
+
+/**
+ * A statement scope is keyed by its SourceOccurrence id and a manual scope by
+ * `manual:<ManualEntry id>`; both read their observations, manual entry,
+ * `bank:` and record decisions and owned transaction.
+ */
+const bankEventDependents: Dependents = {
+  rules: [
+    { family: "occurrence:", scopes: valuesAsScopeKeys },
+    rowRule("row:SourceOccurrence:", valuesAsScopeKeys),
+    rowRule(
+      "row:SourceTransactionRecord:",
+      (ids) => sql`
+        SELECT observation."occurrenceId"::text AS key FROM "SourceTransactionRecord" observation
+        WHERE observation.id = ANY(${uuidArrayParam(ids)})`,
+    ),
+    rowRule("manual:", acceptingScopes),
+    rowRule("row:ManualEntry:", acceptingScopes),
+    rowRule("row:FinancialTransaction:", acceptingScopes),
+    {
+      family: "decision:bank:",
+      scopes: (keys) => knownScopeKeys("bankEvent", keys),
+    },
+    rowRule("decision:sourceOccurrence:", valuesAsScopeKeys),
+    {
+      family: "record:financialTransaction:",
+      scopes: (ids) =>
+        recordOwners("bankEvent", "financialTransaction", uuidValues(ids)),
+    },
+  ],
+  unread: ["table:", "column:"],
+  unresolved: {
+    "presentation:account-choices":
+      "every statement scope offering an account choice",
+    "index:":
+      "candidate, account, alias, notice and history lookups across statements",
+    "accepted-content:index:": "accepted content of the same lookups",
+    "row:FinancialTransaction:":
+      "partial: candidate and peer transactions read by problem and pairing scopes",
+    "row:FinancialAccount:": "accounts of candidate transactions",
+    "row:FinancialEvidenceAlias:": "transaction-ref problem scopes",
+    "row:LedgerParty:": "account owners",
+    "row:LedgerTransfer:": "linked transfers",
+    "row:Vendor:": "payment-notice issuers",
+    "row:Email:": "payment-notice Emails",
+    "row:Decision:": "decision rows read by subject",
+    "row:RecordKey:": "owners of shared transactions",
+    "row:TransactionImport:": "import date kinds",
+    "work:payment-notice:": "payment-notice problem scopes",
+    "decision:":
+      "partial: decisions on peers' `bank:` subjects and statement selections",
+  },
+};
+
 type RefProblem = {
   source: string;
   value: string;
@@ -184,15 +259,30 @@ type BankProblem = {
   accountAlias?: AliasGroup;
   paymentNotice?: {
     key: string;
-    plan: Awaited<ReturnType<typeof loadBankPaymentNotice>>;
+    plan: BankPaymentNoticePlan;
   };
   allocationDefect?: string;
   ref?: RefProblem;
 };
 
+/**
+ * Mail payment notices the bank settles as its own problem scopes. Purchase
+ * money owns the notice evidence and matching; the bank ledger owns the scope,
+ * its reads and the gap it publishes.
+ */
+export type BankPaymentNotices = {
+  /** FinancialAccount read indexes `load` reads through. */
+  readonly accountIndexes: readonly ReadIndex[];
+  /** Vendor read indexes `load` reads through. */
+  readonly vendorIndexes: readonly ReadIndex[];
+  load(scoped: ScopeReads, key: string): Promise<BankPaymentNoticePlan>;
+  declare(key: string, plan: BankPaymentNoticePlan, c: Pure): Desired;
+};
+
 async function loadBankProblemScopes(
   reads: Reads,
   keys: readonly string[],
+  notices: BankPaymentNotices,
 ): Promise<Map<string, BankProblem>> {
   if (!keys.length) return new Map();
   const allocationKeys = keys.filter((key) => key.startsWith(allocationPrefix));
@@ -242,7 +332,7 @@ async function loadBankProblemScopes(
         .filter((key) => key.startsWith(paymentNoticePrefix))
         .map(async (key) => ({
           key,
-          plan: await loadBankPaymentNotice(reads.for(key), key),
+          plan: await notices.load(reads.for(key), key),
         })),
     ),
   ]);
@@ -260,9 +350,13 @@ async function loadBankProblemScopes(
   return problems;
 }
 
-function declareBankProblem(problem: BankProblem, c: Pure) {
+function declareBankProblem(
+  problem: BankProblem,
+  c: Pure,
+  notices: BankPaymentNotices,
+) {
   if (problem.paymentNotice)
-    return declareBankPaymentNotice(
+    return notices.declare(
       problem.paymentNotice.key,
       problem.paymentNotice.plan,
       c,
@@ -345,19 +439,8 @@ import {
   STATEMENT_TRANSACTION_KIND_FEATURE,
   STATEMENT_COUNTERPARTY_FEATURE,
 } from "~/server/ai/policy/features";
-import {
-  type Reads,
-  defineReconciler,
-  defineReadIndex,
-  type ScopeReads,
-  policyRemoval,
-  recordSubject,
-  source,
-  writes,
-  type Pure,
-} from "~/server/kernel/declare";
 
-import type { statementAsks } from "../service/purchase-asks";
+import type { statementAsks } from "../service/statement-asks";
 
 /** Merchant history uses the statement key; the load keeps live accounts. */
 const manualHistory = defineReadIndex(manualEntry, {
@@ -783,15 +866,18 @@ const retained = (c: Pure) => {
   return c.done();
 };
 
-export function createBankEvent({
-  statementKindAsk,
-  counterpartyAsk,
-  historyAsk,
-  historyInput,
-  historyAnswer,
-  choiceRequest,
-  choiceAnswer,
-}: typeof statementAsks) {
+export function createBankEvent(
+  {
+    statementKindAsk,
+    counterpartyAsk,
+    historyAsk,
+    historyInput,
+    historyAnswer,
+    choiceRequest,
+    choiceAnswer,
+  }: typeof statementAsks,
+  notices: BankPaymentNotices,
+) {
   // oxlint-disable-next-line complexity -- movement, kind voting and counterparty checks must agree before booking.
   function deriveBankValues({
     input,
@@ -1130,6 +1216,7 @@ export function createBankEvent({
     lane: "money",
     version: 13,
     discover: discoverBankProblems,
+    dependents: bankEventDependents,
     discoversFrom: [financialEvidenceAlias],
     drift: {
       // A reviewed acceptance over an empty baseline records the member's
@@ -1200,7 +1287,7 @@ export function createBankEvent({
           accountCore,
           statementCards,
           transferNames,
-          noticeAccountsByIssuer,
+          ...notices.accountIndexes,
         ],
       ),
       source.table(sourceTransactionRecord, [], [observationAmounts]),
@@ -1222,7 +1309,7 @@ export function createBankEvent({
           "orderEmailSenderPolicies",
           "deletedAt",
         ],
-        [purchaserSender],
+        notices.vendorIndexes,
       ),
       source.table(email, [
         "checksum",
@@ -1243,6 +1330,7 @@ export function createBankEvent({
       const problems = await loadBankProblemScopes(
         reads,
         scopeKeys.filter(isBankProblemScope),
+        notices,
       );
       if (!keys.length) return problems;
       const loadedSubjects = keys.map((key) => `bank:${key}`);
@@ -1843,7 +1931,7 @@ export function createBankEvent({
     },
     // oxlint-disable-next-line complexity -- bank identity, evidence and assignment refusals form one atomic money plan.
     reconcile(input, c) {
-      if ("bankProblem" in input) return declareBankProblem(input, c);
+      if ("bankProblem" in input) return declareBankProblem(input, c, notices);
       const owner = input.occurrence;
       const subject = `bank:${input.key}`;
       const [ownedKey] = c.existing(bankTransactionWrites);

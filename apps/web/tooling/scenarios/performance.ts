@@ -51,7 +51,7 @@ import {
   shipmentSourceCapture,
   shipmentSourcePackage,
 } from "~/server/db/schema";
-import { emailEvidence } from "~/server/domains/purchase-import/repo/order-evidence";
+import { emailEvidence } from "~/server/domains/purchase-money/repo/order-evidence";
 import { emailPredictionEvidence } from "~/server/domains/email/repo/email-state";
 import { shipmentPackageEvidence } from "~/server/domains/shipment/repo/shipment-event";
 import { jsonSnapshot } from "~/server/lib/canonical-json";

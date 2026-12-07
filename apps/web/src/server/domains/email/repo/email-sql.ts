@@ -18,11 +18,11 @@ import {
   emailLinkDecisionsForPurchasesSql,
   emailReviewsForEmailSql,
 } from "~/server/domains/email/repo/email-decision-sql";
+import { historicalMailImportEnabledSql } from "~/server/domains/purchase-import/repo/mail-import-settings";
 import {
   acceptedOrdersBoundToSql,
   acceptedOrdersForEmailSql,
-} from "~/server/domains/purchase-import/repo/accepted-order-read";
-import { historicalMailImportEnabledSql } from "~/server/domains/purchase-import/repo/mail-import-settings";
+} from "~/server/domains/purchase-money/repo/accepted-order-read";
 
 const deferredHistoryStatuses = [
   emailStatus.enum.pending,

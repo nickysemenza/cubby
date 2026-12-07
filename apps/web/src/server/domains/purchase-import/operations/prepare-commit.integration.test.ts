@@ -66,9 +66,9 @@ import { createPurchaseEventRecord } from "~/server/domains/financial-transactio
 import {
   appendOrderEvidence,
   orderEventKey,
-} from "~/server/domains/purchase-import/repo/order-evidence";
-import { PAYMENT_REVIEW_QUESTIONS } from "~/server/domains/purchase-import/repo/payment-match";
-import { sourceOrderKey } from "~/server/domains/purchase-import/repo/source-order-key";
+} from "~/server/domains/purchase-money/repo/order-evidence";
+import { PAYMENT_REVIEW_QUESTIONS } from "~/server/domains/purchase-money/repo/payment-match";
+import { sourceOrderKey } from "~/server/domains/purchase-money/repo/source-order-key";
 import { ensureRun } from "~/server/domains/run/repo/ensure-run";
 import { controlRun } from "~/server/domains/run/repo/run-control";
 import { loadRunDetail } from "~/server/domains/run/repo/run-detail";
@@ -1626,7 +1626,7 @@ describe("caller-driven purchase import writes", () => {
         ),
       );
       const { acceptedOrderLinesSql } =
-        await import("~/server/domains/purchase-import/repo/accepted-order-read");
+        await import("~/server/domains/purchase-money/repo/accepted-order-read");
       const bound = await database.execute<{
         lineIndex: number;
         productId: string;

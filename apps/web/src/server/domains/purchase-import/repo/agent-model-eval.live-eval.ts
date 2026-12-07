@@ -279,7 +279,7 @@ describe("photo coordinator model eval", () => {
 
           const outDir = path.join(
             evalWebRoot,
-            "../../artifacts/agent-model-eval",
+            "~/server/domains/artifacts/agent-model-eval",
             new Date().toISOString().replace(/[:.]/gu, "-"),
           );
           mkdirSync(outDir, { recursive: true });

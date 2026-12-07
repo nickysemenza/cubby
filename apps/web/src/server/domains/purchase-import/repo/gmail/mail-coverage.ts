@@ -58,10 +58,10 @@ import {
 } from "~/server/db/retained-tables";
 import { sqlEnumConstant } from "~/server/db/sql-enum";
 import { emailLinkDecisionsSql } from "~/server/domains/email/repo/email-decision-sql";
-import { acceptedOrderPurchasesSql } from "~/server/domains/purchase-import/repo/accepted-order-read";
 import { completedControlledSearches } from "~/server/domains/purchase-import/repo/controlled-mail-import";
 import { readMailImportSettings } from "~/server/domains/purchase-import/repo/mail-import-settings";
-import { readSenderAttributions } from "~/server/domains/purchase-import/repo/sender-attribution-read";
+import { acceptedOrderPurchasesSql } from "~/server/domains/purchase-money/repo/accepted-order-read";
+import { readSenderAttributions } from "~/server/domains/purchase-money/repo/sender-attribution-read";
 
 import {
   chargeSearchKey,

@@ -21,13 +21,13 @@ import { MAIL_FINANCIAL_EVENT_FEATURE } from "~/server/ai/policy/features";
 import { runStructuredFeature } from "~/server/ai/run-feature";
 import type { AiRunContext } from "~/server/ai/usage";
 import type { Database } from "~/server/db";
+import { readMailOwnerEvidence } from "~/server/domains/purchase-import/repo/mail-owner";
 import {
   missingMailFinancialLiteral,
   mintPreparedMailFinancialEvent,
   readMailFinancialSource,
   type PreparedMailFinancialEvent,
-} from "~/server/domains/purchase-import/repo/mail-financial-event";
-import { readMailOwnerEvidence } from "~/server/domains/purchase-import/repo/mail-owner";
+} from "~/server/domains/purchase-money/repo/mail-financial-event";
 
 import {
   describeMailAttribution,

@@ -28,7 +28,7 @@ import {
   sourceOrderObservation,
 } from "~/server/db/schema";
 import { sqlEnumConstant } from "~/server/db/sql-enum";
-import { orderEventKey } from "~/server/domains/purchase-import/repo/order-evidence";
+import { orderEventKey } from "~/server/domains/purchase-money/repo/order-evidence";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
 
 const minorToDollars = (minor: bigint | number): number =>

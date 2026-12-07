@@ -13,6 +13,7 @@ export {
   factKey,
   keyRev,
   manualEntry,
+  passEffectReceipt,
   recordKey,
   scopeDep,
   scopeDirty,

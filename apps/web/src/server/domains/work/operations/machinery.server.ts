@@ -415,7 +415,7 @@ async function prepareRecordDecision(
             purchase &&
             input.entity === "financialTransaction" &&
             (await (
-              await import("~/server/domains/purchase-import/repo/settlement-proof")
+              await import("~/server/domains/purchase-money/repo/settlement-proof")
             ).provenPurchasePosting(tx, purchase, record.id))
           )
         )

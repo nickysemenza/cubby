@@ -48,7 +48,7 @@ import {
   retainedMailFixture,
   type MemberImportOrder,
 } from "~/server/domains/purchase-import/operations/order-import.fixtures";
-import { acceptedOrdersBoundTo } from "~/server/domains/purchase-import/repo/accepted-order-read";
+import { acceptedOrdersBoundTo } from "~/server/domains/purchase-money/repo/accepted-order-read";
 import {
   readPurchaseById,
   getPurchaseExpenses,

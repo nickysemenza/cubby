@@ -35,6 +35,8 @@ import {
   type ProductHit,
 } from "~/server/domains/product/repo/find-by-external-ids";
 import { lookupProductIdentifierSources } from "~/server/domains/product/repo/product-identifier-source";
+import { normalizeOrderKey } from "~/server/domains/purchase-money/repo/order-identity";
+import { lineIdentifierRequests } from "~/server/domains/purchase-money/repo/writer-decisions";
 import {
   carrierFromHost,
   carrierFromNumber,
@@ -47,8 +49,6 @@ import {
 import { wasm } from "~/server/wasm";
 
 import { mailReadContent } from "./gmail/read-content";
-import { normalizeOrderKey } from "./order-identity";
-import { lineIdentifierRequests } from "./writer-decisions";
 
 const IDENTIFIER = /^[A-Za-z0-9][A-Za-z0-9_/-]{2,39}$/u;
 
@@ -355,18 +355,6 @@ export async function readEmailMailKeysForMails(
 }
 
 /** A live Purchase whose order id equals an identifier an Email prints. */
-export type MailRuleCandidate = {
-  purchaseId: ShortcodeFor<"purchase">;
-  vendorId: VendorId;
-  /**
-   * Its VendorAccount is the Email owner's at the same Vendor, so recipient
-   * attribution cannot change what a link writes.
-   */
-  ownAccount: boolean;
-  /** An import already accepted a source for it, so a confirmation adds no lines. */
-  importedSource: boolean;
-  acceptedSourceFingerprint?: string;
-};
 
 /** Attachments whose retained bytes would need a purpose decision before a link. */
 export async function countRetainedMailAttachments(

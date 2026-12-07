@@ -37,13 +37,13 @@ import {
   updateLedgerParty,
   mergeLedgerParties,
 } from "~/server/domains/ledger-party/repo/ledger-party";
+import { syntheticRetainedMail } from "~/server/domains/purchase-import/service/gmail/retained-mail.fixtures";
+import { startImportRunFixture } from "~/server/domains/purchase-import/service/import-run.fixtures";
 import {
   appendOrderEvidence,
   orderEventKey,
-} from "~/server/domains/purchase-import/repo/order-evidence";
-import { settleOrderEvidence } from "~/server/domains/purchase-import/repo/settle-order-evidence";
-import { syntheticRetainedMail } from "~/server/domains/purchase-import/service/gmail/retained-mail.fixtures";
-import { startImportRunFixture } from "~/server/domains/purchase-import/service/import-run.fixtures";
+} from "~/server/domains/purchase-money/repo/order-evidence";
+import { settleOrderEvidence } from "~/server/domains/purchase-money/repo/settle-order-evidence";
 import { entityKernelContextSchema } from "~/server/entity-kernel/adapter";
 import { decide } from "~/server/kernel/api";
 import { createMcpServer } from "~/server/mcp/server";
@@ -266,7 +266,8 @@ describe("dated card attribution", () => {
           kernelRequestContext(entityKernel),
           { entityKernel },
         ),
-      { statements: 20, parameters: 32 },
+      // Baseline is 17 statements; +5 while ADR 0029 shadow-mode comparison runs on ScopeDep wakes.
+      { statements: 25, parameters: 32 },
     );
     expect(updated.isError).not.toBe(true);
     expect(updated.structuredContent).toMatchObject({

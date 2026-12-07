@@ -15,9 +15,9 @@ import {
   financialTransactionAllocation,
   inventoryEntry,
 } from "~/server/db/schema";
-import { applyFinancialSettlementAllocation } from "~/server/domains/financial-transaction/repo/financial-settlement-allocation";
 import { createFinancialTransactions } from "~/server/domains/financial-transaction/repo/financial-transaction";
 import { insertPurchaseEventRows } from "~/server/domains/financial-transaction/repo/purchase-event-mutations";
+import { applyFinancialSettlementAllocation } from "~/server/domains/purchase-money/repo/financial-settlement-allocation";
 import {
   createProductIdentityFixture,
   makeProductInput,

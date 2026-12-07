@@ -36,6 +36,10 @@ const SECURITIES_EVIDENCE =
 const CONVERSATION_SUBJECT = /^\s*(?:re|fwd?)\s*:/iu;
 const PAYOUT =
   /\b(?:payouts?|you(?:'|’)ve been paid|funds (?:are )?(?:now )?available)\b/iu;
+// Marketplace seller tools: postage for an item the recipient sold is netted
+// from the sale's payout, so a label notice never records a purchase.
+const SELLER_LABEL =
+  /\b(?:(?:shipping|postage) )?labels? (?:is |are )?(?:ready|printed|created|purchased)\b|\bprint (?:your )?(?:shipping )?labels?\b/iu;
 
 type Sender = {
   address: string;
@@ -106,6 +110,14 @@ const RULES: readonly RelevanceRule[] = [
     senderDomains: ["ebay.com"],
     subjectAny: [/\bstatement summary\b/iu],
     excludeOutcome: true,
+  },
+  {
+    reason:
+      "Seller shipping-label notices cover postage for a sale, not a purchase",
+    senderDomains: ["ebay.com"],
+    subjectAny: [SELLER_LABEL],
+    // A buyer's return label belongs to a purchase's return.
+    subjectNone: [/\breturns?\b/iu],
   },
   {
     reason: "Quotes, estimates, bids and cart reminders precede a purchase",

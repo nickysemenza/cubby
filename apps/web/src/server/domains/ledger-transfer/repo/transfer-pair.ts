@@ -6,7 +6,7 @@ import { plainDateDaysBetween, shiftPlainDate } from "~/lib/household-date";
 import { entityIdentity } from "~/server/db/entity-identity-schema";
 import { textArrayParam } from "~/server/db/helpers/array-param";
 import { notDeleted } from "~/server/db/helpers/predicates";
-import { canonicalUuids } from "~/server/db/helpers/query";
+import { canonicalUuids, uuidArrayParam } from "~/server/db/helpers/query";
 import { decision, manualEntry, recordKey } from "~/server/db/kernel-schema";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import {
@@ -32,7 +32,10 @@ import {
   decisionKey,
   defineModule,
   defineReconciler,
+  knownScopeKeys,
+  rowRule,
   source,
+  valuesAsScopeKeys,
   writes,
   recordSubject,
   type Pure,
@@ -277,6 +280,58 @@ const transferPair = defineReconciler<Input>({
   ],
   writes: targets,
   drift: { keyedMatch: keyedTransfer },
+  dependents: {
+    rules: [
+      // The scope's manual entries and decisions are keyed by its subject.
+      { family: "transferPair:", scopes: valuesAsScopeKeys },
+      rowRule(
+        "row:ManualEntry:",
+        (ids) => sql`
+          SELECT entry.payload->>'transferPair' AS key FROM "ManualEntry" entry
+          WHERE entry.id = ANY(${uuidArrayParam(ids)})
+            AND entry.payload->>'transferPair' IS NOT NULL`,
+      ),
+      // A leg row: the anchor itself, a scope whose transfer it links, or a
+      // scope whose member decision names it.
+      rowRule(
+        "row:FinancialTransaction:",
+        (ids) => sql`
+          ${knownScopeKeys("transferPair", ids)}
+          UNION
+          SELECT owner."scopeKey" FROM "FinancialTransaction" leg
+          JOIN "RecordKey" owner ON owner."scopeKind" = 'transferPair'
+            AND owner.entity = 'ledgerTransfer' AND owner."entityId" = leg."ledgerTransferId"
+          WHERE leg.id = ANY(${uuidArrayParam(ids)})
+          UNION
+          SELECT substr(chosen.subject, length('transferPair:') + 1)
+          FROM "Decision" chosen
+          WHERE starts_with(chosen.subject, 'transferPair:') AND chosen.field = 'transactions'
+            AND chosen.value ?| ${textArrayParam(ids)}`,
+      ),
+    ],
+    unread: [
+      "table:",
+      "column:",
+      "row:Decision:",
+      "row:Expense:",
+      "row:FinancialAccount:",
+      "row:FinancialTransactionAllocation:",
+    ],
+    unresolved: {
+      [`index:${transactionCandidates.name}:`]:
+        "amount-and-day windows around each anchor and its candidates",
+      [`index:${linkedLegs.name}:`]: "legs linked to an owned transfer",
+      [`index:${accountCore.name}:`]: "accounts of every candidate leg",
+      [`index:${bookingExpenses.name}:`]: "booking Expenses of candidate legs",
+      [`index:${transactionAllocations.name}:`]:
+        "allocations of candidate legs",
+      "accepted-content:index:": "accepted lookup content of the same indexes",
+      "index:entity.shortcode:": "shortcodes named by a member's leg decision",
+      "row:Entity:": "identity fences on decided legs",
+      "row:LedgerParty:": "parties of candidate legs' accounts",
+      "row:LedgerTransfer:": "partial: transfers linked by candidate legs",
+    },
+  },
   async load(reads, keys) {
     // Every scope reads its own anchor, manual entry, decided legs, candidates
     // and their rows through its own scope, so a batchmate's charge never

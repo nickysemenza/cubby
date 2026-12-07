@@ -1,6 +1,6 @@
 import type { PurchaseId, VendorId } from "@cubby/schemas/identifiers";
 
-import { normalizeOrderKey } from "~/server/domains/purchase-import/policy/order-identity";
+import { normalizeOrderKey } from "~/server/domains/purchase-money/policy/order-identity";
 import { planSlotCollisions } from "~/server/generic/merge/repo/collisions";
 import { mergeNotes } from "~/server/lib/merge-notes";
 /** Reads: all live Purchases id/vendorId/orderId/notes on the keeper and ordered loser Vendors. Null order ids never collide. */

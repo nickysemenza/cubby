@@ -16,7 +16,7 @@ import {
   sourceOrderObservation,
   vendorAccount,
 } from "~/server/db/schema";
-import { orderEvidence } from "~/server/domains/purchase-import/repo/order-evidence";
+import { orderEvidence } from "~/server/domains/purchase-money/repo/order-evidence";
 import { purchasePurchasersSql } from "~/server/domains/purchase/repo/purchase-purchaser";
 import type { EntityKernelContext } from "~/server/entity-kernel/adapter";
 import {

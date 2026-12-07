@@ -41,12 +41,10 @@ import {
   externalIdKey,
   findProductsByExternalIds,
 } from "~/server/domains/product/repo/find-by-external-ids";
-import {
-  acceptedOrderLinesForObservationsSql,
-  orderScopeFactSql,
-} from "~/server/domains/purchase-import/repo/accepted-order-read";
 import { commitAcceptedSourceOrderReconciliation } from "~/server/domains/purchase-import/repo/reconciliation";
-import { lineIdentifierRequests } from "~/server/domains/purchase-import/repo/writer-decisions";
+import { acceptedOrderLinesForObservationsSql } from "~/server/domains/purchase-money/repo/accepted-order-read";
+import { orderScopeSubjectsOfObservationSql } from "~/server/domains/purchase-money/repo/order-observation-keys";
+import { lineIdentifierRequests } from "~/server/domains/purchase-money/repo/writer-decisions";
 import { expenseProductExpectedSql } from "~/server/domains/purchase/repo/purchase-evidence-policy";
 import { householdWrite } from "~/server/kernel/api";
 
@@ -544,11 +542,7 @@ async function loadCandidateUnboundLines(
     JOIN LATERAL (
       SELECT d."actorKind", d.kind, d.value FROM "Decision" d
       WHERE d.channel=${decisionChannel.enum.assignment}
-        AND (d.subject='purchaseEvent:'||purchase_owner."scopeKey" OR d.subject IN (
-          SELECT 'purchaseEvent:'||f.key FROM "FactKey" f WHERE f."factKind"='orderObservation'
-            AND f."factId"=observation.id::text
-            AND ${orderScopeFactSql}
-        ))
+        AND (d.subject='purchaseEvent:'||purchase_owner."scopeKey" OR d.subject IN ${orderScopeSubjectsOfObservationSql(sql`observation.id`)})
         AND d.field='line:'||line."lineKey"
       ORDER BY d.at DESC, d.id DESC LIMIT 1
     ) choice ON choice."actorKind" IN (
@@ -872,11 +866,7 @@ async function affectedLinesForLearnedSkus(
     JOIN LATERAL (
       SELECT d."actorKind",d.kind,d.value FROM "Decision" d
       WHERE d.channel=${decisionChannel.enum.assignment}
-        AND (d.subject='purchaseEvent:'||purchase_owner."scopeKey" OR d.subject IN (
-          SELECT 'purchaseEvent:'||f.key FROM "FactKey" f WHERE f."factKind"='orderObservation'
-            AND f."factId"=observation.id::text
-            AND ${orderScopeFactSql}
-        ))
+        AND (d.subject='purchaseEvent:'||purchase_owner."scopeKey" OR d.subject IN ${orderScopeSubjectsOfObservationSql(sql`observation.id`)})
         AND d.field='line:'||line."lineKey"
       ORDER BY d.at DESC,d.id DESC LIMIT 1
     ) choice ON choice."actorKind" IN (

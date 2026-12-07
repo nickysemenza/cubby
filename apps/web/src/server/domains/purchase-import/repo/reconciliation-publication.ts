@@ -31,22 +31,27 @@ import {
   importSourceClaim,
   sourceOrderObservation,
 } from "~/server/db/schema";
-import { importedLineMatchesExpense } from "~/server/domains/purchase-import/policy/import-lines";
-import { reviewedOrderPurchaseField } from "~/server/domains/purchase-import/policy/payment-keys";
 import { ImportSourceUnavailable } from "~/server/domains/purchase-import/repo/import-scope";
-import {
-  matchingOrderIdSql,
-  normalizedOrderIdSql,
-} from "~/server/domains/purchase-import/repo/order-identity-sql";
 import {
   reconciliationFingerprint,
   sourceObservationOwnsPurchase,
 } from "~/server/domains/purchase-import/repo/reconciliation-observations";
+import { importedLineMatchesExpense } from "~/server/domains/purchase-money/policy/import-lines";
+import { reviewedOrderPurchaseField } from "~/server/domains/purchase-money/policy/payment-keys";
+import {
+  findVendorOrderOwner,
+  vendorOrderOwners,
+} from "~/server/domains/purchase-money/repo/order-identity";
+import {
+  matchingOrderIdSql,
+  normalizedOrderIdSql,
+} from "~/server/domains/purchase-money/repo/order-identity-sql";
+import { lockPartySettlement } from "~/server/domains/purchase-money/repo/settlement-lock";
 import {
   lockImportSourceClaimFamily,
   readImportSourceClaimFamily,
   readSourceFamilyOrder,
-} from "~/server/domains/purchase-import/repo/source-claim-family";
+} from "~/server/domains/purchase-money/repo/source-claim-family";
 import {
   publishImportReview,
   keepRecordedImportReview,
@@ -66,7 +71,6 @@ import { reportServerError } from "~/server/errors/report-error";
 import { decide, scheduleMachineryPass } from "~/server/kernel/api";
 import { enterWriteTransaction } from "~/server/kernel/gate";
 
-import { findVendorOrderOwner, vendorOrderOwners } from "./order-identity";
 import {
   HistoricalOriginalUnavailable,
   readHistoricalPreparation,
@@ -75,7 +79,6 @@ import {
   historicalDiscrepancyFingerprint,
   loadSourceReconciliationState,
 } from "./reconciliation-state";
-import { lockPartySettlement } from "./settlement-lock";
 
 type Observation = typeof sourceOrderObservation.$inferSelect;
 
@@ -900,4 +903,36 @@ export async function refreshPurchaseReviews(
       status: "superseded",
     });
   }
+}
+
+/** Publish the order phase's review when this source cannot replace accepted spending. */
+export async function publishHeldOrderReview(
+  database: Database,
+  input: {
+    sourceReviews: ReadonlySet<string>;
+    observation: typeof sourceOrderObservation.$inferSelect;
+    target: { id: string } | undefined;
+    outcome: string;
+    runId: RunId;
+    actor: ActorContext;
+  },
+) {
+  const { observation, target } = input;
+  if (
+    input.outcome !== "conflict" ||
+    !target ||
+    !input.sourceReviews.has(observation.id) ||
+    observation.extraction.candidate?.currency !== "USD"
+  )
+    return undefined;
+  const review = await publishSourceOrderReconciliation(
+    database,
+    {
+      observationId: observation.id,
+      purchaseId: target.id,
+      runId: input.runId,
+    },
+    input.actor,
+  );
+  return Number(review.created);
 }

@@ -49,12 +49,12 @@ import {
   cubbyToolResult,
   mailWriterOutcome,
 } from "~/server/domains/purchase-agent/service/cubby-mcp";
-import { storedMailOutcome } from "~/server/domains/purchase-import/repo/mail-outcome/outcome";
+import { storedMailOutcome } from "~/server/domains/purchase-money/repo/mail-outcome";
 import {
   appendOrderEvidence,
   orderEventKey,
-} from "~/server/domains/purchase-import/repo/order-evidence";
-import { settleOrderEvidence } from "~/server/domains/purchase-import/repo/settle-order-evidence";
+} from "~/server/domains/purchase-money/repo/order-evidence";
+import { settleOrderEvidence } from "~/server/domains/purchase-money/repo/settle-order-evidence";
 import { insertOperation } from "~/server/domains/run/repo/run-operation";
 import { decide } from "~/server/kernel/api";
 import { describeToolError } from "~/server/mcp/tools/tool-error";

@@ -42,6 +42,7 @@ import {
 } from "~/server/domains/financial-transaction/repo/purchase-event-mutations";
 import { createPurchaseEventRecord } from "~/server/domains/financial-transaction/repo/purchase-event-mutations";
 import { loadExpenseAllocations } from "~/server/domains/household-contribution/repo/allocation";
+import { acceptedOrders } from "~/server/domains/purchase-money/repo/accepted-order-read";
 import { readRecordGaps } from "~/server/domains/work/service/record-gaps";
 import { reconcileNow } from "~/server/kernel/api";
 import { heldBaselineGap } from "~/server/kernel/held-gap";
@@ -61,7 +62,6 @@ import {
   retainedMailFixture,
 } from "../operations/order-import.fixtures";
 import { startImportRunFixture } from "../service/import-run.fixtures";
-import { acceptedOrders } from "./accepted-order-read";
 import { reviewImportEvidence } from "./findings";
 import {
   prepareSourceOrderReconciliation,
@@ -493,7 +493,8 @@ describe("accepted source financial reconciliation", () => {
       originalFacts[0],
     );
     const { scopeState, drift } = await import("~/server/db/kernel-schema");
-    const { orderEventKey } = await import("./order-evidence");
+    const { orderEventKey } =
+      await import("~/server/domains/purchase-money/repo/order-evidence");
     const key = orderEventKey(facts[0]!);
     const held = async () =>
       (

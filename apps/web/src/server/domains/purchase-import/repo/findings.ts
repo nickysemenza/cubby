@@ -50,8 +50,9 @@ import { validateProductPolicy } from "~/server/domains/expense/repo/inheritance
 import { insertPurchaseEventRows } from "~/server/domains/financial-transaction/repo/purchase-event-mutations";
 import { createPurchaseEventRecord } from "~/server/domains/financial-transaction/repo/purchase-event-mutations";
 import { updatePurchaseEventWhere } from "~/server/domains/financial-transaction/repo/purchase-event-mutations";
-import { decideLineWrite } from "~/server/domains/purchase-import/policy/import-lines";
-import { replacementLineFields } from "~/server/domains/purchase-import/policy/replacement-lines";
+import { decideLineWrite } from "~/server/domains/purchase-money/policy/import-lines";
+import { replacementLineFields } from "~/server/domains/purchase-money/policy/replacement-lines";
+import { receiptProductQuantity } from "~/server/domains/purchase-money/repo/writer-plan";
 import { answerImportReview } from "~/server/domains/run/repo/import-review-gaps";
 import { importReviewHistory as runFinding } from "~/server/domains/run/repo/import-review-read";
 import {
@@ -73,7 +74,6 @@ import {
 import { commitSourceOrderReconciliation } from "./reconciliation";
 import { lockFindingSettlement } from "./reconciliation-state";
 import { existingExpenses, lineProductResolver } from "./writer";
-import { receiptProductQuantity } from "./writer-plan";
 
 /** A completed command's actual insert receipts, independent of publication channel. */
 const importRunAuditReceiptSql = (

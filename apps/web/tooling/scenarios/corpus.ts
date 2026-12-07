@@ -10,7 +10,7 @@ import { plainDate } from "@cubby/schemas/base-entity";
 import { recordSourceTransactionRecordsInput } from "@cubby/schemas/source-transaction-record";
 import { and, eq } from "drizzle-orm";
 import { recordSourceTransactionRecords } from "~/server/domains/transaction-import/repo/source-transaction-record";
-import { appendEmailIdentity } from "~/server/domains/purchase-import/repo/order-evidence";
+import { appendEmailIdentity } from "~/server/domains/purchase-money/repo/order-evidence";
 import {
   encodeOrderMailContent,
   orderMailContentKey,

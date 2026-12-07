@@ -17,11 +17,9 @@ import {
   purchase,
   sourceOrderObservation,
 } from "~/server/db/schema";
+import { paymentAmountKey } from "~/server/domains/financial-transaction/policy/payment-amount-key";
 import { seedBankTransaction } from "~/server/domains/financial-transaction/repo/bank.fixtures";
-import {
-  orderEventKey,
-  paymentAmountKey,
-} from "~/server/domains/purchase-import/repo/order-evidence";
+import { orderEventKey } from "~/server/domains/purchase-money/repo/order-evidence";
 import { deletePurchases } from "~/server/domains/purchase/repo/purchase";
 import { decide, reconcileNow } from "~/server/kernel/api";
 

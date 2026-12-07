@@ -44,16 +44,16 @@ import {
   type PendingOwner,
 } from "~/server/domains/product/repo/resolve-names";
 import { findExactProductNameMatchesByName } from "~/server/domains/product/repo/resolve-names";
-import { planLineMatch } from "~/server/domains/purchase-import/policy/accepted-source";
-import { type ExistingExpenseSnapshot } from "~/server/domains/purchase-import/policy/import-lines";
-import { importLineWritePolicy } from "~/server/domains/purchase-import/policy/import-plan";
+import { planLineMatch } from "~/server/domains/purchase-money/policy/accepted-source";
+import { type ExistingExpenseSnapshot } from "~/server/domains/purchase-money/policy/import-lines";
+import { importLineWritePolicy } from "~/server/domains/purchase-money/policy/import-plan";
 import {
   lineIdentifiers,
   lineIdentifierRequests,
   lineExternalIdentity,
   type ExplicitDistinctFrom,
   type LineIdentityDecision,
-} from "~/server/domains/purchase-import/repo/writer-decisions";
+} from "~/server/domains/purchase-money/repo/writer-decisions";
 import { createAppError } from "~/server/errors/app-error";
 import { ensureExternalSources } from "~/server/generic/entity-links/repo/entity-external-ids";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";

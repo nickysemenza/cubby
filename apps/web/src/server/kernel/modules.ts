@@ -1,5 +1,4 @@
 import { fieldsKernelModule } from "~/server/ai/fields/module";
-import { financialTransactionKernelModule } from "~/server/domains/financial-transaction/service/financial-kernel";
 /**
  * Every domain module the kernel runs, one import line per module. A domain
  * adds its line here; nothing registers itself at runtime (ADR 0029 section
@@ -9,6 +8,7 @@ import { financialTransactionKernelModule } from "~/server/domains/financial-tra
 import { imageKernelModule } from "~/server/domains/image-processing/service/module";
 import { ledgerTransferKernelModule } from "~/server/domains/ledger-transfer/repo/transfer-pair";
 import { orderKernelModule } from "~/server/domains/purchase-import/service/order-kernel";
+import { moneyKernelModule } from "~/server/domains/purchase-money/service/money-kernel";
 import { runKernelModule } from "~/server/domains/run/service/run-summary";
 import { shipmentKernelModule } from "~/server/domains/shipment/service";
 import { statementKernelModule } from "~/server/domains/transaction-import/service/statement-kernel";
@@ -22,7 +22,7 @@ export const KERNEL_MODULES: readonly DomainModule[] = [
   embeddingKernelModule,
   runKernelModule,
   shipmentKernelModule,
-  financialTransactionKernelModule,
+  moneyKernelModule,
   ledgerTransferKernelModule,
   statementKernelModule,
   orderKernelModule,

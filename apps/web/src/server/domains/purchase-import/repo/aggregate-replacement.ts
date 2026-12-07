@@ -30,7 +30,7 @@ import {
   ambiguousCorrespondence,
   boundReplacementAttributions,
   replacementAttributions,
-} from "~/server/domains/purchase-import/policy/replacement-attributions";
+} from "~/server/domains/purchase-money/policy/replacement-attributions";
 
 /** Split the two signed line totals into party margins, then intersect their
  * cumulative cent intervals. Both the per-line and per-party margins are exact;

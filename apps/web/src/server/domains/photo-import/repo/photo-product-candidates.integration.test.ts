@@ -17,7 +17,7 @@ import {
 } from "~/server/db/schema";
 import { createUploadedImageRecord } from "~/server/domains/image/repo/image";
 import { memberImport } from "~/server/domains/purchase-import/operations/order-import.fixtures";
-import { acceptedOrders } from "~/server/domains/purchase-import/repo/accepted-order-read";
+import { acceptedOrders } from "~/server/domains/purchase-money/repo/accepted-order-read";
 import { mergePurchases } from "~/server/domains/purchase/repo/purchase";
 import {
   findOrCreateVendor,
