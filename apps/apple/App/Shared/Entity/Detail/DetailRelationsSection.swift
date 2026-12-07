@@ -304,6 +304,12 @@ struct ConnectedRecordsListView: View {
         #endif
         .task(id: "\(source.stableKey)/\(viewKey)") {
             guard let spec else { return }
+            // Re-appearing (back navigation, tab switch) keeps the loaded pages; only a new
+            // source or view builds a fresh model.
+            if let model, model.source.stableKey == source.stableKey, model.spec.key == spec.key {
+                await model.loadInitial()
+                return
+            }
             let next = ConnectedSectionModel(spec: spec, source: source, client: appModel.client)
             model = next
             await next.loadInitial()

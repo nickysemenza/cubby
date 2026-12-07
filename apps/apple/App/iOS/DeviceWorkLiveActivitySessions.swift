@@ -15,6 +15,7 @@ final class CookLiveActivity {
     private var latestState: CookActivityAttributes.ContentState?
     private var generation = 0
     private var startTask: Task<Void, Never>?
+    private var startBackoff = LiveActivityRequestPolicy.Backoff()
 
     func show(recipeID: String, title: String, step: Int, stepCount: Int, stepText: String) {
         let state = CookActivityAttributes.ContentState(
@@ -29,6 +30,8 @@ final class CookLiveActivity {
             return
         }
         end()
+        // A refused start (backgrounded, over quota) waits out its backoff; a later step asks again.
+        guard LiveActivityRequestPolicy.canRequest, startBackoff.allows(at: .now) else { return }
         self.recipeID = recipeID
         latestState = state
         generation += 1
@@ -44,6 +47,7 @@ final class CookLiveActivity {
             }
             switch outcome {
             case .started(let id):
+                self.startBackoff.succeeded()
                 guard self.generation == startGen, self.recipeID == recipeID else {
                     await Self.end(id)
                     return
@@ -52,12 +56,15 @@ final class CookLiveActivity {
                 if let latest = self.latestState, latest != state {
                     await Self.update(id, state: latest)
                 }
-            case .disabled:
+            case .disabled, .refused:
+                // Off, backgrounded or over quota: cooking goes on without a Lock Screen card.
+                if case .refused = outcome { self.startBackoff.refused(at: .now) }
                 if self.generation == startGen {
                     self.recipeID = nil
                     self.latestState = nil
                 }
             case .failed(let error):
+                self.startBackoff.refused(at: .now)
                 if self.generation == startGen {
                     self.recipeID = nil
                     self.latestState = nil
@@ -78,28 +85,20 @@ final class CookLiveActivity {
         Task { await Self.end(activityID) }
     }
 
-    private enum StartOutcome: Sendable {
-        case started(String)
-        case disabled
-        case failed(any Error)
-    }
-
     @concurrent private static func start(
         attributes: CookActivityAttributes, state: CookActivityAttributes.ContentState
-    ) async -> StartOutcome {
+    ) async -> LiveActivityStartOutcome {
         guard ActivityAuthorizationInfo().areActivitiesEnabled else { return .disabled }
         // One left by a terminated launch has no owner; it would stay on the Lock Screen.
         for orphan in Activity<CookActivityAttributes>.activities {
             await orphan.end(nil, dismissalPolicy: .immediate)
         }
-        do {
-            let activity = try Activity.request(
+        return LiveActivityStartOutcome.run(areEnabled: true) {
+            try Activity.request(
                 attributes: attributes,
                 content: ActivityContent(state: state, staleDate: nil),
-                pushType: nil)
-            return .started(activity.id)
-        } catch {
-            return .failed(error)
+                pushType: nil
+            ).id
         }
     }
 
@@ -128,6 +127,7 @@ final class CountLiveActivity {
     private var last: CountActivityAttributes.ContentState?
     private var generation = 0
     private var starting = false
+    private var startBackoff = LiveActivityRequestPolicy.Backoff()
 
     func track(_ session: RecountSession) {
         guard self.session !== session else { return }
@@ -173,7 +173,8 @@ final class CountLiveActivity {
             }
             return
         }
-        guard !complete, !starting else { return }
+        guard !complete, !starting, LiveActivityRequestPolicy.canRequest, startBackoff.allows(at: .now)
+        else { return }
         starting = true
         generation += 1
         let startGen = generation
@@ -191,6 +192,7 @@ final class CountLiveActivity {
             }
             switch outcome {
             case .started(let id):
+                self.startBackoff.succeeded()
                 guard self.generation == startGen, self.session != nil else {
                     await Self.end(id, state: nil)
                     return
@@ -205,33 +207,29 @@ final class CountLiveActivity {
                 }
             case .disabled:
                 break
+            case .refused:
+                // Backgrounded or over quota: wait out the backoff before the next bin asks.
+                self.startBackoff.refused(at: .now)
             case .failed(let error):
+                self.startBackoff.refused(at: .now)
                 Diagnostics.report(error, context: "count.liveActivity.start")
             }
         }
     }
 
-    private enum StartOutcome: Sendable {
-        case started(String)
-        case disabled
-        case failed(any Error)
-    }
-
     @concurrent private static func start(
         attributes: CountActivityAttributes, state: CountActivityAttributes.ContentState
-    ) async -> StartOutcome {
+    ) async -> LiveActivityStartOutcome {
         guard ActivityAuthorizationInfo().areActivitiesEnabled else { return .disabled }
         // One left by a terminated launch has no owner; it would stay on the Lock Screen.
         for orphan in Activity<CountActivityAttributes>.activities {
             await orphan.end(nil, dismissalPolicy: .immediate)
         }
-        do {
-            let activity = try Activity.request(
+        return LiveActivityStartOutcome.run(areEnabled: true) {
+            try Activity.request(
                 attributes: attributes,
-                content: ActivityContent(state: state, staleDate: nil), pushType: nil)
-            return .started(activity.id)
-        } catch {
-            return .failed(error)
+                content: ActivityContent(state: state, staleDate: nil), pushType: nil
+            ).id
         }
     }
 

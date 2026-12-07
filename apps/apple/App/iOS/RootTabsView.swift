@@ -7,7 +7,6 @@ struct RootTabsView: View {
 
     var body: some View {
         let navigator = model.navigator
-        let hasActivity = !model.backgroundActivity.visibleActivities.isEmpty
         TabView(
             selection: Binding(
                 get: { navigator.phoneTab },
@@ -41,7 +40,7 @@ struct RootTabsView: View {
             if sizeClass == .compact { navigator.adaptSettingsToCompactNavigation() }
         }
         .tabBarMinimizeBehavior(.onScrollDown)
-        .backgroundActivityAccessory(isEnabled: hasActivity)
+        .modifier(BackgroundActivityAccessory())
         // Today's shortcut tiles move the tab selection; without this they would have nothing to
         // move and would render disabled.
         .environment(
@@ -50,8 +49,14 @@ struct RootTabsView: View {
     }
 }
 
-extension View {
-    fileprivate func backgroundActivityAccessory(isEnabled: Bool) -> some View {
-        self.tabViewBottomAccessory(isEnabled: isEnabled) { BackgroundActivityBar() }
+/// Reads the activity register in its own body, so a progress tick re-renders this modifier and
+/// the accessory, never `RootTabsView` and its whole `TabView`.
+private struct BackgroundActivityAccessory: ViewModifier {
+    @Environment(AppModel.self) private var model
+
+    func body(content: Content) -> some View {
+        content.tabViewBottomAccessory(isEnabled: !model.backgroundActivity.visibleActivities.isEmpty) {
+            BackgroundActivityBar()
+        }
     }
 }

@@ -226,6 +226,7 @@ struct EntityListView: View {
         }
         .fieldGuideScreen()
         .environment(\.fieldExplanationListFilters, model?.filters ?? initialFilters)
+        .environment(\.logoPlate, key.showsLogo)
         .safeAreaInset(edge: .top, spacing: 0) {
             VStack(spacing: 0) {
                 resultMembershipStatus

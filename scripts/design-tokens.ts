@@ -173,9 +173,9 @@ export function renderMetricsSwift(values: Record<string, string>) {
     "space-1",
     "space-2",
     "space-3",
-    "space-4",
+    // space-4 and space-6 repeat space-3 and space-5 for web's layout scale; native
+    // keeps one name per value (FieldGuideTokens.Space).
     "space-5",
-    "space-6",
   ];
   const declarations = names.map((name) => {
     const value = values[name];

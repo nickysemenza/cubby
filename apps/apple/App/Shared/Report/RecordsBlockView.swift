@@ -108,15 +108,17 @@ struct RecordRowView: View {
         return (command, verb == .complete ? "circle" : plan.symbol)
     }
 
-    /// An open task (its Done still offered) whose day has passed.
+    /// An open task (its Done still offered) whose household day has passed. Compared as
+    /// household calendar days, as web does, so a task due today is never overdue on a device
+    /// in another zone.
     private var isOverdue: Bool {
         guard leadingCommand != nil else { return false }
-        let today = Calendar.current.startOfDay(for: .now)
+        let today = HouseholdDay.string(for: .now)
         switch row.time {
-        case .instant(let date)?: return date < today
-        case .date(let value)?: return PlainDate(rawValue: value).date().map { $0 < today } ?? false
+        case .instant(let date)?: return HouseholdDay.string(for: date) < today
+        case .date(let value)?: return PlainDate(rawValue: value).date() != nil && value < today
         case .local?, .unknown?, .unsupported?: return false
-        case nil: return row.at.map { $0 < today } ?? false
+        case nil: return row.at.map { HouseholdDay.string(for: $0) < today } ?? false
         }
     }
 
@@ -216,10 +218,11 @@ struct RecordRowView: View {
     /// Toned badges, the raw block and an external link a row carries beyond its title and lines.
     @ViewBuilder private func extras(linked: Bool) -> some View {
         if row.badges.count > 1 {
-            WrappingFactsLayout(spacing: FieldGuideTokens.Space.xs) {
-                ForEach(Array(row.badges.enumerated()), id: \.offset) { _, badge in
-                    StatusChip(text: badge.label, tone: badge.tone?.chipTone ?? .neutral)
-                }
+            // One line, then "+N more" naming the rest, as web's badge clusters.
+            ChipCluster(
+                items: Array(row.badges.enumerated()), id: \.offset, label: \.element.label
+            ) { entry in
+                StatusChip(text: entry.element.label, tone: entry.element.tone?.chipTone ?? .neutral)
             }
         }
         if !informational, let label = row.detailLabel, let text = row.detailText {
@@ -272,6 +275,8 @@ private struct LeadingReportCommand: View {
         } label: {
             Image(systemName: symbol)
                 .font(.title3)
+                // A List row or toolbar can hand down `.fill`; an open task's circle stays empty.
+                .symbolVariant(.none)
                 .foregroundStyle(model.busyActionID == nil ? FieldGuideTokens.interaction : Color.secondary)
                 .frame(width: target, height: target)
                 .contentShape(Rectangle())

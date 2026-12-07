@@ -30,34 +30,36 @@ struct ReportChoiceView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: FieldGuideTokens.Space.xs) {
+            // Ranked suggestions are selectable record chips, as web's inline choices: the chosen
+            // one stays marked, and a mixed-kind group names each chip's type.
+            let mixedKinds = Set(choice.suggestions.map(\.entity)).count > 1
             ForEach(choice.suggestions) { suggestion in
-                HStack(alignment: .firstTextBaseline, spacing: FieldGuideTokens.Space.xs) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(suggestion.name)
-                        if let subtitle = suggestion.subtitle {
-                            Text(subtitle).font(.fieldGuideLabel).foregroundStyle(.secondary)
+                let answer = answers.answer(for: choice.id)
+                let chosen = answer?.optionID == suggestion.optionID && answer?.pickID == suggestion.recordID
+                VStack(alignment: .leading, spacing: 2) {
+                    if let entity = EntityKey(rawValue: suggestion.entity) {
+                        SelectableEntityChip(
+                            reference: RecordReference(
+                                entity: entity, id: suggestion.recordID, title: suggestion.name),
+                            selected: chosen, showsTypeCode: mixedKinds,
+                            badge: suggestion.badges.joined(separator: " · "), disabled: disabled
+                        ) {
+                            answers.pick(choice, optionID: suggestion.optionID, id: suggestion.recordID)
                         }
-                    }
-                    ForEach(suggestion.badges, id: \.self) { badge in
-                        StatusChip(text: badge, tone: .neutral)
-                    }
-                    Spacer(minLength: FieldGuideTokens.Space.xs)
-                    Button {
-                        answers.pick(choice, optionID: suggestion.optionID, id: suggestion.recordID)
-                    } label: {
-                        HStack(alignment: .firstTextBaseline, spacing: FieldGuideTokens.Space.xs) {
-                            // Taking a suggestion links the existing record it names.
-                            Image(systemName: ActionOutcome.link.symbol)
-                                .imageScale(.small)
-                                .foregroundStyle(ActionOutcome.link.ink)
-                                .accessibilityHidden(true)
-                            Text(suggestion.label)
-                                .multilineTextAlignment(.leading)
+                        .accessibilityHint(suggestion.label)
+                        .accessibilityIdentifier("report.choice.suggest.\(choice.id).\(suggestion.recordID)")
+                    } else {
+                        Button(suggestion.label) {
+                            answers.pick(choice, optionID: suggestion.optionID, id: suggestion.recordID)
                         }
+                        .buttonStyle(.bordered)
+                        .disabled(disabled)
+                        .accessibilityAddTraits(chosen ? .isSelected : [])
+                        .accessibilityIdentifier("report.choice.suggest.\(choice.id).\(suggestion.recordID)")
                     }
-                    .buttonStyle(.bordered)
-                    .disabled(disabled)
-                    .accessibilityIdentifier("report.choice.suggest.\(choice.id).\(suggestion.recordID)")
+                    if let subtitle = suggestion.subtitle {
+                        Text(subtitle).font(.fieldGuideLabel).foregroundStyle(.secondary)
+                    }
                 }
             }
             Picker(choice.label, selection: optionBinding) {

@@ -47,7 +47,7 @@ import SwiftUI
 
         private var content: some View {
             ScrollView {
-                VStack(alignment: .leading, spacing: FieldGuideTokens.Space.lg) {
+                VStack(alignment: .leading, spacing: FieldGuideTokens.Space.md) {
                     scannerSlot
                     manualEntryField
                     if resolving {
@@ -62,7 +62,7 @@ import SwiftUI
                         }
                     }
                 }
-                .padding(FieldGuideTokens.Space.lg)
+                .padding(FieldGuideTokens.Space.md)
                 .frame(maxWidth: FieldGuideTokens.readingWidth, alignment: .leading)
                 .frame(maxWidth: .infinity)
             }

@@ -14,6 +14,11 @@ import WidgetKit
 /// Overnight the server serves only its retained snapshot: a cold snapshot (`data == nil`) or a
 /// 503 keeps the stored pulse, and only a fresh pulse may start or end the delivery Activity, so a
 /// quiet night never ends an Activity for a parcel that is still on the truck.
+///
+/// Reconciles run one at a time and coalesce: a burst of reads and foregroundings reconciles the
+/// newest snapshot once, so two passes can never both see no Activity and both request one
+/// (`targetMaximumExceeded`). Every ActivityKit, Keychain and WidgetKit call runs off the main
+/// actor; the main actor only compares small values and schedules.
 @MainActor
 final class HouseholdPulseCoordinator {
     static let shared = HouseholdPulseCoordinator()
@@ -26,6 +31,9 @@ final class HouseholdPulseCoordinator {
     private var refreshing: Task<Void, Never>?
     private var pendingDeliverySnapshot: HouseholdPulseSnapshot?
     private var lastRead = Date.distantPast
+    private var reconciling: Task<Void, Never>?
+    private var queuedSnapshot: HouseholdPulseSnapshot?
+    private var startBackoff = LiveActivityRequestPolicy.Backoff()
 
     init(
         store: HouseholdPulseSnapshotStore = .shared,
@@ -50,7 +58,7 @@ final class HouseholdPulseCoordinator {
         guard foreground else { return }
         if let pending = pendingDeliverySnapshot, model?.phase == .signedIn {
             pendingDeliverySnapshot = nil
-            Task { await reconcileDeliveries(pending) }
+            scheduleReconcile(pending)
         }
         refresh(force: true)
     }
@@ -104,23 +112,40 @@ final class HouseholdPulseCoordinator {
         guard model?.phase == .signedIn else { return }
         if let snapshot = outcome.snapshot, snapshot != previous {
             await Self.saveSnapshot(snapshot, to: store)
-            WidgetCenter.shared.reloadTimelines(ofKind: HouseholdPulseSnapshot.widgetKind)
+            await Self.reloadWidget()
         }
-        if case .fresh(let snapshot) = outcome { await reconcileDeliveries(snapshot) }
+        if case .fresh(let snapshot) = outcome { scheduleReconcile(snapshot) }
+    }
+
+    /// Reconciles `snapshot` after any pass already running; a newer snapshot replaces one still
+    /// waiting, so a burst costs one extra pass at most.
+    private func scheduleReconcile(_ snapshot: HouseholdPulseSnapshot) {
+        queuedSnapshot = snapshot
+        guard reconciling == nil else { return }
+        reconciling = Task {
+            while let next = queuedSnapshot {
+                queuedSnapshot = nil
+                await reconcileDeliveries(next)
+            }
+            reconciling = nil
+        }
     }
 
     /// Sign-out removes household data and cached thumbnails from the Home Screen and Lock Screen.
     private func clear() async {
         refreshing?.cancel()
         pendingDeliverySnapshot = nil
+        queuedSnapshot = nil
+        startBackoff.succeeded()
         lastRead = .distantPast
         await Self.saveSnapshot(nil, to: store)
         await Self.saveThumbnails([:], to: thumbnailStore)
-        WidgetCenter.shared.reloadTimelines(ofKind: HouseholdPulseSnapshot.widgetKind)
+        await Self.reloadWidget()
         for id in await Self.runningActivities().map(\.id) { await Self.endActivity(id, state: nil) }
     }
 
     private func reconcileDeliveries(_ snapshot: HouseholdPulseSnapshot) async {
+        guard model?.phase == .signedIn else { return }
         let running = await Self.runningActivities()
         // Always collapse any duplicate activities so deliveries occupy at most one slot.
         for duplicate in running.dropFirst() {
@@ -141,9 +166,7 @@ final class HouseholdPulseCoordinator {
         case .endDelivered(let summary):
             pendingDeliverySnapshot = nil
             let cached = await Self.syncThumbnails(for: summary.items, store: thumbnailStore)
-            if cached.changed {
-                WidgetCenter.shared.reloadTimelines(ofKind: HouseholdPulseSnapshot.widgetKind)
-            }
+            if cached.changed { await Self.reloadWidget() }
             if let primary {
                 let state = DeliveryActivityAttributes.ContentState(
                     summary, thumbnailKeys: cached.keys, now: now)
@@ -152,9 +175,7 @@ final class HouseholdPulseCoordinator {
         case .update(let summary):
             pendingDeliverySnapshot = nil
             let cached = await Self.syncThumbnails(for: summary.items, store: thumbnailStore)
-            if cached.changed {
-                WidgetCenter.shared.reloadTimelines(ofKind: HouseholdPulseSnapshot.widgetKind)
-            }
+            if cached.changed { await Self.reloadWidget() }
             if let primary {
                 let state = DeliveryActivityAttributes.ContentState(
                     summary, thumbnailKeys: cached.keys, now: now)
@@ -164,21 +185,34 @@ final class HouseholdPulseCoordinator {
             }
         case .start(let summary):
             let cached = await Self.syncThumbnails(for: summary.items, store: thumbnailStore)
-            if cached.changed {
-                WidgetCenter.shared.reloadTimelines(ofKind: HouseholdPulseSnapshot.widgetKind)
-            }
-            guard foreground else {
-                // Activity.request requires a foreground scene; retry once the app becomes active.
+            if cached.changed { await Self.reloadWidget() }
+            // Activity.request requires an active scene (`visibility` otherwise), and a refused
+            // start waits out its backoff; either way the next foregrounding retries.
+            guard foreground, LiveActivityRequestPolicy.canRequest, startBackoff.allows(at: now) else {
                 pendingDeliverySnapshot = snapshot
                 return
             }
             pendingDeliverySnapshot = nil
             let state = DeliveryActivityAttributes.ContentState(
                 summary, thumbnailKeys: cached.keys, now: now)
-            if let error = await Self.startActivity(state: state, now: now) {
+            switch await Self.startActivity(state: state, now: now) {
+            case .started:
+                startBackoff.succeeded()
+            case .disabled:
+                break
+            case .refused:
+                startBackoff.refused(at: .now)
+                pendingDeliverySnapshot = snapshot
+            case .failed(let error):
+                startBackoff.refused(at: .now)
                 Diagnostics.report(error, context: "shipments.liveActivity.start")
             }
         }
+    }
+
+    /// WidgetKit's reload is an XPC round trip; it never waits on the main actor.
+    @concurrent private static func reloadWidget() async {
+        WidgetCenter.shared.reloadTimelines(ofKind: HouseholdPulseSnapshot.widgetKind)
     }
 
     /// ActivityKit's synchronous XPC calls (`activities`, `areActivitiesEnabled`, `request`) and
@@ -279,35 +313,22 @@ final class HouseholdPulseCoordinator {
             .map { ($0.id, $0.content.state) }
     }
 
-    /// Starts the consolidated delivery Activity off the main actor, treating expected quota and
-    /// visibility refusals cleanly instead of reporting them as errors.
+    /// Starts the consolidated delivery Activity off the main actor. Quota and visibility
+    /// refusals come back as `.refused` (the caller backs off), never as reportable failures.
     @concurrent static func startActivity(
         state: DeliveryActivityAttributes.ContentState, now: Date,
         areEnabled: @Sendable () -> Bool = { ActivityAuthorizationInfo().areActivitiesEnabled },
-        request: @Sendable (DeliveryActivityAttributes.ContentState, Date) throws -> Void = {
+        request: @Sendable (DeliveryActivityAttributes.ContentState, Date) throws -> String = {
             state, now in
-            _ = try Activity.request(
+            try Activity.request(
                 attributes: DeliveryActivityAttributes(sessionID: UUID().uuidString),
                 content: ActivityContent(
                     state: state, staleDate: now.addingTimeInterval(4 * 60 * 60)),
-                pushType: nil)
+                pushType: nil
+            ).id
         }
-    ) async -> (any Error)? {
-        guard areEnabled() else { return nil }
-        do {
-            try request(state, now)
-            return nil
-        } catch let error as ActivityAuthorizationError {
-            switch error {
-            case .visibility, .denied, .unsupported, .unsupportedTarget,
-                .targetMaximumExceeded, .globalMaximumExceeded:
-                return nil
-            default:
-                return error
-            }
-        } catch {
-            return error
-        }
+    ) async -> LiveActivityStartOutcome {
+        LiveActivityStartOutcome.run(areEnabled: areEnabled()) { try request(state, now) }
     }
 
     @concurrent private static func updateActivity(

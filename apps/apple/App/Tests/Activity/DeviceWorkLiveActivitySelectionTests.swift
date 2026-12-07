@@ -201,28 +201,59 @@ struct DeviceWorkLiveActivitySelectionTests {
             #expect(updatedState.items[1].hasThumbnail == false)
 
             let seenMainThread = Mutex(false)
-            let quotaError = await HouseholdPulseCoordinator.startActivity(
+            let quota = await HouseholdPulseCoordinator.startActivity(
                 state: state, now: .now, areEnabled: { true }
             ) { _, _ in
                 if Thread.isMainThread { seenMainThread.withLock { $0 = true } }
                 throw ActivityAuthorizationError.targetMaximumExceeded
             }
-            #expect(quotaError == nil)
+            guard case .refused = quota else {
+                Issue.record("A quota refusal is expected, not reportable: \(quota)")
+                return
+            }
             #expect(seenMainThread.withLock { $0 } == false)
 
-            let visibilityError = await HouseholdPulseCoordinator.startActivity(
+            let visibility = await HouseholdPulseCoordinator.startActivity(
                 state: state, now: .now, areEnabled: { true }
             ) { _, _ in
                 throw ActivityAuthorizationError.visibility
             }
-            #expect(visibilityError == nil)
+            guard case .refused = visibility else {
+                Issue.record("A background refusal is expected, not reportable: \(visibility)")
+                return
+            }
 
             let unexpected = await HouseholdPulseCoordinator.startActivity(
                 state: state, now: .now, areEnabled: { true }
             ) { _, _ in
                 throw ActivityAuthorizationError.attributesTooLarge
             }
-            #expect(unexpected as? ActivityAuthorizationError == .attributesTooLarge)
+            guard case .failed(let error) = unexpected else {
+                Issue.record("An oversized payload is a fault: \(unexpected)")
+                return
+            }
+            #expect(error as? ActivityAuthorizationError == .attributesTooLarge)
+
+            let started = await HouseholdPulseCoordinator.startActivity(
+                state: state, now: .now, areEnabled: { true }
+            ) { _, _ in "activity-1" }
+            guard case .started("activity-1") = started else {
+                Issue.record("A granted request reports its id: \(started)")
+                return
+            }
+        }
+
+        @Test func startBackoffBoundsRetriesAndResetsOnSuccess() {
+            let start = Date(timeIntervalSinceReferenceDate: 0)
+            var backoff = LiveActivityRequestPolicy.Backoff()
+            #expect(backoff.allows(at: start))
+            backoff.refused(at: start)
+            #expect(!backoff.allows(at: start.addingTimeInterval(29)))
+            #expect(backoff.allows(at: start.addingTimeInterval(30)))
+            for _ in 0..<20 { backoff.refused(at: start) }
+            #expect(backoff.notBefore == start.addingTimeInterval(LiveActivityRequestPolicy.Backoff.ceiling))
+            backoff.succeeded()
+            #expect(backoff.allows(at: start))
         }
     #endif
 }

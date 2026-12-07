@@ -25,8 +25,8 @@ struct CodeModePanel: View {
                     note("Reading a code writes nothing.")
                 }
             }
-            .padding(.horizontal, FieldGuideTokens.Space.lg)
-            .padding(.bottom, FieldGuideTokens.Space.lg)
+            .padding(.horizontal, FieldGuideTokens.Space.md)
+            .padding(.bottom, FieldGuideTokens.Space.md)
             .frame(maxWidth: .infinity, alignment: .leading)
         }
         .fieldGuideScreen()

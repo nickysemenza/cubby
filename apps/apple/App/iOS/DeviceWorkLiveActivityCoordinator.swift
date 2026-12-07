@@ -5,6 +5,10 @@ import Observation
 
 /// One coordinator owns device work and device-started imports. Local progress stays separate
 /// from per-batch ActivityKit pushes, which update sealed imports while the app is asleep.
+///
+/// Starts follow `LiveActivityRequestPolicy`: only from an active scene, and a refused start (the
+/// per-app quota, a backgrounding race) backs off instead of retrying on every 5-second tick, so
+/// one refusal is one request, not hundreds of requests and Sentry events.
 @MainActor
 final class DeviceWorkLiveActivityCoordinator {
     static let shared = DeviceWorkLiveActivityCoordinator()
@@ -23,6 +27,8 @@ final class DeviceWorkLiveActivityCoordinator {
     private var lastPublished: DeviceWorkAttributes.ContentState?
     private var lastUpdate = Date.distantPast
     private var progressETA = DeviceWorkProgressETA()
+    private var localStartBackoff = LiveActivityRequestPolicy.Backoff()
+    private var importStartBackoff = LiveActivityRequestPolicy.Backoff()
 
     func start(model: AppModel, foreground: Bool) {
         self.model = model
@@ -116,13 +122,18 @@ final class DeviceWorkLiveActivityCoordinator {
             guard changedTask || (due && state != lastPublished) else { return }
             await Self.updateLocalActivity(id, state: state)
         } else {
-            guard foreground else { return }
+            guard foreground, LiveActivityRequestPolicy.canRequest, localStartBackoff.allows(at: .now)
+            else { return }
             switch await Self.startLocalActivity(state: state) {
             case .started:
-                break
+                localStartBackoff.succeeded()
             case .disabled:
                 return
+            case .refused:
+                localStartBackoff.refused(at: .now)
+                return
             case .failed(let error):
+                localStartBackoff.refused(at: .now)
                 Diagnostics.report(error, context: "deviceWork.liveActivity.start")
                 return
             }
@@ -246,15 +257,27 @@ final class DeviceWorkLiveActivityCoordinator {
                     await Self.updateActivity(existing.id, state: state)
                 }
             } else {
-                guard foreground, flow.isBusy, uploading, !startedBatches.contains(flow.liveActivityBatchID)
+                guard foreground, flow.isBusy, uploading, !startedBatches.contains(flow.liveActivityBatchID),
+                    LiveActivityRequestPolicy.canRequest, importStartBackoff.allows(at: .now)
                 else { continue }
                 switch await Self.startPhotoRunActivity(runID: runID, state: state) {
                 case .started(let newID):
+                    importStartBackoff.succeeded()
                     activityID = newID
                     active.append((id: newID, runID: runID))
                 case .disabled:
                     continue
+                case .refused(let error):
+                    importStartBackoff.refused(at: .now)
+                    // A full quota frees no slot by retrying: this batch shows its progress in
+                    // the app and its notification instead of asking again every tick.
+                    if LiveActivityRequestPolicy.isQuotaRefusal(error) {
+                        startedBatches.insert(flow.liveActivityBatchID)
+                    }
+                    continue
                 case .failed(let error):
+                    importStartBackoff.refused(at: .now)
+                    startedBatches.insert(flow.liveActivityBatchID)
                     Diagnostics.report(error, context: "photos.import.liveActivity.start")
                     continue
                 }
@@ -287,18 +310,6 @@ final class DeviceWorkLiveActivityCoordinator {
         }
     }
 
-    private enum LocalStartOutcome: Sendable {
-        case started
-        case disabled
-        case failed(any Error)
-    }
-
-    private enum PhotoRunStartOutcome: Sendable {
-        case started(String)
-        case disabled
-        case failed(any Error)
-    }
-
     // ActivityKit's synchronous XPC calls (`activities`, `areActivitiesEnabled`, `request`) and
     // non-Sendable `Activity` handles stay off the main actor so a slow daemon reply never blocks UI.
     @concurrent private static func hasRunningWorkOrImportActivity() async -> Bool {
@@ -324,17 +335,14 @@ final class DeviceWorkLiveActivityCoordinator {
 
     @concurrent private static func startLocalActivity(
         state: DeviceWorkAttributes.ContentState
-    ) async -> LocalStartOutcome {
-        guard ActivityAuthorizationInfo().areActivitiesEnabled else { return .disabled }
-        do {
-            _ = try Activity.request(
+    ) async -> LiveActivityStartOutcome {
+        LiveActivityStartOutcome.run(areEnabled: ActivityAuthorizationInfo().areActivitiesEnabled) {
+            try Activity.request(
                 attributes: DeviceWorkAttributes(sessionID: UUID().uuidString),
                 content: ActivityContent(
                     state: state, staleDate: Date.now.addingTimeInterval(90)),
-                pushType: nil)
-            return .started
-        } catch {
-            return .failed(error)
+                pushType: nil
+            ).id
         }
     }
 
@@ -367,15 +375,12 @@ final class DeviceWorkLiveActivityCoordinator {
 
     @concurrent private static func startPhotoRunActivity(
         runID: String, state: PhotoRunActivityAttributes.ContentState
-    ) async -> PhotoRunStartOutcome {
-        guard ActivityAuthorizationInfo().areActivitiesEnabled else { return .disabled }
-        do {
-            let activity = try Activity.request(
+    ) async -> LiveActivityStartOutcome {
+        LiveActivityStartOutcome.run(areEnabled: ActivityAuthorizationInfo().areActivitiesEnabled) {
+            try Activity.request(
                 attributes: PhotoRunActivityAttributes(runId: runID),
-                content: ActivityContent(state: state, staleDate: nil), pushType: .token)
-            return .started(activity.id)
-        } catch {
-            return .failed(error)
+                content: ActivityContent(state: state, staleDate: nil), pushType: .token
+            ).id
         }
     }
 

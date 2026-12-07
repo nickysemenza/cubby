@@ -9,7 +9,7 @@ struct StartupView: View {
             .ignoresSafeArea()
             .overlay(alignment: .bottom) {
                 LoadingIndicator(label: "Checking sign-in")
-                    .padding(FieldGuideTokens.Space.xxl)
+                    .padding(FieldGuideTokens.Space.xl)
             }
             .background(FieldGuideTokens.canvas.ignoresSafeArea())
     }

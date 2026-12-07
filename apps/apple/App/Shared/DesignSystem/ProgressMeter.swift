@@ -5,21 +5,63 @@ import SwiftUI
 /// one segment per unit, a larger one as a proportional bar, and an unknown total as a dashed
 /// indeterminate track. `row` is a 40×5 track beside its label; `block` a full-width track over
 /// it. Hollow always means queued.
+///
+/// `init(fraction:)` draws the same track for a plain share (a walk's position, an import's
+/// coverage) that has no unit counts, so every determinate bar in the app reads alike instead
+/// of mixing system `ProgressView` bars and hand-drawn rectangles.
 struct ProgressMeter: View {
     enum Variant { case row, block }
 
-    let value: ProgressValue
-    var note: String? = nil
-    var variant: Variant = .block
+    private enum Source {
+        case value(ProgressValue)
+        case fraction(Double, label: String?)
+    }
+
+    private let source: Source
+    private let note: String?
+    private let variant: Variant
     /// Draws completed work in the paused colour.
-    var paused = false
-    var showsLabel = true
+    private let paused: Bool
+    private let showsLabel: Bool
+
+    init(
+        value: ProgressValue, note: String? = nil, variant: Variant = .block, paused: Bool = false,
+        showsLabel: Bool = true
+    ) {
+        source = .value(value)
+        self.note = note
+        self.variant = variant
+        self.paused = paused
+        self.showsLabel = showsLabel
+    }
+
+    /// A determinate share, clamped to 0…1; `label` is drawn beside or under the track and spoken.
+    init(fraction: Double, label: String? = nil, variant: Variant = .block) {
+        source = .fraction(fraction.isFinite ? min(max(fraction, 0), 1) : 0, label: label)
+        note = nil
+        self.variant = variant
+        paused = false
+        showsLabel = label != nil
+    }
 
     private var title: String {
-        [
-            value.label, value.failed > 0 ? "\(value.failed) failed" : nil,
-            value.stalled > 0 ? "\(value.stalled) stalled" : nil, note,
-        ].compactMap { $0 }.joined(separator: " · ")
+        switch source {
+        case .value(let value):
+            [
+                value.label, value.failed > 0 ? "\(value.failed) failed" : nil,
+                value.stalled > 0 ? "\(value.stalled) stalled" : nil, note,
+            ].compactMap { $0 }.joined(separator: " · ")
+        case .fraction(let fraction, let label):
+            label ?? "\(Int((fraction * 100).rounded()))%"
+        }
+    }
+
+    private var spokenTitle: String {
+        switch source {
+        case .value(let value) where value.total == nil: return "\(title), total unknown"
+        case .fraction(_, nil): return "Progress"
+        default: return title
+        }
     }
 
     var body: some View {
@@ -42,11 +84,39 @@ struct ProgressMeter: View {
             }
         }
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(value.total == nil ? "\(title), total unknown" : title)
+        .accessibilityLabel(spokenTitle)
+        .accessibilityValue(accessibilityPercent)
     }
 
-    private var track: some View {
-        let track = value.track
+    private var accessibilityPercent: String {
+        guard case .fraction(let fraction, _) = source else { return "" }
+        return "\(Int((fraction * 100).rounded())) percent"
+    }
+
+    @ViewBuilder private var track: some View {
+        switch source {
+        case .value(let value): unitTrack(value.track)
+        case .fraction(let fraction, _): fractionTrack(fraction)
+        }
+    }
+
+    /// One done run over the hairline track, full width at 1 (no trailing run gap).
+    private func fractionTrack(_ fraction: Double) -> some View {
+        let done = FieldGuideTokens.Work.progressDone
+        let hairline = FieldGuideTokens.hairline
+        return Canvas { context, size in
+            context.fill(
+                Path(roundedRect: CGRect(origin: .zero, size: size), cornerRadius: 1.5),
+                with: .color(hairline))
+            context.fill(
+                Path(
+                    roundedRect: CGRect(x: 0, y: 0, width: size.width * fraction, height: size.height),
+                    cornerRadius: 1.5),
+                with: .color(done))
+        }
+    }
+
+    private func unitTrack(_ track: ProgressValue.Track) -> some View {
         let done = paused ? FieldGuideTokens.Work.paused : FieldGuideTokens.Work.progressDone
         let colors: [ProgressValue.UnitState: Color] = [
             .done: done, .active: FieldGuideTokens.Work.running, .failed: FieldGuideTokens.Work.failed,
