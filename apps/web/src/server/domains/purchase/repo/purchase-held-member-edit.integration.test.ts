@@ -273,7 +273,7 @@ describe("member edits on a held Purchase", () => {
     const held = await heldPurchase();
     // A visit that reports success without publishing the edit.
     const reconcile = vi
-      .spyOn(kernelApi, "reconcileNow")
+      .spyOn(kernelApi, "reconcileMemberMutation")
       .mockImplementation(async (_db, scopes) =>
         scopes.map((scope) => ({ scope, status: "applied", gaps: [] })),
       );
