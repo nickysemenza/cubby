@@ -8,7 +8,10 @@ import type { Pure, ScopeRef } from "~/server/kernel/declare";
 import { createBankEvent, type BankPaymentNotices } from "./bank-event";
 import {
   canonicalCopy,
+  canonicalRenamedCopy,
   crossSourceCopyGroup,
+  renamedAccountCopyGroup,
+  type RenamedCopy,
   type StatementCopy,
 } from "./keyed-historical-attachment";
 
@@ -52,12 +55,20 @@ type Charge = { occurrence: Occurrence; observation: Observation };
 
 function charge(
   source: string,
-  overrides: Partial<
+  {
+    identityKind = "provider",
+    ...overrides
+  }: Partial<
     Pick<
       Observation,
-      "statementDate" | "rawDescription" | "merchant" | "providerAmount"
+      | "statementDate"
+      | "rawDescription"
+      | "merchant"
+      | "providerAmount"
+      | "accountDescriptor"
+      | "batchId"
     >
-  > = {},
+  > & { identityKind?: Occurrence["identityKind"] } = {},
 ): Charge {
   const occurrenceId = nextId();
   const observationId = nextId();
@@ -65,7 +76,7 @@ function charge(
     occurrence: fromPartial<Occurrence>({
       id: occurrenceId,
       source,
-      identityKind: "provider",
+      identityKind,
       reviewState: "ready",
       disposition: "open",
       accountId: ACCOUNT_ID,
@@ -119,6 +130,7 @@ function bankInput(
   options: {
     peers?: readonly (Charge & { transactionId?: string })[];
     candidates?: readonly Candidate[];
+    sameSourceTargets?: readonly string[];
   } = {},
 ): BankInput {
   return {
@@ -137,7 +149,7 @@ function bankInput(
         peer.transactionId ? [peer.transactionId] : [],
       ),
     ),
-    sameSourceTargets: new Set(),
+    sameSourceTargets: new Set(options.sameSourceTargets),
     independentSourceTargets: new Set(),
     statementTargets: new Set(),
     historicalTargets: new Set(),
@@ -411,6 +423,255 @@ describe("bankEvent cross-source copies of one unbooked charge", () => {
     const pair = crossSourceCopyGroup(mint, [copilot]);
     expect(pair?.map((member) => member.occurrenceId)).toEqual(["a", "b"]);
     expect(canonicalCopy(pair!).source).toBe("copilot");
+  });
+});
+
+describe("bankEvent renamed-account re-exports of one unbooked charge", () => {
+  // A no-break space: one export's respelling of the account name.
+  const NBSP = String.fromCharCode(0xa0);
+  /** One legacy export row under the given account name. */
+  const renamed = (
+    source: string,
+    accountDescriptor: string,
+    overrides: Parameters<typeof charge>[1] = {},
+  ) =>
+    charge(source, { identityKind: "legacy", accountDescriptor, ...overrides });
+  const causes = (result: ReturnType<typeof reconcile>) =>
+    result.gaps.map((gap) => gap.cause);
+  const others = <T>(rows: readonly T[], self: T) =>
+    rows.filter((row) => row !== self);
+
+  it("books a same-batch respelled account once, from its canonical copy", () => {
+    const first = renamed("mint", `Synthetic${NBSP}Rewards Card`);
+    const second = renamed("mint", "Synthetic Rewards Card", {
+      batchId: first.observation.batchId,
+    });
+
+    const [firstResult, secondResult] = [first, second].map((self) =>
+      reconcile(bankInput(self, { peers: others([first, second], self) })),
+    );
+
+    expect(firstResult!.records).toHaveLength(1);
+    expect(firstResult!.emits).toContainEqual({
+      kind: "bankEvent",
+      key: second.occurrence.id,
+    });
+    expect(secondResult!.records).toEqual([]);
+    expect(causes(secondResult!)).toEqual([
+      "bankEvent.preferred-source-copy-first-booking",
+    ]);
+  });
+
+  it("books three renamed copies across batches once", () => {
+    const rows = [
+      renamed("mint", "Synthetic Rewards Card"),
+      renamed("mint", "Synthetic Rewards Visa"),
+      renamed("mint", "Synthetic® Rewards Card"),
+    ];
+
+    const results = rows.map((self) =>
+      reconcile(bankInput(self, { peers: others(rows, self) })),
+    );
+
+    expect(results.map((result) => result.records.length)).toEqual([1, 0, 0]);
+    for (const waiting of results.slice(1))
+      expect(causes(waiting)).toEqual([
+        "bankEvent.preferred-source-copy-first-booking",
+      ]);
+  });
+
+  it("books two same-day charges exported under one account name separately", () => {
+    const first = renamed("mint", "Synthetic Rewards Card");
+    const rows = [
+      first,
+      renamed("mint", "Synthetic Rewards Card", {
+        batchId: first.observation.batchId,
+      }),
+      // The same two charges in a later export, under the renamed account.
+      renamed("mint", "Synthetic Rewards Visa"),
+      renamed("mint", "Synthetic Rewards Visa"),
+    ];
+
+    for (const self of rows) {
+      const result = reconcile(bankInput(self, { peers: others(rows, self) }));
+      expect(result.records).toHaveLength(1);
+      expect(result.gaps).toEqual([]);
+    }
+  });
+
+  it("lets the member's accepted copy book first", () => {
+    const first = renamed("mint", "Synthetic Rewards Card");
+    const second = renamed("mint", "Synthetic Rewards Visa");
+    const decisions = [
+      {
+        channel: "assignment",
+        subject: `bank:${second.occurrence.id}`,
+        slot: "accept",
+        kind: "set",
+        value: true,
+      },
+    ];
+
+    expect(
+      reconcile(bankInput(second, { peers: [first] }), { decisions }).records,
+    ).toHaveLength(1);
+    expect(
+      causes(reconcile(bankInput(first, { peers: [second] }), { decisions })),
+    ).toEqual(["bankEvent.preferred-source-copy-first-booking"]);
+  });
+
+  it.each([
+    { name: "a same-batch respelling", batch: true, extra: false },
+    { name: "the second of three renamed copies", batch: false, extra: true },
+  ])(
+    "attaches $name to the transaction its canonical copy booked",
+    ({ batch, extra }) => {
+      const booked = transaction();
+      const original = renamed("mint", "Synthetic Rewards Card");
+      const canonical = { ...original, transactionId: booked.id };
+      const self = renamed(
+        "mint",
+        `Synthetic${NBSP}Rewards Card`,
+        batch ? { batchId: original.observation.batchId } : {},
+      );
+      const third = renamed("mint", "Synthetic Rewards Visa");
+
+      const result = reconcile(
+        bankInput(self, {
+          peers: extra ? [canonical, third] : [canonical],
+          candidates: [booked],
+          sameSourceTargets: [booked.id],
+        }),
+      );
+
+      expect(result.records).toEqual([]);
+      expect(result.gaps).toEqual([]);
+      expect(result.attachments).toEqual([
+        { naturalKey: `accepted:${booked.id}`, id: booked.id },
+      ]);
+      // Attaching wakes the renamed copy still waiting on the booking.
+      expect(result.emits).toEqual([
+        ...(extra ? [{ kind: "bankEvent", key: third.occurrence.id }] : []),
+        { kind: "purchaseEvent", key: booked.id },
+      ]);
+    },
+  );
+
+  it("collapses one export's renamed copies before matching another export's copy", () => {
+    const prime = renamed("copilot", "Synthetic Prime Visa (...2505)");
+    const rewards = renamed(
+      "copilot",
+      "Synthetic Prime Rewards Visa Signature (...2505)",
+    );
+    const mint = charge("mint", { accountDescriptor: "CREDIT CARD" });
+    const rows = [prime, rewards, mint];
+
+    const [primeResult, rewardsResult, mintResult] = rows.map((self) =>
+      reconcile(bankInput(self, { peers: others(rows, self) })),
+    );
+
+    expect(primeResult!.records).toHaveLength(1);
+    expect(primeResult!.emits).toEqual(
+      expect.arrayContaining([
+        { kind: "bankEvent", key: rewards.occurrence.id },
+        { kind: "bankEvent", key: mint.occurrence.id },
+      ]),
+    );
+    for (const waiting of [rewardsResult!, mintResult!]) {
+      expect(waiting.records).toEqual([]);
+      expect(causes(waiting)).toEqual([
+        "bankEvent.preferred-source-copy-first-booking",
+      ]);
+    }
+
+    // Once the canonical Copilot copy books, both waiting rows attach to it.
+    const booked = transaction();
+    const bookedPrime = { ...prime, transactionId: booked.id };
+    for (const [self, peers, sameSourceTargets] of [
+      [rewards, [bookedPrime, mint], [booked.id]],
+      [mint, [bookedPrime, rewards], []],
+    ] as const) {
+      const result = reconcile(
+        bankInput(self, { peers, candidates: [booked], sameSourceTargets }),
+      );
+      expect(result.records).toEqual([]);
+      expect(result.gaps).toEqual([]);
+      expect(result.attachments).toEqual([
+        { naturalKey: `accepted:${booked.id}`, id: booked.id },
+      ]);
+    }
+  });
+
+  it("groups only bookable positional rows with distinct account names", () => {
+    const copy = (
+      occurrenceId: string,
+      accountDescriptor: string | null,
+      overrides: Partial<RenamedCopy> = {},
+    ): RenamedCopy => ({
+      occurrenceId,
+      source: "mint",
+      identityKind: "legacy",
+      accepted: false,
+      statementDate: "2026-04-02",
+      providerAmount: -990n,
+      rawDescription: "SYNTHETIC CINEMA",
+      merchant: null,
+      transactionId: null,
+      accountDescriptor,
+      bookable: true,
+      ...overrides,
+    });
+    const self = copy("b", "Card A");
+
+    expect(
+      renamedAccountCopyGroup(self, [copy("a", "Card B")])?.map(
+        (member) => member.occurrenceId,
+      ),
+    ).toEqual(["b", "a"]);
+    for (const rows of [
+      [copy("a", "Card A")],
+      [copy("a", "Card B"), copy("c", "Card B")],
+      [copy("a", null)],
+      [copy("a", "Card B", { identityKind: "provider" })],
+      [copy("a", "Card B", { bookable: false })],
+      [copy("a", "Card B"), copy("c", "Card A", { bookable: false })],
+    ])
+      expect(renamedAccountCopyGroup(self, rows)).toBeNull();
+    expect(
+      renamedAccountCopyGroup(copy("b", "Card A", { rawDescription: "" }), [
+        copy("a", "Card B", { rawDescription: "" }),
+      ]),
+    ).toBeNull();
+    // Another description, day, amount or source is another charge.
+    expect(
+      renamedAccountCopyGroup(self, [
+        copy("a", "Card B"),
+        copy("c", "Card A", { rawDescription: "SYNTHETIC GROCER" }),
+        copy("d", "Card A", { statementDate: "2026-04-03" }),
+        copy("e", "Card A", { providerAmount: -991n }),
+        copy("f", "Card A", { source: "copilot" }),
+        copy("g", "Card C", { bookable: false }),
+      ])?.map((member) => member.occurrenceId),
+    ).toEqual(["b", "a"]);
+
+    const group = renamedAccountCopyGroup(self, [
+      copy("a", "Card B"),
+      copy("c", "Card C", { accepted: true }),
+    ])!;
+    expect(canonicalRenamedCopy(group).occurrenceId).toBe("c");
+    expect(
+      canonicalRenamedCopy(
+        renamedAccountCopyGroup(self, [
+          copy("a", "Card B", { accepted: true }),
+          copy("c", "Card C", { transactionId: "booked" }),
+        ])!,
+      ).occurrenceId,
+    ).toBe("c");
+    expect(
+      canonicalRenamedCopy(
+        renamedAccountCopyGroup(self, [copy("a", "Card B")])!,
+      ).occurrenceId,
+    ).toBe("a");
   });
 });
 

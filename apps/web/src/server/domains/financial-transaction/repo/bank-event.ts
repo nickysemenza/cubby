@@ -73,6 +73,7 @@ import {
 } from "~/server/domains/financial-transaction/repo/financial-source-evidence";
 import {
   canonicalCopy,
+  canonicalRenamedCopy,
   crossSourceCopyGroup,
   exactTwinAttachmentRule,
   historicalAttachmentRule,
@@ -80,7 +81,10 @@ import {
   legacyProviderAttachmentRule,
   matchesCopyDateAndDescriptor,
   matchesExactTwin,
+  renamedAccountCopyGroup,
+  renamedCopyStandIns,
   renamedReexportAttachmentRule,
+  type RenamedCopy,
   type StatementCopy,
 } from "~/server/domains/financial-transaction/repo/keyed-historical-attachment";
 import { isTransferPairKind } from "~/server/domains/ledger-transfer/policy/transfer-kind";
@@ -1564,9 +1568,9 @@ export function createBankEvent(
   const bankEvent = defineReconciler<BankInput | BankProblem>({
     scope: "bankEvent",
     lane: "money",
-    version: 14,
+    version: 15,
     causes: {
-      "kernel.held-baseline": 2,
+      "kernel.held-baseline": 3,
       "bankEvent.whether-statement-charge-existing-transaction-same-dis": 2,
       "bankEvent.statement-transaction-kind-votes-counterparty-require": 2,
     },
@@ -2696,10 +2700,15 @@ export function createBankEvent(
             (peer.observation.providerAmount === observation?.providerAmount &&
               peerOnAccount(peer) !== false),
         );
-        const activePeers = peers.filter((p) => !p.deferredToProviderId);
         const selfAccepted = Boolean(
           acceptance && (acceptance.value === true || bulk),
         );
+        const peerAccepted = (p: (typeof peers)[number]) =>
+          Boolean(
+            c.decision("assignment", `bank:${p.owner.id}`, "accept")?.value,
+          );
+        const peerRejected = (p: (typeof peers)[number]) =>
+          c.decision("rejection", `bank:${p.owner.id}`)?.kind === "reject";
         const asCopy = (
           occurrence: typeof sourceOccurrence.$inferSelect,
           row: typeof sourceTransactionRecord.$inferSelect,
@@ -2716,6 +2725,41 @@ export function createBankEvent(
           merchant: row.merchant,
           transactionId,
         });
+        // One export can record a charge again under a renamed account: each
+        // unambiguous group books once, from its canonical copy.
+        const renamedRows: RenamedCopy[] = peers
+          .filter((p) => !peerRejected(p))
+          .map((p) => ({
+            ...asCopy(p.owner, p.observation, peerAccepted(p), p.transactionId),
+            accountDescriptor: p.observation.accountDescriptor,
+            bookable:
+              p.owner.reviewState === "ready" &&
+              p.owner.disposition === "open" &&
+              !p.deferredToProviderId &&
+              (peerOnAccount(p) === true ||
+                candidates.some((row) => row.id === p.transactionId)),
+          }));
+        const selfRenamed: RenamedCopy | null =
+          observation && owner.disposition === "open"
+            ? {
+                ...asCopy(owner, observation, selfAccepted, null),
+                accountDescriptor: observation.accountDescriptor,
+                // A legacy row paired with its provider row books there.
+                bookable: !input.legacyProviderPeers.length,
+              }
+            : null;
+        const renamedGroup = selfRenamed
+          ? renamedAccountCopyGroup(selfRenamed, renamedRows)
+          : null;
+        const renamedTargets = uniq(
+          (renamedGroup ?? []).flatMap((member) => member.transactionId ?? []),
+        );
+        const standIns = selfRenamed
+          ? renamedCopyStandIns([selfRenamed, ...renamedRows])
+          : new Set<string>();
+        const activePeers = peers.filter(
+          (p) => !p.deferredToProviderId && !standIns.has(p.owner.id),
+        );
         // Overlapping exports record one charge once per source: the
         // unambiguous copies of this occurrence on this account, if any.
         const copyGroup =
@@ -2729,18 +2773,14 @@ export function createBankEvent(
                       p.owner.disposition === "open" &&
                       p.observation.providerAmount ===
                         observation.providerAmount &&
-                      c.decision("rejection", `bank:${p.owner.id}`)?.kind !==
-                        "reject" &&
+                      !peerRejected(p) &&
                       peerOnAccount(p) === true,
                   )
                   .map((p) =>
                     asCopy(
                       p.owner,
                       p.observation,
-                      Boolean(
-                        c.decision("assignment", `bank:${p.owner.id}`, "accept")
-                          ?.value,
-                      ),
+                      peerAccepted(p),
                       p.transactionId,
                     ),
                   ),
@@ -2815,6 +2855,8 @@ export function createBankEvent(
             : twin;
         };
         const isRenamedAccountReexport = (row: (typeof candidates)[number]) => {
+          if (renamedTargets.length === 1 && renamedTargets[0] === row.id)
+            return true;
           if (
             !observation ||
             (owner.identityKind !== "legacy" &&
@@ -2881,8 +2923,12 @@ export function createBankEvent(
               if (peerTarget)
                 return { row: peerTarget, proof: legacyProviderAttachmentRule };
             }
-            if (open.length === 1 && isRenamedAccountReexport(open[0]!))
-              return { row: open[0]!, proof: renamedReexportAttachmentRule };
+            const renamed = open.filter(isRenamedAccountReexport);
+            if (
+              renamed.length === 1 &&
+              (open.length === 1 || renamedTargets.includes(renamed[0]!.id))
+            )
+              return { row: renamed[0]!, proof: renamedReexportAttachmentRule };
             const [historicalTargetId] = input.historicalTargets;
             if (
               input.historicalTargets.size === 1 &&
@@ -2920,7 +2966,7 @@ export function createBankEvent(
                 { kind: "bankEvent", key: peer.occurrenceId },
                 { when: "changed" },
               );
-          for (const member of copyGroup ?? [])
+          for (const member of [...(copyGroup ?? []), ...(renamedGroup ?? [])])
             if (member.occurrenceId !== owner.id && !member.transactionId)
               c.emit(
                 { kind: "bankEvent", key: member.occurrenceId },
@@ -2928,6 +2974,28 @@ export function createBankEvent(
               );
           c.emit({ kind: "purchaseEvent", key: pairs.row.id });
           return c.done();
+        }
+        const unbookedRenamed = renamedGroup?.every(
+          (member) => !member.transactionId,
+        )
+          ? renamedGroup
+          : null;
+        if (unbookedRenamed) {
+          // One renamed copy books; the others attach to it once it exists.
+          if (canonicalRenamedCopy(unbookedRenamed).occurrenceId !== owner.id) {
+            c.gap.evidence(
+              "The preferred renamed-account copy's first booking",
+              "cubby",
+              { cause: "bankEvent.preferred-source-copy-first-booking" },
+            );
+            return retained(c);
+          }
+          for (const member of unbookedRenamed)
+            if (member.occurrenceId !== owner.id)
+              c.emit(
+                { kind: "bankEvent", key: member.occurrenceId },
+                { when: "changed" },
+              );
         }
         const unbookedCopies = copyGroup?.every(
           (member) => !member.transactionId,

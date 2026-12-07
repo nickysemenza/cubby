@@ -173,15 +173,186 @@ export function canonicalCopy<T extends StatementCopy>(
   );
 }
 
+/** A statement copy with the account name its export recorded. */
+export type RenamedCopy = StatementCopy & {
+  accountDescriptor: string | null;
+  /** Ready, open, unrejected and on this account: it may book here. */
+  bookable: boolean;
+};
+
+const isPositionalIdentity = (kind: string | null) =>
+  kind === sourceOccurrenceIdentityKind.enum.legacy ||
+  kind === sourceOccurrenceIdentityKind.enum.positioned;
+
+/**
+ * `self` and the bookable rows that record its charge again under another
+ * name of the same account: one source, day, amount and description, each
+ * exported under its own account descriptor (a renamed card or a respelled
+ * account in one export). Two rows sharing an account descriptor are two
+ * charges, so any repeated, missing or provider-keyed copy of the charge
+ * makes the group ambiguous. Rows that cannot book here still count toward
+ * that proof but never join. Null without a second member.
+ */
+export function renamedAccountCopyGroup<T extends RenamedCopy>(
+  self: T,
+  rows: readonly T[],
+): readonly [T, ...T[]] | null {
+  const descriptor = canonicalDescriptor(self.rawDescription ?? "");
+  if (!descriptor || !self.bookable) return null;
+  const matching = [
+    self,
+    ...rows.filter(
+      (row) =>
+        row.occurrenceId !== self.occurrenceId &&
+        row.source === self.source &&
+        row.statementDate === self.statementDate &&
+        row.providerAmount === self.providerAmount &&
+        canonicalDescriptor(row.rawDescription ?? "") === descriptor,
+    ),
+  ];
+  if (
+    matching.some(
+      (row) =>
+        !row.accountDescriptor || !isPositionalIdentity(row.identityKind),
+    ) ||
+    new Set(matching.map((row) => row.accountDescriptor)).size !==
+      matching.length
+  )
+    return null;
+  const [first, second, ...rest] = matching.filter((row) => row.bookable);
+  return first && second ? [first, second, ...rest] : null;
+}
+
+/**
+ * The renamed copy that books for its group, the same from every member: a
+ * booked copy, then an accepted one, then a provider identity, then id.
+ */
+export function canonicalRenamedCopy<T extends RenamedCopy>(
+  group: readonly [T, ...T[]],
+): T {
+  return group.reduce((best, member) =>
+    (Number(!!member.transactionId) - Number(!!best.transactionId) ||
+      Number(member.accepted) - Number(best.accepted) ||
+      Number(member.identityKind === "provider") -
+        Number(best.identityKind === "provider") ||
+      Number(member.occurrenceId < best.occurrenceId)) > 0
+      ? member
+      : best,
+  );
+}
+
+/**
+ * The rows another renamed copy of their charge stands in for: each
+ * unambiguous renamed-account group keeps only its canonical copy, unless
+ * its members already hold two transactions.
+ */
+export function renamedCopyStandIns<T extends RenamedCopy>(
+  rows: readonly T[],
+): ReadonlySet<string> {
+  const away = new Set<string>();
+  for (const row of rows) {
+    const group = renamedAccountCopyGroup(row, rows);
+    if (
+      group &&
+      new Set(group.flatMap((member) => member.transactionId ?? [])).size <=
+        1 &&
+      canonicalRenamedCopy(group) !== row
+    )
+      away.add(row.occurrenceId);
+  }
+  return away;
+}
+
+const renamedReexportPeers = z.array(
+  z.object({
+    id: z.string(),
+    identityKind: z.string(),
+    ready: z.boolean(),
+    owner: z.boolean(),
+    booked: z.boolean(),
+    accountDescriptor: z.string().nullable(),
+    rawDescription: z.string().nullable(),
+  }),
+);
+
+/**
+ * Whether every same-source holder of the transaction is a renamed-account
+ * copy of this occurrence's charge, in one unambiguous group that holds no
+ * other transaction.
+ */
+function isRenamedGroupAttachment(row: {
+  occurrenceId: string;
+  source: string;
+  identityKind: string;
+  statementDate: string;
+  rawDescription: string | null;
+  accountDescriptor: string | null;
+  sameSourceOwnerCount: number;
+  renamedReexportPeers: string;
+}): boolean {
+  const copy = (
+    occurrenceId: string,
+    fields: Pick<
+      RenamedCopy,
+      | "identityKind"
+      | "rawDescription"
+      | "accountDescriptor"
+      | "transactionId"
+      | "bookable"
+    >,
+  ): RenamedCopy & { owner?: boolean } => ({
+    occurrenceId,
+    source: row.source,
+    accepted: false,
+    statementDate: row.statementDate,
+    providerAmount: 0n,
+    merchant: null,
+    ...fields,
+  });
+  const peers = renamedReexportPeers
+    .parse(JSON.parse(row.renamedReexportPeers))
+    .map((peer) => ({
+      ...copy(peer.id, {
+        identityKind: peer.identityKind,
+        rawDescription: peer.rawDescription,
+        accountDescriptor: peer.accountDescriptor,
+        // The held transaction, another one, or none.
+        transactionId: peer.owner ? "held" : peer.booked ? peer.id : null,
+        bookable: peer.ready,
+      }),
+      owner: peer.owner,
+    }));
+  const group = renamedAccountCopyGroup(
+    copy(row.occurrenceId, {
+      identityKind: row.identityKind,
+      rawDescription: row.rawDescription,
+      accountDescriptor: row.accountDescriptor,
+      transactionId: null,
+      bookable: true,
+    }),
+    peers,
+  );
+  const owners = peers.filter((peer) => peer.owner);
+  return (
+    !!group &&
+    owners.length > 0 &&
+    owners.length === row.sameSourceOwnerCount &&
+    owners.every((owner) => group.includes(owner)) &&
+    group.every((member) => !member.transactionId || member.owner)
+  );
+}
+
 /**
  * Attach an unbooked SourceOccurrence to an existing FinancialTransaction
  * without creating or mutating any money record when proven by:
  * 1. A unique direct `historicalTransactionId` FinancialEvidenceAlias binding,
  * 2. A unique 1-to-1 same-source `v1:` alias linking a `legacy` occurrence to
  *    the `provider` occurrence that already owns the transaction, or
- * 3. A strict 1-to-1 cross-source copy matching an existing transaction owned
+ * 3. A renamed-account re-export: every same-source holder of the
+ *    transaction records this charge under another name of the account, or
+ * 4. A strict 1-to-1 cross-source copy matching an existing transaction owned
  *    by another source, or
- * 4. The one exact twin on the account: the only live transaction of this
+ * 5. The one exact twin on the account: the only live transaction of this
  *    amount whose date and descriptor match, which no other statement
  *    occurrence owns or accepts and no same-source charge competes for.
  */
@@ -228,9 +399,11 @@ export const keyedHistoricalAttachment: NonNullable<
     const [row] = (
       await q.execute<{
         occurrenceShortcode: string;
+        source: string;
         identityKind: string;
         statementDate: string;
         rawDescription: string | null;
+        accountDescriptor: string | null;
         merchant: string | null;
         postedDate: string | null;
         transactionDate: string | null;
@@ -247,6 +420,7 @@ export const keyedHistoricalAttachment: NonNullable<
         sameSourceOwnerCount: number;
         renamedReexportRawDescription: string | null;
         renamedReexportCompetitor: boolean;
+        renamedReexportPeers: string;
         crossSourceOwnerCount: number;
         sameSourceWindowCompetitor: boolean;
         ownAttached: boolean;
@@ -361,9 +535,11 @@ export const keyedHistoricalAttachment: NonNullable<
       )
       SELECT
         o.shortcode AS "occurrenceShortcode",
+        o.source AS source,
         o."identityKind" AS "identityKind",
         head."statementDate"::text AS "statementDate",
         head."rawDescription" AS "rawDescription",
+        head."accountDescriptor" AS "accountDescriptor",
         head.merchant AS merchant,
         ft."postedDate"::text AS "postedDate",
         ft."transactionDate"::text AS "transactionDate",
@@ -422,6 +598,38 @@ export const keyedHistoricalAttachment: NonNullable<
               )
             )
         ) AS "renamedReexportCompetitor",
+        (
+          SELECT coalesce(jsonb_agg(jsonb_build_object(
+            'id', other.id,
+            'identityKind', other."identityKind",
+            'ready', other."reviewState" = ${sourceOccurrenceReviewState.enum.ready}
+              AND other.disposition = ${sourceTransactionRecordDisposition.enum.open},
+            'owner', EXISTS (SELECT 1 FROM tx_owners t WHERE t.id = other.id),
+            'booked', other."acceptedTransactionId" IS NOT NULL OR EXISTS (
+              SELECT 1 FROM "RecordKey" rk
+              WHERE rk."scopeKind" = ${"bankEvent"}
+                AND rk.entity = ${"financialTransaction"}
+                AND rk."scopeKey" = other.id::text
+                AND rk."mergedAt" IS NULL
+                AND rk."rejectedAt" IS NULL
+            ),
+            'accountDescriptor', other_head."accountDescriptor",
+            'rawDescription', other_head."rawDescription"
+          )), '[]'::jsonb)::text
+          FROM "SourceOccurrence" other
+          JOIN "SourceTransactionRecord" other_head
+            ON other_head.id = other."currentObservationId"
+           AND ${notDeleted("other_head")}
+          WHERE other.id <> o.id
+            AND other.source = o.source
+            AND ${notDeleted("other")}
+            AND other."withdrawnAt" IS NULL
+            AND other."supersededByOccurrenceId" IS NULL
+            AND other.disposition <> ${sourceTransactionRecordDisposition.enum.ignored}
+            AND other_head."amountMinor" = head."amountMinor"
+            AND other_head."statementDate" = head."statementDate"
+            AND (other."accountId" IS NULL OR other."accountId" = ft."accountId")
+        ) AS "renamedReexportPeers",
         (
           SELECT count(*)::int FROM tx_owners t
           WHERE t.source <> o.source
@@ -532,14 +740,14 @@ export const keyedHistoricalAttachment: NonNullable<
     ) {
       rule = legacyProviderAttachmentRule;
     } else if (
-      (row.identityKind === sourceOccurrenceIdentityKind.enum.legacy ||
-        row.identityKind === sourceOccurrenceIdentityKind.enum.positioned) &&
-      row.sameSourceOwnerCount === 1 &&
-      !row.renamedReexportCompetitor &&
-      row.renamedReexportRawDescription !== null &&
-      canonicalDescriptor(row.rawDescription ?? "").length > 0 &&
-      canonicalDescriptor(row.rawDescription ?? "") ===
-        canonicalDescriptor(row.renamedReexportRawDescription)
+      (isPositionalIdentity(row.identityKind) &&
+        row.sameSourceOwnerCount === 1 &&
+        !row.renamedReexportCompetitor &&
+        row.renamedReexportRawDescription !== null &&
+        canonicalDescriptor(row.rawDescription ?? "").length > 0 &&
+        canonicalDescriptor(row.rawDescription ?? "") ===
+          canonicalDescriptor(row.renamedReexportRawDescription)) ||
+      isRenamedGroupAttachment({ ...row, occurrenceId })
     ) {
       rule = renamedReexportAttachmentRule;
     } else if (
