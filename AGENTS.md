@@ -5,3 +5,9 @@
 - Default to no new tests unless requested or verifying high-risk logic. Use synthetic data only (never real household records or identifiers).
 - Use bounded `rg` and file reads, absolute paths, `git -C`, and `pnpm --dir`; never `cd`.
 - Run `pnpm generate` after schema or contract edits, then verify with `pnpm exec oxlint .`, `pnpm --dir apps/web run typecheck:app`, `pnpm exec oxfmt --check <files>`, and targeted `pnpm --dir apps/web exec vitest run --project <unit|ui|mcp-contract>` (plus `pnpm apple check lint` for Apple edits).
+
+| Rule                                                     | Enforcer                                                                                                         |
+| -------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------- |
+| Render entity shortcodes as `<EntityRefLink />` pills    | `cubby/no-raw-entity-shortcode` (`tools/oxlint/cubby/rules/generic-paths.ts`)                                    |
+| Refuse unapplied member/agent edits after `reconcileNow` | `reconcileMemberMutation()` (`apps/web/src/server/kernel/api.ts`) + `cubby/no-unchecked-reconcile-now`           |
+| Filter merged rows when reading `RecordKey`              | `activeRecordKeySql()` (`apps/web/src/server/db/helpers/record-key.ts`) + `cubby/require-live-record-key-filter` |
