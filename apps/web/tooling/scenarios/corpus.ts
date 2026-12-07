@@ -16,6 +16,7 @@ import {
   orderMailContentKey,
 } from "~/server/domains/mail/repo/order-mail-content-storage";
 import { recordShipmentEvidence } from "~/server/domains/shipment/repo/evidence";
+import { mapShopOrder } from "~/server/domains/shop/policy/order";
 import { saveMealFoodInput } from "@cubby/schemas/meal";
 import { z } from "zod";
 import type { Pool } from "pg";
@@ -404,15 +405,17 @@ async function seedConnectedHousehold(
 
   const vendors = [];
   const vendorAccounts = [];
-  for (const [index, name] of [
-    "Cedar Market",
-    "Sprout Example Nursery",
-    "Bench Example Tools",
-    "Thread Example Outfitters",
-  ].entries()) {
+  for (const [index, [name, website]] of (
+    [
+      ["Cedar Market", "https://cedar-market.example"],
+      ["Sprout Example Nursery", "https://sprout-nursery.example"],
+      ["Bench Example Tools", "https://bench-tools.example"],
+      ["Thread Example Outfitters", "https://thread-outfitters.example"],
+    ] as const
+  ).entries()) {
     const vendor = await create("vendor", {
       name,
-      website: "https://example.com",
+      website,
       defaultSpendingCategoryId: spending[index]!.id,
     });
     vendors.push(vendor);
@@ -938,6 +941,42 @@ async function seedConnectedHousehold(
       classificationVersion: "synthetic-household/v1",
       status: "pending",
     }),
+  });
+
+  const purchaseId = (
+    await pool.query<{ id: string }>(
+      'SELECT id FROM "Purchase" WHERE shortcode = $1',
+      [purchases[0]!.id],
+    )
+  ).rows[0]!.id;
+  const mappedShopOrder = await mapShopOrder({
+    id: "synthetic-cedar-shop-order-001",
+    source: "shopify",
+    shopify_order_id: "90001",
+    shopify_shop_id: "90002",
+    placed_at: householdDateTime(day(-20), 15 * 60).toISOString(),
+    currency: "USD",
+    status: "complete",
+    delivery_status: "delivered",
+    seller: {
+      name: "Cedar Market",
+      domain: "cedar-market.example",
+    },
+    totals: [{ type: "total", amount: 2400 }],
+    line_items: [
+      {
+        item: { title: "Cedar Rolled oats package", price: 1200 },
+        quantity: { total: 2 },
+        totals: [{ type: "total", amount: 2400 }],
+      },
+    ],
+  });
+  await insertWithShortcode(db, "shopOrder", {
+    ...mappedShopOrder.row,
+    ledgerPartyId: parseEntityId("ledgerParty", memberId),
+    vendorId: parseEntityId("vendor", vendorId),
+    linkedPurchaseId: parseEntityId("purchase", purchaseId),
+    lastSyncedAt: new Date(),
   });
 
   await seedHouseholdPhotos(db, context, userId, storage, clothing, readImage);
