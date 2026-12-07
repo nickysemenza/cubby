@@ -27,13 +27,15 @@ import {
 import { isShortcodeEntity } from "~/server/entity-kernel/repo/entity-identity";
 
 import { settleAskOutcome } from "./ask";
-import { askOfSubject, askOutcomes, ASK_OUTCOME_FIELD } from "./ask-gap";
 import type { DecisionInput, DecisionRef, ScopeRef } from "./define";
 import { markDirty } from "./dirty";
 import { admitHouseholdGate } from "./gate";
 import { clearRejected, markRejected, removeRecords } from "./identity";
 import { membershipKeys, relatedMemberships, rowIndexKeys } from "./index-keys";
 import {
+  askOfSubject,
+  askOutcomes,
+  ASK_OUTCOME_FIELD,
   columnKey,
   decisionKey,
   scopeDecisionKey,

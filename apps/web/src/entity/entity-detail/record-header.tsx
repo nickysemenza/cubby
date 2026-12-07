@@ -10,16 +10,12 @@ import { runWaitingOn, type RunWaitingOn } from "@cubby/schemas/execution";
 import { kernelStage, type KernelStage } from "@cubby/schemas/kernel/stage";
 import { SparkleIcon } from "@phosphor-icons/react/dist/csr/Sparkle";
 import { useQueryClient, type QueryClient } from "@tanstack/react-query";
-import { Link } from "@tanstack/react-router";
 import { type ReactNode, useState } from "react";
 import { z } from "zod";
 
+import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { renderDetailFieldValue } from "~/entity/display/entity-display";
-import {
-  entities,
-  entityDetailParams,
-  isBrowserRoutedEntity,
-} from "~/entity/entities";
+import { isBrowserRoutedEntity } from "~/entity/entities";
 import { entityMetadata } from "~/entity/metadata";
 import { NotRecordedValue } from "~/ui/records/facts";
 
@@ -158,13 +154,12 @@ function lineValue<E extends GenericDetailEntity>(
     return target.success &&
       item.data.id &&
       isBrowserRoutedEntity(target.data) ? (
-      <Link
-        to={entities[target.data].routes.detail}
-        params={entityDetailParams(item.data.id)}
-        className="text-link hover:underline"
-      >
-        {item.data.title}
-      </Link>
+      <EntityRefLink
+        entity={target.data}
+        id={item.data.id}
+        name={item.data.title}
+        bare
+      />
     ) : (
       item.data.title
     );

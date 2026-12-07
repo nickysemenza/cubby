@@ -40,10 +40,10 @@ import {
   AskUnknownError,
   AskAbandonedError,
   AskExhaustedError,
-  defineAsk,
   withAsk,
   type AskWaiters,
 } from "~/server/kernel/api";
+import { defineAsk } from "~/server/kernel/declare";
 import { refusedBeforeSending } from "~/server/kernel/produce-ledger";
 import {
   WorkDeferredError,

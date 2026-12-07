@@ -77,7 +77,7 @@ struct DailyNutritionView: View {
                         }
                         .disabled(isToday)
                     }
-                    .padding(FieldGuideTokens.Space.lg)
+                    .padding(FieldGuideTokens.Space.md)
                     .frame(minWidth: 300)
                     .presentationCompactAdaptation(.popover)
                     .restorePresentationColorScheme()

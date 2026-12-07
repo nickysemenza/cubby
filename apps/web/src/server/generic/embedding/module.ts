@@ -2,7 +2,7 @@ import { z } from "zod";
 
 import { SEMANTIC_QUERY_FEATURE } from "~/server/ai/policy/features";
 import { formatQueryEmbeddingText } from "~/server/generic/embedding/repo/semantic/hash";
-import { defineAsk, defineModule, definePass } from "~/server/kernel/api";
+import { defineAsk, defineModule, definePass } from "~/server/kernel/declare";
 import { WorkPausedError } from "~/server/kernel/work-errors";
 
 import { getSemanticEmbeddingConfig } from "./service/semantic/config";

@@ -26,6 +26,7 @@ import type { PurchaseCoordinatorClaim } from "~/server/domains/purchase-agent/s
 import { readRun, type RunRow } from "~/server/domains/run/repo/ai-work-state";
 import { pendingFundingResumeAt } from "~/server/domains/run/repo/execution-context";
 import { requestHostedTurnRetirement } from "~/server/domains/run/repo/run-work-retirement";
+import { lockWrites, changed } from "~/server/kernel/api";
 import { ClaimLapsedError } from "~/server/kernel/claim";
 import { WorkSupersededError } from "~/server/kernel/work-errors";
 import { retryDoCall } from "~/server/lib/do-retry";
@@ -287,14 +288,13 @@ async function failExhaustedCoordinatorRun(
 ): Promise<boolean> {
   return withTransaction(db, async (tx) => {
     const txDb = databaseForTransaction(tx);
-    const kernel = await import("~/server/kernel/api");
     const write = {
       table: runTable,
       entity: "run",
       ids: [runId],
       columns: ["status", "endedAt", "failureCode"],
     };
-    await kernel.lockWrites(txDb, write);
+    await lockWrites(txDb, write);
     const [locked] = await tx
       .select({
         id: runTable.id,
@@ -341,7 +341,7 @@ async function failExhaustedCoordinatorRun(
     if (!updated) {
       return false;
     }
-    await kernel.emitWrites(txDb, write);
+    await changed(txDb, write);
     await requestHostedTurnRetirement(txDb);
     if (unstarted) {
       await (

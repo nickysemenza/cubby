@@ -57,6 +57,10 @@ import {
 } from "~/server/domains/email/repo/email-decision-sql";
 import { readEmailPurchaseLinks } from "~/server/domains/email/repo/email-purchase-links";
 import { loadEmailImportOutcomes } from "~/server/domains/email/repo/import-outcome";
+import {
+  mailboxDisplay,
+  readMailboxLabels,
+} from "~/server/domains/email/repo/mailbox-labels";
 import { hasRetainedEmailImportContent } from "~/server/domains/purchase-import/repo/email-content";
 import { mailImportEnabled } from "~/server/domains/purchase-import/repo/mail-import-settings";
 import { runRowState } from "~/server/generic/entity-report/repo/record-items";
@@ -816,9 +820,12 @@ async function runMembership(
 }
 
 /** The Gmail original, by thread when Gmail grouped it. */
-const gmailOriginal = (email: EmailRow) => ({
+const gmailOriginal = (
+  email: EmailRow,
+  mailboxLabels: ReadonlyMap<string, string>,
+) => ({
   label: "Open in Gmail",
-  hint: `Mailbox ${email.mailboxId}`,
+  hint: `Mailbox ${mailboxDisplay(mailboxLabels, email.mailboxId)}`,
   url: `https://mail.google.com/mail/u/0/#all/${encodeURIComponent(email.threadId ?? email.messageId)}`,
 });
 
@@ -1108,7 +1115,10 @@ export async function emailReviewReport(
           .orderBy(desc(run.startedAt), desc(run.id))
           .limit(1)
       : [];
-  const automaticImport = await mailImportEnabled(db, email.mailboxId);
+  const [automaticImport, mailboxLabels] = await Promise.all([
+    mailImportEnabled(db, email.mailboxId),
+    readMailboxLabels(db, [email.mailboxId]),
+  ]);
   const associations = await readEmailAssociations(db, code, actor);
   // Per-stage results for the current original, newest first.
   const currentPredictions = predictions.filter(
@@ -1137,7 +1147,7 @@ export async function emailReviewReport(
       rows: [
         {
           ...retrievedRow(email, retained, failures[0], predictions[0]),
-          externalLink: gmailOriginal(email),
+          externalLink: gmailOriginal(email, mailboxLabels),
         },
         ...automatedStages.map((stage) =>
           stageRow(

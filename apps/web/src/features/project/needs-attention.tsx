@@ -16,6 +16,7 @@ import { Link } from "@tanstack/react-router";
 import { AttentionInputStatus } from "~/features/project/attention-input-status";
 import { formatCurrency } from "~/lib/number-format";
 import { Disclosure } from "~/ui/layout/disclosure";
+import { Panel } from "~/ui/layout/panel";
 import { Row } from "~/ui/layout/row";
 import { Stack } from "~/ui/layout/stack";
 import { DateDisplay } from "~/ui/values/date-display";
@@ -132,7 +133,7 @@ export function NeedsAttention({
   }
 
   return (
-    <Stack className="border border-warning/40 bg-warning/10 p-4">
+    <Panel tone="warning" render={<Stack />}>
       <Row
         align="center"
         gap="sm"
@@ -182,7 +183,7 @@ export function NeedsAttention({
           </AttentionGroup>
         );
       })}
-    </Stack>
+    </Panel>
   );
 }
 

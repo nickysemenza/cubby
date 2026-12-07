@@ -52,6 +52,7 @@ import {
 import { preparedImportWaitingSql } from "~/server/domains/run/repo/run-execution";
 import { failOperationsForRun } from "~/server/domains/run/repo/run-operation";
 import { recordChange } from "~/server/generic/changes/repo/change";
+import { enterHouseholdGate, changed } from "~/server/kernel/api";
 import { isHouseholdWriteBusy } from "~/server/kernel/gate";
 import { openHouseholdWriteTransaction } from "~/server/kernel/gate";
 import { retryDoCall } from "~/server/lib/do-retry";
@@ -132,9 +133,7 @@ async function reconcileSettledRunOnce(
   ) {
     await withTransaction(db, async (tx) => {
       // The gate before the Run row lock; releasing its Emails dirties them.
-      await (
-        await import("~/server/kernel/api")
-      ).enterHouseholdGate(databaseForTransaction(tx));
+      await enterHouseholdGate(databaseForTransaction(tx));
       const [current] = await tx
         .select({
           status: runTable.status,
@@ -266,9 +265,7 @@ async function reconcileSettledRunOnce(
   if (scope.public.purpose === "mail_import") {
     const settled = await withTransaction(db, async (tx) => {
       // The gate before the Run row lock; completing the Run dirties it.
-      await (
-        await import("~/server/kernel/api")
-      ).enterHouseholdGate(databaseForTransaction(tx));
+      await enterHouseholdGate(databaseForTransaction(tx));
       const [locked] = await tx
         .select({
           status: runTable.status,
@@ -451,9 +448,7 @@ export async function expireStaleRunsPage(
           db,
           async (transactionDb) => {
             // The gate before the Run row lock; failing the Run dirties it.
-            await (
-              await import("~/server/kernel/api")
-            ).enterHouseholdGate(transactionDb);
+            await enterHouseholdGate(transactionDb);
             const database = getDb(transactionDb);
             const [locked] = await database
               .select({
@@ -630,9 +625,7 @@ async function stopRunForReviewOnce(
       await requestHostedTurnRetirement(databaseForTransaction(tx));
       await recordChange(tx, { kind: "source", categories: ["run"] });
       // An Email kept on the stopped Run reads its outcome from the Run's status.
-      await (
-        await import("~/server/kernel/api")
-      ).emitWrites(databaseForTransaction(tx), {
+      await changed(databaseForTransaction(tx), {
         table: runTable,
         entity: "run",
         ids: [runId],

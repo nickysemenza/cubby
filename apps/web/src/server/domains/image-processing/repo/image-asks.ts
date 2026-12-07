@@ -4,6 +4,7 @@ import type { Database } from "~/server/db/database";
 import { imageProcessingJob } from "~/server/db/image-processing-schema";
 import { ask } from "~/server/db/kernel-schema";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
+import { queueAsk } from "~/server/kernel/api";
 
 type ImageJob = typeof imageProcessingJob.$inferSelect;
 type ImageAskJob = Pick<
@@ -43,7 +44,6 @@ export async function fileImageAsk(
 ) {
   const { deviceImageAsk, imageProcessAsk, imageLiftAsk } =
     await import("~/server/domains/image-processing/module");
-  const { queueAsk } = await import("~/server/kernel/api");
   const kind =
     job.kind === "subject_lift"
       ? imageLiftAsk

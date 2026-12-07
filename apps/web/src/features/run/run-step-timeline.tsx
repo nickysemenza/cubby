@@ -16,6 +16,7 @@ import {
   RecordRow,
 } from "~/ui/records/record-list";
 import { InspectableValue } from "~/ui/values/inspectable-value";
+import { MeterBar } from "~/ui/values/meter-bar";
 
 import {
   humanizeKey,
@@ -115,18 +116,11 @@ export function ReasonBreakdown({
                   <span className="text-right font-mono tabular-nums">
                     {formatCount(row.count)}
                   </span>
-                  <span
-                    aria-hidden
-                    className="relative h-1.5 bg-muted max-md:hidden"
-                  >
-                    <span
-                      className={cn(
-                        "absolute inset-y-0 left-0 min-w-px",
-                        row.candidate ? "bg-info" : "bg-chart-1",
-                      )}
-                      style={{
-                        width: `${Math.min(100, (row.count / base) * 100)}%`,
-                      }}
+                  <span aria-hidden className="max-md:hidden">
+                    <MeterBar
+                      value={row.count}
+                      max={base}
+                      fillClassName={row.candidate ? "bg-info" : undefined}
                     />
                   </span>
                   <span className="min-w-0 truncate text-right">
@@ -258,12 +252,7 @@ function PageWork({ page }: { page: RunStepView["page"] }) {
           <span className="text-right font-mono tabular-nums">
             {formatDuration(phase.ms)}
           </span>
-          <span aria-hidden className="relative h-1.5 bg-muted">
-            <span
-              className="absolute inset-y-0 left-0 min-w-px bg-chart-1"
-              style={{ width: `${Math.min(100, phase.share * 100)}%` }}
-            />
-          </span>
+          <MeterBar value={phase.share} max={1} />
           <span className="font-mono text-muted-foreground tabular-nums max-md:hidden">
             {Math.round(phase.share * 100)}%
             {page.concurrency[phase.phase] !== undefined

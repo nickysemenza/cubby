@@ -63,6 +63,7 @@ import {
   presentedReviewStatus,
 } from "~/server/domains/run/repo/import-review-read";
 import { reportServerError } from "~/server/errors/report-error";
+import { decide, scheduleMachineryPass } from "~/server/kernel/api";
 import { enterWriteTransaction } from "~/server/kernel/gate";
 
 import { findVendorOrderOwner, vendorOrderOwners } from "./order-identity";
@@ -277,7 +278,6 @@ export async function answerRetainedOrderIdentity(
   subject: string | null | undefined,
   choice: z.infer<typeof retainedOrderIdentityChoice>,
 ) {
-  const { decide } = await import("~/server/kernel/api");
   return withTransaction(db, async (tx) => {
     await enterWriteTransaction(tx, { lane: "money", mode: "member" });
     await lockPartySettlement(tx, parseEntityId("ledgerParty", partyId));
@@ -634,7 +634,6 @@ export async function publishSourceOrderReconciliation(
       disposition === "keep",
     );
     if (publication.created) {
-      const { scheduleMachineryPass } = await import("~/server/kernel/api");
       const { recordedOrderHistoryPass } =
         await import("~/server/workflows/purchase-discovery-pass");
       await scheduleMachineryPass(

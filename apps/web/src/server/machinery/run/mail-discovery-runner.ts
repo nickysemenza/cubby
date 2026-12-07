@@ -34,6 +34,8 @@ import {
   enterHouseholdGate,
   registerUnknownAskWait,
   scheduleMachineryPass,
+  lockWrites,
+  changed,
 } from "~/server/kernel/api";
 import type { Json } from "~/server/kernel/define";
 import { classifyWorkFailure } from "~/server/kernel/failure";
@@ -189,14 +191,13 @@ async function failExhaustedRun(
   message: string,
 ): Promise<void> {
   await withTransactionDatabase(db, async (tx) => {
-    const kernel = await import("~/server/kernel/api");
     const write = {
       table: runTable,
       entity: "run",
       ids: [runId],
       columns: ["status", "endedAt", "failureCode"],
     };
-    await kernel.lockWrites(tx, write);
+    await lockWrites(tx, write);
     const [failed] = await getDb(tx)
       .update(runTable)
       .set({
@@ -215,7 +216,7 @@ async function failExhaustedRun(
       )
       .returning({ id: runTable.id });
     if (failed) {
-      await kernel.emitWrites(tx, write);
+      await changed(tx, write);
       await announceMailDiscoveryVacancy(tx, runId);
     }
   });

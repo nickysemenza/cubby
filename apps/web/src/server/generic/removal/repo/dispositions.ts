@@ -78,6 +78,7 @@ import {
   SHORTCODE_TABLE,
   type ShortcodeTable,
 } from "~/server/generic/shortcode/repo/shortcode-utils";
+import { columnOwner, repointOwnedReference } from "~/server/kernel/api";
 import { enterWriteTransaction } from "~/server/kernel/gate";
 
 import {
@@ -109,7 +110,6 @@ export interface DeleteHooks<E extends RemovableEntity> {
 }
 
 const ownsReference = async (edge: EdgePhysical) => {
-  const { columnOwner } = await import("~/server/kernel/api");
   return (await columnOwner(edge.table, edge.property)) !== null;
 };
 
@@ -268,7 +268,6 @@ const detach = async (
           .where(where)
       : [];
   if (await ownsReference(edge)) {
-    const { repointOwnedReference } = await import("~/server/kernel/api");
     await repointOwnedReference(databaseForTransaction(tx), {
       table: edge.table,
       column: edge.property,
@@ -564,7 +563,6 @@ export const applyMergePolicy = async <E extends RemovableEntity>(
       args.liveOnly ? liveWhere(edge) : undefined,
     );
     if (await ownsReference(edge)) {
-      const { repointOwnedReference } = await import("~/server/kernel/api");
       repointed[edge.key] = await repointOwnedReference(
         databaseForTransaction(tx),
         {

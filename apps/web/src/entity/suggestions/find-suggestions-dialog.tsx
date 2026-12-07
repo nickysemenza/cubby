@@ -130,7 +130,7 @@ export function useFindSuggestionsAction({
   return {
     menuItem: (
       <DropdownMenuItem onClick={() => setOpen(true)}>
-        Find suggestions…
+        Find suggestions
       </DropdownMenuItem>
     ),
     dialog: (

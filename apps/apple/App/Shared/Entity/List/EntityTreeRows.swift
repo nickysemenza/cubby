@@ -10,25 +10,31 @@ struct TreeDisclosure: View {
     let title: String
     let toggle: () -> Void
     @ScaledMetric(relativeTo: .subheadline) private var step: CGFloat = 16
+    private static let lane: CGFloat = 24
 
     var body: some View {
         HStack(spacing: 0) {
             Color.clear.frame(width: CGFloat(depth) * step, height: 1)
-            if expandable {
-                Button(action: toggle) {
-                    Image(systemName: "chevron.right")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(.secondary)
-                        .rotationEffect(.degrees(expanded ? 90 : 0))
-                        .frame(width: 24, height: 24)
-                        .contentShape(Rectangle())
+            // One fixed lane for chevron and leaf alike, reserved at the root too: a borderless
+            // button's own insets otherwise widened parent rows past their leaf siblings, so root
+            // titles in Item and Spending categories started at two different x positions.
+            Group {
+                if expandable {
+                    Button(action: toggle) {
+                        Image(systemName: "chevron.right")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                            .rotationEffect(.degrees(expanded ? 90 : 0))
+                            .frame(width: Self.lane, height: Self.lane)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.borderless)
+                    .accessibilityLabel("\(expanded ? "Collapse" : "Expand") \(title)")
+                } else {
+                    Color.clear.accessibilityHidden(true)
                 }
-                .buttonStyle(.borderless)
-                .accessibilityLabel("\(expanded ? "Collapse" : "Expand") \(title)")
-            } else {
-                // Reserved at the root too, so a root leaf lines up with expandable root siblings.
-                Color.clear.frame(width: 24, height: 1)
             }
+            .frame(width: Self.lane, height: Self.lane)
         }
     }
 }

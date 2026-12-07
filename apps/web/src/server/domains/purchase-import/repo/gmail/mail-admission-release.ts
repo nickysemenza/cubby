@@ -13,10 +13,10 @@ import {
   mailDiscoveryWaitersToRelease,
 } from "~/server/domains/purchase-import/repo/gmail/discovery-admission";
 import {
-  definePass,
   scheduleMachineryPass,
   withPassPageTransaction,
 } from "~/server/kernel/api";
+import { definePass } from "~/server/kernel/declare";
 import { retryDoCall } from "~/server/lib/do-retry";
 import { getRunStub } from "~/server/machinery/client";
 

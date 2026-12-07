@@ -14,6 +14,7 @@ struct RecordMark: View {
                 Text(emoji).font(.system(size: size * scale * 0.85))
             } else if let url = ref.imageURL {
                 Thumb(url: url, size: size * scale, symbol: entitySymbol(for: ref.entity), contentMode: .fill)
+                    .environment(\.logoPlate, ref.entity.showsLogo)
             } else {
                 Image(systemName: entitySymbol(for: ref.entity))
                     .font(.system(size: size * scale * 0.75))

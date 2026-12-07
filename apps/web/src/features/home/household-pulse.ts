@@ -3,6 +3,7 @@ import { useQuery } from "@tanstack/react-query";
 
 import { observability } from "~/integrations/tanstack-query/generated/domains/observability.gen";
 import { formatInstant } from "~/lib/date-format";
+import { useHydrated } from "~/ui/hooks/use-hydrated";
 
 export type PulseData = NonNullable<HouseholdPulse["data"]>;
 
@@ -20,9 +21,17 @@ export const householdPulseQueryOptions = () => ({
 /**
  * One read shared by every Today section. A failed read (a 503 during quiet
  * hours) or an empty night snapshot leaves each section quiet, never thrown.
+ *
+ * The route loader starts the read without awaiting it, so the server renders
+ * before it lands while the streamed result reaches the client cache before
+ * React hydrates. Until hydration finishes every section reads it as pending,
+ * so the server markup and the first client render agree.
  */
 export function useHouseholdPulse() {
-  return useQuery(householdPulseQueryOptions());
+  const { data, isPending, isError } = useQuery(householdPulseQueryOptions());
+  return useHydrated()
+    ? { data, isPending, isError }
+    : { data: undefined, isPending: true, isError: false };
 }
 
 /** "7:00 AM PT" from the server's quiet-hours instant, or "morning". */

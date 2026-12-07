@@ -3,13 +3,20 @@ import { useRender } from "@base-ui/react/use-render";
 import { cn } from "cn";
 import type { ReactNode } from "react";
 
-/** `muted` and `warning` carry meaning; they are not decoration choices. */
-type PanelTone = "default" | "muted" | "warning";
+/**
+ * `muted` and `warning` carry meaning; they are not decoration choices.
+ * `record` is a record page's flat card (Today, the Work queue, a record's
+ * glance and Needs you): its 12px card geometry and padding live in
+ * `record-workspace.css`, where the sheet and hosted workspaces restyle it.
+ */
+type PanelTone = "default" | "muted" | "warning" | "record";
 
 const TONE_CLASS = {
-  default: "border border-border bg-card text-card-foreground",
-  muted: "bg-muted",
-  warning: "bg-warning-panel text-warning-ink",
+  default:
+    "rounded-sm border border-border bg-card text-sm text-card-foreground",
+  muted: "rounded-sm bg-muted text-sm",
+  warning: "rounded-sm bg-warning-panel text-sm text-warning-ink",
+  record: "record-card",
 } as const satisfies Record<PanelTone, string>;
 
 type PanelHeading =
@@ -107,9 +114,12 @@ export function Panel({
     props: mergeProps<"div">(
       {
         className: cn(
-          "min-w-0 rounded-sm text-sm",
+          "min-w-0",
           TONE_CLASS[tone],
-          flush || media != null ? "overflow-hidden" : "px-3 py-2.5",
+          // record-card's padding is unlayered CSS, so flush must outrank it.
+          flush || media != null
+            ? cn("overflow-hidden", tone === "record" && "p-0!")
+            : tone !== "record" && "px-3 py-2.5",
           className,
         ),
         children:

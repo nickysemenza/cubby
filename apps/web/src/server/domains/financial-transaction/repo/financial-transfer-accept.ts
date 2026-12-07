@@ -22,6 +22,8 @@ import {
   transferEvidenceLegFields,
   transferEvidenceLegProblem,
 } from "~/server/domains/ledger-transfer/repo/ledger-transfer";
+import { householdWrite, decide, reconcileNow } from "~/server/kernel/api";
+import { recordSubject } from "~/server/kernel/declare";
 
 const refuse = (reason: string): AcceptFinancialTransferPairOut => ({
   canProceed: false,
@@ -34,8 +36,6 @@ export async function acceptFinancialTransferPair(
   input: AcceptFinancialTransferPairInput,
   actor: ActorContext,
 ): Promise<AcceptFinancialTransferPairOut> {
-  const { householdWrite, decide, reconcileNow, recordSubject } =
-    await import("~/server/kernel/api");
   return householdWrite(db, async (database) => {
     const codes = [input.outflowTransactionId, input.inflowTransactionId];
     if (codes[0] === codes[1])

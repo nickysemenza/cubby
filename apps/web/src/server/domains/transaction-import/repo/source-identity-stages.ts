@@ -32,7 +32,7 @@ import {
 import { providerIdentityClaims } from "~/server/domains/transaction-import/policy/source-transaction-record-identity";
 import { constraintViolation } from "~/server/errors/app-error";
 import { recordChange } from "~/server/generic/changes/repo/change";
-import { emitWrites, raiseKeys, rowKey } from "~/server/kernel/api";
+import { changed } from "~/server/kernel/api";
 import { enterHouseholdGate } from "~/server/kernel/gate";
 
 import { auditEvidenceRows } from "./intake-audit";
@@ -332,11 +332,11 @@ export async function applySourceIdentity(
           .values(write.alias)
           .returning({ id: financialEvidenceAlias.id });
         if (alias)
-          await raiseKeys(
-            tx,
-            [rowKey("FinancialEvidenceAlias", alias.id)],
-            "retained statement reference moved",
-          );
+          await changed(databaseForTransaction(tx), {
+            table: financialEvidenceAlias,
+            ids: [alias.id],
+            columns: [],
+          });
         break;
       }
       case "retire_owner": {
@@ -355,7 +355,7 @@ export async function applySourceIdentity(
           .set({ occurrenceId: write.to })
           .where(eq(sourceTransactionRecord.occurrenceId, write.from))
           .returning({ id: sourceTransactionRecord.id });
-        await emitWrites(databaseForTransaction(tx), {
+        await changed(databaseForTransaction(tx), {
           table: sourceTransactionRecord,
           ids: moved.map((row) => row.id),
           columns: ["occurrenceId"],
@@ -397,7 +397,7 @@ export async function applySourceIdentity(
           })
           .where(eq(sourceOccurrence.id, write.id))
           .returning();
-        await emitWrites(databaseForTransaction(tx), {
+        await changed(databaseForTransaction(tx), {
           table: sourceOccurrence,
           ids: [write.id],
           columns: [

@@ -72,13 +72,9 @@ import {
 } from "~/server/generic/data-quality/repo/stored";
 import { systemPrincipal } from "~/server/http/authenticate";
 import { requireActor } from "~/server/http/request-context";
-import {
-  createKernel,
-  decide,
-  needsYou,
-  reconcileNow,
-} from "~/server/kernel/api";
+import { decide, needsYou, reconcileNow } from "~/server/kernel/api";
 import { publishUnknownAsks } from "~/server/kernel/ask-retry-publication";
+import { createKernel } from "~/server/kernel/kernel";
 import { PASS_MEMBER_KEY } from "~/server/kernel/pass-timing";
 import type { ScheduledPassEntry } from "~/server/machinery/household/rpc";
 import { createMcpServer } from "~/server/mcp/server";

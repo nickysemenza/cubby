@@ -121,6 +121,7 @@ import {
   lexicalRelevance,
 } from "~/server/generic/search/repo/search-lexical";
 import type { SearchReadPort } from "~/server/generic/search/repo/search-read-port";
+import { machineryCapability } from "~/server/kernel/api";
 import {
   machineryStageSql,
   machineryActorSql,
@@ -591,21 +592,19 @@ export function listScaffold<
     ...rollups,
     ...declaredInheritanceSources(entity, table),
   };
-  const machineryCapability = listPrepare(async () =>
-    (await import("~/server/kernel/api")).machineryCapability(entity),
-  );
+  const entityCapability = listPrepare(async () => machineryCapability(entity));
   const repositoryDerived: AnyDerivedSql = {
     ...options?.derived,
     ...(options.readSchema.schema.shape.machinery
       ? {
-          machineryStage: machineryCapability.value(
+          machineryStage: entityCapability.value(
             (capability) =>
               capability
                 ? machineryStageSql(capability, sql`${table.id}`)
                 : sql`NULL::text`,
             { projection: "binding" },
           ),
-          machineryActor: machineryCapability.value(
+          machineryActor: entityCapability.value(
             (capability) =>
               capability
                 ? machineryActorSql(capability, sql`${table.id}`)

@@ -44,7 +44,7 @@ export function MainNav({ className, onSearchClick, ...props }: MainNavProps) {
       {authed ? (
         // min-w-0 + horizontal scroll lets the link strip yield space instead
         // of overrunning the logo or pushing Search off the right edge when
-        // every label is shown (lg+ on docs and other full-width routes).
+        // every label is shown (xl+ on docs and other full-width routes).
         <MainNavEnhancements
           className={cn(
             "min-w-0 [scrollbar-width:none] overflow-x-auto px-1 py-1 [&::-webkit-scrollbar]:hidden",

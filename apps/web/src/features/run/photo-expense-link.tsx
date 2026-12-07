@@ -1,6 +1,5 @@
 import type { PhotoGroupProposal } from "@cubby/schemas/photo-import-run";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Link } from "@tanstack/react-router";
 import { useState } from "react";
 import { toast } from "sonner";
 
@@ -11,6 +10,7 @@ import { purchaseImport } from "~/integrations/tanstack-query/generated/domains/
 import { invalidateOperationTags } from "~/integrations/tanstack-query/operation-cache";
 import { formatCurrency } from "~/lib/number-format";
 import { showErrorToast } from "~/ui/feedback/error-details";
+import { InlineLoadFailure } from "~/ui/feedback/load-failure";
 import { Row } from "~/ui/layout/row";
 import { Button } from "~/ui/primitives/button";
 import { Input } from "~/ui/primitives/input";
@@ -71,7 +71,11 @@ export function ExpenseLinkReview({
       {lines.isPending ? (
         <StatusText tone="muted">Searching eligible lines…</StatusText>
       ) : lines.isError ? (
-        <StatusText tone="destructive">{lines.error.message}</StatusText>
+        <InlineLoadFailure
+          title="linkable expenses"
+          error={lines.error}
+          onRetry={() => void lines.refetch()}
+        />
       ) : lines.data.lines.length ? (
         <div className="mt-2 divide-y divide-border border-y border-border">
           {lines.data.lines.map((line) => (
@@ -103,13 +107,12 @@ export function ExpenseLinkReview({
                     <>
                       {" "}
                       ·{" "}
-                      <Link
-                        to="/purchases/$shortcode"
-                        params={{ shortcode: line.purchaseId }}
-                        className="underline"
-                      >
-                        {line.purchaseLabel || "Purchase"}
-                      </Link>
+                      <EntityRefLink
+                        entity="purchase"
+                        id={line.purchaseId}
+                        name={line.purchaseLabel || "Purchase"}
+                        bare
+                      />
                     </>
                   ) : null}
                 </p>

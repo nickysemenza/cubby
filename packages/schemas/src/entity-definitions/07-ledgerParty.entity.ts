@@ -851,6 +851,8 @@ export const { definition, readSchemas } = defineEntityModel({
     delete: { mode: "soft", bulk: true },
     merge: true,
     dataQuality: {
+      // A ledger party is a bookkeeping identity, not a thing to picture.
+      displayImage: false,
       inputs: [
         {
           table: "FinancialAccount",

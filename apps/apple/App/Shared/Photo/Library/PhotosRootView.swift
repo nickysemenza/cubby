@@ -437,7 +437,7 @@ private struct PhotoLibraryBrowser: View {
                     .foregroundStyle(.secondary)
                 PhotoSourceButtons(
                     maxSelectionCount: maxSelectionCount, reviewsUploads: false, onSelection: onSelection)
-            }.padding(FieldGuideTokens.Space.lg).frame(maxWidth: 560)
+            }.padding(FieldGuideTokens.Space.md).frame(maxWidth: 560)
         }
     }
 

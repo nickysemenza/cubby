@@ -37,6 +37,7 @@ import { formatDateSpan } from "~/lib/date-span";
 import type { EntityBrowserMutationResult } from "~/server/entity-kernel/contracts";
 import type { ComboboxItem } from "~/ui/combobox/combobox-types";
 import { DatePickerInput } from "~/ui/dates/date-picker-input";
+import { Panel } from "~/ui/layout/panel";
 import { Row } from "~/ui/layout/row";
 import { Stack } from "~/ui/layout/stack";
 import { Overlay } from "~/ui/overlays/overlay";
@@ -425,9 +426,10 @@ export function AddToMeal({
           )}
 
           {targetNotCooked && selectedMeal && (
-            <Stack
-              gap="snug"
-              className="border border-warning/40 bg-warning/5 px-2 py-2 text-2xs"
+            <Panel
+              tone="warning"
+              className="text-2xs"
+              render={<Stack gap="snug" />}
             >
               <Row gap="xs" align="center" className="text-warning-ink">
                 <WarningIcon className="size-3 shrink-0" />
@@ -451,7 +453,7 @@ export function AddToMeal({
                   Switch it to Cooked when adding
                 </Label>
               </Row>
-            </Stack>
+            </Panel>
           )}
         </Stack>
       </Overlay>

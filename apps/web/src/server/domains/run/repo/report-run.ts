@@ -6,6 +6,7 @@ import type {
   ReportCommand,
   ReportBlock,
 } from "@cubby/schemas/entity-report";
+import { kernelStageLabel } from "@cubby/schemas/field-envelope-presentation";
 import type { RunWork } from "@cubby/schemas/kernel/work";
 import {
   countRunTargets,
@@ -23,6 +24,7 @@ import type { SuggestionCountsOut } from "@cubby/schemas/suggestion-list";
 import { TRADE_LABELS, tradeValues } from "@cubby/schemas/task-fields";
 import { AI_USAGE_TRANSPORT_LABELS } from "@cubby/schemas/telemetry";
 import { ACTIVE_RUN_STATUSES } from "@cubby/shared/client-constants";
+import { sentenceCase } from "@cubby/shared/text-case";
 import { z } from "zod";
 
 import { operationCommandRequest } from "~/contracts/define";
@@ -1287,22 +1289,30 @@ export function runDiagnosticsBlocks(work: RunWork): ReportBlock[] {
       title: "Kernel work",
       columns: ["Work", "Stage", "Detail"],
       rows: [
+        // Stages, wait causes and states are stored keys; the table reads
+        // them as words (`scheduled` → Scheduled), never raw codes.
         ...work.scopes.map((row) => ({
           id: `scope:${row.kind}:${row.key}`,
-          cells: [row.kind, row.stage, row.firstGap ?? ""],
+          cells: [row.label, kernelStageLabel(row.stage), row.firstGap ?? ""],
         })),
         ...work.asks.map((row) => ({
           id: row.inputHash,
-          cells: [row.feature, row.stage, row.waitCause ?? row.state],
+          cells: [
+            row.label,
+            kernelStageLabel(row.stage),
+            sentenceCase(row.waitCause ?? row.state),
+          ],
         })),
         ...work.passes.map((row) => ({
           id: `${row.name}:${row.key}`,
           cells: [
             row.name,
-            row.stage,
+            kernelStageLabel(row.stage),
             row.lastError
               ? sanitizeRunErrorText(row.lastError)
-              : (row.waitCause ?? ""),
+              : row.waitCause
+                ? sentenceCase(row.waitCause)
+                : "",
           ],
         })),
       ],

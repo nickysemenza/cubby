@@ -223,7 +223,7 @@ private struct CameraSurface: View {
                 }
                 CameraModeSwitcher(mode: $camera.mode, overCamera: false)
             }
-            .padding(.horizontal, FieldGuideTokens.Space.lg)
+            .padding(.horizontal, FieldGuideTokens.Space.md)
             .padding(.top, FieldGuideTokens.Space.md)
             .frame(maxWidth: .infinity, alignment: .leading)
             modeContent
@@ -257,7 +257,7 @@ private struct CameraSurface: View {
                 InlineLoadFailure(message: error, isRetrying: camera.capture.loadingLocations) {
                     await camera.capture.loadLocations()
                 }
-                .padding(.horizontal, FieldGuideTokens.Space.lg)
+                .padding(.horizontal, FieldGuideTokens.Space.md)
                 .padding(.vertical, FieldGuideTokens.Space.sm)
             }
             switch camera.mode {

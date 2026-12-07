@@ -746,7 +746,11 @@ const presentationJSON = (
     }),
     heroBreadcrumb: detail.hero.breadcrumb ?? null,
     heroWhen: detail.hero.when
-      ? { field: detail.hero.when.field, label: detail.hero.when.label ?? null }
+      ? {
+          field: detail.hero.when.field,
+          label: detail.hero.when.label ?? null,
+          futureLabel: detail.hero.when.futureLabel ?? null,
+        }
       : null,
     heroImages: detail.hero.images,
     heroActions: [...detail.hero.actions],
@@ -1361,7 +1365,7 @@ export const renderSwiftEntityCatalog = (
     {
       relativePath:
         "apps/apple/CubbyKit/Sources/CubbyKit/Generated/entity-manifest.json",
-      source: `${JSON.stringify(descriptors, null, 2)}\n`,
+      source: `${JSON.stringify(descriptors)}\n`,
     },
     {
       relativePath:

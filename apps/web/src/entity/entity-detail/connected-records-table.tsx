@@ -7,10 +7,10 @@ import { entities, isBrowserRoutedEntity } from "~/entity/entities";
 import { EntityDisplayImagesProvider } from "~/entity/entity-media/entity-display-images";
 import {
   ConnectionPaths,
-  ConnectionRecordLink,
   connectionRefs,
   ambiguousConnectionLabels,
 } from "~/entity/relationships/connection-paths";
+import { GraphRecordLink } from "~/entity/relationships/graph-record-content";
 import { entityGraph } from "~/integrations/tanstack-query/generated/domains/entityGraph.gen";
 import { Button } from "~/ui/primitives/button";
 import {
@@ -71,10 +71,7 @@ function ConnectedRow({
     <RecordRow
       primary={
         <>
-          <ConnectionRecordLink
-            node={item.target}
-            disambiguate={disambiguate}
-          />
+          <GraphRecordLink node={item.target} disambiguate={disambiguate} />
           {movement ? (
             <RelationshipMovementBadges id={item.target.entityId} />
           ) : null}

@@ -500,6 +500,25 @@ describe("declared entity displays", () => {
     );
     harness.dispose();
   });
+  it("edits a transported Date timestamp and shows it as a date, not ISO text", () => {
+    const lastSeenAt = new Date("2026-03-04T05:06:07.000Z");
+    const overrides = editableFieldOverrides(
+      queryClient,
+      "device",
+      { id: "DEV-4K7M", lastSeenAt },
+      ["lastSeenAt"],
+      vi.fn().mockResolvedValue(undefined),
+    );
+    const lastSeen = overrides.lastSeenAt;
+    if (!lastSeen) throw new Error("Device last seen override is missing");
+    const harness = createBrowserTestHarness();
+    const view = render(<>{lastSeen().value}</>, { wrapper: harness.wrapper });
+
+    expect(view.container).not.toHaveTextContent("2026-03-04T05:06:07");
+    expect(view.container.querySelector("time, button")).not.toBeNull();
+    view.unmount();
+    harness.dispose();
+  });
   it("formats purchase expense totals as money despite floating point residue", () => {
     const field = entityMetadata(queryClient, "purchase").fields.fields.find(
       (field) => field.key === "expenseTotal",

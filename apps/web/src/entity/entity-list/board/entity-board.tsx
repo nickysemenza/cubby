@@ -37,6 +37,7 @@ import {
 } from "~/entity/model/list-contracts";
 import { usePageWorkbenchTarget } from "~/entity/page/page";
 import { useTableState } from "~/entity/table/use-table-state";
+import { formatCount } from "~/lib/number-format";
 import { Picker } from "~/ui/combobox/picker";
 import { FilterBar } from "~/ui/data-table/filter-bar";
 import {
@@ -475,7 +476,7 @@ function BoardGroup({
       <h2 className="flex h-(--table-row-height) items-center justify-between gap-2 px-1 text-xs font-medium">
         <GroupValueLabel depth={0} value={group.key} label={group.label} />
         <span className="font-normal text-muted-foreground tabular-nums">
-          {group.count}
+          {formatCount(group.count)}
         </span>
       </h2>
       {query.error && (
@@ -574,7 +575,7 @@ function BoardGroup({
         <div className="flex items-center justify-between px-1 text-xs text-muted-foreground">
           <span>
             {capped
-              ? `${rows.length} of ${group.count} shown`
+              ? `${formatCount(rows.length)} of ${formatCount(group.count)} shown`
               : `Page ${page + 1}`}
           </span>
           {!capped && (

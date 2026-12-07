@@ -44,7 +44,7 @@ import {
   withOrderVendors,
 } from "~/server/domains/purchase-import/repo/order-evidence";
 import { unpricedForeignExpenseSql } from "~/server/domains/purchase-import/repo/writer-policy";
-import type { Binding, ScopeReads } from "~/server/kernel/api";
+import type { Binding, ScopeReads } from "~/server/kernel/declare";
 import { decisionKey, rowKey } from "~/server/kernel/keys";
 import { effectiveBindings } from "~/server/kernel/reads";
 

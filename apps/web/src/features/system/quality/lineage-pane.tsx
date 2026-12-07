@@ -4,12 +4,12 @@ import { formatCount } from "~/lib/number-format";
 import { StaticTable } from "~/ui/data-table/static-table";
 import { Section } from "~/ui/layout/section";
 import { Stack } from "~/ui/layout/stack";
+import { MeterBar } from "~/ui/values/meter-bar";
 
 import {
   CodeLink,
   Count,
   entityLabels,
-  MeterBar,
   MONO,
   NUM_CELL,
   NUM_HEAD,

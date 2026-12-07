@@ -271,6 +271,73 @@ function cfSentryShim(): Plugin {
   };
 }
 
+/**
+ * Modules that must never ride the app entry's static closure. The route
+ * tree evaluates every route's `validateSearch`/`beforeLoad` eagerly, so one
+ * stray import there ships to every page: the WASM runtime, the full
+ * generated list-field metadata (~190 KB) and route page components
+ * (the router splits these out with `?tsr-split=`) all belong behind lazy
+ * boundaries.
+ */
+const ENTRY_CLOSURE_BANS = [
+  { label: "WASM runtime (~/lib/wasm*)", test: /[\\/]src[\\/]lib[\\/]wasm/ },
+  {
+    label: "generated entity list-field metadata",
+    test: /[\\/]generated[\\/]entity-list-fields\.gen\.ts$/,
+  },
+  {
+    label: "split route component",
+    test: /[?&]tsr-split=[^&]*component/,
+  },
+] as const;
+
+type ClosureChunk =
+  | Readonly<{
+      type: "chunk";
+      fileName: string;
+      isEntry: boolean;
+      imports: readonly string[];
+      moduleIds: readonly string[];
+    }>
+  | Readonly<{ type: "asset" }>;
+
+function entryClosureViolations(
+  bundle: Readonly<Record<string, ClosureChunk>>,
+): string[] {
+  const violations: string[] = [];
+  const seen = new Set<string>();
+  const visit = (file: string) => {
+    if (seen.has(file)) return;
+    const chunk = bundle[file];
+    if (chunk?.type !== "chunk") return;
+    seen.add(file);
+    for (const id of chunk.moduleIds) {
+      const ban = ENTRY_CLOSURE_BANS.find(({ test }) => test.test(id));
+      if (ban) violations.push(`${file}: ${ban.label} (${id})`);
+    }
+    chunk.imports.forEach(visit);
+  };
+  for (const chunk of Object.values(bundle))
+    if (chunk.type === "chunk" && chunk.isEntry) visit(chunk.fileName);
+  return violations;
+}
+
+function entryClosureGuard(): Plugin {
+  return {
+    name: "entry-closure-guard",
+    apply: "build",
+    applyToEnvironment: (environment) => environment.name === "client",
+    generateBundle(_options, bundle) {
+      const violations = entryClosureViolations(bundle);
+      if (violations.length > 0)
+        this.error(
+          `Lazy-only modules reached the app entry's static closure:\n  ${violations.join("\n  ")}\n` +
+            "Move the import behind a route component/loader or a dynamic import().",
+        );
+    },
+  };
+}
+
 function entryPreloadDependencies(): Plugin {
   return {
     name: "entry-preload-dependencies",
@@ -452,6 +519,7 @@ export default defineConfig(async ({ command }): Promise<UserConfig> => {
         : [],
     },
     plugins: [
+      entryClosureGuard(),
       entryPreloadDependencies(),
       // Permit the JS Self-Profiling API in dev (`window.__jsProfile`, see
       // lib/perf/js-self-profile.ts). The header must be on the SSR document, and
@@ -495,14 +563,16 @@ export default defineConfig(async ({ command }): Promise<UserConfig> => {
       tanstackStart({
         router: {
           codeSplittingOptions: {
-            // Keep the route component and its recovery UI in one request, and
-            // split each loader into its own chunk: an eager loader pulled its
-            // whole data-layer graph (filter bindings, entity schemas) into the
-            // app entry for all ~130 routes. SSR preloads the matched route's
-            // loader chunk, and intent preloading covers client navigation.
+            // Split each route's loader, component and recovery UI out of the
+            // app entry as ONE chunk: an eager loader pulled its whole
+            // data-layer graph (filter bindings, entity schemas) into the entry
+            // for all ~130 routes. Separate loader and component groups gave
+            // every route two ~0.4 KB re-export chunks fetched back to back;
+            // navigation needs both, so they share one request. SSR preloads
+            // the matched route's chunk, and intent preloading covers client
+            // navigation. The entry-closure guard above keeps them lazy.
             defaultBehavior: [
-              ["component", "errorComponent", "notFoundComponent"],
-              ["loader"],
+              ["loader", "component", "errorComponent", "notFoundComponent"],
             ],
           },
           // Colocated unit tests (e.g. projects.index.unit.test.ts, which imports

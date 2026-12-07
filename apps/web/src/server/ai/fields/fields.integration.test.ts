@@ -48,17 +48,19 @@ import { insertWithShortcode } from "~/server/generic/shortcode/repo/shortcode-u
 import { readFieldSuggestions } from "~/server/generic/suggestions/repo/field-gaps";
 import { reviewSuggestion } from "~/server/generic/suggestions/repo/review";
 import {
-  createKernel,
   decide,
-  defineAsk,
-  defineModule,
-  defineReconciler,
-  emitWrites,
+  changed,
   loadMachineryRows,
   reconcileNow,
   withAsk,
 } from "~/server/kernel/api";
 import { computeBatch } from "~/server/kernel/compute";
+import {
+  defineAsk,
+  defineModule,
+  defineReconciler,
+} from "~/server/kernel/declare";
+import { createKernel } from "~/server/kernel/kernel";
 import type { Reads, ScopeReads } from "~/server/kernel/reads";
 import { gatewayEgressEnv } from "~/server/testing/ai-gateway-egress";
 import {
@@ -901,7 +903,7 @@ describe("fields scope", () => {
 
     // The keys a research answer's kernel-applied column write raises.
     const researched = await dirtiedBy(() =>
-      emitWrites(ctx.db, {
+      changed(ctx.db, {
         table: vendor,
         entity: "vendor",
         ids: [brand.entityId],
@@ -927,7 +929,7 @@ describe("fields scope", () => {
       }),
     );
     const branded = await dirtiedBy(() =>
-      emitWrites(ctx.db, {
+      changed(ctx.db, {
         table: product,
         entity: "product",
         ids: [items[1]!.entityId],

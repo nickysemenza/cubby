@@ -13,6 +13,7 @@ import {
 import type { Database } from "~/server/db/database";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
+import { runProductionKernel } from "~/server/kernel/api";
 import { ClaimLapsedError, drainWorkState } from "~/server/kernel/claim";
 import { touchDrainWork, withExplicitDrain } from "~/server/kernel/context";
 import { definePass } from "~/server/kernel/define";
@@ -54,7 +55,6 @@ export const drainPass = definePass({
         30_000,
         call(() => claim.renew()),
         call(async () => {
-          const { runProductionKernel } = await import("~/server/kernel/api");
           return withExplicitDrain(async () => {
             for (const work of pending ?? [])
               touchDrainWork(work.kind, work.name, work.key);

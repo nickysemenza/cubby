@@ -22,20 +22,11 @@ import {
 import { authClient } from "~/lib/auth-client";
 import { hasGmailReadonlyScope } from "~/lib/google-auth";
 import { GMAIL_READONLY_SCOPE } from "~/lib/google-auth-constants";
+import { ConfirmDialog } from "~/ui/dialogs/confirm-dialog";
 import { ErrorDisplay } from "~/ui/feedback/error-display";
 import { FormFieldGroup } from "~/ui/forms/form-field-group";
 import { Row } from "~/ui/layout/row";
 import { Overlay } from "~/ui/overlays/overlay";
-import {
-  AlertDialog,
-  AlertDialogAction,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
-} from "~/ui/primitives/alert-dialog";
 import { Avatar, AvatarFallback, AvatarImage } from "~/ui/primitives/avatar";
 import { Button } from "~/ui/primitives/button";
 import { Input } from "~/ui/primitives/input";
@@ -400,26 +391,17 @@ function GoogleRow({
           )
         }
       />
-      <AlertDialog open={confirmUnlink} onOpenChange={setConfirmUnlink}>
-        <AlertDialogContent>
-          <AlertDialogHeader>
-            <AlertDialogTitle>Unlink Google?</AlertDialogTitle>
-            <AlertDialogDescription>
-              You can no longer sign in with Google, and Gmail order discovery
-              stops until you link it again.
-            </AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogCancel>Cancel</AlertDialogCancel>
-            <AlertDialogAction
-              disabled={unlink.isPending}
-              onClick={() => accountId && unlink.mutate(accountId)}
-            >
-              {unlink.isPending ? "Unlinking…" : "Unlink"}
-            </AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
+      <ConfirmDialog
+        irreversible={false}
+        title="Unlink Google?"
+        description="You can no longer sign in with Google, and Gmail order discovery stops until you link it again."
+        action="Unlink"
+        pendingAction="Unlinking…"
+        pending={unlink.isPending}
+        open={confirmUnlink}
+        onOpenChange={setConfirmUnlink}
+        onConfirm={() => accountId && unlink.mutate(accountId)}
+      />
     </>
   );
 }

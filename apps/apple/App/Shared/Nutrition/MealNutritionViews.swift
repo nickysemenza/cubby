@@ -45,7 +45,7 @@ struct MealNutritionPeopleView: View {
             }
         } else {
             VStack(alignment: .leading, spacing: FieldGuideTokens.Space.md) {
-                LazyVGrid(columns: peopleColumns, alignment: .leading, spacing: FieldGuideTokens.Space.lg) {
+                LazyVGrid(columns: peopleColumns, alignment: .leading, spacing: FieldGuideTokens.Space.md) {
                     ForEach(summary.people) { person in
                         personPanel(person)
                     }
@@ -186,9 +186,9 @@ private struct MacroGrid: View {
             VStack(alignment: .leading, spacing: FieldGuideTokens.Space.sm) { cells }
         } else {
             ViewThatFits(in: .horizontal) {
-                HStack(alignment: .top, spacing: FieldGuideTokens.Space.lg) { cells }
+                HStack(alignment: .top, spacing: FieldGuideTokens.Space.md) { cells }
                 Grid(
-                    alignment: .leading, horizontalSpacing: FieldGuideTokens.Space.lg,
+                    alignment: .leading, horizontalSpacing: FieldGuideTokens.Space.md,
                     verticalSpacing: FieldGuideTokens.Space.sm
                 ) {
                     GridRow {

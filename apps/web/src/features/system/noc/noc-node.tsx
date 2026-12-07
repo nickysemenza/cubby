@@ -1,6 +1,7 @@
 import { WAYFINDING_DOMAINS } from "@cubby/schemas/entity-definitions/definition";
 import { CaretDownIcon } from "@phosphor-icons/react/dist/csr/CaretDown";
 import { CaretRightIcon } from "@phosphor-icons/react/dist/csr/CaretRight";
+import { WarningIcon } from "@phosphor-icons/react/dist/csr/Warning";
 import { Handle, type Node, type NodeProps, Position } from "@xyflow/react";
 import { cn } from "cn";
 import { memo } from "react";
@@ -8,7 +9,7 @@ import { memo } from "react";
 import { useFlowZoomTier } from "~/entity/relationships/flow/flow-studio-shell";
 import { countedProgress, ProgressMeter } from "~/ui/feedback/progress-meter";
 import { domainChipClass } from "~/ui/navigation/domain-wayfinding";
-import { StateBadge } from "~/ui/records/state-badge";
+import { StageGlyph, StateBadge } from "~/ui/records/state-badge";
 
 import {
   meterLabel,
@@ -21,7 +22,6 @@ import {
   type NocLens,
   type NocNode,
   type NocVerdict,
-  VERDICT_DOT,
   VERDICT_STATE,
 } from "./noc-model";
 
@@ -62,12 +62,12 @@ export type NocStageFlowNode = Node<
 
 const HANDLE_CLASS = "!size-1.5 !min-h-0 !min-w-0 !border-0 !bg-transparent";
 
+/** The verdict's stage glyph; stalled work keeps the stalled warning mark. */
 function VerdictDot({ verdict }: { verdict: NocVerdict }) {
-  return (
-    <span
-      aria-hidden
-      className={cn("size-2 shrink-0 rounded-full", VERDICT_DOT[verdict])}
-    />
+  return verdict === "stalled" ? (
+    <WarningIcon aria-hidden weight="bold" className="size-3 text-stalled" />
+  ) : (
+    <StageGlyph stage={VERDICT_STATE[verdict].option.stage} />
   );
 }
 

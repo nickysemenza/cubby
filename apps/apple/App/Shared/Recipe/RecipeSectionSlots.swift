@@ -169,7 +169,7 @@ struct CookbookImportProgressSlot: View {
             }
             if let imported, let source {
                 if source > 0 {
-                    ProgressView(value: min(imported, source), total: source)
+                    ProgressMeter(fraction: imported / source)
                 }
                 Text(
                     "\(ValueFormat.number(imported)) of \(ValueFormat.number(source)) source recipes imported."

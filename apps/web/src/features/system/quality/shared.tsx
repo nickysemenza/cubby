@@ -71,27 +71,3 @@ export function entityLabels(data: QualityData) {
   );
   return (entityType: string) => labels.get(entityType) ?? entityType;
 }
-
-/** A single horizontal bar scaled against `max`, for ranked and waterfall rows. */
-export function MeterBar({
-  value,
-  max,
-  className,
-}: {
-  value: number;
-  max: number;
-  className?: string;
-}) {
-  const width = max > 0 ? Math.max(value > 0 ? 1 : 0, (100 * value) / max) : 0;
-  return (
-    <span
-      aria-hidden
-      className="flex h-1.5 w-full min-w-16 overflow-hidden rounded-[1.5px] bg-progress-track"
-    >
-      <span
-        className={cn("h-full bg-chart-1", className)}
-        style={{ width: `${width}%` }}
-      />
-    </span>
-  );
-}

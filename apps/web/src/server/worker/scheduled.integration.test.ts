@@ -15,15 +15,11 @@ import { readBackgroundWork } from "~/server/domains/work/repo/background-work-r
 import { readKernelHealth } from "~/server/domains/work/repo/kernel-diagnostics";
 import { requestDerivedRebuild } from "~/server/generic/derived/repo/rebuild";
 import { systemPrincipal } from "~/server/http/authenticate";
-import {
-  createKernel,
-  defineModule,
-  defineReconciler,
-  runDispatchedPass,
-  runProductionKernel,
-} from "~/server/kernel/api";
+import { runDispatchedPass, runProductionKernel } from "~/server/kernel/api";
 import { claimScopes, nextWakeSql } from "~/server/kernel/claim";
+import { defineModule, defineReconciler } from "~/server/kernel/declare";
 import { productionKernel } from "~/server/kernel/kernel";
+import { createKernel } from "~/server/kernel/kernel";
 import { DatabaseFreshnessFake } from "~/server/testing/database-freshness";
 import { HouseholdMachineryFake } from "~/server/testing/household-machinery";
 import { CRON_SCHEDULES } from "~/server/worker-identity";

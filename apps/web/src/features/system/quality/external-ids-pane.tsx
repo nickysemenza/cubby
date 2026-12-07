@@ -3,9 +3,9 @@ import { useMemo, useState } from "react";
 import { formatCount } from "~/lib/number-format";
 import { StaticTable } from "~/ui/data-table/static-table";
 import { countedProgress, ProgressMeter } from "~/ui/feedback/progress-meter";
+import { SearchField } from "~/ui/forms/search-field";
 import { Section } from "~/ui/layout/section";
 import { Stack } from "~/ui/layout/stack";
-import { Input } from "~/ui/primitives/input";
 import { FilterChipGroup } from "~/ui/records/filter-chips";
 import { KindTag } from "~/ui/records/kind-tag";
 
@@ -98,12 +98,11 @@ function IdMatrix({
               setEntities(next);
             }}
           />
-          <Input
-            type="search"
-            aria-label="Filter kind, source or issuer"
+          <SearchField
+            label="Filter kind, source or issuer"
             placeholder="Kind, source or issuer"
             value={query}
-            onChange={(event) => setQuery(event.target.value)}
+            onChange={setQuery}
             className="ml-auto w-56 max-sm:w-full"
           />
         </div>

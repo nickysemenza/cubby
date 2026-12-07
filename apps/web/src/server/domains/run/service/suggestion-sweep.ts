@@ -17,6 +17,7 @@ import type { EntityKernelContext } from "~/server/entity-kernel/adapter";
 import { entityCommandSchema } from "~/server/entity-kernel/contracts";
 import { executeEntity } from "~/server/entity-kernel/execute";
 import { resolveLiveShortcodes } from "~/server/generic/shortcode/repo/shortcode-resolver";
+import { reconcileNow } from "~/server/kernel/api";
 
 const SUGGESTION_SWEEP_PAGE_SIZE = 100;
 
@@ -95,7 +96,6 @@ export async function rosterSuggestionTargetsPage(
     uniqueEntityIds.add(recordId);
   }
   if (uniqueEntityIds.size > 0) {
-    const { reconcileNow } = await import("~/server/kernel/api");
     await reconcileNow(
       db,
       [...uniqueEntityIds].map((entityId) => ({

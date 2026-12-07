@@ -16,6 +16,7 @@ import { Link } from "@tanstack/react-router";
 import { useState } from "react";
 import { toast } from "sonner";
 
+import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { entityDetailLink } from "~/entity/entities";
 import { meal } from "~/integrations/tanstack-query/generated/domains/meal.gen";
 import {
@@ -150,12 +151,12 @@ function NutritionPeople({
             className="min-w-0"
           >
             <h3 className="mb-3 text-base font-semibold">
-              <Link
-                {...entityDetailLink("ledgerParty", person.eater.id)}
-                className="hover:underline"
-              >
-                {person.eater.name}
-              </Link>
+              <EntityRefLink
+                entity="ledgerParty"
+                id={person.eater.id}
+                name={person.eater.name}
+                bare
+              />
             </h3>
             <div className="border-y bg-muted/30 px-3 py-4">
               <Macros totals={person.totals} prominent={!compact} />
@@ -176,17 +177,19 @@ function NutritionPeople({
                         person.foods[index - 1]?.meal.id !== food.meal.id && (
                           <div className="mb-4 border-b pb-3">
                             <h4 className="mb-2 text-sm font-semibold">
-                              <Link
-                                {...entityDetailLink("meal", food.meal.id)}
-                                className="hover:underline"
-                              >
-                                {food.meal.name ??
+                              <EntityRefLink
+                                entity="meal"
+                                id={food.meal.id}
+                                name={
+                                  food.meal.name ??
                                   (fieldValueOf(food.meal.fields.mealType)
                                     ? MEAL_TYPE_LABELS[
                                         fieldValueOf(food.meal.fields.mealType)!
                                       ]
-                                    : "Meal")}
-                              </Link>
+                                    : "Meal")
+                                }
+                                bare
+                              />
                             </h4>
                             {person.meals
                               .filter((m) => m.meal.id === food.meal.id)

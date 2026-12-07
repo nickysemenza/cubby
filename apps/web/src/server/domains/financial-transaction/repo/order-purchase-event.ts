@@ -53,8 +53,12 @@ import {
 } from "~/server/domains/purchase-import/repo/order-identity";
 import { acceptedOrderHeads } from "~/server/domains/purchase-import/repo/payment-match";
 import { lineIdentifiers } from "~/server/domains/purchase-import/repo/writer-decisions";
-import type { ColumnRef, Pure } from "~/server/kernel/api";
-import { recordSubject, effectiveBindings } from "~/server/kernel/api";
+import {
+  type ColumnRef,
+  type Pure,
+  recordSubject,
+  effectiveBindings,
+} from "~/server/kernel/declare";
 import { canonicalJson } from "~/server/kernel/keys";
 
 const keep = (c: Pure) => {

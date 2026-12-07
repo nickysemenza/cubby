@@ -1,6 +1,7 @@
 import type { DurableObjectStorage } from "@cloudflare/workers-types";
 
 import type { ShopStatus } from "~/contracts/shop.contract";
+import { settleOutcome } from "~/server/machinery/provider-gate/policy";
 
 import type {
   ShopOrders,
@@ -30,7 +31,6 @@ export type ShopAccount = {
   issue: string | null;
 };
 
-const MAX_RATE_LIMIT_BACKOFF_MS = 4 * 60 * 60_000;
 export const ALARM_FETCH_PACE_MS = 60_000;
 const PENDING_FETCH_PREFIX = "pendingFetch:";
 const PREFETCHED_PREFIX = "prefetched:";
@@ -150,24 +150,22 @@ export class ShopAccountStore {
   }
   async limit(ms: number, upstream = true) {
     return this.storage.transaction(async (tx) => {
-      const streak = (await tx.get<number>("consecutiveLimits")) ?? 0;
-      const backedOffMs = Math.max(
-        ms,
-        Math.min(MAX_RATE_LIMIT_BACKOFF_MS, ms * 2 ** Math.min(streak, 8)),
+      const now = Date.now();
+      const settled = settleOutcome(
+        {
+          streak: (await tx.get<number>("consecutiveLimits")) ?? 0,
+          blockedUntilMs: (await tx.get<number>("retryAt")) ?? null,
+          upstream429Count: (await tx.get<number>("upstream429Count")) ?? 0,
+        },
+        { kind: "rate_limited", baseMs: ms, retryAfterMs: ms, upstream },
+        now,
       );
-      const until = Math.max(
-        (await tx.get<number>("retryAt")) ?? 0,
-        Date.now() + backedOffMs,
-      );
-      await tx.put("consecutiveLimits", streak + 1);
-      if (upstream)
-        await tx.put(
-          "upstream429Count",
-          ((await tx.get<number>("upstream429Count")) ?? 0) + 1,
-        );
+      const until = settled.blockedUntilMs ?? now;
+      await tx.put("consecutiveLimits", settled.streak);
+      if (upstream) await tx.put("upstream429Count", settled.upstream429Count);
       await tx.put("retryAt", until);
-      await tx.put("gateUpdatedAt", Date.now());
-      return until - Date.now();
+      await tx.put("gateUpdatedAt", now);
+      return until - now;
     });
   }
   async clearLimitStreak() {

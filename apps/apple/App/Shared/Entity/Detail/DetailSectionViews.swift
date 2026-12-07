@@ -96,6 +96,7 @@ struct EntityHeroView<Actions: View>: View {
             }
             actions
         }
+        .environment(\.logoPlate, descriptor.key.showsLogo)
         .task(id: machinerySubject) {
             guard machinery == nil, descriptor.key.hasRecordMachinery else { return }
             if localSubject != machinerySubject {
@@ -352,14 +353,22 @@ enum DetailHeroMedia {
 
 /// The hero's caption: "Home › Shelf B · Ordered 2026-09-08" from the detail read's projected
 /// breadcrumb and the declared `hero.when`; the record's first summary fact when it has neither.
+/// `hero.when` reads in the date's tense: its `futureLabel` ("Planned") while the date is ahead
+/// of the household's today, its `label` ("Eaten") from that day on — as web's header does.
 enum DetailHeaderLine {
-    static func text(descriptor: EntityDescriptor, row: EntityRow) -> String? {
+    static func text(descriptor: EntityDescriptor, row: EntityRow, now: Date = .now) -> String? {
         let crumbs = (row.raw["breadcrumb"]?.arrayValue ?? []).compactMap { $0["name"]?.stringValue }
         let when = descriptor.presentation.heroWhen.flatMap { when -> String? in
             guard let field = descriptor.field(when.field),
                 let value = EntityFieldValue.text(in: row.raw, field: field, surface: "detail")
             else { return nil }
-            return "\(when.label ?? field.label) \(value)"
+            let future =
+                when.futureLabel != nil
+                && field.surfaceValue(in: row.raw, surface: "detail")?.stringValue.map {
+                    isAfterHouseholdToday($0, now: now)
+                } == true
+            let label = (future ? when.futureLabel : nil) ?? when.label ?? field.label
+            return "\(label) \(value)"
         }
         let parts = [crumbs.isEmpty ? nil : crumbs.joined(separator: " › "), when].compactMap { $0 }
         if !parts.isEmpty { return parts.joined(separator: " · ") }
@@ -372,6 +381,21 @@ enum DetailHeaderLine {
                     EntityFieldValue.text(in: row.raw, field: $0, surface: "detail")
                 }
             }.first(where: addsContext)
+    }
+
+    /// A plain date (`2026-12-07`) or an instant, compared as a household calendar day.
+    static func isAfterHouseholdToday(_ value: String, now: Date) -> Bool {
+        let day: String
+        if value.count == 10 {
+            day = value
+        } else if let instant = (try? Date(value, strategy: .iso8601))
+            ?? (try? Date(value, strategy: Date.ISO8601FormatStyle(includingFractionalSeconds: true)))
+        {
+            day = HouseholdDay.string(for: instant)
+        } else {
+            return false
+        }
+        return HouseholdDay.isFuture(day, relativeTo: now)
     }
 }
 

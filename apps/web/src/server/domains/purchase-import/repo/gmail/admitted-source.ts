@@ -33,6 +33,8 @@ import {
   type EmailEvidenceWriteScope,
 } from "~/server/domains/purchase-import/repo/email-evidence-write-scope";
 import { HISTORICAL_MAIL_SOURCE_IDENTITY_VERSION } from "~/server/domains/purchase-import/repo/mail-source-identity";
+import { append } from "~/server/kernel/api";
+import { evidenceRow, recordIdentity } from "~/server/kernel/declare";
 
 /** Refresh does not transfer, repair or readmit an assigned import source. */
 async function classificationRefreshDisposition(
@@ -521,8 +523,6 @@ export async function publishHistoryAcquisitionBatch(
     );
     const pending = input.items.filter((item) => !existing.has(item.messageId));
     if (!pending.length) return { published: [], declined: [] };
-    const { append, evidenceRow, recordIdentity } =
-      await import("~/server/kernel/api");
     const { emailEvidence } =
       await import("~/server/domains/purchase-import/repo/order-evidence");
     const { emailPredictionEvidence } =

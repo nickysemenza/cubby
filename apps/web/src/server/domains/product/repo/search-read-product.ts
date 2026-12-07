@@ -1,4 +1,5 @@
 import { entitySchema } from "@cubby/schemas/entity";
+import { GTIN_KIND, GTIN_SOURCE } from "@cubby/schemas/external-id";
 import { parseEntityId } from "@cubby/schemas/identifiers";
 import { sql, and, inArray } from "drizzle-orm";
 import type { PgTable } from "drizzle-orm/pg-core";
@@ -117,7 +118,7 @@ export const productSearch = {
         p."name" AS title, ${productBrandNameSql(sql`p."brandId"`)} AS subtitle, ${categorySummarySql(sql`p."categoryId"`)}->>${"name"} AS "typeHint",
         p."aliases" AS aliases,
         COALESCE((SELECT array_agg(pei."externalId") FROM "EntityExternalId" pei
-                  WHERE pei."entityId" = p."id" AND pei."source" = 'gtin' AND ${notDeleted(alias(searchTableentityExternalId, "pei"))}),
+                  WHERE pei."entityId" = p."id" AND (pei."source" = ${GTIN_SOURCE} OR pei."kind" = ${GTIN_KIND}) AND ${notDeleted(alias(searchTableentityExternalId, "pei"))}),
                  ARRAY[]::text[]) || ARRAY[p."model", ${productBrandNameSql(sql`p."brandId"`)}]::text[] AS keywords
       FROM "Product" p WHERE ${notDeleted(alias(searchTableproduct, "p"))} AND ${entitySchema.enum.product} IN (${types}) AND ${requested?.match({ entity: "product", id: sql`p."id"` }) ?? sql`TRUE`} AND ${bounded(sql`p."createdAt"`)}`,
   embedding: loadEmbeddingText,

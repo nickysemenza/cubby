@@ -422,7 +422,9 @@
 .record-sticky-line {
   position: absolute;
   inset-inline: calc(-1 * var(--record-card-gap));
-  top: calc(-1 * var(--record-card-gap));
+  /* Flush with the stuck box: a negative top hung half the line above the
+     viewport once it stuck. */
+  top: 0;
   display: flex;
   height: var(--record-sticky-height);
   align-items: center;

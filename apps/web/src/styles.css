@@ -103,6 +103,13 @@
     -webkit-tap-highlight-color: transparent;
   }
 
+  /* A fieldset's UA min-inline-size is min-content, so a scrolling or
+     wrapping flex fieldset would otherwise widen the page instead of
+     shrinking. */
+  fieldset {
+    min-inline-size: 0;
+  }
+
   input:focus:not([cmdk-input]),
   textarea:focus,
   [data-slot="combobox-trigger"]:focus {
@@ -396,6 +403,8 @@
   --sidebar-accent-foreground: var(--brand-foreground);
   --sidebar-border: var(--brand-hairline);
   --sidebar-ring: var(--link);
+  /* Behind contained marks (vendor logos, product cutouts). */
+  --logo-plate: var(--card);
   --app-sidebar-expanded-width: 11rem;
   --app-sidebar-collapsed-width: 2.5rem;
   --app-sidebar-header-height: 2.5rem;
@@ -458,6 +467,8 @@
   --phase-planning: oklch(0.72 0.04 260);
   --page-canvas: #010409;
   --sidebar: #10151c;
+  /* A soft light plate: most logos are drawn dark on transparent. */
+  --logo-plate: #e3e6ea;
 }
 /*
   ---break---
@@ -479,6 +490,7 @@
   --color-hairline-strong: var(--hairline-strong);
   --color-row-current: var(--row-current);
   --color-card: var(--card);
+  --color-logo-plate: var(--logo-plate);
   --color-page-canvas: var(--page-canvas);
   --color-card-foreground: var(--card-foreground);
   --color-popover: var(--popover);
@@ -738,12 +750,17 @@
     [data-slot="input"],
     [data-slot="tabs-trigger"],
     [data-slot="select-trigger"],
-    [data-slot="checkbox"],
     [role="option"],
     [role="menuitem"]
   ) {
     min-width: 2.75rem;
     min-height: 2.75rem;
+  }
+
+  /* A checkbox keeps its drawn box (table cells are 32px wide); the invisible
+     ::after hit area grows the 16px box to a 44px touch target instead. */
+  :where([data-slot="checkbox"])::after {
+    inset: calc((var(--table-checkbox-size) - 2.75rem) / 2);
   }
 
   /* Compact chrome is sized for fine pointers; touch gets room for 44px

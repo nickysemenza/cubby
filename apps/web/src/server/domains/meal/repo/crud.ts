@@ -59,6 +59,7 @@ import {
   resolveOrThrow,
 } from "~/server/generic/shortcode/repo/shortcode-resolver";
 import { insertWithShortcode } from "~/server/generic/shortcode/repo/shortcode-utils";
+import { changed } from "~/server/kernel/api";
 
 import {
   rollupMealTotals,
@@ -342,8 +343,7 @@ export const createMealWithEntityId = defineMutationWriter({
         entityId: created.id,
         action: "create",
       });
-      const { emitWrites } = await import("~/server/kernel/api");
-      await emitWrites(databaseForTransaction(tx), {
+      await changed(databaseForTransaction(tx), {
         table: meal,
         entity: "meal",
         ids: [created.id],
@@ -406,8 +406,7 @@ export const updateMeal = defineMutationWriter({
         entityId: id,
         action: "update",
       });
-      const { emitWrites } = await import("~/server/kernel/api");
-      await emitWrites(databaseForTransaction(tx), {
+      await changed(databaseForTransaction(tx), {
         table: meal,
         entity: "meal",
         ids: [id],

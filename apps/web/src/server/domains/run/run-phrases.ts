@@ -75,6 +75,8 @@ export type RunPhraseContext = {
   importRecord: LinkedRecord | null;
   /** Subjects of the Emails a Mail import holds, in roster order. */
   emailSubjects: readonly string[];
+  /** The address of a mailbox discovery's mailbox, never its provider id. */
+  mailboxLabel: string | null;
   successorCode: string | null;
   displayStatus: string;
   stalled: boolean;
@@ -168,7 +170,9 @@ export function runTitle(row: RunPhraseRow, context: RunPhraseContext): string {
   }
   if (purpose === "mail_discovery") {
     const input = mailboxDiscoveryInput.safeParse(row.input);
-    const mailbox = input.success ? input.data.mailboxId : null;
+    const mailbox = input.success
+      ? (context.mailboxLabel ?? input.data.mailboxId)
+      : null;
     const scoped = z
       .object({ discoveryScope: z.object({ kind: z.literal("query") }) })
       .safeParse(row.progress).success;
@@ -275,7 +279,7 @@ export function runWhatLine(
       input.data.executionPolicy === "import"
         ? "relevant mail goes to Email import"
         : "classification only";
-    return `New mail in ${input.data.mailboxId}; ${policy}`;
+    return `New mail in ${context.mailboxLabel ?? input.data.mailboxId}; ${policy}`;
   }
   if (purpose === "sweep") {
     const scope = sweepTargets(row.input);

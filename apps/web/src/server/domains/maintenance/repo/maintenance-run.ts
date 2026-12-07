@@ -6,6 +6,7 @@ import type { Database } from "~/server/db";
 import { getDb } from "~/server/db/helpers/core";
 import { run } from "~/server/db/schema";
 import { ensureRun } from "~/server/domains/run/repo/ensure-run";
+import { lockWrites, changed } from "~/server/kernel/api";
 import { enterHouseholdGate } from "~/server/kernel/gate";
 import { householdWrite } from "~/server/kernel/gate";
 
@@ -45,7 +46,6 @@ export async function readRunShortcode(db: Database, runId: RunId) {
  * image work for as long as that backlog lasts.
  */
 async function endBudgetPausedPass(db: Database, runId: RunId) {
-  const kernel = await import("~/server/kernel/api");
   const write = {
     table: run,
     entity: "run",
@@ -53,7 +53,7 @@ async function endBudgetPausedPass(db: Database, runId: RunId) {
     columns: ["status", "endedAt", "failureCode"],
   };
   // Revisions before the Run row, the order a kernel apply takes.
-  await kernel.lockWrites(db, write);
+  await lockWrites(db, write);
   const [ended] = await getDb(db)
     .update(run)
     .set({
@@ -71,7 +71,7 @@ async function endBudgetPausedPass(db: Database, runId: RunId) {
       ),
     )
     .returning({ id: run.id });
-  if (ended) await kernel.emitWrites(db, write);
+  if (ended) await changed(db, write);
   return Boolean(ended);
 }
 

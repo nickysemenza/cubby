@@ -1,6 +1,7 @@
 import type { ImageId } from "@cubby/schemas/identifiers";
 
 import type { Database } from "~/server/db/database";
+import { scheduleMachineryPass } from "~/server/kernel/api";
 
 import { getImageMetadataExtractionRow } from "./image";
 const isImageContentType = (contentType: string) =>
@@ -15,7 +16,6 @@ export async function publishImageMetadataExtraction(
   if (!isImageContentType(contentType)) return;
   const row = await getImageMetadataExtractionRow(db, imageId);
   if (!row) return;
-  const { scheduleMachineryPass } = await import("~/server/kernel/api");
   await scheduleMachineryPass(db, "image.metadata", {
     key: `${imageId}:${row.key}`,
     cursor: { imageId },

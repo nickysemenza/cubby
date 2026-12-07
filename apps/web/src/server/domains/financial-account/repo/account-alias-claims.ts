@@ -21,14 +21,16 @@ import { createAppError } from "~/server/errors/app-error";
 import { logAuditEntries } from "~/server/generic/audit-log/repo/audit-log";
 import {
   decide,
-  emitWrites,
+  changed,
   householdWrite,
-  indexKey,
   reconcileNow,
+} from "~/server/kernel/api";
+import {
+  indexKey,
   recordSubject,
   type Pure,
   type Reads,
-} from "~/server/kernel/api";
+} from "~/server/kernel/declare";
 
 export const accountAliasPrefix = "work:account-alias:";
 export const accountAliasKeeperField = "accountAliasKeeper";
@@ -257,7 +259,7 @@ export async function keepAccountAlias(
           },
         },
       ]);
-      await emitWrites(tx, {
+      await changed(tx, {
         table: financialAccount,
         ids: [claim.id],
         entity: "financialAccount",

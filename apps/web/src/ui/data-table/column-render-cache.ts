@@ -17,7 +17,7 @@ import type {
 const NUMERIC_CELL = "text-right font-mono text-xs tabular-nums";
 const MONO_CELL = "font-mono text-xs";
 // An amount reads whole or not at all: it never wraps or clips mid-figure.
-const MONEY_CELL = "whitespace-nowrap min-w-22";
+const MONEY_CELL = "whitespace-nowrap min-w-26";
 
 /**
  * Everything a body cell derives from its column alone. Entity-aware cells

@@ -137,10 +137,6 @@ private func wire(_ value: some Encodable) -> JSONValue {
     (try? JSONValue(encoding: value)) ?? .null
 }
 
-private func isoDay(_ date: Date) -> String {
-    PlainDate(date).rawValue
-}
-
 private extension Array where Element: Hashable {
     func uniqued() -> [Element] {
         Array(Set(self)).sorted { String(describing: $0) < String(describing: $1) }
@@ -161,12 +157,24 @@ private struct MealCalendarData {
     }
 }
 
+/// A month of meals on the household's calendar, opening on today's month with today selected.
 struct MealCalendarListView: View {
     let client: CubbyClient
     let filters: EntityFilterState
-    @State private var month =
-        Calendar.current.date(from: Calendar.current.dateComponents([.year, .month], from: .now)) ?? .now
-    @State private var selectedDay = Calendar.current.component(.day, from: .now)
+    @State private var month = Self.monthStart(of: .now)
+    @State private var selectedDay = Self.calendar.component(.day, from: .now)
+
+    /// The household's calendar: a device in another zone still opens on the household's today,
+    /// and every day key matches the server's household days.
+    private static var calendar: Calendar {
+        var calendar = Calendar.current
+        calendar.timeZone = HouseholdDay.timeZone
+        return calendar
+    }
+
+    private static func monthStart(of date: Date) -> Date {
+        calendar.date(from: calendar.dateComponents([.year, .month], from: date)) ?? date
+    }
 
     var body: some View {
         let month = month
@@ -175,10 +183,10 @@ struct MealCalendarListView: View {
             fetch: { filters in try await Self.meals(client: client, month: month, filters: filters) }
         ) { data, _ in
             ScrollView {
-                VStack(alignment: .leading, spacing: FieldGuideTokens.Space.lg) {
+                VStack(alignment: .leading, spacing: FieldGuideTokens.Space.md) {
                     monthGrid(data)
                     Panel {
-                        Text("\(selectedDay) \(month.formatted(.dateTime.month(.wide)))")
+                        Text("\(selectedDay) \(month.formatted(Self.monthName))")
                             .font(.fieldGuideTitle)
                         let meals = data.meals(on: dayKey(selectedDay))
                         if meals.isEmpty {
@@ -200,12 +208,12 @@ struct MealCalendarListView: View {
                         }
                     }
                 }
-                .padding(FieldGuideTokens.Space.lg)
+                .padding(FieldGuideTokens.Space.md)
             }
         }
         // Today when the shown month holds it, else the first.
         .onChange(of: month) { _, shown in
-            let calendar = Calendar.current
+            let calendar = Self.calendar
             selectedDay =
                 calendar.isDate(shown, equalTo: .now, toGranularity: .month)
                 ? calendar.component(.day, from: .now) : 1
@@ -215,8 +223,9 @@ struct MealCalendarListView: View {
     private static func meals(
         client: CubbyClient, month: Date, filters: EntityFilterState
     ) async throws -> MealCalendarData {
-        let end = Calendar.current.date(byAdding: .month, value: 1, to: month) ?? month
-        let response = wire(try await client.mealCalendar(from: isoDay(month), to: isoDay(end)))
+        let end = calendar.date(byAdding: .month, value: 1, to: month) ?? month
+        let range = (from: HouseholdDay.string(for: month), to: HouseholdDay.string(for: end))
+        let response = wire(try await client.mealCalendar(from: range.from, to: range.to))
         let items = response["items"]?.arrayValue ?? []
         let days = (response["days"]?.objectValue ?? [:]).mapValues {
             $0["itemIds"]?.arrayValue?.compactMap(\.stringValue) ?? []
@@ -229,11 +238,11 @@ struct MealCalendarListView: View {
     }
 
     private func dayKey(_ day: Int) -> String {
-        isoDay(Calendar.current.date(byAdding: .day, value: day - 1, to: month) ?? month)
+        HouseholdDay.string(for: Self.calendar.date(byAdding: .day, value: day - 1, to: month) ?? month)
     }
 
     private func monthGrid(_ data: MealCalendarData) -> some View {
-        let calendar = Calendar.current
+        let calendar = Self.calendar
         let count = calendar.range(of: .day, in: .month, for: month)?.count ?? 30
         let leading = (calendar.component(.weekday, from: month) - calendar.firstWeekday + 7) % 7
         let columns = Array(repeating: GridItem(.flexible()), count: 7)
@@ -242,7 +251,7 @@ struct MealCalendarListView: View {
                 Button("Previous month", systemImage: "chevron.left") { shift(-1) }
                     .labelStyle(.iconOnly)
                 Spacer()
-                Text(month.formatted(.dateTime.month(.wide).year())).font(.fieldGuideTitle)
+                Text(month.formatted(Self.monthName.year())).font(.fieldGuideTitle)
                 Spacer()
                 Button("Next month", systemImage: "chevron.right") { shift(1) }
                     .labelStyle(.iconOnly)
@@ -280,17 +289,32 @@ struct MealCalendarListView: View {
         }
     }
 
+    private static var monthName: Date.FormatStyle {
+        var style = Date.FormatStyle.dateTime.month(.wide)
+        style.timeZone = HouseholdDay.timeZone
+        return style
+    }
+
     private func shift(_ months: Int) {
-        month = Calendar.current.date(byAdding: .month, value: months, to: month) ?? month
+        month = Self.calendar.date(byAdding: .month, value: months, to: month) ?? month
     }
 }
 
 // MARK: - location.gallery
 
+/// Every location in tree order, each indented under its parent, so the hierarchy reads the
+/// same in a Mac browser column as on iPhone. A type or filter narrows to matches, drawn flat
+/// because their parents may not be listed.
 struct LocationGalleryListView: View {
     let client: CubbyClient
     let filters: EntityFilterState
     @State private var type = "all"
+    @ScaledMetric(relativeTo: .subheadline) private var indent: CGFloat = 16
+
+    private struct Line {
+        let node: LocationTreeNode
+        let depth: Int
+    }
 
     private func locationType(_ node: LocationTreeNode) -> String? {
         FieldEnvelope(wire(node.fields.type))?.effectiveValue?.stringValue
@@ -301,25 +325,28 @@ struct LocationGalleryListView: View {
             loadingLabel: "Loading locations", filters: filters, refreshKeys: [.location],
             fetch: { filters in
                 let tree = try await client.locationTree()
-                var nodes: [LocationTreeNode] = []
-                func visit(_ node: LocationTreeNode) {
-                    nodes.append(node)
-                    node.childNodes.forEach(visit)
+                var lines: [Line] = []
+                func visit(_ node: LocationTreeNode, depth: Int) {
+                    lines.append(Line(node: node, depth: depth))
+                    for child in node.childNodes { visit(child, depth: depth + 1) }
                 }
-                tree.roots.forEach(visit)
-                if filters.isEmpty { return nodes }
+                for root in tree.roots { visit(root, depth: 0) }
+                if filters.isEmpty { return lines }
                 let matched = try await client.listAllIDs(EntityCatalog[.location], filters: filters)
-                return nodes.filter { matched.contains($0.id.rawValue) }
+                return lines.filter { matched.contains($0.node.id.rawValue) }
             }
-        ) { locations, _ in
+        ) { lines, _ in
             List {
                 Picker("Type", selection: $type) {
                     Text("All").tag("all")
-                    ForEach(Array(Set(locations.compactMap { locationType($0) })).sorted(), id: \.self) {
+                    ForEach(Array(Set(lines.compactMap { locationType($0.node) })).sorted(), id: \.self) {
                         Text($0.capitalized).tag($0)
                     }
                 }
-                ForEach(locations.filter { type == "all" || locationType($0) == type }, id: \.id) { node in
+                ForEach(
+                    lines.filter { type == "all" || locationType($0.node) == type }, id: \.node.id
+                ) { line in
+                    let node = line.node
                     NavigationLink(value: Route.entityDetail(.location, id: node.id.rawValue)) {
                         RecordListRow(
                             title: node.name,
@@ -337,6 +364,8 @@ struct LocationGalleryListView: View {
                                 Text("\(node.totalItems) items · \(node.childNodes.count) sublocations")
                             }
                         }
+                        .padding(
+                            .leading, type == "all" && filters.isEmpty ? CGFloat(line.depth) * indent : 0)
                     }
                     .navigationLinkIndicatorVisibility(.hidden)
                     .recordListRowInsets()

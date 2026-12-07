@@ -1,9 +1,8 @@
 import type { FinanceAnomalies as Anomalies } from "@cubby/schemas/observability";
 import { useQuery } from "@tanstack/react-query";
-import { Link } from "@tanstack/react-router";
-import type { ReactNode } from "react";
+import { type ReactNode, useState } from "react";
 
-import { entityDetailParams } from "~/entity/entities";
+import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { observability } from "~/integrations/tanstack-query/generated/domains/observability.gen";
 import { formatCalendarDay } from "~/lib/date-format";
 import { formatCount, formatPercent } from "~/lib/number-format";
@@ -11,44 +10,91 @@ import { EmptyState } from "~/ui/feedback/empty-state";
 import { ErrorDisplay } from "~/ui/feedback/error-display";
 import { Section } from "~/ui/layout/section";
 import { Stack } from "~/ui/layout/stack";
+import { Button } from "~/ui/primitives/button";
 import { RecordList, RecordRow } from "~/ui/records/record-list";
 import { CurrencyValue } from "~/ui/values/currency-value";
 
 export const financeAnomaliesQueryOptions = () =>
   observability.financeAnomalies.queryOptions({});
 
-const link = "text-link hover:underline";
+/**
+ * Rows each group draws before "Show more". A household with years of
+ * history can carry thousands of unsettled rows; drawing them all buried the
+ * category charts under a page tens of thousands of pixels tall.
+ */
+const GROUP_PAGE_SIZE = 10;
 
 const money = (cents: number) => (
   <CurrencyValue value={cents / 100} tone={false} interactive={false} />
 );
 
-function Group({
+function Group<T>({
   title,
-  count,
   caption,
-  children,
+  items,
+  render,
 }: {
   title: string;
-  count: number;
   caption: string;
-  children: ReactNode;
+  items: readonly T[];
+  render: (item: T) => ReactNode;
 }) {
-  if (count === 0) return null;
+  const [limit, setLimit] = useState(GROUP_PAGE_SIZE);
+  if (items.length === 0) return null;
+  const remaining = items.length - limit;
   return (
     <Section
       headingAs="h3"
       compact
       title={title}
-      count={formatCount(count)}
+      count={formatCount(items.length)}
       caption={caption}
     >
-      <RecordList aria-label={title}>{children}</RecordList>
+      <RecordList aria-label={title}>
+        {items.slice(0, limit).map(render)}
+      </RecordList>
+      {remaining > 0 ? (
+        <Button
+          variant="ghost"
+          size="sm"
+          className="self-start"
+          onClick={() => setLimit((current) => current + GROUP_PAGE_SIZE * 5)}
+        >
+          Show {formatCount(Math.min(remaining, GROUP_PAGE_SIZE * 5))} more of{" "}
+          {formatCount(remaining)}
+        </Button>
+      ) : null}
     </Section>
   );
 }
 
-function AnomalyGroups({ data }: { data: Anomalies }) {
+type RecurringBill = Anomalies["missingRecurringBills"][number];
+
+/** Bills run weekly or slower; a tighter rhythm is a trip or an event. */
+const MIN_BILL_CADENCE_DAYS = 7;
+/** Past this many missed cycles the relationship ended; no bill is due. */
+const MAX_MISSED_CYCLES = 3;
+
+/**
+ * Whether a regular purchase rhythm reads as a bill that is still due. The
+ * cadence check accepts any three evenly spaced purchases, so a vacation's
+ * daily café runs or a festival weekend look "recurring" and then sit
+ * overdue forever. Keep weekly-or-slower rhythms that lapsed recently.
+ */
+function isActiveRecurringBill(bill: RecurringBill): boolean {
+  return (
+    bill.cadenceDays >= MIN_BILL_CADENCE_DAYS &&
+    bill.daysSinceLast <= bill.cadenceDays * MAX_MISSED_CYCLES
+  );
+}
+
+function AnomalyGroups({ data: raw }: { data: Anomalies }) {
+  const data = {
+    ...raw,
+    missingRecurringBills: raw.missingRecurringBills.filter(
+      isActiveRecurringBill,
+    ),
+  };
   const total =
     data.missingRecurringBills.length +
     data.categorySpikes.length +
@@ -60,42 +106,36 @@ function AnomalyGroups({ data }: { data: Anomalies }) {
     <Stack gap="md">
       <Group
         title="Missing recurring bills"
-        count={data.missingRecurringBills.length}
+        items={data.missingRecurringBills}
         caption="Vendors billed on a cadence that has not billed this cycle."
-      >
-        {data.missingRecurringBills.map((bill) => (
+        render={(bill) => (
           <RecordRow
             key={bill.vendorShortcode}
             primary={
-              <Link
-                to="/vendors/$shortcode"
-                params={entityDetailParams(bill.vendorShortcode)}
-                className={link}
-              >
-                {bill.vendorName}
-              </Link>
+              <EntityRefLink
+                entity="vendor"
+                id={bill.vendorShortcode}
+                name={bill.vendorName}
+              />
             }
             secondary={`Every ${formatCount(bill.cadenceDays)} days · ${formatCount(Math.max(0, bill.daysSinceLast - bill.cadenceDays))} days overdue`}
             trailing={<>typically {money(bill.typicalCents)}</>}
           />
-        ))}
-      </Group>
+        )}
+      />
       <Group
         title="Spending spikes"
-        count={data.categorySpikes.length}
+        items={data.categorySpikes}
         caption="Categories whose last 30 days run above their trailing 3-month band."
-      >
-        {data.categorySpikes.map((spike) => (
+        render={(spike) => (
           <RecordRow
             key={spike.categoryShortcode}
             primary={
-              <Link
-                to="/spending-categories/$shortcode"
-                params={entityDetailParams(spike.categoryShortcode)}
-                className={link}
-              >
-                {spike.categoryName}
-              </Link>
+              <EntityRefLink
+                entity="spendingCategory"
+                id={spike.categoryShortcode}
+                name={spike.categoryName}
+              />
             }
             secondary={
               <>
@@ -109,52 +149,46 @@ function AnomalyGroups({ data }: { data: Anomalies }) {
               </span>
             }
           />
-        ))}
-      </Group>
+        )}
+      />
       <Group
         title="Unsettled purchases"
-        count={data.unsettledPurchases.length}
+        items={data.unsettledPurchases}
         caption="Purchases with no bank settlement after 14 days."
-      >
-        {data.unsettledPurchases.map((purchase) => (
+        render={(purchase) => (
           <RecordRow
             key={purchase.purchaseShortcode}
             primary={
-              <Link
-                to="/purchases/$shortcode"
-                params={entityDetailParams(purchase.purchaseShortcode)}
-                className={link}
-              >
-                {purchase.vendorName}
-              </Link>
+              <EntityRefLink
+                entity="purchase"
+                id={purchase.purchaseShortcode}
+                name={purchase.vendorName}
+              />
             }
             secondary={`Bought ${formatCalendarDay(purchase.purchasedAt, "monthDay")} · open ${formatCount(purchase.daysOpen)} days`}
             trailing={money(purchase.totalCents)}
           />
-        ))}
-      </Group>
+        )}
+      />
       <Group
         title="Unmatched settlements"
-        count={data.unmatchedSettlements.length}
+        items={data.unmatchedSettlements}
         caption="Bank charges with no Purchase after 7 days."
-      >
-        {data.unmatchedSettlements.map((settlement) => (
+        render={(settlement) => (
           <RecordRow
             key={settlement.transactionShortcode}
             primary={
-              <Link
-                to="/financial-transactions/$shortcode"
-                params={entityDetailParams(settlement.transactionShortcode)}
-                className={link}
-              >
-                {settlement.description}
-              </Link>
+              <EntityRefLink
+                entity="financialTransaction"
+                id={settlement.transactionShortcode}
+                name={settlement.description}
+              />
             }
             secondary={`Posted ${formatCalendarDay(settlement.postedAt, "monthDay")} · open ${formatCount(settlement.daysOpen)} days`}
             trailing={money(settlement.amountCents)}
           />
-        ))}
-      </Group>
+        )}
+      />
     </Stack>
   );
 }

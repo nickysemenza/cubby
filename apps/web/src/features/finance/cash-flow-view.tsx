@@ -11,6 +11,7 @@ import { hashKey, useSuspenseQuery } from "@tanstack/react-query";
 import { Link, useNavigate } from "@tanstack/react-router";
 import { type ReactNode, useId, useState } from "react";
 
+import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { RecordBucketLabel } from "~/entity/components/record-mark";
 import {
   CashFlowChart,
@@ -740,13 +741,12 @@ function ProjectTable({
           cell: (row) => (
             <>
               <RecordBucketLabel entity="project" id={row.id} emoji={row.emoji}>
-                <Link
-                  to="/projects/$shortcode"
-                  params={{ shortcode: row.id }}
-                  className="underline-offset-4 hover:underline"
-                >
-                  {row.name}
-                </Link>
+                <EntityRefLink
+                  entity="project"
+                  id={row.id}
+                  name={row.name}
+                  bare
+                />
               </RecordBucketLabel>
               {row.note ? (
                 <span className="ml-2 text-xs text-muted-foreground">

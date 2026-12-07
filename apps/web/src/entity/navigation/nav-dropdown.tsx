@@ -25,7 +25,7 @@ export const NavDropdown = ({ group }: { group: NavGroup }) => {
     <DropdownMenu>
       <DropdownMenuTrigger
         className={cn(
-          "nav-link-animated flex items-center gap-2 text-sm font-medium transition-colors hover:text-primary focus:outline-none",
+          "nav-link-animated flex shrink-0 items-center gap-1.5 text-sm font-medium whitespace-nowrap transition-colors hover:text-primary focus:outline-none",
           isGroupActive ? "text-foreground" : "text-muted-foreground",
         )}
         data-status={isGroupActive ? "active" : undefined}
@@ -35,8 +35,8 @@ export const NavDropdown = ({ group }: { group: NavGroup }) => {
           className={cn("size-3.5", navIconClass(group))}
           weight={isGroupActive ? "bold" : "regular"}
         />
-        <span className="hidden lg:inline">{label}</span>
-        <CaretDownIcon className="size-3" />
+        <span className="hidden xl:inline">{label}</span>
+        <CaretDownIcon className="-ml-0.5 size-2.5 opacity-70" />
       </DropdownMenuTrigger>
       <DropdownMenuContent align="start" className="w-44">
         {children.map((item) => {

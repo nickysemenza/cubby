@@ -14,7 +14,7 @@ import {
   withinPostingDateWindow,
 } from "~/server/domains/financial-transaction/policy/settlement-window";
 import { canonicalDescriptor } from "~/server/domains/financial-transaction/policy/statement-account";
-import type { DriftPolicy } from "~/server/kernel/api";
+import type { DriftPolicy } from "~/server/kernel/declare";
 
 export const historicalAttachmentRule = "historical-evidence-alias-attachment";
 export const legacyProviderAttachmentRule = "legacy-provider-alias-attachment";

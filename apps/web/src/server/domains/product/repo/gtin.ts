@@ -17,7 +17,7 @@ import {
   normalizeGtin,
 } from "@cubby/schemas/external-id";
 import { parseEntityId, type ProductId } from "@cubby/schemas/identifiers";
-import { and, desc, eq, inArray, type SQL, sql } from "drizzle-orm";
+import { and, desc, eq, inArray, or, type SQL, sql } from "drizzle-orm";
 
 import { entityExternalId } from "~/server/db/external-identifier-tables";
 import { product } from "~/server/db/generated/identity-storage-tables.gen";
@@ -39,11 +39,15 @@ const liveGtinRows = (db: RepositoryQueryInput, ids: ProductId[]) =>
     .where(
       and(
         inArray(entityExternalId.entityId, ids),
-        eq(entityExternalId.source, GTIN_SOURCE),
+        or(
+          eq(entityExternalId.source, GTIN_SOURCE),
+          eq(entityExternalId.kind, GTIN_KIND),
+        ),
         notDeleted(entityExternalId),
       ),
     )
     .orderBy(
+      desc(sql`${entityExternalId.source} = ${GTIN_SOURCE}`),
       desc(entityExternalId.isPrimary),
       entityExternalId.createdAt,
       entityExternalId.id,
@@ -118,7 +122,7 @@ export const productMatchesGtinTerm = (term: string): SQL => {
   return sql`EXISTS (
     SELECT 1 FROM "EntityExternalId" pei
     WHERE pei."entityId" = ${product.id}
-      AND pei."source" = ${GTIN_SOURCE}
+      AND (pei."source" = ${GTIN_SOURCE} OR pei."kind" = ${GTIN_KIND})
       AND ${notDeleted("pei")}
       AND (${sql.join(
         terms.map(
@@ -132,7 +136,7 @@ export const productMatchesGtinTerm = (term: string): SQL => {
 export const productHasAnyGtin = (): SQL => sql`EXISTS (
   SELECT 1 FROM "EntityExternalId" pei
   WHERE pei."entityId" = ${product.id}
-    AND pei."source" = ${GTIN_SOURCE}
+    AND (pei."source" = ${GTIN_SOURCE} OR pei."kind" = ${GTIN_KIND})
     AND ${notDeleted("pei")})`;
 
 export const productHasGtin = (value: string): SQL => {
@@ -141,8 +145,7 @@ export const productHasGtin = (value: string): SQL => {
   return sql`EXISTS (
     SELECT 1 FROM "EntityExternalId" pei
     WHERE pei."entityId" = ${product.id}
-      AND pei."source" = ${GTIN_SOURCE}
-      AND pei."kind" = ${GTIN_KIND}
+      AND (pei."source" = ${GTIN_SOURCE} OR pei."kind" = ${GTIN_KIND})
       AND ${notDeleted("pei")}
       AND pei."externalId" = ${normalized})`;
 };

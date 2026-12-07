@@ -25,7 +25,7 @@ import {
   effectiveBindings,
   type Binding,
   type Pure,
-} from "~/server/kernel/api";
+} from "~/server/kernel/declare";
 export {
   canonicalOrderId,
   normalizeOrderKey,

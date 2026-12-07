@@ -10,7 +10,7 @@ import { z } from "zod";
 import { textArrayParam } from "~/server/db/helpers/array-param";
 import { isoText } from "~/server/kernel/sql-time";
 
-import type { ScopeRef } from "./define";
+import type { ColumnRef, ScopeRef } from "./define";
 import { driftSubject } from "./keys";
 
 /** The input of a rewrite Cubby is approving under its money read-back. */
@@ -124,47 +124,50 @@ const storedDifference = z.looseObject({
   memberSweep: z.boolean().optional(),
 });
 
-const MONEY_FIELD =
-  /(amount|currency|price|cost|total|tax|discount|shipping|allocation|settlement|refund|payment)/iu;
-const OWNERSHIP_FIELD =
-  /^(account|owner|identity|purchaser|vendor|ledgerParty|binding|orderId|transactionId|purchaseId|productId|brandId|expenseId|sourceId|targetId)/u;
-const MONEY_COLUMNS: Readonly<Record<string, readonly string[]>> = {
-  FinancialTransaction: ["kind", "status", "transactionDate", "postedDate"],
-  Expense: ["economicRole", "lineKind", "lineBasis"],
-};
-const MONEY_TABLES = new Set([
-  "FinancialTransaction",
-  "FinancialTransactionAllocation",
-  "Expense",
-  "Purchase",
-]);
+/** The review classes a reconciler's write targets declare, by table name. */
+function reviewColumns(writes: readonly ColumnRef[]) {
+  const money = new Set<string>();
+  const ownership = new Set<string>();
+  const moneyRecords = new Set<string>();
+  for (const target of writes) {
+    if (!target.review) continue;
+    for (const column of target.review.money)
+      money.add(`${target.name}.${column}`);
+    for (const column of target.review.ownership)
+      ownership.add(`${target.name}.${column}`);
+    if (target.review.moneyRecord) moneyRecords.add(target.name);
+  }
+  return { money, ownership, moneyRecords };
+}
 
 /**
- * The hold a held baseline is for, from its stored Drift difference: money
- * changes are a settlement conflict; ownership and structural changes are a
- * settlement conflict, or identity ambiguity after a member sweep. Anything
- * else is agent work.
+ * The hold a held baseline is for, from its stored Drift difference and the
+ * reviewing reconciler's declared write targets: money changes are a
+ * settlement conflict; ownership and structural changes are a settlement
+ * conflict, or identity ambiguity after a member sweep. Anything else is
+ * agent work.
  */
-function heldBaselineHold(difference: unknown): MemberHoldKind | null {
+export function heldBaselineHold(
+  difference: unknown,
+  writes: readonly ColumnRef[],
+): MemberHoldKind | null {
   const parsed = storedDifference.safeParse(difference);
   if (!parsed.success) return null;
   const change = parsed.data;
+  const review = reviewColumns(writes);
   const fields = [
     ...change.updates.map(({ table, to }) => ({ table, values: to })),
     ...change.inserts,
   ].flatMap(({ table, values }) =>
-    Object.keys(values).map((field) => ({ table, field })),
+    Object.keys(values).map((field) => `${table}.${field}`),
   );
   if (
-    fields.some(
-      ({ table, field }) =>
-        MONEY_FIELD.test(field) || MONEY_COLUMNS[table]?.includes(field),
-    ) ||
-    change.removals.some(({ table }) => MONEY_TABLES.has(table))
+    fields.some((field) => review.money.has(field)) ||
+    change.removals.some(({ table }) => review.moneyRecords.has(table))
   )
     return "settlement_conflict";
   if (
-    fields.some(({ field }) => OWNERSHIP_FIELD.test(field)) ||
+    fields.some((field) => review.ownership.has(field)) ||
     change.ownership.add.length +
       change.ownership.remove.length +
       change.bindings.add.length +
@@ -181,14 +184,15 @@ function heldBaselineHold(difference: unknown): MemberHoldKind | null {
  * The Member hold of a scope whose accepted baseline holds a proposed change
  * that Cubby's Drift rules leave to a member (ADR 0029 section 11), with the
  * approval it offers alongside the exact Drift proposal. `difference` is the
- * stored Drift difference it classifies.
+ * stored Drift difference it classifies against the reconciler's `writes`.
  */
 export const heldBaselineGap = (
   scope: ScopeRef,
   proposalHash: string,
   difference: unknown,
+  writes: readonly ColumnRef[],
 ): KernelGap => {
-  const holdKind = heldBaselineHold(difference);
+  const holdKind = heldBaselineHold(difference, writes);
   return {
     kind: "decision",
     input: HELD_BASELINE_INPUT,

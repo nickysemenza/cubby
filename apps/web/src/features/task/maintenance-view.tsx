@@ -10,7 +10,7 @@ import { ExpenseLedgerSummary } from "~/features/expense/list-columns";
 import { task } from "~/integrations/tanstack-query/generated/domains/task.gen";
 import { householdLocalDate } from "~/lib/household-date";
 import { ErrorDisplay } from "~/ui/feedback/error-display";
-import { SimpleLoading } from "~/ui/feedback/loading-skeletons";
+import { LoadingLine } from "~/ui/feedback/loading-line";
 import { draftNumber, NumberInput, numberDraft } from "~/ui/forms/number-input";
 import { Disclosure } from "~/ui/layout/disclosure";
 import { Row } from "~/ui/layout/row";
@@ -91,7 +91,7 @@ export function MaintenanceView({
         caption="Based on recorded work dates across all years. Similar task names stay separate."
       >
         {history.isPending ? (
-          <SimpleLoading />
+          <LoadingLine align="center" />
         ) : history.isError ? (
           <ErrorDisplay error={history.error} />
         ) : (

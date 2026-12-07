@@ -8,6 +8,7 @@ import type { DetailSlotComponent } from "~/entity/entity-detail/detail-slots";
 import { entityListFor } from "~/entity/entity-list";
 import { ReceiveExpenseDialog } from "~/features/expense/receive-expense-dialog";
 import { useSectionEmpty } from "~/ui/data-table/detail-section-state";
+import { InlineLoadFailure } from "~/ui/feedback/load-failure";
 import { Row } from "~/ui/layout/row";
 import { Stack } from "~/ui/layout/stack";
 import { Description } from "~/ui/text/description";
@@ -37,7 +38,13 @@ export const PurchaseReceiving: DetailSlotComponent<"purchase"> = ({
   useSectionEmpty(lines.isSuccess && receivable?.length === 0);
   if (lines.isPending) return <StatusText>Loading lines…</StatusText>;
   if (lines.isError)
-    return <StatusText tone="destructive">{lines.error.message}</StatusText>;
+    return (
+      <InlineLoadFailure
+        title="purchase lines"
+        error={lines.error}
+        onRetry={() => void lines.refetch()}
+      />
+    );
   const productLines = lines.data.items.filter((line) => {
     const effectiveLineProductId = fieldValueOf(line.fields.productId);
     return effectiveLineProductId;

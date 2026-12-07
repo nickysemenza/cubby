@@ -35,6 +35,7 @@ import { recordFeatureUsage } from "~/server/ai/usage";
 import { afterResponse } from "~/server/cf-env";
 import type { Database } from "~/server/db";
 import { findPgError } from "~/server/errors/db-errors";
+import { readAskAnswer, withAsk } from "~/server/kernel/api";
 import { TraceNames, withTrace } from "~/server/observability/tracing";
 
 import { getSemanticEmbeddingConfig } from "./config";
@@ -274,7 +275,6 @@ export async function embedQueryWithMeta(
   if (preparingWithoutProviders()) {
     const vector = await readPreparationQueryEmbedding(normalized, async () => {
       if (!opts?.db) return null;
-      const { readAskAnswer } = await import("~/server/kernel/api");
       return (await readAskAnswer(opts.db, queryEmbeddingAsk, input)) ?? null;
     });
     if (!vector) markPreparationIncomplete();
@@ -312,7 +312,6 @@ export async function embedQueryWithMeta(
       }
     }
     if (!opts?.db) return null;
-    const { withAsk } = await import("~/server/kernel/api");
     let cacheStatus: QueryEmbeddingResult["cacheStatus"] = "provider";
     const vector = await withAsk(opts.db, queryEmbeddingAsk, input, {
       runId: opts.runId,

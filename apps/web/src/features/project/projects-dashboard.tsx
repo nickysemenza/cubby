@@ -393,13 +393,13 @@ function NextWork({ tasks }: { tasks: TaskOut[] }) {
           return (
             <Row key={task.id} align="center" gap="sm" className="text-sm">
               <StatusIcon status={task.status} />
-              <Link
-                to={entities.task.routes.detail}
-                params={entityDetailParams(task.id)}
-                className="truncate hover:underline"
-              >
-                {task.name}
-              </Link>
+              <EntityRefLink
+                entity="task"
+                id={task.id}
+                name={task.name}
+                bare
+                className="truncate"
+              />
               {task.projectName && effectiveTaskProjectId && (
                 <span className="max-w-40 min-w-0 text-xs text-muted-foreground">
                   <EntityRefLink

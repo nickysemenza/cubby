@@ -84,6 +84,7 @@ import { runControlRefusal } from "~/server/domains/run/run-control-rules";
 import { createAppError } from "~/server/errors/app-error";
 import { recordChange } from "~/server/generic/changes/repo/change";
 import { insertWithShortcode } from "~/server/generic/shortcode/repo/shortcode-utils";
+import { lockWrites, changed, enterHouseholdGate } from "~/server/kernel/api";
 import { admitRunSlices } from "~/server/kernel/requesters";
 import { retryDoCall } from "~/server/lib/do-retry";
 import { getRunStub } from "~/server/machinery/client";
@@ -643,7 +644,6 @@ export async function markRunFailed(
 ) {
   const runId = runEntityId.parse(input.runId);
   const run = await withTransaction(db, async (tx) => {
-    const kernel = await import("~/server/kernel/api");
     const write = {
       table: runTable,
       entity: "run",
@@ -651,7 +651,7 @@ export async function markRunFailed(
       columns: ["status", "endedAt", "failureCode"],
     };
     // Revisions before the Run row, the order a kernel apply takes.
-    await kernel.lockWrites(databaseForTransaction(tx), write);
+    await lockWrites(databaseForTransaction(tx), write);
     const [failed] = await tx
       .update(runTable)
       .set({
@@ -680,7 +680,7 @@ export async function markRunFailed(
       });
     if (!failed) return failed;
     await requestHostedTurnRetirement(databaseForTransaction(tx));
-    await kernel.emitWrites(databaseForTransaction(tx), write);
+    await changed(databaseForTransaction(tx), write);
     await recordChange(tx, {
       kind: "source",
       categories: ["run"],
@@ -765,10 +765,9 @@ export async function controlRun(
   )
     throw new Error("Only the member this Run belongs to can control it");
   return withTransaction(db, async (tx) => {
-    const kernel = await import("~/server/kernel/api");
     // Every action ends or creates a Run, which dirties kernel scopes: the
     // gate before the vendor-account and Run locks below.
-    await kernel.enterHouseholdGate(databaseForTransaction(tx));
+    await enterHouseholdGate(databaseForTransaction(tx));
     if (scope.vendorAccountId)
       await advisoryXactLock(tx, "run-vendor-account", scope.vendorAccountId);
     const ended = {
@@ -1104,7 +1103,7 @@ export async function controlRun(
         })
         .where(eq(runTable.id, scope.runId));
       await stopRunExecution(databaseForTransaction(tx), scope.runId, "ended");
-      await kernel.emitWrites(databaseForTransaction(tx), ended);
+      await changed(databaseForTransaction(tx), ended);
       await failOperationsForRun(
         tx,
         scope.runId,
@@ -1129,7 +1128,7 @@ export async function controlRun(
         .where(eq(runTable.id, scope.runId));
       await stopRunExecution(databaseForTransaction(tx), scope.runId, "pause");
       // Email state reads a held Email's outcome from its Run's status.
-      await kernel.emitWrites(databaseForTransaction(tx), {
+      await changed(databaseForTransaction(tx), {
         ...ended,
         columns: ["status"],
       });
@@ -1166,7 +1165,7 @@ export async function controlRun(
           updatedAt: new Date(),
         })
         .where(eq(runTable.id, scope.runId));
-      await kernel.emitWrites(databaseForTransaction(tx), ended);
+      await changed(databaseForTransaction(tx), ended);
       await scheduleCoordinatorExecution(databaseForTransaction(tx), {
         runId: scope.runId,
         purpose: locked.purpose,

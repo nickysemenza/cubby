@@ -346,7 +346,11 @@ export const manifestWire = {
     },
     { conformances: identifiable, defaults: {} },
   ),
-  HeroWhen: record({ field: "string", label: "string~" }),
+  HeroWhen: record({
+    field: "string",
+    label: "string~",
+    futureLabel: "string~",
+  }),
   DetailSummarySlot: record(
     { id: "string", title: "string", kind: "DetailSummarySlot.Kind" },
     { conformances: identifiable },

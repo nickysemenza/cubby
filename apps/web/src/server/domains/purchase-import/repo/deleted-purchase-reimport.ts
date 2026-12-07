@@ -15,7 +15,7 @@ import {
   recordIdentity,
   recordSubject,
   type DecisionInput,
-} from "~/server/kernel/api";
+} from "~/server/kernel/declare";
 
 type SavedExpense = typeof expenseRow.$inferSelect;
 const preservedExpense = (row: SavedExpense): string =>

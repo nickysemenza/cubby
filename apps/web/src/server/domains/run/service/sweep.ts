@@ -15,6 +15,15 @@ import { z } from "zod";
 
 import type { Database } from "~/server/db";
 import { buildCrudServices } from "~/server/http/request-context";
+import {
+  runAskSummary,
+  awaitRunAsks,
+  resolveForRead,
+  machinery,
+  householdWrite,
+  reconcileNow,
+  scopeCoolingDown,
+} from "~/server/kernel/api";
 import { PASS_ANSWER_WAKE_FLOOR_MS } from "~/server/kernel/pass-timing";
 import {
   currentRunExecution,
@@ -208,16 +217,13 @@ const fieldRoster: StepDriversFor<"sweep">["field_roster"] = {
 const fieldEvaluate: StepDriversFor<"sweep">["field_evaluate"] = {
   awaitsAnswers: true,
   count: async ({ db, run }) => ({
-    total: (
-      await (await import("~/server/kernel/api")).runAskSummary(db, run.id)
-    ).total,
+    total: (await runAskSummary(db, run.id)).total,
     boundary: null,
   }),
   page: async ({ db, run, step }) => {
-    const kernel = await import("~/server/kernel/api");
     // Linked before the read: an Ask that settles after it wakes this Run actor.
-    await kernel.awaitRunAsks(db, run.id);
-    const { completed, failed, skipped, pending } = await kernel.runAskSummary(
+    await awaitRunAsks(db, run.id);
+    const { completed, failed, skipped, pending } = await runAskSummary(
       db,
       run.id,
     );
@@ -296,7 +302,6 @@ const reconcileRecords: StepDriversFor<"sweep">["reconcile_records"] = {
         }),
       ])
       .parse(step.cursor ?? 0);
-    const kernel = await import("~/server/kernel/api");
     const viewer = buildActorContext(run.actorUserId, run.channel);
     const memberSweep = isMemberStartedRun(run) && run.trigger === "manual";
     const busy = new Error("The selected scope is already claimed");
@@ -313,9 +318,9 @@ const reconcileRecords: StepDriversFor<"sweep">["reconcile_records"] = {
       try {
         const scopes = await (async () => {
           if ("kind" in item) return [item];
-          const record = await kernel.resolveForRead(db, item.id);
+          const record = await resolveForRead(db, item.id);
           if (record?.entity !== item.entity) return [];
-          const read = await kernel.machinery(db, viewer, {
+          const read = await machinery(db, viewer, {
             entity: item.entity,
             id: record.id,
           });
@@ -333,8 +338,8 @@ const reconcileRecords: StepDriversFor<"sweep">["reconcile_records"] = {
           const applied = seen.size - checkpoint.seen.length;
           if (applied >= 8 || (applied > 0 && performance.now() >= deadline))
             break page;
-          await kernel.householdWrite(db, async (tx) => {
-            const [result] = await kernel.reconcileNow(tx, [{ kind, key }], {
+          await householdWrite(db, async (tx) => {
+            const [result] = await reconcileNow(tx, [{ kind, key }], {
               sweep: memberSweep,
               revive: memberSweep ? viewer : undefined,
               runId: run.id,
@@ -344,7 +349,7 @@ const reconcileRecords: StepDriversFor<"sweep">["reconcile_records"] = {
               result.status === "conflict" ||
               (result.status === "waiting" && !result.gaps.length)
             ) {
-              if (await kernel.scopeCoolingDown(tx, { kind, key })) return;
+              if (await scopeCoolingDown(tx, { kind, key })) return;
               throw busy;
             }
             if (result.status === "failed") throw result.cause;

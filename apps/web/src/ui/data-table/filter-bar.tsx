@@ -35,15 +35,7 @@ import { PlusIcon } from "@phosphor-icons/react/dist/csr/Plus";
 import { TextTIcon } from "@phosphor-icons/react/dist/csr/TextT";
 import { ToggleLeftIcon } from "@phosphor-icons/react/dist/csr/ToggleLeft";
 import { cn } from "cn";
-import {
-  type ReactNode,
-  useEffect,
-  useId,
-  useMemo,
-  type RefObject,
-  useRef,
-  useState,
-} from "react";
+import { type ReactNode, useEffect, useId, useMemo, useState } from "react";
 import { createPortal } from "react-dom";
 
 import { householdLocalDate } from "~/lib/household-date";
@@ -53,10 +45,10 @@ import { pickerOptionItem } from "~/ui/combobox/picker-option";
 import { PickerVisual } from "~/ui/combobox/picker-visual";
 import { DatePickerInput } from "~/ui/dates/date-picker-input";
 import { RemoveButton } from "~/ui/forms/remove-button";
+import { SearchField } from "~/ui/forms/search-field";
 import { focusOnMount } from "~/ui/hooks/focus-on-mount";
 import { Button } from "~/ui/primitives/button";
 import { Input } from "~/ui/primitives/input";
-import { Kbd } from "~/ui/primitives/kbd";
 import {
   Popover,
   PopoverContent,
@@ -1437,83 +1429,6 @@ function ActiveFilterChips({
   );
 }
 
-/** `/` focuses the search when the person is not already typing somewhere. */
-function useSlashHotkey(input: RefObject<HTMLInputElement | null>) {
-  useEffect(() => {
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (
-        event.key !== "/" ||
-        event.metaKey ||
-        event.ctrlKey ||
-        event.altKey ||
-        event.defaultPrevented
-      )
-        return;
-      const target = event.target;
-      if (
-        target instanceof HTMLElement &&
-        (target.isContentEditable ||
-          target.closest("input, textarea, select, [role='combobox']"))
-      )
-        return;
-      const element = input.current;
-      if (!element || element.getClientRects().length === 0) return;
-      event.preventDefault();
-      element.focus();
-    };
-    document.addEventListener("keydown", onKeyDown);
-    return () => document.removeEventListener("keydown", onKeyDown);
-  }, [input]);
-}
-
-/** The broad-search input, with a `/` hotkey. */
-function FilterSearchField({
-  label,
-  value,
-  onChange,
-  onClear,
-}: {
-  label: string;
-  value: string;
-  onChange: (value: string) => void;
-  onClear: () => void;
-}) {
-  const inputRef = useRef<HTMLInputElement>(null);
-  useSlashHotkey(inputRef);
-  return (
-    <div className="relative flex h-(--input-height) min-w-40 flex-1 items-center">
-      <MagnifyingGlassIcon className="pointer-events-none absolute left-2 size-3.5 text-muted-foreground" />
-      <Input
-        ref={inputRef}
-        value={value}
-        onChange={(event) => onChange(event.target.value)}
-        onKeyDown={(event) => {
-          if (event.key === "Escape") event.currentTarget.blur();
-        }}
-        placeholder={label}
-        aria-label={label}
-        aria-keyshortcuts="/"
-        className="h-(--input-height) pr-7 pl-7 text-sm md:text-sm"
-      />
-      {value ? (
-        <RemoveButton
-          type="button"
-          aria-label="Clear search"
-          className="absolute right-1.5 text-muted-foreground"
-          onClick={onClear}
-        />
-      ) : (
-        <Kbd
-          aria-hidden
-          className="pointer-events-none absolute right-1.5 flex h-4 min-w-4 items-center justify-center rounded-[3px] border border-border px-1 font-mono text-2xs text-muted-foreground"
-        >
-          /
-        </Kbd>
-      )}
-    </div>
-  );
-}
-
 /**
  * The desktop query controls: search, `Filter · N` opening the panel, and
  * the active-filter strip — in place, or portaled into the strip above the
@@ -1586,7 +1501,9 @@ export function FilterBar({
       className={cn("flex min-w-0 flex-wrap items-center gap-1.5", className)}
     >
       {searchField && (
-        <FilterSearchField
+        <SearchField
+          hotkey
+          className="flex-1"
           label={
             searchPlaceholder ?? `Search ${searchField.label ?? "records"}`
           }

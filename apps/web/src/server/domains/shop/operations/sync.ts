@@ -16,7 +16,7 @@ import { notDeleted } from "~/server/db/helpers/predicates";
 import { ledgerParty, run } from "~/server/db/schema";
 import { attachShopOrderLineThumbnails } from "~/server/domains/purchase-import/operations/line-thumbnails";
 import { ensureRun } from "~/server/domains/run/repo/ensure-run";
-import { definePass } from "~/server/kernel/api";
+import { definePass } from "~/server/kernel/declare";
 import { retryDoCall } from "~/server/lib/do-retry";
 import { getRunStub } from "~/server/machinery/client";
 import { registerShopSyncDomainPorts } from "~/server/machinery/run/shop-sync-runner";

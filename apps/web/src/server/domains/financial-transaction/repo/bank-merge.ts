@@ -8,7 +8,8 @@ import {
   sourceOccurrence,
 } from "~/server/db/schema";
 import { createAppError } from "~/server/errors/app-error";
-import type { MergePort } from "~/server/kernel/api";
+import { repointOwnedReference, changed } from "~/server/kernel/api";
+import type { MergePort } from "~/server/kernel/declare";
 
 /** Reviewed duplicate bank events preserve the older identity and every settlement. */
 export const mergeBankEvents: MergePort = async (
@@ -55,7 +56,6 @@ export const mergeBankEvents: MergePort = async (
       "CONSTRAINT_VIOLATION",
       "Both transactions already hold spending. Reconcile their allocations before attaching this statement.",
     );
-  const { repointOwnedReference } = await import("~/server/kernel/api");
   await repointOwnedReference(db, {
     table: financialTransactionAllocation,
     column: "transactionId",
@@ -72,8 +72,7 @@ export const mergeBankEvents: MergePort = async (
       ),
     )
     .returning({ id: sourceOccurrence.id });
-  const { emitWrites } = await import("~/server/kernel/api");
-  await emitWrites(db, {
+  await changed(db, {
     table: sourceOccurrence,
     ids: moved.map((row) => row.id),
     columns: ["acceptedTransactionId"],

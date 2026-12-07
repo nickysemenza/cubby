@@ -21,7 +21,7 @@ import { integrityProblems } from "~/integrations/tanstack-query/generated/domai
 import { Picker } from "~/ui/combobox/picker";
 import type { PickerOption } from "~/ui/combobox/picker-option";
 import { EmptyState } from "~/ui/feedback/empty-state";
-import { SimpleLoading } from "~/ui/feedback/loading-skeletons";
+import { LoadingLine } from "~/ui/feedback/loading-line";
 import { Grid } from "~/ui/layout/grid";
 import { Panel } from "~/ui/layout/panel";
 import { Row } from "~/ui/layout/row";
@@ -110,7 +110,9 @@ export function EntityIntegrityTab({
   );
 
   if (catalogLoading || !catalog) {
-    return <SimpleLoading text="Loading the integrity catalog..." />;
+    return (
+      <LoadingLine align="center" label="Loading the integrity catalog…" />
+    );
   }
 
   const selectedRow = selected

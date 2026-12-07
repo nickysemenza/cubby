@@ -15,8 +15,8 @@ import { uniq } from "es-toolkit";
 
 import { shiftPlainDate } from "~/lib/household-date";
 import type { Database } from "~/server/db/database";
-import { textArrayParam } from "~/server/db/helpers/array-param";
 import { actualExpenseSql, notDeleted } from "~/server/db/helpers/predicates";
+import { canonicalUuids, uuidArrayParam } from "~/server/db/helpers/query";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import {
   financialTransaction,
@@ -447,10 +447,10 @@ export async function readRetailerPreview(
         FROM "Purchase" p
         WHERE ${notDeleted("p")}
           AND (
-            p."vendorId"::text = ANY(${textArrayParam(resolvedVendorIds)})
+            p."vendorId" = ANY(${uuidArrayParam(canonicalUuids(resolvedVendorIds))})
             ${
               targetPurchaseIds.length
-                ? sql`OR p.id::text = ANY(${textArrayParam(targetPurchaseIds)})`
+                ? sql`OR p.id = ANY(${uuidArrayParam(canonicalUuids(targetPurchaseIds))})`
                 : sql``
             }
           )
@@ -489,7 +489,7 @@ export async function readRetailerPreview(
           )
           .where(
             and(
-              sql`${financialTransactionAllocation.purchaseId}::text = ANY(${textArrayParam(candidatePurchaseUuids)})`,
+              sql`${financialTransactionAllocation.purchaseId} = ANY(${uuidArrayParam(canonicalUuids(candidatePurchaseUuids))})`,
               notDeleted(financialTransactionAllocation),
             ),
           )

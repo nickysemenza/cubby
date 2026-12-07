@@ -27,17 +27,9 @@ import {
 import { isoText } from "~/server/kernel/sql-time";
 import { askWork, claimWork } from "~/server/kernel/work-state";
 
+import { ASK_OUTCOME_FIELD, askSubject, type AskOutcome } from "./keys";
 import type { KernelRegistry } from "./registry";
 import { NO_COST_ASK_ROUTES, noCostAskRoute, RECORD_WAITER } from "./vocab";
-
-export const ASK_OUTCOME_FIELD = "outcome";
-export const askOutcomes = ["retry", "abandoned"] as const;
-export type AskOutcome = (typeof askOutcomes)[number];
-
-/** The decision subject of an owed answer. */
-export const askSubject = (inputHash: string) => `ask:${inputHash}`;
-export const askOfSubject = (subject: string) =>
-  subject.startsWith("ask:") ? subject.slice("ask:".length) : null;
 
 export type AskCondition = {
   inputHash: string;

@@ -71,15 +71,14 @@ enum FieldGuideTokens {
     static let radiusChip = FieldGuideMetrics.radiusChip
     static let hairlineWidth: CGFloat = 1
 
-    /// The compact 4/8/12/12/16/16 rhythm: `lg` equals `md` and `xxl` equals `xl`, so screen edges
-    /// and section gaps stay tight. Density never shrinks a phone target below 44pt.
+    /// The compact 4/8/12/16 rhythm, so screen edges and section gaps stay tight. Web's
+    /// `space-4`/`space-6` repeat `space-3`/`space-5`; native keeps one name per value. Density
+    /// never shrinks a phone target below 44pt.
     enum Space {
         static let xs = FieldGuideMetrics.space1
         static let sm = FieldGuideMetrics.space2
         static let md = FieldGuideMetrics.space3
-        static let lg = FieldGuideMetrics.space4
         static let xl = FieldGuideMetrics.space5
-        static let xxl = FieldGuideMetrics.space6
     }
 
     /// Minimum interactive height on phone.

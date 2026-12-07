@@ -8,12 +8,11 @@ import { notDeleted } from "~/server/db/helpers/predicates";
 import { uuidArrayParam } from "~/server/db/helpers/query";
 import { photoRunImage, run, runOperation } from "~/server/db/retained-tables";
 import { acceptedOrderLinesForObservationsSql } from "~/server/domains/purchase-import/repo/accepted-order-read";
-import { entityDisplayImagePresenceSql } from "~/server/entity-kernel/repo/entity-display-image";
 import { qualityCheck } from "~/server/generic/data-quality/repo/builders";
 import { defineStoredEntityChecks } from "~/server/generic/data-quality/repo/stored-registry";
 
 /** Bump when the rules or their declared scoring metadata change. */
-const RUN_QUALITY_RULES_VERSION = 1;
+const RUN_QUALITY_RULES_VERSION = 2;
 type RunQualityRecord = Awaited<
   ReturnType<typeof loadRunQualityRecords>
 >[number];
@@ -39,7 +38,6 @@ export const runChecks = defineStoredEntityChecks({
     },
   },
   checks: {
-    run_display_image: qualityCheck.hasImage,
     run_attribution: qualityCheck.required("actorName"),
     run_timeline: observed((r) =>
       r.endedAt === null
@@ -83,7 +81,6 @@ async function loadRunQualityRecords(
       .select({
         id: run.id,
         shortcode: run.shortcode,
-        hasDisplayImage: sql<boolean>`${entityDisplayImagePresenceSql("run", sql`${sql.identifier("Run")}.${sql.identifier("id")}`)}`,
         actorName: run.actorName,
         status: run.status,
         purpose: run.purpose,

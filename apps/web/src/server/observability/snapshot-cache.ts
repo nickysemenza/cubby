@@ -1,7 +1,11 @@
+import { createLogger } from "@cubby/worker-tracing";
 import type { z } from "zod";
 
 import { quietHoursEnd } from "~/lib/household-date";
+import { afterResponse } from "~/server/cf-env";
 import { getDatabaseFreshnessPort } from "~/server/db/freshness/client";
+
+const log = createLogger("observability-snapshot");
 
 export async function readWithNightSnapshot<T>(
   key: string,
@@ -43,13 +47,22 @@ export async function readWithNightSnapshot<T>(
         fromCache: true,
       },
     };
+  // Parse strips fields outside the snapshot schema before they are stored.
   const data = schema.parse(await compute());
   const computedAt = now.toISOString();
-  await port?.writeObservabilitySnapshot(
-    key,
-    version,
-    JSON.stringify(data),
-    computedAt,
-  );
+  // The response does not wait on the snapshot write.
+  if (port)
+    await afterResponse(async () => {
+      try {
+        await port.writeObservabilitySnapshot(
+          key,
+          version,
+          JSON.stringify(data),
+          computedAt,
+        );
+      } catch (error) {
+        log.warn("Observability snapshot write failed", { key, error });
+      }
+    });
   return { data, meta: { ...flags, computedAt, fromCache: false } };
 }

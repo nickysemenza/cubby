@@ -18,7 +18,7 @@ import { z } from "zod";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { POSTING_WINDOW_DAYS } from "~/server/domains/financial-transaction/policy/settlement-window";
-import type { DriftPolicy } from "~/server/kernel/api";
+import type { DriftPolicy } from "~/server/kernel/declare";
 
 import { purchaseMoneyFacts } from "./purchase-money-facts";
 

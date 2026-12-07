@@ -98,7 +98,6 @@ import type {
   RunActorState,
 } from "~/server/machinery/run/rpc";
 
-import { ASK_OUTCOME_FIELD, type AskOutcome } from "./ask-gap";
 import {
   requestAskRetryPublication,
   publishUnknownAsks,
@@ -143,7 +142,7 @@ import {
   type GateLane,
   type WriteMode,
 } from "./gate";
-import { answerKey } from "./keys";
+import { answerKey, ASK_OUTCOME_FIELD, type AskOutcome } from "./keys";
 import { rejectsContent, runProduce } from "./produce-ledger";
 import { KernelContractError } from "./reads";
 import { askGateLane, type KernelRegistry } from "./registry";
@@ -870,6 +869,9 @@ async function commitAnswer(
         askId: ask.id,
         runId,
         ...request,
+        recordKey: sql`(SELECT "scopeKey" FROM "AskScope"
+          WHERE "askId" = ${ask.id}::uuid AND "scopeKind" = ${RECORD_WAITER}
+          ORDER BY "scopeKey" LIMIT 1)`,
       })
       .onConflictDoNothing()
       .returning({ inputHash: answer.inputHash });

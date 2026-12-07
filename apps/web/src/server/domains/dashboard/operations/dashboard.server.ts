@@ -1,4 +1,4 @@
-import { dashboardCountsOut } from "@cubby/schemas/dashboard";
+import type { DashboardCountsOut } from "@cubby/schemas/dashboard";
 import { createLogger } from "@cubby/worker-tracing";
 
 import { dashboardContract } from "~/contracts/dashboard.contract";
@@ -26,14 +26,16 @@ export async function getDashboardCounts({ db, usdaClient }: DashboardContext) {
       return null;
     }),
   ]);
-  return dashboardCountsOut.parse({
+  // `getEntityCounts` validated the local counts; the operation contract
+  // validates this result once more on the way out.
+  return {
     ...local,
     usdaFoods: Object.values(usda?.foodsByDataType ?? {}).reduce(
       (total, foods) => total + foods,
       0,
     ),
     usdaFoodsAvailable: usda !== null,
-  });
+  } satisfies DashboardCountsOut;
 }
 
 export const dashboardHandlers = implementOperationDomain(dashboardContract, {

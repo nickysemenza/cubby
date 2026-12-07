@@ -50,6 +50,7 @@ import { kernelSliceExpired } from "./context";
 import { decide } from "./decide";
 import type { ColumnRef, Json, Reconciler, ScopeRef } from "./define";
 import { addedOwnership, describeDifference, type Difference } from "./diff";
+import type { ReviewedDrift } from "./drift-review";
 import {
   driftPlan,
   driftProof,
@@ -81,6 +82,7 @@ import {
   hashCanonical,
   recordSubject,
 } from "./keys";
+import { approvalIntent } from "./publication-intent";
 import type { KernelRegistry } from "./registry";
 import { acceptanceBasis } from "./scope-history";
 import { wakeAfterCommit } from "./wake";
@@ -418,10 +420,12 @@ export function driftGaps(
     );
   if (ruling === "rewrite") return [cubbyDriftCheckGap()];
   return [
-    heldBaselineGap(computed.scope, proposal.proposalHash, {
-      ...proposal.difference,
-      memberSweep,
-    }),
+    heldBaselineGap(
+      computed.scope,
+      proposal.proposalHash,
+      { ...proposal.difference, memberSweep },
+      computed.reconciler.writes,
+    ),
   ];
 }
 
@@ -993,8 +997,7 @@ async function approveOne(
           [plan.computed],
           [claimed],
           {
-            approval: plan,
-            releaseBaseline: plan.releaseBaseline,
+            intent: approvalIntent([plan], plan.releaseBaseline),
             mode: options.mode,
             ...(options.guard ? { guard: options.guard } : {}),
           },
@@ -1125,7 +1128,14 @@ export async function approveByCubby(
             AND "scopeKey" = ${scope.key} AND "proposalHash" = ${proposalHash}`)
         ).rows;
         if (!stored) return { rows: [] };
-        const gaps = [heldBaselineGap(scope, proposalHash, stored.difference)];
+        const gaps = [
+          heldBaselineGap(
+            scope,
+            proposalHash,
+            stored.difference,
+            registry.reconcilers.get(scope.kind)?.writes ?? [],
+          ),
+        ];
         const updated = await repositoryQueries(tx).execute<{
           found: number;
         }>(sql`
@@ -1281,16 +1291,6 @@ const conservationGuard: ApplyGuard = async (tx, computed, diff) => {
   };
 };
 
-export const reviewedDrift = z.strictObject({
-  scope: z.strictObject({ kind: z.string(), key: z.string() }),
-  proposalHash: z.string(),
-  inputsHash: z.string(),
-  rules: z.string(),
-  /** The public record the preview showed, so a retired proposal stays identifiable. */
-  record: z.string().nullable(),
-});
-export type ReviewedDrift = z.infer<typeof reviewedDrift>;
-
 const groupedEffects = z.object({
   inserts: z.array(
     z.object({ table: z.string(), values: z.record(z.string(), z.json()) }),
@@ -1421,10 +1421,6 @@ export async function previewDrift(
 /** Apply the exact previewed set; never expand membership during approval. */
 type ReviewedApprovalCount = Exclude<ApprovalStatus, "superseded"> | "stale";
 
-/** Default per-request ceiling so class-wide drift approvals finish within Worker HTTP timeouts. */
-export const DEFAULT_APPROVE_DRIFT_LIMIT = 50;
-/** Default wall-clock budget (ms) for one `approveReviewedDrift` call; at least one chunk always runs. */
-export const DEFAULT_APPROVE_DRIFT_BUDGET_MS = 8_000;
 /** Maximum same-kind reviewed proposals applied in one batched write transaction. */
 const APPROVE_CHUNK_SIZE = 25;
 
@@ -1618,9 +1614,6 @@ async function approveReviewedChunk(
         if (claims.size !== ready.length)
           throw new BatchFallbackError("partial-claim");
 
-        const approvals = new Map(
-          ready.map((item) => [scopeKeyOf(item.entry.scope), item.plan]),
-        );
         const outcomes = await applyComputed(
           tx,
           registry,
@@ -1628,8 +1621,10 @@ async function approveReviewedChunk(
           ready.map((item) => item.plan.computed),
           ready.map((item) => claims.get(scopeKeyOf(item.entry.scope))!),
           {
-            approvals,
-            releaseBaseline,
+            intent: approvalIntent(
+              ready.map((item) => item.plan),
+              releaseBaseline,
+            ),
             mode: "member",
           },
         );

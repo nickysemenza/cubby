@@ -16,6 +16,7 @@ import {
   repositoryAfterCommit,
   repositoryTransactionDatabase,
 } from "~/server/db/repository-access.boundary";
+import { scheduleMachineryPass } from "~/server/kernel/api";
 import { recordWakeMetric } from "~/server/observability/analytics-engine";
 
 import type { BackgroundQueueProducer } from "../background-queue-types";
@@ -380,7 +381,6 @@ export async function publishBackgroundTasks(
       if (task.kind === "maintenance.purchase-discovery") {
         const { mailboxDiscoveryPass, purchaseDiscoveryPass } =
           await import("../purchase-discovery-pass");
-        const { scheduleMachineryPass } = await import("~/server/kernel/api");
         if (await scheduleMachineryPass(tx, purchaseDiscoveryPass))
           await scheduleMachineryPass(tx, mailboxDiscoveryPass);
         continue;
@@ -403,7 +403,6 @@ export async function publishBackgroundTasks(
         );
         continue;
       }
-      const { scheduleMachineryPass } = await import("~/server/kernel/api");
       await scheduleMachineryPass(tx, "location.inventory", {
         key: task.locationId,
         memberRequested: true,

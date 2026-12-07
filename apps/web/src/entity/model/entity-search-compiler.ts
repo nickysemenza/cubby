@@ -1,5 +1,3 @@
-import type { Entity } from "@cubby/schemas/entity";
-import { generatedEntityListFields } from "@cubby/schemas/entity-list-fields";
 import type { ShortcodeType } from "@cubby/shared";
 import { z } from "zod";
 
@@ -11,9 +9,9 @@ import {
 } from "~/lib/search-params";
 import { tableSearchFields } from "~/ui/data-table/table-search";
 
-export const entityFilterUrlKeys = (entity: Entity): readonly string[] =>
-  generatedEntityListFields[entity].filterUrlKeys;
-
+// Route search schemas are evaluated eagerly by the route tree, so this module
+// and everything it imports land in the app entry. Keep it Zod-only: no
+// generated entity metadata (list fields, filter manifests, components).
 // A filter list also accepts the tokens the filter UI writes into it.
 const withTokens = <T extends z.ZodType<string>>(
   schema: T,

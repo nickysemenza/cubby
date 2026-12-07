@@ -28,7 +28,7 @@ import { invalidateOperationTags } from "~/integrations/tanstack-query/operation
 import { formatInstant } from "~/lib/date-format";
 import { EmptyState } from "~/ui/feedback/empty-state";
 import { ErrorDisplay } from "~/ui/feedback/error-display";
-import { SimpleLoading } from "~/ui/feedback/loading-skeletons";
+import { LoadingLine } from "~/ui/feedback/loading-line";
 import { Disclosure } from "~/ui/layout/disclosure";
 import { Section } from "~/ui/layout/section";
 import { Image } from "~/ui/media/image";
@@ -58,7 +58,7 @@ function ImageAnalysisHistory({
       count={pages[0] ? countLabel(pages[0].total, "analysis") : undefined}
     >
       {analyses.isPending ? (
-        <SimpleLoading text="Loading analysis history…" />
+        <LoadingLine align="center" label="Loading analysis history…" />
       ) : analyses.isError ? (
         <ErrorDisplay
           error={analyses.error}
@@ -325,7 +325,7 @@ export function ImageProcessingPanel({ image }: { image: ImageWithEntity }) {
           onRetry={() => void status.refetch()}
         />
       ) : (
-        <SimpleLoading text="Loading processing status…" />
+        <LoadingLine align="center" label="Loading processing status…" />
       )}
       <Textarea
         aria-label="Corrected image description"

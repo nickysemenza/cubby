@@ -305,7 +305,12 @@ describe("hourly deterministic snapshot Pass", () => {
 
   it("retries a dropped connection on the same cursor without counting a failure", async () => {
     await products(["Synthetic connection drop"]);
-    const first = rebuildDeclarations()[0]!;
+    // Earlier targets (household diagnostics first) have no rows here.
+    const declarations = rebuildDeclarations();
+    const firstIndex = declarations.findIndex(
+      (entry) => entry.entity === "product",
+    );
+    const first = declarations[firstIndex]!;
     const dropped = new Error("Failed query: begin", {
       cause: new Error("Connection terminated unexpectedly"),
     });
@@ -320,6 +325,10 @@ describe("hourly deterministic snapshot Pass", () => {
     };
     await requestDerivedRebuild(ctx.db);
     await runSnapshotPage(ctx.db, computes);
+    for (let skipped = 0; skipped < firstIndex; skipped++) {
+      makeDueNow();
+      await runSnapshotPage(ctx.db, computes);
+    }
     expect(await cursor()).toMatchObject({
       target: first.target,
       afterId: null,

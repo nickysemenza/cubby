@@ -160,3 +160,13 @@ export const indexKey = (name: string, value: string): Key =>
 
 export const columnKey = (table: string, column: string): Key =>
   `column:${table}:${column}`;
+
+/** The decision field a member answers on an owed ask. */
+export const ASK_OUTCOME_FIELD = "outcome";
+export const askOutcomes = ["retry", "abandoned"] as const;
+export type AskOutcome = (typeof askOutcomes)[number];
+
+/** The decision subject of an owed answer. */
+export const askSubject = (inputHash: string) => `ask:${inputHash}`;
+export const askOfSubject = (subject: string) =>
+  subject.startsWith("ask:") ? subject.slice("ask:".length) : null;

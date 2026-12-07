@@ -32,7 +32,9 @@ import {
   readWorkCauses,
 } from "~/server/domains/work/service/work-queue-read";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
-import { raiseKeys, reconcileNow, rowKey } from "~/server/kernel/api";
+import { reconcileNow } from "~/server/kernel/api";
+import { rowKey } from "~/server/kernel/declare";
+import { raiseKeys } from "~/server/kernel/testing/raise-keys.fixtures";
 
 import { allocationIntegrityDefectSql } from "./financial-allocation-integrity";
 import {

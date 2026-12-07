@@ -3,11 +3,10 @@ import type { ShoppingListDecisionNode } from "@cubby/schemas/meal";
 import type { RecipeDecisions } from "@cubby/schemas/recipe-shared";
 import { CaretDownIcon } from "@phosphor-icons/react/dist/csr/CaretDown";
 import { CaretRightIcon } from "@phosphor-icons/react/dist/csr/CaretRight";
-import { Link } from "@tanstack/react-router";
 import { cn } from "cn";
 import { useMemo, useState } from "react";
 
-import { entityDetailLink } from "~/entity/entities";
+import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import RTable from "~/entity/table/table";
 import { formatCalendarDay } from "~/lib/date-format";
 import { StaticTable } from "~/ui/data-table/static-table";
@@ -72,13 +71,12 @@ function MealBreakdown({
           id: "meal",
           header: "Meal",
           cell: (c) => (
-            <Link
-              {...entityDetailLink("meal", c.mealId)}
-              className="hover:underline"
-            >
-              {c.mealName || "Meal"} ·{" "}
-              {formatCalendarDay(c.date, "weekdayNumeric")}
-            </Link>
+            <EntityRefLink
+              entity="meal"
+              id={c.mealId}
+              name={c.mealName || "Meal"}
+              qualifier={formatCalendarDay(c.date, "weekdayNumeric")}
+            />
           ),
         },
         {
@@ -97,22 +95,21 @@ function MealBreakdown({
               <span className="inline-flex flex-wrap items-center gap-x-1 gap-y-0.5">
                 <span>
                   {c.scale !== 1 ? `${c.scale}× ` : ""}
-                  <Link
-                    {...entityDetailLink("recipe", c.recipeId)}
-                    className="hover:underline"
-                  >
-                    {c.recipeName}
-                  </Link>
+                  <EntityRefLink
+                    entity="recipe"
+                    id={c.recipeId}
+                    name={c.recipeName}
+                  />
                 </span>
                 {via ? (
                   <span title={c.via.map((v) => v.name).join(" → ")}>
                     · via{" "}
-                    <Link
-                      {...entityDetailLink("recipe", via.recipeId)}
-                      className="hover:underline"
-                    >
-                      {via.name}
-                    </Link>
+                    <EntityRefLink
+                      entity="recipe"
+                      id={via.recipeId}
+                      name={via.name}
+                      bare
+                    />
                   </span>
                 ) : null}
                 {onUpdateDecisions &&
@@ -233,16 +230,16 @@ export function ShoppingTable({
                   )}
                 </button>
                 {row.item.ingredientId ? (
-                  <Link
-                    {...entityDetailLink("ingredient", row.item.ingredientId)}
-                    title={row.item.name}
+                  <EntityRefLink
+                    entity="ingredient"
+                    id={row.item.ingredientId}
+                    name={row.item.name}
+                    bare
                     className={cn(
-                      "min-w-0 truncate font-medium hover:underline",
+                      "min-w-0 truncate",
                       row.isChecked && "line-through",
                     )}
-                  >
-                    {row.item.name}
-                  </Link>
+                  />
                 ) : (
                   <span
                     title={row.item.name}

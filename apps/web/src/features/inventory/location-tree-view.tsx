@@ -1,5 +1,4 @@
 import type { LocationTreeNode } from "@cubby/schemas/location";
-import { MagnifyingGlassIcon } from "@phosphor-icons/react/dist/csr/MagnifyingGlass";
 import { useId, useMemo, useState } from "react";
 
 import { useLocationTree } from "~/entity/hooks/use-location-tree";
@@ -8,12 +7,11 @@ import {
   indexLocations,
 } from "~/features/location/location-browser-model";
 import { LocationOutline } from "~/features/location/location-outline";
-import { RemoveButton } from "~/ui/forms/remove-button";
+import { SearchField } from "~/ui/forms/search-field";
 import { useHydrated } from "~/ui/hooks/use-hydrated";
 import { Row } from "~/ui/layout/row";
 import { Button } from "~/ui/primitives/button";
 import { Checkbox } from "~/ui/primitives/checkbox";
-import { Input } from "~/ui/primitives/input";
 import { Label } from "~/ui/primitives/label";
 import {
   Visualization,
@@ -60,34 +58,19 @@ function LocationTree({ data }: { data: LocationTreeNode[] }) {
   return (
     <div className="min-w-0 border-y border-border">
       <Row align="center" gap="sm" wrap className="border-b border-border py-1">
-        <div className="relative min-w-40 flex-1">
-          <MagnifyingGlassIcon
-            aria-hidden
-            className="pointer-events-none absolute top-1/2 left-2 size-3.5 -translate-y-1/2 text-muted-foreground"
-          />
-          <Input
-            type="search"
-            value={query}
-            onChange={(event) => setQuery(event.target.value)}
-            aria-label={
-              showInventory
-                ? "Find a location or inventory item"
-                : "Find a location"
-            }
-            placeholder={
-              showInventory ? "Find a location or item" : "Find a location"
-            }
-            className="pr-8 pl-7"
-          />
-          {query && (
-            <RemoveButton
-              type="button"
-              onClick={() => setQuery("")}
-              aria-label="Clear tree search"
-              className="absolute inset-y-0 right-0 flex w-8 items-center justify-center text-muted-foreground"
-            />
-          )}
-        </div>
+        <SearchField
+          label={
+            showInventory
+              ? "Find a location or inventory item"
+              : "Find a location"
+          }
+          placeholder={
+            showInventory ? "Find a location or item" : "Find a location"
+          }
+          value={query}
+          onChange={setQuery}
+          className="flex-1"
+        />
         <Label
           htmlFor={inventoryId}
           className="min-h-11 cursor-pointer sm:min-h-7"

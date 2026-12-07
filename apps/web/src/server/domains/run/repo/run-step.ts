@@ -37,6 +37,7 @@ import { repositoryAfterCommit } from "~/server/db/repository-access.boundary";
 import { run, runStep } from "~/server/db/schema";
 import { sqlEnumConstant } from "~/server/db/sql-enum";
 import { recordChange } from "~/server/generic/changes/repo/change";
+import { lockWrites, changed } from "~/server/kernel/api";
 import { PASS_MEMBER_KEY } from "~/server/kernel/pass-timing";
 import { retryDoCall } from "~/server/lib/do-retry";
 import {
@@ -414,7 +415,6 @@ export async function finishStepRunRow(
 ) {
   return withTransactionDatabase(db, async (tx) => {
     const failed = outcome.failedLabels.length > 0;
-    const kernel = await import("~/server/kernel/api");
     const write = {
       table: run,
       entity: "run",
@@ -422,7 +422,7 @@ export async function finishStepRunRow(
       columns: ["status", "endedAt", "failureCode"],
     };
     // Revisions before the Run row, the order a kernel apply takes.
-    await kernel.lockWrites(tx, write);
+    await lockWrites(tx, write);
     const [finished] = await getDb(tx)
       .update(run)
       .set({
@@ -439,7 +439,7 @@ export async function finishStepRunRow(
       )
       .returning({ id: run.id, purpose: run.purpose, trigger: run.trigger });
     if (finished) {
-      await kernel.emitWrites(tx, write);
+      await changed(tx, write);
       await recordChange(tx, {
         kind: finished.purpose === "derived_refresh" ? "projection" : "source",
         categories: ["run"],

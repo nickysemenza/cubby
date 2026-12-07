@@ -128,8 +128,8 @@ import {
 } from "~/server/domains/work/repo/standing-facts";
 import { storedEntryFor } from "~/server/generic/data-quality/repo/entry";
 import { evaluateLiveQuality } from "~/server/generic/data-quality/repo/stored";
-import type { Reads } from "~/server/kernel/api";
 import {
+  type Reads,
   bindingWrites,
   defineReconciler,
   indexKey,
@@ -139,7 +139,7 @@ import {
   type ColumnRef,
   type Pure,
   type ScopeReads,
-} from "~/server/kernel/api";
+} from "~/server/kernel/declare";
 import { rowKey } from "~/server/kernel/keys";
 import { decisionKey, recordIdentity } from "~/server/kernel/keys";
 

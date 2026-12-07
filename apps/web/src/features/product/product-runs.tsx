@@ -4,10 +4,12 @@ import { isServiceProductFeature } from "@cubby/schemas/product-category-fields"
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 
+import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import type { DetailSlotComponent } from "~/entity/entity-detail/detail-slots";
 import { EntityReportSlot } from "~/entity/entity-detail/report-slot";
 import { entityListFor } from "~/entity/entity-list";
 import { purchaseLabel } from "~/lib/purchase-label";
+import { InlineLoadFailure } from "~/ui/feedback/load-failure";
 import { Stack } from "~/ui/layout/stack";
 import { RecordDot, RecordList, RecordRow } from "~/ui/records/record-list";
 import { StatusText } from "~/ui/text/status-text";
@@ -95,7 +97,11 @@ export const ProductOwnershipEvidence: DetailSlotComponent<"product"> = ({
         <StatusText>Loading purchase evidence…</StatusText>
       ) : null}
       {purchases.isError ? (
-        <StatusText tone="destructive">{purchases.error.message}</StatusText>
+        <InlineLoadFailure
+          title="purchases"
+          error={purchases.error}
+          onRetry={() => void purchases.refetch()}
+        />
       ) : null}
       {linkedPurchases.length ? (
         <RecordList aria-label="Purchase evidence">
@@ -120,13 +126,11 @@ export const ProductOwnershipEvidence: DetailSlotComponent<"product"> = ({
                   />
                 }
                 primary={
-                  <Link
-                    to="/purchases/$shortcode"
-                    params={{ shortcode: purchase.id }}
-                    className="font-medium underline-offset-2 hover:text-primary hover:underline"
-                  >
-                    {purchaseLabel(purchase)}
-                  </Link>
+                  <EntityRefLink
+                    entity="purchase"
+                    id={purchase.id}
+                    name={purchaseLabel(purchase)}
+                  />
                 }
                 secondary={
                   matched

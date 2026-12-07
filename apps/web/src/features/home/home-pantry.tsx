@@ -46,7 +46,7 @@ function PantryLocations() {
       </EmptyState>
     );
   return (
-    <HomeList label="Pantry value by location">
+    <HomeList label="Inventory value by location">
       {locations.map((item) => (
         <HomeLedgerLine
           key={item.id}

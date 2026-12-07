@@ -230,7 +230,7 @@ struct BinView: View {
     }
 }
 
-/// "Bin 3 of 12", the bin's name, a 1px fill bar for how far into the walk this bin sits, and the
+/// "Bin 3 of 12", the bin's name, a progress track for how far into the walk this bin sits, and the
 /// path down from the scope so a bin found several levels deep still says where it is.
 private struct BinPassHeader: View {
     let progress: RecountSession.Progress
@@ -249,15 +249,7 @@ private struct BinPassHeader: View {
                     .foregroundStyle(FieldGuideTokens.graphiteSecondary)
                     .lineLimit(1)
             }
-            GeometryReader { geometry in
-                ZStack(alignment: .leading) {
-                    Rectangle().fill(FieldGuideTokens.hairline)
-                    Rectangle()
-                        .fill(FieldGuideTokens.interaction)
-                        .frame(width: geometry.size.width * fraction)
-                }
-            }
-            .frame(height: FieldGuideTokens.hairlineWidth * 3)
+            ProgressMeter(fraction: fraction)
         }
     }
 

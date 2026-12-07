@@ -12,6 +12,7 @@ import type { Database } from "~/server/db/database";
 import { textArrayParam } from "~/server/db/helpers/array-param";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
+import { decide } from "~/server/kernel/api";
 import {
   askRecoveryPolicies,
   type AskRecoveryPolicies,
@@ -479,7 +480,6 @@ export async function retryKernelWork(
     );
     const ask = result.rows[0];
     if (!ask) return { retried: false };
-    const { decide } = await import("~/server/kernel/api");
     await decide(db, actor, [
       {
         channel: "assignment",

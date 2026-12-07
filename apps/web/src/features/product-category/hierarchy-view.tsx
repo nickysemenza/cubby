@@ -1,9 +1,8 @@
 /* oxlint-disable jsx-a11y/prefer-tag-over-role -- Nivo forwards this role to SVG; grouping keeps nested links and buttons accessible. */
 import type { NodeComponentProps } from "@nivo/tree";
-import { Link } from "@tanstack/react-router";
 import { useMemo } from "react";
 
-import { entityDetailLink } from "~/entity/entities";
+import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import {
   type LocationHierarchyNode,
   useLocationHierarchy,
@@ -153,12 +152,13 @@ function TreeNode({ node }: NodeComponentProps<HierarchyTreeDatum>) {
       <foreignObject x={8} y={-12} width={180} height={24}>
         <div className="flex h-6 items-center gap-1.5 truncate bg-background/80 pr-1 text-xs">
           {node.data.linked ? (
-            <Link
-              {...entityDetailLink(node.data.entity, node.data.id)}
-              className="truncate font-medium hover:underline"
-            >
-              {node.data.name}
-            </Link>
+            <EntityRefLink
+              entity={node.data.entity}
+              id={node.data.id}
+              name={node.data.name}
+              bare
+              className="truncate"
+            />
           ) : (
             <span>{node.data.name}</span>
           )}
@@ -202,12 +202,7 @@ function HierarchyLinks({
   return (
     <li>
       {data.linked ? (
-        <Link
-          {...entityDetailLink(entity, data.id)}
-          className="inline-flex min-h-11 items-center text-primary hover:underline sm:min-h-0"
-        >
-          {data.name}
-        </Link>
+        <EntityRefLink entity={entity} id={data.id} name={data.name} />
       ) : (
         <span>{data.name}</span>
       )}

@@ -152,13 +152,21 @@ import {
   tableKey,
 } from "./keys";
 import {
+  approvedPlan,
+  isMemberSweep,
+  keepsBaseline,
+  releasesBaseline,
+  visitsFollowUps,
+  type PublicationIntent,
+} from "./publication-intent";
+import {
   KernelContractError,
   LockedReadChangedError,
   idColumn,
   identityProperty,
   rowIdentity,
 } from "./reads";
-import type { KernelRegistry } from "./registry";
+import { reconcilerGate, type KernelRegistry } from "./registry";
 import {
   scopeDependencyChanges,
   scopeDependencyPages,
@@ -197,23 +205,14 @@ export type ApplyGuard = (
 ) => Promise<() => Promise<void>>;
 
 export type ApplyOptions = {
-  /** Drift approval: the scope's baseline bindings give way to the derivation. */
-  releaseBaseline: boolean;
-  approval?: DriftPlan;
-  /** Per-scope drift approvals for batched class approval, keyed by `scopeId(scope)`. */
-  approvals?: ReadonlyMap<string, DriftPlan>;
+  /** Why these scopes publish; every policy branch below asks it by name. */
+  intent: PublicationIntent;
   guard?: ApplyGuard;
-  /** A selected record in a member Sweep uses current rules with review intact. */
-  sweep?: boolean;
-  /** The owning Pass has reached a member-authorized unfinished row. */
-  followUp?: boolean;
 };
 
-const isApprovalApply = (options: ApplyOptions) =>
-  Boolean(options.approval || options.approvals?.size);
-
-const approvalPlanFor = (options: ApplyOptions, scope: ScopeRef) =>
-  options.approvals?.get(scopeId(scope)) ?? options.approval;
+/** The scope's difference under the intent's baseline policy. */
+const differenceFor = (item: Computed, options: ApplyOptions) =>
+  difference(item, { releaseBaseline: releasesBaseline(options.intent) });
 
 /** Baseline-hidden computations of held scopes, by scope id. */
 type Proposals = ReadonlyMap<string, Computed>;
@@ -505,14 +504,12 @@ function holdsBaseline(
     desired.disagreements.length > 0 ||
     // A stored proposal holds the scope, baseline or not, while anything it
     // could propose remains: records, bindings, ownership or non-fill asks.
-    (!isApprovalApply(options) &&
-      !options.releaseBaseline &&
+    (keepsBaseline(options.intent) &&
       drifted.has(scopeId(computed.scope)) &&
       (!isEmptyDifference(proposed) ||
         newAttachments(computed).length > 0 ||
         computed.missing.some((missing) => !missing.fill))) ||
-    (!isApprovalApply(options) &&
-      !options.releaseBaseline &&
+    (keepsBaseline(options.intent) &&
       protectsHistory(computed) &&
       (proposed.inserts.some(
         (insert) =>
@@ -777,7 +774,7 @@ function plannedKeys(
     if (!item.desired || item.error) continue;
     for (const attachment of item.desired.attachments ?? [])
       keys.add(`record:${recordEntity(attachment.target)}:${attachment.id}`);
-    const diff = difference(item, options);
+    const diff = differenceFor(item, options);
     for (const entry of diff.inserts)
       touch(entry.target, { ...entry.values, id: entry.id });
     for (const entry of diff.updates) {
@@ -813,7 +810,7 @@ async function mergeOutputKeys(
 ): Promise<Key[]> {
   const merges = computed.flatMap((item) =>
     item.desired && !item.error
-      ? difference(item, options).merges.map((merge) => ({
+      ? differenceFor(item, options).merges.map((merge) => ({
           entity: recordEntity(merge.target),
           ids: [merge.survivorId, merge.absorbedId],
         }))
@@ -842,7 +839,7 @@ function indexChanges(
   options: ApplyOptions,
 ): IndexChange[] {
   return computed.flatMap((item) =>
-    !item.desired || item.error ? [] : changesOf(difference(item, options)),
+    !item.desired || item.error ? [] : changesOf(differenceFor(item, options)),
   );
 }
 
@@ -936,9 +933,6 @@ type PendingPublication = {
   /** Latest seq attributable to committed sibling pages, for the fence only. */
   fenceSeq?: number;
 };
-
-const gateLaneFor = (reconciler: Pick<Reconciler, "scope" | "lane">) =>
-  reconciler.scope === "emailState" ? ("mail" as const) : reconciler.lane;
 
 /** Capture the changes attributable to one page while no other writer can raise its fences. */
 async function siblingFences(
@@ -1208,15 +1202,20 @@ async function heldProposals(
   computed: readonly Computed[],
   options: ApplyOptions,
 ): Promise<Proposals> {
-  if (isApprovalApply(options) || options.releaseBaseline) return new Map();
+  if (!keepsBaseline(options.intent)) return new Map();
   // A scope held only by its stored proposal is computed inside the apply,
   // which reads the proposals under the gate.
   const held = computed.filter((item) => {
     if (item.error !== null || !item.desired) return false;
-    if (options.sweep) return true;
+    if (isMemberSweep(options.intent)) return true;
     if (item.desired.disagreements.length) return false;
     try {
-      return holdsBaseline(item, difference(item, options), options, new Set());
+      return holdsBaseline(
+        item,
+        differenceFor(item, options),
+        options,
+        new Set(),
+      );
     } catch {
       // SILENT: the apply reports this scope's contract error itself.
       return false;
@@ -1227,7 +1226,7 @@ async function heldProposals(
   // only affects scopes that actually read one; non-baselined scopes already
   // have the exact `keys` and `inputsHash` of their released derivation.
   const needsHidden = held.filter(
-    (item) => !options.sweep || item.readBaseline,
+    (item) => !isMemberSweep(options.intent) || item.readBaseline,
   );
   const hidden = needsHidden.length
     ? await computeBatch(
@@ -1260,14 +1259,12 @@ async function planScope(
 ): Promise<{ plan: Plan; proposal?: DriftPlan }> {
   const q = repositoryQueries(tx);
   const proposed =
-    approvalPlanFor(options, item.computed.scope)?.diff ??
-    difference(item.computed, options);
+    approvedPlan(options.intent, item.computed.scope)?.diff ??
+    differenceFor(item.computed, options);
   const desired = item.computed.desired!;
   const wasHeld = drifted.has(scopeId(item.computed.scope));
   const match =
-    !isApprovalApply(options) &&
-    !options.releaseBaseline &&
-    !desired.disagreements.length
+    keepsBaseline(options.intent) && !desired.disagreements.length
       ? await item.computed.reconciler.drift?.keyedMatch?.(
           tx,
           item.computed,
@@ -1277,7 +1274,7 @@ async function planScope(
   const heldBaseline =
     !match &&
     (holdsBaseline(item.computed, proposed, options, drifted) ||
-      ((wasHeld || options.sweep === true) &&
+      ((wasHeld || isMemberSweep(options.intent)) &&
         !!hidden?.desired &&
         !noChangeDrift(item.computed, hidden)));
   const diff = heldBaseline
@@ -1308,7 +1305,7 @@ async function planScope(
           proposal.computed,
           proposal.ruling,
           await proposalOf(q, proposal),
-          options.sweep === true,
+          isMemberSweep(options.intent),
         ),
         ...desired.gaps.filter((gap) => !isDriftGap(gap)),
       ]
@@ -1647,20 +1644,20 @@ async function applyBatch(
     ],
     proposals,
   );
-  const ordinary = !isApprovalApply(options) && !options.releaseBaseline;
+  const ordinary = keepsBaseline(options.intent);
   const drifted = ordinary ? fenced.drifted : new Set<string>();
   const candidates = ordinary
     ? fenced.active.filter(
         ({ computed: item }) =>
           item.desired &&
-          (options.sweep ||
+          (isMemberSweep(options.intent) ||
             drifted.has(scopeId(item.scope)) ||
             proposals.has(scopeId(item.scope))),
       )
     : [];
   const shownProposals = new Map(proposals);
   const unshown = candidates.filter(({ computed: item }) => {
-    if (options.sweep && !item.readBaseline) {
+    if (isMemberSweep(options.intent) && !item.readBaseline) {
       shownProposals.set(scopeId(item.scope), item);
       return false;
     }
@@ -1747,7 +1744,7 @@ async function applyBatch(
   if (!plans.length) return outcomes;
   await withDatabaseOperationPhase("apply", () =>
     recordDrifts(q, drifts, {
-      memberSweep: options.sweep === true,
+      memberSweep: isMemberSweep(options.intent),
       deferWorkItemSync: true,
     }),
   );
@@ -2061,7 +2058,7 @@ async function applyBatch(
               for (const key of verdict.keys) noteChanged(key, [owner]);
               discovered.push(...verdict.scopes);
               if (merge.target.entity) entities.add(merge.target.entity);
-            } else if (isApprovalApply(options) || options.releaseBaseline) {
+            } else if (!keepsBaseline(options.intent)) {
               // An approval applies the reviewed merge or nothing.
               throw new KernelRefusal(
                 `${plan.computed.scope.kind} ${plan.computed.scope.key}: merge refused (${verdict.reason === "decided" ? `decided: ${verdict.channels.join(", ")}` : verdict.reason})`,
@@ -2689,14 +2686,14 @@ export async function runClaimedScopes(
 }
 
 function ordinaryVisit(options: ApplyOptions, claims: readonly ClaimedScope[]) {
-  if (options.sweep || isApprovalApply(options) || options.releaseBaseline)
-    return undefined;
+  const visit = visitsFollowUps(options.intent);
+  if (!visit) return undefined;
   return {
     followups: new Set(
       claims
         .filter(
           (claim) =>
-            options.followUp ||
+            visit.passFollowUp ||
             claim.reason === "self-follow-up" ||
             claim.reason === "self-stored-answer-follow-up" ||
             (claim.reason === "stored-answer-follow-up" &&
@@ -2960,7 +2957,7 @@ async function applyPage(
   try {
     const results = await repositoryTransactionDatabase(db, async (tx) => {
       const q = repositoryQueries(tx);
-      const lane = gateLaneFor(reconciler);
+      const lane = reconcilerGate(reconciler);
       await admitApply(q, {
         lane,
         mode: options.mode,
@@ -3084,7 +3081,7 @@ async function runLocked(
         try {
           const result = await repositoryTransactionDatabase(db, async (tx) => {
             const q = repositoryQueries(tx);
-            const lane = gateLaneFor(reconciler);
+            const lane = reconcilerGate(reconciler);
             advance("gate");
             await admitApply(q, {
               lane,

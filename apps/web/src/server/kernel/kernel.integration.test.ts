@@ -89,22 +89,8 @@ import { retireHostedTurnPage } from "~/server/workflows/runs/hosted-turn-retire
 import {
   cancelRunAsks,
   retryRunAsks,
-  createKernel,
   columnOwner,
-  bindingWrites,
   repointOwnedReference,
-  defineModule,
-  defineAsk,
-  defineReconciler,
-  source,
-  defineEvidence,
-  defineReadIndex,
-  writes,
-  definePass,
-  evidenceRow,
-  recordSubject,
-  recordIdentity,
-  type Kernel,
 } from "./api";
 import { applyComputed, runClaimedScopes } from "./apply";
 import {
@@ -133,14 +119,30 @@ import {
 } from "./claim";
 import * as kernelClaim from "./claim";
 import { computeBatch } from "./compute";
+import {
+  bindingWrites,
+  defineModule,
+  defineAsk,
+  defineReconciler,
+  source,
+  defineEvidence,
+  defineReadIndex,
+  writes,
+  definePass,
+  evidenceRow,
+  recordSubject,
+  recordIdentity,
+} from "./declare";
 import type { Reconciler } from "./define";
 import { markDirty } from "./dirty";
 import { approveByCubby } from "./drift";
 import { askEnvelope, inputHashOf } from "./envelope";
 import { enterWriteTransaction, householdWrite } from "./gate";
+import { createKernel, type Kernel } from "./kernel";
 import { answerKey, scopeOwnerKey } from "./keys";
 import { runClaimedPages } from "./pass";
 import { machineryActorSql, machineryStageSql } from "./projection";
+import { visitIntent } from "./publication-intent";
 import { LockedReadChangedError } from "./reads";
 import { ownedColumns } from "./registry";
 import { dependentScope } from "./testing/dependent-scope.fixtures";
@@ -369,7 +371,7 @@ describe("evidence-facts kernel", () => {
       module.module,
       defineModule({ name: "roster", reconcilers: [reconciler] }),
     ]);
-    await kernel.emitWrites(ctx.db, {
+    await kernel.changed(ctx.db, {
       table: fixtureReceipt,
       ids: [],
       columns: ["sourceRef"],
@@ -391,7 +393,7 @@ describe("evidence-facts kernel", () => {
     await kernel.append(ctx.db, [
       receipt("SYNTHETIC-ROSTER", "Synthetic grocer"),
     ]);
-    await kernel.emitWrites(ctx.db, {
+    await kernel.changed(ctx.db, {
       table: fixtureReceipt,
       ids: [],
       columns: ["sourceRef"],
@@ -470,7 +472,7 @@ describe("evidence-facts kernel", () => {
           reconciler,
           computed,
           claimed,
-          { releaseBaseline: false, mode: "member" },
+          { intent: visitIntent({}), mode: "member" },
         )
       )[0]?.status,
     ).toBe("conflict");
@@ -534,7 +536,7 @@ describe("evidence-facts kernel", () => {
         .update(fixtureReceipt)
         .set({ orderRef: "ORD-TO" })
         .where(eq(fixtureReceipt.id, evidence!.id));
-      await kernel.emitWrites(tx, {
+      await kernel.changed(tx, {
         table: fixtureReceipt,
         ids: [evidence!.id],
         columns: ["orderRef"],
@@ -569,9 +571,11 @@ describe("evidence-facts kernel", () => {
         amountMinor: 100,
       })
       .returning();
-    const output = writes(fixturePurchase, ["orderRef", "amountMinor"]);
+    const output = writes(fixturePurchase, ["orderRef", "amountMinor"], {
+      review: { money: ["amountMinor"], ownership: [] },
+    });
     let nextAmount = 100;
-    const reconcile = vi.fn((_name: string, c: import("./api").Pure) => {
+    const reconcile = vi.fn((_name: string, c: import("./declare").Pure) => {
       c.record(output, scope.key, {
         orderRef: scope.key,
         amountMinor: nextAmount,
@@ -699,7 +703,7 @@ describe("evidence-facts kernel", () => {
       .set({ aliases: ["synthetic new alias"] })
       .where(eq(vendor.id, seller.id))
       .returning();
-    await kernel.emitWrites(ctx.db, {
+    await kernel.changed(ctx.db, {
       table: vendor,
       ids: [seller.id],
       columns: ["aliases"],
@@ -861,7 +865,7 @@ describe("evidence-facts kernel", () => {
         ]);
         await runClaimedScopes(ctx.db, kernel.registry, owner, claims, {
           mode: "background",
-          releaseBaseline: false,
+          intent: visitIntent({}),
         });
       } else {
         await kernel.reconcileNow(ctx.db, [scope]);
@@ -880,7 +884,9 @@ describe("evidence-facts kernel", () => {
 
   it("keeps a newly introduced cached model answer from reopening accepted history", async () => {
     const scope = { kind: "fixture.newModelAnswer", key: "synthetic-record" };
-    const output = writes(fixturePurchase, ["orderRef", "amountMinor"]);
+    const output = writes(fixturePurchase, ["orderRef", "amountMinor"], {
+      review: { money: ["amountMinor"], ownership: [] },
+    });
     const successor = defineAsk({
       feature: "fixture.reviseAccepted",
       producer: "model",
@@ -1082,7 +1088,7 @@ describe("evidence-facts kernel", () => {
         .where(eq(evidenceBinding.basis, "decision")),
     ).toHaveLength(2);
     disagreement = "accepted allocation slices do not conserve the movement";
-    await kernel.emitWrites(ctx.db, {
+    await kernel.changed(ctx.db, {
       table: fixtureCharge,
       ids: [fact!.id],
       columns: ["amountMinor"],
@@ -1177,7 +1183,7 @@ describe("evidence-facts kernel", () => {
       amountMinor: 1250,
       merchant: "Synthetic Seller",
     });
-    await kernel.emitWrites(ctx.db, {
+    await kernel.changed(ctx.db, {
       table: fixtureReceipt,
       ids: [],
       columns: ["orderRef", "amountMinor", "merchant"],
@@ -1261,7 +1267,7 @@ describe("evidence-facts kernel", () => {
           fixture.module.reconcilers[0]!,
           [first!],
           [claim!],
-          { releaseBaseline: false, mode: "member" },
+          { intent: visitIntent({}), mode: "member" },
         )
       )[0]?.status,
     ).toBe("conflict");
@@ -1432,7 +1438,7 @@ describe("evidence-facts kernel", () => {
         machinery: [capability],
       }),
     ]);
-    await kernel.emitWrites(ctx.db, {
+    await kernel.changed(ctx.db, {
       table: vendor,
       ids: [seller.id],
       columns: ["name"],
@@ -1771,7 +1777,7 @@ describe("evidence-facts kernel", () => {
       defineModule({ name: "patches", reconcilers: [reconciler] }),
     ]);
     const scope = { kind: reconciler.scope, key: original.id };
-    await kernel.emitWrites(ctx.db, {
+    await kernel.changed(ctx.db, {
       table: vendor,
       ids: [original.id],
       columns: ["name"],
@@ -2063,7 +2069,7 @@ describe("evidence-facts kernel", () => {
       kernel.registry,
       kernel.registry.reconcilers.get(scope.kind)!,
       claims,
-      { mode: "background", releaseBaseline: false },
+      { mode: "background", intent: visitIntent({}) },
     );
     expect(outcomes.map((item) => item.status)).toEqual(["waiting"]);
     expect(await purchases(ctx.db)).toEqual([
@@ -2092,7 +2098,7 @@ describe("evidence-facts kernel", () => {
       defineModule({ name: "deadlock", reconcilers: [reconciler] }),
     ]);
     const scope = { kind: reconciler.scope, key: "synthetic" };
-    await kernel.emitWrites(ctx.db, {
+    await kernel.changed(ctx.db, {
       table: fixturePurchase,
       ids: [],
       columns: [],
@@ -2113,7 +2119,7 @@ describe("evidence-facts kernel", () => {
       kernel.registry,
       reconciler,
       claims,
-      { mode: "background", releaseBaseline: false },
+      { mode: "background", intent: visitIntent({}) },
     );
     expect(outcomes.map((item) => item.status)).toEqual(["conflict"]);
     expect(
@@ -2132,7 +2138,9 @@ describe("evidence-facts kernel", () => {
   it.each(["load", "apply", "connection"])(
     "isolates target faults and preserves shared %s failures without charging healthy siblings",
     async (phase) => {
-      const target = writes(fixturePurchase, ["orderRef", "amountMinor"]);
+      const target = writes(fixturePurchase, ["orderRef", "amountMinor"], {
+        review: { money: ["amountMinor"], ownership: [] },
+      });
       let loads = 0;
       const reconciler = defineReconciler({
         scope: "fixture.poison",
@@ -2639,7 +2647,7 @@ describe("evidence-facts kernel", () => {
         // A mutation between the load and its apply raises a key from absent;
         // no dependency names it yet, so only the revision fence sees it.
         if (loads === 1)
-          await kernel.emitWrites(ctx.db, {
+          await kernel.changed(ctx.db, {
             table: vendor,
             ids: [raised],
             columns: ["name"],
@@ -2663,7 +2671,7 @@ describe("evidence-facts kernel", () => {
         )
       ).rows;
     expect(await storedRevisions()).toEqual([]);
-    await kernel.emitWrites(ctx.db, {
+    await kernel.changed(ctx.db, {
       table: fixturePurchase,
       ids: [],
       columns: [],
@@ -2675,7 +2683,7 @@ describe("evidence-facts kernel", () => {
         kernel.registry,
         reconciler,
         await claimScopes(q, kernel.registry, "catalog", 1, [scope]),
-        { mode: "background", releaseBaseline: false },
+        { mode: "background", intent: visitIntent({}) },
       );
 
     const dirty = async () =>
@@ -2762,7 +2770,7 @@ describe("evidence-facts kernel", () => {
       computed,
       claimed,
       {
-        releaseBaseline: false,
+        intent: visitIntent({}),
         mode: "background",
       },
     );
@@ -3858,7 +3866,7 @@ describe("evidence-facts kernel", () => {
           kernel.registry,
           kernel.registry.reconcilers.get(scope.kind)!,
           claims,
-          { mode: "background", releaseBaseline: false },
+          { mode: "background", intent: visitIntent({}) },
         );
         expect(outcomes.map((item) => item.status)).toEqual(["conflict"]);
       });
@@ -3919,7 +3927,7 @@ describe("evidence-facts kernel", () => {
         kernel.registry,
         reconciler,
         claims,
-        { mode: "background", releaseBaseline: false },
+        { mode: "background", intent: visitIntent({}) },
       );
       expect(outcomes.map((item) => item.status)).toEqual([
         "conflict",
@@ -4640,7 +4648,7 @@ describe("evidence-facts kernel", () => {
       computed,
       claimed,
       {
-        releaseBaseline: false,
+        intent: visitIntent({}),
         mode: "background",
       },
     );
@@ -4713,7 +4721,7 @@ describe("evidence-facts kernel", () => {
         }),
       ]);
     const initial = kernelAt(1);
-    await initial.emitWrites(ctx.db, {
+    await initial.changed(ctx.db, {
       table: vendor,
       ids: [seller.id],
       columns: ["name"],
@@ -6102,7 +6110,7 @@ describe("evidence-facts kernel", () => {
           .where(eq(drift.scopeKey, scope.key))
       )[0];
     const first = createKernel([module(1)]);
-    await first.emitWrites(ctx.db, {
+    await first.changed(ctx.db, {
       table: vendor,
       ids: [seller.id],
       columns: ["name"],

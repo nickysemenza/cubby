@@ -664,6 +664,9 @@ export function resolvedTableColumnWidths(
         fit === undefined
           ? (kindWidth?.size ?? width)
           : Math.min(fit, kindWidth?.fitMax ?? fitMax);
+      // A short sampled amount or a narrow pane never takes money below
+      // its floor; an embedded table clipped "Cost" to "C" and "-$27" to "-$".
+      if (kind === "money") width = Math.max(width, MONEY_MIN_WIDTH);
       if (columnDef.meta?.entityColumnRole === "identity") {
         const cap = pinnedIdentityCap(column, columns, availableWidth);
         width = Math.min(width, cap);
@@ -776,11 +779,13 @@ function tailwindWidth(className: string, prefix: "w" | "min-w" | "max-w") {
 /** Every plain-date column that declares no width of its own. */
 const DATE_COLUMN_WIDTH = 88;
 /**
- * The narrowest a money column paints or resizes to: "-$12,345.67" in the
+ * The narrowest a money column paints or resizes to: "-$123,456.78" in the
  * xs mono figure plus cell padding. An amount clipped to "$1,2" is wrong, not
- * short, so money never trades digits for width.
+ * short, so money never trades digits for width. Content fit samples only a
+ * few rows, so this floor (not the fit) is what keeps a six-figure amount
+ * further down the page whole.
  */
-const MONEY_MIN_WIDTH = 88;
+const MONEY_MIN_WIDTH = 104;
 
 /** Above this, a long header clamps rather than widening its column. */
 const HEADER_FIT_MAX = 160;

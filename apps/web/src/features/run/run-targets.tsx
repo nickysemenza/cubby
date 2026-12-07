@@ -15,6 +15,8 @@ import {
 import { attachCubbyColumnMeta } from "~/ui/data-table/table-meta";
 import { useLocalTable } from "~/ui/data-table/use-local-table";
 import { EmptyState } from "~/ui/feedback/empty-state";
+import { InlineLoadFailure } from "~/ui/feedback/load-failure";
+import { LoadingLine } from "~/ui/feedback/loading-line";
 import { useHydratedLoading } from "~/ui/hooks/use-hydrated";
 import { SidePanel, useTableRowStep } from "~/ui/overlays/side-panel";
 import { Button } from "~/ui/primitives/button";
@@ -308,20 +310,15 @@ export function RunTargets({ record }: { record: RunOut }) {
   });
   useSectionCount(query.data?.targets.length);
   const loading = useHydratedLoading(query.isPending);
-  if (loading) return <StatusText>Loading targets…</StatusText>;
+  if (loading) return <LoadingLine label="Loading targets…" />;
   return (
     <>
       {query.isError ? (
-        <div>
-          <StatusText tone="destructive">{query.error.message}</StatusText>
-          <Button
-            size="sm"
-            variant="outline"
-            onClick={() => void query.refetch()}
-          >
-            Retry targets
-          </Button>
-        </div>
+        <InlineLoadFailure
+          title="targets"
+          error={query.error}
+          onRetry={() => void query.refetch()}
+        />
       ) : null}
       {query.data ? (
         query.data.targets.length ? (

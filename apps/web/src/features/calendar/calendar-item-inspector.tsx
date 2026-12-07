@@ -8,6 +8,7 @@ import { addDays } from "date-fns";
 import { useId, useMemo, useState } from "react";
 
 import { EntityIdentityMark } from "~/entity/components/entity-identity-mark";
+import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { EntityQualityFact } from "~/entity/display/data-quality-value";
 import { fieldEnumOptions } from "~/entity/display/enum-field-display";
 import { fieldClearing } from "~/entity/editing/field-clearing";
@@ -689,12 +690,12 @@ function PurchaseBreakdown({
                 }
                 primary={
                   <span className="inline-flex min-w-0 flex-wrap items-baseline gap-1.5">
-                    <Link
-                      {...entityDetailLink("expense", line.id)}
-                      className="hover:underline"
-                    >
-                      {line.name}
-                    </Link>
+                    <EntityRefLink
+                      entity="expense"
+                      id={line.id}
+                      name={line.name}
+                      bare
+                    />
                     {qty && (
                       <span className="font-mono text-xs text-muted-foreground tabular-nums">
                         {qty}
@@ -705,12 +706,12 @@ function PurchaseBreakdown({
                 secondary={
                   productSubtitle ? (
                     line.productId ? (
-                      <Link
-                        {...entityDetailLink("product", line.productId)}
-                        className="hover:underline"
-                      >
-                        {productSubtitle}
-                      </Link>
+                      <EntityRefLink
+                        entity="product"
+                        id={line.productId}
+                        name={productSubtitle}
+                        bare
+                      />
                     ) : (
                       productSubtitle
                     )
@@ -744,12 +745,13 @@ function PurchaseBreakdown({
               key={line.id}
               className="flex min-w-0 items-baseline justify-between gap-2"
             >
-              <Link
-                {...entityDetailLink("expense", line.id)}
-                className="min-w-0 truncate hover:text-foreground hover:underline"
-              >
-                {line.name}
-              </Link>
+              <EntityRefLink
+                entity="expense"
+                id={line.id}
+                name={line.name}
+                bare
+                className="min-w-0 truncate"
+              />
               <span
                 className={
                   line.cost != null && line.cost < 0

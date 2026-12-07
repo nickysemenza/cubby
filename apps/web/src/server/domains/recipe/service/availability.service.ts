@@ -20,13 +20,9 @@ import {
   type IngredientId,
   ingredientShortcode,
   type IngredientShortcode,
-  type ProductId,
-  type ProductShortcode,
-  parseEntityId,
   parseShortcodeFor,
   type RecipeShortcode,
 } from "@cubby/schemas/identifiers";
-import type { RawIngredientWithFoodLean as IngredientWithFoodLeanOut } from "@cubby/schemas/ingredient-raw-read";
 import type { RawRecipeGraph as RecipeGraphOut } from "@cubby/schemas/recipe-raw-read";
 import type {
   DensityQualifier,
@@ -53,8 +49,11 @@ import { getRecipeIngredientName } from "~/lib/recipe-graph";
 import { getAllUnitMappingsFromProduct } from "~/lib/unit-mapping-utils";
 import type { USDAClient } from "~/server/clients/usda";
 import type { Database } from "~/server/db";
-import { getIngredientsByIDs } from "~/server/domains/ingredient/repo/ingredient-with-food";
-import { getInventoryForProducts } from "~/server/domains/inventory/repo/crud";
+import {
+  type AvailabilityIngredient,
+  getIngredientAvailabilityInputs,
+} from "~/server/domains/ingredient/repo/ingredient-with-food";
+import { getInventoryForIngredients } from "~/server/domains/inventory/repo/crud";
 import {
   getRecipesByIDs,
   getSubRecipeClosure,
@@ -62,32 +61,8 @@ import {
 import { createAppError } from "~/server/errors/app-error";
 import {
   resolveAllPresent,
-  resolveLiveShortcodes,
   resolveOrThrow,
 } from "~/server/generic/shortcode/repo/shortcode-resolver";
-
-const resolveProductIds = async (
-  db: Database,
-  shortcodes: ProductShortcode[],
-): Promise<{
-  ids: ProductId[];
-  shortcodeById: Map<ProductId, ProductShortcode>;
-}> => {
-  const resolved = await resolveLiveShortcodes(db, shortcodes, "product");
-  const ids = shortcodes.flatMap((shortcode) => {
-    const id = resolved.get(shortcode);
-    return id ? [parseEntityId("product", id)] : [];
-  });
-  return {
-    ids,
-    shortcodeById: new Map(
-      shortcodes.flatMap((shortcode) => {
-        const id = resolved.get(shortcode);
-        return id ? [[parseEntityId("product", id), shortcode] as const] : [];
-      }),
-    ),
-  };
-};
 
 const resolveIngredientIds = async (
   db: Database,
@@ -366,7 +341,7 @@ type ExpandedInputs = {
   blocked: BlockedSubRecipe[];
   decisionNodes: DecisionNode[];
   rootsByShortcode: Map<RecipeShortcode, RecipeGraphOut>;
-  ingMap: Map<IngredientShortcode, IngredientWithFoodLeanOut>;
+  ingMap: Map<IngredientShortcode, AvailabilityIngredient>;
   inventoryByProduct: Map<string, Amount[]>;
 };
 
@@ -374,7 +349,7 @@ const buildAvailabilityGroupInput = (
   key: string,
   ingredientId: IngredientShortcode,
   withAmount: AmountedContribution[],
-  ingMap: ReadonlyMap<IngredientShortcode, IngredientWithFoodLeanOut>,
+  ingMap: ReadonlyMap<IngredientShortcode, AvailabilityIngredient>,
   inventoryByProduct: ReadonlyMap<string, Amount[]>,
 ): WAvailabilityGroup => {
   // Distinct candidate alternate ingredients (first-appearance order),
@@ -490,8 +465,13 @@ export class AvailabilityService {
     private usdaClient: USDAClient,
   ) {}
 
+  /**
+   * `pricing` loads each product's selected price, which only shortfall
+   * costing reads; availability verdicts convert through non-price edges.
+   */
   private async loadExpandedInputs(
     lines: readonly PlannedLine[],
+    { pricing }: { pricing: boolean },
   ): Promise<ExpandedInputs> {
     const empty: ExpandedInputs = {
       contributions: [],
@@ -507,13 +487,16 @@ export class AvailabilityService {
     const roots = await getRecipesByIDs(
       this.db,
       await resolveAllPresent(this.db, "recipe", distinctRecipeIds),
+      { displayImage: false },
     );
     const rootsByShortcode = new Map(roots.map((r) => [r.id, r]));
     if (roots.length === 0) return empty;
 
     // Sub-recipe bodies aren't on the parent (a `recipe` row carries only a
     // pointer + metadata), so the closure has to be fetched before expansion.
-    const closure = await getSubRecipeClosure(this.db, roots);
+    const closure = await getSubRecipeClosure(this.db, roots, {
+      displayImage: false,
+    });
 
     const expanded = expandRecipeNeeds({
       // Only lines whose recipe actually loaded: a deleted recipe is skipped
@@ -606,7 +589,7 @@ export class AvailabilityService {
     }
 
     // Load each distinct primary + alternate + decision-substitute ingredient
-    // (food-enriched, for density mappings) + one batched inventory read across
+    // (food-enriched, for density mappings) beside one inventory read across
     // all their products.
     const distinctIngredientIds = uniq([
       ...contributions.map((c) => c.ingredientId),
@@ -615,12 +598,17 @@ export class AvailabilityService {
       ),
       ...lines.flatMap((l) => collectDecisionSubstituteIds(l.decisions)),
     ]);
-    const ingredientEntries = await getIngredientsByIDs(
+    const ingredientIds = await resolveIngredientIds(
       this.db,
-      this.usdaClient,
-      await resolveIngredientIds(this.db, distinctIngredientIds),
+      distinctIngredientIds,
     );
-    const ingMap = new Map<IngredientShortcode, IngredientWithFoodLeanOut>(
+    const [ingredientEntries, inventory] = await Promise.all([
+      getIngredientAvailabilityInputs(this.db, this.usdaClient, ingredientIds, {
+        pricing,
+      }),
+      getInventoryForIngredients(this.db, ingredientIds),
+    ]);
+    const ingMap = new Map<IngredientShortcode, AvailabilityIngredient>(
       ingredientEntries.map((ing) => [ing.id, ing]),
     );
     // For ad-hoc decision substitutes that didn't carry a name into WASM,
@@ -636,21 +624,11 @@ export class AvailabilityService {
         }
       }
     }
-    const productIds = uniq(
-      ingredientEntries.flatMap((ing) => ing.product.map((p) => p.id)),
-    );
-    const resolvedProducts = await resolveProductIds(this.db, productIds);
-    const inventory = await getInventoryForProducts(
-      this.db,
-      resolvedProducts.ids,
-    );
     const inventoryByProduct = new Map<string, Amount[]>();
     for (const { productId, amount } of inventory) {
-      const publicId = resolvedProducts.shortcodeById.get(productId);
-      if (!publicId) continue;
-      const list = inventoryByProduct.get(publicId);
+      const list = inventoryByProduct.get(productId);
       if (list) list.push(amount);
-      else inventoryByProduct.set(publicId, [amount]);
+      else inventoryByProduct.set(productId, [amount]);
     }
 
     return {
@@ -681,7 +659,7 @@ export class AvailabilityService {
       rootsByShortcode,
       ingMap,
       inventoryByProduct,
-    } = await this.loadExpandedInputs(lines);
+    } = await this.loadExpandedInputs(lines, { pricing: true });
     if (contributions.length === 0) {
       return {
         groups: [],
@@ -719,13 +697,10 @@ export class AvailabilityService {
     for (const [ingredientId, entry] of ingMap) {
       const mappingSets: UnitMapping[][] = [];
       for (const product of entry.product) {
-        if (product.pricing.effectivePrice == null) continue;
-        mappingSets.push(
-          getAllUnitMappingsFromProduct({
-            ...product,
-            price: product.pricing.effectivePrice,
-          }),
-        );
+        // Loaded with `pricing: true` above.
+        const price = product.pricing?.effectivePrice;
+        if (price == null) continue;
+        mappingSets.push(getAllUnitMappingsFromProduct({ ...product, price }));
       }
       if (mappingSets.length > 0) {
         pricedMappings.set(ingredientId, mappingSets);
@@ -785,6 +760,7 @@ export class AvailabilityService {
       inventoryByProduct,
     } = await this.loadExpandedInputs(
       recipeShortcodes.map((recipeId) => ({ recipeId, scale: 1 })),
+      { pricing: false },
     );
 
     const contributionsByLine = new Map<

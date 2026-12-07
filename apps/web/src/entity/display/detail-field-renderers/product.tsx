@@ -1,9 +1,9 @@
 import { fieldValueOf } from "@cubby/schemas/field-envelope";
-import { Link } from "@tanstack/react-router";
 
 import {
   EntityRefLink,
   EntityFilterLink,
+  EntityRouteLink,
 } from "~/entity/components/entity-ref-link";
 import { ProductExternalIds } from "~/entity/components/product-external-ids";
 import {
@@ -74,13 +74,13 @@ export const productDetailFields = {
   },
   "product-fdc-id": (product) => ({
     value: product.fdc_id ? (
-      <Link
+      <EntityRouteLink
         to="/usda/$id"
         params={{ id: String(product.fdc_id) }}
-        className="text-primary hover:underline"
+        tone="mono"
       >
         {product.fdc_id}
-      </Link>
+      </EntityRouteLink>
     ) : undefined,
   }),
   "product-ingredient": (product) => {

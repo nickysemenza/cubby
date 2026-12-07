@@ -83,6 +83,7 @@ export function RecordPill({
   fact,
   state,
   replaced,
+  badge,
   oneLine,
 }: {
   name: string;
@@ -94,10 +95,15 @@ export function RecordPill({
   /** A hierarchy path or the shared part of a title. */
   qualifier?: string | null;
   fact?: RecordPillFact | null;
-  /** `deleted`: the record is gone. `current`: the page already shows it. */
-  state?: "deleted" | "current";
+  /**
+   * `deleted`: the record is gone. `current`: the page already shows it.
+   * `selected`: a selectable pill's chosen option (its owner is the button).
+   */
+  state?: "deleted" | "current" | "selected";
   /** The code this reference named before its record merged into this one. */
   replaced?: string | null;
+  /** A short trailing tag after the fact ("default"). */
+  badge?: string | null;
 }) {
   // A pill that carries a type or a fact is a row of slots: it holds one line
   // and its title truncates, or the fact would stretch beside wrapped text.
@@ -111,7 +117,10 @@ export function RecordPill({
       className={cn(
         "inline-flex min-h-(--record-pill-height) max-w-full min-w-0 items-center gap-1 overflow-hidden rounded-(--brand-web-radius-chip) border border-border bg-transparent py-px pr-1.5 pl-0.5 align-middle text-xs leading-none font-normal text-foreground transition-colors duration-(--brand-motion-fast)",
         state === "deleted" && "border-dashed text-muted-foreground",
-        state === "current" ? "bg-muted" : "hover:bg-muted",
+        state === "current" && "bg-muted",
+        state === "selected" &&
+          "border-primary/50 bg-primary/10 font-medium text-primary",
+        state !== "current" && state !== "selected" && "hover:bg-muted",
       )}
     >
       <span className="flex size-(--record-pill-mark) shrink-0 items-center justify-center">
@@ -177,6 +186,11 @@ export function RecordPill({
           )}
         >
           {fact.text}
+        </span>
+      ) : null}
+      {badge ? (
+        <span className="shrink-0 rounded-(--brand-web-radius-chip) bg-primary/15 px-1 py-px font-mono text-2xs font-normal text-primary">
+          {badge}
         </span>
       ) : null}
     </span>

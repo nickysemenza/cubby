@@ -1,3 +1,4 @@
+import { entitySchema } from "@cubby/schemas/entity-core";
 import {
   financialTransactionCreateInput,
   financialTransactionKind,
@@ -29,6 +30,7 @@ import { decision, manualEntry, recordKey } from "~/server/db/kernel-schema";
 import { email } from "~/server/db/retained-tables";
 import {
   financialAccount,
+  financialEvidenceAlias,
   financialTransaction,
   ledgerParty,
   ledgerTransfer,
@@ -37,6 +39,7 @@ import {
   transactionImport,
   vendor,
 } from "~/server/db/schema";
+import { sqlEnumConstant } from "~/server/db/sql-enum";
 import {
   accountAliasPrefix,
   type AliasGroup,
@@ -100,17 +103,6 @@ import {
   standingFactKey,
   standingFactRef,
 } from "~/server/domains/work/repo/standing-facts";
-import type { Reads } from "~/server/kernel/api";
-import {
-  defineReconciler,
-  defineReadIndex,
-  type ScopeReads,
-  policyRemoval,
-  recordSubject,
-  source,
-  writes,
-} from "~/server/kernel/api";
-import type { Pure } from "~/server/kernel/api";
 import { rowKey } from "~/server/kernel/keys";
 import {
   decisionKey,
@@ -332,6 +324,11 @@ const bankColumns = [
 
 export const bankTransactionWrites = writes(financialTransaction, bankColumns, {
   entity: "financialTransaction",
+  review: {
+    money: ["kind", "status", "amount", "transactionDate", "postedDate"],
+    ownership: ["accountId"],
+    moneyRecord: true,
+  },
   merge: mergeBankEvents,
   remove: policyRemoval("financialTransaction"),
   keys: (row) =>
@@ -348,6 +345,17 @@ import {
   STATEMENT_TRANSACTION_KIND_FEATURE,
   STATEMENT_COUNTERPARTY_FEATURE,
 } from "~/server/ai/policy/features";
+import {
+  type Reads,
+  defineReconciler,
+  defineReadIndex,
+  type ScopeReads,
+  policyRemoval,
+  recordSubject,
+  source,
+  writes,
+  type Pure,
+} from "~/server/kernel/declare";
 
 import type { statementAsks } from "../service/purchase-asks";
 
@@ -365,7 +373,7 @@ const manualHistory = defineReadIndex(manualEntry, {
       : [];
   },
   where: (values) =>
-    sql`${manualEntry.entity} = ${"financialTransaction"}
+    sql`${manualEntry.entity} = ${sqlEnumConstant(entitySchema, "financialTransaction")}
       AND (${manualEntry.payload}->>'merchant') IS NOT NULL
       AND ${merchantNameCandidatesSql(sql`${manualEntry.payload}->>'merchant'`, values)}`,
 });
@@ -1122,6 +1130,7 @@ export function createBankEvent({
     lane: "money",
     version: 13,
     discover: discoverBankProblems,
+    discoversFrom: [financialEvidenceAlias],
     drift: {
       // A reviewed acceptance over an empty baseline records the member's
       // acceptance of the bank event before it re-derives.

@@ -17,12 +17,7 @@ import { createLogger } from "@cubby/worker-tracing";
 import { and, eq, sql } from "drizzle-orm";
 import { z } from "zod";
 
-import {
-  admissionClockOffset,
-  householdDateTime,
-  quietHoursEnd,
-  shiftPlainDate,
-} from "~/lib/household-date";
+import { householdDateTime, shiftPlainDate } from "~/lib/household-date";
 import type { Database } from "~/server/db";
 import { getDb, withTransactionDatabase } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
@@ -41,7 +36,7 @@ import type {
 } from "~/server/domains/shop/policy/read";
 import { shopSearchCacheKey } from "~/server/domains/shop/repo/account-store";
 import { recordChange } from "~/server/generic/changes/repo/change";
-import { emitWrites } from "~/server/kernel/api";
+import { changed } from "~/server/kernel/api";
 import {
   enterHouseholdGate,
   HOUSEHOLD_GATE_RETRY_MS,
@@ -49,6 +44,7 @@ import {
 } from "~/server/kernel/gate";
 import { retryDoCall } from "~/server/lib/do-retry";
 import { notifyHouseholdMachineryDirty } from "~/server/machinery/client";
+import { quietHoursEndAt } from "~/server/machinery/provider-gate/policy";
 import { WorkflowInterruptedError } from "~/server/workflows/runs/execution";
 
 import { advanceRunCommitSeq, withHostedRunExecution } from "./fence";
@@ -224,12 +220,6 @@ type ThumbnailTask = {
   purchaseId: PurchaseId;
   lines: readonly ExtractedPurchaseLine[];
 };
-
-function quietHoursEndAt(ms: number): number | null {
-  const offset = admissionClockOffset();
-  const end = quietHoursEnd(new Date(ms + offset));
-  return end ? end.getTime() - offset : null;
-}
 
 function windowEndDate(
   mode: "incremental" | "backfill",
@@ -548,7 +538,7 @@ async function runFencedShopPageTransaction(
               trigger: run.trigger,
             });
           if (completed) {
-            await emitWrites(tx, {
+            await changed(tx, {
               table: run,
               entity: "run",
               ids: [runId],

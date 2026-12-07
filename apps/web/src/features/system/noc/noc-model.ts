@@ -21,7 +21,8 @@ export const NOC_WINDOWS = ["24h", "7d", "30d", "all"] as const;
 
 /** Pinned geometry: every stage is a fixed column, every node a fixed slot. */
 export const NOC_NODE_WIDTH = 248;
-const NOC_COLUMN_GAP = 104;
+// Wide enough for a flow pill (max 112px) with air on both sides.
+const NOC_COLUMN_GAP = 136;
 const NOC_COLUMN_STEP = NOC_NODE_WIDTH + NOC_COLUMN_GAP;
 const NOC_FRAME_PAD = 12;
 export const NOC_STAGE_HEADER = 40;
@@ -303,15 +304,6 @@ export const VERDICT_STATE = {
   NocVerdict,
   { option: { label: string; stage: KernelStage }; phase: EntityPhase }
 >;
-
-export const VERDICT_DOT = {
-  healthy: "bg-progress-done",
-  progressing: "bg-running",
-  waiting: "bg-paused",
-  held: "bg-paused",
-  stalled: "bg-stalled-mark",
-  needs_you: "bg-needs",
-} as const satisfies Record<NocVerdict, string>;
 
 /** The node meter's shares as a 100-unit progress value; null when empty. */
 export function meterProgress(meter: NocNode["meter"]): ProgressValue | null {

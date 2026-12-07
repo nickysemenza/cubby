@@ -15,7 +15,7 @@ import {
 import { expenseSpendingAllocationSql } from "~/server/domains/expense/repo/expense-spending-allocation";
 import { withinPostingDateWindow } from "~/server/domains/financial-transaction/policy/settlement-window";
 import { recordedAttributionMargins } from "~/server/domains/purchase-import/policy/replacement-attributions";
-import type { DriftPolicy } from "~/server/kernel/api";
+import type { DriftPolicy } from "~/server/kernel/declare";
 import { canonicalJson } from "~/server/lib/canonical-json";
 
 type ConservationJson = Parameters<NonNullable<DriftPolicy["conserves"]>>[0];

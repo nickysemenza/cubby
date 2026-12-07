@@ -10,7 +10,6 @@ import { useId, useMemo } from "react";
 import { match } from "ts-pattern";
 
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
-import { entityDetailLink } from "~/entity/entities";
 import type { meal } from "~/integrations/tanstack-query/generated/domains/meal.gen";
 import { copyTextWithToast } from "~/lib/clipboard";
 import { formatCalendarDay } from "~/lib/date-format";
@@ -453,16 +452,19 @@ function ShoppingDecisionsPanel({
               )}
             >
               <Row align="center" gap="xs" wrap className="text-xs">
-                <Link
-                  {...entityDetailLink("meal", group.mealId)}
-                  className="text-muted-foreground hover:underline"
-                >
-                  {group.mealName ||
-                    formatCalendarDay(group.date, "weekdayNumeric")}
-                  {group.mealName
-                    ? ` · ${formatCalendarDay(group.date, "weekdayNumeric")}`
-                    : ""}
-                </Link>
+                <EntityRefLink
+                  entity="meal"
+                  id={group.mealId}
+                  name={
+                    group.mealName ||
+                    formatCalendarDay(group.date, "weekdayNumeric")
+                  }
+                  qualifier={
+                    group.mealName
+                      ? formatCalendarDay(group.date, "weekdayNumeric")
+                      : null
+                  }
+                />
                 <span aria-hidden className="text-muted-foreground">
                   /
                 </span>

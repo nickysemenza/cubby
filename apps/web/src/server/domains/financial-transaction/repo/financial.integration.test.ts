@@ -352,7 +352,7 @@ describe("financial repositories — critical invariants", () => {
     const { financialEvidenceAlias } = await import("~/server/db/schema");
     const { resolveOrThrow } =
       await import("~/server/generic/shortcode/repo/shortcode-resolver");
-    const { needsYou, raiseKeys, reconcileNow, rowKey } =
+    const { changed, needsYou, reconcileNow } =
       await import("~/server/kernel/api");
     const { keepTransactionReference } =
       await import("~/server/domains/financial-transaction/service/source-ref-keeper");
@@ -383,11 +383,11 @@ describe("financial repositories — critical invariants", () => {
         scopeEvidence: {},
       })
       .returning();
-    await raiseKeys(
-      ctx.db,
-      [rowKey("FinancialEvidenceAlias", alias!.id)],
-      "synthetic retained reference",
-    );
+    await changed(ctx.db, {
+      table: financialEvidenceAlias,
+      ids: [alias!.id],
+      columns: [],
+    });
     const scopes = await getDb(ctx.db).execute<{
       kind: string;
       key: string;

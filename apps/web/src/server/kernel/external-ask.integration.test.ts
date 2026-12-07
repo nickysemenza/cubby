@@ -5,7 +5,6 @@ import { z } from "zod";
 
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 
-import { defineAsk, createKernel, defineModule, evidenceRow } from "./api";
 import {
   AskUnknownError,
   queueAsk,
@@ -18,6 +17,8 @@ import {
   markExternalAskSent,
 } from "./ask";
 import { nextWakeSql, claimAsk } from "./claim";
+import { defineAsk, defineModule, evidenceRow } from "./declare";
+import { createKernel } from "./kernel";
 import {
   fixtureModule,
   chargeEvidence,

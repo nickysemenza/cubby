@@ -115,6 +115,7 @@ import { getProductCoverImageUrlsByProductIds } from "~/server/domains/product/r
 import type { KernelServicesFor } from "~/server/entity-kernel/adapter";
 import { recordChange } from "~/server/generic/changes/repo/change";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
+import { decide } from "~/server/kernel/api";
 import { canonicalJson } from "~/server/lib/canonical-json";
 
 function normalizeReview(review: PhotoGroupReview | null | undefined) {
@@ -1264,9 +1265,7 @@ async function recordPhotoBrandRejection(
             "vendor",
             suggestion.value,
           );
-          await (
-            await import("~/server/kernel/api")
-          ).decide(txDb, actor, [
+          await decide(txDb, actor, [
             {
               channel: "veto",
               kind: "veto",

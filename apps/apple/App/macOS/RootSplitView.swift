@@ -177,34 +177,7 @@ struct RootSplitView: View {
                             .tag(SidebarDestination.section(native))
                         }
                     }
-                    let workingActivities = model.backgroundActivity.visibleActivities
-                    if !workingActivities.isEmpty {
-                        Section("Working") {
-                            ForEach(workingActivities) { activity in
-                                Button {
-                                    model.navigator.openActivity(activity.link)
-                                } label: {
-                                    HStack(spacing: 8) {
-                                        // Circular in both cases: a linear bar in a 200pt sidebar
-                                        // row crowds the title down to a few characters.
-                                        if let progress = activity.progress {
-                                            ProgressView(value: progress)
-                                                .progressViewStyle(.circular)
-                                                .controlSize(.small)
-                                        } else {
-                                            ProgressView()
-                                                .progressViewStyle(.circular)
-                                                .controlSize(.small)
-                                        }
-                                        Text(activity.title).lineLimit(1)
-                                    }
-                                }
-                                .buttonStyle(.plain)
-                                .help(activity.title)
-                                .accessibilityHint("Opens Activity")
-                            }
-                        }
-                    }
+                    SidebarWorkingSection()
                 } else {
                     Section(isExpanded: isExpanded(section)) {
                         manifestRows(section)
@@ -436,6 +409,43 @@ private struct SplitColumnCollapse: NSViewRepresentable {
             let width = min(savedContentWidth ?? SplitColumnCollapse.contentFallback, room)
             guard width >= content.minimumThickness else { return }
             split.setPosition(start + width, ofDividerAt: 1)
+        }
+    }
+}
+
+/// The sidebar's "Working" rows. Its own view so a progress tick re-renders these rows, never the
+/// root split view's body.
+private struct SidebarWorkingSection: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        let workingActivities = model.backgroundActivity.visibleActivities
+        if !workingActivities.isEmpty {
+            Section("Working") {
+                ForEach(workingActivities) { activity in
+                    Button {
+                        model.navigator.openActivity(activity.link)
+                    } label: {
+                        HStack(spacing: 8) {
+                            // Circular in both cases: a linear bar in a 200pt sidebar
+                            // row crowds the title down to a few characters.
+                            if let progress = activity.progress {
+                                ProgressView(value: progress)
+                                    .progressViewStyle(.circular)
+                                    .controlSize(.small)
+                            } else {
+                                ProgressView()
+                                    .progressViewStyle(.circular)
+                                    .controlSize(.small)
+                            }
+                            Text(activity.title).lineLimit(1)
+                        }
+                    }
+                    .buttonStyle(.plain)
+                    .help(activity.title)
+                    .accessibilityHint("Opens Activity")
+                }
+            }
         }
     }
 }

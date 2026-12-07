@@ -48,6 +48,7 @@ import {
   type RepositoryReadSchema,
 } from "~/server/generic/list/repo/list-read-schema";
 import { lookupEntityReferences } from "~/server/generic/shortcode/repo/shortcode-resolver";
+import { machineryCapability, loadMachineryRows } from "~/server/kernel/api";
 
 import { ListContext, derivedFieldsOf } from "./field-compiler";
 import { loadRelationProjection } from "./relation-projection";
@@ -304,8 +305,6 @@ export function listReadPlan<Row>(
     return loadSuggestionRowCounts(page.db, entity, page.ids);
   });
   const machinery = bind.ids(async (page) => {
-    const { machineryCapability, loadMachineryRows } =
-      await import("~/server/kernel/api");
     const capability = await machineryCapability(entity);
     return capability
       ? loadMachineryRows(

@@ -213,6 +213,7 @@ import {
   resolveLiveShortcodes,
 } from "~/server/generic/shortcode/repo/shortcode-resolver";
 import { insertWithShortcode } from "~/server/generic/shortcode/repo/shortcode-utils";
+import { enterHouseholdGate } from "~/server/kernel/api";
 import { enterWriteTransaction } from "~/server/kernel/gate";
 import { liveAliasSqlText } from "~/server/lib/live-row";
 
@@ -307,7 +308,7 @@ const productIdsWithConversionCoverage = (condition: SQL) =>
 const productHasUsdaKey = sql`(${product.fdc_id} IS NOT NULL OR ${product.labelNutrition} IS NOT NULL OR EXISTS (
     SELECT 1 FROM "EntityExternalId" pei
     WHERE pei."entityId" = ${product.id}
-      AND pei."source" = ${GTIN_SOURCE}
+      AND (pei."source" = ${GTIN_SOURCE} OR pei."kind" = ${GTIN_KIND})
       AND ${notDeleted("pei")}))`;
 
 /** The declared read's row: stored columns plus the helper columns bindings read. */
@@ -395,8 +396,8 @@ export const productScaffold = listScaffold<
     cost: productReadCostSql,
     primaryGtin: sql.raw(
       `(SELECT pei."externalId" FROM "EntityExternalId" pei ` +
-        `WHERE pei."entityId" = "Product"."id" AND pei."source" = 'gtin' AND ${liveAliasSqlText("pei")} ` +
-        `ORDER BY pei."isPrimary" DESC, pei."createdAt", pei."id" LIMIT 1)`,
+        `WHERE pei."entityId" = "Product"."id" AND (pei."source" = 'gtin' OR pei."kind" = 'gtin_14') AND ${liveAliasSqlText("pei")} ` +
+        `ORDER BY (pei."source" = 'gtin') DESC, pei."isPrimary" DESC, pei."createdAt", pei."id" LIMIT 1)`,
     ),
     expenseTotal: productExpenseTotalFilterSql(product.id),
     // `expenses` is the COLUMN id; `expenseCount` is the row field. See the
@@ -1995,9 +1996,7 @@ export async function updateProduct<TOutput>(
     const updatedProduct = await withTransaction(db, async (tx) => {
       // The kernel's `fields` settlement follows; the household write gate
       // comes before every record lock, as in a Vendor merge.
-      await (
-        await import("~/server/kernel/api")
-      ).enterHouseholdGate(databaseForTransaction(tx));
+      await enterHouseholdGate(databaseForTransaction(tx));
       // Vendor merge locks identities before their Products. Match that order
       // even when an edit resubmits the Product's current Brand.
       const resolvedBrandId =

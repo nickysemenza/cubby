@@ -2,7 +2,6 @@ import { cn } from "cn";
 import type { ReactNode } from "react";
 
 import { Skeleton } from "~/ui/primitives/skeleton";
-import { Spinner } from "~/ui/primitives/spinner";
 
 /**
  * One loading row shaped like the dense record surface it becomes. Widths vary
@@ -144,15 +143,5 @@ export function DashboardSectionLoading({
         ))}
       </div>
     </FlowContentStatus>
-  );
-}
-
-// Simple loading text with spinner for inline use
-export function SimpleLoading({ text = "Loading..." }: { text?: string }) {
-  return (
-    <div className="flex items-center justify-center gap-2 p-4 text-xs text-muted-foreground">
-      <Spinner />
-      {text}
-    </div>
   );
 }

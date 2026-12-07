@@ -6,12 +6,12 @@ import { Fragment, type ReactNode } from "react";
 
 import { RecordEmoji } from "~/entity/components/record-emoji";
 import { ErrorDisplay } from "~/ui/feedback/error-display";
+import { LoadingLine } from "~/ui/feedback/loading-line";
 import { Panel } from "~/ui/layout/panel";
 import { Image } from "~/ui/media/image";
 import { TileOverlay } from "~/ui/media/tile-overlay";
 import { Button } from "~/ui/primitives/button";
 import { Skeleton } from "~/ui/primitives/skeleton";
-import { Spinner } from "~/ui/primitives/spinner";
 
 import { SectionHeader } from "../../ui/data-table/section-header";
 import {
@@ -417,10 +417,7 @@ export function ShelfGrid<T>({
               </button>
             </>
           ) : infiniteScroll.isFetchingNextPage ? (
-            <>
-              <Spinner size="sm" />
-              <span>Loading more…</span>
-            </>
+            <LoadingLine label="Loading more…" />
           ) : null}
         </div>
       )}

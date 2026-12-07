@@ -234,12 +234,6 @@ export const renderSearchArtifacts = (
             args: [tsReference("entitySearchSpecs")],
           },
         ],
-        exports: [
-          {
-            from: "../model/entity-search-compiler",
-            names: ["entityFilterUrlKeys"],
-          },
-        ],
       }),
     },
   ];

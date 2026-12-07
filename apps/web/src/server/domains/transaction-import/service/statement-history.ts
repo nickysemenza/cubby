@@ -26,7 +26,6 @@ import {
   updateStatementHistorySelection,
 } from "~/server/domains/transaction-import/repo/statement-history";
 import {
-  definePass,
   runClaimedPages,
   inspectScopes,
   reconcileNow,
@@ -34,9 +33,8 @@ import {
   withAsk,
   AskUnknownError,
   registerUnknownAskWait,
-  type Claim,
-  type ScopeRef,
 } from "~/server/kernel/api";
+import { definePass, type Claim, type ScopeRef } from "~/server/kernel/declare";
 import { checkPassPageTime } from "~/server/kernel/pass";
 import { workAdmissionQuietHoursEnd } from "~/server/kernel/quiet-hours";
 import { publishWorkGap } from "~/server/kernel/work-publication";

@@ -32,6 +32,7 @@ import {
 } from "~/server/generic/removal/repo/kernel-writes";
 import { assertNoOrdinaryReferences } from "~/server/generic/removal/repo/ordinary-reference-guard";
 import { resolveAllOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
+import { columnOwner, repointOwnedReference } from "~/server/kernel/api";
 import type { ColumnValues } from "~/server/kernel/define";
 
 /** Preserve original text in keeper/donor order, deduplicating only exact note values. */
@@ -154,8 +155,6 @@ export const repointEdge = async <E extends Entity>(
   const conditions = [inArray(column, [...args.from])];
   if (args.liveOnly) conditions.push(notDeleted(table));
 
-  const { columnOwner, repointOwnedReference } =
-    await import("~/server/kernel/api");
   if (await columnOwner(table, property)) {
     const rows = await tx
       .select({ id: table.id })

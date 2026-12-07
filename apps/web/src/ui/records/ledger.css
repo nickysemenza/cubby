@@ -132,6 +132,9 @@
   }
   .ledger[data-ledger="facts"] > .ledger-row {
     grid-template-columns: minmax(7rem, 9.5rem) minmax(0, 1fr) auto;
+    /* Out of the parent grid, a row's own tracks need the label gap; without
+       it a wrapped label ran into its value ("offset minutesNot recorded"). */
+    column-gap: var(--brand-space-3);
     break-inside: avoid;
     border-top: 0;
     border-bottom: 1px solid var(--hairline-soft);

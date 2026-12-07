@@ -2,7 +2,7 @@ import {
   occurrenceEvidence,
   statementEvidence,
 } from "~/server/domains/transaction-import/repo/statement-evidence";
-import { defineModule } from "~/server/kernel/api";
+import { defineModule } from "~/server/kernel/declare";
 
 import { historyPasses } from "./statement-history";
 

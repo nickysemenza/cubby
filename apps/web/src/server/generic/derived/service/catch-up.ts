@@ -22,7 +22,7 @@ import {
   prepareSearchDocuments,
   publishPreparedSearchDocuments,
 } from "~/server/generic/search/repo/search-document";
-import type { Claim, PassResult } from "~/server/kernel/api";
+import type { Claim, PassResult } from "~/server/kernel/declare";
 import {
   productionEmbeddingRefreshPort,
   scheduleEmbeddingSync,

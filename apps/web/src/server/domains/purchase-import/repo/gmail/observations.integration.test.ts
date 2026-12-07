@@ -31,7 +31,8 @@ import { listEmailDecisions } from "~/server/domains/purchase-import/repo/email-
 import { orderEvidence } from "~/server/domains/purchase-import/repo/order-evidence";
 import { productionMailTriage } from "~/server/domains/purchase-import/service/gmail/triage-model";
 import { ensureRun } from "~/server/domains/run/repo/ensure-run";
-import { append, evidenceRow } from "~/server/kernel/api";
+import { append } from "~/server/kernel/api";
+import { evidenceRow } from "~/server/kernel/declare";
 
 import { ingestGmailMessages } from "../../service/gmail/ingest";
 import { importedPurchaseFixture } from "../../service/import-run.fixtures";

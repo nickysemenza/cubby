@@ -14,7 +14,7 @@ import {
 } from "react";
 
 import type { RTableProps } from "~/entity/table/table";
-import { Spinner } from "~/ui/primitives/spinner";
+import { LoadingLine } from "~/ui/feedback/loading-line";
 import { TableBody, TableCell, TableRow } from "~/ui/primitives/table";
 
 import { CellEditorRetentionContext } from "./cell-editor-retention";
@@ -315,10 +315,7 @@ export function VirtualTableBody<TItem extends RowData>({
                     </button>
                   </>
                 ) : isFetchingNextPage || infiniteScroll?.hasNextPage ? (
-                  <>
-                    <Spinner size="sm" />
-                    <span>Loading more…</span>
-                  </>
+                  <LoadingLine label="Loading more…" />
                 ) : null}
               </div>
             </TableCell>

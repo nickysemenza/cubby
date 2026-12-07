@@ -8,6 +8,7 @@ import { formatMinutesSeconds } from "~/lib/format-duration";
 import { formatAiCostSubtotal } from "~/lib/number-format";
 import { StaticTable } from "~/ui/data-table/static-table";
 import { Disclosure } from "~/ui/layout/disclosure";
+import { Panel } from "~/ui/layout/panel";
 import { Row } from "~/ui/layout/row";
 import { Stack } from "~/ui/layout/stack";
 import { Button } from "~/ui/primitives/button";
@@ -60,7 +61,7 @@ export function FailuresPanel({
   ).length;
 
   return (
-    <Stack gap="sm" className="border border-warning/40 bg-warning/5 p-2">
+    <Panel tone="warning" render={<Stack gap="sm" />}>
       <Row align="center" justify="between" gap="sm" wrap>
         <Row
           as="span"
@@ -99,7 +100,7 @@ export function FailuresPanel({
           {missing.length > 12 ? `, +${missing.length - 12} more` : ""}
         </Description>
       )}
-    </Stack>
+    </Panel>
   );
 }
 

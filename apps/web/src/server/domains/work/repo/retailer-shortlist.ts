@@ -17,6 +17,7 @@ import { sql } from "drizzle-orm";
 import type { Database } from "~/server/db/database";
 import { textArrayParam } from "~/server/db/helpers/array-param";
 import { actualExpenseSql, notDeleted } from "~/server/db/helpers/predicates";
+import { canonicalUuids, uuidArrayParam } from "~/server/db/helpers/query";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { sqlEnumConstant } from "~/server/db/sql-enum";
 import {
@@ -244,7 +245,7 @@ export async function readRetailerShortlist(
       FROM "VendorAccount" va
       JOIN "LedgerParty" lp ON lp.id = va."ledgerPartyId" AND ${notDeleted("lp")}
       WHERE ${notDeleted("va")}
-        AND va."vendorId"::text = ANY(${textArrayParam(vendorUuids)})
+        AND va."vendorId" = ANY(${uuidArrayParam(canonicalUuids(vendorUuids))})
       ORDER BY lp.name ASC, va.shortcode ASC
     `);
     for (const row of accounts.rows) {

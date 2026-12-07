@@ -14,10 +14,10 @@ import { CalendarBlankIcon } from "@phosphor-icons/react/dist/csr/CalendarBlank"
 import { CalendarCheckIcon } from "@phosphor-icons/react/dist/csr/CalendarCheck";
 import { ClockIcon } from "@phosphor-icons/react/dist/csr/Clock";
 import { useQuery } from "@tanstack/react-query";
-import { Link } from "@tanstack/react-router";
 import { cn } from "cn";
 import { type ReactNode, useId, useMemo, useState } from "react";
 
+import { EntityRouteLink } from "~/entity/components/entity-ref-link";
 import { entityDetailLink, isShortcodeRoutedEntity } from "~/entity/entities";
 import {
   type EntityTimelineFiltersByEntity,
@@ -194,12 +194,12 @@ function TimelineLink({
   if (!link || !parsed?.success || !isShortcodeRoutedEntity(parsed.data))
     return <span className={className}>{children}</span>;
   return (
-    <Link
+    <EntityRouteLink
       {...entityDetailLink(parsed.data, link.id)}
-      className={cn("text-primary hover:underline", className)}
+      className={cn("text-primary", className)}
     >
       {children}
-    </Link>
+    </EntityRouteLink>
   );
 }
 

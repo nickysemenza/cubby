@@ -15,6 +15,7 @@ import { Stack } from "~/ui/layout/stack";
 import { Button } from "~/ui/primitives/button";
 import { Skeleton } from "~/ui/primitives/skeleton";
 import { Facts } from "~/ui/records/facts";
+import { MeterBar } from "~/ui/values/meter-bar";
 
 export const executionMetricsQueryOptions = () =>
   ai.executionMetrics.queryOptions(undefined);
@@ -166,10 +167,10 @@ function LaneContention({
             header: <span className="sr-only">Relative contention</span>,
             headClassName: "w-1/2",
             cell: (row) => (
-              <span
-                aria-hidden
-                className="block h-1.5 rounded-[2px] bg-warning-ink/70"
-                style={{ width: `${(row.count / max) * 100}%` }}
+              <MeterBar
+                value={row.count}
+                max={max}
+                fillClassName="bg-warning-ink/70"
               />
             ),
           },

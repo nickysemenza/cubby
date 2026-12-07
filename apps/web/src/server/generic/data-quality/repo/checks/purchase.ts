@@ -6,7 +6,6 @@ import {
 } from "@cubby/schemas/financial-transaction";
 import { mailEvent } from "@cubby/schemas/mailbox-research";
 import { expenseCreateInput } from "@cubby/schemas/project";
-import { RECONCILIATION_TOLERANCE } from "@cubby/schemas/purchase";
 import { cents } from "@cubby/shared";
 import { and, eq, sql } from "drizzle-orm";
 
@@ -35,10 +34,11 @@ import {
 } from "~/server/domains/purchase/repo/purchase-evidence-policy";
 import { entityDisplayImagePresenceSql } from "~/server/entity-kernel/repo/entity-display-image";
 import { qualityCheck } from "~/server/generic/data-quality/repo/builders";
+import { paperworkReconciles } from "~/server/generic/data-quality/repo/checks/purchase-paperwork";
 import { defineStoredEntityChecks } from "~/server/generic/data-quality/repo/stored-registry";
 
 /** Bump when the rules or their declared scoring metadata change. */
-const PURCHASE_QUALITY_RULES_VERSION = 6;
+const PURCHASE_QUALITY_RULES_VERSION = 7;
 type PurchaseQualityRecord = Awaited<
   ReturnType<typeof loadPurchaseQualityRecords>
 >[number];
@@ -99,16 +99,7 @@ export const purchaseChecks = defineStoredEntityChecks({
       observed((r) => r.hasItemization),
     ),
     unpriced_expense: observed((r) => r.settleableUnpricedCount === 0),
-    paperwork_mismatch: observed((r) => {
-      if (r.statedTotal === null || r.vendorCount === 0) return true;
-      const delta = cents(r.vendorTotal) - cents(r.statedTotal);
-      return (
-        Math.abs(delta) <= cents(RECONCILIATION_TOLERANCE) ||
-        (r.vendorUnpricedCount === 0 &&
-          delta < -cents(RECONCILIATION_TOLERANCE) &&
-          cents(r.postedRefundTotal) === delta)
-      );
-    }),
+    paperwork_mismatch: observed(paperworkReconciles),
     settlement_reference: withOrderDetails(
       when(
         (r) => r.lifecycleDisposition !== "cancelled",
@@ -145,6 +136,8 @@ async function loadPurchaseQualityRecords(
     count(*) FILTER (WHERE qe."costMinor" IS NULL AND ${sql.raw(actualExpenseSql("qe"))})::int AS "settleableUnpricedCount",
     (coalesce(sum(qe."costMinor") FILTER (WHERE ${sql.raw(actualExpenseSql("qe"))}), 0) / 100.0)::double precision AS "settleableTotal",
     (coalesce(sum(qe."costMinor") FILTER (WHERE qe."economicRole" = ${vendorRole}), 0) / 100.0)::double precision AS "vendorTotal",
+    (coalesce(sum(qe."costMinor") FILTER (WHERE qe."economicRole" = ${vendorRole} AND qe."costMinor" > 0), 0) / 100.0)::double precision AS "vendorGrossTotal",
+    count(*) FILTER (WHERE qe."economicRole" = ${vendorRole} AND qe."costMinor" < 0)::int AS "vendorRefundCount",
     count(*) FILTER (WHERE qe."economicRole" = ${vendorRole})::int AS "vendorCount",
     count(*) FILTER (WHERE qe."economicRole" = ${vendorRole} AND qe."costMinor" IS NULL)::int AS "vendorUnpricedCount"
     FROM "Expense" qe
@@ -248,6 +241,7 @@ async function loadPurchaseQualityRecords(
       ELSE coalesce(sum((qft."amountMinor"::numeric / 100)) FILTER (WHERE qft."settlingKind" AND qft.status = ${financialTransactionStatus.enum.posted}), 0)
     END)::double precision AS "comparisonTotal",
     coalesce(sum((qft."amountMinor"::numeric / 100)) FILTER (WHERE ${sql.raw(postedRefundPredicate("qft"))}), 0)::double precision AS "postedRefundTotal",
+    coalesce(sum((qft."amountMinor"::numeric / 100)) FILTER (WHERE qft.settles AND qft.charge AND qft.status = ${financialTransactionStatus.enum.posted}), 0)::double precision AS "postedChargeTotal",
     coalesce(bool_or(qfa.id IS NOT NULL AND ${sql.raw(settlementReferencePredicate("qft", "qfa"))}), false) AS "hasSettlementReference",
     coalesce(bool_or(${settlementPartyConflictSql(sql`qfa`, sql`qft`, sql`party.member`)}) FILTER (WHERE qft.settles AND party.member IS NOT NULL), false) AS "partyConflict",
     coalesce(bool_or(qft.charge AND coalesce(NOT (qfa.id = ANY(tender.accounts)), false)) FILTER (WHERE qft.settles), false) AS "tenderConflict"
@@ -293,11 +287,14 @@ async function loadPurchaseQualityRecords(
       settleableUnpricedCount: sql<number>`coalesce(quality_expenses."settleableUnpricedCount", 0)`,
       settleableTotal: sql<number>`coalesce(quality_expenses."settleableTotal", 0)`,
       vendorTotal: sql<number>`coalesce(quality_expenses."vendorTotal", 0)`,
+      vendorGrossTotal: sql<number>`coalesce(quality_expenses."vendorGrossTotal", 0)`,
+      vendorRefundCount: sql<number>`coalesce(quality_expenses."vendorRefundCount", 0)`,
       vendorCount: sql<number>`coalesce(quality_expenses."vendorCount", 0)`,
       vendorUnpricedCount: sql<number>`coalesce(quality_expenses."vendorUnpricedCount", 0)`,
       hasSettlement: sql<boolean>`coalesce(quality_settlements."hasSettlement", false)`,
       comparisonTotal: sql<number>`coalesce(quality_settlements."comparisonTotal", 0)`,
       postedRefundTotal: sql<number>`coalesce(quality_settlements."postedRefundTotal", 0)`,
+      postedChargeTotal: sql<number>`coalesce(quality_settlements."postedChargeTotal", 0)`,
       hasSettlementReference: sql<boolean>`coalesce(quality_settlements."hasSettlementReference", false)`,
       partyConflict: sql<boolean>`coalesce(quality_settlements."partyConflict", false)`,
       tenderConflict: sql<boolean>`coalesce(quality_settlements."tenderConflict", false)`,

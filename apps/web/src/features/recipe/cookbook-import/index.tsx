@@ -42,24 +42,16 @@ import {
   putPresignedObject,
 } from "~/lib/presigned-upload";
 import { wasm } from "~/lib/wasm";
+import { ConfirmDialog } from "~/ui/dialogs/confirm-dialog";
 import { showErrorToast } from "~/ui/feedback/error-details";
 import {
   advanceCountedProgress,
   startCountedProgress,
 } from "~/ui/feedback/progress-eta";
 import { useNavigationGuard } from "~/ui/hooks/use-navigation-guard";
+import { Panel } from "~/ui/layout/panel";
 import { Row } from "~/ui/layout/row";
 import { Stack } from "~/ui/layout/stack";
-import {
-  AlertDialog,
-  AlertDialogAction,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
-} from "~/ui/primitives/alert-dialog";
 import { Description } from "~/ui/text/description";
 
 import { BookGroupCard } from "./book-group-card";
@@ -1972,15 +1964,15 @@ export function CookbookImport({
       )}
 
       {busy && (
-        <Row
-          align="center"
-          gap="xs"
-          className="border border-warning/40 bg-warning/5 p-2 text-xs text-warning-ink"
+        <Panel
+          tone="warning"
+          className="text-xs"
+          render={<Row align="center" gap="xs" />}
         >
           <WarningIcon className="size-4 shrink-0" />
           Keep this page open — extraction and import run here, not in the
           background. Leaving now loses in-progress work.
-        </Row>
+        </Panel>
       )}
 
       <CookbookDropzone
@@ -1998,31 +1990,19 @@ export function CookbookImport({
         />
       ))}
 
-      <AlertDialog
+      <ConfirmDialog
+        irreversible
+        title="Leave and lose this run?"
+        description="Extraction and import run on this page, not in the background. Navigating away now discards the recipes extracted so far — there is no server-side record to resume from."
+        action="Leave and discard"
+        cancel="Stay on this page"
         open={guard.held}
         onOpenChange={(open) => {
           if (!open) guard.stay();
         }}
-      >
-        <AlertDialogContent>
-          <AlertDialogHeader>
-            <AlertDialogTitle>Leave and lose this run?</AlertDialogTitle>
-            <AlertDialogDescription>
-              Extraction and import run on this page, not in the background.
-              Navigating away now discards the recipes extracted so far — there
-              is no server-side record to resume from.
-            </AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogCancel onClick={guard.stay}>
-              Stay on this page
-            </AlertDialogCancel>
-            <AlertDialogAction onClick={guard.leave}>
-              Leave and discard
-            </AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
+        onConfirm={guard.leave}
+        onCancel={guard.stay}
+      />
     </Stack>
   );
 }

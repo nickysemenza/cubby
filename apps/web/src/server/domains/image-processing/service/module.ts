@@ -9,7 +9,8 @@ import {
   imageMetadataAsk,
   imageObservationEvidence,
 } from "~/server/domains/image-processing/module";
-import { defineModule, definePass } from "~/server/kernel/api";
+import { AskUnknownError, AskAbandonedError } from "~/server/kernel/api";
+import { defineModule, definePass } from "~/server/kernel/declare";
 const metadataPass = definePass({
   continuation: true,
   ephemeral: true,
@@ -28,8 +29,6 @@ const metadataPass = definePass({
         claim.fenced,
       );
     } catch (error) {
-      const { AskUnknownError, AskAbandonedError } =
-        await import("~/server/kernel/api");
       if (error instanceof AskAbandonedError) return { cursor, done: true };
       if (error instanceof AskUnknownError)
         return {
