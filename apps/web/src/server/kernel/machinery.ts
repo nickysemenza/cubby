@@ -7,7 +7,7 @@
  * `{ shown, total }`, and the response at 256 KB.
  */
 import type { ActorContext } from "@cubby/schemas/context";
-import type { Entity } from "@cubby/schemas/entity";
+import { entitySchema, type Entity } from "@cubby/schemas/entity";
 import { entityFieldModels } from "@cubby/schemas/entity-fields";
 import {
   FIELDS_SCOPE,
@@ -24,6 +24,8 @@ import {
   type ScopeInputRef,
 } from "@cubby/schemas/kernel/machinery";
 import {
+  decisionChannel,
+  decisionKind,
   nextActor,
   resolveStage,
   type DecisionChannel,
@@ -98,6 +100,34 @@ const capped = <T>(items: readonly T[]) => ({
   total: items.length,
 });
 
+/**
+ * The viewer's Shipment packet gaps about this record. Shipment intake
+ * publishes them on `work:shipment-packet:<digest>:<member>:<entity>:<id>`,
+ * outside `RecordKey`, so the record names them only by key. A carrier
+ * conflict answered by a carrier decision newer than its publication is
+ * settled; intake retires its row on the Shipment's next pass.
+ */
+function shipmentPacketScopesOf(entity: string, id: string, memberParty: SQL) {
+  const settled =
+    entity === entitySchema.enum.shipment
+      ? sql`AND NOT (
+      state.gaps @> ${JSON.stringify([{ cause: "shipment.carrier-conflict" }])}::jsonb
+      AND coalesce((
+        SELECT d.kind <> ${decisionKind.enum.release} AND d.at >= state."reconciledAt" FROM "Decision" d
+        WHERE d.channel = ${decisionChannel.enum.assignment} AND d.subject = ${`${entity}:${id}`}
+          AND d.slot = 'carrierId'
+        ORDER BY d.at DESC, d.id DESC LIMIT 1
+      ), false)
+    )`
+      : sql``;
+  return sql`state."scopeKind" = 'shipmentPacket' AND state.rules = 'work-publication'
+    AND starts_with(state."scopeKey", 'work:shipment-packet:')
+    AND split_part(state."scopeKey", ':', 5) = ${entity}
+    AND split_part(state."scopeKey", ':', 6) = ${id}
+    AND split_part(state."scopeKey", ':', 4) = (${memberParty})::text
+    ${settled}`;
+}
+
 /** The record's scopes in owning, fields, quality order. */
 async function recordScopes(
   q: Q,
@@ -132,6 +162,15 @@ async function recordScopes(
         AND ${notDeleted("email")}
     `
         : sql``
+    }
+    ${
+      field
+        ? sql``
+        : sql`
+      UNION SELECT state."scopeKind", state."scopeKey", false
+      FROM "ScopeState" state
+      WHERE ${shipmentPacketScopesOf(entity, id, memberParty)}
+    `
     }
     ORDER BY kind, key`);
   // Each scope once: RecordKey also lists the declared and record scopes, and

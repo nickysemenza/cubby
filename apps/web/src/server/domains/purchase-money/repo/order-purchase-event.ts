@@ -1706,8 +1706,9 @@ export function reconcileOrderPurchase(
     )
       return keepAcceptedManualGraph(input, c, manualSeeds);
     // Equal totals leave only which recorded line each source line is: an
-    // agent maps them through line-record decisions. Unequal totals are a
-    // settlement conflict only a member resolves.
+    // agent maps them through the offered line-record decisions. Unequal
+    // totals change what was spent, so the same mapping is a settlement
+    // conflict held for a member.
     let recordedTotal: bigint | null = 0n;
     for (const row of currentLines)
       recordedTotal =
@@ -1758,23 +1759,42 @@ export function reconcileOrderPurchase(
       ),
     );
     if (!recordedItemization) {
-      if (sameTotal)
-        c.gap.evidence(
-          "how the new source corresponds to recorded item spending",
-          "agent",
-          {
-            cause:
-              "purchaseEvent.order.how-new-source-corresponds-recorded-item-spe",
-          },
-        );
+      // Both questions are answered by `line-record:` assignments on this
+      // scope's subject; once every source line is mapped the conflict ends.
+      const correspondence = lineRecordActions(
+        `purchaseEvent:${input.key}`,
+        accepted.lines.filter(
+          (line) =>
+            !line.binding?.legacyExpenseId &&
+            !lineMatch.originalExpenses.has(line.lineIndex) &&
+            !scopeChoices.has(
+              `line-record:${line.binding?.stableLineId ?? line.lineIndex}`,
+            ),
+        ),
+        currentLines,
+      );
+      const [firstAction, ...moreActions] = correspondence;
+      const question =
+        "how the new source corresponds to recorded item spending";
+      if (!firstAction)
+        c.gap.evidence(question, "agent", {
+          cause:
+            "purchaseEvent.order.how-new-source-corresponds-recorded-item-spe",
+        });
+      else if (sameTotal)
+        c.gap.agent(question, {
+          cause:
+            "purchaseEvent.order.how-new-source-corresponds-recorded-item-spe",
+          roster: "candidates",
+          actions: correspondence,
+        });
       else
-        c.gap.agent(
-          "how the new source corresponds to recorded item spending",
-          {
-            cause:
-              "purchaseEvent.order.how-new-source-corresponds-recorded-item-spe",
-          },
-        );
+        c.gap.hold(question, {
+          cause: "purchaseEvent.order.unequal-total-item-correspondence",
+          roster: "candidates",
+          holdKind: "settlement_conflict",
+          actions: [firstAction, ...moreActions],
+        });
       if (memberCorrection)
         return keepMemberCorrection(input, c, manualSeeds, write);
       c.disagree("new source itemization contradicts recorded spending", {
@@ -1989,6 +2009,16 @@ export function reconcileOrderPurchase(
       ) {
         c.gap.agent("which recorded item is this order line", {
           cause: "purchaseEvent.order.which-recorded-item-order-line",
+          roster: "candidates",
+          actions: lineRecordActions(
+            `purchaseEvent:${input.key}`,
+            [line],
+            matches.map((row) => ({
+              id: row.id,
+              name: "name" in row ? row.name : row.title,
+              cost: "cost" in row ? row.cost : null,
+            })),
+          ),
         });
         c.disagree("multiple recorded items match this source line", {
           asked: true,
@@ -2656,4 +2686,63 @@ function purchasePairActions(
         ];
   });
   return [first!, ...rest];
+}
+
+/** Source lines one line-record question offers, before the roster is trimmed. */
+const LINE_RECORD_ACTION_LIMIT = 40;
+
+type LineRecordSourceLine = {
+  lineIndex: number;
+  title: string;
+  amountMinor: bigint | null;
+  binding?: { stableLineId?: string | null } | null;
+};
+
+type LineRecordRecordedLine = {
+  id: string;
+  name: string;
+  cost: bigint | null;
+};
+
+/**
+ * The `line-record:` answers for unmapped source lines: each line is one of
+ * the recorded items (equal amounts first) or new spending. The reconciler
+ * reads these assignments on its own `purchaseEvent:` subject, so an answer
+ * through `machinery.decide` reruns it with the mapping in force.
+ */
+export function lineRecordActions(
+  subject: string,
+  lines: readonly LineRecordSourceLine[],
+  recorded: readonly LineRecordRecordedLine[],
+): KernelGapAction[] {
+  const actions: KernelGapAction[] = [];
+  const named = recorded.length > 1;
+  for (const line of lines) {
+    const field = `line-record:${line.binding?.stableLineId ?? line.lineIndex}`;
+    const title = line.title.trim() || `Line ${line.lineIndex + 1}`;
+    const ranked = [...recorded].sort(
+      (a, b) =>
+        Number(b.cost !== null && b.cost === line.amountMinor) -
+        Number(a.cost !== null && a.cost === line.amountMinor),
+    );
+    const room = Math.max(LINE_RECORD_ACTION_LIMIT - actions.length - 1, 0);
+    for (const row of ranked.slice(0, room))
+      actions.push({
+        channel: "assignment",
+        kind: "set",
+        subject,
+        field,
+        value: row.id,
+        label: `"${title}" is the recorded "${row.name}"${named ? ` (${recorded.indexOf(row) + 1})` : ""}`,
+      });
+    if (actions.length >= LINE_RECORD_ACTION_LIMIT) break;
+    actions.push({
+      channel: "assignment",
+      kind: "none",
+      subject,
+      field,
+      label: `"${title}" is new spending`,
+    });
+  }
+  return actions;
 }
