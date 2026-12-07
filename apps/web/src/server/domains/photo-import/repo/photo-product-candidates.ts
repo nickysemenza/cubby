@@ -3,6 +3,7 @@ import {
   parseEntityId,
   parseShortcodeFor,
   type ImageShortcode,
+  type ProductCategoryShortcode,
   type ProductId,
   type VendorShortcode,
 } from "@cubby/schemas/identifiers";
@@ -57,6 +58,11 @@ import { loadCategorySummaries } from "~/server/domains/product-category/repo/pr
 import { getProductCoverImageUrlsByProductIds } from "~/server/domains/product/repo/crud";
 import { loadProductInventoryEntries } from "~/server/domains/product/repo/lookup";
 import { mapProductExternalIds } from "~/server/domains/product/repo/mappers";
+import {
+  CONVERGENCE_VISUAL_REVIEW_THRESHOLD,
+  evaluateProductIdentityConvergence,
+  type ConvergenceTier,
+} from "~/server/domains/product/repo/product-identity-convergence";
 import {
   productDistinctiveWords,
   productIdentityOverlap,
@@ -190,7 +196,12 @@ type CandidateFact = {
   name: string;
   brandName: string | null;
   brandId?: string | null;
+  categoryId?: string | null;
   model?: string | null;
+  size?: string | null;
+  sizeSystem?: string | null;
+  color?: string | null;
+  fit?: string | null;
   aliases?: string[];
   exactIdentifier?: boolean;
   matchedIdentifiers?: string[];
@@ -201,18 +212,24 @@ type CandidateFact = {
   hasInventory: boolean;
 };
 
-const VISUAL_CANDIDATE_MIN_SIMILARITY = 0.72;
-
 type RankedCandidate = CandidateFact & {
   sharedNameTerms: string[];
   brandMatches: boolean;
   variant: ProductVariantComparison;
   score: number;
   factors: { label: string; points: number }[];
+  convergenceTier: ConvergenceTier;
 };
 
 export function rankPhotoProductCandidates(
-  wantedIdentity: Parameters<typeof productIdentityOverlap>[0],
+  wantedIdentity: Parameters<typeof productIdentityOverlap>[0] & {
+    categoryId?: string | null;
+    model?: string | null;
+    size?: string | null;
+    sizeSystem?: string | null;
+    color?: string | null;
+    fit?: string | null;
+  },
   candidates: readonly CandidateFact[],
   evidenceTexts: readonly string[] = [],
   comparisons: ReadonlyMap<ProductId, ProductVariantComparison> = new Map(),
@@ -223,10 +240,50 @@ export function rankPhotoProductCandidates(
   const scored = candidates.flatMap((candidate) => {
     const { shared, sharedIdentity, brandMatch, relevant } =
       productIdentityOverlap(wantedIdentity, candidate);
+    const explicitComparison = comparisons.get(candidate.id);
+    const convergence = evaluateProductIdentityConvergence(
+      {
+        name: wantedIdentity.name,
+        brandId: wantedIdentity.brandId,
+        brandName: wantedIdentity.brandName,
+        categoryId: wantedIdentity.categoryId,
+        model: wantedIdentity.model,
+        size: wantedIdentity.size,
+        sizeSystem: wantedIdentity.sizeSystem,
+        color: wantedIdentity.color,
+        fit: wantedIdentity.fit,
+        evidenceTexts,
+      },
+      {
+        id: candidate.id,
+        shortcode: candidate.shortcode,
+        name: candidate.name,
+        aliases: candidate.aliases,
+        brandId: candidate.brandId,
+        brandName: candidate.brandName,
+        categoryId: candidate.categoryId,
+        model: candidate.model,
+        size: candidate.size,
+        sizeSystem: candidate.sizeSystem,
+        color: candidate.color,
+        fit: candidate.fit,
+      },
+      {
+        exactIdentifierMatch: candidate.exactIdentifier,
+        visualSimilarity: candidate.visualSimilarity,
+        externalVariantComparison: explicitComparison ?? null,
+      },
+    );
     const strongVisual =
       candidate.visualSimilarity !== undefined &&
-      candidate.visualSimilarity >= VISUAL_CANDIDATE_MIN_SIMILARITY;
-    if (!relevant && !strongVisual) return [];
+      candidate.visualSimilarity >= CONVERGENCE_VISUAL_REVIEW_THRESHOLD;
+    if (
+      !relevant &&
+      !strongVisual &&
+      convergence.tier !== "auto_merge" &&
+      convergence.tier !== "review_queue"
+    )
+      return [];
     const firstTitle = [name, ...evidenceTexts].join("\n");
     const secondTitle = [
       candidate.name,
@@ -235,16 +292,42 @@ export function rankPhotoProductCandidates(
     ]
       .filter(Boolean)
       .join("\n");
-    const variant =
-      comparisons.get(candidate.id) ??
-      unknownProductVariantComparison(firstTitle, secondTitle);
+    const structuredColorConflict =
+      Boolean(wantedIdentity.color?.trim()) &&
+      Boolean(candidate.color?.trim()) &&
+      convergence.colorRelation === "different";
+    const structuredSizeConflict =
+      Boolean(wantedIdentity.size?.trim()) &&
+      Boolean(candidate.size?.trim()) &&
+      convergence.sizeRelation === "different";
+    const variant: ProductVariantComparison = explicitComparison
+      ? {
+          ...explicitComparison,
+          color: structuredColorConflict
+            ? { relation: "different" }
+            : explicitComparison.color,
+          size: structuredSizeConflict
+            ? { relation: "different" }
+            : explicitComparison.size,
+        }
+      : {
+          ...unknownProductVariantComparison(firstTitle, secondTitle),
+          color: { relation: convergence.colorRelation },
+          size: { relation: convergence.sizeRelation },
+        };
+    const effectiveBrandMatch = brandMatch || convergence.brandMatch;
+    const sharedTerms =
+      sharedIdentity.length > 0
+        ? sharedIdentity
+        : convergence.sharedDistinctiveTokens;
     // One additional identity word (often the exact color or size) must outrank
     // every provenance preference combined. Provenance breaks ties between
     // plausible variants; it cannot turn a different variant into the match.
     const identityScore =
       shared.length * 30 +
       (shared.length / Math.max(1, wanted.size)) * 35 +
-      (brandMatch ? 50 : 0);
+      (effectiveBrandMatch ? 50 : 0);
+    const categoryScore = convergence.categoryMatch ? 20 : 0;
     const visualScore =
       candidate.visualSimilarity !== undefined && candidate.visualSimilarity > 0
         ? Math.round(candidate.visualSimilarity * 45)
@@ -260,6 +343,7 @@ export function rankPhotoProductCandidates(
     const identifierScore = candidate.exactIdentifier ? 200 : 0;
     const score =
       identityScore +
+      categoryScore +
       visualScore +
       provenanceScore +
       identifierScore -
@@ -267,15 +351,31 @@ export function rankPhotoProductCandidates(
     const factors = [
       {
         label: "Shared identity words",
-        points: identityScore - (brandMatch ? 50 : 0),
+        points: identityScore - (effectiveBrandMatch ? 50 : 0),
       },
-      { label: "Brand match", points: brandMatch ? 50 : 0 },
+      { label: "Brand match", points: effectiveBrandMatch ? 50 : 0 },
+      { label: "Category match", points: categoryScore },
       { label: "Visual photo similarity", points: visualScore },
       { label: "Exact external identifier", points: identifierScore },
       { label: "Purchase and photo history", points: provenanceScore },
       { label: "Explicit variant conflict", points: -variantPenalty },
     ].filter((factor) => factor.points !== 0);
-    return [{ candidate, score, factors, sharedIdentity, brandMatch, variant }];
+    const convergenceTier: ConvergenceTier =
+      variant.color.relation === "different" ||
+      variant.size.relation === "different"
+        ? "distinct_variant"
+        : convergence.tier;
+    return [
+      {
+        candidate,
+        score,
+        factors,
+        sharedIdentity: sharedTerms,
+        brandMatch: effectiveBrandMatch,
+        variant,
+        convergenceTier,
+      },
+    ];
   });
   return scored
     .sort(
@@ -285,13 +385,22 @@ export function rankPhotoProductCandidates(
     )
     .slice(0, limit)
     .map(
-      ({ candidate, score, factors, sharedIdentity, brandMatch, variant }) => ({
+      ({
+        candidate,
+        score,
+        factors,
+        sharedIdentity,
+        brandMatch,
+        variant,
+        convergenceTier,
+      }) => ({
         ...candidate,
         sharedNameTerms: sharedIdentity,
         brandMatches: brandMatch,
         variant,
         score,
         factors,
+        convergenceTier,
       }),
     );
 }
@@ -364,15 +473,21 @@ export async function photoProductCandidates(
   const visualMatches = findVisualMatches
     ? await findVisualMatches(proposal.images.map((entry) => entry.id))
     : undefined;
+  const fields =
+    proposal.product.kind === "create"
+      ? proposal.product.create
+      : proposal.review?.productChanges;
   return findPhotoProductCandidates(
     db,
     {
       name,
       brandId,
-      model:
-        proposal.product.kind === "create"
-          ? proposal.product.create.model
-          : null,
+      categoryId: fields?.categoryId ?? null,
+      model: fields?.model ?? null,
+      size: fields?.size ?? null,
+      sizeSystem: fields?.sizeSystem ?? null,
+      color: fields?.color ?? null,
+      fit: fields?.fit ?? null,
       excludeId: proposal.committedProduct?.id,
       excludedProductIds,
       evidenceTexts,
@@ -458,7 +573,12 @@ export async function findPhotoProductCandidates(
     name: string;
     brandId?: VendorShortcode | null;
     brandName?: string | null;
+    categoryId?: ProductCategoryShortcode | null;
     model?: string | null;
+    size?: string | null;
+    sizeSystem?: string | null;
+    color?: string | null;
+    fit?: string | null;
     excludeId?: string;
     excludedProductIds?: readonly string[];
     evidenceTexts?: readonly {
@@ -473,6 +593,9 @@ export async function findPhotoProductCandidates(
   const { name } = input;
   const brandId = input.brandId
     ? await resolveOrThrow(db, "vendor", input.brandId)
+    : null;
+  const categoryId = input.categoryId
+    ? await resolveOrThrow(db, "productCategory", input.categoryId)
     : null;
   const selectedBrand = brandId
     ? (
@@ -510,7 +633,8 @@ export async function findPhotoProductCandidates(
     ...new Set(exactRows.map((row) => parseEntityId("product", row.productId))),
   ];
   const visualIds = input.visualMatches ? [...input.visualMatches.keys()] : [];
-  if (!terms.length && !exactIds.length && !visualIds.length) return [];
+  if (!terms.length && !exactIds.length && !visualIds.length && !brandId)
+    return [];
   const textMatch = (term: string) => {
     const pattern = ilikeContains(term);
     return or(
@@ -534,7 +658,12 @@ export async function findPhotoProductCandidates(
       name: product.name,
       brandId: product.brandId,
       brandName: sql<string | null>`${vendor.name}`.as("brand_name"),
+      categoryId: product.categoryId,
       model: product.model,
+      size: product.size,
+      sizeSystem: product.sizeSystem,
+      color: product.color,
+      fit: product.fit,
       aliases: product.aliases,
     })
     .from(product)
@@ -545,6 +674,7 @@ export async function findPhotoProductCandidates(
         or(
           exactIds.length ? inArray(product.id, exactIds) : undefined,
           visualIds.length ? inArray(product.id, visualIds) : undefined,
+          brandId ? eq(product.brandId, brandId) : undefined,
           lexical
             ? and(
                 lexical,
@@ -569,6 +699,13 @@ export async function findPhotoProductCandidates(
             ),
           ]
         : []),
+      ...(brandId && categoryId
+        ? [
+            desc(
+              sql<number>`CASE WHEN ${product.brandId} = ${brandId} AND ${product.categoryId} = ${categoryId} THEN 1 ELSE 0 END`,
+            ),
+          ]
+        : []),
       similarityDesc,
       asc(product.id),
     )
@@ -581,7 +718,12 @@ export async function findPhotoProductCandidates(
       name: matched.name,
       brandId: matched.brandId,
       brandName: matched.brandName,
+      categoryId: matched.categoryId,
       model: matched.model,
+      size: matched.size,
+      sizeSystem: matched.sizeSystem,
+      color: matched.color,
+      fit: matched.fit,
       aliases: matched.aliases,
       hasOwnPhoto: hasOwnPhotoSql(matched.id),
       hasPhotoImport: hasPhotoImportSql(matched.id),
@@ -603,9 +745,29 @@ export async function findPhotoProductCandidates(
         .map((entry) => entry.externalId),
       visualSimilarity: input.visualMatches?.get(row.id),
     }));
-  const sourceTitle = [name, ...identifiers.sort()].join("\n");
+  const sourceTitle = [
+    name,
+    input.color ? `Color: ${input.color}` : null,
+    input.size
+      ? `Size: ${input.sizeSystem ? `${input.sizeSystem} ` : ""}${input.size}`
+      : null,
+    ...identifiers.sort(),
+  ]
+    .filter(Boolean)
+    .join("\n");
+  const wantedIdentity = {
+    name,
+    brandName: brandName ?? null,
+    brandId,
+    categoryId,
+    model: input.model ?? null,
+    size: input.size ?? null,
+    sizeSystem: input.sizeSystem ?? null,
+    color: input.color ?? null,
+    fit: input.fit ?? null,
+  };
   const preliminary = rankPhotoProductCandidates(
-    { name, brandName: brandName ?? null, brandId },
+    wantedIdentity,
     candidateFacts,
     (input.evidenceTexts ?? []).map((evidence) => evidence.text),
     new Map(),
@@ -621,7 +783,14 @@ export async function findPhotoProductCandidates(
     const comparisons = await compareVariants({
       comparisons: preliminary.map((candidate) => ({
         firstTitle: sourceTitle,
-        secondTitle: [candidate.name, candidate.model]
+        secondTitle: [
+          candidate.name,
+          candidate.model,
+          candidate.color ? `Color: ${candidate.color}` : null,
+          candidate.size
+            ? `Size: ${candidate.sizeSystem ? `${candidate.sizeSystem} ` : ""}${candidate.size}`
+            : null,
+        ]
           .filter(Boolean)
           .join("\n"),
       })),
@@ -632,7 +801,7 @@ export async function findPhotoProductCandidates(
     );
   }
   const ranked = rankPhotoProductCandidates(
-    { name, brandName: brandName ?? null, brandId },
+    wantedIdentity,
     candidateFacts,
     (input.evidenceTexts ?? []).map((evidence) => evidence.text),
     variantComparisons,
@@ -661,18 +830,25 @@ export async function findPhotoProductCandidates(
     hasPurchase: candidate.hasPurchase,
     hasInventory: candidate.hasInventory,
     duplicateStrength:
-      candidate.exactIdentifier ||
-      (brandId !== null &&
-        candidate.brandId === brandId &&
-        ((Boolean(input.model?.trim()) &&
-          input.model?.trim().toLowerCase() ===
-            candidate.model?.trim().toLowerCase()) ||
-          (candidate.sharedNameTerms.length >= 2 &&
-            candidate.sharedNameTerms.length /
-              Math.max(1, productDistinctiveWords(name, brandName).size) >=
-              0.8)))
-        ? ("strong" as const)
-        : ("weak" as const),
+      candidate.variant.color.relation === "different" ||
+      candidate.variant.size.relation === "different"
+        ? ("weak" as const)
+        : candidate.exactIdentifier ||
+            candidate.convergenceTier === "auto_merge" ||
+            (brandId !== null &&
+              candidate.brandId === brandId &&
+              ((Boolean(input.model?.trim()) &&
+                input.model?.trim().toLowerCase() ===
+                  candidate.model?.trim().toLowerCase()) ||
+                (candidate.sharedNameTerms.length >= 2 &&
+                  candidate.sharedNameTerms.length /
+                    Math.max(
+                      1,
+                      productDistinctiveWords(name, brandName).size,
+                    ) >=
+                    0.8)))
+          ? ("strong" as const)
+          : ("weak" as const),
     crossCheck: photoFieldCrossCheck(
       evidence.get(candidate.id)!,
       (input.evidenceTexts ?? [])

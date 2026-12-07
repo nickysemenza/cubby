@@ -50,6 +50,7 @@ import {
 import { emailAcceptedEvidenceSql } from "~/server/domains/email/repo/email-sql";
 import { normalizeOrderKey } from "~/server/domains/purchase-money/policy/order-identity";
 import { acceptedOrders } from "~/server/domains/purchase-money/repo/accepted-order-read";
+import { purchaseOwnerMatchesPartySql } from "~/server/domains/purchase-money/repo/fulfillment-graph";
 import { matchingOrderIdSql } from "~/server/domains/purchase-money/repo/order-identity-sql";
 import type { PageStoredMeta } from "~/server/generic/derived/repo/read-context";
 
@@ -141,13 +142,29 @@ export const emailLinkedPurchaseEvidenceSql = (
     ${purchaseIds ? sql`AND p."id" IN (${purchaseIds})` : sql``}
     AND original."ledgerPartyId" = "Email"."ledgerPartyId"
     AND (event."supersededAt" IS NULL OR decision.authority=${feedbackAuthority.enum.member})
-    AND ${accountOwnerScope === "respect" ? sql`(account."ledgerPartyId" IS NULL OR account."ledgerPartyId" = "Email"."ledgerPartyId")` : sql`true`}
+    AND ${
+      accountOwnerScope === "respect"
+        ? purchaseOwnerMatchesPartySql({
+            purchaserOverrideId: sql`p."purchaserOverrideId"`,
+            accountPartyId: sql`account."ledgerPartyId"`,
+            partyId: sql`"Email"."ledgerPartyId"`,
+          })
+        : sql`true`
+    }
   UNION ALL
   SELECT bound."purchaseId", bound."eventId", NULL::uuid, ${KIND.linked}, false, ${PROPOSER.heuristic}
   FROM ${emailAutomaticBindingsSql(sql`binding."scopeKey" = "Email".id::text`)} bound
   JOIN "Purchase" p ON p.id=bound."purchaseId" AND ${notDeleted(livePurchase)}
   LEFT JOIN "VendorAccount" account ON account.id=p."vendorAccountId" AND ${notDeleted(liveAccount)}
-  WHERE ${accountOwnerScope === "respect" ? sql`(account."ledgerPartyId" IS NULL OR account."ledgerPartyId"="Email"."ledgerPartyId")` : sql`true`}
+  WHERE ${
+    accountOwnerScope === "respect"
+      ? purchaseOwnerMatchesPartySql({
+          purchaserOverrideId: sql`p."purchaserOverrideId"`,
+          accountPartyId: sql`account."ledgerPartyId"`,
+          partyId: sql`"Email"."ledgerPartyId"`,
+        })
+      : sql`true`
+  }
     ${purchaseIds ? sql`AND p.id IN (${purchaseIds})` : sql``}
 `;
 
@@ -189,7 +206,15 @@ export const emailSuggestedEvidenceSql = (
   WHERE original."id" = "Email"."orderMailId"
     AND original."ledgerPartyId" = "Email"."ledgerPartyId"
     AND event."supersededAt" IS NULL
-    AND ${accountOwnerScope === "respect" ? sql`(account."ledgerPartyId" IS NULL OR account."ledgerPartyId" = "Email"."ledgerPartyId")` : sql`true`}
+    AND ${
+      accountOwnerScope === "respect"
+        ? purchaseOwnerMatchesPartySql({
+            purchaserOverrideId: sql`p."purchaserOverrideId"`,
+            accountPartyId: sql`account."ledgerPartyId"`,
+            partyId: sql`"Email"."ledgerPartyId"`,
+          })
+        : sql`true`
+    }
     AND NOT EXISTS (
       SELECT 1 FROM ${linkDecisions} decided
       WHERE decided."eventId" = event."id" AND decided."purchaseId" = p."id" AND decided.active
@@ -280,7 +305,12 @@ export async function readExactOrderLinkCandidates(
         AND ${matchingOrderIdSql(sql`event."orderId"`, sql`${order.orderId}::text`)}`
           : sql``
       }
-      AND coalesce(p."purchaserOverrideId", account."ledgerPartyId") = "Email"."ledgerPartyId"
+      AND ${purchaseOwnerMatchesPartySql({
+        purchaserOverrideId: sql`p."purchaserOverrideId"`,
+        accountPartyId: sql`account."ledgerPartyId"`,
+        partyId: sql`"Email"."ledgerPartyId"`,
+        mode: "requireKnownOwner",
+      })}
       AND NOT EXISTS (
         SELECT 1 FROM (${exactOrderPurchasesSql()}) rival
         WHERE rival.id <> p.id AND ${notDeleted("rival")}
@@ -303,7 +333,11 @@ export async function readExactOrderLinkCandidates(
       AND NOT EXISTS (${emailAcceptedEvidenceSql()})
     GROUP BY "Email"."id", original."id", event."id", party."userId"
     HAVING count(*) = 1 AND count(dismissed."found") = 0
-      AND bool_and(account."ledgerPartyId" IS NULL OR account."ledgerPartyId" = "Email"."ledgerPartyId")
+      AND bool_and(${purchaseOwnerMatchesPartySql({
+        purchaserOverrideId: sql`p."purchaserOverrideId"`,
+        accountPartyId: sql`account."ledgerPartyId"`,
+        partyId: sql`"Email"."ledgerPartyId"`,
+      })})
     ORDER BY "Email"."id", event."id"
   `,
     "objects",
@@ -339,7 +373,11 @@ function matchingRelationshipEmails(
 ): SQL {
   const liveOwner = sql`LEFT JOIN "VendorAccount" account ON account.id = p."vendorAccountId" AND ${notDeleted(liveAccount)}
     JOIN "Email" owner_mail ON owner_mail.id = matched."entityId"
-      AND (account."ledgerPartyId" IS NULL OR account."ledgerPartyId" = owner_mail."ledgerPartyId")`;
+      AND ${purchaseOwnerMatchesPartySql({
+        purchaserOverrideId: sql`p."purchaserOverrideId"`,
+        accountPartyId: sql`account."ledgerPartyId"`,
+        partyId: sql`owner_mail."ledgerPartyId"`,
+      })}`;
   if (scope) {
     const purchaseFact = (kind?: string) => {
       const value =
@@ -408,7 +446,11 @@ export const emailInScopeSql = (scope: EmailPurchaseScope): SQL => {
         SELECT 1 FROM ${purchase} p
         LEFT JOIN ${vendorAccount} account ON account.id = p."vendorAccountId" AND ${notDeleted("account")}
         WHERE p.id = ${scope.purchaseId}::uuid AND ${notDeleted("p")}
-          AND (account."ledgerPartyId" IS NULL OR account."ledgerPartyId" = "Email"."ledgerPartyId")
+          AND ${purchaseOwnerMatchesPartySql({
+            purchaserOverrideId: sql`p."purchaserOverrideId"`,
+            accountPartyId: sql`account."ledgerPartyId"`,
+            partyId: sql`"Email"."ledgerPartyId"`,
+          })}
       ) THEN false ELSE NULL::boolean END`;
     case "vendor":
       return sql`(${related} OR ${senderProofSql(scope.vendorId)})`;
@@ -429,7 +471,15 @@ const cachedEmailPurchaseEvidenceSql = (
   JOIN "Purchase" p ON p.id = fact."purchaseId" AND ${notDeleted(livePurchase)}
   LEFT JOIN "VendorAccount" account ON account.id = p."vendorAccountId" AND ${notDeleted(liveAccount)}
   WHERE v."decidedBy"#>>'{outcome,kind}' = 'value'
-    AND ${accountOwnerScope === "respect" ? sql`(account."ledgerPartyId" IS NULL OR account."ledgerPartyId" = "Email"."ledgerPartyId")` : sql`true`}
+    AND ${
+      accountOwnerScope === "respect"
+        ? purchaseOwnerMatchesPartySql({
+            purchaserOverrideId: sql`p."purchaserOverrideId"`,
+            accountPartyId: sql`account."ledgerPartyId"`,
+            partyId: sql`"Email"."ledgerPartyId"`,
+          })
+        : sql`true`
+    }
 `;
 
 /**
@@ -672,7 +722,7 @@ async function loadRelationshipPurchaseGates(
     return new Map<string, z.output<typeof currentPurchase>>();
   const result = await unwrapDb(db).execute(
     sql`
-    SELECT p.id, p."vendorId", account."ledgerPartyId" AS "ownerId" FROM "Purchase" p
+    SELECT p.id, p."vendorId", coalesce(p."purchaserOverrideId", account."ledgerPartyId") AS "ownerId" FROM "Purchase" p
     LEFT JOIN "VendorAccount" account ON account.id = p."vendorAccountId" AND ${notDeleted(liveAccount)}
     WHERE p.id = ANY(${uuidArrayParam(ids)}) AND ${notDeleted(livePurchase)}`,
     "objects",

@@ -65,9 +65,16 @@ import {
 } from "~/server/domains/mail/repo/retained-mail";
 import { gmailExecutionPolicy } from "~/server/domains/purchase-import/repo/gmail/execution-policy";
 import { loadImportScope } from "~/server/domains/purchase-import/repo/import-scope";
+import { readEmailMailKeys } from "~/server/domains/purchase-import/repo/mail-rule-evidence";
 import { assertMailRunMembership } from "~/server/domains/purchase-import/repo/mail-run-membership";
 import { assertMailSourceIdentityReady } from "~/server/domains/purchase-import/repo/mail-source-identity";
 import { ORDER_SOURCE_DESCRIPTORS } from "~/server/domains/purchase-money/policy/order-source-descriptors";
+import {
+  dirtyEmailStatesForFulfillmentLink,
+  propagateShipmentPurchaseToShopOrders,
+  purchaseOwnerMatchesParty,
+  resolveShipmentPurchaseFromSources,
+} from "~/server/domains/purchase-money/repo/fulfillment-graph";
 import { closePacketReview } from "~/server/domains/run/repo/import-review-gaps";
 import { runPurposePolicy } from "~/server/domains/run/repo/purpose-policy";
 import {
@@ -86,7 +93,10 @@ import {
   trackingIdentityNumber,
   vendorPackageLink,
 } from "~/server/domains/shipment/repo/carrier-recognition";
-import { appendShipmentHeader } from "~/server/domains/shipment/repo/shipment-mutations";
+import {
+  appendShipmentHeader,
+  updateShipmentWhere,
+} from "~/server/domains/shipment/repo/shipment-mutations";
 import { shopShipmentCaptures } from "~/server/domains/shop/policy/shipments";
 import { resolveProductBrand } from "~/server/domains/vendor/repo/product-brand";
 import { resolveEntityIdentity } from "~/server/entity-kernel/repo/entity-identity";
@@ -258,12 +268,22 @@ export async function purchaseReference(
   return row.id;
 }
 
-// Ownership is checked on the Purchase's purchasing account, never inferred from who paid.
+// Ownership is checked on the Purchase's effective owner (purchaserOverrideId
+// falling back to purchasing VendorAccount), never inferred from who paid.
 async function purchaseSourceOwner(db: Database, id: PurchaseId) {
   const [row] = await getDb(db)
-    .select({ ownerId: vendorAccount.ledgerPartyId })
+    .select({
+      purchaserOverrideId: purchase.purchaserOverrideId,
+      accountPartyId: vendorAccount.ledgerPartyId,
+    })
     .from(purchase)
-    .leftJoin(vendorAccount, eq(vendorAccount.id, purchase.vendorAccountId))
+    .leftJoin(
+      vendorAccount,
+      and(
+        eq(vendorAccount.id, purchase.vendorAccountId),
+        notDeleted(vendorAccount),
+      ),
+    )
     .where(and(eq(purchase.id, id), notDeleted(purchase)))
     .for("share", { of: purchase });
   return row;
@@ -278,7 +298,13 @@ export async function assertPurchaseSourceOwner(
   const row = await purchaseSourceOwner(db, id);
   if (!row)
     return constraintViolation("The Shipment's Purchase is no longer live.");
-  if (row?.ownerId && row.ownerId !== ownerId)
+  if (
+    !purchaseOwnerMatchesParty({
+      purchaserOverrideId: row.purchaserOverrideId,
+      accountPartyId: row.accountPartyId,
+      partyId: ownerId,
+    })
+  )
     constraintViolation(
       "The shipment Email and Purchase belong to different members.",
     );
@@ -700,7 +726,13 @@ async function retainedPackageShipment(
       : null;
     if (
       (candidate.purchaseId && !purchaseOwner) ||
-      (purchaseOwner?.ownerId && purchaseOwner.ownerId !== input.ownerId) ||
+      (purchaseOwner &&
+        input.ownerId &&
+        !purchaseOwnerMatchesParty({
+          purchaserOverrideId: purchaseOwner.purchaserOverrideId,
+          accountPartyId: purchaseOwner.accountPartyId,
+          partyId: input.ownerId,
+        })) ||
       (await shipmentSourceOwners(db, candidate.id)).some(
         (ownerId) => ownerId !== input.ownerId,
       )
@@ -2143,6 +2175,92 @@ async function writePacketObservations(
   }
 }
 
+async function readEmailOrderKeysForCapture(
+  tdb: Database,
+  emailId: EmailId,
+): Promise<string[]> {
+  const [message] = await getDb(tdb)
+    .select({
+      orderMailId: email.orderMailId,
+      ledgerPartyId: email.ledgerPartyId,
+      orderKeys: email.orderKeys,
+    })
+    .from(email)
+    .where(and(eq(email.id, emailId), notDeleted(email)))
+    .limit(1);
+  if (!message) return [];
+  const stored = Array.isArray(message.orderKeys)
+    ? message.orderKeys.filter(
+        (key): key is string => typeof key === "string" && key.length > 0,
+      )
+    : [];
+  if (stored.length > 0) return stored.length === 1 ? stored : [];
+  if (!message.orderMailId) return [];
+  const [original] = await readRetainedMail(tdb, {
+    ledgerPartyIds: [message.ledgerPartyId],
+    orderMailIds: [message.orderMailId],
+  });
+  if (!original) return [];
+  const keys = (await readEmailMailKeys(tdb, original)).orderKeys;
+  return keys.length === 1 ? keys : [];
+}
+
+async function convergeShipmentAfterObservations(
+  tdb: Database,
+  row: ShipmentRow,
+  context: PacketContext,
+) {
+  let currentPurchaseId = row.purchaseId;
+  let purchaseLinkedNow = false;
+
+  if (!currentPurchaseId && !row.purchaseAssociationReviewed) {
+    const extraOrderIds = context.capture.emailId
+      ? await readEmailOrderKeysForCapture(tdb, context.capture.emailId)
+      : [];
+    const resolved = await resolveShipmentPurchaseFromSources(tdb, row.id, {
+      extraOrderIds,
+    });
+    if (resolved) {
+      const updated = await updateShipmentWhere(
+        tdb,
+        {
+          purchaseId: resolved.purchaseId,
+          ...(row.orderId === null && resolved.orderId
+            ? { orderId: resolved.orderId }
+            : {}),
+        },
+        and(
+          eq(shipment.id, row.id),
+          isNull(shipment.purchaseId),
+          eq(shipment.purchaseAssociationReviewed, false),
+          notDeleted(shipment),
+        ),
+      );
+      if (updated.length > 0) {
+        currentPurchaseId = resolved.purchaseId;
+        purchaseLinkedNow = true;
+      }
+    }
+  }
+
+  if (currentPurchaseId) {
+    const { linkedShopOrderIds } = await propagateShipmentPurchaseToShopOrders(
+      tdb,
+      row.id,
+    );
+    if (
+      linkedShopOrderIds.length === 0 &&
+      (purchaseLinkedNow ||
+        context.purchaseId !== null ||
+        context.capture.emailId !== null)
+    ) {
+      await dirtyEmailStatesForFulfillmentLink(tdb, {
+        shipmentIds: [row.id],
+      });
+    }
+  }
+}
+
 export async function processShipmentPacket(
   tdb: Database,
   context: PacketContext,
@@ -2159,5 +2277,6 @@ export async function processShipmentPacket(
     { identified: prepared.identified, ...written },
     state,
   );
+  await convergeShipmentAfterObservations(tdb, written.row, context);
   await recordChange(tdb, { kind: "source", categories: ["shipment"] });
 }

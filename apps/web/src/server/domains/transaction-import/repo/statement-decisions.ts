@@ -5,7 +5,7 @@ import {
   type StatementDecisionInput,
   type StatementDecisionOut,
 } from "@cubby/schemas/statement-decision";
-import { and, eq, isNull, ne } from "drizzle-orm";
+import { and, eq, isNull, ne, sql } from "drizzle-orm";
 
 import type { Database } from "~/server/db";
 import { recordKey } from "~/server/db/kernel-schema";
@@ -389,7 +389,10 @@ export async function decideStatement(
       );
     await q
       .update(sourceOccurrence)
-      .set({ acceptedTransactionId: id })
+      .set({
+        acceptedTransactionId: id,
+        accountId: sql`COALESCE(${sourceOccurrence.accountId}, (SELECT "accountId" FROM "FinancialTransaction" WHERE id = ${id}))`,
+      })
       .where(eq(sourceOccurrence.id, occurrence.id));
     await changed(tx, {
       table: sourceOccurrence,

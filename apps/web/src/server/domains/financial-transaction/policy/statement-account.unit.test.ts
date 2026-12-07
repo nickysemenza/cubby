@@ -57,6 +57,8 @@ describe("matchStatementAccount", () => {
         matchStatementAccount(row(`Sample${NBSP}Rewards (...7001)`), accounts),
       ),
     ).toBe("alex-card");
+    // A providerAccountId not registered yet still resolves a unique descriptor
+    // alias whose externalAccountId is null when no conflicting external id exists.
     expect(
       outcome(
         matchStatementAccount(
@@ -64,7 +66,7 @@ describe("matchStatementAccount", () => {
           accounts,
         ),
       ),
-    ).toEqual(["alex-card", "sam-card"]);
+    ).toBe("alex-card");
     // A unique last four without institution and card-type evidence is only
     // a candidate.
     expect(
@@ -105,6 +107,11 @@ describe("matchStatementAccount", () => {
         ),
       ),
     ).toBe("sam-card");
+    // Another providerAccountId on a descriptor already claimed by a different
+    // externalAccountId triggers the conflict guard and refuses to match.
+    expect(
+      matchStatementAccount(row("Sample Rewards (...7001)", "p-3"), identified),
+    ).toEqual({ kind: "none", conflict: true });
     expect(
       outcome(
         matchStatementAccount(row("Sample Rewards (...7001)"), identified),
@@ -119,6 +126,100 @@ describe("matchStatementAccount", () => {
         ]),
       ),
     ).toBe("alex-card");
+  });
+
+  it("matches Monarch checking, savings, and credit card descriptors across punctuation, case, duplicate aliases, and last4", () => {
+    const checking = {
+      id: "prime-checking",
+      name: "Prime Checking",
+      identity: {
+        kind: "bank_account" as const,
+        accountType: "checking" as const,
+      },
+      cardNumbers: [card("4779")],
+      sourceAliases: [
+        {
+          source: "monarch",
+          alias: "Prime Checking (4779)",
+          externalAccountId: null,
+        },
+        // Defensive duplicate entry should not break matching.
+        {
+          source: "monarch",
+          alias: "prime  checking (4779)",
+          externalAccountId: null,
+        },
+      ],
+      institutions: ["Sample Bank"],
+    };
+    const savings = {
+      id: "time-account",
+      name: "Time Account (...4460)",
+      identity: {
+        kind: "bank_account" as const,
+        accountType: "savings" as const,
+      },
+      cardNumbers: [],
+      sourceAliases: [],
+      institutions: ["Sample Bank"],
+    };
+    const creditCard = {
+      id: "rewards-card",
+      name: "Credit Card",
+      identity: { kind: "credit_card" as const, network: "visa" as const },
+      cardNumbers: [card("2505")],
+      sourceAliases: [],
+      institutions: ["Sample Bank"],
+    };
+    const roster = [checking, savings, creditCard];
+
+    // Punctuation-tolerant descriptor alias match with an unregistered providerAccountId.
+    expect(
+      outcome(
+        matchStatementAccount(
+          row("PRIME  CHECKING (...4779)", "monarch-chk-1"),
+          roster,
+        ),
+      ),
+    ).toBe("prime-checking");
+
+    // Bank account last4 + account-kind/name match via account name suffix (no alias yet).
+    expect(
+      outcome(
+        matchStatementAccount(
+          row("Time Account (...4460)", "monarch-sav-1"),
+          roster,
+        ),
+      ),
+    ).toBe("time-account");
+
+    // Credit card last4 + account-kind/name match for Monarch "CREDIT CARD (...2505)".
+    expect(
+      outcome(
+        matchStatementAccount(
+          row("CREDIT CARD (...2505)", "monarch-cc-1"),
+          roster,
+        ),
+      ),
+    ).toBe("rewards-card");
+
+    // Conflict guard fires even across punctuation differences.
+    const claimedChecking = {
+      ...checking,
+      sourceAliases: [
+        {
+          source: "monarch",
+          alias: "Prime Checking (4779)",
+          externalAccountId: "monarch-chk-existing",
+        },
+      ],
+    };
+    expect(
+      matchStatementAccount(
+        row("Prime Checking (...4779)", "monarch-chk-different"),
+        [claimedChecking],
+      ),
+    ).toEqual({ kind: "none", conflict: true });
   });
 
   // A new unregistered card ending 4321 must not land on the only stored

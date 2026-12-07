@@ -7,7 +7,7 @@
 
 const STOPWORDS = new Set(["the", "and", "for", "size", "unconfirmed"]);
 
-const NON_IDENTITY_QUALIFIERS = new Set([
+export const PRODUCT_NON_IDENTITY_QUALIFIERS = new Set([
   // Connectors
   "with",
   "from",
@@ -145,7 +145,9 @@ const NON_IDENTITY_QUALIFIERS = new Set([
 
 /** Splits compact vendor titles like `ForgeWearMenPocketShirtBlackSmall`. */
 export function productIdentityWords(value: string): Set<string> {
-  const spaced = value.replace(/([a-z])([A-Z])/g, "$1 $2");
+  const spaced = value
+    .replace(/([a-z])([A-Z])/g, "$1 $2")
+    .replace(/([A-Z]+)([A-Z][a-z])/g, "$1 $2");
   return new Set(
     spaced
       .toLowerCase()
@@ -165,7 +167,8 @@ export function productDistinctiveWords(
     : new Set<string>();
   return new Set(
     [...productIdentityWords(value)].filter(
-      (word) => !brandWords.has(word) && !NON_IDENTITY_QUALIFIERS.has(word),
+      (word) =>
+        !brandWords.has(word) && !PRODUCT_NON_IDENTITY_QUALIFIERS.has(word),
     ),
   );
 }
@@ -194,6 +197,12 @@ export function productIdentityOverlap(
     words.has(word),
   );
   const sharedIdentity = shared.filter((word) => distinctiveWanted.has(word));
+  const normalizedWanted = wanted.name.trim().toLowerCase();
+  const exactName =
+    normalizedWanted.length > 0 &&
+    [candidate.name, ...(candidate.aliases ?? [])].some(
+      (entry) => entry.trim().toLowerCase() === normalizedWanted,
+    );
   // Display-name equality retrieves candidates but cannot establish identity.
   const brandMatch =
     wanted.brandId != null && candidate.brandId === wanted.brandId;
@@ -207,6 +216,7 @@ export function productIdentityOverlap(
     brandMatch,
     relevant:
       !!candidate.exactIdentifier ||
-      (!brandConflict && sharedIdentity.length >= (brandMatch ? 1 : 2)),
+      (!brandConflict &&
+        (exactName || sharedIdentity.length >= (brandMatch ? 1 : 2))),
   };
 }
