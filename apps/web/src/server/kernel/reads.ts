@@ -623,13 +623,8 @@ export function createReads(
     keys: readonly Key[],
     projection?: TableProjection,
   ) => {
-    const source = `table:${getTableName(table)}${projection === "id" ? ":id" : ""}`;
     const rows = await selectRows(table, where, projection);
-    return {
-      rows,
-      prints: observe(keys, keyPrints(table, rows, keys), source),
-      source,
-    };
+    return { rows, prints: observe(keys, keyPrints(table, rows, keys)) };
   };
   const recordAll = (
     scopes: readonly string[],
@@ -642,11 +637,11 @@ export function createReads(
 
   /** Coalesce same-tick requests of one source into one statement. */
   const coalesced = <R>(
-    source: string,
     run: (keys: readonly Key[]) => Promise<{
       prints: ReadonlyMap<Key, Fingerprint>;
       pick: (keys: readonly Key[]) => R;
     }>,
+    source = "default",
   ) => {
     let queue: Pending<R>[] = [];
     return (scopes: readonly string[], keys: readonly Key[]) =>
@@ -692,9 +687,8 @@ export function createReads(
     // A snapshot table's identity is its entity foreign key, not `id`.
     const identityOf = (row: ColumnValues) =>
       String(row[identityProperty(table)]);
-    const source = `table:${name}`;
     const byId = new Map<string, ColumnValues | null>();
-    const reader = coalesced<ColumnValues[]>(source, async (keys) => {
+    const reader = coalesced<ColumnValues[]>(async (keys) => {
       const ids = keys.flatMap((key) =>
         key.startsWith(rowPrefix) && !byId.has(key.slice(rowPrefix.length))
           ? [key.slice(rowPrefix.length)]
@@ -762,7 +756,7 @@ export function createReads(
       }
       const read = { rows };
       return {
-        prints: observe(keys, prints, source),
+        prints: observe(keys, prints),
         pick: (requested) => {
           const wanted = new Set(requested);
           const index = requested[0] ? indexOf(requested[0]) : undefined;
@@ -786,7 +780,7 @@ export function createReads(
     string,
     ReturnType<typeof coalesced<Map<Key, unknown[]>>>
   >();
-  const bindingReader = coalesced<Binding[]>("binding", async (keys) => {
+  const bindingReader = coalesced<Binding[]>(async (keys) => {
     const events = keys.flatMap((key) =>
       key.startsWith("binding:event:")
         ? [key.slice("binding:event:".length)]
@@ -844,7 +838,6 @@ export function createReads(
             fingerprint(entries.sort()),
           ]),
         ),
-        "binding",
       ),
       pick: (requested) => {
         const wanted = new Set(requested);
@@ -993,12 +986,7 @@ export function createReads(
         return (columns ?? declared).map((column) => columnKey(name, column));
       });
       const value = await load(mode.db);
-      recordAll(
-        scopes,
-        observe(keys, fingerprintAll(keys, value), "prepare"),
-        keys,
-        "prepare",
-      );
+      recordAll(scopes, observe(keys, fingerprintAll(keys, value)), keys);
       if (single) ledger.recordLocal(scopes, keys);
       return value;
     },
@@ -1026,7 +1014,7 @@ export function createReads(
       let reader = factReaders.get(evidence.kind);
       if (!reader) {
         const source = `fact:${evidence.kind}`;
-        reader = coalesced(source, async (all) => {
+        reader = coalesced(async (all) => {
           const table: PgTable = evidence.table;
           const rows: ColumnValues[] = all.length
             ? await q.select().from(table).where(factLookupWhere(evidence, all))
@@ -1052,7 +1040,7 @@ export function createReads(
             pick: (requested) =>
               new Map(requested.map((key) => [key, byKey.get(key) ?? []])),
           };
-        });
+        }, source);
         factReaders.set(evidence.kind, reader);
       }
       // SAFETY: rows come from `select().from(evidence.table)`.
@@ -1071,12 +1059,8 @@ export function createReads(
       where: SQL,
     ) {
       const predicateKeys = selectKeys(table, keys);
-      const { rows, prints, source } = await revised(
-        table,
-        where,
-        predicateKeys,
-      );
-      recordAll(scopes, prints, predicateKeys, source);
+      const { rows, prints } = await revised(table, where, predicateKeys);
+      recordAll(scopes, prints, predicateKeys);
       if (single) ledger.recordLocal(scopes, keys);
       const name = getTableName(table);
       const evidence =
@@ -1089,13 +1073,8 @@ export function createReads(
 
     async selectIds(table, keys, where) {
       const predicateKeys = selectKeys(table, keys);
-      const { rows, prints, source } = await revised(
-        table,
-        where,
-        predicateKeys,
-        "id",
-      );
-      recordAll(scopes, prints, predicateKeys, source);
+      const { rows, prints } = await revised(table, where, predicateKeys, "id");
+      recordAll(scopes, prints, predicateKeys);
       if (single) ledger.recordLocal(scopes, keys);
       return rows.map((row) => ({ id: String(row.id) }));
     },
@@ -1157,10 +1136,9 @@ export function createReads(
           keys,
           rows.map(({ row }) => row),
         ),
-        "prepareEach",
       );
       for (const [scope, own] of keys) {
-        ledger.record(scope, prints, own, "prepareEach");
+        ledger.record(scope, prints, own);
         ledger.recordLocal([scope], own);
       }
       return rows.flatMap(({ row }) => (row === null ? [] : [row]));
@@ -1173,9 +1151,9 @@ export function createReads(
       requireTable(table);
       const all = [...new Set([...keys.values()].flat())];
       if (!all.length) return [];
-      const { rows, prints, source } = await revised(table, where, all);
+      const { rows, prints } = await revised(table, where, all);
       for (const [scope, own] of keys) {
-        ledger.record(scope, prints, own, source);
+        ledger.record(scope, prints, own);
         ledger.recordLocal([scope], own);
       }
       // SAFETY: rows come from `select().from(table)` of this same table.
