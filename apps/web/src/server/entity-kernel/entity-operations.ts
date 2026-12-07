@@ -2,6 +2,7 @@ import {
   declaredClassificationPolicies,
   columnClassificationPolicy,
 } from "@cubby/schemas/classification-field-policy";
+import { entityFieldModels } from "@cubby/schemas/entity-fields";
 import { entityMutationItem } from "@cubby/schemas/entity-mutation";
 import { ENTITY_LABEL } from "@cubby/schemas/identifiers";
 import {
@@ -60,7 +61,9 @@ import {
   withChildCounts,
   withDisplayImages,
 } from "~/server/generic/list/repo/list-read-adapters";
+import { resolveLiveShortcode } from "~/server/generic/shortcode/repo/shortcode-resolver";
 import { entityGateLane, householdWrite } from "~/server/kernel/gate";
+import { canonicalJson, jsonSnapshot } from "~/server/lib/canonical-json";
 
 import type {
   EntityBindingSchemas,
@@ -230,6 +233,107 @@ const mutationOutput = async <E extends EntityKernelEntity>(
   return receipt.item;
 };
 
+type SavedFields = Readonly<Record<string, unknown>>;
+
+/** The stored values of submitted fields, in the representation a receipt echoes. */
+const savedFields = async <E extends EntityKernelEntity>(
+  context: EntityKernelContext,
+  binding: Pick<
+    EntityKernelCoreBinding<E, EntityBindingSchemas>,
+    "entity" | "repository"
+  >,
+  entityId: string,
+  submittedFields: readonly string[],
+): Promise<SavedFields> =>
+  (
+    await readMutationReceiptFields(
+      context.db,
+      binding.entity,
+      entityId,
+      submittedFields.filter((key) => key !== "id"),
+      { scaffold: binding.repository.scaffold },
+    )
+  ).item;
+
+const sameJson = (left: unknown, right: unknown) =>
+  canonicalJson(jsonSnapshot.parse(left)) ===
+  canonicalJson(jsonSnapshot.parse(right));
+
+const blank = (value: unknown) =>
+  value === null ||
+  value === undefined ||
+  (typeof value === "string" && !value.trim());
+
+/**
+ * Whether a saved value is the one submitted, allowing the normalization a
+ * writer applies: trimmed text, blank as null, reference shortcode case, and
+ * instant formatting.
+ */
+const holdsSubmitted = (
+  saved: unknown,
+  submitted: unknown,
+  reference: boolean,
+): boolean => {
+  if (blank(saved) && blank(submitted)) return true;
+  if (typeof saved === "string" && typeof submitted === "string") {
+    const [left, right] = [saved.trim(), submitted.trim()];
+    if (reference) return left.toUpperCase() === right.toUpperCase();
+    if (left === right) return true;
+    return (
+      left.includes("T") &&
+      right.includes("T") &&
+      !Number.isNaN(Date.parse(left)) &&
+      Date.parse(left) === Date.parse(right)
+    );
+  }
+  try {
+    return sameJson(saved, submitted);
+  } catch {
+    // SILENT: a submission with no JSON form cannot be compared; the write stands.
+    return true;
+  }
+};
+
+/**
+ * Submitted fields whose stored value did not become the submitted one: an
+ * update left the value it found, or a create stored nothing. A receipt cannot
+ * read every field (collections, unstored keys); those count as applied.
+ */
+const unappliedFields = (
+  entity: EntityKernelEntity,
+  submitted: Readonly<Record<string, unknown>>,
+  before: SavedFields | null,
+  after: SavedFields,
+) =>
+  Object.keys(submitted).filter((key) => {
+    if (key === "id" || !Object.hasOwn(after, key)) return false;
+    const reference = !!entityFieldModels[entity].fields.find(
+      (field) => field.key === key,
+    )?.reference;
+    if (holdsSubmitted(after[key], submitted[key], reference)) return false;
+    return before
+      ? Object.hasOwn(before, key) && sameJson(before[key], after[key])
+      : blank(after[key]);
+  });
+
+/** Every submitted field the write did not apply is named, never echoed as applied. */
+const appliedMutation = (
+  entity: EntityKernelEntity,
+  submittedFields: readonly string[],
+  unapplied: readonly string[],
+  warnings: readonly string[] | undefined,
+) => ({
+  appliedFields: submittedFields.filter((key) => !unapplied.includes(key)),
+  sideEffects: mutationSideEffectsWithWarnings([
+    ...(warnings ?? []),
+    ...(unapplied.length
+      ? [
+          `${ENTITY_LABEL[entity]} ${unapplied.join(", ")} did not change to the submitted ${unapplied.length === 1 ? "value" : "values"}.`,
+        ]
+      : []),
+  ]),
+});
+
 const buildUpdateOperation =
   <
     const E extends EntityKernelEntity,
@@ -258,9 +362,8 @@ const buildUpdateOperation =
         "CONSTRAINT_VIOLATION",
         `${ENTITY_LABEL[binding.entity]} does not support update`,
       );
-    const submittedFields = Object.keys(
-      z.record(z.string(), z.unknown()).parse(input.data),
-    );
+    const submitted = z.record(z.string(), z.unknown()).parse(input.data);
+    const submittedFields = Object.keys(submitted);
     const runUpdate = (
       writeContext: EntityKernelContext,
       id: Parameters<typeof run>[1],
@@ -283,6 +386,19 @@ const buildUpdateOperation =
       context,
       binding,
       async (writeContext) => {
+        const existingId = await resolveLiveShortcode(
+          writeContext.db,
+          z.string().parse(id),
+          binding.entity,
+        );
+        const before = existingId
+          ? await savedFields(
+              writeContext,
+              binding,
+              existingId,
+              submittedFields,
+            )
+          : null;
         const previousEmoji = await recordEmojiBeforeUpdate(
           writeContext.db,
           binding.entity,
@@ -321,8 +437,23 @@ const buildUpdateOperation =
           previousEmoji,
           validatedData,
         );
+        // Read back, never echo: a writer can accept an edit it did not apply.
+        const unapplied = before
+          ? unappliedFields(
+              binding.entity,
+              submitted,
+              before,
+              await savedFields(
+                writeContext,
+                binding,
+                result.entityId,
+                submittedFields,
+              ),
+            )
+          : [];
         return {
           ...result,
+          unapplied,
           output: await mutationOutput(
             writeContext,
             binding,
@@ -340,8 +471,12 @@ const buildUpdateOperation =
       action: "update" as const,
       entity: binding.entity,
       item,
-      appliedFields: submittedFields,
-      sideEffects: mutationSideEffectsWithWarnings(updated.warnings),
+      ...appliedMutation(
+        binding.entity,
+        submittedFields,
+        updated.unapplied,
+        updated.warnings,
+      ),
     };
   };
 
@@ -497,9 +632,8 @@ const buildEntityOperations = <
           "CONSTRAINT_VIOLATION",
           `${ENTITY_LABEL[binding.entity]} does not support create`,
         );
-      const submittedFields = Object.keys(
-        z.record(z.string(), z.unknown()).parse(input.data),
-      );
+      const submitted = z.record(z.string(), z.unknown()).parse(input.data);
+      const submittedFields = Object.keys(submitted);
       const runCreate = (
         writeContext: EntityKernelContext,
         data: Parameters<typeof run>[1],
@@ -526,6 +660,17 @@ const buildEntityOperations = <
           );
           return {
             ...result,
+            unapplied: unappliedFields(
+              binding.entity,
+              submitted,
+              null,
+              await savedFields(
+                writeContext,
+                binding,
+                result.entityId,
+                submittedFields,
+              ),
+            ),
             output: await mutationOutput(
               writeContext,
               binding,
@@ -542,8 +687,12 @@ const buildEntityOperations = <
         action: "create" as const,
         entity: binding.entity,
         item,
-        appliedFields: submittedFields,
-        sideEffects: mutationSideEffectsWithWarnings(created.warnings),
+        ...appliedMutation(
+          binding.entity,
+          submittedFields,
+          created.unapplied,
+          created.warnings,
+        ),
       };
     },
     update,
