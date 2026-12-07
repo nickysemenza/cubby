@@ -69,17 +69,34 @@ function claimSnapshotPass(fake: HouseholdMachineryFake, now = Date.now()) {
   return { name: row.name, key: row.key, token };
 }
 
+function waitOrAbort(ms: number, signal?: AbortSignal): Promise<void> {
+  if (signal?.aborted) return Promise.resolve();
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => {
+      signal?.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    const onAbort = () => {
+      clearTimeout(timer);
+      resolve();
+    };
+    signal?.addEventListener("abort", onAbort, { once: true });
+  });
+}
+
 /** Existing database journeys drive the real claim and atomic Pass publication via HouseholdMachineryFake. */
 export async function runSnapshotPage(
   db: Database,
   computes: DerivedComputes,
-  options: { force?: boolean } = {},
+  options: { force?: boolean; signal?: AbortSignal } = {},
 ): Promise<boolean> {
+  if (options.signal?.aborted) return false;
   const { fake, bound } = resolveMachinery(db);
   const run = async () => {
     if (options.force) await requestDerivedRebuild(db);
     const pass = definePass({
       name: derivedSnapshotPass.name,
+      gateLane: derivedSnapshotPass.gateLane,
       activeStart: derivedSnapshotPass.activeStart,
       run: (database, cursor, claim) =>
         rebuildSnapshotPage(database, computes, cursor, claim),
@@ -93,11 +110,29 @@ export async function runSnapshotPage(
       : false;
     const active = await rebuildActive(db);
     if (!ran && active) {
+      if (options.signal?.aborted) return false;
       // A restarted cycle drops its promotion. An explicit fixture drain can resume it overnight.
       if (quietHoursEnd()) await requestDerivedRebuild(db);
-      await new Promise((resolve) => setTimeout(resolve, 50));
+      await waitOrAbort(50, options.signal);
     }
-    return active;
+    if (!bound && active) {
+      const row = fake.passes.get(
+        `${DERIVED_SNAPSHOT_PASS}\u0000${DERIVED_SNAPSHOT_KEY}`,
+      );
+      if (
+        row &&
+        row.claimToken === null &&
+        row.waitCause === "gate_contention" &&
+        row.nextDueAt !== null &&
+        Date.parse(row.nextDueAt) > Date.now()
+      ) {
+        await waitOrAbort(50, options.signal);
+        row.nextDueAt = new Date().toISOString();
+        row.state = "due";
+        row.waitCause = null;
+      }
+    }
+    return options.signal?.aborted ? false : active;
   };
   return bound
     ? run()

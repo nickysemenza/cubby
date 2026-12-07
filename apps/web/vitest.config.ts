@@ -11,6 +11,11 @@ import wasm from "vite-plugin-wasm";
 import { defineConfig, type TestProjectConfiguration } from "vitest/config";
 import { readR2PublicUrl } from "./tooling/cloudflare-public-config.ts";
 import { testShuffleSeed } from "./tooling/test-seed.ts";
+import {
+  BalancedShardSequencer,
+  parseVitestShard,
+  projectShardOwner,
+} from "./tooling/vitest-sequencer.ts";
 import { testWorker } from "./tooling/workers-test.cloudflare.config.ts";
 
 // Generated output and the @cubby/recipebridge WASM are never committed; bring
@@ -283,12 +288,14 @@ export default defineConfig({
     // CI runners are slower than local dev machines but should still fail
     // fast on a genuinely hung test; local runs keep Vitest's own default.
     testTimeout: process.env.CI ? 10_000 : 5000,
-    // Vitest 5 makes file ordering a root-only concern. Every project still
-    // inherits the same deterministic shuffle; project sequence config only
-    // controls which groups may run together.
+    // Vitest 5 makes file ordering a root-only concern. BalancedShardSequencer
+    // bin-packs shards by file weight, isolates single-owner browser/workerd
+    // projects, starts heavy integration files first, and preserves seeded
+    // shuffling on every other project.
     sequence: {
       shuffle: { files: true, tests: false },
       seed: sharedIsolationSeed,
+      sequencer: BalancedShardSequencer,
     },
     projects: (
       [
@@ -558,6 +565,11 @@ export default defineConfig({
         if (project.test.name === "preview") return wantsPreviewTier();
         if (project.test.name === "live-eval")
           return explicitlySelectsProject("live-eval");
+        const activeShard = parseVitestShard();
+        if (activeShard) {
+          const owner = projectShardOwner(project.test.name, activeShard.count);
+          if (owner !== null && owner !== activeShard.index) return false;
+        }
         return true;
       }),
   },

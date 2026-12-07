@@ -3,9 +3,10 @@ description: "Sets up Node.js and pnpm, installs dependencies, and optionally re
 inputs:
   wasm:
     description: >-
-      How to obtain packages/wasm. "restore" replays the Nx `wasm` target from
-      the shared Nx cache and builds it with the runner's Rust on a miss.
-      "false" skips it.
+      How to obtain packages/wasm. "restore" installs wasm-pack and replays the
+      Nx `wasm` target from the shared Nx cache (building with Rust on a miss).
+      "toolchain" installs wasm-pack only so a downstream Nx target can resolve
+      and restore `wasm` inside its own dependency graph. "false" skips both.
     required: false
     default: "false"
   generate:
@@ -87,7 +88,7 @@ runs:
     # so a pass from any runner or Mac in the shared Nx cache restores
     # packages/wasm; a miss builds it here (scripts/ensure.ts wasm --build).
     - name: Install wasm-pack
-      if: inputs.wasm == 'restore'
+      if: inputs.wasm == 'restore' || inputs.wasm == 'toolchain'
       uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
       with:
         tool: wasm-pack

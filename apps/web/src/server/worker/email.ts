@@ -6,6 +6,7 @@ import { db, withInvocationDb, type Database } from "~/server/db";
 import { recordDatabaseWrite } from "~/server/db/freshness/client";
 import {
   INBOUND_EMAIL_MAX_RAW_BYTES,
+  readBoundedStream,
   verifyInboundEnvelope,
 } from "~/server/domains/mail/policy/inbound-email";
 import type {
@@ -89,10 +90,6 @@ export async function runEmailInvocation(
           return;
         }
 
-        // Defer MIME parser and ingestion modules until an authorized message passes.
-        const { readBoundedStream, ingestVerifiedInboundEmail } =
-          await import("~/server/domains/mail/service/inbound-email");
-
         const rawBytes = await readBoundedStream(
           message.raw,
           INBOUND_EMAIL_MAX_RAW_BYTES,
@@ -115,7 +112,11 @@ export async function runEmailInvocation(
         }
 
         const runWithDb = ports.withDb ?? withInvocationDb;
-        const ingest = ports.ingest ?? ingestVerifiedInboundEmail;
+        // Defer MIME parser and ingestion modules until an authorized message passes.
+        const ingest =
+          ports.ingest ??
+          (await import("~/server/domains/mail/service/inbound-email"))
+            .ingestVerifiedInboundEmail;
         const recordWrite = ports.recordWrite ?? recordDatabaseWrite;
 
         const result = await withInvocationDbOperationMetric(

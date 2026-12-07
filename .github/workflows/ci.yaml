@@ -253,8 +253,9 @@ jobs:
         uses: ./.github/actions/setup-node-with-deps
         with:
           wasm: restore
-      # Browser shards and Vitest's component-browser projects both use it.
+      # Browser shards and Vitest shard 1 (`capability`) use Chromium.
       - name: Setup Chromium
+        if: ${{ matrix.browser || matrix.vitest == '1' }}
         uses: ./.github/actions/setup-playwright
       # Only the browser shards serve the built Worker; Vitest projects do not.
       - name: Restore or build web app

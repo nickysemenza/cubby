@@ -40,11 +40,11 @@ import { classifyWorkFailure } from "~/server/kernel/failure";
 import { workAdmissionQuietHoursEnd } from "~/server/kernel/quiet-hours";
 import { retryDoCall } from "~/server/lib/do-retry";
 import type { ProviderGateAcquireResult } from "~/server/machinery/provider-gate/rpc";
+import { computeBroadMailDelayMs } from "~/server/workflows/runs/broad-mail-pacing";
 import { isWorkflowInterrupted } from "~/server/workflows/runs/execution";
 import {
   advanceHostedMailDiscoveryPage,
   announceMailDiscoveryVacancy,
-  computeBroadMailDelayMs,
   continueHostedMailDiscovery,
   mailAdmissionRecoveryAt,
   mailDiscoveryBackpressure,

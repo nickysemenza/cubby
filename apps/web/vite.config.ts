@@ -1,4 +1,3 @@
-import { getWorkerAssetsDir } from "@cloudflare/build-output-utils";
 import { execFileSync } from "node:child_process";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -12,14 +11,15 @@ import {
   type BuildEnvironmentOptions,
   type Plugin,
   type PluginOption,
+  type UserConfig,
 } from "vite";
 import wasm from "vite-plugin-wasm";
 import { resolveDevProfile } from "./tooling/dev-services/dev-profile.ts";
 import { devLifecycle } from "./tooling/dev/lifecycle.ts";
 import { readR2PublicUrl } from "./tooling/cloudflare-public-config.ts";
-import { readSourceIdentity } from "./tooling/source-identity.ts";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const repoRoot = path.resolve(__dirname, "../..");
 // Generated output is never committed; bring it current before any module
 // graph (or TanStack's route scan) reads it. A no-op when inputs are unchanged.
 execFileSync(process.execPath, ["../../scripts/ensure.ts", "generate"], {
@@ -27,11 +27,6 @@ execFileSync(process.execPath, ["../../scripts/ensure.ts", "generate"], {
   stdio: "inherit",
 });
 
-const repoRoot = path.resolve(__dirname, "../..");
-// Sentry release naming and commit association only: `inject: false` keeps
-// both out of the bundle. The runtime reads its release from Worker values
-// (`getSourceRelease`), so build output is identical across commits.
-const source = readSourceIdentity(repoRoot);
 const productionR2PublicUrl = readR2PublicUrl();
 /**
  * The client's transform gate must name the host the SERVER stamps on image
@@ -323,7 +318,7 @@ function entryPreloadDependencies(): Plugin {
   };
 }
 
-export default defineConfig(async ({ command }) => {
+export default defineConfig(async ({ command }): Promise<UserConfig> => {
   const local =
     command === "serve" || process.env.CUBBY_DEV_PREVIEW_BUILD === "true";
   const profile = local ? resolveDevProfile(repoRoot) : undefined;
@@ -393,6 +388,8 @@ export default defineConfig(async ({ command }) => {
     environments: {
       client: {
         build: {
+          // Sentry consumes these maps; build-cf moves them out of public assets.
+          sourcemap: "hidden",
           rolldownOptions: {
             output: {
               codeSplitting: { groups: clientCodeSplittingGroups },
@@ -516,64 +513,26 @@ export default defineConfig(async ({ command }) => {
         },
       }),
       viteReact(),
-      // Sentry source maps, CF production build only (the plugin already
-      // no-ops under NODE_ENV=development). Last in `plugins` so it sees the
-      // final client/server output. `autoInstrumentMiddleware` stays off: it
-      // would inject `wrapMiddlewaresWithSentry` imports from
-      // `@sentry/tanstackstart-react`, which the SSR build resolves to
-      // `cfSentryShim` (no such export). Maps are uploaded once per Vite
-      // environment from its own output dir. Delete client maps so none ship
-      // as public assets. Server maps stay in the non-public Worker bundle
-      // for Sentry and diagnostics; build-cf removes their upload manifest entries.
-      // Map sources are output-relative; rewriting
-      // them repo-relative (`apps/web/src/x.ts`, `packages/schemas/src/y.ts`)
-      // lets one Sentry code mapping (repo root -> repo root on main) resolve
-      // browser and Worker frames. Without SENTRY_AUTH_TOKEN (PR/preview CI) the plugin warns,
-      // skips the upload, and still injects debug IDs and deletes client maps.
+      // Sentry bundle-size tree-shaking only. Debug ID injection, source-path
+      // rewriting, client map archiving, and post-deploy uploads run in
+      // tooling/build-cf.ts and tooling/upload-sentry-sourcemaps.ts so PR CI's
+      // Nx-cached build output deploys directly without rebuilding on main.
       ...(command === "build"
         ? [
             sentryTanstackStart({
-              org: "nicky-semenza",
-              project: "cubby",
-              authToken: process.env.SENTRY_AUTH_TOKEN,
               telemetry: false,
               autoInstrumentMiddleware: false,
               buildTimeInstrumentation: false,
-              // Cloudflare owns spans; both Sentry runtimes capture errors only.
               bundleSizeOptimizations: {
                 excludeTracing: true,
                 excludeDebugStatements: true,
               },
               release: {
-                name: `cubby@${source.shortCommit}`, // must equal getSourceRelease().sentryRelease
-                // Both runtimes set `release` explicitly. Injecting it would
-                // stamp the commit into every chunk, so every client asset
-                // changes content (and re-uploads) on every deploy.
+                create: false,
                 inject: false,
-                setCommits: {
-                  repo: "nickysemenza/cubby",
-                  commit: source.commit,
-                },
-                deploy: { env: "production" },
               },
               sourcemaps: {
-                // Resolve relative map sources against the map's own directory
-                // so `apps/web/src/...` and workspace `packages/*/src/...` both
-                // come out repo-relative (a fixed `apps/web/` prefix would
-                // mangle the packages).
-                rewriteSources: (source, _map, context) =>
-                  /^\.\.?\//.test(source) && context?.mapDir
-                    ? path
-                        .relative(
-                          repoRoot,
-                          path.resolve(context.mapDir, source),
-                        )
-                        .split(path.sep)
-                        .join("/")
-                    : source,
-                filesToDeleteAfterUpload: [
-                  `${getWorkerAssetsDir(__dirname)}/**/*.map`,
-                ],
+                disable: true,
               },
             }),
           ]
