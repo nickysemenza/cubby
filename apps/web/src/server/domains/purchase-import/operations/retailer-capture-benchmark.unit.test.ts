@@ -31,7 +31,7 @@ import { lookupBulkProductCandidates } from "~/server/domains/product/repo/bulk-
 import {
   type appendOrderEvidence,
   orderEventKey,
-} from "~/server/domains/purchase-import/repo/order-evidence";
+} from "~/server/domains/purchase-money/repo/order-evidence";
 import { readRetailerPreview } from "~/server/domains/work/operations/retailer-preview";
 
 import { readCaptureConvergenceReceipt } from "./capture-convergence";

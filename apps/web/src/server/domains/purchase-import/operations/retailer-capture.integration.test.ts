@@ -36,7 +36,7 @@ import {
 } from "~/server/db/schema";
 import { ingestRetailerCapture } from "~/server/domains/purchase-import/operations/ingest-retailer-capture";
 import { memberImportWorld } from "~/server/domains/purchase-import/operations/order-import.fixtures";
-import { orderEventKey } from "~/server/domains/purchase-import/repo/order-evidence";
+import { orderEventKey } from "~/server/domains/purchase-money/repo/order-evidence";
 import { recordSourceTransactionRecords } from "~/server/domains/transaction-import/repo/source-transaction-record";
 import { decideStatement } from "~/server/domains/transaction-import/repo/statement-decisions";
 import { readRetailerShortlist } from "~/server/domains/work/repo/retailer-shortlist";

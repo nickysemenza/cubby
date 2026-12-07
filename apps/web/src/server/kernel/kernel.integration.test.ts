@@ -49,7 +49,7 @@ import {
   vendorMerchants,
 } from "~/server/domains/financial-transaction/repo/money-read-indexes";
 import { createPurchaseEventRecord } from "~/server/domains/financial-transaction/repo/purchase-event-mutations";
-import { mailOwnerUserIdSql } from "~/server/domains/purchase-import/repo/order-evidence";
+import { mailOwnerUserIdSql } from "~/server/domains/purchase-money/repo/order-evidence";
 import { ensureRun } from "~/server/domains/run/repo/ensure-run";
 import {
   PURCHASE_AGENT_TURN_FEATURE,

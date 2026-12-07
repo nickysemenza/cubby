@@ -64,7 +64,7 @@ import {
 } from "~/server/domains/product/repo/product-identity-overlap";
 import { unknownProductVariantComparison } from "~/server/domains/product/repo/product-variant-comparison";
 import { loadProductQuantitySummaries } from "~/server/domains/product/repo/quantity-ledger";
-import { acceptedOrdersBoundTo } from "~/server/domains/purchase-import/repo/accepted-order-read";
+import { acceptedOrdersBoundTo } from "~/server/domains/purchase-money/repo/accepted-order-read";
 import { publicFieldEnvelopeRows } from "~/server/generic/derived/repo/public-read";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
 import { liveAliasSqlText } from "~/server/lib/live-row";

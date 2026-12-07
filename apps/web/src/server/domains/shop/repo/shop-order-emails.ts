@@ -30,7 +30,7 @@ import {
   emailPurchaseAssociationsSql,
   purchaseEmailSourcesSql,
 } from "~/server/domains/email/repo/email-sql";
-import { normalizeOrderKey } from "~/server/domains/purchase-import/policy/order-identity";
+import { normalizeOrderKey } from "~/server/domains/purchase-money/policy/order-identity";
 
 export interface EmailPill {
   id: ShortcodeFor<"email">;

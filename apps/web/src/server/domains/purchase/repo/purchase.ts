@@ -150,15 +150,15 @@ import {
 } from "~/server/domains/ledger-party/repo/ledger-party-reference";
 import { syncChangedEffectivePrices } from "~/server/domains/product/repo/price-sync";
 import { loadEffectiveProductPricesById } from "~/server/domains/product/repo/pricing";
-import { checkPurchaseMergeSet } from "~/server/domains/purchase-import/policy/order-identity";
-import { awaitingOrderDetailsSql } from "~/server/domains/purchase-import/repo/notice-purchase";
+import { checkPurchaseMergeSet } from "~/server/domains/purchase-money/policy/order-identity";
+import { awaitingOrderDetailsSql } from "~/server/domains/purchase-money/repo/notice-purchase";
 import {
   canonicalOrderId,
   findVendorOrderOwner,
   purchaseOwnerFor,
   normalizeOrderKey,
   vendorOrderOwners,
-} from "~/server/domains/purchase-import/repo/order-identity";
+} from "~/server/domains/purchase-money/repo/order-identity";
 import {
   assertBookingFolds,
   planBookingFolds,

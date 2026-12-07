@@ -22,9 +22,9 @@ import {
 import {
   recordedAttributionMargins,
   replacementAttributions,
-} from "~/server/domains/purchase-import/policy/replacement-attributions";
-import { replacementLineFields } from "~/server/domains/purchase-import/policy/replacement-lines";
-import { acceptedOrderLinesBoundToSql } from "~/server/domains/purchase-import/repo/accepted-order-read";
+} from "~/server/domains/purchase-money/policy/replacement-attributions";
+import { replacementLineFields } from "~/server/domains/purchase-money/policy/replacement-lines";
+import { acceptedOrderLinesBoundToSql } from "~/server/domains/purchase-money/repo/accepted-order-read";
 
 const fields = {
   projectId: "projects",

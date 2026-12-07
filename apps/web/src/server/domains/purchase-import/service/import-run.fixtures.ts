@@ -342,7 +342,7 @@ export async function retainAcceptedSourceFixture(
   if (!root || !message || !owner)
     throw new Error("Synthetic accepted source owner missing");
   const { appendOrderEvidence } =
-    await import("~/server/domains/purchase-import/repo/order-evidence");
+    await import("~/server/domains/purchase-money/repo/order-evidence");
   const [fact] = await appendOrderEvidence(db, [
     {
       input: importWriterInput.parse({

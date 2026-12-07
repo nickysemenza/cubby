@@ -43,10 +43,6 @@ import {
 } from "~/server/db/kernel-schema";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { emailScaffold } from "~/server/domains/email/repo/email";
-import {
-  commitFinancialBooking,
-  previewFinancialBooking,
-} from "~/server/domains/financial-transaction/repo/financial-booking";
 import { currentMemberLedgerParty } from "~/server/domains/ledger-party/repo/current-member-party";
 import { setMemberLoginParty } from "~/server/domains/ledger-party/repo/member-login";
 import { productionPhotoImportCommitPorts } from "~/server/domains/photo-import/repo/photo-import-commit";
@@ -61,7 +57,11 @@ import {
 } from "~/server/domains/photo-import/repo/run/proposals";
 import { stagePhotoImport } from "~/server/domains/photo-import/service/photo-import-stage.service";
 import { mergeProducts } from "~/server/domains/product/repo/merge";
-import { acceptedOrders } from "~/server/domains/purchase-import/repo/accepted-order-read";
+import { acceptedOrders } from "~/server/domains/purchase-money/repo/accepted-order-read";
+import {
+  commitFinancialBooking,
+  previewFinancialBooking,
+} from "~/server/domains/purchase-money/repo/financial-booking";
 import { loadRunDetail } from "~/server/domains/run/repo/run-detail";
 import {
   sourceObservationColumns,

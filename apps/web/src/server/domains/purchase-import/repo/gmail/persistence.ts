@@ -363,7 +363,7 @@ export async function saveEmail(
   return publicationTransaction(db, async (tx) => {
     await enterWriteTransaction(tx, { lane: "mail", mode: "member" });
     const { row, created } = await (
-      await import("~/server/domains/purchase-import/repo/order-evidence")
+      await import("~/server/domains/purchase-money/repo/order-evidence")
     ).appendEmailIdentity(databaseForTransaction(tx), {
       where: messageWhere(input),
       values: () => ({
@@ -451,7 +451,7 @@ export async function markEmailRemoved(
   await publicationTransaction(db, async (tx) => {
     await enterWriteTransaction(tx, { lane: "mail", mode: "member" });
     const { row } = await (
-      await import("~/server/domains/purchase-import/repo/order-evidence")
+      await import("~/server/domains/purchase-money/repo/order-evidence")
     ).appendEmailIdentity(databaseForTransaction(tx), {
       where: messageWhere(input),
       values: () => ({
@@ -496,7 +496,7 @@ export async function saveMailboxMetadata(
   return publicationTransaction(db, async (tx) => {
     await enterWriteTransaction(tx, { lane: "mail", mode: "member" });
     const { row, created } = await (
-      await import("~/server/domains/purchase-import/repo/order-evidence")
+      await import("~/server/domains/purchase-money/repo/order-evidence")
     ).appendEmailIdentity(databaseForTransaction(tx), {
       where: messageWhere(identity),
       values: () =>
@@ -1267,7 +1267,7 @@ export const upsertOrderMail = async (
         const facts = await append(databaseForTransaction(tx), [
           evidenceRow(
             (
-              await import("~/server/domains/purchase-import/repo/order-evidence")
+              await import("~/server/domains/purchase-money/repo/order-evidence")
             ).mailOriginalEvidence,
             {
               id,

@@ -27,7 +27,7 @@ import {
   purchasePayingAccountIdsSql,
   settlementPartyConflictSql,
 } from "~/server/domains/financial-transaction/repo/settlement-conflicts";
-import { acceptedOrdersBoundToSql } from "~/server/domains/purchase-import/repo/accepted-order-read";
+import { acceptedOrdersBoundToSql } from "~/server/domains/purchase-money/repo/accepted-order-read";
 import {
   purchaseItemizationExpectationSql,
   purchaseHasItemizationSql,

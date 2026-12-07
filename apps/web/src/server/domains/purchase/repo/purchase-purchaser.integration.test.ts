@@ -37,13 +37,13 @@ import {
   updateLedgerParty,
   mergeLedgerParties,
 } from "~/server/domains/ledger-party/repo/ledger-party";
+import { syntheticRetainedMail } from "~/server/domains/purchase-import/service/gmail/retained-mail.fixtures";
+import { startImportRunFixture } from "~/server/domains/purchase-import/service/import-run.fixtures";
 import {
   appendOrderEvidence,
   orderEventKey,
-} from "~/server/domains/purchase-import/repo/order-evidence";
-import { settleOrderEvidence } from "~/server/domains/purchase-import/repo/settle-order-evidence";
-import { syntheticRetainedMail } from "~/server/domains/purchase-import/service/gmail/retained-mail.fixtures";
-import { startImportRunFixture } from "~/server/domains/purchase-import/service/import-run.fixtures";
+} from "~/server/domains/purchase-money/repo/order-evidence";
+import { settleOrderEvidence } from "~/server/domains/purchase-money/repo/settle-order-evidence";
 import { entityKernelContextSchema } from "~/server/entity-kernel/adapter";
 import { decide } from "~/server/kernel/api";
 import { createMcpServer } from "~/server/mcp/server";

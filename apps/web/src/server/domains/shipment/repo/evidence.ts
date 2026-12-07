@@ -41,7 +41,7 @@ import {
 import { readEmailAcceptedSourceOrders } from "~/server/domains/email/repo/email-purchase-associations";
 import { readRetainedMail } from "~/server/domains/mail/repo/retained-mail";
 import { readEmailMailKeys } from "~/server/domains/purchase-import/repo/mail-rule-evidence";
-import { matchingOrderIdSql } from "~/server/domains/purchase-import/repo/order-identity-sql";
+import { matchingOrderIdSql } from "~/server/domains/purchase-money/repo/order-identity-sql";
 import {
   carrierCaptureEvidence,
   deliveryFieldCodes,

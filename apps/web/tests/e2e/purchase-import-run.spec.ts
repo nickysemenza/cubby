@@ -8,7 +8,7 @@ import { and, eq, inArray, isNotNull } from "drizzle-orm";
 
 import * as schema from "~/server/db/schema";
 import { minorToDollarsSql } from "~/server/db/computed/money";
-import { acceptedOrders } from "~/server/domains/purchase-import/repo/accepted-order-read";
+import { acceptedOrders } from "~/server/domains/purchase-money/repo/accepted-order-read";
 import {
   enableSyntheticMailImport,
   authorizePurchaseAgent,

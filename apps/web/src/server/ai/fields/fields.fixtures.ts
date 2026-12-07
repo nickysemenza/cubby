@@ -23,7 +23,7 @@ export async function insertFieldsFixture<T extends ShortcodeType>(
 ): Promise<ShortcodeRowFor<T>> {
   if (entity === "email") {
     const { appendEmailIdentity } =
-      await import("~/server/domains/purchase-import/repo/order-evidence");
+      await import("~/server/domains/purchase-money/repo/order-evidence");
     const { email } = await import("~/server/db/schema");
     // SAFETY: this entity literal selects the Email insert model and result.
     const data = values as ShortcodeInsertValues<"email">;

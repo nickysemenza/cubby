@@ -70,16 +70,16 @@ import {
   PURCHASER_QUESTION_REASON,
   readEmailImportQuestionReasons,
 } from "~/server/domains/email/repo/import-question-policy";
+import { purchaserQuestionActions } from "~/server/domains/purchase-import/repo/purchaser-evidence";
 import {
   emailEvidence,
   mailOwnerUserIdSql,
   orderEvidence,
-} from "~/server/domains/purchase-import/repo/order-evidence";
-import { purchaserQuestionActions } from "~/server/domains/purchase-import/repo/purchaser-evidence";
+} from "~/server/domains/purchase-money/repo/order-evidence";
 import {
   purchaserMembers,
   purchaserSender,
-} from "~/server/domains/purchase-import/repo/purchaser-read-indexes";
+} from "~/server/domains/purchase-money/repo/purchaser-read-indexes";
 import { standingPurchasers } from "~/server/domains/vendor-account/repo/purchaser-key";
 import {
   offersStandingFact,

@@ -44,7 +44,7 @@ import {
 import {
   storedMailOutcome,
   mailOutcomeOfEmailSql,
-} from "~/server/domains/purchase-import/repo/mail-outcome/outcome";
+} from "~/server/domains/purchase-money/repo/mail-outcome";
 import { captureBackgroundQueue } from "~/server/testing/background-queue";
 
 import {

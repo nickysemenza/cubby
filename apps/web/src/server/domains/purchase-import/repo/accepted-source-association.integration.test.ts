@@ -41,12 +41,13 @@ import { insertPurchaseEventRows } from "~/server/domains/financial-transaction/
 import { updatePurchaseEventWhere } from "~/server/domains/financial-transaction/repo/purchase-event-mutations";
 import { createPurchaseEventRecord } from "~/server/domains/financial-transaction/repo/purchase-event-mutations";
 import { mergeProducts } from "~/server/domains/product/repo/merge";
-import { acceptedOrderLinesSql } from "~/server/domains/purchase-import/repo/accepted-order-read";
+import { startImportRunFixture } from "~/server/domains/purchase-import/service/import-run.fixtures";
+import { acceptedOrderLinesSql } from "~/server/domains/purchase-money/repo/accepted-order-read";
 import {
   appendOrderEvidence,
   mailOwnerUserIdSql,
-} from "~/server/domains/purchase-import/repo/order-evidence";
-import { startImportRunFixture } from "~/server/domains/purchase-import/service/import-run.fixtures";
+} from "~/server/domains/purchase-money/repo/order-evidence";
+import { isLiveSourceOrder } from "~/server/domains/purchase-money/repo/source-claim-family";
 import { mergePurchases } from "~/server/domains/purchase/repo/purchase";
 import { mergeVendors } from "~/server/domains/vendor/repo/vendor";
 import {
@@ -69,7 +70,6 @@ import {
   promoteHistoricalAcceptedObservation,
   recordSourceOrderObservation,
 } from "./reconciliation-observations";
-import { isLiveSourceOrder } from "./source-claim-family";
 
 const dollarExpense = (row: typeof expense.$inferSelect | undefined) =>
   row && { ...row, cost: nullableMinorToMoney(row.cost) };
@@ -441,7 +441,8 @@ describe("reviewed accepted source Product association", () => {
       const { recordKey, evidenceBinding, scopeState } =
         await import("~/server/db/kernel-schema");
       const { reconcileNow } = await import("~/server/kernel/api");
-      const { orderEventKey } = await import("./order-evidence");
+      const { orderEventKey } =
+        await import("~/server/domains/purchase-money/repo/order-evidence");
       const [source] = await seeded.db.select().from(sourceOrderObservation);
       if (!source || !seeded.item.purchaseId)
         throw new Error("Synthetic source missing");

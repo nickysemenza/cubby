@@ -18,7 +18,7 @@ import {
   financialTransaction,
   financialTransactionAllocation,
 } from "~/server/db/retained-tables";
-import { readSenderAttributions } from "~/server/domains/purchase-import/repo/sender-attribution-read";
+import { readSenderAttributions } from "~/server/domains/purchase-money/repo/sender-attribution-read";
 
 import { vendorSearchTerms } from "./vendor-identity";
 import { vendorMailQueries } from "./vendor-mail-scope";

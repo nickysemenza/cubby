@@ -12,7 +12,7 @@ import { textArrayParam } from "~/server/db/helpers/array-param";
 import { unwrapDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { vendor } from "~/server/db/retained-tables";
-import { readSenderAttributions } from "~/server/domains/purchase-import/repo/sender-attribution-read";
+import { readSenderAttributions } from "~/server/domains/purchase-money/repo/sender-attribution-read";
 import { logAuditEntry } from "~/server/generic/audit-log/repo/audit-log";
 import { recordChange } from "~/server/generic/changes/repo/change";
 type Db = Database | DrizzleTransaction;

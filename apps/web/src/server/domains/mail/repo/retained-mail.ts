@@ -23,6 +23,18 @@ import {
 export const RETAINED_MAIL_PROVIDERS = ["gmail", "inbound"] as const;
 export type RetainedMailProvider = (typeof RETAINED_MAIL_PROVIDERS)[number];
 
+/** A retained mail source key: `<provider>:<mailboxId>:<messageId>[:attachment:<part>]`. */
+export function parseMailSourceKey(externalKey: string) {
+  const [, rawProvider, mailboxId, messageId, attachmentId] =
+    /^(gmail|inbound):(.+?):([^:]+)(?::attachment:(.+))?$/u.exec(externalKey) ??
+    [];
+  const provider: RetainedMailProvider | undefined =
+    rawProvider === "gmail" || rawProvider === "inbound"
+      ? rawProvider
+      : undefined;
+  return { provider, mailboxId, messageId, attachmentId };
+}
+
 /**
  * Raw SQL projection for retained mail rows before hydrating `content` from R2.
  * Callers must pass selected rows through {@link hydrateRetainedMailRow} or

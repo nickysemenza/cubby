@@ -27,6 +27,7 @@ import {
 } from "~/server/db/retained-tables";
 import {
   hydrateRetainedMailRow,
+  parseMailSourceKey,
   RETAINED_MAIL_PROVIDERS,
   retainedMailJoin,
   retainedMailRowProjection,
@@ -86,8 +87,6 @@ export async function loadImportScope(
   };
 }
 
-export type RetainedMailSource = RetainedMail;
-
 /** Reuse import ownership and current-original gates for an explicit review. */
 export async function assertReviewedPreparationOriginal(
   db: Database,
@@ -129,17 +128,6 @@ export async function assertReviewedPreparationOriginal(
     );
   await assertMailSourceIdentityReady(getDb(db), original);
   return original;
-}
-
-export function parseMailSourceKey(externalKey: string) {
-  const [, rawProvider, mailboxId, messageId, attachmentId] =
-    /^(gmail|inbound):(.+?):([^:]+)(?::attachment:(.+))?$/u.exec(externalKey) ??
-    [];
-  const provider: RetainedMailProvider | undefined =
-    rawProvider === "gmail" || rawProvider === "inbound"
-      ? rawProvider
-      : undefined;
-  return { provider, mailboxId, messageId, attachmentId };
 }
 
 const attachmentKeyPrefix = (
@@ -226,7 +214,7 @@ export async function readUnchangedMailSource(
   source: z.infer<typeof importSourceIdentity>,
   evidenceChecksum: string,
   lock = false,
-): Promise<RetainedMailSource | null> {
+): Promise<RetainedMail | null> {
   if (source.kind !== "mail_message" && source.kind !== "mail_attachment") {
     if (
       scope.purpose &&
@@ -303,7 +291,7 @@ export async function retainedMailSource(
   source: z.infer<typeof importSourceIdentity>,
   evidenceChecksum: string,
   lock = false,
-): Promise<RetainedMailSource | null> {
+): Promise<RetainedMail | null> {
   const retained = await readUnchangedMailSource(
     db,
     scope,

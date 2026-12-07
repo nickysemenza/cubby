@@ -32,13 +32,15 @@ import {
 } from "~/server/db/schema";
 import { emailReviewsRead as emailReview } from "~/server/domains/email/repo/email-decision-sql";
 import { updateEmailStateWhere } from "~/server/domains/email/repo/email-state-mutations";
-import { reviewOrderTarget } from "~/server/domains/financial-transaction/repo/order-purchase-review";
 import { updatePurchaseEventWhere } from "~/server/domains/financial-transaction/repo/purchase-event-mutations";
 import { createPurchaseEventRecord } from "~/server/domains/financial-transaction/repo/purchase-event-mutations";
 import { withEmailEvidenceWrite } from "~/server/domains/purchase-import/repo/email-evidence-write-scope";
 import { recordEmailClassificationObservation } from "~/server/domains/purchase-import/repo/gmail/observations";
 import { reviewEmailEvidence } from "~/server/domains/purchase-import/repo/mail-decision-review";
+import { promoteHistoricalAcceptedObservation } from "~/server/domains/purchase-import/repo/reconciliation-observations";
 import { paidRunPreflight } from "~/server/domains/purchase-import/service/execution-transport";
+import { reviewOrderTarget } from "~/server/domains/purchase-money/repo/order-purchase-review";
+import { readSenderAttributions } from "~/server/domains/purchase-money/repo/sender-attribution-read";
 import { ensureRun } from "~/server/domains/run/repo/ensure-run";
 import {
   canDispatchRunCoordinator,
@@ -91,7 +93,6 @@ import {
 } from "./mail-import-settings";
 import { MAIL_SOURCE_TRANSFER_OPERATION } from "./mail-run-membership";
 import { setSenderAttribution } from "./sender-attribution";
-import { readSenderAttributions } from "./sender-attribution-read";
 
 // Admission must bind original sources without a known Vendor, order, or Mac;
 // replay cannot create a second Run, and stale/foreign sources cannot enter it.
@@ -811,6 +812,7 @@ describe("mail research admission", () => {
           targetFingerprint: prepared.prepared.orders[0]!.targetFingerprint,
           batch: [],
           stableOrderId: "idless-old-wait",
+          promoteObservation: promoteHistoricalAcceptedObservation,
         }),
       );
     await expect(reviewIdlessCommit(seller.id)).rejects.toThrow(

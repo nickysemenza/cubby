@@ -71,14 +71,9 @@ import {
 } from "~/server/domains/email/repo/email-purchase-decision";
 import { decideExpenseLineRole } from "~/server/domains/expense/service/expense-line-role";
 import {
-  reviewOrderTarget,
-  type OrderBatch,
-} from "~/server/domains/financial-transaction/repo/order-purchase-review";
-import {
-  commitOrderEvidence,
-  publishHeldOrderReview,
-  readOrderSettlement,
-} from "~/server/domains/financial-transaction/repo/order-purchase-settlement";
+  parseMailSourceKey,
+  type RetainedMail,
+} from "~/server/domains/mail/repo/retained-mail";
 import { amazonAsin } from "~/server/domains/product/repo/amazon-asin";
 import {
   externalIdKey,
@@ -94,16 +89,10 @@ import {
   PRODUCT_IDENTITY_REVIEW_REASON,
 } from "~/server/domains/product/repo/resolve-names";
 import {
-  acceptedOrders,
-  acceptedOrdersForEmailSql,
-} from "~/server/domains/purchase-import/repo/accepted-order-read";
-import {
   type ImportScope,
   ImportSourceUnavailable,
   loadImportScope,
   canonicalMailSourceKey,
-  parseMailSourceKey,
-  type RetainedMailSource,
   retainedMailSource,
   readUnchangedMailSource,
 } from "~/server/domains/purchase-import/repo/import-scope";
@@ -117,14 +106,37 @@ import {
   mailSourceTransferReceipt,
 } from "~/server/domains/purchase-import/repo/mail-run-membership";
 import { settleMailRunInReview } from "~/server/domains/purchase-import/repo/mail-run-settlement";
+import { publishHeldOrderReview } from "~/server/domains/purchase-import/repo/reconciliation-publication";
+import {
+  acceptedOrders,
+  acceptedOrdersForEmailSql,
+} from "~/server/domains/purchase-money/repo/accepted-order-read";
 import {
   MODEL_STYLE_MATCH_REASON,
   modelStyleTokens,
   sharesModelWithinManufacturer,
-} from "~/server/domains/purchase-import/repo/manufacturer-identity";
-import { retainOrderAliases } from "~/server/domains/purchase-import/repo/order-aliases";
-import { recordRetainedImportAcceptance } from "~/server/domains/purchase-import/repo/source-claim-family";
-import { sourceOrderKey } from "~/server/domains/purchase-import/repo/source-order-key";
+} from "~/server/domains/purchase-money/repo/manufacturer-identity";
+import { retainOrderAliases } from "~/server/domains/purchase-money/repo/order-aliases";
+import {
+  appendOrderEvidence,
+  orderEventKey,
+  orderPaymentKeys,
+} from "~/server/domains/purchase-money/repo/order-evidence";
+import { normalizeOrderKey } from "~/server/domains/purchase-money/repo/order-identity";
+import {
+  reviewOrderTarget,
+  type OrderBatch,
+} from "~/server/domains/purchase-money/repo/order-purchase-review";
+import {
+  commitOrderEvidence,
+  readOrderSettlement,
+} from "~/server/domains/purchase-money/repo/order-purchase-settlement";
+import { recordRetainedImportAcceptance } from "~/server/domains/purchase-money/repo/source-claim-family";
+import { sourceOrderKey } from "~/server/domains/purchase-money/repo/source-order-key";
+import {
+  lineExternalIdentity,
+  lineIdentifierRequests,
+} from "~/server/domains/purchase-money/repo/writer-decisions";
 import { actorSnapshot, ensureRun } from "~/server/domains/run/repo/ensure-run";
 import {
   importReviewGap,
@@ -157,22 +169,12 @@ import {
 import { readMailOwnerEvidence } from "../repo/mail-owner";
 import type { MailOwnerContext } from "../repo/mail-owner-types";
 import {
-  appendOrderEvidence,
-  orderEventKey,
-  orderPaymentKeys,
-} from "../repo/order-evidence";
-import { normalizeOrderKey } from "../repo/order-identity";
-import {
   connectedOrderPurchaserProof,
   assertPurchaserBinding,
   assertTargetOwnedBy,
   readPurchaserProof,
   runVendorAccountFor,
 } from "../repo/purchaser-evidence";
-import {
-  lineExternalIdentity,
-  lineIdentifierRequests,
-} from "../repo/writer-decisions";
 import { mailJudgmentEvidence } from "../service/mail-source-judgment";
 import { attachOrderLineThumbnails } from "./line-thumbnails";
 import {
@@ -228,7 +230,7 @@ async function preparedOrderVendor(
   db: Database,
   order: PreparePurchaseImportInput["orders"][number],
   scope: ImportScope,
-  mail: RetainedMailSource | null | undefined,
+  mail: RetainedMail | null | undefined,
   actor: ActorContext,
 ) {
   const seller = order.vendor
@@ -279,7 +281,7 @@ async function retainedMailSources(
 ) {
   const retained = new Map<
     PreparePurchaseImportInput["orders"][number],
-    RetainedMailSource | null
+    RetainedMail | null
   >();
   for (const order of orders)
     retained.set(
@@ -710,7 +712,7 @@ async function fenceOwnMailSources(
   db: Database,
   scope: ImportScope,
   actor: ActorContext,
-  mails: Iterable<RetainedMailSource | null | undefined>,
+  mails: Iterable<RetainedMail | null | undefined>,
 ) {
   if (runPurposePolicy(scope.purpose).mailSources !== "owner") return [];
   return fenceStandaloneMailSources(db, {
@@ -1700,7 +1702,7 @@ async function commitInRun(
           scope.runId,
           input.prepareOperationId,
         );
-        const mailSources = new Map<string, RetainedMailSource | null>();
+        const mailSources = new Map<string, RetainedMail | null>();
         const orderTargets = new Map<
           string,
           Awaited<ReturnType<typeof reviewOrderTarget>>["targetPurchaseId"]
@@ -1796,6 +1798,10 @@ async function commitInRun(
                 )?.distinctFromPurchases ?? [],
               batch: batchReceipts,
               stableOrderId: order.stableOrderId,
+              promoteObservation: async (tx, sourceOrderId) =>
+                (
+                  await import("~/server/domains/purchase-import/repo/reconciliation-observations")
+                ).promoteHistoricalAcceptedObservation(tx, sourceOrderId),
             });
             orderTargets.set(order.id, targetPurchaseId);
             // The same bytes this member's accepted source already holds,
@@ -1987,7 +1993,7 @@ async function commitInRun(
           string,
           Map<
             number,
-            import("~/server/domains/purchase-import/policy/import-lines").ExistingExpenseSnapshot
+            import("~/server/domains/purchase-money/policy/import-lines").ExistingExpenseSnapshot
           >
         >();
         async function resolvePreparedProducts() {
@@ -2177,7 +2183,7 @@ async function commitInRun(
             ),
           );
         const { prepareDeletedPurchaseReimport } =
-          await import("~/server/domains/purchase-import/repo/deleted-purchase-reimport");
+          await import("~/server/domains/purchase-money/repo/deleted-purchase-reimport");
         const reimports = await prepareDeletedPurchaseReimport(
           database,
           observations.filter(

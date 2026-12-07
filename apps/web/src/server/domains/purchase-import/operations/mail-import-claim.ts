@@ -52,35 +52,35 @@ import {
   vendorAccount,
 } from "~/server/db/schema";
 import { readEmailPurchaseAssociations } from "~/server/domains/email/repo/email-purchase-associations";
-import {
-  bookUnconfirmedOrder,
-  readKeyedOrderTargets,
-  ORDER_REVIEW_CANDIDATES_MAX,
-  readOrderReviewCandidates,
-  type OrderReviewCandidate,
-} from "~/server/domains/financial-transaction/repo/order-purchase-review";
 import { readRetainedMail } from "~/server/domains/mail/repo/retained-mail";
 import { readMailAttemptRecovery } from "~/server/domains/purchase-import/repo/mail-attempts";
 import {
   readMailRunSources,
   researchingMailSource,
 } from "~/server/domains/purchase-import/repo/mail-run-membership";
+import { normalizeOrderKey } from "~/server/domains/purchase-money/repo/order-identity";
+import {
+  bookUnconfirmedOrder,
+  readKeyedOrderTargets,
+  ORDER_REVIEW_CANDIDATES_MAX,
+  readOrderReviewCandidates,
+  type OrderReviewCandidate,
+} from "~/server/domains/purchase-money/repo/order-purchase-review";
+import { type MailRuleCandidate } from "~/server/domains/purchase-money/repo/order-purchase-review";
+import { senderProofVendor } from "~/server/domains/purchase-money/repo/sender-vendors";
 import { runPassMemberRequested } from "~/server/domains/run/repo/run-execution";
 import { recordShipmentEvidence } from "~/server/domains/shipment/repo/evidence";
 import { AppError } from "~/server/errors/app-error";
 
 import { mailReadContent } from "../repo/gmail/read-content";
-import { senderProofVendor } from "../repo/import-vendor";
 import {
   countRetainedMailAttachments,
   hasUnrecognisedTracking,
   readEmailMailKeys,
   readMailProductCandidates,
   type MailKeys,
-  type MailRuleCandidate,
   type MailProductEvidence,
 } from "../repo/mail-rule-evidence";
-import { normalizeOrderKey } from "../repo/order-identity";
 import {
   carrierNotice,
   decideMailByRule,

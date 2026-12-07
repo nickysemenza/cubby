@@ -14,7 +14,7 @@ import { lookupProductIdentifierSources } from "~/server/domains/product/repo/pr
 import {
   acceptedOrderPurchasesSql,
   acceptedOrderLinesFrom,
-} from "~/server/domains/purchase-import/repo/accepted-order-read";
+} from "~/server/domains/purchase-money/repo/accepted-order-read";
 import { liveLinks } from "~/server/generic/entity-links/repo/entity-links";
 
 const log = createLogger("product-identity-claims");

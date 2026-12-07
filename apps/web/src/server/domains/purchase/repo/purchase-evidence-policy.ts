@@ -38,12 +38,12 @@ import { effectiveExpenseSpendingCategorySql } from "~/server/domains/expense/re
 import {
   acceptedOrdersBoundToSql,
   acceptedOrderLinesSql,
-} from "~/server/domains/purchase-import/repo/accepted-order-read";
+} from "~/server/domains/purchase-money/repo/accepted-order-read";
 import {
   foreignReceiptExpenseSql,
   foreignReceiptSourceSql,
   unpricedForeignExpenseSql,
-} from "~/server/domains/purchase-import/repo/writer-policy";
+} from "~/server/domains/purchase-money/repo/writer-policy";
 import { resolveLiveShortcode } from "~/server/generic/shortcode/repo/shortcode-resolver";
 
 // Alias-qualified columns preserve correlation when Drizzle compiles a

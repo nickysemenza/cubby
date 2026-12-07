@@ -23,15 +23,15 @@ import {
   productionOrderMailContentStorage,
   putOrderMailContent,
 } from "~/server/domains/mail/repo/order-mail-content-storage";
+import {
+  assertMailFinancialEvidenceCurrent,
+  type PreparedMailFinancialEvent,
+} from "~/server/domains/purchase-money/repo/mail-financial-event";
 
 import {
   memberImportWorld,
   retainedMailFixture,
 } from "../operations/order-import.fixtures";
-import {
-  assertMailFinancialEvidenceCurrent,
-  type PreparedMailFinancialEvent,
-} from "../repo/mail-financial-event";
 import { prepareMailFinancialEvent } from "./mail-financial-event";
 
 const body =

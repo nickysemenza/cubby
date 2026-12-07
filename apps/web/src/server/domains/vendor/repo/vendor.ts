@@ -96,9 +96,9 @@ import { loadGmailCursor } from "~/server/domains/purchase-import/repo/gmail/per
 import { listMemberMailboxes } from "~/server/domains/purchase-import/repo/gmail/targets";
 import { vendorSearchTerms } from "~/server/domains/purchase-import/repo/gmail/vendor-identity";
 import { vendorMailQueries } from "~/server/domains/purchase-import/repo/gmail/vendor-mail-scope";
-import { rekeyMergedVendorOrders } from "~/server/domains/purchase-import/repo/order-identity";
 import { lockSenderAttributionAddress } from "~/server/domains/purchase-import/repo/sender-attribution";
-import { readSenderAttributions } from "~/server/domains/purchase-import/repo/sender-attribution-read";
+import { rekeyMergedVendorOrders } from "~/server/domains/purchase-money/repo/order-identity";
+import { readSenderAttributions } from "~/server/domains/purchase-money/repo/sender-attribution-read";
 import {
   assertBookingFolds,
   bookingFoldBlockers,

@@ -28,8 +28,8 @@ import { publishEmailLinkDecision } from "~/server/domains/email/repo/email-link
 import { updateEmailStateWhere } from "~/server/domains/email/repo/email-state-mutations";
 import { readRetainedMail } from "~/server/domains/mail/repo/retained-mail";
 import { listEmailDecisions } from "~/server/domains/purchase-import/repo/email-decisions";
-import { orderEvidence } from "~/server/domains/purchase-import/repo/order-evidence";
 import { productionMailTriage } from "~/server/domains/purchase-import/service/gmail/triage-model";
+import { orderEvidence } from "~/server/domains/purchase-money/repo/order-evidence";
 import { ensureRun } from "~/server/domains/run/repo/ensure-run";
 import { append, evidenceRow } from "~/server/kernel/api";
 

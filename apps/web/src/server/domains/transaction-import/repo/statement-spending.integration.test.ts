@@ -68,13 +68,11 @@ import {
   updateFinancialTransaction,
 } from "~/server/domains/financial-transaction/repo/financial-transaction";
 import { manualTransactionEvidence } from "~/server/domains/financial-transaction/repo/manual-evidence";
-import { readOrderReviewCandidates } from "~/server/domains/financial-transaction/repo/order-purchase-review";
 import { createPurchaseEventRecord } from "~/server/domains/financial-transaction/repo/purchase-event-mutations";
 import { expenseRecords } from "~/server/domains/financial-transaction/repo/purchase-event-records";
-import {
-  purchaseAsks,
-  statementAsks,
-} from "~/server/domains/financial-transaction/service/purchase-asks";
+import { statementAsks } from "~/server/domains/financial-transaction/service/statement-asks";
+import { readOrderReviewCandidates } from "~/server/domains/purchase-money/repo/order-purchase-review";
+import { purchaseAsks } from "~/server/domains/purchase-money/service/purchase-asks";
 import { deletePurchases } from "~/server/domains/purchase/repo/purchase";
 import { decideStatement } from "~/server/domains/transaction-import/repo/statement-decisions";
 import { readBackgroundWork } from "~/server/domains/work/repo/background-work-read";

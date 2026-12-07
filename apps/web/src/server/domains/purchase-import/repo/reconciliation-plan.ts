@@ -19,7 +19,8 @@ import {
   importSourceProduct,
   sourceOrderObservation,
 } from "~/server/db/schema";
-import { sameLineTitle } from "~/server/domains/purchase-import/policy/import-lines";
+import { sameLineTitle } from "~/server/domains/purchase-money/policy/import-lines";
+import { receiptProductQuantity } from "~/server/domains/purchase-money/repo/writer-plan";
 import { assertClassificationPolicies } from "~/server/domains/spending-category/repo/classification-field-policy";
 
 import { reconciliationFingerprint } from "./reconciliation-observations";
@@ -27,7 +28,6 @@ import type {
   ReconciliationFix,
   ReconciliationState,
 } from "./reconciliation-state";
-import { receiptProductQuantity } from "./writer-plan";
 
 /** Reconciliation state reads Expense cost on the dollar-number wire. */
 type DollarExpense = Omit<typeof expense.$inferSelect, "cost"> & {

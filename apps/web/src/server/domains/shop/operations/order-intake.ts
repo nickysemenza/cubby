@@ -54,12 +54,12 @@ import {
   bookConnectedOrder,
   prepareProductCandidates,
 } from "~/server/domains/purchase-import/operations/import-orders";
-import { acceptedOrdersBoundTo } from "~/server/domains/purchase-import/repo/accepted-order-read";
 import { resolveImportVendor } from "~/server/domains/purchase-import/repo/import-vendor";
+import { acceptedOrdersBoundTo } from "~/server/domains/purchase-money/repo/accepted-order-read";
 import {
   purchaseForOrderAliases,
   retainOrderAliases,
-} from "~/server/domains/purchase-import/repo/order-aliases";
+} from "~/server/domains/purchase-money/repo/order-aliases";
 import { recordShipmentEvidence } from "~/server/domains/shipment/repo/evidence";
 import { vendorIdentityMatches } from "~/server/domains/vendor/repo/vendor";
 import { recordChange } from "~/server/generic/changes/repo/change";

@@ -20,7 +20,7 @@ import {
   shipmentObservation,
   shipmentObservationCapture,
 } from "~/server/db/retained-tables";
-import { ORDER_SOURCE_DESCRIPTORS } from "~/server/domains/purchase-import/policy/order-source-descriptors";
+import { ORDER_SOURCE_DESCRIPTORS } from "~/server/domains/purchase-money/policy/order-source-descriptors";
 import {
   normalizeTrackingNumber,
   trackingIdentityNumber,

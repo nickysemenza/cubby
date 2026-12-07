@@ -1,8 +1,8 @@
 import { importExtractionOutcome } from "@cubby/schemas/purchase-import";
 import { describe, expect, it } from "vitest";
 
-import { buildPurchaseImportPlan } from "~/server/domains/purchase-import/policy/import-plan";
-import { lineExternalIdentity } from "~/server/domains/purchase-import/repo/writer-decisions";
+import { buildPurchaseImportPlan } from "~/server/domains/purchase-money/policy/import-plan";
+import { lineExternalIdentity } from "~/server/domains/purchase-money/repo/writer-decisions";
 
 describe("purchase import line identity", () => {
   it("groups duplicate vendor SKUs before independent identity decisions", () => {

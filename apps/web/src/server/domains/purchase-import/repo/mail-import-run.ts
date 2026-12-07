@@ -85,15 +85,10 @@ import {
 import { sqlEnumConstant } from "~/server/db/sql-enum";
 import { emailReviewsForEmailSql } from "~/server/domains/email/repo/email-decision-sql";
 import { emailLinkedPurchaseEvidenceSql } from "~/server/domains/email/repo/email-purchase-links";
-import { readKeyedOrderTargets } from "~/server/domains/financial-transaction/repo/order-purchase-review";
 import {
   readRetainedMail,
   type RetainedMail,
 } from "~/server/domains/mail/repo/retained-mail";
-import {
-  acceptedOrdersBoundTo,
-  acceptedOrdersBoundToSql,
-} from "~/server/domains/purchase-import/repo/accepted-order-read";
 import {
   findControlledMailImport,
   CONTROLLED_MAIL_SOURCE_STATUSES,
@@ -119,12 +114,21 @@ import {
   assertMailSourceIdentityReady,
   HISTORICAL_MAIL_SOURCE_IDENTITY_VERSION,
 } from "~/server/domains/purchase-import/repo/mail-source-identity";
+import { learnAcceptedSenders } from "~/server/domains/purchase-import/repo/sender-attribution";
+import {
+  acceptedOrdersBoundTo,
+  acceptedOrdersBoundToSql,
+} from "~/server/domains/purchase-money/repo/accepted-order-read";
+import {
+  normalizeOrderKey,
+  vendorOrderIdsSql,
+} from "~/server/domains/purchase-money/repo/order-identity";
 import {
   matchingOrderIdSql,
   normalizedOrderIdSql,
-} from "~/server/domains/purchase-import/repo/order-identity-sql";
-import { learnAcceptedSenders } from "~/server/domains/purchase-import/repo/sender-attribution";
-import { readSenderAttributions } from "~/server/domains/purchase-import/repo/sender-attribution-read";
+} from "~/server/domains/purchase-money/repo/order-identity-sql";
+import { readKeyedOrderTargets } from "~/server/domains/purchase-money/repo/order-purchase-review";
+import { readSenderAttributions } from "~/server/domains/purchase-money/repo/sender-attribution-read";
 import {
   actorSnapshot,
   assertRunParent,
@@ -152,7 +156,6 @@ import {
   readEmailMailKeys,
   readEmailMailKeysForMails,
 } from "./mail-rule-evidence";
-import { normalizeOrderKey, vendorOrderIdsSql } from "./order-identity";
 
 /** A member's own stop (`controlRun` cancel or abort), not a Run failure. */
 const MEMBER_STOP_FAILURE_CODES = ["user_cancelled", "dispatch_aborted"];

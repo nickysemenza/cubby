@@ -81,42 +81,50 @@ import {
   RETAINED_MAIL_PROVIDERS,
   retainedMailJoin,
 } from "~/server/domains/mail/repo/retained-mail";
+import { lineProductResolver } from "~/server/domains/purchase-import/repo/writer";
 import {
   importedLineMatchesExpense,
   matchCompletePaymentSet,
   sameLineTitle,
   sourceFinancialFacts,
-} from "~/server/domains/purchase-import/policy/import-lines";
-import { importLineWritePolicy } from "~/server/domains/purchase-import/policy/import-plan";
+} from "~/server/domains/purchase-money/policy/import-lines";
+import { importLineWritePolicy } from "~/server/domains/purchase-money/policy/import-plan";
 import {
   orderEventKey as policyOrderEventKey,
   orderSourceHeadField,
   reviewedOrderHead,
-} from "~/server/domains/purchase-import/policy/payment-keys";
-import { reviewedAttributionPrefix } from "~/server/domains/purchase-import/policy/replacement-attributions";
+} from "~/server/domains/purchase-money/policy/payment-keys";
+import { reviewedAttributionPrefix } from "~/server/domains/purchase-money/policy/replacement-attributions";
 import {
   acceptedOrderLinesSql,
   acceptedOrders,
   acceptedOrdersBoundTo,
   acceptedOrdersForEmailSql,
-} from "~/server/domains/purchase-import/repo/accepted-order-read";
+} from "~/server/domains/purchase-money/repo/accepted-order-read";
 import {
   appendOrderEvidence,
   appendOrderPayments,
   orderEventKey,
   orderPaymentKeys,
-} from "~/server/domains/purchase-import/repo/order-evidence";
-import { settleOrderEvidence } from "~/server/domains/purchase-import/repo/settle-order-evidence";
+} from "~/server/domains/purchase-money/repo/order-evidence";
+import {
+  findVendorOrderOwner,
+  vendorOrderOwners,
+} from "~/server/domains/purchase-money/repo/order-identity";
+import { settleOrderEvidence } from "~/server/domains/purchase-money/repo/settle-order-evidence";
 import {
   isLiveSourceOrder,
   readImportSourceClaimFamily,
   readOwnedSourceOrder,
   readSourceFamilyOrder,
   recordRetainedImportAcceptance,
-} from "~/server/domains/purchase-import/repo/source-claim-family";
-import { lineProductResolver } from "~/server/domains/purchase-import/repo/writer";
-import type { LineIdentityDecision } from "~/server/domains/purchase-import/repo/writer-decisions";
-import { unpricedForeignExpenseSql } from "~/server/domains/purchase-import/repo/writer-policy";
+} from "~/server/domains/purchase-money/repo/source-claim-family";
+import {
+  sourceObservationIdentityMatches,
+  sourceObservationIdentitySql,
+} from "~/server/domains/purchase-money/repo/source-observation-identity";
+import type { LineIdentityDecision } from "~/server/domains/purchase-money/repo/writer-decisions";
+import { unpricedForeignExpenseSql } from "~/server/domains/purchase-money/repo/writer-policy";
 import {
   purchaseEvidenceAuthority,
   workAcceptedOrderOwnersFor,
@@ -157,7 +165,6 @@ import {
   assertAllocationInvariance,
   redistributeBoundReplacementAttributions,
 } from "./aggregate-replacement";
-import { findVendorOrderOwner, vendorOrderOwners } from "./order-identity";
 import {
   acceptedSiblingConflicts,
   freezePreparedNewProductLine,
@@ -169,8 +176,6 @@ import {
   promoteHistoricalAcceptedObservation,
   reconciliationFingerprint,
   recordReviewedSourceMetadata,
-  sourceObservationIdentityMatches,
-  sourceObservationIdentitySql,
 } from "./reconciliation-observations";
 import {
   canonicalizeReviewedLegacyOriginal,

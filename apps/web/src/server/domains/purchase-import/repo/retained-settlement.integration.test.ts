@@ -30,17 +30,17 @@ import {
   sourceOccurrence,
 } from "~/server/db/schema";
 import { publishEmailLinkDecision } from "~/server/domains/email/repo/email-link-write";
+import { paymentAmountKey } from "~/server/domains/financial-transaction/policy/payment-amount-key";
 import {
   seedBankTransaction,
   updateSeedBankTransaction,
 } from "~/server/domains/financial-transaction/repo/bank.fixtures";
-import { provenOrderSettlement } from "~/server/domains/financial-transaction/repo/proven-order-settlement";
 import {
   appendOrderEvidence,
   orderEventKey,
-  paymentAmountKey,
-} from "~/server/domains/purchase-import/repo/order-evidence";
-import { orderProofDependencies } from "~/server/domains/purchase-import/repo/payment-match";
+} from "~/server/domains/purchase-money/repo/order-evidence";
+import { orderProofDependencies } from "~/server/domains/purchase-money/repo/payment-match";
+import { provenOrderSettlement } from "~/server/domains/purchase-money/repo/proven-order-settlement";
 import { recordSourceTransactionRecords } from "~/server/domains/transaction-import/repo/source-transaction-record";
 import { decide, reconcileNow, recordSubject } from "~/server/kernel/api";
 

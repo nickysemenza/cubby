@@ -62,8 +62,8 @@ import { loadEffectiveProductPricesById } from "~/server/domains/product/repo/pr
 import {
   canonicalOrderId,
   purchaseOwnerFor,
-} from "~/server/domains/purchase-import/repo/order-identity";
-import { foreignExpenseOriginSql } from "~/server/domains/purchase-import/repo/writer-policy";
+} from "~/server/domains/purchase-money/repo/order-identity";
+import { foreignExpenseOriginSql } from "~/server/domains/purchase-money/repo/writer-policy";
 import {
   foldChargeInto,
   renameChargeOrderId,

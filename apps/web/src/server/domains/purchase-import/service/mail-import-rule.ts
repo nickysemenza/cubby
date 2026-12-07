@@ -10,7 +10,7 @@ import type {
   MailEvent,
 } from "@cubby/schemas/mailbox-research";
 
-import type { MailRuleCandidate } from "../repo/mail-rule-evidence";
+import type { MailRuleCandidate } from "~/server/domains/purchase-money/repo/order-purchase-review";
 
 export const MAIL_IMPORT_RULE_REVISION = "mail-import-rule-2026-11-08.3";
 

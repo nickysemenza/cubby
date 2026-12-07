@@ -57,7 +57,7 @@ import { wakeRetainedMailClassification } from "~/server/domains/purchase-import
 import {
   appendEmailIdentity,
   mailOriginalEvidence,
-} from "~/server/domains/purchase-import/repo/order-evidence";
+} from "~/server/domains/purchase-money/repo/order-evidence";
 import { recordChange } from "~/server/generic/changes/repo/change";
 import { append, emitWrites, evidenceRow } from "~/server/kernel/api";
 import { enterWriteTransaction } from "~/server/kernel/gate";

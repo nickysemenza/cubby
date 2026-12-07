@@ -16,13 +16,13 @@ import {
   financialTransactionAllocation,
 } from "~/server/db/schema";
 import {
+  awaitingPostingSql,
+  transactionPostingStartSql,
+} from "~/server/domains/financial-transaction/repo/settlement-grace";
+import {
   financialTransactionWorkFacts,
   financialTransactionWorkOwners,
 } from "~/server/domains/financial-transaction/repo/work-facts";
-import {
-  awaitingPostingSql,
-  transactionPostingStartSql,
-} from "~/server/domains/purchase/repo/settlement-grace";
 import { recordScope } from "~/server/generic/work-queue/repo/work-declarations";
 import {
   selectWorkCandidates,

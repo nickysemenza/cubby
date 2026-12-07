@@ -54,7 +54,7 @@ import {
 } from "~/server/db/schema";
 import { loadStoredInventoryOwnershipTraces } from "~/server/domains/inventory/repo/ownership";
 import { loadProductOwnershipTimelines } from "~/server/domains/product/repo/ownership";
-import { orderEvidence } from "~/server/domains/purchase-import/repo/order-evidence";
+import { orderEvidence } from "~/server/domains/purchase-money/repo/order-evidence";
 import { purchasePurchasersSql } from "~/server/domains/purchase/repo/purchase-purchaser";
 import type { EntityKernelContext } from "~/server/entity-kernel/adapter";
 import { ENTITY_KERNEL_ENTITIES } from "~/server/entity-kernel/contracts";

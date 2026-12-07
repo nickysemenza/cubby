@@ -76,13 +76,13 @@ import {
   readRetainedMail,
   type RetainedMail,
 } from "~/server/domains/mail/repo/retained-mail";
-import { acceptedOrders } from "~/server/domains/purchase-import/repo/accepted-order-read";
+import { acceptedOrders } from "~/server/domains/purchase-money/repo/accepted-order-read";
 import {
   appendOrderEvidence,
   orderEventKey,
-} from "~/server/domains/purchase-import/repo/order-evidence";
-import { readSenderAttributions } from "~/server/domains/purchase-import/repo/sender-attribution-read";
-import { settleOrderEvidence } from "~/server/domains/purchase-import/repo/settle-order-evidence";
+} from "~/server/domains/purchase-money/repo/order-evidence";
+import { readSenderAttributions } from "~/server/domains/purchase-money/repo/sender-attribution-read";
+import { settleOrderEvidence } from "~/server/domains/purchase-money/repo/settle-order-evidence";
 import { deletePurchases } from "~/server/domains/purchase/repo/purchase";
 import {
   completeMemberSessionAssignment,
@@ -1098,7 +1098,7 @@ describe("public mail tool", () => {
     const { householdWrite, reconcileNow } =
       await import("~/server/kernel/api");
     const { orderEventKey } =
-      await import("~/server/domains/purchase-import/policy/payment-keys");
+      await import("~/server/domains/purchase-money/policy/payment-keys");
     const { removePurchases } =
       await import("~/server/domains/purchase/repo/purchase");
     // Persisted predecessor deletions ran the policy without recording rejection.

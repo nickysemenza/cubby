@@ -30,9 +30,9 @@ Change `extractedOrderInput` in `packages/schemas/src/extracted-order.ts` from a
 
 ### 2. Multi-source convergence and money booking
 
-Update accepted-observation selection in `apps/web/src/server/domains/financial-transaction/repo/order-purchase-event.ts` to rank complete observations by `authorityTier` before `createdAt`. A complete itemized breakdown with no lump `other_adjustment` outranks a lump-adjustment source regardless of arrival order, while `createdAt` breaks ties within the same tier.
+Update accepted-observation selection in `apps/web/src/server/domains/purchase-money/repo/order-purchase-event.ts` to rank complete observations by `authorityTier` before `createdAt`. A complete itemized breakdown with no lump `other_adjustment` outranks a lump-adjustment source regardless of arrival order, while `createdAt` breaks ties within the same tier.
 
-Emit the difference between a Shop order total and its line sum as a signed `other_adjustment` line, never `unclassified`, so booking completes without a paid classification call. Update `apps/web/src/server/domains/purchase-import/policy/retained-payments.ts` so one aggregate `{ total, tender: "unknown" }` payment row is compatible with any multi-leg payment set summing to the same total.
+Emit the difference between a Shop order total and its line sum as a signed `other_adjustment` line, never `unclassified`, so booking completes without a paid classification call. Update `apps/web/src/server/domains/purchase-money/policy/retained-payments.ts` so one aggregate `{ total, tender: "unknown" }` payment row is compatible with any multi-leg payment set summing to the same total.
 
 Compute the `SourceOrderObservation` checksum strictly from canonical financial order facts: seller, placement timestamp, currency, grand total, line items, unit prices, and quantities. Exclude `status`, `delivery_status`, and `fulfillment.events` so delivery polling never appends duplicate order observations.
 

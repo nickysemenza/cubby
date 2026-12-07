@@ -2211,7 +2211,7 @@ async function applyBatch(
     )
       continue;
     const { publishBankPaymentNotice, paymentNoticeCohort } =
-      await import("~/server/domains/financial-transaction/repo/payment-notice");
+      await import("~/server/domains/purchase-money/repo/payment-notice");
     const conflict = await publishBankPaymentNotice(tx, key);
     if (conflict)
       plan.gaps.push({

@@ -94,12 +94,7 @@ import {
 import { writeUnreconciledEmailStateWhere } from "~/server/domains/email/repo/email-state-mutations";
 import { loadEmailImportOutcomes } from "~/server/domains/email/repo/import-outcome";
 import { reopenMissingOriginalResearch } from "~/server/domains/email/repo/missing-original-disposition";
-import { lockOrderLinkTargets } from "~/server/domains/financial-transaction/repo/order-purchase-review";
-import {
-  admitBankPaymentNotice,
-  paymentNoticePrefix,
-  previewBankPaymentNotice,
-} from "~/server/domains/financial-transaction/repo/payment-notice";
+import { paymentNoticePrefix } from "~/server/domains/financial-transaction/policy/bank-payment-notice";
 import { linkStagedPurchaseAttachment } from "~/server/domains/image/repo/image-storage";
 import {
   RETAINED_MAIL_PROVIDERS,
@@ -108,7 +103,6 @@ import {
   retainedMailJoin,
   type RetainedMail,
 } from "~/server/domains/mail/repo/retained-mail";
-import { normalizeOrderKey } from "~/server/domains/purchase-import/policy/order-identity";
 import { controlledMailScopeForRun } from "~/server/domains/purchase-import/repo/controlled-mail-import";
 import { GmailApiError } from "~/server/domains/purchase-import/repo/gmail/types";
 import { isClosedMailSearch } from "~/server/domains/purchase-import/repo/gmail/vendor-mail-scope";
@@ -120,7 +114,25 @@ import {
   mailHolderOut,
 } from "~/server/domains/purchase-import/repo/mail-run-membership";
 import { learnAcceptedSender } from "~/server/domains/purchase-import/repo/sender-attribution";
-import { readSenderAttributions } from "~/server/domains/purchase-import/repo/sender-attribution-read";
+import { normalizeOrderKey } from "~/server/domains/purchase-money/policy/order-identity";
+import {
+  assertMailFinancialEvidenceCurrent,
+  type PreparedMailFinancialEvent,
+} from "~/server/domains/purchase-money/repo/mail-financial-event";
+import {
+  importedMailJudgment,
+  linkedMailJudgment,
+  mailOutcomeOfEmailSql,
+  mailOutcomeSnapshotFor,
+  storedMailOutcome,
+  writeMailOutcomeReceipt,
+} from "~/server/domains/purchase-money/repo/mail-outcome";
+import { lockOrderLinkTargets } from "~/server/domains/purchase-money/repo/order-purchase-review";
+import {
+  admitBankPaymentNotice,
+  previewBankPaymentNotice,
+} from "~/server/domains/purchase-money/repo/payment-notice";
+import { readSenderAttributions } from "~/server/domains/purchase-money/repo/sender-attribution-read";
 import { ensureRun } from "~/server/domains/run/repo/ensure-run";
 import {
   insertOperation,
@@ -149,21 +161,9 @@ import { fitMailRead, mailReadContent } from "../repo/gmail/read-content";
 import { GMAIL_PAGE_SIZE } from "../repo/gmail/sync";
 import { GmailAuthorizationError } from "../repo/gmail/tokens";
 import {
-  assertMailFinancialEvidenceCurrent,
-  type PreparedMailFinancialEvent,
-} from "../repo/mail-financial-event";
-import {
   recordMailFinancialEvidence,
   reconcileMailRefundReview,
 } from "../repo/mail-financial-review";
-import {
-  importedMailJudgment,
-  linkedMailJudgment,
-  mailOutcomeOfEmailSql,
-  mailOutcomeSnapshotFor,
-  storedMailOutcome,
-  writeMailOutcomeReceipt,
-} from "../repo/mail-outcome/outcome";
 import { readMailOwnerEvidence } from "../repo/mail-owner";
 import type { MailOwnerContext } from "../repo/mail-owner-types";
 import {

@@ -25,7 +25,7 @@ import {
 import { financialAccount, vendor } from "~/server/db/schema";
 import { withinPostingDateWindow } from "~/server/domains/financial-transaction/policy/settlement-window";
 import { matchStatementAccount } from "~/server/domains/financial-transaction/policy/statement-account";
-import { FUNDED_STATEMENT_SPENDING } from "~/server/domains/financial-transaction/repo/purchase-event";
+import { FUNDED_STATEMENT_SPENDING } from "~/server/domains/purchase-money/repo/purchase-event";
 import { statementProviderAccountId } from "~/server/domains/transaction-import/policy/source-transaction-record-identity";
 import { statementAcceptance } from "~/server/domains/transaction-import/repo/statement-decisions";
 import { createAppError } from "~/server/errors/app-error";

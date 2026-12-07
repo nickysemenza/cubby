@@ -524,7 +524,7 @@ export async function publishHistoryAcquisitionBatch(
     const { append, evidenceRow, recordIdentity } =
       await import("~/server/kernel/api");
     const { emailEvidence } =
-      await import("~/server/domains/purchase-import/repo/order-evidence");
+      await import("~/server/domains/purchase-money/repo/order-evidence");
     const { emailPredictionEvidence } =
       await import("~/server/domains/email/repo/email-state");
     const { supersedeLegacyEmails } = await import("./persistence");

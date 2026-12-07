@@ -9,18 +9,7 @@ import {
   type ImportWriterInput,
 } from "@cubby/schemas/purchase-import";
 import { sha256Hex } from "@cubby/shared/sha256";
-import {
-  and,
-  asc,
-  eq,
-  inArray,
-  isNotNull,
-  isNull,
-  or,
-  sql,
-  type SQLWrapper,
-} from "drizzle-orm";
-import { alias } from "drizzle-orm/pg-core";
+import { and, asc, eq, inArray, isNotNull, isNull, or, sql } from "drizzle-orm";
 import { z } from "zod";
 
 import type { DrizzleTransaction } from "~/server/db";
@@ -29,7 +18,6 @@ import { notDeleted } from "~/server/db/helpers/predicates";
 import { requestedRows } from "~/server/db/helpers/requested";
 import { evidenceBinding, recordKey } from "~/server/db/kernel-schema";
 import {
-  entityIdentity,
   entityAttachment,
   importSourceProduct,
   importSourceClaim,
@@ -40,13 +28,17 @@ import {
   purchase,
   sourceOrderObservation,
 } from "~/server/db/schema";
-import { orderEventKey } from "~/server/domains/purchase-import/policy/payment-keys";
-import { resolveOrderScopeKeys } from "~/server/domains/purchase-import/repo/order-aliases";
+import { orderEventKey } from "~/server/domains/purchase-money/policy/payment-keys";
+import { resolveOrderScopeKeys } from "~/server/domains/purchase-money/repo/order-aliases";
 import {
   type LiveSourceOrder,
   readImportSourceClaimFamily,
   readSourceFamilyOrder,
-} from "~/server/domains/purchase-import/repo/source-claim-family";
+} from "~/server/domains/purchase-money/repo/source-claim-family";
+import {
+  sourceObservationIdentityMatches,
+  sourceObservationIdentitySql,
+} from "~/server/domains/purchase-money/repo/source-observation-identity";
 import { append, evidenceRow } from "~/server/kernel/api";
 import { enterWriteTransaction } from "~/server/kernel/gate";
 import { jsonSnapshot } from "~/server/lib/canonical-json";
@@ -216,7 +208,7 @@ export async function recordSourceOrderObservation(
   const observationId = crypto.randomUUID();
   await append(db, [
     evidenceRow(
-      (await import("~/server/domains/purchase-import/repo/order-evidence"))
+      (await import("~/server/domains/purchase-money/repo/order-evidence"))
         .orderEvidence,
       { ...values, orderScopeKey, id: observationId, createdAt: new Date() },
     ),
@@ -230,45 +222,6 @@ export async function recordSourceOrderObservation(
       "Source observation identity changed; review its ownership.",
     );
   return created;
-}
-
-const observationIdentity = alias(
-  entityIdentity,
-  "source_observation_identity",
-);
-
-/** Existing Entity redirects are compressed at merge; historical UUIDs never move. */
-export function sourceObservationIdentitySql(
-  kind: "purchase" | "vendor" | "product",
-  original: SQLWrapper,
-  current: SQLWrapper,
-) {
-  return sql<boolean>`(${original} = ${current} OR EXISTS (
-    SELECT 1 FROM ${entityIdentity} AS "source_observation_identity"
-    WHERE ${observationIdentity.id} = ${original}
-      AND ${observationIdentity.kind} = ${kind}
-      AND ${observationIdentity.mergedIntoId} = ${current}
-  ))`;
-}
-
-export async function sourceObservationIdentityMatches(
-  tx: Pick<DrizzleTransaction, "select">,
-  kind: "purchase" | "vendor" | "product",
-  original: string,
-  current: string,
-) {
-  if (original === current) return true;
-  const [identity] = await tx
-    .select({ id: entityIdentity.id })
-    .from(entityIdentity)
-    .where(
-      and(
-        eq(entityIdentity.id, original),
-        eq(entityIdentity.kind, kind),
-        eq(entityIdentity.mergedIntoId, current),
-      ),
-    );
-  return Boolean(identity);
 }
 
 /** Promote stored evidence only; absent historical decisions and media remain unknown. */
