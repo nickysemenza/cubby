@@ -971,6 +971,8 @@ const CONFLICT_COUNT = {
  * returns a locked scope that never reached the gate to one conflict short of
  * the locked path.
  */
+const RELEASE_DEADLOCK_RETRIES = 3;
+
 async function releaseClaims(
   q: Q,
   claims: readonly ClaimedScope[],
@@ -978,9 +980,7 @@ async function releaseClaims(
   delayMs = 0,
 ) {
   if (!claims.length) return;
-  // Rows are locked in the order every dirtying writer locks them (kind, then
-  // key), so a release never waits on a writer that waits on it.
-  await q.execute(sql`
+  const statement = sql`
     WITH held AS MATERIALIZED (
       SELECT d."scopeKind", d."scopeKey" FROM "ScopeDirty" d
       JOIN unnest(${orderedTextArrayParam(claims.map((item) => item.kind))}, ${orderedTextArrayParam(claims.map((item) => item.key))}, ${orderedTextArrayParam(claims.map((item) => item.token))}) AS wanted(kind, key, token)
@@ -989,7 +989,27 @@ async function releaseClaims(
     )
     UPDATE "ScopeDirty" d SET "claimToken" = NULL, "claimDeadline" = NULL, conflicts = ${CONFLICT_COUNT[count]}
       ${delayMs > 0 ? sql`, "availableAt" = greatest(d."availableAt", now() + make_interval(secs => ${delayMs / 1000}))` : sql``}
-    FROM held WHERE d."scopeKind" = held."scopeKind" AND d."scopeKey" = held."scopeKey"`);
+    FROM held WHERE d."scopeKind" = held."scopeKind" AND d."scopeKey" = held."scopeKey"`;
+  // Rows are locked in the order every dirtying writer locks them (kind, then
+  // key). When called on the root pool outside an enclosing transaction, retry
+  // transient 40P01 deadlocks against concurrent applyBatch markDirty writes.
+  const canRetry = !("rollback" in q);
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      await q.execute(statement);
+      return;
+    } catch (error) {
+      if (
+        !canRetry ||
+        attempt >= RELEASE_DEADLOCK_RETRIES ||
+        findPgError(error)?.code !== "40P01"
+      )
+        throw error;
+      await new Promise((resolve) =>
+        setTimeout(resolve, 25 * 2 ** attempt + Math.floor(Math.random() * 25)),
+      );
+    }
+  }
 }
 
 /** Queue the union of missing envelopes and replace all scope links together. */

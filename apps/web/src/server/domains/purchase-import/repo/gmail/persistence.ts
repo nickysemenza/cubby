@@ -489,6 +489,21 @@ function mailboxMetadataFields(
   };
 }
 
+/** Read-only protection pre-check so maintenance skips protected originals without taking the mail write gate. */
+async function isUnrelatedOriginalProtected(
+  db: Database,
+  input: { ledgerPartyId: string; mailboxId: string; messageId: string },
+): Promise<boolean> {
+  const [original] = await readRetainedMailIdentity(db, {
+    ledgerPartyIds: [parseEntityId("ledgerParty", input.ledgerPartyId)],
+    mailboxId: input.mailboxId,
+    messageId: input.messageId,
+  });
+  if (!original) return false;
+  if (await mailSourceIdentityBlocked(getDb(db), original)) return true;
+  return hasAcceptedEmailAssociation(db, input);
+}
+
 /** Content disposal keeps identity, checksums and history; accepted evidence remains protected. */
 export async function clearUnrelatedOriginal(
   db: Database,
@@ -809,6 +824,10 @@ export async function disposeUnrelatedOriginalsPage(
     let lastCompletedId: string | null = afterId;
     for (const message of retained) {
       try {
+        if (await isUnrelatedOriginalProtected(db, message)) {
+          lastCompletedId = message.id;
+          continue;
+        }
         const protectedOriginal = await clearUnrelatedOriginal(
           db,
           message,
@@ -874,7 +893,7 @@ export async function disposeExpiredSearchOriginalsPage(
   }: { limit?: number; afterId?: string | null } = {},
 ): Promise<OriginalDisposalPageResult> {
   const expired = await getDb(db)
-    .select({ id: emailTable.id, runId: emailTable.runId })
+    .select()
     .from(emailTable)
     .where(
       and(
@@ -894,6 +913,18 @@ export async function disposeExpiredSearchOriginalsPage(
   const failures: unknown[] = [];
   for (const candidate of expired) {
     try {
+      if (
+        (await deferClassificationRefresh(
+          db,
+          "classification_only",
+          candidate,
+        )) ||
+        (await hasAcceptedEmailAssociation(db, candidate)) ||
+        (await isUnrelatedOriginalProtected(db, candidate))
+      ) {
+        lastCompletedId = candidate.id;
+        continue;
+      }
       const disposed = await withTransactionDatabase(db, async (tx) => {
         await enterHouseholdGate(tx, "member", undefined, "mail");
         // Mail reads and controls lock Run before Email. A changed assignment is

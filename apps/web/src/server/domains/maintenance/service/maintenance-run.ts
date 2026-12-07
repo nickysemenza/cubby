@@ -117,7 +117,7 @@ function onceStep(
   };
 }
 
-const SEARCH_CLEANUP_PAGE = 200;
+const SEARCH_CLEANUP_PAGE = 500;
 const searchCleanupCursor = z
   .object({
     entityKind: searchableEntitySchema.optional(),
@@ -374,6 +374,7 @@ async function maintainRunHistory(
   state: RunsStepState,
 ): Promise<{
   done: number;
+  skipped?: number;
   errors: RunStepError[];
   nextState: RunsStepState;
   waitSeconds?: number;
@@ -409,12 +410,8 @@ async function maintainRunHistory(
         }
         return {
           done: expirePage.expired,
-          errors: [
-            ...errors,
-            failure(
-              "Stale Run expiration deferred after repeated write-gate contention",
-            ),
-          ],
+          skipped: 1,
+          errors,
           nextState: {
             ...state,
             phase: "reconcile",
@@ -436,15 +433,25 @@ async function maintainRunHistory(
         },
       };
     } catch (error) {
-      if (
-        isHouseholdWriteBusy(error) &&
-        state.gateRetries < MAX_GATE_BUSY_RETRIES
-      ) {
+      if (isHouseholdWriteBusy(error)) {
+        if (state.gateRetries < MAX_GATE_BUSY_RETRIES) {
+          return {
+            done: 0,
+            errors: [],
+            waitSeconds: GATE_BUSY_WAIT_SECONDS,
+            nextState: { ...state, gateRetries: state.gateRetries + 1 },
+          };
+        }
         return {
           done: 0,
+          skipped: 1,
           errors: [],
-          waitSeconds: GATE_BUSY_WAIT_SECONDS,
-          nextState: { ...state, gateRetries: state.gateRetries + 1 },
+          nextState: {
+            ...state,
+            phase: "reconcile",
+            expireAfter: null,
+            gateRetries: 0,
+          },
         };
       }
       return {
@@ -509,6 +516,7 @@ function runsStep(): StepDriver {
           kind: "progress",
           delta: {
             done: history.done,
+            ...(history.skipped ? { skipped: history.skipped } : {}),
             failed: history.errors.length,
           },
           ...(history.errors.length && { errors: history.errors }),
@@ -701,13 +709,8 @@ function originalDisposalStep(): StepDriver {
         }
         return {
           kind: "progress",
-          delta: { done: doneCount, failed: errors.length + 1 },
-          errors: [
-            ...errors,
-            failure(
-              "Email original disposal deferred after repeated write-gate contention",
-            ),
-          ],
+          delta: { done: doneCount, skipped: 1, failed: errors.length },
+          ...(errors.length && { errors }),
           cursor: null,
           done: true,
         };

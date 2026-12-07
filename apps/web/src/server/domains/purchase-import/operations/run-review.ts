@@ -135,7 +135,12 @@ async function reconcileSettledRunOnce(
   ) {
     await withTransaction(db, async (tx) => {
       // The gate before the Run row lock; releasing its Emails dirties them.
-      await enterHouseholdGate(databaseForTransaction(tx));
+      await enterHouseholdGate(
+        databaseForTransaction(tx),
+        "member",
+        undefined,
+        "mail",
+      );
       const [current] = await tx
         .select({
           status: runTable.status,
@@ -267,7 +272,12 @@ async function reconcileSettledRunOnce(
   if (scope.public.purpose === "mail_import") {
     const settled = await withTransaction(db, async (tx) => {
       // The gate before the Run row lock; completing the Run dirties it.
-      await enterHouseholdGate(databaseForTransaction(tx));
+      await enterHouseholdGate(
+        databaseForTransaction(tx),
+        "member",
+        undefined,
+        "mail",
+      );
       const [locked] = await tx
         .select({
           status: runTable.status,
@@ -450,7 +460,12 @@ export async function expireStaleRunsPage(
           db,
           async (transactionDb) => {
             // The gate before the Run row lock; failing the Run dirties it.
-            await enterHouseholdGate(transactionDb);
+            await enterHouseholdGate(
+              transactionDb,
+              "member",
+              undefined,
+              "mail",
+            );
             const database = getDb(transactionDb);
             const [locked] = await database
               .select({
@@ -567,6 +582,7 @@ async function stopRunForReviewOnce(
     await openHouseholdWriteTransaction(
       repositoryQueries(databaseForTransaction(tx)),
       "member",
+      "mail",
     );
     const [current] = await tx
       .select({
