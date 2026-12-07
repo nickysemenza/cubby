@@ -96,7 +96,9 @@ export {
   enterHouseholdGate,
   entityGateLane,
   householdWrite,
+  HOUSEHOLD_GATE_RETRY_MS,
   HouseholdWriteBusyError,
+  isHouseholdWriteBusy,
 } from "./gate";
 export { OwnedColumnWriteError } from "~/server/db/owned-columns";
 export type { MergeVerdict } from "./identity";

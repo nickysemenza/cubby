@@ -38,7 +38,7 @@ import {
   syncChangedEffectivePrices,
 } from "~/server/domains/product/repo/price-sync";
 import { loadEffectiveProductPricesById } from "~/server/domains/product/repo/pricing";
-import { householdWrite } from "~/server/kernel/api";
+import { householdWrite, isHouseholdWriteBusy } from "~/server/kernel/api";
 
 /** Foreign, non-manual live Purchases: the only ones a snap can move. */
 const foreignPurchases = (ids: readonly PurchaseId[]) =>
@@ -262,7 +262,9 @@ async function snapForeignPurchasesFx(
       }),
     );
   } catch (error) {
-    Sentry.captureException(scrubbedError(error));
+    if (!isHouseholdWriteBusy(error)) {
+      Sentry.captureException(scrubbedError(error));
+    }
     return 0;
   }
 }
