@@ -79,6 +79,46 @@ export const importAttemptsExhausted = (
       : email.checksum) &&
   email.importAttempts.count >= MAIL_IMPORT_ATTEMPTS_PER_REVISION;
 
+/**
+ * Failure text of a fault a later attempt can outlive, raised by Cubby's own
+ * writes rather than the coordinator's provider: a busy or lapsed household
+ * write, a write whose outcome the database could not confirm, and a lost,
+ * expired or lock-bound database session. Matched case-insensitively by
+ * JavaScript and by PostgreSQL (`~*`) alike.
+ */
+const TRANSIENT_FAILURE_DETAIL =
+  "HouseholdWriteBusyError|QueuedHouseholdGateBusyError|Cubby is applying other changes|ClaimLapsedError|DATABASE_WRITE_(BUSY|OUTCOME_UNCERTAIN|BUDGET_EXCEEDED)|(SQLSTATE|code)[^A-Za-z0-9]{0,3}(08[0-9A-Z]{3}|25P0[34]|55P03|57P01)|terminating connection|Connection terminated|transaction timeout|lock timeout";
+const transientFailureDetail = new RegExp(TRANSIENT_FAILURE_DETAIL, "iu");
+
+/** A coordinator that exhausted its runner retries ended without any outcome. */
+const RUNNER_CRASH_FAILURE = "job_failed";
+
+/**
+ * A failed Mail import whose failure a later attempt can outlive: the
+ * coordinator's own transient settlement, a runner crash that ended it
+ * without an outcome, or a failure detail naming a transient write fault.
+ * A member's abort never is.
+ */
+export function mailRunEndedTransiently(ended: {
+  status: string;
+  failureCode: string | null;
+  dispatchError: string | null;
+}): boolean {
+  return (
+    ended.status === "failed" &&
+    (ended.failureCode === agentFailureCode.enum.agent_transient ||
+      ended.failureCode === RUNNER_CRASH_FAILURE ||
+      (ended.failureCode !== agentFailureCode.enum.agent_aborted &&
+        transientFailureDetail.test(ended.dispatchError ?? "")))
+  );
+}
+
+/** {@link mailRunEndedTransiently} over the `Run` row in scope. */
+const mailRunEndedTransientlySql = sql`(${run.status} = ${"failed"} AND (
+  ${run.failureCode} IN (${agentFailureCode.enum.agent_transient}, ${RUNNER_CRASH_FAILURE})
+  OR (${run.failureCode} IS DISTINCT FROM ${agentFailureCode.enum.agent_aborted}
+    AND coalesce(${run.dispatchError}, '') ~* ${TRANSIENT_FAILURE_DETAIL})))`;
+
 export const MAIL_SOURCE_TRANSFER_OPERATION = "mail_source_transfer";
 
 export const CLASSIFICATION_RUN_PURPOSES: readonly (typeof run.$inferSelect.purpose)[] =
@@ -513,11 +553,30 @@ export async function transferMailRunSources(
  * Emails stay with it as `unsettled`, for its retry or restart, or a new
  * evidence revision.
  */
-/** Release a Run's own targetless hold or transient retry within its admission budget. */
+/**
+ * Release a Run's own targetless hold or transient retry within its admission
+ * budget. A Run that ended transiently (see {@link mailRunEndedTransiently})
+ * also releases the unsettled Emails it never judged: nothing about them
+ * failed, and a recheck Run's Emails still wait for their next revision.
+ */
 export async function releaseRetryableMailRunWaits(
   tx: DrizzleTransaction,
   runId: RunId,
 ) {
+  const [ended] = await tx
+    .select({
+      status: run.status,
+      failureCode: run.failureCode,
+      dispatchError: run.dispatchError,
+      input: run.input,
+    })
+    .from(run)
+    .where(eq(run.id, runId));
+  const unjudgedReleasable =
+    !!ended &&
+    mailRunEndedTransiently(ended) &&
+    mailResearchRunInput.safeParse(ended.input).data?.evidenceRevision ===
+      undefined;
   const judgment = sql`(
     SELECT receipt.result #> '{mailOutcome,judgment}'
     FROM "RunOperation" receipt
@@ -539,7 +598,8 @@ export async function releaseRetryableMailRunWaits(
         sql`EXISTS (SELECT 1 FROM (SELECT ${judgment} AS value) latest
         WHERE latest.value->>'category' = ${"transient_failure"}
           OR (latest.value->>'category' = ${"source_held"}
-            AND latest.value->>'waitingOn' IS NULL))`,
+            AND latest.value->>'waitingOn' IS NULL)
+          OR (${unjudgedReleasable} AND latest.value IS NULL))`,
       ),
     )
     .returning({ id: emailTable.id });
@@ -547,6 +607,42 @@ export async function releaseRetryableMailRunWaits(
   if (released.length)
     await tx.update(run).set({ clientKey: null }).where(eq(run.id, runId));
   return released;
+}
+
+/**
+ * Return one Email an ended Mail import still holds without an outcome to
+ * Mail discovery: Email state's recovery, by a transient end with admissions
+ * left or by a member's or agent's recovery choice. Only the named holder's
+ * ended hold moves, so a choice never releases a later Run's work. An explicit
+ * readmission restarts the revision's admission count, as a member's retry
+ * does. The ended Run's admission key is cleared so readmitting the same
+ * source starts a new Run instead of replaying it. The caller reports the
+ * released Email's `runId` and `status`.
+ */
+export async function releaseRecoveredMailRunEmail(
+  db: RepositoryQueryInput,
+  input: { emailId: string; runId: string; resetAttempts: boolean },
+): Promise<string[]> {
+  const q = repositoryQueries(db);
+  const { rows } = await q.execute<{ id: string }>(sql`
+    UPDATE "Email" mail SET "runId" = NULL, status = ${"pending"},
+      "importAttempts" = CASE WHEN ${input.resetAttempts} THEN NULL ELSE mail."importAttempts" END,
+      "updatedAt" = now()
+    FROM "Run" holder
+    WHERE mail.id = ${input.emailId}::uuid AND mail."runId" = ${input.runId}::uuid
+      AND mail.status IN (${"unsettled"}, ${"researching"}) AND ${notDeleted("mail")}
+      AND holder.id = mail."runId" AND holder.purpose = ${"mail_import"}
+      AND holder.status IN (${sql.join(
+        ENDED_RUN_STATUSES.map((status) => sql`${status}`),
+        sql`, `,
+      )})
+    RETURNING mail.id`);
+  if (!rows.length) return [];
+  await q.execute(sql`
+    UPDATE "Run" SET "clientKey" = NULL
+    WHERE id = ${input.runId}::uuid AND "clientKey" IS NOT NULL`);
+  await recordChange(db, { kind: "source", categories: ["email"] });
+  return rows.map((row) => row.id);
 }
 
 /** Restore the status from this Run's exact outcome before releasing its remaining work. */
@@ -635,7 +731,13 @@ export async function releaseUnsettledMailRunSources(
   restored.push(...detached);
   if (!held.length) return restored;
   const [current] = await tx
-    .select({ startedAt: run.startedAt, input: run.input })
+    .select({
+      startedAt: run.startedAt,
+      input: run.input,
+      status: run.status,
+      failureCode: run.failureCode,
+      dispatchError: run.dispatchError,
+    })
     .from(run)
     .where(eq(run.id, runId));
   if (!current) throw new Error("Mail import Run was not found");
@@ -660,6 +762,8 @@ export async function releaseUnsettledMailRunSources(
           ),
           eq(run.status, "needs_review"),
         ),
+        // A transient end is no verdict on the Email; its admission still counted.
+        sql`NOT ${mailRunEndedTransientlySql}`,
         ne(run.id, runId),
         lt(run.startedAt, current.startedAt),
         eq(runOperation.state, "completed"),
@@ -704,17 +808,21 @@ export async function releaseUnsettledMailRunSources(
     }
   }
   // This Run's own claims count as attempts: its coordinator reached the
-  // Email and ended without settling it.
-  const ownClaims = await tx
-    .select({ result: attemptEvidence })
-    .from(runOperation)
-    .where(
-      and(
-        eq(runOperation.runId, runId),
-        eq(runOperation.kind, "claim_next_work"),
-        eq(runOperation.state, "completed"),
-      ),
-    );
+  // Email and ended without settling it. A transient end (a lost connection,
+  // a busy write gate, a runner crash) reached no verdict on the Email, so it
+  // returns to discovery while its admission count allows.
+  const ownClaims = mailRunEndedTransiently(current)
+    ? []
+    : await tx
+        .select({ result: attemptEvidence })
+        .from(runOperation)
+        .where(
+          and(
+            eq(runOperation.runId, runId),
+            eq(runOperation.kind, "claim_next_work"),
+            eq(runOperation.state, "completed"),
+          ),
+        );
   for (const row of ownClaims) {
     const claim = claimedMail.safeParse(row.result);
     if (!claim.success) continue;

@@ -100,6 +100,7 @@ import { getTableConfig, PgTable } from "drizzle-orm/pg-core";
 import type { Database } from "~/server/db";
 import { ENTITY_EDGE_SEMANTICS } from "~/server/db/entity-edge-semantics";
 import { INCOMING_EDGES } from "~/server/db/entity-incoming-edges";
+import { textArrayParam } from "~/server/db/helpers/array-param";
 import { getDb } from "~/server/db/helpers/core";
 import { findDirectedDependencyCycles } from "~/server/db/helpers/dependency-graph";
 import { notDeleted } from "~/server/db/helpers/predicates";
@@ -779,6 +780,12 @@ export async function findCancellationConservationViolations(
     problemDetectors.cancellationConservationViolations.item.shape.kind.enum;
   const vendorRole = expenseEconomicRoleSchema.enum.vendor;
   const cancelledDisposition = purchaseLifecycleDisposition.enum.cancelled;
+  const nonProductLineKinds = [
+    expenseLineKindSchema.enum.tax,
+    expenseLineKindSchema.enum.shipping,
+    expenseLineKindSchema.enum.tip,
+    expenseLineKindSchema.enum.fee,
+  ];
   const result = await getDb(db).execute<CancellationConservationRow>(sql`
     (
       WITH unlinked_offsets AS (
@@ -790,6 +797,7 @@ export async function findCancellationConservationViolations(
         WHERE ${notDeleted("e")}
           AND e."purchaseId" IS NOT NULL
           AND e."productId" IS NULL
+          AND NOT (e."lineKind" = ANY(${textArrayParam(nonProductLineKinds)}))
           AND e."costMinor" IS NOT NULL
           AND e."costMinor" < 0
           AND lower(e.name) LIKE '%cancel%'

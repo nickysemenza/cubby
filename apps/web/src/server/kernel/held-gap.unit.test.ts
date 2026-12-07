@@ -68,4 +68,113 @@ describe("held baseline review", () => {
     );
     expect(gap).toMatchObject({ workClass: "agent_work", actor: "agent" });
   });
+
+  it("never holds a change of evidence bindings alone for a member", () => {
+    const dropped = {
+      fact: { kind: "manualEntry", id: "synthetic-entry" },
+      eventKey: "synthetic-event",
+      basis: "proven",
+    };
+    const bindingOnly = {
+      keepsBaseline: true,
+      emits: [{ kind: "fixture.downstream", key: "synthetic" }],
+      bindings: { add: [], remove: [dropped] },
+    };
+    expect(heldBaselineHold(bindingOnly, [purchase, allocation])).toBeNull();
+    expect(
+      heldBaselineHold({ ...bindingOnly, memberSweep: true }, [purchase]),
+    ).toBeNull();
+    // A moved proof is still evidence only.
+    expect(
+      heldBaselineHold(
+        {
+          bindings: {
+            add: [{ ...dropped, eventKey: "synthetic-other" }],
+            remove: [dropped],
+          },
+        },
+        [purchase],
+      ),
+    ).toBeNull();
+    expect(
+      heldBaselineGap(
+        { kind: "purchaseEvent", key: "synthetic" },
+        "hash",
+        bindingOnly,
+        [purchase],
+      ),
+    ).toMatchObject({ workClass: "agent_work", holdKind: null });
+  });
+
+  it("still holds an attachment, which changes ownership", () => {
+    expect(
+      heldBaselineHold(
+        { ownership: { add: [{ entity: PURCHASE, id: "synthetic" }] } },
+        [purchase],
+      ),
+    ).toBe("settlement_conflict");
+  });
+
+  it("asks whether a first booking over an empty baseline is new history", () => {
+    const firstBooking = {
+      inserts: [
+        { table: PURCHASE, values: { orderRef: "SYN-1", amountMinor: 1250 } },
+        { table: ALLOCATION, values: { amountMinor: 1250 } },
+      ],
+      ownership: { add: [{ entity: PURCHASE }, { entity: ALLOCATION }] },
+      bindings: {
+        add: [
+          {
+            fact: { kind: "fixtureCharge", id: "synthetic" },
+            eventKey: "SYN-1",
+            basis: "proven",
+          },
+        ],
+        remove: [
+          {
+            fact: { kind: "manualEntry", id: "synthetic-cutover" },
+            eventKey: "baseline:empty:purchaseEvent:SYN-1",
+            basis: "baseline",
+          },
+        ],
+      },
+    };
+    expect(heldBaselineHold(firstBooking, [purchase, allocation])).toBe(
+      "identity_ambiguity",
+    );
+    expect(
+      heldBaselineGap(
+        { kind: "purchaseEvent", key: "SYN-1" },
+        "hash",
+        firstBooking,
+        [purchase, allocation],
+      ),
+    ).toMatchObject({ workClass: "member_hold", actor: "you" });
+    // Accepted history under a snapshot baseline keeps its money review.
+    expect(
+      heldBaselineHold(
+        {
+          ...firstBooking,
+          bindings: {
+            add: [],
+            remove: [
+              {
+                fact: { kind: "manualEntry", id: "synthetic-cutover" },
+                eventKey: "baseline:snapshot:synthetic",
+                basis: "baseline",
+              },
+            ],
+          },
+        },
+        [purchase, allocation],
+      ),
+    ).toBe("settlement_conflict");
+    // Rewriting a recorded total is never a first booking.
+    expect(
+      heldBaselineHold(
+        { ...firstBooking, ...update(PURCHASE, { amountMinor: 1300 }) },
+        [purchase, allocation],
+      ),
+    ).toBe("settlement_conflict");
+  });
 });

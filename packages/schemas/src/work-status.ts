@@ -1,14 +1,19 @@
 import { entitySchema } from "./entity";
 import { z } from "zod";
 
+/**
+ * Work that cannot finish on its own. `integrity` groups count standing
+ * findings of a hard data-integrity invariant by its diagnostic `kind`.
+ */
 const stuckGroup = z.object({
-  type: z.enum(["scope", "ask", "pass"]),
+  type: z.enum(["scope", "ask", "pass", "integrity"]),
   kind: z.string(),
   reason: z.enum([
     "unknown_outcome",
     "attempt_limit",
     "attempt_limit_retrying",
     "unregistered_reconciler",
+    "integrity_violation",
   ]),
   count: z.number().int().positive(),
 });

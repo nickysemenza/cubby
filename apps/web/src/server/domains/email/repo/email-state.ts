@@ -81,6 +81,12 @@ import {
   readEmailImportQuestionReasons,
 } from "~/server/domains/email/repo/import-question-policy";
 import { vendorPurchases } from "~/server/domains/financial-transaction/repo/money-read-indexes";
+import { emitEmailRunAssignment } from "~/server/domains/purchase-import/repo/mail-run-kernel";
+import {
+  importAttemptsExhausted,
+  mailRunEndedTransiently,
+  releaseRecoveredMailRunEmail,
+} from "~/server/domains/purchase-import/repo/mail-run-membership";
 import { purchaserQuestionActions } from "~/server/domains/purchase-import/repo/purchaser-evidence";
 import { orderEvidence } from "~/server/domains/purchase-money/repo/order-evidence";
 import {
@@ -434,12 +440,102 @@ function waitingEvidence(
   }
 }
 
+/**
+ * A recovery choice for an Email an ended Mail import still holds without an
+ * outcome, decided on the scope subject `emailState:<emailId>` at field
+ * `importRecovery:<checksum>`. It names the holding Run, so it never acts on
+ * a later Run's hold or a new evidence revision.
+ */
+const importRecoveryChoice = z.strictObject({
+  action: z.enum(["readmit", "skip"]),
+  run: z.string(),
+});
+const importRecoverySubject = (emailId: string) => `emailState:${emailId}`;
+const importRecoveryField = (checksum: string) => `importRecovery:${checksum}`;
+/** A chosen readmission: the publication releases the Email and restarts its admission count. */
+const IMPORT_READMIT_COHORT = "email:import-readmit";
+/** A transient end with admissions left: the publication releases the Email. */
+const IMPORT_RETRY_COHORT = "email:import-retry";
+const RECOVERY_RUN_PREFIX = "run:";
+
+type ImportRecovery =
+  | { kind: "skip" }
+  | {
+      kind: "readmit";
+      holder: Input["runs"][number];
+      resetAttempts: boolean;
+    }
+  | { kind: "offer"; holder: Input["runs"][number] };
+
+/**
+ * An unchanged checksum with an automatic admission left. A recheck Run's
+ * revision (`<checksum>:<revision>`) waits for its next revision instead.
+ */
+const automaticAdmissionLeft = (row: NonNullable<Input["row"]>) =>
+  !row.importAttempts ||
+  (row.importAttempts.revision === row.checksum &&
+    !importAttemptsExhausted(row));
+
+/**
+ * How a `failed` import recovers: the recovery choice on the holding Run, else
+ * a transient end (a lost connection, a busy write gate, a runner crash) with
+ * an admission left returns the Email to discovery by itself, else Pi or a
+ * member is offered both choices.
+ */
+function importRecoveryFor(
+  input: Input,
+  row: NonNullable<Input["row"]>,
+  outcome: ReturnType<typeof outcomeFor>,
+  c: Pure,
+): ImportRecovery | null {
+  if (outcome.outcome !== "failed") return null;
+  const holder = input.runs.find((held) => held.id === row.runId);
+  // Only an ended Run's open hold can return to discovery.
+  if (
+    !holder ||
+    !runStatusEnded(holder.status) ||
+    (row.status !== "unsettled" && row.status !== "researching")
+  )
+    return null;
+  const chosen = importRecoveryChoice.safeParse(
+    c
+      .assignments(importRecoverySubject(row.id))
+      .get(importRecoveryField(row.checksum))?.value,
+  );
+  if (chosen.success && chosen.data.run === holder.shortcode)
+    return chosen.data.action === "skip"
+      ? { kind: "skip" }
+      : { kind: "readmit", holder, resetAttempts: true };
+  return mailRunEndedTransiently(holder) && automaticAdmissionLeft(row)
+    ? { kind: "readmit", holder, resetAttempts: false }
+    : { kind: "offer", holder };
+}
+
+const importRecoveryActions = (
+  row: NonNullable<Input["row"]>,
+  holder: Input["runs"][number],
+): KernelGapAction[] =>
+  (
+    [
+      ["readmit", "Return this Email to mail import"],
+      ["skip", "Leave this Email unimported"],
+    ] as const
+  ).map(([action, label]) => ({
+    channel: "assignment",
+    kind: "set",
+    subject: importRecoverySubject(row.id),
+    field: importRecoveryField(row.checksum),
+    value: { action, run: holder.shortcode },
+    label,
+  }));
+
 function publishImportGap(
   input: Input,
   row: NonNullable<Input["row"]>,
   outcome: ReturnType<typeof outcomeFor>,
   classification: NonNullable<Input["row"]>["classification"],
   currentPurchaseEvidence: boolean,
+  recovery: ImportRecovery | null,
   c: Pure,
 ) {
   if (row.status === "excluded" || row.status === "deleted") return;
@@ -502,9 +598,30 @@ function publishImportGap(
     return;
   }
   if (outcome.outcome === "failed") {
+    if (recovery?.kind === "skip") return;
+    if (recovery?.kind === "readmit") {
+      // The publication releases the Email (`publishGaps`); its admission
+      // then wakes this scope with the new holder.
+      c.gap.evidence(
+        "the next mail admission of this Email",
+        sourceActor("the Email"),
+        {
+          cause: "emailState.next-mail-admission-after-recovery",
+          since,
+          cohort: recovery.resetAttempts
+            ? IMPORT_READMIT_COHORT
+            : IMPORT_RETRY_COHORT,
+          relatedSubjects: [`${RECOVERY_RUN_PREFIX}${recovery.holder.id}`],
+        },
+      );
+      return;
+    }
     c.gap.agent("Recover the mail import that ended without an Email outcome", {
       cause: "emailState.recover-mail-import-ended-without-email-outcome",
       ...options,
+      ...(recovery?.kind === "offer" && {
+        actions: importRecoveryActions(row, recovery.holder),
+      }),
     });
   } else if (
     (outcome.outcome === "needs_research" ||
@@ -1167,7 +1284,7 @@ export const emailState = defineReconciler<Input>({
   scope: "emailState",
   lane: "money",
   writeGate: "mail",
-  version: 7,
+  version: 8,
   after: ["purchaseEvent"],
   reads: [
     source.evidence(emailEvidence),
@@ -1274,6 +1391,7 @@ export const emailState = defineReconciler<Input>({
       [emailOutcomes],
       ["runId"],
     ),
+    // A failed holder's code and detail say whether its end was transient.
     source.table(run, [
       "status",
       "purpose",
@@ -1281,6 +1399,8 @@ export const emailState = defineReconciler<Input>({
       "retiredAt",
       "endedAt",
       "shortcode",
+      "failureCode",
+      "dispatchError",
     ]),
     source.table(emailReadSnapshot, [
       "relationshipFacts",
@@ -1293,6 +1413,32 @@ export const emailState = defineReconciler<Input>({
     bindingWritesFor(emailLinkEventEvidence),
   ],
   dependents: emailStateDependents,
+  /**
+   * A recovered import returns its Email to Mail discovery in the fenced
+   * publication, releasing only the hold of the Run the recovery named.
+   */
+  async publishGaps(tx, scope, gaps) {
+    for (const gap of gaps) {
+      if (
+        gap.cohort !== IMPORT_READMIT_COHORT &&
+        gap.cohort !== IMPORT_RETRY_COHORT
+      )
+        continue;
+      const holder = gap.relatedSubjects
+        ?.find((subject) => subject.startsWith(RECOVERY_RUN_PREFIX))
+        ?.slice(RECOVERY_RUN_PREFIX.length);
+      if (!holder) continue;
+      await emitEmailRunAssignment(
+        tx,
+        await releaseRecoveredMailRunEmail(tx, {
+          emailId: scope.key,
+          runId: holder,
+          resetAttempts: gap.cohort === IMPORT_READMIT_COHORT,
+        }),
+      );
+    }
+    return gaps;
+  },
   drift: {
     async keyedMatch(tx, computed, diff) {
       const changed = [...diff.bindingsAdd, ...diff.bindingsRemove];
@@ -1885,7 +2031,7 @@ export const emailState = defineReconciler<Input>({
       purchases: gates,
       scope: null,
     });
-    const outcome = outcomeFor(
+    const computedOutcome = outcomeFor(
       input,
       row,
       c,
@@ -1894,6 +2040,14 @@ export const emailState = defineReconciler<Input>({
       facts.some((value) => value.kind === "accepted"),
       links.some((value) => value.state === "linked"),
     );
+    const recovery = importRecoveryFor(input, row, computedOutcome, c);
+    const outcome =
+      recovery?.kind === "skip"
+        ? {
+            ...computedOutcome,
+            reason: "Recovery of this mail import was skipped.",
+          }
+        : computedOutcome;
     const currentPurchaseEvidence = facts.some(
       (fact) =>
         !fact.changed && (fact.kind === "accepted" || fact.kind === "linked"),
@@ -1917,6 +2071,7 @@ export const emailState = defineReconciler<Input>({
       outcome,
       projected.classification,
       currentPurchaseEvidence,
+      recovery,
       c,
     );
     if (

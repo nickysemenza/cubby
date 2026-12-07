@@ -1647,8 +1647,11 @@ describe("caller-driven purchase import writes", () => {
       expect(await database.select().from(product)).toHaveLength(
         needsReview ? 0 : 2,
       );
+      // Ambiguous line matching carries executable line-record actions on the
+      // purchaseEvent scope instead of falling back to an actionless
+      // order-source-review runFinding.
       expect(await database.select().from(runFinding)).toHaveLength(
-        needsReview ? 1 : 0,
+        mode === "source_owned" ? 1 : 0,
       );
       expect(await database.select().from(inventoryEntry)).toHaveLength(0);
     },

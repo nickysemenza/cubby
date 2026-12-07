@@ -118,10 +118,40 @@ export function isTransientConnectionError(
   return isDroppedConnection(error, allowBareSocketErrors);
 }
 
-/** Transaction or idle-in-transaction expiry terminates the database session. */
+// PostgreSQL's FATAL text for both expiries; a pooler or proxy can relay it
+// under a connection-failure SQLSTATE (08006) or as a code-less driver error.
+const TRANSACTION_TIMEOUT_MESSAGE =
+  /terminating connection due to (?:transaction|idle-in-transaction(?: session)?) timeout/iu;
+
+function hasTransactionTimeoutMessage(
+  error: UnparsedDatabaseError,
+  depth = 0,
+): boolean {
+  if (depth >= 8) return false;
+  try {
+    const node = databaseErrorNodeSchema.safeParse(error);
+    if (!node.success) return false;
+    const { message, cause } = node.data;
+    if (TRANSACTION_TIMEOUT_MESSAGE.test(message ?? "")) return true;
+    return (
+      cause !== undefined && hasTransactionTimeoutMessage(cause, depth + 1)
+    );
+  } catch {
+    // Driver error properties can be accessors; diagnostics must not throw.
+    return false;
+  }
+}
+
+/**
+ * Transaction or idle-in-transaction expiry terminates the database session:
+ * SQLSTATE 25P04 or 25P03, or PostgreSQL's termination text relayed under
+ * another code.
+ */
 export function isTransactionTimeout(error: UnparsedDatabaseError): boolean {
   const code = findPgError(error)?.code;
-  return code === "25P04" || code === "25P03";
+  return (
+    code === "25P04" || code === "25P03" || hasTransactionTimeoutMessage(error)
+  );
 }
 
 type WriteTiming = { lane: string; waitedMs?: number };

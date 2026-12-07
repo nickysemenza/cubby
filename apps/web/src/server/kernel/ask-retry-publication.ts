@@ -34,6 +34,55 @@ type RetryGap = KernelGap & {
   targets: { hash: string; id: string }[];
 };
 
+export const unknownAskScope = "unknownAsk";
+
+/**
+ * Upsert the placeholder of each uncancelled `unknown` Ask matching `filter`.
+ * A placeholder converges on its Ask: one left behind by an earlier unknown
+ * outcome, emptied or merged away is rewritten rather than kept, so the Ask
+ * always shows its current retry state. `skipLocked` passes over Asks another
+ * transaction is settling; that settlement publishes or withdraws them.
+ */
+const upsertUnknownAskPlaceholders = (
+  filter: SQL,
+  { skipLocked = false }: { skipLocked?: boolean } = {},
+) => sql`
+  INSERT INTO "ScopeState"
+    ("scopeKind", "scopeKey", version, rules, stage, "nextActor", "firstGap", gaps, "reconciledAt")
+  SELECT ${unknownAskScope}, a.id::text, 1, 'work-publication', ${STAGE.waiting},
+    'source:retry quote', 'Retry state is being published',
+    jsonb_build_array(jsonb_build_object(
+      'kind', ${kernelGapKind.enum.answer}::text, 'input', 'Retry state is being published', 'workClass',${gapWorkClass.enum.evidence_wait}::text,
+      'holdKind', NULL, 'cause', ${"ask.retry-publication"}::text, 'roster', ${"stable"}::text, 'actor', 'source:retry quote', 'since', to_char(coalesce(a."sentAt", a."createdAt"), 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'),
+      'until', NULL, 'actions', '[]'::jsonb, 'inputHash', a."inputHash", 'askState', ${ASK.unknown}
+    )), now()
+  FROM "Ask" a WHERE a.state = ${ASK.unknown} AND a."cancelledAt" IS NULL AND ${filter}
+  ORDER BY a.id FOR NO KEY UPDATE OF a ${skipLocked ? sql`SKIP LOCKED` : sql``}
+  ON CONFLICT ("scopeKind", "scopeKey") DO UPDATE SET stage = excluded.stage,
+    "nextActor" = excluded."nextActor", "firstGap" = excluded."firstGap", gaps = excluded.gaps,
+    "mergedIntoKey" = NULL, "reconciledAt" = excluded."reconciledAt"
+  WHERE "ScopeState".rules = 'work-publication' AND (
+    "ScopeState".gaps IS DISTINCT FROM excluded.gaps
+    OR "ScopeState".stage IS DISTINCT FROM excluded.stage
+    OR "ScopeState"."nextActor" IS DISTINCT FROM excluded."nextActor"
+    OR "ScopeState"."firstGap" IS DISTINCT FROM excluded."firstGap"
+    OR "ScopeState"."mergedIntoKey" IS NOT NULL)
+`;
+
+/**
+ * Placeholders whose Ask settled, was cancelled or is gone: a settlement path
+ * that left its Ask without withdrawing the placeholder no longer holds a
+ * retry state nobody will publish.
+ */
+const deleteStaleUnknownAskPlaceholders = sql`
+  DELETE FROM "ScopeState" s
+  WHERE s."scopeKind" = ${unknownAskScope} AND s.rules = 'work-publication'
+    AND NOT EXISTS (
+      SELECT 1 FROM "Ask" a
+      WHERE a.id = CASE WHEN pg_input_is_valid(s."scopeKey", ${"uuid"}) THEN s."scopeKey"::uuid END
+        AND a.state = ${ASK.unknown} AND a."cancelledAt" IS NULL)
+`;
+
 const retryPublication = new AsyncLocalStorage<{ owed: boolean }>();
 
 /** The outer runner publishes once after settlement; nested drains share the signal. */
@@ -52,18 +101,33 @@ export async function requestAskRetryPublication(
 ) {
   const pending = retryPublication.getStore();
   if (pending) pending.owed = true;
-  else await publishOwedAskRetries(db, registry);
+  // The caller's transaction already published or withdrew its own Asks'
+  // placeholders; it must not hold every other unknown Ask's row lock too.
+  else await publishOwedAskRetries(db, registry, { placeholders: false });
 }
 
-/** Publish each member's stuck Asks that are past their automatic retry. */
+/**
+ * Publish each member's stuck Asks that are past their automatic retry, and
+ * (in the runner's own publication transaction) reconcile every `unknown`
+ * Ask's placeholder with its Ask. Each publication converges, so whichever
+ * one runs after an earlier publication was lost (a dropped connection, an
+ * expired budget) repairs what it left behind.
+ */
 export async function publishOwedAskRetries(
   db: RepositoryQueryInput,
   registry: KernelRegistry,
+  { placeholders = true }: { placeholders?: boolean } = {},
 ) {
   return repositoryTransactionOn(db, async (q) => {
     await q.execute(
       sql`SELECT pg_advisory_xact_lock(hashtextextended('work:ask-retry-publication', 0))`,
     );
+    if (placeholders) {
+      await q.execute(deleteStaleUnknownAskPlaceholders);
+      await q.execute(
+        upsertUnknownAskPlaceholders(sql`true`, { skipLocked: true }),
+      );
+    }
     const { rows: members } = await q.execute<{ id: string }>(sql`
     SELECT p.id FROM "LedgerParty" p WHERE p.kind = ${"member"} AND ${notDeleted("p")}
     ORDER BY p.id
@@ -130,24 +194,9 @@ export const memberAskRetryGaps = (memberPartyId: string | null) => sql`
     )
 `;
 
-export const unknownAskScope = "unknownAsk";
-
 /** Called by settlement and expiry to retain the owed outcome until its retry state is published. */
 export function publishUnknownAsks(db: Database, filter: SQL) {
-  return repositoryQueries(db).execute(sql`
-    INSERT INTO "ScopeState"
-      ("scopeKind", "scopeKey", version, rules, stage, "nextActor", "firstGap", gaps, "reconciledAt")
-    SELECT ${unknownAskScope}, a.id::text, 1, 'work-publication', ${STAGE.waiting},
-      'source:retry quote', 'Retry state is being published',
-      jsonb_build_array(jsonb_build_object(
-        'kind', ${kernelGapKind.enum.answer}::text, 'input', 'Retry state is being published', 'workClass',${gapWorkClass.enum.evidence_wait}::text,
-        'holdKind', NULL, 'cause', ${"ask.retry-publication"}::text, 'roster', ${"stable"}::text, 'actor', 'source:retry quote', 'since', to_char(coalesce(a."sentAt", a."createdAt"), 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'),
-        'until', NULL, 'actions', '[]'::jsonb, 'inputHash', a."inputHash", 'askState', ${ASK.unknown}
-      )), now()
-    FROM "Ask" a WHERE a.state = ${ASK.unknown} AND a."cancelledAt" IS NULL AND ${filter}
-    ORDER BY a.id FOR NO KEY UPDATE OF a
-    ON CONFLICT ("scopeKind", "scopeKey") DO NOTHING
-  `);
+  return repositoryQueries(db).execute(upsertUnknownAskPlaceholders(filter));
 }
 
 /** Republish retry state in the withdrawal transaction. */

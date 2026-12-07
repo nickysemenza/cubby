@@ -1105,7 +1105,7 @@ describe("financial repositories — critical invariants", () => {
       status: "posted",
       postedDate: "2026-08-25",
       amount: 45.0,
-      rawDescription: "SYNTHETIC MARKET",
+      rawDescription: "UNRELATED MANUAL MEMO",
       sourceRefs: [],
     });
 

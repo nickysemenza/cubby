@@ -190,6 +190,7 @@ import { rowKey } from "~/server/kernel/keys";
 import { decisionKey, recordIdentity } from "~/server/kernel/keys";
 
 import type { purchaseAsks } from "../service/purchase-asks";
+import { conservedChargeFirstAllocation } from "./first-allocation-proof";
 import {
   chargeSettlementRule,
   orderedChargeSettlementRule,
@@ -3939,6 +3940,9 @@ export function createPurchaseEvent({
       },
       keyedMatch: keyedChargeSettlement,
       provesInsert: provenOrderSettlement,
+      // A charge with no records at cutover books its first Purchase on
+      // Cubby's check only when the booking settles the posted charge exactly.
+      conservesFirstAllocation: conservedChargeFirstAllocation,
       async provesCorrections(tx, corrections) {
         if (corrections.some(({ fact }) => fact.kind !== orderEvidence.kind))
           return false;

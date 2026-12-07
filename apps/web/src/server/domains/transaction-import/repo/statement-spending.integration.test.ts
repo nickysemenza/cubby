@@ -1070,7 +1070,7 @@ describe("statement spending review and re-import", () => {
       status: "posted",
       transactionDate: "2026-05-04",
       postedDate: "2026-05-04",
-      merchant: "Synthetic Orchard",
+      merchant: "Manual Unmatched Store",
     });
     await decide(ctx.db, ctx.actor, [
       {
@@ -2322,8 +2322,8 @@ describe("statement spending review and re-import", () => {
       amount: 42.5,
       kind: "purchase",
       status: "posted",
-      transactionDate: "2026-05-04",
-      postedDate: "2026-05-04",
+      transactionDate: "2026-05-02",
+      postedDate: "2026-05-02",
       merchant: "Synthetic Orchard",
     });
     const [manualTransaction] = await getDb(ctx.db)

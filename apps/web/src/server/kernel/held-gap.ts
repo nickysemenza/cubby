@@ -140,12 +140,32 @@ function reviewColumns(writes: readonly ColumnRef[]) {
   return { money, ownership, moneyRecords };
 }
 
+const storedBinding = z.looseObject({
+  basis: z.string(),
+  eventKey: z.string(),
+});
+
+/** Every binding the change gives up is an empty cutover baseline: the scope recorded nothing. */
+const releasesOnlyEmptyBaseline = (removed: readonly unknown[]) =>
+  removed.length > 0 &&
+  removed.every((entry) => {
+    const binding = storedBinding.safeParse(entry);
+    return (
+      binding.success &&
+      binding.data.basis === "baseline" &&
+      binding.data.eventKey.startsWith("baseline:empty:")
+    );
+  });
+
 /**
  * The hold a held baseline is for, from its stored Drift difference and the
- * reviewing reconciler's declared write targets: money changes are a
- * settlement conflict; ownership and structural changes are a settlement
- * conflict, or identity ambiguity after a member sweep. Anything else is
- * agent work.
+ * reviewing reconciler's declared write targets. A change of evidence
+ * bindings alone touches no record or ownership and is never a member hold.
+ * A first booking over an empty cutover baseline rewrites nothing recorded,
+ * so it is identity ambiguity: the member says whether it is new history.
+ * Otherwise money changes are a settlement conflict; ownership and structural
+ * changes are a settlement conflict, or identity ambiguity after a member
+ * sweep. Anything else is agent work.
  */
 export function heldBaselineHold(
   difference: unknown,
@@ -154,6 +174,20 @@ export function heldBaselineHold(
   const parsed = storedDifference.safeParse(difference);
   if (!parsed.success) return null;
   const change = parsed.data;
+  const rewrites =
+    change.updates.length +
+    change.removals.length +
+    change.rejections.length +
+    change.merges.length +
+    change.ownership.remove.length;
+  if (!rewrites && !change.inserts.length && !change.ownership.add.length)
+    return null;
+  if (
+    !rewrites &&
+    change.inserts.length &&
+    releasesOnlyEmptyBaseline(change.bindings.remove)
+  )
+    return "identity_ambiguity";
   const review = reviewColumns(writes);
   const fields = [
     ...change.updates.map(({ table, to }) => ({ table, values: to })),

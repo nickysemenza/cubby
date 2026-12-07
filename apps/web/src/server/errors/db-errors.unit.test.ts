@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  isTransactionTimeout,
   isTransientConnectionError,
   isUniqueViolation,
   runWithConflictRecovery,
@@ -46,6 +47,33 @@ describe("isUniqueViolation", () => {
 // one level further down.
 const failedQuery = (cause: unknown) =>
   new Error('Failed query: select "id" from "Job"', { cause });
+
+describe("isTransactionTimeout", () => {
+  it("detects an expiry relayed under another code or as driver text", () => {
+    for (const error of [
+      failedQuery(Object.assign(new Error("expired"), { code: "25P04" })),
+      failedQuery(
+        Object.assign(
+          new Error("terminating connection due to transaction timeout"),
+          { code: "08006" },
+        ),
+      ),
+      failedQuery(
+        new Error("Connection terminated unexpectedly", {
+          cause: new Error(
+            "terminating connection due to idle-in-transaction timeout",
+          ),
+        }),
+      ),
+    ])
+      expect(isTransactionTimeout(error)).toBe(true);
+    expect(
+      isTransactionTimeout(
+        failedQuery(new Error("Connection terminated unexpectedly")),
+      ),
+    ).toBe(false);
+  });
+});
 
 describe("isTransientConnectionError", () => {
   it("retries pool-slot timeouts and dropped connections", () => {

@@ -53,6 +53,7 @@ const TYPE_LABEL = {
   scope: "Record reconciliation",
   ask: "Answer",
   pass: "Pass",
+  integrity: "Data integrity",
 } as const satisfies Record<DiagnosticsGroup["type"], string>;
 
 const sentenceCase = (text: string) =>
@@ -331,9 +332,11 @@ function StuckLine({
         <Stack gap="sm" className="pb-1">
           {line.failures.length < line.stuck ? (
             <p className="text-xs text-muted-foreground">
-              {line.failures.length
-                ? `Showing the ${formatCount(line.failures.length)} oldest of ${formatCount(line.stuck)}.`
-                : "None of these are among the 100 oldest stuck items, so none are listed."}
+              {line.type === "integrity"
+                ? "Standing data-integrity findings. Review them in Problems."
+                : line.failures.length
+                  ? `Showing the ${formatCount(line.failures.length)} oldest of ${formatCount(line.stuck)}.`
+                  : "None of these are among the 100 oldest stuck items, so none are listed."}
             </p>
           ) : null}
           {[...byError].map(([error, failures]) => (
