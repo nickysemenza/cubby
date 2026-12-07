@@ -63,7 +63,11 @@ import {
   isTransientConnectionError,
 } from "~/server/errors/db-errors";
 import { recordChange } from "~/server/generic/changes/repo/change";
-import { classifyWorkFailure } from "~/server/kernel/failure";
+import {
+  classifyWorkFailure,
+  databaseBudgetExpired,
+  type WorkFailure,
+} from "~/server/kernel/failure";
 import { int8, decodeRows } from "~/server/kernel/sql-scalars";
 import { isoText } from "~/server/kernel/sql-time";
 import { WorkTargetError } from "~/server/kernel/work-errors";
@@ -2799,6 +2803,32 @@ export async function applyComputed(
   return computed.map((item) => outcomes.get(scopeId(item.scope))!);
 }
 
+/**
+ * The transaction budget of a background or queued publication (the gate's
+ * `scope` and `page` budgets). PostgreSQL ends such a transaction at this
+ * deadline; no healthy one outlives it.
+ */
+const BACKGROUND_PUBLICATION_BUDGET_MS = 1_500;
+
+/**
+ * A publication transaction PostgreSQL ended at its budget. Behind a pooler
+ * the expiry often arrives as a dropped connection (08006 or a code-less
+ * driver drop) rather than 25P04, so a background publication that lost its
+ * connection only after its whole budget elapsed is treated as an expiry too.
+ * Retrying the same work at the same budget fails the same way: unlike a
+ * network blip, it must not be retried forever without spending attempts.
+ */
+const publicationBudgetExpired = (
+  error: UnparsedError,
+  mode: WriteMode,
+  heldMs: number | undefined,
+) =>
+  databaseBudgetExpired(error) ||
+  (mode !== "member" &&
+    heldMs !== undefined &&
+    heldMs >= BACKGROUND_PUBLICATION_BUDGET_MS &&
+    isTransientConnectionError(error));
+
 async function applyPage(
   db: Database,
   registry: KernelRegistry,
@@ -2812,8 +2842,10 @@ async function applyPage(
   const claimed = page.map((item) => item.claim);
   let before: SiblingFences | undefined;
   let after: SiblingFences | undefined;
+  let began: number | undefined;
   try {
     const results = await repositoryTransactionDatabase(db, async (tx) => {
+      began ??= performance.now();
       const q = repositoryQueries(tx);
       const lane = reconcilerGate(reconciler);
       await admitApply(q, {
@@ -2859,7 +2891,20 @@ async function applyPage(
       await releaseClaims(repositoryQueries(db), claimed, "conflict");
       return computed.map((item) => conflictOutcome(item.scope, error));
     }
-    const failure = classifyWorkFailure(error, { publication: true });
+    const classified = classifyWorkFailure(error, { publication: true });
+    // An expired budget is the page's own size or cost, not the network: a
+    // page splits so each scope publishes in its own budget, and a lone scope
+    // spends an attempt (and its error names the budget) instead of settling
+    // as transient, which would also short-circuit every later page.
+    const expired =
+      classified.kind === "transient" &&
+      repositoryParentDatabase(db) === undefined &&
+      publicationBudgetExpired(
+        error,
+        options.mode,
+        began === undefined ? undefined : performance.now() - began,
+      );
+    const failure: WorkFailure = expired ? { kind: "isolated" } : classified;
     if (
       computed.length > 1 &&
       (failure.kind === "isolated" || failure.kind === "failed")
@@ -2879,8 +2924,12 @@ async function applyPage(
         );
       return isolated;
     }
-    const surfaced =
-      failure.kind === "failed" || failure.kind === "isolated"
+    const surfaced = expired
+      ? new WorkTargetError(
+          "Publication exceeded its transaction write budget",
+          { cause: error },
+        )
+      : failure.kind === "failed" || failure.kind === "isolated"
         ? new WorkTargetError(rawError(error), { cause: error })
         : error;
     return settleBatchFailure(db, reconciler, claimed, surfaced, options.mode);

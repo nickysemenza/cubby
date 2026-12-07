@@ -113,11 +113,20 @@ const chargesNear = (dates: SQL, days: number) =>
       SELECT 1 FROM "FinancialTransactionAllocation" booked
       WHERE booked."transactionId" = charge.id AND ${notDeleted("booked")})`);
 
-/** Known charge scopes moving one of `amounts` (a `SELECT` of bigint) either way. */
+/**
+ * Known charge scopes moving one of `amounts` (a `SELECT` of bigint) either
+ * way. No index serves an amount on any day, so an empty amount set skips the
+ * charge scan instead of filtering every row against nothing.
+ */
 const chargesOfAmounts = (amounts: SQL) =>
   known(sql`
+    WITH charge_amount AS MATERIALIZED (
+      SELECT DISTINCT abs(amount) AS amount FROM ${select(amounts)} AS given(amount)
+      WHERE amount IS NOT NULL
+    )
     SELECT charge.id::text FROM "FinancialTransaction" charge
-    WHERE abs(charge."amountMinor") IN (SELECT abs(amount) FROM ${select(amounts)} AS moved(amount))`);
+    WHERE EXISTS (SELECT 1 FROM charge_amount)
+      AND abs(charge."amountMinor") IN (SELECT amount FROM charge_amount)`);
 
 /**
  * Every order and payment key reachable from `seeds` (a `SELECT` of text)
@@ -206,6 +215,12 @@ const coarse = (text: SQL) =>
  * aliases, a decision on the charge naming it, or an answered Ask of the
  * charge mentioning one of its names. Only an unbooked charge searches a
  * Vendor's open remainders.
+ *
+ * Most writes name no Vendor with an open remainder: the uncorrelated
+ * `EXISTS (pattern)` is a one-time filter, so those skip the unbooked-charge
+ * scan and its per-charge Decision and Answer probes entirely. Otherwise the
+ * statement text is matched first, and only the charges it leaves probe their
+ * decisions and answered Asks.
  */
 const unbookedChargesOfVendors = (vendors: SQL) => sql`
   WITH seller AS MATERIALIZED (
@@ -215,27 +230,33 @@ const unbookedChargesOfVendors = (vendors: SQL) => sql`
   ), pattern AS MATERIALIZED (
     SELECT '%' || name || '%' AS pattern FROM seller WHERE length(name) > 0
     UNION SELECT '%' || id::text || '%' FROM seller
-  )
-  ${known(sql`
-    SELECT charge.id::text FROM "FinancialTransaction" charge
-    WHERE charge."amountMinor" > 0 AND ${notDeleted("charge")}
+  ), unbooked AS MATERIALIZED (
+    SELECT charge.id,
+      ${coarse(sql`charge.merchant`)} LIKE ANY (ARRAY(SELECT pattern FROM pattern))
+        OR ${coarse(sql`charge."rawDescription"`)} LIKE ANY (ARRAY(SELECT pattern FROM pattern)) AS named
+    FROM "FinancialTransaction" charge
+    WHERE EXISTS (SELECT 1 FROM pattern)
+      AND charge."amountMinor" > 0 AND ${notDeleted("charge")}
       AND NOT EXISTS (
         SELECT 1 FROM "FinancialTransactionAllocation" booked
         WHERE booked."transactionId" = charge.id AND ${notDeleted("booked")})
-      AND (
-        ${coarse(sql`charge.merchant`)} LIKE ANY (ARRAY(SELECT pattern FROM pattern))
-        OR ${coarse(sql`charge."rawDescription"`)} LIKE ANY (ARRAY(SELECT pattern FROM pattern))
-        OR EXISTS (
-          SELECT 1 FROM "Decision" chosen
-          WHERE chosen.subject IN ('purchaseEvent:' || charge.id::text, 'financialTransaction:' || charge.id::text)
-            AND (chosen.value::text LIKE ANY (ARRAY(SELECT pattern FROM pattern))
-              OR ${coarse(sql`chosen.value::text`)} LIKE ANY (ARRAY(SELECT pattern FROM pattern))))
-        OR EXISTS (
-          SELECT 1 FROM "AskScope" asked
-          JOIN "Ask" question ON question.id = asked."askId"
-          JOIN "Answer" answered ON answered."inputHash" = question."inputHash"
-          WHERE asked."scopeKind" = ${PURCHASE_SCOPE_SQL} AND asked."scopeKey" = charge.id::text
-            AND ${coarse(sql`answered.output::text`)} LIKE ANY (ARRAY(SELECT pattern FROM pattern))))`)}`;
+  )
+  ${known(sql`
+    SELECT unbooked.id::text FROM unbooked WHERE unbooked.named
+    UNION
+    SELECT unbooked.id::text FROM unbooked
+    WHERE NOT unbooked.named AND (
+      EXISTS (
+        SELECT 1 FROM "Decision" chosen
+        WHERE chosen.subject IN ('purchaseEvent:' || unbooked.id::text, 'financialTransaction:' || unbooked.id::text)
+          AND (chosen.value::text LIKE ANY (ARRAY(SELECT pattern FROM pattern))
+            OR ${coarse(sql`chosen.value::text`)} LIKE ANY (ARRAY(SELECT pattern FROM pattern))))
+      OR EXISTS (
+        SELECT 1 FROM "AskScope" asked
+        JOIN "Ask" question ON question.id = asked."askId"
+        JOIN "Answer" answered ON answered."inputHash" = question."inputHash"
+        WHERE asked."scopeKind" = ${PURCHASE_SCOPE_SQL} AND asked."scopeKey" = unbooked.id::text
+          AND ${coarse(sql`answered.output::text`)} LIKE ANY (ARRAY(SELECT pattern FROM pattern))))`)}`;
 
 /** The scopes owning one of the `entity` records `ids` (a `SELECT` of uuid). */
 const ownersOf = (entity: string, ids: SQL) => sql`
@@ -489,9 +510,19 @@ const idFamiliesRule = (
   alsoFamilies: families.slice(1),
 });
 
-/** A rule whose values, prefixed with `prefix`, seed the order evidence reach. */
-const orderKeyRule = (family: string, prefix = family): DependentRule => ({
-  family,
+/**
+ * One rule over `families` whose values, prefixed with `prefix`, seed the
+ * order evidence reach. Families sharing a prefix share one rule: the reach
+ * and every scope it resolves distribute over a union of seeds, so one
+ * expansion of the combined seeds wakes exactly the scopes separate rules
+ * would, without repeating the recursive reach per family.
+ */
+const orderKeyRule = (
+  families: readonly [string, ...string[]],
+  prefix: string = families[0],
+): DependentRule => ({
+  family: families[0],
+  alsoFamilies: families.slice(1),
   scopes: (values) =>
     scopesOfOrderKeys(
       sql`SELECT ${prefix} || value FROM unnest(${textArrayParam(values)}) AS value`,
@@ -554,14 +585,10 @@ const occurrenceTransactions = (occurrences: SQL) => sql`
 export const purchaseEventDependents: Dependents = {
   rules: [
     // Order evidence by the keys observations share.
-    orderKeyRule("order:"),
-    orderKeyRule("order-identity:"),
-    orderKeyRule("order-claim-purchase:"),
-    orderKeyRule("payment:"),
-    orderKeyRule("decision:order:", "order:"),
-    orderKeyRule("decision:payment:", "payment:"),
-    orderKeyRule("binding:event:order:", "order:"),
-    orderKeyRule("binding:event:payment:", "payment:"),
+    orderKeyRule(["order:", "decision:order:", "binding:event:order:"]),
+    orderKeyRule(["payment:", "decision:payment:", "binding:event:payment:"]),
+    orderKeyRule(["order-identity:"]),
+    orderKeyRule(["order-claim-purchase:"]),
     idFamiliesRule(
       [
         "row:SourceOrderObservation:",

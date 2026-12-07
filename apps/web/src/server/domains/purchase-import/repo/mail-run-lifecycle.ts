@@ -3,7 +3,6 @@ import {
   importRunAgentIdentity,
   importRunAgentManifest,
 } from "@cubby/schemas/import-run-agent";
-import { agentFailureCode } from "@cubby/schemas/purchase-agent-services";
 import { mailResearchRunInput, runCause } from "@cubby/schemas/run-fields";
 import { parseShortcodeFor } from "@cubby/shared";
 import { eq, inArray } from "drizzle-orm";
@@ -16,6 +15,7 @@ import { emitEmailRunAssignment } from "~/server/domains/purchase-import/repo/ma
 import {
   holdCancelledMailRunSources,
   importAttemptsExhausted,
+  mailRunEndedTransiently,
   readMailRunRoster,
   readMailSourceTransfers,
   releaseUnsettledMailRunSources,
@@ -252,9 +252,19 @@ export const mailRunLifecycle: RunPurposeLifecycle = {
         (await holdCancelledMailRunSources(tx, runId)).map(({ id }) => id),
       );
   },
-  /** Transient failures may retry as a successor. The failed Run carries its own detail. */
-  failed: async (tx, { runId, failureCode }) => {
-    if (failureCode === agentFailureCode.enum.agent_transient)
+  /**
+   * Transient failures may retry as a successor: the coordinator's own
+   * transient settlement, or a failure detail naming a transient write fault
+   * its settlement filed as `agent_failed`. The failed Run carries its own detail.
+   */
+  failed: async (tx, { runId, failureCode, detail }) => {
+    if (
+      mailRunEndedTransiently({
+        status: "failed",
+        failureCode,
+        dispatchError: detail ?? null,
+      })
+    )
       await retryTransientMailImport(tx, runId);
     // Changed sources the retry could not carry return through release.
     await emitEmailRunAssignment(
