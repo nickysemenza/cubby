@@ -256,13 +256,9 @@ function ConnectionMap({
     <div className="grid min-w-0 gap-y-1.5 @min-[47.5rem]/record:grid-cols-[8rem_minmax(0,1fr)] @min-[47.5rem]/record:gap-x-3">
       <Panel
         tone="muted"
-        aria-hidden
         className="relative hidden flex-col self-center px-2 py-1 after:absolute after:top-1/2 after:-right-3 after:w-3 after:border-t after:border-hairline-strong after:content-[''] @min-[47.5rem]/record:flex"
       >
-        <span className="flex min-w-0 items-center gap-1 font-mono text-xs font-semibold text-foreground-strong">
-          <EntityIcon entity={entity} className="size-3 shrink-0" />
-          <span className="truncate">{recordId}</span>
-        </span>
+        <EntityRefLink entity={entity} id={recordId} />
         <span className="truncate text-xs text-muted-foreground">
           This {entityLabel(entity).toLocaleLowerCase()}
         </span>
