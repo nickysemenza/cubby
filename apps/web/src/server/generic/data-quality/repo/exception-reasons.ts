@@ -71,6 +71,9 @@ const EXCEPTION_REASONS = {
   // `acquisitionOrigin`; this covers stock acquired without a receipt, such as
   // a market stall or hand-me-down recorded under another origin.
   product_unpurchased: ["not_issued", "unavailable"],
+  // Ingredient-linked foods without a public nutrition source or priced by count.
+  product_nutrition: ["unavailable", "not_applicable"],
+  product_package_size: ["unavailable", "not_applicable"],
   purchase_date: ["unavailable"],
   unpriced_expense: ["unavailable", "history_expired"],
   expense_cost: ["unavailable", "history_expired"],

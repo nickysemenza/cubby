@@ -93,6 +93,20 @@ describe("proposeSizeFromTitle", () => {
     ).toEqual({ value: 750, unit: "ml" });
   });
 
+  it("collapses dual imperial/metric package weights and extracts tight units", () => {
+    expect(
+      proposeSizeFromTitle("S&B Golden Curry Mx-Hot - 3.2 Oz")?.amount,
+    ).toEqual({ value: 3.2, unit: "oz" });
+    expect(
+      proposeSizeFromTitle(
+        "Luna Koshihikari California Organic Japanese White Rice - 5lb",
+      )?.amount,
+    ).toEqual({ value: 5, unit: "lb" });
+    expect(
+      proposeSizeFromTitle("S&B Golden Curry Hot - 3.2 Oz (92g)")?.amount,
+    ).toEqual({ value: 92, unit: "g" });
+  });
+
   it("prefers fl oz over bare oz", () => {
     const proposal = proposeSizeFromTitle("Sparkling Water, 12 fl oz");
     expect(proposal?.amount.value).toBe(12);

@@ -143,7 +143,17 @@ describe("MCP write connection budget", () => {
       const response = await callMcpTool(
         createMcpServer(),
         tool,
-        tool === "entity" ? { ...args, resultDetail: "full" } : args,
+        tool === "entity"
+          ? {
+              ...args,
+              input: {
+                ...(typeof args.input === "object" && args.input !== null
+                  ? args.input
+                  : {}),
+                resultDetail: "full",
+              },
+            }
+          : args,
         { ...session, actorContext: actor },
       );
       expect(response.isError ? response.content : null).toBeNull();
@@ -158,25 +168,31 @@ describe("MCP write connection budget", () => {
       z.object({ item: z.object({ id: z.string() }) }).parse(
         await call("entity", {
           action: "create",
-          entity: "vendor",
-          data: { name },
+          input: {
+            entity: "vendor",
+            data: { name },
+          },
         }),
       ).item.id;
     const vendorId = await makeVendor("Synthetic garden shop");
     const other = await makeVendor("Synthetic garden supplies");
     await call("entity", {
       action: "update",
-      entity: "vendor",
-      id: vendorId,
-      data: {
-        website: "https://garden.example.test",
-        orderEvidence: "online_account",
+      input: {
+        entity: "vendor",
+        id: vendorId,
+        data: {
+          website: "https://garden.example.test",
+          orderEvidence: "online_account",
+        },
       },
     });
     await call("entity", {
       action: "merge",
-      entity: "vendor",
-      data: { keepId: vendorId, mergeIds: [other] },
+      input: {
+        entity: "vendor",
+        data: { keepId: vendorId, mergeIds: [other] },
+      },
     });
     const image = await createImageFixture(ctx.db, "synthetic-retry", {
       status: "UPLOADED",

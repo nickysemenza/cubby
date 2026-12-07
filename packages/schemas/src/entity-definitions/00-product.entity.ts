@@ -4222,6 +4222,24 @@ Rules:
             label: "Not purchased",
             message: "Stocked product has no Purchase or acquiring Expense.",
           },
+          {
+            id: "product_nutrition",
+            satisfiedLabel: "Nutrition recorded",
+            placement: { field: "fdc_id" },
+            facet: "identity",
+            label: "Nutrition",
+            message:
+              "Ingredient-linked product has no USDA food or label nutrition.",
+          },
+          {
+            id: "product_package_size",
+            satisfiedLabel: "Package size recorded",
+            placement: { section: "unit-mappings" },
+            facet: "ledger",
+            label: "Package size",
+            message:
+              "Priced ingredient-linked product has no unit mapping to convert package price.",
+          },
         ],
       },
       images: {

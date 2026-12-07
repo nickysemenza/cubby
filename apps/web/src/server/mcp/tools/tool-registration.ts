@@ -772,12 +772,22 @@ function toolSchema(
     const discoveryInput = {
       type: "object",
       description:
-        "Action-specific input. For describe, pass { actions: [actionName, ...] }.",
+        "Action-specific input. For describe, pass { actions: [actionName, ...], entity?, includeOutputSchema? }.",
       properties: {
         actions: {
           type: "array",
           items: { type: "string", enum: actionNames },
           minItems: 1,
+        },
+        entity: {
+          type: "string",
+          description:
+            "Optional entity kind (e.g. 'recipe', 'product') to narrow entity-polymorphic schemas.",
+        },
+        includeOutputSchema: {
+          type: "boolean",
+          description:
+            "Include full outputSchema per action (defaults to false).",
         },
       },
       additionalProperties: true,
@@ -857,9 +867,7 @@ class CompiledTool implements ToolListing {
     this.declaration = declaration;
     this.annotations = annotationsFor(binding);
     this.actionNames = Object.keys(binding.actions);
-    this.compact =
-      name === "entity_read" ||
-      !Object.values(binding.actions).some((action) => "kernel" in action);
+    this.compact = true;
     const uiResources = [
       ...new Set(
         Object.values(binding.actions).flatMap(({ spec }) =>
@@ -971,7 +979,14 @@ const selfGoverned = (action: CompiledAction) =>
   action.composite || purchaseAgentSelfGoverned(action.name);
 
 type ToolCall =
-  | { kind: "describe"; actions: () => readonly string[] }
+  | {
+      kind: "describe";
+      request: () => {
+        actions: readonly string[];
+        entity?: string;
+        includeOutputSchema?: boolean;
+      };
+    }
   | {
       kind: "action";
       action: CompiledAction;
@@ -1002,17 +1017,16 @@ const inputRefusal = (path: string[], message: string): z.ZodError =>
     .safeParse(undefined).error!;
 
 /**
- * The one reading of a tool call. Compact tools (including `entity_read`,
- * `entity_graph_read`, and `field_explanation`) nest the action's fields
- * under `input` (`describe` included); the `entity` write kernel tool keeps
- * `{action, ...fields}` flat.
+ * The one reading of a tool call. Every generated tool (including `entity_read`,
+ * `entity`, `entity_graph_read`, and `field_explanation`) nests the action's
+ * fields under `input` (`describe` included).
  */
 function toolCall(tool: CompiledTool, params: ToolArguments): ToolCall {
   const name = actionName.safeParse(params).data?.action;
   if (tool.compact && name === "describe")
     return {
       kind: "describe",
-      actions: () => describeInputSchema.parse(params.input).actions,
+      request: () => describeInputSchema.parse(params.input),
     };
   const action = name === undefined ? undefined : tool.actions.get(name);
   if (!action)
@@ -1038,12 +1052,19 @@ function toolCall(tool: CompiledTool, params: ToolArguments): ToolCall {
 /** `describe`'s answer; an unknown action name is an input refusal. */
 function describeCall(
   tool: CompiledTool,
-  actions: readonly string[],
+  request: {
+    actions: readonly string[];
+    entity?: string;
+    includeOutputSchema?: boolean;
+  },
   sibling: CompiledTool | undefined,
 ) {
   try {
     return describeToolOutputSchema.parse(
-      describeMcpActions(tool, actions, sibling),
+      describeMcpActions(tool, request.actions, sibling, {
+        entity: request.entity,
+        includeOutputSchema: request.includeOutputSchema,
+      }),
     );
   } catch (error) {
     if (error instanceof z.ZodError || !(error instanceof Error)) throw error;
@@ -1164,7 +1185,7 @@ function registerCompiledTool(
         if (parsed.kind === "describe") {
           operationName = `${tool.name}.describe`;
           return structuredSuccess(
-            describeCall(tool, parsed.actions(), sibling),
+            describeCall(tool, parsed.request(), sibling),
             undefined,
           );
         }

@@ -612,12 +612,12 @@ export const MCP_TOOLS = defineMcpTools({
       create: mcpAction({
         op: kernelAction("create", "mutation"),
         description:
-          "Create one record; `data` is that kind's create schema. A recipe also returns `lineCoverage`: per ingredient line, which of price/weight/nutrients are still missing, so an unmapped line is visible before costing is read.",
+          "Create one record; `data` is that kind's create schema. For recipe line coverage, inspect nutrition_read.costing_explanation or create from raw lines with nutrition.create_from_text.",
       }),
       update: mcpAction({
         op: kernelAction("update", "mutation"),
         description:
-          "Patch one record by `id`; fields left out of `data` are unchanged. A recipe also returns `lineCoverage` (see create). A product update that touches price, unitMappings, fdc_id, labelNutrition, ingredientId or usdaUnavailable also returns `recipeCoverageChanges`: for up to 25 recipes using its ingredient, the lines whose missing price/weight/nutrients it closed or regressed (`before`/`after`), with `truncated` when more recipes use it.",
+          "Patch one record by `id`; fields left out of `data` are unchanged. Inspect nutrition_read.costing_explanation after recipe or product nutrition edits.",
       }),
       delete: mcpAction({
         op: kernelAction("delete", "mutation"),
@@ -629,7 +629,7 @@ export const MCP_TOOLS = defineMcpTools({
         op: kernelAction("merge", "mutation"),
         destructive: true,
         description:
-          'Merge duplicates into one survivor; `data` is that kind\'s merge input, e.g. {action:"merge", entity:"product", data:{keepId:"PRD-2ABC", mergeIds:["PRD-3DEF"]}}. Where the records disagree, the survivor keeps its own value unless `survivorValues` names another\'s, e.g. {name:"Synthetic name"}. Before a Vendor merge, call entity_read.preview with the merge command as `operation`.',
+          'Merge duplicates into one survivor; `data` is that kind\'s merge input, e.g. {action:"merge", input:{entity:"product", data:{keepId:"PRD-2ABC", mergeIds:["PRD-3DEF"]}}}. Where the records disagree, the survivor keeps its own value unless `survivorValues` names another\'s, e.g. {name:"Synthetic name"}. Before a Vendor merge, call entity_read.preview with the merge command as `operation`.',
       }),
       bulkUpdate: mcpAction({
         op: kernelAction("bulkUpdate", "mutation"),
@@ -649,7 +649,7 @@ export const MCP_TOOLS = defineMcpTools({
       commands: mcpAction({
         op: kernelAction("commands", "mutation"),
         description:
-          "Run up to 50 create/update commands (`commands: [{action, entity, ...}]`) in request order, each with the same validation, side effects and result shape as a single create or update (including `lineCoverage` and `recipeCoverageChanges`). Items succeed or fail independently — a failed item does not stop or roll back the others — so read every result. Use this for a receipt's lines or a batch of products.",
+          "Run up to 50 create/update commands (`commands: [{action, entity, ...}]`) in request order, each with the same validation, side effects and result shape as a single create or update. Items succeed or fail independently — a failed item does not stop or roll back the others — so read every result. Use this for a receipt's lines or a batch of products.",
       }),
       resolve: mcpAction({
         op: kernelAction("resolveOrCreate", "mutation"),

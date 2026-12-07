@@ -252,7 +252,7 @@ export const mealContract = defineContract(
     /** Plan a recipe into a meal; compact identity + coverage, nutrients on request. */
     planRecipe: mutation({
       description:
-        "Plan a recipe into a meal at a scale multiplier (1 = as written). Returns compact meal identity plus cost/kcal coverage. Nutrition defaults to none; request kcal, macros, or full when needed.",
+        "Plan a recipe into a meal at a scale multiplier (1 = as written), optionally setting estimatedYieldGrams for per-gram portion scaling. Returns compact meal identity plus cost/kcal coverage. Nutrition defaults to none; request kcal, macros, or full when needed.",
       command: { label: "Plan recipe", confirmation: null },
       input: schemas.mealAddRecipeInput.extend({
         nutrition: addRecipeNutritionDetail,

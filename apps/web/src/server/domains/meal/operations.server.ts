@@ -111,6 +111,7 @@ export async function addRecipeToMealWorkflow(
           recipeId: input.recipeId,
           scale: input.scale,
           sortOrder: input.sortOrder,
+          estimatedYieldGrams: input.estimatedYieldGrams,
           decisions: input.decisions,
         },
         context.actorContext,

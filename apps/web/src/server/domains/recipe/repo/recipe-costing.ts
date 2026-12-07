@@ -61,6 +61,7 @@ import {
   getSubRecipeClosure,
 } from "~/server/domains/recipe/repo/crud";
 import {
+  commitRecipeTotals,
   getRecipeTotalsState,
   markRecipesStale,
   selectAllActiveRecipeIds,
@@ -525,11 +526,18 @@ export class RecipeCostingService {
     };
   }
 
-  /** Explicit background recompute records the same broad recipes Job. */
+  /** Compute and persist derived totals synchronously for explicit single-recipe refreshes. */
   async recompute(recipeIds: RecipeId[]): Promise<number> {
-    return this.dispatchRecompute(recipeIds, {
-      source: "recipe-costing.explicit",
+    const ids = uniq(recipeIds);
+    if (ids.length === 0) return 0;
+    const totals = await this.computeStoredTotals(ids);
+    const updates = ids.flatMap((id) => {
+      const value = totals.get(id);
+      return value ? [{ id, totals: value }] : [];
     });
+    if (updates.length === 0) return 0;
+    await commitRecipeTotals(this.db, { updates, freshOnlyIds: [] });
+    return updates.length;
   }
 
   async recomputeQueued(recipeIds: RecipeId[]): Promise<number> {
