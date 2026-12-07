@@ -1,3 +1,4 @@
+LOCK TABLE "Run" IN SHARE ROW EXCLUSIVE MODE;--> statement-breakpoint
 CREATE TABLE "DeviceInstall" (
 	"id" uuid PRIMARY KEY DEFAULT gen_random_uuid(),
 	"shortcode" text NOT NULL,
