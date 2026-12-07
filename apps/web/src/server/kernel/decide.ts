@@ -386,7 +386,7 @@ export async function decide(
       ],
       discovers: discovered,
       excludes: writers.excludes,
-      memberDecided: actorKind(actor) === "member",
+      memberDecided: true,
       reason: "decision",
     });
     if (dirtied.count) await wakeAfterCommit(tx, dirtied);
