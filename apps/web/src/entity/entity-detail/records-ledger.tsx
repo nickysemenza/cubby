@@ -6,7 +6,7 @@ import type {
 } from "@cubby/schemas/entity-report";
 import { ArrowSquareOutIcon } from "@phosphor-icons/react/dist/csr/ArrowSquareOut";
 import { cn } from "cn";
-import { type ReactNode, Suspense, useState } from "react";
+import { type ReactNode, useState } from "react";
 
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { FilterRefLink } from "~/entity/components/ref-link/leaf";
@@ -28,36 +28,12 @@ import { RecordPillHost } from "~/ui/records/record-pill";
 import { Badge } from "~/ui/reui/badge";
 import { DateDisplay } from "~/ui/values/date-display";
 
-import { collectionActionFor } from "./collection-actions";
 import { DetailAction } from "./detail-action-bar";
 import { type ChoiceAnswerState, ChoiceControl } from "./report-choices";
 import { CommandButton, type ReportCommands } from "./report-commands";
+import { ReportVerb } from "./report-verb";
 
-type Action = NonNullable<ReportRecordRow["actions"]>[number];
-
-/**
- * One declared verb. The action registry is erased to `never` because each verb reads its own
- * entity's record; the slot only hands a verb the record of the entity whose slot declared it.
- */
-export function ReportVerb({
-  action,
-  record,
-  row = null,
-}: {
-  action: Action;
-  record: object;
-  row?: ReportRecordRow | null;
-}) {
-  const Verb = collectionActionFor(action);
-  // SAFETY: a report builder offers a verb only on the slot of the entity its plan names, and
-  // `record` is that entity's loaded detail record.
-  const typed = record as never;
-  return (
-    <Suspense fallback={null}>
-      <Verb record={typed} item={row} />
-    </Suspense>
-  );
-}
+export { ReportVerb };
 
 /** A row's declared entity, when the browser has a detail route for it. */
 const routedEntity = (entity: string | null): BrowserRoutedEntity | null => {

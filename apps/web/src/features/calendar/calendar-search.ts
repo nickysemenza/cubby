@@ -1,7 +1,7 @@
 import {
-  calendarSources,
+  calendarSourceKind,
   type CalendarSourceKind,
-} from "@cubby/schemas/calendar";
+} from "@cubby/schemas/calendar-kinds";
 import { z } from "zod";
 
 import { urlStringParam } from "~/lib/search-params";
@@ -30,12 +30,11 @@ const calendarViewPeriodParam = z
   .optional()
   .catch(undefined);
 
-// SAFETY: calendarSources is exhaustive over the CalendarSourceKind union.
 // Lives here, not beside the filter specs, because the route's eager
 // `beforeLoad` reads it and the specs module pulls in React and filter UI.
-export const calendarKinds = Object.keys(
-  calendarSources,
-) as CalendarSourceKind[];
+export const calendarKinds: CalendarSourceKind[] = [
+  ...calendarSourceKind.options,
+];
 
 /** Filter URL keys follow their source declarations. */
 export const calendarSearchSchema = z

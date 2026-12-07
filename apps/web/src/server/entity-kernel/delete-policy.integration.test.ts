@@ -82,6 +82,7 @@ import {
 import { databaseForTransaction, getDb } from "~/server/db/helpers/core";
 import { insertAndReturn } from "~/server/db/helpers/crud";
 import { relationalSql } from "~/server/db/helpers/relational-sql";
+import { getRelationalDb } from "~/server/db/relational";
 import {
   purchase,
   ledgerTransfer,
@@ -1007,7 +1008,9 @@ async function seedSourceTransactionRecord(db: Database, ids: StagingIds) {
     }),
     TEST_ACTOR,
   );
-  const predecessor = await getDb(db).query.sourceTransactionRecord.findFirst({
+  const predecessor = await getRelationalDb(
+    db,
+  ).query.sourceTransactionRecord.findFirst({
     where: {
       RAW: (table: PgTable) =>
         relationalSql(
@@ -1019,7 +1022,9 @@ async function seedSourceTransactionRecord(db: Database, ids: StagingIds) {
         ),
     },
   });
-  const successor = await getDb(db).query.sourceTransactionRecord.findFirst({
+  const successor = await getRelationalDb(
+    db,
+  ).query.sourceTransactionRecord.findFirst({
     where: {
       RAW: (table: PgTable) =>
         relationalSql(
@@ -1122,7 +1127,7 @@ async function seedRunOwnedRows(db: Database, ids: StagingIds, runId: RunId) {
     ]);
   }
   if (imageId) {
-    const owner = await getDb(db).query.run.findFirst({
+    const owner = await getRelationalDb(db).query.run.findFirst({
       where: {
         RAW: (table: PgTable) => relationalSql(table, eq(runTable.id, runId)),
       },
@@ -1191,13 +1196,15 @@ async function seedRunEvidenceRows(
     purchaseId,
   } = ids;
   if (purchaseId) {
-    const imported = await getDb(db).query.purchase.findFirst({
+    const imported = await getRelationalDb(db).query.purchase.findFirst({
       where: {
         RAW: (table: PgTable) =>
           relationalSql(table, eq(purchase.id, purchaseId)),
       },
     });
-    const accepted = await getDb(db).query.importSourceOrder.findFirst({
+    const accepted = await getRelationalDb(
+      db,
+    ).query.importSourceOrder.findFirst({
       where: {
         RAW: (table: PgTable) =>
           relationalSql(table, eq(importSourceOrder.purchaseId, purchaseId)),

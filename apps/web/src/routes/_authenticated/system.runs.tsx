@@ -9,15 +9,16 @@ import { pageTitle } from "~/lib/page-title";
 // Bound to a const, not inlined into the options object: the router plugin's
 // splitter re-parses an inlined call expression with a JSX-less babel config.
 const RunsPage = listPage({ entity: "run" });
+const loadRuns = entityListLoader("run");
 
 /** The Runs list inside System; a Run's record stays at `/runs/$shortcode`. */
 export const Route = createFileRoute("/_authenticated/system/runs")({
   beforeLoad: ({ context }) =>
     ensureEntityMetadata(context.queryClient, "run").then(() => undefined),
-  validateSearch: entitySearch.run.schema,
+  validateSearch: entitySearch.run.validate,
   search: { middlewares: [stripSearchParams(entitySearch.run.defaults)] },
   loaderDeps: ({ search }) => search,
-  loader: entityListLoader("run"),
+  loader: loadRuns,
   head: () => ({ meta: [{ title: pageTitle("Runs") }] }),
   component: RunsPage,
 });

@@ -31,12 +31,12 @@ import { deleteStoredObjects } from "~/server/clients/s3";
 import type { UsdaFoodLookupPort } from "~/server/clients/usda";
 import type { Database } from "~/server/db";
 import {
-  getDb,
   runAfterCommit,
   databaseForTransaction,
 } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { relationalSql } from "~/server/db/helpers/relational-sql";
+import { getRelationalDb } from "~/server/db/relational";
 import { product as productTable } from "~/server/db/schema";
 import { foodLookupParamFromProduct } from "~/server/domains/product/repo/helpers";
 import { productUnitPriceDetailFields } from "~/server/domains/product/repo/list-enrichment";
@@ -78,7 +78,7 @@ const readProductMutationSnapshot = async (
   db: Database,
   id: ProductId,
 ): Promise<ProductReceiptSnapshot> => {
-  const current = await getDb(db).query.product.findFirst({
+  const current = await getRelationalDb(db).query.product.findFirst({
     where: {
       RAW: (table: PgTable) =>
         relationalSql(

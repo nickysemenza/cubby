@@ -22,6 +22,7 @@ import { getDb, withTransactionDatabase } from "~/server/db/helpers/core";
 import { insertAndReturn } from "~/server/db/helpers/crud";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { relationalSql } from "~/server/db/helpers/relational-sql";
+import { getRelationalDb } from "~/server/db/relational";
 import {
   entityAttachment,
   expense,
@@ -822,7 +823,9 @@ describe("vendor repository — mergeVendors", () => {
       ]),
     );
     expect(afterLedger.parties).toEqual(ledger.parties);
-    const survivorDocs = await getDb(ctx.db).query.entityAttachment.findMany({
+    const survivorDocs = await getRelationalDb(
+      ctx.db,
+    ).query.entityAttachment.findMany({
       where: {
         RAW: (table: PgTable) =>
           relationalSql(

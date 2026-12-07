@@ -1,12 +1,4 @@
-import {
-  agentPromptSchema,
-  agentConversationSchema,
-} from "@cubby/schemas/agent-conversation";
-import { coordinatorModelsSchema } from "@cubby/schemas/coordinator-models";
-import {
-  importRunAgentManifest,
-  importRunIdFromAgentIdentity,
-} from "@cubby/schemas/import-run-agent";
+import type { AgentConversation } from "@cubby/schemas/agent-conversation";
 import { aiGatewayId } from "@cubby/shared/ai/gateway-metadata";
 import { createLogger } from "@cubby/worker-tracing";
 /**
@@ -26,17 +18,6 @@ import { createLogger } from "@cubby/worker-tracing";
 import * as Sentry from "@sentry/cloudflare";
 
 import { quietHoursEnd } from "~/lib/household-date";
-import {
-  connectedChatGptInference,
-  resolveChatGptPlan,
-} from "~/server/ai/chatgpt/client";
-import {
-  coordinatedGatewayRequest,
-  failedGatewaySend,
-  receivedGatewayResponse,
-  recordedPlanInference,
-} from "~/server/ai/gateway-egress-client";
-import { gatewayEnvironment } from "~/server/ai/gateway-env";
 import type {
   DispatchInput,
   PurchaseAgentEnvironment,
@@ -55,12 +36,6 @@ import {
   maintenanceResponse,
 } from "~/server/http/maintenance";
 import { withScopeWorkClass } from "~/server/kernel/context";
-import { refusedBeforeSending } from "~/server/kernel/produce-ledger";
-import {
-  HostedAnswerPublicationWait,
-  WorkDeferredError,
-} from "~/server/kernel/work-errors";
-import { externalOAuthMember } from "~/server/lib/external-oauth-member";
 import { withInvocationTrace } from "~/server/observability/tracing";
 import { workerSentryOptions } from "~/server/observability/worker-sentry";
 import { testDurationOverrideMs } from "~/server/testing/test-duration-override";
@@ -71,8 +46,47 @@ import {
 } from "./coordinator-turn-boundary";
 
 type AgentServicesModule = typeof import("./agent-services");
+type HostRuntimeDeps = {
+  agentServices: AgentServicesModule;
+  importRunAgentManifest: typeof import("@cubby/schemas/import-run-agent").importRunAgentManifest;
+  coordinatorModelsSchema: typeof import("@cubby/schemas/coordinator-models").coordinatorModelsSchema;
+  connectedChatGptInference: typeof import("~/server/ai/chatgpt/client").connectedChatGptInference;
+  resolveChatGptPlan: typeof import("~/server/ai/chatgpt/client").resolveChatGptPlan;
+  coordinatedGatewayRequest: typeof import("~/server/ai/gateway-egress-client").coordinatedGatewayRequest;
+  failedGatewaySend: typeof import("~/server/ai/gateway-egress-client").failedGatewaySend;
+  receivedGatewayResponse: typeof import("~/server/ai/gateway-egress-client").receivedGatewayResponse;
+  recordedPlanInference: typeof import("~/server/ai/gateway-egress-client").recordedPlanInference;
+  gatewayEnvironment: typeof import("~/server/ai/gateway-env").gatewayEnvironment;
+  externalOAuthMember: typeof import("~/server/lib/external-oauth-member").externalOAuthMember;
+  refusedBeforeSending: typeof import("~/server/kernel/produce-ledger").refusedBeforeSending;
+  HostedAnswerPublicationWait: typeof import("~/server/kernel/work-errors").HostedAnswerPublicationWait;
+  WorkDeferredError: typeof import("~/server/kernel/work-errors").WorkDeferredError;
+};
 type HostContext = { waitUntil(promise: Promise<unknown>): void };
 const retirementLog = createLogger("purchase-agent.retirement");
+
+const AGENT_IDENTITY_PREFIXES = new Set(["import-run", "photo-inventory"]);
+const RUN_UUID_PATTERN =
+  /^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$/u;
+
+/** Match `importRunIdFromAgentIdentity` without pulling run/activity schemas into entry. */
+function parseImportRunAgentIdentity(
+  instanceId: string | undefined,
+): string | undefined {
+  if (!instanceId) return undefined;
+  const colon = instanceId.indexOf(":");
+  if (colon < 0) return undefined;
+  if (!AGENT_IDENTITY_PREFIXES.has(instanceId.slice(0, colon)))
+    return undefined;
+  const candidate = instanceId.slice(colon + 1);
+  return RUN_UUID_PATTERN.test(candidate) ? candidate : undefined;
+}
+
+const ABSENT_CONVERSATION: AgentConversation = {
+  status: "absent",
+  messages: [],
+  settlements: [],
+};
 
 /**
  * One coordinator's whole environment, built from this Worker's bindings. Its
@@ -82,12 +96,28 @@ function purchaseAgentEnvironment(
   env: Env,
   ctx: HostContext,
   runId: string,
-  agentServices: AgentServicesModule,
+  deps: HostRuntimeDeps,
   fence: (db: import("~/server/db").Database) => Promise<void>,
   claimToken: () => string | undefined,
   beforeTurn: (signal: AbortSignal, until?: Date) => Promise<void>,
   shouldYield: () => boolean,
 ): PurchaseAgentEnvironment {
+  const {
+    agentServices,
+    importRunAgentManifest,
+    coordinatorModelsSchema,
+    connectedChatGptInference,
+    resolveChatGptPlan,
+    coordinatedGatewayRequest,
+    failedGatewaySend,
+    receivedGatewayResponse,
+    recordedPlanInference,
+    gatewayEnvironment,
+    externalOAuthMember,
+    refusedBeforeSending,
+    HostedAnswerPublicationWait,
+    WorkDeferredError,
+  } = deps;
   // SAFETY: the workerd harness adds this service binding to the Worker; it
   // is deliberately absent from cloudflare.config.ts, so production never has it.
   const {
@@ -339,7 +369,7 @@ class PurchaseImportRunAgentHost
   }
 
   private runId(): string {
-    const runId = importRunIdFromAgentIdentity(this.ctx.id.name);
+    const runId = parseImportRunAgentIdentity(this.ctx.id.name);
     if (!runId)
       throw new Error("Purchase agent object is not named for an import Run");
     return runId;
@@ -354,22 +384,63 @@ class PurchaseImportRunAgentHost
     this.agent ??= Promise.all([
       import("~/server/domains/purchase-agent/service/run-agent"),
       this.loadAgentServices(),
+      import("@cubby/schemas/import-run-agent"),
+      import("@cubby/schemas/coordinator-models"),
+      import("~/server/ai/chatgpt/client"),
+      import("~/server/ai/gateway-egress-client"),
+      import("~/server/ai/gateway-env"),
+      import("~/server/lib/external-oauth-member"),
+      import("~/server/kernel/produce-ledger"),
+      import("~/server/kernel/work-errors"),
     ])
-      .then(([{ PurchaseImportRunAgent }, agentServices]) => {
-        return new PurchaseImportRunAgent(
-          this.ctx,
-          purchaseAgentEnvironment(
-            this.env,
+      .then(
+        ([
+          { PurchaseImportRunAgent },
+          agentServices,
+          { importRunAgentManifest },
+          { coordinatorModelsSchema },
+          { connectedChatGptInference, resolveChatGptPlan },
+          {
+            coordinatedGatewayRequest,
+            failedGatewaySend,
+            receivedGatewayResponse,
+            recordedPlanInference,
+          },
+          { gatewayEnvironment },
+          { externalOAuthMember },
+          { refusedBeforeSending },
+          { HostedAnswerPublicationWait, WorkDeferredError },
+        ]) => {
+          return new PurchaseImportRunAgent(
             this.ctx,
-            this.runId(),
-            agentServices,
-            (db) => this.executionFenceOnDb(db),
-            () => this.claimToken,
-            (signal, until) => this.turns.beforeTurn(signal, false, until),
-            () => this.turns.checkpointRequested,
-          ),
-        );
-      })
+            purchaseAgentEnvironment(
+              this.env,
+              this.ctx,
+              this.runId(),
+              {
+                agentServices,
+                importRunAgentManifest,
+                coordinatorModelsSchema,
+                connectedChatGptInference,
+                resolveChatGptPlan,
+                coordinatedGatewayRequest,
+                failedGatewaySend,
+                receivedGatewayResponse,
+                recordedPlanInference,
+                gatewayEnvironment,
+                externalOAuthMember,
+                refusedBeforeSending,
+                HostedAnswerPublicationWait,
+                WorkDeferredError,
+              },
+              (db) => this.executionFenceOnDb(db),
+              () => this.claimToken,
+              (signal, until) => this.turns.beforeTurn(signal, false, until),
+              () => this.turns.checkpointRequested,
+            ),
+          );
+        },
+      )
       .catch((error) => {
         this.agent = undefined;
         throw error;
@@ -403,22 +474,11 @@ class PurchaseImportRunAgentHost
       request.method === "GET" &&
       (pathname === "/" || pathname === "/transcript" || pathname === "/stream")
     ) {
-      return this.admit(
-        async () => {
-          const { readStoredAgentConversation } =
-            await import("../service/agent-transcript");
-          return Response.json(
-            readStoredAgentConversation(this.ctx.storage.sql),
-          );
-        },
-        Response.json(
-          agentConversationSchema.parse({
-            status: "absent",
-            messages: [],
-            settlements: [],
-          }),
-        ),
-      );
+      return this.admit(async () => {
+        const { readStoredAgentConversation } =
+          await import("../service/agent-transcript");
+        return Response.json(readStoredAgentConversation(this.ctx.storage.sql));
+      }, Response.json(ABSENT_CONVERSATION));
     }
     return this.admit(async () => {
       if (await this.fenced()) return retired();
@@ -447,6 +507,8 @@ class PurchaseImportRunAgentHost
           { error: "The agent has not started for this run" },
           { status: 409 },
         );
+      const { agentPromptSchema } =
+        await import("@cubby/schemas/agent-conversation");
       const parsed = agentPromptSchema.safeParse(
         await request.json().catch(() => null),
       );
@@ -481,7 +543,7 @@ class PurchaseImportRunAgentHost
    */
   private async authorizeRetirement(): Promise<{ current: boolean }> {
     const { name } = this.ctx.id;
-    if (!name || importRunIdFromAgentIdentity(name))
+    if (!name || parseImportRunAgentIdentity(name))
       return (await this.services()).authorizeRetirement();
     const { authorizeLegacyRetirement } = await this.loadAgentServices();
     await authorizeLegacyRetirement(this.env, this.ctx, name);

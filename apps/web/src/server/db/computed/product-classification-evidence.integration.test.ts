@@ -8,6 +8,7 @@ import { describe, expect, it } from "vitest";
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
 import { getDb } from "~/server/db/helpers/core";
 import { relationalSql } from "~/server/db/helpers/relational-sql";
+import { getRelationalDb } from "~/server/db/relational";
 import {
   aiAnalysis,
   image,
@@ -188,7 +189,7 @@ describe("retained classification evidence", () => {
     expect(before).not.toContain("Uncertain fabric lettering");
     // Relational extras rewrite column chunks to the outer Product alias.
     // The nested confirmation proof must preserve its own table references.
-    const relational = await getDb(ctx.db).query.product.findFirst({
+    const relational = await getRelationalDb(ctx.db).query.product.findFirst({
       where: {
         RAW: (table: PgTable) =>
           relationalSql(table, eq(productTable.id, product.id)),

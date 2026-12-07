@@ -9,6 +9,7 @@ import { describe, expect, it } from "vitest";
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
 import { getDb } from "~/server/db/helpers/core";
 import { relationalSql } from "~/server/db/helpers/relational-sql";
+import { getRelationalDb } from "~/server/db/relational";
 import { aiUsage, photoRunImage } from "~/server/db/schema";
 import { startPhotoInventoryRun } from "~/server/domains/photo-import/repo/run/photo-run";
 import { runHandlers } from "~/server/domains/run/operations/run.server";
@@ -78,7 +79,7 @@ describe("run.reportDeviceWork", () => {
       ledgerPartyId: party.id,
       actorUserId: ctx.actor.userId,
     });
-    const runRow = await getDb(ctx.db).query.run.findFirst({
+    const runRow = await getRelationalDb(ctx.db).query.run.findFirst({
       where: {
         RAW: (table, { eq }) => relationalSql(table, eq(table.id, run.id)),
       },

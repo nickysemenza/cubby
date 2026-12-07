@@ -39,10 +39,10 @@ import { z } from "zod";
 import type { Database } from "~/server/db";
 import { EDGE_KEY_TARGET_ENTITY } from "~/server/db/entity-incoming-edges";
 import { textArrayParam } from "~/server/db/helpers/array-param";
-import { unwrapDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { eqAny } from "~/server/db/helpers/query";
 import { relationalSql } from "~/server/db/helpers/relational-sql";
+import { getRelationalDb } from "~/server/db/relational";
 import { auditLog } from "~/server/db/schema";
 import { resolveEntityDisplayImages } from "~/server/entity-kernel/repo/entity-display-image";
 import { identityShortcodes } from "~/server/entity-kernel/repo/entity-identity";
@@ -245,7 +245,7 @@ export async function getAuditLog(
     if (cursorCondition) conditions.push(cursorCondition);
   }
 
-  const entries = await unwrapDb(db).query.auditLog.findMany({
+  const entries = await getRelationalDb(db).query.auditLog.findMany({
     where: {
       RAW: (table: PgTable) =>
         relationalSql(

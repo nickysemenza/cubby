@@ -8,10 +8,10 @@ import type { PgTable } from "drizzle-orm/pg-core";
 import { withTestDb } from "tooling/test-setup";
 import { describe, expect, it } from "vitest";
 
-import { getDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { relationalSql } from "~/server/db/helpers/relational-sql";
 import { amountFromColumns } from "~/server/db/helpers/transform";
+import { getRelationalDb } from "~/server/db/relational";
 import { inventoryEntry } from "~/server/db/schema";
 import { createInventoryEntry } from "~/server/domains/inventory/repo/crud";
 import {
@@ -74,7 +74,7 @@ describe("inventory ownership through product and ledger-party merges", () => {
     );
 
   const liveRows = async (productId: ProductId) =>
-    await getDb(ctx.db).query.inventoryEntry.findMany({
+    await getRelationalDb(ctx.db).query.inventoryEntry.findMany({
       where: {
         RAW: (table: PgTable) =>
           relationalSql(

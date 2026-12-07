@@ -28,6 +28,7 @@ import { notDeleted } from "~/server/db/helpers/predicates";
 import { assertNoDependents } from "~/server/db/helpers/query";
 import { relationalSql } from "~/server/db/helpers/relational-sql";
 import { buildPartialUpdateValues } from "~/server/db/helpers/transform";
+import { getRelationalDb } from "~/server/db/relational";
 import { expense, project, task } from "~/server/db/schema";
 import { effectiveExpenseProjectSql } from "~/server/domains/expense/repo/expense-inheritance";
 import { validateLiveEffectiveTrades } from "~/server/domains/expense/repo/inheritance-validation";
@@ -102,7 +103,7 @@ async function wouldCreateProjectCycle(
     if (currentId === projectId) return true;
     const ancestorId: ProjectId = currentId;
     const row: { parentProjectId: ProjectId | null } | undefined =
-      await tx.query.project.findFirst({
+      await getRelationalDb(tx).query.project.findFirst({
         where: {
           RAW: (table: PgTable) =>
             relationalSql(table, eq(project.id, ancestorId)),
@@ -467,7 +468,7 @@ const refuseEffectiveMembers =
     assertNoDependents({
       offendingParentIds: (await fetch(tx, ids)).map((row) => row.projectId),
       fetchNames: (failedIds) =>
-        tx.query.project.findMany({
+        getRelationalDb(tx).query.project.findMany({
           where: {
             RAW: (table: PgTable) =>
               relationalSql(table, inArray(project.id, failedIds)),

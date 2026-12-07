@@ -6,6 +6,7 @@ import type { PgTable } from "drizzle-orm/pg-core";
 import type { DrizzleTransaction } from "~/server/db";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { relationalSql } from "~/server/db/helpers/relational-sql";
+import { getRelationalDb } from "~/server/db/relational";
 import { entityExternalId } from "~/server/db/schema";
 import { lockProductIdentifierParents } from "~/server/domains/product/repo/identifier-locks";
 import { ensureExternalSources } from "~/server/generic/entity-links/repo/entity-external-ids";
@@ -54,7 +55,7 @@ export async function learnPurchaseProductExternalId(
     { entityId: input.productId, entityKind: "product" },
   ]);
   const source = input.source.trim().toLowerCase();
-  const existing = await tx.query.entityExternalId.findFirst({
+  const existing = await getRelationalDb(tx).query.entityExternalId.findFirst({
     where: {
       RAW: (table: PgTable) =>
         relationalSql(
@@ -81,7 +82,7 @@ export async function learnPurchaseProductExternalId(
     return "already_present";
   }
 
-  const primary = await tx.query.entityExternalId.findFirst({
+  const primary = await getRelationalDb(tx).query.entityExternalId.findFirst({
     where: {
       RAW: (table: PgTable) =>
         relationalSql(
@@ -118,7 +119,7 @@ export async function learnPurchaseProductExternalId(
   // Another transaction may have won either unique-index race. Re-read the
   // global identifier first so an identifier claimed by another Product is
   // never reinterpreted as a harmless primary-slot race.
-  const winner = await tx.query.entityExternalId.findFirst({
+  const winner = await getRelationalDb(tx).query.entityExternalId.findFirst({
     where: {
       RAW: (table: PgTable) =>
         relationalSql(
@@ -160,7 +161,9 @@ export async function learnPurchaseProductExternalId(
     .returning({ id: entityExternalId.id });
   if (secondary) return "learned";
 
-  const secondaryWinner = await tx.query.entityExternalId.findFirst({
+  const secondaryWinner = await getRelationalDb(
+    tx,
+  ).query.entityExternalId.findFirst({
     where: {
       RAW: (table: PgTable) =>
         relationalSql(

@@ -21,7 +21,7 @@ import type { Icon } from "@phosphor-icons/react/lib";
 import { type LinkProps, useLocation } from "@tanstack/react-router";
 import { uniq } from "es-toolkit";
 
-import { entities } from "~/entity/entities";
+import { entityIdentity } from "~/entity/entity-identity";
 import {
   HUBS,
   type Hub,
@@ -101,7 +101,7 @@ function destinationItem(
     ...("entity" in destination
       ? {
           entity: destination.entity,
-          icon: entities[destination.entity].phosphorIcon,
+          icon: entityIdentity[destination.entity].phosphorIcon,
         }
       : {
           icon: routeIcons.get(destination.route) ?? LayoutIcon,
@@ -205,7 +205,7 @@ export const bottomNavItems: NavItem[] = [
     to: "/inventory",
     entity: "inventory",
     label: "Inventory",
-    icon: entities.inventory.phosphorIcon,
+    icon: entityIdentity.inventory.phosphorIcon,
   },
   { to: "/search", label: "Search", icon: MagnifyingGlassIcon },
 ];

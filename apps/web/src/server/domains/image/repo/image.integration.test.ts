@@ -29,6 +29,7 @@ import {
   insertAndReturn,
 } from "~/server/db/helpers/crud";
 import { relationalSql } from "~/server/db/helpers/relational-sql";
+import { getRelationalDb } from "~/server/db/relational";
 import {
   entityAttachment,
   image,
@@ -122,7 +123,7 @@ const mkPhotoInventoryRun = async (db: Database) => {
     buildActorContext(userId.parse(actor.id), "web"),
     { purpose: "photo_inventory", trigger: "manual", execution: false },
   );
-  const run = await getDb(db).query.run.findFirst({
+  const run = await getRelationalDb(db).query.run.findFirst({
     where: {
       RAW: (table: PgTable) => relationalSql(table, eq(runTable.id, id)),
     },

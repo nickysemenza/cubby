@@ -20,10 +20,11 @@ import type { PgTable } from "drizzle-orm/pg-core";
 
 import type { Database } from "~/server/db";
 import { stockOnly } from "~/server/db/computed/inventory-placement";
-import { getDb, withTransaction } from "~/server/db/helpers/core";
+import { withTransaction } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { relationalSql } from "~/server/db/helpers/relational-sql";
 import { amountFromColumns } from "~/server/db/helpers/transform";
+import { getRelationalDb } from "~/server/db/relational";
 import { inventoryEntry } from "~/server/db/schema";
 import { logAuditEntry } from "~/server/generic/audit-log/repo/audit-log";
 
@@ -56,7 +57,7 @@ export const getProductStockRows = async (
   db: Database,
   productId: ProductId,
 ): Promise<ProductStockRow[]> => {
-  const rows = await getDb(db).query.inventoryEntry.findMany({
+  const rows = await getRelationalDb(db).query.inventoryEntry.findMany({
     where: {
       RAW: (table: PgTable) =>
         relationalSql(
@@ -126,7 +127,7 @@ export const getLiveStockRowsByIds = async (
 ): Promise<ProductStockRow[]> => {
   if (shortcodes.length === 0) return [];
 
-  const rows = await getDb(db).query.inventoryEntry.findMany({
+  const rows = await getRelationalDb(db).query.inventoryEntry.findMany({
     where: {
       RAW: (table: PgTable) =>
         relationalSql(

@@ -11,6 +11,7 @@ import { describe, expect, it } from "vitest";
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
 import { getDb } from "~/server/db/helpers/core";
 import { relationalSql } from "~/server/db/helpers/relational-sql";
+import { getRelationalDb } from "~/server/db/relational";
 import {
   purchase as purchaseTable,
   sourceTransactionRecord,
@@ -170,7 +171,9 @@ describe("finance entity reports", () => {
       .from(sourceObservationFrom)
       .where(eq(sourceTransactionRecord.batchId, revised.batchId));
     const firstBatchId = first.batchId;
-    const collection = await getDb(ctx.db).query.transactionImport.findFirst({
+    const collection = await getRelationalDb(
+      ctx.db,
+    ).query.transactionImport.findFirst({
       where: {
         RAW: (table: PgTable) =>
           relationalSql(table, eq(transactionImport.id, firstBatchId)),

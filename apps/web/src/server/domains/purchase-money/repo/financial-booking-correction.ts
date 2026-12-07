@@ -16,6 +16,7 @@ import type { Database } from "~/server/db";
 import { getDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { relationalSql } from "~/server/db/helpers/relational-sql";
+import { getRelationalDb } from "~/server/db/relational";
 import { financialTransaction, purchase } from "~/server/db/schema";
 import {
   deleteExpenses,
@@ -52,7 +53,7 @@ async function reimbursementDestination(
       "Only reimbursement credits can move to the original Purchase.",
     );
   const purchaseId = await resolveOrThrow(db, "purchase", purchaseCode);
-  const target = await getDb(db).query.purchase.findFirst({
+  const target = await getRelationalDb(db).query.purchase.findFirst({
     where: {
       RAW: (table: PgTable) =>
         relationalSql(
@@ -65,7 +66,7 @@ async function reimbursementDestination(
     return constraintViolation("The original Purchase is no longer live.");
   const spendingCategoryId = target.spendingCategoryId;
   const category = spendingCategoryId
-    ? await getDb(db).query.spendingCategory.findFirst({
+    ? await getRelationalDb(db).query.spendingCategory.findFirst({
         where: {
           RAW: (category, { eq }) =>
             relationalSql(
@@ -82,7 +83,7 @@ async function reimbursementDestination(
   const categoryEmoji = category?.emoji ?? null;
   let trade = target.defaultTrade;
   if (target.defaultProjectId) {
-    const project = await getDb(db).query.project.findFirst({
+    const project = await getRelationalDb(db).query.project.findFirst({
       where: {
         RAW: (project, { eq }) =>
           relationalSql(
@@ -115,7 +116,7 @@ export async function previewFinancialBookingCorrection(
     "financialTransaction",
     input.transactionId,
   );
-  const row = await getDb(db)
+  const row = await getRelationalDb(db)
     .query.financialTransaction.findFirst({
       where: {
         RAW: (table: PgTable) =>
@@ -166,7 +167,7 @@ export async function previewFinancialBookingCorrection(
     return constraintViolation(
       "The original booking was edited. Review its Expense changes before correcting settlement.",
     );
-  const allocations = await getDb(db)
+  const allocations = await getRelationalDb(db)
     .query.financialTransactionAllocation.findMany({
       where: {
         RAW: (allocation, { eq }) =>
@@ -254,7 +255,7 @@ export async function commitFinancialBookingCorrection(
       "financialTransaction",
       review.transactionId,
     );
-    const current = await getDb(txDb)
+    const current = await getRelationalDb(txDb)
       .query.financialTransaction.findFirst({
         where: {
           RAW: (table: PgTable) =>

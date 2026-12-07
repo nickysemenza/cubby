@@ -44,6 +44,7 @@ import { getDb, unwrapDb } from "~/server/db/helpers/core";
 import { ilikeContains, notDeleted } from "~/server/db/helpers/predicates";
 import { relationalSql } from "~/server/db/helpers/relational-sql";
 import { recipeSourceRelations } from "~/server/db/helpers/relations";
+import { getRelationalDb } from "~/server/db/relational";
 import {
   ingredient,
   product,
@@ -123,7 +124,7 @@ export const getIngredientMatches = async (
   for (const n of names) map[n] = null;
   if (names.length === 0) return map;
 
-  const rows = await getDb(db).query.ingredient.findMany({
+  const rows = await getRelationalDb(db).query.ingredient.findMany({
     where: {
       RAW: (table: PgTable) =>
         relationalSql(
@@ -494,26 +495,28 @@ const loadIngredientRecipeUsages = async (
   db: Database | DrizzleTransaction,
   ids: readonly string[],
 ) => {
-  const rows = await unwrapDb(db).query.recipeSectionIngredient.findMany({
-    where: {
-      RAW: (table: PgTable) =>
-        relationalSql(
-          table,
-          and(
-            inArray(
-              recipeSectionIngredient.ingredientId,
-              ids.map((id) => parseEntityId("ingredient", id)),
+  const rows = await getRelationalDb(db).query.recipeSectionIngredient.findMany(
+    {
+      where: {
+        RAW: (table: PgTable) =>
+          relationalSql(
+            table,
+            and(
+              inArray(
+                recipeSectionIngredient.ingredientId,
+                ids.map((id) => parseEntityId("ingredient", id)),
+              ),
+              notDeleted(recipeSectionIngredient),
             ),
-            notDeleted(recipeSectionIngredient),
           ),
-        ),
-    },
-    with: {
-      recipeSection: {
-        with: { recipe: { with: recipeSourceRelations } },
+      },
+      with: {
+        recipeSection: {
+          with: { recipe: { with: recipeSourceRelations } },
+        },
       },
     },
-  });
+  );
   const byIngredient = groupBy(rows, (row): string => row.ingredientId ?? "");
   return new Map(
     ids.map((id) => [
@@ -528,7 +531,7 @@ const loadIngredientRecipes = async (
   db: Database | DrizzleTransaction,
   ids: readonly string[],
 ) => {
-  const rows = await unwrapDb(db).query.ingredient.findMany({
+  const rows = await getRelationalDb(db).query.ingredient.findMany({
     where: {
       RAW: (table: PgTable) =>
         relationalSql(

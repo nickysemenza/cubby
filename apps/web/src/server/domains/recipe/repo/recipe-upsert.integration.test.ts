@@ -6,6 +6,7 @@ import { beforeEach, describe, expect, it } from "vitest";
 
 import { getDb } from "~/server/db/helpers/core";
 import { relationalSql } from "~/server/db/helpers/relational-sql";
+import { getRelationalDb } from "~/server/db/relational";
 import {
   recipe,
   recipeSection,
@@ -74,7 +75,7 @@ describe("upsertRecipe", () => {
     expect(secondRun.id).toBe(firstRun.id);
     expect(thirdRun.id).toBe(firstRun.id);
 
-    const allRecipes = await getDb(ctx.db).query.recipe.findMany({
+    const allRecipes = await getRelationalDb(ctx.db).query.recipe.findMany({
       where: {
         RAW: (table: PgTable) =>
           relationalSql(table, eq(recipe.name, "Test Recipe Direct")),
@@ -123,7 +124,7 @@ describe("upsertRecipe", () => {
 
     // The upsert recovered onto the winner's row — no throw, no duplicate.
     expect(result.id).toBe(winnerId);
-    const allRecipes = await getDb(ctx.db).query.recipe.findMany({
+    const allRecipes = await getRelationalDb(ctx.db).query.recipe.findMany({
       where: {
         RAW: (table: PgTable) => relationalSql(table, eq(recipe.name, name)),
       },
@@ -153,17 +154,19 @@ describe("upsertRecipe", () => {
     });
 
     const { id } = await upsertRecipe(input, ctx.db, ctx.actor);
-    const sections = await getDb(ctx.db).query.recipeSection.findMany({
-      where: {
-        RAW: (table: PgTable) =>
-          relationalSql(table, eq(recipeSection.recipeId, id)),
+    const sections = await getRelationalDb(ctx.db).query.recipeSection.findMany(
+      {
+        where: {
+          RAW: (table: PgTable) =>
+            relationalSql(table, eq(recipeSection.recipeId, id)),
+        },
+        orderBy: (table: PgTable) =>
+          [[asc(recipeSection.sortOrder)]]
+            .flat()
+            .map((value) => relationalSql(table, value)),
+        with: { ingredients: true },
       },
-      orderBy: (table: PgTable) =>
-        [[asc(recipeSection.sortOrder)]]
-          .flat()
-          .map((value) => relationalSql(table, value)),
-      with: { ingredients: true },
-    });
+    );
 
     expect(sections.map((s) => s.name)).toEqual(["Batter", "Bake"]);
     expect(sections[0]!.instructions).toEqual([]);

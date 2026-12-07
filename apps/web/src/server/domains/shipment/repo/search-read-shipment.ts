@@ -6,9 +6,9 @@ import { alias } from "drizzle-orm/pg-core";
 
 import { normalizeSearchText } from "~/lib/search-normalization";
 import type { Database, DrizzleTransaction } from "~/server/db";
-import { unwrapDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { relationalSql } from "~/server/db/helpers/relational-sql";
+import { getRelationalDb } from "~/server/db/relational";
 import { shipment as searchTableshipment } from "~/server/db/schema";
 import { shipment } from "~/server/db/schema";
 import { withOptionalLimit } from "~/server/generic/embedding/repo/embedding-load-options";
@@ -22,7 +22,7 @@ const loadEmbeddingText = async (
   db: Database | DrizzleTransaction,
   options: EmbeddingLoadOptions = {},
 ): Promise<SearchableEntityText[]> => {
-  const rows = await unwrapDb(db).query.shipment.findMany(
+  const rows = await getRelationalDb(db).query.shipment.findMany(
     withOptionalLimit(
       {
         columns: { id: true, name: true, trackingNumber: true, notes: true },

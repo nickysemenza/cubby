@@ -18,6 +18,7 @@ import {
 } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { relationalSql } from "~/server/db/helpers/relational-sql";
+import { getRelationalDb } from "~/server/db/relational";
 import { expense, ledgerParty } from "~/server/db/schema";
 import { expenseAnalyzeWorkflow } from "~/server/domains/expense/operations/expense.server";
 import {
@@ -964,7 +965,7 @@ describe("atomic split classification intent", () => {
     expect(rows.reduce((sum, row) => sum + (row.cost ?? 0), 0)).toBe(60);
     expect(
       (
-        await getDb(ctx.db).query.expense.findFirst({
+        await getRelationalDb(ctx.db).query.expense.findFirst({
           where: {
             RAW: (table: PgTable) =>
               relationalSql(table, eq(expense.id, original.id)),

@@ -1,12 +1,13 @@
 import { createLogger } from "@cubby/worker-tracing";
 
 import { householdLocalDate, quietHoursEnd } from "~/lib/household-date";
-import { TELEMETRY_SCHEMA_VERSION } from "~/lib/http-cache";
 import { withCfEnv } from "~/server/cf-env";
 import { isMaintenanceMode } from "~/server/http/maintenance";
 import { retryDoCall } from "~/server/lib/do-retry";
 import { withInvocationTrace } from "~/server/observability/tracing";
 import { CRON_SCHEDULES } from "~/server/worker-identity";
+
+import { TELEMETRY_SCHEMA_VERSION } from "./response-headers";
 
 const cronLog = createLogger("cron");
 

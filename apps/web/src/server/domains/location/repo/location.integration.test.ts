@@ -7,6 +7,7 @@ import { describe, expect, it } from "vitest";
 
 import { getDb } from "~/server/db/helpers/core";
 import { relationalSql } from "~/server/db/helpers/relational-sql";
+import { getRelationalDb } from "~/server/db/relational";
 import { location } from "~/server/db/schema";
 import type { EntityMutationCommand } from "~/server/entity-kernel/contracts";
 import { executeEntity } from "~/server/entity-kernel/execute";
@@ -75,7 +76,7 @@ describe("location storage integrity", () => {
   const ctx = withTestDb();
 
   it("enforces the parent foreign key while keeping Home parentless", async () => {
-    const home = await getDb(ctx.db).query.location.findFirst({
+    const home = await getRelationalDb(ctx.db).query.location.findFirst({
       where: {
         RAW: (table: PgTable) =>
           relationalSql(table, eq(location.id, TEST_HOME_ID)),

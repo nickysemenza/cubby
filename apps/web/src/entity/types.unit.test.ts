@@ -4,7 +4,7 @@ import { describe, expect, it } from "vitest";
 
 import { fieldValueFixture } from "~/entity/fields/field-envelope.fixtures";
 
-import { entities } from "./entities";
+import { mergeConfigFor } from "./merge/entity-merge-config";
 import { defineMergeableConfig, type MergeDisplayRow } from "./types";
 
 interface ProductMergeRow extends MergeDisplayRow {
@@ -47,7 +47,8 @@ describe("defineMergeableConfig", () => {
 });
 
 it("accepts compact Product suggestion identities and canonical barcode envelopes without relaxing ownership", () => {
-  const config = entities.product.mergeable;
+  const config = mergeConfigFor("product");
+  if (!config) throw new Error("product merge config missing");
   const identity = {
     id: testShortcode("product", "PRD-4K7M"),
     name: "Synthetic kettle",

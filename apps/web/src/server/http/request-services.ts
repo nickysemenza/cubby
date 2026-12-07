@@ -12,6 +12,7 @@ import {
   countProductsByFoodIdentifiers,
   findProductsByFoodIdentifiers,
 } from "~/server/domains/product/repo/lookup";
+import { createUpcLookupService } from "~/server/domains/product/service/upc-lookup";
 import { RecipeCostingService } from "~/server/domains/recipe/repo/recipe-costing";
 import { AvailabilityService } from "~/server/domains/recipe/service/availability.service";
 import { USDAService } from "~/server/domains/usda-food/service/usda.service";
@@ -42,6 +43,7 @@ export const buildRequestServices = (
     });
   };
   return {
+    upcLookupClient: createUpcLookupService(database),
     usdaService: new USDAService(
       usdaClient,
       async (lookup) => {

@@ -29,6 +29,7 @@ import type { Database, DrizzleTransaction } from "~/server/db";
 import { unwrapDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { relationalSql } from "~/server/db/helpers/relational-sql";
+import { getRelationalDb } from "~/server/db/relational";
 import { inventoryEntry, product } from "~/server/db/schema";
 import { loadExactEffectivePrices } from "~/server/domains/product/repo/pricing";
 import { getProductUnitMappingsByProductIds } from "~/server/domains/product/repo/unit-mappings";
@@ -59,7 +60,7 @@ const loadValuationGraphs = async (
   const ids = uniq([...productIds]);
   if (ids.length === 0) return new Map();
 
-  const rows = await unwrapDb(db).query.product.findMany({
+  const rows = await getRelationalDb(db).query.product.findMany({
     where: {
       RAW: (table: PgTable) =>
         relationalSql(

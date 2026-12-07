@@ -44,6 +44,7 @@ import { notDeleted } from "~/server/db/helpers/predicates";
 import { quotedTable } from "~/server/db/helpers/related";
 import { relationalSql } from "~/server/db/helpers/relational-sql";
 import { buildPartialUpdateValues } from "~/server/db/helpers/transform";
+import { getRelationalDb } from "~/server/db/relational";
 import {
   financialEvidenceAlias,
   financialTransaction,
@@ -1046,7 +1047,7 @@ export async function updateFinancialTransactions(
       );
     const beforeRows = new Map(
       (
-        await tx.query.financialTransaction.findMany({
+        await getRelationalDb(tx).query.financialTransaction.findMany({
           where: {
             RAW: (table: PgTable) =>
               relationalSql(
@@ -1082,7 +1083,7 @@ export async function updateFinancialTransactions(
           "income",
         ].includes(data.kind)
       ) {
-        const liveBooking = await tx.query.expense.findFirst({
+        const liveBooking = await getRelationalDb(tx).query.expense.findFirst({
           where: {
             RAW: (expense, { eq }) =>
               relationalSql(

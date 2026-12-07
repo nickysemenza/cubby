@@ -20,7 +20,6 @@ import {
   withInvocationDb,
   withRequestDb,
 } from "./db/request-scope";
-import { relationalSchema } from "./db/schema";
 
 export { Database, withInvocationDb, withRequestDb };
 
@@ -37,7 +36,6 @@ const runtimeForPool = (
   const tracedPool = tracePool(pool, role, originStatementTimeoutMs);
   const client = drizzleNodePostgres({
     client: tracedPool,
-    relations: relationalSchema,
     paramsInErrors: true,
   });
   return {
@@ -49,7 +47,6 @@ const runtimeForPool = (
         return await fn(
           drizzleNodePostgres({
             client: connection,
-            relations: relationalSchema,
             paramsInErrors: true,
           }),
         );

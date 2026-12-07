@@ -15,9 +15,9 @@ import type { PgTable } from "drizzle-orm/pg-core";
 import { uniq } from "es-toolkit";
 
 import type { Database, DrizzleTransaction } from "~/server/db";
-import { unwrapDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { relationalSql } from "~/server/db/helpers/relational-sql";
+import { getRelationalDb } from "~/server/db/relational";
 import { productUnitMappings } from "~/server/db/schema";
 
 interface UnitMappingColumns {
@@ -72,7 +72,7 @@ export const getProductUnitMappingsByProductIds = async (
   > = Object.fromEntries(uniqueIds.map((id) => [id, []]));
   if (uniqueIds.length === 0) return result;
 
-  const rows = await unwrapDb(db).query.productUnitMappings.findMany({
+  const rows = await getRelationalDb(db).query.productUnitMappings.findMany({
     where: {
       RAW: (table: PgTable) =>
         relationalSql(

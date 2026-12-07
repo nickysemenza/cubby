@@ -230,28 +230,22 @@ test("parse_statement_csv.py emits batches matching recordSourceTransactionRecor
   }
 });
 
-test("apps/web/src/server non-schema modules have no static import cycles", () => {
-  const webSrc = join(repoRoot, "apps/web/src");
-  const serverRoot = join(webSrc, "server");
-  const files = globSync("**/*.{ts,tsx}", { cwd: serverRoot })
-    .map((rel) => join(serverRoot, rel))
+function findStaticImportCycles(options: {
+  rootDir: string;
+  webSrc: string;
+  includeFile?: (file: string) => boolean;
+  ignoreCycle?: (component: readonly string[]) => boolean;
+}): string[][] {
+  const { rootDir, webSrc, includeFile, ignoreCycle } = options;
+  const files = globSync("**/*.{ts,tsx}", { cwd: rootDir })
+    .map((rel) => join(rootDir, rel))
     .filter(
       (file) =>
         !/\.(?:test|spec|fixtures|live-eval)\.tsx?$/u.test(file) &&
-        !file.endsWith(".d.ts"),
+        !file.endsWith(".d.ts") &&
+        (includeFile ? includeFile(file) : true),
     );
   const fileSet = new Set(files);
-  const isDrizzleTableSchema = (file: string) => {
-    const rel = posix.normalize(
-      file.slice(serverRoot.length + 1).replaceAll("\\", "/"),
-    );
-    return (
-      rel.startsWith("db/tables/") ||
-      rel === "db/generated/entity-table-definitions.gen.ts" ||
-      rel === "db/observability-schema.ts" ||
-      rel === "db/retained-tables.ts"
-    );
-  };
   const resolveImport = (from: string, spec: string): string | null => {
     let base: string | null = null;
     if (spec.startsWith("~/")) base = join(webSrc, spec.slice(2));
@@ -338,12 +332,12 @@ test("apps/web/src/server non-schema modules have no static import cycles", () =
         component.length === 1 && (adj.get(node) ?? []).includes(node);
       if (
         (component.length > 1 || isSelfCycle) &&
-        !component.every(isDrizzleTableSchema)
+        !(ignoreCycle && ignoreCycle(component))
       ) {
         cycles.push(
           component
             .map((member) =>
-              member.slice(serverRoot.length + 1).replaceAll("\\", "/"),
+              member.slice(rootDir.length + 1).replaceAll("\\", "/"),
             )
             .sort(),
         );
@@ -354,10 +348,49 @@ test("apps/web/src/server non-schema modules have no static import cycles", () =
   for (const file of files) {
     if (!indices.has(file)) visit(file);
   }
+  return cycles;
+}
 
+test("apps/web/src/server non-schema modules have no static import cycles", () => {
+  const webSrc = join(repoRoot, "apps/web/src");
+  const serverRoot = join(webSrc, "server");
+  const isDrizzleTableSchema = (file: string) => {
+    const rel = posix.normalize(
+      file.slice(serverRoot.length + 1).replaceAll("\\", "/"),
+    );
+    return (
+      rel.startsWith("db/tables/") ||
+      rel === "db/generated/entity-table-definitions.gen.ts" ||
+      rel === "db/observability-schema.ts" ||
+      rel === "db/retained-tables.ts"
+    );
+  };
+  const cycles = findStaticImportCycles({
+    rootDir: serverRoot,
+    webSrc,
+    ignoreCycle: (component) => component.every(isDrizzleTableSchema),
+  });
   assert.deepEqual(
     cycles,
     [],
     `Found static import cycles in apps/web/src/server: ${JSON.stringify(cycles)}`,
+  );
+});
+
+test("apps/web/src non-server modules have no static import cycles", () => {
+  const webSrc = join(repoRoot, "apps/web/src");
+  const serverPrefix = `${join(webSrc, "server")}/`;
+  const cycles = findStaticImportCycles({
+    rootDir: webSrc,
+    webSrc,
+    includeFile: (file) =>
+      !file
+        .replaceAll("\\", "/")
+        .startsWith(serverPrefix.replaceAll("\\", "/")),
+  });
+  assert.deepEqual(
+    cycles,
+    [],
+    `Found static import cycles in apps/web/src (non-server): ${JSON.stringify(cycles)}`,
   );
 });

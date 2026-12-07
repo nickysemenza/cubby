@@ -15,6 +15,7 @@ import { unwrapDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { assertNoDependents } from "~/server/db/helpers/query";
 import { relationalSql } from "~/server/db/helpers/relational-sql";
+import { getRelationalDb } from "~/server/db/relational";
 import {
   ingredient,
   recipe,
@@ -66,7 +67,7 @@ export const refuseLiveRecipeUsage = async (
   await assertNoDependents({
     offendingParentIds: used.map((row) => row.ingredientId),
     fetchNames: (failedIds: IngredientId[]) =>
-      tx.query.ingredient.findMany({
+      getRelationalDb(tx).query.ingredient.findMany({
         where: {
           RAW: (table: PgTable) =>
             relationalSql(table, inArray(ingredient.id, failedIds)),

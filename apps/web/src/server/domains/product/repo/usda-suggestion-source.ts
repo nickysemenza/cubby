@@ -7,9 +7,9 @@ import {
   productBrandNameSql,
   productBrandCodeSql,
 } from "~/server/db/computed/product-brand-sql";
-import { getDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { relationalSql } from "~/server/db/helpers/relational-sql";
+import { getRelationalDb } from "~/server/db/relational";
 import { product } from "~/server/db/schema";
 import { loadAllGtins } from "~/server/domains/product/repo/gtin";
 
@@ -21,7 +21,7 @@ export const getProductUsdaSuggestionSource = async (
   db: Database,
   id: ProductId,
 ) => {
-  const row = await getDb(db).query.product.findFirst({
+  const row = await getRelationalDb(db).query.product.findFirst({
     extras: {
       brandName: (table: PgTable) =>
         relationalSql(

@@ -11,6 +11,7 @@ import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/f
 import { expenseCostDollarsSql } from "~/server/db/computed/expense-aggregate-sql";
 import { getDb } from "~/server/db/helpers/core";
 import { relationalSql } from "~/server/db/helpers/relational-sql";
+import { getRelationalDb } from "~/server/db/relational";
 import {
   expense,
   financialTransaction,
@@ -166,7 +167,7 @@ describe("reviewed booking category and refund capacity", () => {
     );
     expect(preview.purchaserId).toBe(owner.output.id);
     const saved = await commitFinancialBooking(ctx.db, preview, ctx.actor);
-    const stored = await getDb(ctx.db).query.purchase.findFirst({
+    const stored = await getRelationalDb(ctx.db).query.purchase.findFirst({
       where: {
         RAW: (table: PgTable) =>
           relationalSql(table, eq(purchaseTable.shortcode, saved.purchaseId)),
@@ -211,7 +212,7 @@ describe("reviewed booking category and refund capacity", () => {
         ),
       ).rejects.toMatchObject({ reason: "CONSTRAINT_VIOLATION" });
     }
-    const stored = await getDb(ctx.db).query.expense.findMany({
+    const stored = await getRelationalDb(ctx.db).query.expense.findMany({
       where: {
         RAW: (table: PgTable) =>
           relationalSql(table, eq(expense.purchaseId, purchase.id)),
@@ -225,7 +226,9 @@ describe("reviewed booking category and refund capacity", () => {
     const { preview, result } = await book(25);
     expect(preview.categoryOverride).toBeNull();
     expect(preview.spendingCategoryId).toBe(category.shortcode);
-    const storedPurchase = await getDb(ctx.db).query.purchase.findFirst({
+    const storedPurchase = await getRelationalDb(
+      ctx.db,
+    ).query.purchase.findFirst({
       where: {
         RAW: (row, { eq }) => relationalSql(row, eq(row.id, purchase.id)),
       },
@@ -286,13 +289,15 @@ describe("reviewed booking category and refund capacity", () => {
     const saved = await commitFinancialBooking(ctx.db, review, ctx.actor);
     const savedExpenseId = saved.expenseId;
     if (!savedExpenseId) throw new Error("Expected aggregate Expense");
-    const storedPurchase = await getDb(ctx.db).query.purchase.findFirst({
+    const storedPurchase = await getRelationalDb(
+      ctx.db,
+    ).query.purchase.findFirst({
       where: {
         RAW: (row, { eq }) =>
           relationalSql(row, eq(row.shortcode, saved.purchaseId)),
       },
     });
-    const storedLine = await getDb(ctx.db).query.expense.findFirst({
+    const storedLine = await getRelationalDb(ctx.db).query.expense.findFirst({
       where: {
         RAW: (table: PgTable) =>
           relationalSql(table, eq(expense.shortcode, savedExpenseId)),
@@ -300,7 +305,7 @@ describe("reviewed booking category and refund capacity", () => {
     });
     expect(storedPurchase?.spendingCategoryId).toBeNull();
     expect(storedLine?.spendingCategoryId).toBe(category.id);
-    const storedSource = await getDb(
+    const storedSource = await getRelationalDb(
       ctx.db,
     ).query.financialTransaction.findFirst({
       where: {
@@ -345,13 +350,15 @@ describe("reviewed booking category and refund capacity", () => {
     );
     expect(review.action).toBe("link_existing");
     await commitFinancialBooking(ctx.db, review, ctx.actor);
-    const storedLine = await getDb(ctx.db).query.expense.findFirst({
+    const storedLine = await getRelationalDb(ctx.db).query.expense.findFirst({
       where: {
         RAW: (table: PgTable) =>
           relationalSql(table, eq(expense.id, receiptLine.id)),
       },
     });
-    const storedPurchase = await getDb(ctx.db).query.purchase.findFirst({
+    const storedPurchase = await getRelationalDb(
+      ctx.db,
+    ).query.purchase.findFirst({
       where: {
         RAW: (row, { eq }) => relationalSql(row, eq(row.id, purchase.id)),
       },
@@ -385,7 +392,7 @@ describe("reviewed booking category and refund capacity", () => {
     await commitFinancialBookingCorrection(ctx.db, review, ctx.actor);
     const bookedExpenseId = booked.expenseId;
     if (!bookedExpenseId) throw new Error("Expected reimbursement Expense");
-    const storedLine = await getDb(ctx.db).query.expense.findFirst({
+    const storedLine = await getRelationalDb(ctx.db).query.expense.findFirst({
       where: {
         RAW: (table: PgTable) =>
           relationalSql(table, eq(expense.shortcode, bookedExpenseId)),
@@ -447,7 +454,7 @@ describe("reviewed booking category and refund capacity", () => {
       coverage: { booking: "not_applicable" },
     });
     expect(
-      await getDb(ctx.db).query.expense.findFirst({
+      await getRelationalDb(ctx.db).query.expense.findFirst({
         where: {
           RAW: (table: PgTable) =>
             relationalSql(table, eq(expense.shortcode, converted.expenseId)),
@@ -466,7 +473,7 @@ describe("reviewed booking category and refund capacity", () => {
       commitFinancialBookingCorrection(ctx.db, stale.review, ctx.actor),
     ).rejects.toThrow(/original booking was edited/);
     expect(
-      await getDb(ctx.db).query.expense.findFirst({
+      await getRelationalDb(ctx.db).query.expense.findFirst({
         where: {
           RAW: (table: PgTable) =>
             relationalSql(table, eq(expense.shortcode, stale.expenseId)),
@@ -478,7 +485,7 @@ describe("reviewed booking category and refund capacity", () => {
       notes: "Synthetic reviewed note change",
     });
     expect(
-      await getDb(ctx.db).query.financialTransaction.findFirst({
+      await getRelationalDb(ctx.db).query.financialTransaction.findFirst({
         where: {
           RAW: (table: PgTable) =>
             relationalSql(
@@ -505,7 +512,7 @@ describe("reviewed booking category and refund capacity", () => {
     await expect(
       commitFinancialBooking(ctx.db, review, ctx.actor),
     ).rejects.toMatchObject({ reason: "CONSTRAINT_VIOLATION" });
-    const live = await getDb(ctx.db).query.expense.findMany({
+    const live = await getRelationalDb(ctx.db).query.expense.findMany({
       where: {
         RAW: (row, { and, eq, isNull }) =>
           relationalSql(

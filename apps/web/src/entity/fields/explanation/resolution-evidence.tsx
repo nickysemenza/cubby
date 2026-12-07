@@ -1,4 +1,6 @@
+import type { Entity } from "@cubby/schemas/entity";
 import type { FieldExplanationOutput } from "@cubby/schemas/field-explanation";
+import type { ReactNode } from "react";
 
 import { RecordsBlockView } from "~/entity/entity-detail/records-block";
 import { useEntityMetadata } from "~/entity/metadata";
@@ -7,18 +9,26 @@ import { Disclosure } from "~/ui/layout/disclosure";
 
 import {
   ExplanationEntityLink,
-  WhyValue,
   ReadableExplanationValue,
-} from "./why-value";
+  sectionLabelClassName,
+} from "./explanation-primitives";
 
 type Evidence = NonNullable<FieldExplanationOutput["resolutionEvidence"]>;
-export const sectionLabelClassName =
-  "text-xs font-semibold text-muted-foreground";
+
+export type RenderFieldWhy = (props: {
+  entity: Entity;
+  id: string;
+  field: string;
+  label: string;
+}) => ReactNode;
+
 /** A link is optional evidence, never the condition for showing a decision. */
 export function ResolutionEvidence({
   evidence,
+  renderFieldWhy,
 }: {
   evidence?: FieldExplanationOutput["resolutionEvidence"];
+  renderFieldWhy?: RenderFieldWhy;
 }) {
   if (!evidence) return null;
   const contributors = evidence.contributors ?? [];
@@ -29,7 +39,10 @@ export function ResolutionEvidence({
         block={{ ...evidence.chain, title: undefined }}
         steps={evidence.steps}
       />
-      <FieldEvaluationInputs evidence={evidence} />
+      <FieldEvaluationInputs
+        evidence={evidence}
+        renderFieldWhy={renderFieldWhy}
+      />
       {contributors.length > 0 ? (
         <>
           {evidence.chain.rows.length > 0 || evidence.chain.empty ? (
@@ -39,6 +52,7 @@ export function ResolutionEvidence({
             <Contributor
               key={block.chain.key ?? JSON.stringify(block.chain)}
               block={block}
+              renderFieldWhy={renderFieldWhy}
             />
           ))}
           {contributors.length > 6 ? (
@@ -49,6 +63,7 @@ export function ResolutionEvidence({
                 <Contributor
                   key={block.chain.key ?? JSON.stringify(block.chain)}
                   block={block}
+                  renderFieldWhy={renderFieldWhy}
                 />
               ))}
             </Disclosure>
@@ -63,8 +78,10 @@ type Chain = Evidence["chain"];
 
 function Contributor({
   block: contributor,
+  renderFieldWhy,
 }: {
   block: NonNullable<Evidence["contributors"]>[number];
+  renderFieldWhy?: RenderFieldWhy;
 }) {
   const block = contributor.chain;
   return (
@@ -92,6 +109,7 @@ function Contributor({
           coverage: contributor.coverage,
           fallbackSource: null,
         }}
+        renderFieldWhy={renderFieldWhy}
       />
     </Disclosure>
   );
@@ -147,7 +165,13 @@ function ResolutionChain({
 }
 
 /** Render the resolver's trace verbatim; an unresolved winner still blocks later sources. */
-function FieldEvaluationInputs({ evidence }: { evidence: Evidence }) {
+function FieldEvaluationInputs({
+  evidence,
+  renderFieldWhy,
+}: {
+  evidence: Evidence;
+  renderFieldWhy?: RenderFieldWhy;
+}) {
   return (
     <div className="grid min-w-0 gap-2">
       {evidence.coverage && evidence.coverage.omitted > 0 ? (
@@ -187,10 +211,13 @@ function FieldEvaluationInputs({ evidence }: { evidence: Evidence }) {
                         />
                       ) : null}
                     </div>
-                    {observation.entity && observation.fields ? (
+                    {observation.entity &&
+                    observation.fields &&
+                    renderFieldWhy ? (
                       <ObservedFieldLinks
                         target={observation.entity}
                         fields={observation.fields}
+                        renderFieldWhy={renderFieldWhy}
                       />
                     ) : null}
                     <ReadableExplanationValue value={observation.value} />
@@ -214,11 +241,13 @@ function FieldEvaluationInputs({ evidence }: { evidence: Evidence }) {
 function ObservedFieldLinks({
   target,
   fields,
+  renderFieldWhy,
 }: {
   target: NonNullable<
     NonNullable<Evidence["steps"]>[number]["observed"][number]["entity"]
   >;
   fields: readonly string[];
+  renderFieldWhy: RenderFieldWhy;
 }) {
   const metadata = useEntityMetadata(target.entityKind);
   return fields.map((key) => {
@@ -228,12 +257,12 @@ function ObservedFieldLinks({
     return field?.explanation ? (
       <span key={key} className="inline-flex items-center gap-1">
         <span>{field.label}</span>
-        <WhyValue
-          entity={target.entityKind}
-          id={target.entityId}
-          field={key}
-          label={field.label}
-        />
+        {renderFieldWhy({
+          entity: target.entityKind,
+          id: target.entityId,
+          field: key,
+          label: field.label,
+        })}
       </span>
     ) : null;
   });

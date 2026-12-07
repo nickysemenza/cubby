@@ -6,6 +6,7 @@ import { eq } from "drizzle-orm";
 import { auditLog, product as productTable } from "~/server/db/schema";
 import type { NativeWorkspaceMessage } from "~/lib/native-workspace";
 import { getDb } from "~/server/db/helpers/core";
+import { getRelationalDb } from "~/server/db/relational";
 import { insertWithShortcode } from "~/server/generic/shortcode/repo/shortcode-utils";
 import { fixtureUserId, getFixtureDb } from "./fixtures/core";
 import { expect, test } from "./support/e2e-test";
@@ -87,7 +88,9 @@ test("Run evidence uses native bearer cookies and confines the hosted experiment
   expect(outdatedWrite.status()).toBe(426);
   // The runner's refusal adds its diagnostics to the same update message.
   expect(await outdatedWrite.json()).toMatchObject(await outdated.json());
-  const productRow = await getDb(getFixtureDb()).query.product.findFirst({
+  const productRow = await getRelationalDb(
+    getFixtureDb(),
+  ).query.product.findFirst({
     where: {
       RAW: (table: PgTable) =>
         relationalSql(table, eq(productTable.shortcode, product.id)),

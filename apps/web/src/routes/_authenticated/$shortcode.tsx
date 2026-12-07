@@ -19,10 +19,10 @@ import {
 } from "@tanstack/react-router";
 
 import {
-  entities,
   entityDetailParams,
+  entityIdentity,
   isBrowserRoutedEntity,
-} from "~/entity/entities";
+} from "~/entity/entity-identity";
 import { DetailPagePending } from "~/entity/navigation/route-pending";
 import { Page } from "~/entity/page/page";
 import { shortcodeHead } from "~/lib/page-title";
@@ -43,7 +43,7 @@ export const Route = createFileRoute("/_authenticated/$shortcode")({
     if (!parsed || !isBrowserRoutedEntity(parsed.type)) throw notFound();
 
     throw redirect({
-      to: entities[parsed.type].routes.detail,
+      to: entityIdentity[parsed.type].routes.detail,
       params: entityDetailParams(parsed.shortcode),
       search: (previous) => previous,
       hash: location.hash || undefined,

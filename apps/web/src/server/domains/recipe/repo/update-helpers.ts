@@ -23,14 +23,12 @@ import {
   type StoredParseQuality,
 } from "@cubby/schemas/recipe";
 import { and, eq, inArray, isNull, ne, or } from "drizzle-orm";
-import type { PgTable } from "drizzle-orm/pg-core";
 import type { z } from "zod";
 
 import type { Database, DrizzleTransaction } from "~/server/db";
 import { unwrapDb } from "~/server/db/helpers/core";
 import { insertAndReturn } from "~/server/db/helpers/crud";
 import { notDeleted } from "~/server/db/helpers/predicates";
-import { relationalSql } from "~/server/db/helpers/relational-sql";
 import {
   cookbook,
   ingredient,
@@ -80,13 +78,11 @@ const findOrCreateRecipeLinkIngredient = async (
   const { row } = await findOrCreateWithShortcode(db, "ingredient", {
     where: and(eq(ingredient.recipeId, recipeId), notDeleted(ingredient)),
     values: async () => {
-      const recipeRecord = await unwrapDb(db).query.recipe.findFirst({
-        where: {
-          RAW: (table: PgTable) =>
-            relationalSql(table, eq(recipe.id, recipeId)),
-        },
-        columns: { name: true },
-      });
+      const [recipeRecord] = await unwrapDb(db)
+        .select({ name: recipe.name })
+        .from(recipe)
+        .where(eq(recipe.id, recipeId))
+        .limit(1);
       if (!recipeRecord) {
         throw createAppError(
           "RECIPE_NOT_FOUND",
@@ -345,16 +341,11 @@ export async function resolveDefaultSubstituteIngredientId(
     "ingredient",
     defaultSubstituteIngredientId,
   );
-  const target = await tx.query.ingredient.findFirst({
-    where: {
-      RAW: (table: PgTable) =>
-        relationalSql(
-          table,
-          and(eq(ingredient.id, resolved), notDeleted(ingredient)),
-        ),
-    },
-    columns: { recipeId: true },
-  });
+  const [target] = await tx
+    .select({ recipeId: ingredient.recipeId })
+    .from(ingredient)
+    .where(and(eq(ingredient.id, resolved), notDeleted(ingredient)))
+    .limit(1);
   if (target?.recipeId != null) {
     throw createAppError(
       "CONSTRAINT_VIOLATION",
@@ -423,29 +414,24 @@ async function resolveCookbookRepoint(
   if (cookbookId === existingRecipe.cookbookId) return undefined;
   const name = updates.name || existingRecipe.name;
   if (cookbookId !== null) {
-    const holder = await tx.query.recipe.findFirst({
-      where: {
-        RAW: (table: PgTable) =>
-          relationalSql(
-            table,
-            and(
-              eq(recipe.cookbookId, cookbookId),
-              eq(recipe.name, name),
-              ne(recipe.id, recipeId),
-              notDeleted(recipe),
-            ),
-          ),
-      },
-      columns: { shortcode: true },
-    });
+    const [holder] = await tx
+      .select({ shortcode: recipe.shortcode })
+      .from(recipe)
+      .where(
+        and(
+          eq(recipe.cookbookId, cookbookId),
+          eq(recipe.name, name),
+          ne(recipe.id, recipeId),
+          notDeleted(recipe),
+        ),
+      )
+      .limit(1);
     if (holder) {
-      const book = await tx.query.cookbook.findFirst({
-        where: {
-          RAW: (table: PgTable) =>
-            relationalSql(table, eq(cookbook.id, cookbookId)),
-        },
-        columns: { name: true },
-      });
+      const [book] = await tx
+        .select({ name: cookbook.name })
+        .from(cookbook)
+        .where(eq(cookbook.id, cookbookId))
+        .limit(1);
       throw createAppError(
         "DUPLICATE_RECORD",
         `Cookbook "${book?.name ?? cookbookId}" already has a recipe named "${name}" (${holder.shortcode}); rename one of them first.`,
@@ -457,21 +443,18 @@ async function resolveCookbookRepoint(
       cookbookId,
     });
   }
-  const holder = await tx.query.recipe.findFirst({
-    where: {
-      RAW: (table: PgTable) =>
-        relationalSql(
-          table,
-          and(
-            eq(recipe.name, name),
-            ne(recipe.id, recipeId),
-            notDeleted(recipe),
-            or(isNull(recipe.sourceType), ne(recipe.sourceType, "Book")),
-          ),
-        ),
-    },
-    columns: { shortcode: true },
-  });
+  const [holder] = await tx
+    .select({ shortcode: recipe.shortcode })
+    .from(recipe)
+    .where(
+      and(
+        eq(recipe.name, name),
+        ne(recipe.id, recipeId),
+        notDeleted(recipe),
+        or(isNull(recipe.sourceType), ne(recipe.sourceType, "Book")),
+      ),
+    )
+    .limit(1);
   if (holder) {
     throw createAppError(
       "DUPLICATE_RECORD",
@@ -672,13 +655,10 @@ export async function replaceRecipeSections(
   recipeId: RecipeId,
   sections: RecipeCreateInput["sections"],
 ): Promise<void> {
-  const existingSections = await tx.query.recipeSection.findMany({
-    where: {
-      RAW: (table: PgTable) =>
-        relationalSql(table, eq(recipeSection.recipeId, recipeId)),
-    },
-    columns: { id: true },
-  });
+  const existingSections = await tx
+    .select({ id: recipeSection.id })
+    .from(recipeSection)
+    .where(eq(recipeSection.recipeId, recipeId));
   await deleteAllSections(
     tx,
     existingSections.map((s) => s.id),

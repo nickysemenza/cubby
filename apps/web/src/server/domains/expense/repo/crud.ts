@@ -29,7 +29,6 @@ import type { Database, DrizzleTransaction } from "~/server/db";
 import { DECLARED_EDGE_DELETE_POLICIES } from "~/server/db/generated/declared-edges.gen";
 import {
   databaseForTransaction,
-  unwrapDb,
   withTransaction,
   withTransactionOn,
 } from "~/server/db/helpers/core";
@@ -38,6 +37,7 @@ import { notDeleted } from "~/server/db/helpers/predicates";
 import { outer } from "~/server/db/helpers/related";
 import { relationalSql } from "~/server/db/helpers/relational-sql";
 import { buildPartialUpdateValues } from "~/server/db/helpers/transform";
+import { getRelationalDb } from "~/server/db/relational";
 import { expense, product, purchase } from "~/server/db/schema";
 import { replaceExpenseAttributionRole } from "~/server/domains/expense/repo/expense-attribution";
 import { validateProductPolicy } from "~/server/domains/expense/repo/inheritance-validation";
@@ -369,7 +369,7 @@ const readNestedExpenseAudit = async (
   db: Database | DrizzleTransaction,
   id: ExpenseId,
 ) => {
-  const row = await unwrapDb(db).query.expense.findFirst({
+  const row = await getRelationalDb(db).query.expense.findFirst({
     where: {
       RAW: (table: PgTable) =>
         relationalSql(table, and(eq(expense.id, id), notDeleted(expense))),
@@ -465,7 +465,7 @@ export const updateExpense = defineMutationWriter({
       const nestedBefore = nestedChanged
         ? await readNestedExpenseAudit(tx, id)
         : undefined;
-      const storedQuality = await tx.query.expense.findFirst({
+      const storedQuality = await getRelationalDb(tx).query.expense.findFirst({
         where: {
           RAW: (table: PgTable) =>
             relationalSql(table, and(eq(expense.id, id), notDeleted(expense))),
@@ -689,7 +689,7 @@ export const updateExpense = defineMutationWriter({
       tx: DrizzleTransaction,
       state: UpdateState,
     ) => {
-      const existing = await tx.query.expense.findFirst({
+      const existing = await getRelationalDb(tx).query.expense.findFirst({
         where: {
           RAW: (table: PgTable) =>
             relationalSql(
@@ -1140,7 +1140,7 @@ export const removeExpensesWithPurchaseEffects = async (
   result: DeleteExpensesWithPurchaseEffectsOut;
 }> =>
   withTransactionOn(db, async (tx) => {
-    const qualityTargets = await tx.query.expense.findMany({
+    const qualityTargets = await getRelationalDb(tx).query.expense.findMany({
       where: {
         RAW: (table: PgTable) =>
           relationalSql(
@@ -1183,7 +1183,7 @@ export const removeExpensesWithPurchaseEffects = async (
     const purchases =
       affectedPurchaseDbIds.length === 0
         ? []
-        : await tx.query.purchase.findMany({
+        : await getRelationalDb(tx).query.purchase.findMany({
             where: {
               RAW: (table: PgTable) =>
                 relationalSql(
@@ -1199,7 +1199,7 @@ export const removeExpensesWithPurchaseEffects = async (
     const liveExpensePurchaseIds =
       affectedPurchaseDbIds.length === 0
         ? []
-        : await tx.query.expense.findMany({
+        : await getRelationalDb(tx).query.expense.findMany({
             where: {
               RAW: (table: PgTable) =>
                 relationalSql(

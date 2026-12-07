@@ -19,6 +19,7 @@ import { describe, expect, it } from "vitest";
 import type { Database } from "~/server/db";
 import { unwrapDb } from "~/server/db/helpers/core";
 import { relationalSql } from "~/server/db/helpers/relational-sql";
+import { getRelationalDb } from "~/server/db/relational";
 import {
   expense as expenseTable,
   product as productTable,
@@ -119,7 +120,7 @@ async function seedTaxonomy(db: Database, { next, pick }: Random) {
     name: `Synthetic spend ${index}`,
   }));
   await insertRows(db, spendingCategory, "spendingCategory", spend);
-  const food = await unwrapDb(db).query.productCategory.findFirst({
+  const food = await getRelationalDb(db).query.productCategory.findFirst({
     where: {
       RAW: (category, { eq }) =>
         relationalSql(category, eq(category.feature, "food")),

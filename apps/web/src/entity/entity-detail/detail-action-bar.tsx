@@ -14,7 +14,7 @@ import { useEntityMetadata } from "~/entity/metadata";
 
 import type { DetailRecordOf, GenericDetailEntity } from "./detail-record";
 import type { DetailSlotComponent } from "./detail-slots";
-import { ReportVerb } from "./records-ledger";
+import { ReportVerb } from "./report-verb";
 
 const DetailActionContext = createContext(false);
 

@@ -35,8 +35,11 @@ import {
 import { Button } from "~/ui/primitives/button";
 import { DateDisplay } from "~/ui/values/date-display";
 
+import {
+  ExplanationEntityLink,
+  ReadableExplanationValue,
+} from "./explanation-primitives";
 import { FieldOriginLine, writerName } from "./field-origin";
-import { ExplanationEntityLink, ReadableExplanationValue } from "./why-value";
 
 export function DecisionValue({
   entity,

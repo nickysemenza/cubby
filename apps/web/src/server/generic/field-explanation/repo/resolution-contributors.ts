@@ -17,6 +17,7 @@ import type { Database } from "~/server/db";
 import { getDb, unwrapDb } from "~/server/db/helpers/core";
 import { notDeleted, actualExpenseSql } from "~/server/db/helpers/predicates";
 import { relationalSql } from "~/server/db/helpers/relational-sql";
+import { getRelationalDb } from "~/server/db/relational";
 import { inventoryEntry, location } from "~/server/db/schema";
 import { sqlEnumConstant } from "~/server/db/sql-enum";
 import { readExpense } from "~/server/domains/expense/repo/crud";
@@ -211,7 +212,7 @@ async function inventoryOwnershipFieldSteps(
   shortcode: string,
   resolution: FieldResolution | null,
 ): Promise<FieldSteps> {
-  const row = await getDb(db).query.inventoryEntry.findFirst({
+  const row = await getRelationalDb(db).query.inventoryEntry.findFirst({
     where: {
       RAW: (table: PgTable) =>
         relationalSql(
@@ -815,7 +816,7 @@ async function productOwnersEvidence(
   shortcode: string,
 ): Promise<{ evidence: Evidence; truncated: boolean }> {
   const productId = (
-    await getDb(db).query.product.findFirst({
+    await getRelationalDb(db).query.product.findFirst({
       where: {
         RAW: (table, { and: both, eq: equals, isNull }) =>
           relationalSql(

@@ -1,7 +1,7 @@
 import { useQueryClient } from "@tanstack/react-query";
 import type { FieldValues, Path, UseFormReturn } from "react-hook-form";
 
-import { renderSuggestedListFieldValue } from "~/entity/display/entity-display";
+import { renderSuggestedListFieldValue } from "~/entity/display/field-value-renderers";
 import { entityMetadata } from "~/entity/metadata";
 import { Button } from "~/ui/primitives/button";
 

@@ -5,9 +5,9 @@ import type { PgTable } from "drizzle-orm/pg-core";
 import { alias } from "drizzle-orm/pg-core";
 
 import type { Database, DrizzleTransaction } from "~/server/db";
-import { unwrapDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { relationalSql } from "~/server/db/helpers/relational-sql";
+import { getRelationalDb } from "~/server/db/relational";
 import { vendor as searchTablevendor } from "~/server/db/schema";
 import { vendor } from "~/server/db/schema";
 import { withOptionalLimit } from "~/server/generic/embedding/repo/embedding-load-options";
@@ -43,7 +43,7 @@ async function loadEmbeddingText(
     },
     options.limit,
   );
-  const rows = await unwrapDb(db).query.vendor.findMany(queryConfig);
+  const rows = await getRelationalDb(db).query.vendor.findMany(queryConfig);
   return rows.map((row) => ({
     entityKind: "vendor",
     entityId: row.id,

@@ -8,9 +8,9 @@ import { z } from "zod";
 
 import type { Database, DrizzleTransaction } from "~/server/db";
 import { locationAiDescriptionExtras } from "~/server/db/computed/location-ai-description";
-import { unwrapDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { relationalSql } from "~/server/db/helpers/relational-sql";
+import { getRelationalDb } from "~/server/db/relational";
 import { location as searchTablelocation } from "~/server/db/schema";
 import { location } from "~/server/db/schema";
 import { loadLocationAncestors } from "~/server/domains/location/repo/tree";
@@ -55,7 +55,7 @@ async function loadEmbeddingText(
     },
     options.limit,
   );
-  const rows = await unwrapDb(db).query.location.findMany(queryConfig);
+  const rows = await getRelationalDb(db).query.location.findMany(queryConfig);
   return rows.map((row) => ({
     entityKind: "location",
     entityId: row.id,

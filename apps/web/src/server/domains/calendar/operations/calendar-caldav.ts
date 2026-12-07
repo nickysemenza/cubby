@@ -38,6 +38,7 @@ import {
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { relationalSql } from "~/server/db/helpers/relational-sql";
 import { relations } from "~/server/db/helpers/relations";
+import { getRelationalDb } from "~/server/db/relational";
 import {
   auditLog,
   ledgerParty,
@@ -150,7 +151,7 @@ export async function executeCalDavWrite(
       throw new Error("Calendar mutation did not produce its audit receipt");
     let projection: CalendarProjection;
     if (entity === "meal") {
-      const row = await unwrapDb(transactionDb).query.meal.findFirst({
+      const row = await getRelationalDb(transactionDb).query.meal.findFirst({
         where: {
           RAW: (table: PgTable) =>
             relationalSql(
@@ -437,7 +438,7 @@ export async function visitCalDavProjection(
     db,
     async (tx) => {
       for (let offset = 0; ; offset += PAGE_SIZE) {
-        const page = await tx.query.meal.findMany({
+        const page = await getRelationalDb(tx).query.meal.findMany({
           where: {
             RAW: (table: PgTable) => relationalSql(table, notDeleted(meal)),
           },

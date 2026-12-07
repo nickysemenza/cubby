@@ -23,8 +23,9 @@ import {
 import { z } from "zod";
 
 import { DecisionValue } from "~/entity/fields/explanation/decision-chain";
+import { ExplanationEntityLink } from "~/entity/fields/explanation/explanation-primitives";
 import { ResolutionEvidence } from "~/entity/fields/explanation/resolution-evidence";
-import { ExplanationEntityLink } from "~/entity/fields/explanation/why-value";
+import { WhyValue } from "~/entity/fields/explanation/why-value";
 import { resolutionActionClassName } from "~/entity/fields/field-resolution";
 import { useEntityMetadata } from "~/entity/metadata";
 import { fieldExplanation } from "~/integrations/tanstack-query/generated/domains/fieldExplanation.gen";
@@ -287,7 +288,12 @@ function FormResolutionSource({
   field: string;
 }) {
   if (explanation?.resolutionEvidence)
-    return <ResolutionEvidence evidence={explanation.resolutionEvidence} />;
+    return (
+      <ResolutionEvidence
+        evidence={explanation.resolutionEvidence}
+        renderFieldWhy={(props) => <WhyValue {...props} />}
+      />
+    );
   const provenance = resolution
     ? fieldDecisionOf(resolution)?.provenance
     : null;

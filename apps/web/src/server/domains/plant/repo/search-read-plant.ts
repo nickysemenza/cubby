@@ -4,9 +4,9 @@ import type { PgTable } from "drizzle-orm/pg-core";
 import { alias } from "drizzle-orm/pg-core";
 
 import type { Database, DrizzleTransaction } from "~/server/db";
-import { unwrapDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { relationalSql } from "~/server/db/helpers/relational-sql";
+import { getRelationalDb } from "~/server/db/relational";
 import { plant as searchTableplant } from "~/server/db/schema";
 import { plant } from "~/server/db/schema";
 import { plantDisplayName } from "~/server/domains/plant/repo/windows";
@@ -50,7 +50,7 @@ async function loadEmbeddingText(
     },
     options.limit,
   );
-  const rows = await unwrapDb(db).query.plant.findMany(queryConfig);
+  const rows = await getRelationalDb(db).query.plant.findMany(queryConfig);
   return rows.map((row) => ({
     entityKind: "plant",
     entityId: row.id,

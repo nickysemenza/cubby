@@ -286,6 +286,34 @@ const ENTRY_CLOSURE_BANS = [
     test: /[\\/]generated[\\/]entity-list-fields\.gen\.ts$/,
   },
   {
+    label: "generated entity record metadata",
+    test: /[\\/]generated[\\/]entity-record-metadata\.gen\.ts$/,
+  },
+  {
+    label: "generated entity field-envelope schemas",
+    test: /[\\/]generated[\\/]entity-field-envelope-fields\.[^\\/]+\.gen\.ts$/,
+  },
+  {
+    label: "entity presentation registry (~/entity/entities)",
+    test: /[\\/]src[\\/]entity[\\/]entities\.tsx$/,
+  },
+  {
+    label: "entity cover component (~/entity/components/entity-cover)",
+    test: /[\\/]src[\\/]entity[\\/]components[\\/]entity-cover\.tsx$/,
+  },
+  {
+    label: "entity ref-link (~/entity/components/entity-ref-link)",
+    test: /[\\/]src[\\/]entity[\\/]components[\\/]entity-ref-link\.tsx$/,
+  },
+  {
+    label: "entity picker / filter manifest",
+    test: /[\\/]src[\\/](?:entity[\\/](?:filter-manifest|picker)|ui[\\/]combobox[\\/]picker)/,
+  },
+  {
+    label: "docs markdown glob registry",
+    test: /[\\/]src[\\/]features[\\/]docs[\\/]docs-registry\.tsx$/,
+  },
+  {
     label: "split route component",
     test: /[?&]tsr-split=[^&]*component/,
   },
@@ -305,20 +333,34 @@ function entryClosureViolations(
   bundle: Readonly<Record<string, ClosureChunk>>,
 ): string[] {
   const violations: string[] = [];
-  const seen = new Set<string>();
-  const visit = (file: string) => {
-    if (seen.has(file)) return;
+  const parent = new Map<string, string | null>();
+  const queue: string[] = [];
+  for (const chunk of Object.values(bundle)) {
+    if (chunk.type === "chunk" && chunk.isEntry) {
+      parent.set(chunk.fileName, null);
+      queue.push(chunk.fileName);
+    }
+  }
+  const chainTo = (file: string): string => {
+    const chain: string[] = [];
+    for (let at: string | null | undefined = file; at; at = parent.get(at))
+      chain.unshift(at);
+    return chain.join(" -> ");
+  };
+  for (let file = queue.shift(); file; file = queue.shift()) {
     const chunk = bundle[file];
-    if (chunk?.type !== "chunk") return;
-    seen.add(file);
+    if (chunk?.type !== "chunk") continue;
     for (const id of chunk.moduleIds) {
       const ban = ENTRY_CLOSURE_BANS.find(({ test }) => test.test(id));
-      if (ban) violations.push(`${file}: ${ban.label} (${id})`);
+      if (ban)
+        violations.push(`${file}: ${ban.label} (${id}) via ${chainTo(file)}`);
     }
-    chunk.imports.forEach(visit);
-  };
-  for (const chunk of Object.values(bundle))
-    if (chunk.type === "chunk" && chunk.isEntry) visit(chunk.fileName);
+    for (const next of chunk.imports) {
+      if (parent.has(next)) continue;
+      parent.set(next, file);
+      queue.push(next);
+    }
+  }
   return violations;
 }
 

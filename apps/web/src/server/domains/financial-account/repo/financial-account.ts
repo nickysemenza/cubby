@@ -37,6 +37,7 @@ import { unwrapDb, withTransaction } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { relationalSql } from "~/server/db/helpers/relational-sql";
 import { buildPartialUpdateValues } from "~/server/db/helpers/transform";
+import { getRelationalDb } from "~/server/db/relational";
 import {
   financialAccount,
   financialTransaction,
@@ -472,7 +473,7 @@ export const createFinancialAccount = defineMutationWriter({
             "An inventory owner default requires an individual account owner.",
           );
         }
-        const party = await tx.query.ledgerParty.findFirst({
+        const party = await getRelationalDb(tx).query.ledgerParty.findFirst({
           where: {
             RAW: (table: PgTable) =>
               relationalSql(table, eq(ledgerParty.id, resolvedLedgerPartyId)),
@@ -600,7 +601,7 @@ export const updateFinancialAccount = defineMutationWriter({
         const effectivePartyId =
           ledgerPartyId === undefined ? before.ledgerPartyId : ledgerPartyId;
         const party = effectivePartyId
-          ? await tx.query.ledgerParty.findFirst({
+          ? await getRelationalDb(tx).query.ledgerParty.findFirst({
               where: {
                 RAW: (table: PgTable) =>
                   relationalSql(

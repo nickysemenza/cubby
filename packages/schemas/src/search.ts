@@ -1,3 +1,4 @@
+import type { SearchType } from "./search-types";
 import { optionalAiUnavailableSchema } from "./ai";
 import { rawSearchInventoryPlacement } from "./inventory-raw-read";
 import { withFieldEnvelopes } from "./field-envelope";
@@ -59,9 +60,7 @@ const searchableEntityRefFields = {
 const searchableEntityRefSchema = z.object(searchableEntityRefFields);
 export type SearchableEntityRef = z.infer<typeof searchableEntityRefSchema>;
 
-const searchTypeOptions = ["all", ...searchableEntities] as const;
-export const searchTypeSchema = z.enum(searchTypeOptions);
-export type SearchType = z.infer<typeof searchTypeSchema>;
+export type { SearchType };
 
 /**
  * The shared lexical-search request. Entity scopes are an array so Explore,

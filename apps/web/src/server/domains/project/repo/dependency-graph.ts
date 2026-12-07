@@ -14,6 +14,7 @@ import { effectiveFieldSql } from "~/server/db/computed/effective-field";
 import { getDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { relationalSql } from "~/server/db/helpers/relational-sql";
+import { getRelationalDb } from "~/server/db/relational";
 import { entityLink, project, task } from "~/server/db/schema";
 import { liveLinks } from "~/server/generic/entity-links/repo/entity-links";
 
@@ -61,7 +62,7 @@ const fetchGraphRows = async (db: Database): Promise<GraphRows> => {
   const dbClient = getDb(db);
   const [projects, tasks, projectDependencies, taskDependencies] =
     await Promise.all([
-      dbClient.query.project.findMany({
+      getRelationalDb(dbClient).query.project.findMany({
         where: {
           RAW: (table: PgTable) => relationalSql(table, notDeleted(project)),
         },

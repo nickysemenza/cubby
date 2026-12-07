@@ -1,3 +1,8 @@
+import {
+  calendarSourceEntity,
+  calendarSourceKind,
+  type CalendarSourceKind,
+} from "./calendar-kinds";
 import { type MealOut } from "@cubby/schemas/entities/meal";
 import { type ExpenseOut } from "@cubby/schemas/entities/expense";
 import { type TaskOut, taskOut } from "@cubby/schemas/entities/task";
@@ -79,20 +84,7 @@ export const calendarItemKind = z.enum([
 ]);
 export type CalendarItemKind = z.infer<typeof calendarItemKind>;
 
-/**
- * A source may project more than one canonical entity kind.
- * @public Names a generated native model.
- */
-export const calendarSourceKind = z.enum([
-  "meal",
-  "task",
-  "spending",
-  "project",
-  "planting",
-]);
-export type CalendarSourceKind = z.infer<typeof calendarSourceKind>;
-export const calendarSourceEntity = (source: CalendarSourceKind) =>
-  source === "spending" ? "expense" : source;
+export { calendarSourceEntity, type CalendarSourceKind };
 
 /** @public Names a generated native model. */
 export const calendarInteraction = z.enum(["move", "read-only"]);

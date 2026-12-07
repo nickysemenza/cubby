@@ -4,7 +4,7 @@ import {
 } from "@cubby/schemas/kernel/stage";
 import type { z } from "zod";
 
-import { useEntityActions } from "~/entity/actions/entity-actions";
+import { useEntityActionsWithDefinitions } from "~/entity/actions/entity-action-runtime";
 import { mergeEntityActionDefinitions } from "~/entity/actions/merge-entity-actions";
 import { Button } from "~/ui/primitives/button";
 
@@ -26,7 +26,7 @@ function ResearchDuplicateMergeContent({
 }: {
   review: z.infer<typeof researchDuplicateMerge>["researchMerge"];
 }) {
-  const { selectionActionItems, dialogs } = useEntityActions(
+  const { selectionActionItems, dialogs } = useEntityActionsWithDefinitions(
     review.entity,
     mergeEntityActionDefinitions,
   );

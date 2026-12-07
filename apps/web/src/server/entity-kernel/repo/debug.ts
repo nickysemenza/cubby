@@ -1,8 +1,7 @@
-import { count, sql } from "drizzle-orm";
+import { sql } from "drizzle-orm";
 
 import { type Database } from "~/server/db/database";
 import { repositoryQueries as getDb } from "~/server/db/repository-access.boundary";
-import { product } from "~/server/db/retained-tables";
 
 /**
  * Bare `SELECT 1` round-trip for authenticated diagnostics, no rows returned.
@@ -15,6 +14,8 @@ export const pingDb = async (db: Database): Promise<void> => {
  * Scalar product count for authenticated diagnostics.
  */
 export const countProducts = async (db: Database): Promise<number> => {
-  const rows = await getDb(db).select({ n: count() }).from(product);
-  return rows[0]?.n ?? 0;
+  const result = await getDb(db).execute<{ n: number }>(
+    sql`SELECT count(*)::int AS n FROM "Product"`,
+  );
+  return result.rows[0]?.n ?? 0;
 };

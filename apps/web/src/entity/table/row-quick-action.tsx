@@ -4,7 +4,7 @@ import { cn } from "cn";
 import { useContext, useState } from "react";
 
 import { verbDef } from "~/entity/actions/action-verbs";
-import { useEntityRowQuickAction } from "~/entity/actions/entity-actions";
+import { useEntityRowQuickAction } from "~/entity/actions/entity-action-runtime";
 import { readRecordState } from "~/entity/display/list-renderers/generic-state";
 import { SectionIndexRegistryContext } from "~/ui/data-table/detail-section-state";
 import { useRowActive } from "~/ui/data-table/row-activity";

@@ -18,6 +18,7 @@ import type { Database, DrizzleTransaction } from "~/server/db";
 import { unwrapDb, withTransaction } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { relationalSql } from "~/server/db/helpers/relational-sql";
+import { getRelationalDb } from "~/server/db/relational";
 import { device, image, imageSighting } from "~/server/db/schema";
 import { deriveAndStoreImageCapture } from "~/server/domains/image/repo/image-capture-derivation";
 import { currentMemberLedgerParty } from "~/server/domains/ledger-party/repo/current-member-party";
@@ -71,7 +72,7 @@ export async function resolveImportSightingContext(
 ): Promise<{ deviceId: DeviceId; ledgerPartyId: LedgerPartyId } | null> {
   if (!installationId) return null;
   const [deviceRow, partyRow] = await Promise.all([
-    unwrapDb(db).query.device.findFirst({
+    getRelationalDb(db).query.device.findFirst({
       where: {
         RAW: (table: PgTable) =>
           relationalSql(

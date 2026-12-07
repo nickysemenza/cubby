@@ -48,23 +48,21 @@ describe("replaceRecipeSections sub-recipe link deduplication", () => {
       rollback() {
         throw new Error("rollback");
       },
-      query: {
-        recipeSection: {
-          findMany: async () => [],
-        },
-        recipe: {
-          findFirst: async () => ({ name: "Synthetic Spice Blend" }),
-        },
-      },
       select(cols: Record<string, unknown>) {
         return {
           from(table: unknown) {
             return {
               where() {
+                if (table === recipeSection) {
+                  return Promise.resolve([]);
+                }
                 return {
                   limit: async () => {
                     await Promise.resolve();
                     if (table === recipe) {
+                      if ("name" in cols) {
+                        return [{ name: "Synthetic Spice Blend" }];
+                      }
                       return [{ id: subRecipeId }];
                     }
                     if (table === ingredient) {

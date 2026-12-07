@@ -11,7 +11,7 @@ import {
   userId,
 } from "@cubby/schemas/identifiers";
 import type { SpanAttr } from "@cubby/worker-tracing";
-import { and, eq } from "drizzle-orm";
+import { sql } from "drizzle-orm";
 
 import { STRONG_READ_HEADER } from "~/lib/read-consistency";
 import type { USDAClient } from "~/server/clients/usda";
@@ -24,11 +24,10 @@ import {
   decideReadConsistency,
   type ReadConsistencyDecision,
 } from "~/server/db/read-consistency";
-import { device } from "~/server/db/schema";
 import type { ExpenseLineRoleClassifier } from "~/server/domains/expense/repo/line-role-classifier";
 import { callCompanionDoorbell } from "~/server/domains/image-processing/repo/companion-doorbell";
 import { currentMemberLedgerParty } from "~/server/domains/ledger-party/repo/current-member-party";
-import { createUpcLookupService } from "~/server/domains/product/service/upc-lookup";
+import type { UpcLookupService } from "~/server/domains/product/service/upc-lookup";
 import type { RecipeCostingService } from "~/server/domains/recipe/repo/recipe-costing";
 import type { AvailabilityService } from "~/server/domains/recipe/service/availability.service";
 import type { USDAService } from "~/server/domains/usda-food/service/usda.service";
@@ -55,6 +54,27 @@ const deferredRecipeCosting = (
       ),
   }));
 
+const deferredUpcLookup = (
+  load: () => Promise<UpcLookupService>,
+): UpcLookupService => {
+  let boundActor: ActorContext | null = null;
+  let loadedInstance: UpcLookupService | null = null;
+  const resolve = async () => {
+    const service = await load();
+    loadedInstance = service;
+    if (boundActor) service.bindActorContext(boundActor);
+    return service;
+  };
+  const proxy: UpcLookupService = deferredService(resolve, () => ({
+    bindActorContext: (actor: ActorContext) => {
+      boundActor = actor;
+      loadedInstance?.bindActorContext(actor);
+      return proxy;
+    },
+  }));
+  return proxy;
+};
+
 const deferredRequestServices = (
   database: Database,
   usdaClient: USDAClient,
@@ -67,6 +87,9 @@ const deferredRequestServices = (
       module.buildRequestServices(database, usdaClient),
     ));
   return {
+    upcLookupClient: deferredUpcLookup(
+      async () => (await loaded()).upcLookupClient,
+    ),
     usdaService: deferredService<USDAService>(
       async () => (await loaded()).usdaService,
       () => ({}),
@@ -106,12 +129,9 @@ export const buildCrudServices = (
       ),
     () => ({}),
   );
-  const upcLookupClient = createUpcLookupService(database);
-
   return {
     db: database,
     usdaClient,
-    upcLookupClient,
     ...deferredRequestServices(database, usdaClient),
   };
 };
@@ -148,12 +168,15 @@ async function resolveRequestDevice(
     );
     if (cached) return parseEntityId("device", cached);
   }
-  const [row] = await getDb(database)
-    .select({ id: device.id })
-    .from(device)
-    .where(and(eq(device.installationId, installationId), notDeleted(device)))
-    .limit(1);
-  return row?.id ?? null;
+  const result = await getDb(database).execute<{ id: string }>(sql`
+    SELECT d.id
+    FROM "Device" d
+    WHERE d."installationId" = ${installationId}
+      AND ${notDeleted("d")}
+    LIMIT 1
+  `);
+  const id = result.rows[0]?.id;
+  return id ? parseEntityId("device", id) : null;
 }
 
 export type { CurrentParty } from "~/server/domains/ledger-party/repo/current-member-party";
@@ -294,11 +317,12 @@ export function bindWriteContext(
   database: Database,
 ) {
   if (database === context.db) return context;
+  const requestServices = deferredRequestServices(database, context.usdaClient);
   return {
     ...context,
     db: database,
-    ...deferredRequestServices(database, context.usdaClient),
-    upcLookupClient: createUpcLookupService(database).bindActorContext(
+    ...requestServices,
+    upcLookupClient: requestServices.upcLookupClient.bindActorContext(
       context.actorContext,
     ),
     currentParty: () => currentParty(database, context.auth.userId),

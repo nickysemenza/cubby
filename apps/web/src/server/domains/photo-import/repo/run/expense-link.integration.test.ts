@@ -6,6 +6,7 @@ import { describe, expect, it } from "vitest";
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
 import { expenseCostDollarsSql } from "~/server/db/computed/expense-aggregate-sql";
 import { getDb } from "~/server/db/helpers/core";
+import { getRelationalDb } from "~/server/db/relational";
 import {
   expense,
   run as runTable,
@@ -102,7 +103,7 @@ describe("photo review Expense link", () => {
       ],
     });
     const db = getDb(ctx.db);
-    const line = await db.query.expense.findFirst();
+    const line = await getRelationalDb(db).query.expense.findFirst();
     const [association] = await db.select().from(acceptedOrders);
     if (!run || !line || !association?.purchaseId)
       throw new Error("Known source line missing");

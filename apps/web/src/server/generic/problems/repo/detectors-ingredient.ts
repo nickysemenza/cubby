@@ -17,6 +17,7 @@ import { getDb, withTransaction } from "~/server/db/helpers/core";
 import { updateAndReturn } from "~/server/db/helpers/crud";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { relationalSql } from "~/server/db/helpers/relational-sql";
+import { getRelationalDb } from "~/server/db/relational";
 import {
   ingredient,
   recipe,
@@ -167,7 +168,7 @@ export const pruneUnusedAliases = async (
     for (const item of items) {
       if (item.remove.length === 0) continue;
       const removeLower = new Set(item.remove.map((a) => a.toLowerCase()));
-      const row = await tx.query.ingredient.findFirst({
+      const row = await getRelationalDb(tx).query.ingredient.findFirst({
         where: {
           RAW: (table: PgTable) =>
             relationalSql(

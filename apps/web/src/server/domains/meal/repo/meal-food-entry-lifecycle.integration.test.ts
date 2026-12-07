@@ -10,6 +10,7 @@ import { insertAndReturn } from "~/server/db/helpers/crud";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { relationalSql } from "~/server/db/helpers/relational-sql";
 import { amountToColumns } from "~/server/db/helpers/transform";
+import { getRelationalDb } from "~/server/db/relational";
 import { ingredient, mealFoodEntry } from "~/server/db/schema";
 import { mergeIngredients } from "~/server/domains/ingredient/repo/merge";
 import {
@@ -124,7 +125,7 @@ describe("meal food entry lifecycle", () => {
       ]),
     );
     await expect(
-      getDb(ctx.db).query.ingredient.findFirst({
+      getRelationalDb(ctx.db).query.ingredient.findFirst({
         where: {
           RAW: (table: PgTable) =>
             relationalSql(table, eq(ingredient.id, lose.id)),
@@ -168,7 +169,7 @@ describe("meal food entry lifecycle", () => {
       ctx.actor,
     );
 
-    const moved = await getDb(ctx.db).query.mealFoodEntry.findFirst({
+    const moved = await getRelationalDb(ctx.db).query.mealFoodEntry.findFirst({
       where: {
         RAW: (table: PgTable) =>
           relationalSql(
@@ -213,7 +214,7 @@ describe("meal food entry lifecycle", () => {
     );
     expect(result.mergeSummary.foodEntryEdgesRepointed).toBe(1);
 
-    const moved = await getDb(ctx.db).query.mealFoodEntry.findFirst({
+    const moved = await getRelationalDb(ctx.db).query.mealFoodEntry.findFirst({
       where: {
         RAW: (table: PgTable) =>
           relationalSql(

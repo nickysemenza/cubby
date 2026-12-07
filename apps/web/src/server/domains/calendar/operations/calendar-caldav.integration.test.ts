@@ -10,11 +10,11 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { insertFieldsFixture } from "~/server/ai/fields/fields.fixtures";
 import { runWithExecutionCtx, setCfEnv } from "~/server/cf-env";
 import {
-  getDb,
   runAfterCommit,
   withTransactionDatabase,
 } from "~/server/db/helpers/core";
 import { relationalSql } from "~/server/db/helpers/relational-sql";
+import { getRelationalDb } from "~/server/db/relational";
 import type {
   CalDavCollection,
   CalDavResource,
@@ -78,7 +78,7 @@ const reminder = (fields: Partial<CalDavTodoInput> = {}): CalDavTodoInput => ({
 describe("CalDAV canonical mutation seam", () => {
   const ctx = withTestDb();
   const storedTask = async (shortcode: string) =>
-    getDb(ctx.db).query.task.findFirst({
+    getRelationalDb(ctx.db).query.task.findFirst({
       where: {
         RAW: (row, { eq }) => relationalSql(row, eq(row.shortcode, shortcode)),
       },
@@ -145,7 +145,7 @@ describe("CalDAV canonical mutation seam", () => {
       status: 422,
       message: expect.stringContaining("household member"),
     });
-    expect(await getDb(ctx.db).query.task.findMany()).toHaveLength(0);
+    expect(await getRelationalDb(ctx.db).query.task.findMany()).toHaveLength(0);
     await insertFieldsFixture(ctx.db, "ledgerParty", {
       name: "Synthetic reminders member",
       kind: "member",
@@ -204,7 +204,7 @@ describe("CalDAV canonical mutation seam", () => {
     };
     const audits = async () =>
       (
-        await getDb(ctx.db).query.auditLog.findMany({
+        await getRelationalDb(ctx.db).query.auditLog.findMany({
           where: {
             RAW: (row, { eq }) => relationalSql(row, eq(row.channel, "caldav")),
           },
@@ -435,7 +435,7 @@ describe("CalDAV canonical mutation seam", () => {
         dueEndDate: "2026-09-07",
       }),
     );
-    const audit = await getDb(ctx.db).query.auditLog.findMany({
+    const audit = await getRelationalDb(ctx.db).query.auditLog.findMany({
       where: {
         RAW: (row, { eq }) => relationalSql(row, eq(row.channel, "caldav")),
       },
@@ -462,7 +462,7 @@ describe("CalDAV canonical mutation seam", () => {
       dueDate: "2026-09-07",
     });
     expect(
-      await getDb(ctx.db).query.auditLog.findMany({
+      await getRelationalDb(ctx.db).query.auditLog.findMany({
         where: {
           RAW: (row, { isNull }) => relationalSql(row, isNull(row.provenance)),
         },
@@ -563,7 +563,7 @@ describe("CalDAV canonical mutation seam", () => {
     expect(
       await hasCalDavCommitReceipt(ctx.db, { ...abandoned, entity: "task" }),
     ).toBe(false);
-    expect(await getDb(ctx.db).query.task.findMany()).toHaveLength(0);
+    expect(await getRelationalDb(ctx.db).query.task.findMany()).toHaveLength(0);
   });
 
   it("keeps an unnamed meal unnamed when its generated title is echoed, then updates it canonically", async () => {
@@ -591,7 +591,7 @@ describe("CalDAV canonical mutation seam", () => {
         mealType: "breakfast",
       },
     });
-    const mealRow = await getDb(ctx.db).query.meal.findFirst({
+    const mealRow = await getRelationalDb(ctx.db).query.meal.findFirst({
       where: {
         RAW: (row, { eq }) => relationalSql(row, eq(row.shortcode, meal.id)),
       },

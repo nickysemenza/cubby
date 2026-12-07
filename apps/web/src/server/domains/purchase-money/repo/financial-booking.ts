@@ -27,6 +27,7 @@ import { notDeleted } from "~/server/db/helpers/predicates";
 import { relationalSql } from "~/server/db/helpers/relational-sql";
 import { requestedRows } from "~/server/db/helpers/requested";
 import { decision } from "~/server/db/kernel-schema";
+import { getRelationalDb } from "~/server/db/relational";
 import {
   expense,
   expenseAttribution,
@@ -106,7 +107,7 @@ async function transactionsForBooking(
     knownRows
       ? knownRows.map((row) => [row.id, row] as const)
       : (
-          await getDb(db).query.financialTransaction.findMany({
+          await getRelationalDb(db).query.financialTransaction.findMany({
             where: {
               RAW: (table: PgTable) =>
                 relationalSql(
@@ -191,7 +192,7 @@ async function bookingGraphs(
 ) {
   const ids = [...new Set(purchaseIds)];
   const storedTargets = ids.length
-    ? await getDb(db).query.purchase.findMany({
+    ? await getRelationalDb(db).query.purchase.findMany({
         where: {
           RAW: (table: PgTable) =>
             relationalSql(
@@ -499,7 +500,7 @@ type KnownBookingFacts = {
 };
 
 const loadBookingAccounts = (db: Database, ids: readonly string[]) =>
-  getDb(db).query.financialAccount.findMany({
+  getRelationalDb(db).query.financialAccount.findMany({
     where: {
       RAW: (account) =>
         relationalSql(
@@ -530,7 +531,7 @@ async function liveBookingCategories(
     (knownCategories
       ? knownCategories.flatMap((category) => (category ? [category] : []))
       : wanted.length
-        ? await getDb(db).query.spendingCategory.findMany({
+        ? await getRelationalDb(db).query.spendingCategory.findMany({
             where: {
               RAW: (category) =>
                 relationalSql(
@@ -563,7 +564,7 @@ async function bookingPurchasers(
     (knownParties
       ? knownParties.flatMap((party) => (party ? [party] : []))
       : wanted.length
-        ? await getDb(db).query.ledgerParty.findMany({
+        ? await getRelationalDb(db).query.ledgerParty.findMany({
             where: {
               RAW: (table: PgTable) =>
                 relationalSql(
@@ -700,22 +701,24 @@ async function prepareBookingPreviews(
   const storedAllocations = groupBy(
     (known?.fresh
       ? []
-      : await getDb(db).query.financialTransactionAllocation.findMany({
-          where: {
-            RAW: (allocation) =>
-              relationalSql(
-                allocation,
-                and(
-                  inArray(
-                    financialTransactionAllocation.transactionId,
-                    uniq(rows.map((row) => row.id)),
+      : await getRelationalDb(db).query.financialTransactionAllocation.findMany(
+          {
+            where: {
+              RAW: (allocation) =>
+                relationalSql(
+                  allocation,
+                  and(
+                    inArray(
+                      financialTransactionAllocation.transactionId,
+                      uniq(rows.map((row) => row.id)),
+                    ),
+                    notDeleted(financialTransactionAllocation),
                   ),
-                  notDeleted(financialTransactionAllocation),
                 ),
-              ),
+            },
+            orderBy: (allocation, { asc }) => asc(allocation.purchaseId),
           },
-          orderBy: (allocation, { asc }) => asc(allocation.purchaseId),
-        })
+        )
     ).map(allocationDollars),
     (allocation) => allocation.transactionId,
   );
@@ -1015,7 +1018,7 @@ async function replayBooking(
     return constraintViolation(
       "This transaction already has a different reviewed booking. Review its existing Expenses.",
     );
-  const account = await getDb(db).query.financialAccount.findFirst({
+  const account = await getRelationalDb(db).query.financialAccount.findFirst({
     where: {
       RAW: (account, { eq }) =>
         relationalSql(account, eq(account.id, row.accountId)),
@@ -1039,7 +1042,7 @@ async function replayBooking(
     return constraintViolation(
       "The approved account or purchaser evidence changed.",
     );
-  const allocations = await getDb(db)
+  const allocations = await getRelationalDb(db)
     .query.financialTransactionAllocation.findMany({
       where: {
         RAW: (allocation, { eq }) =>

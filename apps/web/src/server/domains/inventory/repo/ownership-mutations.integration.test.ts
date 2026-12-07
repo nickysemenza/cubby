@@ -17,6 +17,7 @@ import { getDb, withTransaction } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { relationalSql } from "~/server/db/helpers/relational-sql";
 import { amountFromColumns } from "~/server/db/helpers/transform";
+import { getRelationalDb } from "~/server/db/relational";
 import {
   expense,
   financialAccount,
@@ -358,7 +359,7 @@ describe("inventory ownership mutations", () => {
       status: "rejected",
       error: { reason: "CONSTRAINT_VIOLATION" },
     });
-    const rows = await getDb(ctx.db).query.inventoryEntry.findMany({
+    const rows = await getRelationalDb(ctx.db).query.inventoryEntry.findMany({
       where: {
         RAW: (table: PgTable) =>
           relationalSql(

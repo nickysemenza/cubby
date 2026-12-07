@@ -40,8 +40,8 @@ import type { PgTable } from "drizzle-orm/pg-core";
 
 import { groupForest } from "~/lib/forest";
 import type { Database } from "~/server/db";
-import { getDb } from "~/server/db/helpers/core";
 import { relationalSql } from "~/server/db/helpers/relational-sql";
+import { getRelationalDb } from "~/server/db/relational";
 import { project } from "~/server/db/schema";
 
 import { projectScaffold } from "./lookup";
@@ -87,7 +87,7 @@ export const projectTreePage = async (
   // The footer sum is independent of root selection, so it runs alongside
   // this scan rather than after it.
   const [matchingRows, sums] = await Promise.all([
-    getDb(db).query.project.findMany({
+    getRelationalDb(db).query.project.findMany({
       columns: { id: true, parentProjectId: true },
       where: { RAW: (table: PgTable) => relationalSql(table, whereClause) },
       orderBy: (table: PgTable) =>
@@ -125,7 +125,7 @@ export const projectTreePage = async (
 
   // `whereClause` is re-applied on top of the id set: the closure is only ever
   // allowed to NARROW the matching set, never widen it.
-  const rows = await getDb(db).query.project.findMany({
+  const rows = await getRelationalDb(db).query.project.findMany({
     columns: { id: true },
     where: {
       RAW: (table: PgTable) =>

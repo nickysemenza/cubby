@@ -13,8 +13,8 @@ import { buildKernelContext } from "tooling/scenarios/context";
 import { TEST_ACTOR } from "tooling/test-setup";
 
 import type { Database } from "~/server/db";
-import { getDb } from "~/server/db/helpers/core";
 import { relationalSql } from "~/server/db/helpers/relational-sql";
+import { getRelationalDb } from "~/server/db/relational";
 import { sourceTransactionRecord, transactionImport } from "~/server/db/schema";
 import { ENTITY_KERNEL_BINDINGS } from "~/server/generated/entity-kernel-runtime.gen";
 
@@ -84,13 +84,17 @@ export async function createFinancialEvidenceFixture(
   );
   const batchId = receipt.batchId;
   if (!batchId) throw new Error("Synthetic evidence import missing");
-  const record = await getDb(db).query.sourceTransactionRecord.findFirst({
+  const record = await getRelationalDb(
+    db,
+  ).query.sourceTransactionRecord.findFirst({
     where: {
       RAW: (table: PgTable) =>
         relationalSql(table, eq(sourceTransactionRecord.batchId, batchId)),
     },
   });
-  const collection = await getDb(db).query.transactionImport.findFirst({
+  const collection = await getRelationalDb(
+    db,
+  ).query.transactionImport.findFirst({
     where: {
       RAW: (table: PgTable) =>
         relationalSql(table, eq(transactionImport.id, batchId)),

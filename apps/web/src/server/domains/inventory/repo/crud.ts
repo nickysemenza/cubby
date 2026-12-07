@@ -40,6 +40,7 @@ import {
   amountToColumns,
   buildPartialUpdateValues,
 } from "~/server/db/helpers/transform";
+import { getRelationalDb } from "~/server/db/relational";
 import { inventoryEntry, ledgerParty, product } from "~/server/db/schema";
 import { inventorySearch } from "~/server/domains/inventory/repo/search-read-inventory";
 import {
@@ -99,7 +100,7 @@ export const checkUniqueProductDuplicate = async (
   productId: ProductId,
   locationId: LocationId,
 ): Promise<{ productName: string; locationName: string } | null> => {
-  const productData = await getDb(db).query.product.findFirst({
+  const productData = await getRelationalDb(db).query.product.findFirst({
     where: {
       RAW: (table: PgTable) => relationalSql(table, eq(product.id, productId)),
     },
@@ -107,7 +108,9 @@ export const checkUniqueProductDuplicate = async (
   });
 
   if (productData?.expectedQuantity === 1) {
-    const existingEntry = await getDb(db).query.inventoryEntry.findFirst({
+    const existingEntry = await getRelationalDb(
+      db,
+    ).query.inventoryEntry.findFirst({
       // Scoped to stock. A spare faucet on the shelf plus one wired into the
       // wall is the normal correct state for a single-unit product, not a
       // duplicate worth warning about.
@@ -230,16 +233,18 @@ export const inventoryScaffold = listScaffold<
         loadStoredInventoryOwnershipTraces(db, rows),
       );
       const references = bind.ids(async ({ db, ids }) => {
-        const related = await unwrapDb(db).query.inventoryEntry.findMany({
-          where: {
-            RAW: (table: PgTable) =>
-              relationalSql(
-                table,
-                inArray(inventoryEntry.id, inventoryIds(ids)),
-              ),
+        const related = await getRelationalDb(db).query.inventoryEntry.findMany(
+          {
+            where: {
+              RAW: (table: PgTable) =>
+                relationalSql(
+                  table,
+                  inArray(inventoryEntry.id, inventoryIds(ids)),
+                ),
+            },
+            ...relations.inventory.list,
           },
-          ...relations.inventory.list,
-        });
+        );
         const prices = await loadStoredDerived(
           db,
           "product",
@@ -251,16 +256,18 @@ export const inventoryScaffold = listScaffold<
       // A record read embeds the full product: gallery, identifiers, unit
       // mappings and its display images, priced live.
       const products = bind.ids(async ({ db, ids }) => {
-        const related = await unwrapDb(db).query.inventoryEntry.findMany({
-          where: {
-            RAW: (table: PgTable) =>
-              relationalSql(
-                table,
-                inArray(inventoryEntry.id, inventoryIds(ids)),
-              ),
+        const related = await getRelationalDb(db).query.inventoryEntry.findMany(
+          {
+            where: {
+              RAW: (table: PgTable) =>
+                relationalSql(
+                  table,
+                  inArray(inventoryEntry.id, inventoryIds(ids)),
+                ),
+            },
+            ...relations.inventory.full,
           },
-          ...relations.inventory.full,
-        });
+        );
         const [pricing, images] = await Promise.all([
           loadProductPricing(
             db,
@@ -449,7 +456,7 @@ const assertInventorySlotAvailable = async (
   },
   hint: string,
 ) => {
-  const occupant = await getDb(db).query.inventoryEntry.findFirst({
+  const occupant = await getRelationalDb(db).query.inventoryEntry.findFirst({
     where: {
       RAW: (table: PgTable) =>
         relationalSql(
@@ -507,7 +514,7 @@ export const updateInventoryEntry = defineMutationWriter({
       locationId: data.locationId,
     });
 
-    const before = await getDb(db).query.inventoryEntry.findFirst({
+    const before = await getRelationalDb(db).query.inventoryEntry.findFirst({
       where: {
         RAW: (table: PgTable) =>
           relationalSql(

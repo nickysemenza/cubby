@@ -21,6 +21,7 @@ import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/f
 import type { Database } from "~/server/db";
 import { getDb } from "~/server/db/helpers/core";
 import { relationalSql } from "~/server/db/helpers/relational-sql";
+import { getRelationalDb } from "~/server/db/relational";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { expense, purchase as purchaseTable } from "~/server/db/schema";
 import { seedBankTransaction } from "~/server/domains/financial-transaction/repo/bank.fixtures";
@@ -589,7 +590,7 @@ describe("purchase category origin", () => {
     expect(reviewed.dataQuality.gaps.map((gap) => gap.check)).not.toContain(
       "purchase_spending_category_origin",
     );
-    const stored = await getDb(ctx.db).query.purchase.findFirst({
+    const stored = await getRelationalDb(ctx.db).query.purchase.findFirst({
       where: {
         RAW: (table: PgTable) =>
           relationalSql(table, eq(purchaseTable.id, purchase.id)),

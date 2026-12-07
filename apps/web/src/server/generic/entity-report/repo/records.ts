@@ -31,6 +31,7 @@ import { getDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { relationalSql } from "~/server/db/helpers/relational-sql";
 import { mapImages } from "~/server/db/helpers/transform";
+import { getRelationalDb } from "~/server/db/relational";
 import {
   cookbook,
   entityAttachment,
@@ -155,7 +156,7 @@ export const productCookbooksReport = async (
   db: Database,
   productId: ProductId,
 ) => {
-  const row = await getDb(db).query.product.findFirst({
+  const row = await getRelationalDb(db).query.product.findFirst({
     where: {
       RAW: (table: PgTable) =>
         relationalSql(
@@ -274,7 +275,7 @@ export const productRecipeAppearancesReport = async (
   db: Database,
   productId: ProductId,
 ) => {
-  const row = await getDb(db).query.product.findFirst({
+  const row = await getRelationalDb(db).query.product.findFirst({
     where: {
       RAW: (table: PgTable) =>
         relationalSql(
@@ -299,7 +300,7 @@ export const ingredientRecipeUsagesReport = async (
   code: string,
 ) => {
   const id = await resolveOrThrow(db, "ingredient", code);
-  const row = await getDb(db).query.ingredient.findFirst({
+  const row = await getRelationalDb(db).query.ingredient.findFirst({
     where: {
       RAW: (table: PgTable) =>
         relationalSql(

@@ -25,6 +25,7 @@ import { categorySummarySql } from "~/server/db/computed/product-category-sql";
 import { getDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { relationalSql } from "~/server/db/helpers/relational-sql";
+import { getRelationalDb } from "~/server/db/relational";
 import { entityExternalId, product } from "~/server/db/schema";
 import { productHasDisplayableImageSql } from "~/server/domains/image/repo/image-displayability";
 import {
@@ -37,7 +38,7 @@ export const findDuplicateUniqueProducts = async (
   db: Database,
   { excludeLocationId }: { excludeLocationId?: LocationId } = {},
 ) => {
-  const duplicates = await getDb(db).query.product.findMany({
+  const duplicates = await getRelationalDb(db).query.product.findMany({
     where: {
       RAW: (table: PgTable) =>
         relationalSql(
@@ -192,7 +193,9 @@ export const getCategoryDistribution = async (
 > => {
   const dbClient = getDb(db);
 
-  const productsWithInventory = await dbClient.query.product.findMany({
+  const productsWithInventory = await getRelationalDb(
+    dbClient,
+  ).query.product.findMany({
     where: {
       RAW: (table: PgTable) => relationalSql(table, notDeleted(product)),
     },

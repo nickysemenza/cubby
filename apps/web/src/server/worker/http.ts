@@ -6,17 +6,12 @@ import * as Sentry from "@sentry/cloudflare";
 import { isBrowserOperationPath } from "~/lib/browser-operation-path";
 import { DOORBELL_PATH } from "~/lib/doorbell";
 import { scrubErrorMessage } from "~/lib/error-diagnostics";
-import {
-  TELEMETRY_SCHEMA_VERSION,
-  withHtmlNoCache,
-  withResponseDiagnostics,
-} from "~/lib/http-cache";
 import { httpRouteTemplate } from "~/lib/http-route-template";
 import {
-  readOperationTraceContext,
+  OPERATION_HEADER,
   operationTraceAttributes,
   operationTraceName,
-} from "~/lib/operation-observability";
+} from "~/lib/operation-observability-format";
 import { observeResponseBody } from "~/lib/response-body-observer";
 import { deferWasmMetrics } from "~/lib/wasm-metrics";
 import {
@@ -45,7 +40,6 @@ import {
 } from "~/server/http/maintenance";
 import { withRequestMemo } from "~/server/http/request-memo";
 import { classifyHttpWorkload } from "~/server/http/workload";
-import { recordDbOperationMetric } from "~/server/observability/analytics-engine";
 import {
   type AppSpan,
   getRequestId,
@@ -54,6 +48,7 @@ import {
   withTrace,
 } from "~/server/observability/tracing";
 import { testDurationOverrideMs } from "~/server/testing/test-duration-override";
+import { recordWorkerDbOperationMetric } from "~/server/worker/db-operation-metric";
 import {
   FORWARD_ID_HEADER,
   isPlacedRequest,
@@ -62,6 +57,11 @@ import {
   withPlacement,
 } from "~/server/worker/placed";
 import { runPlacedQueue } from "~/server/worker/queue";
+import {
+  TELEMETRY_SCHEMA_VERSION,
+  withHtmlNoCache,
+  withResponseDiagnostics,
+} from "~/server/worker/response-headers";
 import { runPlacedScheduled } from "~/server/worker/scheduled";
 
 // A selected protocol's first evaluation is caught by the invocation failure
@@ -95,6 +95,10 @@ const getHandler = moduleLoader(
 const getBrowserOperation = moduleLoader(
   "cf.importBrowserOperation",
   () => import("~/server/operation-runtime/browser-operation-dispatch"),
+);
+const getOperationObservability = moduleLoader(
+  "cf.importOperationObservability",
+  () => import("~/lib/operation-observability"),
 );
 
 // Per-request holder for the console.error-intercepted error, scoped via
@@ -352,9 +356,13 @@ export async function handleHttpRequest(
   const invocationOrdinal = ++fetchInvocationOrdinal;
   const url = new URL(request.url);
   const ray = request.headers.get("cf-ray") ?? undefined;
-  const startTraceContext = url.pathname.startsWith("/_serverFn/")
-    ? readOperationTraceContext(request.headers)
-    : undefined;
+  const startTraceContext =
+    url.pathname.startsWith("/_serverFn/") &&
+    request.headers.has(OPERATION_HEADER)
+      ? (await getOperationObservability()).readOperationTraceContext(
+          request.headers,
+        )
+      : undefined;
   const routeTemplate = httpRouteTemplate(url.pathname, {
     serverFunction: startTraceContext !== undefined,
   });
@@ -462,7 +470,7 @@ export async function handleHttpRequest(
                   dbMetrics.acquireCount > 0 ||
                   responseStatus >= 500
                 ) {
-                  recordDbOperationMetric(
+                  recordWorkerDbOperationMetric(
                     {
                       route: `${request.method} ${routeTemplate}`,
                       workload,

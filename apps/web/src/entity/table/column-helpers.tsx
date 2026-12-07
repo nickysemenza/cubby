@@ -24,7 +24,7 @@ import { z } from "zod";
 import {
   EntityActionRowMenuItems,
   type EntityActionSubject,
-} from "~/entity/actions/entity-actions";
+} from "~/entity/actions/entity-action-runtime";
 import {
   EntityRefLink,
   EntityRouteLink,

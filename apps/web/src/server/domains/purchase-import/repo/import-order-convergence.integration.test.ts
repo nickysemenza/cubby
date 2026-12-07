@@ -41,6 +41,7 @@ import {
   manualEntry,
   recordKey,
 } from "~/server/db/kernel-schema";
+import { getRelationalDb } from "~/server/db/relational";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { emailScaffold } from "~/server/domains/email/repo/email";
 import { currentMemberLedgerParty } from "~/server/domains/ledger-party/repo/current-member-party";
@@ -400,7 +401,9 @@ async function createConvergenceHarness(ctx: TestDbContext) {
       }),
       actor,
     );
-    const account = await database.query.financialAccount.findFirst({
+    const account = await getRelationalDb(
+      database,
+    ).query.financialAccount.findFirst({
       where: {
         RAW: (table: PgTable) =>
           relationalSql(table, eq(schema.financialAccount.id, cardId)),
@@ -440,7 +443,9 @@ async function createConvergenceHarness(ctx: TestDbContext) {
         sourceRefs: [{ source, externalId: evidence.chargeKey }],
       }),
     });
-    const transaction = await database.query.financialTransaction.findFirst({
+    const transaction = await getRelationalDb(
+      database,
+    ).query.financialTransaction.findFirst({
       where: {
         RAW: (table: PgTable) =>
           relationalSql(
@@ -454,7 +459,7 @@ async function createConvergenceHarness(ctx: TestDbContext) {
     });
     if (!transaction) throw new Error("Imported statement transaction missing");
     const receipt = retailerDone
-      ? await database.query.purchase.findFirst({
+      ? await getRelationalDb(database).query.purchase.findFirst({
           where: {
             RAW: (table: PgTable) =>
               relationalSql(

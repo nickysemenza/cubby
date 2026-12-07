@@ -507,9 +507,6 @@ importers:
       image-dimensions:
         specifier: ^2.6.0
         version: 2.6.0
-      jose:
-        specifier: 6.2.12
-        version: 6.2.12
       lru-cache:
         specifier: ^11.5.3
         version: 11.5.3
@@ -670,6 +667,9 @@ importers:
       esbuild:
         specifier: ^0.28.2
         version: 0.28.2
+      jose:
+        specifier: 6.2.12
+        version: 6.2.12
       js-tiktoken:
         specifier: ^1.0.21
         version: 1.0.21
@@ -5948,6 +5948,7 @@ packages:
       '@types/react-dom': '*'
       '@types/rsbuild__core': '*'
       '@types/vite': '*'
+      '@types/vitejs__plugin-rsc': '*'
       '@vitejs/plugin-rsc': '*'
       react: '>=18.0.0 || >=19.0.0'
       react-dom: '>=18.0.0 || >=19.0.0'
@@ -5962,6 +5963,8 @@ packages:
       '@types/rsbuild__core':
         optional: true
       '@types/vite':
+        optional: true
+      '@types/vitejs__plugin-rsc':
         optional: true
       '@vitejs/plugin-rsc':
         optional: true
@@ -7635,8 +7638,11 @@ packages:
     resolution: {integrity: sha512-RGwwWnwQvkVfavKVt22FGLw+xYSdzARwm0ru6DhTVA3umU5hZc28V3kO4stgYryrTlLpuvgI9GiijltAjNbcqA==}
     engines: {node: '>=6.0'}
     peerDependencies:
+      '@types/supports-color': '*'
       supports-color: '*'
     peerDependenciesMeta:
+      '@types/supports-color':
+        optional: true
       supports-color:
         optional: true
 
@@ -11684,6 +11690,7 @@ snapshots:
     transitivePeerDependencies:
       - '@types/babel__core'
       - '@types/browserslist'
+      - '@types/supports-color'
       - supports-color
 
   '@babel/core@8.0.7':
@@ -11765,6 +11772,7 @@ snapshots:
     optionalDependencies:
       '@types/babel__core': 7.20.5
     transitivePeerDependencies:
+      - '@types/supports-color'
       - supports-color
 
   '@babel/helper-create-class-features-plugin@8.0.7(@babel/core@8.0.7)(@types/babel__core@7.20.5)':
@@ -11789,6 +11797,7 @@ snapshots:
       '@babel/traverse': 7.29.10(supports-color@10.2.2)
       '@babel/types': 7.29.8
     transitivePeerDependencies:
+      - '@types/supports-color'
       - supports-color
 
   '@babel/helper-member-expression-to-functions@8.0.5':
@@ -11801,6 +11810,7 @@ snapshots:
       '@babel/traverse': 7.29.10(supports-color@10.2.2)
       '@babel/types': 7.29.8
     transitivePeerDependencies:
+      - '@types/supports-color'
       - supports-color
 
   '@babel/helper-module-transforms@7.29.7(@babel/core@7.29.7(@types/babel__core@7.20.5)(supports-color@10.2.2))(@types/babel__core@7.20.5)(supports-color@10.2.2)':
@@ -11812,6 +11822,7 @@ snapshots:
     optionalDependencies:
       '@types/babel__core': 7.20.5
     transitivePeerDependencies:
+      - '@types/supports-color'
       - supports-color
 
   '@babel/helper-optimise-call-expression@7.29.7':
@@ -11839,6 +11850,7 @@ snapshots:
     optionalDependencies:
       '@types/babel__core': 7.20.5
     transitivePeerDependencies:
+      - '@types/supports-color'
       - supports-color
 
   '@babel/helper-replace-supers@8.0.1(@babel/core@8.0.7)(@types/babel__core@7.20.5)':
@@ -11855,6 +11867,7 @@ snapshots:
       '@babel/traverse': 7.29.10(supports-color@10.2.2)
       '@babel/types': 7.29.8
     transitivePeerDependencies:
+      - '@types/supports-color'
       - supports-color
 
   '@babel/helper-skip-transparent-expression-wrappers@8.0.0':
@@ -11930,6 +11943,7 @@ snapshots:
     optionalDependencies:
       '@types/babel__core': 7.20.5
     transitivePeerDependencies:
+      - '@types/supports-color'
       - supports-color
 
   '@babel/plugin-transform-typescript@7.29.9(@babel/core@7.29.7(@types/babel__core@7.20.5)(supports-color@10.2.2))(@types/babel__core@7.20.5)(supports-color@10.2.2)':
@@ -11943,6 +11957,7 @@ snapshots:
     optionalDependencies:
       '@types/babel__core': 7.20.5
     transitivePeerDependencies:
+      - '@types/supports-color'
       - supports-color
 
   '@babel/preset-typescript@7.29.7(@babel/core@7.29.7(@types/babel__core@7.20.5)(supports-color@10.2.2))(@types/babel__core@7.20.5)(supports-color@10.2.2)':
@@ -11956,6 +11971,7 @@ snapshots:
     optionalDependencies:
       '@types/babel__core': 7.20.5
     transitivePeerDependencies:
+      - '@types/supports-color'
       - supports-color
 
   '@babel/runtime-corejs3@7.29.10':
@@ -11988,6 +12004,7 @@ snapshots:
       '@babel/types': 7.29.8
       debug: 4.4.3(supports-color@10.2.2)
     transitivePeerDependencies:
+      - '@types/supports-color'
       - supports-color
 
   '@babel/traverse@8.0.7':
@@ -12534,6 +12551,7 @@ snapshots:
       - '@types/modelcontextprotocol__sdk'
       - '@types/smithy__hash-node'
       - '@types/smithy__signature-v4'
+      - '@types/supports-color'
       - '@types/undici'
       - '@types/utf-8-validate'
       - '@types/ws'
@@ -12571,6 +12589,7 @@ snapshots:
       - '@types/modelcontextprotocol__sdk'
       - '@types/smithy__hash-node'
       - '@types/smithy__signature-v4'
+      - '@types/supports-color'
       - '@types/undici'
       - '@types/utf-8-validate'
       - '@types/ws'
@@ -12611,6 +12630,7 @@ snapshots:
       - '@types/react'
       - '@types/smithy__hash-node'
       - '@types/smithy__signature-v4'
+      - '@types/supports-color'
       - '@types/undici'
       - '@types/utf-8-validate'
       - '@types/ws'
@@ -12680,6 +12700,7 @@ snapshots:
       source-map: 0.5.7
       stylis: 4.2.0
     transitivePeerDependencies:
+      - '@types/supports-color'
       - supports-color
 
   '@emotion/cache@11.14.0':
@@ -12712,6 +12733,7 @@ snapshots:
     optionalDependencies:
       '@types/react': 19.3.0
     transitivePeerDependencies:
+      - '@types/supports-color'
       - supports-color
 
   '@emotion/serialize@1.3.3':
@@ -12737,6 +12759,7 @@ snapshots:
     optionalDependencies:
       '@types/react': 19.3.0
     transitivePeerDependencies:
+      - '@types/supports-color'
       - supports-color
 
   '@emotion/unitless@0.10.0': {}
@@ -12865,6 +12888,7 @@ snapshots:
       '@modelcontextprotocol/sdk': 1.32.1(@cfworker/json-schema@4.1.1)(@types/express@5.0.6)(supports-color@10.2.2)(zod@4.6.7)
     transitivePeerDependencies:
       - '@types/bufferutil'
+      - '@types/supports-color'
       - '@types/utf-8-validate'
       - bufferutil
       - supports-color
@@ -12896,6 +12920,7 @@ snapshots:
       '@types/react-dom': 19.3.0(@types/react@19.3.0)
     transitivePeerDependencies:
       - '@types/emotion__react'
+      - '@types/supports-color'
       - supports-color
 
   '@hookform/resolvers@7.0.3(@standard-schema/spec@1.1.0)(ajv-formats@2.1.1(ajv@8.20.0))(ajv@8.20.0)(effect@4.1.5)(react-hook-form@7.92.0(@types/react@19.3.0)(react@19.3.1))(typebox@1.3.27)(zod@4.6.7)':
@@ -13153,6 +13178,7 @@ snapshots:
       - '@types/ajv'
       - '@types/express'
       - '@types/hono'
+      - '@types/supports-color'
       - supports-color
     optional: true
 
@@ -15005,6 +15031,7 @@ snapshots:
     transitivePeerDependencies:
       - '@types/babel__core'
       - '@types/browserslist'
+      - '@types/supports-color'
       - supports-color
 
   '@sentry/cloudflare@11.20.0(@cloudflare/workers-types@5.20261129.1)(vite@8.4.1(@types/node@26.6.5)(@types/picomatch@4.0.3)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)(yaml@2.9.1))(wrangler@4.169.1(@cloudflare/workers-types@5.20261129.1)(@types/node@26.6.5)(vitest@5.1.2))':
@@ -15046,6 +15073,7 @@ snapshots:
       - '@types/browserslist'
       - '@types/opentelemetry__api'
       - '@types/rollup'
+      - '@types/supports-color'
       - '@types/webpack'
       - rollup
       - supports-color
@@ -15105,6 +15133,7 @@ snapshots:
       - '@types/react'
       - '@types/react-router'
       - '@types/rollup'
+      - '@types/supports-color'
       - '@types/webpack'
       - react
       - react-router
@@ -15142,6 +15171,7 @@ snapshots:
       - '@types/babel__core'
       - '@types/browserslist'
       - '@types/picomatch'
+      - '@types/supports-color'
       - supports-color
 
   '@silvia-odwyer/photon@0.3.3': {}
@@ -15661,6 +15691,7 @@ snapshots:
       - '@types/rollup'
       - '@types/rsbuild__core'
       - '@types/seroval'
+      - '@types/supports-color'
       - '@types/tanstack__react-router'
       - '@types/unloader'
       - '@types/vite'
@@ -15720,10 +15751,10 @@ snapshots:
       - '@types/rollup'
       - '@types/rspack__core'
       - '@types/seroval'
+      - '@types/supports-color'
       - '@types/tanstack__react-router'
       - '@types/unloader'
       - '@types/vite-plugin-solid'
-      - '@types/vitejs__plugin-rsc'
       - '@types/webpack'
       - bun-types-no-globals
       - esbuild
@@ -15797,6 +15828,7 @@ snapshots:
       - '@types/browserslist'
       - '@types/picomatch'
       - '@types/seroval'
+      - '@types/supports-color'
       - supports-color
 
   '@tanstack/router-plugin@1.170.0(@tanstack/react-router@1.170.46(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.1(@types/react@19.3.0)(react@19.3.1))(react@19.3.1))(@types/babel__core@7.20.5)(@types/picomatch@4.0.3)(esbuild@0.28.2)(rolldown@1.3.4)(rollup@4.64.7)(supports-color@10.2.2)(vite@8.4.1(@types/node@26.6.5)(@types/picomatch@4.0.3)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)(yaml@2.9.1))':
@@ -15826,6 +15858,7 @@ snapshots:
       - '@types/rollup'
       - '@types/rspack__core'
       - '@types/seroval'
+      - '@types/supports-color'
       - '@types/unloader'
       - bun-types-no-globals
       - esbuild
@@ -15853,6 +15886,7 @@ snapshots:
       - '@types/babel__core'
       - '@types/browserslist'
       - '@types/picomatch'
+      - '@types/supports-color'
       - supports-color
 
   '@tanstack/solid-virtual@3.13.59(solid-js@1.9.20)':
@@ -15910,6 +15944,7 @@ snapshots:
       - '@types/rollup'
       - '@types/rspack__core'
       - '@types/seroval'
+      - '@types/supports-color'
       - '@types/tanstack__react-router'
       - '@types/unloader'
       - '@types/vite-plugin-solid'
@@ -15991,6 +16026,7 @@ snapshots:
       debug: 4.4.3(supports-color@10.2.2)
       token-types: 6.1.2
     transitivePeerDependencies:
+      - '@types/supports-color'
       - supports-color
     optional: true
 
@@ -16543,6 +16579,7 @@ snapshots:
     dependencies:
       debug: 4.4.3(supports-color@10.2.2)
     transitivePeerDependencies:
+      - '@types/supports-color'
       - supports-color
 
   agent-base@7.1.4: {}
@@ -16679,6 +16716,7 @@ snapshots:
     transitivePeerDependencies:
       - '@types/babel__core'
       - '@types/browserslist'
+      - '@types/supports-color'
       - supports-color
 
   babel-plugin-macros@3.1.0:
@@ -16792,6 +16830,7 @@ snapshots:
       raw-body: 3.0.2
       type-is: 2.1.0
     transitivePeerDependencies:
+      - '@types/supports-color'
       - supports-color
     optional: true
 
@@ -17513,6 +17552,7 @@ snapshots:
     optionalDependencies:
       '@types/express': 5.0.6
     transitivePeerDependencies:
+      - '@types/supports-color'
       - supports-color
     optional: true
 
@@ -17547,6 +17587,7 @@ snapshots:
       type-is: 2.1.0
       vary: 1.1.2
     transitivePeerDependencies:
+      - '@types/supports-color'
       - supports-color
     optional: true
 
@@ -17623,6 +17664,7 @@ snapshots:
       https-proxy-agent: 5.0.1(supports-color@10.2.2)
       progress: 2.0.3
     transitivePeerDependencies:
+      - '@types/supports-color'
       - supports-color
 
   figures@3.2.0:
@@ -17642,6 +17684,7 @@ snapshots:
       token-types: 6.1.2
       uint8array-extras: 1.6.0
     transitivePeerDependencies:
+      - '@types/supports-color'
       - supports-color
     optional: true
 
@@ -17658,6 +17701,7 @@ snapshots:
       parseurl: 1.3.3
       statuses: 2.0.2
     transitivePeerDependencies:
+      - '@types/supports-color'
       - supports-color
     optional: true
 
@@ -17733,6 +17777,7 @@ snapshots:
       https-proxy-agent: 7.0.6(supports-color@10.2.2)
       node-fetch: 3.3.2
     transitivePeerDependencies:
+      - '@types/supports-color'
       - supports-color
 
   gcp-metadata@8.1.2(supports-color@10.2.2):
@@ -17741,6 +17786,7 @@ snapshots:
       google-logging-utils: 1.1.3
       json-bigint: 1.0.0
     transitivePeerDependencies:
+      - '@types/supports-color'
       - supports-color
 
   gensync@1.0.0-beta.2: {}
@@ -17808,6 +17854,7 @@ snapshots:
       google-logging-utils: 1.1.3
       jws: 4.0.1
     transitivePeerDependencies:
+      - '@types/supports-color'
       - supports-color
 
   google-logging-utils@1.1.3: {}
@@ -17852,6 +17899,7 @@ snapshots:
       unist-util-position: 5.0.0
       vfile-message: 4.0.3
     transitivePeerDependencies:
+      - '@types/supports-color'
       - supports-color
 
   hast-util-whitespace@3.0.0:
@@ -17905,6 +17953,7 @@ snapshots:
       proxy-agent-negotiate: 1.1.0
     transitivePeerDependencies:
       - '@types/kerberos'
+      - '@types/supports-color'
       - kerberos
       - supports-color
 
@@ -17919,6 +17968,7 @@ snapshots:
       agent-base: 6.0.2(supports-color@10.2.2)
       debug: 4.4.3(supports-color@10.2.2)
     transitivePeerDependencies:
+      - '@types/supports-color'
       - supports-color
 
   https-proxy-agent@7.0.6(supports-color@10.2.2):
@@ -17926,6 +17976,7 @@ snapshots:
       agent-base: 7.1.4
       debug: 4.4.3(supports-color@10.2.2)
     transitivePeerDependencies:
+      - '@types/supports-color'
       - supports-color
 
   https-proxy-agent@9.1.0(supports-color@10.2.2):
@@ -17935,6 +17986,7 @@ snapshots:
       proxy-agent-negotiate: 1.1.0
     transitivePeerDependencies:
       - '@types/kerberos'
+      - '@types/supports-color'
       - kerberos
       - supports-color
 
@@ -18181,6 +18233,7 @@ snapshots:
       '@mongodb-js/zstd': 7.0.0
       node-liblzma: 2.2.0
     transitivePeerDependencies:
+      - '@types/supports-color'
       - '@types/typescript'
       - supports-color
     optional: true
@@ -18375,6 +18428,7 @@ snapshots:
       micromark-util-types: 2.0.3
       unist-util-stringify-position: 4.0.0
     transitivePeerDependencies:
+      - '@types/supports-color'
       - supports-color
 
   mdast-util-gfm-autolink-literal@2.0.1:
@@ -18393,6 +18447,7 @@ snapshots:
       mdast-util-to-markdown: 2.2.0
       micromark-util-normalize-identifier: 2.0.1
     transitivePeerDependencies:
+      - '@types/supports-color'
       - supports-color
 
   mdast-util-gfm-strikethrough@2.0.1(supports-color@10.2.2):
@@ -18401,6 +18456,7 @@ snapshots:
       mdast-util-from-markdown: 2.1.0(supports-color@10.2.2)
       mdast-util-to-markdown: 2.2.0
     transitivePeerDependencies:
+      - '@types/supports-color'
       - supports-color
 
   mdast-util-gfm-table@2.0.0(supports-color@10.2.2):
@@ -18411,6 +18467,7 @@ snapshots:
       mdast-util-from-markdown: 2.1.0(supports-color@10.2.2)
       mdast-util-to-markdown: 2.2.0
     transitivePeerDependencies:
+      - '@types/supports-color'
       - supports-color
 
   mdast-util-gfm-task-list-item@2.0.0(supports-color@10.2.2):
@@ -18420,6 +18477,7 @@ snapshots:
       mdast-util-from-markdown: 2.1.0(supports-color@10.2.2)
       mdast-util-to-markdown: 2.2.0
     transitivePeerDependencies:
+      - '@types/supports-color'
       - supports-color
 
   mdast-util-gfm@3.1.0(supports-color@10.2.2):
@@ -18432,6 +18490,7 @@ snapshots:
       mdast-util-gfm-task-list-item: 2.0.0(supports-color@10.2.2)
       mdast-util-to-markdown: 2.2.0
     transitivePeerDependencies:
+      - '@types/supports-color'
       - supports-color
 
   mdast-util-mdx-expression@2.0.1(supports-color@10.2.2):
@@ -18443,6 +18502,7 @@ snapshots:
       mdast-util-from-markdown: 2.1.0(supports-color@10.2.2)
       mdast-util-to-markdown: 2.2.0
     transitivePeerDependencies:
+      - '@types/supports-color'
       - supports-color
 
   mdast-util-mdx-jsx@3.2.0(supports-color@10.2.2):
@@ -18460,6 +18520,7 @@ snapshots:
       unist-util-stringify-position: 4.0.0
       vfile-message: 4.0.3
     transitivePeerDependencies:
+      - '@types/supports-color'
       - supports-color
 
   mdast-util-mdxjs-esm@2.0.1(supports-color@10.2.2):
@@ -18471,6 +18532,7 @@ snapshots:
       mdast-util-from-markdown: 2.1.0(supports-color@10.2.2)
       mdast-util-to-markdown: 2.2.0
     transitivePeerDependencies:
+      - '@types/supports-color'
       - supports-color
 
   mdast-util-phrasing@4.1.0:
@@ -18713,6 +18775,7 @@ snapshots:
       micromark-util-symbol: 2.0.1
       micromark-util-types: 2.0.3
     transitivePeerDependencies:
+      - '@types/supports-color'
       - supports-color
 
   micromatch@4.0.8:
@@ -19417,6 +19480,7 @@ snapshots:
       ffmpeg-static: 5.3.0(supports-color@10.2.2)
       playwright-core: 1.65.1
     transitivePeerDependencies:
+      - '@types/supports-color'
       - supports-color
 
   playwright@1.65.1:
@@ -19648,6 +19712,7 @@ snapshots:
       unist-util-visit: 5.1.0
       vfile: 6.0.3
     transitivePeerDependencies:
+      - '@types/supports-color'
       - supports-color
 
   react-qr-code@2.2.0(@types/react@19.3.0)(react@19.3.1):
@@ -19733,6 +19798,7 @@ snapshots:
       remark-stringify: 11.0.0
       unified: 11.0.5
     transitivePeerDependencies:
+      - '@types/supports-color'
       - supports-color
 
   remark-parse@11.0.0(supports-color@10.2.2):
@@ -19742,6 +19808,7 @@ snapshots:
       micromark-util-types: 2.0.3
       unified: 11.0.5
     transitivePeerDependencies:
+      - '@types/supports-color'
       - supports-color
 
   remark-rehype@11.1.2:
@@ -19865,6 +19932,7 @@ snapshots:
       parseurl: 1.3.3
       path-to-regexp: 8.4.2
     transitivePeerDependencies:
+      - '@types/supports-color'
       - supports-color
     optional: true
 
@@ -19923,6 +19991,7 @@ snapshots:
       range-parser: 1.3.0
       statuses: 2.0.2
     transitivePeerDependencies:
+      - '@types/supports-color'
       - supports-color
     optional: true
 
@@ -19941,6 +20010,7 @@ snapshots:
       parseurl: 1.3.3
       send: 1.2.1(supports-color@10.2.2)
     transitivePeerDependencies:
+      - '@types/supports-color'
       - supports-color
     optional: true
 
@@ -19991,6 +20061,7 @@ snapshots:
       - '@types/babel__core'
       - '@types/browserslist'
       - '@types/picomatch'
+      - '@types/supports-color'
       - babel-plugin-macros
       - supports-color
 
@@ -20365,6 +20436,7 @@ snapshots:
       debug: 4.4.3(supports-color@10.2.2)
       xml-js: 1.6.11
     transitivePeerDependencies:
+      - '@types/supports-color'
       - supports-color
 
   tslib@1.14.1: {}

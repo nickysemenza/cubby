@@ -70,6 +70,7 @@ import {
 import { getDb, withTransaction } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { relationalSql } from "~/server/db/helpers/relational-sql";
+import { getRelationalDb } from "~/server/db/relational";
 import {
   entityLink,
   expense,
@@ -680,7 +681,7 @@ async function preflightAttachProjectResources(
 ): Promise<RelationPreflight> {
   const requested = uniq([...productIds]);
   const { rows, codeById } = await loadRelationProducts(dbc, requested);
-  const liveProject = await dbc.query.project.findFirst({
+  const liveProject = await getRelationalDb(dbc).query.project.findFirst({
     where: {
       RAW: (table: PgTable) =>
         relationalSql(
@@ -1062,7 +1063,7 @@ async function liveProjectCodes(
       .filter((row) => row.productId === productId)
       .map((row) => row.projectId);
     if (projectIds.length === 0) return [];
-    const rows = await tx.query.project.findMany({
+    const rows = await getRelationalDb(tx).query.project.findMany({
       where: {
         RAW: (table: PgTable) =>
           relationalSql(table, inArray(project.id, projectIds)),
@@ -1085,7 +1086,7 @@ async function assertReusableResource(
   productId: ProductId,
   role: string,
 ): Promise<{ shortcode: string }> {
-  const row = await dbc.query.product.findFirst({
+  const row = await getRelationalDb(dbc).query.product.findFirst({
     where: {
       RAW: (table: PgTable) =>
         relationalSql(
@@ -1539,7 +1540,7 @@ export async function listProductProjectUses(
   options: ResourceReadOptions = {},
 ): Promise<ProductProjectUsesOut> {
   const dbc = getDb(db);
-  const productRow = await dbc.query.product.findFirst({
+  const productRow = await getRelationalDb(dbc).query.product.findFirst({
     extras: {
       brandName: (table: PgTable) =>
         relationalSql(

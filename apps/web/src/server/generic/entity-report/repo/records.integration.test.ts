@@ -7,7 +7,7 @@ import { withTestDb } from "tooling/test-setup";
 import { describe, expect, it } from "vitest";
 
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
-import { getDb } from "~/server/db/helpers/core";
+import { getRelationalDb } from "~/server/db/relational";
 import {
   updateProduct,
   deleteProducts,
@@ -99,9 +99,13 @@ describe("records reports", () => {
     });
     // Historical attempts stay readable; there is no unattended relaunch.
     expect(block.actions).not.toContain("enrichProduct");
-    const receipt = await getDb(ctx.db).query.runOperation.findFirst();
+    const receipt = await getRelationalDb(
+      ctx.db,
+    ).query.runOperation.findFirst();
     await deleteProducts(ctx.db, [product.entityId], ctx.actor);
-    expect(await getDb(ctx.db).query.runOperation.findFirst()).toEqual(receipt);
+    expect(
+      await getRelationalDb(ctx.db).query.runOperation.findFirst(),
+    ).toEqual(receipt);
   });
 
   const recordsOf = async (

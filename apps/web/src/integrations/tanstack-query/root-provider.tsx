@@ -24,17 +24,12 @@ import {
   resolveInvalidationTags,
 } from "./operation-cache";
 import { cancelQueriesByTags } from "./operation-cache";
-import { operationInvalidationTags } from "./operation-catalog";
 import { installOperationRecorder } from "./operation-recorder";
 import {
   shouldToastMutationError,
   shouldToastQueryError,
 } from "./query-error-policy";
 import { QUERY_CLIENT_DEFAULT_OPTIONS } from "./query-policy";
-import {
-  mutationReceipt,
-  reconcileMutationReceipt,
-} from "./receipt-reconciliation";
 
 // React Query fires these cache error callbacks from inside its notify cycle,
 // which can land during React's render/commit phase (e.g. a background query
@@ -55,7 +50,7 @@ export interface RootMutationSuccessRuntime {
   registeredInvalidations<Variables>(
     operation: string | undefined,
     variables: Variables,
-  ): InvalidationTagSet;
+  ): InvalidationTagSet | Promise<InvalidationTagSet>;
   afterSuccess<Result>(options: {
     queryClient: QueryClient;
     result: Result;
@@ -63,14 +58,55 @@ export interface RootMutationSuccessRuntime {
   }): void | Promise<void>;
 }
 
+let operationCatalogPromise: Promise<
+  typeof import("./operation-catalog")
+> | null = null;
+let receiptReconciliationPromise: Promise<
+  typeof import("./receipt-reconciliation")
+> | null = null;
+
+function loadOperationCatalog() {
+  if (!operationCatalogPromise) {
+    operationCatalogPromise = import("./operation-catalog").catch((error) => {
+      operationCatalogPromise = null;
+      throw error;
+    });
+  }
+  return operationCatalogPromise;
+}
+
+function loadReceiptReconciliation() {
+  if (!receiptReconciliationPromise) {
+    receiptReconciliationPromise = import("./receipt-reconciliation").catch(
+      (error) => {
+        receiptReconciliationPromise = null;
+        throw error;
+      },
+    );
+  }
+  return receiptReconciliationPromise;
+}
+
 const productionMutationSuccessRuntime: RootMutationSuccessRuntime = {
-  registeredInvalidations: (operation, variables) =>
-    operationInvalidationTags(operation, variables) ??
-    EMPTY_INVALIDATION_TAG_SET,
+  registeredInvalidations: async (operation, variables) => {
+    if (!operation) return EMPTY_INVALIDATION_TAG_SET;
+    const { operationInvalidationTags } = await loadOperationCatalog();
+    return (
+      operationInvalidationTags(operation, variables) ??
+      EMPTY_INVALIDATION_TAG_SET
+    );
+  },
   afterSuccess: async ({ queryClient, result, invalidations }) => {
     // Retire reads begun before the receipt before publishing confirmed values.
     await cancelQueriesByTags(queryClient, invalidations);
-    await reconcileMutationReceipt(queryClient, mutationReceipt(result));
+    try {
+      const { mutationReceipt, reconcileMutationReceipt } =
+        await loadReceiptReconciliation();
+      await reconcileMutationReceipt(queryClient, mutationReceipt(result));
+    } catch {
+      // SILENT: A chunk-load failure must not turn a committed save into a failed
+      // mutation; fall back to invalidating affected reads below.
+    }
     void invalidateOperationTags(queryClient, invalidations, {
       removeInactive: true,
     });
@@ -184,26 +220,26 @@ export function getContext(
         // knows the entity in that case. Behaviour-preserving for every
         // pre-existing descriptor: a static `invalidates:` already puts the
         // policy's exact output on `meta`, and a dynamic one leaves it empty.
-        const declared = resolveInvalidationTags(mutation.meta?.invalidates);
-        const invalidations =
-          declared.length > 0
-            ? declared
-            : mutationSuccessRuntime.registeredInvalidations(
-                mutation.meta?.operation,
-                variables,
-              );
-        if (invalidations.length === 0) return;
         const finish = claimLocalWrite(data);
+        let completedInvalidations: InvalidationTagSet | null = null;
         try {
+          const declared = resolveInvalidationTags(mutation.meta?.invalidates);
+          const invalidations =
+            declared.length > 0
+              ? declared
+              : await mutationSuccessRuntime.registeredInvalidations(
+                  mutation.meta?.operation,
+                  variables,
+                );
+          if (invalidations.length === 0) return;
           await mutationSuccessRuntime.afterSuccess({
             queryClient,
             result: data,
             invalidations,
           });
-          finish?.(invalidations);
-        } catch (error) {
-          finish?.(EMPTY_INVALIDATION_TAG_SET);
-          throw error;
+          completedInvalidations = invalidations;
+        } finally {
+          finish?.(completedInvalidations ?? EMPTY_INVALIDATION_TAG_SET);
         }
       },
     }),

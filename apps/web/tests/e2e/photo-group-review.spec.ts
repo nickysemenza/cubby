@@ -9,6 +9,7 @@ import { eq } from "drizzle-orm";
 import type { TestHarness } from "wrangler";
 import { getDb } from "~/server/db/helpers/core";
 import * as schema from "~/server/db/schema";
+import { getRelationalDb } from "~/server/db/relational";
 import { createEvidenceHarnessContext } from "./fixtures/core";
 import { seedPhotoGroupReviewRun } from "./fixtures/photos";
 import {
@@ -167,7 +168,7 @@ test("reviews, approves, and discards proposed photo groups on the photo-invento
   await expect(
     page.getByText("Completed", { exact: true }).first(),
   ).toBeVisible({ timeout: 10_000 });
-  const savedProduct = await getDb(db).query.product.findFirst({
+  const savedProduct = await getRelationalDb(db).query.product.findFirst({
     where: {
       RAW: (table: PgTable) =>
         relationalSql(table, eq(schema.product.name, correctedName)),
@@ -175,7 +176,7 @@ test("reviews, approves, and discards proposed photo groups on the photo-invento
   });
   expect(savedProduct).toBeDefined();
   expect(
-    await getDb(db).query.inventoryEntry.findMany({
+    await getRelationalDb(db).query.inventoryEntry.findMany({
       where: {
         RAW: (table: PgTable) =>
           relationalSql(
@@ -186,7 +187,7 @@ test("reviews, approves, and discards proposed photo groups on the photo-invento
     }),
   ).toMatchObject([{ amountValue: 2, amountUnit: "each" }]);
   expect(
-    await getDb(db).query.product.findMany({
+    await getRelationalDb(db).query.product.findMany({
       where: {
         RAW: (table: PgTable) =>
           relationalSql(table, eq(schema.product.name, g2Name)),
@@ -213,7 +214,7 @@ test("reviews an occupied location and adds the photo count to its chosen stock 
     stock.products[0]!.id,
   );
   const stockRows = () =>
-    db.query.inventoryEntry.findMany({
+    getRelationalDb(db).query.inventoryEntry.findMany({
       where: {
         RAW: (table: PgTable) =>
           relationalSql(table, eq(schema.inventoryEntry.productId, productId)),
@@ -322,7 +323,7 @@ test("a member creates a Product from own item and label photos without an impor
   await expect(editor).not.toBeVisible({ timeout: 15_000 });
 
   const { db } = await createEvidenceHarnessContext(page);
-  const saved = await getDb(db).query.product.findFirst({
+  const saved = await getRelationalDb(db).query.product.findFirst({
     where: {
       RAW: (table: PgTable) =>
         relationalSql(table, eq(schema.product.name, name)),

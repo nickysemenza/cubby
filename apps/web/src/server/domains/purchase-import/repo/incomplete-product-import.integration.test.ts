@@ -15,6 +15,7 @@ import { expenseCostDollarsSql } from "~/server/db/computed/expense-aggregate-sq
 import { getDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { relationalSql } from "~/server/db/helpers/relational-sql";
+import { getRelationalDb } from "~/server/db/relational";
 import {
   entityExternalId,
   expense,
@@ -1118,7 +1119,7 @@ describe("incomplete itemized purchase identity", () => {
       /original.*order|original.*line/i,
     );
     expect(
-      await getDb(ctx.db).query.product.findFirst({
+      await getRelationalDb(ctx.db).query.product.findFirst({
         where: {
           RAW: (table: PgTable) =>
             relationalSql(table, eq(product.id, item.id)),

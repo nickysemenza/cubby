@@ -1,28 +1,21 @@
-import { auditEntitySchema } from "@cubby/schemas/audit";
 import {
   scoredEntities,
   dataQualityGap,
   dataQualityException,
 } from "@cubby/schemas/data-quality";
-import { entitySchema, type Entity } from "@cubby/schemas/entity";
+import type { Entity } from "@cubby/schemas/entity";
 import { fieldDecisionOf, fieldValueOf } from "@cubby/schemas/field-envelope";
 import type { ReadableFieldEnvelope } from "@cubby/schemas/field-envelope";
-import { explanationFactLabel } from "@cubby/schemas/field-envelope-presentation";
 import {
-  fieldExplanationSource,
   fieldExplanationInput,
   type FieldExplanationOutput,
 } from "@cubby/schemas/field-explanation";
-import { resolvedListSchema } from "@cubby/schemas/field-resolution";
 import { parseShortcode } from "@cubby/shared";
 import { InfoIcon } from "@phosphor-icons/react/dist/csr/Info";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState, type ReactNode } from "react";
 import { z } from "zod";
 
-import { EntityRefLink } from "~/entity/components/entity-ref-link";
-import { ResolvedListValue } from "~/entity/display/resolved-list-value";
-import { isBrowserRoutedEntity } from "~/entity/entities";
 import { ExceptionControls } from "~/entity/fields/field-explanation-exception";
 import {
   MachineryPanelFor,
@@ -34,7 +27,6 @@ import { entityRipple } from "~/integrations/tanstack-query/cache-tags";
 import { fieldExplanation } from "~/integrations/tanstack-query/generated/domains/fieldExplanation.gen";
 import { invalidateOperationTags } from "~/integrations/tanstack-query/operation-cache";
 import { dataQualityStatusLabel } from "~/lib/data-quality-options";
-import { formatCurrency } from "~/lib/number-format";
 import { CELL_RAIL_BUTTON_CLASS } from "~/ui/data-table/cell-frame";
 import { SourceStack } from "~/ui/derived/source-stack";
 import { ErrorDisplay } from "~/ui/feedback/error-display";
@@ -54,175 +46,21 @@ import {
 } from "~/ui/primitives/popover";
 import { Facts } from "~/ui/records/facts";
 import { Ledger, LedgerCell, LedgerRow } from "~/ui/records/ledger";
-import { RecordPillHost } from "~/ui/records/record-pill";
 import { Badge } from "~/ui/reui/badge";
 import { Description } from "~/ui/text/description";
-import { ExternalLinkText } from "~/ui/text/external-link";
 import JsonRenderer from "~/ui/text/json-renderer";
-import { NoneValue } from "~/ui/text/none-value";
 import { DateDisplay } from "~/ui/values/date-display";
 
 import { FieldChain } from "./decision-chain";
-import { ImageChain } from "./image-chain";
 import {
-  ResolutionEvidence,
+  ExplanationEntityLink,
+  ReadableExplanationValue,
   sectionLabelClassName,
-} from "./resolution-evidence";
-
-type ExplanationSource = z.infer<typeof fieldExplanationSource>;
-type ExplanationValue = ExplanationSource["value"];
-const explanationScalar = z.union([z.string(), z.number(), z.boolean()]);
-const explanationResolvedList = z.array(resolvedListSchema.element.strict());
-const explanationRecord = z.record(z.string(), z.json());
-
-export function ReadableExplanationValue({
-  value,
-  depth = 0,
-  property,
-}: {
-  value: ExplanationValue;
-  depth?: number;
-  property?: string;
-}) {
-  if (value === null) return <NoneValue />;
-  const textValue = z.string().safeParse(value);
-  if (textValue.success && property === "externalId")
-    return <span className="break-words">{textValue.data}</span>;
-  const reference = textValue.success ? parseShortcode(textValue.data) : null;
-  if (reference)
-    return (
-      <ExplanationEntityLink entity={reference.type} id={reference.shortcode} />
-    );
-  if (textValue.success) {
-    const formatted = readableExplanationText(textValue.data);
-    if (formatted) return formatted;
-  }
-  const amount = property === "amount" ? z.number().safeParse(value) : null;
-  if (amount?.success)
-    return (
-      <span className="font-mono tabular-nums">
-        {formatCurrency(amount.data)}
-      </span>
-    );
-  const scalar = explanationScalar.safeParse(value);
-  if (scalar.success) {
-    const boolean = z.boolean().safeParse(scalar.data);
-    const display = boolean.success
-      ? boolean.data
-        ? "Yes"
-        : "No"
-      : scalar.data;
-    return <span className="break-words">{display}</span>;
-  }
-  if (Array.isArray(value)) {
-    if (value.length === 0) return <NoneValue />;
-    const resolved = explanationResolvedList.safeParse(value);
-    if (resolved.success)
-      return (
-        <ResolvedListValue
-          items={resolved.data}
-          renderReference={(ref, label) => {
-            const entity = entitySchema.safeParse(ref.entityKind);
-            return entity.success ? (
-              <ExplanationEntityLink
-                entity={entity.data}
-                id={ref.entityId}
-                name={label}
-              />
-            ) : (
-              <span>{label}</span>
-            );
-          }}
-        />
-      );
-    const occurrences = new Map<string, number>();
-    return (
-      <ul className="grid gap-2 pl-4 text-xs">
-        {value.map((item) => {
-          const contentKey = JSON.stringify(item);
-          const occurrence = occurrences.get(contentKey) ?? 0;
-          occurrences.set(contentKey, occurrence + 1);
-          return (
-            <li key={`${contentKey}:${occurrence}`} className="list-disc">
-              <ReadableExplanationValue value={item} depth={depth + 1} />
-            </li>
-          );
-        })}
-      </ul>
-    );
-  }
-  return <ReadableExplanationRecord value={value} depth={depth} />;
-}
-
-function readableExplanationText(value: string) {
-  if (/^https?:\/\//i.test(value) && z.url().safeParse(value).success)
-    return (
-      <ExternalLinkText
-        href={value}
-        className="max-w-full [&>span]:min-w-0 [&>span]:[overflow-wrap:anywhere]"
-      />
-    );
-  if (z.iso.datetime({ offset: true }).safeParse(value).success)
-    return <DateDisplay timestamp={value} />;
-  if (z.iso.date().safeParse(value).success)
-    return <DateDisplay start={value} />;
-  return null;
-}
-
-function ReadableExplanationRecord({
-  value,
-  depth,
-}: {
-  value: ExplanationValue;
-  depth: number;
-}) {
-  const record = explanationRecord.safeParse(value);
-  if (!record.success) return <span>Unavailable</span>;
-  const recordID = z.string().safeParse(record.data.id);
-  const recordReference = recordID.success
-    ? parseShortcode(recordID.data)
-    : null;
-  if (recordReference) {
-    const recordName = z.string().safeParse(record.data.name);
-    const facts = Object.fromEntries(
-      Object.entries(record.data).filter(
-        ([key]) => key !== "id" && key !== "name",
-      ),
-    );
-    return (
-      <div className="grid gap-1.5">
-        <ExplanationEntityLink
-          entity={recordReference.type}
-          id={recordReference.shortcode}
-          name={recordName.success ? recordName.data : null}
-        />
-        {Object.keys(facts).length > 0 ? (
-          <ReadableExplanationValue value={facts} depth={depth} />
-        ) : null}
-      </div>
-    );
-  }
-  return (
-    <div className="@container">
-      <dl className="grid gap-x-3 gap-y-1 text-xs @min-[18rem]:grid-cols-[minmax(5rem,0.35fr)_minmax(0,1fr)]">
-        {Object.entries(record.data).map(([key, item]) => (
-          <div key={key} className="contents">
-            <dt className="break-words text-muted-foreground">
-              {explanationFactLabel(key) ?? <code>{key}</code>}
-            </dt>
-            <dd className="min-w-0">
-              <ReadableExplanationValue
-                value={item}
-                depth={depth + 1}
-                property={key}
-              />
-            </dd>
-          </div>
-        ))}
-      </dl>
-    </div>
-  );
-}
+  type ExplanationSource,
+  type ExplanationValue,
+} from "./explanation-primitives";
+import { ImageChain } from "./image-chain";
+import { ResolutionEvidence } from "./resolution-evidence";
 
 const explanationSourceKey = (source: ExplanationSource): string =>
   [
@@ -274,31 +112,7 @@ function visibleSources(data: FieldExplanationOutput) {
   });
 }
 
-export function ExplanationEntityLink({
-  entity,
-  id,
-  name,
-}: {
-  entity: Entity;
-  id: string;
-  name?: string | null;
-}) {
-  const auditable = auditEntitySchema.safeParse(entity);
-  // An explanation is a sentence; its records read as words in it.
-  return (
-    <RecordPillHost host="prose">
-      {name && isBrowserRoutedEntity(entity) ? (
-        <EntityRefLink entity={entity} id={id} name={name} />
-      ) : auditable.success ? (
-        <EntityRefLink entity={auditable.data} id={id} name={name} />
-      ) : isBrowserRoutedEntity(entity) ? (
-        <EntityRefLink entity={entity} id={id} />
-      ) : (
-        <span className="font-mono text-xs">{id}</span>
-      )}
-    </RecordPillHost>
-  );
-}
+const explanationRecord = z.record(z.string(), z.json());
 
 function ExplanationSources({
   data,
@@ -823,7 +637,10 @@ export function WhyValueContents({
               {result.data.publication.reason}
             </p>
           ) : null}
-          <ResolutionEvidence evidence={result.data.resolutionEvidence} />
+          <ResolutionEvidence
+            evidence={result.data.resolutionEvidence}
+            renderFieldWhy={(props) => <WhyValue {...props} />}
+          />
           {result.data.imageChain ? (
             <ImageChain chain={result.data.imageChain} />
           ) : null}

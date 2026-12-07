@@ -14,6 +14,7 @@ import {
   amountFromColumns,
   amountJsonSql,
 } from "~/server/db/helpers/transform";
+import { getRelationalDb } from "~/server/db/relational";
 import { inventoryEntry, location, product } from "~/server/db/schema";
 import { createAppError } from "~/server/errors/app-error";
 import type { AuditEntryInput } from "~/server/generic/audit-log/repo/audit-log";
@@ -65,7 +66,7 @@ export const assertLiveTargets = async (
   const client = unwrapDb(db);
   const { productId, locationId } = targets;
   if (productId !== undefined) {
-    const live = await client.query.product.findFirst({
+    const live = await getRelationalDb(client).query.product.findFirst({
       where: {
         RAW: (table: PgTable) =>
           relationalSql(
@@ -83,7 +84,7 @@ export const assertLiveTargets = async (
     }
   }
   if (locationId !== undefined) {
-    const live = await client.query.location.findFirst({
+    const live = await getRelationalDb(client).query.location.findFirst({
       where: {
         RAW: (table: PgTable) =>
           relationalSql(

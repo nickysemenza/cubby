@@ -3,6 +3,7 @@ import { relationalSql } from "~/server/db/helpers/relational-sql";
 import { eq } from "drizzle-orm";
 import * as schema from "~/server/db/schema";
 import { getDb } from "~/server/db/helpers/core";
+import { getRelationalDb } from "~/server/db/relational";
 import { getFixtureDb } from "./fixtures/core";
 import { gotoAuthenticatedPage } from "./support/e2e-helpers";
 import { expect, test } from "./support/e2e-test";
@@ -19,7 +20,7 @@ test("connected household supports wardrobe screenshots and garden exploration",
   page,
 }, testInfo) => {
   const db = getDb(getFixtureDb());
-  const shirt = await db.query.product.findFirst({
+  const shirt = await getRelationalDb(db).query.product.findFirst({
     where: {
       RAW: (table: PgTable) =>
         relationalSql(
@@ -28,7 +29,7 @@ test("connected household supports wardrobe screenshots and garden exploration",
         ),
     },
   });
-  const garden = await db.query.location.findFirst({
+  const garden = await getRelationalDb(db).query.location.findFirst({
     where: {
       RAW: (table: PgTable) =>
         relationalSql(table, eq(schema.location.name, "Cedar Raised Beds")),

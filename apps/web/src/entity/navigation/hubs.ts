@@ -19,7 +19,7 @@ import { UsersThreeIcon } from "@phosphor-icons/react/dist/csr/UsersThree";
 import type { Icon } from "@phosphor-icons/react/lib";
 import type { LinkProps } from "@tanstack/react-router";
 
-import { entities } from "~/entity/entities";
+import { entityIdentity } from "~/entity/entity-identity";
 
 /**
  * One page of a hub. `label` is the short tab text; `name` is how the page is
@@ -53,8 +53,8 @@ function entityList(
   return {
     to,
     label,
-    name: entities[entity].pluralLabel,
-    icon: entities[entity].phosphorIcon,
+    name: entityIdentity[entity].pluralLabel,
+    icon: entityIdentity[entity].phosphorIcon,
     entity,
   };
 }

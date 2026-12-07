@@ -7,10 +7,10 @@ import type { PgTable } from "drizzle-orm/pg-core";
 
 import { wasm } from "~/lib/wasm";
 import type { Database } from "~/server/db";
-import { getDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { relationalSql } from "~/server/db/helpers/relational-sql";
 import { amountFromColumns } from "~/server/db/helpers/transform";
+import { getRelationalDb } from "~/server/db/relational";
 import { inventoryEntry } from "~/server/db/schema";
 import { listProductComponents } from "~/server/domains/product/repo/product-components";
 import { loadProductQuantitySummaries } from "~/server/domains/product/repo/quantity-ledger";
@@ -93,7 +93,7 @@ export const previewProductAddToInventory = async (
     listProductComponents(db, productId),
     locationId === null
       ? Promise.resolve(undefined)
-      : getDb(db).query.inventoryEntry.findFirst({
+      : getRelationalDb(db).query.inventoryEntry.findFirst({
           where: {
             RAW: (table: PgTable) =>
               relationalSql(

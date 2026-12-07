@@ -49,6 +49,7 @@ import {
   mapImages,
   type MappableImageRecord,
 } from "~/server/db/helpers/transform";
+import { getRelationalDb } from "~/server/db/relational";
 import {
   entityLink,
   gardenEntry,
@@ -127,7 +128,7 @@ const validatePlantingSource = async (
   sourceProductId: string | null,
 ): Promise<void> => {
   if (!sourceProductId) return;
-  const source = await unwrapDb(db).query.product.findFirst({
+  const source = await getRelationalDb(db).query.product.findFirst({
     where: {
       RAW: (table: PgTable) =>
         relationalSql(
@@ -177,7 +178,7 @@ const plantingReferences = {
 } as const;
 
 const loadPlantingReferences = (db: GardenDb, ids: readonly string[]) =>
-  unwrapDb(db).query.planting.findMany({
+  getRelationalDb(db).query.planting.findMany({
     where: {
       RAW: (table: PgTable) =>
         relationalSql(
@@ -586,7 +587,7 @@ export const updatePlanting = defineMutationWriter({
     actor: ActorContext,
   ) => {
     const result = await withTransaction(db, async (tx) => {
-      const before = await unwrapDb(tx).query.planting.findFirst({
+      const before = await getRelationalDb(tx).query.planting.findFirst({
         where: {
           RAW: (table: PgTable) =>
             relationalSql(
@@ -711,7 +712,7 @@ export const updateGardenEntry = defineMutationWriter({
     actor: ActorContext,
   ) =>
     withTransaction(db, async (tx) => {
-      const before = await unwrapDb(tx).query.gardenEntry.findFirst({
+      const before = await getRelationalDb(tx).query.gardenEntry.findFirst({
         where: {
           RAW: (table: PgTable) =>
             relationalSql(
@@ -942,7 +943,7 @@ export const gardenEntryScaffold = listScaffold("gardenEntry", gardenEntry, {
     media: true,
     bindings: (bind) => {
       const locations = bind.ids(async ({ db, ids }) => {
-        const rows = await unwrapDb(db).query.gardenEntry.findMany({
+        const rows = await getRelationalDb(db).query.gardenEntry.findMany({
           where: {
             RAW: (table: PgTable) =>
               relationalSql(
@@ -959,7 +960,7 @@ export const gardenEntryScaffold = listScaffold("gardenEntry", gardenEntry, {
         return new Map(rows.map((row) => [row.id, row.location]));
       });
       const attachments = bind.ids(async ({ db, ids }) => {
-        const rows = await unwrapDb(db).query.gardenEntry.findMany({
+        const rows = await getRelationalDb(db).query.gardenEntry.findMany({
           where: {
             RAW: (table: PgTable) =>
               relationalSql(

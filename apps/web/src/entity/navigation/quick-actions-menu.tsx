@@ -2,7 +2,7 @@ import { PlusIcon } from "@phosphor-icons/react/dist/csr/Plus";
 import { Link } from "@tanstack/react-router";
 import { cn } from "cn";
 
-import { EntityIcon, entities } from "~/entity/entities";
+import { EntityIcon, entityIdentity } from "~/entity/entity-identity";
 import { domainForEntity } from "~/ui/navigation/domain-wayfinding";
 import { Button } from "~/ui/primitives/button";
 import {
@@ -81,7 +81,7 @@ export const QuickActionsMenu = ({ expanded }: { expanded?: boolean }) => {
                 {action.entity ? (
                   <>
                     <EntityIcon entity={action.entity} />
-                    <span>New {entities[action.entity].label}</span>
+                    <span>New {entityIdentity[action.entity].label}</span>
                   </>
                 ) : (
                   <>

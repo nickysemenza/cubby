@@ -22,6 +22,7 @@ import { getDb, withTransaction } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { quotedTable } from "~/server/db/helpers/related";
 import { relationalSql } from "~/server/db/helpers/relational-sql";
+import { getRelationalDb } from "~/server/db/relational";
 import { entityLink, financialAccount, purchase } from "~/server/db/schema";
 import { purchasePayingAccountIdsSql } from "~/server/domains/financial-transaction/repo/settlement-conflicts";
 import { linkRelationAdapter } from "~/server/entity-kernel/repo/relation-mutation-adapter";
@@ -145,7 +146,7 @@ async function preflightAttach(
   const live = new Set(
     accounts.filter((row) => row.deletedAt === null).map((row) => row.id),
   );
-  const livePurchase = await dbc.query.purchase.findFirst({
+  const livePurchase = await getRelationalDb(dbc).query.purchase.findFirst({
     where: {
       RAW: (table: PgTable) =>
         relationalSql(

@@ -20,6 +20,7 @@ import { DECLARED_EDGE_MERGE_POLICIES } from "~/server/db/generated/declared-edg
 import { getDb, withTransaction } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { relationalSql } from "~/server/db/helpers/relational-sql";
+import { getRelationalDb } from "~/server/db/relational";
 import {
   ingredient,
   product,
@@ -170,7 +171,7 @@ export const mergeIngredients = async (
     affectedRecipeIds: RecipeId[];
     productsMoved: number;
   }> => {
-    const targetRec = await conn.query.ingredient.findFirst({
+    const targetRec = await getRelationalDb(conn).query.ingredient.findFirst({
       // notDeleted: a soft-deleted target would otherwise pass validation and
       // recipe lines would re-point onto a row hidden from every normal query.
       where: {
@@ -188,7 +189,7 @@ export const mergeIngredients = async (
       );
     }
 
-    const aliasRecs = await conn.query.ingredient.findMany({
+    const aliasRecs = await getRelationalDb(conn).query.ingredient.findMany({
       where: {
         RAW: (table: PgTable) =>
           relationalSql(

@@ -22,6 +22,7 @@ import type { Database } from "~/server/db";
 import { getDb, withTransaction } from "~/server/db/helpers/core";
 import { insertAndReturn } from "~/server/db/helpers/crud";
 import { relationalSql } from "~/server/db/helpers/relational-sql";
+import { getRelationalDb } from "~/server/db/relational";
 import {
   auditLog,
   recordKey,
@@ -644,7 +645,9 @@ describe("purchase repository — mergePurchases", () => {
 
     // Documents follow their charge: a new join row against the keeper, and the
     // loser's own row tombstoned in the same transaction.
-    const keeperDocs = await getDb(ctx.db).query.entityAttachment.findMany({
+    const keeperDocs = await getRelationalDb(
+      ctx.db,
+    ).query.entityAttachment.findMany({
       where: {
         RAW: (table: PgTable) =>
           relationalSql(

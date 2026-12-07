@@ -2,7 +2,6 @@ import { drizzle } from "drizzle-orm/node-postgres";
 import { describe, expect, it, vi } from "vitest";
 
 import { withConnection } from "~/server/db";
-import { relationalSchema } from "~/server/db/schema";
 
 import { Database } from "./database";
 import {
@@ -13,7 +12,6 @@ import {
 
 const databaseRuntime = (): DatabaseRuntime => {
   const client = drizzle.mock({
-    relations: relationalSchema,
     paramsInErrors: true,
   });
   return {

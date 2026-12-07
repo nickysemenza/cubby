@@ -1,6 +1,5 @@
 import { useLocation, useParams } from "@tanstack/react-router";
 
-import { EntityCover } from "~/entity/components/entity-cover";
 import { hubTabForPath } from "~/entity/navigation/hubs";
 import { completeNavLeaves, findActiveTo } from "~/entity/navigation/nav-items";
 import { readRecordOpening } from "~/entity/navigation/record-opening-state";
@@ -12,6 +11,7 @@ import {
 import { useDocumentTitle } from "~/ui/hooks/use-document-title";
 import { PageWrapper } from "~/ui/layout/page-wrapper";
 import { Panel } from "~/ui/layout/panel";
+import { MediaCover } from "~/ui/media/media-cover";
 
 /** Router-wide default pending component (see `defaultPendingComponent`).
  * Shown during a route transition when the destination isn't ready yet — most
@@ -64,7 +64,7 @@ export function DetailPagePending() {
       <div data-record-page>
         <div className="record-workspace">
           <header className="record-title flex min-w-0 flex-wrap items-start gap-x-3 gap-y-2 pt-7">
-            {hint?.image && <EntityCover images={[hint.image]} size={56} />}
+            {hint?.image && <MediaCover images={[hint.image]} size={56} />}
             <div className="min-w-0 flex-1 basis-64 space-y-1">
               <div className="flex min-w-0 flex-wrap items-center gap-x-2.5 gap-y-1">
                 <RecordTitle>{title}</RecordTitle>

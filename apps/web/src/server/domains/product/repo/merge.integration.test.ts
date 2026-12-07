@@ -10,6 +10,7 @@ import { describe, expect, it } from "vitest";
 import { getDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { relationalSql } from "~/server/db/helpers/relational-sql";
+import { getRelationalDb } from "~/server/db/relational";
 import {
   entityAttachment,
   entityExternalId,
@@ -162,7 +163,9 @@ describe("mergeProducts", () => {
       });
     }
 
-    const before = await getDb(ctx.db).query.entityAttachment.findMany({
+    const before = await getRelationalDb(
+      ctx.db,
+    ).query.entityAttachment.findMany({
       where: {
         RAW: (table: PgTable) =>
           relationalSql(
@@ -211,7 +214,7 @@ describe("mergeProducts", () => {
       { keepId: keeper.shortcode, mergeIds: [incoming.shortcode] },
       TEST_ACTOR,
     );
-    const saved = await getDb(ctx.db).query.product.findFirst({
+    const saved = await getRelationalDb(ctx.db).query.product.findFirst({
       where: {
         RAW: (table: PgTable) =>
           relationalSql(table, eq(product.id, keeper.id)),
@@ -220,23 +223,25 @@ describe("mergeProducts", () => {
     });
     expect(saved?.name).toBe("ForgeWear pocket tee black small");
     expect(saved?.aliases).toContain("Dark pocket shirt from photo");
-    const after = await getDb(ctx.db).query.entityAttachment.findMany({
-      where: {
-        RAW: (table: PgTable) =>
-          relationalSql(
-            table,
-            and(
-              eq(entityAttachment.entityId, keeper.id),
-              notDeleted(entityAttachment),
+    const after = await getRelationalDb(ctx.db).query.entityAttachment.findMany(
+      {
+        where: {
+          RAW: (table: PgTable) =>
+            relationalSql(
+              table,
+              and(
+                eq(entityAttachment.entityId, keeper.id),
+                notDeleted(entityAttachment),
+              ),
             ),
-          ),
+        },
+        orderBy: (table: PgTable) =>
+          [[asc(entityAttachment.sortOrder)]]
+            .flat()
+            .map((value) => relationalSql(table, value)),
+        columns: { imageId: true },
       },
-      orderBy: (table: PgTable) =>
-        [[asc(entityAttachment.sortOrder)]]
-          .flat()
-          .map((value) => relationalSql(table, value)),
-      columns: { imageId: true },
-    });
+    );
     expect(after.map((row) => row.imageId).sort()).toEqual(
       before.map((row) => row.imageId).sort(),
     );
@@ -247,7 +252,7 @@ describe("mergeProducts", () => {
   });
 
   const liveExternalIds = (productId: ProductId) =>
-    getDb(ctx.db).query.entityExternalId.findMany({
+    getRelationalDb(ctx.db).query.entityExternalId.findMany({
       where: {
         RAW: (table: PgTable) =>
           relationalSql(
@@ -268,7 +273,7 @@ describe("mergeProducts", () => {
     });
 
   const liveEntries = (productId: ProductId) =>
-    getDb(ctx.db).query.inventoryEntry.findMany({
+    getRelationalDb(ctx.db).query.inventoryEntry.findMany({
       where: {
         RAW: (table: PgTable) =>
           relationalSql(
@@ -367,7 +372,7 @@ describe("mergeProducts", () => {
       TEST_ACTOR,
     );
     expect(
-      await getDb(ctx.db).query.planting.findFirst({
+      await getRelationalDb(ctx.db).query.planting.findFirst({
         where: {
           RAW: (table: PgTable) =>
             relationalSql(table, eq(planting.shortcode, planted.id)),
@@ -418,7 +423,7 @@ describe("mergeProducts", () => {
       ),
     ).rejects.toThrow(/planting source Product must be a garden product/);
     expect(
-      await getDb(ctx.db).query.product.findFirst({
+      await getRelationalDb(ctx.db).query.product.findFirst({
         where: {
           RAW: (table: PgTable) =>
             relationalSql(table, eq(product.id, keeper.id)),
@@ -429,7 +434,7 @@ describe("mergeProducts", () => {
   });
 
   const liveUnitMappings = (productId: ProductId) =>
-    getDb(ctx.db).query.productUnitMappings.findMany({
+    getRelationalDb(ctx.db).query.productUnitMappings.findMany({
       where: {
         RAW: (table: PgTable) =>
           relationalSql(
@@ -463,7 +468,7 @@ describe("mergeProducts", () => {
     );
 
     expect(summary.carriedFields).toContain("brandId");
-    const survivor = await getDb(ctx.db).query.product.findFirst({
+    const survivor = await getRelationalDb(ctx.db).query.product.findFirst({
       where: {
         RAW: (table: PgTable) =>
           relationalSql(table, eq(product.id, keeper.id)),
@@ -515,7 +520,7 @@ describe("mergeProducts", () => {
     expect(planned.get("carry-product-fields")).toBe(
       summary.carriedFields.length,
     );
-    const rows = await getDb(ctx.db).query.product.findMany({
+    const rows = await getRelationalDb(ctx.db).query.product.findMany({
       where: {
         RAW: (table: PgTable) =>
           relationalSql(table, eq(product.model, "DCD791D2")),
@@ -535,7 +540,9 @@ describe("mergeProducts", () => {
     expect(survivor?.price).toBe(199);
     expect(survivor?.notes).toBe("From the retailer import");
     expect(summary.carriedFields).not.toContain("upc");
-    const survivorGtins = await getDb(ctx.db).query.entityExternalId.findMany({
+    const survivorGtins = await getRelationalDb(
+      ctx.db,
+    ).query.entityExternalId.findMany({
       where: {
         RAW: (table: PgTable) =>
           relationalSql(
@@ -583,7 +590,9 @@ describe("mergeProducts", () => {
       TEST_ACTOR,
     );
 
-    const liveImages = await getDb(ctx.db).query.entityAttachment.findMany({
+    const liveImages = await getRelationalDb(
+      ctx.db,
+    ).query.entityAttachment.findMany({
       where: {
         RAW: (table: PgTable) =>
           relationalSql(
@@ -785,7 +794,7 @@ describe("mergeProducts", () => {
     ).rejects.toThrow(/different units/);
 
     // Nothing was written — the whole merge rolls back.
-    const survivor = await getDb(ctx.db).query.product.findFirst({
+    const survivor = await getRelationalDb(ctx.db).query.product.findFirst({
       where: {
         RAW: (table: PgTable) => relationalSql(table, eq(product.id, loser.id)),
       },
@@ -843,7 +852,7 @@ describe("mergeProducts", () => {
         ),
       ).rejects.toThrow(/contain itself/);
 
-      const dead = await getDb(ctx.db).query.product.findFirst({
+      const dead = await getRelationalDb(ctx.db).query.product.findFirst({
         where: {
           RAW: (table: PgTable) =>
             relationalSql(table, eq(product.id, leaf.id)),
@@ -952,7 +961,7 @@ describe("mergeProducts", () => {
       // `false` is a decision ("reviewed, no shelf claim"), not an absent value:
       // the fill-never-overwrite carry has to treat it as a donor.
       expect(summary.carriedFields).toContain("stockTracked");
-      const survivor = await getDb(ctx.db).query.product.findFirst({
+      const survivor = await getRelationalDb(ctx.db).query.product.findFirst({
         where: {
           RAW: (table: PgTable) =>
             relationalSql(table, eq(product.id, keeper.id)),

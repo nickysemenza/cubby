@@ -11,7 +11,6 @@ import type { GatewayQuery } from "@cubby/shared/ai/gateway-request";
 import { retryWithBackoff } from "@cubby/shared/retry";
 import { createLogger } from "@cubby/worker-tracing";
 import { scrubErrorMessage } from "@cubby/worker-tracing/scrub-error-message";
-import { createRemoteJWKSet, jwtVerify } from "jose";
 import { z } from "zod";
 
 import { AI_BUDGET_WINDOW_MS, aiBudgetWindow } from "~/server/ai/budget-window";
@@ -20,6 +19,7 @@ import {
   oauthErrorCode,
 } from "~/server/lib/external-oauth-session";
 
+import { createOidcJwksVerifier } from "./oidc-id-token";
 import { chatGptPlanOutcome, type ChatGptPlanOutcome } from "./rpc";
 import { chatGptRequest } from "./transport";
 
@@ -46,7 +46,9 @@ class RevocationNetworkError extends Error {
 const AUTH = "https://auth.openai.com";
 const TOKEN = `${AUTH}/api/accounts/oauth/token`;
 const API = "https://api.openai.com/v1";
-const jwks = createRemoteJWKSet(new URL(`${AUTH}/.well-known/jwks.json`));
+const verifyOpenAiIdToken = createOidcJwksVerifier(
+  new URL(`${AUTH}/.well-known/jwks.json`),
+);
 const tokens = z.object({
   access_token: z.string().min(1),
   refresh_token: z.string().min(1),
@@ -299,7 +301,7 @@ export class ChatGptSession {
       permission(result.scope);
       if (!result.id_token)
         throw new Error("OpenAI did not return an ID token");
-      const { payload } = await jwtVerify(result.id_token, jwks, {
+      const { payload } = await verifyOpenAiIdToken(result.id_token, {
         issuer: AUTH,
         audience: input.clientId,
         requiredClaims: ["sub", "exp", "iat", "nonce"],

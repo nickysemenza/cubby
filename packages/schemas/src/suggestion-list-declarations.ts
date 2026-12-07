@@ -1,9 +1,13 @@
 import { humanize } from "@cubby/shared";
-import type { z } from "zod";
+import { z } from "zod";
 import { shortcodeEntities } from "./generated/entity-roster.gen";
 import { entityRoster } from "./generated/entity-roster.gen";
 
 import { defineRelationList, type RelationFilter } from "./relation-list";
+
+/** Suggestion families the Suggestions page lists. */
+export const suggestionListFamily = z.enum(["field", "transfer_pair"]);
+export type SuggestionListFamily = z.infer<typeof suggestionListFamily>;
 
 const options = (values: readonly string[]) =>
   values.map((value) => ({ value, label: humanize(value) }));
