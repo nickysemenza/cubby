@@ -9,9 +9,6 @@ on:
 permissions:
   contents: read
 
-env:
-  CLOUDFLARE_ACCOUNT_ID: "9f10f078d35d86c78dedece2300a6b88"
-
 jobs:
   deploy-web:
     name: Build and deploy web
@@ -40,11 +37,9 @@ jobs:
           generate: "false"
           build-command: "pnpm exec nx run @cubby/web:build-cf --outputStyle=stream"
           sentry-auth-token: ${{ secrets.SENTRY_AUTH_TOKEN }}
-          # deploy-worker writes the release values; cf uploads them with the
-          # Worker version and inherits the existing secrets.
-          deploy-command: 'pnpm --filter @cubby/web exec cf deploy --prebuilt --mode production --secrets-file "$RUNNER_TEMP/source-release.json" --tag "$GITHUB_SHA" --message "$(git show -s --format=%s HEAD) | $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"'
-          post-deploy-command: "pnpm --filter @cubby/web exec tsx tooling/upload-sentry-sourcemaps.ts"
+          # Uses the same deploy:prebuilt script as a local `pnpm deploy:prod`;
+          # deploy-worker has already built the bundle and applied migrations.
+          deploy-command: "pnpm --filter @cubby/web run deploy:prebuilt"
           production-direct-database-url: ${{ secrets.PRODUCTION_DIRECT_DATABASE_URL }}
           production-migration-through: ${{ vars.PRODUCTION_MIGRATION_THROUGH }}
           cloudflare-api-token: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          cloudflare-account-id: ${{ env.CLOUDFLARE_ACCOUNT_ID }}

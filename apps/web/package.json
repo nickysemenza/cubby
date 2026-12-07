@@ -35,7 +35,8 @@
     "db:migrate": "tsx tooling/db-migrate.ts",
     "types:check": "node tooling/checks/worker-type-imports.ts --check",
     "build:cf": "tsx tooling/build-cf.ts",
-    "deploy:cf": "pnpm run build:cf && node tooling/source-identity.ts > .cloudflare/source-release.json && cf deploy --prebuilt --mode production --secrets-file .cloudflare/source-release.json",
+    "deploy:prebuilt": "node tooling/source-identity.ts --branch=main > .cloudflare/source-release.json && cf deploy --prebuilt --mode production --secrets-file .cloudflare/source-release.json --tag \"$(git rev-parse HEAD)\" --message \"$(git show -s --format=%s HEAD)${GITHUB_RUN_ID:+ | $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID}\" && tsx tooling/upload-sentry-sourcemaps.ts",
+    "deploy:prod": "nx run @cubby/web:build-cf --outputStyle=stream && pnpm run deploy:prebuilt",
     "preview:cf": "tsx tooling/dev/index.ts preview",
     "test:calendar": "vitest run --project workers"
   },

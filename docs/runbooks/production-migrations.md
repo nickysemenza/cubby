@@ -8,6 +8,10 @@ Worker. A migration failure stops the deployment. The runner uses only
 Do not run production migrations by hand while a Deploy run is queued or
 running; Actions serialization does not cover operator shells.
 
+A manual `pnpm deploy:prod` does not apply migrations; run
+`pnpm --filter @cubby/web db:migrate --target=production` first if any are
+pending.
+
 ## Non-graceful deployment (default)
 
 Ship one preserving migration with the matching Worker and clients in one PR.
