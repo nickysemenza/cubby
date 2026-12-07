@@ -63,6 +63,37 @@ export interface StagedNutrient {
 const TIER1 = new Set(TIER1_CODES);
 
 /**
+ * Foundation foods report energy, carbohydrate and fat under newer methods
+ * (Atwater energy, carbohydrate by summation, NLEA total fat) and often omit
+ * the classic SR Legacy codes. Each Tier 1 code falls back to these, in order,
+ * only when the food carries no value for the classic code.
+ */
+const TIER1_FALLBACKS: Readonly<Record<string, readonly string[]>> = {
+  "208": ["958", "957"],
+  "205": ["205.2"],
+  "204": ["298"],
+};
+
+function tier1Per100(nutrients: readonly StagedNutrient[]) {
+  const byCode = new Map<string, number>();
+  for (const nutrient of nutrients) {
+    if (nutrient.nutrient_nbr)
+      byCode.set(nutrient.nutrient_nbr, nutrient.amount);
+  }
+  const per100: Record<string, number> = {};
+  for (const [code, amount] of byCode) {
+    if (TIER1.has(code)) per100[code] = amount;
+  }
+  for (const [code, fallbacks] of Object.entries(TIER1_FALLBACKS)) {
+    if (code in per100) continue;
+    const fallback = fallbacks.find((candidate) => byCode.has(candidate));
+    const amount = fallback === undefined ? undefined : byCode.get(fallback);
+    if (amount !== undefined) per100[code] = amount;
+  }
+  return per100;
+}
+
+/**
  * The `FoodSummary` the old D1 importer and edge bundles produced, before
  * schema validation (units and data types are checked by the shard line).
  */
@@ -95,13 +126,7 @@ export function assembleFood(
         name,
         unit,
       })),
-      nutrientsPer100: Object.fromEntries(
-        nutrients.flatMap((nutrient) =>
-          nutrient.nutrient_nbr && TIER1.has(nutrient.nutrient_nbr)
-            ? [[nutrient.nutrient_nbr, nutrient.amount]]
-            : [],
-        ),
-      ),
+      nutrientsPer100: tier1Per100(nutrients),
     },
     portionInfoRaw: portions,
   };

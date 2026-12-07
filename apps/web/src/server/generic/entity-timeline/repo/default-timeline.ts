@@ -115,26 +115,41 @@ async function loadRecords(
 ): Promise<{ records: TimelineRecord[]; totalCount: number }> {
   const { entity, filters, window, pagination } = input;
   if (window.ids) {
-    // A detail page mounts with one id; a batched `get` per id is bounded by
-    // the window schema (≤500) and never scans the list.
+    // A detail page mounts with one id. One list read restricted to the page's
+    // ids carries the list projection (title, images, declared date fields)
+    // instead of a full detail `get` per id; only ids the list's static scope
+    // hides fall back to `get`, a few at a time.
     const start = pagination.pageIndex * pagination.pageSize;
     const pageIds = window.ids.slice(start, start + pagination.pageSize);
-    const records: TimelineRecord[] = [];
-    for (let at = 0; at < pageIds.length; at += ID_GET_CONCURRENCY) {
+    if (pageIds.length === 0)
+      return { records: [], totalCount: window.ids.length };
+    const listed = await read(context, "list", {
+      entity,
+      filters: { ids: pageIds },
+      pagination: { pageIndex: 0, pageSize: pageIds.length },
+    });
+    const byId = new Map<string, TimelineRecord>();
+    for (const item of listed.items) {
+      const record = timelineRowSchema.parse(item);
+      byId.set(record.id.toLowerCase(), record);
+    }
+    const missing = pageIds.filter((id) => !byId.has(id.toLowerCase()));
+    for (let at = 0; at < missing.length; at += ID_GET_CONCURRENCY) {
       const results = await Promise.all(
-        pageIds.slice(at, at + ID_GET_CONCURRENCY).map((id) =>
-          read(context, "get", {
-            entity,
-            id,
-            missing: "null",
-          }),
-        ),
+        missing
+          .slice(at, at + ID_GET_CONCURRENCY)
+          .map((id) => read(context, "get", { entity, id, missing: "null" })),
       );
-      for (const result of results) {
-        if (result.item !== null)
-          records.push(timelineRowSchema.parse(result.item));
+      for (const [index, result] of results.entries()) {
+        const id = missing[at + index];
+        if (id !== undefined && result.item !== null)
+          byId.set(id.toLowerCase(), timelineRowSchema.parse(result.item));
       }
     }
+    const records = pageIds.flatMap((id) => {
+      const record = byId.get(id.toLowerCase());
+      return record ? [record] : [];
+    });
     return { records, totalCount: window.ids.length };
   }
   const result = await read(context, "list", {

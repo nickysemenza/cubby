@@ -117,6 +117,13 @@ export async function readHouseholdPulse(
   inspect: () => Promise<CalendarFeedInspection | null>,
   forceRefresh = false,
 ) {
+  // The seen watermark is a Durable Object read independent of the snapshot.
+  const watermarkRead = getDatabaseFreshnessPort()?.readObservabilitySnapshot(
+    seenKey(user),
+  );
+  watermarkRead?.catch(() => {
+    // SILENT: awaited below, where a failure surfaces; this only stops an unhandled rejection.
+  });
   const snapshot = await readWithNightSnapshot(
     pulseKey(user),
     retained,
@@ -125,15 +132,25 @@ export async function readHouseholdPulse(
       const now = new Date();
       const member = await activityMember(db, user);
       const start = new Date(now.getTime() - 7 * day).toISOString();
-      const [facts, vitals, arriving, items, needsYouCount, calendar] =
-        await Promise.all([
-          pulseFacts(db, member.id, now),
-          readVitals(db, now),
-          readArrivals(db, member.id, now),
-          outcomeItems(db, start, member.since ?? start),
-          countNeedsYou(db, member.id),
-          inspect(),
-        ]);
+      // Postgres reads share a two-connection pool: start the calendar
+      // inspection beside them and keep the database burst to pairs.
+      const calendarRead = inspect();
+      calendarRead.catch(() => {
+        // SILENT: awaited below, where a failure surfaces; this only stops an unhandled rejection.
+      });
+      const [facts, vitals] = await Promise.all([
+        pulseFacts(db, member.id, now),
+        readVitals(db, now),
+      ]);
+      const [arriving, photoRun] = await Promise.all([
+        readArrivals(db, member.id, now),
+        readLatestPhoto(db, facts.photo),
+      ]);
+      const [items, needsYouCount] = await Promise.all([
+        outcomeItems(db, start, member.since ?? start),
+        countNeedsYou(db, member.id),
+      ]);
+      const calendar = await calendarRead;
       const publishedAt = calendar?.caldav?.ready
         ? (calendar.snapshot?.generatedAt ?? null)
         : null;
@@ -162,7 +179,7 @@ export async function readHouseholdPulse(
             now.getTime(),
           ),
           whereIsMyUpdate: {
-            photoRun: await readLatestPhoto(db, facts.photo),
+            photoRun,
             calendarFeed,
           },
         },
@@ -174,9 +191,7 @@ export async function readHouseholdPulse(
   );
   if (!snapshot.data) return snapshot;
   const data = describe(snapshot.data, snapshot.meta.nightMode, Date.now());
-  const watermark = await getDatabaseFreshnessPort()?.readObservabilitySnapshot(
-    seenKey(user),
-  );
+  const watermark = await watermarkRead;
   if (
     watermark?.version === 1 &&
     watermark.computedAt > (data.handledDigest.sinceAt ?? "")

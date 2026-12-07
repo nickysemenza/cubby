@@ -119,8 +119,7 @@ export const emailCandidateObservation = pgTable(
       columns: [table.runId],
       foreignColumns: [run.id],
     }),
-    index("EmailCandidateObservation_email_idx").on(table.emailId),
-    // The latest candidate observation per Email.
+    // The latest candidate observation per Email; also serves emailId-only probes.
     index("EmailCandidateObservation_email_created_idx").on(
       table.emailId,
       table.createdAt.desc(),

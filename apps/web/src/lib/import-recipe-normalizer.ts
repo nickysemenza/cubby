@@ -51,7 +51,9 @@ export const wRecipeYieldToRecipeYield = (
   if (!w) return null;
   const equivalents: YieldAmount[] = (w.equivalents ?? []).flatMap((eq) => {
     const unit = eq.unit.trim();
-    if (!Number.isFinite(eq.value) || eq.value <= 0 || unit.length === 0) {
+    // A unit with no letters is a clipped dimension, not a count noun: the
+    // parser reads "8 7-" (from a line-broken "8 7-inch tortillas") as 8 "7-".
+    if (!Number.isFinite(eq.value) || eq.value <= 0 || !/\p{L}/u.test(unit)) {
       return [];
     }
     const upperValue =

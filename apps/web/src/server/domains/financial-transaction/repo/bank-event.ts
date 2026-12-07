@@ -1,3 +1,4 @@
+import { entitySchema } from "@cubby/schemas/entity-core";
 import {
   financialTransactionCreateInput,
   financialTransactionKind,
@@ -37,6 +38,7 @@ import {
   transactionImport,
   vendor,
 } from "~/server/db/schema";
+import { sqlEnumConstant } from "~/server/db/sql-enum";
 import {
   accountAliasPrefix,
   type AliasGroup,
@@ -365,7 +367,7 @@ const manualHistory = defineReadIndex(manualEntry, {
       : [];
   },
   where: (values) =>
-    sql`${manualEntry.entity} = ${"financialTransaction"}
+    sql`${manualEntry.entity} = ${sqlEnumConstant(entitySchema, "financialTransaction")}
       AND (${manualEntry.payload}->>'merchant') IS NOT NULL
       AND ${merchantNameCandidatesSql(sql`${manualEntry.payload}->>'merchant'`, values)}`,
 });

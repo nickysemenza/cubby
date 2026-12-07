@@ -29,7 +29,6 @@ import { and, or, type SQL, type SQLWrapper, sql } from "drizzle-orm";
 import { uniq } from "es-toolkit";
 import { z } from "zod";
 
-import { mapConcurrently } from "~/lib/concurrency-limiter";
 import { getR2PublicUrl } from "~/server/clients/r2-public-url";
 import type { Database } from "~/server/db";
 import { getDb } from "~/server/db/helpers/core";
@@ -463,40 +462,59 @@ const summaryRowSchema = z.discriminatedUnion("isPageRow", [
 
 type PreviewRow = z.infer<typeof previewRowSchema>;
 
-async function loadOneRows(
-  db: Database,
-  relationKey: RelatedViewKey,
-  sourceIds: string[],
-): Promise<PreviewRow[]> {
+const previewArmRowSchema = previewRowSchema.extend({
+  relationKey: z.string(),
+});
+
+/** One relation's top three targets per source, as one arm of the preview UNION ALL. */
+function previewArmSql(relationKey: RelatedViewKey, sourceIds: string[]): SQL {
   const view = sqlRelatedView(relationKey);
-  const query = sql`
-    WITH related AS (
-      SELECT DISTINCT
-        s."shortcode" AS "sourceId",
-        t."id"::text AS "targetEntityId",
-        t."shortcode" AS "id",
-        ${sql.raw(view.label)}::text AS "label",
-        ${sql.raw(view.sort)} AS "sortValue"
-      FROM ${sql.raw(`"${view.sourceTable}"`)} s
-      ${compiledRelatedJoins(relationKey, true)}
-      WHERE s."shortcode" = ANY(${textArrayParam(sourceIds)}) AND ${notDeleted("s")}
-        ${viewWhere(view)}
-    ), ranked AS (
-      SELECT *,
-        count(*) OVER (PARTITION BY "sourceId")::int AS "totalCount",
-        row_number() OVER (
-          PARTITION BY "sourceId"
-          ORDER BY "sortValue" ${sql.raw(view.sortDirection)}, "label", "id"
-        ) AS rn
-      FROM related
-    )
-    SELECT "sourceId", "targetEntityId", "id", "label", "totalCount"
-    FROM ranked
-    WHERE rn <= 3
-    ORDER BY "sourceId", rn
-  `;
+  return sql`SELECT ${relationKey}::text AS "relationKey", "sourceId", "targetEntityId", "id", "label", "totalCount", rn
+    FROM (
+      WITH related AS (
+        SELECT DISTINCT
+          s."shortcode" AS "sourceId",
+          t."id"::text AS "targetEntityId",
+          t."shortcode" AS "id",
+          ${sql.raw(view.label)}::text AS "label",
+          ${sql.raw(view.sort)} AS "sortValue"
+        FROM ${sql.raw(`"${view.sourceTable}"`)} s
+        ${compiledRelatedJoins(relationKey, true)}
+        WHERE s."shortcode" = ANY(${textArrayParam(sourceIds)}) AND ${notDeleted("s")}
+          ${viewWhere(view)}
+      ), ranked AS (
+        SELECT *,
+          count(*) OVER (PARTITION BY "sourceId")::int AS "totalCount",
+          row_number() OVER (
+            PARTITION BY "sourceId"
+            ORDER BY "sortValue" ${sql.raw(view.sortDirection)}, "label", "id"
+          ) AS rn
+        FROM related
+      )
+      SELECT * FROM ranked WHERE rn <= 3
+    ) arm`;
+}
+
+/** Every requested relation's previews in one round trip. */
+async function loadPreviewRows(
+  db: Database,
+  relationKeys: readonly RelatedViewKey[],
+  sourceIds: string[],
+): Promise<Map<string, PreviewRow[]>> {
+  const query = sql`${sql.join(
+    relationKeys.map((relationKey) => previewArmSql(relationKey, sourceIds)),
+    sql` UNION ALL `,
+  )}
+    ORDER BY "relationKey", "sourceId", rn`;
   const result = await getDb(db).execute(query, "objects");
-  return previewRowSchema.array().parse(result);
+  const byRelation = new Map<string, PreviewRow[]>(
+    relationKeys.map((relationKey) => [relationKey, []]),
+  );
+  for (const { relationKey, ...row } of previewArmRowSchema
+    .array()
+    .parse(result))
+    byRelation.get(relationKey)?.push(row);
+  return byRelation;
 }
 
 export async function loadRelatedPreviews(
@@ -513,15 +531,12 @@ export async function loadRelatedPreviews(
   );
   const sourceIds = uniq(input.sourceIds);
   if (sourceIds.length === 0 || relationKeys.length === 0) return [];
-  const loaded = await mapConcurrently(
-    relationKeys,
-    2,
-    async (relationKey) => ({
-      relationKey,
-      targetEntity: sqlRelatedView(relationKey).targetEntity,
-      rows: await loadOneRows(db, relationKey, sourceIds),
-    }),
-  );
+  const rowsByRelation = await loadPreviewRows(db, relationKeys, sourceIds);
+  const loaded = relationKeys.map((relationKey) => ({
+    relationKey,
+    targetEntity: sqlRelatedView(relationKey).targetEntity,
+    rows: rowsByRelation.get(relationKey) ?? [],
+  }));
   const refs = new Map<string, { entityKind: Entity; entityId: string }>();
   for (const { targetEntity, rows } of loaded) {
     for (const { targetEntityId } of rows) {

@@ -29,6 +29,7 @@ import {
   getDb,
   withTransaction,
 } from "~/server/db/helpers/core";
+import { canonicalUuids, uuidArrayParam } from "~/server/db/helpers/query";
 import { piPublicationCheck } from "~/server/db/pi-write-context";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { dataExceptionRecord, email, entityIdentity } from "~/server/db/schema";
@@ -755,7 +756,7 @@ async function removeResearchDuplicates(
   const ids = [...new Set(owned.rows.flatMap((row) => row.ids))];
   if (ids.length) {
     await query.execute(sql`DELETE FROM "DataException" d
-      WHERE d."entityId"::text = ANY(${textArrayParam(ids)}) AND d."entityKind" = ${kind}
+      WHERE d."entityId" = ANY(${uuidArrayParam(canonicalUuids(ids))}) AND d."entityKind" = ${kind}
         AND d.reason = ${researchDuplicateReason} AND NOT EXISTS (
           SELECT FROM "ScopeState" held WHERE held."scopeKind" = ${RESEARCH_DUPLICATE_SCOPE}
             AND (${kind} || ':' || d."entityId"::text) = ANY(string_to_array(held."scopeKey", '|'))

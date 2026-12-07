@@ -1,4 +1,5 @@
 import type { RecipeId } from "@cubby/schemas/identifiers";
+import { recordScopeKey } from "@cubby/schemas/kernel/capability";
 import {
   type RecipeFlowArtifact,
   type RecipeFlowState,
@@ -17,6 +18,7 @@ import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { readRecipeById } from "~/server/domains/recipe/repo/crud";
 import { validateRecipeFlowPlan } from "~/server/domains/recipe/repo/recipe-flow-validation";
 import { createAppError } from "~/server/errors/app-error";
+import { RECORD_WAITER } from "~/server/kernel/vocab";
 
 /**
  * The stored recipe walkthrough and whether it still matches the recipe. Reads
@@ -49,6 +51,7 @@ export const productionRecipeFlowReadPorts: RecipeFlowReadPorts = {
       const validation = recipe ? validateRecipeFlowPlan(recipe, plan) : null;
       return validation?.ok ? validation.warnings : [];
     };
+    const recordKey = recordScopeKey("recipe", recipeId);
     const selected = await repositoryQueries(db).execute<{
       output: unknown;
       model: string | null;
@@ -56,10 +59,15 @@ export const productionRecipeFlowReadPorts: RecipeFlowReadPorts = {
       createdAt: Date;
       revision: unknown;
     }>(sql`
-      SELECT DISTINCT a.output, a.model, a."promptVersion", a."createdAt", k.input->${"input"}->${"revision"} AS revision
-      FROM "Answer" a JOIN "Ask" k ON k.id=a."askId" JOIN "AskScope" s ON s."askId"=k.id
+      SELECT a.output, a.model, a."promptVersion", a."createdAt",
+        coalesce(a.revision, k.input->${"input"}->${"revision"}) AS revision
+      FROM "Answer" a
+      -- Answers committed before they carried the revision and record read their Ask.
+      LEFT JOIN "Ask" k ON a.revision IS NULL AND k.id=a."askId"
       WHERE a.feature=${RECIPE_FLOW_IDENTITY.feature} AND a."promptVersion"=${RECIPE_FLOW_IDENTITY.promptVersion}
-        AND s."scopeKind"=${"record"} AND s."scopeKey"=${`recipe:${recipeId}`}
+        AND (a."recordKey"=${recordKey} OR EXISTS (
+          SELECT 1 FROM "AskScope" s
+          WHERE s."askId"=a."askId" AND s."scopeKind"=${RECORD_WAITER} AND s."scopeKey"=${recordKey}))
       ORDER BY a."createdAt" DESC LIMIT 50`);
     return selected.rows.flatMap((raw) => {
       const row = z

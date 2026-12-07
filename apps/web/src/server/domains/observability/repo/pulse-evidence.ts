@@ -176,39 +176,48 @@ export async function readArrivals(
   const rows = await reportRows(
     db,
     arrivalRow,
-    sql`WITH events AS (
-    SELECT o.*,o.event->>'kind' AS kind,o.event->>'timeBasis'=${shipmentTimeBasis.enum.estimate} AS forecast,
-      CASE WHEN o.event->'time'->>'kind'=${"instant"} THEN ((o.event->'time'->>'value')::timestamptz AT TIME ZONE ${HOUSEHOLD_TIMEZONE})::date
-      WHEN o.event->'time'->>'kind'=${"date"} THEN (o.event->'time'->>'value')::date
-      WHEN o.event->'time'->>'kind'=${"local"} AND pg_input_is_valid(o.event->'time'->>'value', ${"timestamp"}) THEN (o.event->'time'->>'value')::timestamp::date END AS day
-    FROM "ShipmentObservation" o WHERE o."supersededById" IS NULL),
-    tracking AS (SELECT "shipmentId",(array_agg(kind ORDER BY day DESC NULLS LAST,e."lastSeenAt" DESC,e.id) FILTER (WHERE forecast IS NOT TRUE))[1] AS status,
-      (array_agg(coalesce(day,(e."lastSeenAt" AT TIME ZONE 'UTC' AT TIME ZONE ${HOUSEHOLD_TIMEZONE})::date) ORDER BY day DESC NULLS LAST,e."lastSeenAt" DESC,e.id) FILTER (WHERE forecast IS NOT TRUE))[1] AS "statusDay",
-      (array_agg(day ORDER BY e."lastSeenAt" DESC,e.id) FILTER (WHERE forecast AND kind=${event.delivered} AND day IS NOT NULL))[1] AS eta,
-      bool_or(forecast IS NOT TRUE AND kind IN (${event.delivered},${event.cancelled},${event.returned})) AS terminal,
-      bool_or(c."emailId" IS NOT NULL AND mail."ledgerPartyId"=${member}::uuid) AS mail,
-      bool_or(c."shopOrderId" IS NOT NULL AND so."ledgerPartyId"=${member}::uuid) AS shop
-      FROM events e LEFT JOIN "ShipmentSourceCapture" c ON c.id=e."sourceCaptureId" LEFT JOIN "Email" mail ON mail.id=c."emailId" AND ${notDeleted("mail")}
-      LEFT JOIN "ShopOrder" so ON so.id=c."shopOrderId" AND ${notDeleted("so")} GROUP BY "shipmentId"),
-    items AS (SELECT e."purchaseId",count(*)::int AS "itemCount",
-      (array_agg(coalesce(nullif(btrim(pr.name),''),nullif(btrim(e.name),'')) ORDER BY e."costMinor" DESC NULLS LAST,e.id))[1] AS "topItem"
-      FROM "Expense" e LEFT JOIN "Product" pr ON pr.id=e."productId" AND ${notDeleted("pr")}
-      WHERE ${notDeleted("e")} AND e."purchaseId" IS NOT NULL AND e."lineKind" IN (${lineKind.principal},${lineKind.unclassified})
-      GROUP BY e."purchaseId")
-    SELECT s.id::text AS "shipmentId",s.shortcode AS "shipmentShortcode",p.shortcode AS "purchaseShortcode",coalesce(v.name,s.name,${"Unknown seller"}) AS "vendorName",
-      carrier.name AS carrier,s."trackingNumber" AS "trackingNumber",coalesce(t.status,${event.unknown}) AS status,t."statusDay"::text AS "statusDay",coalesce(t.status=${event.out_for_delivery} AND t."statusDay">=${today}-2,false) AS "outForDelivery",t.eta::text AS "etaDate",
-      coalesce(it."itemCount",0)::int AS "itemCount",it."topItem",p."displayLabel" AS "purchaseLabel",
-      jsonb_build_object('hasEmail',coalesce(t.mail,false) OR EXISTS(SELECT FROM (${purchaseAssociatedEmailsSql(sql`p.id`)}) m WHERE m."ledgerPartyId"=${member}::uuid),
-        'hasShop',coalesce(t.shop,false) OR EXISTS(SELECT FROM "ShopOrder" so WHERE so."linkedPurchaseId"=p.id AND so."ledgerPartyId"=${member}::uuid AND so.source<>${shopOrderSource.enum.shipment} AND ${notDeleted("so")}),
-        'hasCharge',EXISTS(SELECT FROM "FinancialTransactionAllocation" a JOIN "FinancialTransaction" f ON f.id=a."transactionId" AND ${notDeleted("f")} WHERE a."purchaseId"=p.id AND ${notDeleted("a")}), 'delivered',false) AS convergence
-    FROM tracking t JOIN "Shipment" s ON s.id=t."shipmentId" AND ${notDeleted("s")} LEFT JOIN "Purchase" p ON p.id=s."purchaseId" AND ${notDeleted("p")}
-    LEFT JOIN items it ON it."purchaseId"=p.id
-    LEFT JOIN "Vendor" v ON v.id=p."vendorId" AND ${notDeleted("v")} LEFT JOIN "Vendor" carrier ON carrier.id=s."carrierId" AND ${notDeleted("carrier")}
-    WHERE NOT t.terminal AND s.purpose<>${shipmentPurpose.enum.outgoing}
+    // Tracking is aggregated per live Shipment through a LATERAL probe of its
+    // own observations, and line items, labels and convergence are read only
+    // for the 50 arrivals kept, never for every Expense or observation.
+    sql`WITH arriving AS (
+    SELECT s.id,s.shortcode,s.name,s."trackingNumber",s."purchaseId",s."carrierId",t.*,
+      coalesce(t.status=${event.out_for_delivery} AND t."statusDay">=${today}-2,false) AS "outForDelivery"
+    FROM "Shipment" s
+    CROSS JOIN LATERAL (
+      SELECT (array_agg(kind ORDER BY day DESC NULLS LAST,e."lastSeenAt" DESC,e.id) FILTER (WHERE forecast IS NOT TRUE))[1] AS status,
+        (array_agg(coalesce(day,(e."lastSeenAt" AT TIME ZONE 'UTC' AT TIME ZONE ${HOUSEHOLD_TIMEZONE})::date) ORDER BY day DESC NULLS LAST,e."lastSeenAt" DESC,e.id) FILTER (WHERE forecast IS NOT TRUE))[1] AS "statusDay",
+        (array_agg(day ORDER BY e."lastSeenAt" DESC,e.id) FILTER (WHERE forecast AND kind=${event.delivered} AND day IS NOT NULL))[1] AS eta,
+        bool_or(forecast IS NOT TRUE AND kind IN (${event.delivered},${event.cancelled},${event.returned})) AS terminal,
+        bool_or(c."emailId" IS NOT NULL AND mail."ledgerPartyId"=${member}::uuid) AS mail,
+        bool_or(c."shopOrderId" IS NOT NULL AND so."ledgerPartyId"=${member}::uuid) AS shop
+      FROM (
+        SELECT o.id,o."lastSeenAt",o."sourceCaptureId",o.event->>'kind' AS kind,o.event->>'timeBasis'=${shipmentTimeBasis.enum.estimate} AS forecast,
+          CASE WHEN o.event->'time'->>'kind'=${"instant"} THEN ((o.event->'time'->>'value')::timestamptz AT TIME ZONE ${HOUSEHOLD_TIMEZONE})::date
+          WHEN o.event->'time'->>'kind'=${"date"} THEN (o.event->'time'->>'value')::date
+          WHEN o.event->'time'->>'kind'=${"local"} AND pg_input_is_valid(o.event->'time'->>'value', ${"timestamp"}) THEN (o.event->'time'->>'value')::timestamp::date END AS day
+        FROM "ShipmentObservation" o WHERE o."shipmentId"=s.id AND o."supersededById" IS NULL) e
+      LEFT JOIN "ShipmentSourceCapture" c ON c.id=e."sourceCaptureId" LEFT JOIN "Email" mail ON mail.id=c."emailId" AND ${notDeleted("mail")}
+      LEFT JOIN "ShopOrder" so ON so.id=c."shopOrderId" AND ${notDeleted("so")}) t
+    WHERE ${notDeleted("s")} AND s.purpose<>${shipmentPurpose.enum.outgoing} AND NOT t.terminal
       AND ((t.status IN (${event.vendor_shipped},${event.carrier_possession},${event.in_transit},${event.out_for_delivery},${event.label_created},${event.delivery_attempt}) AND t."statusDay">=${today}-30)
         OR (t.eta IS NOT NULL AND t.eta>=${today}-3))
     ORDER BY "outForDelivery" DESC,t.eta NULLS LAST,t."statusDay" DESC NULLS LAST,s.shortcode
-    LIMIT 50`,
+    LIMIT 50)
+    SELECT a.id::text AS "shipmentId",a.shortcode AS "shipmentShortcode",p.shortcode AS "purchaseShortcode",coalesce(v.name,a.name,${"Unknown seller"}) AS "vendorName",
+      carrier.name AS carrier,a."trackingNumber" AS "trackingNumber",coalesce(a.status,${event.unknown}) AS status,a."statusDay"::text AS "statusDay",a."outForDelivery",a.eta::text AS "etaDate",
+      coalesce(it."itemCount",0)::int AS "itemCount",it."topItem",p."displayLabel" AS "purchaseLabel",
+      jsonb_build_object('hasEmail',coalesce(a.mail,false) OR EXISTS(SELECT FROM (${purchaseAssociatedEmailsSql(sql`p.id`)}) m WHERE m."ledgerPartyId"=${member}::uuid),
+        'hasShop',coalesce(a.shop,false) OR EXISTS(SELECT FROM "ShopOrder" so WHERE so."linkedPurchaseId"=p.id AND so."ledgerPartyId"=${member}::uuid AND so.source<>${shopOrderSource.enum.shipment} AND ${notDeleted("so")}),
+        'hasCharge',EXISTS(SELECT FROM "FinancialTransactionAllocation" fa JOIN "FinancialTransaction" f ON f.id=fa."transactionId" AND ${notDeleted("f")} WHERE fa."purchaseId"=p.id AND ${notDeleted("fa")}), 'delivered',false) AS convergence
+    FROM arriving a LEFT JOIN "Purchase" p ON p.id=a."purchaseId" AND ${notDeleted("p")}
+    LEFT JOIN LATERAL (
+      SELECT count(*)::int AS "itemCount",
+        (array_agg(coalesce(nullif(btrim(pr.name),''),nullif(btrim(e.name),'')) ORDER BY e."costMinor" DESC NULLS LAST,e.id))[1] AS "topItem"
+      FROM "Expense" e LEFT JOIN "Product" pr ON pr.id=e."productId" AND ${notDeleted("pr")}
+      WHERE e."purchaseId"=p.id AND ${notDeleted("e")} AND e."lineKind" IN (${lineKind.principal},${lineKind.unclassified})
+    ) it ON true
+    LEFT JOIN "Vendor" v ON v.id=p."vendorId" AND ${notDeleted("v")} LEFT JOIN "Vendor" carrier ON carrier.id=a."carrierId" AND ${notDeleted("carrier")}
+    ORDER BY a."outForDelivery" DESC,a.eta NULLS LAST,a."statusDay" DESC NULLS LAST,a.shortcode`,
   );
   const covers = rows.length
     ? await resolveEntityDisplayCovers(

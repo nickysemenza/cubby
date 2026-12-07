@@ -870,6 +870,9 @@ async function commitAnswer(
         askId: ask.id,
         runId,
         ...request,
+        recordKey: sql`(SELECT "scopeKey" FROM "AskScope"
+          WHERE "askId" = ${ask.id}::uuid AND "scopeKind" = ${RECORD_WAITER}
+          ORDER BY "scopeKey" LIMIT 1)`,
       })
       .onConflictDoNothing()
       .returning({ inputHash: answer.inputHash });

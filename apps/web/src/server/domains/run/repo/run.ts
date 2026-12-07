@@ -1,6 +1,7 @@
 import { activityIconEntity } from "@cubby/schemas/activity";
 import { runRawOut as rawRunOut } from "@cubby/schemas/entity-contracts/run";
 import { parseShortcodeFor, runEntityId } from "@cubby/schemas/identifiers";
+import { mailboxDiscoveryInput } from "@cubby/schemas/mailbox-research";
 import {
   mailResearchRunInput,
   runDisplayStatus,
@@ -36,6 +37,7 @@ import { notDeleted } from "~/server/db/helpers/predicates";
 import { uuidArrayParam } from "~/server/db/helpers/query";
 import { email as emailTable, run as runTable } from "~/server/db/schema";
 import { aiUsage } from "~/server/db/schema";
+import { readMailboxLabels } from "~/server/domains/email/repo/mailbox-labels";
 import { runWaitSql } from "~/server/domains/run/repo/run-health";
 import {
   readRunRollups,
@@ -260,7 +262,14 @@ const runRead = {
         return importId ? [importId] : [];
       });
       const orderMailIds = [...new Set([...subjectIds.values()].flat())];
-      const [imports, subjects] = await Promise.all([
+      const mailboxOf = new Map(
+        rows.flatMap((row) => {
+          const mailboxId = mailboxDiscoveryInput.safeParse(row.input).data
+            ?.mailboxId;
+          return mailboxId ? [[row.id, mailboxId] as const] : [];
+        }),
+      );
+      const [imports, subjects, mailboxLabels] = await Promise.all([
         lookupEntityReferences(db, "transactionImport", importIds, {
           includeDeleted: true,
         }),
@@ -278,6 +287,7 @@ const runRead = {
                 ),
               )
           : Promise.resolve([]),
+        readMailboxLabels(db, [...mailboxOf.values()]),
       ]);
       const subjectOf = new Map(
         subjects.flatMap((entry) =>
@@ -287,6 +297,12 @@ const runRead = {
         ),
       );
       return {
+        mailboxLabelOf: new Map(
+          [...mailboxOf].flatMap(([runId, mailboxId]) => {
+            const label = mailboxLabels.get(mailboxId);
+            return label ? [[runId, label] as const] : [];
+          }),
+        ),
         importCodeOf: new Map(
           [...imports].map(([id, entry]) => [id, String(entry.id)]),
         ),
@@ -358,6 +374,7 @@ const runRead = {
           ? { entity: "transactionImport", code: importCode, label: null }
           : null,
         emailSubjects: link.subjectsOf.get(row.id) ?? [],
+        mailboxLabel: link.mailboxLabelOf.get(row.id) ?? null,
         successorCode: successor,
         displayStatus: runDisplayStatus.parse(row[DISPLAY_STATUS_INPUT]),
         stalled: rollup?.stalled ?? false,
