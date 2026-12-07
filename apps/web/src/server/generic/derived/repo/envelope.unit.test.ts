@@ -540,4 +540,128 @@ describe("canonical field reads", () => {
       },
     });
   });
+
+  it("projects inventory sourcePurchaseId from ownership evidence without inheriting owner provenance", () => {
+    const schema = withFieldEnvelopes(
+      z.object({ id: z.string(), sourcePurchaseId: z.string().nullable() }),
+      { sourcePurchaseId: z.string().nullable() },
+    );
+    const ownershipSnapshot = (purchaseId: string | null) =>
+      cached({
+        value: {
+          ownership: {
+            mode: "explicit",
+            explicitOwner: {
+              id: "LPY-2345",
+              name: "Synthetic Alex",
+              kind: "member",
+            },
+            effectiveOwner: {
+              id: "LPY-2345",
+              name: "Synthetic Alex",
+              kind: "member",
+            },
+            inheritedOwner: null,
+            source: "explicit",
+            evidence: purchaseId
+              ? {
+                  purchaseId,
+                  expenseIds: ["EXP-2345"],
+                  acquisitionKey: "purchase:synthetic",
+                }
+              : null,
+            evidenceFingerprint: "synthetic-fingerprint",
+            matchesInheritedOwner: false,
+          },
+          effectiveOwnerId: "LPY-2345",
+          ownerFilter: "LPY-2345",
+          inheritedFilter: "@unknown",
+          inheritedSource: "unresolved",
+          fallbackSource: null,
+        },
+        // Explicit owner sets ownershipDecision provenance to "own"; this must
+        // never suppress an unlinked entry's inferred acquisition purchase.
+        decision: {
+          outcome: { kind: "value", value: null },
+          provenance: { kind: "own", ownership: { kind: "record" } },
+        },
+      });
+
+    const inferred = publicFieldEnvelopeRow(
+      schema,
+      "inventory",
+      { id: "INV-2345", sourcePurchaseId: "PUR-2345" },
+      {
+        raw: { sourcePurchaseId: null },
+        stored: new Map([["ownership", ownershipSnapshot("PUR-2345")]]),
+      },
+    );
+    expect(inferred.fields.sourcePurchaseId).toMatchObject({
+      current: { assignment: { kind: "inherit" } },
+      result: {
+        kind: "cached",
+        decision: {
+          outcome: { kind: "value", value: "PUR-2345" },
+          provenance: {
+            kind: "inherited",
+            source: { entityKind: "purchase", entityId: "PUR-2345" },
+          },
+        },
+      },
+    });
+
+    const explicit = publicFieldEnvelopeRow(
+      schema,
+      "inventory",
+      { id: "INV-2345", sourcePurchaseId: "PUR-789A" },
+      {
+        raw: { sourcePurchaseId: "PUR-789A" },
+        stored: new Map([["ownership", ownershipSnapshot("PUR-2345")]]),
+      },
+    );
+    expect(explicit.fields.sourcePurchaseId).toMatchObject({
+      current: {
+        assignment: { kind: "value", value: "PUR-789A" },
+        controls: {
+          kind: "editable",
+          reset: { kind: "available" },
+        },
+      },
+      result: {
+        kind: "live",
+        decision: {
+          outcome: { kind: "value", value: "PUR-789A" },
+          provenance: { kind: "own", ownership: { kind: "record" } },
+        },
+      },
+    });
+
+    const unset = publicFieldEnvelopeRow(
+      schema,
+      "inventory",
+      { id: "INV-2345", sourcePurchaseId: null },
+      {
+        raw: { sourcePurchaseId: null },
+        stored: new Map([["ownership", ownershipSnapshot(null)]]),
+      },
+    );
+    expect(unset.fields.sourcePurchaseId.result).toMatchObject({
+      kind: "cached",
+      decision: {
+        outcome: { kind: "empty", reason: "unset" },
+        provenance: null,
+      },
+    });
+
+    const missing = publicFieldEnvelopeRow(
+      schema,
+      "inventory",
+      { id: "INV-2345", sourcePurchaseId: null },
+      {
+        raw: { sourcePurchaseId: null },
+        stored: new Map(),
+      },
+    );
+    expect(missing.fields.sourcePurchaseId.result).toEqual({ kind: "missing" });
+  });
 });

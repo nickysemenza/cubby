@@ -2,6 +2,7 @@ import type { Amount } from "@cubby/schemas/codec";
 import type { ActorContext } from "@cubby/schemas/context";
 import { entityRefKey } from "@cubby/schemas/entity";
 import { entityFieldModels } from "@cubby/schemas/entity-fields";
+import type { FieldResolution } from "@cubby/schemas/field-resolution";
 import { parseEntityId, parseShortcodeFor } from "@cubby/schemas/identifiers";
 import type {
   IngredientId,
@@ -90,6 +91,9 @@ import {
 } from "./mappers";
 import {
   assertIndividualOwner,
+  inventoryAcquisitionPurchaseIdSql,
+  inventoryAcquisitionPurchaseResolution,
+  inventoryAcquisitionPurchaseShortcodeSql,
   inventoryOwnerFilterSql,
   loadStoredInventoryOwnershipTraces,
 } from "./ownership";
@@ -158,7 +162,7 @@ type InventoryReadRow = typeof inventoryEntry.$inferSelect & {
   readonly productName: string;
   readonly locationName: string;
   readonly sourceExpenseShortcode: string | null;
-  readonly sourcePurchaseShortcode: string | null;
+  readonly explicitSourcePurchaseShortcode: string | null;
   readonly [key: string]: unknown;
 };
 
@@ -180,6 +184,13 @@ export const inventoryScaffold = listScaffold<
   population: liveProductAndLocation,
   derived: {
     ownerLedgerPartyId: ownerGroupKey,
+    sourcePurchaseId: {
+      sql: inventoryAcquisitionPurchaseIdSql(),
+      match: (selection) =>
+        "options" in selection
+          ? sql`${inventoryAcquisitionPurchaseShortcodeSql()} = ANY(${textArrayParam(selection.options)})`
+          : undefined,
+    },
     // No value matches the grouping's no-value section exactly.
     effectiveOwner: (value) =>
       or(
@@ -220,7 +231,7 @@ export const inventoryScaffold = listScaffold<
       sourceExpenseShortcode: sql<
         string | null
       >`(SELECT e."shortcode" FROM "Expense" e WHERE e."id" = ${inventoryEntry.sourceExpenseId} AND ${notDeleted("e")})`,
-      sourcePurchaseShortcode: sql<
+      explicitSourcePurchaseShortcode: sql<
         string | null
       >`(SELECT pu."shortcode" FROM "Purchase" pu WHERE pu."id" = ${inventoryEntry.sourcePurchaseId} AND ${notDeleted("pu")})`,
     },
@@ -294,14 +305,10 @@ export const inventoryScaffold = listScaffold<
         bind(
           rawInventoryList.pick({
             sourceExpenseId: true,
-            sourcePurchaseId: true,
           }),
           (row) => ({
             sourceExpenseId: row.sourceExpenseShortcode
               ? parseShortcodeFor("expense", row.sourceExpenseShortcode)
-              : null,
-            sourcePurchaseId: row.sourcePurchaseShortcode
-              ? parseShortcodeFor("purchase", row.sourcePurchaseShortcode)
               : null,
           }),
         ),
@@ -320,11 +327,25 @@ export const inventoryScaffold = listScaffold<
           rawInventoryList.pick({ fieldResolutions: true }),
           (row, loaded) => {
             const trace = loaded.get(row.id);
-            return {
-              fieldResolutions: trace
-                ? inventoryEntryOwnershipFields(trace).fieldResolutions
-                : {},
-            };
+            const explicitPurchaseShortcode =
+              row.explicitSourcePurchaseShortcode
+                ? parseShortcodeFor(
+                    "purchase",
+                    row.explicitSourcePurchaseShortcode,
+                  )
+                : null;
+            const fieldResolutions: Record<string, FieldResolution> = trace
+              ? inventoryEntryOwnershipFields(trace, explicitPurchaseShortcode)
+                  .fieldResolutions
+              : explicitPurchaseShortcode
+                ? {
+                    sourcePurchaseId: inventoryAcquisitionPurchaseResolution({
+                      explicitPurchaseShortcode,
+                      inferredPurchaseShortcode: null,
+                    }),
+                  }
+                : {};
+            return { fieldResolutions };
           },
           { scope: "detail" },
         ),

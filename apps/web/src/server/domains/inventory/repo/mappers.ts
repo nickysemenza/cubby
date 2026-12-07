@@ -1,5 +1,9 @@
 import type { DisplayImageSummary } from "@cubby/schemas/display-images";
-import { type ProductId, parseShortcodeFor } from "@cubby/schemas/identifiers";
+import {
+  type ProductId,
+  type PurchaseShortcode,
+  parseShortcodeFor,
+} from "@cubby/schemas/identifiers";
 import type { EffectiveInventoryOwnership } from "@cubby/schemas/inventory-ownership";
 import type { RawInventoryDetail } from "@cubby/schemas/inventory-raw-read";
 
@@ -15,6 +19,7 @@ import type { ProductPricing } from "~/server/domains/product/repo/pricing";
 
 import {
   type InventoryOwnershipStep,
+  inventoryAcquisitionPurchaseResolution,
   inventoryOwnerResolution,
 } from "./ownership";
 
@@ -24,14 +29,18 @@ export type InventoryOwnershipTrace = {
 };
 
 /** Map loaded ownership; list callers omit this block when evidence is unloaded. */
-export const inventoryEntryOwnershipFields = ({
-  ownership,
-  steps,
-}: InventoryOwnershipTrace) => ({
+export const inventoryEntryOwnershipFields = (
+  { ownership, steps }: InventoryOwnershipTrace,
+  explicitPurchaseShortcode: PurchaseShortcode | null = null,
+) => ({
   ownerLedgerPartyId: ownership.effectiveOwner?.id ?? null,
   effectiveOwnership: ownership,
   fieldResolutions: {
     ownerLedgerPartyId: inventoryOwnerResolution(ownership, steps),
+    sourcePurchaseId: inventoryAcquisitionPurchaseResolution({
+      explicitPurchaseShortcode,
+      inferredPurchaseShortcode: ownership.evidence?.purchaseId ?? null,
+    }),
   },
 });
 

@@ -6,7 +6,7 @@ import {
 } from "@cubby/schemas/field-explanation";
 import { parseEntityId } from "@cubby/schemas/identifiers";
 import { countLabel } from "@cubby/shared/pluralize";
-import { and, eq } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 
 import { unwrapDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
@@ -19,7 +19,10 @@ import {
   vendor,
 } from "~/server/db/schema";
 import { loadAttributionsForExpenses } from "~/server/domains/expense/repo/provenance";
-import { loadStoredInventoryOwnershipTraces } from "~/server/domains/inventory/repo/ownership";
+import {
+  inventoryAcquisitionPurchaseIdSql,
+  loadInventoryOwnershipTraces,
+} from "~/server/domains/inventory/repo/ownership";
 import {
   loadAuthorizedObservationsForPurchases,
   loadPurchasersForPurchaseIds,
@@ -97,6 +100,7 @@ export async function loadPurchaseProvenance(
           productId: inventoryEntry.productId,
           ownershipMode: inventoryEntry.ownershipMode,
           ownerLedgerPartyId: inventoryEntry.ownerLedgerPartyId,
+          sourcePurchaseId: inventoryEntry.sourcePurchaseId,
           locationName: location.name,
         })
         .from(inventoryEntry)
@@ -106,7 +110,7 @@ export async function loadPurchaseProvenance(
         )
         .where(
           and(
-            eq(inventoryEntry.sourcePurchaseId, purchaseUuid),
+            sql`${inventoryAcquisitionPurchaseIdSql()} = ${purchaseUuid}::uuid`,
             notDeleted(inventoryEntry),
           ),
         )
@@ -119,7 +123,7 @@ export async function loadPurchaseProvenance(
       expenseRows.map((row) => row.id),
     ),
     linkedInventory.length > 0
-      ? loadStoredInventoryOwnershipTraces(context.db, linkedInventory)
+      ? loadInventoryOwnershipTraces(context.db, linkedInventory)
       : Promise.resolve(new Map()),
   ]);
 
@@ -334,6 +338,10 @@ export async function loadPurchaseProvenance(
               sourceLabel: `Inventory ${entry.shortcode}`,
               value: entry.locationName,
               status: idx === 0 ? "won" : "fallback",
+              reason:
+                entry.sourcePurchaseId === purchaseUuid
+                  ? "Explicitly linked to this purchase"
+                  : "Inferred from the only recorded acquisition",
               entityRef: { entityKind: "inventory", entityId: entry.shortcode },
             }),
           ),

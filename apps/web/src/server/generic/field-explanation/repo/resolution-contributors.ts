@@ -18,7 +18,7 @@ import { getDb, unwrapDb } from "~/server/db/helpers/core";
 import { notDeleted, actualExpenseSql } from "~/server/db/helpers/predicates";
 import { relationalSql } from "~/server/db/helpers/relational-sql";
 import { getRelationalDb } from "~/server/db/relational";
-import { inventoryEntry, location } from "~/server/db/schema";
+import { inventoryEntry, location, purchase } from "~/server/db/schema";
 import { sqlEnumConstant } from "~/server/db/sql-enum";
 import { readExpense } from "~/server/domains/expense/repo/crud";
 import { loadExpenseSpendingCategoryEvidence } from "~/server/domains/expense/repo/expense-category-resolution";
@@ -26,6 +26,7 @@ import { effectiveExpenseProjectSql } from "~/server/domains/expense/repo/expens
 import { expenseJointAllocationSql } from "~/server/domains/expense/repo/expense-project-allocation";
 import {
   type InventoryOwnershipStep,
+  inventoryAcquisitionPurchaseResolution,
   loadInheritedProductSteps,
   loadInventoryOwnershipTraces,
   inventoryOwnerResolution,
@@ -247,6 +248,113 @@ async function inventoryOwnershipFieldSteps(
   };
 }
 
+async function inventoryAcquisitionPurchaseFieldSteps(
+  db: Database,
+  shortcode: string,
+  resolution: FieldResolution | null,
+): Promise<FieldSteps> {
+  const [row] = await unwrapDb(db)
+    .select({
+      id: inventoryEntry.id,
+      productId: inventoryEntry.productId,
+      ownershipMode: inventoryEntry.ownershipMode,
+      ownerLedgerPartyId: inventoryEntry.ownerLedgerPartyId,
+      sourcePurchaseShortcode: purchase.shortcode,
+    })
+    .from(inventoryEntry)
+    .leftJoin(
+      purchase,
+      and(
+        eq(purchase.id, inventoryEntry.sourcePurchaseId),
+        notDeleted(purchase),
+      ),
+    )
+    .where(
+      and(eq(inventoryEntry.shortcode, shortcode), notDeleted(inventoryEntry)),
+    )
+    .limit(1);
+  const trace = row
+    ? (await loadInventoryOwnershipTraces(db, [row])).get(row.id)
+    : undefined;
+  const explicitPurchaseShortcode = row?.sourcePurchaseShortcode
+    ? parseShortcodeFor("purchase", row.sourcePurchaseShortcode)
+    : null;
+  const inferredPurchaseShortcode =
+    trace?.ownership.evidence?.purchaseId ?? null;
+  const currentResolution = row
+    ? inventoryAcquisitionPurchaseResolution({
+        explicitPurchaseShortcode,
+        inferredPurchaseShortcode,
+      })
+    : resolution;
+  if (!currentResolution) return { steps: [], fallbackSource: null };
+  const acquisitionDecision = trace?.steps.find(
+    (step) => step.source === "acquisition",
+  );
+  const explicit = explicitPurchaseShortcode !== null;
+  const acquisitionReason =
+    inferredPurchaseShortcode !== null
+      ? ("acquisition_purchase_single" as const)
+      : acquisitionDecision?.reason === "acquisition_multiple"
+        ? ("acquisition_purchase_multiple" as const)
+        : acquisitionDecision?.reason === "acquisition_single"
+          ? ("acquisition_purchase_expense_only" as const)
+          : ("acquisition_purchase_absent" as const);
+  const acquisitionStep: Step = {
+    title: "Single recorded acquisition",
+    ref: inferredPurchaseShortcode
+      ? { entityKind: "purchase", entityId: inferredPurchaseShortcode }
+      : null,
+    value: inferredPurchaseShortcode,
+    assigned: inferredPurchaseShortcode !== null,
+    nullLabel: "No single purchase",
+    decision: {
+      source: "acquisition",
+      reason: acquisitionReason,
+      effect: explicit
+        ? "overridden"
+        : inferredPurchaseShortcode !== null
+          ? "used"
+          : "blocked",
+      observed: acquisitionDecision?.observed ?? [],
+    },
+  };
+  return {
+    currentResolution,
+    steps: [
+      {
+        ...selfStep("inventory", currentResolution),
+        decision: {
+          source: "inventory",
+          reason: explicit ? "acquisition_purchase_linked" : "not_set",
+          effect: explicit ? "used" : "fallback",
+          observed: [
+            {
+              label: "Linked acquisition purchase",
+              entity: explicitPurchaseShortcode
+                ? {
+                    entityKind: "purchase",
+                    entityId: explicitPurchaseShortcode,
+                  }
+                : null,
+              value: explicitPurchaseShortcode,
+            },
+          ],
+        },
+      },
+      acquisitionStep,
+    ],
+    fallbackSource:
+      inferredPurchaseShortcode !== null
+        ? {
+            entityKind: "purchase",
+            entityId: inferredPurchaseShortcode,
+            name: null,
+          }
+        : null,
+  };
+}
+
 /** Per-field ladders; every other resolved field gets the generic two-step chain. */
 async function fieldSteps(
   db: Database,
@@ -259,6 +367,8 @@ async function fieldSteps(
   // A cached winner cannot select a row in the current acquisition ladder.
   if (plan?.kind === "ownership")
     return inventoryOwnershipFieldSteps(db, shortcode, resolution);
+  if (plan?.kind === "acquisitionPurchase")
+    return inventoryAcquisitionPurchaseFieldSteps(db, shortcode, resolution);
   if (resolution.evaluation) return evaluatedFieldSteps(entity, resolution);
   if (plan?.kind === "yield") {
     return {
@@ -1015,7 +1125,9 @@ export async function loadFieldResolutionEvidence(
   const prepared =
     !resolution && plan?.kind === "ownership"
       ? await inventoryOwnershipFieldSteps(db, shortcode, null)
-      : undefined;
+      : !resolution && plan?.kind === "acquisitionPurchase"
+        ? await inventoryAcquisitionPurchaseFieldSteps(db, shortcode, null)
+        : undefined;
   resolution ??= prepared?.currentResolution ?? null;
   if (!resolution) return { evidence: null, truncated: false };
   if (plan?.kind === "price")

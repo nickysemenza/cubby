@@ -796,6 +796,7 @@ const buildMetadataSchemas = () => {
             .object({
               kind: z.enum([
                 "ownership",
+                "acquisitionPurchase",
                 "yield",
                 "policy",
                 "category",
@@ -864,6 +865,7 @@ const buildMetadataSchemas = () => {
               "expenseCategory",
               "expenseInheritance",
               "inventoryOwnership",
+              "inventoryAcquisitionPurchase",
               "productPrice",
               "recipeYield",
             ])

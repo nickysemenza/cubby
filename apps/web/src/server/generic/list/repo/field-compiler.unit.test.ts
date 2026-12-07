@@ -38,6 +38,7 @@ describe("list field compiler", () => {
   // Inventory bindings these preparation cases never read.
   const unusedBindings = {
     ownerLedgerPartyId: sql`null::uuid`,
+    sourcePurchaseId: sql`null::uuid`,
     locationRole: sql`false`,
     effectiveOwner: () => sql`true`,
     categoryFeature: () => sql`true`,
