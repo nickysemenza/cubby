@@ -2256,6 +2256,65 @@ describe("statement spending review and re-import", () => {
     ).toBe(live[0]?.id);
     await expectFixedPoint();
   });
+  it.each([
+    { flow: "an attach", bare: [], action: "attach" },
+    {
+      flow: "a create after a bare attach",
+      bare: ["attach"],
+      action: "create",
+    },
+  ] as const)(
+    "projects the posted observation's status onto an observed transaction on $flow",
+    async ({ bare, action }) => {
+      const setup = await fixture("observed-to-posted");
+      const target = await createRepoIdentity(ctx, "financialTransaction", {
+        accountId: setup.account.output.id,
+        amount: 42.5,
+        kind: "purchase",
+        status: "observed",
+        transactionDate: "2026-05-04",
+        merchant: "Synthetic Orchard",
+      });
+      const [observation] = await getDb(ctx.db)
+        .select()
+        .from(sourceTransactionRecord);
+      expect(observation?.providerStatus).toBe("posted");
+      const apply = (
+        action: "attach" | "create",
+        fields: ("status" | "amount")[],
+      ) =>
+        decideStatement(
+          ctx.db,
+          ctx.actor,
+          statementDecisionInput.parse({
+            observationId: observation!.shortcode,
+            accountId: setup.account.output.id,
+            application: {
+              action,
+              kindOverride: "purchase",
+              transactionId: action === "attach" ? target.output.id : undefined,
+              fields,
+            },
+          }),
+        );
+      const status = async () =>
+        (await ledgerRows()).transactions
+          .filter((row) => !row.deletedAt)
+          .map((row) => [row.shortcode, row.status]);
+      // A bare attach takes no observation field.
+      for (const step of bare)
+        expect((await apply(step, [])).transactionId).toBe(target.output.id);
+      expect(await status()).toEqual([[target.output.id, "observed"]]);
+      const applied = await apply(action, ["status", "amount"]);
+      expect(applied.transactionId).toBe(target.output.id);
+      expect(await status()).toEqual([[target.output.id, "posted"]]);
+      expect((await apply(action, ["status", "amount"])).transactionId).toBe(
+        target.output.id,
+      );
+      expect(await status()).toEqual([[target.output.id, "posted"]]);
+      await expectFixedPoint();
+    },
+  );
   it("leaves a possible manual transaction duplicate unbooked until identity is decided", async () => {
     const setup = await fixture("manual-duplicate");
     const manual = await createRepoIdentity(ctx, "financialTransaction", {
