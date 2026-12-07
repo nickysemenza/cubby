@@ -2,7 +2,7 @@ import { statSync } from "node:fs";
 import type { TestSpecification } from "vitest/node";
 import { BaseSequencer } from "vitest/node";
 
-export type VitestShard = {
+type VitestShard = {
   readonly index: number;
   readonly count: number;
 };
@@ -94,9 +94,9 @@ function seededShuffle<T>(items: readonly T[], seed: number): T[] {
 function initialIntegrationWeights(count: number): number[] {
   const weights = Array.from({ length: count }, () => 0);
   if (count >= 4) {
-    weights[0] = 100_000;
-    weights[1] = 40_000;
-    weights[2] = 20_000;
+    weights[0] = 90_000;
+    weights[1] = 90_000;
+    weights[2] = 30_000;
   }
   return weights;
 }

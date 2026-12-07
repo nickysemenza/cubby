@@ -267,16 +267,20 @@ describe("gatewayFetch metadata contract", () => {
     const calls = physicalRequests(new Response("{}"));
     const { gatewayFetch: send } = await import("./gateway");
     // The reimported module graph has its own runtime environment.
-    (await import("~/server/cf-env")).setCfEnv(
-      fromPartial<Env>(gatewayEgressEnv()),
-    );
-    await send("openai", { metadata })(
-      `${gatewayBaseURL("openai")}/responses`,
-      {
-        method: "POST",
-        body: JSON.stringify({ model: "gpt-6.1-sol" }),
-      },
-    );
+    const freshCfEnv = await import("~/server/cf-env");
+    freshCfEnv.setCfEnv(fromPartial<Env>(gatewayEgressEnv()));
+    try {
+      await send("openai", { metadata })(
+        `${gatewayBaseURL("openai")}/responses`,
+        {
+          method: "POST",
+          body: JSON.stringify({ model: "gpt-6.1-sol" }),
+        },
+      );
+    } finally {
+      freshCfEnv.setCfEnv(undefined);
+      vi.resetModules();
+    }
     return JSON.parse(calls[0]?.headers.get("cf-aig-metadata") ?? "{}");
   }
 

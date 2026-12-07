@@ -11,6 +11,7 @@ import {
   type BuildEnvironmentOptions,
   type Plugin,
   type PluginOption,
+  type UserConfig,
 } from "vite";
 import wasm from "vite-plugin-wasm";
 import { resolveDevProfile } from "./tooling/dev-services/dev-profile.ts";
@@ -18,6 +19,7 @@ import { devLifecycle } from "./tooling/dev/lifecycle.ts";
 import { readR2PublicUrl } from "./tooling/cloudflare-public-config.ts";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const repoRoot = path.resolve(__dirname, "../..");
 // Generated output is never committed; bring it current before any module
 // graph (or TanStack's route scan) reads it. A no-op when inputs are unchanged.
 execFileSync(process.execPath, ["../../scripts/ensure.ts", "generate"], {
@@ -316,7 +318,7 @@ function entryPreloadDependencies(): Plugin {
   };
 }
 
-export default defineConfig(async ({ command }) => {
+export default defineConfig(async ({ command }): Promise<UserConfig> => {
   const local =
     command === "serve" || process.env.CUBBY_DEV_PREVIEW_BUILD === "true";
   const profile = local ? resolveDevProfile(repoRoot) : undefined;
