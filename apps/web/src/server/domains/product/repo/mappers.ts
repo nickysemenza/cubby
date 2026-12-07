@@ -1,6 +1,7 @@
 import {
   canonicalExternalIdUrl,
   externalIdKind,
+  GTIN_KIND,
   GTIN_SOURCE,
 } from "@cubby/schemas/external-id";
 import type { FieldResolutions } from "@cubby/schemas/field-resolution";
@@ -123,10 +124,14 @@ export const primaryGtinOf = (
   externalIds: MappableProductExternalId[] | undefined | null,
 ): string | null => {
   const live = (externalIds ?? []).filter(
-    (row) => row.deletedAt === null && row.source === GTIN_SOURCE,
+    (row) =>
+      row.deletedAt === null &&
+      (row.source === GTIN_SOURCE || row.kind === GTIN_KIND),
   );
+  const canonical = live.filter((row) => row.source === GTIN_SOURCE);
+  const pool = canonical.length > 0 ? canonical : live;
   return (
-    live.find((row) => row.isPrimary)?.externalId ?? live[0]?.externalId ?? null
+    pool.find((row) => row.isPrimary)?.externalId ?? pool[0]?.externalId ?? null
   );
 };
 

@@ -308,7 +308,7 @@ const productIdsWithConversionCoverage = (condition: SQL) =>
 const productHasUsdaKey = sql`(${product.fdc_id} IS NOT NULL OR ${product.labelNutrition} IS NOT NULL OR EXISTS (
     SELECT 1 FROM "EntityExternalId" pei
     WHERE pei."entityId" = ${product.id}
-      AND pei."source" = ${GTIN_SOURCE}
+      AND (pei."source" = ${GTIN_SOURCE} OR pei."kind" = ${GTIN_KIND})
       AND ${notDeleted("pei")}))`;
 
 /** The declared read's row: stored columns plus the helper columns bindings read. */
@@ -396,8 +396,8 @@ export const productScaffold = listScaffold<
     cost: productReadCostSql,
     primaryGtin: sql.raw(
       `(SELECT pei."externalId" FROM "EntityExternalId" pei ` +
-        `WHERE pei."entityId" = "Product"."id" AND pei."source" = 'gtin' AND ${liveAliasSqlText("pei")} ` +
-        `ORDER BY pei."isPrimary" DESC, pei."createdAt", pei."id" LIMIT 1)`,
+        `WHERE pei."entityId" = "Product"."id" AND (pei."source" = 'gtin' OR pei."kind" = 'gtin_14') AND ${liveAliasSqlText("pei")} ` +
+        `ORDER BY (pei."source" = 'gtin') DESC, pei."isPrimary" DESC, pei."createdAt", pei."id" LIMIT 1)`,
     ),
     expenseTotal: productExpenseTotalFilterSql(product.id),
     // `expenses` is the COLUMN id; `expenseCount` is the row field. See the
