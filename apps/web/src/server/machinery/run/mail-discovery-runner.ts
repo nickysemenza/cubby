@@ -32,6 +32,8 @@ import { pendingFundingResumeAt } from "~/server/domains/run/repo/execution-cont
 import {
   AskUnknownError,
   enterHouseholdGate,
+  HOUSEHOLD_GATE_RETRY_MS,
+  isHouseholdWriteBusy,
   registerUnknownAskWait,
   scheduleMachineryPass,
   lockWrites,
@@ -598,6 +600,20 @@ async function handleTurnError(
   );
   if (funding || providerStop) {
     return handleFundingOrProviderStop(ctx, error, funding, providerStop);
+  }
+
+  if (isHouseholdWriteBusy(error)) {
+    const jitterMs = Math.floor(Math.random() * 2_000);
+    const rawRetryAt = Date.now() + HOUSEHOLD_GATE_RETRY_MS + jitterMs;
+    const quietEnd = !ctx.host.meta.memberRequested ? quietHoursEnd() : null;
+    const retryAtMs =
+      quietEnd !== null ? Math.max(rawRetryAt, quietEnd.getTime()) : rawRetryAt;
+    return {
+      kind: "wait",
+      cause: "gate_contention",
+      retryAtMs,
+      detail: error instanceof Error ? error.message : String(error),
+    };
   }
 
   const failure = classifyWorkFailure(error);

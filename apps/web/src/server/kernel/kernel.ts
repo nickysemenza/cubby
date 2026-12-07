@@ -59,7 +59,7 @@ import {
 } from "./drift";
 import type { ReviewedDrift } from "./drift-review";
 import { storeFactKeys, storedFactKeys } from "./evidence-keys";
-import { enterHouseholdGate, householdWrite } from "./gate";
+import { enterHouseholdGate, householdWrite, type GateLane } from "./gate";
 import { mergeRecords, type MergeVerdict } from "./identity";
 import {
   membershipKeys,
@@ -76,6 +76,7 @@ import { idColumn } from "./reads";
 import {
   buildRegistry,
   ownedColumns,
+  reconcilerGate,
   validateReviewDeclarations,
   type KernelRegistry,
 } from "./registry";
@@ -200,6 +201,64 @@ export type Kernel = {
   run(db: Database, options: { budgetMs: number }): Promise<KernelRun>;
 };
 
+/**
+ * Derive the household write gate lane needed for a direct row update before
+ * taking row locks. Returns `null` when no registered reconciler, evidence
+ * kind, read index, or discovery table watches the written table/columns.
+ */
+function writeGateLane(
+  bound: KernelRegistry,
+  write: {
+    table: PgTable | string;
+    ids: readonly string[];
+    columns: readonly string[];
+  },
+): GateLane | null {
+  if (!write.ids.length) return null;
+  const name = changedTable(write);
+  const isEvidence = [...bound.evidence.values()].some(
+    (evidence) => getTableName(evidence.table) === name,
+  );
+  const isIndexed =
+    (bound.indexes.get(name)?.length ?? 0) > 0 ||
+    [...bound.indexes.values()]
+      .flat()
+      .some((index) =>
+        (index.related?.tables ?? []).some(
+          (table) => getTableName(table) === name,
+        ),
+      );
+  const hasDiscovery = bound.discoveryTables.has(name);
+  const matchingReaders = bound
+    .readers(name)
+    .filter((reader) =>
+      reader.columns.some((column) => write.columns.includes(column)),
+    );
+  if (!isEvidence && !isIndexed && !hasDiscovery && !matchingReaders.length) {
+    return null;
+  }
+  const gates = new Set<GateLane>();
+  for (const reader of matchingReaders) {
+    const reconciler = bound.reconcilers.get(reader.scope);
+    if (reconciler) gates.add(reconcilerGate(reconciler));
+  }
+  if (isEvidence || isIndexed || hasDiscovery) {
+    if (gates.has("money")) return "money";
+    const allTableGates = new Set<GateLane>();
+    for (const reader of bound.readers(name)) {
+      const reconciler = bound.reconcilers.get(reader.scope);
+      if (reconciler) allTableGates.add(reconcilerGate(reconciler));
+    }
+    if (allTableGates.size === 1) return [...allTableGates][0]!;
+    return "money";
+  }
+  if (gates.has("money")) return "money";
+  if (gates.has("mail")) return "mail";
+  if (gates.has("catalog")) return "catalog";
+  if (gates.has("media")) return "media";
+  return "money";
+}
+
 export function createKernel(modules: readonly DomainModule[]): Kernel {
   const bound = buildRegistry(modules);
   /** Raise keys the kernel derived from a reported change and wake after commit. */
@@ -256,7 +315,8 @@ export function createKernel(modules: readonly DomainModule[]): Kernel {
         ? markDirty(q, bound, { keys: [...new Set(keys)], reason })
         : Promise.resolve({ count: 0, routine: false }),
     async lockWrites(db, write) {
-      if (write.ids.length) await enterHouseholdGate(db);
+      const lane = writeGateLane(bound, write);
+      if (lane) await enterHouseholdGate(db, "member", undefined, lane);
     },
     async changed(db, change) {
       if (!("table" in change)) {

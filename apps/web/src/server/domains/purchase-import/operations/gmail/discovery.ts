@@ -146,41 +146,45 @@ export async function recordDeletedHistoryEvent(
     messageId: string;
   },
 ) {
-  return householdWrite(db, async (tx) => {
-    const [existing] = await getDb(tx)
-      .select()
-      .from(emailTable)
-      .where(
-        and(
-          eq(
-            emailTable.ledgerPartyId,
-            parseEntityId("ledgerParty", input.ledgerPartyId),
+  return householdWrite(
+    db,
+    async (tx) => {
+      const [existing] = await getDb(tx)
+        .select()
+        .from(emailTable)
+        .where(
+          and(
+            eq(
+              emailTable.ledgerPartyId,
+              parseEntityId("ledgerParty", input.ledgerPartyId),
+            ),
+            eq(emailTable.provider, "gmail"),
+            eq(emailTable.mailboxId, input.mailboxId),
+            eq(emailTable.messageId, input.messageId),
           ),
-          eq(emailTable.provider, "gmail"),
-          eq(emailTable.mailboxId, input.mailboxId),
-          eq(emailTable.messageId, input.messageId),
-        ),
-      )
-      .for("update")
-      .limit(1);
-    if (!existing) return false;
-    const frozen =
-      existing.classificationVersion ===
-      HISTORICAL_MAIL_SOURCE_IDENTITY_VERSION;
-    if (!frozen && existing.status !== "deleted") {
-      await getDb(tx)
-        .update(emailTable)
-        .set({ status: "deleted" })
-        .where(eq(emailTable.id, existing.id));
-      await emitEmailRunAssignment(tx, [existing.id]);
-    }
-    await recordDiscoveryEmailReceipt(tx, {
-      ...input,
-      expected: existing,
-      outcome: frozen ? "frozen" : "removed",
-    });
-    return true;
-  });
+        )
+        .for("update")
+        .limit(1);
+      if (!existing) return false;
+      const frozen =
+        existing.classificationVersion ===
+        HISTORICAL_MAIL_SOURCE_IDENTITY_VERSION;
+      if (!frozen && existing.status !== "deleted") {
+        await getDb(tx)
+          .update(emailTable)
+          .set({ status: "deleted" })
+          .where(eq(emailTable.id, existing.id));
+        await emitEmailRunAssignment(tx, [existing.id]);
+      }
+      await recordDiscoveryEmailReceipt(tx, {
+        ...input,
+        expected: existing,
+        outcome: frozen ? "frozen" : "removed",
+      });
+      return true;
+    },
+    { lane: "mail" },
+  );
 }
 
 type DiscoveryMode = "new_mail" | "targeted";
