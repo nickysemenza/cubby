@@ -16,7 +16,7 @@ import { notDeleted } from "~/server/db/helpers/predicates";
 import { sqlEnumConstant } from "~/server/db/sql-enum";
 import { askWork } from "~/server/kernel/work-state";
 
-import { REJECTED_CONTENT } from "./produce-ledger";
+import { REJECTED_CONTENT } from "./work-errors";
 
 const storedCauses = z.object({
   causes: z.array(

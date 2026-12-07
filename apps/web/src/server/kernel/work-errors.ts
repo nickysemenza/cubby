@@ -51,6 +51,12 @@ export class WorkSupersededError extends Error {
   }
 }
 
+/**
+ * Rejections of the request's own content (malformed, too large, an
+ * unsupported or unreadable attachment such as a password-protected PDF).
+ */
+export const REJECTED_CONTENT = new Set([400, 413, 415, 422]);
+
 /** The host can park without turning publication into a provider retry. */
 export class HostedAnswerPublicationWait extends Error {
   constructor(readonly until: Date) {
