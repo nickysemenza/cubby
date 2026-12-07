@@ -2,7 +2,7 @@ import { dateTime } from "@cubby/schemas/codec";
 import type { DetailBreadcrumb } from "@cubby/schemas/entity-detail-summary";
 /**
  * Location tree and hierarchy operations.
- * Build location trees, type counts, and import updates.
+ * Build location trees, breakdown rollups, ancestor chains, and cycle checks.
  */
 import {
   locationId as locationIdSchema,
@@ -17,39 +17,41 @@ import type {
 } from "@cubby/schemas/location";
 import { locationType } from "@cubby/schemas/location-fields";
 import type { RawLocationDetail } from "@cubby/schemas/location-raw-read";
-import { and, count, eq, inArray, sql } from "drizzle-orm";
+import { and, eq, inArray, sql } from "drizzle-orm";
 import type { PgTable } from "drizzle-orm/pg-core";
 import { z } from "zod";
 
 import type { Database, DrizzleTransaction } from "~/server/db";
-import { stockOnly } from "~/server/db/computed/inventory-placement";
 import { locationAiDescriptionSql } from "~/server/db/computed/location-ai-description";
 import { productBrandNameSql } from "~/server/db/computed/product-brand-sql";
 import { categorySummarySql } from "~/server/db/computed/product-category-sql";
-import { getDb } from "~/server/db/helpers/core";
+import { getDb, unwrapDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
+import { uuidArrayParam } from "~/server/db/helpers/query";
 import { relationalSql } from "~/server/db/helpers/relational-sql";
 import { relations } from "~/server/db/helpers/relations";
 import { getRelationalDb } from "~/server/db/relational";
 import {
   entityAttachment,
   type image,
-  inventoryEntry,
   location,
   product,
 } from "~/server/db/schema";
 import { hydrateImageReadProjection } from "~/server/domains/image/repo/image-read-projection";
 import type { LocationWithParentChild } from "~/server/domains/location/repo/internal-types";
 import { parseLocationType } from "~/server/domains/location/repo/parse-type";
-import { MAX_TREE_DEPTH } from "~/server/domains/location/repo/tree-depth";
 import { resolveEntityDisplayImageLists } from "~/server/entity-kernel/repo/entity-display-image";
 import { loadDataQualities } from "~/server/generic/data-quality/repo/hydrate";
 
 import { buildLocationWithChildren } from "./helpers";
+import {
+  type LocationSubtreeRollup,
+  loadLocationSubtreeWithRollups,
+} from "./rollup";
 import { loadStockItemsByLocation } from "./stock-items";
 import { loadStoredLocationValuations } from "./valuation";
 
-const locationTreeRowSchema = z.object({
+const locationScalarRowSchema = z.object({
   id: locationIdSchema,
   shortcode: z.string(),
   name: z.string(),
@@ -64,7 +66,6 @@ const locationTreeRowSchema = z.object({
   type: locationType,
   aiDescription: z.string().nullable(),
   notes: z.string().nullable(),
-  depth: z.coerce.number().int().nonnegative(),
 });
 
 const ancestorRowSchema = z.object({
@@ -76,59 +77,42 @@ const ancestorRowSchema = z.object({
   type: locationType,
 });
 
-const breakdownLocationRowSchema = z.object({
-  id: locationIdSchema,
-  parentId: locationIdSchema.nullable(),
-  shortcode: z.string(),
-  name: z.string(),
-  type: locationType,
-});
-
 /**
  * Build the location hierarchy as `RawLocationDetail` roots.
  *
  * With no `rootId` this is the whole forest (every parentless location).
- * With one, the CTE is anchored at that location and the return value is its
- * CHILDREN — the descendant forest under it, not the anchor itself — which is
- * what a subtree table on a detail page wants to render.
+ * With one, the canonical subtree CTE is anchored at that location and the
+ * return value is its CHILDREN — the descendant forest under it, not the
+ * anchor itself — which is what a subtree table on a detail page wants to render.
  */
 export const buildLocationTree = async (db: Database, rootId?: LocationId) => {
-  const baseCondition = () =>
-    rootId ? sql`l."id" = ${rootId}` : sql`l."parentId" IS NULL`;
-  // Drizzle doesn't support recursive CTEs in the query builder,
-  // so we'll use raw SQL for the recursive query
-  // Excludes soft-deleted locations
-  const res = await getDb(db).execute(
-    sql`
-    WITH RECURSIVE location_tree AS (
-      -- Base case: the anchor location, or every root (excludes soft-deleted)
-      SELECT
-        l.*,
-        0 as depth
-      FROM ${location} l
-      WHERE ${baseCondition()} AND ${notDeleted("l")}
+  const subtreeNodes = await loadLocationSubtreeWithRollups(db, rootId);
+  if (subtreeNodes.length === 0) return [];
 
-      UNION ALL
-
-      -- Recursive case: children of locations in the tree (excludes soft-deleted)
-      SELECT
-        l.*,
-        lt.depth + 1 as depth
-      FROM ${location} l
-      INNER JOIN location_tree lt ON l."parentId" = lt.id
-      WHERE lt.depth < ${MAX_TREE_DEPTH} AND ${notDeleted("l")}
-    )
-    SELECT lt.*, ${locationAiDescriptionSql(sql`lt."id"`)} AS "aiDescription"
-    FROM location_tree lt
-    ORDER BY lt.depth, lt.name
-  `,
-    "objects",
+  const locationIds = subtreeNodes.map((node) => node.id);
+  const depthById = new Map(subtreeNodes.map((node) => [node.id, node.depth]));
+  const subtreeRollups = new Map<LocationId, LocationSubtreeRollup>(
+    subtreeNodes.map((node) => [node.id, node]),
   );
 
-  const locationsMap = new Map<LocationId, LocationWithParentChild>();
-  const rootLocations: LocationWithParentChild[] = [];
-
-  const locationRows = z.array(locationTreeRowSchema).parse(res);
+  // Hydrate full location scalar columns + aiDescription for the visited nodes.
+  const rawScalars = z.array(locationScalarRowSchema).parse(
+    await getDb(db).execute(
+      sql`
+        SELECT l.*, ${locationAiDescriptionSql(sql`l."id"`)} AS "aiDescription"
+        FROM ${location} l
+        WHERE l."id" = ANY(${uuidArrayParam(locationIds)})
+          AND ${notDeleted("l")}
+      `,
+      "objects",
+    ),
+  );
+  const scalarById = new Map(rawScalars.map((row) => [row.id, row]));
+  // Preserve canonical (depth, name) order from `loadLocationSubtreeWithRollups`.
+  const locationRows = subtreeNodes.flatMap((node) => {
+    const scalar = scalarById.get(node.id);
+    return scalar ? [scalar] : [];
+  });
 
   // Every tree row may be a physical instance of a Product. Hydrate those
   // identity products (and their displayable cover) as one batch rather than
@@ -162,9 +146,6 @@ export const buildLocationTree = async (db: Database, rootId?: LocationId) => {
           },
         })
       : Promise.resolve([]);
-  const identityProductsPromise = loadIdentityProducts();
-  // Batch fetch all images for all locations in one query to avoid N+1
-  const locationIds = locationRows.map((loc) => loc.id);
   const loadLocationImages = () =>
     locationIds.length > 0
       ? getRelationalDb(db).query.entityAttachment.findMany({
@@ -184,6 +165,7 @@ export const buildLocationTree = async (db: Database, rootId?: LocationId) => {
           },
         })
       : Promise.resolve([]);
+
   const [
     identityProducts,
     allLocationImages,
@@ -192,7 +174,7 @@ export const buildLocationTree = async (db: Database, rootId?: LocationId) => {
     dataQualities,
     displayImages,
   ] = await Promise.all([
-    identityProductsPromise,
+    loadIdentityProducts(),
     loadLocationImages(),
     // The same loader supplies both inventory rows and directItemCount.
     loadStockItemsByLocation(db, locationIds),
@@ -217,35 +199,44 @@ export const buildLocationTree = async (db: Database, rootId?: LocationId) => {
     imagesByLocationId.set(locationId, existing);
   }
 
+  const locationsMap = new Map<LocationId, LocationWithParentChild>();
+  const rootLocations: LocationWithParentChild[] = [];
   for (const loc of locationRows) {
-    const locationWithRelations: LocationWithParentChild = {
+    locationsMap.set(loc.id, {
       ...loc,
       children: [],
       parent: null,
       product: loc.productId ? (productsById.get(loc.productId) ?? null) : null,
       images: imagesByLocationId.get(loc.id) ?? [],
       inventoryItems: inventoryByLocationId.get(loc.id) ?? [],
-    };
-    locationsMap.set(loc.id, locationWithRelations);
+    });
   }
 
-  // Second pass: build parent-child relationships
+  // Second pass: link parent-child relationships strictly along increasing
+  // depth so a malformed parent cycle can never form a cycle in JS.
   for (const loc of locationRows) {
     const current = locationsMap.get(loc.id);
     if (!current) {
       throw new Error(`Parsed location tree row was not indexed: ${loc.id}`);
     }
 
-    if (loc.parentId) {
+    if (loc.parentId && loc.id !== rootId && loc.parentId !== loc.id) {
       const parent = locationsMap.get(loc.parentId);
-      if (parent) {
+      const parentDepth = depthById.get(loc.parentId);
+      const currentDepth = depthById.get(loc.id);
+      if (
+        parent &&
+        parentDepth !== undefined &&
+        currentDepth !== undefined &&
+        parentDepth < currentDepth
+      ) {
         current.parent = parent;
         if (!parent.children) {
           parent.children = [];
         }
         parent.children.push(current);
       }
-    } else {
+    } else if (!loc.parentId) {
       rootLocations.push(current);
     }
   }
@@ -257,16 +248,17 @@ export const buildLocationTree = async (db: Database, rootId?: LocationId) => {
     ? (locationsMap.get(rootId)?.children ?? [])
     : rootLocations;
 
-  const tree: RawLocationDetail[] = roots.map((x) => {
-    return buildLocationWithChildren(
+  const tree: RawLocationDetail[] = roots.map((x) =>
+    buildLocationWithChildren(
       x,
       undefined,
       false,
       valuations,
       dataQualities,
       displayImages,
-    );
-  });
+      subtreeRollups,
+    ),
+  );
   return hydrateImageReadProjection(db, tree);
 };
 
@@ -282,65 +274,19 @@ export type LocationAncestorRung = LocationAncestorOut & {
 
 /**
  * Lightweight, root-included inventory count tree for the location detail
- * drill-down. This deliberately reads no images, products, or inventory row
- * payloads: only the location scalars and grouped stock counts it renders.
+ * drill-down. Reads directly from the canonical subtree rollup CTE without
+ * hydrating images, products, or inventory row payloads.
  */
 export const getLocationInventoryBreakdown = async (
   db: Database,
   rootId: LocationId,
 ): Promise<LocationInventoryBreakdownOut | null> => {
-  const dbClient = getDb(db);
-  const treeResult = await dbClient.execute(
-    sql`
-    WITH RECURSIVE location_tree AS (
-      SELECT l."id", l."parentId", l."shortcode", l."name", 0 AS depth
-      FROM ${location} l
-      WHERE l."id" = ${rootId} AND ${notDeleted("l")}
-
-      UNION ALL
-
-      SELECT l."id", l."parentId", l."shortcode", l."name", lt.depth + 1
-      FROM ${location} l
-      INNER JOIN location_tree lt ON l."parentId" = lt."id"
-      WHERE ${notDeleted("l")} AND lt.depth < ${MAX_TREE_DEPTH}
-    )
-    SELECT "id", "parentId", "shortcode", "name"
-    FROM location_tree
-  `,
-    "objects",
-  );
-  const rows = z.array(breakdownLocationRowSchema).parse(treeResult);
+  const rows = await loadLocationSubtreeWithRollups(db, rootId);
   if (rows.length === 0) return null;
-
-  const ids = rows.map((row) => row.id);
-  const directCounts = await dbClient
-    .select({
-      locationId: inventoryEntry.locationId,
-      itemCount: count(),
-    })
-    .from(inventoryEntry)
-    .innerJoin(
-      product,
-      and(eq(product.id, inventoryEntry.productId), notDeleted(product)),
-    )
-    .innerJoin(
-      location,
-      and(eq(location.id, inventoryEntry.locationId), notDeleted(location)),
-    )
-    .where(
-      and(
-        inArray(inventoryEntry.locationId, ids),
-        notDeleted(inventoryEntry),
-        stockOnly(),
-      ),
-    )
-    .groupBy(inventoryEntry.locationId);
-  const countsByLocationId = new Map(
-    directCounts.map((row) => [row.locationId, Number(row.itemCount)]),
-  );
 
   type MutableNode = Omit<LocationInventoryBreakdownOut, "children"> & {
     parentId: LocationId | null;
+    depth: number;
     children: MutableNode[];
   };
   const byId = new Map<LocationId, MutableNode>();
@@ -348,64 +294,58 @@ export const getLocationInventoryBreakdown = async (
     byId.set(row.id, {
       id: parseShortcodeFor("location", row.shortcode),
       name: row.name,
-      directItemCount: countsByLocationId.get(row.id) ?? 0,
-      totalItemCount: 0,
+      directItemCount: row.directItemCount,
+      totalItemCount: row.totalItemCount,
+      depth: row.depth,
       children: [],
       parentId: row.parentId,
     });
   }
   for (const [id, node] of byId) {
-    if (id === rootId) continue;
-    const parent = node.parentId ? byId.get(node.parentId) : undefined;
-    if (parent) parent.children.push(node);
+    if (id === rootId || !node.parentId || node.parentId === id) continue;
+    const parent = byId.get(node.parentId);
+    if (parent && parent.depth < node.depth) {
+      parent.children.push(node);
+    }
   }
   const root = byId.get(rootId);
   if (!root) return null;
 
-  const finalize = (node: MutableNode): LocationInventoryBreakdownOut => {
-    const children = node.children
+  const finalize = (node: MutableNode): LocationInventoryBreakdownOut => ({
+    id: node.id,
+    name: node.name,
+    directItemCount: node.directItemCount,
+    totalItemCount: node.totalItemCount,
+    children: node.children
       .sort((a, b) => a.name.localeCompare(b.name))
-      .map(finalize);
-    return {
-      id: node.id,
-      name: node.name,
-      directItemCount: node.directItemCount,
-      totalItemCount:
-        node.directItemCount +
-        children.reduce((total, child) => total + child.totalItemCount, 0),
-      children,
-    };
-  };
+      .map(finalize),
+  });
   return finalize(root);
 };
 
 /**
- * Root-first ancestor chain for each of `ids`, batched into ONE query.
+ * Root-first ancestor chain for each of `ids`, batched into ONE cycle-safe query.
  *
- * The upward twin of {@link buildLocationTree}, and the reason `loadLocationTree`'s
- * per-level `findFirst` loop must not be reused for list-shaped reads: this
- * costs one round-trip for a whole page instead of one per ancestor per row.
+ * The upward twin of {@link buildLocationTree}, shared by picker reads,
+ * breadcrumbs, cycle checks, and `loadLocationTree`.
  *
- * Deliberately does NOT skip soft-deleted rungs, matching `loadLocationTree`'s
- * walk. A picker resolves a typed `LOC-` code through that read and a typed
- * name through this one, so any divergence here shows the SAME location two
- * different breadcrumbs depending on how it was found. `Location.parentId` is
- * `must-target-live` (entity-edge-semantics), so a live location under a
+ * Deliberately does NOT skip soft-deleted rungs, so a picker resolving a typed
+ * `LOC-` code and a typed name never disagree on breadcrumbs. `Location.parentId`
+ * is `must-target-live` (entity-edge-semantics), so a live location under a
  * deleted parent is a referential-liveness violation that
- * `findReferentialLivenessViolations` already reports — it is not a state for
- * two render paths to paper over in two different ways.
+ * `findReferentialLivenessViolations` already reports.
  *
- * (`buildLocationTree` does filter deleted rows — going DOWN, a soft-deleted
- * node must not appear as a row at all. Different question.)
+ * (`buildLocationTree` and `loadLocationSubtreeWithRollups` do filter deleted
+ * rows — going DOWN, a soft-deleted node must not appear or contribute items.)
  */
 export const loadLocationAncestorsWithIds = async (
-  db: Database,
-  ids: LocationId[],
+  db: Database | DrizzleTransaction,
+  ids: readonly LocationId[],
 ): Promise<Map<LocationId, LocationAncestorRung[]>> => {
   const byId = new Map<LocationId, LocationAncestorRung[]>();
   if (ids.length === 0) return byId;
 
-  const res = await getDb(db).execute(
+  const res = await unwrapDb(db).execute(
     sql`
     WITH RECURSIVE ancestors AS (
       -- Base case: the seed rows themselves, carrying their own id as \`root\`
@@ -417,27 +357,29 @@ export const loadLocationAncestorsWithIds = async (
         ${location.id} AS "locationId",
         ${location.parentId} AS "parentId",
         0 AS depth,
+        ARRAY[${location.id}] AS path,
         ${location.shortcode},
         ${location.name},
         ${location.type}
       FROM ${location}
-      WHERE ${inArray(location.id, ids)}
+      WHERE ${inArray(location.id, [...ids])}
 
       UNION ALL
 
-      -- Recursive case: walk UP to each row's parent. No deletedAt filter —
-      -- see the doc comment: this has to match loadLocationTree's walk.
+      -- Recursive case: walk UP to each row's parent, cycle-guarded via
+      -- \`NOT (l."id" = ANY(a.path))\`. No deletedAt filter — see doc comment.
       SELECT
         a.root,
         l."id" AS "locationId",
         l."parentId" AS "parentId",
         a.depth + 1 AS depth,
+        a.path || l."id" AS path,
         l."shortcode",
         l."name",
         l."type"
       FROM ${location} l
       INNER JOIN ancestors a ON l."id" = a."parentId"
-      WHERE a.depth < ${MAX_TREE_DEPTH}
+      WHERE NOT (l."id" = ANY(a.path))
     )
     SELECT root, "locationId", depth, "shortcode", "name", "type"
     FROM ancestors
@@ -471,8 +413,8 @@ export const loadLocationAncestorsWithIds = async (
  * than one strip here.
  */
 export const loadLocationAncestors = async (
-  db: Database,
-  ids: LocationId[],
+  db: Database | DrizzleTransaction,
+  ids: readonly LocationId[],
 ): Promise<Map<LocationId, LocationAncestorOut[]>> => {
   const withIds = await loadLocationAncestorsWithIds(db, ids);
   return new Map(
@@ -484,10 +426,10 @@ export const loadLocationAncestors = async (
 };
 
 /**
- * Check if setting a new parent would create a circular reference
+ * Check if setting a new parent would create a circular reference.
  *
- * Walks up the parent chain from the proposed parent to check if we'd
- * encounter the location being updated (which would create a cycle).
+ * Walks up the parent chain from the proposed parent in one cycle-safe query
+ * to check if we'd encounter the location being updated.
  *
  * @returns true if the change would create a cycle, false if safe
  */
@@ -501,25 +443,10 @@ export const wouldCreateParentCycle = async (
     return true;
   }
 
-  // Walk up the parent chain from the proposed parent
-  let currentId: LocationId | null = newParentId;
-  while (currentId) {
-    if (currentId === locationId) {
-      return true; // Found a cycle
-    }
-    const ancestorId: LocationId = currentId;
-    const parentLocation: { parentId: LocationId | null } | undefined =
-      await getRelationalDb(db).query.location.findFirst({
-        where: {
-          RAW: (table: PgTable) =>
-            relationalSql(table, eq(location.id, ancestorId)),
-        },
-        columns: { parentId: true },
-      });
-    currentId = parentLocation?.parentId ?? null;
-  }
-
-  return false;
+  const ancestors =
+    (await loadLocationAncestorsWithIds(db, [newParentId])).get(newParentId) ??
+    [];
+  return ancestors.some((rung) => rung.locationId === locationId);
 };
 
 /** A location and the locations above it, outermost first. */

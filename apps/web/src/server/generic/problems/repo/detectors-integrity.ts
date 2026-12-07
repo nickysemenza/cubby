@@ -110,6 +110,7 @@ import {
 } from "~/server/db/helpers/record-key";
 import { cookbook, entityLink, recipe } from "~/server/db/schema";
 import { emailLinkDecisionsForPurchasesSql } from "~/server/domains/email/repo/email-decision-sql";
+import { normalizeTitle } from "~/server/domains/recipe/repo/crud";
 import { liveLinks } from "~/server/generic/entity-links/repo/entity-links";
 import { lookupShortcodes } from "~/server/generic/shortcode/repo/shortcode-resolver";
 
@@ -929,7 +930,7 @@ export function evaluateCookbookSourceCoverage(
   for (const row of liveRecipes) {
     if (row.cookbookSourceRecipeId === null) {
       missingSourceIdCount += 1;
-      legacyTitles.add(row.name.trim().toLowerCase());
+      legacyTitles.add(normalizeTitle(row.name));
     } else {
       countsBySourceId.set(
         row.cookbookSourceRecipeId,
@@ -948,7 +949,7 @@ export function evaluateCookbookSourceCoverage(
   const uncoveredSourceCount = sourceEntries.filter(
     (entry) =>
       !countsBySourceId.has(entry.id) &&
-      !legacyTitles.has(entry.name.trim().toLowerCase()),
+      !legacyTitles.has(normalizeTitle(entry.name)),
   ).length;
 
   return {

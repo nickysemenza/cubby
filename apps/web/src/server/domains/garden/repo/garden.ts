@@ -474,6 +474,7 @@ export const createPlanting = defineMutationWriter({
           notes: data.notes ?? null,
           plannedWindow: data.plannedWindow ?? null,
           sowedOn: data.season?.start ?? null,
+          plannedTransplantOn: data.plannedTransplantOn ?? null,
           transplantedOn: data.transplantedOn ?? null,
           finishedOn: data.season?.end ?? null,
         },
@@ -643,6 +644,7 @@ export const updatePlanting = defineMutationWriter({
         plannedWindow: data.plannedWindow,
         sowedOn:
           data.season === undefined ? undefined : (data.season?.start ?? null),
+        plannedTransplantOn: data.plannedTransplantOn,
         transplantedOn: data.transplantedOn,
         finishedOn:
           data.season === undefined ? undefined : (data.season?.end ?? null),

@@ -117,6 +117,7 @@ export const { definition, readSchemas } = defineEntityModel({
             "sourceProductId",
             "quantity",
             "plannedWindow",
+            "plannedTransplantOn",
             "season",
             "transplantedOn",
             "notes",
@@ -234,9 +235,9 @@ export const { definition, readSchemas } = defineEntityModel({
         control: {
           kind: "select",
           suggest: {
-            basis: ["transplantedOn", "season"],
+            basis: ["plannedTransplantOn", "transplantedOn", "season"],
             rules: [
-              `Infer the planting lifecycle status from its dates, compared with Today. A finished date on or before Today indicates finished. A sow or transplant date on or before Today indicates growing. A sow or transplant date after Today is an estimate on a planned planting, so choose planned; with no dates choose planned.`,
+              `Infer the planting lifecycle status from its dates, compared with Today. A finished date on or before Today indicates finished. A sow or actual transplant date on or before Today indicates growing. A planned transplant date alone, or a future sow/transplant estimate, indicates planned; with no dates choose planned.`,
             ],
           },
           options: [
@@ -316,6 +317,20 @@ export const { definition, readSchemas } = defineEntityModel({
         },
       },
       { output: false, key: "sowedOn", kind: "date", nullable: true },
+      {
+        audit: false,
+        key: "plannedTransplantOn",
+        kind: "date",
+        nullable: true,
+        control: { kind: "date" },
+        display: {
+          columnGroup: "Schedule",
+          columnLabel: "Transplant on",
+          format: "plainDate",
+          listHidden: true,
+        },
+        validation: defaultVal(plainDate.nullable(), null),
+      },
       {
         audit: false,
         key: "transplantedOn",
@@ -462,6 +477,7 @@ export const { definition, readSchemas } = defineEntityModel({
       "notes",
       "plannedWindow",
       "sowedOn",
+      "plannedTransplantOn",
       "transplantedOn",
       "finishedOn",
       { key: "createdAt" },
@@ -492,6 +508,7 @@ export const { definition, readSchemas } = defineEntityModel({
           "notes",
           "plannedWindow",
           "season",
+          "plannedTransplantOn",
           "transplantedOn",
         ],
       },
@@ -578,6 +595,21 @@ export const { definition, readSchemas } = defineEntityModel({
         },
         placeholder: "Filter by sow date...",
         options: presenceOptions("Has sow date"),
+      },
+      {
+        columnId: "plannedTransplantOn",
+        label: "Planned transplant",
+        kind: "range",
+        deriveSchema: true,
+        stored: true,
+        wire: {
+          kind: "range",
+          from: "plannedTransplantOnFrom",
+          to: "plannedTransplantOnTo",
+          presence: "plannedTransplantOnPresenceFilter",
+        },
+        placeholder: "Filter by planned transplant date...",
+        options: presenceOptions("Has planned transplant date"),
       },
       {
         columnId: "transplantedOn",

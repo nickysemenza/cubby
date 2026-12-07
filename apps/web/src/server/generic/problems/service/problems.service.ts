@@ -48,7 +48,9 @@ import {
   applyReparsedStaleLines,
   countReparseableLines,
   findStaleIngredientParses,
+  parsedV2ValuesFromIngredient,
   type ReparsedStaleLineWrite,
+  type ReparseLinesFn,
 } from "~/server/generic/problems/repo/reparse";
 import { type UpcLookupBatchPort } from "~/server/generic/problems/service/problem-diagnostics.service";
 import { executeProblem } from "~/server/generic/problems/service/problem-execution.service";
@@ -192,9 +194,12 @@ export async function prepareProductConversionCoverage(
 export const reparseStaleIngredientParsesBatch = async (
   db: Database,
   stale: Awaited<ReturnType<typeof findStaleIngredientParses>>,
+  options: { parseLines?: ReparseLinesFn } = {},
 ): Promise<{ updated: number; recipesAffected: RecipeId[] }> => {
   const driftNames = uniq(
-    stale.filter((s) => s.nameDrift).map((s) => s.parsedName),
+    stale
+      .filter((s) => s.nameDrift && s.parsedName.trim())
+      .map((s) => s.parsedName),
   );
   const idByName = new Map(
     await Promise.all(
@@ -208,14 +213,16 @@ export const reparseStaleIngredientParsesBatch = async (
     ),
   );
   const writes: ReparsedStaleLineWrite[] = stale.map((row) => {
-    const values: ReparsedStaleLineWrite["values"] = {};
+    const values: ReparsedStaleLineWrite["values"] = {
+      ...parsedV2ValuesFromIngredient(row.parsed),
+    };
     if (row.amountDrift) values.amounts = row.parsedAmounts;
     if (row.modifierDrift) values.modifier = row.parsedModifier;
-    if (row.nameDrift)
+    if (row.nameDrift && row.parsedName.trim())
       values.ingredientId = idByName.get(row.parsedName.toLowerCase());
     return { recipeSectionIngredientId: row.recipeSectionIngredientId, values };
   });
-  await applyReparsedStaleLines(db, writes);
+  await applyReparsedStaleLines(db, writes, options);
   return {
     updated: stale.length,
     recipesAffected: uniq(stale.map((s) => s.recipeEntityId)),

@@ -1,13 +1,23 @@
 import {
+  type MealFoodEntryId,
+  type MealId,
+  type LedgerPartyId,
+  type ProductId,
+  type IngredientId,
+} from "@cubby/schemas/identifiers";
+import { rawMealFoodEntryOut } from "@cubby/schemas/meal-fields";
+import {
   buildNutrition,
   type MeasureEstimate,
   type NutritionTotals,
   withMacros,
 } from "@cubby/schemas/nutrition";
+import { testShortcode } from "@cubby/schemas/testing";
 import { describe, expect, it } from "vitest";
 
 import { aggregateTotals } from "~/lib/nutrition-estimates";
 
+import { mapMealFoodEntryRow } from "./food";
 import { batchTotalsFor, portionTotalsFor, yieldBasisFor } from "./portions";
 
 const complete = (
@@ -124,6 +134,111 @@ describe("meal portion estimates", () => {
       status: "partial",
       lower: 800,
       upper: 960,
+    });
+  });
+});
+
+describe("mapMealFoodEntryRow", () => {
+  it("maps product, ingredient, and manual food entries into rawMealFoodEntryOut", () => {
+    const mealCode = testShortcode("meal", "MEL-FOOD");
+    const eaterCode = testShortcode("ledgerParty", "LPY-EATR");
+    const productCode = testShortcode("product", "PRD-YOGU");
+    const ingredientCode = testShortcode("ingredient", "ING-BERR");
+    const createdAt = new Date("2026-06-16T08:00:00Z");
+    const updatedAt = new Date("2026-06-16T08:05:00Z");
+
+    const baseEntry = {
+      id: "00000000-0000-4000-8000-000000000001" as MealFoodEntryId,
+      mealId: "00000000-0000-4000-8000-000000000002" as MealId,
+      ledgerPartyId: "00000000-0000-4000-8000-000000000003" as LedgerPartyId,
+      productId: null as ProductId | null,
+      ingredientId: null as IngredientId | null,
+      amountValue: 150 as number | null,
+      amountUnit: "g" as string | null,
+      name: null as string | null,
+      nutrients: null as { kcal?: number } | null,
+      createdAt,
+      updatedAt,
+      deletedAt: null,
+    };
+
+    const productMapped = rawMealFoodEntryOut.parse(
+      mapMealFoodEntryRow(mealCode, {
+        entry: {
+          ...baseEntry,
+          sourceKind: "product",
+          productId: "00000000-0000-4000-8000-000000000004" as ProductId,
+        },
+        eaterId: eaterCode,
+        eaterName: "Synthetic Member",
+        productId: productCode,
+        productName: "Plain Yogurt",
+        ingredientId: null,
+        ingredientName: null,
+      }),
+    );
+    expect(productMapped).toMatchObject({
+      mealId: mealCode,
+      sourceKind: "product",
+      ledgerPartyId: eaterCode,
+      eater: { id: eaterCode, name: "Synthetic Member" },
+      productId: productCode,
+      ingredientId: null,
+      name: "Plain Yogurt",
+      amount: { value: 150, unit: "g" },
+      nutrients: null,
+    });
+
+    const ingredientMapped = rawMealFoodEntryOut.parse(
+      mapMealFoodEntryRow(mealCode, {
+        entry: {
+          ...baseEntry,
+          sourceKind: "ingredient",
+          ingredientId: "00000000-0000-4000-8000-000000000005" as IngredientId,
+          amountValue: 50,
+        },
+        eaterId: eaterCode,
+        eaterName: "Synthetic Member",
+        productId: null,
+        productName: null,
+        ingredientId: ingredientCode,
+        ingredientName: "Blueberries",
+      }),
+    );
+    expect(ingredientMapped).toMatchObject({
+      sourceKind: "ingredient",
+      productId: null,
+      ingredientId: ingredientCode,
+      name: "Blueberries",
+      amount: { value: 50, unit: "g" },
+      nutrients: null,
+    });
+
+    const manualMapped = rawMealFoodEntryOut.parse(
+      mapMealFoodEntryRow(mealCode, {
+        entry: {
+          ...baseEntry,
+          sourceKind: "manual",
+          amountValue: null,
+          amountUnit: null,
+          name: "Cafe latte",
+          nutrients: { kcal: 190 },
+        },
+        eaterId: eaterCode,
+        eaterName: "Synthetic Member",
+        productId: null,
+        productName: null,
+        ingredientId: null,
+        ingredientName: null,
+      }),
+    );
+    expect(manualMapped).toMatchObject({
+      sourceKind: "manual",
+      productId: null,
+      ingredientId: null,
+      name: "Cafe latte",
+      amount: null,
+      nutrients: { kcal: 190 },
     });
   });
 });

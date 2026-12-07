@@ -205,7 +205,7 @@ export const productFilterFields = {
     .boolean()
     .optional()
     .describe(
-      "Products expected once but recorded more than once within stock or installed placement.",
+      "Products expected once but recorded more than once across inventory placements, or recorded under multiple placements at the same location.",
     ),
   ownershipReconciliation: z
     .boolean()

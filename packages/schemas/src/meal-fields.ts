@@ -2,17 +2,48 @@ import { z } from "zod";
 import { timestampedFields } from "./base-entity";
 import { storedProjectionVersionsSchema } from "./field-envelope";
 import {
+  ingredientShortcode,
+  ledgerPartyShortcode,
+  mealFoodEntryId,
   mealRecipeId,
   mealShortcode,
+  productShortcode,
   recipeShortcode,
 } from "./identifier-fields";
-import { mealScale, mealYieldGrams } from "./meal-shared";
-import { nutritionTotals } from "./nutrition";
+import { ledgerPartyRefOut } from "./ledger-party-fields";
+import { mealFoodAmount, mealScale, mealYieldGrams } from "./meal-shared";
+import { nutrientKey, nutritionTotals } from "./nutrition";
 import {
   rawRecipeTopLevel,
   recipeDecisions,
   recipeTotals,
 } from "./recipe-shared";
+
+/** @public Names a generated native model. */
+export const mealFoodNutrients = z
+  .partialRecord(nutrientKey, z.number().nonnegative())
+  .refine(
+    (values) => Object.values(values).some((value) => value != null),
+    "Enter at least one nutrient",
+  );
+export type MealFoodNutrients = z.infer<typeof mealFoodNutrients>;
+
+const mealFoodSourceKind = z.enum(["ingredient", "product", "manual"]);
+
+export const rawMealFoodEntryOut = z.object({
+  id: mealFoodEntryId,
+  mealId: mealShortcode,
+  sourceKind: mealFoodSourceKind,
+  ledgerPartyId: ledgerPartyShortcode,
+  eater: ledgerPartyRefOut,
+  productId: productShortcode.nullable(),
+  ingredientId: ingredientShortcode.nullable(),
+  name: z.string(),
+  amount: mealFoodAmount.nullable(),
+  nutrients: mealFoodNutrients.nullable(),
+  ...timestampedFields,
+});
+export type RawMealFoodEntryOut = z.infer<typeof rawMealFoodEntryOut>;
 
 export const mealRecipeInput = z.object({
   recipeId: recipeShortcode.describe("Recipe ID to plan into the meal"),

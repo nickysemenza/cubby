@@ -218,4 +218,71 @@ describe("cookbookRecipeToRecipeInput", () => {
       lookupSpy.mockRestore();
     }
   });
+
+  it("normalizes whitespace in cookbook recipe titles and routes raw lines through injected hybrid parser", async () => {
+    const recipe = syntheticCookbookRecipe([
+      "1+1 weird mystery flour",
+      "1 tsp kosher salt",
+    ]);
+    recipe.name = "  Chocolate  Chip\n\tCookies  ";
+    recipe.title = recipe.name;
+
+    const extraction = {
+      chapters: [{ title: "Cookies", items: [recipe] }],
+    } as unknown as CookbookExtraction;
+
+    const repairedCode = testShortcode("ingredient", "spelt-flour");
+    const saltCode = testShortcode("ingredient", "kosher-salt");
+    const importCtx: CookbookImportContext = {
+      titleToId: new Map(),
+      extraction,
+      ingredientIdByName: new Map([
+        ["spelt flour", repairedCode],
+        ["kosher salt", saltCode],
+      ]),
+    };
+
+    const parseLines = vi.fn(async (rawLines: readonly string[]) => {
+      const passA = wasm.parse_ingredient_lines([...rawLines]);
+      return passA.map((line, i) =>
+        i === 0
+          ? {
+              ...line,
+              items: [{ name: "spelt flour", canonical_name: "spelt flour" }],
+              effective_amounts: [{ unit: "cup", value: 2 }],
+              parse_notes: {
+                ...line.parse_notes,
+                confidence: "high" as const,
+                fell_back: false,
+                unparsed_digit: false,
+              },
+            }
+          : line,
+      );
+    });
+
+    const converted = await cookbookRecipeToRecipeInput(
+      recipe,
+      "Cookies",
+      {} as Database,
+      importCtx,
+      { parseLines },
+    );
+
+    expect(converted.name).toBe("Chocolate Chip Cookies");
+    expect(parseLines).toHaveBeenCalledTimes(1);
+    expect(parseLines).toHaveBeenCalledWith([
+      "1+1 weird mystery flour",
+      "1 tsp kosher salt",
+    ]);
+    expect(converted.sections[0]?.ingredients?.[0]).toMatchObject({
+      type: "ingredient",
+      ingredientId: repairedCode,
+      amounts: [{ value: 2, unit: "cup" }],
+    });
+    expect(converted.sections[0]?.ingredients?.[1]).toMatchObject({
+      type: "ingredient",
+      ingredientId: saltCode,
+    });
+  });
 });

@@ -380,7 +380,9 @@ async function ensureImageProcessingJob(
       const { rows } = await tx.execute<{ id: string; state: string }>(sql`
         WITH obsolete AS (
           UPDATE "ImageProcessingJob" SET "supersededAt" = now(), "leaseUntil" = NULL,
-            state = CASE WHEN state = ${imageProcessingJobState.enum.pending} THEN ${imageProcessingJobState.enum.skipped} ELSE state END
+            state = CASE WHEN state = ${imageProcessingJobState.enum.pending} THEN ${imageProcessingJobState.enum.skipped} ELSE state END,
+            "completedAt" = CASE WHEN state = ${imageProcessingJobState.enum.pending} THEN coalesce("completedAt", now()) ELSE "completedAt" END,
+            "lastError" = CASE WHEN state = ${imageProcessingJobState.enum.pending} THEN coalesce("lastError", 'Image source content changed before processing') ELSE "lastError" END
           WHERE "imageId" = ${values.imageId}::uuid AND kind = ${values.kind}
             AND "supersededAt" IS NULL AND "sourceContentHash" <> ${values.sourceContentHash}
           RETURNING "askId"
@@ -1763,7 +1765,7 @@ async function adoptNegativeSubjectLiftCompletion(
       completedAt: sql`now()`,
       leaseUntil: null,
       failures: 0,
-      lastError: null,
+      lastError: outcome.reason,
     })
     .where(eq(imageProcessingJob.id, job.id));
   return true;

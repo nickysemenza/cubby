@@ -1493,7 +1493,7 @@ export async function findPhotoPurchaseDuplicatePairs(
   db: Database,
   options: FindPhotoPurchaseDuplicatePairsOptions = {},
 ): Promise<FindPhotoPurchaseDuplicatePairsResult> {
-  const limit = Math.max(1, Math.min(options.limit ?? 5_000, 10_000));
+  const limit = Math.max(1, Math.min(options.limit ?? 15_000, 20_000));
   const conditions = [notDeleted(product)];
   if (options.brandId) {
     conditions.push(

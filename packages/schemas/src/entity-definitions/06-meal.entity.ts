@@ -24,6 +24,7 @@ import {
 } from "@cubby/schemas/meal-classification";
 import {
   mealRecipeInput,
+  rawMealFoodEntryOut,
   rawMealRecipeOut,
   mealTotals,
 } from "@cubby/schemas/meal-fields";
@@ -411,6 +412,29 @@ Rules:
             create: z.array(mealRecipeInput).optional(),
             update: null,
           },
+        },
+        {
+          audit: false,
+          key: "foodEntries",
+          kind: "json",
+          display: { detail: false, list: false },
+          provenance: {
+            kind: "relation",
+            sources: [
+              { entity: "product", relation: "food-products" },
+              { entity: "ingredient", relation: "food-ingredients" },
+            ],
+          },
+          explanation: {
+            ruleId: "meal.food-entries",
+            description:
+              "Direct product, ingredient, and manual food entries recorded for eaters at this meal.",
+            readPath: "foodEntries",
+            sourceDependencies: [
+              { path: "foodEntries", label: "Direct food entries" },
+            ],
+          },
+          validation: readOnly(z.array(rawMealFoodEntryOut)),
         },
         ...galleryWriteFields(),
         galleryImagesField("meal", "Meal", z.array(imageOut)),

@@ -54,7 +54,7 @@ import { getErrorMessage } from "@cubby/shared";
  *  - a discard commits the group's images as `skip` so the run can complete.
  */
 import { countLabel } from "@cubby/shared/pluralize";
-import { and, desc, eq, inArray, isNull } from "drizzle-orm";
+import { and, desc, eq, inArray, isNull, sql } from "drizzle-orm";
 import { z } from "zod";
 
 import type { Database } from "~/server/db";
@@ -2412,7 +2412,9 @@ async function loadPhotoRunImages(
         kind: imageProcessingJob.kind,
         processorRevision: imageProcessingJob.processorRevision,
         state: imageJobDisplayStateSql(),
-        lastError: imageProcessingJob.lastError,
+        lastError: sql<
+          string | null
+        >`coalesce(${imageProcessingJob.lastError}, nullif(${imageProcessingJob.result}->>'reason', ''))`,
         dispatchedAt: imageProcessingJob.dispatchedAt,
         completedAt: imageProcessingJob.completedAt,
         sourceContentHash: imageProcessingJob.sourceContentHash,

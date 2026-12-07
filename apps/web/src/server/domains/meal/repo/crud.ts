@@ -62,6 +62,7 @@ import {
 import { insertWithShortcode } from "~/server/generic/shortcode/repo/shortcode-utils";
 import { changed } from "~/server/kernel/api";
 
+import { loadMealFoodEntriesByMealIds, mapMealFoodEntryRow } from "./food";
 import {
   rollupMealTotals,
   mealRecipeFields,
@@ -168,6 +169,12 @@ export const mealScaffold = listScaffold("meal", meal, {
         });
         return new Map(rows.map((row) => [row.id, mapImages(row.images)]));
       });
+      const foodEntries = bind.ids(({ db, ids }) =>
+        loadMealFoodEntriesByMealIds(
+          db,
+          ids.map((id) => parseEntityId("meal", id)),
+        ),
+      );
       return [
         bind(rawMealList.pick({ displayName: true }), (row) => ({
           displayName: row.name?.trim() || row.date,
@@ -178,6 +185,17 @@ export const mealScaffold = listScaffold("meal", meal, {
             const values = loaded.get(row.id);
             if (!values) throw new Error("Meal recipes were not loaded");
             return values;
+          },
+        ),
+        foodEntries.fields(
+          rawMealList.pick({ foodEntries: true }),
+          (row, loaded) => {
+            const mealId = parseShortcodeFor("meal", row.shortcode);
+            return {
+              foodEntries: (loaded.get(row.id) ?? []).map((entry) =>
+                mapMealFoodEntryRow(mealId, entry),
+              ),
+            };
           },
         ),
         planned.fields(

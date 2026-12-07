@@ -10,7 +10,7 @@ import { describe, expect, it } from "vitest";
 
 import { getDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
-import { location, product } from "~/server/db/schema";
+import { inventoryEntry, location, product } from "~/server/db/schema";
 import { createIngredient } from "~/server/domains/ingredient/repo/crud";
 import { attachProductComponents } from "~/server/domains/product/repo/product-components";
 import { drainStoredDerived } from "~/server/testing/background-queue";
@@ -533,5 +533,177 @@ describe("product list display labels", () => {
     expect(data[0]?.ledgerExpectedQuantityLabel).toBe("3 +1?");
     // Nothing on the shelf: there is no shelf-versus-ledger variance to print.
     expect(data[0]?.quantityVarianceLabel).toBeNull();
+  });
+});
+
+describe("product list inventoryMultiplicity filter", () => {
+  const ctx = withTestDb();
+
+  it("surfaces singleton duplicates across placements and same-location installed+stock pairs without false positives", async () => {
+    const locA = await createLocationFixture(
+      ctx.db,
+      makeLocationInput({
+        name: "Multiplicity A",
+        parentId: TEST_HOME_SHORTCODE,
+      }),
+      ctx.actor,
+    );
+    const locB = await createLocationFixture(
+      ctx.db,
+      makeLocationInput({
+        name: "Multiplicity B",
+        parentId: TEST_HOME_SHORTCODE,
+      }),
+      ctx.actor,
+    );
+
+    // 1. Singleton (`expectedQuantity = 1`) split across installed + stock in different locations -> MATCH.
+    const singletonCrossPlacement = await createProductFixture(
+      ctx.db,
+      makeProductInput({
+        name: "Singleton cross placement",
+        expectedQuantity: 1,
+      }),
+      ctx.actor,
+    );
+    await createInventoryFixture(
+      ctx.db,
+      {
+        productId: singletonCrossPlacement.id,
+        locationId: locA.id,
+        amount: { value: 1, unit: "each" },
+        placement: "installed",
+      },
+      ctx.actor,
+    );
+    await createInventoryFixture(
+      ctx.db,
+      {
+        productId: singletonCrossPlacement.id,
+        locationId: locB.id,
+        amount: { value: 1, unit: "each" },
+        placement: "stock",
+      },
+      ctx.actor,
+    );
+
+    // 2. Non-singleton (`expectedQuantity = null`) with installed + stock at the SAME location -> MATCH.
+    const sameLocationWire = await createProductFixture(
+      ctx.db,
+      makeProductInput({
+        name: "Same-location wire pair",
+        expectedQuantity: null,
+      }),
+      ctx.actor,
+    );
+    await createInventoryFixture(
+      ctx.db,
+      {
+        productId: sameLocationWire.id,
+        locationId: locA.id,
+        amount: { value: 1, unit: "each" },
+        placement: "installed",
+      },
+      ctx.actor,
+    );
+    await createInventoryFixture(
+      ctx.db,
+      {
+        productId: sameLocationWire.id,
+        locationId: locA.id,
+        amount: { value: 1, unit: "each" },
+        placement: "stock",
+      },
+      ctx.actor,
+    );
+
+    // 3. Non-singleton with installed in A and spare stock in B (different locations) -> NO MATCH.
+    const legitimateSpare = await createProductFixture(
+      ctx.db,
+      makeProductInput({
+        name: "Legitimate installed + spare",
+        expectedQuantity: null,
+      }),
+      ctx.actor,
+    );
+    await createInventoryFixture(
+      ctx.db,
+      {
+        productId: legitimateSpare.id,
+        locationId: locA.id,
+        amount: { value: 1, unit: "each" },
+        placement: "installed",
+      },
+      ctx.actor,
+    );
+    await createInventoryFixture(
+      ctx.db,
+      {
+        productId: legitimateSpare.id,
+        locationId: locB.id,
+        amount: { value: 1, unit: "each" },
+        placement: "stock",
+      },
+      ctx.actor,
+    );
+
+    // 4. Same location pair where one row is soft-deleted -> NO MATCH.
+    const deletedPair = await createProductFixture(
+      ctx.db,
+      makeProductInput({ name: "Soft-deleted pair", expectedQuantity: null }),
+      ctx.actor,
+    );
+    await createInventoryFixture(
+      ctx.db,
+      {
+        productId: deletedPair.id,
+        locationId: locA.id,
+        amount: { value: 1, unit: "each" },
+        placement: "stock",
+      },
+      ctx.actor,
+    );
+    const deletedInstalled = await createInventoryFixture(
+      ctx.db,
+      {
+        productId: deletedPair.id,
+        locationId: locA.id,
+        amount: { value: 1, unit: "each" },
+        placement: "installed",
+      },
+      ctx.actor,
+    );
+    await getDb(ctx.db)
+      .update(inventoryEntry)
+      .set({ deletedAt: new Date() })
+      .where(eq(inventoryEntry.id, deletedInstalled.entityId));
+
+    const allIds = [
+      singletonCrossPlacement.id,
+      sameLocationWire.id,
+      legitimateSpare.id,
+      deletedPair.id,
+    ];
+    const [flagged, clean] = await Promise.all([
+      listProductsFixture(
+        ctx.db,
+        { ids: allIds, inventoryMultiplicity: true },
+        [],
+        { pageIndex: 0, pageSize: 20 },
+      ),
+      listProductsFixture(
+        ctx.db,
+        { ids: allIds, inventoryMultiplicity: false },
+        [],
+        { pageIndex: 0, pageSize: 20 },
+      ),
+    ]);
+
+    expect(new Set(flagged.data.map((row) => row.id))).toEqual(
+      new Set([singletonCrossPlacement.id, sameLocationWire.id]),
+    );
+    expect(new Set(clean.data.map((row) => row.id))).toEqual(
+      new Set([legitimateSpare.id, deletedPair.id]),
+    );
   });
 });

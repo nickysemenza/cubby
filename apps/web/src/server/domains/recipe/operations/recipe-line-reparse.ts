@@ -12,8 +12,10 @@ import type { z } from "zod";
 
 import { computeParseDrift } from "~/lib/parse-drift";
 import { wasm } from "~/lib/wasm";
+import { aiCallOwner } from "~/server/ai/policy/call-owner";
 import { findExactIngredientCandidatesBatch } from "~/server/domains/ingredient/repo/search";
 import { resolveIngredientLinesBatch } from "~/server/domains/ingredient/service/ingredient-resolver.service";
+import { parseIngredientLinesHybrid } from "~/server/domains/recipe/service/hybrid-ingredient-parser";
 import type { EntityKernelContext } from "~/server/entity-kernel/adapter";
 import { executeEntity, executeEntityAs } from "~/server/entity-kernel/execute";
 import { createAppError } from "~/server/errors/app-error";
@@ -130,8 +132,19 @@ export async function reparseRecipeLine(
       "This line has no ingredient or sub-recipe target to re-parse",
     );
 
-  // The parser is loaded here, not at the top: it stays off the Worker's first-request path.
-  const fresh = wasm.parse_ingredient(line.rawLine);
+  const [fresh] = await parseIngredientLinesHybrid([line.rawLine], {
+    ai: {
+      db: context.db,
+      ...aiCallOwner(context.actorContext),
+      operation: "recipe.reparseLine",
+      interactive: true,
+    },
+  });
+  if (!fresh)
+    throw createAppError(
+      "CONSTRAINT_VIOLATION",
+      "Could not re-parse this ingredient line",
+    );
   const primaryItem = fresh.items[0];
   const primaryName = primaryItem?.name ?? "";
 

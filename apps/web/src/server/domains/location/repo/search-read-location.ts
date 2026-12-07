@@ -115,9 +115,9 @@ export const locationSearch = {
         l."type", l."aliases", ARRAY[l."type"]::text[]
       FROM "Location" l WHERE ${notDeleted(alias(searchTablelocation, "l"))} AND ${entitySchema.enum.location} IN (${types}) AND ${requested?.match({ entity: "location", id: sql`l."id"` }) ?? sql`TRUE`} AND ${bounded(sql`l."createdAt"`)}`,
   prefix: ({ types, requested }) => sql`WITH RECURSIVE location_path AS (
- SELECT l.id AS "rootId", l.id, l."parentId", l.name, 0 AS depth FROM "Location" l
+ SELECT l.id AS "rootId", l.id, l."parentId", l.name, 0 AS depth, ARRAY[l.id] AS path FROM "Location" l
  WHERE ${entitySchema.enum.location} IN (${types}) AND ${requested?.match({ entity: "location", id: sql`l."id"` }) ?? sql`TRUE`} AND ${notDeleted(alias(searchTablelocation, "l"))}
- UNION ALL SELECT child."rootId", parent.id, parent."parentId", parent.name, child.depth + 1 FROM "Location" parent JOIN location_path child ON child."parentId" = parent.id WHERE ${notDeleted(alias(searchTablelocation, "parent"))}
+ UNION ALL SELECT child."rootId", parent.id, parent."parentId", parent.name, child.depth + 1, child.path || parent.id FROM "Location" parent JOIN location_path child ON child."parentId" = parent.id WHERE ${notDeleted(alias(searchTablelocation, "parent"))} AND NOT (parent.id = ANY(child.path))
  )`,
   embedding: loadEmbeddingText,
 } satisfies SearchReadPort;

@@ -31,6 +31,7 @@ import { currentMemberLedgerParty } from "~/server/domains/ledger-party/repo/cur
 import type { UpcLookupService } from "~/server/domains/product/service/upc-lookup";
 import type { RecipeCostingService } from "~/server/domains/recipe/repo/recipe-costing";
 import type { AvailabilityService } from "~/server/domains/recipe/service/availability.service";
+import type { parseIngredientLinesHybrid } from "~/server/domains/recipe/service/hybrid-ingredient-parser";
 import type { USDAService } from "~/server/domains/usda-food/service/usda.service";
 import type { UsdaReleaseRpc } from "~/server/domains/usda-release/operations/rpc";
 import { createAppError } from "~/server/errors/app-error";
@@ -110,6 +111,11 @@ const deferredRequestServices = (
           actor,
           evidence,
         )) satisfies ExpenseLineRoleClassifier,
+      parseIngredientLinesHybrid: (async (rawLines, options) =>
+        (await loaded()).services.parseIngredientLinesHybrid(
+          rawLines,
+          options,
+        )) satisfies typeof parseIngredientLinesHybrid,
     },
   };
 };

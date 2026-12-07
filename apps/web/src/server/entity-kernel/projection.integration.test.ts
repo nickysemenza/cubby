@@ -171,6 +171,7 @@ describe("entity kernel search projections", () => {
         quantity: null,
         notes: null,
         plannedWindow: null,
+        plannedTransplantOn: null,
         season: null,
         transplantedOn: null,
       },

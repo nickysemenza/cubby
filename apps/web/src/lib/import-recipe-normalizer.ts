@@ -192,7 +192,7 @@ export const normalizeImportRecipe = (
   const normalizedTags = tags && tags.length > 0 ? tags : null;
 
   return {
-    name: recipe.meta.title,
+    name: recipe.meta.title.trim().replace(/\s+/gu, " "),
     meta: normalizeImportMeta(recipe),
     yield: parsedYield.yield,
     servings: recipe.servings ?? parsedYield.servingsFromYield,

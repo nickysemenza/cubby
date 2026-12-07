@@ -906,7 +906,7 @@ describe("durable image representations", () => {
         .where(eq(imageProcessingJob.id, row.jobId));
       expect(skipped).toMatchObject({
         state: "skipped",
-        lastError: null,
+        lastError: reason,
         result: { kind: "subject_lift", status: "skipped", reason },
       });
       const [execution] = await readImageExecutions(ctx.db, row.jobId);

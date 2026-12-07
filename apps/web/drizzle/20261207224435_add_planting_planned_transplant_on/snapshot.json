@@ -1,0 +1,47 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "73082ded-5729-41a7-b907-5f0a0ca5479f",
+  "prevIds": [
+    "78322208-8dc8-420e-ad75-84164ea69ad8"
+  ],
+  "footprints": [
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "Planting",
+        "plannedTransplantOn"
+      ],
+      "writes": [
+        "s|col|public.Planting.plannedTransplantOn",
+        "n|col|public.Planting.plannedTransplantOn",
+        "e|col|public.Planting.plannedTransplantOn"
+      ],
+      "reads": [
+        "n|tbl|public.Planting",
+        "n|sch|public"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "Planting",
+        "name": "plannedTransplantOn",
+        "type": "date",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    }
+  ]
+}

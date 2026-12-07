@@ -308,6 +308,7 @@ export const mealRecipeOut = mealListItemOut.shape.recipes.element;
 /** @public Names a generated native model. */
 export const mealRecipeSummary = mealRecipeOut.shape.recipe;
 export type MealRecipeOut = z.output<typeof mealRecipeOut>;
+export const mealFoodEntryOut = mealListItemOut.shape.foodEntries.element;
 
 export const upcomingMealSummaryOut = rawUpcomingMealSummary
   .omit({ mealType: true, mealKind: true })

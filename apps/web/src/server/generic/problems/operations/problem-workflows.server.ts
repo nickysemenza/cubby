@@ -3,6 +3,7 @@ import type { deleteUnusedIngredientsInput } from "@cubby/schemas/problems";
 import { getErrorMessage } from "@cubby/shared";
 import type { z } from "zod";
 
+import { aiCallOwner } from "~/server/ai/policy/call-owner";
 import { deleteStoredObjects } from "~/server/clients/s3";
 import {
   runAfterCommit,
@@ -79,14 +80,24 @@ export function reparseStaleWorkflow(
   _input: undefined = undefined,
   signal: AbortSignal = new AbortController().signal,
 ) {
+  const parseLines = (rawLines: readonly string[]) =>
+    context.services.parseIngredientLinesHybrid(rawLines, {
+      ai: {
+        db: context.db,
+        ...aiCallOwner(context.actorContext),
+        operation: "problems.reparseStale",
+        interactive: false,
+      },
+    });
   return streamCoordinator({
     signal,
-    select: () => findStaleIngredientParses(context.db),
+    select: () => findStaleIngredientParses(context.db, { parseLines }),
     total: (selection) => selection.length,
     commit: async (selection) => {
       const updated = await reparseStaleIngredientParsesBatch(
         context.db,
         selection,
+        { parseLines },
       );
       await context.services.recipeCosting.dispatchRecompute(
         updated.recipesAffected,

@@ -87,7 +87,8 @@ function readLeverage(db: Database) {
  WHERE ${notDeleted("l")} AND l."ingredientId" IS NOT NULL
  GROUP BY l."ingredientId"
  ),
- owner_counts AS (
+ owner_counts AS MATERIALIZED (
+ SELECT kind,owner,cnt FROM (
  SELECT ${entitySchema.enum.ingredient}::text AS kind,ir.id AS owner,ir.cnt FROM ingredient_recipes ir
  UNION ALL
  SELECT ${entitySchema.enum.product}::text,p.id,ir.cnt FROM "Product" p JOIN ingredient_recipes ir ON ir.id=p."ingredientId" WHERE ${notDeleted("p")}
@@ -95,14 +96,20 @@ function readLeverage(db: Database) {
  SELECT ${entitySchema.enum.vendor}::text,p."vendorId",count(*)::int FROM "Purchase" p WHERE ${notDeleted("p")} AND p."vendorId" IS NOT NULL GROUP BY p."vendorId"
  UNION ALL
  SELECT ${entitySchema.enum.productCategory}::text,p."categoryId",count(*)::int FROM "Product" p WHERE ${notDeleted("p")} AND p."categoryId" IS NOT NULL GROUP BY p."categoryId"
+ ) all_owners
+ ORDER BY cnt DESC
  ),
  top_gaps AS (
  SELECT q."entityId",e.shortcode,e.kind,c.key,oc.cnt
+ FROM owner_counts oc
+ JOIN LATERAL (
+ SELECT q."entityId",q.kind,q.checks
  FROM "QualitySnapshot" q
- JOIN owner_counts oc ON oc.kind=q.kind AND oc.owner=q."entityId"
+ WHERE q."entityId"=oc.owner AND q.kind=oc.kind
+ ) q ON true
  JOIN "Entity" e ON e.id=q."entityId" AND ${notDeleted("e")}
  CROSS JOIN LATERAL jsonb_each_text(q.checks) c
- WHERE q.kind IN (${entitySchema.enum.ingredient},${entitySchema.enum.product},${entitySchema.enum.vendor},${entitySchema.enum.productCategory}) AND c.value=${entityQualityCheckState.enum.gap}
+ WHERE c.value=${entityQualityCheckState.enum.gap}
  ORDER BY oc.cnt DESC,e.shortcode,c.key
  LIMIT 15
  )

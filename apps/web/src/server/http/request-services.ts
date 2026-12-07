@@ -15,6 +15,7 @@ import {
 import { createUpcLookupService } from "~/server/domains/product/service/upc-lookup";
 import { RecipeCostingService } from "~/server/domains/recipe/repo/recipe-costing";
 import { AvailabilityService } from "~/server/domains/recipe/service/availability.service";
+import { parseIngredientLinesHybrid } from "~/server/domains/recipe/service/hybrid-ingredient-parser";
 import { USDAService } from "~/server/domains/usda-food/service/usda.service";
 import { readPublicEntityRows } from "~/server/generic/derived/service/public-read";
 
@@ -64,6 +65,7 @@ export const buildRequestServices = (
       availability: new AvailabilityService(database, usdaClient),
       recipeCosting: new RecipeCostingService(database, usdaClient),
       expenseLineRole: expenseLineRoleClassifier(),
+      parseIngredientLinesHybrid,
     },
   };
 };

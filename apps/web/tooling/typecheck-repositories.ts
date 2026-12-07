@@ -247,7 +247,6 @@ export const repositoryOwners = [
   "src/server/domains/location/repo/internal-types.ts",
   "src/server/domains/location/repo/location-valuation-rollup.ts",
   "src/server/domains/location/repo/parse-type.ts",
-  "src/server/domains/location/repo/tree-depth.ts",
   "src/server/domains/photo-import/repo/photo-correctness.ts",
   "src/server/domains/plant/repo/windows.ts",
   "src/server/domains/product-category/repo/category-connections.ts",

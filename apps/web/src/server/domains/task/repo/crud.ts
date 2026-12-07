@@ -21,6 +21,7 @@ import { and, asc, desc, eq, inArray, sql } from "drizzle-orm";
 import type { PgTable } from "drizzle-orm/pg-core";
 
 import { type ListReadRow } from "~/entity/model/list-read-fields";
+import { householdLocalDate } from "~/lib/household-date";
 import { holdFieldsValues } from "~/server/ai/fields/repo/field-decisions";
 import type { Database, DrizzleClient, DrizzleTransaction } from "~/server/db";
 import { effectiveFieldSql } from "~/server/db/computed/effective-field";
@@ -232,6 +233,33 @@ export const readTasksByIds = async (
     rawTaskOut.parse(row),
   );
 
+/** Auto-stamp today's household date when creating a done task without an explicit date. */
+function resolveCreatedCompletedOn(
+  status: TaskCreateInput["status"],
+  completedOn: TaskCreateInput["completedOn"],
+): string | null | undefined {
+  if (completedOn !== undefined) return completedOn;
+  if (status === "done") return householdLocalDate();
+  return undefined;
+}
+
+/**
+ * Auto-stamp today's household date when transitioning into `done` without an
+ * explicit `completedOn`. Reopening away from `done` preserves any prior
+ * `completedOn` unless explicitly cleared (recurring maintenance tasks keep
+ * their last completion date).
+ */
+function resolveUpdatedCompletedOn(
+  nextStatus: TaskUpdateData["status"],
+  explicitCompletedOn: TaskUpdateData["completedOn"],
+  before: Pick<TaskStoredRow, "status" | "completedOn">,
+): string | null | undefined {
+  if (explicitCompletedOn !== undefined) return explicitCompletedOn;
+  if (nextStatus === "done" && before.status !== "done")
+    return before.completedOn ?? householdLocalDate();
+  return undefined;
+}
+
 const createTaskWithOutput = async <TOutput>(
   db: Database,
   data: TaskCreateInput,
@@ -270,7 +298,7 @@ const createTaskWithOutput = async <TOutput>(
           data.assigneeMode ??
           (data.assigneeId === undefined ? "inherit" : "explicit"),
         status: data.status,
-        completedOn: data.completedOn,
+        completedOn: resolveCreatedCompletedOn(data.status, data.completedOn),
         projectId,
         projectMode:
           data.projectMode ??
@@ -504,7 +532,11 @@ const updateTaskWithOutput = async <TOutput>(
       buildPartialUpdateValues({
         name: data.name,
         status: data.status,
-        completedOn: data.completedOn,
+        completedOn: resolveUpdatedCompletedOn(
+          data.status,
+          data.completedOn,
+          before,
+        ),
         ...assignments,
         dueDate: data.due === undefined ? undefined : (data.due?.start ?? null),
         dueEndDate:
@@ -676,17 +708,24 @@ export const reorderTasks = async (
     await batchUpdateWithCaseWhen(tx, task, resolvedRanks);
 
     if (move != null && moveId != null) {
-      const axisValues = buildPartialUpdateValues({
-        status: move.patch.status,
-        projectId: movePatchProjectId,
-        trade: move.patch.trade,
-      });
-      if (Object.keys(axisValues).length > 0) {
+      const hasAxisPatch =
+        move.patch.status !== undefined ||
+        movePatchProjectId !== undefined ||
+        move.patch.trade !== undefined;
+      if (hasAxisPatch) {
         const before = await getRelationalDb(tx).query.task.findFirst({
           where: {
             RAW: (table: PgTable) =>
               relationalSql(table, and(eq(task.id, moveId), notDeleted(task))),
           },
+        });
+        const axisValues = buildPartialUpdateValues({
+          status: move.patch.status,
+          completedOn: before
+            ? resolveUpdatedCompletedOn(move.patch.status, undefined, before)
+            : undefined,
+          projectId: movePatchProjectId,
+          trade: move.patch.trade,
         });
         const fields = holdFieldsValues("task", axisValues);
         const updated = await updateLiveAndReturn(
@@ -698,7 +737,12 @@ export const reorderTasks = async (
         await fields.settle(tx, actor, updated, before ?? {});
         await assertEffectiveTaskTrade(tx, moveId);
         const changes = before
-          ? computeChanges(before, updated, ["status", "projectId", "trade"])
+          ? computeChanges(before, updated, [
+              "status",
+              "completedOn",
+              "projectId",
+              "trade",
+            ])
           : undefined;
         if (changes) {
           await logAuditEntry(tx, actor, {

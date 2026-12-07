@@ -26,7 +26,7 @@ import {
   rawLocationList,
 } from "@cubby/schemas/location-raw-read";
 import type { PaginationParams, SortParams } from "@cubby/schemas/pagination";
-import { and, count, eq, gt, inArray, isNotNull, sql } from "drizzle-orm";
+import { and, eq, gt, inArray, isNotNull, sql } from "drizzle-orm";
 import type { PgTable } from "drizzle-orm/pg-core";
 import { alias, QueryBuilder } from "drizzle-orm/pg-core";
 import { z } from "zod";
@@ -120,10 +120,12 @@ import {
   locationReferenceFields,
   locationInventoryFields,
 } from "./helpers";
+import { loadLocationSubtreeRollups } from "./rollup";
 import { loadStockItemsByLocation } from "./stock-items";
 import {
   locationBreadcrumb,
   loadLocationAncestors,
+  loadLocationAncestorsWithIds,
   wouldCreateParentCycle,
 } from "./tree";
 import { loadStoredLocationValuations } from "./valuation";
@@ -1156,27 +1158,15 @@ const loadLocationTree = async (
     throw createAppError("LOCATION_NOT_FOUND", `Location ${id} not found`);
   }
 
-  // The parent chain (up to 10 levels) in two round trips at any depth: one
-  // recursive walk for the ids, then one read with images. Like the walk it
+  // The full parent chain in two round trips at any depth via the canonical
+  // cycle-safe ancestor walk, then one read with images. Like the walk it
   // replaced, it does not filter deleted ancestors.
   let parentChain: LocationWithParentChild | null = null;
-  const chainRows = res.parentId
-    ? (
-        await unwrapDb(db).execute<{ id: LocationId }>(sql`
-          WITH RECURSIVE chain AS (
-            SELECT ${location.id} AS id, ${location.parentId} AS "parentId", 1 AS depth
-            FROM ${location} WHERE ${location.id} = ${res.parentId}
-            UNION ALL
-            SELECT l."id", l."parentId", c.depth + 1
-            FROM ${location} l JOIN chain c ON l."id" = c."parentId"
-            WHERE c.depth < 10
-          )
-          SELECT id FROM chain ORDER BY depth
-        `)
-      ).rows
+  const ancestorRungs = res.parentId
+    ? ((await loadLocationAncestorsWithIds(db, [id])).get(id) ?? [])
     : [];
-  // Immediate parent first, matching the order data qualities are loaded in.
-  const parentChainIds = chainRows.map((row) => row.id);
+  // Outermost ancestor first (`depth DESC`).
+  const parentChainIds = ancestorRungs.map((rung) => rung.locationId);
   if (parentChainIds.length > 0) {
     const parentsById = new Map(
       (
@@ -1189,8 +1179,8 @@ const loadLocationTree = async (
         })
       ).map((parent) => [parent.id, parent]),
     );
-    // Build root-first so the result is the immediate parent, linked upward.
-    for (const parentId of [...parentChainIds].reverse()) {
+    // Already root-first, so linking upward yields the immediate parent.
+    for (const parentId of parentChainIds) {
       const parentData = parentsById.get(parentId);
       if (!parentData) continue;
       parentChain = {
@@ -1202,41 +1192,24 @@ const loadLocationTree = async (
     }
   }
 
-  // Enrich children with counts so the frontend doesn't need extra queries
+  // Enrich root and direct children with canonical full-subtree rollups
+  // (`directChildCount`, `totalItemCount`) so deep descendants are counted.
   const activeChildren = (res.children ?? []).filter(
     (c) => c.id !== id && c.deletedAt === null,
   );
   const childIds = activeChildren.map((c) => c.id);
 
-  const childCountMap: Record<string, number> = {};
-
-  const dbClient = unwrapDb(db);
-
-  // The fetched location is loaded alongside its children, not just the
-  // children: `buildLocationWithChildren` derives totalItemCount from the
-  // root's own directItemCount, so leaving the root out made every count
-  // surface reading this payload (the location hovercard, the Contents
-  // header's fallback) report 0 for a location that holds stock directly and
-  // has no children to roll up.
+  // The fetched location is loaded alongside its children for both stock items
+  // and canonical subtree rollups so `directItemCount` matches `inventoryItems`
+  // and `totalItemCount` counts the full recursive descendant subtree.
   const [
-    childCountResults,
+    subtreeRollups,
     stockItemsByLocationId,
     valuations,
     dataQualities,
     displayImages,
   ] = await Promise.all([
-    childIds.length > 0
-      ? dbClient
-          .select({
-            parentId: location.parentId,
-            count: count(),
-          })
-          .from(location)
-          .where(
-            and(notDeleted(location), inArray(location.parentId, childIds)),
-          )
-          .groupBy(location.parentId)
-      : [],
+    loadLocationSubtreeRollups(db, [id, ...childIds]),
     // Items and count come from the same rows so the resource detail cannot
     // report `directItemCount: 12` next to `inventoryItems: []` again.
     loadStockItemsByLocation(db, [id, ...childIds]),
@@ -1253,14 +1226,10 @@ const loadLocationTree = async (
     ),
   ]);
 
-  for (const row of childCountResults) {
-    if (row.parentId) childCountMap[row.parentId] = row.count;
-  }
-
   const enrichedChildren: LocationWithParentChild[] = (res.children ?? []).map(
     (child) => ({
       ...child,
-      childCount: childCountMap[child.id] ?? 0,
+      childCount: subtreeRollups.get(child.id)?.directChildCount ?? 0,
       inventoryItems: stockItemsByLocationId.get(child.id) ?? [],
     }),
   );
@@ -1280,6 +1249,7 @@ const loadLocationTree = async (
     valuations,
     dataQualities,
     displayImages,
+    subtreeRollups,
   );
 };
 
