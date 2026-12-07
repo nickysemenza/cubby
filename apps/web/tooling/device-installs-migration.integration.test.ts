@@ -7,7 +7,7 @@ import { MIGRATIONS_FOLDER, migrateDatabase } from "./db-migrate";
 import { withMigrationDatabase } from "./test-database-lease";
 
 const BEFORE_DEVICE_INSTALLS = "20261207180653_project_portfolio_url";
-const DEVICE_INSTALLS_MIGRATION = "20261207211018_device_installs";
+const DEVICE_INSTALLS_MIGRATION = "20261207222405_device_installs";
 
 it("backfills 1:1 DeviceInstall rows and repoints install-level edges while keeping Device-level edges", async () => {
   await withMigrationDatabase(async (client) => {
