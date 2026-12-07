@@ -59,11 +59,14 @@ import {
   source,
   writes,
   indexKey,
+  isKnownScope,
   rowKey,
+  noScopes,
   rowRule,
   type AskKind,
   type ColumnRef,
   type DependentRule,
+  type Dependents,
   type Reads,
   type ScopeReads,
   type Pure,
@@ -988,6 +991,244 @@ function researchAnswer(
   );
 }
 
+/** `<entity>:` || id, the scope key of a record of `plan`. */
+const scopeKeyOf = (plan: EntityFieldsPlan, id: SQL) =>
+  sql`${`${plan.entity}:`} || (${id})::text`;
+
+/** `column IN (ids)`, matching a uuid, text or array reference column. */
+function referencesAny(column: SQL, type: string, ids: SQL): SQL {
+  if (type.endsWith("[]"))
+    return sql`${column} && ARRAY(SELECT id::${sql.raw(type.slice(0, -2))} FROM (${ids}) AS referenced(id))`;
+  return type === "uuid"
+    ? sql`${column} IN (${ids})`
+    : sql`${column} IN (SELECT id::text FROM (${ids}) AS referenced(id))`;
+}
+
+/**
+ * Scopes reading the label of a `table` record (a `SELECT` of uuid) or of
+ * one of its ancestors: records referencing it or a descendant, and the
+ * siblings that show such a record as a precedent.
+ */
+function labelReaders(table: PgTable, ids: SQL): SQL {
+  const columns = getTableColumns(table);
+  const parent = parentColumns.find((column) => Object.hasOwn(columns, column));
+  const labelled = parent
+    ? sql`WITH RECURSIVE labelled(id) AS (
+        ${ids}
+        UNION
+        SELECT child.id FROM ${table} child
+        JOIN labelled ON child.${sql.identifier(columns[parent]!.name)} = labelled.id
+      ) SELECT id FROM labelled`
+    : ids;
+  const parts = [...fieldsPlans().values()].flatMap((plan) => {
+    const own = getTableColumns(plan.table);
+    return entityFieldModels[plan.entity].fields.flatMap((field) => {
+      const ref = "reference" in field ? field.reference : null;
+      const column = own[field.key];
+      if (
+        !ref ||
+        !("entity" in ref) ||
+        typeof ref.entity !== "string" ||
+        !Object.hasOwn(SHORTCODE_TABLE, ref.entity) ||
+        // SAFETY: checked against the generated table map above.
+        SHORTCODE_TABLE[ref.entity as ShortcodeEntity] !== table ||
+        !column
+      )
+        return [];
+      const references = (alias: string) =>
+        referencesAny(
+          sql`${sql.identifier(alias)}.${sql.identifier(column.name)}`,
+          column.getSQLType(),
+          labelled,
+        );
+      const parents =
+        plan.fields.find((candidate) => candidate.key === field.key)?.parents ??
+        [];
+      return [
+        sql`SELECT ${scopeKeyOf(plan, sql`r.id`)} AS key FROM ${plan.table} r WHERE ${references("r")}`,
+        ...(parents.length
+          ? [
+              sql`SELECT ${scopeKeyOf(plan, sql`s.id`)} FROM ${plan.table} c
+                  JOIN ${plan.table} s ON ${sql.join(
+                    parents.map(
+                      (key) =>
+                        sql`s.${columnOf(plan, key)} = c.${columnOf(plan, key)}`,
+                    ),
+                    sql` OR `,
+                  )}
+                  WHERE ${references("c")}`,
+            ]
+          : []),
+      ];
+    });
+  });
+  return parts.length
+    ? sql.join(
+        parts.map((part) => sql`(${part})`),
+        sql` UNION `,
+      )
+    : noScopes;
+}
+
+/**
+ * Scopes showing a record of `plan` (uuid `ids`) as a precedent: records
+ * sharing a parent value it holds or held (by its audit history).
+ */
+function precedentReaders(plan: EntityFieldsPlan, ids: readonly string[]): SQL {
+  const parents = [...new Set(plan.fields.flatMap((field) => field.parents))];
+  if (!parents.length) return noScopes;
+  return sql.join(
+    parents.map((key) => {
+      const column = columnOf(plan, key);
+      return sql`(SELECT ${scopeKeyOf(plan, sql`s.id`)} AS key FROM ${plan.table} s
+        WHERE s.${column} IN (
+          SELECT c.${column} FROM ${plan.table} c WHERE c.id = ANY(${uuidArrayParam(ids)})
+          UNION
+          SELECT CASE WHEN history.changes->${key}->>'from' ~* '^[0-9a-f-]{36}$'
+            THEN (history.changes->${key}->>'from')::uuid END
+          FROM "AuditLog" history
+          WHERE history."entityKind" = ${plan.entity} AND history."entityId" = ANY(${uuidArrayParam(ids)})
+            AND history.changes ? ${key}))`;
+    }),
+    sql` UNION `,
+  );
+}
+
+const JSON_TUPLE = z.array(z.string());
+
+/** Parsed JSON tuple index values of at least `length` strings. */
+const tuples = (values: readonly string[], length: number) =>
+  values.flatMap((value) => {
+    try {
+      const parsed = JSON_TUPLE.safeParse(JSON.parse(value));
+      return parsed.success && parsed.data.length >= length
+        ? [parsed.data]
+        : [];
+    } catch {
+      return [];
+    }
+  });
+
+/**
+ * A fields scope `<entity>:<id>` reads its own row, decisions and audit
+ * history; labels along the parent chains of the records it references;
+ * precedents among records sharing a parent value; vetoes of its values on
+ * other records; and the analysis rows of a Location or Run.
+ */
+function fieldsDependents(plans: readonly EntityFieldsPlan[]): Dependents {
+  const planTables = new Set(plans.map((plan) => plan.tableName));
+  const analysisTables = new Set(["EntityAttachment", "Image", "RunStep"]);
+  return {
+    rules: [
+      ...plans.flatMap((plan): DependentRule[] => {
+        const own = (ids: readonly string[]) => sql`
+          SELECT ${`${plan.entity}:`} || id AS key FROM unnest(${textArrayParam(ids)}) AS id
+          WHERE ${isKnownScope(FIELDS_SCOPE, sql`${`${plan.entity}:`} || id`)}`;
+        return [
+          rowRule(
+            `row:${plan.tableName}:`,
+            (ids) => sql`(${own(ids)}) UNION (${precedentReaders(plan, ids)})`,
+          ),
+          rowRule(`decision:${plan.entity}:`, own),
+        ];
+      }),
+      ...fieldSourceTables.map((table): DependentRule =>
+        rowRule(`index:${labelIndexes.get(table)!.name}:`, (ids) =>
+          labelReaders(table, sql`SELECT unnest(${uuidArrayParam(ids)})`),
+        ),
+      ),
+      // Another record's veto rechecks records holding the vetoed value.
+      {
+        family: `index:${fieldVetoes.name}:`,
+        scopes: (values) => {
+          const parts = tuples(values, 3).flatMap(([entity, field, value]) => {
+            const plan = plans.find((candidate) => candidate.entity === entity);
+            const column = plan && getTableColumns(plan.table)[field!];
+            if (!plan || !column) return [];
+            const type = column.getSQLType();
+            const exact = !(
+              type.endsWith("[]") ||
+              type.startsWith("json") ||
+              type.startsWith("timestamp")
+            );
+            return [
+              sql`(SELECT ${scopeKeyOf(plan, sql`id`)} AS key FROM ${plan.table}
+                ${exact ? sql`WHERE ${sql.identifier(column.name)}::text = ${value}` : sql``})`,
+            ];
+          });
+          return parts.length ? sql.join(parts, sql` UNION `) : noScopes;
+        },
+      },
+      // An assignment to a sibling changes the precedent roster of every
+      // record sharing the parent value.
+      {
+        family: `index:${fieldAssignments.name}:`,
+        scopes: (values) => {
+          const parts = tuples(values, 4).flatMap(
+            ([entity, , parent, value]) => {
+              const plan = plans.find(
+                (candidate) => candidate.entity === entity,
+              );
+              if (!plan || !Object.hasOwn(getTableColumns(plan.table), parent!))
+                return [];
+              return [
+                sql`(SELECT ${scopeKeyOf(plan, sql`id`)} AS key FROM ${plan.table}
+                WHERE ${columnOf(plan, parent!)}::text = ${value})`,
+              ];
+            },
+          );
+          return parts.length ? sql.join(parts, sql` UNION `) : noScopes;
+        },
+      },
+      {
+        family: `index:${productIdentityNames.name}:`,
+        scopes: (names) =>
+          sql`SELECT 'product:' || id::text AS key FROM ${product} WHERE ${product.name} = ANY(${textArrayParam(names)})`,
+      },
+      rowRule(
+        `index:${productBrandAliases.name}:`,
+        (ids) =>
+          sql`SELECT 'product:' || id AS key FROM unnest(${textArrayParam(ids)}) AS id`,
+      ),
+      rowRule(
+        "row:EntityAttachment:",
+        (ids) => sql`
+          SELECT attached."entityKind" || ':' || attached."entityId"::text AS key
+          FROM "EntityAttachment" attached
+          WHERE attached.id = ANY(${uuidArrayParam(ids)}) AND attached."entityKind" = ${"location"}`,
+      ),
+      rowRule(
+        "row:Image:",
+        (ids) => sql`
+          SELECT attached."entityKind" || ':' || attached."entityId"::text AS key
+          FROM "EntityAttachment" attached
+          WHERE attached."imageId" = ANY(${uuidArrayParam(ids)}) AND attached."entityKind" = ${"location"}`,
+      ),
+      rowRule(
+        "row:RunStep:",
+        (ids) => sql`
+          SELECT 'run:' || step."runId"::text AS key FROM "RunStep" step
+          WHERE step.id = ANY(${uuidArrayParam(ids)})`,
+      ),
+    ],
+    // Audit history and decisions are read by the record's row and subject
+    // keys; predicate reads by the index keys above. Label lookups name the
+    // referenced records' tables only through their label index.
+    unread: [
+      "table:",
+      "column:",
+      "row:AuditLog:",
+      "row:Decision:",
+      ...fieldSourceTables.flatMap((table) => {
+        const name = getTableName(table);
+        return planTables.has(name) || analysisTables.has(name)
+          ? []
+          : [`row:${name}:`];
+      }),
+    ],
+  };
+}
+
 export function fieldsReconciler(
   ask: AskKind<FieldAskInput, FieldAnswer> = fieldAsk,
 ): Reconciler<FieldsInput> {
@@ -1028,36 +1269,13 @@ export function fieldsReconciler(
       source.table(auditLog, ["changes"], undefined, ["entityId"]),
       source.table(
         decision,
-        ["subject", "slot", "field", "channel", "kind", "at"],
+        ["subject", "slot", "field", "channel", "kind", "at", "value"],
         [fieldAssignments, fieldVetoes],
       ),
       ...analysisSources,
     ],
     writes: [...writeRefs.values()],
-    // A fields scope `<entity>:<id>` reads its own row and the decisions,
-    // audit history and analysis answers of that record.
-    dependents: {
-      rules: plans.flatMap((plan): DependentRule[] => {
-        const scopes = (ids: readonly string[]) =>
-          sql`SELECT ${`${plan.entity}:`} || id AS key FROM unnest(${textArrayParam(ids)}) AS id`;
-        return [
-          rowRule(`row:${plan.tableName}:`, scopes),
-          rowRule(`decision:${plan.entity}:`, scopes),
-        ];
-      }),
-      unread: ["table:"],
-      unresolved: {
-        "column:":
-          "pre-rollout field subscriptions; `markDirty` already ignores them",
-        "index:": "label, identity-name and brand-alias lookups across records",
-        "accepted-content:index:": "accepted content of the same lookups",
-        "row:AuditLog:": "audit history read by the record's row key",
-        "row:Decision:": "field assignments and vetoes read by subject",
-        "decision:":
-          "partial: decisions on related records (parents, brands, locations)",
-        "row:": "partial: parent, analysis and history rows of related records",
-      },
-    },
+    dependents: fieldsDependents(plans),
     asks: [
       ask,
       fieldBaselineAsk,

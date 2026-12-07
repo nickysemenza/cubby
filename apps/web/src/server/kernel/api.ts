@@ -37,6 +37,7 @@ import type {
   KernelChange,
   MachineryPass,
   Outcome,
+  ReadIndex,
   ScopeRef,
 } from "./define";
 import type { MergeVerdict } from "./identity";
@@ -491,4 +492,16 @@ export async function runAskSummary(
   runId: string,
 ): Promise<RunAskSummary> {
   return (await import("./work")).readRunAskSummary(db, runId);
+}
+
+/** Records holding standing facts, ordered by dependent scope count. */
+export async function dependentScopeCounts(
+  db: Database,
+  input: { indexes: readonly ReadIndex[]; limit: number },
+) {
+  const [{ registry }, { readDependentScopeCounts }] = await Promise.all([
+    productionKernel(),
+    import("./work"),
+  ]);
+  return readDependentScopeCounts(db, registry, input);
 }

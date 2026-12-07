@@ -17,7 +17,7 @@ import {
 } from "~/server/db/repository-access.boundary";
 import { withTrace } from "~/server/observability/tracing";
 
-import { runClaimedScopes } from "./apply";
+import { publicationConflict, runClaimedScopes } from "./apply";
 import { expireAsks, runQueuedAsks } from "./ask";
 import { readAskRetryWork } from "./ask-gap";
 import {
@@ -480,6 +480,15 @@ async function reconcileDirtied(
           `${outcome.scope.kind}\u0000${outcome.scope.key}`,
           outcome,
         );
+        // Inside a caller's transaction, a serialization or deadlock error
+        // poisons the enclosing snapshot and cannot succeed on a savepoint
+        // retry: surface it so the caller's transaction recovery runs.
+        if (
+          transactional &&
+          outcome.status === "conflict" &&
+          publicationConflict(outcome.cause) === "retry"
+        )
+          throw outcome.cause;
         if (outcome.status !== "conflict")
           pending.delete(`${outcome.scope.kind}\u0000${outcome.scope.key}`);
       }

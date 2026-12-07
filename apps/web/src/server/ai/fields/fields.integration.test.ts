@@ -22,7 +22,7 @@ import { FIELD_SUGGESTION_FEATURE } from "~/server/ai/policy/features";
 import { decideField } from "~/server/ai/policy/field-rules";
 import { setCfEnv } from "~/server/cf-env";
 import { getDb } from "~/server/db/helpers/core";
-import { decision, scopeDep, scopeDirty } from "~/server/db/kernel-schema";
+import { decision, scopeDirty } from "~/server/db/kernel-schema";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import {
   auditLog,
@@ -876,29 +876,11 @@ describe("fields scope", () => {
         .map(({ key }) => key)
         .sort();
     };
+    // Fields scopes read labels through index keys: a table or column key
+    // wakes none of them.
     const legacy = ["column:Vendor:name", "table:Vendor"];
-    const stamped = scopes[0]!;
-    const legacyDependencies = legacy.map((key) => ({
-      scopeKind: stamped.kind,
-      scopeKey: stamped.key,
-      key,
-    }));
-    await q.insert(scopeDep).values(legacyDependencies);
     expect(
-      await dirtiedBy(() => kernel.raiseKeys(q, legacy, "write:Vendor")),
-    ).toEqual([]);
-    await kernel.reconcileNow(ctx.db, [stamped]);
-    expect(
-      await q
-        .select()
-        .from(scopeDep)
-        .where(
-          and(
-            eq(scopeDep.scopeKind, stamped.kind),
-            eq(scopeDep.scopeKey, stamped.key),
-            inArray(scopeDep.key, legacy),
-          ),
-        ),
+      await dirtiedBy(() => kernel.markKeys(q, legacy, "write:Vendor")),
     ).toEqual([]);
 
     // The keys a research answer's kernel-applied column write raises.

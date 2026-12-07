@@ -78,9 +78,20 @@ export const manualEntry = pgTable(
     entity: text("entity").notNull(),
     userId: text("userId").notNull(),
     payload: jsonb("payload").$type<KernelJson>().notNull(),
+    /**
+     * The kernel keys this entry is read by. An order move re-keys its
+     * `purchaseEvent:` key, so they are state rather than a function of the row.
+     */
+    factKeys: text("factKeys")
+      .array()
+      .notNull()
+      .default(sql`'{}'::text[]`),
     createdAt: createdAt(),
   },
   (table) => [
+    index("ManualEntry_factKeys_idx")
+      .using("gin", table.factKeys)
+      .with({ fastupdate: false }),
     index("ManualEntry_allocation_transaction_idx")
       .on(sql`(${table.payload}->'values'->>'transactionId')`)
       .where(
@@ -335,45 +346,6 @@ export const askScope = pgTable(
   ],
 );
 
-/** The keys each evidence, answer, decision or readable row is read by. */
-export const factKey = pgTable(
-  "FactKey",
-  {
-    key: text("key").notNull(),
-    factKind: text("factKind").notNull(),
-    factId: text("factId").notNull(),
-    createdAt: createdAt(),
-  },
-  (table) => [
-    primaryKey({
-      name: "FactKey_pkey",
-      columns: [table.key, table.factKind, table.factId],
-    }),
-    index("FactKey_fact_idx").on(table.factKind, table.factId),
-  ],
-);
-
-/**
- * Retired read-index families. A Worker built before their replacement fails
- * its raise or dependency registration here instead of writing keys no
- * current reader or writer shares.
- */
-const liveKey = (key: AnyPgColumn) =>
-  sql`${key} NOT LIKE 'index:transaction.accountAmount:%' AND ${key} NOT LIKE 'index:manualTransaction.accountMerchant:%'`;
-
-/**
- * One revision per raised key: the serialization point between mutation and
- * dependency registration. Only a raise writes a row; an absent key reads 0.
- */
-export const keyRev = pgTable(
-  "KeyRev",
-  {
-    key: text("key").primaryKey(),
-    rev: bigint("rev", { mode: "number" }).notNull().default(0),
-  },
-  (table) => [check("KeyRev_retired_key_check", liveKey(table.key))],
-);
-
 /**
  * One row per applied non-idempotent pass page effect
  * (`<pass name>:<pass key>:<effect key>`). The page's publication inserts the
@@ -397,7 +369,12 @@ export const scopeDirty = pgTable(
     reason: text("reason").notNull(),
     /** The `seq` this claim loaded at; the apply fence compares it. */
     claimedSeq: bigint("claimedSeq", { mode: "number" }),
-    /** Consecutive `seq`/`rev` conflicts; three switch to a locked run. */
+    /**
+     * A member decision addressed this scope or one of its records since its
+     * last publication: the next visit recomputes instead of stamping.
+     */
+    memberDecided: boolean("memberDecided").notNull().default(false),
+    /** Consecutive `seq` conflicts; three switch to a locked run. */
     conflicts: integer("conflicts").notNull().default(0),
     ...claimColumns(),
     createdAt: createdAt(),
@@ -423,26 +400,6 @@ export const scopeDirty = pgTable(
   ],
 );
 
-/** The keys a scope read on its last run. */
-export const scopeDep = pgTable(
-  "ScopeDep",
-  {
-    scopeKind: text("scopeKind").notNull(),
-    scopeKey: text("scopeKey").notNull(),
-    key: text("key").notNull(),
-  },
-  (table) => [
-    primaryKey({
-      name: "ScopeDep_pkey",
-      columns: [table.scopeKind, table.scopeKey, table.key],
-    }),
-    // Covering lookup by key lets readStanding satisfy count(DISTINCT (scopeKind, scopeKey))
-    // via index-only scans instead of random heap fetches across the multi-GB ScopeDep table.
-    index("ScopeDep_key_idx").on(table.key, table.scopeKind, table.scopeKey),
-    check("ScopeDep_retired_key_check", liveKey(table.key)),
-  ],
-);
-
 export const openScopeWorkWhere = (gaps: SQL, mergedIntoKey: SQL) =>
   sql`${mergedIntoKey} IS NULL AND ${gaps} <> '[]'::jsonb`;
 
@@ -462,7 +419,8 @@ export const scopeState = pgTable(
     /** Semantic evidence and exact input revisions at acceptance. */
     reconciliationBasis: jsonb("reconciliationBasis").$type<{
       facts?: [string, string[]][];
-      revisions?: [string, number][];
+      /** Content fingerprints of exact inputs; a legacy entry holds a number. */
+      revisions?: [string, string | number][];
       answers?: string[];
       /** The predecessor format supplies known exact revisions until the next acceptance. */
       evidence?: [string, string][] | null;
@@ -504,6 +462,10 @@ export const scopeState = pgTable(
     // pending list would be rescanned by every probe.
     index("ScopeState_gaps_idx")
       .using("gin", sql`${table.gaps} jsonb_path_ops`)
+      .with({ fastupdate: false }),
+    // Readers of an answer or evidence fact the last run used.
+    index("ScopeState_inputs_idx")
+      .using("gin", sql`${table.inputs} jsonb_path_ops`)
       .with({ fastupdate: false }),
     enumCheck("ScopeState_stage_check", table.stage, kernelStage),
   ],

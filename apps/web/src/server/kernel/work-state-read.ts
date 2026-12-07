@@ -8,8 +8,6 @@ import { kernelStage } from "@cubby/schemas/kernel/stage";
 import { sql } from "drizzle-orm";
 
 import type { Database } from "~/server/db/database";
-import { textArrayParam } from "~/server/db/helpers/array-param";
-import { notDeleted } from "~/server/db/helpers/predicates";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { sqlEnumConstant } from "~/server/db/sql-enum";
 
@@ -96,37 +94,4 @@ export async function scopeReadInputCurrently(
           WHERE changed."scopeKind" = s."scopeKind" AND changed."scopeKey" = s."scopeKey")) AS current`,
   );
   return result.rows[0]?.current ?? false;
-}
-
-/**
- * How many scopes read each indexed key, per record holding it: the records
- * among `factKinds` whose stored keys start with one of `keyPrefixes`,
- * largest dependents first.
- */
-export async function dependentScopeCounts(
-  db: Database,
-  input: {
-    factKinds: readonly string[];
-    keyPrefixes: readonly string[];
-    limit: number;
-  },
-): Promise<{ shortcode: string; label: string; affectedCount: number }[]> {
-  const { rows } = await repositoryQueries(db).execute<{
-    shortcode: string;
-    label: string;
-    affectedCount: number;
-  }>(sql`WITH keys AS MATERIALIZED (
-      SELECT f.key, prefix.value AS prefix, f."factId"::uuid AS "entityId"
-      FROM "FactKey" f
-      JOIN unnest(${textArrayParam([...input.keyPrefixes])}) AS prefix(value) ON starts_with(f.key, prefix.value)
-      WHERE f."factKind" = ANY(${textArrayParam([...input.factKinds])})
-        AND pg_input_is_valid(f."factId", 'uuid')
-    )
-    SELECT e.shortcode, split_part(k.prefix, ':', 2) AS label,
-      count(DISTINCT (d."scopeKind", d."scopeKey"))::int AS "affectedCount"
-    FROM keys k
-    JOIN "Entity" e ON e.id = k."entityId" AND ${notDeleted("e")}
-    JOIN "ScopeDep" d ON d.key = k.key
-    GROUP BY e.shortcode, label ORDER BY 3 DESC, e.shortcode, label LIMIT ${input.limit}`);
-  return rows;
 }

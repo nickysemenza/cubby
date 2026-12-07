@@ -1,3 +1,5 @@
+import { financialTransactionKind } from "@cubby/schemas/financial-transaction-fields";
+import { expenseCreateInput } from "@cubby/schemas/project";
 import { statementMerchantKey } from "@cubby/schemas/statement-answers";
 import { getTableName, sql, type SQL } from "drizzle-orm";
 
@@ -23,6 +25,7 @@ import {
   shipment,
   vendor,
 } from "~/server/db/schema";
+import { sqlEnumConstant } from "~/server/db/sql-enum";
 import {
   descriptionAlias,
   externalAlias,
@@ -200,16 +203,30 @@ export const vendorPurchases = defineReadIndex(purchase, {
 });
 // A SQL prefilter for positive partially paid spending. The reconciler checks
 // the complete graph with availableSpendingMinor before offering a match.
-const openRemainder = (id: SQL) => sql`(
+const VENDOR_ROLE_SQL = sqlEnumConstant(
+  expenseCreateInput.shape.economicRole.unwrap(),
+  "vendor",
+);
+const REIMBURSEMENT_ROLE_SQL = sqlEnumConstant(
+  expenseCreateInput.shape.economicRole.unwrap(),
+  "reimbursement",
+);
+const PRINCIPAL_LINE_KIND_SQL = sqlEnumConstant(
+  expenseCreateInput.shape.lineKind.unwrap(),
+  "principal",
+);
+const INCOME_KIND_SQL = sqlEnumConstant(financialTransactionKind, "income");
+
+export const openRemainder = (id: SQL) => sql`(
   SELECT CASE WHEN paid > 0 THEN
     (SELECT coalesce(sum(e."costMinor"), 0) FROM "Expense" e
-      WHERE e."purchaseId"=${id} AND ${notDeleted("e")} AND NOT e.future AND e."economicRole"=${"vendor"}
-        AND (e."costMinor">=0 OR e."lineKind"<>${"principal"})) - paid ELSE 0 END
+      WHERE e."purchaseId"=${id} AND ${notDeleted("e")} AND NOT e.future AND e."economicRole"=${VENDOR_ROLE_SQL}
+        AND (e."costMinor">=0 OR e."lineKind"<>${PRINCIPAL_LINE_KIND_SQL})) - paid ELSE 0 END
   FROM (SELECT coalesce(sum(a."amountMinor"), 0) AS paid
     FROM "FinancialTransactionAllocation" a JOIN "FinancialTransaction" t ON t.id=a."transactionId"
-    WHERE a."purchaseId"=${id} AND ${notDeleted("a")} AND a."amountMinor">0 AND t.kind<>${"income"}
+    WHERE a."purchaseId"=${id} AND ${notDeleted("a")} AND a."amountMinor">0 AND t.kind<>${INCOME_KIND_SQL}
       AND NOT EXISTS (SELECT 1 FROM "Expense" e WHERE e."purchaseId"=${id} AND ${notDeleted("e")}
-        AND e."economicRole"=${"reimbursement"} AND e."bookingTransactionCode"=t.shortcode)) settlement
+        AND e."economicRole"=${REIMBURSEMENT_ROLE_SQL} AND e."bookingTransactionCode"=t.shortcode)) settlement
 )`;
 
 export const purchasesForCharge = (

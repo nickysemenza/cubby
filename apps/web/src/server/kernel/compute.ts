@@ -27,7 +27,7 @@ import {
   textArrayParam,
   columnArrayParam,
 } from "~/server/db/helpers/array-param";
-import { answer, recordKey } from "~/server/db/kernel-schema";
+import { recordKey } from "~/server/db/kernel-schema";
 import type { RepositoryQueryClient } from "~/server/db/repository-access.boundary";
 import { isShortcodeEntity } from "~/server/entity-kernel/repo/entity-identity";
 import {
@@ -39,6 +39,7 @@ import { classifyWorkFailure } from "~/server/kernel/failure";
 import { isoText } from "~/server/kernel/sql-time";
 import { withTrace } from "~/server/observability/tracing";
 
+import { askIsStuck, askSettled, type AskCondition } from "./ask-gap";
 import type {
   AskKind,
   Binding,
@@ -55,12 +56,14 @@ import type {
   Reconciler,
   ScopeRef,
 } from "./define";
+import { assertResolvableReads } from "./dependents";
 import {
   askEnvelope,
   envelopeText,
   inputHashOf,
   type AskEnvelope,
 } from "./envelope";
+import { ABSENT, fingerprint, type Fingerprint } from "./fingerprint";
 import { askGapCause, gapClass } from "./held-gap";
 import { entityShortcodes } from "./identity-keys";
 import {
@@ -68,7 +71,6 @@ import {
   decisionKey,
   indexKey,
   rowKey,
-  scopeDecisionKey,
   recordIdentity,
   recordShortcode,
   VETO_SEPARATOR,
@@ -79,11 +81,7 @@ import {
   idColumn,
   rowIdentity,
   KernelContractError,
-  LockedReadChangedError,
   KeyLedger,
-  parseRevisions,
-  revisionsOnce,
-  revisionsSource,
   type AnswerLoader,
   type ReadMode,
 } from "./reads";
@@ -93,9 +91,11 @@ import {
   type KernelRegistry,
 } from "./registry";
 import {
+  acceptedPrints,
   changesAcceptedEvidence,
   changesAcceptedInput,
   hasAcceptedOutput,
+  printChanged,
   readScopeHistory,
   retainedRequest,
 } from "./scope-history";
@@ -145,8 +145,8 @@ type UsedAnswer = {
 export type Computed = {
   scope: ScopeRef;
   reconciler: Reconciler;
-  /** Every key the scope read, with the revision each saw. */
-  keys: ReadonlyMap<Key, number>;
+  /** Every key the scope read, with the fingerprint of what it saw. */
+  keys: ReadonlyMap<Key, Fingerprint>;
   desired: Desired | null;
   error: unknown;
   owned: readonly OwnedRecord[];
@@ -280,19 +280,11 @@ async function computeBatchInPhase(
   const started = performance.now();
   const ledger = new KeyLedger();
   const scopeKeys = scopes.map((scope) => scope.key);
-  const loadedRevisions = new Map<Key, number>();
-  const revisions: Revisions = {
-    held(keys) {
-      if (!mode.lockedRevisions) return null;
-      if (keys.some((key) => !mode.lockedRevisions!.has(key)))
-        throw new LockedReadChangedError();
-      return new Map(keys.map((key) => [key, mode.lockedRevisions!.get(key)!]));
-    },
-    observe(revs) {
-      for (const [key, rev] of revs)
-        if (!loadedRevisions.has(key)) loadedRevisions.set(key, rev);
-      return revs;
-    },
+  /** The fingerprint each kernel-loaded key first read in this phase. */
+  const loadedPrints = new Map<Key, Fingerprint>();
+  const observe = (prints: ReadonlyMap<Key, Fingerprint>) => {
+    for (const [key, print] of prints)
+      if (!loadedPrints.has(key)) loadedPrints.set(key, print);
   };
   let history: Awaited<ReturnType<typeof readScopeHistory>> = new Map();
   const historyRead = readScopeHistory(q, scopes).then((loaded) => {
@@ -340,7 +332,7 @@ async function computeBatchInPhase(
         queuedAnswers = new Map();
         answerFlush = null;
         try {
-          await loadAnswers(q, wanted, answers, ledger, revisions, history);
+          await loadAnswers(q, wanted, answers, ledger, observe, history);
         } finally {
           for (const key of wanted.keys()) pendingAnswerReads.delete(key);
         }
@@ -356,9 +348,9 @@ async function computeBatchInPhase(
       if (!known)
         throw new KernelContractError("Answer read completed without a result");
       const key = answerKey(known.inputHash);
-      // The first read captured the revision with the output, even for a miss.
+      // The first read fingerprinted the output, even for a miss.
       for (const scope of asking) {
-        ledger.record(scope, loadedRevisions, [key]);
+        ledger.record(scope, loadedPrints, [key]);
         if (known.output !== null && known.createdAt !== null)
           ledger.recordLoaderAnswer(
             scope,
@@ -434,12 +426,24 @@ async function computeBatchInPhase(
     );
   const skipped = new Set<string>();
   if (mode.visit) {
-    for (const scope of scopes) {
-      const prior = history.get(scope.key);
-      const decision = scopeDecisionKey(scope);
-      const observed = new Map(Object.entries(prior?.revisions ?? {}));
-      ledger.record(scope.key, observed, [decision]);
-      if (!prior?.reconciledAt || mode.visit.followups.has(scope.key)) continue;
+    const visited = scopes.filter(
+      (scope) =>
+        history.get(scope.key)?.reconciledAt &&
+        !mode.visit!.followups.has(scope.key),
+    );
+    // Accepted decisions, answers and identities are otherwise loaded only
+    // once the reconciler asks for them; fingerprint them now to compare.
+    const kernelPrints = await readKernelPrints(
+      q,
+      visited.flatMap((scope) =>
+        acceptedPrints(history.get(scope.key)!).map(([key]) => key),
+      ),
+    );
+    observe(kernelPrints);
+    for (const scope of visited) {
+      const prior = history.get(scope.key)!;
+      const read = ledger.of(scope.key);
+      const current = (key: Key) => read.get(key) ?? kernelPrints.get(key);
       const acceptedOutput = hasAcceptedOutput(
         owned.get(scope.key),
         prior.bindings,
@@ -456,10 +460,23 @@ async function computeBatchInPhase(
           ledger,
           scope,
           (key) => protectSharedLookups && sharedLookup(key),
+          current,
         )
       ) {
         skipped.add(scope.key);
-        ledger.record(scope.key, observed, [...observed.keys()]);
+        const kept = acceptedPrints(prior).flatMap(([key]) =>
+          kernelPrints.has(key) ? [key] : [],
+        );
+        const decisionKeys = kept.filter((key) => key.startsWith("decision:"));
+        const otherKeys = kept.filter((key) => !key.startsWith("decision:"));
+        if (decisionKeys.length)
+          ledger.record(
+            scope.key,
+            kernelPrints,
+            decisionKeys,
+            "table:Decision",
+          );
+        if (otherKeys.length) ledger.record(scope.key, kernelPrints, otherKeys);
       }
     }
   }
@@ -557,8 +574,14 @@ async function computeBatchInPhase(
           prior?.basis?.facts === undefined
             ? null
             : (prior.basis.revisions ?? []).some(
-                ([key, rev]) =>
-                  keys.includes(key) && (prior.revisions[key] ?? 0) !== rev,
+                ([key, print]) =>
+                  keys.includes(key) &&
+                  printChanged(
+                    print,
+                    ledger.of(scope.key).get(key) ??
+                      loadedPrints.get(key) ??
+                      `unread:${key}`,
+                  ),
               ),
         storedAnswersOnly:
           mode.visit?.storedAnswersOnly?.has(scope.key) ?? false,
@@ -627,22 +650,16 @@ async function computeBatchInPhase(
             .filter((ref) => !ids.includes(ref))
             .map((ref) => ref.toUpperCase());
           const predicate = sql`${entityIdentity.id} = ANY(${columnArrayParam(ids)}) OR ${entityIdentity.shortcode} = ANY(${textArrayParam(codes)})`;
-          const keys = fencesIdentity ? pending.map(identityKey) : [];
-          const held = keys.length ? revisions.held(keys) : null;
-          const result =
-            keys.length && !held
-              ? await q
-                  .select({ revs: revisionsOnce, row: entityIdentity })
-                  .from(revisionsSource(keys))
-                  .leftJoin(entityIdentity, predicate)
-              : (await q.select().from(entityIdentity).where(predicate)).map(
-                  (row) => ({ row, revs: null }),
-                );
-          revisions.observe(
-            held ??
-              parseRevisions(keys, result.find((entry) => entry.revs)?.revs),
-          );
-          const rows = result.flatMap(({ row }) => (row ? [row] : []));
+          const rows = await q.select().from(entityIdentity).where(predicate);
+          if (fencesIdentity)
+            observe(
+              new Map(
+                pending.map((ref) => [
+                  identityKey(ref),
+                  identityPrint(ref, rows),
+                ]),
+              ),
+            );
           pending = [];
           for (const row of rows) {
             entityReferences.set(row.id, row);
@@ -655,7 +672,7 @@ async function computeBatchInPhase(
           }
         }
       })(),
-      loadAnswers(q, wantedAnswers, answers, ledger, revisions, history),
+      loadAnswers(q, wantedAnswers, answers, ledger, observe, history),
       loadDecisions(
         q,
         wantedSubjects,
@@ -663,7 +680,7 @@ async function computeBatchInPhase(
         decisionsBySlot,
         loadedSubjects,
         ledger,
-        revisions,
+        observe,
       ),
     ]);
   }
@@ -678,8 +695,13 @@ async function computeBatchInPhase(
         ? [...tracked.references.values()].flat().map(identityKey)
         : [];
       ledger.recordLocal([scope.key], identityKeys);
-      ledger.record(scope.key, loadedRevisions, [
-        ...[...tracked.subjects].map(decisionKey),
+      ledger.record(
+        scope.key,
+        loadedPrints,
+        [...tracked.subjects].map(decisionKey),
+        "table:Decision",
+      );
+      ledger.record(scope.key, loadedPrints, [
         ...identityKeys,
         ...[...tracked.answers.keys()].flatMap((text) => {
           const known = answers.get(text);
@@ -688,6 +710,7 @@ async function computeBatchInPhase(
       ]);
       const keys = ledger.of(scope.key);
       validateKernelReadKeys([...registry.reconcilers.values()], keys.keys());
+      assertResolvableReads(reconciler, keys.keys());
       const missing: MissingAnswer[] = [];
       const used = new Map(
         ledger
@@ -732,8 +755,8 @@ async function computeBatchInPhase(
         missing,
         answers: [...used.values()],
         decisions: decided,
-        // [key, revision] pairs of strings and numbers are already canonical
-        // JSON; the hash equals `hashCanonical` without walking every pair.
+        // [key, fingerprint] string pairs are already canonical JSON; the
+        // hash equals `hashCanonical` without walking every pair.
         inputsHash: await sha256Hex(
           JSON.stringify(
             [...keys].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)),
@@ -806,11 +829,158 @@ async function loadPatched(
   return patched;
 }
 
-/** Locked runs reuse the held revisions; unlocked reads return their own. */
-type Revisions = {
-  held(keys: readonly Key[]): Map<Key, number> | null;
-  observe(revs: Map<Key, number>): Map<Key, number>;
+type Observe = (prints: ReadonlyMap<Key, Fingerprint>) => void;
+
+type AnswerOrAsk = {
+  hasAnswer: boolean;
+  output: Json | null;
+  createdAtMs: number | null;
+  ask: AskCondition | null;
 };
+
+const answerPrint = (entry: AnswerOrAsk | undefined): Fingerprint => {
+  if (entry?.hasAnswer && entry.output !== null)
+    return fingerprint(["answered", entry.output]);
+  if (entry?.ask && (askSettled(entry.ask) || askIsStuck(entry.ask)))
+    return fingerprint([
+      "ask",
+      {
+        state: entry.ask.state,
+        cancelled: entry.ask.cancelled,
+        settled: askSettled(entry.ask),
+        stuck: askIsStuck(entry.ask),
+      },
+    ]);
+  return ABSENT;
+};
+
+async function readAnswersAndAsks(
+  q: Q,
+  hashes: readonly string[],
+): Promise<Map<string, AnswerOrAsk>> {
+  if (!hashes.length) return new Map();
+  const { rows } = await q.execute<{
+    inputHash: string;
+    hasAnswer: boolean;
+    output: Json | null;
+    createdAt: string | null;
+    askState: string | null;
+    attempts: number | null;
+    maxAttempts: number | null;
+    cancelled: boolean | null;
+    hosted: boolean | null;
+    lastError: string | null;
+  }>(sql`
+    SELECT wanted.hash AS "inputHash",
+      (ans."inputHash" IS NOT NULL) AS "hasAnswer",
+      ans.output,
+      ${isoText(sql`ans."createdAt"`)} AS "createdAt",
+      a.state AS "askState",
+      a.attempts,
+      a."maxAttempts",
+      (a."cancelledAt" IS NOT NULL) AS cancelled,
+      a.hosted,
+      a."lastError"
+    FROM unnest(${textArrayParam(hashes)}) AS wanted(hash)
+    LEFT JOIN "Answer" ans ON ans."inputHash" = wanted.hash
+    LEFT JOIN "Ask" a ON a."inputHash" = wanted.hash AND ans."inputHash" IS NULL`);
+  return new Map(
+    rows.map((row) => [
+      row.inputHash,
+      {
+        hasAnswer: row.hasAnswer,
+        output: row.output,
+        createdAtMs: row.createdAt ? Date.parse(row.createdAt) : null,
+        ask:
+          row.askState !== null
+            ? {
+                inputHash: row.inputHash,
+                state: row.askState,
+                attempts: row.attempts ?? 0,
+                maxAttempts: row.maxAttempts ?? 1,
+                cancelled: Boolean(row.cancelled),
+                hosted: Boolean(row.hosted),
+                lastError: row.lastError,
+              }
+            : null,
+      },
+    ]),
+  );
+}
+
+const decisionPrint = (rows: readonly { id: string }[]): Fingerprint =>
+  rows.length ? fingerprint(rows.map((row) => row.id).sort()) : ABSENT;
+
+const uuidPattern =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/** The identity a reference resolves to, as its fencing key reads it. */
+function identityPrint(
+  ref: string,
+  rows: readonly EntityReference[],
+): Fingerprint {
+  const row = uuidPattern.test(ref)
+    ? rows.find((entry) => entry.id === ref.toLowerCase())
+    : rows.find((entry) => entry.shortcode === ref.toUpperCase());
+  return row
+    ? fingerprint({
+        id: row.id,
+        kind: row.kind,
+        shortcode: row.shortcode,
+        mergedIntoId: row.mergedIntoId,
+        deletedAt: row.deletedAt,
+      })
+    : ABSENT;
+}
+
+/**
+ * Current fingerprints of the kernel-loaded inputs among `keys` (decisions,
+ * answers and entity identities), computed exactly as the loads that read
+ * them during reconciliation do.
+ */
+async function readKernelPrints(
+  q: Q,
+  keys: readonly Key[],
+): Promise<Map<Key, Fingerprint>> {
+  const prints = new Map<Key, Fingerprint>();
+  const subjects = new Set<string>();
+  const hashes = new Set<string>();
+  const refs = new Map<string, Key>();
+  const shortcodePrefix = indexKey(entityShortcodes.name, "");
+  for (const key of keys) {
+    if (key.startsWith("decision:"))
+      subjects.add(key.slice("decision:".length));
+    else if (key.startsWith("answer:")) hashes.add(key.slice("answer:".length));
+    else if (key.startsWith(rowKey("Entity", "")))
+      refs.set(key.slice(rowKey("Entity", "").length), key);
+    else if (key.startsWith(shortcodePrefix))
+      refs.set(key.slice(shortcodePrefix.length), key);
+  }
+  const ids = [...refs.keys()].filter((ref) => uuidPattern.test(ref));
+  const codes = [...refs.keys()].filter((ref) => !uuidPattern.test(ref));
+  const [decided, answered, entities] = await Promise.all([
+    subjects.size
+      ? readDecisions(q, [...subjects])
+      : new Map<string, DecisionRow[]>(),
+    hashes.size
+      ? readAnswersAndAsks(q, [...hashes])
+      : new Map<string, AnswerOrAsk>(),
+    refs.size
+      ? q
+          .select()
+          .from(entityIdentity)
+          .where(
+            sql`${entityIdentity.id} = ANY(${columnArrayParam(ids)}) OR ${entityIdentity.shortcode} = ANY(${textArrayParam(codes)})`,
+          )
+      : [],
+  ]);
+  for (const subject of subjects)
+    prints.set(decisionKey(subject), decisionPrint(decided.get(subject) ?? []));
+  for (const hash of hashes)
+    prints.set(answerKey(hash), answerPrint(answered.get(hash)));
+  for (const [ref, key] of refs) prints.set(key, identityPrint(ref, entities));
+  return prints;
+}
 
 async function loadAnswers(
   q: Q,
@@ -820,7 +990,7 @@ async function loadAnswers(
   >,
   answers: Map<string, AnswerRead>,
   ledger: KeyLedger,
-  revisions: Revisions,
+  observe: Observe,
   history: Awaited<ReturnType<typeof readScopeHistory>>,
 ) {
   if (!wanted.size) return;
@@ -845,42 +1015,11 @@ async function loadAnswers(
       ),
     ),
   ];
-  const keys = hashes.map(answerKey);
-  const where = sql`${answer.inputHash} = ANY(${textArrayParam(hashes)})`;
-  const held = revisions.held(keys);
-  const fields = {
-    inputHash: answer.inputHash,
-    output: answer.output,
-    createdAt: answer.createdAt,
-  };
-  let rows: {
-    inputHash: string | null;
-    output: Json | null;
-    createdAt: Date | null;
-  }[];
-  let revs: Map<Key, number>;
-  if (held) {
-    revs = held;
-    rows = await q.select(fields).from(answer).where(where);
-  } else {
-    // One statement for the revisions and the answers; see `selectWithRevisions`.
-    const result = await q
-      .select({
-        revs: revisionsOnce,
-        ...fields,
-      })
-      .from(revisionsSource(keys))
-      .leftJoin(answer, where);
-    revs = parseRevisions(
-      keys,
-      result.find((entry) => entry.revs !== null)?.revs,
-    );
-    rows = result;
-  }
-  revisions.observe(revs);
-  const found = new Map(
-    rows.flatMap((row) => (row.inputHash ? [[row.inputHash, row]] : [])),
+  const found = await readAnswersAndAsks(q, hashes);
+  const prints = new Map(
+    hashes.map((hash) => [answerKey(hash), answerPrint(found.get(hash))]),
   );
+  observe(prints);
   for (const entry of hashed) {
     const prior = entry.retained;
     const output = prior ? found.get(prior.inputHash)?.output : undefined;
@@ -896,12 +1035,51 @@ async function loadAnswers(
     answers.set(entry.text, {
       inputHash: hash,
       output: saved?.output ?? null,
-      createdAt: saved?.createdAt?.getTime() ?? null,
+      createdAt: saved?.createdAtMs ?? null,
       ...(carried && prior!.envelope && { envelope: prior!.envelope }),
     });
     for (const scope of entry.request.scopes)
-      ledger.record(scope, revs, [answerKey(hash)]);
+      ledger.record(scope, prints, [answerKey(hash)]);
   }
+}
+
+/**
+ * The decisions in force on each subject. The newest row per (subject,
+ * channel, slot) is in force; an identity decision is stored once under its
+ * first subject and read from both.
+ */
+async function readDecisions(
+  q: Q,
+  subjects: readonly string[],
+): Promise<Map<string, DecisionRow[]>> {
+  // The text column is not named `at`: ORDER BY would sort by it instead of
+  // the microsecond column.
+  const result = await q.execute<
+    Omit<DecisionRow, "at"> & { other: string | null; atText: string }
+  >(sql`
+    SELECT DISTINCT ON (d.subject, d.channel, d.slot)
+      d.id, d.channel, d.subject, d.slot, d.other, d.kind, d.value, d."actorKind",
+      ${isoText(sql`d.at`)} AS "atText"
+    FROM (
+      SELECT d.* FROM "Decision" d WHERE d.subject = ANY(${textArrayParam(subjects)})
+      UNION
+      SELECT d.* FROM "Decision" d WHERE d.other = ANY(${textArrayParam(subjects)})
+    ) d
+    ORDER BY d.subject, d.channel, d.slot, d.at DESC, d.id DESC`);
+  const decisions = new Map<string, DecisionRow[]>(
+    subjects.map((subject) => [subject, []]),
+  );
+  for (const { atText, ...rest } of result.rows) {
+    const row = { ...rest, at: atText };
+    decisions.get(row.subject)?.push(row);
+    if (row.other)
+      decisions.get(row.other)?.push({
+        ...row,
+        subject: row.other,
+        slot: row.subject,
+      });
+  }
+  return decisions;
 }
 
 async function loadDecisions(
@@ -911,66 +1089,33 @@ async function loadDecisions(
   decisionsBySlot: Map<string, Map<string, DecisionRow>>,
   loaded: Set<string>,
   ledger: KeyLedger,
-  revisions: Revisions,
+  observe: Observe,
 ) {
   if (!wanted.size) return;
   const subjects = [...wanted.keys()];
-  const keys = subjects.map(decisionKey);
-  const held = revisions.held(keys);
-  // The newest row per (subject, channel, slot) is in force; an identity
-  // decision is stored once under its first subject and read from both.
-  // The text column is not named `at`: ORDER BY would sort by it instead of
-  // the microsecond column.
-  const inForce = sql`
-    SELECT DISTINCT ON (d.subject, d.channel, d.slot)
-      d.id, d.channel, d.subject, d.slot, d.other, d.kind, d.value, d."actorKind",
-      ${isoText(sql`d.at`)} AS "atText"
-    FROM (
-      SELECT d.* FROM "Decision" d WHERE d.subject = ANY(${textArrayParam(subjects)})
-      UNION
-      SELECT d.* FROM "Decision" d WHERE d.other = ANY(${textArrayParam(subjects)})
-    ) d
-    ORDER BY d.subject, d.channel, d.slot, d.at DESC, d.id DESC`;
-  type Row = Omit<DecisionRow, "at"> & { other: string | null; atText: string };
-  // Unlocked, one statement reads the revisions and the decisions; see `selectWithRevisions`.
-  const result = await q.execute<Row & { revs?: unknown }>(
-    held
-      ? inForce
-      : sql`SELECT ${revisionsOnce} AS revs, decided.* FROM ${revisionsSource(keys)} LEFT JOIN LATERAL (${inForce}) decided ON true`,
+  const read = await readDecisions(q, subjects);
+  const prints = new Map(
+    subjects.map((subject) => [
+      decisionKey(subject),
+      decisionPrint(read.get(subject)!),
+    ]),
   );
-  const revs = revisions.observe(
-    held ??
-      parseRevisions(
-        keys,
-        result.rows.find((entry) => entry.revs != null)?.revs,
-      ),
-  );
+  observe(prints);
   for (const subject of subjects) {
     loaded.add(subject);
-    decisions.set(subject, []);
-    decisionsBySlot.set(subject, new Map());
-  }
-  const indexDecision = (subject: string, row: DecisionRow) => {
-    decisions.get(subject)!.push(row);
-    if (row.channel === "veto") return;
-    const bySlot = decisionsBySlot.get(subject)!;
-    const key = `${row.channel}\u0000${row.slot}`;
-    if (!bySlot.has(key)) bySlot.set(key, row);
-  };
-  for (const { atText, revs: _revs, ...rest } of result.rows) {
-    if (rest.id === null) continue;
-    const row = { ...rest, at: atText };
-    if (decisions.has(row.subject)) indexDecision(row.subject, row);
-    if (row.other && decisions.has(row.other))
-      indexDecision(row.other, {
-        ...row,
-        subject: row.other,
-        slot: row.subject,
-      });
+    const rows = read.get(subject)!;
+    decisions.set(subject, rows);
+    const bySlot = new Map<string, DecisionRow>();
+    for (const row of rows) {
+      if (row.channel === "veto") continue;
+      const key = `${row.channel}\u0000${row.slot}`;
+      if (!bySlot.has(key)) bySlot.set(key, row);
+    }
+    decisionsBySlot.set(subject, bySlot);
   }
   for (const [subject, scopes] of wanted)
     for (const scope of scopes)
-      ledger.record(scope, revs, [decisionKey(subject)]);
+      ledger.record(scope, prints, [decisionKey(subject)], "table:Decision");
 }
 
 async function loadOwned(

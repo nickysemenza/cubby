@@ -80,9 +80,20 @@ export type EvidenceKind<T extends KeyedTable = KeyedTable> = {
   /** Semantic source content when the row also carries capture metadata. */
   content?(row: InferSelectModel<T>): Json;
   keys(row: InferSelectModel<T>): Key[];
+  /**
+   * How `Reads.facts` finds this kind's rows by key: each key-family prefix
+   * maps to an indexed predicate over the key remainders. A table with a
+   * stored `factKeys` column is found through its GIN index instead.
+   */
+  readonly lookup?: EvidenceLookup;
   discovers(row: InferSelectModel<T>): ScopeRef[];
   readonly ownership?: EvidenceOwnership;
 };
+
+/** Key-family prefix to an indexed predicate over the key remainders. */
+export type EvidenceLookup = Readonly<
+  Record<string, (values: readonly string[]) => SQL>
+>;
 
 type EvidenceSpec<T extends KeyedTable> = {
   kind: string;
@@ -91,6 +102,7 @@ type EvidenceSpec<T extends KeyedTable> = {
   /** Semantic source content when the row also carries capture metadata. */
   content?(row: InferSelectModel<T>): Json;
   keys(row: InferSelectModel<T>): Key[];
+  lookup?: EvidenceLookup;
   discovers(row: InferSelectModel<T>): ScopeRef[];
   ownership?: EvidenceOwnership;
 };
@@ -807,9 +819,8 @@ export type Reconciler<In = unknown> = {
   /** Find new scopes from committed output keys, including when no prior scope read them. */
   discover?(keys: readonly Key[]): SQL | null;
   /**
-   * The scopes that read a raised key, resolved from current rows instead of
-   * `ScopeDep`. Shadow mode compares them with `ScopeDep` until the rollout
-   * gate passes (ADR 0029).
+   * The scopes that read a changed key, resolved from current rows
+   * (ADR 0029, "Invalidation and publication").
    */
   readonly dependents?: Dependents;
   /**

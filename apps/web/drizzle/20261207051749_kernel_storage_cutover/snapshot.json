@@ -1,0 +1,376 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "52cdccc0-3647-4ab6-bd4f-b348205b43a2",
+  "prevIds": [
+    "dd8bf691-36b4-4072-a42f-e539ccdc0de0"
+  ],
+  "footprints": [
+    {
+      "statementType": "drop_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "FactKey"
+      ],
+      "writes": [
+        "s|tbl|public.FactKey",
+        "n|tbl|public.FactKey",
+        "e|tbl|public.FactKey",
+        "n|rel|public.FactKey",
+        "n|type|public.FactKey"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "drop_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "KeyRev"
+      ],
+      "writes": [
+        "s|tbl|public.KeyRev",
+        "n|tbl|public.KeyRev",
+        "e|tbl|public.KeyRev",
+        "n|rel|public.KeyRev",
+        "n|type|public.KeyRev"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "drop_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "ScopeDep"
+      ],
+      "writes": [
+        "s|tbl|public.ScopeDep",
+        "n|tbl|public.ScopeDep",
+        "e|tbl|public.ScopeDep",
+        "n|rel|public.ScopeDep",
+        "n|type|public.ScopeDep"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "ManualEntry",
+        "factKeys"
+      ],
+      "writes": [
+        "s|col|public.ManualEntry.factKeys",
+        "n|col|public.ManualEntry.factKeys",
+        "e|col|public.ManualEntry.factKeys"
+      ],
+      "reads": [
+        "n|tbl|public.ManualEntry",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "ScopeDirty",
+        "memberDecided"
+      ],
+      "writes": [
+        "s|col|public.ScopeDirty.memberDecided",
+        "n|col|public.ScopeDirty.memberDecided",
+        "e|col|public.ScopeDirty.memberDecided"
+      ],
+      "reads": [
+        "n|tbl|public.ScopeDirty",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "SourceOrderObservation",
+        "factKeys"
+      ],
+      "writes": [
+        "s|col|public.SourceOrderObservation.factKeys",
+        "n|col|public.SourceOrderObservation.factKeys",
+        "e|col|public.SourceOrderObservation.factKeys"
+      ],
+      "reads": [
+        "n|tbl|public.SourceOrderObservation",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "ManualEntry",
+        "ManualEntry_factKeys_idx"
+      ],
+      "writes": [
+        "s|idx|public.ManualEntry_factKeys_idx",
+        "n|idx|public.ManualEntry_factKeys_idx",
+        "e|idx|public.ManualEntry_factKeys_idx",
+        "n|rel|public.ManualEntry_factKeys_idx"
+      ],
+      "reads": [
+        "n|tbl|public.ManualEntry",
+        "n|sch|public",
+        "n|col|public.ManualEntry.factKeys"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "ScopeState",
+        "ScopeState_inputs_idx"
+      ],
+      "writes": [
+        "s|idx|public.ScopeState_inputs_idx",
+        "n|idx|public.ScopeState_inputs_idx",
+        "e|idx|public.ScopeState_inputs_idx",
+        "n|rel|public.ScopeState_inputs_idx"
+      ],
+      "reads": [
+        "n|tbl|public.ScopeState",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "SourceOrderObservation",
+        "SourceOrderObservation_factKeys_idx"
+      ],
+      "writes": [
+        "s|idx|public.SourceOrderObservation_factKeys_idx",
+        "n|idx|public.SourceOrderObservation_factKeys_idx",
+        "e|idx|public.SourceOrderObservation_factKeys_idx",
+        "n|rel|public.SourceOrderObservation_factKeys_idx"
+      ],
+      "reads": [
+        "n|tbl|public.SourceOrderObservation",
+        "n|sch|public",
+        "n|col|public.SourceOrderObservation.factKeys"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "ManualEntry",
+        "name": "factKeys",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 1,
+        "default": "'{}'",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "ScopeDirty",
+        "name": "memberDecided",
+        "type": "boolean",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "false",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "SourceOrderObservation",
+        "name": "factKeys",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 1,
+        "default": "'{}'",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "ManualEntry",
+        "name": "ManualEntry_factKeys_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "factKeys",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "fastupdate=false",
+        "method": "gin",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "ScopeState",
+        "name": "ScopeState_inputs_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "\"inputs\" jsonb_path_ops",
+            "isExpression": true,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "fastupdate=false",
+        "method": "gin",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "SourceOrderObservation",
+        "name": "SourceOrderObservation_factKeys_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "factKeys",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "fastupdate=false",
+        "method": "gin",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "drop",
+      "key": "tables\u0000[\"public\",\"FactKey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "tables\u0000[\"public\",\"KeyRev\"]"
+    },
+    {
+      "op": "drop",
+      "key": "tables\u0000[\"public\",\"ScopeDep\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"FactKey\",\"key\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"FactKey\",\"factKind\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"FactKey\",\"factId\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"FactKey\",\"createdAt\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"KeyRev\",\"key\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"KeyRev\",\"rev\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"ScopeDep\",\"scopeKind\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"ScopeDep\",\"scopeKey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"ScopeDep\",\"key\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"FactKey_fact_idx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"ScopeDep_key_idx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "pks\u0000[\"public\",\"FactKey\",\"FactKey_pkey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "pks\u0000[\"public\",\"ScopeDep\",\"ScopeDep_pkey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "pks\u0000[\"public\",\"KeyRev\",\"KeyRev_pkey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "checks\u0000[\"public\",\"KeyRev\",\"KeyRev_retired_key_check\"]"
+    },
+    {
+      "op": "drop",
+      "key": "checks\u0000[\"public\",\"ScopeDep\",\"ScopeDep_retired_key_check\"]"
+    }
+  ]
+}

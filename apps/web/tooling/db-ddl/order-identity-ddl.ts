@@ -35,8 +35,11 @@ SELECT s."scopeKind", s."scopeKey" FROM "ScopeState" s
 JOIN order_scope_move m ON m.old_key = s."mergedIntoKey" AND m.old_key <> m.new_key
 WHERE s."scopeKind" = 'purchaseEvent'
 UNION
-SELECT d."scopeKind", d."scopeKey" FROM "ScopeDep" d
-WHERE d.key = ANY ((SELECT array_agg(old_key ORDER BY old_key) FROM order_key_move)::text[]);
+-- Scopes whose last run read a moved key. A Vendor merge is rare and
+-- member-initiated, so it scans the stored inputs instead of an index.
+SELECT s."scopeKind", s."scopeKey" FROM "ScopeState" s
+WHERE (s.inputs::text || ' ' || coalesce(s."reconciliationBasis"::text, '') || ' ' || s.gaps::text)
+  LIKE ANY (ARRAY(SELECT '%' || old_key || '%' FROM order_key_move));
 CREATE UNIQUE INDEX ON order_state_move ("scopeKind", "scopeKey");
 ANALYZE order_state_move;
 CREATE OR REPLACE FUNCTION pg_temp.order_rekey_text(value text) RETURNS text
@@ -90,9 +93,12 @@ SELECT *, encode(sha256(convert_to(pg_temp.order_rekey_canonical(
 FROM rewritten;
 INSERT INTO order_key_move (old_key, new_key)
 SELECT DISTINCT old_hash, new_hash FROM order_drift_move WHERE old_hash <> new_hash;
-UPDATE "ScopeDep" d SET key = m.new_key FROM order_key_move m WHERE d.key = m.old_key;
-UPDATE "FactKey" f SET key = m.new_key FROM order_key_move m WHERE f.key = m.old_key;
-UPDATE "KeyRev" r SET key = m.new_key FROM order_key_move m WHERE r.key = m.old_key;
+UPDATE "SourceOrderObservation" o SET "factKeys" = ARRAY(
+  SELECT DISTINCT pg_temp.order_rekey_text(fact.key) FROM unnest(o."factKeys") AS fact(key) ORDER BY 1)
+WHERE o."factKeys" && ARRAY(SELECT old_key FROM order_key_move);
+UPDATE "ManualEntry" e SET "factKeys" = ARRAY(
+  SELECT DISTINCT pg_temp.order_rekey_text(fact.key) FROM unnest(e."factKeys") AS fact(key) ORDER BY 1)
+WHERE e."factKeys" && ARRAY(SELECT old_key FROM order_key_move);
 UPDATE "Decision" d SET subject = least(pg_temp.order_rekey_text(d.subject),
     coalesce(pg_temp.order_rekey_text(d.other), pg_temp.order_rekey_text(d.subject))),
   other = CASE WHEN d.other IS NOT NULL THEN greatest(pg_temp.order_rekey_text(d.subject), pg_temp.order_rekey_text(d.other)) END,
@@ -110,8 +116,6 @@ WHERE d.id = affected.id;
 UPDATE "EvidenceBinding" b SET "eventKey" = m.new_key FROM order_key_move m WHERE b."eventKey" = m.old_key;
 UPDATE "EvidenceBinding" b SET "scopeKey" = m.new_key FROM order_scope_move m
 WHERE b."scopeKind" = 'purchaseEvent' AND b."scopeKey" = m.old_key AND m.old_key <> m.new_key;
-UPDATE "ScopeDep" d SET "scopeKey" = m.new_key FROM order_scope_move m
-WHERE d."scopeKind" = 'purchaseEvent' AND d."scopeKey" = m.old_key AND m.old_key <> m.new_key;
 UPDATE "RecordKey" k SET "scopeKey" = m.new_key,
   "naturalKey" = CASE WHEN k.entity = 'purchase' AND k."naturalKey" IN ('purchase', m.old_key) AND m.mapping_class = 'keyed'
     THEN m.tuple_key ELSE k."naturalKey" END
@@ -146,33 +150,31 @@ UPDATE "Run" r SET input = move.successor FROM order_sweep_run move
 WHERE r.id = move.id AND r.input IS DISTINCT FROM move.successor;
 UPDATE "RunStep" s SET cursor = move.successor FROM order_sweep_step move
 WHERE s."runId" = move."runId" AND s.key = move.key AND s.cursor IS DISTINCT FROM move.successor;
--- Read the canonical discovery roster while the accepted occurrence keeps its own keys.
-INSERT INTO "FactKey" (key, "factKind", "factId", "createdAt")
-SELECT DISTINCT m.tuple_key, f."factKind", f."factId", f."createdAt"
-FROM order_scope_move m JOIN "FactKey" f ON f.key = m.new_key
-WHERE m.mapping_class = 'keyed' AND m.new_key <> m.tuple_key
-  AND f."factKind" = 'orderObservation'
-ON CONFLICT DO NOTHING;
--- Merchant payment lookups can follow the surviving Vendor while accepted
--- payment scopes retain their independent bank bindings and revision history.
-INSERT INTO "FactKey" (key, "factKind", "factId", "createdAt")
-SELECT 'payment:order:' || substr(m.tuple_key, length('order:vendor:') + 1),
-  f."factKind", f."factId", min(f."createdAt")
-FROM order_scope_move m JOIN "FactKey" f ON f.key = m.new_key
-WHERE m.mapping_class = 'keyed' AND f."factKind" = 'orderObservation'
-GROUP BY m.tuple_key, f."factKind", f."factId"
-ON CONFLICT DO NOTHING;
+-- Read the canonical discovery roster while the accepted occurrence keeps its
+-- own keys. Merchant payment lookups can follow the surviving Vendor while
+-- accepted payment scopes retain their independent bank bindings.
+UPDATE "SourceOrderObservation" o SET "factKeys" = ARRAY(
+  SELECT DISTINCT fact.key FROM (
+    SELECT unnest(o."factKeys")
+    UNION ALL
+    SELECT m.tuple_key FROM order_scope_move m
+    WHERE m.mapping_class = 'keyed' AND m.new_key <> m.tuple_key AND o."factKeys" @> ARRAY[m.new_key]
+    UNION ALL
+    SELECT 'payment:order:' || substr(m.tuple_key, length('order:vendor:') + 1) FROM order_scope_move m
+    WHERE m.mapping_class = 'keyed' AND o."factKeys" @> ARRAY[m.new_key]
+  ) AS fact(key) ORDER BY 1)
+WHERE o."factKeys" && ARRAY(SELECT new_key FROM order_scope_move WHERE mapping_class = 'keyed');
 -- Only an unsettled collision with live work needs the shared scope.
 INSERT INTO "ScopeDirty" ("scopeKind","scopeKey",lane,reason,"availableAt")
 SELECT 'purchaseEvent', pending.tuple_key, 'money', 'follow-up', now()
 FROM (
   SELECT DISTINCT m.tuple_key
   FROM order_scope_move m
-  JOIN "FactKey" f ON f.key = m.new_key AND f."factKind" = 'orderObservation'
+  JOIN "SourceOrderObservation" o ON o."factKeys" @> ARRAY[m.new_key]
   WHERE m.mapping_class = 'keyed' AND m.new_key <> m.tuple_key
     AND NOT EXISTS (
       SELECT 1 FROM "EvidenceBinding" b
-      WHERE (b."factKind", b."factId") = (f."factKind", f."factId")
+      WHERE (b."factKind", b."factId") = ('orderObservation', o.id::text)
     )
     AND (EXISTS (
       SELECT 1 FROM "ScopeDirty" d
@@ -189,18 +191,12 @@ END
 $order_move$;
 CREATE FUNCTION cubby_fence_retired_order_scope() RETURNS trigger LANGUAGE plpgsql AS $fence$
 BEGIN
-  IF TG_TABLE_NAME = 'FactKey' THEN
-    IF NEW.key ~ '^(payment:source:)?order:[0-9a-f-]{36}:' THEN
-      RAISE EXCEPTION 'Retired order evidence key' USING ERRCODE = 'check_violation';
-    END IF;
-  ELSIF NEW."scopeKind" = 'purchaseEvent' AND NEW."scopeKey" ~ '^(payment:source:)?order:[0-9a-f-]{36}:' THEN
+  IF NEW."scopeKind" = 'purchaseEvent' AND NEW."scopeKey" ~ '^(payment:source:)?order:[0-9a-f-]{36}:' THEN
     RAISE EXCEPTION 'Retired order scope key' USING ERRCODE = 'check_violation';
   END IF;
   RETURN NEW;
 END
 $fence$;
-CREATE TRIGGER "FactKey_retired_order_scope" BEFORE INSERT OR UPDATE ON "FactKey"
-FOR EACH ROW EXECUTE FUNCTION cubby_fence_retired_order_scope();
 CREATE TRIGGER "ScopeDirty_retired_order_scope" BEFORE INSERT OR UPDATE ON "ScopeDirty"
 FOR EACH ROW EXECUTE FUNCTION cubby_fence_retired_order_scope();
 CREATE FUNCTION cubby_normalized_order_id("orderId" text) RETURNS text

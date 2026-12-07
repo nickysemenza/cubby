@@ -6,8 +6,8 @@ import {
 } from "@cubby/shared";
 /**
  * Kernel key spellings and canonical hashing. A key is the unit of
- * dependency: a read records it, a mutation raises its `KeyRev` and dirties
- * every scope whose `ScopeDep` holds it.
+ * dependency: a read records it, and a mutation of it dirties every scope
+ * that discovers it or whose `dependents` rules resolve it from current rows.
  */
 import { sha256Hex } from "@cubby/shared/sha256";
 
@@ -42,9 +42,6 @@ export function groupAnswerFor(
 
 /** Every decision on one subject, across channels. */
 export const decisionKey = (subject: string): Key => `decision:${subject}`;
-/** Member decisions explicitly addressed to a scope or one of its records. */
-export const scopeDecisionKey = (scope: ScopeRef): Key =>
-  `scope-decision:${scope.kind}:${scope.key}`;
 export const answerKey = (inputHash: string): Key => `answer:${inputHash}`;
 export const bindingEventKey = (eventKey: string): Key =>
   `binding:event:${eventKey}`;

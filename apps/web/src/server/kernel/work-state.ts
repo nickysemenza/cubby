@@ -4,7 +4,7 @@
  * kernel work rows. The claim module claims with these predicates and every
  * read model (scheduler status, Background Work, kernel health, Run health,
  * NOC, pulse, gap review, standing impact) asks them instead of copying SQL
- * against `ScopeDirty`, `Ask`, `AskScope`, `FactKey` and `ScopeState`.
+ * against `ScopeDirty`, `Ask`, `AskScope` and `ScopeState`.
  *
  * The read questions built on these states live in `work-state-read.ts`;
  * this file stays free of database handles so repository-owner programs

@@ -10,7 +10,11 @@ import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import type { ColumnValues } from "./define";
 import { markDirty } from "./dirty";
 import { admitHouseholdGate } from "./gate";
-import { membershipKeys, reindexRows, relatedMemberships } from "./index-keys";
+import {
+  membershipKeys,
+  relatedMemberships,
+  rowIndexChanges,
+} from "./index-keys";
 import { rowKey, tableKey } from "./keys";
 import { KernelContractError, idColumn } from "./reads";
 import type { KernelRegistry } from "./registry";
@@ -109,14 +113,13 @@ export async function repointOwnedReference(
       ...new Set([
         ...(rows.length ? [tableKey(name)] : []),
         ...[...before, ...rows].flatMap(rowKeys),
-        ...(await reindexRows(
-          q,
+        ...rowIndexChanges(
           registry,
           name,
           rows.map((row) => String(row.id)),
           rows,
           before,
-        )),
+        ),
         ...membershipKeys(prior, true),
         ...membershipKeys(current, true),
       ]),

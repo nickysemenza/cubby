@@ -13,7 +13,6 @@ import { user } from "~/server/db/auth.schema";
 import { getDb } from "~/server/db/helpers/core";
 import {
   evidenceBinding,
-  factKey,
   recordKey,
   scopeState,
 } from "~/server/db/kernel-schema";
@@ -427,12 +426,11 @@ describe("Member sessions (lightweight batch provenance & direct MCP edits)", ()
         },
       ]);
     await getDb(ctx.db)
-      .insert(factKey)
-      .values({
-        key: `purchaseEvent:${scopeKey}`,
-        factKind: "orderObservation",
-        factId: observation.id,
-      });
+      .update(sourceOrderObservation)
+      .set({
+        factKeys: sql`array_append(${sourceOrderObservation.factKeys}, ${`purchaseEvent:${scopeKey}`})`,
+      })
+      .where(sql`${sourceOrderObservation.id} = ${observation.id}`);
     await getDb(ctx.db)
       .insert(evidenceBinding)
       .values({

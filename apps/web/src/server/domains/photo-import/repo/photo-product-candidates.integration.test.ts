@@ -473,7 +473,13 @@ describe("photo product candidates", () => {
       .select()
       .from(sourceOrderObservation)
       .where(eq(sourceOrderObservation.id, association.id));
-    expect(unchanged).toEqual(originalEvidence);
+    // Vendor merges re-index `factKeys` in place (replacing the retired FactKey table) without rewriting evidence.
+    if (!originalEvidence)
+      throw new Error("Synthetic source observation missing");
+    expect(unchanged).toEqual({
+      ...originalEvidence,
+      factKeys: expect.any(Array),
+    });
     expect(unchanged).toMatchObject({
       purchaseId: null,
       vendorId: originalVendor.id,

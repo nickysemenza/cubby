@@ -34,7 +34,7 @@ import {
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
 import { reconcileNow } from "~/server/kernel/api";
 import { rowKey } from "~/server/kernel/declare";
-import { raiseKeys } from "~/server/kernel/testing/raise-keys.fixtures";
+import { markKeys } from "~/server/kernel/testing/mark-keys.fixtures";
 
 import { allocationIntegrityDefectSql } from "./financial-allocation-integrity";
 import {
@@ -395,7 +395,7 @@ describe("settlement allocations — write path", () => {
         .set({ amountMinor: -1000n })
         .where(eq(financialTransactionAllocation.transactionId, transactionId));
     });
-    await raiseKeys(
+    await markKeys(
       ctx.db,
       [rowKey("FinancialTransaction", transactionId)],
       "synthetic legacy split",

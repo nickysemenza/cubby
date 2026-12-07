@@ -37,7 +37,6 @@ import { withKernelApply } from "~/server/db/kernel-apply-context";
 import {
   decision,
   evidenceBinding,
-  factKey,
   manualEntry,
   recordKey,
 } from "~/server/db/kernel-schema";
@@ -752,11 +751,10 @@ describe("import order convergence", { timeout: 30_000 }, () => {
       })
       .returning({ id: manualEntry.id });
     if (!snapshot) throw new Error("Synthetic snapshot was not recorded");
-    await q.insert(factKey).values({
-      key: `purchaseEvent:${scope.key}`,
-      factKind: "manualEntry",
-      factId: snapshot.id,
-    });
+    await q
+      .update(manualEntry)
+      .set({ factKeys: [`purchaseEvent:${scope.key}`] })
+      .where(eq(manualEntry.id, snapshot.id));
     await q
       .insert(evidenceBinding)
       .values({
@@ -882,11 +880,10 @@ describe("import order convergence", { timeout: 30_000 }, () => {
       })
       .returning({ id: manualEntry.id });
     if (!itemSnapshot) throw new Error("The item snapshot is missing");
-    await q.insert(factKey).values({
-      key: `purchaseEvent:${scope.key}`,
-      factKind: "manualEntry",
-      factId: itemSnapshot.id,
-    });
+    await q
+      .update(manualEntry)
+      .set({ factKeys: [`purchaseEvent:${scope.key}`] })
+      .where(eq(manualEntry.id, itemSnapshot.id));
     await q.insert(evidenceBinding).values(
       (["baseline", "proven"] as const).map((basis) => ({
         scopeKind: scope.kind,
@@ -1323,11 +1320,10 @@ describe("import order convergence", { timeout: 30_000 }, () => {
           .returning({ id: manualEntry.id });
         if (!itemSnapshot)
           throw new Error("The accepted stock snapshot is missing");
-        await q.insert(factKey).values({
-          key: `purchaseEvent:${scope.key}`,
-          factKind: "manualEntry",
-          factId: itemSnapshot.id,
-        });
+        await q
+          .update(manualEntry)
+          .set({ factKeys: [`purchaseEvent:${scope.key}`] })
+          .where(eq(manualEntry.id, itemSnapshot.id));
         await q.insert(evidenceBinding).values(
           (["baseline", "proven"] as const).map((basis) => ({
             factKind: "manualEntry",

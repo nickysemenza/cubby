@@ -1,4 +1,3 @@
-import { FIELDS_SCOPE } from "@cubby/schemas/kernel/capability";
 import {
   bindingBasis,
   type KernelAuditProvenance,
@@ -6,10 +5,11 @@ import {
 /**
  * Apply (ADR 0029 section 6). Loading and computing happen before the
  * transaction opens; the apply transaction takes the household write gate in
- * its first statement, then reads each read key's `KeyRev`, locks the scope's
- * `ScopeDirty` row, and writes nothing for a scope whose `rev` or `seq`
- * moved since its load. A conflict spends no attempt; after three in a row
- * the scope runs locked: load, compute and apply in one bounded transaction.
+ * its first statement, then locks the scope's `ScopeDirty` row and writes
+ * nothing for a scope whose `seq` moved since its claim: every input
+ * mutation raises the `seq` of each scope its keys reach. A conflict spends
+ * no attempt; after three in a row the scope runs locked: load, compute and
+ * apply in one bounded transaction.
  */
 import {
   HELD_BASELINE_INPUT,
@@ -24,7 +24,7 @@ import {
   type SweepFamily,
 } from "@cubby/schemas/run-fields";
 import { getTableColumns, getTableName, sql, type SQL } from "drizzle-orm";
-import { getTableConfig } from "drizzle-orm/pg-core";
+import { getTableConfig, type PgTable } from "drizzle-orm/pg-core";
 import { z } from "zod";
 
 import type { UnparsedError } from "~/lib/error-utils";
@@ -116,7 +116,7 @@ import {
   isEmptyDifference,
   type Difference,
 } from "./diff";
-import { markDirty, readGatedKeyRevs } from "./dirty";
+import { markDirty } from "./dirty";
 import {
   driftGaps,
   proposalOf,
@@ -133,10 +133,13 @@ import {
   protectsHistory,
   type DriftPlan,
 } from "./drift-ruling";
+import type { Fingerprint } from "./fingerprint";
 import {
   enterWriteTransaction,
   HOUSEHOLD_GATE_RETRY_MS,
   HouseholdWriteBusyError,
+  requireGate,
+  type GateLane,
   type WriteMode,
 } from "./gate";
 import { DRIFT_GAP_INPUTS, gapClass, isDriftGap } from "./held-gap";
@@ -147,18 +150,15 @@ import {
   membershipKeys,
   relatedMemberships,
   rowIndexKeys,
-  storeIndexFacts,
 } from "./index-keys";
 import {
   canonicalJson,
-  decisionKey,
   columnKey,
   bindingEventKey,
   bindingFactKey,
   ownerKey,
   recordOwnerKeys,
   scopeId,
-  scopeDecisionKey,
   scopeOwnerKey,
   recordSubject,
   rowKey,
@@ -174,17 +174,12 @@ import {
 } from "./publication-intent";
 import {
   KernelContractError,
-  LockedReadChangedError,
   idColumn,
   identityProperty,
+  projectedRowFingerprint,
   rowIdentity,
 } from "./reads";
 import { reconcilerGate, type KernelRegistry } from "./registry";
-import {
-  scopeDependencyChanges,
-  scopeDependencyPages,
-  publishedScopeDependencyKeys,
-} from "./scope-dependencies";
 import { acceptanceBasis, hasAcceptedOutput } from "./scope-history";
 import { ASK } from "./vocab";
 import { wakeAfterCommit, wakeAtDeadline } from "./wake";
@@ -237,7 +232,6 @@ type Proposals = ReadonlyMap<string, Computed>;
 const isConflict = (error: UnparsedError) =>
   !gateBusyAtAdmission(error) &&
   (error instanceof KernelConflict ||
-    error instanceof LockedReadChangedError ||
     isEntityShortcodeCollision(error, "Entity") ||
     ["40001", "40P01", "55P03"].includes(findPgError(error)?.code ?? ""));
 
@@ -413,8 +407,12 @@ function coalesceUpdates(updates: Difference["updates"]) {
   return [...tables.values()].flatMap((table) => [...table.values()]);
 }
 
-async function updateRecords(q: Q, updates: Difference["updates"]) {
+async function updateRecords(
+  q: Q,
+  updates: Difference["updates"],
+): Promise<Map<string, unknown>> {
   const tables = new Map<string, Difference["updates"]>();
+  const touchedAt = new Map<string, unknown>();
   for (const entry of updates) {
     const rows = tables.get(entry.target.name) ?? [];
     rows.push(entry);
@@ -452,17 +450,35 @@ async function updateRecords(q: Q, updates: Difference["updates"]) {
       columns.updatedAt && !props.includes("updatedAt")
         ? sql`, "updatedAt" = now()`
         : sql``;
-    const result = await q.execute<{ id: string }>(sql`
+    const returningUpdatedAt = columns.updatedAt
+      ? columns.updatedAt.getSQLType().includes("with time zone")
+        ? sql`, to_char(t.${sql.identifier(columns.updatedAt.name)} AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS "updatedAt"`
+        : sql`, to_char(t.${sql.identifier(columns.updatedAt.name)}, 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS "updatedAt"`
+      : sql``;
+    const result = await q.execute<{ id: string; updatedAt?: string | null }>(
+      sql`
       UPDATE ${target.table} t SET ${sql.join(sets, sql`, `)}${touched}
       FROM jsonb_array_elements(${canonicalJson(rows)}::jsonb) AS incoming(value)
       CROSS JOIN LATERAL jsonb_populate_record(NULL::${target.table}, incoming.value->'nextValues') AS desired
       CROSS JOIN LATERAL jsonb_populate_record(NULL::${target.table}, incoming.value->'seen') AS seen
-      WHERE t.${sql.identifier(idColumn(target.table).name)} = (incoming.value->>'id')::uuid AND ${sql.join(conditions, sql` AND `)} RETURNING t.${sql.identifier(idColumn(target.table).name)} AS id`);
+      WHERE t.${sql.identifier(idColumn(target.table).name)} = (incoming.value->>'id')::uuid AND ${sql.join(conditions, sql` AND `)} RETURNING t.${sql.identifier(idColumn(target.table).name)} AS id${returningUpdatedAt}`,
+    );
     if (result.rows.length !== group.length)
       throw new KernelConflict(
         `${target.name}: a record changed since the load`,
       );
+    if (columns.updatedAt) {
+      const asDate = group.some((entry) => entry.row.updatedAt instanceof Date);
+      for (const row of result.rows) {
+        if (row.updatedAt !== undefined && row.updatedAt !== null)
+          touchedAt.set(
+            `${target.name}:${row.id}`,
+            asDate ? new Date(row.updatedAt) : row.updatedAt,
+          );
+      }
+    }
   }
+  return touchedAt;
 }
 
 /** An explicit standing input can authorize only the field that cites it. */
@@ -767,86 +783,6 @@ const emptyDifference = (): Difference => ({
   merges: [],
 });
 
-/** Output membership keys are known from the plan, before any dirty claim is locked. */
-function plannedKeys(
-  computed: readonly Computed[],
-  options: ApplyOptions,
-  registry: KernelRegistry,
-): Key[] {
-  const keys = new Set<Key>();
-  const touch = (target: ColumnRef, row: ColumnValues) => {
-    keys.add(tableKey(target.name));
-    for (const column of [...target.columns, ...(target.createOnly ?? [])])
-      keys.add(columnKey(target.name, column));
-    keys.add(rowKey(target.name, String(row.id)));
-    keys.add(`record:${recordEntity(target)}:${String(row.id)}`);
-    for (const key of target.keys?.(row) ?? []) keys.add(key);
-    for (const key of rowIndexKeys(registry, target.name, row)) keys.add(key);
-  };
-  for (const item of computed) {
-    if (!item.desired || item.error) continue;
-    for (const attachment of item.desired.attachments ?? [])
-      keys.add(`record:${recordEntity(attachment.target)}:${attachment.id}`);
-    const diff = differenceFor(item, options);
-    for (const entry of diff.inserts)
-      touch(entry.target, { ...entry.values, id: entry.id });
-    for (const entry of diff.updates) {
-      touch(entry.target, entry.row);
-      touch(entry.target, { ...entry.row, ...entry.seen });
-    }
-    for (const entry of diff.removals)
-      touch(entry.target, entry.row ?? { id: entry.id });
-    for (const entry of [...diff.bindingsAdd, ...diff.bindingsRemove]) {
-      keys.add(bindingEventKey(entry.eventKey));
-      keys.add(bindingFactKey(entry.fact));
-    }
-    for (const entry of diff.merges) {
-      keys.add(tableKey(entry.target.name));
-      for (const id of [entry.survivorId, entry.absorbedId]) {
-        keys.add(rowKey(entry.target.name, id));
-        keys.add(decisionKey(recordSubject(recordEntity(entry.target), id)));
-      }
-      for (const binding of item.storedBindings) {
-        keys.add(bindingEventKey(binding.eventKey));
-        keys.add(bindingFactKey(binding.fact));
-      }
-    }
-  }
-  return [...keys];
-}
-
-/** A merge can move bindings owned by other scopes; fence those keys before dirty claims too. */
-async function mergeOutputKeys(
-  q: Q,
-  computed: readonly Computed[],
-  options: ApplyOptions,
-): Promise<Key[]> {
-  const merges = computed.flatMap((item) =>
-    item.desired && !item.error
-      ? differenceFor(item, options).merges.map((merge) => ({
-          entity: recordEntity(merge.target),
-          ids: [merge.survivorId, merge.absorbedId],
-        }))
-      : [],
-  );
-  if (!merges.length) return [];
-  const result = await q.execute<{
-    event: string;
-    kind: string | null;
-    id: string | null;
-  }>(sql`
-    SELECT DISTINCT k."scopeKey" AS event, b."factKind" AS kind, b."factId" AS id
-    FROM jsonb_to_recordset(${JSON.stringify(merges)}::jsonb) AS m(entity text, ids jsonb)
-    JOIN "RecordKey" k ON k.entity=m.entity AND k."entityId"::text IN (SELECT jsonb_array_elements_text(m.ids))
-    LEFT JOIN "EvidenceBinding" b ON b."eventKey"=k."scopeKey"`);
-  return result.rows.flatMap((row) => [
-    bindingEventKey(row.event),
-    ...(row.kind && row.id
-      ? [bindingFactKey({ kind: row.kind, id: row.id })]
-      : []),
-  ]);
-}
-
 function indexChanges(
   computed: readonly Computed[],
   options: ApplyOptions,
@@ -951,24 +887,14 @@ type PendingPublication = {
 async function siblingFences(
   q: Q,
   siblings: readonly PendingPublication[],
-  lane?: Parameters<typeof readGatedKeyRevs>[2],
+  lane?: GateLane,
 ) {
-  return {
-    revisions: await readGatedKeyRevs(
-      q,
-      [
-        ...new Set(
-          siblings.flatMap(({ computed }) => [...computed.keys.keys()]),
-        ),
-      ],
-      lane,
-    ),
-    claims: await claimedRows(
-      q,
-      siblings.map(({ claim }) => claim),
-      false,
-    ),
-  };
+  await requireGate(q, lane);
+  return claimedRows(
+    q,
+    siblings.map(({ claim }) => claim),
+    false,
+  );
 }
 
 type SiblingFences = Awaited<ReturnType<typeof siblingFences>>;
@@ -979,20 +905,9 @@ function advanceSiblingFences(
   after: SiblingFences,
 ) {
   for (const sibling of siblings) {
-    const keys = new Map(sibling.computed.keys);
-    for (const [key, seen] of keys) {
-      const next = after.revisions.get(key);
-      if (
-        next !== undefined &&
-        next !== seen &&
-        before.revisions.get(key) === seen
-      )
-        keys.set(key, next);
-    }
-    sibling.computed = { ...sibling.computed, keys };
     const id = scopeId(sibling.claim);
-    const previous = before.claims.get(id);
-    const next = after.claims.get(id);
+    const previous = before.get(id);
+    const next = after.get(id);
     const fenceSeq = sibling.fenceSeq ?? sibling.claim.seq;
     if (
       previous?.live &&
@@ -1008,26 +923,14 @@ function advanceSiblingFences(
 }
 
 /**
- * Read the union's revisions once behind the gate the transaction admitted on
- * entry, then compare every scope against that one input fence.
+ * Lock every scope's `ScopeDirty` row behind the gate the transaction
+ * admitted on entry and compare it with the `seq` its load claimed. Every
+ * input mutation raises the `seq` of each scope its keys reach, so an
+ * unchanged `seq` under the row lock proves the load current; a mutation
+ * still in flight waits on the lock and dirties the scope again afterwards.
  */
-async function fenceBatch(
-  q: Q,
-  page: readonly PendingPublication[],
-  outputKeys: readonly Key[],
-  proposals: Proposals,
-) {
-  const keys = [
-    ...new Set([
-      ...page.flatMap(({ computed }) => [...computed.keys.keys()]),
-      ...page.map(({ computed }) => scopeDecisionKey(computed.scope)),
-      ...[...proposals.values()].flatMap((computed) => [
-        ...computed.keys.keys(),
-      ]),
-      ...outputKeys,
-    ]),
-  ].sort();
-  const revisions = await readGatedKeyRevs(q, keys);
+async function fenceBatch(q: Q, page: readonly PendingPublication[]) {
+  await requireGate(q);
   const current = await claimedRows(
     q,
     page.map(({ claim }) => claim),
@@ -1044,10 +947,7 @@ async function fenceBatch(
       outcomes.push(outcome(item.scope, "failed", [], new ClaimLapsedError()));
       continue;
     }
-    if (
-      row.seq !== (fenceSeq ?? claim.seq) ||
-      [...item.keys].some(([key, seen]) => (revisions.get(key) ?? 0) !== seen)
-    ) {
+    if (row.seq !== (fenceSeq ?? claim.seq)) {
       conflicted.push(claim);
       outcomes.push(outcome(item.scope, "conflict"));
       continue;
@@ -1056,7 +956,7 @@ async function fenceBatch(
     if (row.drifted) drifted.add(scopeId(item.scope));
   }
   if (conflicted.length) await releaseClaims(q, conflicted, "conflict");
-  return { active, outcomes, drifted, current, revisions };
+  return { active, outcomes, drifted, current };
 }
 
 const CONFLICT_COUNT = {
@@ -1407,15 +1307,9 @@ async function stampScopes(
           version: computed.reconciler.version,
           rules: computed.reconciler.rules,
           basis: computed.stampOnly?.legacy ? acceptanceBasis(computed) : null,
-          keys:
-            claim.kind === FIELDS_SCOPE
-              ? [...computed.keys.keys()].filter(
-                  (key) => !/^(column|table):/u.test(key),
-                )
-              : null,
         })),
       )}::jsonb)
-        AS w(kind text, key text, seq bigint, token uuid, version int, rules text, basis jsonb, keys jsonb)
+        AS w(kind text, key text, seq bigint, token uuid, version int, rules text, basis jsonb)
     ), retired AS (
       DELETE FROM "Drift" d USING wanted w, "ScopeState" s, "ScopeDirty" claim
       WHERE (d."scopeKind", d."scopeKey") = (w.kind, w.key)
@@ -1451,9 +1345,7 @@ async function stampScopes(
             )
         ))
       RETURNING d."scopeKind" kind, d."scopeKey" key
-    ), field_stamps AS (
-      SELECT kind, key, keys FROM wanted WHERE keys IS NOT NULL
-    ), ${scopeDependencyChanges("field_stamps")}, stamp_inputs AS (
+    ), stamp_inputs AS (
       SELECT w.*, r.kind IS NOT NULL AS retired,
         CASE WHEN r.kind IS NULL THEN s.gaps ELSE coalesce((
           SELECT jsonb_agg(gap ORDER BY position)
@@ -1542,18 +1434,6 @@ function createBatchChangeTracker(
         scopeId({ kind: row.scopeKind, key: row.scopeKey }),
       ]);
   }
-  const ownRevisions = (
-    id: string,
-    revisions: ReadonlyMap<Key, number> | undefined,
-  ) => {
-    const own = new Map<Key, number>();
-    if (!revisions) return own;
-    for (const [key, rev] of revisions) {
-      const changers = keyChangers.get(key);
-      if (changers?.size === 1 && changers.has(id)) own.set(key, rev);
-    }
-    return own;
-  };
   const invalidatedBySibling = (id: string, keys: readonly Key[]) =>
     keys.some((key) => {
       if (!key.startsWith("binding:")) return false;
@@ -1568,7 +1448,6 @@ function createBatchChangeTracker(
     insertOwners,
     updateOwners,
     removalOwners,
-    ownRevisions,
     invalidatedBySibling,
     staleSiblings(
       metadata: readonly { kind: string; key: string; keys: readonly Key[] }[],
@@ -1585,50 +1464,18 @@ function createBatchChangeTracker(
   };
 }
 
-function batchScopeMetadata(
-  plans: readonly Plan[],
-  recordKeys: readonly {
-    scopeKind: string;
-    scopeKey: string;
-    entity: string;
-  }[],
-) {
-  // A scope's first write of a record has used its routing keys. Publish the
-  // new owner without those subscriptions so an alias edit cannot wake it.
-  const accepted = new Set(
-    recordKeys.map(({ scopeKind, scopeKey, entity }) =>
-      JSON.stringify([scopeKind, scopeKey, entity]),
-    ),
-  );
-  return plans.map((plan) => {
-    const { scope, reconciler } = plan.computed;
-    const routed = reconciler.reads.flatMap((source) =>
-      source.type === "table"
-        ? (source.indexes ?? []).flatMap((index) =>
-            index.routesUntilAccepted &&
-            accepted.has(
-              JSON.stringify([
-                scope.kind,
-                scope.key,
-                index.routesUntilAccepted,
-              ]),
-            )
-              ? [`index:${index.name}:`]
-              : [],
-          )
-        : [],
-    );
-    return {
-      kind: scope.kind,
-      key: scope.key,
-      seq: plan.claim.seq,
-      token: plan.claim.token,
-      keys: [...plan.computed.keys.keys()].filter(
-        (key) => !routed.some((prefix) => key.startsWith(prefix)),
-      ),
-      clearDrift: plan.clearDrift,
-    };
-  });
+/** Scope states one publication statement writes. */
+const STATE_PAGE = 500;
+
+function batchScopeMetadata(plans: readonly Plan[]) {
+  return plans.map((plan) => ({
+    kind: plan.computed.scope.kind,
+    key: plan.computed.scope.key,
+    seq: plan.claim.seq,
+    token: plan.claim.token,
+    keys: [...plan.computed.keys.keys()],
+    clearDrift: plan.clearDrift,
+  }));
 }
 
 /** One coherent batch publishes against the same locked input snapshot. */
@@ -1647,16 +1494,7 @@ async function applyBatch(
     registry,
     indexChanges(computed, options),
   );
-  const fenced = await fenceBatch(
-    q,
-    page,
-    [
-      ...plannedKeys(computed, options, registry),
-      ...membershipKeys(membershipsBefore, false),
-      ...(await mergeOutputKeys(q, computed, options)),
-    ],
-    proposals,
-  );
+  const fenced = await fenceBatch(q, page);
   const ordinary = keepsBaseline(options.intent);
   const drifted = ordinary ? fenced.drifted : new Set<string>();
   const candidates = ordinary
@@ -1674,13 +1512,8 @@ async function applyBatch(
       shownProposals.set(scopeId(item.scope), item);
       return false;
     }
-    const shown = shownProposals.get(scopeId(item.scope));
-    return (
-      !shown ||
-      [...shown.keys].some(
-        ([key, revision]) => fenced.revisions.get(key) !== revision,
-      )
-    );
+    // A proposal computed after the claim is fenced by the same `seq`.
+    return !shownProposals.has(scopeId(item.scope));
   });
   if (unshown.length)
     for (const item of await computeBatch(
@@ -1879,6 +1712,10 @@ async function applyBatch(
     discovered.push(...(target.discovers?.(row) ?? []));
     if (target.entity) entities.add(target.entity);
   };
+  const writtenRows = new Map<
+    Key,
+    { table: PgTable; row: ColumnValues | null; owners: ReadonlySet<string> }
+  >();
   await withKernelApply(
     null,
     () =>
@@ -1967,7 +1804,7 @@ async function applyBatch(
           for (const key of recordOwnerKeys([row])) noteChanged(key, [owner]);
         }
         combined.updates = coalesceUpdates(combined.updates);
-        await updateRecords(q, combined.updates);
+        const updatedAt = await updateRecords(q, combined.updates);
         // Several scopes may set columns of one row; its membership is one row's.
         const published = new Map<string, Map<string, ColumnValues>>();
         for (const entry of combined.inserts) {
@@ -1977,15 +1814,23 @@ async function applyBatch(
         }
         for (const entry of combined.updates) {
           const rows = published.get(entry.target.name) ?? new Map();
-          rows.set(entry.id, {
+          const touchedAt = updatedAt.get(`${entry.target.name}:${entry.id}`);
+          const next = {
             ...entry.row,
             ...rows.get(entry.id),
             ...entry.set,
-          });
+            ...(touchedAt !== undefined ? { updatedAt: touchedAt } : {}),
+          };
+          rows.set(entry.id, next);
           published.set(entry.target.name, rows);
+          writtenRows.set(rowKey(entry.target.name, entry.id), {
+            table: entry.target.table,
+            row: next,
+            owners: new Set(
+              updateOwners.get(`${entry.target.name}:${entry.id}`) ?? [],
+            ),
+          });
         }
-        for (const [name, rows] of published)
-          await storeIndexFacts(q, registry, name, [...rows.values()]);
         for (const entry of combined.updates) {
           touch(
             entry.target,
@@ -2018,14 +1863,22 @@ async function applyBatch(
             group[0]!.target,
             group.map((entry) => entry.id),
           );
-          for (const entry of group)
+          for (const entry of group) {
+            const owners =
+              removalOwners.get(`${entry.target.name}:${entry.id}`) ?? [];
+            writtenRows.set(rowKey(entry.target.name, entry.id), {
+              table: entry.target.table,
+              row: null,
+              owners: new Set(owners),
+            });
             touch(
               entry.target,
               removals.get(`${entry.target.name}:${entry.id}`)?.row ?? {
                 id: entry.id,
               },
-              removalOwners.get(`${entry.target.name}:${entry.id}`) ?? [],
+              owners,
             );
+          }
         }
         for (const plan of plans) {
           const owner = scopeId(plan.computed.scope);
@@ -2245,13 +2098,10 @@ async function applyBatch(
       discovers: discovered,
       excludes: plans.map((plan) => plan.computed.scope),
       reason: `output:${plans[0]!.computed.scope.kind}`,
-      captureRevisions: true,
     });
-    const metadata = batchScopeMetadata(plans, recordKeys);
-    // Only keys exclusively changed by a plan itself advance its acceptance
-    // basis; keys written by a sibling in the same batch must leave this plan
-    // at its pre-write revision and re-dirty it so batching stays equivalent
-    // to serial execution.
+    const metadata = batchScopeMetadata(plans);
+    // A binding a sibling in the same batch rewrote re-dirties this plan so
+    // batching stays equivalent to serial execution.
     const staleSiblings = batchChanges.staleSiblings(metadata);
     const states = plans.map((plan) => {
       const { computed, claim } = plan;
@@ -2262,7 +2112,6 @@ async function applyBatch(
           .filter((entry) => entry.optional)
           .map((entry) => entry.inputHash),
       );
-      const ownRevisions = batchChanges.ownRevisions(id, downstream.revisions);
       // A settled ask (given up, or rejected for its content) is no gap:
       // the record shows it with its reason, and nothing waits on it.
       const current = fenced.current.get(id);
@@ -2291,6 +2140,19 @@ async function applyBatch(
             claim.dirtiedAt.toISOString();
           return { ...gap, since };
         });
+      const ownPrints = new Map<Key, Fingerprint>();
+      for (const key of computed.keys.keys()) {
+        const written = writtenRows.get(key);
+        if (written?.owners.has(id))
+          ownPrints.set(
+            key,
+            projectedRowFingerprint(
+              computed.reconciler,
+              written.table,
+              written.row,
+            ),
+          );
+      }
       return {
         scopeKind: computed.scope.kind,
         scopeKey: computed.scope.key,
@@ -2301,7 +2163,7 @@ async function applyBatch(
         reconciliationBasis: plan.heldBaseline
           ? (fenced.current.get(id)?.basis ?? null)
           : hasAcceptedRecord(plan) || fenced.current.get(id)?.basis?.facts
-            ? acceptanceBasis(computed, ownRevisions)
+            ? acceptanceBasis(computed, ownPrints)
             : null,
         stage: resolveStage({
           ended: false,
@@ -2350,23 +2212,9 @@ async function applyBatch(
     const firstDeadline = deadlines.filter((at) => at !== null).sort()[0];
     if (firstDeadline)
       await wakeAtDeadline(tx, new Date(firstDeadline), "kernel.time-gap");
-    const dependencies = metadata.map((entry, index) => {
-      const plan = plans[index]!;
-      return {
-        ...entry,
-        keys: publishedScopeDependencyKeys(
-          plan.computed.reconciler.reads,
-          entry.keys,
-          {
-            accepted: !plan.heldBaseline && hasAcceptedRecord(plan),
-            gaps: states[index]!.gaps,
-          },
-        ),
-      };
-    });
-    let start = 0;
-    for (const page of scopeDependencyPages(dependencies)) {
-      const end = start + page.length;
+    for (let start = 0; start < metadata.length; start += STATE_PAGE) {
+      const end = Math.min(start + STATE_PAGE, metadata.length);
+      const page = metadata.slice(start, end);
       const stateWrite = insertRowsStatement(
         scopeState,
         states.slice(start, end),
@@ -2378,13 +2226,12 @@ async function applyBatch(
       );
       if (!stateWrite)
         throw new KernelContractError("An applied batch needs scope state");
-      // Updates and removals stay inside the same publication transaction and
-      // touch disjoint dependency rows. Follow-ups have already raised seq.
+      // Follow-ups have already raised seq.
       await q.execute(sql`
         WITH wanted AS MATERIALIZED (
-          SELECT * FROM jsonb_to_recordset(${JSON.stringify(page.map((scope, i) => ({ ...scope, deadline: deadlines[start + i] })))}::jsonb)
-            AS w(kind text, key text, seq bigint, token uuid, keys jsonb, "clearDrift" boolean, deadline timestamptz)
-        ), ${scopeDependencyChanges("wanted")}, written_state AS (
+          SELECT * FROM jsonb_to_recordset(${JSON.stringify(page.map(({ keys: _keys, ...scope }, i) => ({ ...scope, deadline: deadlines[start + i] })))}::jsonb)
+            AS w(kind text, key text, seq bigint, token uuid, "clearDrift" boolean, deadline timestamptz)
+        ), written_state AS (
           ${stateWrite} RETURNING 1
         ), cleared_drift AS (
           DELETE FROM "Drift" d USING wanted
@@ -2400,13 +2247,13 @@ async function applyBatch(
           UPDATE "ScopeDirty" d SET "claimToken" = NULL, "claimDeadline" = NULL, conflicts = 0, "lastError" = NULL,
             "availableAt" = CASE WHEN d.seq = wanted.seq THEN wanted.deadline ELSE d."availableAt" END,
             reason = CASE WHEN d.seq = wanted.seq THEN 'time-gap' ELSE d.reason END,
+            "memberDecided" = d."memberDecided" AND d.seq <> wanted.seq,
             attempts = 0
           FROM wanted
           WHERE d."scopeKind" = wanted.kind AND d."scopeKey" = wanted.key AND d."claimToken" = wanted.token
             AND (d.seq <> wanted.seq OR wanted.deadline IS NOT NULL)
           RETURNING 1
         ) SELECT count(*) AS states FROM written_state`);
-      start = end;
     }
     const workItemScopes = [
       ...plans.map((plan) => plan.computed.scope),
@@ -2704,6 +2551,7 @@ function ordinaryVisit(options: ApplyOptions, claims: readonly ClaimedScope[]) {
         .filter(
           (claim) =>
             visit.passFollowUp ||
+            claim.memberDecided ||
             claim.reason === "self-follow-up" ||
             claim.reason === "self-stored-answer-follow-up" ||
             (claim.reason === "stored-answer-follow-up" &&
@@ -3040,10 +2888,12 @@ async function applyPage(
 }
 
 /**
- * The fallback after three conflicts: take the gate, then load with each
- * key's revision read behind it, lock the dirty row, compute and apply, all in
- * one bounded transaction. Producer calls never happen here: a missing answer
- * is filed as an ask.
+ * The fallback after three conflicts: take the gate, read the scope's `seq`
+ * behind it, then load, compute and apply against that `seq`, all in one
+ * bounded transaction. Every statement after the `seq` read sees each
+ * mutation committed before it, and a later one raises the `seq` the apply
+ * fences on. Producer calls never happen here: a missing answer is filed as
+ * an ask.
  */
 async function runLocked(
   db: Database,
@@ -3096,25 +2946,13 @@ async function runLocked(
               mode: options.mode,
               nonblockingGate: options.mode === "background",
             });
-            advance("revisions");
-            const memberships = await relatedMemberships(
-              tx,
-              registry,
-              indexChanges([prepared!], options),
-            );
-            // Every requested key, 0 when absent: a key the reload needs
-            // outside this set is a newly needed key.
-            const lockedRevisions = await readGatedKeyRevs(
-              q,
-              [
-                ...new Set([
-                  ...prepared!.keys.keys(),
-                  ...plannedKeys([prepared!], options, registry),
-                  ...membershipKeys(memberships, false),
-                  ...(await mergeOutputKeys(q, [prepared!], options)),
-                ]),
-              ].sort(),
-              lane,
+            advance("seq");
+            await requireGate(q, lane);
+            const [current] = decodeRows(
+              await q.execute(
+                sql`SELECT seq FROM "ScopeDirty" WHERE "scopeKind"=${scope.kind} AND "scopeKey"=${scope.key}`,
+              ),
+              z.object({ seq: int8 }),
             );
             advance("compute");
             const [computed] = await computeBatch(
@@ -3125,31 +2963,11 @@ async function runLocked(
               {
                 db: tx,
                 locked: true,
-                lockedRevisions,
                 visit: ordinaryVisit(options, [claimed]),
                 hideBaseline: options.hideBaseline ?? false,
               },
             );
             if (computed!.error !== null) throw computed!.error;
-            advance("verify");
-            const currentMemberships = await relatedMemberships(
-              tx,
-              registry,
-              indexChanges([computed!], options),
-            );
-            if (
-              [
-                ...plannedKeys([computed!], options, registry),
-                ...membershipKeys(currentMemberships, false),
-              ].some((key) => !lockedRevisions.has(key))
-            )
-              throw new LockedReadChangedError();
-            const [current] = decodeRows(
-              await q.execute(
-                sql`SELECT seq FROM "ScopeDirty" WHERE "scopeKind"=${scope.kind} AND "scopeKey"=${scope.key}`,
-              ),
-              z.object({ seq: int8 }),
-            );
             advance("publish");
             const result = await applyOne(
               tx,
@@ -3196,7 +3014,7 @@ async function runLocked(
         "conflict",
         error instanceof HouseholdWriteBusyError ? HOUSEHOLD_GATE_RETRY_MS : 0,
       );
-      return outcome(scope, "conflict");
+      return conflictOutcome(scope, error);
     }
     const [failed] = await settleBatchFailure(
       db,

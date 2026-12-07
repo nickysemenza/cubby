@@ -16,7 +16,6 @@ import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/f
 import { notDeleted } from "~/server/db/helpers/predicates";
 import {
   evidenceBinding,
-  factKey,
   manualEntry,
   recordKey,
   scopeDirty,
@@ -609,11 +608,10 @@ describe("retailer shortlist and durable retailer capture intake", () => {
           },
         })
         .returning({ id: manualEntry.id });
-      await q.insert(factKey).values({
-        key: `purchaseEvent:${tx.id}`,
-        factKind: "manualEntry",
-        factId: snapshot!.id,
-      });
+      await q
+        .update(manualEntry)
+        .set({ factKeys: [`purchaseEvent:${tx.id}`] })
+        .where(eq(manualEntry.id, snapshot!.id));
       await q.insert(evidenceBinding).values({
         scopeKind: "purchaseEvent",
         scopeKey: tx.id,

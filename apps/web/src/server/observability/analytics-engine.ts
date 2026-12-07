@@ -55,13 +55,6 @@ export const TELEMETRY_DATASET = "cubby_telemetry";
  *    - `double8`:  clientQueueActiveWallMs
  *    - `double9`:  queryMaxConcurrency
  *    - `double10`: statusCode (numeric HTTP status, `0` for non-HTTP)
- *
- * 3. `index1 = "shadow_discover_miss"` — a `markDirty` whose `ScopeDep`
- *    targets include scopes `discover`/`dependents` missed (ADR 0029 rollout gate):
- *    - `blob1`:   scopeKind
- *    - `blob2`:   key family of the first raised key that reached the scope
- *    - `double1`: unsettled missed scopes
- *    - `double2`: settled missed scopes
  */
 export const TELEMETRY_EVENT_INDEX = {
   mcpToolCall: "mcp_tool_call",
@@ -70,7 +63,6 @@ export const TELEMETRY_EVENT_INDEX = {
   askCall: "ask_call",
   wake: "wake",
   gateContention: "gate_contention",
-  shadowDiscoverMiss: "shadow_discover_miss",
 } as const;
 
 export interface AnalyticsEngineWriter {
@@ -127,12 +119,7 @@ export function recordMcpToolCall(
   }
 }
 
-type ExecutionEvent =
-  | "passPage"
-  | "askCall"
-  | "wake"
-  | "gateContention"
-  | "shadowDiscoverMiss";
+type ExecutionEvent = "passPage" | "askCall" | "wake" | "gateContention";
 function writeExecutionMetric(
   kind: ExecutionEvent,
   blobs: string[],
@@ -200,23 +187,6 @@ export function recordGateContentionMetric(
   dataset: AnalyticsEngineWriter | undefined = getTelemetryDataset(),
 ) {
   writeExecutionMetric("gateContention", [lane], [], dataset);
-}
-
-export function recordShadowDiscoverMissMetric(
-  input: {
-    scopeKind: string;
-    family: string;
-    unsettled: number;
-    settled: number;
-  },
-  dataset: AnalyticsEngineWriter | undefined = getTelemetryDataset(),
-) {
-  writeExecutionMetric(
-    "shadowDiscoverMiss",
-    [input.scopeKind, input.family],
-    [input.unsettled, input.settled],
-    dataset,
-  );
 }
 
 export interface DbOpMetricInput {

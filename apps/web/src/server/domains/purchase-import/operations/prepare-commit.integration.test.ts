@@ -31,7 +31,6 @@ import {
 } from "~/server/db/helpers/core";
 import {
   evidenceBinding,
-  factKey,
   manualEntry,
   recordKey,
   scopeState,
@@ -1723,11 +1722,10 @@ describe("caller-driven purchase import writes", () => {
           .returning({ id: manualEntry.id });
         if (!snapshot) throw new Error("Synthetic snapshot missing");
         const fact = { kind: "manualEntry", id: snapshot.id };
-        await db.insert(factKey).values({
-          factKind: fact.kind,
-          factId: fact.id,
-          key: `purchaseEvent:${scope.key}`,
-        });
+        await db
+          .update(manualEntry)
+          .set({ factKeys: [`purchaseEvent:${scope.key}`] })
+          .where(eq(manualEntry.id, fact.id));
         await db.insert(evidenceBinding).values(
           (["baseline", "proven"] as const).map((basis) => ({
             basis,
@@ -1767,7 +1765,6 @@ describe("caller-driven purchase import writes", () => {
         await db
           .delete(evidenceBinding)
           .where(eq(evidenceBinding.factId, fact.id));
-        await db.delete(factKey).where(eq(factKey.factId, fact.id));
         await db.delete(manualEntry).where(eq(manualEntry.id, fact.id));
       }
       expect(manualBindingWrites).toBe(0);

@@ -1,3 +1,6 @@
+import { sql } from "drizzle-orm";
+
+import { textArrayParam } from "~/server/db/helpers/array-param";
 import { sourceOccurrence, sourceTransactionRecord } from "~/server/db/schema";
 import { defineEvidence, rowKey } from "~/server/kernel/declare";
 import { jsonSnapshot } from "~/server/lib/canonical-json";
@@ -25,6 +28,10 @@ export const statementEvidence = defineEvidence({
     rowKey("SourceTransactionRecord", row.id),
     `occurrence:${row.occurrenceId}`,
   ],
+  lookup: {
+    "occurrence:": (ids) =>
+      sql`${sourceTransactionRecord.occurrenceId} = ANY(${textArrayParam(ids)}::uuid[])`,
+  },
   discovers: (row) => [{ kind: "bankEvent", key: row.occurrenceId }],
 });
 

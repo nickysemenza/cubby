@@ -1,41 +1,26 @@
 /**
- * A synthetic scope that read one kernel key, for writer tests that assert a
- * write reports its rows: the scope is dirty afterwards exactly when the
- * write raised that key.
+ * A reader of one kernel key, for writer tests that assert a write reports
+ * its rows: it is dirty afterwards exactly when a later `markDirty` resolved
+ * that key. Dependents resolve from current rows (ADR 0029), so the key, not
+ * a stored subscription, is what a writer must report.
  */
-import { and, eq } from "drizzle-orm";
-
-import type { Database } from "~/server/db/database";
-import { scopeDep, scopeDirty } from "~/server/db/kernel-schema";
-import { repositoryQueries } from "~/server/db/repository-access.boundary";
+import { observeDirtyKeys } from "~/server/kernel/dirty";
 
 export async function dependentScope(
-  db: Database,
-  kind: string,
+  _db: unknown,
+  _kind: string,
   key: string,
 ): Promise<{ dirty(): Promise<boolean>; release(): Promise<void> }> {
-  const scopeKey = `synthetic-dependent:${crypto.randomUUID()}`;
-  const q = repositoryQueries(db);
-  await q.insert(scopeDep).values({ scopeKind: kind, scopeKey, key });
+  let raised = false;
+  const stop = observeDirtyKeys((keys) => {
+    if (keys.includes(key)) raised = true;
+  });
   return {
     async dirty() {
-      const rows = await q
-        .select({ key: scopeDirty.scopeKey })
-        .from(scopeDirty)
-        .where(
-          and(
-            eq(scopeDirty.scopeKind, kind),
-            eq(scopeDirty.scopeKey, scopeKey),
-          ),
-        );
-      return rows.length > 0;
+      return raised;
     },
-    /** Remove the synthetic scope before the kernel would claim it. */
     async release() {
-      const own = (table: typeof scopeDep | typeof scopeDirty) =>
-        and(eq(table.scopeKind, kind), eq(table.scopeKey, scopeKey));
-      await q.delete(scopeDirty).where(own(scopeDirty));
-      await q.delete(scopeDep).where(own(scopeDep));
+      stop();
     },
   };
 }

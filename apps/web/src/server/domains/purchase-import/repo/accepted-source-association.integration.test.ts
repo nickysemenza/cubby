@@ -850,7 +850,12 @@ describe("reviewed accepted source Product association", () => {
           );
         }
       }
-      expect((await w.snapshot()).observations).toEqual(original);
+      // Vendor merges re-index `factKeys` in place (replacing the retired FactKey table) without rewriting evidence.
+      const withoutFactKeys = (rows: typeof original) =>
+        rows.map(({ factKeys: _factKeys, ...rest }) => rest);
+      expect(withoutFactKeys((await w.snapshot()).observations)).toEqual(
+        withoutFactKeys(original),
+      );
       const afterMerge = await w.snapshot();
       const result = await w.commit();
       const after = await w.snapshot();
@@ -873,10 +878,12 @@ describe("reviewed accepted source Product association", () => {
       );
       expect(after.stock).toEqual(before.stock);
       expect(
-        after.observations.filter((row) =>
-          original.some((old) => old.id === row.id),
+        withoutFactKeys(
+          after.observations.filter((row) =>
+            original.some((old) => old.id === row.id),
+          ),
         ),
-      ).toEqual(original);
+      ).toEqual(withoutFactKeys(original));
       expect(result.alreadyApplied).toBe(false);
       expect((await w.commit()).alreadyApplied).toBe(true);
       expect(await w.snapshot()).toEqual(after);

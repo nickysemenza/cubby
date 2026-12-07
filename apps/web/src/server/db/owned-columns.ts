@@ -366,7 +366,11 @@ export async function guardOwnedWrites(
     if (
       observations &&
       [...columns].some(
-        (column) => observations === "*" || observations.includes(column),
+        (column) =>
+          // The kernel re-keys an observation's stored `factKeys` index in
+          // place (ADR 0029); the observation itself stays insert-only.
+          column !== "factKeys" &&
+          (observations === "*" || observations.includes(column)),
       )
     )
       throw new OwnedColumnWriteError(

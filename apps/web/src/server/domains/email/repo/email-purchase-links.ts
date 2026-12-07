@@ -84,7 +84,7 @@ const STATE = emailLinkState.enum;
 const PROPOSER = emailLinkProposer.enum;
 
 /** A suggestion must fall within this many household days of the Email. */
-const SUGGESTION_WINDOW_DAYS = 45;
+export const SUGGESTION_WINDOW_DAYS = 45;
 
 /**
  * The Purchases (live or not; callers filter) whose order id equals the

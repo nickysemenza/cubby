@@ -32,7 +32,7 @@ import {
   statementSellerResearch,
   statementSellerSubject,
 } from "@cubby/schemas/statement-answers";
-import { and, eq, getTableName, inArray, isNull, sql } from "drizzle-orm";
+import { and, eq, inArray, isNull, sql } from "drizzle-orm";
 import { z } from "zod";
 
 import type { Database } from "~/server/db/database";
@@ -60,11 +60,15 @@ import {
   vendorIdentityMatches,
 } from "~/server/domains/vendor/repo/vendor";
 import { createAppError } from "~/server/errors/app-error";
-import { changed, decide, householdWrite } from "~/server/kernel/api";
+import {
+  changed,
+  decide,
+  dependentScopeCounts,
+  householdWrite,
+} from "~/server/kernel/api";
 import type { DecisionInput } from "~/server/kernel/declare";
 import type { KernelChange, Key } from "~/server/kernel/define";
 import { indexKey } from "~/server/kernel/keys";
-import { dependentScopeCounts } from "~/server/kernel/work-state-read";
 
 import {
   standingFactAnswerFor,
@@ -586,8 +590,7 @@ export async function readStandingFactImpact(
     return index ? [index] : [];
   });
   const counts = await dependentScopeCounts(db, {
-    factKinds: indexes.map((index) => `index:${getTableName(index.table)}`),
-    keyPrefixes: indexes.map((index) => `index:${index.name}:`),
+    indexes,
     limit: 15,
   });
   return counts.map((row) => impactRow.parse(row));

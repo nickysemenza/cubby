@@ -239,8 +239,26 @@ export const anyGateHeld = (q: Q): boolean => {
 };
 
 /**
- * Take a lane gate in a statement of its own, ahead of a writer's revision
- * reads and kernel-keyed row writes. A revision read belongs in a later
+ * Assert that `q` holds `lane`'s gate, or any lane's when none is named. A
+ * fence read belongs behind the gate the transaction admitted in an earlier
+ * statement: at read committed a statement's snapshot predates a gate wait
+ * inside it.
+ */
+export async function requireGate(q: Q, lane?: GateLane): Promise<void> {
+  if (lane ? gateHeld(q, lane) : anyGateHeld(q)) return;
+  // A gate admitted outside this module's bookkeeping still holds its lock.
+  const { rows } = await q.execute<{ held: boolean }>(
+    sql`SELECT ${lane ? holdsGate(lane) : holdsAnyGate} AS held`,
+  );
+  if (rows[0]?.held) return;
+  throw new Error(
+    "A seq fence reads after the household write gate; admit the gate in an earlier statement of this transaction",
+  );
+}
+
+/**
+ * Take a lane gate in a statement of its own, ahead of a writer's fence
+ * reads and kernel-keyed row writes. A fence read belongs in a later
  * statement: at read committed a statement's snapshot predates a gate wait
  * inside it.
  */
@@ -255,12 +273,12 @@ export async function admitHouseholdGate(
 export const householdGateLock = gateLockSql("money");
 
 /** Whether this transaction holds a given lane's write gate. */
-export const holdsGate = (lane: GateLane = "money") => sql`EXISTS (
+const holdsGate = (lane: GateLane = "money") => sql`EXISTS (
   SELECT 1 FROM pg_locks WHERE pid = pg_backend_pid() AND ${gateLockSql(lane)} AND granted
 )`;
 
 /** Whether this transaction holds any lane's write gate. */
-export const holdsAnyGate = sql`EXISTS (
+const holdsAnyGate = sql`EXISTS (
   SELECT 1 FROM pg_locks WHERE pid = pg_backend_pid() AND (
     (${gateLockSql("money")}) OR (${gateLockSql("mail")}) OR (${gateLockSql("catalog")}) OR (${gateLockSql("media")})
   ) AND granted
