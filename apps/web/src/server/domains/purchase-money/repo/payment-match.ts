@@ -45,6 +45,7 @@ import {
 import { soleCardAccessSql } from "~/server/domains/financial-account/repo/purchaser";
 import { allocationSetViolation } from "~/server/domains/financial-transaction/policy/allocation-set";
 import { paymentAmountKey } from "~/server/domains/financial-transaction/policy/payment-amount-key";
+import { opposesSettlementDirection } from "~/server/domains/financial-transaction/policy/settlement-direction";
 import {
   POSTING_WINDOW_DAYS,
   withinPostingInstantWindow,
@@ -599,6 +600,13 @@ function paymentChoices(
           other.extraction.candidate?.payments.length === 1 &&
           order.extraction.candidate?.payments.length === 1,
       );
+    // A sale's proceeds arrive as payouts; a buying charge never settles it.
+    const total = input.totals.get(order.id);
+    const sale =
+      order.extraction.candidate?.sourceEvent !== "refunded" &&
+      total !== null &&
+      total !== undefined &&
+      total < 0n;
     // An order may be paid by several movements, so every same pair stands.
     // An explicit selection at another amount joins the roster; an
     // automatic one needs the payment's amount.
@@ -617,9 +625,15 @@ function paymentChoices(
               : movement.vendors.size &&
                   !movement.vendors.has(order.orderVendorId ?? order.vendorId)
                 ? { state: "excluded", basis: "other-vendor" }
-                : occupied(movement)
-                  ? { state: "excluded", basis: "occupied" }
-                  : { state: "open" },
+                : sale &&
+                    opposesSettlementDirection("sale", {
+                      amountMinor: movement.transaction.amount,
+                      kind: movement.transaction.kind,
+                    })
+                  ? { state: "excluded", basis: "opposite-direction" }
+                  : occupied(movement)
+                    ? { state: "excluded", basis: "occupied" }
+                    : { state: "open" },
       },
     );
     const same = new Set(pairs.same.map(({ row }) => row));

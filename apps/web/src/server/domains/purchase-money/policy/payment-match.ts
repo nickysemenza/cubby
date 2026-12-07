@@ -53,7 +53,15 @@ export function completePaymentMatches(
       .filter((charge) => matchesPaymentCharge(payment, charge))
       .map((charge) => charge.id),
   );
-  const assigned = uniquePaymentAssignment(eligible);
+  // Split tickets print one identical leg per traveller and post one
+  // identical charge each; which leg names which charge changes nothing.
+  const assigned = uniquePaymentAssignment(
+    eligible,
+    payments.map(
+      (payment) =>
+        `${payment.amountMinor}|${payment.chargedAt?.getTime() ?? ""}|${payment.cardLastFour ?? ""}|${payment.tender}`,
+    ),
+  );
   if (typeof assigned === "string") return null;
 
   return payments.map((payment, paymentIndex) => ({
@@ -63,8 +71,34 @@ export function completePaymentMatches(
   }));
 }
 
-/** Find one complete assignment and reject any interchangeable assignment. */
+/**
+ * Find one complete assignment and reject any interchangeable assignment.
+ * Rows sharing an `interchangeable` key are indistinguishable: permuting
+ * their choices among themselves is the same assignment, not an ambiguity.
+ */
 export function uniquePaymentAssignment<Choice extends string | number>(
+  eligible: readonly (readonly Choice[])[],
+  interchangeable?: readonly string[],
+): Map<number, Choice> | "incomplete" | "ambiguous" {
+  const assigned = strictAssignment(eligible);
+  if (assigned !== "ambiguous" || !interchangeable) return assigned;
+  const complete = completeAssignment(eligible);
+  if (!complete) return "incomplete";
+  // A different assignment exists only when some class can give up a
+  // choice it holds and still complete.
+  for (const [index, choice] of complete) {
+    const group = interchangeable[index];
+    const pruned = eligible.map((choices, row) =>
+      interchangeable[row] === group
+        ? choices.filter((other) => other !== choice)
+        : choices,
+    );
+    if (completeAssignment(pruned)) return "ambiguous";
+  }
+  return complete;
+}
+
+function strictAssignment<Choice extends string | number>(
   eligible: readonly (readonly Choice[])[],
 ) {
   const owners = new Map<Choice, number>();
@@ -110,6 +144,28 @@ export function uniquePaymentAssignment<Choice extends string | number>(
   for (const [index, charge] of assigned)
     if (augment(index, charge)) return "ambiguous";
 
+  return assigned;
+}
+
+function completeAssignment<Choice extends string | number>(
+  eligible: readonly (readonly Choice[])[],
+) {
+  const owners = new Map<Choice, number>();
+  const assigned = new Map<number, Choice>();
+  const visit = (row: number, seen: Set<Choice>): boolean => {
+    for (const choice of eligible[row]!) {
+      if (seen.has(choice)) continue;
+      seen.add(choice);
+      const owner = owners.get(choice);
+      if (owner === undefined || visit(owner, seen)) {
+        owners.set(choice, row);
+        assigned.set(row, choice);
+        return true;
+      }
+    }
+    return false;
+  };
+  for (const row of eligible.keys()) if (!visit(row, new Set())) return null;
   return assigned;
 }
 

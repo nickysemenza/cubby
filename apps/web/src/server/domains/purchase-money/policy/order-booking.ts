@@ -5,6 +5,27 @@ import { householdLocalDate } from "~/lib/household-date";
 import type { sourceOrderObservation } from "~/server/db/retained-tables";
 import { importLineWritePolicy } from "~/server/domains/purchase-money/policy/import-plan";
 
+type OrderExtraction =
+  (typeof sourceOrderObservation.$inferSelect)["extraction"];
+
+/**
+ * Whether the order's date may fall back to the existing Purchase date or the
+ * Email's receipt time. Confirmations always can; any other ready,
+ * non-reversal capture with parsed lines (a delivered grocery receipt, a
+ * billing receipt) books on the day its Email arrived instead of holding on
+ * `missing_date` forever.
+ */
+export function orderDateFallsBackToReceipt(extraction: OrderExtraction) {
+  const event = extraction.candidate?.sourceEvent ?? "confirmation";
+  if (event === "confirmation") return true;
+  return (
+    extraction.status === "ready" &&
+    event !== "refunded" &&
+    event !== "cancelled" &&
+    (extraction.candidate?.lines.length ?? 0) > 0
+  );
+}
+
 /** Decode source wire amounts once, before the money reconciler runs. */
 export function orderBookingInput(
   observation: typeof sourceOrderObservation.$inferSelect & {
@@ -20,6 +41,7 @@ export function orderBookingInput(
   const ordered = candidate?.orderedAt;
   const confirmation =
     (candidate?.sourceEvent ?? "confirmation") === "confirmation";
+  const datable = orderDateFallsBackToReceipt(observation.extraction);
   // Retained confirmation captures can carry the verified receipt instant
   // in orderedAt even though the sender gave no order date.
   const repeatsReceiptTime =
@@ -34,12 +56,11 @@ export function orderBookingInput(
         : householdLocalDate(new Date(ordered))
       : null;
   const receivedDate =
-    confirmation && context.receivedAt
+    datable && context.receivedAt
       ? householdLocalDate(context.receivedAt)
       : null;
   const date =
-    printedDate ??
-    (confirmation ? (context.purchaseDate ?? receivedDate) : null);
+    printedDate ?? (datable ? (context.purchaseDate ?? receivedDate) : null);
   const policy = importLineWritePolicy(
     candidate && !candidate.orderedAt && date
       ? {

@@ -41,7 +41,10 @@ import {
   vendorIdentityRows,
 } from "~/server/domains/financial-transaction/repo/money-read-indexes";
 import { parseMailSourceKey } from "~/server/domains/mail/repo/retained-mail";
-import { orderBookingInput } from "~/server/domains/purchase-money/policy/order-booking";
+import {
+  orderBookingInput,
+  orderDateFallsBackToReceipt,
+} from "~/server/domains/purchase-money/policy/order-booking";
 import {
   orderEventKey,
   sameOrderOriginal,
@@ -434,10 +437,11 @@ export async function loadOrderPurchaseInput(
       observations.flatMap((row) => {
         const candidate = row.extraction.candidate;
         return row.emailId &&
-          (candidate?.sourceEvent ?? "confirmation") === "confirmation" &&
-          (!candidate?.orderedAt ||
-            (row.sourceKind === "mail_message" &&
-              candidate.orderedAt.endsWith("Z")))
+          (!candidate?.orderedAt
+            ? orderDateFallsBackToReceipt(row.extraction)
+            : (candidate.sourceEvent ?? "confirmation") === "confirmation" &&
+              row.sourceKind === "mail_message" &&
+              candidate.orderedAt.endsWith("Z"))
           ? [row.emailId]
           : [];
       }),

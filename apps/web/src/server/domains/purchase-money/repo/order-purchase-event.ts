@@ -26,6 +26,11 @@ import {
   resolvePurchaseOwner,
 } from "~/server/domains/purchase-money/policy/order-identity";
 import {
+  memberCorrectsRecordedSpending,
+  refundLegElsewhere,
+  unexplainedSettlements,
+} from "~/server/domains/purchase-money/policy/order-settlement-evidence";
+import {
   canRefineOrderPrincipals,
   orderAuthorityRank,
 } from "~/server/domains/purchase-money/policy/order-source-descriptors";
@@ -147,6 +152,34 @@ function keepAcceptedManualGraph(
 ) {
   keepAcceptedManualBindings(input, c, manualSeeds);
   return keep(c);
+}
+
+/**
+ * Keep the recorded graph while a member's own entries apply over it. The
+ * contradicting source stays a review question instead of refusing the edit.
+ */
+function keepMemberCorrection(
+  input: Input,
+  c: Pure,
+  manualSeeds: readonly OrderSeed[],
+  write: (
+    target: ColumnRef,
+    naturalKey: string,
+    values: Parameters<Pure["record"]>[2],
+  ) => unknown,
+) {
+  const authored = manualSeeds.filter((seed) => !seed.baseline);
+  for (const target of purchaseEventTargets)
+    for (const key of c.existing(target))
+      if (
+        !authored.some(
+          (seed) => seed.target === target && seed.naturalKey === key,
+        )
+      )
+        retainPurchaseValue(c, target, key);
+  for (const seed of authored) write(seed.target, seed.naturalKey, seed.values);
+  keepUnchangedManualOrderBindings(input, c, manualSeeds);
+  return c.done();
 }
 
 function keepUnchangedManualOrderBindings(
@@ -1706,6 +1739,14 @@ export function reconcileOrderPurchase(
             })),
             accepted.date,
           )));
+    // A missing tax line or a stale amount the member corrects is theirs to
+    // answer; the source keeps its review question.
+    const memberCorrection = memberCorrectsRecordedSpending(
+      manualSeeds.map((seed) => ({ ...seed, table: seed.target.name })),
+      currentLines.some((row) =>
+        holdsBookingDecision(c, recordSubject("expense", row.id)),
+      ),
+    );
     if (!recordedItemization) {
       if (sameTotal)
         c.gap.evidence(
@@ -1724,6 +1765,8 @@ export function reconcileOrderPurchase(
               "purchaseEvent.order.how-new-source-corresponds-recorded-item-spe",
           },
         );
+      if (memberCorrection)
+        return keepMemberCorrection(input, c, manualSeeds, write);
       c.disagree("new source itemization contradicts recorded spending", {
         asked: true,
       });
@@ -2374,8 +2417,12 @@ export function reconcileOrderPurchase(
       return keep(c);
     }
   }
+  const ownedHere = (id: string) => !!ownKeyFor(c, allocationRecords, id);
   const recordedAllocations = input.allocations.filter(
-    (row) => !row.deletedAt && row.purchaseId === purchaseId,
+    (row) =>
+      !row.deletedAt &&
+      row.purchaseId === purchaseId &&
+      !refundLegElsewhere(row, input.transactions, ownedHere(row.id)),
   );
   const [settlement] = recordedAllocations;
   const statementChargeKey =
@@ -2402,16 +2449,17 @@ export function reconcileOrderPurchase(
       ? ownKeyFor(c, allocationRecords, settlement.id)
       : undefined;
   if (
-    input.allocations.some(
-      (row) =>
-        !row.deletedAt &&
-        row.purchaseId === purchaseId &&
-        !(statementChargeKey && row.id === settlement?.id) &&
-        !matched.has(row.transactionId) &&
-        !manualAllocations.some(
-          (seed) => seed.values.transactionId === row.transactionId,
-        ),
-    )
+    unexplainedSettlements({
+      purchaseId,
+      allocations: input.allocations,
+      transactions: input.transactions,
+      explained: new Set([
+        ...matched.keys(),
+        ...manualAllocations.map((seed) => String(seed.values.transactionId)),
+      ]),
+      adoptedId: statementChargeKey ? settlement?.id : undefined,
+      ownedHere,
+    }).length
   ) {
     c.disagree("current payment evidence does not explain recorded settlement");
     return keep(c);

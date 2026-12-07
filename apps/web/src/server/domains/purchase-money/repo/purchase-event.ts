@@ -66,6 +66,10 @@ import {
   recordedSpendingOutcome,
   type CapacityRead,
 } from "~/server/domains/financial-transaction/policy/recorded-spending";
+import {
+  opposesSettlementDirection,
+  purchaseSettlementDirection,
+} from "~/server/domains/financial-transaction/policy/settlement-direction";
 import { spendingCategoryForDiscovery } from "~/server/domains/financial-transaction/policy/spending-category";
 import { spendingBlocker } from "~/server/domains/financial-transaction/policy/spending-prerequisites";
 import {
@@ -695,6 +699,13 @@ function keyedPurchase(
     if (row.deletedAt || row.vendorId !== vendorId || !row.orderId) return [];
     if (orderPurchaser(input, row) !== purchaser) return [];
     const capacity = graph(input, row.id);
+    if (
+      opposesSettlementDirection(purchaseSettlementDirection(capacity.lines), {
+        amountMinor: charge.amount,
+        kind: charge.kind,
+      })
+    )
+      return [];
     const remaining = availableSpendingMinor(capacity, charge.amount);
     const payments = input.payments.filter(
       (payment) => payment.purchaseId === row.id,
@@ -722,10 +733,17 @@ function keyedPurchase(
       : preview?.fact === "dated payment" && preview.purchaseId === row.id
         ? preview.day
         : null;
+    // Split tickets retain one identical leg per traveller, each its own
+    // equal charge; the leg left after the others settled is this charge's.
     const provenPayment =
       !payment ||
-      (payments.length === 1 &&
-        payment.amountMinor === charge.amount &&
+      (payments.every(
+        (leg) =>
+          leg.amountMinor === charge.amount &&
+          leg.cardLastFour === payment.cardLastFour &&
+          leg.tender === payment.tender &&
+          leg.chargedAt?.getTime() === payment.chargedAt?.getTime(),
+      ) &&
         !!paymentDay);
     const day = payment ? (paymentDay ?? row.date) : row.date;
     // The keyed writer checks the whole signed USD roster, including refunds.
@@ -3239,6 +3257,16 @@ export function createPurchaseEvent({
           )
             return [];
           const capacity = graph(input, row.id);
+          // A buying charge never settles a sale, nor a payout a purchase,
+          // unless a member names that Purchase.
+          if (
+            !decision &&
+            opposesSettlementDirection(
+              purchaseSettlementDirection(capacity.lines),
+              { amountMinor: transaction.amount, kind: transaction.kind },
+            )
+          )
+            return [];
           const remaining = availableSpendingMinor(
             capacity,
             transaction.amount,

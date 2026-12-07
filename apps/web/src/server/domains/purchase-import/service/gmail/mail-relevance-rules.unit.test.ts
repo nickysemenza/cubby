@@ -20,6 +20,22 @@ const rule = (
   );
 
 describe("mail relevance rules", () => {
+  it.each([
+    "Your eBay labels are ready",
+    "Your shipping label is ready to print",
+    "Print your shipping label for Synthetic Widget",
+  ])("settles seller label notice %s as unrelated", (subject) => {
+    expect(
+      rule(
+        "eBay <ebay@ebay.com>",
+        subject,
+        "Order number 00-00000-00000. Total: $0.00",
+      ),
+    ).toBe(
+      "Seller shipping-label notices cover postage for a sale, not a purchase",
+    );
+  });
+
   it("settles brokerage trade confirmations from their original content", () => {
     expect(
       rule(
@@ -80,6 +96,8 @@ describe("mail relevance rules", () => {
       "Your brokerage account is open. Receipt attached for the software order.",
     ],
     ['"Venmo <venmo@venmo.com>" <orders@store.example>', "Your order", ""],
+    ["eBay <ebay@ebay.com>", "Your return shipping label is ready", ""],
+    ["eBay <ebay@ebay.com>", "Order confirmed: Synthetic Widget", ""],
   ])("leaves %s / %s to the models", (from, subject, body) => {
     expect(rule(from, subject, body)).toBeNull();
   });

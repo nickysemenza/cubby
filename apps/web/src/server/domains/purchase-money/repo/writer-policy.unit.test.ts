@@ -115,7 +115,7 @@ describe("retained payment legs", () => {
     ]);
   });
 
-  it("keeps interchangeable facts ambiguous even when the set of charges is unique", () => {
+  it("settles interchangeable split-ticket legs when the set of charges is unique", () => {
     const payments = normalizePaymentSet([fact(5, "1111"), fact(8, "1111")]);
     if (payments === "conflicting_sources")
       throw new Error("Valid split rejected");
@@ -129,8 +129,10 @@ describe("retained payment legs", () => {
           cardLastFours: ["1111"],
           storedValue: false,
         })),
-      ),
-    ).toBeNull();
+      )
+        ?.map((match) => match.transactionId)
+        .sort(),
+    ).toEqual(["one", "two"]);
   });
 });
 
