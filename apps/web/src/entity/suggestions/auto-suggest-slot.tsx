@@ -1,3 +1,4 @@
+import type { EntityFieldModel } from "@cubby/schemas/entity-fields";
 import { useQueryClient } from "@tanstack/react-query";
 import type { FieldValues, Path, UseFormReturn } from "react-hook-form";
 
@@ -73,11 +74,11 @@ export function AutoSuggestControls<TFieldValues extends FieldValues>({
 }) {
   const queryClient = useQueryClient();
   const context = useFieldSuggestionContext();
-  const definition = context
-    ? entityMetadata(queryClient, context.entity).fields.fields.find(
-        (item) => item.key === field,
-      )
-    : undefined;
+  // Widened first: `find` across every entity's field tuple is too complex a union.
+  const fields: EntityFieldModel["fields"] = context
+    ? entityMetadata(queryClient, context.entity).fields.fields
+    : [];
+  const definition = fields.find((item) => item.key === field);
   return (
     <>
       {definition?.control?.suggest?.apply === "review" &&

@@ -38,6 +38,8 @@ export function composeSettlementReview(
     id: PurchaseShortcode;
     date: string | null;
     statedTotal: number | null;
+    sourceCurrency?: string | null;
+    fxStatus?: string | null;
   },
   ranked: readonly RankedCandidate[],
 ): Omit<Review, "advisory"> {
@@ -49,8 +51,14 @@ export function composeSettlementReview(
         ? "No spending transaction within 45 days. You can still add a transaction manually."
         : null,
     candidates: ranked.map((candidate) => {
-      const { transaction, days, merchantMatches, nearAmount, conflicts } =
-        candidate;
+      const {
+        transaction,
+        days,
+        merchantMatches,
+        nearAmount,
+        fxBandMatch,
+        conflicts,
+      } = candidate;
       return {
         ...candidate,
         title: transaction.merchant ?? transaction.displayName,
@@ -64,6 +72,7 @@ export function composeSettlementReview(
             merchantMatches ? "vendor name matches" : "vendor differs"
           }`,
           ...(nearAmount ? ["One cent off the stated total"] : []),
+          ...(fxBandMatch ? ["Within 6% FX estimate band"] : []),
           ...conflicts.map((kind) => conflictLine[kind]),
         ],
         proposedAllocations: proposeSettlementAllocations(

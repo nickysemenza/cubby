@@ -257,3 +257,87 @@ describe("checkSplitDraft", () => {
     expect(result.reason).toMatch(/Part 1: project/);
   });
 });
+
+describe("checkSplitDraft in a source currency", () => {
+  /** A synthetic USD aggregate line itemized from a two-item EUR invoice. */
+  const aggregate = original({
+    name: "Synthetic boutique order",
+    cost: 2811.37,
+  });
+
+  it("pro-rates the USD cost exactly across EUR parts and keeps their source amounts", () => {
+    const result = checkSplitDraft(aggregate, {
+      expenseId: shortcode("EXP-4K7M"),
+      sourceCurrency: "EUR",
+      parts: [
+        part({ name: "Bag", cost: "", sourceCost: "1,650.00" }),
+        part({ name: "Belt", cost: "", sourceCost: "750" }),
+      ],
+    });
+    expect(result.reason).toBeNull();
+    expect(result.delta).toBe(0);
+    expect(result.sourceCurrency).toBe("EUR");
+    expect(result.sourcePartsTotalMinor).toBe(240_000);
+    const parts = result.split?.parts ?? [];
+    expect(result.split?.sourceCurrency).toBe("EUR");
+    expect(parts.map((row) => row.sourceCostMinor)).toEqual([165_000, 75_000]);
+    expect(parts.map((row) => row.sourceCurrency)).toEqual(["EUR", "EUR"]);
+    // 281137 × 1650/2400 = 193281.69 → 193282; the remainder lands on the belt.
+    expect(parts.map((row) => row.cost)).toEqual([1932.82, 878.55]);
+    expect(
+      parts.reduce((sum, row) => sum + Math.round(row.cost * 100), 0),
+    ).toBe(281_137);
+  });
+
+  it("splits JPY in whole yen and refuses a fractional yen", () => {
+    const yen = original({
+      cost: 85.4,
+      sourceCurrency: "JPY",
+      sourceCostMinor: 12_800,
+    });
+    const ok = checkSplitDraft(yen, {
+      expenseId: shortcode("EXP-4K7M"),
+      parts: [
+        part({ cost: "", sourceCost: "9800" }),
+        part({ cost: "", sourceCost: "3000" }),
+      ],
+    });
+    expect(ok.reason).toBeNull();
+    expect(ok.split?.parts.map((row) => row.sourceCostMinor)).toEqual([
+      9_800, 3_000,
+    ]);
+    expect(
+      ok.split?.parts.reduce((sum, row) => sum + Math.round(row.cost * 100), 0),
+    ).toBe(8_540);
+
+    const fractional = checkSplitDraft(yen, {
+      expenseId: shortcode("EXP-4K7M"),
+      parts: [
+        part({ cost: "", sourceCost: "9800.5" }),
+        part({ cost: "", sourceCost: "2999.5" }),
+      ],
+    });
+    expect(fractional.split).toBeNull();
+    expect(fractional.reason).toMatch(/whole units/);
+
+    const short = checkSplitDraft(yen, {
+      expenseId: shortcode("EXP-4K7M"),
+      parts: [
+        part({ cost: "", sourceCost: "9800" }),
+        part({ cost: "", sourceCost: "2999" }),
+      ],
+    });
+    expect(short.split).toBeNull();
+    expect(short.reason).toMatch(/¥1 under/);
+  });
+
+  it("refuses a non-positive foreign part", () => {
+    const result = checkSplitDraft(aggregate, {
+      expenseId: shortcode("EXP-4K7M"),
+      sourceCurrency: "EUR",
+      parts: [part({ sourceCost: "2400" }), part({ sourceCost: "0" })],
+    });
+    expect(result.split).toBeNull();
+    expect(result.reason).toMatch(/positive/);
+  });
+});

@@ -13,7 +13,15 @@ export const purchaseFinance = reportDependency(async (execution) => {
   const settlement = slots.includes("purchase.financial-settlement");
   const projection = [
     ...(reconciliation
-      ? ["statedTotal", "expenseTotal", "reconciliation"]
+      ? [
+          "statedTotal",
+          "expenseTotal",
+          "reconciliation",
+          "sourceCurrency",
+          "sourceStatedTotalMinor",
+          "fxStatus",
+          "fxRate",
+        ]
       : []),
     ...(allocation ? ["expenseTotal"] : []),
     ...(settlement ? ["financialReconciliation"] : []),
@@ -29,6 +37,10 @@ export const purchaseFinance = reportDependency(async (execution) => {
             statedTotal: true,
             expenseTotal: true,
             reconciliation: true,
+            sourceCurrency: true,
+            sourceStatedTotalMinor: true,
+            fxStatus: true,
+            fxRate: true,
           })
           .parse(row)
       : undefined,

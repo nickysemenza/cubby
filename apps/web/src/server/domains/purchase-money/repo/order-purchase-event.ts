@@ -1201,6 +1201,16 @@ export function reconcileOrderPurchase(
         statedTotal: fullCancellation
           ? 0n
           : (accepted.totalMinor ?? existingPurchase?.statedTotal ?? null),
+        // A foreign order states its total in its source currency; a USD
+        // order leaves these to whatever else recorded them.
+        ...(accepted.sourceCurrency !== null
+          ? {
+              sourceCurrency: accepted.sourceCurrency,
+              sourceStatedTotalMinor: fullCancellation
+                ? 0
+                : accepted.sourceStatedTotalMinor,
+            }
+          : {}),
         lifecycleDisposition: fullCancellation
           ? "cancelled"
           : existingPurchase?.lifecycleDisposition === "cancelled"
@@ -2187,6 +2197,12 @@ export function reconcileOrderPurchase(
           notes: prior?.notes ?? carried?.notes ?? null,
           productId: linkedProductId,
           productQuantity: lineProductQuantity,
+          ...(order.sourceCurrency !== null
+            ? {
+                sourceCurrency: order.sourceCurrency,
+                sourceCostMinor: line.sourceCostMinor,
+              }
+            : {}),
           url: line.productUrl ?? prior?.url ?? null,
           bookingTransactionCode:
             prior?.bookingTransactionCode ??
@@ -2228,6 +2244,14 @@ export function reconcileOrderPurchase(
             notes: null,
             productId: offsetProductId,
             productQuantity: offsetQuantity,
+            ...(order.sourceCurrency !== null &&
+            line.sourceCostMinor !== null &&
+            line.sourceCostMinor !== 0
+              ? {
+                  sourceCurrency: order.sourceCurrency,
+                  sourceCostMinor: -line.sourceCostMinor,
+                }
+              : {}),
             url: null,
             bookingTransactionCode: null,
           });

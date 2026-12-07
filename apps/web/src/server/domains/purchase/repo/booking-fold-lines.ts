@@ -369,6 +369,7 @@ export function planBookingLineRetirement(
   kept: BookingLine[],
   parties: { id: string; shortcode: string }[],
   sourceBindings?: ReadonlyMap<ExpenseId, ExpenseId>,
+  acrossFx = false,
 ) {
   const reasons = dropped.flatMap((line) =>
     line.retirementBlockers
@@ -379,6 +380,10 @@ export function planBookingLineRetirement(
       .map((reason) => `${line.shortcode} ${reason}.`),
   );
   const lump = dropped.length === 1 && kept.length > 1 ? dropped[0] : undefined;
+  const singleAcrossFx: [BookingLine, BookingLine][] | null =
+    acrossFx && dropped.length === 1 && kept.length === 1
+      ? [[dropped[0]!, kept[0]!]]
+      : null;
   const pairs = lump
     ? kept.map((to): [BookingLine, BookingLine] => [lump, to])
     : sourceBindings
@@ -388,7 +393,7 @@ export function planBookingLineRetirement(
           );
           return to && keyOf(from) === keyOf(to) ? [[from, to]] : [];
         })
-      : matchLines(dropped, kept);
+      : (singleAcrossFx ?? matchLines(dropped, kept));
   if (!pairs || (sourceBindings && pairs.length !== dropped.length))
     return {
       reasons: [

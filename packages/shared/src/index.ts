@@ -33,6 +33,13 @@ export {
   nullableMinorToMoney,
   wholeCentToMinor,
   nullableWholeCentToMinor,
+  CURRENCY_MINOR_DIGITS,
+  currencyMinorDigits,
+  sourceMajorToMinor,
+  sourceMinorToMajor,
+  formatSourceMoney,
+  formatFxRate,
+  allocateProportionalMinor,
 } from "./money";
 
 export {

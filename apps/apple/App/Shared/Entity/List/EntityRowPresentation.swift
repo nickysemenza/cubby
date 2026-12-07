@@ -338,6 +338,7 @@ struct EntityRowPresentation: Sendable, Hashable {
             // An open deadline without a declared sub value shows how far off it is ("3d ago").
             let sub =
                 column.sub.flatMap { fact($0, descriptor: descriptor, row: row) }.map(railText)
+                ?? EntityFieldValue.sourceMoneySubtext(in: row.raw, field: field)
                 ?? (field.dateRangeSemantics == "deadline" && !closed
                     ? day.flatMap { DatePresentation.value($0, compact: true)?.relative } : nil)
             return RecordRailCell(

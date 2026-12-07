@@ -56,11 +56,17 @@ const unpricedItemizationExpenseSql = (row: {
   AND EXISTS(SELECT 1 FROM "Expense" carried WHERE carried."purchaseId"=${row.purchaseId} AND ${notDeleted("carried")}
     AND carried."lineBasis"=${sqlEnumConstant(expenseLineBasisSchema, expenseLineBasisSchema.enum.allocation)} AND carried."costMinor"::numeric=(accepted.extraction#>>'{candidate,printedGrandTotal}')::numeric*100))`;
 
+/** A line stated in a foreign currency whose USD the FX layer has yet to supply. */
+const awaitingFxExpenseSql = (id: SQL): SQL<boolean> =>
+  sql<boolean>`EXISTS (SELECT 1 FROM "Expense" fx_line WHERE fx_line.id=${id} AND ${notDeleted("fx_line")} AND fx_line."sourceCurrency" IS NOT NULL)`;
+
 /**
- * An unpriced item line whose money is carried elsewhere by source provenance:
- * a foreign receipt line beside its USD settlement, or an unpriced
+ * An item line with no USD cost whose money is accounted for elsewhere: a
+ * foreign line awaiting its FX estimate (it carries its source amount), a
+ * legacy foreign receipt line beside its USD settlement, or an unpriced
  * itemization line beside its printed-total aggregate. Sums and settlement
- * skip it rather than treat the Purchase as partly priced.
+ * skip it rather than treat the Purchase as partly priced. Once the FX layer
+ * values a foreign line its cost is set, and it is an ordinary priced line.
  */
 export const unpricedForeignExpenseSql = (row: {
   id: SQL;
@@ -68,4 +74,4 @@ export const unpricedForeignExpenseSql = (row: {
   lineKind: SQL;
   cost: SQL;
 }): SQL<boolean> =>
-  sql<boolean>`(${row.cost} IS NULL AND (${foreignReceiptExpenseSql(row)} OR ${unpricedItemizationExpenseSql(row)}))`;
+  sql<boolean>`(${row.cost} IS NULL AND (${awaitingFxExpenseSql(row.id)} OR ${foreignReceiptExpenseSql(row)} OR ${unpricedItemizationExpenseSql(row)}))`;

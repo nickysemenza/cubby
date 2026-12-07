@@ -29,6 +29,7 @@ import { RecordPillHost } from "~/ui/records/record-pill";
 import { Description } from "~/ui/text/description";
 import { NoneValue } from "~/ui/text/none-value";
 import { DateDisplay } from "~/ui/values/date-display";
+import { SourceMoneySubtext } from "~/ui/values/source-money-subtext";
 
 const SIBLING_COLUMNS = [
   { id: "date", label: "Date" },
@@ -363,11 +364,22 @@ function SiblingExpenses({
                 : undefined,
             value:
               line.cost != null ? (
-                line.cost < 0 ? (
-                  `−${formatCurrency(Math.abs(line.cost))}`
-                ) : (
-                  formatCurrency(line.cost)
-                )
+                <span className="inline-flex flex-col items-end gap-0.5">
+                  <span>
+                    {line.cost < 0
+                      ? `−${formatCurrency(Math.abs(line.cost))}`
+                      : formatCurrency(line.cost)}
+                  </span>
+                  <SourceMoneySubtext
+                    sourceCurrency={line.sourceCurrency}
+                    sourceMinor={line.sourceCostMinor}
+                  />
+                </span>
+              ) : line.sourceCurrency && line.sourceCostMinor != null ? (
+                <SourceMoneySubtext
+                  sourceCurrency={line.sourceCurrency}
+                  sourceMinor={line.sourceCostMinor}
+                />
               ) : (
                 <NoneValue />
               ),

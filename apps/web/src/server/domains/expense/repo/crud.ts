@@ -51,6 +51,7 @@ import {
   updatePurchaseEventRecords,
 } from "~/server/domains/financial-transaction/repo/purchase-event-mutations";
 import { rejectPurchaseEventWhere } from "~/server/domains/financial-transaction/repo/purchase-event-mutations";
+import { snapForeignPurchasesFxAfterCommit } from "~/server/domains/fx/repo/fx-snap";
 import {
   assertExplicitSourceClaimsForAmountChange,
   replaceLedgerSourceClaims,
@@ -146,6 +147,8 @@ const expenseUpdateValues = (data: ResolvedExpenseUpdate) =>
     name: data.name,
     cost:
       data.cost === undefined ? undefined : nullableWholeCentToMinor(data.cost),
+    sourceCurrency: data.sourceCurrency,
+    sourceCostMinor: data.sourceCostMinor,
     date: data.date,
     lineKind: data.lineKind,
     lineBasis: data.lineBasis,
@@ -482,6 +485,7 @@ export const updateExpense = defineMutationWriter({
           projectId: true,
           spendingCategoryId: true,
           trade: true,
+          sourceCostMinor: true,
         },
       });
       const qualityBefore = storedQuality && {
@@ -789,6 +793,26 @@ export const updateExpense = defineMutationWriter({
         [{ id: state.id, values: expenseUpdateValues(update) }],
         actor,
       );
+      // A foreign line's source amount or Purchase moved: re-price its order.
+      const [afterSource] = await tx
+        .select({
+          purchaseId: expense.purchaseId,
+          sourceCostMinor: expense.sourceCostMinor,
+        })
+        .from(expense)
+        .where(eq(expense.id, state.id));
+      if (
+        state.qualityBefore?.sourceCostMinor != null ||
+        afterSource?.sourceCostMinor != null
+      )
+        await snapForeignPurchasesFxAfterCommit(
+          tx,
+          uniq(
+            [state.qualityBefore?.purchaseId, afterSource?.purchaseId].filter(
+              (value) => value != null,
+            ),
+          ),
+        );
       const receipt = { entityId: state.id };
       // A Product or category change can put a Product where its spending
       // category forbids one; a folded superseded charge can reclassify the
@@ -926,6 +950,8 @@ const expenseInsertValues = (
   economicRole: data.economicRole,
   name: data.name,
   cost: nullableWholeCentToMinor(data.cost),
+  sourceCurrency: data.sourceCurrency,
+  sourceCostMinor: data.sourceCostMinor,
   date: data.date,
   lineKind: tuple.lineKind,
   lineBasis: data.lineBasis,
@@ -1085,6 +1111,17 @@ export async function createExpenses(
       tx,
       purchase,
       uniq(purchaseIds.filter((id) => id !== null)),
+    );
+    await snapForeignPurchasesFxAfterCommit(
+      tx,
+      uniq(
+        created.flatMap((row) =>
+          row.purchaseId &&
+          (row.sourceCurrency !== null || row.sourceCostMinor !== null)
+            ? [row.purchaseId]
+            : [],
+        ),
+      ),
     );
     return {
       created,

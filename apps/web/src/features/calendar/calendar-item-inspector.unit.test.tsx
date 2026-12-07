@@ -63,6 +63,8 @@ const savedExpense: ExpenseOut = buildFieldEnvelopeRow({
       id: expense.id,
       name: "Large freezer tray",
       cost: 79,
+      sourceCurrency: null,
+      sourceCostMinor: null,
       date: "2026-08-18",
       lineKind: "principal",
       costType: "materials",

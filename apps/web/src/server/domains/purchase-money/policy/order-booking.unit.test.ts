@@ -118,3 +118,96 @@ describe("orderBookingInput receipt-date fallback", () => {
     expect(booking.policy.semanticPlan.writeBlockReason).toBe("missing_date");
   });
 });
+
+describe("orderBookingInput source currency", () => {
+  const foreign = (
+    currency: string,
+    lines: { amount: number }[],
+    printedGrandTotal: number,
+    extra: Record<string, unknown> = {},
+  ): Observation =>
+    fromPartial<Observation>({
+      id: "obs-synthetic-foreign",
+      productBindings: [],
+      extraction: {
+        status: "ready",
+        ...extra,
+        candidate: {
+          orderId: "SYN-2002",
+          orderedAt: "2026-04-02",
+          merchant: "Synthetic Atelier",
+          currency,
+          printedGrandTotal,
+          lines: lines.map((line, index) => ({
+            title: `Item ${index}`,
+            amount: line.amount,
+            lineKind: "principal" as const,
+            quantity: 1,
+          })),
+          payments: [],
+        },
+      },
+    });
+  const context = { purchaseDate: null, receivedAt };
+
+  it("books a priced EUR order in its source currency with no USD yet", () => {
+    const booking = orderBookingInput(
+      foreign("EUR", [{ amount: 400 }, { amount: 163.5 }], 563.5),
+      context,
+    );
+    expect(booking.policy.semanticPlan.writeBlockReason).toBeNull();
+    expect(booking.policy.foreignPriced).toBe(true);
+    expect(booking.policy.writesLines).toBe(true);
+    expect(booking.sourceCurrency).toBe("EUR");
+    expect(booking.sourceStatedTotalMinor).toBe(56_350);
+    expect(booking.totalMinor).toBeNull();
+    expect(booking.lines.map((line) => line.sourceCostMinor)).toEqual([
+      40_000, 16_350,
+    ]);
+    expect(booking.lines.map((line) => line.amountMinor)).toEqual([null, null]);
+  });
+
+  it("books a retailer capture flagged foreign_currency once it is fully priced", () => {
+    const booking = orderBookingInput(
+      foreign("JPY", [{ amount: 9800 }, { amount: 3000 }], 12_800, {
+        status: "needs_review",
+        reason: "foreign_currency",
+        detail: "Retailer capture uses non-USD currency JPY.",
+      }),
+      context,
+    );
+    expect(booking.policy.semanticPlan.writeBlockReason).toBeNull();
+    expect(booking.sourceStatedTotalMinor).toBe(12_800);
+    expect(booking.lines.map((line) => line.sourceCostMinor)).toEqual([
+      9_800, 3_000,
+    ]);
+  });
+
+  it("keeps a USD receipt in USD", () => {
+    const booking = orderBookingInput(
+      foreign("USD", [{ amount: 48.2 }, { amount: 1.8 }], 50),
+      context,
+    );
+    expect(booking.policy.foreignPriced).toBe(false);
+    expect(booking.sourceCurrency).toBeNull();
+    expect(booking.totalMinor).toBe(5_000n);
+    expect(booking.lines.map((line) => line.sourceCostMinor)).toEqual([
+      null,
+      null,
+    ]);
+  });
+
+  it("leaves an unrecognized currency unpriced and blocked", () => {
+    const booking = orderBookingInput(
+      foreign("UGC", [{ amount: 10 }], 10),
+      context,
+    );
+    expect(booking.policy.semanticPlan.writeBlockReason).toBe(
+      "foreign_currency",
+    );
+    expect(booking.policy.foreignPriced).toBe(false);
+    expect(booking.policy.unpricedForeign).toBe(true);
+    expect(booking.sourceCurrency).toBeNull();
+    expect(booking.lines[0]?.sourceCostMinor).toBeNull();
+  });
+});

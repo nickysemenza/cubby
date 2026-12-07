@@ -15,7 +15,16 @@ import {
   type SplitExpenseInput,
   type SplitPartDraft,
 } from "@cubby/schemas/purchase";
-import { cents, dollars, round2 } from "@cubby/shared";
+import {
+  allocateProportionalMinor,
+  cents,
+  currencyMinorDigits,
+  dollars,
+  formatSourceMoney,
+  round2,
+  sourceMajorToMinor,
+  sourceMinorToMajor,
+} from "@cubby/shared";
 import type { z } from "zod";
 
 import { formatCurrency } from "~/lib/number-format";
@@ -45,7 +54,45 @@ export interface SplitOriginal {
   hasAttribution: boolean;
   /** An external source row claims it, so it cannot become several. */
   imported: boolean;
+  /** The non-USD code the expense line was stated in; null for USD. */
+  sourceCurrency?: string | null;
+  /** The line's cost in source minor units, when it carries one. */
+  sourceCostMinor?: number | null;
+  /** The parent Purchase's source currency; null for a USD purchase. */
+  purchaseSourceCurrency?: string | null;
 }
+
+/** The currency a split's parts are entered in by default: the line's, else its Purchase's. */
+const inheritedSourceCurrency = (original: SplitOriginal): string | null =>
+  original.sourceCurrency ?? original.purchaseSourceCurrency ?? null;
+
+/** Source minor units as the plain major text a form field edits (`563.5`, `1000`). */
+const sourceInputText = (minor: number, currency: string): string =>
+  String(sourceMinorToMajor(minor, currency));
+
+/**
+ * A typed source-currency amount to exact minor units: at most the
+ * currency's decimals (none for JPY), thousands separators allowed. Blank or
+ * malformed text is null — a foreign part always needs its amount.
+ */
+const parseSourceMinor = (raw: string, currency: string): number | null => {
+  const text = raw.trim().replaceAll(",", "");
+  if (text === "") return null;
+  const digits = currencyMinorDigits(currency);
+  const pattern =
+    digits === 0
+      ? /^-?\d+$/u
+      : new RegExp(
+          `^-?(?:\\d+(?:\\.\\d{0,${digits}})?|\\.\\d{1,${digits}})$`,
+          "u",
+        );
+  if (!pattern.test(text)) return null;
+  try {
+    return sourceMajorToMinor(Number(text), currency);
+  } catch {
+    return null;
+  }
+};
 
 /** Resolve the category a replacement part will store after its classifier is known. */
 export function resolveSplitPartClassification<
@@ -88,9 +135,11 @@ const SPLIT_CONFIRM =
   "Splitting replaces this expense with its parts, filed under the same purchase. The original expense is deleted — it is not kept alongside them.";
 
 export function startSplitDraft(original: SplitOriginal): StartOut {
+  const sourceCurrency = inheritedSourceCurrency(original);
   const blank = (): SplitPartDraft => ({
     name: "",
     cost: "",
+    ...(sourceCurrency !== null ? { sourceCost: "" } : {}),
     costType: original.costType,
     trade: original.trade,
     projectId: original.projectId ?? "",
@@ -103,6 +152,15 @@ export function startSplitDraft(original: SplitOriginal): StartOut {
       "The parts below are filed under the same Purchase and this Expense is deleted — a split replaces the row, it doesn't add to it. Each part carries its own trade and cost type, which is what makes a combo kit's saw half tools and its blade half materials.",
     confirm: SPLIT_CONFIRM,
     originalCost: original.cost,
+    ...(sourceCurrency !== null
+      ? {
+          sourceCurrency,
+          originalSourceCostMinor:
+            original.sourceCurrency === sourceCurrency
+              ? (original.sourceCostMinor ?? null)
+              : null,
+        }
+      : {}),
     productName: original.productName,
     // An unitemized allocation cannot link a product, so none is offered.
     productNote:
@@ -117,6 +175,15 @@ export function startSplitDraft(original: SplitOriginal): StartOut {
         // The whole cost on part 1 so the starting form already reconciles; moving money to
         // part 2 is the person's edit, not a guess at the split.
         cost: original.cost === null ? "" : String(original.cost),
+        ...(sourceCurrency !== null
+          ? {
+              sourceCost:
+                original.sourceCurrency === sourceCurrency &&
+                original.sourceCostMinor != null
+                  ? sourceInputText(original.sourceCostMinor, sourceCurrency)
+                  : "",
+            }
+          : {}),
         productQuantity:
           original.productQuantity === null
             ? ""
@@ -146,7 +213,25 @@ export function checkSplitDraft(
   };
   const label = (index: number) => `Part ${index + 1}`;
 
-  const costs = parts.map((part) => parseDollars(part.cost));
+  const sourceCurrency =
+    input.sourceCurrency === undefined
+      ? inheritedSourceCurrency(original)
+      : input.sourceCurrency;
+  if (
+    sourceCurrency === null &&
+    original.sourceCurrency != null &&
+    original.sourceCostMinor != null
+  )
+    refuse(
+      `This expense was stated in ${original.sourceCurrency}; split it in that currency so each part keeps its ${original.sourceCurrency} amount.`,
+    );
+  const source =
+    sourceCurrency === null
+      ? null
+      : checkSourceParts(original, parts, sourceCurrency, refuse);
+  const costs = source
+    ? source.costs
+    : parts.map((part) => parseDollars(part.cost));
   const partsCents = costs.reduce<number>(
     (sum, cost) => sum + (cost === null ? 0 : cents(cost)),
     0,
@@ -170,11 +255,13 @@ export function checkSplitDraft(
   parts.forEach((part, index) => {
     const name = part.name.trim();
     if (name === "") return refuse(`${label(index)} needs a name.`);
-    if (original.cost === null && part.cost.trim() === "")
+    if (!source && original.cost === null && part.cost.trim() === "")
       return refuse(
         `${label(index)}: enter a cost — the original has no cost recorded, so a blank would invent $0.`,
       );
     const cost = costs[index];
+    // A foreign part's own refusal already names what is wrong with its amount.
+    if (source && (cost === null || cost === undefined)) return;
     if (cost === null || cost === undefined)
       return refuse(
         `${label(index)}: cost must be a dollar amount with at most two decimals.`,
@@ -220,6 +307,12 @@ export function checkSplitDraft(
       projectId: project,
       productId: part.keepProduct ? original.productId : null,
       productQuantity: quantity,
+      ...(source && sourceCurrency !== null
+        ? {
+            sourceCurrency,
+            sourceCostMinor: source.minors[index] ?? null,
+          }
+        : {}),
     });
   });
 
@@ -235,7 +328,11 @@ export function checkSplitDraft(
   const total = dollars(partsCents);
   let split: SplitExpenseInput | null = null;
   if (reason === null) {
-    split = { expenseId: input.expenseId, parts: body };
+    split = {
+      expenseId: input.expenseId,
+      ...(source && sourceCurrency !== null ? { sourceCurrency } : {}),
+      parts: body,
+    };
     // A policy is meaningful only when there is attribution to inherit or clear.
     if (original.hasAttribution && attributionPolicy)
       split.attributionPolicy = attributionPolicy;
@@ -246,7 +343,95 @@ export function checkSplitDraft(
     originalCost: original.cost,
     delta: delta === null ? null : dollars(delta),
     reason,
-    note: note(partsCents, original.cost),
+    note:
+      source && sourceCurrency !== null
+        ? sourceNote(source.total, sourceCurrency, original)
+        : note(partsCents, original.cost),
     needsAttributionPolicy: original.hasAttribution,
+    ...(source && sourceCurrency !== null
+      ? { sourceCurrency, sourcePartsTotalMinor: source.total }
+      : {}),
+  };
+}
+
+const sourceNote = (
+  totalMinor: number,
+  currency: string,
+  original: SplitOriginal,
+): string => {
+  const parts = formatSourceMoney(totalMinor, currency);
+  if (original.cost === null)
+    return `Parts add up to ${parts}. The original has no USD cost yet, so there is nothing to pro-rate.`;
+  return `Parts add up to ${parts}; the ${formatCurrency(original.cost)} USD cost is pro-rated across them by their ${currency} amounts.`;
+};
+
+/**
+ * A foreign split: every part is typed in the source currency (`sourceCost`,
+ * else `cost`), and the original's USD cost is pro-rated across the parts by
+ * those amounts, so the USD parts always add up to the original exactly.
+ * Where the original carries its own source cost in the same currency, the
+ * parts must add up to that exactly, as a USD split must.
+ */
+function checkSourceParts(
+  original: SplitOriginal,
+  parts: readonly SplitPartDraft[],
+  currency: string,
+  refuse: (message: string) => void,
+): { minors: (number | null)[]; costs: (number | null)[]; total: number } {
+  const label = (index: number) => `Part ${index + 1}`;
+  const lineCurrency = original.sourceCurrency ?? null;
+  if (
+    (lineCurrency !== null && lineCurrency !== currency) ||
+    (original.purchaseSourceCurrency != null &&
+      original.purchaseSourceCurrency !== currency)
+  )
+    refuse(
+      `This expense was stated in ${lineCurrency ?? original.purchaseSourceCurrency}; split it in that currency.`,
+    );
+  const negative = original.cost !== null && original.cost < 0;
+  const minors = parts.map((part, index) => {
+    const minor = parseSourceMinor(part.sourceCost ?? part.cost, currency);
+    if (minor === null) {
+      refuse(
+        `${label(index)}: enter its ${currency} amount${currencyMinorDigits(currency) === 0 ? " in whole units" : ` with at most ${currencyMinorDigits(currency)} decimals`}.`,
+      );
+      return null;
+    }
+    if (minor === 0 || minor < 0 !== negative) {
+      refuse(
+        `${label(index)}: its ${currency} amount must be ${negative ? "negative" : "positive"}, like the original.`,
+      );
+      return null;
+    }
+    return minor;
+  });
+  const total = minors.reduce<number>((sum, minor) => sum + (minor ?? 0), 0);
+  if (
+    lineCurrency === currency &&
+    original.sourceCostMinor != null &&
+    minors.every((minor) => minor !== null) &&
+    total !== original.sourceCostMinor
+  ) {
+    const gap = total - original.sourceCostMinor;
+    refuse(
+      `Parts are ${formatSourceMoney(Math.abs(gap), currency)} ${gap > 0 ? "over" : "under"} the original ${formatSourceMoney(original.sourceCostMinor, currency)} — a split must add up to it exactly.`,
+    );
+  }
+  if (original.cost === null) {
+    refuse(
+      "The original has no USD cost yet, so its parts cannot be pro-rated. Wait for its FX estimate or record its cost first.",
+    );
+    return { minors, costs: minors.map(() => null), total };
+  }
+  if (minors.some((minor) => minor === null))
+    return { minors, costs: minors.map(() => null), total };
+  const usd = allocateProportionalMinor(
+    BigInt(cents(original.cost)),
+    minors.map((minor) => BigInt(minor ?? 0)),
+  );
+  return {
+    minors,
+    costs: usd.map((amount) => dollars(Number(amount))),
+    total,
   };
 }

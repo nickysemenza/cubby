@@ -12,9 +12,21 @@ invent, or force lines to match a statement charge. If line cents do not equal
 the printed grand total after one careful pass, retain the candidate and report
 the discrepancy through the consuming workflow's outcome. Preserve an absent
 currency as null and report the gap; preserve a published non-USD currency.
-For a complete non-USD purchase, preserve literal amounts and quantities; Cubby
-writes ordinary unpriced Expense lines and keeps any actual USD settlement
-aggregate separate. Never convert or allocate that aggregate across source items.
+Always set `currency` to the billed grand-total currency — if a receipt is billed
+and charged in USD (for example, an airline fiscal receipt like Ryanair showing
+USD net + VAT = USD gross) and only prints a secondary statutory tax equivalent in
+another currency (such as `VAT EUR 1.50`), keep `currency: "USD"` and ignore the
+informational foreign VAT footnote.
+For a complete non-USD purchase (`EUR`, `JPY`, `GBP`, etc.), preserve the exact
+published currency, literal line amounts (using that currency's native decimals,
+such as 0 for JPY), quantities, and printed grand total; never guess or
+hand-convert USD amounts during extraction — Cubby stores the source
+currency/amounts and handles ECB estimation and USD settlement pro-ration
+automatically.
+When a cross-currency transfer notice (such as Wise) explicitly prints both the
+foreign delivered amount, the USD sent amount, and a separate transfer fee, record
+the foreign principal currency/amount and keep the transfer fee distinct from the
+principal rather than fabricating a blended item price.
 Keep replay, Product correction, and reviewed USD replacement explicit under the
 owning Purchase reconciliation rules.
 If items have no published amounts, never supply zero or a share of the total

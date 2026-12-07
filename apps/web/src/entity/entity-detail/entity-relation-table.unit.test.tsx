@@ -166,7 +166,7 @@ describe("EntityRelationTable", () => {
     // jsdom has no layout. Give the pane room to paint the trailing Movement column.
     using _width = vi
       .spyOn(HTMLElement.prototype, "clientWidth", "get")
-      .mockReturnValue(4096);
+      .mockReturnValue(8192);
     const row = mock(purchaseListItem, {
       seed: 11,
       overrides: {

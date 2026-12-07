@@ -51,7 +51,11 @@ import {
   ledgerSourceClaims,
   ledgerSourceClaimsOut,
 } from "@cubby/schemas/ledger-transfer-fields";
-import { wholeCentAmount } from "@cubby/schemas/money";
+import {
+  foreignCurrencyCode,
+  sourceMinorAmount,
+  wholeCentAmount,
+} from "@cubby/schemas/money";
 import { TRADE_SUGGEST_RULE, tradeSchema } from "@cubby/schemas/task-fields";
 import { FILTER_NONE } from "../filter-sentinel-fields.js";
 import { z } from "zod";
@@ -646,6 +650,27 @@ export const { definition, readSchemas } = defineEntityModel({
         },
       },
       {
+        key: "sourceCurrency",
+        kind: "text",
+        nullable: true,
+        description:
+          "The non-USD ISO-4217 code the expense line was stated in; null for USD.",
+        control: { kind: "text", placeholder: "EUR" },
+        display: { columnGroup: "Booking", listHidden: true, width: "sm" },
+        validation: defaultVal(foreignCurrencyCode.nullable(), null),
+      },
+      {
+        key: "sourceCostMinor",
+        kind: "number",
+        nullable: true,
+        label: "Source cost",
+        description:
+          "The line's cost in the source currency's ISO-4217 minor units (cents for EUR, yen for JPY).",
+        control: { kind: "number" },
+        display: { columnGroup: "Booking", listHidden: true, width: "sm" },
+        validation: defaultVal(sourceMinorAmount.nullable(), null),
+      },
+      {
         key: "date",
         kind: "date",
         nullable: true,
@@ -1151,6 +1176,8 @@ Rules:
       { key: "shortcode", specialized: "shortcode" },
       "name",
       { key: "cost", specialized: "minor-unit-money" },
+      "sourceCurrency",
+      { key: "sourceCostMinor", specialized: "bigint" },
       "date",
       {
         key: "lineKind",
@@ -1291,6 +1318,8 @@ Rules:
           "url",
           "notes",
           "sourceClaims",
+          "sourceCurrency",
+          "sourceCostMinor",
         ],
         planned: ["name", "cost", "date"],
         cost: ["cost"],
@@ -1371,6 +1400,14 @@ Rules:
       {
         name: "Expense_cost_minor_range_check",
         sql: "{cost} IS NULL OR abs({cost}) <= 100000000000000",
+      },
+      {
+        name: "Expense_sourceCurrency_check",
+        sql: "{sourceCurrency} IS NULL OR ({sourceCurrency} ~ '^[A-Z]{3}$' AND {sourceCurrency} <> 'USD')",
+      },
+      {
+        name: "Expense_sourceCostMinor_check",
+        sql: "{sourceCostMinor} IS NULL OR ({sourceCurrency} IS NOT NULL AND abs({sourceCostMinor}) <= 100000000000000)",
       },
       // Signed; zero only where the money is known to be negative — see the
       // ledger rule on `productQuantity`.

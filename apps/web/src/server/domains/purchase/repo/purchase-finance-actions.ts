@@ -70,8 +70,17 @@ export async function loadSplitOriginal(
   if (!original) throw createAppError("EXPENSE_NOT_FOUND", "Expense not found");
   const dbc = getDb(db);
   const [row] = await dbc
-    .select({ id: expense.id })
+    .select({
+      id: expense.id,
+      sourceCurrency: expense.sourceCurrency,
+      sourceCostMinor: expense.sourceCostMinor,
+      purchaseSourceCurrency: purchase.sourceCurrency,
+    })
     .from(expense)
+    .leftJoin(
+      purchase,
+      and(eq(purchase.id, expense.purchaseId), notDeleted(purchase)),
+    )
     .where(and(eq(expense.shortcode, expenseId), notDeleted(expense)))
     .limit(1);
   if (!row) throw createAppError("EXPENSE_NOT_FOUND", "Expense not found");
@@ -109,6 +118,10 @@ export async function loadSplitOriginal(
     unitemized: original.lineBasis === "allocation",
     hasAttribution: (attributions[0]?.total ?? 0) > 0,
     imported: (sourceClaims[0]?.total ?? 0) > 0,
+    sourceCurrency: row.sourceCurrency,
+    sourceCostMinor:
+      row.sourceCostMinor == null ? null : Number(row.sourceCostMinor),
+    purchaseSourceCurrency: row.purchaseSourceCurrency,
   };
 }
 

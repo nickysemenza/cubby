@@ -2,6 +2,7 @@ import { runEntityId } from "@cubby/schemas/identifiers";
 import { createLogger } from "@cubby/worker-tracing";
 import { z } from "zod";
 
+import { snapUnsettledForeignPurchasesFx } from "~/server/domains/fx/repo/fx-snap";
 import {
   startMailDiscovery,
   reconcileHistoricalMailDiscovery,
@@ -33,6 +34,7 @@ export const recordedOrderHistoryPass = definePass({
   activeStart: "restart",
   async run(db, raw, claim): Promise<PassResult> {
     const after = z.object({ after: z.uuid() }).safeParse(raw).data?.after;
+    if (!after) await snapUnsettledForeignPurchasesFx(db);
     const next = await keepRecordedOrderReviewPage(db, after, claim.fenced);
     return next
       ? { cursor: { after: next }, done: false }

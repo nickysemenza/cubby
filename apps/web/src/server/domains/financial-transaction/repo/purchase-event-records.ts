@@ -28,6 +28,11 @@ export const purchaseRecords = writes(
     "displayLabel",
     "date",
     "statedTotal",
+    "sourceCurrency",
+    "sourceStatedTotalMinor",
+    "fxStatus",
+    "fxRate",
+    "fxRateDate",
     "notes",
   ],
   {
@@ -72,6 +77,8 @@ export const expenseRecords = writes(
   [
     "name",
     "cost",
+    "sourceCurrency",
+    "sourceCostMinor",
     "date",
     "lineKind",
     "lineBasis",

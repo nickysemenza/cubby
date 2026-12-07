@@ -4,7 +4,7 @@ import {
   commitPurchaseImportOut,
   importOperationStatusOut,
 } from "@cubby/schemas/purchase-import";
-import { and, eq, inArray, sql } from "drizzle-orm";
+import { and, eq, inArray, isNotNull, sql } from "drizzle-orm";
 
 import { scrubErrorMessage } from "~/lib/error-diagnostics";
 import type { Database } from "~/server/db";
@@ -21,6 +21,7 @@ import {
 } from "~/server/db/schema";
 import { sqlEnumConstant } from "~/server/db/sql-enum";
 import { updatePurchaseEventWhere } from "~/server/domains/financial-transaction/repo/purchase-event-mutations";
+import { snapForeignPurchasesFxAfterCommit } from "~/server/domains/fx/repo/fx-snap";
 import { verifyDeletedPurchaseReimport } from "~/server/domains/purchase-money/repo/deleted-purchase-reimport";
 import {
   orderEventKey,
@@ -150,6 +151,33 @@ export async function commitOrderEvidence(
         { trade: "other" },
         planFallbackExpenses(createdExpenses.map((row) => row.id)).where,
       );
+  }
+  // A foreign order's USD figures follow its money from the moment it books.
+  const settledScopes = [...new Set(outcomes.map((row) => row.scope.key))];
+  if (settledScopes.length) {
+    const foreignOrders = await getDb(database)
+      .selectDistinct({ id: purchase.id })
+      .from(recordKey)
+      .innerJoin(
+        purchase,
+        and(
+          eq(purchase.id, recordKey.entityId),
+          isNotNull(purchase.sourceCurrency),
+          notDeleted(purchase),
+        ),
+      )
+      .where(
+        and(
+          eq(recordKey.scopeKind, "purchaseEvent"),
+          eq(recordKey.entity, "purchase"),
+          activeRecordKeySql(),
+          inArray(recordKey.scopeKey, settledScopes),
+        ),
+      );
+    await snapForeignPurchasesFxAfterCommit(
+      database,
+      foreignOrders.map((row) => row.id),
+    );
   }
   return {
     outcomes,

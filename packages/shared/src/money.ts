@@ -58,3 +58,182 @@ export const wholeCentToMinor = (value: number): bigint => {
 
 export const nullableWholeCentToMinor = (value: number | null): bigint | null =>
   value === null ? null : wholeCentToMinor(value);
+
+/**
+ * ISO-4217 minor-unit exponents for currencies that are not two-decimal.
+ * HUF and TWD are listed as zero-decimal because card networks and receipts
+ * settle them in whole units. Every other code defaults to two decimals.
+ */
+export const CURRENCY_MINOR_DIGITS: Readonly<Record<string, number>> = {
+  BIF: 0,
+  CLP: 0,
+  DJF: 0,
+  GNF: 0,
+  HUF: 0,
+  ISK: 0,
+  JPY: 0,
+  KMF: 0,
+  KRW: 0,
+  PYG: 0,
+  RWF: 0,
+  TWD: 0,
+  UGX: 0,
+  UYI: 0,
+  VND: 0,
+  VUV: 0,
+  XAF: 0,
+  XOF: 0,
+  XPF: 0,
+  BHD: 3,
+  IQD: 3,
+  JOD: 3,
+  KWD: 3,
+  LYD: 3,
+  OMR: 3,
+  TND: 3,
+};
+
+/** The number of minor-unit digits for an ISO-4217 code (2 unless listed). */
+export const currencyMinorDigits = (code: string): number =>
+  CURRENCY_MINOR_DIGITS[code.trim().toUpperCase()] ?? 2;
+
+const MAX_SOURCE_MINOR = 100_000_000_000_000;
+
+const assertSourceMinor = (minor: number): void => {
+  if (!Number.isSafeInteger(minor))
+    throw new RangeError("Source money must be a whole minor-unit integer.");
+  if (Math.abs(minor) > MAX_SOURCE_MINOR)
+    throw new RangeError("Source money exceeds the supported range.");
+};
+
+/** A source-currency major amount (`563.5` EUR, `1000` JPY) to exact minor units. */
+export const sourceMajorToMinor = (major: number, currency: string): number => {
+  const scaled = major * 10 ** currencyMinorDigits(currency);
+  const minor = Math.round(scaled);
+  if (!Number.isFinite(scaled) || Math.abs(scaled - minor) >= 1e-7)
+    throw new RangeError(
+      `Source money must resolve to a whole ${currency} minor unit.`,
+    );
+  // Normalize -0 so a zero amount always stores and compares as 0.
+  const normalized = minor === 0 ? 0 : minor;
+  assertSourceMinor(normalized);
+  return normalized;
+};
+
+/** Source-currency minor units back to a major amount. */
+export const sourceMinorToMajor = (minor: number, currency: string): number => {
+  assertSourceMinor(minor);
+  return minor / 10 ** currencyMinorDigits(currency);
+};
+
+const CURRENCY_PREFIX: Readonly<Record<string, string>> = {
+  AUD: "A$",
+  CAD: "CA$",
+  CHF: "CHF ",
+  CNY: "CN¥",
+  EUR: "€",
+  GBP: "£",
+  HKD: "HK$",
+  INR: "₹",
+  JPY: "¥",
+  KRW: "₩",
+  MXN: "MX$",
+  NZD: "NZ$",
+  USD: "$",
+};
+
+const groupThousands = (digits: string): string =>
+  digits.replace(/\B(?=(\d{3})+(?!\d))/gu, ",");
+
+/**
+ * Source-currency minor units as display text with the currency's exact
+ * decimals: `€563.50`, `¥1,000`, `-£4.20`, `12.345 KWD`.
+ */
+export const formatSourceMoney = (minor: number, currency: string): string => {
+  assertSourceMinor(minor);
+  const code = currency.trim().toUpperCase();
+  const digits = currencyMinorDigits(code);
+  const text = String(Math.abs(minor)).padStart(digits + 1, "0");
+  const whole = groupThousands(text.slice(0, text.length - digits));
+  const amount =
+    digits === 0 ? whole : `${whole}.${text.slice(text.length - digits)}`;
+  const sign = minor < 0 ? "-" : "";
+  const prefix = CURRENCY_PREFIX[code];
+  return prefix === undefined
+    ? `${sign}${amount} ${code}`
+    : `${sign}${prefix}${amount}`;
+};
+
+/**
+ * One FX rate (quote units per one source unit) as reader-facing text. A
+ * rate below 0.1 reads inverted (`1 USD = 148.5 JPY`); otherwise it reads
+ * forward to four decimals (`1 EUR = 1.1627 USD`).
+ */
+export const formatFxRate = (
+  rate: number,
+  sourceCurrency: string,
+  quoteCurrency = "USD",
+): string => {
+  if (!Number.isFinite(rate) || rate <= 0)
+    throw new RangeError("An FX rate must be a positive finite number.");
+  const source = sourceCurrency.trim().toUpperCase();
+  const quote = quoteCurrency.trim().toUpperCase();
+  if (rate >= 0.1) return `1 ${source} = ${rate.toFixed(4)} ${quote}`;
+  const inverse = 1 / rate;
+  // Four significant figures, never rounding away integer digits.
+  const integerDigits = Math.floor(Math.log10(inverse)) + 1;
+  const decimals = Math.max(0, 4 - integerDigits);
+  const [whole, fraction] = inverse.toFixed(decimals).split(".");
+  const trimmed = fraction?.replace(/0+$/u, "") ?? "";
+  const amount = `${groupThousands(whole!)}${trimmed ? `.${trimmed}` : ""}`;
+  return `1 ${quote} = ${amount} ${source}`;
+};
+
+/**
+ * Split `targetMinor` across `weights` in signed proportion, rounding by
+ * deterministic largest remainder (ties go to the earlier weight). The result
+ * always sums exactly to `targetMinor`; a zero weight always receives 0n, and
+ * a weight whose exact share is whole is never adjusted.
+ */
+export const allocateProportionalMinor = (
+  targetMinor: bigint,
+  weights: readonly bigint[],
+): bigint[] => {
+  let total = weights.reduce((sum, weight) => sum + weight, 0n);
+  if (total === 0n) {
+    if (targetMinor === 0n) return weights.map(() => 0n);
+    throw new RangeError(
+      "Cannot allocate a non-zero amount across weights that sum to zero.",
+    );
+  }
+  // Keep the denominator positive so floor division and remainders are uniform.
+  const flip = total < 0n ? -1n : 1n;
+  total *= flip;
+  const parts = weights.map((weight, index) => {
+    const numerator = targetMinor * weight * flip;
+    let floor = numerator / total;
+    let remainder = numerator - floor * total;
+    if (remainder < 0n) {
+      floor -= 1n;
+      remainder += total;
+    }
+    return { index, floor, remainder };
+  });
+  const result = parts.map(({ floor }) => floor);
+  let leftover = targetMinor - result.reduce((sum, value) => sum + value, 0n);
+  const ranked = parts
+    .filter(({ remainder }) => remainder > 0n)
+    .sort((a, b) =>
+      a.remainder === b.remainder
+        ? a.index - b.index
+        : a.remainder > b.remainder
+          ? -1
+          : 1,
+    );
+  for (const { index } of ranked) {
+    if (leftover === 0n) break;
+    result[index]! += 1n;
+    leftover -= 1n;
+  }
+  return result;
+};
