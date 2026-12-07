@@ -198,7 +198,7 @@ export async function ensureRun(
     endedAt: completed ? now : null,
     channel: actor.channel,
     oauthClientId: actor.oauthClientId,
-    deviceId: actor.deviceId,
+    deviceId: actor.deviceInstallId,
     clientKey: input.clientKey ?? null,
     notes: input.notes ?? null,
     input: input.input ?? null,

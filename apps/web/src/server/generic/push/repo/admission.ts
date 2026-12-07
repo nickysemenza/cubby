@@ -6,6 +6,7 @@ import { alias } from "drizzle-orm/pg-core";
 
 import {
   device,
+  deviceInstall,
   ledgerParty,
 } from "~/server/db/generated/entity-table-definitions.gen";
 import {
@@ -31,15 +32,16 @@ export async function admitBackgroundAlerts(
   // includes-deleted: Run ancestry is immutable attribution even after a Run is retired.
   const admitted = await repositoryQueries(db).execute<{ id: string }>(sql`
     INSERT INTO "DeviceAlertDelivery" ("deviceId", "auditId", "creationKey", registration, "availableAt")
-    SELECT d.id, a.id, a."entityKind" || ':' || a."entityId"::text, (d."pushRegistration"->>'generation')::uuid, now() + interval '2 minutes'
-    FROM "AuditLog" a CROSS JOIN "Device" d
+    SELECT di.id, a.id, a."entityKind" || ':' || a."entityId"::text, (di."pushRegistration"->>'generation')::uuid, now() + interval '2 minutes'
+    FROM "AuditLog" a CROSS JOIN "DeviceInstall" di
+    JOIN "Device" d ON d.id = di."deviceId" AND ${notDeleted(alias(device, "d"))}
     JOIN "LedgerParty" owner ON owner.id = d."ledgerPartyId"
-      AND owner."userId" = d."pushRegistration"->>'userId' AND ${notDeleted(alias(ledgerParty, "owner"))}
-    JOIN "session" login ON login.id = d."pushRegistration"->>'sessionId'
-      AND login.user_id = d."pushRegistration"->>'userId' AND login.expires_at > now()
+      AND owner."userId" = di."pushRegistration"->>'userId' AND ${notDeleted(alias(ledgerParty, "owner"))}
+    JOIN "session" login ON login.id = di."pushRegistration"->>'sessionId'
+      AND login.user_id = di."pushRegistration"->>'userId' AND login.expires_at > now()
     WHERE a.id = ANY(${columnArrayParam(auditIds)}) AND a.action = ${auditLogActionSchema.enum.create}
       AND a."entityKind" = ANY(${textArrayParam(backgroundResultAlertEntities)})
-      AND ${notDeleted(alias(device, "d"))} AND d."backgroundAlerts" AND d."pushRegistration" IS NOT NULL
+      AND ${notDeleted(alias(deviceInstall, "di"))} AND di."backgroundAlerts" AND di."pushRegistration" IS NOT NULL
       AND (
         -- includes-deleted: Run ancestry retains attribution after retirement.
         a.provenance IS NULL AND EXISTS (

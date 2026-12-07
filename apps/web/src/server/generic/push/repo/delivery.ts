@@ -7,7 +7,7 @@ import {
 import {
   parseEntityId,
   userId,
-  type DeviceId,
+  type DeviceInstallId,
 } from "@cubby/schemas/identifiers";
 import type { KernelJson } from "@cubby/schemas/kernel/machinery";
 import { APPLE_APP_IDENTITIES } from "@cubby/shared/apple-app-identity";
@@ -28,6 +28,7 @@ import {
   auditLog,
   device,
   deviceAlertDelivery,
+  deviceInstall,
   ledgerParty,
 } from "~/server/db/schema";
 import { resolveEntityDisplayCovers } from "~/server/entity-kernel/repo/entity-display-image";
@@ -60,18 +61,30 @@ type PushPorts = {
 const claimRow = z.object({
   ageMs: z.number(),
   id: z.uuid(),
-  deviceId: z.uuid().transform((id) => parseEntityId("device", id)),
+  deviceId: z.uuid().transform((id) => parseEntityId("deviceInstall", id)),
   auditId: z.uuid(),
   registration: z.uuid(),
   batchId: z.uuid(),
 });
 
 /** Session and current owner must still match the login which registered the credential. */
-async function livePushDevice(db: Database, id: DeviceId) {
+async function livePushInstall(db: Database, id: DeviceInstallId) {
   const [row] = await getDb(db)
-    .select()
-    .from(device)
-    .where(and(eq(device.id, id), notDeleted(device)));
+    .select({
+      id: deviceInstall.id,
+      backgroundAlerts: deviceInstall.backgroundAlerts,
+      pushRegistration: deviceInstall.pushRegistration,
+      ledgerPartyId: device.ledgerPartyId,
+    })
+    .from(deviceInstall)
+    .innerJoin(device, eq(deviceInstall.deviceId, device.id))
+    .where(
+      and(
+        eq(deviceInstall.id, id),
+        notDeleted(deviceInstall),
+        notDeleted(device),
+      ),
+    );
   if (!row || !row.ledgerPartyId) return null;
   const parsed = devicePushRegistration.safeParse(row.pushRegistration);
   if (!parsed.success) return null;
@@ -101,12 +114,12 @@ async function livePushDevice(db: Database, id: DeviceId) {
 
 export async function sendDeviceAlert(
   db: Database,
-  id: DeviceId,
+  id: DeviceInstallId,
   body: KernelJson,
   collapseId: string,
   ports: PushPorts = {},
 ) {
-  const current = await livePushDevice(db, id);
+  const current = await livePushInstall(db, id);
   if (
     !current ||
     (ports.requireEnabled && !current.row.backgroundAlerts) ||
@@ -116,7 +129,7 @@ export async function sendDeviceAlert(
   )
     return {
       accepted: false,
-      error: "This device has no active notification registration.",
+      error: "This install has no active notification registration.",
     };
   const { registration } = current;
   const credentials = ports.credentials ?? getApnsCredentials();
@@ -157,15 +170,15 @@ export async function sendDeviceAlert(
   if (error) error = redactPushToken(error, registration.token);
   // A late refusal must never retire a rotated token or a different login's registration.
   await getDb(db)
-    .update(device)
+    .update(deviceInstall)
     .set({
       pushLastError: error,
       ...(dead ? { pushRegistration: null, backgroundAlerts: false } : {}),
     })
     .where(
       and(
-        eq(device.id, current.row.id),
-        sql`${device.pushRegistration}->>'generation' = ${registration.generation}`,
+        eq(deviceInstall.id, current.row.id),
+        sql`${deviceInstall.pushRegistration}->>'generation' = ${registration.generation}`,
       ),
     );
   return { accepted, error, registration: registration.generation };
@@ -280,11 +293,13 @@ export async function dispatchBackgroundAlerts(
     const claimed = await withTransactionDatabase(db, async (tx) => {
       const result = await getDb(tx).execute<z.input<typeof claimRow>>(sql`
         WITH candidate AS (
-          SELECT d.id FROM "Device" d WHERE ${notDeleted(alias(device, "d"))} AND d."backgroundAlerts"
+          SELECT di.id FROM "DeviceInstall" di
+          JOIN "Device" d ON d.id = di."deviceId" AND ${notDeleted(alias(device, "d"))}
+          WHERE ${notDeleted(alias(deviceInstall, "di"))} AND di."backgroundAlerts"
           AND (SELECT a."availableAt" FROM "DeviceAlertDelivery" a
-            WHERE a."deviceId" = d.id AND a."acceptedAt" IS NULL
+            WHERE a."deviceId" = di.id AND a."acceptedAt" IS NULL
             ORDER BY a."createdAt", a.id LIMIT 1) <= now()
-          ORDER BY d.id FOR UPDATE SKIP LOCKED LIMIT 1
+          ORDER BY di.id FOR UPDATE OF di SKIP LOCKED LIMIT 1
         ), first_batch AS (
           SELECT a."batchId", a."createdAt" + interval '2 minutes' AS cutoff FROM "DeviceAlertDelivery" a JOIN candidate c ON c.id = a."deviceId"
           WHERE a."acceptedAt" IS NULL ORDER BY a."createdAt", a.id LIMIT 1
@@ -300,7 +315,7 @@ export async function dispatchBackgroundAlerts(
     });
     const first = claimed[0];
     if (!first) break;
-    const current = await livePushDevice(db, first.deviceId);
+    const current = await livePushInstall(db, first.deviceId);
     const receipts = await getDb(db)
       .select({ entityKind: auditLog.entityKind, entityId: auditLog.entityId })
       .from(auditLog)
@@ -354,12 +369,14 @@ export async function dispatchBackgroundAlerts(
   const next = await getDb(db)
     .select({
       at: sql<Date | null>`min((SELECT a."availableAt" FROM "DeviceAlertDelivery" a
-        WHERE a."deviceId" = ${outer(device.id)} AND a."acceptedAt" IS NULL
+        WHERE a."deviceId" = ${outer(deviceInstall.id)} AND a."acceptedAt" IS NULL
         ORDER BY a."createdAt", a.id LIMIT 1))`.mapWith(
         deviceAlertDelivery.availableAt,
       ),
     })
-    .from(device)
-    .where(and(eq(device.backgroundAlerts, true), notDeleted(device)));
+    .from(deviceInstall)
+    .where(
+      and(eq(deviceInstall.backgroundAlerts, true), notDeleted(deviceInstall)),
+    );
   return next[0]?.at ?? null;
 }

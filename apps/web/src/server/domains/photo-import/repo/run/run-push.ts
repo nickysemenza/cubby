@@ -49,7 +49,7 @@ async function registerRunPush(
     throw new Error(
       "Live Activities are only supported in the production Cubby app",
     );
-  if (!actor.deviceId)
+  if (!actor.deviceInstallId)
     throw new Error(
       `Registering ${what} needs this install's X-Cubby-Device header`,
     );
@@ -59,11 +59,11 @@ async function registerRunPush(
     .where(eq(runTable.shortcode, runShortcode.parse(input.runId)))
     .limit(1);
   if (!run) throw new Error(`Run ${input.runId} was not found`);
-  if (run.deviceId !== actor.deviceId)
+  if (run.deviceId !== actor.deviceInstallId)
     throw new Error(
-      `Run ${input.runId} was started on another device; only that device receives its ${what}`,
+      `Run ${input.runId} was started on another install; only that install receives its ${what}`,
     );
-  const deviceId = actor.deviceId;
+  const deviceId = actor.deviceInstallId;
   const now = new Date();
   // Replaying the same token, app build and APNs environment keeps its delivery
   // state, so a re-registration never repeats an alert or Activity update
@@ -108,7 +108,7 @@ async function endRunPush(
   actor: ActorContext,
   input: { runId: string; kind: PushKind },
 ) {
-  if (!actor.deviceId) return { ended: false };
+  if (!actor.deviceInstallId) return { ended: false };
   const [run] = await getDb(db)
     .select({ id: runTable.id })
     .from(runTable)
@@ -121,7 +121,7 @@ async function endRunPush(
     .where(
       and(
         eq(runPushRegistration.runId, run.id),
-        eq(runPushRegistration.deviceId, actor.deviceId),
+        eq(runPushRegistration.deviceId, actor.deviceInstallId),
         eq(runPushRegistration.kind, input.kind),
         isNull(runPushRegistration.endedAt),
       ),

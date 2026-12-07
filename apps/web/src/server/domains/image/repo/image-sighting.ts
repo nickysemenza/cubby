@@ -11,15 +11,17 @@ import type {
   ImageSightingReportFields,
 } from "@cubby/schemas/image-sighting";
 import { and, eq, ne, sql } from "drizzle-orm";
-import type { PgTable } from "drizzle-orm/pg-core";
 import { uniq } from "es-toolkit";
 
 import type { Database, DrizzleTransaction } from "~/server/db";
 import { unwrapDb, withTransaction } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
-import { relationalSql } from "~/server/db/helpers/relational-sql";
-import { getRelationalDb } from "~/server/db/relational";
-import { device, image, imageSighting } from "~/server/db/schema";
+import {
+  device,
+  deviceInstall,
+  image,
+  imageSighting,
+} from "~/server/db/schema";
 import { deriveAndStoreImageCapture } from "~/server/domains/image/repo/image-capture-derivation";
 import { currentMemberLedgerParty } from "~/server/domains/ledger-party/repo/current-member-party";
 import { createAppError } from "~/server/errors/app-error";
@@ -71,19 +73,22 @@ export async function resolveImportSightingContext(
   actorUserId: UserId,
 ): Promise<{ deviceId: DeviceId; ledgerPartyId: LedgerPartyId } | null> {
   if (!installationId) return null;
-  const [deviceRow, partyRow] = await Promise.all([
-    getRelationalDb(db).query.device.findFirst({
-      where: {
-        RAW: (table: PgTable) =>
-          relationalSql(
-            table,
-            and(eq(device.installationId, installationId), notDeleted(device)),
-          ),
-      },
-      columns: { id: true },
-    }),
+  const [deviceRows, partyRow] = await Promise.all([
+    unwrapDb(db)
+      .select({ id: device.id })
+      .from(deviceInstall)
+      .innerJoin(device, eq(deviceInstall.deviceId, device.id))
+      .where(
+        and(
+          eq(deviceInstall.installationId, installationId),
+          notDeleted(deviceInstall),
+          notDeleted(device),
+        ),
+      )
+      .limit(1),
     currentMemberLedgerParty(db, { userId: actorUserId }),
   ]);
+  const deviceRow = deviceRows[0];
   if (!deviceRow || !partyRow) return null;
   return { deviceId: deviceRow.id, ledgerPartyId: partyRow.id };
 }

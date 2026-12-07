@@ -1,5 +1,7 @@
 /**
- * The companion durable object's ONLY window onto `Device` rows.
+ * The companion durable object's ONLY window onto `Device` / `DeviceInstall`
+ * rows, and the atomic registration helper shared by `device.register` and
+ * `upsertDeviceFromHello`.
  *
  * Deliberately its own leaf module rather than a re-export from
  * `repo/device.ts`: that file (like every generic entity repo) pulls in
@@ -17,6 +19,12 @@
  * only imports narrow, leaf-level helpers (never `removal`, never
  * `repo/device.ts`) specifically to stay out of that cycle.
  */
+import type { DeviceInstallBundle } from "@cubby/schemas/device-fields";
+import type {
+  DeviceId,
+  DeviceInstallId,
+  LedgerPartyId,
+} from "@cubby/schemas/identifiers";
 import { generateShortcode } from "@cubby/shared";
 import { COMPANION_DEVICE_SYNC_MS } from "@cubby/shared/client-constants";
 import { and, eq } from "drizzle-orm";
@@ -26,13 +34,15 @@ import { notDeleted } from "~/server/db/helpers/predicates";
 import {
   repositoryTransaction,
   repositoryTransactionDatabase as withTransaction,
-} from "~/server/db/repository-access.boundary";
-import {
+  repositoryQueries as unwrapDb,
   type RepositoryQueryClient,
   type RepositoryQueryInput,
 } from "~/server/db/repository-access.boundary";
-import { repositoryQueries as unwrapDb } from "~/server/db/repository-access.boundary";
-import { device } from "~/server/db/retained-tables";
+import {
+  device,
+  deviceInstall,
+  deviceMachineKey,
+} from "~/server/db/retained-tables";
 import {
   insertPayloadWithIdentity,
   isEntityShortcodeCollision,
@@ -47,30 +57,351 @@ const MAX_SHORTCODE_RETRIES = 10;
 
 type DeviceParticipation = { automaticWork: boolean; remotePaused: boolean };
 
-const selectByInstallationId = (
+export type RegisterDeviceInstallInput = {
+  installationId: string;
+  name: string;
+  platform: "ios" | "macos";
+  machineKey?: string | null;
+  bundle?: DeviceInstallBundle | null;
+  appVersion?: string | null;
+  osVersion?: string | null;
+  automaticWork?: boolean;
+  /** The hello's actual-image Foundation Models availability. */
+  appleIntelligenceAvailable?: boolean | null;
+  ledgerPartyId?: LedgerPartyId | null;
+  /** Skip DB update when nothing changed and `lastSeenAt` is within `COMPANION_DEVICE_SYNC_MS`. */
+  throttleUnchangedRefresh?: boolean;
+};
+
+export type RegisterDeviceInstallResult = DeviceParticipation & {
+  deviceId: DeviceId;
+  deviceShortcode: string;
+  deviceInstallId: DeviceInstallId;
+  deviceInstallShortcode: string;
+  deviceName: string;
+  appVersionChanged: boolean;
+  deviceCreated: boolean;
+  installCreated: boolean;
+  installUpdated: boolean;
+  machineKeyAdded: boolean;
+};
+
+const selectInstallByInstallationId = (
   tx: RepositoryQueryClient,
   installationId: string,
 ) =>
   tx
     .select({
       deviceId: device.id,
-      appVersion: device.appVersion,
-      osVersion: device.osVersion,
-      automaticWork: device.automaticWork,
-      remotePaused: device.remotePaused,
-      appleIntelligenceAvailable: device.appleIntelligenceAvailable,
-      lastSeenAt: device.lastSeenAt,
+      deviceShortcode: device.shortcode,
+      deviceName: device.name,
+      deviceInstallId: deviceInstall.id,
+      deviceInstallShortcode: deviceInstall.shortcode,
+      bundle: deviceInstall.bundle,
+      appVersion: deviceInstall.appVersion,
+      osVersion: deviceInstall.osVersion,
+      automaticWork: deviceInstall.automaticWork,
+      remotePaused: deviceInstall.remotePaused,
+      appleIntelligenceAvailable: deviceInstall.appleIntelligenceAvailable,
+      lastSeenAt: deviceInstall.lastSeenAt,
     })
-    .from(device)
-    .where(and(eq(device.installationId, installationId), notDeleted(device)))
+    .from(deviceInstall)
+    .innerJoin(device, eq(deviceInstall.deviceId, device.id))
+    .where(
+      and(
+        eq(deviceInstall.installationId, installationId),
+        notDeleted(deviceInstall),
+        notDeleted(device),
+      ),
+    )
     .limit(1);
+
+const selectDeviceByMachineKey = (
+  tx: RepositoryQueryClient,
+  machineKey: string,
+) =>
+  tx
+    .select({
+      deviceId: device.id,
+      deviceShortcode: device.shortcode,
+      deviceName: device.name,
+    })
+    .from(deviceMachineKey)
+    .innerJoin(device, eq(deviceMachineKey.deviceId, device.id))
+    .where(and(eq(deviceMachineKey.machineKey, machineKey), notDeleted(device)))
+    .limit(1);
+
+const ensureMachineKey = async (
+  tx: RepositoryQueryClient,
+  deviceId: DeviceId,
+  machineKey: string | null,
+): Promise<boolean> => {
+  if (!machineKey) return false;
+  const [existing] = await tx
+    .select({ id: deviceMachineKey.id })
+    .from(deviceMachineKey)
+    .where(eq(deviceMachineKey.machineKey, machineKey))
+    .limit(1);
+  if (existing) return false;
+  const inserted = await tx
+    .insert(deviceMachineKey)
+    .values({ deviceId, machineKey })
+    .onConflictDoNothing({ target: deviceMachineKey.machineKey })
+    .returning({ id: deviceMachineKey.id });
+  return inserted.length > 0;
+};
+
+/**
+ * Atomic Device + DeviceInstall registration shared by `device.register` and
+ * `upsertDeviceFromHello`.
+ *
+ * Lookup order:
+ * 1. `installationId` (backfilling `machineKey` onto its Device if absent)
+ * 2. `machineKey` (attaching a new install to an existing Device)
+ * 3. Create a new Device (plus optional `machineKey`) and DeviceInstall.
+ *
+ * A household edit owns `Device.name` after creation; `remotePaused` is owned
+ * by the web and never overwritten here.
+ */
+export async function registerDeviceInstall(
+  db: Database,
+  input: RegisterDeviceInstallInput,
+): Promise<RegisterDeviceInstallResult> {
+  const installationId = input.installationId.trim();
+  const machineKey = input.machineKey?.trim() || null;
+  const name = input.name.trim() || "Apple device";
+  const now = new Date();
+
+  const refresh = async (
+    tx: RepositoryQueryClient,
+    current: Awaited<ReturnType<typeof selectInstallByInstallationId>>[number],
+  ): Promise<RegisterDeviceInstallResult> => {
+    const machineKeyAdded = await ensureMachineKey(
+      tx,
+      current.deviceId,
+      machineKey,
+    );
+    const nextBundle =
+      input.bundle !== undefined && input.bundle !== null
+        ? input.bundle
+        : current.bundle;
+    const nextAppVersion =
+      input.appVersion !== undefined ? input.appVersion : current.appVersion;
+    const nextOsVersion =
+      input.osVersion !== undefined ? input.osVersion : current.osVersion;
+    const nextAutomaticWork =
+      input.automaticWork !== undefined
+        ? input.automaticWork
+        : current.automaticWork;
+    const nextAppleIntelligence =
+      input.appleIntelligenceAvailable !== undefined
+        ? input.appleIntelligenceAvailable
+        : current.appleIntelligenceAvailable;
+
+    const appVersionChanged = current.appVersion !== nextAppVersion;
+    const fieldsChanged =
+      appVersionChanged ||
+      current.bundle !== nextBundle ||
+      current.osVersion !== nextOsVersion ||
+      current.automaticWork !== nextAutomaticWork ||
+      current.appleIntelligenceAvailable !== nextAppleIntelligence;
+
+    if (
+      input.throttleUnchangedRefresh &&
+      !fieldsChanged &&
+      current.lastSeenAt &&
+      now.getTime() - current.lastSeenAt.getTime() < COMPANION_DEVICE_SYNC_MS
+    ) {
+      return {
+        deviceId: current.deviceId,
+        deviceShortcode: current.deviceShortcode,
+        deviceInstallId: current.deviceInstallId,
+        deviceInstallShortcode: current.deviceInstallShortcode,
+        deviceName: current.deviceName,
+        automaticWork: current.automaticWork,
+        remotePaused: current.remotePaused,
+        appVersionChanged,
+        deviceCreated: false,
+        installCreated: false,
+        installUpdated: false,
+        machineKeyAdded,
+      };
+    }
+
+    const [updated] = await tx
+      .update(deviceInstall)
+      .set({
+        bundle: nextBundle,
+        appVersion: nextAppVersion,
+        osVersion: nextOsVersion,
+        automaticWork: nextAutomaticWork,
+        appleIntelligenceAvailable: nextAppleIntelligence,
+        lastSeenAt: now,
+      })
+      .where(eq(deviceInstall.id, current.deviceInstallId))
+      .returning({
+        automaticWork: deviceInstall.automaticWork,
+        remotePaused: deviceInstall.remotePaused,
+      });
+
+    return {
+      deviceId: current.deviceId,
+      deviceShortcode: current.deviceShortcode,
+      deviceInstallId: current.deviceInstallId,
+      deviceInstallShortcode: current.deviceInstallShortcode,
+      deviceName: current.deviceName,
+      automaticWork: updated!.automaticWork,
+      remotePaused: updated!.remotePaused,
+      appVersionChanged,
+      deviceCreated: false,
+      installCreated: false,
+      installUpdated: true,
+      machineKeyAdded,
+    };
+  };
+
+  const q = unwrapDb(db);
+  const [existing] = await selectInstallByInstallationId(q, installationId);
+  if (existing) return refresh(q, existing);
+
+  return withTransaction(db, async (transactionDb) => {
+    const tx = unwrapDb(transactionDb);
+    const [existingInTx] = await selectInstallByInstallationId(
+      tx,
+      installationId,
+    );
+    if (existingInTx) return refresh(tx, existingInTx);
+
+    let parent: {
+      deviceId: DeviceId;
+      deviceShortcode: string;
+      deviceName: string;
+    } | null = machineKey
+      ? ((await selectDeviceByMachineKey(tx, machineKey))[0] ?? null)
+      : null;
+
+    for (let attempt = 0; attempt < MAX_SHORTCODE_RETRIES; attempt++) {
+      const outcome = await repositoryTransaction(
+        transactionDb,
+        async (savepoint) => {
+          let resolvedParent = parent;
+          let deviceCreated = false;
+          let machineKeyAdded = false;
+
+          if (!resolvedParent) {
+            const createdDevice = await insertPayloadWithIdentity(
+              savepoint,
+              device,
+              "device",
+              {
+                shortcode: generateShortcode("device"),
+                name,
+                platform: input.platform,
+                ledgerPartyId: input.ledgerPartyId ?? null,
+              },
+            );
+            if (machineKey) {
+              await savepoint
+                .insert(deviceMachineKey)
+                .values({ deviceId: createdDevice.id, machineKey });
+              machineKeyAdded = true;
+            }
+            resolvedParent = {
+              deviceId: createdDevice.id,
+              deviceShortcode: createdDevice.shortcode,
+              deviceName: createdDevice.name,
+            };
+            deviceCreated = true;
+          }
+
+          const createdInstall = await insertPayloadWithIdentity(
+            savepoint,
+            deviceInstall,
+            "deviceInstall",
+            {
+              shortcode: generateShortcode("deviceInstall"),
+              deviceId: resolvedParent.deviceId,
+              installationId,
+              bundle: input.bundle ?? null,
+              appVersion: input.appVersion ?? null,
+              osVersion: input.osVersion ?? null,
+              automaticWork: input.automaticWork ?? true,
+              remotePaused: false,
+              appleIntelligenceAvailable:
+                input.appleIntelligenceAvailable ?? null,
+              lastSeenAt: now,
+            },
+          );
+
+          return {
+            kind: "created" as const,
+            result: {
+              deviceId: resolvedParent.deviceId,
+              deviceShortcode: resolvedParent.deviceShortcode,
+              deviceInstallId: createdInstall.id,
+              deviceInstallShortcode: createdInstall.shortcode,
+              deviceName: resolvedParent.deviceName,
+              automaticWork: createdInstall.automaticWork,
+              remotePaused: createdInstall.remotePaused,
+              appVersionChanged: true,
+              deviceCreated,
+              installCreated: true,
+              installUpdated: false,
+              machineKeyAdded,
+            },
+          };
+        },
+      ).catch(async (error: unknown) => {
+        if (findPgError(error)?.code !== "23505") throw error;
+        // The savepoint rolled back any created Device, MachineKey, and Install.
+        const [winnerInstall] = await selectInstallByInstallationId(
+          tx,
+          installationId,
+        );
+        if (winnerInstall) {
+          return {
+            kind: "winner" as const,
+            result: {
+              ...(await refresh(tx, winnerInstall)),
+              appVersionChanged: true,
+            },
+          };
+        }
+        if (machineKey) {
+          const [winnerDevice] = await selectDeviceByMachineKey(tx, machineKey);
+          if (winnerDevice) {
+            parent = winnerDevice;
+            return null;
+          }
+        }
+        if (
+          isEntityShortcodeCollision(error, "Device") ||
+          isEntityShortcodeCollision(error, "DeviceInstall")
+        ) {
+          return null;
+        }
+        throw error;
+      });
+
+      if (!outcome) continue;
+      if (outcome.kind === "winner") return outcome.result;
+      await recordChange(transactionDb, {
+        kind: "source",
+        categories: ["device", "deviceInstall"],
+      });
+      return outcome.result;
+    }
+
+    throw new Error(
+      `Could not register DeviceInstall ${installationId}: retries exhausted`,
+    );
+  });
+}
 
 /**
  * Companion transport surface, not a generic CRUD path. Every native hello
- * lands here: create the row on first contact (using the hello's own
- * `participation.automaticWork` and suggested name) or refresh liveness and
- * the device-owned `automaticWork` switch on an existing one. A household edit
- * owns the saved name after creation.
+ * lands here: find or create the Device + DeviceInstall (preserving saved
+ * Device name and `remotePaused`) and refresh liveness + capabilities.
  */
 export async function upsertDeviceFromHello(
   db: Database,
@@ -78,6 +409,8 @@ export async function upsertDeviceFromHello(
     installationId: string;
     name: string;
     platform: "ios" | "macos";
+    machineKey?: string | null;
+    bundle?: DeviceInstallBundle | null;
     appVersion: string | null;
     osVersion: string | null;
     automaticWork: boolean;
@@ -85,99 +418,23 @@ export async function upsertDeviceFromHello(
     appleIntelligenceAvailable?: boolean;
   },
 ): Promise<
-  DeviceParticipation & { deviceId: string; appVersionChanged: boolean }
+  DeviceParticipation & {
+    deviceId: DeviceId;
+    deviceInstallId: DeviceInstallId;
+    appVersionChanged: boolean;
+  }
 > {
-  const now = new Date();
-  const refresh = async (
-    tx: RepositoryQueryClient,
-    current: Awaited<ReturnType<typeof selectByInstallationId>>[number],
-  ) => {
-    const appVersionChanged = current.appVersion !== hello.appVersion;
-    if (
-      !appVersionChanged &&
-      current.osVersion === hello.osVersion &&
-      current.automaticWork === hello.automaticWork &&
-      (hello.appleIntelligenceAvailable === undefined ||
-        current.appleIntelligenceAvailable ===
-          hello.appleIntelligenceAvailable) &&
-      current.lastSeenAt &&
-      now.getTime() - current.lastSeenAt.getTime() < COMPANION_DEVICE_SYNC_MS
-    )
-      return {
-        deviceId: current.deviceId,
-        automaticWork: current.automaticWork,
-        remotePaused: current.remotePaused,
-        appVersionChanged,
-      };
-
-    const [updated] = await tx
-      .update(device)
-      .set({
-        appVersion: hello.appVersion,
-        osVersion: hello.osVersion,
-        // The device owns its own switch; the web owns `remotePaused`.
-        automaticWork: hello.automaticWork,
-        // A hello without capabilities keeps the last reported value.
-        ...(hello.appleIntelligenceAvailable === undefined
-          ? {}
-          : { appleIntelligenceAvailable: hello.appleIntelligenceAvailable }),
-        lastSeenAt: now,
-      })
-      .where(eq(device.id, current.deviceId))
-      .returning({
-        deviceId: device.id,
-        automaticWork: device.automaticWork,
-        remotePaused: device.remotePaused,
-      });
-    return { ...updated!, appVersionChanged };
-  };
-
-  const q = unwrapDb(db);
-  const [existing] = await selectByInstallationId(q, hello.installationId);
-  if (existing) return refresh(q, existing);
-
-  return withTransaction(db, async (transactionDb) => {
-    const tx = unwrapDb(transactionDb);
-    for (let attempt = 0; attempt < MAX_SHORTCODE_RETRIES; attempt++) {
-      const created = await repositoryTransaction(transactionDb, (savepoint) =>
-        insertPayloadWithIdentity(savepoint, device, "device", {
-          shortcode: generateShortcode("device"),
-          installationId: hello.installationId,
-          name: hello.name,
-          platform: hello.platform,
-          appVersion: hello.appVersion,
-          osVersion: hello.osVersion,
-          automaticWork: hello.automaticWork,
-          remotePaused: false,
-          appleIntelligenceAvailable: hello.appleIntelligenceAvailable,
-          lastSeenAt: now,
-        }),
-      ).catch(async (error: unknown) => {
-        if (findPgError(error)?.code !== "23505") throw error;
-        // The rejected payload's savepoint also releases its identity.
-        const [winner] = await selectByInstallationId(tx, hello.installationId);
-        if (winner)
-          return { ...(await refresh(tx, winner)), appVersionChanged: true };
-        if (!isEntityShortcodeCollision(error, "Device")) throw error;
-        return null;
-      });
-      if (!created) continue;
-      if ("deviceId" in created) return created;
-      await recordChange(transactionDb, {
-        kind: "source",
-        categories: ["device"],
-      });
-      return {
-        deviceId: created.id,
-        automaticWork: created.automaticWork,
-        remotePaused: created.remotePaused,
-        appVersionChanged: true,
-      };
-    }
-    throw new Error(
-      `Could not create Device ${hello.installationId}: shortcode retries exhausted`,
-    );
+  const result = await registerDeviceInstall(db, {
+    ...hello,
+    throttleUnchangedRefresh: true,
   });
+  return {
+    deviceId: result.deviceId,
+    deviceInstallId: result.deviceInstallId,
+    automaticWork: result.automaticWork,
+    remotePaused: result.remotePaused,
+    appVersionChanged: result.appVersionChanged,
+  };
 }
 
 /** `assignImageProcessingExecutor` re-reads this inside its own transaction
@@ -190,11 +447,32 @@ export async function getDeviceParticipation(
   const [row] = await unwrapDb(db)
     .select({
       name: device.name,
-      automaticWork: device.automaticWork,
-      remotePaused: device.remotePaused,
+      automaticWork: deviceInstall.automaticWork,
+      remotePaused: deviceInstall.remotePaused,
     })
-    .from(device)
-    .where(and(eq(device.installationId, installationId), notDeleted(device)))
+    .from(deviceInstall)
+    .innerJoin(device, eq(deviceInstall.deviceId, device.id))
+    .where(
+      and(
+        eq(deviceInstall.installationId, installationId),
+        notDeleted(deviceInstall),
+        notDeleted(device),
+      ),
+    )
     .limit(1);
   return row ?? null;
+}
+
+/** Resolve the parent physical `Device.id` for a `DeviceInstall.id` (e.g. from `Run.deviceId`). */
+export async function resolveDeviceIdForInstall(
+  db: RepositoryQueryInput,
+  installId: DeviceInstallId,
+): Promise<DeviceId | null> {
+  const [row] = await unwrapDb(db)
+    .select({ deviceId: device.id })
+    .from(deviceInstall)
+    .innerJoin(device, eq(deviceInstall.deviceId, device.id))
+    .where(and(eq(deviceInstall.id, installId), notDeleted(device)))
+    .limit(1);
+  return row?.deviceId ?? null;
 }

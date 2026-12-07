@@ -13,6 +13,7 @@ import {
 } from "~/server/lib/doorbell-socket";
 
 import type {
+  CachedDeviceIdentity,
   CompanionIdlePull,
   CompanionWorkKind,
   ImageProcessingCompanionRpc,
@@ -44,6 +45,7 @@ type WorkState = {
 
 type CachedDevice = {
   deviceId: string;
+  deviceInstallId?: string;
   generation: number;
   fingerprint: string;
   remotePaused: boolean;
@@ -161,6 +163,7 @@ export class ImageProcessingDurableObject
         return;
       await storage.put<CachedDevice>(deviceKey(input.installationId), {
         deviceId: input.deviceId,
+        deviceInstallId: input.deviceInstallId,
         generation: input.deviceGeneration,
         fingerprint: input.fingerprint,
         remotePaused: input.remotePaused,
@@ -185,11 +188,18 @@ export class ImageProcessingDurableObject
     });
   }
 
-  async getCachedDeviceId(installationId: string): Promise<string | null> {
+  async getCachedDevice(
+    installationId: string,
+  ): Promise<CachedDeviceIdentity | null> {
     const storage = this.ctx.storage;
     const generation = (await storage.get<number>(DEVICE_GENERATION_KEY)) ?? 0;
     const cached = await storage.get<CachedDevice>(deviceKey(installationId));
-    return cached?.generation === generation ? cached.deviceId : null;
+    return cached?.generation === generation && cached.deviceInstallId
+      ? {
+          deviceId: cached.deviceId,
+          deviceInstallId: cached.deviceInstallId,
+        }
+      : null;
   }
 
   async invalidateDevices(): Promise<void> {

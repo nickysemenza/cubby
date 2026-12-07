@@ -3,14 +3,17 @@ import { imageProcessingJobState } from "@cubby/schemas/image-processing";
 import { decisionChannel } from "@cubby/schemas/kernel/stage";
 import { relationshipQueryDefinition } from "@cubby/schemas/relationship-query-definitions";
 import { sql, type SQL } from "drizzle-orm";
-import { QueryBuilder } from "drizzle-orm/pg-core";
+import { alias, QueryBuilder } from "drizzle-orm/pg-core";
 
 import {
   sourceTransactionSettlementsForRecords,
   sourceTransactionSettlementsForTransactions,
 } from "~/server/db/computed/source-transaction-settlement-sql";
 import { notDeleted } from "~/server/db/helpers/predicates";
-import { purchase as purchaseTable } from "~/server/db/retained-tables";
+import {
+  deviceInstall as deviceInstallTable,
+  purchase as purchaseTable,
+} from "~/server/db/retained-tables";
 import { sqlEnumConstant } from "~/server/db/sql-enum";
 import {
   emailFinancialAssociationsForEmailSql,
@@ -63,15 +66,26 @@ export function relationshipQueryTargets(
       sql`${job}.id`,
       sql`${job}."attemptId"::text`,
     );
-    const installation = outgoing
-      ? sql`candidate."installationId"`
-      : sql`${sourceRow}."installationId"`;
-    return sql`SELECT candidate.*
-      FROM ${outgoing ? sql`"Device"` : sql`"ImageProcessingJob"`} candidate
-      CROSS JOIN LATERAL (SELECT * FROM ${receipt}) attempt
-      WHERE ${job}.state = ${imageProcessingJobState.enum.pending}
-        AND ${job}."leaseUntil" IS NOT NULL
-        AND attempt.executor->>'deviceId' = ${installation}`;
+    const liveInstall = notDeleted(alias(deviceInstallTable, "di"));
+    return outgoing
+      ? sql`SELECT candidate.*
+          FROM "Device" candidate
+          JOIN "DeviceInstall" di
+            ON di."deviceId" = candidate.id
+            AND ${liveInstall}
+          CROSS JOIN LATERAL (SELECT * FROM ${receipt}) attempt
+          WHERE ${job}.state = ${imageProcessingJobState.enum.pending}
+            AND ${job}."leaseUntil" IS NOT NULL
+            AND attempt.executor->>'deviceId' = di."installationId"`
+      : sql`SELECT candidate.*
+          FROM "ImageProcessingJob" candidate
+          CROSS JOIN LATERAL (SELECT * FROM ${receipt}) attempt
+          JOIN "DeviceInstall" di
+            ON di."installationId" = attempt.executor->>'deviceId'
+            AND ${liveInstall}
+          WHERE ${job}.state = ${imageProcessingJobState.enum.pending}
+            AND ${job}."leaseUntil" IS NOT NULL
+            AND di."deviceId" = ${sourceId}`;
   }
   if (query.kind === "memberPurchases") {
     return outgoing

@@ -400,11 +400,13 @@ export async function pullCompanionImageProcessing(
   const hello = input.hello;
   const automaticWork = hello.participation.automaticWork;
   const capabilities = companionClaimCapabilities(hello);
-  // Everything the Device row and the claim read from a hello, except the
-  // name, which a household edit owns after creation.
+  // Everything the Device/DeviceInstall row and the claim read from a hello,
+  // except the name, which a household edit owns after creation.
   const fingerprint = JSON.stringify([
     hello.appVersion,
     hello.osVersion ?? null,
+    hello.machineKey ?? null,
+    hello.bundle ?? null,
     automaticWork,
     hello.capabilities.actualImageDescription.available,
     capabilities.kinds,
@@ -424,6 +426,8 @@ export async function pullCompanionImageProcessing(
     installationId: hello.deviceId,
     name: hello.deviceName ?? "Apple device",
     platform: hello.platform,
+    machineKey: hello.machineKey ?? null,
+    bundle: hello.bundle ?? null,
     appVersion: hello.appVersion,
     osVersion: hello.osVersion ?? null,
     automaticWork,
@@ -435,6 +439,7 @@ export async function pullCompanionImageProcessing(
       doorbell.recordDeviceSynced({
         installationId: hello.deviceId,
         deviceId: participation.deviceId,
+        deviceInstallId: participation.deviceInstallId,
         fingerprint,
         remotePaused: participation.remotePaused,
         automaticWork: participation.automaticWork,

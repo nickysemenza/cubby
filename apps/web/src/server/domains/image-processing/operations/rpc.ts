@@ -9,6 +9,12 @@ export type CompanionIdlePull =
   | { skip: true; remotePaused: boolean }
   | { skip: false; workEpoch: number; deviceGeneration: number };
 
+/** Cached Device + DeviceInstall UUID pair stored in the companion doorbell. */
+export type CachedDeviceIdentity = {
+  deviceId: string;
+  deviceInstallId: string;
+};
+
 /**
  * The doorbell that tells companions claimable work may exist, and the
  * idle-pull state that lets an idle companion skip PostgreSQL.
@@ -31,6 +37,7 @@ export interface ImageProcessingCompanionRpc {
   recordDeviceSynced(input: {
     installationId: string;
     deviceId: string;
+    deviceInstallId: string;
     fingerprint: string;
     remotePaused: boolean;
     automaticWork: boolean;
@@ -43,7 +50,7 @@ export interface ImageProcessingCompanionRpc {
     expectedEpoch: number;
     nowMs?: number;
   }): Promise<void>;
-  getCachedDeviceId(installationId: string): Promise<string | null>;
-  /** Forget every synced device after a Device update or deletion. */
+  getCachedDevice(installationId: string): Promise<CachedDeviceIdentity | null>;
+  /** Forget every synced device after a Device or DeviceInstall edit, merge, or deletion. */
   invalidateDevices(): Promise<void>;
 }
