@@ -19,6 +19,7 @@ import { createAppError } from "~/server/errors/app-error";
 import {
   append,
   householdWrite,
+  reconcileMemberMutation,
   reconcileNow,
   decide,
 } from "~/server/kernel/api";
@@ -229,7 +230,7 @@ export async function updateTransferEvent(
       });
     }
     const scopes = [{ kind: owner.scopeKind, key: owner.scopeKey }];
-    await decide(database, actor, [
+    const decisions = [
       ...Object.entries(values)
         .filter(([, value]) => value !== undefined)
         .map(([field, value]) => ({
@@ -254,16 +255,13 @@ export async function updateTransferEvent(
               scopes,
             },
           ]),
-    ]);
-    const outcomes = await reconcileNow(database, scopes, { revive: actor });
-    if (
-      outcomes.some((outcome) => !["applied", "clean"].includes(outcome.status))
-    )
-      throw createAppError(
-        "CONSTRAINT_VIOLATION",
-        outcomes[0]?.gaps[0]?.input ??
-          outcomes[0]?.error ??
-          "Transfer evidence cannot be changed.",
-      );
+    ];
+    if (!decisions.length) return;
+    await decide(database, actor, decisions);
+    await reconcileMemberMutation(database, scopes, actor, {
+      recordLabel: "transfer",
+      scopeLabel: "transfer",
+      refuseGaps: true,
+    });
   });
 }

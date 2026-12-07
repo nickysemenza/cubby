@@ -33,6 +33,7 @@ import {
   householdWrite,
   append,
   decide,
+  reconcileMemberMutation,
   reconcileNow,
 } from "~/server/kernel/api";
 import { evidenceRow, recordSubject } from "~/server/kernel/declare";
@@ -313,36 +314,12 @@ export async function updatePurchaseEventRecords<K extends PurchaseEventTable>(
         ),
       ),
     );
-    const outcomes = await reconcileNow(
+    await reconcileMemberMutation(
       db,
       owners.map((owner) => ({ kind: owner.scopeKind, key: owner.scopeKey })),
-      { revive: actor },
+      actor,
+      { recordLabel: target.name, scopeLabel: "purchase event" },
     );
-    const failure = outcomes.find(
-      (outcome) => outcome.status === "failed" || outcome.status === "conflict",
-    );
-    if (failure)
-      throw createAppError(
-        "CONSTRAINT_VIOLATION",
-        failure.error ??
-          "The purchase event changed while applying the decision.",
-      );
-    // A held scope still applies a member's field Decisions, but only when this
-    // call runs it. Inside a transaction a scope another worker holds reports
-    // `waiting` with no gaps, and a merged scope reports `clean`: neither ran,
-    // so the row is unchanged. A member must not be told such an edit saved.
-    if (
-      actor.channel !== "system" &&
-      outcomes.some(
-        (outcome) =>
-          outcome.status === "clean" ||
-          (outcome.status === "waiting" && !outcome.gaps.length),
-      )
-    )
-      throw createAppError(
-        "CONSTRAINT_VIOLATION",
-        `The ${target.name} edit was not applied because its purchase event is busy reconciling. Retry the edit.`,
-      );
   });
 }
 

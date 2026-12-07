@@ -194,6 +194,13 @@
       }
     },
     {
+      "files": ["apps/web/src/server/**/*-mutations.ts"],
+      "excludeFiles": ["**/*.test.ts"],
+      "rules": {
+        "cubby/no-unchecked-reconcile-now": "error"
+      }
+    },
+    {
       "files": [
         "apps/web/src/integrations/tanstack-query/operation-overrides.ts"
       ],

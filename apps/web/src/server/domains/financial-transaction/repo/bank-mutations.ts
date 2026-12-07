@@ -18,6 +18,7 @@ import {
   append,
   householdWrite,
   decide,
+  reconcileMemberMutation,
   reconcileNow,
 } from "~/server/kernel/api";
 import {
@@ -226,30 +227,9 @@ export async function updateBankTransactions(
         ),
       ),
     );
-    const outcomes = await reconcileNow(db, scopes, { revive: actor });
-    const failure = outcomes.find(
-      (outcome) => outcome.status === "failed" || outcome.status === "conflict",
-    );
-    if (failure)
-      throw createAppError(
-        "CONSTRAINT_VIOLATION",
-        failure.error ?? "The bank event changed while applying the decision.",
-      );
-    // A held scope still applies field Decisions, but only when this call runs
-    // it. Inside a transaction a scope another worker holds reports `waiting`
-    // with no gaps, and a merged scope reports `clean`: neither ran, so the
-    // row is unchanged. A non-system caller must not be told such an edit saved.
-    if (
-      actor.channel !== "system" &&
-      outcomes.some(
-        (outcome) =>
-          outcome.status === "clean" ||
-          (outcome.status === "waiting" && !outcome.gaps.length),
-      )
-    )
-      throw createAppError(
-        "CONSTRAINT_VIOLATION",
-        "The financial transaction edit was not applied because its bank event is busy reconciling. Retry the edit.",
-      );
+    await reconcileMemberMutation(db, scopes, actor, {
+      recordLabel: "financial transaction",
+      scopeLabel: "bank event",
+    });
   });
 }
