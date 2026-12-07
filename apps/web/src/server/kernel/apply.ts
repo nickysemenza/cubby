@@ -123,6 +123,7 @@ import {
 import { markDirty } from "./dirty";
 import {
   driftGaps,
+  keptRecorded,
   proposalOf,
   recordDrifts,
   currentDriftPlan,
@@ -1229,24 +1230,33 @@ async function planScope(
     isEmptyDifference(withoutApplied(proposed, diff)) &&
     !newAttachments(item.computed).length &&
     !desired.gaps.some((gap) => gap.inputHash === null && !isDriftGap(gap));
-  const proposal =
+  const held =
     drift && !clear
       ? {
           ...drift,
           ruling: drift.ruling === "clean" ? ("hold" as const) : drift.ruling,
         }
       : undefined;
-  const fresh = proposal
-    ? [
-        ...driftGaps(
-          proposal.computed,
-          proposal.ruling,
-          await proposalOf(q, proposal),
-          isMemberSweep(options.intent),
-        ),
-        ...desired.gaps.filter((gap) => !isDriftGap(gap)),
-      ]
-    : desired.gaps;
+  const shown = held ? await proposalOf(q, held) : undefined;
+  // A member kept this exact proposal as recorded: the scope keeps its
+  // baseline without reopening the proposal. A different proposal holds again.
+  const kept =
+    !!shown && (await keptRecorded(q, item.computed.scope, shown.proposalHash));
+  const proposal = kept ? undefined : held;
+  const fresh =
+    proposal && shown
+      ? [
+          ...driftGaps(
+            proposal.computed,
+            proposal.ruling,
+            shown,
+            isMemberSweep(options.intent),
+          ),
+          ...desired.gaps.filter((gap) => !isDriftGap(gap)),
+        ]
+      : kept
+        ? desired.gaps.filter((gap) => !isDriftGap(gap))
+        : desired.gaps;
   const gaps = new Map(fresh.map((gap) => [gap.inputHash ?? gap.input, gap]));
   const acceptedOutput = hasAcceptedOutput(
     item.computed.owned,
@@ -1274,7 +1284,7 @@ async function planScope(
       diff,
       ...(match && { match }),
       heldBaseline: heldBaseline && !clear,
-      clearDrift: !heldBaseline || clear === true,
+      clearDrift: !heldBaseline || clear === true || kept,
       gaps: [...gaps.values()],
     },
   };
