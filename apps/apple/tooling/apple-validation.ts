@@ -17,6 +17,6 @@ export function checkApple(root: string, scope = "all") {
     "run-many",
     "--projects=apple",
     `--targets=${scope === "all" ? "host-tests,simulator-build" : scope === "host" ? "host-tests" : "simulator-build"}`,
-    "--parallel=1",
+    "--parallel=2",
   ]);
 }

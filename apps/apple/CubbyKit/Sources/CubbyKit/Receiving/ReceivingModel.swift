@@ -104,7 +104,9 @@ public protocol ReceivingService: Sendable {
 /// The server rechecks the choice against current stock; its refusal text is shown verbatim.
 @MainActor
 @Observable
-public final class ReceivingModel {
+public final class ReceivingModel: Identifiable {
+    public let id = UUID()
+
     public enum Phase: Sendable, Hashable {
         case loading, loaded, failed(String)
     }

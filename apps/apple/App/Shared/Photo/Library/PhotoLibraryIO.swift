@@ -252,7 +252,7 @@ actor PhotoLibraryIO {
                     }
                     do {
                         let ext = type.preferredFilenameExtension ?? "image"
-                        let original = PHAssetResource.assetResources(for: asset).first?.originalFilename
+                        let original = PHAssetResource.assetResources(for: asset).first?.filename
                         let stem = original.map {
                             URL(fileURLWithPath: $0).deletingPathExtension().lastPathComponent
                         }

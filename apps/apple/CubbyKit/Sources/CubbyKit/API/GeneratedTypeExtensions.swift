@@ -316,7 +316,7 @@ extension ImageAnalysisOutputValue {
                 revision: analysis.featurePrint.revision,
                 data: analysis.featurePrint.data.base64EncodedString()),
             provenance: .init(
-                source: .init(rawValue: analysis.provenance.source.rawValue) ?? .files,
+                source: .init(rawValue: analysis.provenance.source.rawValue),
                 localIdentifier: analysis.provenance.localIdentifier,
                 filename: analysis.provenance.filename))
     }

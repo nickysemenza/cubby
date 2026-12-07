@@ -31,7 +31,7 @@ outputs:
   cache-hit: { value: "${{ steps.derived-data.outputs.cache-hit }}" }
   save-matched-key:
     {
-      value: "${{ startsWith(steps.derived-data.outputs.cache-matched-key, 'xcode-dd-v7-') && steps.derived-data.outputs.cache-matched-key || '' }}",
+      value: "${{ startsWith(steps.derived-data.outputs.cache-matched-key, 'xcode-dd-v8-') && steps.derived-data.outputs.cache-matched-key || '' }}",
     }
 runs:
   using: composite
@@ -185,10 +185,7 @@ runs:
       uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
       with:
         path: apps/apple/SourcePackages
-        key: spm-clones-v2-${{ runner.os }}-${{ hashFiles('apps/apple/CubbyKit/Package.resolved', 'apps/apple/Package.resolved', 'apps/apple/packages.yml') }}
-        restore-keys: |
-          spm-clones-v2-${{ runner.os }}-
-          spm-clones-v1-${{ runner.os }}-
+        key: spm-clones-v3-${{ runner.os }}-${{ hashFiles('apps/apple/CubbyKit/Package.resolved', 'apps/apple/Package.resolved', 'apps/apple/packages.yml') }}
 
     # App version/build settings affect products, not dependency module identity.
     # The generated CubbyFFI header is a module input like a binary package: a
@@ -217,7 +214,7 @@ runs:
         path: ${{ steps.paths.outputs.value }}
         # Generated host products are not simulator compilation inputs.
         # Only successful compiler cache entries cross runners.
-        key: xcode-dd-v7-${{ runner.os }}-${{ steps.toolchain.outputs.hash }}-${{ steps.packages.outputs.hash }}-${{ hashFiles('apps/apple/project.yml', 'apps/apple/App/**', 'apps/apple/CubbyKit/**', '!apps/apple/CubbyKit/.build/**') }}-${{ hashFiles('apps/apple/tooling/apple-check.sh', 'apps/apple/tooling/apple.ts') }}
+        key: xcode-dd-v8-${{ runner.os }}-${{ steps.toolchain.outputs.hash }}-${{ steps.packages.outputs.hash }}-${{ hashFiles('apps/apple/project.yml', 'apps/apple/App/**', 'apps/apple/CubbyKit/**', '!apps/apple/CubbyKit/.build/**') }}-${{ hashFiles('apps/apple/tooling/apple-check.sh', 'apps/apple/tooling/apple.ts') }}
         # Keep incomplete entries from earlier generations out of the restore.
         restore-keys: |
-          xcode-dd-v7-${{ runner.os }}-${{ steps.toolchain.outputs.hash }}-${{ steps.packages.outputs.hash }}-
+          xcode-dd-v8-${{ runner.os }}-${{ steps.toolchain.outputs.hash }}-${{ steps.packages.outputs.hash }}-

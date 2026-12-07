@@ -1254,7 +1254,7 @@ final class PhotoImportManifest {
                     forLocalIdentifiers: batch)
                 for (localID, mapping) in mappings {
                     if case .success(let cloudID) = mapping {
-                        result[localID] = cloudID.stringValue
+                        result[localID] = cloudID.archivalStringValue
                     }
                 }
                 start = end

@@ -154,6 +154,12 @@ const capture = (program: string, arguments_: readonly string[]): string =>
 const ensureFfi = () =>
   run("node", [join(ROOT, "scripts/ensure.ts"), "apple-ffi"]);
 
+const ensureGenerate = () => {
+  run("node", [join(ROOT, "scripts/ensure.ts"), "generate"]);
+  // Tell Xcode's scheme pre-action that this invocation already ran codegen.
+  process.env.CUBBY_GENERATE_DONE = "1";
+};
+
 // `--use-cache` regenerates only when the spec or its tracked file set
 // changed (or the gitignored project is missing), so a project.yml edit takes
 // effect without deleting Cubby.xcodeproj by hand.
@@ -171,14 +177,18 @@ export const appleBuildArguments = (
   apple: string,
   derived: string,
   ci = !!process.env.CI,
+  sourcePackages = join(apple, "SourcePackages"),
 ) => [
   "-derivedDataPath",
   derived,
   "-clonedSourcePackagesDirPath",
-  join(apple, "SourcePackages"),
+  sourcePackages,
   "-skipMacroValidation",
   "COMPILATION_CACHE_ENABLE_CACHING=YES",
-  "COMPILATION_CACHE_ENABLE_DIAGNOSTIC_REMARKS=YES",
+  "SWIFT_ENABLE_PREFIX_MAPPING=YES",
+  `SWIFT_OTHER_PREFIX_MAPPINGS=${sourcePackages}=/^packages`,
+  "CLANG_ENABLE_PREFIX_MAPPING=YES",
+  `CLANG_OTHER_PREFIX_MAPPINGS=${sourcePackages}=/^packages`,
   `COMPILATION_CACHE_LIMIT_SIZE=${ci ? "1G" : "10G"}`,
   `COMPILATION_CACHE_CAS_PATH=${ci ? join(derived, "CompilationCache.noindex") : join(homedir(), "Library/Caches/cubby/xcode")}`,
   "COMPILER_INDEX_STORE_ENABLE=NO",
@@ -231,25 +241,33 @@ const buildCheck = (scope: string | undefined) => {
   if (scope !== "host" && scope !== "app")
     throw new Error("build-check requires host or app");
   const host = scope === "host";
+  const ci = !!process.env.CI;
   const derived = host ? join(KIT, ".build/xcode") : DERIVED;
+  // Keep host package clones isolated from the app's SourcePackages so parallel
+  // `host-tests` and `simulator-build` runs never prune each other's artifacts
+  // (e.g. Sentry.xcframework).
+  const sourcePackages = host
+    ? join(KIT, ".build/SourcePackages")
+    : join(APPLE, "SourcePackages");
+  // `checkApple` and CI already ran codegen before invoking `build-check`.
+  process.env.CUBBY_GENERATE_DONE = "1";
   run(
     "xcodebuild",
     [
       ...(host ? [] : ["-project", PROJECT]),
       "-scheme",
-      host ? "CubbyKit-Package" : "Cubby-iOS",
+      host ? "CubbyKit-Package" : "Cubby-iOS-Check",
       "-configuration",
       "Debug",
       "-destination",
       host ? "platform=macOS,arch=arm64" : "generic/platform=iOS Simulator",
-      ...appleBuildArguments(APPLE, derived),
+      ...appleBuildArguments(APPLE, derived, ci, sourcePackages),
       ...(host ? ["-onlyUsePackageVersionsFromResolvedFile"] : []),
+      // CI only verifies compilation/tests and never attaches a debugger.
+      ...(ci ? ["GCC_GENERATE_DEBUGGING_SYMBOLS=NO"] : []),
       "-showBuildTimingSummary",
-      "SWIFT_ENABLE_BATCH_MODE=YES",
-      "ARCHS=arm64",
-      "ONLY_ACTIVE_ARCH=YES",
       "CODE_SIGNING_ALLOWED=NO",
-      // `build-for-testing` also compiles the scheme's test target; no tests run.
+      // `build-for-testing` also compiles `Cubby-iOS-Tests`; no simulator tests run.
       host ? "test" : "build-for-testing",
     ],
     host ? KIT : ROOT,
@@ -260,8 +278,9 @@ const xcodebuild = (
   scheme: "Cubby-iOS" | "Cubby-macOS",
   destination: string,
   options: Options,
-) =>
-  run("xcodebuild", [
+) => {
+  const isSimulator = destination.includes("iOS Simulator");
+  return run("xcodebuild", [
     "-project",
     PROJECT,
     "-scheme",
@@ -276,12 +295,14 @@ const xcodebuild = (
     // refreshes profiles but never registers a device, so a machine that has
     // never been added to the team (a fresh Mac, an unseen iPhone) fails with
     // "isn't registered" → "No profiles found"; the second flag adds it.
-    "-allowProvisioningUpdates",
-    "-allowProvisioningDeviceRegistration",
+    ...(isSimulator
+      ? []
+      : ["-allowProvisioningUpdates", "-allowProvisioningDeviceRegistration"]),
     ...(options.verbose || options.timing ? [] : ["-quiet"]),
     ...(options.timing ? ["-showBuildTimingSummary"] : []),
     "build",
   ]);
+};
 
 const openSimulatorInterface = () => run("open", ["-a", "Device Hub"]);
 
@@ -291,7 +312,7 @@ const productPath = (platformDirectory: string, product = PRODUCT) =>
 // ---------------------------------------------------------------------------
 
 const cli = (options: Options) => {
-  run("node", [join(ROOT, "scripts/ensure.ts"), "generate"]);
+  ensureGenerate();
   ensureFfi();
   run("swift", [
     "build",
@@ -335,7 +356,7 @@ const assertTeamSigned = (app: string) => {
 
 const mac = async (options: Options) => {
   ensureFfi();
-  run("node", [join(ROOT, "scripts/ensure.ts"), "generate"]);
+  ensureGenerate();
   ensureProject();
   xcodebuild("Cubby-macOS", "platform=macOS,arch=arm64", options);
   const app = productPath("Debug", `${MAC_IDENTITY.productName}.app`);
@@ -434,7 +455,7 @@ const pickDevice = (name: string | undefined) => {
 
 const ios = (options: Options) => {
   const device = pickDevice(options.device);
-  run("node", [join(ROOT, "scripts/ensure.ts"), "generate"]);
+  ensureGenerate();
   ensureFfi();
   ensureProject();
   xcodebuild("Cubby-iOS", `platform=iOS,id=${device.id}`, options);
@@ -482,7 +503,7 @@ const sim = (options: Options) => {
   if (simulator.state !== "Booted") {
     run("xcrun", ["simctl", "boot", simulator.udid]);
   }
-  run("node", [join(ROOT, "scripts/ensure.ts"), "generate"]);
+  ensureGenerate();
   ensureFfi();
   ensureProject();
   xcodebuild(
@@ -510,12 +531,12 @@ const sim = (options: Options) => {
 
 const gen = () => {
   ensureFfi();
-  run("node", [join(ROOT, "scripts/ensure.ts"), "generate"]);
+  ensureGenerate();
   ensureProject();
 };
 
 const test = () => {
-  run("node", [join(ROOT, "scripts/ensure.ts"), "generate"]);
+  ensureGenerate();
   ensureFfi();
   run("swift", [
     "test",

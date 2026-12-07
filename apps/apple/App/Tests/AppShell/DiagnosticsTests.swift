@@ -121,10 +121,11 @@ struct DiagnosticsTests {
             .timedOut,
             userInfo: [
                 NSURLErrorFailingURLErrorKey: url,
-                NSURLErrorFailingURLStringErrorKey: url.absoluteString,
+                Diagnostics.legacyFailingURLStringErrorKey: url.absoluteString,
             ])
         let scrubbed = Diagnostics.sentryCapturableError(original) as NSError
-        let failingString = scrubbed.userInfo[NSURLErrorFailingURLStringErrorKey] as? String ?? ""
+        let failingString =
+            scrubbed.userInfo[Diagnostics.legacyFailingURLStringErrorKey] as? String ?? ""
         #expect(!failingString.contains("synthetic-sig"))
         #expect(!failingString.contains("synthetic-key"))
         #expect(failingString.contains("example.invalid/upload"))
@@ -133,7 +134,8 @@ struct DiagnosticsTests {
             domain: "SyntheticWrapper", code: 7, userInfo: [NSUnderlyingErrorKey: original])
         let scrubbedWrapped = Diagnostics.sentryCapturableError(wrapped) as NSError
         let nested = scrubbedWrapped.userInfo[NSUnderlyingErrorKey] as? NSError
-        let nestedString = nested?.userInfo[NSURLErrorFailingURLStringErrorKey] as? String ?? ""
+        let nestedString =
+            nested?.userInfo[Diagnostics.legacyFailingURLStringErrorKey] as? String ?? ""
         #expect(!nestedString.contains("synthetic-sig"))
         #expect(nestedString.contains("example.invalid/upload"))
     }

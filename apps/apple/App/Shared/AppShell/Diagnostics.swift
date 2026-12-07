@@ -138,6 +138,10 @@ nonisolated enum Diagnostics {
         return diagnostic
     }
 
+    /// Raw value of the deprecated `NSURLErrorFailingURLStringErrorKey`; `URLSession` still
+    /// populates it in `NSError.userInfo`, so keep scrubbing it without referencing the deprecated symbol.
+    static let legacyFailingURLStringErrorKey = "NSErrorFailingURLStringKey"
+
     /// Scrub query secrets out of `NSError` URL metadata and nested underlying errors before Sentry serializes `userInfo`.
     static func sentryCapturableError(_ error: any Error) -> any Error {
         scrubbedNSError(error as NSError, depth: 0) ?? error
@@ -147,10 +151,10 @@ nonisolated enum Diagnostics {
         guard depth < 8 else { return nil }
         var scrubbedInfo = nsError.userInfo
         var changed = false
-        if let failingString = scrubbedInfo[NSURLErrorFailingURLStringErrorKey] as? String {
+        if let failingString = scrubbedInfo[legacyFailingURLStringErrorKey] as? String {
             let clean = DiagnosticScrubber.scrubDiagnosticText(failingString)
             if clean != failingString {
-                scrubbedInfo[NSURLErrorFailingURLStringErrorKey] = clean
+                scrubbedInfo[legacyFailingURLStringErrorKey] = clean
                 changed = true
             }
         }
