@@ -21,21 +21,40 @@ export const legacyProviderAttachmentRule = "legacy-provider-alias-attachment";
 export const renamedReexportAttachmentRule =
   "renamed-account-reexport-attachment";
 const oneToOneCopyAttachmentRule = "one-to-one-copy-attachment";
+export const exactTwinAttachmentRule = "exact-twin-attachment";
 
 const uuidSchema = z.uuid();
+const twinCandidates = z.array(
+  z.object({
+    id: z.string(),
+    postedDate: z.string().nullable(),
+    transactionDate: z.string().nullable(),
+    rawDescription: z.string().nullable(),
+    merchant: z.string().nullable(),
+  }),
+);
+
+type Descriptor = { rawDescription: string | null; merchant: string | null };
+
+/** Whether a raw description or merchant of each names the same descriptor. */
+function sharesDescriptor(left: Descriptor, right: Descriptor): boolean {
+  return [left.rawDescription, left.merchant].some((label) => {
+    const normalized = canonicalDescriptor(label ?? "");
+    return (
+      normalized.length > 0 &&
+      [right.rawDescription, right.merchant].some(
+        (candidate) => canonicalDescriptor(candidate ?? "") === normalized,
+      )
+    );
+  });
+}
 
 export function matchesCopyDateAndDescriptor(
-  observation: {
-    statementDate: string;
-    rawDescription: string | null;
-    merchant: string | null;
-  },
+  observation: { statementDate: string } & Descriptor,
   other: {
     postedDate: string | null;
     transactionDate: string | null;
-    rawDescription: string | null;
-    merchant: string | null;
-  },
+  } & Descriptor,
 ): boolean {
   if (
     observation.statementDate === other.postedDate ||
@@ -49,15 +68,112 @@ export function matchesCopyDateAndDescriptor(
     )
   )
     return false;
-  return [observation.rawDescription, observation.merchant].some((label) => {
-    const normalized = canonicalDescriptor(label ?? "");
-    return (
-      normalized.length > 0 &&
-      [other.rawDescription, other.merchant].some(
-        (candidate) => canonicalDescriptor(candidate ?? "") === normalized,
+  return sharesDescriptor(observation, other);
+}
+
+/**
+ * The copy date proof that also names the same descriptor on the same day:
+ * equal money on one day alone never makes a twin.
+ */
+export function matchesExactTwin(
+  observation: Parameters<typeof matchesCopyDateAndDescriptor>[0],
+  other: Parameters<typeof matchesCopyDateAndDescriptor>[1],
+): boolean {
+  return (
+    matchesCopyDateAndDescriptor(observation, other) &&
+    sharesDescriptor(observation, other)
+  );
+}
+
+/** One live, ready, open statement occurrence of a charge on one account. */
+export type StatementCopy = {
+  occurrenceId: string;
+  source: string;
+  identityKind: string | null;
+  /** A member accepted this occurrence's booking. */
+  accepted: boolean;
+  statementDate: string;
+  providerAmount: bigint;
+  rawDescription: string | null;
+  merchant: string | null;
+  /** The transaction this occurrence already accepts or attaches. */
+  transactionId: string | null;
+};
+
+/** Export preference for the copy that books: Monarch, then Copilot, then Mint. */
+const COPY_SOURCE_PREFERENCE = ["monarch", "copilot", "mint"];
+
+const copySourceRank = (source: string) => {
+  const rank = COPY_SOURCE_PREFERENCE.indexOf(source);
+  return rank < 0 ? COPY_SOURCE_PREFERENCE.length : rank;
+};
+
+/** Two occurrences from different exports that record one charge. */
+export function isCrossSourceCopy(
+  left: StatementCopy,
+  right: StatementCopy,
+): boolean {
+  return (
+    left.occurrenceId !== right.occurrenceId &&
+    left.source !== right.source &&
+    left.providerAmount === right.providerAmount &&
+    matchesCopyDateAndDescriptor(left, {
+      postedDate: right.statementDate,
+      transactionDate: null,
+      rawDescription: right.rawDescription,
+      merchant: right.merchant,
+    })
+  );
+}
+
+/**
+ * `self` with exactly one copy per other source, when the copies are
+ * unambiguous: every member copies every other member, and no other row
+ * (another charge of a member's source included) copies any member. Two
+ * same-source charges therefore never collapse. `rows` are the other ready,
+ * open occurrences of the same account and amount. Null without a copy.
+ */
+export function crossSourceCopyGroup<T extends StatementCopy>(
+  self: T,
+  rows: readonly T[],
+): readonly [T, ...T[]] | null {
+  const copies = rows.filter((row) => isCrossSourceCopy(self, row));
+  if (!copies.length) return null;
+  const group: [T, ...T[]] = [self, ...copies];
+  if (new Set(group.map((member) => member.source)).size !== group.length)
+    return null;
+  const members = new Set(group.map((member) => member.occurrenceId));
+  for (const member of group) {
+    if (
+      group.some(
+        (other) => other !== member && !isCrossSourceCopy(member, other),
+      ) ||
+      rows.some(
+        (row) =>
+          !members.has(row.occurrenceId) && isCrossSourceCopy(member, row),
       )
-    );
-  });
+    )
+      return null;
+  }
+  return group;
+}
+
+/**
+ * The copy that books for its group, the same from every member: an accepted
+ * occurrence, then the preferred export, then a provider identity, then id.
+ */
+export function canonicalCopy<T extends StatementCopy>(
+  group: readonly [T, ...T[]],
+): T {
+  return group.reduce((best, member) =>
+    (Number(member.accepted) - Number(best.accepted) ||
+      copySourceRank(best.source) - copySourceRank(member.source) ||
+      Number(member.identityKind === "provider") -
+        Number(best.identityKind === "provider") ||
+      Number(member.occurrenceId < best.occurrenceId)) > 0
+      ? member
+      : best,
+  );
 }
 
 /**
@@ -67,7 +183,10 @@ export function matchesCopyDateAndDescriptor(
  * 2. A unique 1-to-1 same-source `v1:` alias linking a `legacy` occurrence to
  *    the `provider` occurrence that already owns the transaction, or
  * 3. A strict 1-to-1 cross-source copy matching an existing transaction owned
- *    by another source.
+ *    by another source, or
+ * 4. The one exact twin on the account: the only live transaction of this
+ *    amount whose date and descriptor match, which no other statement
+ *    occurrence owns or accepts and no same-source charge competes for.
  */
 export const keyedHistoricalAttachment: NonNullable<
   DriftPolicy["keyedMatch"]
@@ -134,6 +253,8 @@ export const keyedHistoricalAttachment: NonNullable<
         crossSourceOwnerCount: number;
         sameSourceWindowCompetitor: boolean;
         ownAttached: boolean;
+        statementOwned: boolean;
+        twinCandidates: string;
       }>(sql`
       WITH scope_obs AS (
         SELECT r.id AS "observationId"
@@ -344,7 +465,43 @@ export const keyedHistoricalAttachment: NonNullable<
             AND rk."entityId" = ft.id
             AND rk."mergedAt" IS NULL
             AND rk."rejectedAt" IS NULL
-        ) AS "ownAttached"
+        ) AS "ownAttached",
+        (
+          EXISTS (
+            SELECT 1 FROM "RecordKey" rk
+            WHERE rk."scopeKind" = ${"bankEvent"}
+              AND rk.entity = ${"financialTransaction"}
+              AND rk."entityId" = ft.id
+              AND rk."scopeKey" <> ${occurrenceId}
+              AND NOT starts_with(rk."scopeKey", ${"manual:"})
+              AND rk."mergedAt" IS NULL
+              AND rk."rejectedAt" IS NULL
+          )
+          OR EXISTS (
+            SELECT 1 FROM "SourceOccurrence" accepting
+            WHERE accepting."acceptedTransactionId" = ft.id
+              AND accepting.id <> o.id
+              AND ${notDeleted("accepting")}
+          )
+        ) AS "statementOwned",
+        (
+          SELECT coalesce(jsonb_agg(jsonb_build_object(
+            'id', twin.id,
+            'postedDate', twin."postedDate",
+            'transactionDate', twin."transactionDate",
+            'rawDescription', twin."rawDescription",
+            'merchant', twin.merchant
+          )), '[]'::jsonb)::text
+          FROM "FinancialTransaction" twin
+          WHERE twin."accountId" = ft."accountId"
+            AND ${notDeleted("twin")}
+            AND twin.status <> ${financialTransactionStatus.enum.void}
+            AND twin."amountMinor" = head."amountMinor"
+            AND (
+              abs(twin."transactionDate" - head."statementDate") <= 1
+              OR abs(twin."postedDate" - head."statementDate") <= 1
+            )
+        ) AS "twinCandidates"
       FROM "SourceOccurrence" o
       JOIN "SourceTransactionRecord" head
         ON head.id = o."currentObservationId"
@@ -407,6 +564,17 @@ export const keyedHistoricalAttachment: NonNullable<
       )
     ) {
       rule = oneToOneCopyAttachmentRule;
+    } else if (!row.statementOwned && !row.sameSourceWindowCompetitor) {
+      const head = {
+        statementDate: row.statementDate,
+        rawDescription: row.rawDescription,
+        merchant: row.merchant,
+      };
+      const twins = twinCandidates
+        .parse(JSON.parse(row.twinCandidates))
+        .filter((candidate) => matchesExactTwin(head, candidate));
+      if (twins.length === 1 && twins[0]!.id === transactionId)
+        rule = exactTwinAttachmentRule;
     }
     if (!rule) return null;
 
