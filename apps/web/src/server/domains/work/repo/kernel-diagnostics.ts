@@ -1,4 +1,6 @@
 import type { ActorContext } from "@cubby/schemas/context";
+import { problemQuery } from "@cubby/schemas/entity-definitions/problems/problem-registry";
+import type { ProblemKey } from "@cubby/schemas/problems";
 import {
   workDiagnostics,
   type WorkStatus,
@@ -10,8 +12,12 @@ import type { z } from "zod";
 import { quietHoursEnd } from "~/lib/household-date";
 import type { Database } from "~/server/db/database";
 import { textArrayParam } from "~/server/db/helpers/array-param";
+import { withTransactionDatabase } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
+import { loadWorkDiagnosticFacts } from "~/server/domains/work/repo/work-diagnostic-facts";
+import { isStatementTimeout } from "~/server/errors/db-errors";
+import { countReferentialLivenessViolations } from "~/server/generic/problems/repo/detectors-integrity";
 import { decide } from "~/server/kernel/api";
 import {
   askRecoveryPolicies,
@@ -146,6 +152,82 @@ function stuckReasonForPass(
   return null;
 }
 
+/**
+ * Hard data-integrity invariants whose standing findings count as Stuck. The
+ * hourly Work diagnostics publication already counts these three.
+ */
+const PUBLISHED_INTEGRITY = [
+  "cancellationConservationViolations",
+  "duplicateSettledMoney",
+  "recordKeyLivenessViolations",
+] as const satisfies readonly ProblemKey[];
+/** Referential liveness is not published, so it is counted live within this budget. */
+const LIVE_INTEGRITY_BUDGET_MS = 1_000;
+
+const integrityKind = (key: ProblemKey) => {
+  const source = problemQuery(key)?.source;
+  return source?.kind === "derived" ? source.diagnostic : key;
+};
+
+/**
+ * Null when the count overran its budget; Stuck then omits it rather than
+ * wait. The prior timeout is restored so a caller's enclosing transaction
+ * never inherits the budget.
+ */
+async function countLiveReferences(db: Database): Promise<number | null> {
+  const timeout = (value: string) =>
+    sql`SELECT set_config('statement_timeout', ${value}, true)`;
+  try {
+    return await withTransactionDatabase(
+      db,
+      async (tx) => {
+        const q = repositoryQueries(tx);
+        const [prior] = (
+          await q.execute<{ timeout: string }>(
+            sql`SELECT current_setting('statement_timeout') AS timeout`,
+          )
+        ).rows;
+        await q.execute(timeout(String(LIVE_INTEGRITY_BUDGET_MS)));
+        const count = await countReferentialLivenessViolations(tx);
+        await q.execute(timeout(prior?.timeout ?? "0"));
+        return count;
+      },
+      { accessMode: "read only" },
+    );
+  } catch (error) {
+    if (isStatementTimeout(error)) return null;
+    throw error;
+  }
+}
+
+/** One Stuck group per integrity invariant with standing findings. */
+async function readIntegrityGroups(
+  db: Database,
+): Promise<WorkStatus["stuckGroups"]> {
+  const [published, references] = await Promise.all([
+    loadWorkDiagnosticFacts(db),
+    countLiveReferences(db),
+  ]);
+  const counts: (readonly [ProblemKey, number | null | undefined])[] = [
+    ...PUBLISHED_INTEGRITY.map(
+      (key) => [key, published?.counts?.[key]] as const,
+    ),
+    ["referentialLivenessViolations", references],
+  ];
+  return counts.flatMap(([key, count]) =>
+    count
+      ? [
+          {
+            type: "integrity" as const,
+            kind: integrityKind(key),
+            reason: "integrity_violation" as const,
+            count,
+          },
+        ]
+      : [],
+  );
+}
+
 function mergeStuckGroups(
   sqlGroups: WorkStatus["stuckGroups"],
   passes: readonly ScheduledPassEntry[],
@@ -231,7 +313,7 @@ export async function readKernelHealth(db: Database, now: Date) {
   const work = await workQueueSql(registry);
   const minute = new Date(Math.floor(now.getTime() / 60_000) * 60_000);
   const at = sql`${minute.toISOString()}::timestamp`;
-  const [healthResult, machinery] = await Promise.all([
+  const [healthResult, machinery, integrity] = await Promise.all([
     repositoryQueries(db).execute<
       Pick<WorkStatus, "lastFinishedAt" | "stuckGroups"> & {
         oldestWaitingAt: string | null;
@@ -246,12 +328,13 @@ export async function readKernelHealth(db: Database, now: Date) {
         AND runnable AND (NOT routine OR ${!quietHoursEnd(minute)}) AND "availableAt" <= ${at})`)} AS "oldestWaitingAt"
       FROM work`),
     readMachineryDiagnostics(),
+    readIntegrityGroups(db),
   ]);
   const health = healthResult.rows[0];
   if (!health) throw new Error("Missing kernel health aggregate");
 
   const mergedStuckGroups = mergeStuckGroups(
-    health.stuckGroups,
+    [...health.stuckGroups, ...integrity],
     machinery.passes,
     registry,
   );
@@ -296,37 +379,41 @@ export async function readKernelDiagnostics(
   const q = repositoryQueries(db);
   const kernel = await productionKernel();
   const work = await workQueueSql(kernel.registry);
-  const [groups, failures, finished, writeFailures, gate, machinery] =
-    await Promise.all([
-      q.execute<z.infer<typeof workDiagnostics>["groups"][number]>(
-        sql`WITH work AS (${work}) ${stuckGroups} ORDER BY type, kind, reason`,
-      ),
-      q.execute<
-        z.infer<typeof workDiagnostics>["failures"][number]
-      >(sql`WITH work AS (${work}) SELECT
+  const [
+    groups,
+    failures,
+    finished,
+    writeFailures,
+    gate,
+    machinery,
+    integrity,
+  ] = await Promise.all([
+    q.execute<z.infer<typeof workDiagnostics>["groups"][number]>(
+      sql`WITH work AS (${work}) ${stuckGroups} ORDER BY type, kind, reason`,
+    ),
+    q.execute<
+      z.infer<typeof workDiagnostics>["failures"][number]
+    >(sql`WITH work AS (${work}) SELECT
         CASE WHEN type=${"ask"} THEN jsonb_build_object('type',type,'id',id)
           ELSE jsonb_build_object('type',type,${"kind"}::text,kind,'key',key) END AS target,
         kind, ${stuckReason} AS reason, unknown, coalesce(${retainedWriteFailureClass}, (SELECT "errorClass" FROM "ScopeState" s
           WHERE work.type=${"scope"} AND s."scopeKind"=work.kind AND s."scopeKey"=work.key)) AS "failureClass",
         coalesce("lastError", CASE WHEN unknown THEN 'Execution outcome is unknown' ELSE 'Attempt limit reached' END) AS error, ${isoText(sql`"updatedAt"`)} AS at
         FROM work WHERE ${stuck} ORDER BY "updatedAt" LIMIT 100`),
-      q.execute<{ at: string | null }>(
-        sql`SELECT ${isoText(lastFinished)} AS at`,
-      ),
-      q.execute<
-        z.infer<typeof workDiagnostics>["retainedWriteFailures"][number]
-      >(sql`WITH failures AS (
+    q.execute<{ at: string | null }>(
+      sql`SELECT ${isoText(lastFinished)} AS at`,
+    ),
+    q.execute<
+      z.infer<typeof workDiagnostics>["retainedWriteFailures"][number]
+    >(sql`WITH failures AS (
         SELECT ${retainedWriteFailureClass} AS class
         FROM (${work}) work
         WHERE "lastError" LIKE '{"writeFailure":%'
       ) SELECT class AS "failureClass", count(*)::int AS count FROM failures
         WHERE class IS NOT NULL GROUP BY class ORDER BY class`),
-      q.execute<
-        Omit<
-          z.infer<typeof workDiagnostics>["writeGate"],
-          "retainedRefusalCount"
-        >
-      >(sql`
+    q.execute<
+      Omit<z.infer<typeof workDiagnostics>["writeGate"], "retainedRefusalCount">
+    >(sql`
         SELECT ${isoText(sql`statement_timestamp() AT TIME ZONE 'UTC'`)} AS "observedAt",
           count(*) FILTER (WHERE NOT l.granted)::int AS waiting,
           round(extract(epoch FROM max(clock_timestamp() - l.waitstart)
@@ -337,8 +424,9 @@ export async function readKernelDiagnostics(
         FROM pg_locks l LEFT JOIN pg_stat_activity a USING (pid)
         WHERE ${householdGateLock}
           AND l.database = (SELECT oid FROM pg_database WHERE datname = current_database())`),
-      readMachineryDiagnostics(),
-    ]);
+    readMachineryDiagnostics(),
+    readIntegrityGroups(db),
+  ]);
 
   const safeFailures = await Promise.all(
     failures.rows.map(async (row) => {
@@ -444,7 +532,7 @@ export async function readKernelDiagnostics(
     0,
   );
   const mergedGroups = mergeStuckGroups(
-    groups.rows,
+    [...groups.rows, ...integrity],
     machinery.passes,
     kernel.registry,
   );

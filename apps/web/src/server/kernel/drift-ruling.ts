@@ -10,7 +10,9 @@ import { difference, isEmptyDifference, type Difference } from "./diff";
  * `clean`: nothing to write or ask. `fill`: only empty values filled, or asks
  * that fill them; a normal run applies it under the kept baseline. `rewrite`: a record change Cubby approves when the scope's
  * money facts read back unchanged, or a correction of its own proofs it
- * approves when a current decision binding corroborates each one. `hold`: a member decides. `disagreement`:
+ * approves when a current decision binding corroborates each one; a
+ * kept-baseline change of evidence bindings alone rests on the same proofs.
+ * `hold`: a member decides. `disagreement`:
  * accepted inputs contradict each other; the reconciler's own gaps say who
  * resolves it.
  */
@@ -106,6 +108,36 @@ export type DriftPlan = {
   ruling: DriftRuling;
 };
 
+/**
+ * The difference writes no record and attaches none: it only adds or removes
+ * evidence bindings, so it cannot change money, an account or ownership.
+ */
+const onlyBindings = (computed: Computed, diff: Difference) =>
+  !diff.inserts.length &&
+  !diff.updates.length &&
+  !diff.removals.length &&
+  !diff.rejections.length &&
+  !diff.merges.length &&
+  !newAttachments(computed).length;
+
+/**
+ * A kept-baseline proposal goes to Cubby's drift check only when it moves
+ * evidence bindings alone and its own proof rules a rewrite. Any record
+ * effect, a disagreement on either side, or an ask stays with a member.
+ */
+function keptRuling(
+  visible: Computed,
+  hidden: Computed,
+  kept: Difference,
+): DriftRuling {
+  if (visible.desired?.disagreements.length) return "disagreement";
+  return !hidden.desired?.disagreements.length &&
+    onlyBindings(visible, kept) &&
+    driftRuling(visible, kept) === "rewrite"
+    ? "rewrite"
+    : "hold";
+}
+
 /** The computation whose effects a proposal can replay, including visible-only writes. */
 export function driftPlan(visible: Computed, hidden: Computed): DriftPlan {
   const kept = difference(visible, { releaseBaseline: false });
@@ -144,7 +176,7 @@ export function driftPlan(visible: Computed, hidden: Computed): DriftPlan {
       computed: visible,
       diff: kept,
       releaseBaseline: false,
-      ruling: visible.desired?.disagreements.length ? "disagreement" : "hold",
+      ruling: keptRuling(visible, hidden, kept),
     };
   }
   return {
