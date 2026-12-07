@@ -7,7 +7,7 @@ import { retryWithBackoff } from "@cubby/shared/retry";
  * Worker or dead peer releases row locks promptly without serializing
  * unrelated writes behind global household advisory locks.
  */
-import { sql, type SQL } from "drizzle-orm";
+import { sql } from "drizzle-orm";
 
 import type { Database } from "~/server/db/database";
 import {
@@ -221,9 +221,6 @@ export async function admitHouseholdGate(
 ): Promise<void> {
   await enterGate(q, "member", { lane });
 }
-
-/** Legacy predicate for diagnostics queries over `pg_locks`; advisory write gates are removed. */
-export const householdGateLock: SQL = sql`false`;
 
 async function enterGate(
   q: Q,
