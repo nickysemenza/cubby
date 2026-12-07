@@ -132,6 +132,13 @@ const auditLogRelations = (
 const childTableRelations = (
   r: RelationsBuilder<ExtractTablesFromSchema<typeof tables>>,
 ) => ({
+  deviceMachineKey: {
+    device: r.one.device({
+      from: [r.deviceMachineKey.deviceId],
+      to: [r.device.id],
+      optional: false,
+    }),
+  },
   productUnitMappings: {
     product: r.one.product({
       from: [r.productUnitMappings.productId],

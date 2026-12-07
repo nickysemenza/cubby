@@ -1,7 +1,17 @@
 import { z } from "zod";
 
-/** The native platform one install of the companion app runs on. */
+/** The native platform one physical device runs on. */
 export const devicePlatform = z.enum(["ios", "macos"]);
+
+/** Which distribution or build kind an app installation came from. */
+export const deviceInstallBundle = z.enum([
+  "release",
+  "dev",
+  "cli",
+  "simulator",
+  "e2e",
+]);
+export type DeviceInstallBundle = z.infer<typeof deviceInstallBundle>;
 
 /** Private install credential, bound to the authenticated login and one registration generation. */
 export const devicePushRegistration = z.object({

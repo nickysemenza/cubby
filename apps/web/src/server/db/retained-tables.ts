@@ -158,6 +158,7 @@ export { entityIdentity } from "~/server/db/entity-identity-schema";
 // Entity tables + relations are generated from their declarations
 // (`packages/schemas/src/entity-definitions/*.entity.ts`, `storage`).
 export * from "./generated/entity-table-definitions.gen";
+export * from "./tables/device";
 export * from "./tables/finance";
 export * from "./tables/food";
 export * from "./tables/imports";
