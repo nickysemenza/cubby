@@ -19,6 +19,7 @@ import {
 } from "~/server/db/schema";
 import { bankTransactionWrites } from "~/server/domains/financial-transaction/repo/bank-event";
 import { updateBankTransactions } from "~/server/domains/financial-transaction/repo/bank-mutations";
+import { sourceOccurrenceReview } from "~/server/domains/transaction-import/policy/source-occurrence-review";
 import { createAppError } from "~/server/errors/app-error";
 import {
   householdWrite,
@@ -75,15 +76,22 @@ export async function decideStatement(
           .from(sourceOccurrence)
           .where(eq(sourceOccurrence.id, observation.occurrenceId))
       : [];
-    if (
-      !observation ||
-      !occurrence ||
-      occurrence.deletedAt ||
-      occurrence.currentObservationId !== observation.id
-    )
+    if (!observation || !occurrence || occurrence.deletedAt)
       throw createAppError(
         "CONSTRAINT_VIOLATION",
-        "Review the source occurrence's current observation before applying it.",
+        "The source observation has no live occurrence to apply.",
+      );
+    if (occurrence.currentObservationId !== observation.id)
+      throw createAppError(
+        "CONSTRAINT_VIOLATION",
+        sourceOccurrenceReview(
+          occurrence,
+          await q
+            .select()
+            .from(sourceTransactionRecord)
+            .where(eq(sourceTransactionRecord.occurrenceId, occurrence.id)),
+          observation,
+        ),
       );
     const scope = { kind: "bankEvent", key: occurrence.id };
     const subject = `bank:${occurrence.id}`;
@@ -277,7 +285,9 @@ export async function decideStatement(
       return { status: "waiting", transactionId: null, gaps: gapsOf(bank) };
     let id = parseEntityId("financialTransaction", identity.id);
     const action = input.application.action;
-    if (action === "attach" || action === "supersede") {
+    const attaching = action === "attach" || action === "supersede";
+    let targetId = id;
+    if (attaching) {
       if (!input.application.transactionId)
         throw createAppError(
           "CONSTRAINT_VIOLATION",
@@ -289,74 +299,83 @@ export async function decideStatement(
           "CONSTRAINT_VIOLATION",
           "The reviewed financial transaction is not live.",
         );
-      const [source] = await q
-        .select()
-        .from(financialTransaction)
-        .where(eq(financialTransaction.id, id));
-      if (!source)
-        throw new Error("The bank event has no financial transaction");
-      const targetId = parseEntityId("financialTransaction", target.id);
-      const values = Object.fromEntries(
-        input.application.fields
-          .filter((field) => field !== "postedDate")
-          .map((field) => [field, source[field]]),
-      );
-      if (input.application.fields.includes("postedDate")) {
-        const [batch] = await q
-          .select({ dateKind: transactionImport.dateKind })
-          .from(transactionImport)
-          .where(eq(transactionImport.id, observation.batchId));
-        if (batch?.dateKind === "posted")
-          Object.assign(values, { postedDate: observation.statementDate });
-      }
-      if (input.application.kindOverride)
-        Object.assign(values, { kind: input.application.kindOverride });
-      if (input.application.fields.includes("amount")) {
-        const slices = await q
+      targetId = parseEntityId("financialTransaction", target.id);
+    }
+    // A transaction this scope only attached never derived the observation's
+    // values, so the member's fields project from the observation itself, as
+    // bankEvent derives them for a transaction it records.
+    const attached = owned!.naturalKey.startsWith("accepted:");
+    const fields = attaching || attached ? input.application.fields : [];
+    const [source] = fields.length
+      ? await q
           .select()
-          .from(financialTransactionAllocation)
-          .where(
-            and(
-              eq(financialTransactionAllocation.transactionId, targetId),
-              isNull(financialTransactionAllocation.deletedAt),
-            ),
-          );
-        if (
-          slices.length &&
-          slices.reduce((sum, slice) => sum + slice.amountMinor, 0n) !==
-            source.amount
-        )
-          throw createAppError(
-            "CONSTRAINT_VIOLATION",
-            "Reconcile the target's allocation split before changing its movement.",
-          );
-      }
-      if (Object.keys(values).length)
-        await updateBankTransactions(tx, [{ id: targetId, values }], actor);
-      if (id !== targetId) {
-        await decide(tx, actor, [
-          {
-            channel: "identity",
-            kind: "same",
-            subject: recordSubject("financialTransaction", id),
-            field: recordSubject("financialTransaction", targetId),
-          },
-        ]);
-        const result = await merge(tx, {
-          target: bankTransactionWrites,
-          a: id,
-          b: targetId,
-          basis: "decision",
-          actor,
-        });
-        if (!result.merged)
-          throw createAppError(
-            "CONSTRAINT_VIOLATION",
-            `The reviewed bank events could not be attached: ${result.reason}`,
-          );
-        identity = await resolveForRead(tx, id);
-        id = parseEntityId("financialTransaction", identity!.id);
-      }
+          .from(financialTransaction)
+          .where(eq(financialTransaction.id, id))
+      : [];
+    if (fields.length && !source)
+      throw new Error("The bank event has no financial transaction");
+    const values: Partial<typeof financialTransaction.$inferInsert> = {};
+    if (source && fields.includes("amount"))
+      values.amount = attached ? observation.amount : source.amount;
+    if (source && fields.includes("status"))
+      values.status = attached
+        ? (observation.providerStatus ?? source.status)
+        : source.status;
+    if (fields.includes("postedDate")) {
+      const [batch] = await q
+        .select({ dateKind: transactionImport.dateKind })
+        .from(transactionImport)
+        .where(eq(transactionImport.id, observation.batchId));
+      if (batch?.dateKind === "posted")
+        values.postedDate = observation.statementDate;
+    }
+    if (attaching && input.application.kindOverride)
+      values.kind = input.application.kindOverride;
+    if (values.amount !== undefined) {
+      const slices = await q
+        .select()
+        .from(financialTransactionAllocation)
+        .where(
+          and(
+            eq(financialTransactionAllocation.transactionId, targetId),
+            isNull(financialTransactionAllocation.deletedAt),
+          ),
+        );
+      if (
+        slices.length &&
+        slices.reduce((sum, slice) => sum + slice.amountMinor, 0n) !==
+          values.amount
+      )
+        throw createAppError(
+          "CONSTRAINT_VIOLATION",
+          "Reconcile the target's allocation split before changing its movement.",
+        );
+    }
+    if (Object.keys(values).length)
+      await updateBankTransactions(tx, [{ id: targetId, values }], actor);
+    if (id !== targetId) {
+      await decide(tx, actor, [
+        {
+          channel: "identity",
+          kind: "same",
+          subject: recordSubject("financialTransaction", id),
+          field: recordSubject("financialTransaction", targetId),
+        },
+      ]);
+      const result = await merge(tx, {
+        target: bankTransactionWrites,
+        a: id,
+        b: targetId,
+        basis: "decision",
+        actor,
+      });
+      if (!result.merged)
+        throw createAppError(
+          "CONSTRAINT_VIOLATION",
+          `The reviewed bank events could not be attached: ${result.reason}`,
+        );
+      identity = await resolveForRead(tx, id);
+      id = parseEntityId("financialTransaction", identity!.id);
     }
     if (action === "void")
       await updateBankTransactions(

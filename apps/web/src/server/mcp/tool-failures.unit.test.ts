@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 
 import { SENTRY_IGNORED_ERRORS } from "~/lib/sentry-noise";
+import { createAppError } from "~/server/errors/app-error";
 import { withErrorReporting } from "~/server/errors/report-error";
 
 import {
@@ -337,6 +338,60 @@ describe("MCP tool output validation", () => {
         issues: [{ path: ["totals", "count"] }],
       },
     });
+  });
+});
+
+describe("MCP AppError rendering", () => {
+  const refusingTool = (error: Error) => {
+    const server = new McpServer({ name: "test", version: "1.0.0" });
+    registerTestTool(server, {
+      name: "refusing_read",
+      kind: "query",
+      input: z.object({}),
+      output: z.object({ ok: z.boolean() }),
+      run: async () => {
+        throw error;
+      },
+    });
+    return server;
+  };
+
+  it("states an AppError message once even though its cause carries a code", async () => {
+    const message = "expense.name has no declared explanation";
+    const result = await callMcpTool(
+      refusingTool(createAppError("EXPLAIN_TARGET_UNSUPPORTED", message)),
+      "refusing_read",
+      { action: "run" },
+    );
+
+    expect(result.isError).toBe(true);
+    expect(result._meta).toMatchObject({
+      "cubby/error": {
+        code: "BAD_REQUEST",
+        reason: "EXPLAIN_TARGET_UNSUPPORTED",
+        message,
+      },
+    });
+  });
+
+  it("keeps a distinct nested cause after the AppError message", async () => {
+    const result = await callMcpTool(
+      refusingTool(
+        createAppError(
+          "EXPLAIN_TARGET_UNSUPPORTED",
+          "Outer refusal",
+          new Error("Inner detail"),
+        ),
+      ),
+      "refusing_read",
+      { action: "run" },
+    );
+
+    const { message } = z
+      .object({ message: z.string() })
+      .parse(result._meta?.["cubby/error"]);
+    expect(message).toMatch(/^Outer refusal: Inner detail/);
+    expect(message.match(/Outer refusal/g)).toHaveLength(1);
   });
 });
 

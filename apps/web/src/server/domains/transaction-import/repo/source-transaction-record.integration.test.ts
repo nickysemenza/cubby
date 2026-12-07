@@ -12,6 +12,7 @@ import {
   type TransactionImportInput,
   type SourceTransactionRecordInput,
 } from "@cubby/schemas/source-transaction-record";
+import { statementDecisionInput } from "@cubby/schemas/statement-decision";
 import { eq, inArray, sql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/node-postgres";
 import { Pool } from "pg";
@@ -84,6 +85,7 @@ import {
   listSourceTransactionRecords,
   listTransactionImports,
 } from "./source-transaction-record.fixtures";
+import { decideStatement } from "./statement-decisions";
 
 const rowInput = (
   overrides: Partial<SourceTransactionRecordInput> = {},
@@ -1366,6 +1368,47 @@ describe("statement row ledger", () => {
         (await getDb(ctx.db).select().from(sourceOccurrence))[0]?.reviewState,
       ).toBe(hold);
     }
+  });
+
+  it("names the competing observations and their successor field on an unordered revision", async () => {
+    await record([providerRow()]);
+    await record(
+      [providerRow({ providerAmount: -100, providerNotes: "Revised fact" })],
+      { fingerprint: "synthetic-revision" },
+    );
+    const [owner] = await getDb(ctx.db).select().from(sourceOccurrence);
+    expect(owner?.reviewState).toBe("revision_order_unknown");
+    const observations = await getDb(ctx.db)
+      .select()
+      .from(sourceTransactionRecord)
+      .orderBy(sourceTransactionRecord.createdAt);
+    expect(observations).toHaveLength(2);
+    const [held] = await reconcileNow(ctx.db, [
+      { kind: "bankEvent", key: owner!.id },
+    ]);
+    const gap = held?.gaps.find(
+      ({ cause }) =>
+        cause === "bankEvent.source-occurrence-identity-current-observation",
+    );
+    const guidance = [
+      owner!.shortcode,
+      "revision_order_unknown",
+      ...observations.map((row) => row.shortcode),
+      "supersededByRowId",
+    ];
+    for (const part of guidance) expect(gap?.input).toContain(part);
+    const refusal = await decideStatement(
+      ctx.db,
+      ctx.actor,
+      statementDecisionInput.parse({
+        observationId: observations[1]!.shortcode,
+        application: { action: "create" },
+      }),
+    ).then(
+      () => null,
+      (error: unknown) => (error instanceof Error ? error.message : null),
+    );
+    for (const part of guidance) expect(refusal).toContain(part);
   });
 
   it("accepts only an explicit occurrence handle and returns matching dollar values", async () => {

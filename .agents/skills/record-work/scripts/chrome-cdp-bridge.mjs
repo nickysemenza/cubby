@@ -22,18 +22,12 @@
  *     always close every remaining owned tab before exiting.
  *   - `extract` runs curated read-only extractors (`page_meta`, `text_snapshot`,
  *     `next_data`, `json_ld`, `order_links`) only on approved http(s) origins.
- *
- * Usage:
- *   node chrome-cdp-bridge.mjs serve [--socket PATH] [--cdp URL] [--timeout MS] [--allow-origin ORIGIN ...]
- *   node chrome-cdp-bridge.mjs ping [--socket PATH]
- *   node chrome-cdp-bridge.mjs targets [--socket PATH]
- *   node chrome-cdp-bridge.mjs open "https://example.com/orders" [--foreground]
- *   node chrome-cdp-bridge.mjs navigate <targetId> "https://example.com/orders/123"
- *   node chrome-cdp-bridge.mjs extract <targetId> <page_meta|text_snapshot|next_data|json_ld|order_links>
- *   node chrome-cdp-bridge.mjs eval <targetId> "document.title"
- *   node chrome-cdp-bridge.mjs close <targetId> [--force]
- *   node chrome-cdp-bridge.mjs cleanup-owned
- *   node chrome-cdp-bridge.mjs shutdown
+ *   - `wait-for` (and `--wait-selector` / `--wait-text` on `open` / `navigate`)
+ *     polls read-only inside the page until a CSS selector exists and/or the
+ *     page text contains a substring, bounded by the command timeout, so SPA
+ *     hydration does not need shell polling loops.
+ *   - `shutdown` replies before tearing down the HTTP server, socket, and
+ *     browser WebSocket, so the shutdown request never waits on itself.
  */
 
 import fs from "node:fs";
@@ -47,6 +41,26 @@ export const MAX_COMMAND_TIMEOUT_MS = 60_000;
 export const MAX_REQUEST_BYTES = 1024 * 1024;
 const READY_POLL_INTERVAL_MS = 100;
 const CLEANUP_TAB_TIMEOUT_MS = 3_000;
+const SHUTDOWN_FORCE_CLOSE_MS = 1_000;
+
+export const USAGE = `Usage: chrome-cdp-bridge.mjs <command> [args] [--socket PATH] [--timeout MS] [--allow-origin ORIGIN ...]
+
+Commands:
+  serve [--cdp URL]                          Start the daemon (one browser WebSocket per session)
+  ping                                       Report connection state and owned tabs
+  targets                                    List page tabs
+  open <url> [--foreground] [--no-wait] [--wait-selector CSS] [--wait-text TEXT]
+                                             Open an owned tab and wait for readiness (and content)
+  navigate <targetId> <url> [--no-wait] [--wait-selector CSS] [--wait-text TEXT]
+  wait-for <targetId> [--selector CSS] [--text TEXT]
+                                             Wait until the selector exists and/or page text contains TEXT
+  extract <targetId> <page_meta|text_snapshot|next_data|json_ld|order_links>
+  eval <targetId> <expression>               Evaluate a read-only expression (promises are awaited)
+  close <targetId> [--force]                 Close an owned tab (--force for pre-existing tabs)
+  cleanup-owned                              Close every tab this bridge opened
+  shutdown                                   Close owned tabs, reply, then stop the daemon
+
+Every command is bounded by --timeout (default ${DEFAULT_COMMAND_TIMEOUT_MS}ms, max ${MAX_COMMAND_TIMEOUT_MS}ms).`;
 
 export const DEFAULT_CDP_URL =
   process.env.CHROME_CDP_URL || "ws://127.0.0.1:9222/devtools/browser";
@@ -104,6 +118,51 @@ export const APPROVED_READ_EXTRACTORS = Object.freeze({
     return links;
   })()`,
 });
+
+/**
+ * Normalize a read-only content wait condition. Returns null when neither a
+ * selector nor a text substring is given.
+ */
+export function normalizeWaitCondition({ selector, text } = {}) {
+  const normalized = {};
+  if (selector !== undefined && selector !== null && selector !== "") {
+    if (typeof selector !== "string") {
+      throw new Error("wait selector must be a CSS selector string");
+    }
+    normalized.selector = selector;
+  }
+  if (text !== undefined && text !== null && text !== "") {
+    if (typeof text !== "string") {
+      throw new Error("wait text must be a string");
+    }
+    normalized.text = text;
+  }
+  return Object.keys(normalized).length > 0 ? normalized : null;
+}
+
+/**
+ * Build the read-only in-page probe for a wait condition. Every given
+ * condition must hold: the selector matches an element, and the page's
+ * rendered text (falling back to textContent) contains the substring.
+ */
+export function buildWaitForExpression({ selector, text }) {
+  return `(() => {
+    const selector = ${JSON.stringify(selector ?? null)};
+    const text = ${JSON.stringify(text ?? null)};
+    if (selector !== null) {
+      let el;
+      try { el = document.querySelector(selector); }
+      catch (err) { return { matched: false, invalidSelector: String(err && err.message || err) }; }
+      if (!el) return { matched: false };
+    }
+    if (text !== null) {
+      const body = document.body;
+      const haystack = (body && body.innerText) || (document.documentElement && document.documentElement.textContent) || "";
+      if (!haystack.includes(text)) return { matched: false };
+    }
+    return { matched: true, url: location.href };
+  })()`;
+}
 
 export function clampTimeoutMs(value, fallback = DEFAULT_COMMAND_TIMEOUT_MS) {
   const num = Number(value);
@@ -518,6 +577,64 @@ export async function createBridgeServer({
     }
   }
 
+  /**
+   * Poll a read-only probe until the wait condition holds or the bounded
+   * timeout elapses. Transient evaluation errors (for example a context torn
+   * down mid-navigation) are retried until the deadline.
+   */
+  async function waitForContent(sessionId, condition, timeoutMs) {
+    const bounded = clampTimeoutMs(timeoutMs, defaultTimeout);
+    const started = Date.now();
+    const deadline = started + bounded;
+    const expression = buildWaitForExpression(condition);
+    let lastError = null;
+    while (true) {
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) break;
+      try {
+        const res = await send(
+          "Runtime.evaluate",
+          { expression, returnByValue: true },
+          sessionId,
+          Math.max(25, remaining),
+        );
+        const value = res?.result?.value;
+        if (value?.invalidSelector) {
+          throw new Error(
+            `Invalid wait selector ${JSON.stringify(condition.selector)}: ${value.invalidSelector}`,
+          );
+        }
+        if (value?.matched) {
+          return {
+            ...condition,
+            matched: true,
+            elapsedMs: Date.now() - started,
+          };
+        }
+        lastError = null;
+      } catch (err) {
+        if (String(err?.message).startsWith("Invalid wait selector")) throw err;
+        if (!ws || ws.readyState !== 1) throw err;
+        lastError = err;
+      }
+      const sleepMs = Math.min(
+        READY_POLL_INTERVAL_MS,
+        Math.max(0, deadline - Date.now()),
+      );
+      if (sleepMs <= 0) break;
+      await new Promise((r) => setTimeout(r, sleepMs));
+    }
+    const wanted = [
+      condition.selector && `selector ${JSON.stringify(condition.selector)}`,
+      condition.text && `text ${JSON.stringify(condition.text)}`,
+    ]
+      .filter(Boolean)
+      .join(" and ");
+    throw new Error(
+      `Timed out after ${bounded}ms waiting for ${wanted}${lastError ? ` (last error: ${lastError.message})` : ""}`,
+    );
+  }
+
   async function closeOwnedTargets(timeoutMs = CLEANUP_TAB_TIMEOUT_MS) {
     const toClose = [...ownedTargets];
     if (toClose.length === 0) return { closed: [], failed: [] };
@@ -546,47 +663,105 @@ export async function createBridgeServer({
   }
 
   let server;
+  let releasePromise = null;
+  let teardownPromise = null;
 
-  async function shutdown() {
-    if (closed) return { ok: true, closedOwnedTargets: [] };
-    closed = true;
-    const cleanupResult =
-      ws && ws.readyState === 1
-        ? await closeOwnedTargets(CLEANUP_TAB_TIMEOUT_MS)
-        : { closed: [], failed: [] };
-    if (server) {
-      await new Promise((resolve) => server.close(() => resolve()));
+  /** Stop accepting work and close every owned tab. Idempotent. */
+  function releaseOwnedTargets() {
+    if (!releasePromise) {
+      closed = true;
+      releasePromise = (async () => {
+        const cleanupResult =
+          ws && ws.readyState === 1
+            ? await closeOwnedTargets(CLEANUP_TAB_TIMEOUT_MS)
+            : { closed: [], failed: [] };
+        return {
+          ok: true,
+          closedOwnedTargets: cleanupResult.closed,
+          failedOwnedTargets: cleanupResult.failed,
+        };
+      })();
     }
-    try {
-      if (fs.existsSync(socketPath)) fs.unlinkSync(socketPath);
-    } catch {}
-    try {
-      ws?.close();
-    } catch {}
-    return {
-      ok: true,
-      closedOwnedTargets: cleanupResult.closed,
-      failedOwnedTargets: cleanupResult.failed,
-    };
+    return releasePromise;
   }
 
-  async function handle(reqBody) {
-    const action = reqBody?.action;
-    const timeoutMs = clampTimeoutMs(reqBody?.timeoutMs, defaultTimeout);
-    const effectiveAllowedOrigins = [
-      ...serverAllowedOrigins,
-      ...(Array.isArray(reqBody?.allowedOrigins) ? reqBody.allowedOrigins : []),
-    ];
-
-    if (action === "ping") {
-      return {
-        connected: Boolean(ws && ws.readyState === 1),
-        ownedTargets: [...ownedTargets],
-        allowedOrigins: serverAllowedOrigins,
-        defaultTimeoutMs: defaultTimeout,
-      };
+  /**
+   * Close the HTTP server, unlink the socket, and close the browser
+   * WebSocket. Idle keep-alive connections are closed immediately and any
+   * straggler is force-closed after a short grace period, so this never waits
+   * on a client's socket timeout. Idempotent.
+   */
+  function teardown() {
+    if (!teardownPromise) {
+      teardownPromise = new Promise((resolve) => {
+        try {
+          ws?.close();
+        } catch {}
+        const finish = () => {
+          try {
+            if (fs.existsSync(socketPath)) fs.unlinkSync(socketPath);
+          } catch {}
+          resolve();
+        };
+        if (!server?.listening) {
+          finish();
+          return;
+        }
+        const forceTimer = setTimeout(
+          () => server.closeAllConnections?.(),
+          SHUTDOWN_FORCE_CLOSE_MS,
+        );
+        forceTimer.unref?.();
+        server.close(() => {
+          clearTimeout(forceTimer);
+          finish();
+        });
+        server.closeIdleConnections?.();
+      });
     }
-    if (action === "targets") {
+    return teardownPromise;
+  }
+
+  async function shutdown() {
+    const result = await releaseOwnedTargets();
+    await teardown();
+    return result;
+  }
+
+  function remainingMs(deadline) {
+    return Math.max(25, deadline - Date.now());
+  }
+
+  async function evaluateReadOnly(sid, params, timeoutMs, label) {
+    const res = await send(
+      "Runtime.evaluate",
+      { ...params, returnByValue: true },
+      sid,
+      timeoutMs,
+    );
+    if (res?.exceptionDetails) {
+      throw new Error(
+        res.exceptionDetails.exception?.description ||
+          res.exceptionDetails.text ||
+          label,
+      );
+    }
+    return res?.result?.value;
+  }
+
+  /** Per-action handlers. `ctx` carries the bounded timeout and allowed origins. */
+  const actions = {
+    ping: () => ({
+      shuttingDown: closed,
+      connected: Boolean(ws && ws.readyState === 1),
+      ownedTargets: [...ownedTargets],
+      allowedOrigins: serverAllowedOrigins,
+      defaultTimeoutMs: defaultTimeout,
+    }),
+    // Only release tabs here; the HTTP layer tears down the server after this
+    // response is flushed so the request never waits on itself.
+    shutdown: () => releaseOwnedTargets(),
+    async targets(_req, { timeoutMs }) {
       const { targetInfos } = await send(
         "Target.getTargets",
         {},
@@ -601,36 +776,41 @@ export async function createBridgeServer({
           url: t.url,
           owned: ownedTargets.has(t.targetId),
         }));
-    }
-    if (action === "open") {
-      if (!reqBody.url) throw new Error("open requires url");
-      assertApprovedOrigin(reqBody.url, effectiveAllowedOrigins);
+    },
+    async open(req, { timeoutMs, deadline, allowedOrigins: origins }) {
+      if (!req.url) throw new Error("open requires url");
+      assertApprovedOrigin(req.url, origins);
+      const waitCondition = normalizeWaitCondition(req.waitFor);
       const { targetId } = await send(
         "Target.createTarget",
-        {
-          url: reqBody.url,
-          background: reqBody.background !== false,
-        },
+        { url: req.url, background: req.background !== false },
         undefined,
         timeoutMs,
       );
       ownedTargets.add(targetId);
       let readyState = null;
-      if (reqBody.waitReady !== false) {
+      if (req.waitReady !== false) {
         const sid = await ensureSession(targetId, timeoutMs);
         await ensurePageEnabled(sid, timeoutMs);
         const ready = await waitForDocumentReady(sid, {
-          waitUntil: reqBody.waitUntil || "complete",
+          waitUntil: req.waitUntil || "complete",
           timeoutMs,
         });
         readyState = ready.readyState;
       }
-      return { targetId, owned: true, readyState };
-    }
-    if (action === "close") {
-      const targetId = reqBody.targetId;
+      const waited = waitCondition
+        ? await waitForContent(
+            await ensureSession(targetId, timeoutMs),
+            waitCondition,
+            remainingMs(deadline),
+          )
+        : null;
+      return { targetId, owned: true, readyState, waited };
+    },
+    async close(req, { timeoutMs }) {
+      const targetId = req.targetId;
       if (!targetId) throw new Error("close requires targetId");
-      if (!ownedTargets.has(targetId) && reqBody.force !== true) {
+      if (!ownedTargets.has(targetId) && req.force !== true) {
         throw new Error(
           `Refusing to close non-owned tab ${targetId}; pass force: true to close a pre-existing tab.`,
         );
@@ -641,83 +821,79 @@ export async function createBridgeServer({
       if (sid) enabledPageSessions.delete(sid);
       sessions.delete(targetId);
       return { ok: true, targetId };
-    }
-    if (action === "cleanup_owned") {
-      return closeOwnedTargets(timeoutMs);
-    }
-    if (action === "shutdown") {
-      return shutdown();
-    }
-    if (action === "navigate") {
-      if (!reqBody.targetId || !reqBody.url) {
+    },
+    cleanup_owned: (_req, { timeoutMs }) => closeOwnedTargets(timeoutMs),
+    async navigate(req, { timeoutMs, deadline, allowedOrigins: origins }) {
+      if (!req.targetId || !req.url) {
         throw new Error("navigate requires targetId and url");
       }
-      assertApprovedOrigin(reqBody.url, effectiveAllowedOrigins);
-      const sid = await ensureSession(reqBody.targetId, timeoutMs);
+      assertApprovedOrigin(req.url, origins);
+      const waitCondition = normalizeWaitCondition(req.waitFor);
+      const sid = await ensureSession(req.targetId, timeoutMs);
       await ensurePageEnabled(sid, timeoutMs);
-      const nav = await send(
-        "Page.navigate",
-        { url: reqBody.url },
-        sid,
-        timeoutMs,
-      );
+      const nav = await send("Page.navigate", { url: req.url }, sid, timeoutMs);
       if (nav?.errorText) {
         throw new Error(`Navigation failed: ${nav.errorText}`);
       }
       const ready =
-        reqBody.waitReady === false
+        req.waitReady === false
           ? { readyState: null }
           : await waitForDocumentReady(sid, {
-              waitUntil: reqBody.waitUntil || "complete",
+              waitUntil: req.waitUntil || "complete",
               timeoutMs,
             });
+      const waited = waitCondition
+        ? await waitForContent(sid, waitCondition, remainingMs(deadline))
+        : null;
       return {
         ok: true,
-        targetId: reqBody.targetId,
+        targetId: req.targetId,
         frameId: nav?.frameId ?? null,
         readyState: ready.readyState,
+        waited,
       };
-    }
-    if (action === "extract") {
-      const extractorName = reqBody.extractor;
+    },
+    async wait_for(req, { timeoutMs, deadline, allowedOrigins: origins }) {
+      const targetId = req.targetId;
+      if (!targetId) throw new Error("wait_for requires targetId");
+      const waitCondition = normalizeWaitCondition(req);
+      if (!waitCondition) {
+        throw new Error("wait_for requires selector and/or text");
+      }
+      const currentUrl = await getTargetUrl(targetId, timeoutMs);
+      const origin = assertApprovedOrigin(currentUrl, origins);
+      const sid = await ensureSession(targetId, timeoutMs);
+      const waited = await waitForContent(
+        sid,
+        waitCondition,
+        remainingMs(deadline),
+      );
+      return { targetId, origin, ...waited };
+    },
+    async extract(req, { timeoutMs, allowedOrigins: origins }) {
+      const extractorName = req.extractor;
       const expression = APPROVED_READ_EXTRACTORS[extractorName];
       if (!expression) {
         throw new Error(
           `Unknown extractor ${JSON.stringify(extractorName)}. Approved extractors: ${Object.keys(APPROVED_READ_EXTRACTORS).join(", ")}.`,
         );
       }
-      const targetId = reqBody.targetId;
+      const targetId = req.targetId;
       if (!targetId) throw new Error("extract requires targetId");
       const currentUrl = await getTargetUrl(targetId, timeoutMs);
-      const origin = assertApprovedOrigin(currentUrl, effectiveAllowedOrigins);
+      const origin = assertApprovedOrigin(currentUrl, origins);
       const sid = await ensureSession(targetId, timeoutMs);
-      const res = await send(
-        "Runtime.evaluate",
-        {
-          expression,
-          awaitPromise: true,
-          returnByValue: true,
-        },
+      const value = await evaluateReadOnly(
         sid,
+        { expression, awaitPromise: true },
         timeoutMs,
+        "Extractor error",
       );
-      if (res?.exceptionDetails) {
-        throw new Error(
-          res.exceptionDetails.exception?.description ||
-            res.exceptionDetails.text ||
-            "Extractor error",
-        );
-      }
-      return {
-        targetId,
-        extractor: extractorName,
-        origin,
-        value: res?.result?.value,
-      };
-    }
-    if (action === "eval") {
-      let targetId = reqBody.targetId;
-      if (!targetId && reqBody.urlMatch) {
+      return { targetId, extractor: extractorName, origin, value };
+    },
+    async eval(req, { timeoutMs, allowedOrigins: origins }) {
+      let targetId = req.targetId;
+      if (!targetId && req.urlMatch) {
         const { targetInfos } = await send(
           "Target.getTargets",
           {},
@@ -725,35 +901,46 @@ export async function createBridgeServer({
           timeoutMs,
         );
         const hit = targetInfos.find(
-          (t) => t.type === "page" && t.url.includes(reqBody.urlMatch),
+          (t) => t.type === "page" && t.url.includes(req.urlMatch),
         );
-        if (!hit) throw new Error(`No tab matching ${reqBody.urlMatch}`);
+        if (!hit) throw new Error(`No tab matching ${req.urlMatch}`);
         targetId = hit.targetId;
       }
       if (!targetId) throw new Error("eval requires targetId or urlMatch");
       const currentUrl = await getTargetUrl(targetId, timeoutMs);
-      const origin = assertApprovedOrigin(currentUrl, effectiveAllowedOrigins);
+      const origin = assertApprovedOrigin(currentUrl, origins);
       const sid = await ensureSession(targetId, timeoutMs);
-      const res = await send(
-        "Runtime.evaluate",
-        {
-          expression: reqBody.expression,
-          awaitPromise: reqBody.awaitPromise !== false,
-          returnByValue: true,
-        },
+      const value = await evaluateReadOnly(
         sid,
+        {
+          expression: req.expression,
+          awaitPromise: req.awaitPromise !== false,
+        },
         timeoutMs,
+        "Eval error",
       );
-      if (res?.exceptionDetails) {
-        throw new Error(
-          res.exceptionDetails.exception?.description ||
-            res.exceptionDetails.text ||
-            "Eval error",
-        );
-      }
-      return { targetId, origin, value: res?.result?.value };
+      return { targetId, origin, value };
+    },
+  };
+
+  async function handle(reqBody) {
+    const action = reqBody?.action;
+    const run = Object.hasOwn(actions, action) ? actions[action] : null;
+    if (!run) throw new Error(`Unknown action: ${action}`);
+    if (closed && action !== "ping" && action !== "shutdown") {
+      throw new Error("chrome-cdp-bridge is shutting down");
     }
-    throw new Error(`Unknown action: ${action}`);
+    const timeoutMs = clampTimeoutMs(reqBody?.timeoutMs, defaultTimeout);
+    return run(reqBody, {
+      timeoutMs,
+      deadline: Date.now() + timeoutMs,
+      allowedOrigins: [
+        ...serverAllowedOrigins,
+        ...(Array.isArray(reqBody?.allowedOrigins)
+          ? reqBody.allowedOrigins
+          : []),
+      ],
+    });
   }
 
   await connect();
@@ -788,6 +975,12 @@ export async function createBridgeServer({
         res.writeHead(400, { "Content-Type": "application/json" });
         res.end(JSON.stringify({ ok: false, error: "Invalid JSON payload" }));
         return;
+      }
+      if (data?.action === "shutdown") {
+        // Reply first, then tear down once the response is flushed. Awaiting
+        // server.close() inside the request would wait on this connection.
+        res.setHeader("Connection", "close");
+        res.once("finish", () => setImmediate(() => void teardown()));
       }
       try {
         const result = await handle(data);
@@ -832,9 +1025,7 @@ async function main() {
   const timeoutMs = clampTimeoutMs(flags.timeout, DEFAULT_COMMAND_TIMEOUT_MS);
 
   if (!cmd || cmd === "help" || flags.help) {
-    console.log(
-      "Usage: chrome-cdp-bridge.mjs <serve|ping|targets|open|navigate|extract|eval|close|cleanup-owned|shutdown> [--socket PATH] [--cdp URL] [--timeout MS] [--allow-origin ORIGIN]",
-    );
+    console.log(USAGE);
     process.exit(0);
   }
   if (cmd === "serve") {
@@ -856,6 +1047,13 @@ async function main() {
     return;
   }
 
+  const stringFlag = (name) =>
+    typeof flags[name] === "string" ? flags[name] : undefined;
+  const waitFor = normalizeWaitCondition({
+    selector: stringFlag("wait-selector"),
+    text: stringFlag("wait-text"),
+  });
+
   let payload;
   if (cmd === "ping" || cmd === "targets" || cmd === "shutdown") {
     payload = { action: cmd, timeoutMs };
@@ -867,6 +1065,7 @@ async function main() {
       url: positional[1],
       background: !flags.foreground,
       waitReady: !flags["no-wait"],
+      ...(waitFor ? { waitFor } : {}),
       timeoutMs,
       ...(flags.allowOrigins ? { allowedOrigins: flags.allowOrigins } : {}),
     };
@@ -876,6 +1075,16 @@ async function main() {
       targetId: positional[1],
       url: positional[2],
       waitReady: !flags["no-wait"],
+      ...(waitFor ? { waitFor } : {}),
+      timeoutMs,
+      ...(flags.allowOrigins ? { allowedOrigins: flags.allowOrigins } : {}),
+    };
+  } else if (cmd === "wait-for") {
+    payload = {
+      action: "wait_for",
+      targetId: positional[1],
+      selector: stringFlag("selector"),
+      text: stringFlag("text"),
       timeoutMs,
       ...(flags.allowOrigins ? { allowedOrigins: flags.allowOrigins } : {}),
     };

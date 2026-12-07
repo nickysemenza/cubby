@@ -1083,7 +1083,7 @@ export async function explainField(
   if (!field?.explanation)
     throw createAppError(
       "EXPLAIN_TARGET_UNSUPPORTED",
-      "This field has no declared explanation",
+      `${entity}.${input.field} has no declared explanation`,
     );
   const explanation = explanationMetadata.parse(field.explanation);
   if (

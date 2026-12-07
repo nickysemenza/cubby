@@ -77,6 +77,7 @@ import {
   renamedReexportAttachmentRule,
 } from "~/server/domains/financial-transaction/repo/keyed-historical-attachment";
 import { isTransferPairKind } from "~/server/domains/ledger-transfer/policy/transfer-kind";
+import { sourceOccurrenceReview } from "~/server/domains/transaction-import/policy/source-occurrence-review";
 import { statementProviderAccountId } from "~/server/domains/transaction-import/policy/source-transaction-record-identity";
 import {
   statementEffectiveMovement,
@@ -2301,7 +2302,10 @@ export function createBankEvent(
         return retained(c);
       }
       if (owner && owner.reviewState !== "ready") {
-        c.gap.agent("the source occurrence identity and current observation", {
+        // The resolution is a sourceTransactionRecord write outside the
+        // kernel decision channels, so the gap names it instead of offering
+        // an action.
+        c.gap.agent(sourceOccurrenceReview(owner, input.observations), {
           cause: "bankEvent.source-occurrence-identity-current-observation",
         });
         return retained(c);

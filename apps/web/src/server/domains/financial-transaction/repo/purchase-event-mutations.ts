@@ -327,6 +327,22 @@ export async function updatePurchaseEventRecords<K extends PurchaseEventTable>(
         failure.error ??
           "The purchase event changed while applying the decision.",
       );
+    // A held scope still applies a member's field Decisions, but only when this
+    // call runs it. Inside a transaction a scope another worker holds reports
+    // `waiting` with no gaps, and a merged scope reports `clean`: neither ran,
+    // so the row is unchanged. A member must not be told such an edit saved.
+    if (
+      actor.channel !== "system" &&
+      outcomes.some(
+        (outcome) =>
+          outcome.status === "clean" ||
+          (outcome.status === "waiting" && !outcome.gaps.length),
+      )
+    )
+      throw createAppError(
+        "CONSTRAINT_VIOLATION",
+        `The ${target.name} edit was not applied because its purchase event is busy reconciling. Retry the edit.`,
+      );
   });
 }
 
