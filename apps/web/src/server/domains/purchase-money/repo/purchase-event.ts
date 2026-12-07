@@ -3905,7 +3905,7 @@ export function createPurchaseEvent({
     lane: purchaseEvent.lane,
     version: 25,
     causes: {
-      "kernel.held-baseline": 2,
+      "kernel.held-baseline": 3,
       "purchaseEvent.order.how-new-source-corresponds-recorded-item-spe": 2,
       "purchaseEvent.order.which-recorded-item-order-line": 2,
     },

@@ -21,7 +21,7 @@ import {
 } from "~/server/kernel/work-item-projection";
 
 import type { Computed } from "./compute";
-import type { ColumnRef, Json } from "./define";
+import type { ColumnRef, Json, ScopeRef } from "./define";
 import { addedOwnership, describeDifference, type Difference } from "./diff";
 import {
   driftProof,
@@ -37,7 +37,7 @@ import {
   heldBaselineGap,
   disagreementGaps,
 } from "./held-gap";
-import { canonicalJson, hashCanonical } from "./keys";
+import { canonicalJson, driftSubject, hashCanonical } from "./keys";
 
 type Q = Pick<RepositoryQueryClient, "execute" | "insert" | "select">;
 
@@ -250,6 +250,26 @@ export async function proposalOf(
     ...proposal,
     proposalHash: await hashCanonical(proposal),
   };
+}
+
+/**
+ * Whether the scope's newest approval Decision keeps this exact proposal as
+ * recorded. A later approval, a cleared slot, or a different proposal hash
+ * leaves the proposal open for review again.
+ */
+export async function keptRecorded(
+  q: Pick<Q, "execute">,
+  scope: ScopeRef,
+  proposalHash: string,
+): Promise<boolean> {
+  const { rows } = await q.execute<{ kept: boolean }>(sql`
+    SELECT d.kind = ${"set"} AND d."proposalHash" = ${proposalHash}
+      AND d.value->'keepRecorded' = 'true'::jsonb AS kept
+    FROM "Decision" d
+    WHERE d.subject = ${driftSubject(scope)} AND d.channel = ${"assignment"}
+      AND d.slot = ${"approval"}
+    ORDER BY d.at DESC, d.id DESC LIMIT 1`);
+  return rows[0]?.kept === true;
 }
 
 /** The gaps a held scope shows for a proposal of this ruling. */

@@ -1,5 +1,9 @@
 import { MACHINERY_RAW_ERROR_BYTES } from "@cubby/schemas/kernel/machinery";
 import { askProducer, kernelWaitCause } from "@cubby/schemas/kernel/machinery";
+import {
+  HELD_BASELINE_INPUT,
+  type KernelGap,
+} from "@cubby/schemas/kernel/stage";
 import { fromPartial } from "@total-typescript/shoehorn";
 import { and, eq, inArray, sql } from "drizzle-orm";
 import { withTestDb } from "tooling/test-setup";
@@ -5595,6 +5599,99 @@ describe("evidence-facts kernel", () => {
         .where(eq(recordKey.entityId, seller.id)),
     ).toEqual([]);
     expect(await proposal()).toBe(swept);
+  });
+
+  it("keeps a kept-as-recorded proposal settled across reruns until the proposal changes", async () => {
+    const sellers = await Promise.all(
+      ["Synthetic kept owner", "Synthetic later owner"].map((name) =>
+        insertWithShortcode(ctx.db, "vendor", { name }),
+      ),
+    );
+    let owner = sellers[0]!.id;
+    const { kernel: first } = kernelWith();
+    await first.append(ctx.db, [charge("ORD-KEEP", 1250)]);
+    await settle(first);
+    const { kernel } = kernelWith({ purchaseVersion: 2, attach: () => owner });
+    const scope = { kind: PURCHASE_SCOPE, key: "ORD-KEEP" };
+    const q = repositoryQueries(ctx.db);
+    const held = async () =>
+      (
+        await q.execute<{
+          hash: string | null;
+          gaps: KernelGap[];
+          stage: string;
+        }>(sql`
+          SELECT p."proposalHash" AS hash, s.gaps, s.stage FROM "ScopeState" s
+            LEFT JOIN "Drift" p USING ("scopeKind", "scopeKey")
+          WHERE s."scopeKind" = ${scope.kind} AND s."scopeKey" = ${scope.key}`)
+      ).rows[0];
+    const owned = (id: string) =>
+      q.select().from(recordKey).where(eq(recordKey.entityId, id));
+    // Both an ordinary dirty visit and a Sweep re-derive the held proposal.
+    const rerun = async () => {
+      await markDirty(q, kernel.registry, {
+        keys: [],
+        discovers: [scope],
+        reason: "synthetic-rerun",
+      });
+      await settle(kernel);
+      await sweep(kernel, scope.key);
+    };
+    await sweep(kernel, scope.key);
+    const swept = (await held())!.hash!;
+    expect(swept).toBeTruthy();
+    const [reopenedRow] = await q
+      .select()
+      .from(drift)
+      .where(eq(drift.scopeKey, scope.key));
+    const [review] = await kernel.previewDrift(
+      ctx.db,
+      scope,
+      swept,
+      null,
+      false,
+    );
+    expect(
+      await kernel.approveReviewedDrift(
+        ctx.db,
+        ctx.actor,
+        [review!.review],
+        false,
+        true,
+      ),
+    ).toMatchObject({ counts: { kept: 1 } });
+
+    // The same proposal stays kept: no Drift, only the scope's own gaps,
+    // and the recorded state unchanged.
+    await rerun();
+    const kept = await held();
+    expect(kept).toMatchObject({ hash: null, stage: "waiting" });
+    expect(kept?.gaps.map((gap) => gap.input)).toEqual(["the order receipt"]);
+    expect(await owned(sellers[0]!.id)).toEqual([]);
+
+    // A Drift an earlier release reopened for the kept proposal retires on its next visit.
+    await q.insert(drift).values(reopenedRow!);
+    await rerun();
+    expect(await held()).toMatchObject({ hash: null, stage: "waiting" });
+    expect(await owned(sellers[0]!.id)).toEqual([]);
+
+    // A different proposal holds again for review.
+    owner = sellers[1]!.id;
+    await rerun();
+    const reopened = await held();
+    expect(reopened?.hash).toBeTruthy();
+    expect(reopened?.hash).not.toBe(swept);
+    expect(reopened?.gaps).toContainEqual(
+      expect.objectContaining({
+        input: HELD_BASELINE_INPUT,
+        actions: expect.arrayContaining([
+          expect.objectContaining({
+            value: { proposalHash: reopened!.hash, keepRecorded: true },
+          }),
+        ]),
+      }),
+    );
+    expect(await owned(sellers[1]!.id)).toEqual([]);
   });
 
   it("keeps a scope's other gaps when a refresh replaces its proposal's gaps", async () => {
