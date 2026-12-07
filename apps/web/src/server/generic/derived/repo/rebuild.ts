@@ -54,11 +54,12 @@ export function nextCycleCursor(cursor: SnapshotCursor): KernelJson {
 }
 
 /**
- * Household diagnostics run first: they are one small fixed-anchor page, and a
- * bulk sweep (226k-row `email.dataQuality`) ahead of them starved them for a
- * whole cycle. Diagnostics read the previous cycle's facts, as they did hourly.
+ * Household diagnostics run right after `facts` and before `quality` / `search`:
+ * they are one small fixed-anchor page, so placing them ahead of the 226k-row
+ * `email.dataQuality` sweep keeps them fresh while letting them read the
+ * current cycle's facts.
  */
-const phases = ["diagnostics", "facts", "quality", "search"] as const;
+const phases = ["facts", "diagnostics", "quality", "search"] as const;
 
 /** Manifest dependencies order each phase. Self-dependencies describe domain graphs, not scheduler work. */
 export function rebuildDeclarations(): readonly EntityStoredDerivedDeclaration[] {
