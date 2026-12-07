@@ -14,7 +14,6 @@ export const deviceRegisterInput = z.object({
   automaticWork: z.boolean().optional(),
   appleIntelligenceAvailable: z.boolean().nullable().optional(),
 });
-export type DeviceRegisterInput = z.infer<typeof deviceRegisterInput>;
 
 /** @public The Device and DeviceInstall identities produced by `device.register`. */
 export const deviceRegisterOutput = z.object({
@@ -24,7 +23,6 @@ export const deviceRegisterOutput = z.object({
   automaticWork: z.boolean(),
   remotePaused: z.boolean(),
 });
-export type DeviceRegisterOutput = z.infer<typeof deviceRegisterOutput>;
 
 /** @public Pause or resume background work on every live install of a Device. */
 export const deviceSetAllPausedInput = z.object({
