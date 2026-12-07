@@ -42,6 +42,7 @@ import { decide } from "./decide";
 import { drainCubbyDriftChecks } from "./drift";
 import { householdWrite } from "./gate";
 import { ASK_OUTCOME_FIELD, askSubject } from "./keys";
+import { visitIntent } from "./publication-intent";
 
 export { nextWakeSql as kernelNextSql } from "./claim";
 import { workAdmissionQuietHoursEnd } from "~/server/kernel/quiet-hours";
@@ -178,7 +179,7 @@ async function runScopeBatch(
   const activity = { asks: false, passes: false, drifts: false };
   await withKernelRoundActivity(activity, () =>
     runClaimedScopes(db, registry, order[served]!, claimed, {
-      releaseBaseline: false,
+      intent: visitIntent({}),
       mode: "background",
     }),
   );
@@ -471,10 +472,8 @@ async function reconcileDirtied(
         reconciler,
         claimed,
         {
-          releaseBaseline: false,
+          intent: visitIntent(options),
           mode: "member",
-          sweep: options.sweep,
-          followUp: options.followUp,
         },
       )) {
         outcomes.set(

@@ -142,6 +142,7 @@ import { createKernel, type Kernel } from "./kernel";
 import { answerKey, scopeOwnerKey } from "./keys";
 import { runClaimedPages } from "./pass";
 import { machineryActorSql, machineryStageSql } from "./projection";
+import { visitIntent } from "./publication-intent";
 import { LockedReadChangedError } from "./reads";
 import { ownedColumns } from "./registry";
 import { dependentScope } from "./testing/dependent-scope.fixtures";
@@ -471,7 +472,7 @@ describe("evidence-facts kernel", () => {
           reconciler,
           computed,
           claimed,
-          { releaseBaseline: false, mode: "member" },
+          { intent: visitIntent({}), mode: "member" },
         )
       )[0]?.status,
     ).toBe("conflict");
@@ -864,7 +865,7 @@ describe("evidence-facts kernel", () => {
         ]);
         await runClaimedScopes(ctx.db, kernel.registry, owner, claims, {
           mode: "background",
-          releaseBaseline: false,
+          intent: visitIntent({}),
         });
       } else {
         await kernel.reconcileNow(ctx.db, [scope]);
@@ -1266,7 +1267,7 @@ describe("evidence-facts kernel", () => {
           fixture.module.reconcilers[0]!,
           [first!],
           [claim!],
-          { releaseBaseline: false, mode: "member" },
+          { intent: visitIntent({}), mode: "member" },
         )
       )[0]?.status,
     ).toBe("conflict");
@@ -2068,7 +2069,7 @@ describe("evidence-facts kernel", () => {
       kernel.registry,
       kernel.registry.reconcilers.get(scope.kind)!,
       claims,
-      { mode: "background", releaseBaseline: false },
+      { mode: "background", intent: visitIntent({}) },
     );
     expect(outcomes.map((item) => item.status)).toEqual(["waiting"]);
     expect(await purchases(ctx.db)).toEqual([
@@ -2118,7 +2119,7 @@ describe("evidence-facts kernel", () => {
       kernel.registry,
       reconciler,
       claims,
-      { mode: "background", releaseBaseline: false },
+      { mode: "background", intent: visitIntent({}) },
     );
     expect(outcomes.map((item) => item.status)).toEqual(["conflict"]);
     expect(
@@ -2682,7 +2683,7 @@ describe("evidence-facts kernel", () => {
         kernel.registry,
         reconciler,
         await claimScopes(q, kernel.registry, "catalog", 1, [scope]),
-        { mode: "background", releaseBaseline: false },
+        { mode: "background", intent: visitIntent({}) },
       );
 
     const dirty = async () =>
@@ -2769,7 +2770,7 @@ describe("evidence-facts kernel", () => {
       computed,
       claimed,
       {
-        releaseBaseline: false,
+        intent: visitIntent({}),
         mode: "background",
       },
     );
@@ -3865,7 +3866,7 @@ describe("evidence-facts kernel", () => {
           kernel.registry,
           kernel.registry.reconcilers.get(scope.kind)!,
           claims,
-          { mode: "background", releaseBaseline: false },
+          { mode: "background", intent: visitIntent({}) },
         );
         expect(outcomes.map((item) => item.status)).toEqual(["conflict"]);
       });
@@ -3926,7 +3927,7 @@ describe("evidence-facts kernel", () => {
         kernel.registry,
         reconciler,
         claims,
-        { mode: "background", releaseBaseline: false },
+        { mode: "background", intent: visitIntent({}) },
       );
       expect(outcomes.map((item) => item.status)).toEqual([
         "conflict",
@@ -4647,7 +4648,7 @@ describe("evidence-facts kernel", () => {
       computed,
       claimed,
       {
-        releaseBaseline: false,
+        intent: visitIntent({}),
         mode: "background",
       },
     );

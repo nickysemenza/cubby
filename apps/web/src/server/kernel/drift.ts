@@ -82,6 +82,7 @@ import {
   hashCanonical,
   recordSubject,
 } from "./keys";
+import { approvalIntent } from "./publication-intent";
 import type { KernelRegistry } from "./registry";
 import { acceptanceBasis } from "./scope-history";
 import { wakeAfterCommit } from "./wake";
@@ -996,8 +997,7 @@ async function approveOne(
           [plan.computed],
           [claimed],
           {
-            approval: plan,
-            releaseBaseline: plan.releaseBaseline,
+            intent: approvalIntent([plan], plan.releaseBaseline),
             mode: options.mode,
             ...(options.guard ? { guard: options.guard } : {}),
           },
@@ -1614,9 +1614,6 @@ async function approveReviewedChunk(
         if (claims.size !== ready.length)
           throw new BatchFallbackError("partial-claim");
 
-        const approvals = new Map(
-          ready.map((item) => [scopeKeyOf(item.entry.scope), item.plan]),
-        );
         const outcomes = await applyComputed(
           tx,
           registry,
@@ -1624,8 +1621,10 @@ async function approveReviewedChunk(
           ready.map((item) => item.plan.computed),
           ready.map((item) => claims.get(scopeKeyOf(item.entry.scope))!),
           {
-            approvals,
-            releaseBaseline,
+            intent: approvalIntent(
+              ready.map((item) => item.plan),
+              releaseBaseline,
+            ),
             mode: "member",
           },
         );

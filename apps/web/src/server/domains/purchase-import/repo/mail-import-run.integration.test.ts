@@ -51,6 +51,7 @@ import { kernelCtx } from "~/server/domains/run/service/suggestion-sweep.fixture
 import { machineryHandlers } from "~/server/domains/work/operations/machinery.server";
 import { systemPrincipal } from "~/server/http/authenticate";
 import { reconcileNow } from "~/server/kernel/api";
+import { visitIntent } from "~/server/kernel/publication-intent";
 import {
   createProductIdentityFixture,
   makeProductInput,
@@ -213,7 +214,7 @@ describe("mail research admission", () => {
       );
       expect(claims.length).toBeGreaterThan(0);
       await runClaimedScopes(ctx.db, registry, emailState, claims, {
-        releaseBaseline: false,
+        intent: visitIntent({}),
         mode: "background",
       });
     };
