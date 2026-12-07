@@ -17,6 +17,7 @@ import {
   planLineMatch,
   restatesRecordedLines,
 } from "~/server/domains/purchase-money/policy/accepted-source";
+import { heldLineRecord } from "~/server/domains/purchase-money/policy/held-line-record";
 import { sameLineTitle } from "~/server/domains/purchase-money/policy/import-lines";
 import { restatesOrderCapture } from "~/server/domains/purchase-money/policy/order-cancellation";
 import {
@@ -55,6 +56,7 @@ import type { Input } from "~/server/domains/purchase-money/repo/purchase-event-
 import {
   purchaseEventTargets,
   recordPurchaseValue,
+  rejectedRecord,
   retainPurchaseValue,
 } from "~/server/domains/purchase-money/repo/purchase-record";
 import { lineIdentifiers } from "~/server/domains/purchase-money/repo/writer-decisions";
@@ -737,8 +739,11 @@ export function reconcileOrderPurchase(
       { authored: !!seed && !seed.baseline, clearUnlinkedQuantity: true },
     );
   };
+  // A retired allocation's legacy seed is history, not a planned slice.
   const manualAllocations = seeds.filter(
-    (seed) => seed.target === allocationRecords,
+    (seed) =>
+      seed.target === allocationRecords &&
+      !rejectedRecord(c, seed.target, seed.naturalKey),
   );
 
   const orderObservations = input.orders.map((row) => row.observation);
@@ -1973,8 +1978,14 @@ export function reconcileOrderPurchase(
   }
   for (const order of recordedItemization ? [] : allLines)
     for (const line of order.lines) {
-      const retainedLine = scopeChoices.get(
-        `line-record:${line.binding?.stableLineId ?? line.lineIndex}`,
+      const retainedLine = heldLineRecord(
+        scopeChoices.get(
+          `line-record:${line.binding?.stableLineId ?? line.lineIndex}`,
+        ),
+        line.amountMinor,
+        (id) =>
+          currentLines.find((row) => row.id === id) ??
+          input.expenses.find((row) => row.id === id),
       );
       const exact =
         order.refund || retainedLine?.kind === "none"
@@ -2057,7 +2068,27 @@ export function reconcileOrderPurchase(
           ),
         )
         .get("productId");
-      if (choice?.kind === "new" || (!choice && line.binding?.createProduct)) {
+      // A re-extracted capture renames its stable lines; the item this line
+      // retains keeps the Product an `existing` answer for its earlier line
+      // already reviewed, so a fresh request to create one is stale.
+      const priorProductId = prior?.productId;
+      const reviewedProduct =
+        !!priorProductId &&
+        [...scopeChoices].some(
+          ([field, held]) =>
+            field.startsWith("line:") &&
+            !!held.value &&
+            typeof held.value === "object" &&
+            !Array.isArray(held.value) &&
+            held.value.kind === "existing" &&
+            typeof held.value.productId === "string" &&
+            c.reference("product", held.value.productId) ===
+              c.reference("product", priorProductId),
+        );
+      if (
+        !reviewedProduct &&
+        (choice?.kind === "new" || (!choice && line.binding?.createProduct))
+      ) {
         c.gap.agent("the reviewed Product identity for this accepted item", {
           cause: "purchaseEvent.order.reviewed-product-identity-accepted-item",
         });
@@ -2510,6 +2541,7 @@ export function reconcileOrderPurchase(
       ]),
       adoptedId: statementChargeKey ? settlement?.id : undefined,
       ownedHere,
+      orderTotalMinor: accepted.totalMinor,
     }).length
   ) {
     c.disagree("current payment evidence does not explain recorded settlement");
