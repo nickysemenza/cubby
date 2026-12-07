@@ -644,15 +644,21 @@ describe("photo run lifecycle", () => {
 
   it("registers only the initiating install and never stores the push token in an error", async () => {
     const { run } = await seedRun({ processor: "external", describe: "ready" });
-    const initiator = await insertWithShortcode(ctx.db, "device", {
-      installationId: `lifecycle-${crypto.randomUUID()}`,
+    const initiatorDevice = await insertWithShortcode(ctx.db, "device", {
       name: "Synthetic Phone",
       platform: "ios",
     });
-    const other = await insertWithShortcode(ctx.db, "device", {
+    const initiator = await insertWithShortcode(ctx.db, "deviceInstall", {
+      deviceId: initiatorDevice.id,
       installationId: `lifecycle-${crypto.randomUUID()}`,
+    });
+    const otherDevice = await insertWithShortcode(ctx.db, "device", {
       name: "Synthetic Tablet",
       platform: "ios",
+    });
+    const other = await insertWithShortcode(ctx.db, "deviceInstall", {
+      deviceId: otherDevice.id,
+      installationId: `lifecycle-${crypto.randomUUID()}`,
     });
     await getDb(ctx.db)
       .update(runTable)
@@ -668,15 +674,21 @@ describe("photo run lifecycle", () => {
     await expect(
       registerPhotoRunLiveActivity(
         ctx.db,
-        buildActorContext(ctx.actor.userId, "web", { deviceId: other.id }),
+        buildActorContext(ctx.actor.userId, "web", {
+          deviceId: otherDevice.id,
+          deviceInstallId: other.id,
+        }),
         input,
       ),
-    ).rejects.toThrow(/started on another device/);
+    ).rejects.toThrow(/started on another install/);
     // No APNs credentials on the test host: registration succeeds and the
     // missing configuration is recorded instead of thrown.
     await registerPhotoRunLiveActivity(
       ctx.db,
-      buildActorContext(ctx.actor.userId, "web", { deviceId: initiator.id }),
+      buildActorContext(ctx.actor.userId, "web", {
+        deviceId: initiatorDevice.id,
+        deviceInstallId: initiator.id,
+      }),
       input,
     );
 
@@ -893,14 +905,17 @@ describe("photo run lifecycle", () => {
   it("never ends a freshly registered Activity from a push made with the old token", async () => {
     const { run } = await seedRun({ processor: "external" });
     const device = await insertWithShortcode(ctx.db, "device", {
-      installationId: `lifecycle-${crypto.randomUUID()}`,
       name: "Synthetic Phone",
       platform: "ios",
+    });
+    const install = await insertWithShortcode(ctx.db, "deviceInstall", {
+      deviceId: device.id,
+      installationId: `lifecycle-${crypto.randomUUID()}`,
     });
     await getDb(ctx.db).insert(runPushRegistration).values({
       kind: "live_activity",
       runId: run.id,
-      deviceId: device.id,
+      deviceId: install.id,
       pushToken: "0011223344556677",
       apnsEnvironment: "development",
       appIdentity: "production",
@@ -968,17 +983,21 @@ describe("photo run lifecycle", () => {
   /** An external, described Run started on a synthetic phone with alerts on. */
   const seedAlertRun = async () => {
     const { run } = await seedRun({ processor: "external" });
-    const phone = await insertWithShortcode(ctx.db, "device", {
-      installationId: `lifecycle-${crypto.randomUUID()}`,
+    const phoneDevice = await insertWithShortcode(ctx.db, "device", {
       name: "Synthetic Phone",
       platform: "ios",
+    });
+    const phone = await insertWithShortcode(ctx.db, "deviceInstall", {
+      deviceId: phoneDevice.id,
+      installationId: `lifecycle-${crypto.randomUUID()}`,
     });
     await getDb(ctx.db)
       .update(runTable)
       .set({ deviceId: phone.id })
       .where(eq(runTable.id, run.id));
     const actor = buildActorContext(ctx.actor.userId, "web", {
-      deviceId: phone.id,
+      deviceId: phoneDevice.id,
+      deviceInstallId: phone.id,
     });
     const runId = parseShortcodeFor("run", run.shortcode);
     await registerPhotoRunNotification(ctx.db, actor, {
@@ -1177,7 +1196,7 @@ describe("photo run lifecycle", () => {
     const { run } = await seedRun({ processor: "external" });
     // The Run names an install with no Device row, so the registration
     // insert fails its foreign key with the token among its parameters.
-    const ghost = parseEntityId("device", crypto.randomUUID());
+    const ghost = parseEntityId("deviceInstall", crypto.randomUUID());
     await getDb(ctx.db)
       .update(runTable)
       .set({ deviceId: ghost })
@@ -1185,7 +1204,7 @@ describe("photo run lifecycle", () => {
     const token = "c0ffee00c0ffee00c0ffee00";
     const failure = await registerPhotoRunNotification(
       ctx.db,
-      buildActorContext(ctx.actor.userId, "web", { deviceId: ghost }),
+      buildActorContext(ctx.actor.userId, "web", { deviceInstallId: ghost }),
       {
         runId: parseShortcodeFor("run", run.shortcode),
         deviceToken: token,

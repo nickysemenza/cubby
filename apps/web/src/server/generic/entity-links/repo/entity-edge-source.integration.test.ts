@@ -446,7 +446,6 @@ describe("entity edge source", () => {
     });
     const device = await insertWithShortcode(ctx.db, "device", {
       name: "Synthetic camera",
-      installationId: crypto.randomUUID(),
       platform: "ios",
       ledgerPartyId: owner.id,
     });

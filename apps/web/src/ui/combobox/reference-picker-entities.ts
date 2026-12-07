@@ -7,6 +7,7 @@ import type { PickerEntity } from "./combobox-types";
  */
 const referencePickerEntities = new Set<PickerEntity>([
   "cookbook",
+  "device",
   "ingredient",
   "location",
   "product",

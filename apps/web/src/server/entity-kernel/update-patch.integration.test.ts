@@ -70,19 +70,14 @@ describe("entity kernel update patch", () => {
         createDevice(
           ctx.db,
           {
-            installationId: crypto.randomUUID(),
             name: "Scalar patch tablet",
             platform: "ios",
-            appVersion: "1.0",
-            osVersion: "18.0",
-            automaticWork: true,
-            remotePaused: false,
             ledgerPartyId: null,
           },
           ctx.actor,
         ),
-      seed: { appVersion: "1.1" },
-      patch: { remotePaused: true },
+      seed: { name: "Scalar patch tablet v2" },
+      patch: { name: "Renamed scalar tablet" },
       noopKeepsUpdatedAt: false,
     },
   ] as const satisfies ReadonlyArray<{

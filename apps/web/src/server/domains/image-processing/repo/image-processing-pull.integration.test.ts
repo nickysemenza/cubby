@@ -16,6 +16,7 @@ import {
   imageProcessingJob,
 } from "~/server/db/schema";
 import { createDevice } from "~/server/domains/device/repo/device";
+import { createDeviceInstall } from "~/server/domains/device/repo/device-install";
 import { imageExecutionReceipts } from "~/server/domains/image-processing/repo/execution-receipts";
 import {
   IMAGE_APPLE_DESCRIPTION_PROCESSOR_REVISION,
@@ -288,12 +289,19 @@ describe("background companion leases", () => {
   it("releases a refused batch hand-off without an attempt", async () => {
     const waiting = await job(IMAGE_APPLE_DESCRIPTION_PROCESSOR_REVISION);
     const device = hello();
-    await createDevice(
+    const parent = await createDevice(
       ctx.db,
       {
-        installationId: device.deviceId,
         name: "Synthetic stopped phone",
         platform: "ios",
+      },
+      TEST_ACTOR,
+    );
+    await createDeviceInstall(
+      ctx.db,
+      {
+        deviceId: parent.output.id,
+        installationId: device.deviceId,
         appVersion: "1",
         osVersion: "26",
         automaticWork: false,

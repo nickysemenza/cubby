@@ -275,6 +275,10 @@ const NON_GRAPH_ENTITY_FK_EXEMPTIONS = {
     classification: "ownership",
     reason: "a push registration owned by its Run",
   },
+  "DeviceMachineKey.deviceId": {
+    classification: "ownership",
+    reason: "machine identity keys owned by their physical Device",
+  },
   "DeviceAlertDelivery.deviceId": {
     classification: "ownership",
     reason:

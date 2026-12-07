@@ -504,13 +504,14 @@ describe("declared entity displays", () => {
     const lastSeenAt = new Date("2026-03-04T05:06:07.000Z");
     const overrides = editableFieldOverrides(
       queryClient,
-      "device",
-      { id: "DEV-4K7M", lastSeenAt },
+      "deviceInstall",
+      { id: "DVI-4K7M", lastSeenAt },
       ["lastSeenAt"],
       vi.fn().mockResolvedValue(undefined),
     );
     const lastSeen = overrides.lastSeenAt;
-    if (!lastSeen) throw new Error("Device last seen override is missing");
+    if (!lastSeen)
+      throw new Error("Device install last seen override is missing");
     const harness = createBrowserTestHarness();
     const view = render(<>{lastSeen().value}</>, { wrapper: harness.wrapper });
 

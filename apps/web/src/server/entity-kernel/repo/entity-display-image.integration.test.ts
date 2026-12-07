@@ -562,13 +562,8 @@ describe("entity display image resolver", () => {
     const device = await createDevice(
       ctx.db,
       {
-        installationId: crypto.randomUUID(),
         name: "Test device",
         platform: "ios",
-        appVersion: null,
-        osVersion: null,
-        automaticWork: true,
-        remotePaused: false,
         productId: hardware.id,
       },
       ctx.actor,

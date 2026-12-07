@@ -378,7 +378,13 @@ export async function seedReferenceUniverse(
   // `image` has no kernel create (see SKIPPED_ENTITIES); insert it directly.
   const image = await createImageFixture(db, "list-smoke");
   record(image.shortcode);
-  await seed("device", { installationId: "reference-universe-install" });
+  const seededDevice = await seed("device");
+  if (seededDevice) {
+    await seed("deviceInstall", {
+      deviceId: seededDevice.id,
+      installationId: "reference-universe-install",
+    });
+  }
 
   await seedPostPipelineCoverage(db, {
     seed,

@@ -71,6 +71,7 @@ describe("image-processing doorbell idle state", () => {
     await stub.recordDeviceSynced({
       ...pull,
       deviceId: crypto.randomUUID(),
+      deviceInstallId: crypto.randomUUID(),
       remotePaused: false,
       deviceGeneration: 0,
       nowMs: now,
@@ -99,6 +100,7 @@ describe("image-processing doorbell idle state", () => {
     const stub = env.IMAGE_PROCESSING.getByName(crypto.randomUUID());
     const now = Date.parse("2026-12-06T20:00:00Z"); // noon PT (daytime)
     const deviceId = crypto.randomUUID();
+    const deviceInstallId = crypto.randomUUID();
     const pull = {
       installationId: crypto.randomUUID(),
       fingerprint: "synthetic-v1",
@@ -109,6 +111,7 @@ describe("image-processing doorbell idle state", () => {
     const synced = {
       installationId: pull.installationId,
       deviceId,
+      deviceInstallId,
       fingerprint: pull.fingerprint,
       remotePaused: false,
       automaticWork: true,
@@ -125,7 +128,10 @@ describe("image-processing doorbell idle state", () => {
       skip: true,
       remotePaused: false,
     });
-    expect(await stub.getCachedDeviceId(pull.installationId)).toBe(deviceId);
+    expect(await stub.getCachedDevice(pull.installationId)).toEqual({
+      deviceId,
+      deviceInstallId,
+    });
     expect(
       await stub.checkIdlePull({ ...pull, fingerprint: "synthetic-v2" }),
     ).toMatchObject({ skip: false });
@@ -148,7 +154,7 @@ describe("image-processing doorbell idle state", () => {
     // pull that read the row before the edit.
     await stub.invalidateDevices();
     await stub.recordDeviceSynced(synced);
-    expect(await stub.getCachedDeviceId(pull.installationId)).toBeNull();
+    expect(await stub.getCachedDevice(pull.installationId)).toBeNull();
     expect(await stub.checkIdlePull(pull)).toEqual({
       skip: false,
       workEpoch: 1,

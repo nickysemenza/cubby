@@ -328,8 +328,19 @@ const detailSlots = {
     ),
   },
   device: {
+    installs: slot(() =>
+      named(import("~/features/device/installs"), "DeviceInstalls"),
+    ),
     notifications: slot(() =>
       named(import("~/features/device/notifications"), "DeviceNotifications"),
+    ),
+  },
+  deviceInstall: {
+    notifications: slot(() =>
+      named(
+        import("~/features/device/notifications"),
+        "DeviceInstallNotifications",
+      ),
     ),
   },
   run: {

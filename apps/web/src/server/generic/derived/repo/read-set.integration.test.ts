@@ -130,7 +130,9 @@ describe("deterministic cache rebuild", () => {
     await seedEntity(ctx.db, "gardenEntry", {
       locationId: parseShortcodeFor("location", await firstCode("Location")),
     });
-    await seedEntity(ctx.db, "device", {
+    const seededDevice = await seedEntity(ctx.db, "device");
+    await seedEntity(ctx.db, "deviceInstall", {
+      deviceId: seededDevice.id,
       installationId: crypto.randomUUID(),
     });
     await upsertCookbook(
