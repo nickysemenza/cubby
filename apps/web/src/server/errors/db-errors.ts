@@ -262,7 +262,7 @@ export function canRetryGateRefusal(error: UnparsedDatabaseError): boolean {
   return (
     !!outcome?.observed &&
     !outcome.writePossible &&
-    isHouseholdGateRefusal(error)
+    (isHouseholdGateRefusal(error) || findPgError(error)?.code === "55P03")
   );
 }
 

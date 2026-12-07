@@ -36,52 +36,6 @@ export const feedbackVerdict = z.enum([
   "dismissed",
   "ungraded",
 ]);
-const record = { entity: z.string().min(1), recordId: z.uuid() };
-export const suggestionSubjects = {
-  field: z.object({
-    kind: z.literal("field"),
-    ...record,
-    recordId: z.uuid().nullable(),
-    field: z.string().min(1),
-    draft: z.boolean().default(false),
-  }),
-  recommendation: z.object({
-    kind: z.literal("recommendation"),
-    ...record,
-    scope: z.string(),
-    candidateKey: z.string(),
-  }),
-  /** One provider charge: every observation sharing its v1 identity. */
-
-  transfer_pair: z.object({
-    kind: z.literal("transfer_pair"),
-    entity: z.literal("financialAccount"),
-    recordId: z.uuid(),
-    pairKey: z.string().min(1),
-  }),
-};
-const suggestionSubject = z.discriminatedUnion("kind", [
-  suggestionSubjects.field,
-  suggestionSubjects.recommendation,
-
-  suggestionSubjects.transfer_pair,
-]);
-
-/** Internal event authority is never a public entity, shortcode, or search target. */
-const publicSuggestionTarget = z.object({
-  entity: z.enum(shortcodeEntities),
-  recordId: z.uuid(),
-});
-export const suggestionProjectionTargets = {
-  field: publicSuggestionTarget,
-  recommendation: publicSuggestionTarget,
-  /** A Suggestion retains the canonical observation UUID behind its public code. */
-
-  transfer_pair: z.object({
-    entity: z.literal("financialAccount"),
-    recordId: z.uuid(),
-  }),
-};
 
 /** Frozen result of the real writer; totals remain SUM(Expense.cost). */
 export const mailImportOutcome = z.discriminatedUnion("kind", [
@@ -122,20 +76,6 @@ export const suggestionProducer = z.object({
   runId: entityIdSchema("run").nullable(),
   evaluationId: z.uuid().nullable(),
 });
-export const suggestionPublication = z
-  .object({
-    publicationKey: z.string().min(1),
-    family: suggestionFamily,
-    subject: suggestionSubject,
-    judgment: z.json(),
-    fingerprint: z.string().nullable(),
-    producer: suggestionProducer.nullable(),
-    evidence: z.json().nullable(),
-  })
-  .refine(
-    ({ family, subject }) => family === subject.kind,
-    "Suggestion family must match subject",
-  );
 /**
  * `system` records capture receipts only; it never grades or suppresses.
  * `evaluation` and `unknown` survive only on retained historical decisions.
@@ -148,7 +88,7 @@ export const feedbackAuthority = z.enum([
   "system",
 ]);
 const reviewIntent = z.enum(["history", "draft", "apply"]);
-export const feedbackEvent = z.object({
+const feedbackEvent = z.object({
   suggestionId: suggestionChildHandle,
   operationId: z.string().min(1),
   verdict: feedbackVerdict,
@@ -162,15 +102,6 @@ export const feedbackEvent = z.object({
   receipt: z.json().nullable().default(null),
   metadata: z.json().nullable().default(null),
 });
-/**
- * One retained decision on a Suggestion: a member's verdict, a system receipt
- * or an automatic application receipt. Corrected null stays distinct from no
- * correction, and an event is identified by its operation within its Suggestion.
- */
-export const suggestionDecision = feedbackEvent
-  .omit({ suggestionId: true })
-  .extend({ id: z.guid(), createdAt: z.iso.datetime() });
-export type SuggestionDecision = z.infer<typeof suggestionDecision>;
 
 export const suggestionReviewInput = feedbackEvent
   .omit({
@@ -236,10 +167,8 @@ export const suggestionReviewBatchOut = z.array(
   ]),
 );
 export type SuggestionFamily = z.infer<typeof suggestionFamily>;
-export type SuggestionSubject = z.infer<typeof suggestionSubject>;
 export type SuggestionProducer = z.infer<typeof suggestionProducer>;
 export type SuggestionCorrection = z.infer<typeof suggestionCorrection>;
-export type SuggestionSuppression = z.infer<typeof suggestionSuppression>;
 
 export type SuggestionReviewOut = z.infer<typeof suggestionReviewOut>;
 export type SuggestionReviewBatchOut = z.infer<typeof suggestionReviewBatchOut>;

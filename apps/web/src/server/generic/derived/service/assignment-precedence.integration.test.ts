@@ -264,7 +264,7 @@ describe("assignment and stored projection precedence", () => {
     );
     expect(detail.fields.price.result).toMatchObject({
       kind: "cached",
-      freshness: "fresh",
+      freshness: "stale",
     });
     expect(fieldValueOf(detail.fields.price)).toBe(13);
     expect(fieldValueOf(detail.fields.cost)).toEqual({

@@ -37,10 +37,8 @@ const runDetailStepsOut = z.object({
 });
 export type RunDetailStepsOut = z.infer<typeof runDetailStepsOut>;
 
-/** Suggestions a Run published in one family, newest first, bounded. */
-export const RUN_DECISION_LIMIT = 500;
 /** A Suggestion's stored statuses (`resolved`: answered without applying). */
-export const runDecisionStatus = z.enum([
+const runDecisionStatus = z.enum([
   "pending",
   "applied",
   "rejected",

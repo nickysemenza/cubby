@@ -42,9 +42,6 @@ export const suggestionAcceptanceReceipt = z.object({
   confidence: z.number().nullable(),
   threshold: z.number().nullable(),
 });
-export type SuggestionAcceptanceReceipt = z.infer<
-  typeof suggestionAcceptanceReceipt
->;
 export const suggestionSupersessionReceipt = z.object({
   reason: z.enum([
     "replacement",
@@ -55,9 +52,6 @@ export const suggestionSupersessionReceipt = z.object({
   evaluationId: z.uuid().nullable(),
   at: z.iso.datetime(),
 });
-export type SuggestionSupersessionReceipt = z.infer<
-  typeof suggestionSupersessionReceipt
->;
 
 /**
  * Why field automation evaluated a field, carried from scheduling to the

@@ -14,7 +14,8 @@ type AdvisoryLockNamespace =
   | "transfer-pair"
   | "transfer-pair-leg"
   | "run-vendor-account"
-  | "suggestion-review";
+  | "suggestion-review"
+  | "vendor-name";
 
 /**
  * The text a transaction lock hashes. Suggestion slots that guard the same

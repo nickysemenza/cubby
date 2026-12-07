@@ -54,6 +54,7 @@ import { distinctWebsiteDomain } from "~/lib/vendor/domains";
 import { holdFieldsValues } from "~/server/ai/fields/repo/field-decisions";
 import { fieldLabelIndexName } from "~/server/ai/fields/repo/plan";
 import type { Database, DrizzleTransaction } from "~/server/db";
+import { advisoryXactLock } from "~/server/db/advisory-lock";
 import { externalSource } from "~/server/db/external-identifier-tables";
 import { DECLARED_EDGE_MERGE_POLICIES } from "~/server/db/generated/declared-edges.gen";
 import { DECLARED_EDGE_DELETE_POLICIES } from "~/server/db/generated/declared-edges.gen";
@@ -696,8 +697,10 @@ export const findOrCreateVendor = async (
   },
 ): Promise<VendorId> => {
   const trimmed = name.trim();
+  const normalizedName = trimmed.replace(/\s+/g, " ").toLowerCase();
   return withTransactionOn(db, async (tx) => {
     await enterVendorNameWrite(tx);
+    await advisoryXactLock(tx, "vendor-name", normalizedName);
     const cleared = new Set(identity?.distinctFrom ?? []);
     const byName = await vendorIdentityMatches(tx, {
       names: [trimmed],
@@ -763,7 +766,8 @@ export const findOrCreateVendor = async (
       });
       const winner = raced.find(
         (candidate) =>
-          candidate.name.trim().toLowerCase() === trimmed.toLowerCase(),
+          candidate.name.trim().replace(/\s+/g, " ").toLowerCase() ===
+          normalizedName,
       );
       if (winner) return winner.id;
       throw error;

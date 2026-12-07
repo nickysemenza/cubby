@@ -1,26 +1,39 @@
+import { retryWithBackoff } from "@cubby/shared/retry";
+
 import type { Database, DrizzleTransaction } from "~/server/db";
 import {
   databaseForTransaction,
+  getDb,
   withTransaction,
 } from "~/server/db/helpers/core";
 
-import { openHouseholdWriteTransaction } from "./gate";
+import { isPgDeadlock, openHouseholdWriteTransaction } from "./gate";
 
 /**
  * `householdWrite` for a callback that takes the native transaction: read
- * committed, with the household write gate as its first statement, so every
- * read after it sees the writers the gate serialized before it.
+ * committed, with bounded `SET LOCAL` timeouts as its first statement and
+ * automatic top-level retry on Postgres deadlocks (`40P01`) and serialization
+ * retries (`40001`).
  */
 export const withHouseholdWrite = async <T>(
   db: Database,
   fn: (tx: DrizzleTransaction) => Promise<T>,
   mode: "member" | "background" | "queued" = "member",
   lane: "money" | "mail" | "catalog" = "money",
-): Promise<T> =>
-  withTransaction(db, async (tx) => {
-    await openHouseholdWriteTransaction(tx, mode, lane);
-    return fn(tx);
+): Promise<T> => {
+  const run = () =>
+    withTransaction(db, async (tx) => {
+      await openHouseholdWriteTransaction(tx, mode, lane);
+      return fn(tx);
+    });
+  if ("rollback" in getDb(db)) return run();
+  return retryWithBackoff(run, {
+    delayFor: (result, attempt) =>
+      !result.ok && isPgDeadlock(result.error) && attempt < 3
+        ? 25 + attempt * 50
+        : null,
   });
+};
 
 /** {@link withHouseholdWrite} whose callback receives a transaction-backed `Database`. */
 export const withHouseholdWriteDatabase = <T>(

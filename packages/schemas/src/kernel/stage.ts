@@ -39,7 +39,7 @@ export const kernelGapKind = z.enum([
   "unsupported",
 ]);
 
-export const memberHoldKind = z.enum([
+const memberHoldKind = z.enum([
   "duplicate",
   "settlement_conflict",
   "identity_ambiguity",

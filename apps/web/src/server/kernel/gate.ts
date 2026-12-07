@@ -101,9 +101,10 @@ export function isHouseholdWriteBusy(error: unknown): boolean {
   return false;
 }
 
-/** True when Postgres detected a row-lock deadlock (`40P01`). */
+/** True when Postgres detected a row-lock deadlock (`40P01`) or serialization/lock-set retry (`40001`). */
 export function isPgDeadlock(error: unknown): boolean {
-  return findPgError(error)?.code === "40P01";
+  const code = findPgError(error)?.code;
+  return code === "40P01" || code === "40001";
 }
 
 /** Retry a top-level write on transient admission refusal or Postgres deadlock (`40P01`). */

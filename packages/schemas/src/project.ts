@@ -1217,8 +1217,6 @@ export const projectAttentionReport = z.object({
   incompleteProjectIds: z.array(projectShortcode),
 });
 export type ProjectAttentionReport = z.infer<typeof projectAttentionReport>;
-export type ProjectAttentionIncompleteIds =
-  ProjectAttentionReport["incompleteProjectIds"];
 
 type _AttentionUnionIsExhaustive =
   ProjectAttentionType extends ProjectAttentionItem["type"]

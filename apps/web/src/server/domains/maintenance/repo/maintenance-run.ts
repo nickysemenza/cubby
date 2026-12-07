@@ -30,7 +30,7 @@ export const ACTIVE_MAINTENANCE_STATUSES = ["running", "paused_auth"] as const;
 const STALE_RUN_REAP_MS = 6 * 60 * 60 * 1000;
 const ORPHANED_EMAIL_REAP_MS = 2 * 60 * 60 * 1000;
 
-export type MaintenanceReapResult = {
+type MaintenanceReapResult = {
   reapedRuns: number;
   clearedResearchingCompleted: number;
   clearedResearchingUnsettled: number;
@@ -43,7 +43,7 @@ export type MaintenanceReapResult = {
  * (b) clears `Email.status = 'researching'` back to `'completed'` (if already linked/imported) or `'unsettled'` when `runId` is null or points to an ended/retired Run older than 2 hours (or just reaped),
  * (c) releases orphaned `waiting` / `source_held` emails whose holding Run already ended.
  */
-export async function reapStaleRunsAndOrphanedEmails(
+async function reapStaleRunsAndOrphanedEmails(
   db: Database,
   options: { now?: Date; excludeRunId?: RunId } = {},
 ): Promise<MaintenanceReapResult> {

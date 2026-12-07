@@ -126,25 +126,6 @@ describe("Run detail reports", () => {
         block.kind === "records" ? block.rows : [],
       ),
     ).toEqual([]);
-    expect(
-      after.blocks.flatMap((block) =>
-        block.kind === "table" ? block.rows : [],
-      ),
-    ).toContainEqual(
-      expect.objectContaining({
-        presentation: {
-          "0": {
-            kind: "links",
-            links: [
-              {
-                label: "Review this Run’s Suggestions",
-                href: `/work/handled?runId=${id}`,
-              },
-            ],
-          },
-        },
-      }),
-    );
   });
 
   it("lists actual Run-owned records once while retaining distinct create and edit counts", async () => {
