@@ -954,9 +954,120 @@ function linkShortcodeText(
   return null;
 }
 
+const DETAIL_LINK_HELPERS = new Set([
+  "entityDetailLink",
+  "browserEntityDetailLink",
+]);
+
+/** `entities[x].routes.detail` (or any `.routes.detail`) in an expression. */
+function isRoutesDetailMember(node: ESTree.Node): boolean {
+  const expr = unwrapExpression(node);
+  return (
+    expr.type === "MemberExpression" &&
+    !expr.computed &&
+    expr.property.type === "Identifier" &&
+    expr.property.name === "detail" &&
+    memberPropertyName(expr.object) === "routes"
+  );
+}
+
+/**
+ * A `<Link>` whose destination is one record's detail route: a literal
+ * `/…/$shortcode` (or `/usda/$id`) target, a manifest `routes.detail`, an
+ * `entityDetailParams(...)` param set, or a spread of the detail-link helpers.
+ */
+function isRecordDetailLink(opening: ESTree.JSXOpeningElement): boolean {
+  if (opening.name.type !== "JSXIdentifier" || opening.name.name !== "Link")
+    return false;
+  for (const attr of opening.attributes) {
+    if (attr.type === "JSXSpreadAttribute") {
+      const arg = unwrapExpression(attr.argument);
+      if (
+        arg.type === "CallExpression" &&
+        arg.callee.type === "Identifier" &&
+        DETAIL_LINK_HELPERS.has(arg.callee.name)
+      )
+        return true;
+      continue;
+    }
+    if (attr.name.type !== "JSXIdentifier" || !attr.value) continue;
+    const value =
+      attr.value.type === "JSXExpressionContainer"
+        ? attr.value.expression.type === "JSXEmptyExpression"
+          ? null
+          : unwrapExpression(attr.value.expression)
+        : attr.value;
+    if (!value) continue;
+    if (attr.name.name === "to") {
+      if (
+        value.type === "Literal" &&
+        typeof value.value === "string" &&
+        /\/\$(?:shortcode|id)$/.test(value.value) &&
+        ENTITY_HREF_RE.test(value.value.replace(/\$(?:shortcode|id)$/, ""))
+      )
+        return true;
+      if (isRoutesDetailMember(value)) return true;
+    }
+    if (
+      attr.name.name === "params" &&
+      value.type === "CallExpression" &&
+      value.callee.type === "Identifier" &&
+      (value.callee.name === "entityDetailParams" ||
+        value.callee.name === "browserEntityDetailParams")
+    )
+      return true;
+  }
+  return false;
+}
+
+function containsJsx(node: ESTree.Node): boolean {
+  const expr = unwrapExpression(node);
+  if (expr.type === "JSXElement" || expr.type === "JSXFragment") return true;
+  if (expr.type === "ConditionalExpression")
+    return containsJsx(expr.consequent) || containsJsx(expr.alternate);
+  if (expr.type === "LogicalExpression")
+    return containsJsx(expr.left) || containsJsx(expr.right);
+  return false;
+}
+
+/**
+ * A link whose only content is text with a rendered value: a record's name
+ * drawn as a hand-built link. Cards and tiles (an image, a row of elements)
+ * stay composition boundaries, and a fixed label ("Edit portion") is a
+ * navigation action; neither is reported.
+ */
+function rendersRecordName(node: ESTree.JSXElement): boolean {
+  // A link that names itself (a tile around `{children}` or an image) is a
+  // composition boundary; its content is not the record's name.
+  if (
+    node.openingElement.attributes.some(
+      (attr) =>
+        attr.type === "JSXAttribute" &&
+        attr.name.type === "JSXIdentifier" &&
+        attr.name.name === "aria-label",
+    )
+  )
+    return false;
+  let value = false;
+  for (const child of node.children) {
+    if (child.type === "JSXText") continue;
+    if (child.type === "JSXExpressionContainer") {
+      if (child.expression.type === "JSXEmptyExpression") continue;
+      if (containsJsx(child.expression)) return false;
+      value = true;
+      continue;
+    }
+    return false;
+  }
+  return value;
+}
+
 /**
  * Raw entity shortcodes rendered as plain JSX text or inside hand-rolled
- * `<Link>` / `<a>` elements instead of clickable `<EntityRefLink />` pills.
+ * `<Link>` / `<a>` elements instead of clickable `<EntityRefLink />` pills, and hand-built text `<Link>`s
+ * to a record's detail route (`EntityRefLink` draws the pill, or the bare
+ * linked name, with its hover preview and opening state). The ref-link
+ * implementations under `entity/components/` own the raw `<Link>`.
  */
 export const noRawEntityShortcodeRule = defineRule({
   meta: {
@@ -970,6 +1081,8 @@ export const noRawEntityShortcodeRule = defineRule({
         "Render entity shortcodes as clickable <EntityRefLink /> pills (or <ShortcodeProse>) instead of raw text.",
       handRolledLink:
         "Use <EntityRefLink /> instead of rendering a raw entity shortcode inside a hand-rolled link.",
+      detailLink:
+        "Use <EntityRefLink /> (with `bare` for a plain linked name) instead of a hand-built text <Link> to a record's detail route.",
     },
   },
   createOnce(context) {
@@ -1005,6 +1118,17 @@ export const noRawEntityShortcodeRule = defineRule({
           node.openingElement.name.name === "ShortcodeProse"
         )
           return;
+        if (
+          isRecordDetailLink(node.openingElement) &&
+          rendersRecordName(node) &&
+          !context.filename
+            .replaceAll("\\", "/")
+            .includes("/apps/web/src/entity/components/")
+        )
+          context.report({
+            node: node.openingElement,
+            messageId: "detailLink",
+          });
         const linkCode = linkShortcodeText(
           node.openingElement,
           context.sourceCode,

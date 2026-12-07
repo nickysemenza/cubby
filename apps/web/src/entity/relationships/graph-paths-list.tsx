@@ -62,7 +62,7 @@ export function GraphPathsList({
       {matches.map((node) => (
         <article key={graphRefKey(node)} className="py-3">
           <div className="mb-2 flex items-center justify-between gap-2">
-            <GraphRecordLink node={node} compact />
+            <GraphRecordLink node={node} />
             <Button
               size="sm"
               variant="ghost"

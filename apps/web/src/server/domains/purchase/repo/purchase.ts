@@ -234,6 +234,8 @@ import {
   resolveOrThrow,
   resolveShortcodes,
 } from "~/server/generic/shortcode/repo/shortcode-resolver";
+import { merge, decide } from "~/server/kernel/api";
+import { recordSubject } from "~/server/kernel/declare";
 import { enterWriteTransaction } from "~/server/kernel/gate";
 
 /** Actual spend is always `SUM(Expense.cost)`, never `statedTotal`. */
@@ -2090,7 +2092,6 @@ export const foldChargeInto = async (
   actor: ActorContext,
   options: PurchaseFoldOptions = {},
 ): Promise<void> => {
-  const { merge } = await import("~/server/kernel/api");
   const { purchaseRecords } =
     await import("~/server/domains/financial-transaction/repo/purchase-event-records");
   const result = await merge(databaseForTransaction(tx), {
@@ -2137,7 +2138,6 @@ export const foldChargeContents = async (
   // failure.
   if (options.lineCarries?.length) {
     const database = databaseForTransaction(tx);
-    const { decide, recordSubject } = await import("~/server/kernel/api");
     await updatePurchaseEventRecords(
       database,
       "expense",

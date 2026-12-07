@@ -15,6 +15,11 @@ import { ShortcodeProse } from "~/entity/prose/shortcode-prose";
 import { photoImport } from "~/integrations/tanstack-query/generated/domains/photoImport.gen";
 import { copyText } from "~/lib/clipboard";
 import { settleConcurrently } from "~/lib/concurrency-limiter";
+import {
+  ActionFailureNotice,
+  InlineLoadFailure,
+} from "~/ui/feedback/load-failure";
+import { LoadingLine } from "~/ui/feedback/loading-line";
 import { ProgressMeter, countedProgress } from "~/ui/feedback/progress-meter";
 import { Disclosure } from "~/ui/layout/disclosure";
 import { Row } from "~/ui/layout/row";
@@ -213,7 +218,11 @@ function PhotoRunContinuation({ runId }: { runId: RunDetail["publicId"] }) {
         status={successor.data?.status}
       />
       {successor.isError ? (
-        <StatusText tone="destructive">{successor.error.message}</StatusText>
+        <InlineLoadFailure
+          title="the continued Run"
+          error={successor.error}
+          onRetry={() => void successor.refetch()}
+        />
       ) : successor.data ? (
         successor.data.successorRunPublicId ? (
           <RunLink
@@ -224,7 +233,7 @@ function PhotoRunContinuation({ runId }: { runId: RunDetail["publicId"] }) {
           <ContinuedPhotoGroups run={successor.data} />
         )
       ) : (
-        <StatusText>Loading continued Run…</StatusText>
+        <LoadingLine label="Loading continued Run…" />
       )}
     </Section>
   );
@@ -233,8 +242,14 @@ function PhotoRunContinuation({ runId }: { runId: RunDetail["publicId"] }) {
 function ContinuedPhotoGroups({ run }: { run: RunDetail }) {
   const review = usePhotoRunReview(run.publicId, run.status, runHasAgent(run));
   if (review.isError)
-    return <StatusText tone="destructive">{review.error.message}</StatusText>;
-  if (!review.data) return <StatusText>Loading photo groups…</StatusText>;
+    return (
+      <InlineLoadFailure
+        title="photo groups"
+        error={review.error}
+        onRetry={() => void review.refetch()}
+      />
+    );
+  if (!review.data) return <LoadingLine label="Loading photo groups…" />;
   const pending = review.data.review.proposals.filter(
     (proposal) => proposal.state === "proposed",
   ).length;
@@ -361,7 +376,10 @@ function CurrentPhotoImportRunView({ run }: { run: RunDetail }) {
               </Button>
             </Row>
             {retry.isError ? (
-              <StatusText tone="destructive">{retry.error.message}</StatusText>
+              <ActionFailureNotice
+                title="Couldn't continue without the failed photos"
+                error={retry.error}
+              />
             ) : null}
           </Stack>
         ) : null}
@@ -477,7 +495,11 @@ function PhotoRunGroupingControl({
             : "Copy prompt for Claude/Codex"}
         </Button>
         {copy.isError ? (
-          <StatusText tone="destructive">{copy.error.message}</StatusText>
+          <ActionFailureNotice
+            title="Couldn't copy the prompt"
+            error={copy.error}
+            onRetry={() => copy.mutate()}
+          />
         ) : null}
       </Stack>
     );
@@ -507,14 +529,20 @@ function PhotoRunGroupingControl({
         {start.isPending ? "Starting agent…" : "Start grouping"}
       </Button>
       {start.isError ? (
-        <StatusText tone="destructive">
-          {start.error.message}{" "}
+        <>
+          <ActionFailureNotice
+            title="Couldn't start grouping"
+            error={start.error}
+          />
           {start.error.message.includes("Connect the Cubby agent") ? (
-            <a href="/api/import/agent/oauth/start" className="underline">
+            <a
+              href="/api/import/agent/oauth/start"
+              className="text-sm text-link underline"
+            >
               Connect agent
             </a>
           ) : null}
-        </StatusText>
+        </>
       ) : null}
     </>
   );

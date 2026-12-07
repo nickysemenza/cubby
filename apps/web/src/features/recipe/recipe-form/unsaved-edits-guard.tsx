@@ -1,17 +1,8 @@
 import type { FC } from "react";
 import { type Control, useFormState } from "react-hook-form";
 
+import { ConfirmDialog } from "~/ui/dialogs/confirm-dialog";
 import { useNavigationGuard } from "~/ui/hooks/use-navigation-guard";
-import {
-  AlertDialog,
-  AlertDialogAction,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
-} from "~/ui/primitives/alert-dialog";
 
 import type { RecipeFormValues } from "./types";
 
@@ -34,29 +25,18 @@ export const UnsavedEditsGuard: FC<{
     !released && (Object.keys(dirtyFields).length > 0 || imagesChanged);
   const guard = useNavigationGuard(dirty);
   return (
-    <AlertDialog
+    <ConfirmDialog
+      irreversible
+      title="Discard unsaved edits?"
+      description="Leaving now throws away the changes made to this recipe since it was last saved."
+      action="Discard edits"
+      cancel="Keep editing"
       open={guard.held}
       onOpenChange={(open) => {
         if (!open) guard.stay();
       }}
-    >
-      <AlertDialogContent>
-        <AlertDialogHeader>
-          <AlertDialogTitle>Discard unsaved edits?</AlertDialogTitle>
-          <AlertDialogDescription>
-            Leaving now throws away the changes made to this recipe since it was
-            last saved.
-          </AlertDialogDescription>
-        </AlertDialogHeader>
-        <AlertDialogFooter>
-          <AlertDialogCancel onClick={guard.stay}>
-            Keep editing
-          </AlertDialogCancel>
-          <AlertDialogAction variant="destructive" onClick={guard.leave}>
-            Discard edits
-          </AlertDialogAction>
-        </AlertDialogFooter>
-      </AlertDialogContent>
-    </AlertDialog>
+      onConfirm={guard.leave}
+      onCancel={guard.stay}
+    />
   );
 };

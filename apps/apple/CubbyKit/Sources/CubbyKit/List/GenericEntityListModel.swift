@@ -60,9 +60,13 @@ public final class GenericEntityListModel {
     }
 
     public let descriptor: EntityDescriptor
-    private var coreRows: [EntityRow] = []
+    private var coreRows: [EntityRow] = [] {
+        didSet { sectionsRevision &+= 1 }
+    }
     public var rows: [EntityRow] { coreRows }
-    public private(set) var meta: ListPageMeta?
+    public private(set) var meta: ListPageMeta? {
+        didSet { sectionsRevision &+= 1 }
+    }
     public private(set) var phase: Phase = .idle
     public private(set) var activity: Activity = .idle
     public private(set) var page = 1
@@ -83,20 +87,36 @@ public final class GenericEntityListModel {
         }
     }
     /// The selected declared view; `select(view:)` loads the timeline when it is `.timeline`.
-    public private(set) var view: ListView
+    public private(set) var view: ListView {
+        didSet { sectionsRevision &+= 1 }
+    }
     public private(set) var groupDimensions: [ListGroupDimension] = [] {
-        didSet { if groupDimensions != oldValue { collapsedSections = [] } }
+        didSet {
+            sectionsRevision &+= 1
+            if groupDimensions != oldValue { collapsedSections = [] }
+        }
     }
     /// Collapsed sections by `EntityListSection.path`, kept until the grouping changes.
     public private(set) var collapsedSections: Set<[String]> = []
     /// The existing native menu edits the opening dimension; supplied views retain the full path.
     public var groupBy: String? { groupDimensions.first?.key }
     public var groupLevel: Int? { groupDimensions.first?.level }
-    private var memberships: [(id: String, path: [String])] = []
+    private var memberships: [(id: String, path: [String])] = [] {
+        didSet { sectionsRevision &+= 1 }
+    }
     /// Whether a `list.tree` entity reads its rows nested under their parent.
-    public private(set) var nested: Bool
+    public private(set) var nested: Bool {
+        didSet { sectionsRevision &+= 1 }
+    }
     /// The first roots page's folded batches (`meta.batches`).
-    public private(set) var rootBatches: [ListBatch] = []
+    public private(set) var rootBatches: [ListBatch] = [] {
+        didSet { sectionsRevision &+= 1 }
+    }
+    /// Bumped by every input of `sections`. Reading it registers the observation a cached read
+    /// would otherwise skip; the cache rebuilds only when it (or the search state) moves.
+    private var sectionsRevision = 0
+    @ObservationIgnored private var sectionsCache:
+        (revision: Int, searching: Bool, sections: [EntityListSection]?)?
     /// Expanded record and batch nodes, kept across refreshes while they still exist.
     public internal(set) var expandedNodes: Set<String> = []
     var branches: [String: EntityTreeBranch] = [:]
@@ -187,8 +207,21 @@ public final class GenericEntityListModel {
         return choice.levelReason
     }
 
-    /// The loaded base rows in the server's sections, or nil when the list is not grouped.
+    /// The loaded base rows in the server's sections, or nil when the list is not grouped. Built
+    /// once per loaded page (or grouping change), not once per read: a grouped list body reads
+    /// it for every section header, collapse check and action.
     public var sections: [EntityListSection]? {
+        let revision = sectionsRevision
+        let searching = isSearching
+        if let cache = sectionsCache, cache.revision == revision, cache.searching == searching {
+            return cache.sections
+        }
+        let built = buildSections()
+        sectionsCache = (revision, searching, built)
+        return built
+    }
+
+    private func buildSections() -> [EntityListSection]? {
         guard groupChoice != nil, let groups = meta?.groups else { return nil }
         let batchKeys = Set(
             rootBatches(in: nil).compactMap { batch in
@@ -258,7 +291,9 @@ public final class GenericEntityListModel {
     private let client: CubbyClient
     private let pageSize: Int
     private let searchDebounceNanoseconds: UInt64
-    private var source: EntityListPageSource?
+    private var source: EntityListPageSource? {
+        didSet { sectionsRevision &+= 1 }
+    }
     private var requestGeneration = 0
     /// Owns both the load and response application, so joiners resume only after rows and page
     /// state have advanced. A caller's cancellation never cancels a still-wanted page.

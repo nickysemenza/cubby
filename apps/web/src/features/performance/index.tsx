@@ -28,6 +28,7 @@ import { Row } from "~/ui/layout/row";
 import { Stack } from "~/ui/layout/stack";
 import { Button } from "~/ui/primitives/button";
 import { type Fact, Facts } from "~/ui/records/facts";
+import { MeterBar } from "~/ui/values/meter-bar";
 
 import { type LiveQueryStats, readLiveQueryStats } from "./use-query-stats";
 
@@ -251,15 +252,7 @@ function Empty({ label }: { label: string }) {
 
 function Bar({ pct, tone = 1 }: { pct: number; tone?: number }) {
   return (
-    <div className="h-1 w-full overflow-hidden rounded-full bg-muted">
-      <div
-        className="h-full rounded-full"
-        style={{
-          width: `${Math.min(100, pct)}%`,
-          backgroundColor: `var(--chart-${tone})`,
-        }}
-      />
-    </div>
+    <MeterBar value={pct} max={100} size="xs" color={`var(--chart-${tone})`} />
   );
 }
 

@@ -4,9 +4,9 @@ import type {
 } from "@cubby/schemas/ingredient-cooccurrence";
 import { countLabel } from "@cubby/shared/pluralize";
 import { useSuspenseQuery } from "@tanstack/react-query";
-import { Link } from "@tanstack/react-router";
 import { useMemo } from "react";
 
+import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { recipe } from "~/integrations/tanstack-query/generated/domains/recipe.gen";
 import { NetworkChart } from "~/ui/charts/network-chart";
 import { QuerySection } from "~/ui/feedback/query-section";
@@ -95,14 +95,13 @@ function NetworkGraph({
           className="flex flex-wrap gap-2 py-2 text-xs"
         >
           {nodes.map((node) => (
-            <Link
+            <EntityRefLink
               key={node.id}
-              to="/ingredients/$shortcode"
-              params={{ shortcode: node.id }}
-              className="inline-flex min-h-11 items-center text-primary hover:underline sm:min-h-0"
-            >
-              {node.name} ({node.recipeCount})
-            </Link>
+              entity="ingredient"
+              id={node.id}
+              name={node.name}
+              qualifier={`(${node.recipeCount})`}
+            />
           ))}
         </nav>
         <ul className="max-h-64 space-y-2 overflow-auto">
@@ -117,13 +116,11 @@ function NetworkGraph({
               <ul className="pl-3">
                 {edge.recipes.map((recipe) => (
                   <li key={recipe.id}>
-                    <Link
-                      to="/recipes/$shortcode"
-                      params={{ shortcode: recipe.id }}
-                      className="inline-flex min-h-11 items-center text-primary hover:underline sm:min-h-0"
-                    >
-                      {recipe.name}
-                    </Link>
+                    <EntityRefLink
+                      entity="recipe"
+                      id={recipe.id}
+                      name={recipe.name}
+                    />
                   </li>
                 ))}
               </ul>

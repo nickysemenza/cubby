@@ -69,7 +69,8 @@ import {
   selectedListProjection,
 } from "~/server/generic/list/repo/list-projection";
 import { resolveLiveShortcode } from "~/server/generic/shortcode/repo/shortcode-resolver";
-import { decide, recordSubject } from "~/server/kernel/api";
+import { decide } from "~/server/kernel/api";
+import { recordSubject } from "~/server/kernel/declare";
 import { publishQualityFixtures } from "~/server/testing/quality.fixtures";
 import {
   createIngredientFixture,

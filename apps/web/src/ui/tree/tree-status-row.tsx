@@ -1,5 +1,6 @@
 import { getAppErrorDetails } from "~/lib/error-utils";
 import { openErrorDetailsDialog } from "~/ui/feedback/error-details-store";
+import { LoadingLine } from "~/ui/feedback/loading-line";
 import { Button } from "~/ui/primitives/button";
 import { Spinner } from "~/ui/primitives/spinner";
 
@@ -13,12 +14,7 @@ import type { ServerTreeChildStatus } from "../../entity/hooks/use-server-tree-c
  */
 export function TreeStatusRow({ status }: { status: ServerTreeChildStatus }) {
   if (status.kind === "loading")
-    return (
-      <output className="flex min-h-9 items-center gap-2 text-xs text-muted-foreground">
-        <Spinner size="sm" />
-        Loading nested rows…
-      </output>
-    );
+    return <LoadingLine label="Loading nested rows…" className="min-h-9" />;
   if (status.kind === "error") {
     const { message, diagnostics, requestId } = getAppErrorDetails(
       status.error,

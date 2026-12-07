@@ -1,4 +1,3 @@
-import { getErrorMessage } from "@cubby/shared";
 import { useQuery } from "@tanstack/react-query";
 import { z } from "zod";
 
@@ -12,6 +11,7 @@ import {
   formatCount,
   formatCurrency,
 } from "~/lib/number-format";
+import { InlineLoadFailure } from "~/ui/feedback/load-failure";
 import { Disclosure } from "~/ui/layout/disclosure";
 import { Row } from "~/ui/layout/row";
 import { Stack } from "~/ui/layout/stack";
@@ -127,7 +127,11 @@ export function ShopOrderPayload({
   if (query.isPending) return <StatusText>Loading Shop snapshot…</StatusText>;
   if (query.isError)
     return (
-      <StatusText tone="destructive">{getErrorMessage(query.error)}</StatusText>
+      <InlineLoadFailure
+        title="the order payload"
+        error={query.error}
+        onRetry={() => void query.refetch()}
+      />
     );
 
   const { rawPayload, shipments, expenses, variantProducts } = query.data;

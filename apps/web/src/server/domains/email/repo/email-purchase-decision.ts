@@ -59,12 +59,8 @@ import {
 import { requireMemberControl } from "~/server/domains/run/repo/agent-capabilities";
 import { createAppError } from "~/server/errors/app-error";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
-import {
-  householdWrite,
-  decide,
-  reconcileNow,
-  recordSubject,
-} from "~/server/kernel/api";
+import { householdWrite, decide, reconcileNow } from "~/server/kernel/api";
+import { recordSubject } from "~/server/kernel/declare";
 
 type OrderedMailOutcome = {
   checksum: string;

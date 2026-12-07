@@ -11,17 +11,13 @@ import { kernelGapWorkSource } from "~/server/domains/work/repo/record-facts";
 import { pendingSuggestionsWorkSource } from "~/server/domains/work/repo/work-suggestions";
 import { diagnosticWorkSources } from "~/server/domains/work/service/work-diagnostics";
 import type { WorkQueueComposition } from "~/server/generic/work-queue/repo/work-queue";
+import { scopeGapRecords, listWorkCauseKeys } from "~/server/kernel/api";
 
 const scopeWorkSource = kernelGapWorkSource(
   async (memberPartyId, cause, options) => {
-    const { scopeGapRecords } = await import("~/server/kernel/api");
     return scopeGapRecords(memberPartyId, cause, options);
   },
-  async (db, scope) =>
-    (await import("~/server/kernel/api")).listWorkCauseKeys(
-      db,
-      scope.memberPartyId ?? null,
-    ),
+  async (db, scope) => listWorkCauseKeys(db, scope.memberPartyId ?? null),
 );
 
 export const workQueueComposition = async (): Promise<WorkQueueComposition> => {

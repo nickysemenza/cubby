@@ -11,6 +11,7 @@ import {
 } from "~/ui/feedback/loading-skeletons";
 import { useDocumentTitle } from "~/ui/hooks/use-document-title";
 import { PageWrapper } from "~/ui/layout/page-wrapper";
+import { Panel } from "~/ui/layout/panel";
 
 /** Router-wide default pending component (see `defaultPendingComponent`).
  * Shown during a route transition when the destination isn't ready yet — most
@@ -80,12 +81,12 @@ export function DetailPagePending() {
               )}
             </div>
           </header>
-          <div className="record-card record-glance">
+          <Panel tone="record" className="record-glance">
             <DetailSpecPlateLoading
               label={`Loading ${title} details…`}
               showHeading={false}
             />
-          </div>
+          </Panel>
         </div>
       </div>
     </PageWrapper>

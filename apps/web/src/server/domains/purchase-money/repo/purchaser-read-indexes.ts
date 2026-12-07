@@ -6,7 +6,7 @@ import { distinctWebsiteDomain } from "~/lib/vendor/domains";
 import { textArrayParam } from "~/server/db/helpers/array-param";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { ledgerParty, vendor } from "~/server/db/schema";
-import { defineReadIndex } from "~/server/kernel/api";
+import { defineReadIndex } from "~/server/kernel/declare";
 
 export const purchaserMembers = defineReadIndex(ledgerParty, {
   name: "ledgerParty.purchaserMembers",

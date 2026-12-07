@@ -204,7 +204,7 @@ describe("machinery retention", () => {
       "open-gap-input",
       "unconsumed",
     ];
-    // Field provenance still reads its answered Ask.
+    // Field provenance and record history read the Ask until its Answer carries them.
     const [fieldAsk] = await db
       .insert(ask)
       .values({
@@ -226,6 +226,11 @@ describe("machinery retention", () => {
       askId: fieldAsk!.id,
       requestIdentity: "identity-field",
       outputRevision: "rev-1",
+    });
+    await db.insert(askScope).values({
+      askId: fieldAsk!.id,
+      scopeKind: "record",
+      scopeKey: "product:synthetic-record",
     });
     const inserted = await db
       .insert(ask)
@@ -253,7 +258,11 @@ describe("machinery retention", () => {
         askId: idOf.get(`syn-answered-${field}`)!,
         ...(field === "legacy"
           ? {}
-          : { requestIdentity: `identity-${field}`, outputRevision: "rev-1" }),
+          : {
+              requestIdentity: `identity-${field}`,
+              outputRevision: "rev-1",
+              field,
+            }),
         createdAt: daysAgo(19),
       })),
     );
@@ -300,24 +309,38 @@ describe("machinery retention", () => {
       "syn-answered-unconsumed",
     ]);
 
-    // The backfill copies the legacy Ask's request onto its Answer; then it goes.
+    // The backfill copies each Ask's request onto its Answer; then they go.
     expect(await backfillAnswerRequestIdentity(ctx.db)).toEqual({
-      affected: 1,
+      affected: 2,
       more: false,
     });
     const [legacy] = await db
       .select({
         requestIdentity: answer.requestIdentity,
         outputRevision: answer.outputRevision,
+        field: answer.field,
       })
       .from(answer)
       .where(sql`${answer.inputHash} = 'syn-answered-legacy'`);
     expect(legacy).toEqual({
       requestIdentity: requestIdentityOf(envelope("legacy")),
       outputRevision: "rev-1",
+      field: "legacy",
+    });
+    const [field] = await db
+      .select({ field: answer.field, recordKey: answer.recordKey })
+      .from(answer)
+      .where(sql`${answer.inputHash} = 'syn-answered-field'`);
+    expect(field).toEqual({
+      field: "brand",
+      recordKey: "product:synthetic-record",
+    });
+    expect(await backfillAnswerRequestIdentity(ctx.db)).toEqual({
+      affected: 0,
+      more: false,
     });
     expect(await pruneRetiredAndSettledAsks(ctx.db, { now })).toEqual({
-      affected: 1,
+      affected: 2,
       more: false,
     });
   });

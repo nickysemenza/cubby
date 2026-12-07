@@ -1409,7 +1409,8 @@ describe("accepted source financial reconciliation", () => {
           inputsHash: "synthetic",
           difference,
         });
-        const gap = heldBaselineGap(scope, "synthetic", difference);
+        // An insert-only proposal holds no reviewed column.
+        const gap = heldBaselineGap(scope, "synthetic", difference, []);
         await database
           .update(scopeState)
           .set({

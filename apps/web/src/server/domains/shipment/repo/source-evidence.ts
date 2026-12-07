@@ -1,7 +1,7 @@
 import { sql } from "drizzle-orm";
 
 import { shipmentSourceCapture } from "~/server/db/schema";
-import { defineEvidence, rowKey } from "~/server/kernel/api";
+import { defineEvidence, rowKey } from "~/server/kernel/declare";
 
 /** Original captures are immutable; package identities are supplied by their observations. */
 export const shipmentCaptureEvidence = defineEvidence({

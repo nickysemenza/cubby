@@ -9,7 +9,7 @@ import {
   purchase,
   vendor,
 } from "~/server/db/schema";
-import { policyRemoval, writes, type Pure } from "~/server/kernel/api";
+import { policyRemoval, writes, type Pure } from "~/server/kernel/declare";
 
 export const purchaseRecords = writes(
   purchase,
@@ -32,6 +32,16 @@ export const purchaseRecords = writes(
   {
     entity: "purchase",
     createOnly: ["runId"],
+    review: {
+      money: ["statedTotal"],
+      ownership: [
+        "vendorId",
+        "vendorAccountId",
+        "purchaserOverrideId",
+        "orderId",
+      ],
+      moneyRecord: true,
+    },
     remove: async (tx, ids) =>
       void (await (
         await import("~/server/domains/purchase/repo/purchase")
@@ -80,6 +90,11 @@ export const expenseRecords = writes(
   ],
   {
     entity: "expense",
+    review: {
+      money: ["cost", "costType", "lineKind", "lineBasis", "economicRole"],
+      ownership: ["productId", "purchaseId"],
+      moneyRecord: true,
+    },
     remove: async (tx, ids) =>
       void (await (
         await import("~/server/domains/expense/repo/crud")
@@ -91,18 +106,22 @@ export const expenseRecords = writes(
   },
 );
 
-export const allocationRecords = writes(financialTransactionAllocation, [
-  "transactionId",
-  "purchaseId",
-  "amountMinor",
-  "confirmsMerchant",
-]);
-export const attributionRecords = writes(expenseAttribution, [
-  "expenseId",
-  "role",
-  "ledgerPartyId",
-  "weight",
-]);
+export const allocationRecords = writes(
+  financialTransactionAllocation,
+  ["transactionId", "purchaseId", "amountMinor", "confirmsMerchant"],
+  {
+    review: {
+      money: ["amountMinor"],
+      ownership: ["transactionId", "purchaseId"],
+      moneyRecord: true,
+    },
+  },
+);
+export const attributionRecords = writes(
+  expenseAttribution,
+  ["expenseId", "role", "ledgerPartyId", "weight"],
+  { review: { money: [], ownership: ["expenseId", "ledgerPartyId"] } },
+);
 const vendorCreation = z.object({
   name: z.string(),
   aliases: z.array(z.string()),
@@ -110,6 +129,7 @@ const vendorCreation = z.object({
 
 export const bookingVendors = writes(vendor, [], {
   entity: "vendor",
+  review: { money: [], ownership: [] },
   remove: policyRemoval("vendor"),
   createOnly: ["name", "aliases"],
   coalesceUpdate: (column, values) =>

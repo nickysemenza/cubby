@@ -55,10 +55,9 @@ import {
   decide,
   householdWrite,
   merge,
-  recordSubject,
   resolveForRead,
-  type DecisionInput,
 } from "~/server/kernel/api";
+import { recordSubject, type DecisionInput } from "~/server/kernel/declare";
 
 async function readLines(
   database: Database,

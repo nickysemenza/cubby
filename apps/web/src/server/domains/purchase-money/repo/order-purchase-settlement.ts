@@ -30,7 +30,8 @@ import { orderSettlementRoutes } from "~/server/domains/purchase-money/repo/orde
 import { PAYMENT_REVIEW_QUESTIONS } from "~/server/domains/purchase-money/repo/payment-match";
 import { settleOrderEvidence } from "~/server/domains/purchase-money/repo/settle-order-evidence";
 import { planFallbackExpenses } from "~/server/domains/purchase-money/repo/writer-plan";
-import { decide, isDriftGap, type DecisionInput } from "~/server/kernel/api";
+import { decide } from "~/server/kernel/api";
+import { isDriftGap, type DecisionInput } from "~/server/kernel/declare";
 import { canonicalJson, jsonSnapshot } from "~/server/lib/canonical-json";
 
 type Observation = typeof sourceOrderObservation.$inferSelect;

@@ -168,7 +168,8 @@ import {
 import { reportChangedRows } from "~/server/generic/removal/repo/kernel-writes";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
 import { insertWithShortcode } from "~/server/generic/shortcode/repo/shortcode-utils";
-import { indexKey } from "~/server/kernel/keys";
+import { decide, changed } from "~/server/kernel/api";
+import { recordSubject } from "~/server/kernel/declare";
 
 import { loadVendorCategoryEvidence } from "./vendor-suggestion-context";
 
@@ -750,7 +751,6 @@ export const findOrCreateVendor = async (
           .map((other) => other.id),
       );
       if (candidates.size) {
-        const { decide } = await import("~/server/kernel/api");
         await decide(
           databaseForTransaction(tx),
           identity.actor,
@@ -820,7 +820,6 @@ export async function decideVendorIdentity(
     const ids = await Promise.all(
       codes.map((code) => resolveOrThrow(tx, "vendor", code)),
     );
-    const { decide } = await import("~/server/kernel/api");
     await decide(
       databaseForTransaction(tx),
       actor,
@@ -1535,7 +1534,6 @@ export const mergeVendors = async (
       );
     assertBookingFolds(plan.folded.map((fold) => fold.booking));
     if (plan.orderChoices.length) {
-      const { decide, recordSubject } = await import("~/server/kernel/api");
       await decide(
         databaseForTransaction(tx),
         actor,
@@ -1730,14 +1728,12 @@ export const mergeVendors = async (
     if (removed) {
       // The survivor's identity now includes the absorbed Vendors, even
       // when its projected label itself did not change.
-      const { raiseKeys } = await import("~/server/kernel/api");
-      await raiseKeys(
-        tx,
-        [indexKey(fieldLabelIndexName(vendor), keepId)],
-        "write:Vendor",
-      );
+      await changed(databaseForTransaction(tx), {
+        index: { name: fieldLabelIndexName(vendor) },
+        values: [keepId],
+        reason: "write:Vendor",
+      });
     }
-    const { decide } = await import("~/server/kernel/api");
     await decide(
       databaseForTransaction(tx),
       actor,
@@ -1824,7 +1820,6 @@ export const vendorMergeEdgeHandlers = (context: VendorMergeEdgeContext) => {
       for (const { booking, notes, sourceConvergence } of plan.folded) {
         if (booking.rule === "c") continue;
         if (sourceConvergence) {
-          const { decide } = await import("~/server/kernel/api");
           await decide(
             databaseForTransaction(tx),
             actor,

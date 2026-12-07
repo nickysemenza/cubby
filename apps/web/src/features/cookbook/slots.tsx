@@ -17,6 +17,7 @@ import { recipeStreams } from "~/integrations/tanstack-query/generated/domains/r
 import { invalidateOperationTags } from "~/integrations/tanstack-query/operation-cache";
 import { ProgressMeter, countedProgress } from "~/ui/feedback/progress-meter";
 import { Disclosure } from "~/ui/layout/disclosure";
+import { Panel } from "~/ui/layout/panel";
 import { Row } from "~/ui/layout/row";
 import { Stack } from "~/ui/layout/stack";
 import { Button } from "~/ui/primitives/button";
@@ -32,11 +33,7 @@ import { Description } from "~/ui/text/description";
  */
 function ReextractNotice() {
   return (
-    <Row
-      align="center"
-      gap="sm"
-      className="border border-warning/40 bg-warning/5 p-2"
-    >
+    <Panel tone="warning" render={<Row align="center" gap="sm" />}>
       <WarningIcon className="size-4 shrink-0 text-warning" />
       <Description as="span" size="xs" className="text-warning-ink">
         Extracted with a retired format — re-extract from the EPUB to restore
@@ -48,7 +45,7 @@ function ReextractNotice() {
       >
         Go to import
       </Link>
-    </Row>
+    </Panel>
   );
 }
 

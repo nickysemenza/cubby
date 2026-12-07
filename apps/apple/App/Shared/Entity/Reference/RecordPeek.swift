@@ -30,7 +30,7 @@ struct RecordPeek: View {
                 if row == nil && !failed { LoadingIndicator(label: "Loading") }
             }
         }
-        .padding(FieldGuideTokens.Space.lg)
+        .padding(FieldGuideTokens.Space.md)
         .frame(minWidth: 280, idealWidth: 320, alignment: .topLeading)
         .task(id: ref) { await load() }
     }

@@ -56,11 +56,11 @@ import { computeBatch } from "./compute";
 import { evidenceVisibleTo, type Json, type ScopeRef } from "./define";
 import { machineryErrorText as rawText } from "./error-presentation";
 import { askGapCause, gapSinceSql } from "./held-gap";
-import { resolveForRead } from "./identity";
 import { recordSubject } from "./keys";
 import { memberActionScopes } from "./projection";
 import { idColumn, KernelContractError } from "./reads";
 import { bindingWrites, type KernelRegistry } from "./registry";
+import { resolveForRead } from "./resolve";
 import { ASK, RECORD_WAITER } from "./vocab";
 import { loadRunPasses } from "./work";
 

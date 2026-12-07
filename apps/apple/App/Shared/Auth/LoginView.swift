@@ -26,7 +26,7 @@ struct LoginView: View {
             GeometryReader { proxy in
                 ScrollView {
                     VStack(spacing: FieldGuideTokens.Space.xl) {
-                        Panel(padding: FieldGuideTokens.Space.xl, spacing: FieldGuideTokens.Space.lg) {
+                        Panel(padding: FieldGuideTokens.Space.xl, spacing: FieldGuideTokens.Space.md) {
                             VStack(alignment: .leading, spacing: FieldGuideTokens.Space.xs) {
                                 Text("Cubby")
                                     .font(.fieldGuideDisplay)

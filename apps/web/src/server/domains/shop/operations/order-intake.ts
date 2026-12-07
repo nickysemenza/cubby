@@ -66,12 +66,9 @@ import { recordChange } from "~/server/generic/changes/repo/change";
 import { ensureExternalSources } from "~/server/generic/entity-links/repo/entity-external-ids";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
 import { insertWithShortcode } from "~/server/generic/shortcode/repo/shortcode-utils";
-import {
-  HouseholdWriteBusyError,
-  householdWrite,
-  type Claim,
-} from "~/server/kernel/api";
+import { HouseholdWriteBusyError, householdWrite } from "~/server/kernel/api";
 import { passPageLimit } from "~/server/kernel/context";
+import type { Claim } from "~/server/kernel/declare";
 
 import type { MappedShopOrder } from "../policy/order";
 import { shopShipmentCaptures } from "../policy/shipments";

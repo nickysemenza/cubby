@@ -106,7 +106,7 @@ struct AddPhotoSheet: View {
                         }
                     }
                 }
-                .padding(FieldGuideTokens.Space.lg)
+                .padding(FieldGuideTokens.Space.md)
                 .frame(maxWidth: FieldGuideTokens.readingWidth, alignment: .leading)
                 .frame(maxWidth: .infinity)
             }

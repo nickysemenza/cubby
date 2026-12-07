@@ -169,7 +169,7 @@ struct SearchContent: View {
         } else if let outcome = search.lookupOutcome {
             ScrollView {
                 codePanel(for: outcome)
-                    .padding(FieldGuideTokens.Space.lg)
+                    .padding(FieldGuideTokens.Space.md)
             }
             .fieldGuideScreen()
         } else {

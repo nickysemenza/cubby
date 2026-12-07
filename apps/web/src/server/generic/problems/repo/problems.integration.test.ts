@@ -25,13 +25,9 @@ import {
 import { setDataException } from "~/server/generic/data-quality/repo/exceptions";
 import { resolveLiveShortcode } from "~/server/generic/shortcode/repo/shortcode-resolver";
 import { requireActor } from "~/server/http/request-context";
-import {
-  decide,
-  raiseKeys,
-  reconcileNow,
-  recordSubject,
-  rowKey,
-} from "~/server/kernel/api";
+import { decide, reconcileNow } from "~/server/kernel/api";
+import { recordSubject, rowKey } from "~/server/kernel/declare";
+import { raiseKeys } from "~/server/kernel/testing/raise-keys.fixtures";
 import { captureBackgroundQueue } from "~/server/testing/background-queue";
 import { publishQualityFixtures } from "~/server/testing/quality.fixtures";
 import {

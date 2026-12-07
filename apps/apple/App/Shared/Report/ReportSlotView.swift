@@ -308,7 +308,7 @@ struct ReportBlocksView: View {
                         Text(progress.label).font(.subheadline.weight(.medium))
                         Text(progress.summary).font(.caption).monospacedDigit()
                         if let total = progress.total {
-                            ProgressView(value: progress.processed, total: max(1, total))
+                            ProgressMeter(fraction: progress.processed / max(1, total))
                                 .accessibilityLabel(progress.label)
                                 .accessibilityValue(progress.summary)
                         } else {

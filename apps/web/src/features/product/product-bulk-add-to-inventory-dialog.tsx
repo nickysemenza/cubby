@@ -49,7 +49,7 @@ import { inventory } from "~/integrations/tanstack-query/generated/domains/inven
 import { product as productOperations } from "~/integrations/tanstack-query/generated/domains/product.gen";
 import { savedWithBackgroundWork } from "~/lib/recompute-summary";
 import { ErrorDisplay } from "~/ui/feedback/error-display";
-import { SimpleLoading } from "~/ui/feedback/loading-skeletons";
+import { LoadingLine } from "~/ui/feedback/loading-line";
 import { requiredLocationCode } from "~/ui/forms/form-fields";
 import { RemoveButton } from "~/ui/forms/remove-button";
 import { Row } from "~/ui/layout/row";
@@ -277,7 +277,7 @@ export const ProductBulkAddToInventoryDialog: FC<
       {/* Long product names must not push editable amounts past the viewport. */}
       <Stack gap="md" className="min-w-0">
         {!sole && locationId && stock.isFetching && (
-          <SimpleLoading text="Checking existing stock…" />
+          <LoadingLine align="center" label="Checking existing stock…" />
         )}
         {!sole && stock.error && (
           <ErrorDisplay

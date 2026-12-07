@@ -14,6 +14,13 @@ import {
 } from "~/server/db/schema";
 import { isTransferPairKind } from "~/server/domains/ledger-transfer/policy/transfer-kind";
 import { createAppError } from "~/server/errors/app-error";
+import {
+  append,
+  householdWrite,
+  reconcileNow,
+  decide,
+} from "~/server/kernel/api";
+import { evidenceRow, recordSubject } from "~/server/kernel/declare";
 import { jsonSnapshot } from "~/server/lib/canonical-json";
 
 async function admitTransferLegs(
@@ -141,8 +148,6 @@ export async function createTransferEvent(
   transactionIds: readonly string[],
   actor: ActorContext,
 ) {
-  const { append, evidenceRow, householdWrite, reconcileNow } =
-    await import("~/server/kernel/api");
   const { manualTransactionEvidence } =
     await import("~/server/domains/financial-transaction/repo/manual-evidence");
   return householdWrite(db, async (database) => {
@@ -198,8 +203,6 @@ export async function updateTransferEvent(
   transactions: readonly string[] | undefined,
   actor: ActorContext,
 ) {
-  const { householdWrite, decide, reconcileNow, recordSubject } =
-    await import("~/server/kernel/api");
   return householdWrite(db, async (database) => {
     const [owner] = await repositoryQueries(database)
       .select()

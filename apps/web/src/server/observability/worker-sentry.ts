@@ -10,6 +10,9 @@ import { SENTRY_IGNORED_ERRORS } from "~/lib/sentry-noise";
 import { scrubSentryEvent } from "~/lib/sentry-scrub";
 import { getSourceRelease } from "~/server/cf-env";
 
+/** Share of Worker requests, queue and cron events traced in Sentry. */
+const WORKER_TRACE_SAMPLE_RATE = 0.05;
+
 /**
  * The one Sentry configuration of the Worker: its handlers (`cf-server.ts`)
  * and the purchase agent's Durable Object share it.
@@ -31,10 +34,9 @@ export function workerSentryOptions(env: Env): Sentry.CloudflareOptions {
     beforeSend: scrubSentryEvent,
     // Drop known-noise messages before send — free-plan quota hygiene.
     ignoreErrors: SENTRY_IGNORED_ERRORS,
-    // Cloudflare native tracing already exports server spans. A sampled
-    // browser `sentry-trace` header overrides `tracesSampleRate: 0` in Sentry,
-    // so use a sampler to decline even inherited performance traces. Error
-    // capture remains enabled.
-    tracesSampler: () => 0,
+    // Sample 5% of Worker traces. A sampled browser `sentry-trace` header
+    // overrides a plain `tracesSampleRate`, so the sampler holds every trace,
+    // inherited or not, to the same 5% quota. Error capture is unaffected.
+    tracesSampler: () => WORKER_TRACE_SAMPLE_RATE,
   };
 }

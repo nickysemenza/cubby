@@ -4,6 +4,7 @@ import {
   problemQuery,
   problemQueryDeclarations,
 } from "@cubby/schemas/entity-definitions/problems/problem-registry";
+import { generatedEntityListFields } from "@cubby/schemas/entity-list-fields";
 import { describe, expect, it } from "vitest";
 
 import { metadataQueryClient } from "#web/tests/entity-metadata.ts";
@@ -22,7 +23,6 @@ import {
   encodeFilters,
 } from "../filters";
 import type { FilterSpecCore } from "../filters";
-import { entityFilterUrlKeys } from "../generated/entity-search.gen";
 
 const queryClient = await metadataQueryClient();
 
@@ -86,7 +86,9 @@ describe("Problem Query registry", () => {
           spec,
         ]),
       );
-      const urlKeys = new Set(entityFilterUrlKeys(parsedEntity.data));
+      const urlKeys = new Set<string>(
+        generatedEntityListFields[parsedEntity.data].filterUrlKeys,
+      );
 
       for (const core of coreSpecs) {
         // Bound help text is the editor's, not a Problem semantic.

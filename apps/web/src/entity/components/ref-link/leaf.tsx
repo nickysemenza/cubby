@@ -36,6 +36,7 @@ import { HoverCard, HoverCardContent } from "~/ui/primitives/hover-card";
 import { Spinner } from "~/ui/primitives/spinner";
 import { LazyTooltip } from "~/ui/primitives/tooltip";
 import {
+  RecordPill,
   type RecordPillFact,
   RecordPillHost,
   useRecordPillSlots,
@@ -231,9 +232,10 @@ function PreviewRefLink({
 }
 
 /**
- * A selectable entity pill (click toggles selection instead of navigating)
- * that keeps Cubby's entity identity mark, optional mixed-list type code,
- * and lazy hover/focus detail popover (with its Open action).
+ * A selectable entity pill (click toggles selection instead of navigating).
+ * It draws the shared `RecordPill` (mark, mixed-list type code, fact, badge)
+ * in its `selected` state, inside a pressed-state button that also owns the
+ * lazy hover/focus detail popover (with its Open action).
  */
 export function SelectableEntityChip({
   entity,
@@ -271,7 +273,6 @@ export function SelectableEntityChip({
     { entityKind: entity, entityId: id },
     emoji ? null : (displayImage ?? undefined),
   );
-  const typeCode = showTypeCode ? recordTypeCode(entity) : null;
   return (
     <>
       <button
@@ -285,50 +286,31 @@ export function SelectableEntityChip({
         }}
         {...triggerProps}
         className={cn(
-          "inline-flex min-h-(--record-pill-height) max-w-full min-w-0 cursor-pointer items-center gap-1 overflow-hidden rounded-(--brand-web-radius-chip) border py-px pr-1.5 pl-0.5 align-middle text-xs leading-none transition-colors duration-(--brand-motion-fast) outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-50",
-          selected
-            ? "border-primary/50 bg-primary/10 font-medium text-primary"
-            : "border-border bg-background font-normal text-muted-foreground hover:border-foreground/30 hover:bg-muted hover:text-foreground",
+          "inline-flex max-w-full min-w-0 cursor-pointer rounded-(--brand-web-radius-chip) align-middle outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-50",
+          !selected && "text-muted-foreground",
           className,
         )}
       >
-        <EntityIdentityMark
-          entity={entity}
-          id={id}
+        <RecordPill
           name={name}
-          displayImage={displayImage ?? resolvedImage}
-          emoji={emoji}
-          size="pill"
+          type={showTypeCode ? recordTypeCode(entity) : null}
+          fact={fact ? { text: fact } : null}
+          badge={badge}
+          state={selected ? "selected" : undefined}
+          oneLine
+          mark={
+            <EntityIdentityMark
+              entity={entity}
+              id={id}
+              name={name}
+              displayImage={displayImage ?? resolvedImage}
+              emoji={emoji}
+              size="pill"
+              // The chip's own hover card previews the record.
+              preview={false}
+            />
+          }
         />
-        {typeCode ? (
-          <span
-            aria-hidden
-            className={cn(
-              "shrink-0 font-mono text-[10px]",
-              selected ? "text-primary/75" : "text-muted-foreground",
-            )}
-          >
-            {typeCode}
-          </span>
-        ) : null}
-        <span className="min-w-0 truncate">{name}</span>
-        {fact ? (
-          <span
-            className={cn(
-              "shrink-0 border-l pl-1.5 font-mono text-2xs tabular-nums",
-              selected
-                ? "border-primary/25 text-primary/85"
-                : "border-border text-muted-foreground",
-            )}
-          >
-            {fact}
-          </span>
-        ) : null}
-        {badge ? (
-          <span className="shrink-0 rounded bg-primary/15 px-1 py-px font-mono text-[10px] font-normal text-primary">
-            {badge}
-          </span>
-        ) : null}
       </button>
       {hoverCard}
     </>

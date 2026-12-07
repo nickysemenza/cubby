@@ -22,7 +22,8 @@ import {
 } from "~/server/domains/email/repo/email-decision-sql";
 import type { emailLinkProjection } from "~/server/domains/email/repo/email-link-decision";
 import { emailLinkGroup } from "~/server/domains/email/repo/email-purchase-links";
-import { decide, householdWrite, recordSubject } from "~/server/kernel/api";
+import { decide, householdWrite, reconcileNow } from "~/server/kernel/api";
+import { recordSubject } from "~/server/kernel/declare";
 
 type Decision = typeof emailLinkProjection.$inferSelect;
 
@@ -292,7 +293,6 @@ export async function retractAutomaticEmailLinks(
       buildActorContext(userId.parse(input.decidedByUserId), "system"),
       clears,
     );
-    const { reconcileNow } = await import("~/server/kernel/api");
     await reconcileNow(database, scopes);
     return [input.emailId];
   });

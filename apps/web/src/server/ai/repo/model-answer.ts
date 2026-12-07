@@ -3,7 +3,7 @@ import { eq } from "drizzle-orm";
 import type { Database } from "~/server/db";
 import { answer } from "~/server/db/kernel-schema";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
-import type { AskKind } from "~/server/kernel/api";
+import type { AskKind } from "~/server/kernel/declare";
 import { askEnvelope, inputHashOf } from "~/server/kernel/envelope";
 
 /** Read metadata for a replay without requesting another producer call. */

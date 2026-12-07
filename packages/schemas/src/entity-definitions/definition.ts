@@ -125,7 +125,7 @@ export type WayfindingDomain = (typeof WAYFINDING_DOMAINS)[number];
  */
 export const WAYFINDING_DOMAIN_PRESENTATION = {
   cook: { label: "Cook", sfSymbol: "fork.knife" },
-  pantry: { label: "Pantry", sfSymbol: "shippingbox" },
+  pantry: { label: "Inventory", sfSymbol: "shippingbox" },
   plan: { label: "Plan", sfSymbol: "hammer" },
   garden: { label: "Garden", sfSymbol: "leaf" },
   house: { label: "House", sfSymbol: "house" },

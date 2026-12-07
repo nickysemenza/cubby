@@ -60,6 +60,7 @@ import {
   carrierCaptureEvidence,
   carrierClaimsConflict,
   carrierFormatEvidence,
+  carrierFormatExcludes,
   deliveryFieldCodes,
   loadCarrierHistory,
   resolveCarrierName,
@@ -80,7 +81,8 @@ import {
 } from "~/server/errors/app-error";
 import { recordChange } from "~/server/generic/changes/repo/change";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
-import { append, evidenceRow } from "~/server/kernel/api";
+import { append } from "~/server/kernel/api";
+import { evidenceRow } from "~/server/kernel/declare";
 import { enterHouseholdGate } from "~/server/kernel/gate";
 import { publishWorkGap } from "~/server/kernel/work-publication";
 import {
@@ -1305,7 +1307,11 @@ async function prepareShipmentPacket(
   );
   let carrier = suggestion.primary.carrier
     ? await carrierReference(tdb, suggestion.primary.carrier.code, null)
-    : primaryIntermediary
+    : primaryIntermediary ||
+        // A USPS name on a FedEx-only number is last-mile handoff, not the carrier.
+        (!packet.carrierId &&
+          number !== null &&
+          carrierFormatExcludes([packet.carrierName], number))
       ? { id: null, code: null }
       : await carrierReference(tdb, packet.carrierId, packet.carrierName);
   const packageKey =

@@ -4,7 +4,7 @@ import { modelAsks } from "~/server/ai/model-asks";
  * reconciler, and the machinery capability of every authored entity that
  * declares AI fill-in.
  */
-import { defineModule } from "~/server/kernel/api";
+import { defineModule } from "~/server/kernel/declare";
 
 import { fieldAsk, fieldBaselineAsk } from "./ask";
 import { fieldsCapabilities, fieldsReconciler } from "./reconciler";

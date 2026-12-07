@@ -3,7 +3,7 @@ import { manualTransactionEvidence } from "~/server/domains/financial-transactio
 import { statementAsks } from "~/server/domains/financial-transaction/service/statement-asks";
 import { bankPaymentNotices } from "~/server/domains/purchase-money/repo/payment-notice";
 import { createPurchaseEvent } from "~/server/domains/purchase-money/repo/purchase-event";
-import { defineModule } from "~/server/kernel/api";
+import { defineModule } from "~/server/kernel/declare";
 
 import { purchaseAsks } from "./purchase-asks";
 

@@ -1,6 +1,7 @@
 import { cn } from "cn";
 import type { ReactNode } from "react";
 
+import { Panel } from "~/ui/layout/panel";
 import { Skeleton } from "~/ui/primitives/skeleton";
 
 import "~/ui/data-table/record-workspace.css";
@@ -13,7 +14,11 @@ export function HomeCard({
   className?: string;
   children: ReactNode;
 }) {
-  return <div className={cn("record-card", className)}>{children}</div>;
+  return (
+    <Panel tone="record" className={className}>
+      {children}
+    </Panel>
+  );
 }
 
 /** Home's ruled rows: one 32px line each, a hairline under every row. */

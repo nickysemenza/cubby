@@ -1,5 +1,6 @@
 import { kernelStageLabel } from "@cubby/schemas/field-envelope-presentation";
 import type { RunHealth } from "@cubby/schemas/run-health";
+import { sentenceCase } from "@cubby/shared/text-case";
 
 import { formatInstant } from "~/lib/date-format";
 import { formatDuration } from "~/lib/format-duration";
@@ -8,10 +9,11 @@ import { Disclosure } from "~/ui/layout/disclosure";
 import { type Fact, Facts, FactsDensityProvider } from "~/ui/records/facts";
 
 import { GATE_STATUS_LABEL } from "../system/sources/provider-gate-model";
-import { formatAge, waitCauseLabel } from "./run-health-model";
+import { formatAge, VERDICT_BADGE, waitCauseLabel } from "./run-health-model";
 
+// Exact to the second, read as a date a member recognises (not an ISO stamp).
 const exact = (at: string | null) =>
-  at ? formatInstant(at, "isoDateTimeSeconds") : undefined;
+  at ? formatInstant(at, "dateTime") : undefined;
 const mono = "font-mono text-xs tabular-nums break-all";
 
 /**
@@ -40,7 +42,7 @@ export function RunDebugDrawer({
               facts={[
                 {
                   label: "Verdict",
-                  value: health.verdict,
+                  value: VERDICT_BADGE[health.verdict].label,
                   className: mono,
                 },
                 {
@@ -51,7 +53,7 @@ export function RunDebugDrawer({
                 {
                   label: "Waiting on",
                   value: health.waitingOn
-                    ? `${health.waitingOn.cause} · ${health.waitingOn.detail}${health.waitingOn.until ? ` · until ${exact(health.waitingOn.until)}` : ""}`
+                    ? `${waitCauseLabel(health.waitingOn.cause)} · ${health.waitingOn.detail}${health.waitingOn.until ? ` · until ${exact(health.waitingOn.until)}` : ""}`
                     : undefined,
                   className: mono,
                 },
@@ -62,7 +64,9 @@ export function RunDebugDrawer({
                 },
                 {
                   label: "Wake source",
-                  value: health.wakeSource ?? undefined,
+                  value: health.wakeSource
+                    ? sentenceCase(health.wakeSource)
+                    : undefined,
                   className: mono,
                 },
                 {

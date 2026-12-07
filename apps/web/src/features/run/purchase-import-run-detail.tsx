@@ -42,6 +42,12 @@ import { run as runOperations } from "~/integrations/tanstack-query/generated/do
 import { invalidateOperationTags } from "~/integrations/tanstack-query/operation-cache";
 import { formatDuration } from "~/lib/format-duration";
 import { useSectionEmpty } from "~/ui/data-table/detail-section-state";
+import {
+  ActionFailureNotice,
+  InlineLoadFailure,
+  LoadFailureView,
+} from "~/ui/feedback/load-failure";
+import { LoadingLine } from "~/ui/feedback/loading-line";
 import { Disclosure } from "~/ui/layout/disclosure";
 import { Panel } from "~/ui/layout/panel";
 import { Row } from "~/ui/layout/row";
@@ -172,7 +178,11 @@ function RunActionButtons({
       </Row>
       {children}
       {control.isError ? (
-        <StatusText tone="destructive">{control.error.message}</StatusText>
+        <ActionFailureNotice
+          title="Couldn't change the run"
+          error={control.error}
+          onRetry={() => control.variables && control.mutate(control.variables)}
+        />
       ) : null}
     </Stack>
   );
@@ -559,10 +569,14 @@ function TerminalAgentSurface({ run }: { run: RunDetail }) {
   return (
     <Section caption="This terminal run is view-only. The complete materialized conversation remains available as durable evidence.">
       {history.isLoading ? (
-        <StatusText>Loading agent history…</StatusText>
+        <LoadingLine label="Loading agent history…" />
       ) : null}
       {history.isError ? (
-        <StatusText tone="destructive">{history.error.message}</StatusText>
+        <InlineLoadFailure
+          title="the agent history"
+          error={history.error}
+          onRetry={() => void history.refetch()}
+        />
       ) : null}
       {history.data ? (
         <>
@@ -710,11 +724,16 @@ function ActiveAgentSurface({ run }: { run: RunDetail }) {
         </Button>
       </form>
       {promptMutation.isError || abortMutation.isError || agent.error ? (
-        <StatusText tone="destructive">
-          {promptMutation.error?.message ??
-            abortMutation.error?.message ??
-            agent.error?.message}
-        </StatusText>
+        <ActionFailureNotice
+          title={
+            promptMutation.isError
+              ? "Couldn't send the prompt"
+              : abortMutation.isError
+                ? "Couldn't abort the agent"
+                : "The agent connection failed"
+          }
+          error={promptMutation.error ?? abortMutation.error ?? agent.error}
+        />
       ) : null}
       <AgentOverview run={run} conversation={agent.conversation} />
       <AgentTranscript
@@ -750,9 +769,15 @@ function RunGate({
   children: (run: RunDetail) => ReactNode;
 }) {
   const runQuery = useSyncedRun(record, true);
-  if (runQuery.isLoading) return <StatusText>Loading import run…</StatusText>;
+  if (runQuery.isLoading) return <LoadingLine label="Loading import run…" />;
   if (runQuery.isError)
-    return <StatusText tone="destructive">{runQuery.error.message}</StatusText>;
+    return (
+      <LoadFailureView
+        title="the import run"
+        error={runQuery.error}
+        onRetry={() => void runQuery.refetch()}
+      />
+    );
   return runQuery.data ? children(runQuery.data) : null;
 }
 
@@ -793,9 +818,13 @@ function ImportRunSlot({
     if (!primary) return null;
     if (runQuery.isError)
       return (
-        <StatusText tone="destructive">{runQuery.error.message}</StatusText>
+        <LoadFailureView
+          title="the import run"
+          error={runQuery.error}
+          onRetry={() => void runQuery.refetch()}
+        />
       );
-    return <StatusText>Loading import run…</StatusText>;
+    return <LoadingLine label="Loading import run…" />;
   }
   return shown ? children(run) : <StatusText>No items.</StatusText>;
 }

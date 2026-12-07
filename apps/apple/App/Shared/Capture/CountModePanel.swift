@@ -15,7 +15,7 @@ struct CountModePanel: View {
             }
             .pickerStyle(.segmented)
             .labelsHidden()
-            .padding(.horizontal, FieldGuideTokens.Space.lg)
+            .padding(.horizontal, FieldGuideTokens.Space.md)
             .padding(.vertical, FieldGuideTokens.Space.sm)
             .accessibilityIdentifier("camera.count.write")
             switch camera.countWrite {
@@ -55,8 +55,8 @@ private struct SweepPanel: View {
                 chips
                 missingReview
             }
-            .padding(.horizontal, FieldGuideTokens.Space.lg)
-            .padding(.bottom, FieldGuideTokens.Space.lg)
+            .padding(.horizontal, FieldGuideTokens.Space.md)
+            .padding(.bottom, FieldGuideTokens.Space.md)
             .frame(maxWidth: .infinity, alignment: .leading)
         }
         .fieldGuideScreen()
@@ -112,7 +112,7 @@ private struct SweepPanel: View {
         } else {
             Panel(padding: 0, spacing: 0) {
                 ForEach(Array(capture.session.chips.enumerated()), id: \.element.id) { index, chip in
-                    if index > 0 { PanelDivider(inset: FieldGuideTokens.Space.lg + iconSlotWidth) }
+                    if index > 0 { PanelDivider(inset: FieldGuideTokens.Space.md + iconSlotWidth) }
                     ScanChipRow(chip: chip)
                 }
             }
@@ -236,8 +236,8 @@ private struct RecountPanel: View {
                 .foregroundStyle(FieldGuideTokens.graphiteSecondary)
                 .fixedSize(horizontal: false, vertical: true)
             }
-            .padding(.horizontal, FieldGuideTokens.Space.lg)
-            .padding(.bottom, FieldGuideTokens.Space.lg)
+            .padding(.horizontal, FieldGuideTokens.Space.md)
+            .padding(.bottom, FieldGuideTokens.Space.md)
             .frame(maxWidth: .infinity, alignment: .leading)
         }
     }

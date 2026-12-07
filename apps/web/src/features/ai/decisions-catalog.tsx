@@ -20,14 +20,15 @@ import { attachCubbyColumnMeta } from "~/ui/data-table/table-meta";
 import type { GroupConfig } from "~/ui/data-table/use-grouped-list";
 import { ListLoadingSkeleton } from "~/ui/feedback/loading-skeletons";
 import { QuerySection } from "~/ui/feedback/query-section";
+import { SearchField } from "~/ui/forms/search-field";
 import { Stack } from "~/ui/layout/stack";
 import { SidePanel, SidePanelLayout } from "~/ui/overlays/side-panel";
-import { Input } from "~/ui/primitives/input";
 import { Facts } from "~/ui/records/facts";
 import { Badge } from "~/ui/reui/badge";
 import { PayloadBlock } from "~/ui/text/code-block";
 import { Description } from "~/ui/text/description";
 import { NoneValue } from "~/ui/text/none-value";
+import { MeterBar } from "~/ui/values/meter-bar";
 
 const helper = createCubbyColumnHelper<DecisionCatalogRow>();
 const decisionScope = (row: DecisionCatalogRow) =>
@@ -103,12 +104,12 @@ function AcceptRateBar({ row }: { row: DecisionCatalogRow }) {
       className="inline-flex w-full items-center justify-end gap-1.5"
       title={`${formatCount(row.counts?.applied ?? 0)} of ${formatCount(reviewed)} reviewed accepted`}
     >
-      <span className="h-1.5 w-12 overflow-hidden rounded-full bg-destructive-surface">
-        <span
-          className="block h-full rounded-full bg-positive"
-          style={{ width: `${Math.round(rate * 100)}%` }}
-        />
-      </span>
+      <MeterBar
+        value={rate}
+        max={1}
+        className="w-12 min-w-0 shrink-0 bg-destructive-surface"
+        fillClassName="bg-positive"
+      />
       <span className="w-9 text-right tabular-nums">
         {Math.round(rate * 100)}%
       </span>
@@ -355,13 +356,12 @@ export function DecisionsCatalog({
   return (
     <Stack gap="sm">
       <div className="flex flex-wrap items-center gap-2">
-        <Input
-          type="search"
-          aria-label="Search decisions"
+        <SearchField
+          label="Search decisions"
           placeholder="Search decisions, entities, models"
           value={query}
-          onChange={(event) => setQuery(event.target.value)}
-          className="h-7 w-64 text-xs"
+          onChange={setQuery}
+          className="w-64 max-sm:w-full"
         />
         <Picker
           mode="segmented"

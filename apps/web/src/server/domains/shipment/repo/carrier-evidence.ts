@@ -5,7 +5,10 @@ import type {
   RetainedShipmentEvidence,
   ShipmentCarrierClaim,
 } from "@cubby/schemas/shipment-evidence";
-import { SHIPMENT_IDENTITY_PERIOD_DAYS } from "@cubby/schemas/shipment-fields";
+import {
+  SHIPMENT_IDENTITY_PERIOD_DAYS,
+  USPS_INTERNATIONAL_TRACKING_PATTERN,
+} from "@cubby/schemas/shipment-fields";
 import { and, eq, sql } from "drizzle-orm";
 import { z } from "zod";
 
@@ -24,6 +27,7 @@ import { ORDER_SOURCE_DESCRIPTORS } from "~/server/domains/purchase-money/policy
 import {
   normalizeTrackingNumber,
   trackingIdentityNumber,
+  USPS_NUMBER,
 } from "~/server/domains/shipment/repo/carrier-recognition";
 import { vendorNamedSql } from "~/server/domains/vendor/repo/vendor-name-match";
 import { wasm } from "~/server/wasm";
@@ -248,6 +252,13 @@ export async function assessCarrierPacket(
     )
       continue;
     const carrier = await resolveCarrierName(db, claim.carrierName);
+    if (
+      carrierFormatExcludes(
+        [claim.carrierName, carrier?.name, ...(carrier?.aliases ?? [])],
+        claim.trackingNumber,
+      )
+    )
+      continue;
     if (claim.evidence.kind === "link") {
       const href = claim.evidence.href;
       if (!source.links.some((link) => link.href === href)) continue;
@@ -298,6 +309,41 @@ export async function assessCarrierPacket(
     primary: forReference(packet.trackingNumber),
     forReference,
   };
+}
+
+const USPS_NAMES = new Set([
+  "usps",
+  "united states postal service",
+  "u.s. postal service",
+  "us postal service",
+  "postal service",
+]);
+/** FedEx Express (12) and Ground (15) numbers; USPS issues neither length. */
+const FEDEX_ONLY_NUMBER = /^(?:\d{12}|\d{15})$/u;
+
+/**
+ * True when a USPS attribution names a number USPS never issues. USPS
+ * publishes every domestic and international format it prints, and FedEx
+ * Ground Economy hands FedEx-numbered parcels to USPS for the last mile, so a
+ * mail saying "delivered by USPS" beside a 12-digit FedEx number must not
+ * make USPS the parcel's tracking carrier.
+ */
+export function carrierFormatExcludes(
+  carrierNames: readonly (string | null | undefined)[],
+  number: string,
+): boolean {
+  if (
+    !carrierNames.some(
+      (name) => name && USPS_NAMES.has(name.trim().toLowerCase()),
+    )
+  )
+    return false;
+  const normalized = normalizeTrackingNumber(number);
+  return (
+    FEDEX_ONLY_NUMBER.test(normalized) &&
+    !USPS_NUMBER.test(normalized) &&
+    !USPS_INTERNATIONAL_TRACKING_PATTERN.test(normalized)
+  );
 }
 
 // Carrier identity and aliases remain Vendors. Only advisory published-format knowledge lives here.

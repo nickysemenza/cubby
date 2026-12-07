@@ -23,10 +23,16 @@ const envelope = (input: unknown, outputRevision = "rev-1"): AskEnvelope => ({
 
 describe("Answer request identity", () => {
   it("carries the Ask envelope's request identity and output revision", () => {
-    const asked = envelope({ entity: "product", field: "brand" });
+    const asked = envelope({
+      entity: "product",
+      field: "brand",
+      revision: { name: "Synthetic" },
+    });
     expect(answerRequestColumns("field-suggestion", asked)).toEqual({
       requestIdentity: requestIdentityOf(asked),
       outputRevision: "rev-1",
+      field: "brand",
+      revision: { name: "Synthetic" },
     });
     // Producer policy is not part of the identity; the request is.
     const withFastTier: AskEnvelope = { ...asked, tier: "fast" };
@@ -43,6 +49,8 @@ describe("Answer request identity", () => {
         input: "raw text",
       }),
       outputRevision: null,
+      field: null,
+      revision: null,
     });
   });
 });

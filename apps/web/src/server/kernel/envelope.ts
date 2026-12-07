@@ -86,10 +86,14 @@ const storedEnvelope = z.looseObject({
   outputRevision: z.string().optional(),
 });
 
+const declaredField = z.object({ field: z.string() });
+const declaredRevision = z.object({ revision: z.json() });
+
 /**
- * The `Answer` columns that let scope history read it without its Ask. A
- * stored input with no envelope shape keeps a null revision, which scope
- * history never retains.
+ * The `Answer` columns that let readers use it without its Ask: scope history
+ * matches `requestIdentity` and `outputRevision`, field provenance reads
+ * `field`, and recipe flow history reads `revision`. A stored input with no
+ * envelope shape keeps a null revision, which scope history never retains.
  */
 export function answerRequestColumns(feature: string, storedInput: unknown) {
   const envelope = storedEnvelope.safeParse(storedInput);
@@ -97,12 +101,17 @@ export function answerRequestColumns(feature: string, storedInput: unknown) {
     return {
       requestIdentity: requestIdentityOf({ feature, input: storedInput }),
       outputRevision: null,
+      field: null,
+      revision: null,
     };
+  const input = envelope.data.input;
   return {
     requestIdentity: requestIdentityOf({
       feature: envelope.data.feature ?? feature,
       input: envelope.data.input,
     }),
     outputRevision: envelope.data.outputRevision ?? null,
+    field: declaredField.safeParse(input).data?.field ?? null,
+    revision: declaredRevision.safeParse(input).data?.revision ?? null,
   };
 }

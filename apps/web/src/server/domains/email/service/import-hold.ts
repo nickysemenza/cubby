@@ -25,18 +25,14 @@ export async function hydrateEmailImportHolds(
       item.firstGap.startsWith(PURCHASER_QUESTION_REASON),
   );
   if (!holds.length) return page;
+  // Both reads take the page's holds; actions for a hold whose question moved on are dropped below.
+  const shortcodes = holds.map((item) => item.shortcode);
+  const [reasons, purchasers] = await Promise.all([
+    readEmailImportQuestionReasons(db, { shortcodes }),
+    purchaserQuestionActions(db, shortcodes),
+  ]);
   const current = new Map(
-    (
-      await readEmailImportQuestionReasons(db, {
-        shortcodes: holds.map((item) => item.shortcode),
-      })
-    ).map(({ shortcode, reason }) => [shortcode, reason] as const),
-  );
-  const purchasers = await purchaserQuestionActions(
-    db,
-    holds
-      .filter((item) => current.get(item.shortcode) === item.firstGap)
-      .map((item) => item.shortcode),
+    reasons.map(({ shortcode, reason }) => [shortcode, reason] as const),
   );
   const removed = new Map<string, Set<string>>();
   const items = page.items.flatMap((item) => {

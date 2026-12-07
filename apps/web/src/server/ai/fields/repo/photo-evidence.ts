@@ -2,6 +2,8 @@ import type { KernelJson } from "@cubby/schemas/kernel/machinery";
 
 import { photoInventoryObservation } from "~/server/ai/fields/repo/photo-evidence-kind";
 import type { Database } from "~/server/db";
+import { append } from "~/server/kernel/api";
+import { evidenceRow } from "~/server/kernel/declare";
 
 export async function appendPhotoInventoryObservation(
   db: Database,
@@ -13,7 +15,6 @@ export async function appendPhotoInventoryObservation(
     result: KernelJson;
   },
 ): Promise<void> {
-  const { append, evidenceRow } = await import("~/server/kernel/api");
   await append(db, [evidenceRow(photoInventoryObservation, input)], {
     runId: input.runId,
   });

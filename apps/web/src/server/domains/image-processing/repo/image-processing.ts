@@ -100,6 +100,14 @@ import { readConfirmedDescription } from "~/server/domains/image/repo/image-desc
 import { MAIL_UPLOAD_REASONS } from "~/server/domains/mail/repo/mail-attachment-uploads";
 import { recordChange } from "~/server/generic/changes/repo/change";
 import { findOrCreateWithShortcode } from "~/server/generic/shortcode/repo/shortcode-utils";
+import {
+  cancelExternalAsk,
+  markExternalAskSent,
+  renewExternalAsk,
+  releaseExternalAsk,
+  settleExternalAsk,
+} from "~/server/kernel/api";
+import { evidenceRow } from "~/server/kernel/declare";
 import { HouseholdWriteBusyError } from "~/server/kernel/gate";
 import { UNREGISTERED_ASK_KIND } from "~/server/kernel/vocab";
 import { WorkSupersededError } from "~/server/kernel/work-errors";
@@ -488,7 +496,6 @@ export async function retireObsoleteImageProcessingJobs(
     .orderBy(asc(imageProcessingJob.id))
     .limit(scoped ? 1 : input.limit);
   if (!candidates.length) return 0;
-  const { cancelExternalAsk } = await import("~/server/kernel/api");
   for (const row of candidates)
     if (row.askId) await cancelExternalAsk(db, row.askId);
   const batch = candidates.map((row) => row.id);
@@ -996,8 +1003,6 @@ export async function finalizeCompanionImageLeases(
   const now = new Date();
   const expires = new Date(now.getTime() + input.leaseMs);
   if (!input.claims.length) return expires;
-  const { markExternalAskSent, renewExternalAsk } =
-    await import("~/server/kernel/api");
   for (const claim of input.claims) {
     if (
       !(await renewExternalAsk(
@@ -1133,8 +1138,6 @@ export async function releaseImageProcessingLease(
       .where(imageJobAttempt(input))
       .for("update");
     if (!job) return false;
-    const { cancelExternalAsk, releaseExternalAsk } =
-      await import("~/server/kernel/api");
     const claimRows = await tx.execute<{ executor: string }>(
       sql`SELECT executor FROM "Ask" WHERE id=${input.jobId}::uuid AND "claimToken"=${input.attemptId}::uuid`,
     );
@@ -1230,7 +1233,6 @@ export async function refileUnregisteredImageAsks(
 ): Promise<number> {
   const { imageProcessAsk } =
     await import("~/server/domains/image-processing/module");
-  const { cancelExternalAsk } = await import("~/server/kernel/api");
   return withTransaction(db, async (tx) => {
     const jobs = await tx
       .select({ job: imageProcessingJob, oldAskId: ask.id })
@@ -2377,7 +2379,6 @@ export async function renewAssignedImageProcessingLease(
         ),
       );
     if (!source) return { ok: false as const, reason: "job_obsolete" as const };
-    const { renewExternalAsk } = await import("~/server/kernel/api");
     const leaseUntil = await renewExternalAsk(
       databaseForTransaction(tx),
       { id: input.jobId, token: input.attemptId, executor: input.deviceId },
@@ -2422,9 +2423,7 @@ export async function completeImageProcessingJob(
         imageExecutionEvidence,
         imageObservationEvidence,
       } = await import("~/server/domains/image-processing/module");
-      const { settleExternalAsk } = await import("~/server/kernel/api");
       const { productionKernel } = await import("~/server/kernel/kernel");
-      const { evidenceRow } = await import("~/server/kernel/api");
       const usage = await q.execute<{
         cost: number | null;
         standard: number | null;

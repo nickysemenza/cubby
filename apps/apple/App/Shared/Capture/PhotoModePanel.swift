@@ -57,8 +57,8 @@ struct PhotoModePanel: View {
                 .buttonStyle(.borderless)
                 .tint(FieldGuideTokens.interaction)
             }
-            .padding(.horizontal, FieldGuideTokens.Space.lg)
-            .padding(.bottom, FieldGuideTokens.Space.lg)
+            .padding(.horizontal, FieldGuideTokens.Space.md)
+            .padding(.bottom, FieldGuideTokens.Space.md)
             .frame(maxWidth: .infinity, alignment: .leading)
         }
         .fieldGuideScreen()

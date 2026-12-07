@@ -26,13 +26,9 @@ import { readConvergence } from "~/server/domains/observability/repo/purchases";
 import { memberImportWorld } from "~/server/domains/purchase-import/operations/order-import.fixtures";
 import { readRun } from "~/server/domains/run/repo/ai-work-state";
 import { recordShipmentEvidence } from "~/server/domains/shipment/repo/evidence";
-import {
-  createKernel,
-  defineModule,
-  definePass,
-  runDispatchedPass,
-  scheduleMachineryPass,
-} from "~/server/kernel/api";
+import { runDispatchedPass, scheduleMachineryPass } from "~/server/kernel/api";
+import { defineModule, definePass } from "~/server/kernel/declare";
+import { createKernel } from "~/server/kernel/kernel";
 import type {
   PendingCommitRecord,
   RunActorHost,

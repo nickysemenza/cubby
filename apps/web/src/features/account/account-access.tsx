@@ -24,21 +24,12 @@ import { oauth } from "~/integrations/tanstack-query/generated/domains/oauth.gen
 import { authClient } from "~/lib/auth-client";
 import { copyTextWithToast } from "~/lib/clipboard";
 import { useSectionCount } from "~/ui/data-table/detail-section-state";
+import { ConfirmDialog } from "~/ui/dialogs/confirm-dialog";
 import { QuerySection } from "~/ui/feedback/query-section";
 import { FormFieldGroup } from "~/ui/forms/form-field-group";
 import { Row } from "~/ui/layout/row";
 import { Stack } from "~/ui/layout/stack";
 import { Overlay } from "~/ui/overlays/overlay";
-import {
-  AlertDialog,
-  AlertDialogAction,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
-} from "~/ui/primitives/alert-dialog";
 import { Button } from "~/ui/primitives/button";
 import { Input } from "~/ui/primitives/input";
 import { RecordList, RecordRow } from "~/ui/records/record-list";
@@ -75,48 +66,6 @@ function listState(query: UseQueryResult<unknown>, title: string) {
       onRetry: () => void query.refetch(),
     };
   return { status: "success" as const };
-}
-
-/** A confirm dialog for one pending destructive action. */
-function ConfirmDialog({
-  title,
-  description,
-  action,
-  pendingAction,
-  pending,
-  open,
-  onOpenChange,
-  onConfirm,
-}: {
-  title: string;
-  description: string;
-  action: string;
-  pendingAction: string;
-  pending: boolean;
-  open: boolean;
-  onOpenChange: (open: boolean) => void;
-  onConfirm: () => void;
-}) {
-  return (
-    <AlertDialog open={open} onOpenChange={onOpenChange}>
-      <AlertDialogContent>
-        <AlertDialogHeader>
-          <AlertDialogTitle>{title}</AlertDialogTitle>
-          <AlertDialogDescription>{description}</AlertDialogDescription>
-        </AlertDialogHeader>
-        <AlertDialogFooter>
-          <AlertDialogCancel>Cancel</AlertDialogCancel>
-          <AlertDialogAction
-            variant="destructive"
-            disabled={pending}
-            onClick={onConfirm}
-          >
-            {pending ? pendingAction : action}
-          </AlertDialogAction>
-        </AlertDialogFooter>
-      </AlertDialogContent>
-    </AlertDialog>
-  );
 }
 
 export function SessionSettings({
@@ -171,6 +120,9 @@ export function SessionSettings({
           return (
             <RecordRow
               key={session.id}
+              // An IPv6 address outruns the evidence column; it wraps whole
+              // rather than clipping to its first groups.
+              clip={false}
               leading={<Icon aria-hidden className="size-4" />}
               primary={
                 <span
@@ -181,11 +133,11 @@ export function SessionSettings({
                 </span>
               }
               secondary={
-                <Row gap="xs" align="center">
+                <Row gap="xs" align="center" wrap>
                   {current ? (
                     <Badge variant="positive">This browser</Badge>
                   ) : null}
-                  <span className="font-mono tabular-nums">
+                  <span className="min-w-0 font-mono break-all tabular-nums">
                     {compactIpAddress(session.ipAddress) ?? "No IP recorded"}
                   </span>
                 </Row>
@@ -245,6 +197,7 @@ export function SessionSettings({
         </div>
       ) : null}
       <ConfirmDialog
+        irreversible
         title={`Sign out ${others} other ${others === 1 ? "session" : "sessions"}?`}
         description="Every browser and app except this one is signed out at once and must sign in again. Connected apps and API keys are not affected."
         action="Sign out others"
@@ -366,6 +319,7 @@ function ConnectedAppsList() {
         ))}
       </RecordList>
       <ConfirmDialog
+        irreversible
         title={`Revoke ${pending?.name ?? pending?.clientId ?? "app"}?`}
         description="Its access and refresh tokens are revoked immediately and it loses access to your data. Reconnecting requires signing in and granting consent again."
         action="Revoke"
@@ -474,6 +428,7 @@ export function ApiKeySettings({
         onCreated={async () => void (await apiKeys.refetch())}
       />
       <ConfirmDialog
+        irreversible
         title={`Delete ${pendingDelete?.name ?? "this key"}?`}
         description="Scripts using this key stop working immediately. This cannot be undone."
         action="Delete"

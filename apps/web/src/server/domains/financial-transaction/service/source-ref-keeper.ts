@@ -11,11 +11,10 @@ import { transactionRefKeeperField } from "~/server/domains/financial-transactio
 import { createAppError } from "~/server/errors/app-error";
 import { logAuditEntries } from "~/server/generic/audit-log/repo/audit-log";
 import {
+  changed,
   decide,
   householdWrite,
-  raiseKeys,
   reconcileNow,
-  rowKey,
 } from "~/server/kernel/api";
 
 /** A keeper answer removes only other claims in the reviewed group. */
@@ -48,14 +47,20 @@ export async function keepTransactionReference(
       );
     const before = await financialSourceRefsFor(tx, answer.claimantIds);
     const retired = await retireTransactionRefClaims(tx, answer);
-    const changed = [
+    const touched = [
       ...new Set(retired.map(({ transactionId }) => transactionId)),
     ];
-    const after = await financialSourceRefsFor(tx, changed);
+    // Retired aliases feed `bankEvent` discovery.
+    await changed(tx, {
+      table: "FinancialEvidenceAlias",
+      ids: retired.map(({ id }) => id),
+      columns: [],
+    });
+    const after = await financialSourceRefsFor(tx, touched);
     await logAuditEntries(
       tx,
       actor,
-      changed.map((transactionId) => ({
+      touched.map((transactionId) => ({
         entityKind: "financialTransaction",
         entityId: transactionId,
         action: "update",
@@ -66,11 +71,6 @@ export async function keepTransactionReference(
           },
         },
       })),
-    );
-    await raiseKeys(
-      tx,
-      retired.map(({ id }) => rowKey("FinancialEvidenceAlias", id)),
-      "financial source references changed",
     );
     const scope = { kind: "bankEvent", key };
     await decide(tx, actor, [

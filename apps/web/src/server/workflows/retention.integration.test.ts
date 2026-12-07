@@ -28,12 +28,10 @@ describe("Execution retention", () => {
   });
 
   const runRetention = async (db: import("~/server/db").Database) => {
-    const {
-      createKernel,
-      defineModule,
-      runDispatchedPass,
-      scheduleMachineryPass,
-    } = await import("~/server/kernel/api");
+    const { createKernel } = await import("~/server/kernel/kernel");
+    const { defineModule } = await import("~/server/kernel/declare");
+    const { runDispatchedPass, scheduleMachineryPass } =
+      await import("~/server/kernel/api");
     const { retentionPass } = await import("./retention-pass");
     await scheduleMachineryPass(db, retentionPass, { memberRequested: true });
     const kernel = createKernel([

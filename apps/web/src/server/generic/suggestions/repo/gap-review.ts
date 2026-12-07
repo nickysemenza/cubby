@@ -13,6 +13,7 @@ import { ask, answer, decision } from "~/server/db/kernel-schema";
 import type { EntityKernelContext } from "~/server/entity-kernel/adapter";
 import { authoredFieldWriter } from "~/server/generic/machinery/repo/field-decisions";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
+import { decide } from "~/server/kernel/api";
 import { householdWrite } from "~/server/kernel/gate";
 import { scopeReadInputCurrently } from "~/server/kernel/work-state-read";
 
@@ -107,7 +108,6 @@ export async function reviewGap(
         ? await resolveOrThrow(db, plan.field.reference, value)
         : value;
     return householdWrite(db, async (tx) => {
-      const { decide } = await import("~/server/kernel/api");
       const subject = `${captured.entity}:${captured.recordId}`;
       const decisions = [];
       if (input.verdict === "wrong" || input.verdict === "dismissed")

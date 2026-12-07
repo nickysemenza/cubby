@@ -1,7 +1,6 @@
-import { Link } from "@tanstack/react-router";
 import { cn } from "cn";
 
-import { entityDetailLink } from "~/entity/entities";
+import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { Row } from "~/ui/layout/row";
 import { Stack } from "~/ui/layout/stack";
 import { Checkbox } from "~/ui/primitives/checkbox";
@@ -44,12 +43,13 @@ export function ShoppingCard({
           )}
         >
           {item.ingredientId ? (
-            <Link
-              {...entityDetailLink("ingredient", item.ingredientId)}
-              className="flex min-h-11 items-center hover:underline"
-            >
-              {item.name}
-            </Link>
+            <EntityRefLink
+              entity="ingredient"
+              id={item.ingredientId}
+              name={item.name}
+              bare
+              className="min-h-11"
+            />
           ) : (
             item.name
           )}

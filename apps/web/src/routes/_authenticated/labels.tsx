@@ -30,7 +30,7 @@ import { pageTitle } from "~/lib/page-title";
 import { urlStringParam } from "~/lib/search-params";
 import { EmptyState } from "~/ui/feedback/empty-state";
 import { ErrorDisplay } from "~/ui/feedback/error-display";
-import { SimpleLoading } from "~/ui/feedback/loading-skeletons";
+import { LoadingLine } from "~/ui/feedback/loading-line";
 import { NumberInput } from "~/ui/forms/number-input";
 import { Button } from "~/ui/primitives/button";
 import { Description } from "~/ui/text/description";
@@ -253,7 +253,7 @@ function LabelsPage() {
         }
       >
         {isLoading ? (
-          <SimpleLoading text="Loading labels…" />
+          <LoadingLine align="center" label="Loading labels…" />
         ) : error ? (
           <div className="space-y-3 py-6">
             <ErrorDisplay error={error} />

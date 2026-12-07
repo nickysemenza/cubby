@@ -101,7 +101,7 @@ import {
   type Pure,
   type Reconciler,
   type ScopeReads,
-} from "~/server/kernel/api";
+} from "~/server/kernel/declare";
 import { entityShortcodes } from "~/server/kernel/identity-keys";
 
 export const PAYMENT_REVIEW_QUESTIONS = {

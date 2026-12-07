@@ -178,7 +178,8 @@ export async function applyFieldAnswerFixture(
 ) {
   const { fieldAsk } = await import("./ask");
   const { fieldsReconciler, fieldsCapabilities } = await import("./reconciler");
-  const { createKernel, defineModule } = await import("~/server/kernel/api");
+  const { createKernel } = await import("~/server/kernel/kernel");
+  const { defineModule } = await import("~/server/kernel/declare");
   const { computeBatch } = await import("~/server/kernel/compute");
   const { repositoryQueries } =
     await import("~/server/db/repository-access.boundary");

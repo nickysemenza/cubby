@@ -14,6 +14,7 @@ import {
   type RecipeShortcode,
 } from "@cubby/schemas/identifiers";
 import { PDF_CONTENT_TYPE } from "@cubby/schemas/image";
+import type { ImageUrlSummary } from "@cubby/schemas/image-summary";
 import {
   recipeLineOptionAsInput,
   recipeSourceValues,
@@ -139,6 +140,7 @@ import {
   resolveOrThrow,
 } from "~/server/generic/shortcode/repo/shortcode-resolver";
 import { insertWithShortcode } from "~/server/generic/shortcode/repo/shortcode-utils";
+import { changed } from "~/server/kernel/api";
 import { TraceNames, withTrace } from "~/server/observability/tracing";
 
 import {
@@ -155,9 +157,15 @@ const bookSource = sqlEnumConstant(
   recipeSourceType.enum.Book,
 );
 
+/**
+ * `displayImage: false` skips the cover resolution for readers that only walk
+ * the ingredient graph (availability over hundreds of candidates); those rows
+ * carry `displayImage: null`.
+ */
 export const getRecipesByIDs = async (
   db: Database,
   ids: RecipeId[],
+  { displayImage = true }: { displayImage?: boolean } = {},
 ): Promise<RecipeGraphOut[]> => {
   if (ids.length === 0) return [];
   return withTrace(TraceNames.db("recipe.getRecipesByIDs"), async (span) => {
@@ -174,10 +182,12 @@ export const getRecipesByIDs = async (
       ...relations.recipe.list,
     });
     span.setAttribute("db.result_count", rows.length);
-    const displayImages = await resolveEntityDisplayImages(
-      db,
-      rows.map((row) => ({ entityKind: "recipe", entityId: row.id })),
-    );
+    const displayImages = displayImage
+      ? await resolveEntityDisplayImages(
+          db,
+          rows.map((row) => ({ entityKind: "recipe", entityId: row.id })),
+        )
+      : new Map<string, ImageUrlSummary>();
     return rows.map((row) => ({
       ...dbRecipeToAPIGraph(row),
       displayImage: displayImages.get(entityRefKey("recipe", row.id)) ?? null,
@@ -189,6 +199,7 @@ export const getRecipesByIDs = async (
 export const getSubRecipeClosure = async (
   db: Database,
   roots: readonly RecipeGraphRecipe[],
+  options?: { displayImage?: boolean },
 ): Promise<Record<string, RecipeGraphOut>> => {
   const closure: Record<string, RecipeGraphOut> = {};
   let frontier = collectSubRecipeIds(roots);
@@ -205,6 +216,7 @@ export const getSubRecipeClosure = async (
         const fetched = await getRecipesByIDs(
           db,
           await resolveAllPresent(db, "recipe", toFetch),
+          options,
         );
         frontier = [];
         for (const r of fetched) {
@@ -796,8 +808,7 @@ const createRecipeReturningId = async (
       action: "create",
     });
 
-    const { emitWrites } = await import("~/server/kernel/api");
-    await emitWrites(databaseForTransaction(tx), {
+    await changed(databaseForTransaction(tx), {
       table: recipe,
       entity: "recipe",
       ids: [createdRecipeId],
@@ -1035,8 +1046,7 @@ const upsertRecipeMatching = async (
         existingId,
       );
       await replaceRecipeSections(tx, updatedRecipe.id, input.sections);
-      const { emitWrites } = await import("~/server/kernel/api");
-      await emitWrites(databaseForTransaction(tx), {
+      await changed(databaseForTransaction(tx), {
         table: recipe,
         entity: "recipe",
         ids: [updatedRecipe.id],
@@ -1226,8 +1236,7 @@ export const updateRecipe = defineMutationWriter({
         });
       }
 
-      const { emitWrites } = await import("~/server/kernel/api");
-      await emitWrites(databaseForTransaction(tx), {
+      await changed(databaseForTransaction(tx), {
         table: recipe,
         entity: "recipe",
         ids: [id],

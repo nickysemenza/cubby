@@ -9,8 +9,8 @@ import {
   readHostedTurnPage,
   type RetiringTurn,
 } from "~/server/domains/run/repo/run-work-retirement";
-import { definePass, type PassResult } from "~/server/kernel/api";
 import { kernelSliceExpired, passPageLimit } from "~/server/kernel/context";
+import { definePass, type PassResult } from "~/server/kernel/declare";
 import { backoffMs } from "~/server/kernel/pass-timing";
 
 const retirementCursor = z.object({

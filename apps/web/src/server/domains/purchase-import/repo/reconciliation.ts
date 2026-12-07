@@ -146,14 +146,16 @@ import { logAuditEntry } from "~/server/generic/audit-log/repo/audit-log";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
 import {
   decide,
-  effectiveBindings,
-  emitWrites,
+  changed,
   householdWrite,
   reconcileNow,
+} from "~/server/kernel/api";
+import {
+  effectiveBindings,
   recordIdentity,
   recordSubject,
   type DecisionInput,
-} from "~/server/kernel/api";
+} from "~/server/kernel/declare";
 import { enterWriteTransaction } from "~/server/kernel/gate";
 import {
   canonicalJson,
@@ -1784,7 +1786,7 @@ async function applySourceOrderReconciliation(
         ),
     )
   ) {
-    await emitWrites(database, {
+    await changed(database, {
       table: importSourceOrder,
       ids: [],
       columns: [],

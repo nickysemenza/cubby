@@ -1,9 +1,9 @@
 import type { PurchaseAgentConnectionStatus } from "@cubby/schemas/purchase-import-debug";
-import { getErrorMessage } from "@cubby/shared";
 import { useMutation, useSuspenseQuery } from "@tanstack/react-query";
 import { toast } from "sonner";
 
 import { run } from "~/integrations/tanstack-query/generated/domains/run.gen";
+import { ActionFailureNotice } from "~/ui/feedback/load-failure";
 import { QuerySection } from "~/ui/feedback/query-section";
 import { Row } from "~/ui/layout/row";
 import { Button } from "~/ui/primitives/button";
@@ -110,9 +110,10 @@ function AgentAccess() {
         </Row>
       )}
       {disconnect.isError ? (
-        <StatusText tone="destructive">
-          {getErrorMessage(disconnect.error)}
-        </StatusText>
+        <ActionFailureNotice
+          title="Couldn't disconnect the agent"
+          error={disconnect.error}
+        />
       ) : null}
     </>
   );

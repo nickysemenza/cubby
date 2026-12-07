@@ -110,6 +110,11 @@ import {
   insertWithShortcode,
   type ShortcodeInsertValues,
 } from "~/server/generic/shortcode/repo/shortcode-utils";
+import {
+  enterHouseholdGate,
+  entityGateLane,
+  changed,
+} from "~/server/kernel/api";
 
 import {
   defineMutationWriter,
@@ -319,8 +324,6 @@ async function enterKernelWrite(
   tx: DrizzleTransaction,
   entity: string,
 ): Promise<void> {
-  const { enterHouseholdGate, entityGateLane } =
-    await import("~/server/kernel/api");
   const lane = entityGateLane(entity);
   if (lane)
     await enterHouseholdGate(
@@ -351,8 +354,7 @@ async function emitEntityWrite(
   },
 ): Promise<void> {
   if (!write.table) return;
-  const { emitWrites } = await import("~/server/kernel/api");
-  await emitWrites(databaseForTransaction(tx), {
+  await changed(databaseForTransaction(tx), {
     table: write.table,
     ids: [write.id],
     columns: write.columns,

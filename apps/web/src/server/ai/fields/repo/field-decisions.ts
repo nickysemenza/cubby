@@ -27,12 +27,10 @@ import { notDeleted } from "~/server/db/helpers/predicates";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { sqlEnumConstant } from "~/server/db/sql-enum";
 import { createAppError } from "~/server/errors/app-error";
-import type { DecisionInput, ScopeRef } from "~/server/kernel/api";
+import { changed, decide, lockWrites, reconcileNow } from "~/server/kernel/api";
+import type { DecisionInput, ScopeRef } from "~/server/kernel/declare";
 import { admitHouseholdGate } from "~/server/kernel/gate";
 import { recordSubject } from "~/server/kernel/keys";
-
-/** The kernel's runtime, loaded on use so entity writers do not load its graph. */
-const kernel = () => import("~/server/kernel/api");
 
 import {
   fieldsPlanOf,
@@ -183,7 +181,7 @@ async function recordFieldEdits(
     );
   }
   if (rechecks.length) decisions[0] = { ...decisions[0]!, scopes: rechecks };
-  await (await kernel()).decide(db, actor, decisions);
+  await decide(db, actor, decisions);
   return fields.some(({ field }) => field.apply === "auto")
     ? { kind: FIELDS_SCOPE, key: recordScopeKey(plan.entity, recordId) }
     : null;
@@ -272,9 +270,10 @@ export async function settleFieldEdits(
   }
   const scope = await recordFieldEdits(db, actor, plan, recordId, edits);
   if (scope) {
-    const outcomes = await (
-      await kernel()
-    ).reconcileNow(db, [scope], { waitMs: 2_000, revive: actor });
+    const outcomes = await reconcileNow(db, [scope], {
+      waitMs: 2_000,
+      revive: actor,
+    });
     const failed = outcomes.find((outcome) => outcome.status === "failed");
     if (failed)
       throw (
@@ -323,21 +322,20 @@ export function holdFieldsValues<V extends object>(
     held: Object.keys(owned),
     async lock(db, recordId) {
       if (!plan || !columns.length) return;
-      await (
-        await kernel()
-      ).lockWrites(db instanceof Database ? db : databaseForTransaction(db), {
-        table: plan.table,
-        ids: [recordId],
-        columns,
-      });
+      await lockWrites(
+        db instanceof Database ? db : databaseForTransaction(db),
+        {
+          table: plan.table,
+          ids: [recordId],
+          columns,
+        },
+      );
     },
     async settle(db, actor, row, before, changes) {
       const recordId = typeof row === "string" ? row : row.id;
       const database = db instanceof Database ? db : databaseForTransaction(db);
       if (plan)
-        await (
-          await kernel()
-        ).emitWrites(database, {
+        await changed(database, {
           table: plan.table,
           ids: [recordId],
           columns,

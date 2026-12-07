@@ -17,6 +17,7 @@ import { useImageState } from "~/entity/entity-media/use-image-state";
 import { PickerField } from "~/entity/forms/picker-field";
 import { useEntityListSource } from "~/entity/picker/with-search-hook";
 import { recipe as recipeOperations } from "~/integrations/tanstack-query/generated/domains/recipe.gen";
+import { ConfirmDialog } from "~/ui/dialogs/confirm-dialog";
 import { showErrorToast } from "~/ui/feedback/error-details";
 import { FormFieldGroup } from "~/ui/forms/form-field-group";
 import {
@@ -27,16 +28,6 @@ import {
 import { Row } from "~/ui/layout/row";
 import { Section } from "~/ui/layout/section";
 import { Stack } from "~/ui/layout/stack";
-import {
-  AlertDialog,
-  AlertDialogAction,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
-} from "~/ui/primitives/alert-dialog";
 import { Button } from "~/ui/primitives/button";
 
 import { parseRichTextSafe } from "../richtext";
@@ -819,36 +810,21 @@ export const RecipeForm: FC<RecipeFormProps> = (props) => {
         </aside>
       </div>
 
-      <AlertDialog
+      <ConfirmDialog
+        irreversible
+        title="Replace current recipe contents?"
+        description="Importing will replace the ingredients and instructions you've already entered with the imported recipe. This can't be undone."
+        action="Replace"
         open={pendingImport !== null}
         onOpenChange={(open) => {
           if (!open) setPendingImport(null);
         }}
-      >
-        <AlertDialogContent>
-          <AlertDialogHeader>
-            <AlertDialogTitle>
-              Replace current recipe contents?
-            </AlertDialogTitle>
-            <AlertDialogDescription>
-              Importing will replace the ingredients and instructions you've
-              already entered with the imported recipe. This can't be undone.
-            </AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogCancel>Cancel</AlertDialogCancel>
-            <AlertDialogAction
-              onClick={() => {
-                const run = pendingImport;
-                setPendingImport(null);
-                run?.();
-              }}
-            >
-              Replace
-            </AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
+        onConfirm={() => {
+          const run = pendingImport;
+          setPendingImport(null);
+          run?.();
+        }}
+      />
     </FormWrapper>
   );
 };

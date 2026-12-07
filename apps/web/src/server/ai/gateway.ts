@@ -105,7 +105,7 @@ export function cachedCall(args: {
     : { metadata, cacheTtlSeconds: AI_CACHE_TTL_SECONDS };
 }
 
-export type GatewayTransport = Extract<AiUsageTransport, "gateway" | "chatgpt">;
+type GatewayTransport = Extract<AiUsageTransport, "gateway" | "chatgpt">;
 
 function validatedCacheTtlSeconds(ttl: number | undefined): number | undefined {
   if (ttl === undefined) return undefined;

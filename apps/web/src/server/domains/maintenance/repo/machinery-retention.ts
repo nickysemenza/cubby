@@ -2,7 +2,7 @@ import { aiUsageStatus } from "@cubby/schemas/ai";
 import { askState, type ScopeInputRef } from "@cubby/schemas/kernel/machinery";
 import { runPurpose, runStatus } from "@cubby/schemas/run-fields";
 import { ENDED_RUN_STATUSES } from "@cubby/schemas/run-work-progress";
-import { sql } from "drizzle-orm";
+import { type SQL, sql } from "drizzle-orm";
 
 import type { Database } from "~/server/db";
 import { textArrayParam } from "~/server/db/helpers/array-param";
@@ -12,7 +12,7 @@ import { householdDaySql } from "~/server/db/helpers/query";
 import { openScopeWorkWhere } from "~/server/db/kernel-schema";
 import { aiUsage } from "~/server/db/schema";
 import { answerRequestColumns } from "~/server/kernel/envelope";
-import { RUN_WAITER } from "~/server/kernel/vocab";
+import { RECORD_WAITER, RUN_WAITER } from "~/server/kernel/vocab";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
@@ -49,17 +49,6 @@ const IMAGE_ASK_FEATURES = [
   "image.process.lift",
 ] as const;
 
-/**
- * Answered Asks whose readers still need the Ask input once the scope settles:
- * field provenance reads `input.field` (`field-origin`) and recipe flow history
- * reads `input.revision` (`recipe-flow-state`). `Answer` carries neither.
- */
-const HISTORY_ASK_FEATURES = [
-  "field-suggestion",
-  "field-research",
-  "recipe-flow",
-] as const;
-
 const RETIRED_ANSWER_FEATURES = [
   "purchase.agent-turn",
   "entity.embedding",
@@ -80,10 +69,30 @@ export type MachineryRetentionPage = {
   more: boolean;
 };
 
+/** The record link an Answer carries as `recordKey`, read from its Ask's waiters. */
+const askRecordKeySql = (askId: SQL) => sql`(
+  SELECT l."scopeKey" FROM "AskScope" l
+  WHERE l."askId" = ${askId} AND l."scopeKind" = ${RECORD_WAITER}
+  ORDER BY l."scopeKey" LIMIT 1)`;
+
 /**
- * Copy request identity and output revision from each surviving Ask onto its
- * Answer, so the Ask can be pruned once nothing waits on it. Answers written
- * since `commitAnswer` carried them need no backfill.
+ * True while `answer` lacks request metadata its surviving `ask` still holds:
+ * the declared `field` (field provenance), caller `revision` (recipe flow
+ * history) or record link (`recordKey`). The Ask is kept until it is copied.
+ */
+const answerMetadataPendingSql = (answer: SQL, ask: SQL) => sql`(
+  (${answer}.field IS NULL AND jsonb_typeof(${ask}.input->'input'->'field') = 'string')
+  OR (${answer}.revision IS NULL
+    AND coalesce(jsonb_typeof(${ask}.input->'input'->'revision'), 'null') <> 'null')
+  OR (${answer}."recordKey" IS NULL AND EXISTS (
+    SELECT 1 FROM "AskScope" l
+    WHERE l."askId" = ${ask}.id AND l."scopeKind" = ${RECORD_WAITER})))`;
+
+/**
+ * Copy request identity, output revision, declared field, caller revision and
+ * record link from each surviving Ask onto its Answer, so the Ask can be
+ * pruned once nothing waits on it. Answers committed since `commitAnswer`
+ * carried them need no backfill.
  */
 export async function backfillAnswerRequestIdentity(
   db: Database,
@@ -99,7 +108,7 @@ export async function backfillAnswerRequestIdentity(
     SELECT r."inputHash", k.feature, k.input
     FROM "Answer" r
     JOIN "Ask" k ON k."inputHash" = r."inputHash"
-    WHERE r."requestIdentity" IS NULL
+    WHERE r."requestIdentity" IS NULL OR ${answerMetadataPendingSql(sql`r`, sql`k`)}
     LIMIT ${batchSize}
   `);
   const filled = rows.map((row) => ({
@@ -109,10 +118,16 @@ export async function backfillAnswerRequestIdentity(
   if (filled.length)
     await q.execute(sql`
       UPDATE "Answer" r
-      SET "requestIdentity" = f."requestIdentity", "outputRevision" = f."outputRevision"
+      SET "requestIdentity" = coalesce(r."requestIdentity", f."requestIdentity"),
+        "outputRevision" = coalesce(r."outputRevision", f."outputRevision"),
+        field = coalesce(r.field, f.field),
+        revision = coalesce(r.revision, f.revision),
+        "recordKey" = coalesce(r."recordKey", ${askRecordKeySql(sql`k.id`)})
       FROM jsonb_to_recordset(${JSON.stringify(filled)}::jsonb)
-        AS f("inputHash" text, "requestIdentity" text, "outputRevision" text)
-      WHERE r."inputHash" = f."inputHash" AND r."requestIdentity" IS NULL
+          AS f("inputHash" text, "requestIdentity" text, "outputRevision" text,
+            field text, revision jsonb),
+        "Ask" k
+      WHERE r."inputHash" = f."inputHash" AND k."inputHash" = f."inputHash"
     `);
   return { affected: filled.length, more: rows.length >= batchSize };
 }
@@ -166,17 +181,15 @@ export async function pruneRetiredAndSettledAsks(
           (a.state = ${askState.enum.answered} OR a."cancelledAt" IS NOT NULL)
           AND a."createdAt" < ${cutoff}
           AND NOT (a.feature = ANY(${textArrayParam(IMAGE_ASK_FEATURES)}))
-          AND NOT (
-            a.state = ${askState.enum.answered}
-            AND a.feature = ANY(${textArrayParam(HISTORY_ASK_FEATURES)})
-          )
-          -- Scope history reads a retained request from its Ask until the Answer carries it.
-          AND NOT (
-            a.input ? ${"outputRevision"}
-            AND EXISTS (
-              SELECT 1 FROM "Answer" ans
-              WHERE ans."inputHash" = a."inputHash" AND ans."requestIdentity" IS NULL
-            )
+          -- Scope history, field provenance and recipe flow history read a
+          -- retained request from its Ask until the Answer carries it.
+          AND NOT EXISTS (
+            SELECT 1 FROM "Answer" ans
+            WHERE ans."inputHash" = a."inputHash"
+              AND (
+                (ans."requestIdentity" IS NULL AND a.input ? ${"outputRevision"})
+                OR ${answerMetadataPendingSql(sql`ans`, sql`a`)}
+              )
           )
           AND NOT EXISTS (SELECT 1 FROM open_inputs o WHERE o.hash = a."inputHash")
           AND NOT EXISTS (

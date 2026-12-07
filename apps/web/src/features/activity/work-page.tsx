@@ -7,6 +7,7 @@ import {
 } from "~/entity/machinery/needs-you";
 import { workQueue } from "~/integrations/tanstack-query/generated/domains/workQueue.gen";
 import { formatCount } from "~/lib/number-format";
+import { useHydrated } from "~/ui/hooks/use-hydrated";
 import { Stack } from "~/ui/layout/stack";
 
 const STATUS_INPUT = {};
@@ -29,7 +30,11 @@ export function prefetchWorkPage(queryClient: QueryClient) {
  */
 function QuietRetries() {
   const { data } = useQuery(statusQueryOptions());
-  const stuck = data?.stuckCount ?? 0;
+  // The loader's status read is not awaited: the server renders before it
+  // lands, the client's first render already holds it. Hold the line back
+  // until hydration so both renders agree.
+  const hydrated = useHydrated();
+  const stuck = hydrated ? (data?.stuckCount ?? 0) : 0;
   if (!stuck) return null;
   return (
     <p className="text-muted-foreground" data-testid="work-quiet-retries">

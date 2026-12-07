@@ -5,9 +5,7 @@ import type {
 import type { EntityRef } from "@cubby/schemas/entity";
 import { cn } from "cn";
 
-import { EntityRefLink } from "~/entity/components/entity-ref-link";
-import { isBrowserRoutedEntity } from "~/entity/entities";
-import { RecordPillHost } from "~/ui/records/record-pill";
+import { GraphRecordLink } from "./graph-record-content";
 
 type ConnectedItem = ConnectedRecordsOutput["items"][number];
 
@@ -21,35 +19,6 @@ export function connectionRefs(items: readonly ConnectedItem[]): EntityRef[] {
       refs.map((ref) => [`${ref.entityKind}:${ref.entityId}`, ref]),
     ).values(),
   ];
-}
-
-/** A shared record identity; equal labels retain distinct shortcodes when needed. */
-export function ConnectionRecordLink({
-  node,
-  disambiguate = false,
-}: {
-  node: ConnectedPathNode;
-  disambiguate?: boolean;
-}) {
-  if (!isBrowserRoutedEntity(node.entityKind))
-    return (
-      <span className="min-w-0 truncate" title={node.label}>
-        {disambiguate ? `${node.label} · ${node.entityId}` : node.label}
-      </span>
-    );
-  return (
-    <RecordPillHost host="mixed">
-      <EntityRefLink
-        entity={node.entityKind}
-        id={node.entityId}
-        name={disambiguate ? `${node.label} · ${node.entityId}` : node.label}
-        displayImage={node.image ?? null}
-        // A missing cover still joins the page batch. A per-chip emoji lookup
-        // would spend one request per path node.
-        emoji={null}
-      />
-    </RecordPillHost>
-  );
 }
 
 /**
@@ -105,7 +74,7 @@ export function ConnectionPaths({
                     {node.via ? `→ ${node.via.label} →` : "→"}
                   </span>
                 ) : null}
-                <ConnectionRecordLink node={node} />
+                <GraphRecordLink node={node} />
               </li>
             ))}
           </ol>

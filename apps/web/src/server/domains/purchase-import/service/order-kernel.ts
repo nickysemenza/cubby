@@ -9,7 +9,7 @@ import {
   orderEvidence,
   retainedPaymentEvidence,
 } from "~/server/domains/purchase-money/repo/order-evidence";
-import { defineModule } from "~/server/kernel/api";
+import { defineModule } from "~/server/kernel/declare";
 
 import { uncertainMailAsk } from "./gmail/uncertain-mail";
 

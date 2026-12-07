@@ -42,6 +42,8 @@ import {
   storedMailOutcome,
 } from "~/server/domains/purchase-money/repo/mail-outcome";
 import type { EntityKernelContext } from "~/server/entity-kernel/adapter";
+import { decide } from "~/server/kernel/api";
+import { recordSubject } from "~/server/kernel/declare";
 
 type Review = z.infer<typeof reviewEmailEvidenceInput>;
 
@@ -307,7 +309,6 @@ async function applyReview(
         originalId: subject.originalId,
       },
     );
-    const { decide, recordSubject } = await import("~/server/kernel/api");
     await decide(db, context.actorContext, [
       {
         channel: "assignment",
@@ -526,7 +527,6 @@ export async function reviewEmailEvidence(
           ["applied", "superseded"].includes(current.status)
         )
           return current?.status ?? "historical";
-        const { decide, recordSubject } = await import("~/server/kernel/api");
         await decide(transactionDb, context.actorContext, [
           {
             channel: "assignment",

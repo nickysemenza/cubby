@@ -21,6 +21,7 @@ import {
 } from "~/server/domains/purchase-import/repo/mail-import-settings";
 import { requireMemberControl } from "~/server/domains/run/repo/agent-capabilities";
 import type { AuthenticatedRequestContext } from "~/server/http/request-context";
+import { scheduleMachineryPass } from "~/server/kernel/api";
 
 /** Mail import belongs to a household member's ledger party. */
 export async function memberParty(context: AuthenticatedRequestContext) {
@@ -105,7 +106,6 @@ export async function setMailHistory(
   await memberParty(context);
   await withTransactionDatabase(context.db, async (tx) => {
     await setHistoricalMailImport(tx, enabled);
-    const { scheduleMachineryPass } = await import("~/server/kernel/api");
     const { mailboxDiscoveryPass } =
       await import("~/server/workflows/purchase-discovery-pass");
     await scheduleMachineryPass(tx, mailboxDiscoveryPass, {

@@ -1,6 +1,4 @@
-import { Link } from "@tanstack/react-router";
-
-import { entityDetailParams } from "~/entity/entities";
+import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { formatCompactRelative, formatInstant } from "~/lib/date-format";
 import { useDisplayNow } from "~/ui/hooks/use-display-now";
 import { Disclosure } from "~/ui/layout/disclosure";
@@ -25,13 +23,12 @@ export function WhereIsMyUpdate() {
       label: "Photos",
       value: photoRun ? (
         <span className="inline-flex flex-wrap items-center gap-x-1.5">
-          <Link
-            to="/runs/$shortcode"
-            params={entityDetailParams(photoRun.shortcode)}
-            className="text-link hover:underline"
-          >
-            {photoRun.label}
-          </Link>
+          <EntityRefLink
+            entity="run"
+            id={photoRun.shortcode}
+            name={photoRun.label}
+            bare
+          />
           <span>{photoRun.stateSummary}</span>
           <span className="text-muted-foreground">
             · next: {photoRun.nextActor} ·{" "}

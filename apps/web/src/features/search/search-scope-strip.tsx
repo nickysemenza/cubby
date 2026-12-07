@@ -4,8 +4,10 @@ import {
 } from "@cubby/schemas/search";
 import { CaretDownIcon } from "@phosphor-icons/react/dist/csr/CaretDown";
 import { cn } from "cn";
+import { useRef } from "react";
 
 import { EntityIcon, entities } from "~/entity/entities";
+import { useOverflowFade, OVERFLOW_FADE_X } from "~/ui/hooks/use-overflow-fade";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -110,6 +112,8 @@ export function SearchScopeStrip({
   showOverflowMenu?: boolean;
   className?: string;
 }) {
+  const scroller = useRef<HTMLFieldSetElement>(null);
+  useOverflowFade(scroller);
   const { visible, overflow } = buildVisibleSearchScopes({
     active,
     counts,
@@ -118,9 +122,11 @@ export function SearchScopeStrip({
 
   return (
     <fieldset
+      ref={scroller}
       aria-label="Filter search by type"
       className={cn(
-        "flex items-center gap-1 overflow-x-auto px-2 py-1.5",
+        "flex min-w-0 items-center gap-1 overflow-x-auto px-2 py-1.5",
+        OVERFLOW_FADE_X,
         className,
       )}
     >

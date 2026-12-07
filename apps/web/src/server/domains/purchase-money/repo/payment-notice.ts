@@ -51,14 +51,13 @@ import {
 import { provePaymentNotice } from "~/server/domains/purchase-money/repo/payment-notice-proof";
 import { purchaserSender } from "~/server/domains/purchase-money/repo/purchaser-read-indexes";
 import { paymentNoticeIssuerVendors } from "~/server/domains/purchase-money/repo/sender-vendors";
+import { decide, changed } from "~/server/kernel/api";
 import {
-  decide,
-  emitWrites,
   defineReadIndex,
   recordSubject,
   type Pure,
   type ScopeReads,
-} from "~/server/kernel/api";
+} from "~/server/kernel/declare";
 import { decisionKey } from "~/server/kernel/keys";
 
 export const paymentNoticeCohort = "bankPaymentNotice";
@@ -404,7 +403,7 @@ export async function publishBankPaymentNotice(db: Database, key: string) {
       mailOutcome,
     });
     if (receiptId)
-      await emitWrites(db, {
+      await changed(db, {
         table: runOperation,
         ids: [receiptId],
         columns: ["result", "completedAt"],

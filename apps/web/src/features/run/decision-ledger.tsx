@@ -22,11 +22,12 @@ import {
 import { attachCubbyColumnMeta } from "~/ui/data-table/table-meta";
 import { useLocalTable } from "~/ui/data-table/use-local-table";
 import { EmptyState } from "~/ui/feedback/empty-state";
+import { InlineLoadFailure } from "~/ui/feedback/load-failure";
+import { LoadingLine } from "~/ui/feedback/loading-line";
 import { useHydratedLoading } from "~/ui/hooks/use-hydrated";
 import { SidePanel, useTableRowStep } from "~/ui/overlays/side-panel";
 import { Button } from "~/ui/primitives/button";
 import { Description } from "~/ui/text/description";
-import { StatusText } from "~/ui/text/status-text";
 
 import type { DecisionPresenter } from "./decision-presenters";
 import { StatusPill } from "./work-status";
@@ -302,20 +303,15 @@ function RunDecisionQueue({
     refetchInterval: poll,
   });
   const loading = useHydratedLoading(query.isPending);
-  if (loading) return <StatusText>Loading review actions…</StatusText>;
+  if (loading) return <LoadingLine label="Loading review actions…" />;
   return (
     <SuggestionReviewProvider scope={runId}>
       {query.isError ? (
-        <div>
-          <StatusText tone="destructive">{query.error.message}</StatusText>
-          <Button
-            size="sm"
-            variant="outline"
-            onClick={() => void query.refetch()}
-          >
-            Retry review actions
-          </Button>
-        </div>
+        <InlineLoadFailure
+          title="review actions"
+          error={query.error}
+          onRetry={() => void query.refetch()}
+        />
       ) : null}
       {query.data?.next ? (
         <Description size="xs" className="pb-2">

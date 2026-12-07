@@ -2,11 +2,11 @@ import type { ShoppingListOut, UnexpandedSubRecipe } from "@cubby/schemas/meal";
 import { countLabel } from "@cubby/shared/pluralize";
 import { InfoIcon } from "@phosphor-icons/react/dist/csr/Info";
 import { WarningIcon } from "@phosphor-icons/react/dist/csr/Warning";
-import { Link } from "@tanstack/react-router";
 
-import { entityDetailLink } from "~/entity/entities";
+import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { formatCalendarDay } from "~/lib/date-format";
 import { blockReasonText } from "~/lib/sub-recipe-reason";
+import { Panel } from "~/ui/layout/panel";
 import { Row } from "~/ui/layout/row";
 import { Stack } from "~/ui/layout/stack";
 
@@ -45,9 +45,10 @@ export function ShoppingOmissionNote({
   return (
     <Stack gap="sm">
       {unique.length > 0 && (
-        <Stack
-          gap="tight"
-          className="border border-warning/40 bg-warning/5 px-2 py-2 text-2xs"
+        <Panel
+          tone="warning"
+          className="text-2xs"
+          render={<Stack gap="tight" />}
         >
           <Row gap="xs" align="center" className="text-warning-ink">
             <WarningIcon className="size-3" />
@@ -64,18 +65,18 @@ export function ShoppingOmissionNote({
               wrap
               className="text-muted-foreground"
             >
-              <Link
-                {...entityDetailLink("recipe", u.recipeId)}
-                className="underline decoration-dotted underline-offset-2 hover:text-foreground"
-              >
-                {u.name}
-              </Link>
+              <EntityRefLink
+                entity="recipe"
+                id={u.recipeId}
+                name={u.name}
+                bare
+              />
               <span>
                 {blockReasonText(u.reason)} · used by {u.parentRecipeName}
               </span>
             </Row>
           ))}
-        </Stack>
+        </Panel>
       )}
 
       {omittedMeals.length > 0 && (
@@ -93,12 +94,12 @@ export function ShoppingOmissionNote({
           </Row>
           {omittedMeals.map((m) => (
             <Row key={m.id} gap="xs" wrap className="text-muted-foreground">
-              <Link
-                {...entityDetailLink("meal", m.id)}
-                className="underline decoration-dotted underline-offset-2 hover:text-foreground"
-              >
-                {m.name || formatCalendarDay(m.date, "weekdayMonthDay")}
-              </Link>
+              <EntityRefLink
+                entity="meal"
+                id={m.id}
+                name={m.name || formatCalendarDay(m.date, "weekdayMonthDay")}
+                bare
+              />
               <span>{m.omission.label}</span>
             </Row>
           ))}

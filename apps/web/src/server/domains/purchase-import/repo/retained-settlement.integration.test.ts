@@ -42,7 +42,8 @@ import {
 import { orderProofDependencies } from "~/server/domains/purchase-money/repo/payment-match";
 import { provenOrderSettlement } from "~/server/domains/purchase-money/repo/proven-order-settlement";
 import { recordSourceTransactionRecords } from "~/server/domains/transaction-import/repo/source-transaction-record";
-import { decide, reconcileNow, recordSubject } from "~/server/kernel/api";
+import { decide, reconcileNow } from "~/server/kernel/api";
+import { recordSubject } from "~/server/kernel/declare";
 
 import { startImportRunFixture } from "../service/import-run.fixtures";
 

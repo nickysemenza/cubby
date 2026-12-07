@@ -22,6 +22,14 @@ export const decisionImageSchema = z.union([
 ]);
 export type DecisionImage = z.infer<typeof decisionImageSchema>;
 
+/** The per-image decoded byte budget of Workers AI vision models (Clef / Clairic). */
+export const EMBEDDED_IMAGE_MAX_BYTES = 4 * MIB;
+
+/** Decoded bytes of padded base64; image preparation and validation share it. */
+export const embeddedImageBytes = (base64: string) =>
+  (base64.length / 4) * 3 -
+  (base64.endsWith("==") ? 2 : base64.endsWith("=") ? 1 : 0);
+
 /**
  * Validate embedded media shared by Workers AI vision models (Clef / Clairic):
  * up to 4 PNG/JPEG/WebP images, <= 16 MP, <= 4 MiB each, <= 8 MiB total decoded bytes.
@@ -64,10 +72,9 @@ export function validateEmbeddedImages(
     ) {
       throw new Error(`${label} image contains invalid base64.`);
     }
-    const bytes =
-      (base64.length / 4) * 3 -
-      (base64.endsWith("==") ? 2 : base64.endsWith("=") ? 1 : 0);
-    if (bytes > 4 * MIB) throw new Error(`${label} image exceeds 4 MiB.`);
+    const bytes = embeddedImageBytes(base64);
+    if (bytes > EMBEDDED_IMAGE_MAX_BYTES)
+      throw new Error(`${label} image exceeds 4 MiB.`);
     totalBytes += bytes;
     if (totalBytes > 8 * MIB)
       throw new Error(`${label} images exceed 8 MiB total decoded bytes.`);

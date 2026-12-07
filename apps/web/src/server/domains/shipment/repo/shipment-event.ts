@@ -20,7 +20,7 @@ import {
   source,
   valuesAsScopeKeys,
   writes,
-} from "~/server/kernel/api";
+} from "~/server/kernel/declare";
 
 export const shipmentPackageEvidence = defineEvidence({
   kind: "shipment.package",
@@ -59,6 +59,7 @@ export const shipmentColumns = [
 ] as const;
 const shipmentRecords = writes(shipment, shipmentColumns, {
   entity: "shipment",
+  review: { money: [], ownership: ["purchaseId", "orderId"] },
 });
 const header = z.object({
   name: z.string(),

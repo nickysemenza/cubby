@@ -9,7 +9,7 @@ import { preparedQuestion } from "~/server/ai/evaluation-inputs";
 import { fieldAnswer } from "~/server/ai/fields/repo/field-answer";
 import { precedentSchema } from "~/server/ai/fields/repo/precedents";
 import { FIELD_SUGGESTION_FEATURE } from "~/server/ai/policy/features";
-import { defineAsk } from "~/server/kernel/api";
+import { defineAsk } from "~/server/kernel/declare";
 
 export const fieldAskInput = z.object({
   entity: z.string(),

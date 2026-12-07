@@ -85,7 +85,13 @@ import {
 } from "~/server/domains/run/repo/run-execution";
 import { recordRunProgress } from "~/server/domains/run/repo/run-progress";
 import { createAppError } from "~/server/errors/app-error";
-import type { PassPageTransaction } from "~/server/kernel/api";
+import {
+  type PassPageTransaction,
+  householdWrite,
+  enterHouseholdGate,
+  lockWrites,
+  changed,
+} from "~/server/kernel/api";
 import type { Json } from "~/server/kernel/define";
 import {
   WorkDeferredError,
@@ -137,7 +143,6 @@ export async function recordDeletedHistoryEvent(
     messageId: string;
   },
 ) {
-  const { householdWrite } = await import("~/server/kernel/api");
   return householdWrite(db, async (tx) => {
     const [existing] = await getDb(tx)
       .select()
@@ -1306,9 +1311,7 @@ export async function saveMailDiscoveryBatch(
       // History events raise their originals' kernel keys; the gate precedes
       // the Run lock, the order a kernel apply and cancellation take.
       if (!more && page.events.length)
-        await (
-          await import("~/server/kernel/api")
-        ).enterHouseholdGate(tx, "member", undefined, "mail");
+        await enterHouseholdGate(tx, "member", undefined, "mail");
       const [locked] = await getDb(tx)
         .select({ id: runTable.id, progress: runTable.progress })
         .from(runTable)
@@ -1513,7 +1516,6 @@ export async function finishMailDiscovery(
   if (!claimed) return { kind: "stopped" };
   if (claimed.progress.page)
     throw new Error("Cannot complete discovery with an unprocessed page");
-  const kernel = await import("~/server/kernel/api");
   const write = {
     table: runTable,
     entity: "run",
@@ -1534,7 +1536,7 @@ export async function finishMailDiscovery(
   );
   const finished = await withTransactionDatabase(db, async (tx) => {
     // The gate before the Run row, the order a kernel apply takes.
-    await kernel.lockWrites(tx, write);
+    await lockWrites(tx, write);
     const [row] = await getDb(tx)
       .update(runTable)
       .set({
@@ -1547,7 +1549,7 @@ export async function finishMailDiscovery(
       .where(eligibleAttempt(params))
       .returning({ id: runTable.id });
     if (row) {
-      await kernel.emitWrites(tx, write);
+      await changed(tx, write);
       // The gate is this transaction's first lock, so the freed slot is
       // announced under the admission lock after commit.
       await announceMailDiscoveryVacancy(tx, row.id);

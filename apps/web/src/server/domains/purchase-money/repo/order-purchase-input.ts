@@ -58,7 +58,7 @@ import type {
   PurchaseEventBankInput,
 } from "~/server/domains/purchase-money/repo/purchase-event-input";
 import { unpricedForeignExpenseSql } from "~/server/domains/purchase-money/repo/writer-policy";
-import type { Binding, ScopeReads } from "~/server/kernel/api";
+import type { Binding, ScopeReads } from "~/server/kernel/declare";
 import { decisionKey, rowKey } from "~/server/kernel/keys";
 import { effectiveBindings } from "~/server/kernel/reads";
 

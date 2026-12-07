@@ -27,7 +27,7 @@ const COLUMN_KIND_WIDTHS = {
   state: [200, 188],
   activity: [56, 48],
   date: [88, 64],
-  money: [88, 72],
+  money: [104, 104],
 } as const satisfies Record<ColumnKind, readonly [number, number]>;
 
 const CONTENT_KINDS: ReadonlySet<ColumnKind> = new Set(["progress", "state"]);

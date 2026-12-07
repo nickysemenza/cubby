@@ -31,7 +31,11 @@ import {
   type DecisionChoiceResult,
   runDecisionChoice,
 } from "~/server/ai/decision-model";
-import { MIB, type DecisionImage } from "~/server/ai/policy/decision-choice";
+import {
+  EMBEDDED_IMAGE_MAX_BYTES,
+  embeddedImageBytes,
+  type DecisionImage,
+} from "~/server/ai/policy/decision-choice";
 import type { AiChatRequest } from "~/server/ai/policy/feature-identity";
 import {
   type AiStructuredFeature,
@@ -146,7 +150,6 @@ function normalizeVisionMime(
   return canonical as "image/png" | "image/jpeg" | "image/webp";
 }
 
-const MAX_VISION_IMAGE_BYTES = 4 * MIB;
 const BASE64_RE = /^[A-Za-z0-9+/]*={0,2}$/u;
 
 function buildDecisionImages(
@@ -174,13 +177,10 @@ function buildDecisionImages(
     dataUrlMatch?.[1] ?? imageMime ?? fallbackMime,
   );
   if (!contentType) return undefined;
-  const padding = rawBase64.endsWith("==")
-    ? 2
-    : rawBase64.endsWith("=")
-      ? 1
-      : 0;
-  const decodedBytes = (rawBase64.length / 4) * 3 - padding;
-  if (decodedBytes > MAX_VISION_IMAGE_BYTES) {
+  // The same budget and arithmetic Clef validation applies, so an image this
+  // keeps can never fail `validateEmbeddedImages` (CUBBY-34Y).
+  const decodedBytes = embeddedImageBytes(rawBase64);
+  if (decodedBytes > EMBEDDED_IMAGE_MAX_BYTES) {
     log.warn(
       "Cookbook triage image exceeds 4 MiB vision limit; falling back to metadata-only triage",
       { path, decodedBytes, contentType },

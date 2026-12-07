@@ -12,12 +12,12 @@ import { run as runOperations } from "~/integrations/tanstack-query/generated/do
 import { copyTextWithToast } from "~/lib/clipboard";
 import { formatDuration } from "~/lib/format-duration";
 import { formatCount } from "~/lib/number-format";
+import { ActionFailureNotice } from "~/ui/feedback/load-failure";
 import { Row } from "~/ui/layout/row";
 import { Button } from "~/ui/primitives/button";
 import { type Fact, Facts } from "~/ui/records/facts";
 import { StateBadge } from "~/ui/records/state-badge";
 import { Pill } from "~/ui/text/pill";
-import { StatusText } from "~/ui/text/status-text";
 
 import { GATE_STATUS_LABEL } from "../system/sources/provider-gate-model";
 import {
@@ -434,7 +434,10 @@ function RunRecovery({
         </fieldset>
       ) : null}
       {control.isError ? (
-        <StatusText tone="destructive">{control.error.message}</StatusText>
+        <ActionFailureNotice
+          title="Couldn't change the run"
+          error={control.error}
+        />
       ) : null}
     </div>
   );

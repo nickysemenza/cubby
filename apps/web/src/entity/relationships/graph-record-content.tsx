@@ -12,26 +12,45 @@ import { QuerySection } from "~/ui/feedback/query-section";
 import { Image } from "~/ui/media/image";
 import { RecordPillHost } from "~/ui/records/record-pill";
 
-/** All graph links use already hydrated identity and cover; hover resolves detail on demand. */
+type RecordNode = Pick<EntityGraphNode, "entityKind" | "entityId" | "label"> &
+  Partial<Pick<EntityGraphNode, "image" | "preview">>;
+
+/**
+ * The one record link for graph and connection surfaces. Nodes already carry
+ * hydrated identity and cover; hover resolves detail on demand. Equal labels
+ * keep distinct shortcodes with `disambiguate`; `bare` drops the pill when a
+ * row already leads with the entity mark.
+ */
 export function GraphRecordLink({
   node,
+  disambiguate = false,
+  bare = false,
 }: {
-  node: EntityGraphNode;
-  compact?: boolean;
+  node: RecordNode;
+  disambiguate?: boolean;
+  bare?: boolean;
 }) {
-  return isBrowserRoutedEntity(node.entityKind) ? (
+  const label = disambiguate ? `${node.label} · ${node.entityId}` : node.label;
+  if (!isBrowserRoutedEntity(node.entityKind))
+    return (
+      <span className="min-w-0 truncate" title={node.label}>
+        {label}
+      </span>
+    );
+  return (
     <RecordPillHost host="mixed">
       <EntityRefLink
         entity={node.entityKind}
         id={node.entityId}
-        name={node.label}
+        name={label}
         record={node.preview}
         displayImage={node.image ?? null}
+        // A missing cover still joins the page batch. A per-chip emoji lookup
+        // would spend one request per path node.
         emoji={null}
+        bare={bare}
       />
     </RecordPillHost>
-  ) : (
-    <span>{node.label}</span>
   );
 }
 

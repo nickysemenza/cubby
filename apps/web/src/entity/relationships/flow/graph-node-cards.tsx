@@ -36,6 +36,7 @@ import { formatCompactRelative } from "~/lib/date-format";
 import { formatCurrency } from "~/lib/number-format";
 import { Image } from "~/ui/media/image";
 import { Spinner } from "~/ui/primitives/spinner";
+import { MeterBar } from "~/ui/values/meter-bar";
 
 import { useFlowZoomTier } from "./flow-studio-shell";
 import {
@@ -322,12 +323,12 @@ function RecordLensOverlay({
             </span>
           ) : null}
         </div>
-        <div className="h-1 w-full overflow-hidden rounded-full bg-muted">
-          <div
-            className="h-full rounded-full bg-primary transition-[width] duration-200"
-            style={{ width: `${ratio}%` }}
-          />
-        </div>
+        <MeterBar
+          value={ratio}
+          max={100}
+          size="xs"
+          fillClassName="bg-primary transition-[width] duration-200"
+        />
       </div>
     );
   }

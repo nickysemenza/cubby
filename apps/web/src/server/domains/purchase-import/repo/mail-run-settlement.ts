@@ -31,6 +31,7 @@ import {
 } from "~/server/domains/run/repo/import-review-read";
 import { presentedReviewStatus } from "~/server/domains/run/repo/import-review-read";
 import { recordChange } from "~/server/generic/changes/repo/change";
+import { enterHouseholdGate, changed } from "~/server/kernel/api";
 
 /** Admitted Email outcomes a settled Mail import accepts as final. */
 const SETTLED_MAIL_STATUSES = new Set(["completed", "excluded", "unsettled"]);
@@ -148,8 +149,6 @@ export async function finishEmptyMailRun(
     await import("~/server/db/repository-access.boundary");
   const peek = await readMailRunSources(repositoryQueries(db), runId, true);
   if (peek.some(researchingMailSource)) return;
-  const { enterHouseholdGate, emitWrites } =
-    await import("~/server/kernel/api");
   await withTransaction(db, async (tx) => {
     const database = databaseForTransaction(tx);
     await enterHouseholdGate(database);
@@ -201,7 +200,7 @@ export async function finishEmptyMailRun(
       tx,
       (await releaseUnsettledMailRunSources(tx, runId)).map(({ id }) => id),
     );
-    await emitWrites(database, {
+    await changed(database, {
       table: runTable,
       entity: "run",
       ids: [runId],
@@ -226,9 +225,7 @@ export async function completeSettledMailRun(
       updatedAt: now,
     })
     .where(eq(runTable.id, runId));
-  await (
-    await import("~/server/kernel/api")
-  ).emitWrites(databaseForTransaction(tx), {
+  await changed(databaseForTransaction(tx), {
     table: runTable,
     entity: "run",
     ids: [runId],
@@ -299,9 +296,7 @@ export async function settleReviewedMailRun(
 ) {
   await withTransaction(db, async (tx) => {
     // The gate before the Run row lock; completing the Run dirties it.
-    await (
-      await import("~/server/kernel/api")
-    ).enterHouseholdGate(databaseForTransaction(tx));
+    await enterHouseholdGate(databaseForTransaction(tx));
     const [row] = await tx
       .select({ id: runTable.id })
       .from(importReviewHistory)

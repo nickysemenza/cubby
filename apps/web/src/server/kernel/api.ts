@@ -1,7 +1,11 @@
 /**
- * The kernel's one entry module (ADR 0029 section 3). Domain modules import
- * the declarations; repositories, commands, imports and MCP tools call the
- * runtime functions, which run against the production module list.
+ * The kernel's runtime entry (ADR 0029 section 3). Repositories, commands,
+ * imports and MCP tools call these functions, which run against the
+ * production module list. Declarations live in `declare.ts`.
+ *
+ * Every static import below stays off the domain graph, so any file may
+ * import this module statically: the kernel itself, which loads every
+ * domain module, loads on the first call through {@link productionKernel}.
  */
 import type { ActorContext } from "@cubby/schemas/context";
 import type { MachineryCapability } from "@cubby/schemas/kernel/capability";
@@ -14,44 +18,42 @@ import { z } from "zod";
 
 import type { Database } from "~/server/db/database";
 import { notDeleted } from "~/server/db/helpers/predicates";
-import {
-  repositoryQueries,
-  type RepositoryQueryInput,
-} from "~/server/db/repository-access.boundary";
+import { repositoryQueries } from "~/server/db/repository-access.boundary";
 
 import type { AskWaiters } from "./ask";
-export { retireObsoleteAsks, withAskDbLimiter } from "./ask";
 import { memberAskRetryGaps } from "./ask-retry-publication";
 import { MAX_SCOPE_ATTEMPTS, cancelClaimable } from "./claim";
 import { computeBatch } from "./compute";
 import type { DecisionWriters } from "./decide";
-import type { DecisionInForce, Desired } from "./define";
 import type {
   AskKind,
   ColumnRef,
-  ColumnValues,
+  DecisionInForce,
   DecisionInput,
   DecisionRef,
+  Desired,
   EvidenceRow,
   FactRef,
-  Key,
+  KernelChange,
   MachineryPass,
   Outcome,
   ScopeRef,
 } from "./define";
 import type { MergeVerdict } from "./identity";
-import { productionKernel, type Kernel } from "./kernel";
-import type { ScheduleMachineryPassOptions } from "./pass";
+import type { Kernel } from "./kernel";
+import {
+  scheduleMachineryPass as schedulePass,
+  type ScheduleMachineryPassOptions,
+} from "./pass";
 import type { MachineryListRow } from "./projection";
 import type { OwnedReferenceRepoint } from "./repoint";
 import type { KernelRun } from "./runner";
-import { wakeAfterCommit } from "./wake";
-import {
-  countNeedsYou as countNeedsYouOnRegistry,
-  readRunAskSummary,
-  type NeedsYouOptions,
-  type RunAskSummary,
-} from "./work";
+import type { NeedsYouOptions, RunAskSummary } from "./work";
+
+/** The production kernel, loaded with every domain module on first use. */
+const productionKernel = async (): Promise<Kernel> =>
+  (await import("./kernel")).productionKernel();
+
 export {
   checkWorkItemConsistency,
   rebuildWorkItems,
@@ -59,49 +61,6 @@ export {
   workItemConsumers,
   type WorkItemConsistencyReport,
 } from "~/server/kernel/work-item-projection";
-
-export {
-  defineAsk,
-  defineEvidence,
-  defineModule,
-  definePass,
-  defineReconciler,
-  evidenceRow,
-  source,
-  writes,
-  type AskKind,
-  type Binding,
-  type Claim,
-  type ClaimLimit,
-  type ColumnRef,
-  type AnsweredValue,
-  type DecisionInForce,
-  type DecisionInput,
-  type DecisionRef,
-  type Desired,
-  type Disposition,
-  type DomainModule,
-  type DriftPolicy,
-  type EvidenceKind,
-  type EvidenceRow,
-  type FactRef,
-  type GapOptions,
-  type Key,
-  type MachineryPass,
-  type MachineryPassClaim,
-  type MergePort,
-  type Missing,
-  type Outcome,
-  type Pass,
-  type PassResult,
-  type Produced,
-  type ProduceContext,
-  type Pure,
-  type Reconciler,
-  type RemovePort,
-  type ScopeRef,
-  type SourceRef,
-} from "./define";
 export {
   checkPassPageTime,
   limitPassPageTransaction,
@@ -116,27 +75,24 @@ export {
 } from "./pass";
 export type { DecisionWriters, StoredDecision } from "./decide";
 export {
-  knownScopeKeys,
-  recordOwners,
-  rowRule,
-  uuidValues,
-  valuesAsScopeKeys,
-  type DependentRule,
-  type Dependents,
-} from "./dependents";
-export { isDriftGap } from "./held-gap";
-export { ASK_OUTCOME_FIELD, askSubject } from "./ask-gap";
-export type { Reads, ScopeReads } from "./reads";
-export { effectiveBindings } from "./reads";
-export { bindingWrites, bindingWritesFor } from "./registry";
-export {
-  readAskAnswer,
-  registerUnknownAskWait,
   AskAbandonedError,
   AskExhaustedError,
   AskRejectedError,
   AskUnknownError,
+  bringExternalAsksForward,
+  cancelExternalAsk,
+  claimExternalAsk,
+  markExternalAskSent,
+  queueAsk,
+  readAskAnswer,
+  registerUnknownAskWait,
+  releaseExternalAsk,
+  renewExternalAsk,
+  retireObsoleteAsks,
+  settleExternalAsk,
+  withAskDbLimiter,
   type AskWaiters,
+  type ExternalAskClaim,
 } from "./ask";
 export {
   enterHouseholdGate,
@@ -145,25 +101,8 @@ export {
   HouseholdWriteBusyError,
 } from "./gate";
 export { OwnedColumnWriteError } from "~/server/db/owned-columns";
-export {
-  entityMerge,
-  policyRemoval,
-  resolveForRead,
-  resolveForWrite,
-  type MergeVerdict,
-} from "./identity";
-export {
-  columnKey,
-  decisionKey,
-  driftSubject,
-  hashCanonical,
-  indexKey,
-  ownerKey,
-  recordIdentity,
-  recordSubject,
-  rowKey,
-  scopeOwnerKey,
-} from "./keys";
+export type { MergeVerdict } from "./identity";
+export { resolveForRead, resolveForWrite } from "./resolve";
 export {
   MACHINERY_DONE,
   machineryActorSql,
@@ -171,7 +110,14 @@ export {
   machineryStageSql,
   type MachineryListRow,
 } from "./projection";
-export { createKernel, type Kernel } from "./kernel";
+export type { Kernel } from "./kernel";
+export {
+  DEFAULT_APPROVE_DRIFT_BUDGET_MS,
+  DEFAULT_APPROVE_DRIFT_LIMIT,
+  reviewedDrift,
+} from "./drift-review";
+export { awaitRunAsks, cancelRunAsks, retryRunAsks } from "./requesters";
+export { releaseFundingWaits } from "./claim";
 
 /** The Work queue's non-member kernel candidates. */
 export async function scopeGapRecords(
@@ -351,43 +297,18 @@ export async function withAsk<I, O>(
 }
 
 /**
- * Emit keys for authored or catalog columns a reconciler reads, inside the
- * writer's transaction. The shared entity writers call this themselves.
+ * Report a change a writer made outside a reconciler's publication, inside
+ * its transaction; the kernel derives the keys and dirties their readers.
+ * The shared entity writers report their own writes.
  */
-export async function emitWrites(
+export async function changed(
   db: Database,
-  write: {
-    table: PgTable | string;
-    ids: readonly string[];
-    columns: readonly string[];
-    discovers?: readonly ScopeRef[];
-    entity?: string;
-    created?: boolean;
-    before?: readonly ColumnValues[];
-    after?: readonly ColumnValues[];
-  },
+  change: KernelChange,
 ): Promise<number> {
-  return (await productionKernel()).emitWrites(db, write);
+  return (await productionKernel()).changed(db, change);
 }
 
-/**
- * Raise keys a writer derived from rows it changed, dirtying the scopes that
- * read them and waking the runner after commit when it dirtied one. The
- * transaction already holds the household write gate.
- */
-export async function raiseKeys(
-  db: RepositoryQueryInput,
-  keys: readonly Key[],
-  reason: string,
-): Promise<number> {
-  const dirtied = await (
-    await productionKernel()
-  ).raiseKeys(repositoryQueries(db), keys, reason);
-  if (dirtied.count) await wakeAfterCommit(db, dirtied);
-  return dirtied.count;
-}
-
-/** Take the household write gate before a writer locks the rows `emitWrites` will key. */
+/** Take the household write gate before a writer locks the rows a `changed` report will key. */
 export async function lockWrites(
   db: Database,
   write: {
@@ -414,11 +335,6 @@ export async function merge(
   return (await productionKernel()).merge(db, request);
 }
 
-export {
-  DEFAULT_APPROVE_DRIFT_BUDGET_MS,
-  DEFAULT_APPROVE_DRIFT_LIMIT,
-  reviewedDrift,
-} from "./drift";
 export async function previewDrift(
   ...args: Parameters<Kernel["previewDrift"]>
 ) {
@@ -437,11 +353,12 @@ export async function scheduleMachineryPass(
   pass: MachineryPass | string,
   options?: ScheduleMachineryPassOptions,
 ): Promise<boolean> {
-  const kernel = await productionKernel();
   const registered =
-    typeof pass === "string" ? kernel.registry.passes.get(pass) : pass;
+    typeof pass === "string"
+      ? (await productionKernel()).registry.passes.get(pass)
+      : pass;
   if (!registered) throw new Error(`Unknown pass ${pass}`);
-  return kernel.scheduleMachineryPass(db, registered, options);
+  return schedulePass(db, registered, options);
 }
 
 /** The batched list binding for one entity's page of records. */
@@ -513,13 +430,15 @@ export async function countNeedsYou(
   db: Database,
   memberPartyId: string | null = null,
 ): Promise<number> {
-  const { registry } = await productionKernel();
-  if (!memberPartyId)
-    return countNeedsYouOnRegistry(db, registry, { memberPartyId });
+  const [{ registry }, { countNeedsYou: countOnRegistry }] = await Promise.all([
+    productionKernel(),
+    import("./work"),
+  ]);
+  if (!memberPartyId) return countOnRegistry(db, registry, { memberPartyId });
   const { retainedOrderIdentityOffers } =
     await import("~/server/domains/purchase-import/repo/reconciliation-publication");
   const offers = await retainedOrderIdentityOffers(db, memberPartyId);
-  return countNeedsYouOnRegistry(db, registry, {
+  return countOnRegistry(db, registry, {
     memberPartyId,
     additional: offers,
   });
@@ -563,26 +482,9 @@ export async function runWork(db: Database, runId: string): Promise<RunWork> {
 }
 
 /** One-statement ask counts for a Run, matching `runWork`'s ask classifications. */
-export function runAskSummary(
+export async function runAskSummary(
   db: Database,
   runId: string,
 ): Promise<RunAskSummary> {
-  return readRunAskSummary(db, runId);
+  return (await import("./work")).readRunAskSummary(db, runId);
 }
-
-export {
-  queueAsk,
-  claimExternalAsk,
-  markExternalAskSent,
-  renewExternalAsk,
-  releaseExternalAsk,
-  bringExternalAsksForward,
-  cancelExternalAsk,
-  settleExternalAsk,
-  type ExternalAskClaim,
-} from "./ask";
-export { awaitRunAsks, cancelRunAsks, retryRunAsks } from "./requesters";
-export { releaseFundingWaits } from "./claim";
-
-export { defineReadIndex } from "./define";
-export type { ReadIndex, IndexChange, IndexMembership } from "./define";

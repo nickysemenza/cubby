@@ -12,7 +12,7 @@ import { uuidArrayParam } from "~/server/db/helpers/query";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { product, vendor } from "~/server/db/schema";
 import { VENDOR_NAMED_SIMILARITY } from "~/server/domains/vendor/repo/vendor";
-import { defineReadIndex } from "~/server/kernel/api";
+import { defineReadIndex } from "~/server/kernel/declare";
 
 const aliasList = z.array(z.string());
 const SURROGATE_HALF_LIMIT = Math.floor(MAX_BASIS_VALUE_LENGTH / 2);

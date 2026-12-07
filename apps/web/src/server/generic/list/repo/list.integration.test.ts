@@ -1,6 +1,9 @@
-import { and, asc, eq, exists, sql } from "drizzle-orm";
+import type { ProductCategoryShortcode } from "@cubby/schemas/identifiers";
+import { testUserId } from "@cubby/schemas/testing";
+import { and, asc, eq, exists, inArray, sql } from "drizzle-orm";
 import type { PgTable } from "drizzle-orm/pg-core";
 import { alias } from "drizzle-orm/pg-core";
+import { createRepoEntity } from "tooling/factories/repo";
 import { seedFieldSuggestion } from "tooling/shared-suggestion-fixtures";
 import { withTestDb } from "tooling/test-setup";
 import { describe, expect, it } from "vitest";
@@ -10,13 +13,29 @@ import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/f
 import { getDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { relationalSql } from "~/server/db/helpers/relational-sql";
-import { email, task } from "~/server/db/schema";
+import {
+  email,
+  expense,
+  product as productTable,
+  purchase,
+  task,
+  vendor,
+} from "~/server/db/schema";
 import { emailScaffold } from "~/server/domains/email/repo/email";
 import { projectScaffold } from "~/server/domains/project/repo/lookup";
+import { entityKernelContextSchema } from "~/server/entity-kernel/adapter";
+import { executeEntity } from "~/server/entity-kernel/execute";
 import { loadDataQualities } from "~/server/generic/data-quality/repo/hydrate";
 import { loadSuggestionRowCounts } from "~/server/generic/suggestions/repo/suggestion-row-counts";
 import { publishQualityFixtures } from "~/server/testing/quality.fixtures";
+import {
+  createProductFixture,
+  makeProductInput,
+} from "~/server/testing/repo.fixtures";
+import { createTestRequestContext } from "~/server/testing/request-context";
 
+import { groupSql, ListContext, loadDeclaredRollups } from "./field-compiler";
+import { readGroupedQuery } from "./grouped-query";
 import { listScaffold } from "./list";
 
 /** Failure modes: correlated filters/sorts disagree with count, relation loading
@@ -214,5 +233,198 @@ describe("list selection and relation loading", () => {
       });
       expect(actual.count).toBe(3);
     }
+  });
+});
+
+// Missing scalar values are unknown contributors; an observed zero remains
+// present. Metrics deduplicate a canonical record before every prefix sum.
+describe("grouped SQL metric coverage and calendar boundaries", () => {
+  const ctx = withTestDb();
+  const kernel = () =>
+    entityKernelContextSchema.parse(
+      createTestRequestContext(ctx.db, {
+        auth: { userId: testUserId("test-user-id") },
+      }),
+    );
+
+  async function product(
+    name: string,
+    categoryId: ProductCategoryShortcode | null,
+  ) {
+    return createProductFixture(
+      ctx.db,
+      makeProductInput({ name, categoryId }),
+      ctx.actor,
+    );
+  }
+
+  it("keeps unknown sums null and counts an observed zero in coverage", async () => {
+    const known = await createProductFixture(
+      ctx.db,
+      makeProductInput({ name: "Known observation", stockTracked: true }),
+      ctx.actor,
+    );
+    const unknown = await createProductFixture(
+      ctx.db,
+      makeProductInput({ name: "Unknown observation", stockTracked: false }),
+      ctx.actor,
+    );
+    const group = groupSql(
+      "product",
+      { key: "stockTracked" },
+      {},
+      productTable,
+      ListContext.empty,
+    );
+    const result = await readGroupedQuery({
+      db: ctx.db,
+      source: productTable,
+      id: sql`${productTable.id}`,
+      code: sql`${productTable.shortcode}`,
+      where: inArray(productTable.shortcode, [known.id, unknown.id]),
+      groups: [group],
+      metrics: [
+        {
+          key: "observed",
+          value: sql`CASE WHEN ${productTable.stockTracked} THEN 0 ELSE null END`,
+        },
+      ],
+      order: [sql`${productTable.id} asc`],
+      limit: 1,
+      offset: 0,
+    });
+    expect(result.groups).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          path: ["true"],
+          metrics: {
+            observed: { sum: 0, presentCount: 1, totalCount: 1, coverage: 1 },
+          },
+        }),
+        expect.objectContaining({
+          path: ["false"],
+          metrics: {
+            observed: {
+              sum: null,
+              presentCount: 0,
+              totalCount: 1,
+              coverage: 0,
+            },
+          },
+        }),
+      ]),
+    );
+  });
+
+  it("uses household-local timestamp days before month/week/quarter/year bucketing", async () => {
+    const item = await product("Calendar edge", null);
+    await getDb(ctx.db)
+      .update(productTable)
+      .set({ createdAt: new Date("2026-04-01T00:30:00.000Z") })
+      .where(eq(productTable.shortcode, item.id));
+    for (const [bucket, day, end] of [
+      ["day", "2026-03-31", "2026-03-31"],
+      ["week", "2026-03-30", "2026-04-05"],
+      ["month", "2026-03-01", "2026-03-31"],
+      ["quarter", "2026-01-01", "2026-03-31"],
+      ["year", "2026-01-01", "2026-12-31"],
+    ] as const) {
+      const result = await executeEntity(kernel(), {
+        action: "list",
+        entity: "product",
+        filters: { ids: [item.id] },
+        groupBy: [{ key: "createdAt", bucket }],
+      });
+      if (result.action !== "list") throw new Error("expected list");
+      expect(result.meta.memberships).toEqual([{ id: item.id, path: [day] }]);
+      const drilled = await executeEntity(kernel(), {
+        action: "list",
+        entity: "product",
+        filters: { ids: [item.id], createdFrom: day, createdTo: end },
+      });
+      if (drilled.action !== "list") throw new Error("expected list");
+      expect(drilled.items.map((row) => row.id)).toEqual([item.id]);
+    }
+    const nextMonth = await executeEntity(kernel(), {
+      action: "list",
+      entity: "product",
+      filters: {
+        ids: [item.id],
+        createdFrom: "2026-04-01",
+        createdTo: "2026-04-30",
+      },
+    });
+    if (nextMonth.action !== "list") throw new Error("expected list");
+    expect(nextMonth.items).toEqual([]);
+  });
+});
+
+// Failure mode: a rollup that counts a soft-deleted line, sums in double
+// precision, or binds its correlation to the wrong row reads plausible but
+// wrong totals. The batched form must match the list's correlated one.
+describe("declared rollups", () => {
+  const ctx = withTestDb();
+
+  it("loads live, exact rollups for many records in one statement", async () => {
+    const seller = await createRepoEntity(ctx, "vendor", {
+      name: "Synthetic rollup vendor",
+    });
+    const orders = await Promise.all(
+      ["SYNTHETIC-ROLLUP-A", "SYNTHETIC-ROLLUP-B"].map((orderId) =>
+        createRepoEntity(ctx, "purchase", {
+          vendorId: seller.output.id,
+          orderId,
+          defaultProjectId: null,
+        }),
+      ),
+    );
+    const line = (purchaseId: string, cost: number, name: string) =>
+      createRepoEntity(ctx, "expense", {
+        name,
+        lineKind: "principal",
+        trade: "other",
+        cost,
+        purchaseId,
+        projectId: null,
+      });
+    await line(orders[0]!.output.id, 0.1, "Synthetic tenth");
+    await line(orders[0]!.output.id, 0.2, "Synthetic fifth");
+    const removed = await line(orders[0]!.output.id, 50, "Synthetic removed");
+    await line(orders[1]!.output.id, 7, "Synthetic other order");
+    await getDb(ctx.db)
+      .update(expense)
+      .set({ deletedAt: new Date() })
+      .where(eq(expense.id, removed.entityId));
+
+    const purchases = await loadDeclaredRollups(
+      ctx.db,
+      "purchase",
+      purchase,
+      orders.map((order) => order.entityId),
+      ["expenseCount", "expenseTotal"],
+    );
+    expect(purchases.get(orders[0]!.entityId)).toEqual(
+      new Map<string, number>([
+        ["expenseCount", 2],
+        // Exact numeric accumulation: double precision would read 0.30000000000000004.
+        ["expenseTotal", 0.3],
+      ]),
+    );
+    expect(purchases.get(orders[1]!.entityId)?.get("expenseCount")).toBe(1);
+
+    const vendors = await loadDeclaredRollups(
+      ctx.db,
+      "vendor",
+      vendor,
+      [seller.entityId],
+      ["purchaseCount", "expenseCount", "spend"],
+    );
+    expect(vendors.get(seller.entityId)).toEqual(
+      new Map<string, number>([
+        ["purchaseCount", 2],
+        ["expenseCount", 3],
+        ["spend", 7.3],
+      ]),
+    );
   });
 });

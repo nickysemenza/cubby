@@ -13,6 +13,7 @@ import { transactionSettlementConflicts } from "~/server/domains/financial-trans
 import { createAppError } from "~/server/errors/app-error";
 import { setDataException } from "~/server/generic/data-quality/repo/exceptions";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
+import { householdWrite } from "~/server/kernel/api";
 
 /** Conflicts on purchases this proposal newly names, before the write. */
 async function conflictsToAcknowledge(
@@ -66,7 +67,6 @@ export async function applyFinancialSettlementAllocation(
   input: FinancialSettlementAllocationInput,
   actor: ActorContext,
 ) {
-  const { householdWrite } = await import("~/server/kernel/api");
   return householdWrite(db, async (txDb) =>
     withTransaction(txDb, async (tx) => {
       const id = await resolveOrThrow(

@@ -8,7 +8,7 @@ import {
 } from "~/server/generic/derived/repo/snapshot-state";
 import { rebuildSnapshotPage } from "~/server/generic/derived/service/rebuild";
 import { productionVectorStore } from "~/server/generic/embedding/service/semantic/vector-store";
-import { definePass, type PassResult } from "~/server/kernel/api";
+import { definePass, type PassResult } from "~/server/kernel/declare";
 
 import { derivedComputes } from "./derived-computes";
 

@@ -9,6 +9,7 @@ import {
 } from "./field-policy";
 import { withQuiet } from "./select-control-options.js";
 import type { ColorToken, EnumIcon } from "@cubby/shared/enum-palette";
+import { sentenceCase } from "@cubby/shared/text-case";
 import type { KernelStage } from "../kernel/stage";
 import { z } from "zod";
 import { dateTime } from "../codec";
@@ -1369,7 +1370,8 @@ export const { definition, readSchemas } = defineEntityModel({
       }),
       readField("failureCode", "text", z.string().nullable(), {
         nullable: true,
-        display: { list: false },
+        // A stored machine code (`job_failed`); the renderer reads it as words.
+        display: { list: false, renderer: { detail: "run-failure-code" } },
       }),
       readField("notes", "text", z.string().nullable(), {
         nullable: true,
@@ -1459,7 +1461,7 @@ export const { definition, readSchemas } = defineEntityModel({
           kind: "select",
           options: runCause.options.map((value) => ({
             value,
-            label: value.replaceAll("_", " "),
+            label: sentenceCase(value),
           })),
         },
         validation: readOnly(runCause.nullable()),
@@ -2011,6 +2013,8 @@ export const { definition, readSchemas } = defineEntityModel({
     lifecycle: "readOnly",
     dataQuality: {
       listHidden: true,
+      // A run is a work receipt, not a thing to picture.
+      displayImage: false,
       // Rows the stored evaluator reads beyond its own row (ADR 0021).
       inputs: [
         {

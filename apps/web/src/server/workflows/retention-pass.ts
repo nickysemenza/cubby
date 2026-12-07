@@ -1,7 +1,7 @@
 import { z } from "zod";
 
-import { definePass } from "~/server/kernel/api";
 import { passPageLimit } from "~/server/kernel/context";
+import { definePass } from "~/server/kernel/declare";
 
 const IMAGE_EVENT_PAGE_SIZE = 500;
 const imageEventPruneCursor = z.object({

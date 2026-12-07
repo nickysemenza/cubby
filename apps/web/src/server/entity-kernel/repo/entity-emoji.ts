@@ -12,7 +12,7 @@ import { fieldsPlanOf } from "~/server/ai/fields/repo/plan";
 import type { Database, DrizzleTransaction } from "~/server/db";
 import { unwrapDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
-import { textArrayParam } from "~/server/db/helpers/query";
+import { canonicalUuids, uuidArrayParam } from "~/server/db/helpers/query";
 import { SHORTCODE_TABLE } from "~/server/generated/shortcode-tables.gen";
 import { logAuditEntry } from "~/server/generic/audit-log/repo/audit-log";
 
@@ -220,7 +220,7 @@ export async function loadRecordEmojiReferences(
         .from(table)
         .where(
           and(
-            sql`${table.id}::text = ANY(${textArrayParam(ids)})`,
+            sql`${table.id} = ANY(${uuidArrayParam(canonicalUuids(ids))})`,
             notDeleted(table),
           ),
         );

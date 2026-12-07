@@ -18,8 +18,19 @@ import {
   transactionImport,
 } from "~/server/db/schema";
 import { createAppError } from "~/server/errors/app-error";
-import { householdWrite } from "~/server/kernel/api";
-import type { DecisionInput, Outcome } from "~/server/kernel/api";
+import {
+  householdWrite,
+  decide,
+  changed,
+  merge,
+  reconcileNow,
+  resolveForRead,
+} from "~/server/kernel/api";
+import {
+  type DecisionInput,
+  type Outcome,
+  recordSubject,
+} from "~/server/kernel/declare";
 import { jsonSnapshot } from "~/server/lib/canonical-json";
 
 const gapsOf = (outcomes: readonly Outcome[]) =>
@@ -49,14 +60,6 @@ export async function decideStatement(
   raw: StatementDecisionInput,
 ): Promise<StatementDecisionOut> {
   const input = statementDecisionInput.parse(raw);
-  const {
-    decide,
-    emitWrites,
-    merge,
-    reconcileNow,
-    recordSubject,
-    resolveForRead,
-  } = await import("~/server/kernel/api");
   const { updateBankTransactions } =
     await import("~/server/domains/financial-transaction/repo/bank-mutations");
   // oxlint-disable-next-line complexity -- rejection, reviewed attachment and booking share one atomic money command.
@@ -251,7 +254,7 @@ export async function decideStatement(
             ),
           })
           .where(eq(sourceOccurrence.id, occurrence.id));
-        await emitWrites(tx, {
+        await changed(tx, {
           table: sourceOccurrence,
           ids: [occurrence.id],
           columns: ["acceptedTransactionId"],
@@ -367,7 +370,7 @@ export async function decideStatement(
       .update(sourceOccurrence)
       .set({ acceptedTransactionId: id })
       .where(eq(sourceOccurrence.id, occurrence.id));
-    await emitWrites(tx, {
+    await changed(tx, {
       table: sourceOccurrence,
       ids: [occurrence.id],
       columns: ["acceptedTransactionId"],

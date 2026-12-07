@@ -44,7 +44,8 @@ import {
 import { recordChange } from "~/server/generic/changes/repo/change";
 import { ensureExternalSources } from "~/server/generic/entity-links/repo/entity-external-ids";
 import { insertWithShortcode } from "~/server/generic/shortcode/repo/shortcode-utils";
-import { append, evidenceRow } from "~/server/kernel/api";
+import { append } from "~/server/kernel/api";
+import { evidenceRow } from "~/server/kernel/declare";
 import { enterHouseholdGate } from "~/server/kernel/gate";
 import { canonicalJson, jsonSnapshot } from "~/server/lib/canonical-json";
 

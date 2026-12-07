@@ -18,7 +18,10 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 25
     env:
-      # Reuse the same content-verified WASM artifacts as required PR CI.
+      # Match ci.yaml's web-lane-env so sharedGlobals (NODE_OPTIONS) gives the
+      # exact same Nx hash and build-cf restores from the remote cache.
+      NODE_OPTIONS: "--max-old-space-size=4096"
+      # Reuse the same content-verified WASM and build-cf artifacts as required PR CI.
       NX_CACHE_URL: https://cubby-nx-cache.nicky.workers.dev
       NX_CACHE_TOKEN: ${{ secrets.NX_CACHE_TOKEN }}
     concurrency:
@@ -33,12 +36,14 @@ jobs:
         with:
           package: "@cubby/web"
           workspace-filter: "@cubby/web..."
-          wasm: "restore"
-          build-command: "pnpm --filter @cubby/web run build:cf"
+          wasm: "toolchain"
+          generate: "false"
+          build-command: "pnpm exec nx run @cubby/web:build-cf --outputStyle=stream"
           sentry-auth-token: ${{ secrets.SENTRY_AUTH_TOKEN }}
           # deploy-worker writes the release values; cf uploads them with the
           # Worker version and inherits the existing secrets.
           deploy-command: 'pnpm --filter @cubby/web exec cf deploy --prebuilt --mode production --secrets-file "$RUNNER_TEMP/source-release.json" --tag "$GITHUB_SHA" --message "$(git show -s --format=%s HEAD) | $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"'
+          post-deploy-command: "pnpm --filter @cubby/web exec tsx tooling/upload-sentry-sourcemaps.ts"
           production-direct-database-url: ${{ secrets.PRODUCTION_DIRECT_DATABASE_URL }}
           production-migration-through: ${{ vars.PRODUCTION_MIGRATION_THROUGH }}
           cloudflare-api-token: ${{ secrets.CLOUDFLARE_API_TOKEN }}

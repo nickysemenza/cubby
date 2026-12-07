@@ -10,8 +10,8 @@ import { ErrorDisplay } from "~/ui/feedback/error-display";
 import { Stack } from "~/ui/layout/stack";
 import { Skeleton } from "~/ui/primitives/skeleton";
 
+import { FreshnessStrip } from "../freshness-strip";
 import { ExternalIdsPane } from "./external-ids-pane";
-import { FreshnessStrip } from "./freshness-strip";
 import { LineagePane } from "./lineage-pane";
 import type { QualityView } from "./quality-search";
 import { ScorecardPane } from "./scorecard-pane";

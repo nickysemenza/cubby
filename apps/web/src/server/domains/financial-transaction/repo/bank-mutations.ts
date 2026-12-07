@@ -18,11 +18,13 @@ import {
   append,
   householdWrite,
   decide,
-  evidenceRow,
   reconcileNow,
+} from "~/server/kernel/api";
+import {
+  evidenceRow,
   recordSubject,
   type DecisionInput,
-} from "~/server/kernel/api";
+} from "~/server/kernel/declare";
 import { jsonSnapshot } from "~/server/lib/canonical-json";
 
 import { bankTransactionWrites } from "./bank-event";

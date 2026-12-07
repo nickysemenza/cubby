@@ -4,9 +4,11 @@ import { entityRefKey } from "@cubby/schemas/entity";
 import { entityFieldModels } from "@cubby/schemas/entity-fields";
 import { parseEntityId, parseShortcodeFor } from "@cubby/schemas/identifiers";
 import type {
+  IngredientId,
   InventoryId,
   LocationId,
   ProductId,
+  ProductShortcode,
 } from "@cubby/schemas/identifiers";
 import { inventoryDisplayName } from "@cubby/schemas/inventory";
 import type { InventoryPlacement } from "@cubby/schemas/inventory";
@@ -731,28 +733,33 @@ export const getInventoryByLocationIds = async (
  * avoid N+1). Returns flat {productId, amount} pairs; the caller groups and
  * converts them, since each entry's unit can differ and naive summing is wrong.
  */
-export const getInventoryForProducts = async (
+/**
+ * Live inventory amounts of every live product linked to these ingredients,
+ * keyed by product shortcode — one join, so availability reads stock beside
+ * the products instead of after them.
+ */
+export const getInventoryForIngredients = async (
   db: Database,
-  productIds: ProductId[],
-): Promise<Array<{ productId: ProductId; amount: Amount }>> => {
-  if (productIds.length === 0) return [];
-
-  const rows = await getDb(db).query.inventoryEntry.findMany({
-    where: {
-      RAW: (table: PgTable) =>
-        relationalSql(
-          table,
-          and(
-            inArray(inventoryEntry.productId, productIds),
-            notDeleted(inventoryEntry),
-          ),
-        ),
-    },
-    columns: { productId: true, amountValue: true, amountUnit: true },
-  });
-
+  ingredientIds: readonly IngredientId[],
+): Promise<Array<{ productId: ProductShortcode; amount: Amount }>> => {
+  if (ingredientIds.length === 0) return [];
+  const rows = await unwrapDb(db)
+    .select({
+      shortcode: product.shortcode,
+      amountValue: inventoryEntry.amountValue,
+      amountUnit: inventoryEntry.amountUnit,
+    })
+    .from(inventoryEntry)
+    .innerJoin(product, eq(product.id, inventoryEntry.productId))
+    .where(
+      and(
+        inArray(product.ingredientId, [...ingredientIds]),
+        notDeleted(product),
+        notDeleted(inventoryEntry),
+      ),
+    );
   return rows.map((row) => ({
-    productId: row.productId,
+    productId: parseShortcodeFor("product", row.shortcode),
     amount: amountFromColumns(row),
   }));
 };

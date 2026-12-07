@@ -21,7 +21,7 @@ import {
   type Reconciler,
   type ReadIndex,
 } from "./define";
-import type { GateLane } from "./gate";
+import { entityGateLane, type GateLane } from "./gate";
 
 const BINDINGS = getTableName(evidenceBinding);
 
@@ -46,6 +46,11 @@ export function bindingWritesFor(evidence: EvidenceKind): ColumnRef {
 
 export const isBindingWrite = (ref: ColumnRef) => ref.table === evidenceBinding;
 
+/** The household write gate a reconciler's publication takes. */
+export const reconcilerGate = (
+  reconciler: Pick<Reconciler, "lane" | "writeGate">,
+): GateLane => reconciler.writeGate ?? reconciler.lane;
+
 /**
  * Derive the write gate lane for an Ask's Answer publication and invalidation.
  * Explicit declarations win; otherwise any money or mail reconciler declaring
@@ -60,13 +65,10 @@ export function askGateLane(
   let sawCatalog = false;
   for (const reconciler of registry.reconcilers.values()) {
     if (!reconciler.asks.some((ask) => ask.feature === kind.feature)) continue;
-    if (reconciler.scope === "emailState") {
-      sawMail = true;
-    } else if (reconciler.lane === "money") {
-      return "money";
-    } else {
-      sawCatalog = true;
-    }
+    const gate = reconcilerGate(reconciler);
+    if (gate === "mail") sawMail = true;
+    else if (gate === "money") return "money";
+    else sawCatalog = true;
   }
   if (sawMail) return "mail";
   if (sawCatalog) return "catalog";
@@ -97,6 +99,8 @@ export type KernelRegistry = {
   upstream(kind: string): readonly string[];
   /** Claim order within a lane: upstream kinds first. */
   rank(kind: string): number;
+  /** Tables some reconciler's `discover` reads by row key. */
+  readonly discoveryTables: ReadonlySet<string>;
   /** Reconcilers that read `table`, with the columns each reads. */
   readers(
     table: string,
@@ -205,6 +209,47 @@ export function validateKernelGraph(reconcilers: readonly Reconciler[]): void {
     state.set(scope, "closed");
   };
   for (const reconciler of reconcilers) visit(reconciler.scope);
+}
+
+/**
+ * Every money-lane write target declares how a held rewrite is reviewed, each
+ * declared column is one the target writes, and an entity whose money a
+ * reconciler writes takes the money gate for its own CRUD. The production
+ * kernel runs this when it loads, so a new money column or entity is
+ * classified where it is written instead of guessed from its name.
+ */
+export function validateReviewDeclarations(
+  reconcilers: readonly Reconciler[],
+): void {
+  for (const reconciler of reconcilers)
+    for (const target of reconciler.writes) {
+      if (isBindingWrite(target)) continue;
+      const review = target.review;
+      if (!review) {
+        if (reconciler.lane === "money")
+          throw new KernelGraphError(
+            `Money-lane target ${reconciler.scope} → ${target.name} declares no review columns`,
+          );
+        continue;
+      }
+      const written = new Set([
+        ...target.columns,
+        ...(target.createOnly ?? []),
+      ]);
+      for (const name of [...review.money, ...review.ownership])
+        if (!written.has(name))
+          throw new KernelGraphError(
+            `${reconciler.scope} reviews ${target.name}.${name}, which it does not write`,
+          );
+      if (
+        target.entity &&
+        (review.money.length || review.moneyRecord) &&
+        entityGateLane(target.entity) !== "money"
+      )
+        throw new KernelGraphError(
+          `${target.entity} carries money written by ${reconciler.scope} but its CRUD skips the money gate`,
+        );
+    }
 }
 
 /** A dependency on an entire reconciled table turns a write into household-wide replay. */
@@ -343,5 +388,10 @@ export function buildRegistry(
     upstream: (kind) => upstream(kind),
     rank,
     readers: (table) => readersByTable.get(table) ?? [],
+    discoveryTables: new Set(
+      [...reconcilers.values()].flatMap((reconciler) =>
+        (reconciler.discoversFrom ?? []).map((table) => getTableName(table)),
+      ),
+    ),
   };
 }

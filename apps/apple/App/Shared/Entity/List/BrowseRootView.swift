@@ -119,8 +119,8 @@ import SwiftUI
             }
             .listRowInsets(
                 EdgeInsets(
-                    top: 0, leading: FieldGuideTokens.Space.lg,
-                    bottom: 0, trailing: FieldGuideTokens.Space.lg
+                    top: 0, leading: FieldGuideTokens.Space.md,
+                    bottom: 0, trailing: FieldGuideTokens.Space.md
                 )
             )
         }
@@ -137,8 +137,8 @@ import SwiftUI
         /// The row owns its own 44pt height, so the list must not add its default vertical padding.
         private var browseRowInsets: EdgeInsets {
             EdgeInsets(
-                top: 0, leading: FieldGuideTokens.Space.lg,
-                bottom: 0, trailing: FieldGuideTokens.Space.lg
+                top: 0, leading: FieldGuideTokens.Space.md,
+                bottom: 0, trailing: FieldGuideTokens.Space.md
             )
         }
 

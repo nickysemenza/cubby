@@ -91,6 +91,7 @@ import { useBulkActions } from "~/ui/data-table/use-bulk-actions";
 import { useTableConfig } from "~/ui/data-table/use-table-config";
 import { EmptyState } from "~/ui/feedback/empty-state";
 import { useHydratedLoading } from "~/ui/hooks/use-hydrated";
+import { Panel } from "~/ui/layout/panel";
 import { Button } from "~/ui/primitives/button";
 
 import type { WorkQueueSearch } from "./work-queue-search";
@@ -807,7 +808,7 @@ function WorkQueue({
         // margin cancels the canvas's bottom padding and the card's border so
         // the page itself never scrolls.
         <div className="px-3.5 pt-3.5 md:-mb-6.5 md:px-4 md:pt-4">
-          <div className="record-card overflow-hidden p-0!">
+          <Panel tone="record" flush>
             <RTable
               table={table}
               ariaLabel={label}
@@ -857,7 +858,7 @@ function WorkQueue({
               }
               emptyState={emptyState}
             />
-          </div>
+          </Panel>
         </div>
       )}
       <PreviewSheet />

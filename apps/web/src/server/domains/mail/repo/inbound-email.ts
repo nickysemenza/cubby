@@ -59,7 +59,8 @@ import {
   mailOriginalEvidence,
 } from "~/server/domains/purchase-money/repo/order-evidence";
 import { recordChange } from "~/server/generic/changes/repo/change";
-import { append, emitWrites, evidenceRow } from "~/server/kernel/api";
+import { append, changed } from "~/server/kernel/api";
+import { evidenceRow } from "~/server/kernel/declare";
 import { enterWriteTransaction } from "~/server/kernel/gate";
 
 const log = createLogger("inbound-email-repo");
@@ -422,7 +423,7 @@ export async function persistInboundEmail(
       }
     }
 
-    await emitWrites(txDb, {
+    await changed(txDb, {
       table: emailTable,
       ids: [row.id],
       columns: ["orderMailId"],

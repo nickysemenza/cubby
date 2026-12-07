@@ -24,21 +24,32 @@ struct Thumb: View {
     @Environment(\.displayScale) private var displayScale
     @ScaledMetric(relativeTo: .body) private var glyphScale: CGFloat = 1
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.logoPlate) private var logoPlate
     @State private var useCanonicalURL = false
 
     private var frameWidth: CGFloat { width ?? size }
     private var frameHeight: CGFloat { height ?? size }
 
+    /// A logo on a light plate in dark mode: black wordmarks on transparent PNGs otherwise vanish
+    /// into the dark inset. Fitted with a small margin, as a logo tile, never cropped.
+    private var plated: Bool {
+        logoPlate && colorScheme == .dark && (url != nil || localImage != nil)
+            && (emoji?.isEmpty ?? true)
+    }
+    private var imageMode: ContentMode { plated ? .fit : contentMode }
+    private var platePadding: CGFloat { plated ? min(frameWidth, frameHeight) * 0.1 : 0 }
+
     var body: some View {
         RoundedRectangle(cornerRadius: FieldGuideTokens.radiusControl)
-            .fill(FieldGuideTokens.inset)
+            .fill(plated ? Self.plate : FieldGuideTokens.inset)
             .overlay {
                 if let emoji, !emoji.isEmpty {
                     glyph
                 } else if let localImage {
                     Image(localImage, scale: 1, label: Text(""))
                         .resizable()
-                        .aspectRatio(contentMode: contentMode)
+                        .aspectRatio(contentMode: imageMode)
+                        .padding(platePadding)
                         .frame(width: frameWidth, height: frameHeight)
                         .clipped()
                 } else if let url {
@@ -46,7 +57,8 @@ struct Thumb: View {
                         if let image = state.image {
                             image
                                 .resizable()
-                                .aspectRatio(contentMode: contentMode)
+                                .aspectRatio(contentMode: imageMode)
+                                .padding(platePadding)
                                 .frame(width: frameWidth, height: frameHeight)
                                 .clipped()
                         } else {
@@ -100,9 +112,12 @@ struct Thumb: View {
             processors: [
                 ImageProcessors.Resize(
                     size: CGSize(width: pixelWidth, height: pixelHeight), unit: .pixels,
-                    contentMode: contentMode == .fill ? .aspectFill : .aspectFit)
+                    contentMode: imageMode == .fill ? .aspectFill : .aspectFit)
             ])
     }
+
+    /// Near-white, not white: a plate the eye reads as a tile, not a hole in the dark screen.
+    private static let plate = Color(white: 0.93)
 
     /// The fallback glyph grows with Dynamic Type but stays inside the fixed thumbnail slot.
     private var glyphSize: CGFloat { min(size * 0.34 * glyphScale, size * 0.6) }
@@ -117,4 +132,14 @@ struct Thumb: View {
             }
         }.foregroundStyle(FieldGuideTokens.graphiteSecondary)
     }
+}
+
+extension EnvironmentValues {
+    /// Whether thumbnails here show logos (a vendor's), drawn on a light plate in dark mode.
+    @Entry var logoPlate = false
+}
+
+extension EntityKey {
+    /// Entities whose image is a logo (`images.storage: "logo"`), not a photo.
+    var showsLogo: Bool { self == .vendor }
 }

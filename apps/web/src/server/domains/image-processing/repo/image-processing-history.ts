@@ -35,6 +35,7 @@ import { image } from "~/server/db/schema";
 import { getDeviceParticipation } from "~/server/domains/device/repo/device-participation";
 import { appendExecutionReceipt } from "~/server/domains/image-processing/repo/execution-receipt-write";
 import { latestImageExecutionReceipt } from "~/server/domains/image-processing/repo/execution-receipts";
+import { releaseExternalAsk } from "~/server/kernel/api";
 
 import { ringDeviceWorkAt } from "./image-processing-ring";
 
@@ -436,7 +437,6 @@ export async function deferImageProcessingJob(
       .returning({ id: imageProcessingJob.id, lane: imageProcessingJob.lane });
     const [row] = rows;
     if (!row) return false;
-    const { releaseExternalAsk } = await import("~/server/kernel/api");
     const found = await tx.execute<{ id: string; executor: string }>(
       sql`SELECT id,executor FROM "Ask" WHERE id=${input.jobId}::uuid AND "claimToken"=${input.attemptId}::uuid`,
     );

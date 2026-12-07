@@ -202,7 +202,7 @@ struct LocationPhotoPassView: View {
             LoadFailureView(title: "Couldn't load locations", message: message) { await pass.load() }
         case .ready:
             ScrollView {
-                VStack(alignment: .leading, spacing: FieldGuideTokens.Space.lg) {
+                VStack(alignment: .leading, spacing: FieldGuideTokens.Space.md) {
                     Text(
                         "\(pass.remaining) stops left · \(pass.completed) photographed · \(pass.skipped) skipped"
                     )
@@ -253,7 +253,7 @@ struct LocationPhotoPassView: View {
                     Button("Start this pass over") { Task { await pass.restart() } }
                         .foregroundStyle(FieldGuideTokens.graphiteSecondary)
                 }
-                .padding(FieldGuideTokens.Space.lg)
+                .padding(FieldGuideTokens.Space.md)
                 .frame(maxWidth: FieldGuideTokens.readingWidth, alignment: .leading)
                 .frame(maxWidth: .infinity)
             }

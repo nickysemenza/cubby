@@ -117,10 +117,6 @@ import {
   restorePurchaseValues,
 } from "~/server/domains/financial-transaction/repo/purchase-event-records";
 import {
-  postingGraceEndSql,
-  purchasePostingStartSql,
-} from "~/server/domains/financial-transaction/repo/settlement-grace";
-import {
   duplicatePurchaseCohort,
   duplicateSpendCohort,
   missingPurchasePaperwork,
@@ -152,6 +148,10 @@ import {
   recordPurchaseValue as record,
 } from "~/server/domains/purchase-money/repo/purchase-record";
 import { purchaserMembers } from "~/server/domains/purchase-money/repo/purchaser-read-indexes";
+import {
+  postingGraceEndSql,
+  purchasePostingStartSql,
+} from "~/server/domains/purchase/repo/settlement-grace";
 import { independentBankOccurrences } from "~/server/domains/transaction-import/repo/statement-evidence";
 import {
   bookingVendorCreations,
@@ -169,7 +169,6 @@ import {
 } from "~/server/domains/work/repo/standing-facts";
 import { storedEntryFor } from "~/server/generic/data-quality/repo/entry";
 import { evaluateLiveQuality } from "~/server/generic/data-quality/repo/stored";
-import type { Reads } from "~/server/kernel/api";
 import {
   bindingWrites,
   defineReconciler,
@@ -184,8 +183,9 @@ import {
   type ColumnRef,
   type Dependents,
   type Pure,
+  type Reads,
   type ScopeReads,
-} from "~/server/kernel/api";
+} from "~/server/kernel/declare";
 import { rowKey } from "~/server/kernel/keys";
 import { decisionKey, recordIdentity } from "~/server/kernel/keys";
 

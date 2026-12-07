@@ -51,12 +51,9 @@ import { constraintViolation, createAppError } from "~/server/errors/app-error";
 import { logAuditEntries } from "~/server/generic/audit-log/repo/audit-log";
 import { recordChange } from "~/server/generic/changes/repo/change";
 import { finalizeMerge, mergeNotes } from "~/server/generic/merge/repo/core";
-import {
-  householdWrite,
-  withPassPageTransaction,
-  type Claim,
-} from "~/server/kernel/api";
+import { householdWrite, withPassPageTransaction } from "~/server/kernel/api";
 import { passPageLimit } from "~/server/kernel/context";
+import type { Claim } from "~/server/kernel/declare";
 
 import {
   deduplicateShipmentTrackingReferences,

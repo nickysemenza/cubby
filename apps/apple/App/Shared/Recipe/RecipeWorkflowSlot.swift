@@ -301,7 +301,7 @@ struct RecipeCookModeView: View {
 
     private func page(_ step: RecipeCookPlan.Step) -> some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: FieldGuideTokens.Space.lg) {
+            VStack(alignment: .leading, spacing: FieldGuideTokens.Space.md) {
                 if let name = step.sectionName {
                     Text("\(name) · step \(step.numberInSection)")
                         .font(.headline).foregroundStyle(.secondary)

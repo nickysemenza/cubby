@@ -45,6 +45,10 @@ const usedAnswer = z.object({
   }),
 });
 
+/** An Answer committed before it carried `field` reads it from its Ask. */
+const legacyAsk = sql`LEFT JOIN "Ask" k ON a.field IS NULL AND k."inputHash" = a."inputHash"`;
+const answeredField = sql`coalesce(a.field, k.input->${"input"}->>${"field"})`;
+
 /** The Answer the record's `fields` scope last used for `field`, or null. */
 async function readUsedAnswer(
   db: RepositoryQueryInput,
@@ -53,13 +57,13 @@ async function readUsedAnswer(
   field: string,
 ) {
   const result = await repositoryQueries(db).execute<FieldsRow>(sql`
-    SELECT k.id, a."inputHash", a."createdAt" AS at, a.output
+    SELECT coalesce(a."askId", k.id) AS id, a."inputHash", a."createdAt" AS at, a.output
     FROM "ScopeState" s
     CROSS JOIN LATERAL jsonb_array_elements(s.inputs) used
     JOIN "Answer" a ON a."inputHash" = used->>${"inputHash"}
-    JOIN "Ask" k ON k."inputHash" = a."inputHash"
+    ${legacyAsk}
     WHERE s."scopeKind" = ${FIELDS_SCOPE} AND s."scopeKey" = ${recordScopeKey(entity, recordId)}
-      AND used->>${"kind"} = ${"answer"} AND k.input->${"input"}->>${"field"} = ${field}
+      AND used->>${"kind"} = ${"answer"} AND ${answeredField} = ${field}
     ORDER BY a."createdAt" DESC
     LIMIT 1`);
   return usedAnswer.safeParse(result.rows[0]).data ?? null;
@@ -73,14 +77,14 @@ async function readCubbyWrite(
   field: string,
 ) {
   const result = await repositoryQueries(db).execute<FieldsRow>(sql`
-    SELECT k.id, a."inputHash", l."createdAt" AS at, a.output
+    SELECT coalesce(a."askId", k.id) AS id, a."inputHash", l."createdAt" AS at, a.output
     FROM "AuditLog" l
     CROSS JOIN LATERAL jsonb_array_elements(l.provenance->${"inputs"}) used
     JOIN "Answer" a ON a."inputHash" = used->>${"inputHash"}
-    JOIN "Ask" k ON k."inputHash" = a."inputHash"
+    ${legacyAsk}
     WHERE l."entityKind" = ${entity} AND l."entityId" = ${recordId}::uuid
       AND l.provenance IS NOT NULL AND l.changes ? ${field}
-      AND used->>${"kind"} = ${"answer"} AND k.input->${"input"}->>${"field"} = ${field}
+      AND used->>${"kind"} = ${"answer"} AND ${answeredField} = ${field}
     ORDER BY l."createdAt" DESC
     LIMIT 1`);
   return usedAnswer.safeParse(result.rows[0]).data ?? null;

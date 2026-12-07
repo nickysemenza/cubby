@@ -106,7 +106,7 @@ function pendingFieldCandidates(scope: FieldScope, withCurrent: boolean) {
   const answerJoin = sql`
     CROSS JOIN LATERAL jsonb_array_elements(s.inputs) used
     JOIN "Answer" a ON a."inputHash"=used->>'inputHash' AND a."askId" IS NOT NULL
-    LEFT JOIN "Ask" k ON k.id=a."askId"
+    LEFT JOIN "Ask" k ON a.field IS NULL AND k.id=a."askId"
   `;
   const endpointKeys = scope.endpoints?.map(subjectKey);
   const targetMatches =
@@ -153,7 +153,7 @@ function pendingFieldCandidates(scope: FieldScope, withCurrent: boolean) {
       AND jsonb_typeof(${proposal})='object'
       AND NOT ${emptyFieldProposalSql(sql`${proposal}->'value'`)}
       AND ${field} IS NOT NULL
-      AND (k.id IS NULL OR k.input->${"input"}->>${"field"}=${field})
+      AND coalesce(a.field, k.input->${"input"}->>${"field"}, ${field})=${field}
       AND action.value->'value'=${proposal}->'value'
       AND ${fieldMembership(entity, field)}
       ${matchingAction}

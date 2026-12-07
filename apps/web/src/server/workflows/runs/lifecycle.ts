@@ -55,6 +55,7 @@ import {
   isTransientConnectionError,
 } from "~/server/errors/db-errors";
 import { reportServerError } from "~/server/errors/report-error";
+import { retryRunAsks, lockWrites, changed } from "~/server/kernel/api";
 import { classifyWorkFailure, stopsPage } from "~/server/kernel/failure";
 import type { PassPageTransaction } from "~/server/kernel/pass";
 import { backoffMs, PASS_MEMBER_KEY } from "~/server/kernel/pass-timing";
@@ -114,18 +115,6 @@ export async function advanceHostedReclassificationRun(
   const { advanceReclassificationRun } =
     await import("~/server/domains/purchase-import/service/gmail/reclassification-run");
   return advanceReclassificationRun(db, params);
-}
-
-/**
- * Dynamic backlog-aware pacing between broad-mail pages: slows down when
- * pending `ScopeDirty` work grows so mail ingestion never outruns async
- * `emailState` and downstream kernel reconciliation.
- */
-export function computeBroadMailDelayMs(dirtyScopes: number): number {
-  if (dirtyScopes >= 512) return 60_000;
-  if (dirtyScopes >= 128) return 15_000;
-  if (dirtyScopes >= 32) return 5_000;
-  return 1_000;
 }
 
 export function toRunActorTrigger(
@@ -747,9 +736,7 @@ async function runOwesWork(tx: Database, runId: RunId) {
 
 /** Items parked while a Run was stopped return when a member relaunches it. */
 async function reviveRunAsks(tx: Database, runId: RunId) {
-  await (
-    await import("~/server/kernel/api")
-  ).retryRunAsks(tx, runId, {
+  await retryRunAsks(tx, runId, {
     wake: true,
   });
 }
@@ -1173,14 +1160,13 @@ export async function releaseRoutineMailDiscovery(
   // admission check is released before this transaction, and the claim is
   // fenced again before the terminal state can commit.
   return withTransactionDatabase(db, async (tx) => {
-    const kernel = await import("~/server/kernel/api");
     const write = {
       table: runTable,
       entity: "run",
       ids: [runId],
       columns: ["status", "endedAt", "failureCode"],
     };
-    await kernel.lockWrites(tx, write);
+    await lockWrites(tx, write);
     const [locked] = await getDb(tx)
       .select({ id: runTable.id })
       .from(runTable)
@@ -1200,7 +1186,7 @@ export async function releaseRoutineMailDiscovery(
       .where(eligible)
       .returning({ id: runTable.id });
     if (!failed) return null;
-    await kernel.emitWrites(tx, write);
+    await changed(tx, write);
     await announceMailDiscoveryVacancy(tx, runId);
     return "failed";
   });

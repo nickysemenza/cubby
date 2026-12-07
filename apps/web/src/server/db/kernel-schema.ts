@@ -86,8 +86,12 @@ export const manualEntry = pgTable(
       .where(
         sql`${table.payload}#>>'{table}' = 'FinancialTransactionAllocation'`,
       ),
-    index("ManualEntry_financial_transaction_merchant_idx")
-      .on(table.entity)
+    // Coarse merchant key, the same expression as `coarseMerchantKeySql` in
+    // money-read-indexes, so the manual merchant history probe is an index scan.
+    index("ManualEntry_financial_transaction_coarse_merchant_idx")
+      .on(
+        sql`regexp_replace(translate((${table.payload}->>'merchant'), 'ABCDEFGHIJKLMNOPQRSTUVWXYZ\u212A', 'abcdefghijklmnopqrstuvwxyzk'), '[^abcdefghijklmnopqrstuvwxyz0123456789]', '', 'g')`,
+      )
       .where(
         sql`${table.entity} = ${sqlEnumConstant(entitySchema, "financialTransaction")} AND (${table.payload}->>'merchant') IS NOT NULL`,
       ),
@@ -212,6 +216,12 @@ export const answer = pgTable(
     requestIdentity: text("requestIdentity"),
     /** The producing Ask envelope's output-schema revision. */
     outputRevision: text("outputRevision"),
+    /** The declared input's `field`, for field Asks; field provenance reads it once the Ask is pruned. */
+    field: text("field"),
+    /** The declared input's caller `revision`; recipe flow history reads it once the Ask is pruned. */
+    revision: jsonb("revision").$type<KernelJson>(),
+    /** The record scope key (`entity:id`) the Ask was linked to when answered. */
+    recordKey: text("recordKey"),
     createdAt: createdAt(),
   },
   (table) => [

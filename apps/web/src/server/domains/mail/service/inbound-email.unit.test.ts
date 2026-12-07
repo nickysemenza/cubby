@@ -6,13 +6,13 @@ import type { Database } from "~/server/db";
 import {
   INBOUND_EMAIL_MAX_ATTACHMENT_BYTES,
   INBOUND_EMAIL_MAX_ATTACHMENTS,
+  readBoundedStream,
 } from "~/server/domains/mail/policy/inbound-email";
 import type { PersistInboundEmailInput } from "~/server/domains/mail/repo/inbound-email";
 
 import {
   ingestVerifiedInboundEmail,
   parseInboundMimeMessage,
-  readBoundedStream,
   type VerifiedInboundEnvelope,
 } from "./inbound-email";
 

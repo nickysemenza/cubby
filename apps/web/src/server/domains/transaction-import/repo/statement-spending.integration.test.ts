@@ -80,17 +80,18 @@ import {
   insertManyWithShortcode,
   insertWithShortcode,
 } from "~/server/generic/shortcode/repo/shortcode-utils";
-import { householdWrite, emitWrites } from "~/server/kernel/api";
 import {
+  householdWrite,
+  changed,
   decide,
   needsYou,
   reconcileNow,
-  recordSubject,
   resolveForRead,
+  append,
 } from "~/server/kernel/api";
-import { append, evidenceRow } from "~/server/kernel/api";
 import { expireAsks, runQueuedAsks } from "~/server/kernel/ask";
 import { readAskRetryWork } from "~/server/kernel/ask-gap";
+import { recordSubject, evidenceRow } from "~/server/kernel/declare";
 import { askEnvelope, inputHashOf } from "~/server/kernel/envelope";
 import { productionKernel } from "~/server/kernel/kernel";
 import { runDispatchedPass } from "~/server/kernel/pass";
@@ -1215,7 +1216,7 @@ describe("statement spending review and re-import", () => {
         .update(sourceOccurrence)
         .set({ currentObservationId: null })
         .where(eq(sourceOccurrence.id, history.rows[0]!.id));
-      await emitWrites(ctx.db, {
+      await changed(ctx.db, {
         table: sourceOccurrence,
         ids: [history.rows[0]!.id],
         columns: ["currentObservationId"],
@@ -2231,7 +2232,7 @@ describe("statement spending review and re-import", () => {
         reviewState: "ready",
       })
       .where(eq(sourceOccurrence.id, second));
-    await emitWrites(ctx.db, {
+    await changed(ctx.db, {
       table: sourceOccurrence,
       ids: [second],
       columns: ["acceptedTransactionId", "accountId", "reviewState"],
@@ -2420,7 +2421,7 @@ describe("statement spending review and re-import", () => {
       ledgerPartyId: loser.ledgerPartyId,
       sourceAliases: loser.sourceAliases,
     });
-    await emitWrites(ctx.db, {
+    await changed(ctx.db, {
       table: financialAccount,
       ids: [winner.id],
       columns: ["sourceAliases"],
@@ -3254,7 +3255,7 @@ describe("statement spending review and re-import", () => {
           accountId: null,
         })
         .where(eq(sourceOccurrence.id, occurrence!.id));
-      await emitWrites(tx, {
+      await changed(tx, {
         table: sourceOccurrence,
         ids: [occurrence!.id],
         columns: ["acceptedTransactionId", "accountId"],
@@ -3371,7 +3372,7 @@ describe("statement spending review and re-import", () => {
       .update(sourceOccurrence)
       .set({ currentObservationId: revision.id, reviewState: "ready" })
       .where(eq(sourceOccurrence.id, occurrence!.id));
-    await emitWrites(ctx.db, {
+    await changed(ctx.db, {
       table: sourceOccurrence,
       ids: [occurrence!.id],
       columns: ["currentObservationId", "reviewState"],
@@ -4407,7 +4408,7 @@ describe("statement spending review and re-import", () => {
       .update(sourceOccurrence)
       .set({ supersededByOccurrenceId: posted.occurrenceId })
       .where(eq(sourceOccurrence.id, pending!.occurrenceId));
-    await emitWrites(ctx.db, {
+    await changed(ctx.db, {
       table: sourceOccurrence,
       ids: [pending!.occurrenceId],
       columns: ["supersededByOccurrenceId"],
@@ -4493,7 +4494,7 @@ describe("statement spending review and re-import", () => {
       .update(sourceOccurrence)
       .set({ currentObservationId: revision.id, reviewState: "ready" })
       .where(eq(sourceOccurrence.id, occurrence!.id));
-    await emitWrites(ctx.db, {
+    await changed(ctx.db, {
       table: sourceOccurrence,
       ids: [occurrence!.id],
       columns: ["currentObservationId", "reviewState"],
@@ -4783,7 +4784,7 @@ describe("statement spending review and re-import", () => {
             f.id, 'legacy:synthetic-unique:' || f.id, '{"kind":"legacy_reference"}', '{}'
           FROM "FinancialTransaction" f WHERE f.id = ANY(${textArrayParam(ids)}::uuid[])
         `);
-      await emitWrites(ctx.db, {
+      await changed(ctx.db, {
         table: financialTransaction,
         ids,
         columns: ["postedDate"],

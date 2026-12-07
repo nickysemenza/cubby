@@ -44,7 +44,7 @@ import {
 import { deriveRecipeTotalsGaps } from "~/lib/recipe-totals-gaps";
 import { Picker } from "~/ui/combobox/picker";
 import type { PickerOption } from "~/ui/combobox/picker-option";
-import { SimpleLoading } from "~/ui/feedback/loading-skeletons";
+import { LoadingLine } from "~/ui/feedback/loading-line";
 import { useDebug } from "~/ui/hooks/use-debug";
 import { useWakeLock } from "~/ui/hooks/use-wake-lock";
 import { Row } from "~/ui/layout/row";
@@ -76,9 +76,7 @@ import { RecipeIngredientList } from "./recipeingredientlist";
 import { useRecipeTree } from "./use-recipe-tree";
 
 const NutritionBars = lazy(() => import("~/ui/visualizations/nutrition-bars"));
-const RecipeCostTreemap = lazy(
-  () => import("~/ui/visualizations/recipe-cost-treemap"),
-);
+const RecipeCostTreemap = lazy(() => import("./recipe-cost-treemap"));
 
 export type RecipeViewMode = "standard" | "prep";
 
@@ -254,7 +252,7 @@ function RecipeViewContent({
 function LoadingRecipeView() {
   return (
     <div className="h-[300px]">
-      <SimpleLoading />
+      <LoadingLine align="center" />
     </div>
   );
 }

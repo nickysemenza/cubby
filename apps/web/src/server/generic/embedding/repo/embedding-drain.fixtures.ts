@@ -71,8 +71,9 @@ export async function advanceEmbeddingFixture(
   db: Database,
   port: EmbeddingRefreshPort,
 ) {
-  const { createKernel, defineModule, runDispatchedPass } =
-    await import("~/server/kernel/api");
+  const { createKernel } = await import("~/server/kernel/kernel");
+  const { defineModule } = await import("~/server/kernel/declare");
+  const { runDispatchedPass } = await import("~/server/kernel/api");
   const { EMBEDDING_SYNC_PASS, embeddingSyncPass } =
     await import("~/server/generic/embedding/module");
   const { syncEmbeddings } = await import("../service/embedding-sync");

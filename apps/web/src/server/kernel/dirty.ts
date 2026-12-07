@@ -36,7 +36,7 @@ import {
   holdsGate,
   type GateLane,
 } from "./gate";
-import type { KernelRegistry } from "./registry";
+import { reconcilerGate, type KernelRegistry } from "./registry";
 import { reportShadowDiscoverMisses } from "./shadow-discover";
 import { int8, int8Map, decodeRows } from "./sql-scalars";
 
@@ -121,13 +121,16 @@ function inferDirtyGateLane(
   if (input.lane) return input.lane;
   const discovered = input.discovers ?? [];
   if (discovered.length && !input.keys.length) {
-    if (discovered.every((scope) => scope.kind === "emailState")) return "mail";
-    if (
-      discovered.every(
-        (scope) => registry.reconcilers.get(scope.kind)?.lane === "catalog",
-      )
-    )
-      return "catalog";
+    const gates = new Set(
+      discovered.map((scope) => {
+        const reconciler = registry.reconcilers.get(scope.kind);
+        return reconciler ? reconcilerGate(reconciler) : "money";
+      }),
+    );
+    if (gates.size === 1) {
+      const [gate] = gates;
+      if (gate === "mail" || gate === "catalog") return gate;
+    }
   }
   return "money";
 }

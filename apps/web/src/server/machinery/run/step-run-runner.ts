@@ -38,6 +38,8 @@ import {
   AskUnknownError,
   enterHouseholdGate,
   registerUnknownAskWait,
+  lockWrites,
+  changed,
 } from "~/server/kernel/api";
 import { classifyWorkFailure } from "~/server/kernel/failure";
 import { retryDoCall } from "~/server/lib/do-retry";
@@ -310,14 +312,13 @@ async function failExhaustedRun(
   message: string,
 ): Promise<boolean> {
   return withTransactionDatabase(db, async (tx) => {
-    const kernel = await import("~/server/kernel/api");
     const write = {
       table: runTable,
       entity: "run",
       ids: [runId],
       columns: ["status", "endedAt", "failureCode"],
     };
-    await kernel.lockWrites(tx, write);
+    await lockWrites(tx, write);
     const [failed] = await getDb(tx)
       .update(runTable)
       .set({
@@ -336,7 +337,7 @@ async function failExhaustedRun(
       )
       .returning({ id: runTable.id });
     if (failed) {
-      await kernel.emitWrites(tx, write);
+      await changed(tx, write);
     }
     if (purpose === "sweep") {
       await wakeNextScheduledSweep(tx, runId);

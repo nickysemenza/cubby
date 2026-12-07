@@ -9,21 +9,12 @@ import { Page } from "~/entity/page/page";
 import { workQueue } from "~/integrations/tanstack-query/generated/domains/workQueue.gen";
 import { formatCount } from "~/lib/number-format";
 import { pageTitle } from "~/lib/page-title";
+import { ConfirmDialog } from "~/ui/dialogs/confirm-dialog";
 import { ErrorDisplay } from "~/ui/feedback/error-display";
 import { QuerySection } from "~/ui/feedback/query-section";
+import { SearchField } from "~/ui/forms/search-field";
 import { Row } from "~/ui/layout/row";
-import {
-  AlertDialog,
-  AlertDialogAction,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
-} from "~/ui/primitives/alert-dialog";
 import { Button } from "~/ui/primitives/button";
-import { Input } from "~/ui/primitives/input";
 import { RecordList, RecordRow } from "~/ui/records/record-list";
 import { DateDisplay } from "~/ui/values/date-display";
 
@@ -114,12 +105,11 @@ function StandingRules() {
       {rules.data.rules.length === 0 ? (
         <p className="text-sm text-muted-foreground">No standing rules.</p>
       ) : (
-        <Input
-          type="search"
-          aria-label="Filter standing rules"
+        <SearchField
+          label="Filter standing rules"
           placeholder="Name, source, mailbox or member"
           value={query}
-          onChange={(event) => setQuery(event.target.value)}
+          onChange={setQuery}
           className="mt-2 w-72 max-sm:w-full"
         />
       )}
@@ -142,44 +132,36 @@ function StandingRules() {
           />
         );
       })}
-      <AlertDialog
+      <ConfirmDialog
+        irreversible
+        title="Remove this standing rule?"
+        description={
+          <>
+            {confirming
+              ? `${confirming.name}: ${ruleDescription(confirming)}. `
+              : null}
+            Settled records stay as they are; future questions will ask again.
+          </>
+        }
+        action="Remove rule"
+        pendingAction="Removing…"
+        pending={remove.isPending}
         open={confirming !== null}
         onOpenChange={(open) => {
           if (!open) setConfirming(null);
         }}
-      >
-        <AlertDialogContent>
-          <AlertDialogHeader>
-            <AlertDialogTitle>Remove this standing rule?</AlertDialogTitle>
-            <AlertDialogDescription>
-              {confirming
-                ? `${confirming.name}: ${ruleDescription(confirming)}. `
-                : null}
-              Settled records stay as they are; future questions will ask again.
-            </AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogCancel>Cancel</AlertDialogCancel>
-            <AlertDialogAction
-              variant="destructive"
-              disabled={remove.isPending}
-              onClick={() => {
-                if (!confirming) return;
-                remove.mutate(
-                  {
-                    entity: confirming.entity,
-                    target: confirming.target,
-                    key: confirming.key,
-                  },
-                  { onSettled: () => setConfirming(null) },
-                );
-              }}
-            >
-              {remove.isPending ? "Removing…" : "Remove rule"}
-            </AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
+        onConfirm={() => {
+          if (!confirming) return;
+          remove.mutate(
+            {
+              entity: confirming.entity,
+              target: confirming.target,
+              key: confirming.key,
+            },
+            { onSettled: () => setConfirming(null) },
+          );
+        }}
+      />
     </>
   );
 }

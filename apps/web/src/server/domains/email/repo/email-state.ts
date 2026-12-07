@@ -104,7 +104,7 @@ import {
   type Dependents,
   type Pure,
   type ScopeReads,
-} from "~/server/kernel/api";
+} from "~/server/kernel/declare";
 import { entityShortcodes } from "~/server/kernel/identity-keys";
 import { decisionKey } from "~/server/kernel/keys";
 
@@ -235,6 +235,7 @@ export const emailStateColumns = [
 ] as const;
 const emailStateRecords = writes(email, emailStateColumns, {
   projection: "columns",
+  review: { money: [], ownership: [] },
 });
 const emailStateSnapshot = writes(
   emailReadSnapshot,
@@ -244,7 +245,7 @@ const emailStateSnapshot = writes(
     "relationshipFactsDecision",
     "relationshipFactsSort",
   ],
-  { projection: "row" },
+  { projection: "row", review: { money: [], ownership: [] } },
 );
 type Input = {
   key: string;
@@ -1010,6 +1011,7 @@ const emailStateDependents: Dependents = {
 export const emailState = defineReconciler<Input>({
   scope: "emailState",
   lane: "money",
+  writeGate: "mail",
   version: 7,
   after: ["purchaseEvent"],
   reads: [

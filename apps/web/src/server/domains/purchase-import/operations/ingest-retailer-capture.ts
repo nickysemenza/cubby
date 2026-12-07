@@ -40,7 +40,8 @@ import {
   resolveOrThrow,
   resolveRowsOrThrow,
 } from "~/server/generic/shortcode/repo/shortcode-resolver";
-import { decide, type DecisionInput } from "~/server/kernel/api";
+import { decide } from "~/server/kernel/api";
+import type { DecisionInput } from "~/server/kernel/declare";
 import { wakeAfterCommit } from "~/server/kernel/wake";
 import {
   canonicalJson,

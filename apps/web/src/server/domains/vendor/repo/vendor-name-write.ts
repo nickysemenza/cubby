@@ -4,6 +4,7 @@ import {
   isTransaction,
 } from "~/server/db/helpers/core";
 import { vendor } from "~/server/db/schema";
+import { enterHouseholdGate, changed } from "~/server/kernel/api";
 
 const vendorDatabase = (db: Database | DrizzleTransaction) =>
   isTransaction(db) ? databaseForTransaction(db) : db;
@@ -15,7 +16,6 @@ const vendorDatabase = (db: Database | DrizzleTransaction) =>
  * already holds another one.
  */
 export async function enterVendorNameWrite(db: Database | DrizzleTransaction) {
-  const { enterHouseholdGate } = await import("~/server/kernel/api");
   await enterHouseholdGate(vendorDatabase(db));
 }
 
@@ -26,8 +26,7 @@ export async function reportVendorNameWrite(
   columns: readonly string[],
   before?: typeof vendor.$inferSelect,
 ) {
-  const { emitWrites } = await import("~/server/kernel/api");
-  await emitWrites(vendorDatabase(db), {
+  await changed(vendorDatabase(db), {
     table: vendor,
     ids: [id],
     columns,

@@ -8,6 +8,7 @@ import {
   productionVectorStore,
   type VectorStorePort,
 } from "~/server/generic/embedding/service/semantic/vector-store";
+import { scheduleMachineryPass } from "~/server/kernel/api";
 
 export interface EmbeddingRefreshPort {
   readonly configured: () => boolean;
@@ -28,7 +29,6 @@ export async function scheduleEmbeddingSync(
   db: Database,
   options?: { memberRequested?: boolean },
 ): Promise<void> {
-  const { scheduleMachineryPass } = await import("~/server/kernel/api");
   const { EMBEDDING_SYNC_KEY, embeddingSyncPass } =
     await import("~/server/generic/embedding/module");
   await scheduleMachineryPass(db, embeddingSyncPass, {
@@ -42,7 +42,6 @@ export async function schedulePhotoEmbeddingSync(
   db: Database,
   options?: { memberRequested?: boolean },
 ): Promise<void> {
-  const { scheduleMachineryPass } = await import("~/server/kernel/api");
   const { EMBEDDING_SYNC_KEY, photoEmbeddingSyncPass } =
     await import("~/server/generic/embedding/module");
   await scheduleMachineryPass(db, photoEmbeddingSyncPass, {

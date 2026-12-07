@@ -39,7 +39,8 @@ import {
   sourceObservationIdentityMatches,
   sourceObservationIdentitySql,
 } from "~/server/domains/purchase-money/repo/source-observation-identity";
-import { append, evidenceRow } from "~/server/kernel/api";
+import { append } from "~/server/kernel/api";
+import { evidenceRow } from "~/server/kernel/declare";
 import { enterWriteTransaction } from "~/server/kernel/gate";
 import { jsonSnapshot } from "~/server/lib/canonical-json";
 

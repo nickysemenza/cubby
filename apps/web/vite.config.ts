@@ -1,4 +1,3 @@
-import { getWorkerAssetsDir } from "@cloudflare/build-output-utils";
 import { execFileSync } from "node:child_process";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -12,14 +11,15 @@ import {
   type BuildEnvironmentOptions,
   type Plugin,
   type PluginOption,
+  type UserConfig,
 } from "vite";
 import wasm from "vite-plugin-wasm";
 import { resolveDevProfile } from "./tooling/dev-services/dev-profile.ts";
 import { devLifecycle } from "./tooling/dev/lifecycle.ts";
 import { readR2PublicUrl } from "./tooling/cloudflare-public-config.ts";
-import { readSourceIdentity } from "./tooling/source-identity.ts";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const repoRoot = path.resolve(__dirname, "../..");
 // Generated output is never committed; bring it current before any module
 // graph (or TanStack's route scan) reads it. A no-op when inputs are unchanged.
 execFileSync(process.execPath, ["../../scripts/ensure.ts", "generate"], {
@@ -27,11 +27,6 @@ execFileSync(process.execPath, ["../../scripts/ensure.ts", "generate"], {
   stdio: "inherit",
 });
 
-const repoRoot = path.resolve(__dirname, "../..");
-// Sentry release naming and commit association only: `inject: false` keeps
-// both out of the bundle. The runtime reads its release from Worker values
-// (`getSourceRelease`), so build output is identical across commits.
-const source = readSourceIdentity(repoRoot);
 const productionR2PublicUrl = readR2PublicUrl();
 /**
  * The client's transform gate must name the host the SERVER stamps on image
@@ -276,6 +271,73 @@ function cfSentryShim(): Plugin {
   };
 }
 
+/**
+ * Modules that must never ride the app entry's static closure. The route
+ * tree evaluates every route's `validateSearch`/`beforeLoad` eagerly, so one
+ * stray import there ships to every page: the WASM runtime, the full
+ * generated list-field metadata (~190 KB) and route page components
+ * (the router splits these out with `?tsr-split=`) all belong behind lazy
+ * boundaries.
+ */
+const ENTRY_CLOSURE_BANS = [
+  { label: "WASM runtime (~/lib/wasm*)", test: /[\\/]src[\\/]lib[\\/]wasm/ },
+  {
+    label: "generated entity list-field metadata",
+    test: /[\\/]generated[\\/]entity-list-fields\.gen\.ts$/,
+  },
+  {
+    label: "split route component",
+    test: /[?&]tsr-split=[^&]*component/,
+  },
+] as const;
+
+type ClosureChunk =
+  | Readonly<{
+      type: "chunk";
+      fileName: string;
+      isEntry: boolean;
+      imports: readonly string[];
+      moduleIds: readonly string[];
+    }>
+  | Readonly<{ type: "asset" }>;
+
+function entryClosureViolations(
+  bundle: Readonly<Record<string, ClosureChunk>>,
+): string[] {
+  const violations: string[] = [];
+  const seen = new Set<string>();
+  const visit = (file: string) => {
+    if (seen.has(file)) return;
+    const chunk = bundle[file];
+    if (chunk?.type !== "chunk") return;
+    seen.add(file);
+    for (const id of chunk.moduleIds) {
+      const ban = ENTRY_CLOSURE_BANS.find(({ test }) => test.test(id));
+      if (ban) violations.push(`${file}: ${ban.label} (${id})`);
+    }
+    chunk.imports.forEach(visit);
+  };
+  for (const chunk of Object.values(bundle))
+    if (chunk.type === "chunk" && chunk.isEntry) visit(chunk.fileName);
+  return violations;
+}
+
+function entryClosureGuard(): Plugin {
+  return {
+    name: "entry-closure-guard",
+    apply: "build",
+    applyToEnvironment: (environment) => environment.name === "client",
+    generateBundle(_options, bundle) {
+      const violations = entryClosureViolations(bundle);
+      if (violations.length > 0)
+        this.error(
+          `Lazy-only modules reached the app entry's static closure:\n  ${violations.join("\n  ")}\n` +
+            "Move the import behind a route component/loader or a dynamic import().",
+        );
+    },
+  };
+}
+
 function entryPreloadDependencies(): Plugin {
   return {
     name: "entry-preload-dependencies",
@@ -323,7 +385,7 @@ function entryPreloadDependencies(): Plugin {
   };
 }
 
-export default defineConfig(async ({ command }) => {
+export default defineConfig(async ({ command }): Promise<UserConfig> => {
   const local =
     command === "serve" || process.env.CUBBY_DEV_PREVIEW_BUILD === "true";
   const profile = local ? resolveDevProfile(repoRoot) : undefined;
@@ -393,6 +455,8 @@ export default defineConfig(async ({ command }) => {
     environments: {
       client: {
         build: {
+          // Sentry consumes these maps; build-cf moves them out of public assets.
+          sourcemap: "hidden",
           rolldownOptions: {
             output: {
               codeSplitting: { groups: clientCodeSplittingGroups },
@@ -455,6 +519,7 @@ export default defineConfig(async ({ command }) => {
         : [],
     },
     plugins: [
+      entryClosureGuard(),
       entryPreloadDependencies(),
       // Permit the JS Self-Profiling API in dev (`window.__jsProfile`, see
       // lib/perf/js-self-profile.ts). The header must be on the SSR document, and
@@ -498,14 +563,16 @@ export default defineConfig(async ({ command }) => {
       tanstackStart({
         router: {
           codeSplittingOptions: {
-            // Keep the route component and its recovery UI in one request, and
-            // split each loader into its own chunk: an eager loader pulled its
-            // whole data-layer graph (filter bindings, entity schemas) into the
-            // app entry for all ~130 routes. SSR preloads the matched route's
-            // loader chunk, and intent preloading covers client navigation.
+            // Split each route's loader, component and recovery UI out of the
+            // app entry as ONE chunk: an eager loader pulled its whole
+            // data-layer graph (filter bindings, entity schemas) into the entry
+            // for all ~130 routes. Separate loader and component groups gave
+            // every route two ~0.4 KB re-export chunks fetched back to back;
+            // navigation needs both, so they share one request. SSR preloads
+            // the matched route's chunk, and intent preloading covers client
+            // navigation. The entry-closure guard above keeps them lazy.
             defaultBehavior: [
-              ["component", "errorComponent", "notFoundComponent"],
-              ["loader"],
+              ["loader", "component", "errorComponent", "notFoundComponent"],
             ],
           },
           // Colocated unit tests (e.g. projects.index.unit.test.ts, which imports
@@ -516,64 +583,26 @@ export default defineConfig(async ({ command }) => {
         },
       }),
       viteReact(),
-      // Sentry source maps, CF production build only (the plugin already
-      // no-ops under NODE_ENV=development). Last in `plugins` so it sees the
-      // final client/server output. `autoInstrumentMiddleware` stays off: it
-      // would inject `wrapMiddlewaresWithSentry` imports from
-      // `@sentry/tanstackstart-react`, which the SSR build resolves to
-      // `cfSentryShim` (no such export). Maps are uploaded once per Vite
-      // environment from its own output dir. Delete client maps so none ship
-      // as public assets. Server maps stay in the non-public Worker bundle
-      // for Sentry and diagnostics; build-cf removes their upload manifest entries.
-      // Map sources are output-relative; rewriting
-      // them repo-relative (`apps/web/src/x.ts`, `packages/schemas/src/y.ts`)
-      // lets one Sentry code mapping (repo root -> repo root on main) resolve
-      // browser and Worker frames. Without SENTRY_AUTH_TOKEN (PR/preview CI) the plugin warns,
-      // skips the upload, and still injects debug IDs and deletes client maps.
+      // Sentry bundle-size tree-shaking only. Debug ID injection, source-path
+      // rewriting, client map archiving, and post-deploy uploads run in
+      // tooling/build-cf.ts and tooling/upload-sentry-sourcemaps.ts so PR CI's
+      // Nx-cached build output deploys directly without rebuilding on main.
       ...(command === "build"
         ? [
             sentryTanstackStart({
-              org: "nicky-semenza",
-              project: "cubby",
-              authToken: process.env.SENTRY_AUTH_TOKEN,
               telemetry: false,
               autoInstrumentMiddleware: false,
               buildTimeInstrumentation: false,
-              // Cloudflare owns spans; both Sentry runtimes capture errors only.
               bundleSizeOptimizations: {
                 excludeTracing: true,
                 excludeDebugStatements: true,
               },
               release: {
-                name: `cubby@${source.shortCommit}`, // must equal getSourceRelease().sentryRelease
-                // Both runtimes set `release` explicitly. Injecting it would
-                // stamp the commit into every chunk, so every client asset
-                // changes content (and re-uploads) on every deploy.
+                create: false,
                 inject: false,
-                setCommits: {
-                  repo: "nickysemenza/cubby",
-                  commit: source.commit,
-                },
-                deploy: { env: "production" },
               },
               sourcemaps: {
-                // Resolve relative map sources against the map's own directory
-                // so `apps/web/src/...` and workspace `packages/*/src/...` both
-                // come out repo-relative (a fixed `apps/web/` prefix would
-                // mangle the packages).
-                rewriteSources: (source, _map, context) =>
-                  /^\.\.?\//.test(source) && context?.mapDir
-                    ? path
-                        .relative(
-                          repoRoot,
-                          path.resolve(context.mapDir, source),
-                        )
-                        .split(path.sep)
-                        .join("/")
-                    : source,
-                filesToDeleteAfterUpload: [
-                  `${getWorkerAssetsDir(__dirname)}/**/*.map`,
-                ],
+                disable: true,
               },
             }),
           ]

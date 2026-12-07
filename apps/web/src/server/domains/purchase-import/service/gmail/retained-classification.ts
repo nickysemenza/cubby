@@ -12,6 +12,7 @@ import {
   AskAbandonedError,
   AskExhaustedError,
   withAsk,
+  reconcileNow,
 } from "~/server/kernel/api";
 import { askEnvelope, inputHashOf } from "~/server/kernel/envelope";
 import { WorkEvidenceObsoleteError } from "~/server/kernel/work-errors";
@@ -136,7 +137,6 @@ export async function classifyRetainedEmail(
     },
   );
   if (outcome && outcome.outcome !== "frozen") {
-    const { reconcileNow } = await import("~/server/kernel/api");
     await reconcileNow(db, [{ kind: "emailState", key: email.id }]);
   }
   return outcome ?? result("frozen");

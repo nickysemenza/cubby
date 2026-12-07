@@ -75,8 +75,9 @@ import {
   vendorIdentityMatches,
 } from "~/server/domains/vendor/repo/vendor";
 import { createAppError } from "~/server/errors/app-error";
-import type { DecisionInput } from "~/server/kernel/api";
-import type { Key, ReadIndex } from "~/server/kernel/define";
+import { changed, decide, householdWrite } from "~/server/kernel/api";
+import type { DecisionInput } from "~/server/kernel/declare";
+import type { KernelChange, Key, ReadIndex } from "~/server/kernel/define";
 import { groupAnswerFor, indexKey } from "~/server/kernel/keys";
 import { dependentScopeCounts } from "~/server/kernel/work-state-read";
 
@@ -143,11 +144,7 @@ export type StandingFactPorts = {
     db: Database,
     work: (tx: Database) => Promise<T>,
   ) => Promise<T>;
-  raiseKeys: (
-    tx: Database,
-    keys: readonly Key[],
-    reason: string,
-  ) => Promise<number>;
+  changed: (tx: Database, change: KernelChange) => Promise<number>;
   decide: (
     tx: Database,
     actor: ActorContext,
@@ -175,15 +172,14 @@ export type StandingFactPorts = {
 };
 
 async function productionPorts(): Promise<StandingFactPorts> {
-  const [kernel, purchaserEvidence, mailAccount] = await Promise.all([
-    import("~/server/kernel/api"),
+  const [purchaserEvidence, mailAccount] = await Promise.all([
     import("~/server/domains/purchase-import/repo/purchaser-evidence"),
     import("~/server/domains/purchase-import/repo/gmail/mail-account"),
   ]);
   return {
-    householdWrite: (db, work) => kernel.householdWrite(db, work),
-    raiseKeys: kernel.raiseKeys,
-    decide: (tx, actor, decisions) => kernel.decide(tx, actor, decisions),
+    householdWrite,
+    changed,
+    decide: (tx, actor, decisions) => decide(tx, actor, decisions),
     updateFinancialAccount,
     updateVendor,
     vendorIdentityMatches,
@@ -401,9 +397,14 @@ export async function recordStandingFact(
       index && saved.kept !== "decision"
         ? [indexKey(index.name, saved.key)]
         : [];
-    const woke = raised.length
-      ? await ports.raiseKeys(tx, raised, `standing-fact:${kind}`)
-      : 0;
+    const woke =
+      index && raised.length
+        ? await ports.changed(tx, {
+            index,
+            values: [saved.key],
+            reason: `standing-fact:${kind}`,
+          })
+        : 0;
     return { ...saved, kind, raised, woke };
   });
 }

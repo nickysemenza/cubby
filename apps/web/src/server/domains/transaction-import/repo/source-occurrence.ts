@@ -29,8 +29,9 @@ import {
   decide,
   householdWrite,
   reconcileNow,
-  type DecisionInput,
+  changed,
 } from "~/server/kernel/api";
+import type { DecisionInput } from "~/server/kernel/declare";
 
 export type SourceJudgmentPatch = {
   accountId?: FinancialAccountId | null;
@@ -252,8 +253,7 @@ export async function updateSourceObservationJudgments(
         .set({ ...set, version: owner.version + 1 })
         .where(eq(sourceOccurrence.id, owner.id));
     if (resolutions.length) {
-      const { emitWrites } = await import("~/server/kernel/api");
-      await emitWrites(database, {
+      await changed(database, {
         table: sourceOccurrence,
         ids: resolutions.map((row) => row.owner.id),
         columns: [

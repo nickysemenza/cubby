@@ -4,7 +4,6 @@ import {
   providerGateStatus,
   type ProviderGateProvider,
   type ProviderGateState,
-  type ProviderGateStatus,
 } from "@cubby/schemas/provider-gate";
 import { createLogger } from "@cubby/worker-tracing";
 import { and, asc, desc, eq, lte, min } from "drizzle-orm";
@@ -13,8 +12,16 @@ import {
   type DrizzleSqliteDODatabase,
 } from "drizzle-orm/durable-sqlite";
 
-import { admissionClockOffset, quietHoursEnd } from "~/lib/household-date";
 import { SqlDurableObject } from "~/server/durable-sql-object";
+import {
+  activeBlock,
+  admission,
+  GATE_BASE_BACKOFF_MS,
+  gateStatus,
+  nextWakeAt,
+  quietHoursEndAt,
+  settleOutcome,
+} from "~/server/machinery/provider-gate/policy";
 
 import { initializeProviderGate } from "./initialization";
 import type {
@@ -27,15 +34,7 @@ import type {
 import { gateState, gateWaiters } from "./sql-schema";
 
 const log = createLogger("provider-gate.do");
-const DEFAULT_BASE_BACKOFF_MS = 60_000;
-const MAX_BACKOFF_MS = 4 * 60 * 60_000;
 const SINGLETON_ROW_ID = 1;
-
-function quietHoursEndAt(ms: number): number | null {
-  const offset = admissionClockOffset();
-  const end = quietHoursEnd(new Date(ms + offset));
-  return end ? end.getTime() - offset : null;
-}
 
 function parseProviderFromKey(key: string): ProviderGateProvider {
   const prefix = key.split(":")[0];
@@ -43,9 +42,12 @@ function parseProviderFromKey(key: string): ProviderGateProvider {
   return parsed.success ? parsed.data : "gmail";
 }
 
-function parseStatus(value: string): ProviderGateStatus {
+/** The blocked status a stored row reports while its block is in force. */
+function blockedStatus(value: string): "funding" | "rate_limited" {
   const parsed = providerGateStatus.safeParse(value);
-  return parsed.success ? parsed.data : "open";
+  return parsed.success && parsed.data === "funding"
+    ? "funding"
+    : "rate_limited";
 }
 
 export class ProviderGateDurableObject
@@ -117,31 +119,13 @@ export class ProviderGateDurableObject
       .select({ runId: gateWaiters.runId })
       .from(gateWaiters);
     const connected = row.connected !== 0;
-    const quietEnd = quietHoursEndAt(now);
-    const activeBlock =
-      row.blockedUntilMs !== null && row.blockedUntilMs > now
-        ? row.blockedUntilMs
-        : null;
-
-    let status: ProviderGateStatus;
-    let blockedUntil: string | null = null;
-    if (!connected) {
-      status = "disconnected";
-    } else if (activeBlock !== null) {
-      const stored = parseStatus(row.status);
-      status =
-        stored === "funding" || stored === "rate_limited"
-          ? stored
-          : "rate_limited";
-      blockedUntil = new Date(
-        quietEnd !== null ? Math.max(activeBlock, quietEnd) : activeBlock,
-      ).toISOString();
-    } else if (quietEnd !== null && waiters.length > 0) {
-      status = "quiet_hours";
-      blockedUntil = new Date(quietEnd).toISOString();
-    } else {
-      status = "open";
-    }
+    const { status, blockedUntil } = gateStatus({
+      now,
+      connected,
+      blockedUntilMs: row.blockedUntilMs,
+      blockedStatus: blockedStatus(row.status),
+      waitingRunCount: waiters.length,
+    });
 
     return {
       gateKey: row.gateKey,
@@ -190,38 +174,16 @@ export class ProviderGateDurableObject
       .from(gateWaiters)
       .where(eq(gateWaiters.respectQuietHours, 0));
 
-    const activeBlock =
-      row?.blockedUntilMs !== null &&
-      row?.blockedUntilMs !== undefined &&
-      row.blockedUntilMs > now
-        ? row.blockedUntilMs
-        : null;
-
-    const candidates: number[] = [];
-    if (earliestImmediateWaiter?.earliest != null) {
-      const ready = earliestImmediateWaiter.earliest;
-      candidates.push(
-        activeBlock !== null ? Math.max(ready, activeBlock) : ready,
-      );
-    }
-    if (earliestQuietWaiter?.earliest != null) {
-      const ready = earliestQuietWaiter.earliest;
-      const base = activeBlock !== null ? Math.max(ready, activeBlock) : ready;
-      const quietEnd = quietHoursEndAt(Math.max(base, now));
-      candidates.push(quietEnd !== null ? Math.max(base, quietEnd) : base);
-    }
-    if (candidates.length === 0 && activeBlock !== null) {
-      const quietEnd = quietHoursEndAt(Math.max(activeBlock, now));
-      candidates.push(
-        quietEnd !== null ? Math.max(activeBlock, quietEnd) : activeBlock,
-      );
-    }
-
-    if (candidates.length === 0) {
+    const nextAt = nextWakeAt({
+      now,
+      blockedUntilMs: row?.blockedUntilMs ?? null,
+      earliestImmediateMs: earliestImmediateWaiter?.earliest ?? null,
+      earliestQuietMs: earliestQuietWaiter?.earliest ?? null,
+    });
+    if (nextAt === null) {
       await this.ctx.storage.deleteAlarm();
       return;
     }
-    const nextAt = Math.min(...candidates);
     await this.ctx.storage.setAlarm(Math.max(nextAt, now + minDelayMs));
   }
 
@@ -235,9 +197,8 @@ export class ProviderGateDurableObject
 
   async enforcedRetryAt(now = Date.now()): Promise<string | null> {
     const row = await this.ensureRow(now);
-    return row.blockedUntilMs !== null && row.blockedUntilMs > now
-      ? new Date(row.blockedUntilMs).toISOString()
-      : null;
+    const block = activeBlock(row.blockedUntilMs, now);
+    return block === null ? null : new Date(block).toISOString();
   }
 
   async configure(
@@ -273,27 +234,21 @@ export class ProviderGateDurableObject
       };
     }
 
-    const quietEnd =
-      input.respectQuietHours !== false ? quietHoursEndAt(now) : null;
-    const activeBlock =
-      row.blockedUntilMs !== null && row.blockedUntilMs > now
-        ? row.blockedUntilMs
-        : null;
-    const requestedReady = input.readyAtMs ?? now;
-
-    if (activeBlock !== null || quietEnd !== null || requestedReady > now) {
-      const targetMs = Math.max(
-        requestedReady,
-        activeBlock ?? 0,
-        quietEnd ?? 0,
-      );
+    const admitted = admission({
+      now,
+      blockedUntilMs: row.blockedUntilMs,
+      blockedStatus: blockedStatus(row.status),
+      readyAtMs: input.readyAtMs,
+      respectQuietHours: input.respectQuietHours !== false,
+    });
+    if (!admitted.admitted) {
       const respectQuiet = input.respectQuietHours !== false ? 1 : 0;
       await this.db
         .insert(gateWaiters)
         .values({
           runId: input.runId,
           priority: input.priority,
-          readyAtMs: targetMs,
+          readyAtMs: admitted.retryAtMs,
           respectQuietHours: respectQuiet,
           registeredAtMs: now,
         })
@@ -301,11 +256,11 @@ export class ProviderGateDurableObject
           target: gateWaiters.runId,
           set: {
             priority: input.priority,
-            readyAtMs: targetMs,
+            readyAtMs: admitted.retryAtMs,
             respectQuietHours: respectQuiet,
           },
         });
-      if (activeBlock !== null) {
+      if (admitted.deferredByBlock) {
         await this.db
           .update(gateState)
           .set({
@@ -315,18 +270,10 @@ export class ProviderGateDurableObject
           .where(eq(gateState.id, SINGLETON_ROW_ID));
       }
       await this.rearmAlarm(now);
-      const cause =
-        activeBlock !== null
-          ? row.status === "funding"
-            ? "funding"
-            : "rate_limited"
-          : quietEnd !== null
-            ? "quiet_hours"
-            : "rate_limited";
       return {
         ok: false,
-        cause,
-        retryAt: new Date(targetMs).toISOString(),
+        cause: admitted.cause,
+        retryAt: new Date(admitted.retryAtMs).toISOString(),
         detail: row.lastErrorDetail,
       };
     }
@@ -361,24 +308,25 @@ export class ProviderGateDurableObject
       return { blockedUntil: null, state: await this.toPublicState(now) };
     }
 
-    const nextStreak = row.streak + 1;
-    const computedMs = Math.min(
-      MAX_BACKOFF_MS,
-      DEFAULT_BASE_BACKOFF_MS * 2 ** (nextStreak - 1),
+    const settled = settleOutcome(
+      row,
+      {
+        kind: input.outcome === "funding" ? "funding" : "rate_limited",
+        baseMs: GATE_BASE_BACKOFF_MS,
+        retryAfterMs: input.retryAfterMs,
+        upstream: input.outcome === "rate_limited",
+      },
+      now,
     );
-    const delayMs = Math.max(computedMs, input.retryAfterMs ?? 0);
-    const blockedUntilMs = now + delayMs;
-    const nextStatus: ProviderGateStatus =
-      input.outcome === "funding" ? "funding" : "rate_limited";
+    const blockedUntilMs = settled.blockedUntilMs ?? now;
 
     await this.db
       .update(gateState)
       .set({
-        status: nextStatus,
+        status: settled.status,
         blockedUntilMs,
-        streak: nextStreak,
-        upstream429Count:
-          row.upstream429Count + (input.outcome === "rate_limited" ? 1 : 0),
+        streak: settled.streak,
+        upstream429Count: settled.upstream429Count,
         lastErrorDetail: input.detail ?? row.lastErrorDetail,
         updatedAtMs: now,
       })
@@ -425,7 +373,7 @@ export class ProviderGateDurableObject
     await this.ctx.storage.deleteAlarm();
     const row = await this.ensureRow(now);
     const isQuiet = quietHoursEndAt(now) !== null;
-    if (row.blockedUntilMs !== null && row.blockedUntilMs > now) {
+    if (activeBlock(row.blockedUntilMs, now) !== null) {
       await this.rearmAlarm(now);
       return;
     }

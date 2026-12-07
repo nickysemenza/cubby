@@ -65,6 +65,7 @@ import {
   resolveAllOrThrow,
   resolveOrThrow,
 } from "~/server/generic/shortcode/repo/shortcode-resolver";
+import { householdWrite, decide, reconcileNow } from "~/server/kernel/api";
 
 const reimbursementRole = sqlEnumConstant(
   expenseEconomicRoleSchema,
@@ -1094,8 +1095,6 @@ export async function commitFinancialBooking(
   review: FinancialBookingPreview,
   actor: ActorContext,
 ) {
-  const { householdWrite, decide, reconcileNow } =
-    await import("~/server/kernel/api");
   return householdWrite(db, async (database) => {
     const id = await resolveOrThrow(
       database,

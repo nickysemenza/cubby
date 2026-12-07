@@ -15,7 +15,7 @@ import { SubtaskProgress } from "~/features/task/subtask-progress";
 import { task } from "~/integrations/tanstack-query/generated/domains/task.gen";
 import { StaticTable } from "~/ui/data-table/static-table";
 import { ErrorDisplay } from "~/ui/feedback/error-display";
-import { SimpleLoading } from "~/ui/feedback/loading-skeletons";
+import { LoadingLine } from "~/ui/feedback/loading-line";
 import { Disclosure } from "~/ui/layout/disclosure";
 import { Row } from "~/ui/layout/row";
 import { Section } from "~/ui/layout/section";
@@ -194,7 +194,7 @@ export function NextTasks({ filters }: { filters: TaskFilters }) {
   }
 
   if (isLoading || !data) {
-    return <SimpleLoading text="Loading tasks..." />;
+    return <LoadingLine align="center" label="Loading tasks…" />;
   }
 
   return <NextTasksBody data={data} />;

@@ -12,14 +12,10 @@ import { getDb, withTransactionDatabase } from "~/server/db/helpers/core";
 import { run } from "~/server/db/schema";
 import { readRun } from "~/server/domains/run/repo/ai-work-state";
 import { ensureRun } from "~/server/domains/run/repo/ensure-run";
-import {
-  awaitRunAsks,
-  createKernel,
-  defineAsk,
-  defineModule,
-  queueAsk,
-} from "~/server/kernel/api";
+import { awaitRunAsks, queueAsk } from "~/server/kernel/api";
 import { expireAsks } from "~/server/kernel/ask";
+import { defineAsk, defineModule } from "~/server/kernel/declare";
+import { createKernel } from "~/server/kernel/kernel";
 import { RUN_WAITER } from "~/server/kernel/vocab";
 import { WorkSupersededError } from "~/server/kernel/work-errors";
 import { withTestRunExecution } from "~/server/testing/background-queue";

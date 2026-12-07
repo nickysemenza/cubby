@@ -22,6 +22,7 @@ import {
 } from "~/server/db/schema";
 import type { EntityKernelContext } from "~/server/entity-kernel/adapter";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
+import { decide } from "~/server/kernel/api";
 
 import {
   loadPhotoAcceptedSourceLines,
@@ -62,7 +63,6 @@ export async function rejectPhotoProductCandidate(
       throw new Error("Proposed photo group was not found");
     const productId = await resolveOrThrow(txDb, "product", input.productId);
     const runId = await resolveOrThrow(txDb, "run", input.runId);
-    const { decide } = await import("~/server/kernel/api");
     for (const scope of scopes(proposal)) {
       const imageId = await resolveOrThrow(
         txDb,

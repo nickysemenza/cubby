@@ -1,0 +1,208 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "2a1f8416-1cea-4742-95dd-c7100900c0c5",
+  "prevIds": [
+    "9e23462c-2d8d-48df-9bec-8ea7e53fbb83"
+  ],
+  "footprints": [
+    {
+      "statementType": "drop_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "ManualEntry",
+        "ManualEntry_financial_transaction_merchant_idx"
+      ],
+      "writes": [
+        "s|idx|public.ManualEntry_financial_transaction_merchant_idx",
+        "n|idx|public.ManualEntry_financial_transaction_merchant_idx",
+        "e|idx|public.ManualEntry_financial_transaction_merchant_idx",
+        "n|rel|public.ManualEntry_financial_transaction_merchant_idx"
+      ],
+      "reads": [
+        "e|tbl|public.ManualEntry",
+        "n|sch|public",
+        "e|col|public.ManualEntry.entity"
+      ],
+      "sharedWrites": []
+    },
+    {
+      "statementType": "drop_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "EmailCandidateObservation",
+        "EmailCandidateObservation_email_idx"
+      ],
+      "writes": [
+        "s|idx|public.EmailCandidateObservation_email_idx",
+        "n|idx|public.EmailCandidateObservation_email_idx",
+        "e|idx|public.EmailCandidateObservation_email_idx",
+        "n|rel|public.EmailCandidateObservation_email_idx"
+      ],
+      "reads": [
+        "e|tbl|public.EmailCandidateObservation",
+        "n|sch|public",
+        "e|col|public.EmailCandidateObservation.emailId"
+      ],
+      "sharedWrites": []
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "Answer",
+        "field"
+      ],
+      "writes": [
+        "s|col|public.Answer.field",
+        "n|col|public.Answer.field",
+        "e|col|public.Answer.field"
+      ],
+      "reads": [
+        "n|tbl|public.Answer",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "Answer",
+        "revision"
+      ],
+      "writes": [
+        "s|col|public.Answer.revision",
+        "n|col|public.Answer.revision",
+        "e|col|public.Answer.revision"
+      ],
+      "reads": [
+        "n|tbl|public.Answer",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "Answer",
+        "recordKey"
+      ],
+      "writes": [
+        "s|col|public.Answer.recordKey",
+        "n|col|public.Answer.recordKey",
+        "e|col|public.Answer.recordKey"
+      ],
+      "reads": [
+        "n|tbl|public.Answer",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "ManualEntry",
+        "ManualEntry_financial_transaction_coarse_merchant_idx"
+      ],
+      "writes": [
+        "s|idx|public.ManualEntry_financial_transaction_coarse_merchant_idx",
+        "n|idx|public.ManualEntry_financial_transaction_coarse_merchant_idx",
+        "e|idx|public.ManualEntry_financial_transaction_coarse_merchant_idx",
+        "n|rel|public.ManualEntry_financial_transaction_coarse_merchant_idx"
+      ],
+      "reads": [
+        "n|tbl|public.ManualEntry",
+        "n|sch|public"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "Answer",
+        "name": "field",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "Answer",
+        "name": "revision",
+        "type": "jsonb",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "Answer",
+        "name": "recordKey",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "ManualEntry",
+        "name": "ManualEntry_financial_transaction_coarse_merchant_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "regexp_replace(translate((\"payload\"->>'merchant'), 'ABCDEFGHIJKLMNOPQRSTUVWXYZK', 'abcdefghijklmnopqrstuvwxyzk'), '[^abcdefghijklmnopqrstuvwxyz0123456789]', '', 'g')",
+            "isExpression": true,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": "\"entity\" = 'financialTransaction' AND (\"payload\"->>'merchant') IS NOT NULL",
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"EmailCandidateObservation_email_idx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"ManualEntry_financial_transaction_merchant_idx\"]"
+    }
+  ]
+}
