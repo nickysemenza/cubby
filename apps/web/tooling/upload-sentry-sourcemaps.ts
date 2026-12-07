@@ -76,11 +76,14 @@ function main() {
     token,
   );
 
+  // Omit `--no-rewrite`: sentry@0.50.0 sets `debugId: ""` on every file when
+  // `--no-rewrite` is set, omitting debug IDs from the artifact bundle manifest.
+  // Without it, sentry reads and preserves the debug IDs build-cf.ts injected.
   const stageDir = stageClientUploadDir(assetsDir, clientMapsDir);
   try {
     runSentry(
       sentryBin,
-      ["sourcemap", "upload", "--release", release, "--no-rewrite", stageDir],
+      ["sourcemap", "upload", "--release", release, stageDir],
       token,
     );
   } finally {
@@ -89,7 +92,7 @@ function main() {
 
   runSentry(
     sentryBin,
-    ["sourcemap", "upload", "--release", release, "--no-rewrite", bundleDir],
+    ["sourcemap", "upload", "--release", release, bundleDir],
     token,
   );
 

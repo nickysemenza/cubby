@@ -45,6 +45,7 @@ import type {
 } from "~/server/entity-kernel/adapter";
 import { ENTITY_KERNEL_ENTITIES } from "~/server/entity-kernel/contracts";
 import { executeEntityAs } from "~/server/entity-kernel/execute";
+import { createAppError } from "~/server/errors/app-error";
 import type { EntitySchemaBindingEntity } from "~/server/generated/entity-bindings.gen";
 import { ENTITY_KERNEL_BINDINGS } from "~/server/generated/entity-kernel-runtime.gen";
 import {
@@ -1080,14 +1081,18 @@ export async function explainField(
     (candidate) => candidate.key === input.field,
   );
   if (!field?.explanation)
-    throw new Error("This field has no declared explanation");
+    throw createAppError(
+      "EXPLAIN_TARGET_UNSUPPORTED",
+      "This field has no declared explanation",
+    );
   const explanation = explanationMetadata.parse(field.explanation);
   if (
     input.scope &&
     Object.keys(explanation.scopeFilters ?? {}).length > 0 &&
     !explanation.scopeFilters?.[input.scope.entityKind]
   )
-    throw new Error(
+    throw createAppError(
+      "EXPLAIN_TARGET_UNSUPPORTED",
       `Unsupported explanation scope ${input.scope.entityKind} for ${entity}.${field.key}`,
     );
   const snapshot = await loadExplanationSnapshot(

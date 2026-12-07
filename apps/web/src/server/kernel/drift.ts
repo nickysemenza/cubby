@@ -701,9 +701,22 @@ async function approveOne(
     if (error instanceof HouseholdWriteBusyError && options.mode !== "member") {
       return { ...of, status: "busy" };
     }
+    // Deferrable integrity constraints (e.g. Purchase_vendor_order_identity)
+    // fire at outer COMMIT after applyComputed's savepoint has succeeded.
+    if (isCommitConstraintViolation(error)) {
+      return {
+        ...of,
+        status: "refused",
+        reason: "publication",
+        detail: rawError(error),
+      };
+    }
     throw error;
   }
 }
+
+const isCommitConstraintViolation = (error: unknown) =>
+  (findPgError(error)?.code ?? "").startsWith("23");
 
 /** The rule a Cubby approval cites on its Decision, by the proof it rests on. */
 const PROOF_RULE = {
@@ -1402,7 +1415,11 @@ export async function approveReviewedDrift(
         processed = end;
         continue;
       } catch (error) {
-        if (!(error instanceof BatchFallbackError)) throw error;
+        if (
+          !(error instanceof BatchFallbackError) &&
+          !isCommitConstraintViolation(error)
+        )
+          throw error;
       }
     }
     for (const entry of chunk) {
