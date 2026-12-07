@@ -179,7 +179,7 @@ struct DeviceInstallsDetailSlot: View {
                 EntityCatalog[.deviceInstall],
                 page: 1,
                 pageSize: 50,
-                sort: "lastSeenAt:desc",
+                sort: "-lastSeenAt",
                 filters: filters)
             installs = page.items
         } catch {
