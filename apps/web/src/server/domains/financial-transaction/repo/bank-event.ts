@@ -276,10 +276,41 @@ const noticesNear = (pairs: SQL) => sql`
   SELECT notice.key FROM (${noticeScopes}) notice
   JOIN "Decision" admitted ON admitted.subject = 'email:' || substr(notice.key, ${paymentNoticePrefix.length + 1})
     AND admitted.slot = 'bankPaymentNotice'
-  CROSS JOIN LATERAL (SELECT CASE WHEN admitted.value->'event'->>'occurredOn' ~ '^\d{4}-\d{2}-\d{2}$'
+  CROSS JOIN LATERAL (SELECT CASE WHEN admitted.value->'event'->>'occurredOn' ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}$'
     THEN (admitted.value->'event'->>'occurredOn')::date END AS day) occurred
   JOIN (${pairs}) near ON admitted.value->'event'->'amount'->>'minor' = near.amount::text
     AND near.day - occurred.day BETWEEN 0 AND 3`;
+
+/**
+ * Statement and manual scopes referencing any of the `(id, shortcode)` rows
+ * selected by `accounts`, via an owned or accepted transaction,
+ * `SourceOccurrence.accountId`, or a `bank:` `accountId` decision.
+ */
+const scopesOfAccounts = (accounts: SQL) => sql`
+  SELECT key FROM (
+    WITH account AS (${accounts})
+    SELECT owner."scopeKey" AS key
+    FROM "RecordKey" owner
+    JOIN "FinancialTransaction" ft ON ft.id = owner."entityId"
+    JOIN account ON account.id = ft."accountId"
+    WHERE owner."scopeKind" = 'bankEvent' AND owner.entity = ${"financialTransaction"}
+    UNION
+    SELECT occurrence.id::text AS key
+    FROM "SourceOccurrence" occurrence
+    JOIN "FinancialTransaction" ft ON ft.id = occurrence."acceptedTransactionId"
+    JOIN account ON account.id = ft."accountId"
+    UNION
+    SELECT occurrence.id::text AS key
+    FROM "SourceOccurrence" occurrence
+    JOIN account ON account.id = occurrence."accountId"
+    UNION
+    SELECT substring(d.subject FROM 6) AS key
+    FROM "Decision" d
+    JOIN account ON d.value #>> '{}' IN (account.id::text, account.shortcode)
+    WHERE starts_with(d.subject, 'bank:')
+      AND d.channel = ${"assignment"}
+      AND d.slot = ${"accountId"}
+  ) matched`;
 
 /** The payment-notice scopes of the Emails `ids`. */
 const noticesOfEmails = (ids: readonly string[]) =>
@@ -466,31 +497,10 @@ const bankEventDependents = (notices: BankPaymentNotices): Dependents => ({
       scopes: (values) => {
         const uuids = uuidValues(values);
         const codes = values.filter((v) => !uuids.includes(v.toLowerCase()));
-        return sql`
-          SELECT owner."scopeKey" AS key
-          FROM "RecordKey" owner
-          JOIN "FinancialTransaction" ft ON ft.id = owner."entityId"
-          JOIN "FinancialAccount" fa ON fa.id = ft."accountId"
-          WHERE owner."scopeKind" = 'bankEvent' AND owner.entity = ${"financialTransaction"}
-            AND (fa.id = ANY(${uuidArrayParam(uuids)}) OR fa.shortcode = ANY(${textArrayParam(codes)}))
-          UNION
-          SELECT occurrence.id::text AS key
-          FROM "SourceOccurrence" occurrence
-          JOIN "FinancialTransaction" ft ON ft.id = occurrence."acceptedTransactionId"
-          JOIN "FinancialAccount" fa ON fa.id = ft."accountId"
-          WHERE fa.id = ANY(${uuidArrayParam(uuids)}) OR fa.shortcode = ANY(${textArrayParam(codes)})
-          UNION
-          SELECT occurrence.id::text AS key
-          FROM "SourceOccurrence" occurrence
-          JOIN "FinancialAccount" fa ON fa.id = occurrence."accountId"
-          WHERE fa.id = ANY(${uuidArrayParam(uuids)}) OR fa.shortcode = ANY(${textArrayParam(codes)})
-          UNION
-          SELECT substring(d.subject FROM 6) AS key
-          FROM "Decision" d
-          WHERE starts_with(d.subject, 'bank:')
-            AND d.channel = ${"assignment"}
-            AND d.slot = ${"accountId"}
-            AND d.value #>> '{}' = ANY(${textArrayParam([...values])})`;
+        return scopesOfAccounts(sql`
+          SELECT fa.id, fa.shortcode FROM "FinancialAccount" fa
+          WHERE fa.id = ANY(${uuidArrayParam(uuids)})
+            OR fa.shortcode = ANY(${textArrayParam(codes)})`);
       },
     },
     // Payment notice account indexes apply only to payment-notice scopes.
@@ -498,11 +508,18 @@ const bankEventDependents = (notices: BankPaymentNotices): Dependents => ({
       family: `index:${index.name}:`,
       scopes: () => noticeScopes,
     })),
-    // Parties and account choices.
+    // Parties reach scopes referencing an account owned by that party (and payment notices).
     // FinancialAccount is read only through its indexes above, not by raw row id.
-    ...["row:LedgerParty:", "presentation:account-choices"].map((family) =>
-      everyScopeRule("bankEvent", family),
+    rowRule(
+      "row:LedgerParty:",
+      (ids) => sql`
+        ${scopesOfAccounts(sql`
+          SELECT fa.id, fa.shortcode FROM "FinancialAccount" fa
+          WHERE fa."ledgerPartyId" = ANY(${uuidArrayParam(ids)})`)}
+        UNION
+        ${noticeScopes}`,
     ),
+    everyScopeRule("bankEvent", "presentation:account-choices"),
     // Transaction-ref problems over evidence aliases.
     rowRule(
       "row:FinancialEvidenceAlias:",
