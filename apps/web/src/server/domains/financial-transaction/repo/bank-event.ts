@@ -30,6 +30,7 @@ import { decision, manualEntry, recordKey } from "~/server/db/kernel-schema";
 import { email } from "~/server/db/retained-tables";
 import {
   financialAccount,
+  financialEvidenceAlias,
   financialTransaction,
   ledgerParty,
   ledgerTransfer,
@@ -102,17 +103,6 @@ import {
   standingFactKey,
   standingFactRef,
 } from "~/server/domains/work/repo/standing-facts";
-import type { Reads } from "~/server/kernel/api";
-import {
-  defineReconciler,
-  defineReadIndex,
-  type ScopeReads,
-  policyRemoval,
-  recordSubject,
-  source,
-  writes,
-} from "~/server/kernel/api";
-import type { Pure } from "~/server/kernel/api";
 import { rowKey } from "~/server/kernel/keys";
 import {
   decisionKey,
@@ -355,6 +345,17 @@ import {
   STATEMENT_TRANSACTION_KIND_FEATURE,
   STATEMENT_COUNTERPARTY_FEATURE,
 } from "~/server/ai/policy/features";
+import {
+  type Reads,
+  defineReconciler,
+  defineReadIndex,
+  type ScopeReads,
+  policyRemoval,
+  recordSubject,
+  source,
+  writes,
+  type Pure,
+} from "~/server/kernel/declare";
 
 import type { statementAsks } from "../service/purchase-asks";
 
@@ -1129,6 +1130,7 @@ export function createBankEvent({
     lane: "money",
     version: 13,
     discover: discoverBankProblems,
+    discoversFrom: [financialEvidenceAlias],
     drift: {
       // A reviewed acceptance over an empty baseline records the member's
       // acceptance of the bank event before it re-derives.

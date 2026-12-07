@@ -53,6 +53,21 @@ import {
   workReadFailure,
 } from "~/server/generic/work-queue/repo/work-read";
 import { buildCrudServices } from "~/server/http/request-context";
+import {
+  resolveForRead,
+  machinery,
+  needsYou,
+  householdWrite,
+  decide,
+  previewDrift,
+  approveReviewedDrift,
+  DEFAULT_APPROVE_DRIFT_BUDGET_MS,
+  DEFAULT_APPROVE_DRIFT_LIMIT,
+  reviewedDrift,
+  machineryCapability,
+  runWork,
+} from "~/server/kernel/api";
+import { recordSubject } from "~/server/kernel/declare";
 import { getAuthSecret } from "~/server/lib/auth-configuration";
 import { retryDoCall } from "~/server/lib/do-retry";
 import { getHouseholdMachineryStub } from "~/server/machinery/client";
@@ -66,11 +81,10 @@ type DecideInput = z.output<typeof machineryContract.ops.decide.input>;
 export async function machineryCapabilityOf(
   entity: string,
 ): Promise<MachineryCapability | null> {
-  return (await import("~/server/kernel/api")).machineryCapability(entity);
+  return machineryCapability(entity);
 }
 
 async function recordOf(db: Database, entity: Entity, code: string) {
-  const { resolveForRead } = await import("~/server/kernel/api");
   const resolved = await resolveForRead(db, code);
   if (!resolved || resolved.entity !== entity) {
     const shortcode = shortcodeEntity.safeParse(entity);
@@ -92,7 +106,6 @@ async function readMachinery(
 ): Promise<Machinery | null> {
   if (!(await machineryCapabilityOf(input.entity))) return null;
   const record = resolved ?? (await recordOf(db, input.entity, input.id));
-  const { machinery } = await import("~/server/kernel/api");
   const read = await machinery(
     db,
     viewer,
@@ -232,7 +245,6 @@ async function decideForRecord(
         "Choose one displayed group answer.",
       );
     const answer = groupAnswer.parse(selected.value);
-    const { needsYou } = await import("~/server/kernel/api");
     const checkedAt = new Date();
     const offered =
       input.entity === "email"
@@ -296,7 +308,6 @@ async function applyPreparedDecision(
   checkedAt: Date,
   prepared: PreparedDecision,
 ) {
-  const { householdWrite } = await import("~/server/kernel/api");
   return householdWrite(db, async (tx) => {
     await assertRecordWorkUnchanged(tx, [prepared.record], checkedAt);
     return prepared.write(tx);
@@ -313,8 +324,6 @@ async function prepareRecordDecision(
       "MACHINERY_DECISION_NOT_OFFERED",
       `${input.entity} records have no machinery to decide on`,
     );
-  const { decide, machinery, recordSubject } =
-    await import("~/server/kernel/api");
   const record = await recordOf(db, input.entity, input.id);
   const subject = recordSubject(input.entity, record.id);
   if (
@@ -478,7 +487,6 @@ async function previewForRecord(
   memberPartyId: LedgerPartyId | null,
 ) {
   requireMemberControl(viewer);
-  const { previewDrift } = await import("~/server/kernel/api");
   const read = await readMachinery(db, viewer, input);
   const proposal = read?.drift;
   const offered = read?.gaps.items.some(
@@ -543,12 +551,6 @@ async function approvePreview(
     !timingSafeEqual(Buffer.from(signature), Buffer.from(expected))
   )
     throw invalid();
-  const {
-    approveReviewedDrift,
-    DEFAULT_APPROVE_DRIFT_BUDGET_MS,
-    DEFAULT_APPROVE_DRIFT_LIMIT,
-    reviewedDrift,
-  } = await import("~/server/kernel/api");
   const preview = z
     .object({
       group: z.boolean(),
@@ -620,7 +622,6 @@ async function preparePurchaser(
       "The answer has no displayed question or subject.",
     );
   const subject = selected.subject;
-  const kernel = await import("~/server/kernel/api");
   const record = await recordOf(db, "email", input.id);
   const current = await readEmailImportHold(db, memberPartyId, input.id);
   if (
@@ -644,7 +645,7 @@ async function preparePurchaser(
   return {
     record,
     async write(tx) {
-      const decisions = await kernel.decide(tx, viewer, [
+      const decisions = await decide(tx, viewer, [
         {
           ...selected,
           subject,
@@ -734,7 +735,6 @@ async function decideCluster(
   input: z.output<typeof machineryContract.ops.decideCluster.input>,
 ) {
   requireMemberControl(viewer);
-  const kernel = await import("~/server/kernel/api");
   if (input.action.field === "approval" || isStandingFactAnswer(input.action))
     throw createAppError(
       "MACHINERY_DECISION_NOT_OFFERED",
@@ -752,7 +752,7 @@ async function decideCluster(
   const page = await hydrateEmailImportHolds(
     db,
     memberPartyId,
-    await kernel.needsYou(db, {
+    await needsYou(db, {
       cluster: input.cluster,
       limit: CLUSTER_PAGE,
       selected: input.selected.map(({ entity, id }) => ({
@@ -844,7 +844,7 @@ async function decideCluster(
       return prepareRecordDecision(db, viewer, args);
     }),
   );
-  return kernel.householdWrite(db, async (tx) => {
+  return householdWrite(db, async (tx) => {
     await assertRecordWorkUnchanged(
       tx,
       prepared.map(({ record }) => record),
@@ -954,12 +954,8 @@ export const machineryHandlers = implementOperationDomain(machineryContract, {
     runBackgroundWorkNow(context.db, context.actorContext, input.itemId),
   needsYou: (context, input) => {
     const read = async () => {
-      const [kernel, party] = await Promise.all([
-        import("~/server/kernel/api"),
-        context.currentParty(),
-      ]);
-      const memberPartyId = party?.id ?? null;
-      const page = await kernel.needsYou(context.db, {
+      const memberPartyId = (await context.currentParty())?.id ?? null;
+      const page = await needsYou(context.db, {
         ...input,
         memberPartyId,
       });
@@ -991,7 +987,7 @@ export const machineryHandlers = implementOperationDomain(machineryContract, {
     ),
   runWork: async (context, input) => {
     const record = await recordOf(context.db, "run", input.runId);
-    return (await import("~/server/kernel/api")).runWork(context.db, record.id);
+    return runWork(context.db, record.id);
   },
   read: async (context, input) => {
     if (!(await machineryCapabilityOf(input.entity)))

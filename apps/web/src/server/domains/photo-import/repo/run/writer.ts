@@ -89,6 +89,7 @@ type LockedTarget = Pick<
 >;
 
 import { effectivePhotoGroupConcern } from "~/server/domains/photo-import/repo/photo-correctness";
+import { decide, changed } from "~/server/kernel/api";
 
 type ResolvedAttach = {
   code: ImageShortcode;
@@ -431,9 +432,7 @@ async function resolveProduct(
             };
           }),
       );
-      await (
-        await import("~/server/kernel/api")
-      ).decide(txDb, actor, decisions);
+      await decide(txDb, actor, decisions);
       return { id: input.product.existingId, fieldSuggestions: suggestions };
     }
     return { id: input.product.existingId };
@@ -693,9 +692,7 @@ async function completeRunIfDone(
       })
       .where(eq(runTable.id, scope.public.runId))
       .returning({ commitSeq: runTable.commitSeq });
-    await (
-      await import("~/server/kernel/api")
-    ).emitWrites(txDb, {
+    await changed(txDb, {
       table: runTable,
       entity: "run",
       ids: [scope.public.runId],

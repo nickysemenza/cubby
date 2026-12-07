@@ -53,7 +53,8 @@ import {
   standingFactKey,
 } from "~/server/domains/work/repo/standing-facts";
 import { createAppError } from "~/server/errors/app-error";
-import { recordSubject, resolveForWrite } from "~/server/kernel/api";
+import { resolveForWrite } from "~/server/kernel/api";
+import { recordSubject } from "~/server/kernel/declare";
 
 import {
   purchaserProof,

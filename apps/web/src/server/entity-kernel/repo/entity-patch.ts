@@ -44,6 +44,7 @@ import {
 } from "~/server/generic/audit-log/repo/audit-log";
 import { recordChange } from "~/server/generic/changes/repo/change";
 import { resolveAllOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
+import { lockWrites, changed } from "~/server/kernel/api";
 
 type PatchTable = PgTable & {
   id: AnyPgColumn<{ data: string; notNull: true }>;
@@ -109,9 +110,8 @@ export async function patchEntityRows<T extends PatchTable>(
     // Widen only the builder's table metadata; the same table instance owns
     // both the patch and RETURNING projection.
     const updateTable: PgTable = table;
-    const kernel = await import("~/server/kernel/api");
     if (writesColumns)
-      await kernel.lockWrites(databaseForTransaction(tx), {
+      await lockWrites(databaseForTransaction(tx), {
         table,
         ids: changes.map(({ row }) => row.id),
         columns: Object.keys(values),
@@ -148,7 +148,7 @@ export async function patchEntityRows<T extends PatchTable>(
         })),
     );
     if (writesColumns)
-      await kernel.emitWrites(databaseForTransaction(tx), {
+      await changed(databaseForTransaction(tx), {
         table,
         ids: [...written],
         after: rows,
@@ -243,10 +243,9 @@ export async function bulkPatchEntities<
     // `fields` columns are decisions the kernel applies per record.
     const fieldsPlan = fieldsPlanOf(spec.entity);
     const { authored, owned } = splitFieldsValues(fieldsPlan, values);
-    const kernel = await import("~/server/kernel/api");
     const database = databaseForTransaction(tx);
     // Revisions before the row locks below, the order a kernel apply takes.
-    await kernel.lockWrites(database, {
+    await lockWrites(database, {
       table,
       ids,
       columns: Object.keys(authored),
@@ -278,7 +277,7 @@ export async function bulkPatchEntities<
         Object.hasOwn(authored, key),
     );
     if (fields.length)
-      await kernel.emitWrites(database, {
+      await changed(database, {
         table,
         ids,
         columns: fields,

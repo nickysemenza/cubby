@@ -34,6 +34,19 @@ import { entityCommandSchema } from "~/server/entity-kernel/contracts";
 import { createAppError } from "~/server/errors/app-error";
 import { resolveLiveShortcode } from "~/server/generic/shortcode/repo/shortcode-resolver";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
+import {
+  householdWrite,
+  queueAsk,
+  releaseExternalAsk,
+  claimExternalAsk,
+  settleExternalAsk,
+  decide,
+} from "~/server/kernel/api";
+import {
+  hashCanonical,
+  askSubject,
+  ASK_OUTCOME_FIELD,
+} from "~/server/kernel/declare";
 
 import {
   fieldsPlanOf,
@@ -138,10 +151,7 @@ const basisOf = async (
   field: FieldPlan,
   recordId: string,
   row: FieldsRow,
-) =>
-  (await import("~/server/kernel/api")).hashCanonical(
-    fieldResearchQuestion(plan.entity, recordId, field, row),
-  );
+) => hashCanonical(fieldResearchQuestion(plan.entity, recordId, field, row));
 
 export async function readResearchBasis(
   db: Database,
@@ -211,14 +221,13 @@ export async function recordFieldResearch(
   if (research.notes && !getTableColumns(plan.table).notes)
     throw refused(`${plan.entity} records have no notes to append to.`);
   const proposal = await storedValue(db, plan, field, research);
-  const kernel = await import("~/server/kernel/api");
   const { productionKernel } = await import("~/server/kernel/kernel");
   const registry = (await productionKernel()).registry;
   const executor = actor.agentId ?? `member:${actor.userId}`;
   const sessionId = research.run
     ? await resolveOrThrow(db, "run", research.run)
     : null;
-  return kernel.householdWrite(db, async (tx) => {
+  return householdWrite(db, async (tx) => {
     if (
       sessionId &&
       !(actor.agentId?.startsWith("pi:") && actor.runId === sessionId)
@@ -269,7 +278,7 @@ export async function recordFieldResearch(
       outcome: "research",
       sources: research.sources,
     };
-    const askId = await kernel.queueAsk(tx, fieldResearchAsk, question, {
+    const askId = await queueAsk(tx, fieldResearchAsk, question, {
       scopes: [
         { kind: FIELDS_SCOPE, key: recordScopeKey(plan.entity, recordId) },
       ],
@@ -279,21 +288,21 @@ export async function recordFieldResearch(
     // An interrupted session's lapsed claim is released without spending an
     // attempt: research places no paid call, so taking it over is safe.
     if (held.lapsed && held.token && held.executor)
-      await kernel.releaseExternalAsk(tx, {
+      await releaseExternalAsk(tx, {
         id: askId,
         token: held.token,
         executor: held.executor,
       });
     const claim = held.answered
       ? null
-      : await kernel.claimExternalAsk(tx, fieldResearchAsk, {
+      : await claimExternalAsk(tx, fieldResearchAsk, {
           id: askId,
           executor,
           leaseMs: 60_000,
         });
     let status: ResearchOutcome["status"];
     if (claim) {
-      const settled = await kernel.settleExternalAsk(
+      const settled = await settleExternalAsk(
         tx,
         registry,
         fieldResearchAsk,
@@ -340,14 +349,14 @@ export async function recordFieldResearch(
       seenAsks.has(hash),
     );
     if (retired.length)
-      await kernel.decide(
+      await decide(
         tx,
         actor,
         retired.map((hash) => ({
           channel: "assignment" as const,
           kind: "set" as const,
-          subject: kernel.askSubject(hash),
-          field: kernel.ASK_OUTCOME_FIELD,
+          subject: askSubject(hash),
+          field: ASK_OUTCOME_FIELD,
           value: "abandoned",
         })),
       );

@@ -100,7 +100,7 @@ import {
   type Binding,
   type Pure,
   type ScopeReads,
-} from "~/server/kernel/api";
+} from "~/server/kernel/declare";
 import { entityShortcodes } from "~/server/kernel/identity-keys";
 import { decisionKey } from "~/server/kernel/keys";
 

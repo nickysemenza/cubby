@@ -1,5 +1,5 @@
 import { sourceOccurrence, sourceTransactionRecord } from "~/server/db/schema";
-import { defineEvidence, rowKey } from "~/server/kernel/api";
+import { defineEvidence, rowKey } from "~/server/kernel/declare";
 import { jsonSnapshot } from "~/server/lib/canonical-json";
 
 export const occurrenceEvidence = defineEvidence({

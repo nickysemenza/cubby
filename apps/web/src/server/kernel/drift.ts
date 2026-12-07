@@ -50,6 +50,7 @@ import { kernelSliceExpired } from "./context";
 import { decide } from "./decide";
 import type { ColumnRef, Json, Reconciler, ScopeRef } from "./define";
 import { addedOwnership, describeDifference, type Difference } from "./diff";
+import type { ReviewedDrift } from "./drift-review";
 import {
   driftPlan,
   driftProof,
@@ -1290,16 +1291,6 @@ const conservationGuard: ApplyGuard = async (tx, computed, diff) => {
   };
 };
 
-export const reviewedDrift = z.strictObject({
-  scope: z.strictObject({ kind: z.string(), key: z.string() }),
-  proposalHash: z.string(),
-  inputsHash: z.string(),
-  rules: z.string(),
-  /** The public record the preview showed, so a retired proposal stays identifiable. */
-  record: z.string().nullable(),
-});
-export type ReviewedDrift = z.infer<typeof reviewedDrift>;
-
 const groupedEffects = z.object({
   inserts: z.array(
     z.object({ table: z.string(), values: z.record(z.string(), z.json()) }),
@@ -1430,10 +1421,6 @@ export async function previewDrift(
 /** Apply the exact previewed set; never expand membership during approval. */
 type ReviewedApprovalCount = Exclude<ApprovalStatus, "superseded"> | "stale";
 
-/** Default per-request ceiling so class-wide drift approvals finish within Worker HTTP timeouts. */
-export const DEFAULT_APPROVE_DRIFT_LIMIT = 50;
-/** Default wall-clock budget (ms) for one `approveReviewedDrift` call; at least one chunk always runs. */
-export const DEFAULT_APPROVE_DRIFT_BUDGET_MS = 8_000;
 /** Maximum same-kind reviewed proposals applied in one batched write transaction. */
 const APPROVE_CHUNK_SIZE = 25;
 

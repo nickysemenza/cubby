@@ -2,7 +2,7 @@ import { runEntityId, locationId } from "@cubby/schemas/identifiers";
 import { z } from "zod";
 
 import { aiRunOwner } from "~/server/ai/policy/call-owner";
-import { definePass } from "~/server/kernel/api";
+import { definePass } from "~/server/kernel/declare";
 import { WorkSupersededError } from "~/server/kernel/work-errors";
 import { withExecutionFence } from "~/server/workflows/runs/execution";
 const input = z.object({ locationId, runId: runEntityId.optional() });

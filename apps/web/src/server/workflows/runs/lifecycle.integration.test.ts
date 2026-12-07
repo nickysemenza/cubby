@@ -31,11 +31,9 @@ import {
 import { setHistoricalMailImport } from "~/server/domains/purchase-import/repo/mail-import-settings";
 import { ensureRun } from "~/server/domains/run/repo/ensure-run";
 import { pauseForFunding } from "~/server/domains/run/repo/execution-context";
-import {
-  createKernel,
-  defineModule,
-  runDispatchedPass,
-} from "~/server/kernel/api";
+import { runDispatchedPass } from "~/server/kernel/api";
+import { defineModule } from "~/server/kernel/declare";
+import { createKernel } from "~/server/kernel/kernel";
 import { WorkDeferredError } from "~/server/kernel/work-errors";
 import { withTestRunExecution } from "~/server/testing/background-queue";
 import { HouseholdMachineryFake } from "~/server/testing/household-machinery";

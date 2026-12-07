@@ -17,7 +17,7 @@ import {
   recordSubject,
   source,
   writes,
-} from "~/server/kernel/api";
+} from "~/server/kernel/declare";
 
 export const shipmentPackageEvidence = defineEvidence({
   kind: "shipment.package",

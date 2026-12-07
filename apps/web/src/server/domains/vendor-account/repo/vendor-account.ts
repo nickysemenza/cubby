@@ -48,6 +48,7 @@ import { finalizeMerge } from "~/server/generic/merge/repo/core";
 import { applyMergePolicy } from "~/server/generic/removal/repo/dispositions";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
 import { insertWithShortcode } from "~/server/generic/shortcode/repo/shortcode-utils";
+import { changed } from "~/server/kernel/api";
 
 const completedRun = sqlEnumConstant(runStatus, runStatus.enum.completed);
 
@@ -93,8 +94,7 @@ export async function foldVendorAccountsInto(
         .update(vendorAccount)
         .set({ vendorId: args.keepVendorId })
         .where(eq(vendorAccount.id, account.id));
-      const { emitWrites } = await import("~/server/kernel/api");
-      await emitWrites(databaseForTransaction(tx), {
+      await changed(databaseForTransaction(tx), {
         table: vendorAccount,
         ids: [account.id],
         columns: ["vendorId"],

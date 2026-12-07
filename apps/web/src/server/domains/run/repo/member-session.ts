@@ -15,7 +15,12 @@ import {
   insertOperation,
 } from "~/server/domains/run/repo/run-operation";
 import { createAppError } from "~/server/errors/app-error";
-import { householdWrite, resolveForRead } from "~/server/kernel/api";
+import {
+  householdWrite,
+  resolveForRead,
+  lockWrites,
+  changed,
+} from "~/server/kernel/api";
 
 const KIND = "member_session_assignment";
 const operationId = (id: string) => `member-session:${id}`;
@@ -205,8 +210,7 @@ export async function completeMemberSessionAssignment(
       )
       .limit(1);
     if (!open) {
-      const kernel = await import("~/server/kernel/api");
-      await kernel.lockWrites(tx, {
+      await lockWrites(tx, {
         table: run,
         ids: [assignment.runId],
         columns: ["status", "endedAt"],
@@ -215,7 +219,7 @@ export async function completeMemberSessionAssignment(
         .update(run)
         .set({ status: "completed", endedAt: new Date() })
         .where(eq(run.id, assignment.runId));
-      await kernel.emitWrites(tx, {
+      await changed(tx, {
         table: run,
         entity: "run",
         ids: [assignment.runId],

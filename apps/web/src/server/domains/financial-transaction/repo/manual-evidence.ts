@@ -1,7 +1,7 @@
 import { sql } from "drizzle-orm";
 
 import { manualEntry } from "~/server/db/kernel-schema";
-import { defineEvidence } from "~/server/kernel/api";
+import { defineEvidence } from "~/server/kernel/declare";
 
 export const manualTransactionEvidence = defineEvidence({
   kind: "manualEntry",

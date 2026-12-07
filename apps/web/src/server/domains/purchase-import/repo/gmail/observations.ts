@@ -34,6 +34,12 @@ import { appendEmailReview } from "~/server/domains/email/repo/email-review-writ
 import { readRetainedMail } from "~/server/domains/mail/repo/retained-mail";
 import { recordChange } from "~/server/generic/changes/repo/change";
 import { findOrCreateWithShortcode } from "~/server/generic/shortcode/repo/shortcode-utils";
+import { append, decide, changed, reconcileNow } from "~/server/kernel/api";
+import {
+  evidenceRow,
+  recordIdentity,
+  recordSubject,
+} from "~/server/kernel/declare";
 
 import {
   deferEmailStateReconcile,
@@ -89,8 +95,6 @@ export async function snapshotStoredEmailPrediction(
         )
         .limit(1)
     : [];
-  const { append, evidenceRow, recordIdentity } =
-    await import("~/server/kernel/api");
   const { emailPredictionEvidence } =
     await import("~/server/domains/email/repo/email-state");
   const values = {
@@ -260,8 +264,6 @@ export async function recordEmailClassificationObservation(
       : parsed.runId
         ? "automatic"
         : "unknown";
-    const { append, evidenceRow, recordIdentity, decide, recordSubject } =
-      await import("~/server/kernel/api");
     const { emailPredictionEvidence } =
       await import("~/server/domains/email/repo/email-state");
     const id = recordIdentity(
@@ -376,14 +378,13 @@ export async function recordEmailClassificationApplication(
               .limit(1)
           ).map((row) => row.emailId);
       if (!emailIds.length) return;
-      const { emitWrites, reconcileNow } = await import("~/server/kernel/api");
       const scopes = rows.map((row) => ({
         kind: "emailState",
         key: row.emailId,
       }));
       const database = databaseForTransaction(tx);
       if (rows.length)
-        await emitWrites(database, {
+        await changed(database, {
           table: emailClassificationObservation,
           ids: [predictionId],
           columns: ["application"],

@@ -3,7 +3,7 @@ import { sql } from "drizzle-orm";
 import { textArrayParam } from "~/server/db/helpers/array-param";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { vendorAccount } from "~/server/db/retained-tables";
-import { defineReadIndex } from "~/server/kernel/api";
+import { defineReadIndex } from "~/server/kernel/declare";
 
 export const purchaserKey = (partyId: string, vendorId: string) =>
   `${partyId}:${vendorId}`;

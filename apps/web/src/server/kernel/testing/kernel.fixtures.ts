@@ -23,7 +23,7 @@ import {
   source,
   writes,
   type DriftPolicy,
-} from "~/server/kernel/api";
+} from "~/server/kernel/declare";
 
 const fixture = pgSchema("kernel_fixture");
 

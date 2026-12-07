@@ -37,7 +37,7 @@ import {
   recordSubject,
   type Pure,
   type DriftPolicy,
-} from "~/server/kernel/api";
+} from "~/server/kernel/declare";
 import { entityShortcodes } from "~/server/kernel/identity-keys";
 
 const transferRecords = writes(

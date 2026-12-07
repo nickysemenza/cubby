@@ -23,6 +23,7 @@ import { cashPurchaserSubject } from "~/server/domains/financial-account/policy/
 import { updateFinancialAccount } from "~/server/domains/financial-account/repo/financial-account";
 import { updateVendorAccount } from "~/server/domains/vendor-account/repo/vendor-account";
 import { updateVendor } from "~/server/domains/vendor/repo/vendor";
+import { decide } from "~/server/kernel/api";
 import { isoText } from "~/server/kernel/sql-time";
 
 type Rule = z.output<typeof standingRule>;
@@ -123,7 +124,6 @@ export async function removeStandingRule(
     switch (ref.entity) {
       case "financialAccount":
         if (rule.field === "cashPurchaser") {
-          const { decide } = await import("~/server/kernel/api");
           await decide(tx, actor, [
             {
               channel: "assignment",

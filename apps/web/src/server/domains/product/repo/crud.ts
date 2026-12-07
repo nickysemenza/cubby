@@ -213,6 +213,7 @@ import {
   resolveLiveShortcodes,
 } from "~/server/generic/shortcode/repo/shortcode-resolver";
 import { insertWithShortcode } from "~/server/generic/shortcode/repo/shortcode-utils";
+import { enterHouseholdGate } from "~/server/kernel/api";
 import { enterWriteTransaction } from "~/server/kernel/gate";
 import { liveAliasSqlText } from "~/server/lib/live-row";
 
@@ -1995,9 +1996,7 @@ export async function updateProduct<TOutput>(
     const updatedProduct = await withTransaction(db, async (tx) => {
       // The kernel's `fields` settlement follows; the household write gate
       // comes before every record lock, as in a Vendor merge.
-      await (
-        await import("~/server/kernel/api")
-      ).enterHouseholdGate(databaseForTransaction(tx));
+      await enterHouseholdGate(databaseForTransaction(tx));
       // Vendor merge locks identities before their Products. Match that order
       // even when an edit resubmits the Product's current Brand.
       const resolvedBrandId =

@@ -27,7 +27,7 @@ import {
   descriptionAlias,
   externalAlias,
 } from "~/server/domains/financial-transaction/policy/statement-account";
-import { defineReadIndex } from "~/server/kernel/api";
+import { defineReadIndex } from "~/server/kernel/declare";
 
 export const accountAliases = defineReadIndex(financialAccount, {
   name: "financialAccount.statementAlias",

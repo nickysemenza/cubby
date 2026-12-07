@@ -87,7 +87,8 @@ import {
   mailSourceIdentityBlocked,
 } from "~/server/domains/purchase-import/repo/mail-source-identity";
 import { recordChange } from "~/server/generic/changes/repo/change";
-import { append, evidenceRow } from "~/server/kernel/api";
+import { append, changed, enterHouseholdGate } from "~/server/kernel/api";
+import { evidenceRow } from "~/server/kernel/declare";
 import { enterWriteTransaction } from "~/server/kernel/gate";
 
 import {
@@ -634,9 +635,7 @@ export async function clearUnrelatedOriginal(
         }),
       );
     }
-    await (
-      await import("~/server/kernel/api")
-    ).emitWrites(databaseForTransaction(tx), {
+    await changed(databaseForTransaction(tx), {
       table: orderMail,
       ids: [original.id],
       columns: ["contentObjectKey", "hasRetainedText", "hasRetainedBody"],
@@ -963,9 +962,7 @@ export async function disposeExpiredSearchOriginalsPage(
   for (const candidate of expired) {
     try {
       const disposed = await withTransactionDatabase(db, async (tx) => {
-        await (
-          await import("~/server/kernel/api")
-        ).enterHouseholdGate(tx, "member", undefined, "mail");
+        await enterHouseholdGate(tx, "member", undefined, "mail");
         // Mail reads and controls lock Run before Email. A changed assignment is
         // preserved for the next pass instead of acquiring another Run out of order.
         if (candidate.runId)
@@ -1255,9 +1252,7 @@ export const upsertOrderMail = async (
           })
           .where(eq(orderMail.id, existing.id));
         await finalizeMailContentUpload(tx, staged.key);
-        await (
-          await import("~/server/kernel/api")
-        ).emitWrites(databaseForTransaction(tx), {
+        await changed(databaseForTransaction(tx), {
           table: orderMail,
           ids: [existing.id],
           columns: ["contentObjectKey", "hasRetainedText", "hasRetainedBody"],
@@ -1300,9 +1295,7 @@ export const upsertOrderMail = async (
           mailboxId: email.mailboxId,
           messageId: email.messageId,
         });
-        await (
-          await import("~/server/kernel/api")
-        ).emitWrites(databaseForTransaction(tx), {
+        await changed(databaseForTransaction(tx), {
           table: emailTable,
           ids: [email.id],
           columns: ["orderMailId"],
@@ -1581,9 +1574,7 @@ export const persistGmailEvents = async (
   const ledgerPartyId = parseEntityId("ledgerParty", input.ledgerPartyId);
   return withTransaction(db, async (tx) => {
     // New events raise kernel keys: the gate is this transaction's first lock.
-    await (
-      await import("~/server/kernel/api")
-    ).enterHouseholdGate(
+    await enterHouseholdGate(
       databaseForTransaction(tx),
       "member",
       undefined,
@@ -1645,9 +1636,7 @@ export const persistGmailEvents = async (
     const saved = rows.length;
     // A new event joins its original's read-index membership.
     if (inserted.length)
-      await (
-        await import("~/server/kernel/api")
-      ).emitWrites(databaseForTransaction(tx), {
+      await changed(databaseForTransaction(tx), {
         table: orderMailEvent,
         ids: inserted,
         columns: [],

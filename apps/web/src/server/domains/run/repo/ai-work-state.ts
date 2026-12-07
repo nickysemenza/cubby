@@ -7,6 +7,7 @@ import { getDb, withTransactionDatabase } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { run } from "~/server/db/schema";
 import { recordChange } from "~/server/generic/changes/repo/change";
+import { changed, lockWrites } from "~/server/kernel/api";
 import {
   assertWorkflowEffect,
   currentRunExecution,
@@ -58,9 +59,7 @@ export async function writeRunningAttemptProgress(
         trigger: run.trigger,
       });
     if (written[0]) {
-      await (
-        await import("~/server/kernel/api")
-      ).emitWrites(target, checkpoint);
+      await changed(target, checkpoint);
       await (
         await import("./work-progress")
       ).checkpointRunWorkProgress(target, written[0].shortcode);
@@ -81,7 +80,7 @@ export async function writeRunningAttemptProgress(
   return withTransactionDatabase(db, async (tx) => {
     // The gate, then the Run row, then the Pass row: the order a Run cancel
     // and a lifecycle transition take them.
-    await (await import("~/server/kernel/api")).lockWrites(tx, checkpoint);
+    await lockWrites(tx, checkpoint);
     // Under READ COMMITTED an UPDATE that waits on the Run row rechecks only that
     // row, not its NOT EXISTS subquery. Taking the lock first gives the guarded
     // UPDATE a fresh snapshot that sees work discovery committed under the lock.

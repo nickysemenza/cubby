@@ -25,7 +25,7 @@ import {
 import type { Database } from "~/server/db/database";
 import { uuidArrayParam } from "~/server/db/helpers/query";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
-import { defineAsk } from "~/server/kernel/api";
+import { defineAsk } from "~/server/kernel/declare";
 
 import type { EntityFieldsPlan, FieldPlan, FieldsRow } from "./repo/plan";
 

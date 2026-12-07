@@ -87,6 +87,7 @@ import {
   lookupEntityLabels,
   resolveShortcodes,
 } from "~/server/generic/shortcode/repo/shortcode-resolver";
+import { AskAbandonedError, AskUnknownError } from "~/server/kernel/api";
 import { insideProduce } from "~/server/kernel/produce-ledger";
 
 import {
@@ -423,8 +424,6 @@ function skipped(
  */
 async function failedDecision(error: UnparsedError): Promise<TargetResolution> {
   if (insideProduce()) throw error;
-  const { AskAbandonedError, AskUnknownError } =
-    await import("~/server/kernel/api");
   // A member giving up on a stuck question fails only that target too.
   const reason =
     error instanceof DecisionChoiceViolationError

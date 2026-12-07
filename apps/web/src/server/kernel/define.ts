@@ -397,7 +397,7 @@ export type RemovePort = (
 ) => Promise<void>;
 
 /** What a record that should no longer exist becomes. */
-export type Disposition = "remove" | "keep";
+type Disposition = "remove" | "keep";
 
 /**
  * What a member reviews when Drift rewrites an accepted record of a write
@@ -407,7 +407,7 @@ export type Disposition = "remove" | "keep";
  * after a member sweep. Every other written column is descriptive. Every
  * money-lane target declares this, even when both lists are empty.
  */
-export type ReviewColumns = {
+type ReviewColumns = {
   readonly money: readonly string[];
   readonly ownership: readonly string[];
   readonly moneyRecord?: true;
@@ -505,12 +505,12 @@ export type Binding = {
   scope: ScopeRef;
 };
 
-export type AnsweredValue<O> = {
+type AnsweredValue<O> = {
   readonly status: "answered";
   readonly output: O;
   readonly inputHash: string;
 };
-export type Missing = { readonly status: "missing"; readonly inputHash: null };
+type Missing = { readonly status: "missing"; readonly inputHash: null };
 
 export type DecisionInForce = {
   readonly id: string;
@@ -804,6 +804,11 @@ export type Reconciler<In = unknown> = {
   readonly causes?: Readonly<Record<string, number>>;
   /** Find new scopes from committed output keys, including when no prior scope read them. */
   discover?(keys: readonly Key[]): SQL | null;
+  /**
+   * Tables whose row keys `discover` reads. A reported change to one of them
+   * raises its rows even when no declared read covers the changed columns.
+   */
+  readonly discoversFrom?: readonly PgTable[];
   load(reads: Reads, keys: readonly string[]): Promise<Map<string, In>>;
   /** Publish owned gap effects in the fenced transaction. */
   publishGaps?(
@@ -885,6 +890,50 @@ export type DriftPolicy = {
   conserves?(before: Json, after: Json): boolean;
 };
 
+/**
+ * A change a writer made outside a reconciler's publication, reported inside
+ * its transaction (ADR 0029 section 4). The writer states the fact; the
+ * kernel derives every key it touches and dirties the scopes that read them.
+ *
+ * - Rows: the table, ids and columns written. A `created` record also starts
+ *   its `fields` and `quality` scopes; `before` and `after` spare the kernel
+ *   reading the rows' index memberships again.
+ * - Index: values of a related read index reaffirmed without a row write.
+ * - Identities: public identities minted, moved or tombstoned.
+ */
+export type KernelChange =
+  | {
+      table: PgTable | string;
+      ids: readonly string[];
+      columns: readonly string[];
+      discovers?: readonly ScopeRef[];
+      entity?: string;
+      created?: boolean;
+      /**
+       * The written rows' values before the write, for a writer that can
+       * report them: their read-index memberships are raised too, whether or
+       * not a stored membership exists.
+       */
+      before?: readonly ColumnValues[];
+      /**
+       * Every written row's complete current values (a `returning()` of all
+       * columns with no later write), so they are not read again.
+       */
+      after?: readonly ColumnValues[];
+    }
+  | {
+      index: Pick<ReadIndex, "name">;
+      values: readonly string[];
+      reason: string;
+    }
+  | {
+      identities: readonly {
+        id: string;
+        kind: string;
+        shortcode: string | null;
+      }[];
+    };
+
 export function defineReconciler<In>(spec: {
   scope: string;
   lane: KernelLane;
@@ -898,6 +947,7 @@ export function defineReconciler<In>(spec: {
   drift?: DriftPolicy;
   causes?: Reconciler<In>["causes"];
   discover?: Reconciler<In>["discover"];
+  discoversFrom?: readonly PgTable[];
   publishGaps?: Reconciler<In>["publishGaps"];
   load(reads: Reads, keys: readonly string[]): Promise<Map<string, In>>;
   reconcile(input: In, c: Pure): Desired;

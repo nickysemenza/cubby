@@ -6,7 +6,8 @@ import {
   hostedTurnCanPublish,
   PURCHASE_AGENT_TURN_FEATURE,
 } from "~/server/domains/run/repo/run-work-retirement";
-import { AskUnknownError, defineAsk, withAsk } from "~/server/kernel/api";
+import { AskUnknownError, withAsk } from "~/server/kernel/api";
+import { defineAsk } from "~/server/kernel/declare";
 import { refusedBeforeSending } from "~/server/kernel/produce-ledger";
 import { WorkDeferredError } from "~/server/kernel/work-errors";
 

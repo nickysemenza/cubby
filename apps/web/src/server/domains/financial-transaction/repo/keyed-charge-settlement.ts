@@ -5,7 +5,7 @@ import { z } from "zod";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { allocationSetViolation } from "~/server/domains/financial-transaction/policy/allocation-set";
-import type { DriftPolicy } from "~/server/kernel/api";
+import type { DriftPolicy } from "~/server/kernel/declare";
 
 import { purchaseMoneyFacts } from "./purchase-money-facts";
 

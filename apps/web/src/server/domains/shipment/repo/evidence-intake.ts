@@ -81,7 +81,8 @@ import {
 } from "~/server/errors/app-error";
 import { recordChange } from "~/server/generic/changes/repo/change";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
-import { append, evidenceRow } from "~/server/kernel/api";
+import { append } from "~/server/kernel/api";
+import { evidenceRow } from "~/server/kernel/declare";
 import { enterHouseholdGate } from "~/server/kernel/gate";
 import { publishWorkGap } from "~/server/kernel/work-publication";
 import {

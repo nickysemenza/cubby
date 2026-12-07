@@ -1,6 +1,6 @@
 import { DERIVED_CATCH_UP_PASS } from "~/server/generic/derived/repo/snapshot-state";
 import { catchUpDerivedPage } from "~/server/generic/derived/service/catch-up";
-import { definePass } from "~/server/kernel/api";
+import { definePass } from "~/server/kernel/declare";
 
 import { derivedComputes } from "./derived-computes";
 

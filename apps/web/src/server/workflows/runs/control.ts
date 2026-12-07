@@ -25,6 +25,12 @@ import { wakeNextScheduledSweep } from "~/server/domains/run/repo/run-step";
 import { reopenRunStep } from "~/server/domains/run/repo/run-step";
 import { runControlRefusal } from "~/server/domains/run/run-control-rules";
 import { createAppError } from "~/server/errors/app-error";
+import {
+  retryRunAsks,
+  cancelRunAsks,
+  lockWrites,
+  changed,
+} from "~/server/kernel/api";
 import { PASS_MEMBER_KEY } from "~/server/kernel/pass-timing";
 import { retryDoCall } from "~/server/lib/do-retry";
 import {
@@ -210,9 +216,7 @@ export async function controlWorkflowRun(
             )
         : [];
     // The relaunch below revives again inside its transaction and wakes there.
-    await (
-      await import("~/server/kernel/api")
-    ).retryRunAsks(db, row.id, { wake: false });
+    await retryRunAsks(db, row.id, { wake: false });
     if (row.failureCode === "user_cancelled") {
       // Re-admitted items still need their interrupted evaluate step to wait for them.
       for (const step of stoppedSteps)
@@ -237,7 +241,6 @@ export async function controlWorkflowRun(
     );
   await withTransactionDatabase(db, async (tx) => {
     const database = getDb(tx);
-    const kernel = await import("~/server/kernel/api");
     const write = {
       table: runTable,
       entity: "run",
@@ -245,7 +248,7 @@ export async function controlWorkflowRun(
       columns: ["status", "endedAt", "failureCode"],
     };
     // Revisions before the Run row, the order a kernel apply takes.
-    await kernel.lockWrites(tx, write);
+    await lockWrites(tx, write);
     const [cancelled] = await database
       .update(runTable)
       .set({
@@ -270,7 +273,7 @@ export async function controlWorkflowRun(
         "RUN_CONTROL_REFUSED",
         "The Run finished before it was cancelled",
       );
-    await kernel.emitWrites(tx, write);
+    await changed(tx, write);
     await stopHostedRunWork(
       tx,
       {
@@ -302,7 +305,7 @@ export async function controlWorkflowRun(
           eq(runStep.state, runStepState.enum.running),
         ),
       );
-    await kernel.cancelRunAsks(tx, row.id);
+    await cancelRunAsks(tx, row.id);
     // A cancelled discovery frees its slot or its place in line, either of
     // which can admit a waiter; announced under the admission lock after
     // commit, since the gate is this transaction's first lock.
@@ -452,5 +455,5 @@ export async function cancelRunAiWork(
   runId: RunId,
   _reason: string,
 ) {
-  return (await import("~/server/kernel/api")).cancelRunAsks(db, runId);
+  return cancelRunAsks(db, runId);
 }

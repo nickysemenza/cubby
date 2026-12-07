@@ -15,6 +15,7 @@ import {
 import { withdrawUnknownAsks } from "~/server/kernel/ask-retry-publication";
 import { rawError } from "~/server/kernel/claim";
 import { enterWriteTransaction } from "~/server/kernel/gate";
+import { scheduleMachineryPass } from "~/server/kernel/pass";
 import { isoText } from "~/server/kernel/sql-time";
 import { retryDoCall } from "~/server/lib/do-retry";
 import { getRunStub } from "~/server/machinery/client";
@@ -191,7 +192,6 @@ export async function requestHostedTurnRetirement(
 ) {
   const { hostedTurnRetirementPass } =
     await import("~/server/workflows/runs/hosted-turn-retirement-pass");
-  const { scheduleMachineryPass } = await import("~/server/kernel/api");
   await scheduleMachineryPass(db, hostedTurnRetirementPass, {
     memberRequested,
   });

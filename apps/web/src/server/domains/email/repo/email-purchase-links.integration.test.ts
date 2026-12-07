@@ -33,13 +33,8 @@ import {
   deletePurchases,
 } from "~/server/domains/purchase/repo/purchase";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
-import {
-  append,
-  decide,
-  evidenceRow,
-  reconcileNow,
-  recordSubject,
-} from "~/server/kernel/api";
+import { append, decide, reconcileNow } from "~/server/kernel/api";
+import { evidenceRow, recordSubject } from "~/server/kernel/declare";
 
 describe("Email Purchase link decisions", () => {
   const ctx = withTestDb();

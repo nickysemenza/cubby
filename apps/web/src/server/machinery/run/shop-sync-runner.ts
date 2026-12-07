@@ -36,7 +36,7 @@ import type {
 } from "~/server/domains/shop/policy/read";
 import { shopSearchCacheKey } from "~/server/domains/shop/repo/account-store";
 import { recordChange } from "~/server/generic/changes/repo/change";
-import { emitWrites } from "~/server/kernel/api";
+import { changed } from "~/server/kernel/api";
 import {
   enterHouseholdGate,
   HOUSEHOLD_GATE_RETRY_MS,
@@ -538,7 +538,7 @@ async function runFencedShopPageTransaction(
               trigger: run.trigger,
             });
           if (completed) {
-            await emitWrites(tx, {
+            await changed(tx, {
               table: run,
               entity: "run",
               ids: [runId],

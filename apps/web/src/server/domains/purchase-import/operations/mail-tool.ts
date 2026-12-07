@@ -130,6 +130,8 @@ import { trackingIdentityNumber } from "~/server/domains/shipment/repo/carrier-r
 import { recordShipmentEvidence } from "~/server/domains/shipment/repo/evidence";
 import { createAppError } from "~/server/errors/app-error";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
+import { decide, changed, reconcileNow } from "~/server/kernel/api";
+import { recordSubject } from "~/server/kernel/declare";
 import {
   householdWrite,
   HouseholdWriteBusyError,
@@ -962,9 +964,11 @@ async function linkOrderMail(
     });
   // A new event joins its original's read-index membership.
   if (created)
-    await (
-      await import("~/server/kernel/api")
-    ).emitWrites(db, { table: orderMailEvent, ids: [created.id], columns: [] });
+    await changed(db, {
+      table: orderMailEvent,
+      ids: [created.id],
+      columns: [],
+    });
   const emailPurchaseDecision = emailLinkDecisionsReadForOrderMail(
     sql`${input.mail.id}::uuid`,
   );
@@ -1281,8 +1285,6 @@ export async function settleMail(
     }
     // Lists, filters and the Email panel read the snapshot: a link, outcome
     // or status written here must reach it now, not at the hourly pass.
-    const { decide, emitWrites, reconcileNow, recordSubject } =
-      await import("~/server/kernel/api");
     const standaloneJudgment =
       !input.importRunId &&
       input.status === "unsettled" &&
@@ -1338,7 +1340,7 @@ export async function settleMail(
       kind: "emailState",
       key: id,
     }));
-    await emitWrites(databaseForTransaction(tx), {
+    await changed(databaseForTransaction(tx), {
       table: runOperation,
       ids: outcomes,
       columns: ["result", "completedAt"],
@@ -1840,7 +1842,6 @@ async function resolveFinancialMail(
         ? null
         : { reason: proof.reason, workKey: mail.id },
     );
-    const { reconcileNow } = await import("~/server/kernel/api");
     await reconcileNow(tdb, [
       { kind: "bankEvent", key: paymentNoticePrefix + emailId },
     ]);
@@ -2499,7 +2500,6 @@ const LIVE_HOLDER_REFUSAL =
  * unresolved or unrelated (commit alone owns dispositions it completed).
  */
 async function assertNoMemberMailDecisions(db: Database, emailId: EmailId) {
-  const { recordSubject } = await import("~/server/kernel/api");
   // Each decision channel and slot keeps its newest judgment, including releases.
   const judgments = await getDb(db)
     .selectDistinctOn([decision.channel, decision.slot], {

@@ -60,6 +60,7 @@ import {
   askUsage,
   recordFeatureUsage,
 } from "~/server/ai/usage";
+import { withAskDbLimiter, withAsk } from "~/server/kernel/api";
 import { insideProduce } from "~/server/kernel/produce-ledger";
 import {
   call,
@@ -865,7 +866,6 @@ export async function settleDecisionChoices<T>(
       );
     if (args.length <= 2 || !args.some((item) => item.usage.db && !item.port))
       return run();
-    const { withAskDbLimiter } = await import("~/server/kernel/api");
     return withAskDbLimiter(run);
   };
   const settled = await (options.cooperative
@@ -979,7 +979,6 @@ async function runDecisionChoiceInternal(
     };
   if (args.usage.db && !args.usage.ownAsk && !insideProduce() && !args.port) {
     const { modelAskFor } = await import("./model-asks");
-    const { withAsk } = await import("~/server/kernel/api");
     const kind = modelAskFor(feature);
     const result = await withAsk(
       args.usage.db,

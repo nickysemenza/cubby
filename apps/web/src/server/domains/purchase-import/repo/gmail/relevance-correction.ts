@@ -43,6 +43,7 @@ import {
   type GmailProvider,
 } from "~/server/domains/purchase-import/repo/gmail/types";
 import { requireMemberControl } from "~/server/domains/run/repo/agent-capabilities";
+import { reconcileNow } from "~/server/kernel/api";
 
 import {
   deferClassificationRefresh,
@@ -507,7 +508,6 @@ export async function publishPreparedEmailRelevanceCorrection(
     },
     eq(emailTable.id, current.id),
   );
-  const { reconcileNow } = await import("~/server/kernel/api");
   await reconcileNow(db, [{ kind: "emailState", key: current.id }], {
     revive: actor,
   });

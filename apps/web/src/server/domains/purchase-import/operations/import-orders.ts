@@ -145,7 +145,8 @@ import { createAppError } from "~/server/errors/app-error";
 import { logAuditEntries } from "~/server/generic/audit-log/repo/audit-log";
 import { recordChange } from "~/server/generic/changes/repo/change";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
-import { householdWrite, decide, recordSubject } from "~/server/kernel/api";
+import { householdWrite, decide, changed } from "~/server/kernel/api";
+import { recordSubject } from "~/server/kernel/declare";
 import { enterWriteTransaction } from "~/server/kernel/gate";
 import { canonicalJson, jsonSnapshot } from "~/server/lib/canonical-json";
 
@@ -1460,9 +1461,7 @@ async function finalizeReviewRun(
         updatedAt: new Date(),
       })
       .where(eq(runTable.id, runId));
-    await (
-      await import("~/server/kernel/api")
-    ).emitWrites(databaseForTransaction(tx), {
+    await changed(databaseForTransaction(tx), {
       table: runTable,
       entity: "run",
       ids: [runId],
@@ -2684,9 +2683,7 @@ async function commitInRun(
             updatedAt: new Date(),
           })
           .where(eq(runTable.id, scope.runId));
-        await (
-          await import("~/server/kernel/api")
-        ).emitWrites(database, {
+        await changed(database, {
           table: runTable,
           entity: "run",
           ids: [scope.runId],

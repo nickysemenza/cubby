@@ -4,7 +4,8 @@ import type { z } from "zod";
 
 import type { Database } from "~/server/db/database";
 import type { emailFinancialAssociation } from "~/server/db/retained-tables";
-import { decide, recordSubject } from "~/server/kernel/api";
+import { decide } from "~/server/kernel/api";
+import { recordSubject } from "~/server/kernel/declare";
 
 export async function decideEmailFinancialAssociation(
   db: Database,

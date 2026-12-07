@@ -8,8 +8,8 @@ import { householdLocalDate } from "~/lib/household-date";
 import { resumeFundingPausedRuns } from "~/server/ai/funding-wait";
 import { launchMaintenanceRun } from "~/server/domains/maintenance/service/maintenance.service";
 import { pruneOrphanedOAuthClients } from "~/server/http/oauth/oauth-consent";
-import { definePass } from "~/server/kernel/api";
 import { releaseParkedProbes } from "~/server/kernel/claim";
+import { definePass } from "~/server/kernel/declare";
 
 const log = createLogger("scheduled-actions");
 

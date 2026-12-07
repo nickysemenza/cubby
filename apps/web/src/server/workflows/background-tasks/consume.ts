@@ -3,6 +3,7 @@ import { sql, type SQL } from "drizzle-orm";
 
 import type { UnparsedError } from "~/lib/error-utils";
 import type { Database } from "~/server/db";
+import { runDispatchedPass, runProductionKernel } from "~/server/kernel/api";
 
 import type { BackgroundQueueBatch } from "../background-queue-types";
 import {
@@ -36,8 +37,6 @@ export async function handleBackgroundQueueBatch(
   batch: BackgroundQueueBatch,
   ports: BackgroundQueueConsumerPorts,
 ) {
-  const { runDispatchedPass, runProductionKernel } =
-    await import("~/server/kernel/api");
   const { KERNEL_SLICE_MS, kernelNextSql } =
     await import("~/server/kernel/runner");
   const { productionKernel } = await import("~/server/kernel/kernel");

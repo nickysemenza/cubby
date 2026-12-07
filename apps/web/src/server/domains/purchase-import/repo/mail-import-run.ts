@@ -141,10 +141,11 @@ import {
   PassPageBudgetError,
   rethrowPassPageControl,
   withPassPageTransaction,
-  type Claim,
   type PassPageTransaction,
+  enterHouseholdGate,
 } from "~/server/kernel/api";
 import { passPageLimit } from "~/server/kernel/context";
+import type { Claim } from "~/server/kernel/declare";
 import { WorkDeferredError } from "~/server/kernel/work-errors";
 
 import { mailReadContent } from "./gmail/read-content";
@@ -1010,9 +1011,7 @@ export async function admitMailImport(
       await tx.execute(sql`SELECT set_config('lock_timeout', '2000', true)`);
       // Admission assigns Emails to Runs and raises their kernel keys; the
       // gate precedes its first row lock.
-      await (
-        await import("~/server/kernel/api")
-      ).enterHouseholdGate(
+      await enterHouseholdGate(
         databaseForTransaction(tx),
         "member",
         undefined,

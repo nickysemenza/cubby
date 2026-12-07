@@ -25,6 +25,7 @@ import {
 
 import { append } from "./append";
 import { withAsk, type AskWaiters } from "./ask";
+import { changedTable, factChangeKeys, rowChangeKeys } from "./change-keys";
 import { decide, type DecisionWriters } from "./decide";
 import type {
   AskKind,
@@ -35,6 +36,7 @@ import type {
   DomainModule,
   EvidenceRow,
   FactRef,
+  KernelChange,
   Key,
   Outcome,
   Pass,
@@ -46,14 +48,13 @@ import {
   approveReviewedDrift,
   previewDrift,
   type ApproveReviewedDriftOptions,
-  type ReviewedDrift,
   type ApprovalOutcome,
   type ReviewedApproval,
 } from "./drift";
+import type { ReviewedDrift } from "./drift-review";
 import { enterHouseholdGate, householdWrite } from "./gate";
 import { mergeRecords, type MergeVerdict } from "./identity";
 import { membershipKeys, reindexRows, relatedMemberships } from "./index-keys";
-import { rowKey, tableKey, columnKey } from "./keys";
 import { machinery } from "./machinery";
 import {
   scheduleMachineryPass,
@@ -112,33 +113,11 @@ export type Kernel = {
     options?: AskWaiters,
   ): Promise<O>;
   /**
-   * Emit keys for an entity writer's authored or catalog columns that some
-   * reconciler reads, inside the writer's transaction. The shared entity
-   * writers call it; a `created` record also starts its `fields` and
-   * `quality` scopes.
+   * Report a change a writer made outside a reconciler's publication, inside
+   * its transaction. The kernel derives every key the change touches and
+   * dirties the scopes that read them; see {@link KernelChange}.
    */
-  emitWrites(
-    db: Database,
-    write: {
-      table: PgTable | string;
-      ids: readonly string[];
-      columns: readonly string[];
-      discovers?: readonly ScopeRef[];
-      entity?: string;
-      created?: boolean;
-      /**
-       * The written rows' values before the write, for a writer that can
-       * report them: their read-index memberships are raised too, whether or
-       * not a stored membership exists.
-       */
-      before?: readonly ColumnValues[];
-      /**
-       * Every written row's complete current values (a `returning()` of all
-       * columns with no later write), so they are not read again.
-       */
-      after?: readonly ColumnValues[];
-    },
-  ): Promise<number>;
+  changed(db: Database, change: KernelChange): Promise<number>;
   /** Raise derived keys under the household write gate the caller holds. */
   raiseKeys(
     q: Pick<RepositoryQueryClient, "execute">,
@@ -147,7 +126,7 @@ export type Kernel = {
   ): Promise<DirtiedScopes>;
   /**
    * Take the household write gate before an authored writer locks the rows
-   * its `emitWrites` will key: kernel locks follow the gate, so a writer that
+   * its `changed` report will key: kernel locks follow the gate, so a writer that
    * held a row while waiting for the gate could deadlock a gated apply.
    */
   lockWrites(
@@ -212,12 +191,20 @@ export type Kernel = {
 
 export function createKernel(modules: readonly DomainModule[]): Kernel {
   const bound = buildRegistry(modules);
-  const readsColumns = (name: string, columns: readonly string[]) =>
-    bound
-      .readers(name)
-      .some((reader) =>
-        reader.columns.some((column) => columns.includes(column)),
-      );
+  /** Raise keys the kernel derived from a reported change and wake after commit. */
+  const raiseDerived = async (
+    db: Database,
+    keys: readonly Key[],
+    reason: string,
+  ): Promise<number> => {
+    if (!keys.length) return 0;
+    const dirtied = await markDirty(repositoryQueries(db), bound, {
+      keys: [...new Set(keys)],
+      reason,
+    });
+    if (dirtied.count) await wakeAfterCommit(db, dirtied);
+    return dirtied.count;
+  };
   return {
     registry: bound,
     machineryCapability: (entity) => bound.machinery.get(entity) ?? null,
@@ -260,13 +247,15 @@ export function createKernel(modules: readonly DomainModule[]): Kernel {
     async lockWrites(db, write) {
       if (write.ids.length) await enterHouseholdGate(db);
     },
-    async emitWrites(db, write) {
+    async changed(db, change) {
+      if (!("table" in change)) {
+        const { keys, reason } = factChangeKeys(bound, change);
+        return raiseDerived(db, keys, reason);
+      }
+      const write = change;
       const { recordPiWrites } = await import("~/server/db/pi-write-context");
       await recordPiWrites(db, write.ids);
-      const name =
-        typeof write.table === "string"
-          ? write.table
-          : getTableName(write.table);
+      const name = changedTable(write);
       if (
         write.ids.length &&
         bound.passes.has("derived.snapshot") &&
@@ -324,7 +313,6 @@ export function createKernel(modules: readonly DomainModule[]): Kernel {
           }
         }
       }
-      const read = readsColumns(name, write.columns);
       const capability = write.entity
         ? bound.machinery.get(write.entity)
         : undefined;
@@ -444,20 +432,10 @@ export function createKernel(modules: readonly DomainModule[]): Kernel {
           ),
         );
       }
-      if (!read && !discovers.length && !evidenceKeys.length) return 0;
+      const direct = rowChangeKeys(bound, write);
+      if (!direct.length && !discovers.length && !evidenceKeys.length) return 0;
       const dirtied = await markDirty(repositoryQueries(db), bound, {
-        keys: [
-          ...new Set([
-            ...evidenceKeys,
-            ...(read
-              ? [
-                  tableKey(name),
-                  ...write.columns.map((column) => columnKey(name, column)),
-                  ...write.ids.map((id) => rowKey(name, id)),
-                ]
-              : []),
-          ]),
-        ],
+        keys: [...new Set([...evidenceKeys, ...direct])],
         discovers,
         reason: `write:${name}`,
       });

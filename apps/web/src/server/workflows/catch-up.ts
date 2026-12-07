@@ -15,11 +15,8 @@ import type { Database } from "~/server/db";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { run as runTable } from "~/server/db/retained-tables";
-import {
-  PassPageBudgetError,
-  type Claim,
-  type PassResult,
-} from "~/server/kernel/api";
+import { PassPageBudgetError } from "~/server/kernel/api";
+import type { Claim, PassResult } from "~/server/kernel/declare";
 import { PASS_MEMBER_KEY } from "~/server/kernel/pass-timing";
 import { retryDoCall } from "~/server/lib/do-retry";
 import {

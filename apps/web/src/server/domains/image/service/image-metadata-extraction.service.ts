@@ -16,6 +16,8 @@ import {
   extractImageMetadata,
   type ImageEmbeddedMetadata,
 } from "~/server/domains/image/service/image-metadata";
+import { withAsk, append } from "~/server/kernel/api";
+import { evidenceRow } from "~/server/kernel/declare";
 import { publishTransaction } from "~/server/kernel/publication";
 import type { Publication } from "~/server/kernel/publication";
 
@@ -81,7 +83,6 @@ export async function extractAndStoreImageMetadata(
 ): Promise<"succeeded" | "skipped" | { missing: string }> {
   const row = await ports.getRow(db, imageId);
   if (!row) return "skipped";
-  const { withAsk, append, evidenceRow } = await import("~/server/kernel/api");
   const { imageMetadataAsk, imageObservationEvidence } =
     await import("~/server/domains/image-processing/module");
   const input = {

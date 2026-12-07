@@ -1,7 +1,7 @@
 import { createBankEvent } from "~/server/domains/financial-transaction/repo/bank-event";
 import { manualTransactionEvidence } from "~/server/domains/financial-transaction/repo/manual-evidence";
 import { createPurchaseEvent } from "~/server/domains/financial-transaction/repo/purchase-event";
-import { defineModule } from "~/server/kernel/api";
+import { defineModule } from "~/server/kernel/declare";
 
 import { statementAsks, purchaseAsks } from "./purchase-asks";
 

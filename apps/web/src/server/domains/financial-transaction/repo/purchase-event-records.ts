@@ -9,7 +9,7 @@ import {
   purchase,
   vendor,
 } from "~/server/db/schema";
-import { policyRemoval, writes, type Pure } from "~/server/kernel/api";
+import { policyRemoval, writes, type Pure } from "~/server/kernel/declare";
 
 export const purchaseRecords = writes(
   purchase,

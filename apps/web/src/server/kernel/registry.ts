@@ -99,6 +99,8 @@ export type KernelRegistry = {
   upstream(kind: string): readonly string[];
   /** Claim order within a lane: upstream kinds first. */
   rank(kind: string): number;
+  /** Tables some reconciler's `discover` reads by row key. */
+  readonly discoveryTables: ReadonlySet<string>;
   /** Reconcilers that read `table`, with the columns each reads. */
   readers(
     table: string,
@@ -386,5 +388,10 @@ export function buildRegistry(
     upstream: (kind) => upstream(kind),
     rank,
     readers: (table) => readersByTable.get(table) ?? [],
+    discoveryTables: new Set(
+      [...reconcilers.values()].flatMap((reconciler) =>
+        (reconciler.discoversFrom ?? []).map((table) => getTableName(table)),
+      ),
+    ),
   };
 }

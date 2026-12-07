@@ -27,13 +27,13 @@ import {
 } from "~/server/domains/purchase-import/policy/payment-keys";
 import { resolveOrderScopeKeys } from "~/server/domains/purchase-import/repo/order-aliases";
 import { sourceObservationIdentitySql } from "~/server/domains/purchase-import/repo/reconciliation-observations";
+import { append } from "~/server/kernel/api";
 import {
-  append,
   defineEvidence,
   evidenceRow,
   rowKey,
   type ScopeReads,
-} from "~/server/kernel/api";
+} from "~/server/kernel/declare";
 import {
   canonicalJson,
   jsonSnapshot,

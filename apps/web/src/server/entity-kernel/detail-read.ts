@@ -20,7 +20,7 @@ import {
 import { detailBreadcrumb } from "~/server/generic/entity-detail/repo/detail-breadcrumb";
 import { selectedListProjection } from "~/server/generic/list/repo/list-projection";
 import { validateListReadRows } from "~/server/generic/list/repo/list-read-schema";
-import { resolveForRead } from "~/server/kernel/identity";
+import { resolveForRead } from "~/server/kernel/resolve";
 
 import type {
   EntityBindingSchemas,

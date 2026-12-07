@@ -21,7 +21,8 @@ import {
   mergePurchases,
   renameChargeOrderId,
 } from "~/server/domains/purchase/repo/purchase";
-import { decide, recordSubject } from "~/server/kernel/api";
+import { decide } from "~/server/kernel/api";
+import { recordSubject } from "~/server/kernel/declare";
 import { makeExpenseInput } from "~/server/testing/repo.fixtures";
 
 import {

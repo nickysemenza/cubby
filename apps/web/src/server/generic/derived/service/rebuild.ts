@@ -25,8 +25,8 @@ import {
   workInputPublishers,
   type SnapshotCursor,
 } from "~/server/generic/derived/repo/snapshot-state";
-import type { Claim, PassResult } from "~/server/kernel/api";
 import { passPageLimit } from "~/server/kernel/context";
+import type { Claim, PassResult } from "~/server/kernel/declare";
 import {
   classifyWorkFailure,
   databaseBudgetExpired,

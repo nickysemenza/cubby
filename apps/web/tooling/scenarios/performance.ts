@@ -771,8 +771,10 @@ export async function seedPerformanceCorpus(
     const { splitFieldsValues } =
       await import("~/server/ai/fields/repo/field-decisions");
     const { fieldsPlanOf } = await import("~/server/ai/fields/repo/plan");
-    const { append, evidenceRow, recordIdentity, decide, reconcileNow } =
+    const { append, decide, reconcileNow } =
       await import("~/server/kernel/api");
+    const { evidenceRow, recordIdentity } =
+      await import("~/server/kernel/declare");
     const preparedProducts = products.map((row) => ({
       row,
       fields: splitFieldsValues(fieldsPlanOf("product"), row),

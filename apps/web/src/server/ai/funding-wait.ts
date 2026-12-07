@@ -11,6 +11,7 @@ import {
 import type { Database } from "~/server/db";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
+import { releaseFundingWaits } from "~/server/kernel/api";
 import { retryDoCall } from "~/server/lib/do-retry";
 import {
   getProviderGateStub,
@@ -72,7 +73,7 @@ const fundingWaiters: readonly FundingWait[] = [
       return result.rows[0]?.n ?? 0;
     },
     async wake(db, now) {
-      return (await import("~/server/kernel/api")).releaseFundingWaits(db, now);
+      return releaseFundingWaits(db, now);
     },
   },
   {

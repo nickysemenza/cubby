@@ -12,6 +12,7 @@ import {
   createDatabase,
   type DatabaseClient,
 } from "~/server/db/database-runtime";
+import type { KernelChange } from "~/server/kernel/define";
 
 import {
   offerStandingFact,
@@ -45,8 +46,8 @@ function fakePorts() {
   return {
     householdWrite: <T>(tx: Database, work: (tx: Database) => Promise<T>) =>
       work(tx),
-    raiseKeys: vi.fn(
-      async (_tx: Database, keys: readonly string[]) => keys.length * 2,
+    changed: vi.fn(async (_tx: Database, change: KernelChange) =>
+      "values" in change ? change.values.length * 2 : 0,
     ),
     decide: vi.fn(async () => []),
     updateFinancialAccount: vi.fn(async () => undefined),
@@ -134,11 +135,13 @@ describe("recordStandingFact", () => {
       raised: [`index:financialAccount.statementAlias:${key}`],
       woke: 2,
     });
-    expect(ports.raiseKeys).toHaveBeenCalledWith(
-      db,
-      recorded.raised,
-      "standing-fact:statementAccountAlias",
-    );
+    expect(ports.changed).toHaveBeenCalledWith(db, {
+      index: expect.objectContaining({
+        name: "financialAccount.statementAlias",
+      }),
+      values: [key],
+      reason: "standing-fact:statementAccountAlias",
+    });
   });
 
   it("saves a vendor merchant alias on the one chosen vendor", async () => {
@@ -211,7 +214,7 @@ describe("recordStandingFact", () => {
       }),
     ]);
     expect(recorded).toMatchObject({ kept: "decision", raised: [], woke: 0 });
-    expect(ports.raiseKeys).not.toHaveBeenCalled();
+    expect(ports.changed).not.toHaveBeenCalled();
     expect(ports.updateVendor).not.toHaveBeenCalled();
   });
 
@@ -342,6 +345,6 @@ describe("recordStandingFact", () => {
       recordStandingFact(db, actor, offer, { ports }),
     ).rejects.toThrow("Refresh the question");
     expect(ports.updateVendor).not.toHaveBeenCalled();
-    expect(ports.raiseKeys).not.toHaveBeenCalled();
+    expect(ports.changed).not.toHaveBeenCalled();
   });
 });

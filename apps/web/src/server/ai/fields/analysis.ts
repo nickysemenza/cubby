@@ -13,8 +13,7 @@ import {
 /** Photo descriptions and ended-Run summaries are Answers read by fields scopes. */
 import { getR2PublicUrl } from "~/server/clients/r2-public-url";
 import { entityAttachment, image, run, runStep } from "~/server/db/schema";
-import type { ScopeReads } from "~/server/kernel/api";
-import { source } from "~/server/kernel/api";
+import { type ScopeReads, source } from "~/server/kernel/declare";
 import { rowKey } from "~/server/kernel/keys";
 
 export const analysisSources = [

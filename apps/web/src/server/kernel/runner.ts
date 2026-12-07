@@ -19,7 +19,7 @@ import { withTrace } from "~/server/observability/tracing";
 
 import { runClaimedScopes } from "./apply";
 import { expireAsks, runQueuedAsks } from "./ask";
-import { ASK_OUTCOME_FIELD, askSubject, readAskRetryWork } from "./ask-gap";
+import { readAskRetryWork } from "./ask-gap";
 import {
   collectAskRetryPublications,
   publishOwedAskRetries,
@@ -41,6 +41,7 @@ import {
 import { decide } from "./decide";
 import { drainCubbyDriftChecks } from "./drift";
 import { householdWrite } from "./gate";
+import { ASK_OUTCOME_FIELD, askSubject } from "./keys";
 
 export { nextWakeSql as kernelNextSql } from "./claim";
 import { workAdmissionQuietHoursEnd } from "~/server/kernel/quiet-hours";

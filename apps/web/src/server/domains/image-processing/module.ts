@@ -15,7 +15,7 @@ import {
   IMAGE_CLOUD_ASK_FEATURE,
   IMAGE_DEVICE_ASK_FEATURE,
 } from "~/server/domains/image-processing/repo/processor-policy";
-import { defineAsk, defineEvidence } from "~/server/kernel/api";
+import { defineAsk, defineEvidence } from "~/server/kernel/declare";
 
 const imageExecutionInput = z.object({
   receiptId: z.uuid(),

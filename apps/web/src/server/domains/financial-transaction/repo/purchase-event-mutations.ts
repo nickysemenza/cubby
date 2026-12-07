@@ -27,6 +27,13 @@ import type {
   PurchaseEventTable,
 } from "~/server/domains/financial-transaction/repo/purchase-event-records";
 import { createAppError } from "~/server/errors/app-error";
+import {
+  householdWrite,
+  append,
+  decide,
+  reconcileNow,
+} from "~/server/kernel/api";
+import { evidenceRow, recordSubject } from "~/server/kernel/declare";
 import { jsonSnapshot } from "~/server/lib/canonical-json";
 
 type Table<K extends PurchaseEventTable> =
@@ -45,7 +52,7 @@ type SavedMap = {
 };
 type Saved<K extends PurchaseEventTable> = SavedMap[K];
 const jsonValues = (
-  values: Parameters<import("~/server/kernel/api").Pure["record"]>[2],
+  values: Parameters<import("~/server/kernel/declare").Pure["record"]>[2],
 ) =>
   jsonSnapshot.parse(
     Object.fromEntries(
@@ -79,15 +86,12 @@ export async function createPurchaseEventRecords<K extends PurchaseEventTable>(
   if (!inputs.length) return [];
   if (options.supplemental && entity !== "expense")
     throw new Error("Only Expenses can supplement source itemization");
-  const { householdWrite } = await import("~/server/kernel/api");
   return householdWrite(
     isTransaction(db) ? databaseForTransaction(db) : db,
     async (database) => {
       const { purchaseEventTables } =
         await import("~/server/domains/financial-transaction/repo/purchase-event-records");
       const { target, table } = purchaseEventTables[entity];
-      const { append, decide, evidenceRow, reconcileNow } =
-        await import("~/server/kernel/api");
       const { manualTransactionEvidence } =
         await import("~/server/domains/financial-transaction/repo/manual-evidence");
       const parentIds = inputs.flatMap((values) =>
@@ -274,7 +278,6 @@ export async function updatePurchaseEventRecords<K extends PurchaseEventTable>(
   actor: ActorContext,
 ): Promise<void> {
   if (!changes.length) return;
-  const { householdWrite } = await import("~/server/kernel/api");
   return householdWrite(db, async (db) => {
     const { purchaseEventTables } =
       await import("~/server/domains/financial-transaction/repo/purchase-event-records");
@@ -301,8 +304,6 @@ export async function updatePurchaseEventRecords<K extends PurchaseEventTable>(
         "CONSTRAINT_VIOLATION",
         `The ${target.name} has no purchase-event ownership.`,
       );
-    const { decide, reconcileNow, recordSubject } =
-      await import("~/server/kernel/api");
     await decide(
       db,
       actor,
@@ -344,7 +345,6 @@ export async function updatePurchaseEventWhere<K extends PurchaseEventTable>(
   actor: ActorContext = systemActor(),
 ): Promise<InferSelectModel<Table<K>>[]> {
   const source = isTransaction(db) ? databaseForTransaction(db) : db;
-  const { householdWrite } = await import("~/server/kernel/api");
   return householdWrite(source, async (database) => {
     const { purchaseEventTables } =
       await import("~/server/domains/financial-transaction/repo/purchase-event-records");
@@ -464,7 +464,6 @@ export async function rejectPurchaseEventWhere<K extends PurchaseEventTable>(
     .select({ id: table.id })
     .from(table)
     .where(where);
-  const { decide, recordSubject } = await import("~/server/kernel/api");
   await decide(
     database,
     actor,

@@ -31,6 +31,7 @@ import {
 } from "~/server/domains/ledger-transfer/repo/ledger-transfer";
 import { constraintViolation } from "~/server/errors/app-error";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
+import { householdWrite } from "~/server/kernel/api";
 
 import { updateFinancialTransaction } from "./financial-transaction";
 
@@ -245,7 +246,6 @@ export async function commitFinancialBookingCorrection(
   review: FinancialBookingCorrectionPreview,
   actor: ActorContext,
 ) {
-  const { householdWrite } = await import("~/server/kernel/api");
   return householdWrite(db, async (txDb) => {
     const decisionDigest = await digestValue(
       financialBookingCorrectionPreview.parse(review),

@@ -34,9 +34,9 @@ import {
   inspectScopes,
   householdWrite,
   scheduleMachineryPass,
-  type DecisionInput,
 } from "~/server/kernel/api";
 import { withScopeWorkClass } from "~/server/kernel/context";
+import type { DecisionInput } from "~/server/kernel/declare";
 import { syncWorkItemsForScopes } from "~/server/kernel/work-item-projection";
 import { wakeMachineryPasses } from "~/server/machinery/client";
 

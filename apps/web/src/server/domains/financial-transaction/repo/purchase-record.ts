@@ -6,7 +6,11 @@ import {
   purchaseRecords,
   restorePurchaseValues,
 } from "~/server/domains/financial-transaction/repo/purchase-event-records";
-import { recordSubject, type ColumnRef, type Pure } from "~/server/kernel/api";
+import {
+  recordSubject,
+  type ColumnRef,
+  type Pure,
+} from "~/server/kernel/declare";
 
 export const purchaseEventTargets = [
   purchaseRecords,

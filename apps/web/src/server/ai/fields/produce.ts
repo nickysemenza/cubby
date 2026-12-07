@@ -23,7 +23,7 @@ import { fieldJson, valueKey } from "~/server/ai/policy/field-rules";
 import type { Database } from "~/server/db";
 import { prepareSuggestionClassification } from "~/server/domains/spending-category/repo/classification-field-policy";
 import { lookupEntityLabels } from "~/server/generic/shortcode/repo/shortcode-resolver";
-import type { Produced } from "~/server/kernel/api";
+import type { Produced } from "~/server/kernel/declare";
 import { refusedBeforeSending } from "~/server/kernel/produce-ledger";
 import { WorkEvidenceObsoleteError } from "~/server/kernel/work-errors";
 

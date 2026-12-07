@@ -8,6 +8,13 @@ import {
 } from "~/server/db/helpers/core";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { email, emailClassificationObservation } from "~/server/db/schema";
+import {
+  householdWrite,
+  append,
+  reconcileNow,
+  changed,
+} from "~/server/kernel/api";
+import { evidenceRow } from "~/server/kernel/declare";
 
 type Changes = Partial<{
   [K in keyof typeof email.$inferInsert]: (typeof email.$inferInsert)[K] | SQL;
@@ -53,8 +60,6 @@ async function writeEmailState(
   settle: "readBack" | "write" | "caller",
 ) {
   const source = isTransaction(db) ? databaseForTransaction(db) : db;
-  const { householdWrite, append, evidenceRow, reconcileNow, emitWrites } =
-    await import("~/server/kernel/api");
   const { emailStateColumns, emailPredictionEvidence } =
     await import("~/server/domains/email/repo/email-state");
   const { gmailPublicationTransaction, deferEmailStateReconcile } =
@@ -140,7 +145,7 @@ async function writeEmailState(
       }
     }
     if (rows.length)
-      await emitWrites(database, {
+      await changed(database, {
         table: email,
         ids: rows.map((row) => row.id),
         columns: Object.keys(authored),

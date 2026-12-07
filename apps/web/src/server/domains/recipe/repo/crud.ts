@@ -139,6 +139,7 @@ import {
   resolveOrThrow,
 } from "~/server/generic/shortcode/repo/shortcode-resolver";
 import { insertWithShortcode } from "~/server/generic/shortcode/repo/shortcode-utils";
+import { changed } from "~/server/kernel/api";
 import { TraceNames, withTrace } from "~/server/observability/tracing";
 
 import {
@@ -796,8 +797,7 @@ const createRecipeReturningId = async (
       action: "create",
     });
 
-    const { emitWrites } = await import("~/server/kernel/api");
-    await emitWrites(databaseForTransaction(tx), {
+    await changed(databaseForTransaction(tx), {
       table: recipe,
       entity: "recipe",
       ids: [createdRecipeId],
@@ -1035,8 +1035,7 @@ const upsertRecipeMatching = async (
         existingId,
       );
       await replaceRecipeSections(tx, updatedRecipe.id, input.sections);
-      const { emitWrites } = await import("~/server/kernel/api");
-      await emitWrites(databaseForTransaction(tx), {
+      await changed(databaseForTransaction(tx), {
         table: recipe,
         entity: "recipe",
         ids: [updatedRecipe.id],
@@ -1226,8 +1225,7 @@ export const updateRecipe = defineMutationWriter({
         });
       }
 
-      const { emitWrites } = await import("~/server/kernel/api");
-      await emitWrites(databaseForTransaction(tx), {
+      await changed(databaseForTransaction(tx), {
         table: recipe,
         entity: "recipe",
         ids: [id],

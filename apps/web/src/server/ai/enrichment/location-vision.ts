@@ -74,6 +74,7 @@ import {
   resolveLiveShortcode,
   resolveOrThrow,
 } from "~/server/generic/shortcode/repo/shortcode-resolver";
+import { withAsk, reconcileNow } from "~/server/kernel/api";
 import { publishTransaction } from "~/server/kernel/publication";
 import type { Publication } from "~/server/kernel/publication";
 const log = createLogger("ai.analysis");
@@ -311,7 +312,6 @@ export async function describeLocation(
   const kind = modelAskFor(LOCATION_DESCRIPTION_FEATURE);
   const input = locationDescriptionInput(location.name, images);
   const cached = await readModelAnswer(db, kind, input);
-  const { withAsk, reconcileNow } = await import("~/server/kernel/api");
   const answer = await withAsk(
     db,
     {
@@ -556,7 +556,6 @@ export async function detectInventoryItems(
     { inputFingerprint },
   );
   const cached = await readModelAnswer(db, kind, input);
-  const { withAsk } = await import("~/server/kernel/api");
   const answer = await withAsk(
     db,
     {
@@ -731,9 +730,7 @@ export const enqueueLocationDescriptionBackfill = async (
   db: Database,
   locationIds: readonly LocationId[],
 ): Promise<{ enqueued: number; total: number }> => {
-  await (
-    await import("~/server/kernel/api")
-  ).reconcileNow(
+  await reconcileNow(
     db,
     locationIds.map((id) => ({ kind: "fields", key: `location:${id}` })),
   );

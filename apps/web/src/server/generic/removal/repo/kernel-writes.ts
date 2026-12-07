@@ -4,6 +4,7 @@ import { isEqual } from "es-toolkit";
 
 import type { DrizzleTransaction } from "~/server/db";
 import { databaseForTransaction } from "~/server/db/helpers/core";
+import { changed, enterHouseholdGate } from "~/server/kernel/api";
 import type { ColumnValues } from "~/server/kernel/define";
 
 /**
@@ -12,7 +13,6 @@ import type { ColumnValues } from "~/server/kernel/define";
  * already holds a lock without it.
  */
 export async function enterRemovalGate(tx: DrizzleTransaction): Promise<void> {
-  const { enterHouseholdGate } = await import("~/server/kernel/api");
   await enterHouseholdGate(databaseForTransaction(tx));
 }
 
@@ -26,14 +26,7 @@ export async function reportIdentityWrites(
   rows: readonly { id: string; kind: string; shortcode: string | null }[],
 ): Promise<void> {
   if (!rows.length) return;
-  const [{ identityKeys }, { raiseKeys }, { productionKernel }] =
-    await Promise.all([
-      import("~/server/kernel/identity-keys"),
-      import("~/server/kernel/api"),
-      import("~/server/kernel/kernel"),
-    ]);
-  const keys = identityKeys((await productionKernel()).registry, rows);
-  if (keys.length) await raiseKeys(tx, keys, "identity");
+  await changed(databaseForTransaction(tx), { identities: rows });
 }
 
 /**
@@ -53,8 +46,7 @@ export async function reportRowWrites(
   const identity = Object.entries(getTableColumns(table)).find(
     ([, column]) => column.primary,
   )?.[0];
-  const { emitWrites } = await import("~/server/kernel/api");
-  await emitWrites(databaseForTransaction(tx), {
+  await changed(databaseForTransaction(tx), {
     table,
     ids: identity ? before.map((row) => String(row[identity])) : [],
     columns,
@@ -95,7 +87,7 @@ export async function reportChangedRows(
   const prior = new Map(before.map((row) => [String(row[property]), row]));
   const all = Object.keys(getTableColumns(table));
   const columns = new Set<string>();
-  const changed: string[] = [];
+  const changedIds: string[] = [];
   const images: ColumnValues[] = [];
   for (const id of ids) {
     const was = prior.get(id);
@@ -103,15 +95,14 @@ export async function reportChangedRows(
     const differing =
       !was || !now ? all : all.filter((name) => !isEqual(was[name], now[name]));
     if (!differing.length) continue;
-    changed.push(id);
+    changedIds.push(id);
     images.push(was ?? now!);
     for (const name of differing) columns.add(name);
   }
-  if (!changed.length) return;
-  const { emitWrites } = await import("~/server/kernel/api");
-  await emitWrites(databaseForTransaction(tx), {
+  if (!changedIds.length) return;
+  await changed(databaseForTransaction(tx), {
     table,
-    ids: changed,
+    ids: changedIds,
     columns: [...columns],
     before: images,
   });

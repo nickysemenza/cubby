@@ -110,6 +110,7 @@ import {
   resolveLiveShortcode,
 } from "~/server/generic/shortcode/repo/shortcode-resolver";
 import { insertWithShortcode } from "~/server/generic/shortcode/repo/shortcode-utils";
+import { decide, reconcileNow } from "~/server/kernel/api";
 import { liveAliasSqlText } from "~/server/lib/live-row";
 
 import {
@@ -1076,7 +1077,6 @@ export const updateLocationAiDescription = async (
   actor?: ActorContext,
 ) => {
   await withTransactionOn(db, async (tx) => {
-    const { decide, reconcileNow } = await import("~/server/kernel/api");
     const { systemActor } = await import("@cubby/schemas/context");
     const target = databaseForTransaction(tx);
     await decide(target, systemActor(), [

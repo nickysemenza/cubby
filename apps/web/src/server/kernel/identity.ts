@@ -1,58 +1,32 @@
 /**
  * Identity, merge and delete (ADR 0029 section 9). A reconciled record's id
- * comes from `RecordKey`, never from its contents. An absorbed record's id
- * and shortcode keep resolving to its survivor on reads; writes addressed to
- * it are refused and name the survivor. Web, native and MCP resolve through
- * the functions here.
+ * comes from `RecordKey`, never from its contents. Public code resolution
+ * lives in `resolve.ts`; the declared removal and merge ports in `ports.ts`.
  */
 import { systemActor, type ActorContext } from "@cubby/schemas/context";
-import {
-  isAuditableEntity,
-  type ShortcodeEntity,
-} from "@cubby/schemas/entity-manifest";
-import {
-  ENTITY_LABEL,
-  ENTITY_NOT_FOUND_REASON,
-  parseEntityId,
-} from "@cubby/schemas/identifiers";
+import { isAuditableEntity } from "@cubby/schemas/entity-manifest";
 import {
   decisionChannel,
   type DecisionChannel,
 } from "@cubby/schemas/kernel/stage";
 import { and, eq, getTableColumns, inArray, isNull, sql } from "drizzle-orm";
-import type { PgTable } from "drizzle-orm/pg-core";
 
 import type { Database } from "~/server/db/database";
 import { entityIdentity } from "~/server/db/entity-identity-schema";
-import { withTransaction } from "~/server/db/helpers/core";
 import { recordKey } from "~/server/db/kernel-schema";
 import {
   repositoryQueries,
   type RepositoryQueryClient,
 } from "~/server/db/repository-access.boundary";
-import {
-  isShortcodeEntity,
-  resolveEntityIdentity,
-  resolveEntityIdentityById,
-} from "~/server/entity-kernel/repo/entity-identity";
-import { createAppError } from "~/server/errors/app-error";
-import { finalizeMerge } from "~/server/generic/merge/repo/core";
+import { isShortcodeEntity } from "~/server/entity-kernel/repo/entity-identity";
 import type { RemovableEntity } from "~/server/generic/removal/repo/core";
-import type { DeleteHooks } from "~/server/generic/removal/repo/dispositions";
-import { applyMergePolicy } from "~/server/generic/removal/repo/dispositions";
 import {
   syncWorkItemsForEntities,
   syncWorkItemsForScopes,
   workItemConsumers,
 } from "~/server/kernel/work-item-projection";
 
-import type {
-  ColumnRef,
-  ColumnValues,
-  MergePort,
-  RemovePort,
-  ScopeRef,
-} from "./define";
+import type { ColumnRef, ColumnValues, ScopeRef } from "./define";
 import { reindexRows, rowIndexKeys } from "./index-keys";
 import {
   bindingEventKey,
@@ -65,98 +39,12 @@ import {
   scopeOwnerKey,
   tableKey,
 } from "./keys";
+import { entityMerge } from "./ports";
 import { idColumn, KernelContractError } from "./reads";
 import type { KernelRegistry } from "./registry";
 import { STAGE } from "./vocab";
 
 type Q = Pick<RepositoryQueryClient, "select" | "execute" | "update">;
-
-export type ResolvedRecord = {
-  entity: string;
-  id: string;
-  shortcode: string;
-  /** The code the caller named, when it was absorbed into this survivor. */
-  absorbed: string | null;
-};
-
-const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
-
-/**
- * A public code or id for reading: an absorbed record resolves to its
- * survivor. A deleted or unknown record is null.
- */
-export async function resolveForRead(
-  db: Database,
-  codeOrId: string,
-): Promise<ResolvedRecord | null> {
-  const resolved = UUID.test(codeOrId)
-    ? await resolveEntityIdentityById(db, codeOrId)
-    : await resolveEntityIdentity(db, codeOrId);
-  switch (resolved.state) {
-    case "live":
-      return {
-        entity: resolved.kind,
-        id: resolved.id,
-        shortcode: resolved.shortcode,
-        absorbed: null,
-      };
-    case "redirected":
-      return resolved.canonicalDeletedAt === null
-        ? {
-            entity: resolved.kind,
-            id: resolved.canonicalId,
-            shortcode: resolved.canonicalShortcode,
-            absorbed: resolved.requested,
-          }
-        : null;
-    default:
-      return null;
-  }
-}
-
-/** A public code or id for writing: an absorbed record is refused, naming its survivor. */
-export async function resolveForWrite(
-  db: Database,
-  entity: ShortcodeEntity,
-  codeOrId: string,
-): Promise<ResolvedRecord> {
-  const resolved = await resolveForRead(db, codeOrId);
-  if (!resolved || resolved.entity !== entity)
-    throw createAppError(
-      ENTITY_NOT_FOUND_REASON[entity],
-      `${ENTITY_LABEL[entity]} not found: ${codeOrId}`,
-    );
-  if (resolved.absorbed)
-    throw createAppError(
-      "RECORD_ABSORBED",
-      `${resolved.absorbed} was merged into ${resolved.shortcode}; write to ${resolved.shortcode} instead.`,
-    );
-  return resolved;
-}
-
-/**
- * The removal port of an entity whose delete is its declared policy and
- * hooks: dispositions, the soft delete and the cascade (identity tombstone,
- * search artifacts, review targets). Purchase and Expense name their own.
- */
-export function policyRemoval<E extends "financialTransaction" | "vendor">(
-  entity: E,
-): RemovePort {
-  return async (tx, ids) => {
-    const { DECLARED_EDGE_DELETE_HOOKS, DECLARED_EDGE_DELETE_POLICIES } =
-      await import("~/server/db/generated/declared-edges.gen");
-    const { deleteByPolicy } =
-      await import("~/server/generic/removal/repo/dispositions");
-    await deleteByPolicy(tx, {
-      entity,
-      policy: DECLARED_EDGE_DELETE_POLICIES[entity],
-      ids: ids.map((id) => parseEntityId(entity, id)),
-      actor: systemActor(),
-      // SAFETY: the generated hooks of this same entity.
-      ...(DECLARED_EDGE_DELETE_HOOKS[entity] as DeleteHooks<E>),
-    });
-  };
-}
 
 /**
  * A derivation retirement removes a record without a member rejection, and
@@ -282,46 +170,6 @@ export type MergeVerdict =
   | { merged: false; reason: "not-minted" | "unknown-record" }
   /** A Decision about the absorbed record, on these channels, blocks a proof merge. */
   | { merged: false; reason: "decided"; channels: DecisionChannel[] };
-
-/**
- * The default merge for an entity table: the entity's declared merge policy
- * (`lifecycle.merge`) through generic/merge, then the soft-delete finalize
- * with its redirect, cascade and audit. A domain passes its own `merge` port
- * only when it has real policy beyond the declaration.
- */
-export function entityMerge(
-  entity: RemovableEntity,
-  table: PgTable,
-): MergePort {
-  return async (tx, { keepId, loserIds, actor }) => {
-    const { repositoryReadBinding } =
-      await import("~/server/generated/entity-kernel-bindings.gen");
-    const binding = await repositoryReadBinding(entity).load();
-    const policy = binding.lifecycle.merge;
-    if (!policy)
-      throw new KernelContractError(`${entity} declares no merge policy`);
-    await withTransaction(tx, async (drizzleTx) => {
-      const keep = parseEntityId(entity, keepId);
-      const losers = loserIds.map((id) => parseEntityId(entity, id));
-      await applyMergePolicy(drizzleTx, {
-        entity,
-        policy,
-        keepId: keep,
-        loserIds: losers,
-        liveOnly: true,
-      });
-      await finalizeMerge(drizzleTx, {
-        entity,
-        // SAFETY: an entity table's declared `id` and `deletedAt` columns.
-        table: table as Parameters<typeof finalizeMerge>[1]["table"],
-        keepId: keep,
-        loserIds: losers,
-        removal: "soft",
-        actor,
-      });
-    });
-  };
-}
 
 const isRemovable = (entity: string | null): entity is RemovableEntity =>
   entity !== null && isShortcodeEntity(entity) && isAuditableEntity(entity);

@@ -23,7 +23,7 @@ import type {
 } from "~/server/ai/policy/features";
 import type { Database } from "~/server/db";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
-import { defineAsk } from "~/server/kernel/api";
+import { defineAsk } from "~/server/kernel/declare";
 import { RECORD_WAITER } from "~/server/kernel/vocab";
 
 import { storedDecisionImage, resolveDecisionMedia } from "./model-media";

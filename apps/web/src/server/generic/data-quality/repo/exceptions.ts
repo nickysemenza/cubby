@@ -57,11 +57,8 @@ import {
   resolveLiveShortcode,
   resolveOrThrow,
 } from "~/server/generic/shortcode/repo/shortcode-resolver";
-import {
-  householdWrite,
-  reconcileNow,
-  recordSubject,
-} from "~/server/kernel/api";
+import { householdWrite, reconcileNow } from "~/server/kernel/api";
+import { recordSubject } from "~/server/kernel/declare";
 import { enterHouseholdGate } from "~/server/kernel/gate";
 import {
   publishWorkGap,

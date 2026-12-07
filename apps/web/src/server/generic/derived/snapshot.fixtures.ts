@@ -13,12 +13,9 @@ import {
   DERIVED_SNAPSHOT_PASS,
 } from "~/server/generic/derived/repo/snapshot-state";
 import { rebuildSnapshotPage } from "~/server/generic/derived/service/rebuild";
-import {
-  createKernel,
-  defineModule,
-  definePass,
-  runDispatchedPass,
-} from "~/server/kernel/api";
+import { runDispatchedPass } from "~/server/kernel/api";
+import { defineModule, definePass } from "~/server/kernel/declare";
+import { createKernel } from "~/server/kernel/kernel";
 import { HouseholdMachineryFake } from "~/server/testing/household-machinery";
 import { derivedSnapshotPass } from "~/server/workflows/derived-snapshot-pass";
 

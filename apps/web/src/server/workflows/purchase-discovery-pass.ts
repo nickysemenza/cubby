@@ -4,11 +4,10 @@ import { z } from "zod";
 
 import { readMailImportSettings } from "~/server/domains/purchase-import/repo/mail-import-settings";
 import {
-  definePass,
   withPassPageTransaction,
   type PassPageTransaction,
-  type PassResult,
 } from "~/server/kernel/api";
+import { definePass, type PassResult } from "~/server/kernel/declare";
 
 import { discoverPurchases } from "./catch-up";
 

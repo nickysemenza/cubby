@@ -99,6 +99,7 @@ import {
 } from "~/server/ai/usage";
 import type { Database } from "~/server/db";
 import { inspectImageFile } from "~/server/domains/image/repo/image-integrity";
+import { withAsk } from "~/server/kernel/api";
 import { insideProduce } from "~/server/kernel/produce-ledger";
 import { WorkDeferredError } from "~/server/kernel/work-errors";
 import { call, traced, Wave } from "~/server/lib/effect-runtime";
@@ -775,7 +776,6 @@ async function structuredFeature<T>(
     ports === productionStructuredRunPorts
   ) {
     const { modelAskFor, structuredModelInput } = await import("./model-asks");
-    const { withAsk } = await import("~/server/kernel/api");
     const media = await identifyMedia(request, ctx.db);
     const kind = modelAskFor(spec);
     // Domain validation also applies to replayed Answers. A repair changes

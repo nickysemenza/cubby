@@ -14,7 +14,7 @@ import type {
 } from "~/server/db/schema";
 import type { OrderBookingInput } from "~/server/domains/purchase-import/policy/order-booking";
 import type { recordedAttributionMargins } from "~/server/domains/purchase-import/policy/replacement-attributions";
-import type { Binding } from "~/server/kernel/api";
+import type { Binding } from "~/server/kernel/declare";
 
 export type Input = {
   key: string;

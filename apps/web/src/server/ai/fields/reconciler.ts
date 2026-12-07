@@ -64,7 +64,7 @@ import {
   type ScopeReads,
   type Pure,
   type Reconciler,
-} from "~/server/kernel/api";
+} from "~/server/kernel/declare";
 import { decisionKey } from "~/server/kernel/keys";
 import { WorkPausedError } from "~/server/kernel/work-errors";
 

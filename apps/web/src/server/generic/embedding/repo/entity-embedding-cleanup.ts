@@ -16,6 +16,7 @@ import { relationalSql } from "~/server/db/helpers/relational-sql";
 import { searchDocument } from "~/server/db/schema";
 import { recordChange } from "~/server/generic/changes/repo/change";
 import { getOrphanedSearchDocumentRefs } from "~/server/generic/search/repo/search-document";
+import { scheduleMachineryPass } from "~/server/kernel/api";
 
 /** Revalidate persisted candidates and retire orphaned search documents atomically. */
 export async function retireStillOrphanedSearchArtifacts(
@@ -73,7 +74,6 @@ async function retireSearchArtifactsTx(
     });
   if (changed.length) {
     if (changed.some((row) => row.embeddedAt !== null)) {
-      const { scheduleMachineryPass } = await import("~/server/kernel/api");
       await scheduleMachineryPass(
         databaseForTransaction(tx),
         "embedding.sync",
