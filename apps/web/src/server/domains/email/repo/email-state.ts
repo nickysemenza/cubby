@@ -1285,6 +1285,11 @@ export const emailState = defineReconciler<Input>({
   lane: "money",
   writeGate: "mail",
   version: 8,
+  causes: {
+    "emailState.import-research": 2,
+    "emailState.recover-mail-import-ended-without-email-outcome": 2,
+    "emailState.unresolved-mail-import": 2,
+  },
   after: ["purchaseEvent"],
   reads: [
     source.evidence(emailEvidence),

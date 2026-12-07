@@ -1558,6 +1558,11 @@ export function createBankEvent(
     scope: "bankEvent",
     lane: "money",
     version: 14,
+    causes: {
+      "kernel.held-baseline": 2,
+      "bankEvent.whether-statement-charge-existing-transaction-same-dis": 2,
+      "bankEvent.statement-transaction-kind-votes-counterparty-require": 2,
+    },
     discover: discoverBankProblems,
     dependents: bankEventDependents(notices),
     discoversFrom: [financialEvidenceAlias],

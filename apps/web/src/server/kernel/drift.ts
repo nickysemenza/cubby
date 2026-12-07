@@ -69,7 +69,11 @@ import {
   householdWrite,
   type WriteMode,
 } from "./gate";
-import { CUBBY_DRIFT_CHECK_INPUT, heldBaselineGap } from "./held-gap";
+import {
+  CUBBY_DRIFT_CHECK_INPUT,
+  HELD_BASELINE_CAUSE,
+  heldBaselineGap,
+} from "./held-gap";
 import { canonicalJson, driftSubject, recordSubject } from "./keys";
 import { approvalIntent } from "./publication-intent";
 import type { KernelRegistry } from "./registry";
@@ -822,12 +826,14 @@ export async function approveByCubby(
             AND "scopeKey" = ${scope.key} AND "proposalHash" = ${proposalHash}`)
         ).rows;
         if (!stored) return { rows: [] };
+        const reconciler = registry.reconcilers.get(scope.kind);
         const gaps = [
           heldBaselineGap(
             scope,
             proposalHash,
             stored.difference,
-            registry.reconcilers.get(scope.kind)?.writes ?? [],
+            reconciler?.writes ?? [],
+            reconciler?.causes?.[HELD_BASELINE_CAUSE],
           ),
         ];
         const updated = await repositoryQueries(tx).execute<{
