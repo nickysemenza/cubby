@@ -5,13 +5,12 @@ import { Link } from "@tanstack/react-router";
 import { cn } from "cn";
 import { useId } from "react";
 
-import {
-  entities,
-  entityDetailParams,
-  isBrowserRoutedEntity,
-} from "~/entity/entities";
+import { EntityRefLink } from "~/entity/components/entity-ref-link";
+import { isBrowserRoutedEntity } from "~/entity/entities";
 import { observability } from "~/integrations/tanstack-query/generated/domains/observability.gen";
 import { formatInstant } from "~/lib/date-format";
+import { InlineLoadFailure } from "~/ui/feedback/load-failure";
+import { LoadingLine } from "~/ui/feedback/loading-line";
 import { useHydrated } from "~/ui/hooks/use-hydrated";
 
 type Step = RecordTrace["steps"][number];
@@ -43,13 +42,13 @@ function StepLink({ step }: { step: Step }) {
   if (step.isRoot || !entity || !isBrowserRoutedEntity(entity))
     return <span className="min-w-0 truncate text-foreground">{label}</span>;
   return (
-    <Link
-      to={entities[entity].routes.detail}
-      params={entityDetailParams(step.shortcode)}
-      className="min-w-0 truncate text-link hover:underline"
-    >
-      {label}
-    </Link>
+    <EntityRefLink
+      entity={entity}
+      id={step.shortcode}
+      name={label}
+      bare
+      className="min-w-0 truncate"
+    />
   );
 }
 
@@ -76,7 +75,9 @@ export function RecordTraceStrip({
   // The server orders hops in one fixed direction; keep it.
   const steps = read.data?.steps ?? [];
   if (read.isSuccess && steps.length <= 1) return null;
-  if (read.isError) return null;
+  // A disabled query (before hydration) stays `isPending` forever; only a
+  // read in flight shows "Tracing…", so the strip never sticks on it.
+  if (!read.isLoading && !read.isError && !read.isSuccess) return null;
   return (
     <section
       aria-labelledby={headingId}
@@ -95,8 +96,14 @@ export function RecordTraceStrip({
           View in graph
         </Link>
       </div>
-      {read.isPending ? (
-        <p className="text-xs text-muted-foreground">Tracing…</p>
+      {read.isLoading ? (
+        <LoadingLine label="Tracing…" className="text-xs" />
+      ) : read.isError ? (
+        <InlineLoadFailure
+          title="this record's trace"
+          error={read.error}
+          onRetry={() => void read.refetch()}
+        />
       ) : (
         <ol aria-label="Trace" className="grid min-w-0 text-xs">
           {steps.map((step) => (

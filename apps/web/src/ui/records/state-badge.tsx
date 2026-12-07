@@ -14,9 +14,97 @@ import { useDisplayNow } from "~/ui/hooks/use-display-now";
 import { Pill } from "~/ui/text/pill";
 
 /**
- * A state's treatment is its stage (ADR 0029 section 10): needs you and stuck
- * are filled pills; working, waiting, done and ended are a dot or glyph and a
- * label. `paused` is a waiting state drawn with the pause glyph.
+ * How each kernel stage draws, everywhere it draws (ADR 0029 section 10). The
+ * one table behind `StateBadge`, `EnumPill` status chips, list stage cells,
+ * NOC dots and search-state glyphs; no surface keeps its own stage colours.
+ *
+ * - `glyph`: the mark's shape, so states never differ by colour alone.
+ * - `tone`: the label's text colour beside the mark (on `fill` when filled).
+ * - `mark`: the mark's colour as a text class; dots and rings paint
+ *   `currentColor`, icons inherit it.
+ * - `fill`: the filled-pill surface for the two exception stages; every
+ *   other stage is a mark and a label.
+ */
+export const STAGE_PRESENTATION = {
+  needs_you: {
+    glyph: "needs",
+    tone: "text-needs-foreground",
+    mark: "text-needs",
+    fill: "bg-needs",
+  },
+  stuck: {
+    glyph: "failed",
+    tone: "text-destructive",
+    mark: "text-destructive",
+    fill: "bg-destructive-surface",
+  },
+  working: {
+    glyph: "dot",
+    tone: "text-running",
+    mark: "text-running",
+    fill: null,
+  },
+  waiting: {
+    glyph: "ring",
+    tone: "text-muted-foreground",
+    mark: "text-queued",
+    fill: null,
+  },
+  done: {
+    glyph: "dot",
+    tone: "text-positive",
+    mark: "text-positive",
+    fill: null,
+  },
+  ended: {
+    glyph: "dot",
+    tone: "text-muted-foreground",
+    mark: "text-muted-foreground",
+    fill: null,
+  },
+} as const satisfies Record<
+  KernelStage,
+  {
+    glyph: "needs" | "failed" | "dot" | "ring";
+    tone: string;
+    mark: string;
+    fill: string | null;
+  }
+>;
+
+/** A stage's own mark: the needs square, the failed X, a dot or a ring. */
+export function StageGlyph({
+  stage,
+  className,
+}: {
+  stage: KernelStage;
+  className?: string;
+}) {
+  const { glyph, mark } = STAGE_PRESENTATION[stage];
+  if (glyph === "needs" || glyph === "failed")
+    return (
+      <StateMark
+        kind={glyph}
+        className={cn(glyph === "needs" && "bg-current", mark, className)}
+      />
+    );
+  return (
+    <span
+      aria-hidden
+      className={cn(
+        "size-2 shrink-0 rounded-full",
+        glyph === "ring" ? "border-[1.5px] border-current" : "bg-current",
+        mark,
+        className,
+      )}
+    />
+  );
+}
+
+/**
+ * A state's treatment is its stage: needs you and stuck are filled pills;
+ * working, waiting, done and ended are a glyph and a label. `paused` is a
+ * waiting state drawn with the pause glyph.
  */
 type StateRole = KernelStage | "paused";
 
@@ -144,29 +232,29 @@ export function StateBadge({
   const pace = header && wait ? paceText(wait) : null;
   const jobs = header && wait?.jobs ? `Live Jobs: ${wait.jobs}` : null;
 
+  const stage = role === "paused" ? "waiting" : role;
+  const presentation = STAGE_PRESENTATION[stage];
   const main =
-    role === "needs_you" ? (
-      <Pill className={cn(pill, "bg-needs text-needs-foreground")}>
-        <StateMark kind="needs" />
-        {label}
-      </Pill>
-    ) : role === "stuck" && stalled ? (
+    role === "stuck" && stalled ? (
       <Pill className={cn(pill, "bg-stalled-surface text-stalled")}>
         <WarningIcon aria-hidden weight="bold" className="size-3" />
         {label}
       </Pill>
-    ) : role === "stuck" ? (
-      <Pill className={cn(pill, "bg-destructive-surface text-destructive")}>
-        <StateMark kind="failed" />
+    ) : presentation.fill ? (
+      <Pill className={cn(pill, presentation.fill, presentation.tone)}>
+        <StageGlyph
+          stage={stage}
+          className={
+            stage === "needs_you" ? "text-needs-foreground" : undefined
+          }
+        />
         {label}
       </Pill>
     ) : (
       <span
         className={cn(
-          "inline-flex min-w-0 shrink-0 items-center gap-1.5 font-medium whitespace-nowrap",
-          "text-sm",
-          role === "working" && "text-running",
-          role === "done" && "text-positive",
+          "inline-flex min-w-0 shrink-0 items-center gap-1.5 text-sm font-medium whitespace-nowrap",
+          presentation.tone,
         )}
       >
         {role === "paused" ? (
@@ -176,16 +264,7 @@ export function StateBadge({
             className="size-3 shrink-0 text-muted-foreground"
           />
         ) : (
-          <span
-            aria-hidden
-            className={cn(
-              "size-2 shrink-0 rounded-full",
-              role === "working" && "bg-running",
-              role === "done" && "bg-positive",
-              role === "waiting" && "border-[1.5px] border-queued",
-              role === "ended" && "bg-muted-foreground",
-            )}
-          />
+          <StageGlyph stage={stage} />
         )}
         {label}
       </span>

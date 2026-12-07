@@ -462,11 +462,7 @@ function PhotoImportControls({
   return (
     <>
       {needsOriginalEpub && !book.hasArchiveBytes && (
-        <Row
-          align="center"
-          gap="sm"
-          className="border border-warning/40 bg-warning/5 p-2"
-        >
+        <Panel tone="warning" render={<Row align="center" gap="sm" />}>
           <Description as="span" size="xs" className="text-warning-ink">
             Recipe photos need the original{" "}
             {book.bundleManifest ? ".cookbook file" : "EPUB or PDF"}.
@@ -489,7 +485,7 @@ function PhotoImportControls({
               event.target.value = "";
             }}
           />
-        </Row>
+        </Panel>
       )}
       {book.photoProgress ? (
         <ProgressMeter

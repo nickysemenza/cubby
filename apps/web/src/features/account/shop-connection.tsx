@@ -1,4 +1,3 @@
-import { getErrorMessage } from "@cubby/shared";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect } from "react";
 
@@ -16,6 +15,10 @@ import { observability } from "~/integrations/tanstack-query/generated/domains/o
 import { shop } from "~/integrations/tanstack-query/generated/domains/shop.gen";
 import { formatCompactRelative, formatInstant } from "~/lib/date-format";
 import { formatCount } from "~/lib/number-format";
+import {
+  ActionFailureNotice,
+  InlineLoadFailure,
+} from "~/ui/feedback/load-failure";
 import { useDisplayNow } from "~/ui/hooks/use-display-now";
 import { Row } from "~/ui/layout/row";
 import { Stack } from "~/ui/layout/stack";
@@ -71,9 +74,11 @@ export function ShopConnection() {
     return <StatusText>Checking Shop connection…</StatusText>;
   if (status.isError)
     return (
-      <StatusText tone="destructive">
-        {getErrorMessage(status.error)}
-      </StatusText>
+      <InlineLoadFailure
+        title="the Shop connection"
+        error={status.error}
+        onRetry={() => void refetch()}
+      />
     );
 
   const timeline = overview.data?.data?.shopTimeline ?? null;
@@ -226,9 +231,10 @@ export function ShopConnection() {
       )}
 
       {clearLimit.isError && (
-        <StatusText tone="destructive">
-          {getErrorMessage(clearLimit.error)}
-        </StatusText>
+        <ActionFailureNotice
+          title="Couldn't clear the limit"
+          error={clearLimit.error}
+        />
       )}
       {sync.data && (
         <StatusText>
@@ -238,9 +244,15 @@ export function ShopConnection() {
         </StatusText>
       )}
       {sync.isError && (
-        <StatusText tone="destructive">
-          {getErrorMessage(sync.error)}
-        </StatusText>
+        <ActionFailureNotice
+          title="Couldn't start the Shop sync"
+          error={sync.error}
+          onRetry={
+            sync.variables
+              ? () => sync.variables && sync.mutate(sync.variables)
+              : undefined
+          }
+        />
       )}
     </Stack>
   );

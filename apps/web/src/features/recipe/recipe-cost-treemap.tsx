@@ -1,8 +1,8 @@
-import { Link } from "@tanstack/react-router";
 import { useMemo } from "react";
 
+import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { nivoChartTheme, nivoMotion } from "~/lib/nivo-theme";
-import { formatCurrency } from "~/lib/number-format";
+import { formatCurrency, formatPercent } from "~/lib/number-format";
 import type { IngredientDataItem } from "~/lib/recipe-costing";
 import { ChartTooltip } from "~/ui/charts/chart-tooltip";
 import { ResponsiveTreeMap } from "~/ui/charts/nivo-responsive";
@@ -134,7 +134,10 @@ function Treemap({ data }: { data: TreemapNode }) {
           tooltip={({ node }) => (
             <ChartTooltip>
               {node.data.name}: {formatCurrency(node.value)} (
-              {node.data.percentage.toFixed(1)}%)
+              {formatPercent(node.data.percentage / 100, {
+                maximumFractionDigits: 1,
+              })}
+              )
             </ChartTooltip>
           )}
 
@@ -152,13 +155,12 @@ function Treemap({ data }: { data: TreemapNode }) {
               className="flex min-h-11 items-center justify-between gap-2 sm:min-h-0"
             >
               {node.ingredientId ? (
-                <Link
-                  to="/ingredients/$shortcode"
-                  params={{ shortcode: node.ingredientId }}
-                  className="text-primary hover:underline"
-                >
-                  {node.name}
-                </Link>
+                <EntityRefLink
+                  entity="ingredient"
+                  id={node.ingredientId}
+                  name={node.name}
+                  bare
+                />
               ) : (
                 <span>{node.name}</span>
               )}

@@ -3,6 +3,7 @@ import { hashKey, useSuspenseQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { cn } from "cn";
 
+import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { entityDetailLink } from "~/entity/entities";
 import { recipeAvailability } from "~/integrations/tanstack-query/generated/domains/recipeAvailability.gen";
 import { EmptyState } from "~/ui/feedback/empty-state";
@@ -161,12 +162,12 @@ function MissingIngredients({
           <span key={name}>
             {index > 0 && ", "}
             {ingredientId ? (
-              <Link
-                {...entityDetailLink("ingredient", ingredientId)}
-                className="underline underline-offset-2 hover:text-foreground"
-              >
-                {name}
-              </Link>
+              <EntityRefLink
+                entity="ingredient"
+                id={ingredientId}
+                name={name}
+                bare
+              />
             ) : (
               name
             )}

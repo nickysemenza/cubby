@@ -44,6 +44,7 @@ import { Skeleton } from "~/ui/primitives/skeleton";
 import { Tabs, TabsList, TabsTrigger, TabsContent } from "~/ui/primitives/tabs";
 import { Facts } from "~/ui/records/facts";
 import { RecordList, RecordRow } from "~/ui/records/record-list";
+import { STAGE_PRESENTATION } from "~/ui/records/state-badge";
 import { Badge } from "~/ui/reui/badge";
 import { Description } from "~/ui/text/description";
 import { StatusText } from "~/ui/text/status-text";
@@ -610,13 +611,6 @@ function ControlledMailImport({
   );
 }
 
-const glyphTone = {
-  done: "text-positive",
-  working: "text-running",
-  waiting: "text-queued",
-  needs_you: "text-primary",
-} as const;
-
 /** The declared glyph for a search state; its shape alone tells states apart. */
 function StateGlyph({ state }: { state: MailCoverageState }) {
   const { glyph, role } = mailCoverageStatePresentation[state];
@@ -624,7 +618,7 @@ function StateGlyph({ state }: { state: MailCoverageState }) {
     <svg
       viewBox="0 0 10 10"
       aria-hidden
-      className={cn("size-2.5 shrink-0", glyphTone[role])}
+      className={cn("size-2.5 shrink-0", STAGE_PRESENTATION[role].mark)}
     >
       {glyph === "filled" ? (
         <circle cx="5" cy="5" r="4" fill="currentColor" />

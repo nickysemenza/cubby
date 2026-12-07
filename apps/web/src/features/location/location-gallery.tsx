@@ -9,6 +9,7 @@ import type {
 import { Link } from "@tanstack/react-router";
 import { memo, useEffect, useMemo, useRef, useState } from "react";
 
+import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { EntityQualityFact } from "~/entity/display/data-quality-value";
 import { EntityIcon } from "~/entity/entities";
 import {
@@ -311,13 +312,13 @@ const LocationOverview = memo(function LocationOverview({
             tabIndex={-1}
             className="text-sm font-semibold [overflow-wrap:anywhere]"
           >
-            <Link
-              to="/locations/$shortcode"
-              params={{ shortcode: location.id }}
-              className="inline-flex min-h-11 items-center hover:underline sm:min-h-0"
-            >
-              {location.name}
-            </Link>
+            <EntityRefLink
+              entity="location"
+              id={location.id}
+              name={location.name}
+              bare
+              className="min-h-11 sm:min-h-0"
+            />
           </h2>
           <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
             <span>

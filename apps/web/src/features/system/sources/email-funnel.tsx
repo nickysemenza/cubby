@@ -1,10 +1,11 @@
 import type { SourcesOverview } from "@cubby/schemas/observability";
 import { WarningIcon } from "@phosphor-icons/react/dist/csr/Warning";
-import { Link } from "@tanstack/react-router";
 
+import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { formatCount, formatPercent } from "~/lib/number-format";
 import { StaticTable } from "~/ui/data-table/static-table";
 import { countedProgress, ProgressMeter } from "~/ui/feedback/progress-meter";
+import { Panel } from "~/ui/layout/panel";
 import { Section } from "~/ui/layout/section";
 import { Stack } from "~/ui/layout/stack";
 import { Facts } from "~/ui/records/facts";
@@ -53,9 +54,10 @@ export function TemplateDriftAlerts({
 }) {
   if (!alerts.length) return null;
   return (
-    <section
-      aria-label="Template drift alerts"
-      className="rounded-sm border border-warning bg-warning-surface px-3 py-2 text-sm"
+    <Panel
+      tone="warning"
+      className="text-sm"
+      render={<section aria-label="Template drift alerts" />}
     >
       <p className="flex items-center gap-1.5 font-semibold text-warning-ink">
         <WarningIcon aria-hidden weight="bold" className="size-3.5" />
@@ -77,7 +79,7 @@ export function TemplateDriftAlerts({
           </li>
         ))}
       </ul>
-    </section>
+    </Panel>
   );
 }
 
@@ -107,13 +109,11 @@ function VendorScorecard({
             header: "Vendor",
             rowHeader: true,
             cell: (row) => (
-              <Link
-                to="/vendors/$shortcode"
-                params={{ shortcode: row.vendorShortcode }}
-                className="text-link hover:underline"
-              >
-                {row.vendorName}
-              </Link>
+              <EntityRefLink
+                entity="vendor"
+                id={row.vendorShortcode}
+                name={row.vendorName}
+              />
             ),
           },
           ...VENDOR_STAGES.map(([key, header]) => ({

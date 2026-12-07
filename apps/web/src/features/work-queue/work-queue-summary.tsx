@@ -12,6 +12,7 @@ import { WorkActions } from "~/entity/work-queue/work-actions";
 import { formatCount } from "~/lib/number-format";
 import { IndexedSections } from "~/ui/data-table/indexed-sections";
 import { ListLoadingSkeleton } from "~/ui/feedback/loading-skeletons";
+import { Panel } from "~/ui/layout/panel";
 import { Button } from "~/ui/primitives/button";
 import {
   Visualization,
@@ -93,7 +94,7 @@ export function WorkQueueSummary({
   if (pivot)
     return (
       <div className="p-3.5 md:p-4">
-        <div className="record-card overflow-hidden p-0!">
+        <Panel tone="record" flush>
           <EntityPivot
             labels={["Cause", "Type"]}
             recordLabel={{ one: "work item", other: "work items" }}
@@ -107,7 +108,7 @@ export function WorkQueueSummary({
             showFooter={current?.totalCount !== undefined}
             onDrill={onDrill}
           />
-        </div>
+        </Panel>
       </div>
     );
 

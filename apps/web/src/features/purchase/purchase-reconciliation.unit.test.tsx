@@ -26,7 +26,10 @@ describe("purchase reconciliation statuses", () => {
     const label = screen.getByText("Refund-adjusted -$127.10");
     const pill = label.closest("[data-enum-role]");
     expect(pill).toHaveAttribute("data-enum-role", "status");
-    expect(pill).toHaveClass("text-foreground");
+    // A done stage: StateBadge's unfilled positive treatment, never the
+    // filled Needs you pill.
+    expect(pill).toHaveClass("text-positive");
+    expect(pill).not.toHaveClass("bg-needs");
   });
 
   it("reserves the warning tone and Needs review label for unexplained gaps", () => {
@@ -42,7 +45,7 @@ describe("purchase reconciliation statuses", () => {
     );
 
     const label = screen.getByText("Needs review -$127.10");
-    expect(label.closest("[data-enum-role]")).toHaveClass("bg-warning-surface");
+    expect(label.closest("[data-enum-role]")).toHaveClass("bg-needs");
   });
 
   it("keeps a matched financial settlement quiet", () => {
@@ -70,7 +73,9 @@ describe("purchase reconciliation statuses", () => {
 
     // "Settled", not the raw `match` enum this status used to interpolate.
     const label = screen.getByText("Settled · 2");
-    expect(label.closest("[data-enum-role]")).toHaveClass("text-foreground");
+    const pill = label.closest("[data-enum-role]");
+    expect(pill).toHaveClass("text-positive");
+    expect(pill).not.toHaveClass("bg-needs");
   });
 
   it("pre-associates a new settlement transaction with its purchase", () => {

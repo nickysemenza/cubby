@@ -5,7 +5,6 @@ import {
 } from "@cubby/schemas/identifiers";
 import type { purchaseLinkProductCandidate } from "@cubby/schemas/purchase";
 import { countLabel } from "@cubby/shared/pluralize";
-import { MagnifyingGlassIcon } from "@phosphor-icons/react/dist/csr/MagnifyingGlass";
 import { useDebouncedValue } from "@tanstack/react-pacer";
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import type { RowSelectionState, Updater } from "@tanstack/react-table";
@@ -34,9 +33,9 @@ import {
 } from "~/ui/data-table/table-features";
 import { FieldRecordValue } from "~/ui/derived/record-value";
 import { EmptyState } from "~/ui/feedback/empty-state";
+import { SearchField } from "~/ui/forms/search-field";
 import { Row } from "~/ui/layout/row";
 import { Overlay } from "~/ui/overlays/overlay";
-import { Input } from "~/ui/primitives/input";
 import { ActionGlyph } from "~/ui/text/action-chip";
 import { Description } from "~/ui/text/description";
 import { NoneValue } from "~/ui/text/none-value";
@@ -210,17 +209,11 @@ export function LinkProductsDialog({
           }),
       }}
     >
-      <Row align="center" gap="sm">
-        <MagnifyingGlassIcon
-          className="size-3.5 shrink-0 text-muted-foreground"
-          aria-hidden
-        />
-        <Input
-          value={searchInput}
-          onChange={(event) => setSearchInput(event.target.value)}
-          placeholder="Search products…"
-        />
-      </Row>
+      <SearchField
+        label="Search products"
+        value={searchInput}
+        onChange={setSearchInput}
+      />
       <div className="max-h-96 overflow-y-auto">
         <ListWorkbench
           model={workbench}

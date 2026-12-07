@@ -85,6 +85,7 @@ export const { definition, readSchemas } = defineEntityModel({
       ],
     },
     list: {
+      primarySearch: { key: "q", placeholder: "Search transfer notes..." },
       rail: [{ field: "amount", sub: "date" }],
     },
     titleField: "fromPartyName",
@@ -383,6 +384,15 @@ export const { definition, readSchemas } = defineEntityModel({
       export: "ledgerTransferFilterFields",
     },
     descriptors: [
+      {
+        columnId: "q",
+        field: "search",
+        kind: "text",
+        label: "Search",
+        placeholder: "Search transfer notes...",
+        deriveSchema: true,
+        anyOf: ["notes"],
+      },
       {
         columnId: "fromPartyId",
         kind: "idMulti",

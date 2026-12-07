@@ -1,16 +1,20 @@
 import type { KernelStage } from "@cubby/schemas/kernel/stage";
 import { selectControlOptions } from "@cubby/schemas/select-control-options";
 
+import { STAGE_PRESENTATION } from "~/ui/records/state-badge";
 import type { BadgeVariant } from "~/ui/reui/badge";
 
-const STAGE_TONE = {
-  ended: "secondary",
-  stuck: "destructive",
-  working: "secondary",
-  needs_you: "warning",
-  waiting: "secondary",
-  done: "secondary",
-} satisfies Record<KernelStage, BadgeVariant>;
+/**
+ * A badge tone per stage, read off `StateBadge`'s stage table: the filled
+ * exception stages keep their colour (needs you is the needs blue, stuck
+ * destructive); every other stage is a quiet secondary badge.
+ */
+const stageBadge = (stage: KernelStage): BadgeVariant =>
+  STAGE_PRESENTATION[stage].fill === null
+    ? "secondary"
+    : stage === "stuck"
+      ? "destructive"
+      : "default";
 
 /** Routine states stay quiet; only a member gap or a failure calls for attention. */
 export function statusTone(
@@ -23,7 +27,7 @@ export function statusTone(
       ? selectControlOptions.taskStatus
       : selectControlOptions.projectStatus;
   const option = options.find((option) => option.value === value);
-  return option?.stage ? STAGE_TONE[option.stage] : "slate";
+  return option?.stage ? stageBadge(option.stage) : "slate";
 }
 
 /** Text-colour class for a tone, for status shown as plain text rather than a chip. */

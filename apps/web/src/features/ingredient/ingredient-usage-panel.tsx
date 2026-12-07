@@ -3,6 +3,7 @@ import type { IngredientUsageRow } from "@cubby/schemas/ingredient-usage";
 import { hashKey, useSuspenseQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 
+import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { recipe } from "~/integrations/tanstack-query/generated/domains/recipe.gen";
 import { StaticTable } from "~/ui/data-table/static-table";
 import { QuerySection } from "~/ui/feedback/query-section";
@@ -120,14 +121,13 @@ function UsageContent({
           className="flex flex-wrap gap-1 border border-[var(--border)] p-1"
         >
           {topIngredients.map((row) => (
-            <Link
+            <EntityRefLink
               key={row.ingredientId}
-              to="/ingredients/$shortcode"
-              params={{ shortcode: row.ingredientId }}
-              className="inline-flex min-h-11 items-center px-2 text-xs text-primary hover:underline sm:min-h-0"
-            >
-              {row.name} ({row.recipeCount})
-            </Link>
+              entity="ingredient"
+              id={row.ingredientId}
+              name={row.name}
+              qualifier={`(${row.recipeCount})`}
+            />
           ))}
         </nav>
         {rows.length > limit && (
@@ -169,13 +169,11 @@ function UsageTable({ rows }: { rows: IngredientUsageRow[] }) {
           header: "Ingredient",
           cellClassName: "whitespace-normal",
           cell: (row) => (
-            <Link
-              to="/ingredients/$shortcode"
-              params={{ shortcode: row.ingredientId }}
-              className="hover:underline"
-            >
-              {row.name}
-            </Link>
+            <EntityRefLink
+              entity="ingredient"
+              id={row.ingredientId}
+              name={row.name}
+            />
           ),
         },
         {

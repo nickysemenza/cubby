@@ -19,6 +19,7 @@ import {
 } from "~/entity/model/view-manifest";
 import { useViewCounts } from "~/entity/table/list-query-context";
 import { formatCount } from "~/lib/number-format";
+import { useOverflowFade, OVERFLOW_FADE_X } from "~/ui/hooks/use-overflow-fade";
 import { useSlidingIndicator } from "~/ui/hooks/use-sliding-indicator";
 import { Stack } from "~/ui/layout/stack";
 import { Button } from "~/ui/primitives/button";
@@ -205,6 +206,7 @@ export function ViewTabs({
   const { containerRef, indicatorRef } = useSlidingIndicator<HTMLElement>(
     tabs.find((tab) => tab.active)?.key,
   );
+  useOverflowFade(containerRef);
   return (
     <nav
       aria-label={label}
@@ -212,7 +214,10 @@ export function ViewTabs({
       onPointerDown={onRequestCounts}
       onFocusCapture={onRequestCounts}
       ref={containerRef}
-      className="relative flex min-w-0 [scrollbar-width:none] items-end gap-0.5 overflow-x-auto overscroll-x-contain"
+      className={cn(
+        "relative flex min-w-0 [scrollbar-width:none] items-end gap-0.5 overflow-x-auto overscroll-x-contain",
+        OVERFLOW_FADE_X,
+      )}
     >
       {tabs.map((tab) => (
         <button

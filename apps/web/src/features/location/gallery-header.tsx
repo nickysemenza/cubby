@@ -1,11 +1,10 @@
 import { type LocationType, locationType } from "@cubby/schemas/location";
-import { MagnifyingGlassIcon } from "@phosphor-icons/react/dist/csr/MagnifyingGlass";
 
 import { Picker } from "~/entity/picker/picker";
 import { locationTypeOptionsWithTheme } from "~/entity/presentation/location-icons";
+import { SearchField } from "~/ui/forms/search-field";
 import { Row } from "~/ui/layout/row";
 import { Button } from "~/ui/primitives/button";
-import { Input } from "~/ui/primitives/input";
 
 export type EmptyFilter = "all" | "withItems" | "empty";
 
@@ -40,20 +39,12 @@ export function GalleryHeader({
   return (
     <>
       <Row align="center" gap="sm" wrap className="border-b border-border py-1">
-        <div className="relative min-w-40 flex-1">
-          <MagnifyingGlassIcon
-            aria-hidden
-            className="pointer-events-none absolute top-1/2 left-2 size-3.5 -translate-y-1/2 text-muted-foreground"
-          />
-          <Input
-            type="search"
-            aria-label="Find a location or item"
-            placeholder="Find a location or item"
-            value={query}
-            onChange={(event) => onQueryChange(event.target.value)}
-            className="pl-7"
-          />
-        </div>
+        <SearchField
+          label="Find a location or item"
+          value={query}
+          onChange={onQueryChange}
+          className="flex-1"
+        />
         <Picker
           mode="choose"
           label="Location type"

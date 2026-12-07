@@ -17,12 +17,7 @@ import { Link, useRouter } from "@tanstack/react-router";
 import { useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
 
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
-import {
-  EntityIcon,
-  browserEntityDetailLink,
-  entityLabel,
-  isBrowserRoutedEntity,
-} from "~/entity/entities";
+import { EntityIcon, entityLabel } from "~/entity/entities";
 import { useEntityMetadata } from "~/entity/metadata";
 import { EntityGraphPicker } from "~/entity/relationships/entity-graph-picker";
 import { entityGraph } from "~/integrations/tanstack-query/generated/domains/entityGraph.gen";
@@ -56,6 +51,7 @@ import {
   visitGraphRecord,
 } from "./entity-graph-state";
 import { GraphExplorer } from "./graph-explorer";
+import { GraphRecordLink } from "./graph-record-content";
 
 const VIEW_OPTIONS = [
   { value: "list", label: "List", icon: <ListIcon className="size-4" /> },
@@ -205,7 +201,6 @@ function useEntityRelationsModel({
   onStateChange?: (state: EntityRelationsState) => void;
   operations: EntityGraphOperations;
 }) {
-  const router = useRouter();
   const queryClient = useQueryClient();
   const rootKey = graphRefKey(root);
   const [local, setLocal] = useState<EntityRelationsState>({
@@ -406,7 +401,6 @@ function useEntityRelationsModel({
   return {
     root,
     rootKey,
-    router,
     operations,
     current,
     trail,
@@ -463,7 +457,6 @@ function EntityRelationsContent(
 ) {
   const {
     root,
-    router,
     current,
     selectedKey,
     change,
@@ -627,7 +620,6 @@ function EntityRelationsContent(
         errors={errors}
         capacity={atCapacity(data)}
         neighborhoodKeys={current.layout !== "flow" ? neighborhood : undefined}
-        router={router}
         onSelect={selectRecord}
         onMore={showMore}
         onCollapse={(branch) => {
@@ -657,7 +649,6 @@ function RelationshipBranches({
   errors,
   capacity,
   neighborhoodKeys,
-  router,
   onSelect,
   onMore,
   onCollapse,
@@ -672,7 +663,6 @@ function RelationshipBranches({
   errors: ReadonlyMap<string, unknown>;
   capacity: boolean;
   neighborhoodKeys?: ReadonlySet<string>;
-  router: ReturnType<typeof useRouter>;
   onSelect: (key: string) => void;
   onMore: (branch: EntityGraphBranch) => void;
   onCollapse: (branch: EntityGraphBranch) => void;
@@ -787,12 +777,7 @@ function RelationshipBranches({
                         className="size-3.5"
                       />
                     }
-                    primary={
-                      <GraphRecordLink
-                        node={node}
-                        href={hrefFor(node, router)}
-                      />
-                    }
+                    primary={<GraphRecordLink node={node} bare />}
                     actions={
                       <Button
                         variant="ghost"
@@ -832,31 +817,6 @@ function RelationshipBranches({
   );
 }
 
-function hrefFor(node: EntityRef, router: ReturnType<typeof useRouter>) {
-  if (!isBrowserRoutedEntity(node.entityKind)) return undefined;
-  return router.buildLocation(
-    browserEntityDetailLink(node.entityKind, node.entityId),
-  ).href;
-}
-function GraphRecordLink({
-  node,
-  href,
-}: {
-  node: EntityGraphNode;
-  href?: string;
-}) {
-  const classes =
-    "min-w-0 flex-1 truncate text-sm text-primary hover:underline";
-  return href ? (
-    <a href={href} title={node.label} className={classes}>
-      {node.label}
-    </a>
-  ) : (
-    <span title={node.label} className={classes}>
-      {node.label}
-    </span>
-  );
-}
 function graphFacts(node: EntityGraphNode): string[] {
   const { quantity, unit, ...facts } = node.metadata;
   const values = Object.entries(facts).map(([key, value]) =>
@@ -1100,7 +1060,6 @@ function VisitedRecords({
     cursor,
     trail,
     moveHistory,
-    router,
     rootKey,
     selectedKey,
     change,
@@ -1130,7 +1089,7 @@ function VisitedRecords({
               }}
             />
             <EntityIcon entity={selected.entityKind} className="size-4" />
-            <GraphRecordLink node={selected} href={hrefFor(selected, router)} />
+            <GraphRecordLink node={selected} bare />
             <span className="text-xs text-muted-foreground">
               {entityLabel(selected.entityKind)} · visit {cursor + 1} of{" "}
               {trail.length}

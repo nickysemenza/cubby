@@ -12,6 +12,7 @@ import { useDebouncedValue } from "@tanstack/react-pacer";
 import { cn } from "cn";
 import * as React from "react";
 
+import { LoadingLine } from "~/ui/feedback/loading-line";
 import { popoverElevationClassName } from "~/ui/overlays/popover-elevation";
 import { Kbd } from "~/ui/primitives/kbd";
 import { Spinner } from "~/ui/primitives/spinner";
@@ -863,10 +864,9 @@ function PickerRosterStatus({
         </span>
       ) : null}
       {isLoading || isFetchingNextPage ? (
-        <output className="flex items-center gap-2 text-muted-foreground">
-          <Spinner aria-hidden="true" />{" "}
-          {isFetchingNextPage ? "Loading more…" : "Searching…"}
-        </output>
+        <LoadingLine
+          label={isFetchingNextPage ? "Loading more…" : "Searching…"}
+        />
       ) : error ? (
         onRetry ? (
           <button type="button" className={actionClass} onClick={onRetry}>

@@ -8,7 +8,7 @@ import { toast } from "sonner";
 
 import { meal as mealOperations } from "~/integrations/tanstack-query/generated/domains/meal.gen";
 import { showErrorToast } from "~/ui/feedback/error-details";
-import { SimpleLoading } from "~/ui/feedback/loading-skeletons";
+import { LoadingLine } from "~/ui/feedback/loading-line";
 import { Overlay } from "~/ui/overlays/overlay";
 
 import { useInvalidateMeals } from "../use-meal-mutations";
@@ -103,7 +103,7 @@ export function RecipeFoodDialog({
         title="Add recipe portions"
         description="Adding the recipe to this meal before recording who had how much."
       >
-        <SimpleLoading text="Preparing portion editor…" />
+        <LoadingLine align="center" label="Preparing portion editor…" />
       </Overlay>
       {controller.selectedPreparation ? (
         <PortionSheet

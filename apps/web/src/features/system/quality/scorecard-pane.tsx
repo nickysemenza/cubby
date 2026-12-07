@@ -6,18 +6,18 @@ import { formatCount } from "~/lib/number-format";
 import { roundTo } from "~/lib/round-to";
 import { StaticTable } from "~/ui/data-table/static-table";
 import { ProgressMeter } from "~/ui/feedback/progress-meter";
+import { SearchField } from "~/ui/forms/search-field";
 import { Section } from "~/ui/layout/section";
 import { Stack } from "~/ui/layout/stack";
 import { Button } from "~/ui/primitives/button";
-import { Input } from "~/ui/primitives/input";
 import { Facts } from "~/ui/records/facts";
 import { StatusText } from "~/ui/text/status-text";
+import { MeterBar } from "~/ui/values/meter-bar";
 
 import {
   CodeLink,
   Count,
   entityLabels,
-  MeterBar,
   MONO,
   NUM_CELL,
   NUM_HEAD,
@@ -165,12 +165,10 @@ function Scorecard({ rows }: { rows: readonly ScoreRow[] }) {
   return (
     <Stack gap="sm">
       <div className="flex flex-wrap items-center gap-2">
-        <Input
-          type="search"
-          aria-label="Filter entities"
-          placeholder="Filter entities"
+        <SearchField
+          label="Filter entities"
           value={query}
-          onChange={(event) => setQuery(event.target.value)}
+          onChange={setQuery}
           className="w-56 max-sm:w-full"
         />
         <Button
@@ -208,18 +206,22 @@ function Scorecard({ rows }: { rows: readonly ScoreRow[] }) {
           {
             id: "checks",
             header: "Checks",
+            // The counts own their line: inside the meter's label they
+            // truncated to a single digit in a narrow column.
+            cellClassName: "min-w-60",
             cell: (row) => (
-              <ProgressMeter
-                variant="row"
-                value={checksProgress(row)}
-                label={
-                  <span className="font-mono">
-                    {formatCount(row.satisfied)} ok · {formatCount(row.open)}{" "}
-                    open · {formatCount(row.excepted)} exc ·{" "}
-                    {formatCount(row.unassessed)} n/a
-                  </span>
-                }
-              />
+              <span className="flex flex-col gap-1">
+                <ProgressMeter
+                  variant="row"
+                  value={checksProgress(row)}
+                  label={null}
+                />
+                <span className="font-mono text-xs whitespace-nowrap text-muted-foreground tabular-nums">
+                  {formatCount(row.satisfied)} ok · {formatCount(row.open)} open
+                  · {formatCount(row.excepted)} exc ·{" "}
+                  {formatCount(row.unassessed)} n/a
+                </span>
+              </span>
             ),
           },
           {

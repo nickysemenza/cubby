@@ -7,10 +7,12 @@ import type {
   PhotoProductEvidence,
 } from "@cubby/schemas/photo-import-run";
 import { countLabel } from "@cubby/shared/pluralize";
-import { Link } from "@tanstack/react-router";
 import { useState, type ReactNode } from "react";
 
-import { EntityRefLink } from "~/entity/components/entity-ref-link";
+import {
+  EntityRefLink,
+  EntityRouteLink,
+} from "~/entity/components/entity-ref-link";
 import { formatCurrency } from "~/lib/number-format";
 import { FieldRecordValue } from "~/ui/derived/record-value";
 import { Disclosure } from "~/ui/layout/disclosure";
@@ -348,13 +350,13 @@ function PurchaseLines({
               <PurchaseLineRow key={line.expenseId} line={line} />
             ))}
             {hidden > 0 ? (
-              <Link
+              <EntityRouteLink
                 to="/products/$shortcode"
                 params={{ shortcode: productId }}
-                className="text-muted-foreground underline"
+                className="underline"
               >
                 All {total} on the Product
-              </Link>
+              </EntityRouteLink>
             ) : null}
           </div>
         </Disclosure>

@@ -29,7 +29,7 @@ import { useRecipeTree } from "~/features/recipe/use-recipe-tree";
 import { pageTitle } from "~/lib/page-title";
 import { Picker } from "~/ui/combobox/picker";
 import type { PickerOption } from "~/ui/combobox/picker-option";
-import { SimpleLoading } from "~/ui/feedback/loading-skeletons";
+import { LoadingLine } from "~/ui/feedback/loading-line";
 import { RouteErrorComponent } from "~/ui/feedback/route-error";
 import { useDetailTitle } from "~/ui/hooks/use-document-title";
 import { Row } from "~/ui/layout/row";
@@ -189,7 +189,7 @@ function RecipeExportBody({ recipe }: { recipe: RecipeOut }) {
           )
         ) : (
           <div className="h-[300px]">
-            <SimpleLoading />
+            <LoadingLine align="center" />
           </div>
         )}
       </div>

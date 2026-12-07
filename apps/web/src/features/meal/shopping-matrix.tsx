@@ -1,11 +1,10 @@
 import type { UnexpandedSubRecipe } from "@cubby/schemas/meal";
 import { countLabel } from "@cubby/shared/pluralize";
 import { WarningIcon } from "@phosphor-icons/react/dist/csr/Warning";
-import { Link } from "@tanstack/react-router";
 import { cn } from "cn";
 import { useMemo } from "react";
 
-import { entityDetailLink } from "~/entity/entities";
+import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { formatCalendarDay } from "~/lib/date-format";
 import { Row } from "~/ui/layout/row";
 import { CrossTabTable } from "~/ui/matrix/cross-tab-table";
@@ -167,12 +166,12 @@ export function ShoppingMatrix({
           const first = runColumns[0]?.data;
           return (
             <span className="tracking-normal normal-case">
-              <Link
-                {...entityDetailLink("meal", mealId)}
-                className="font-medium hover:underline"
-              >
-                {group?.label ?? "Meal"}
-              </Link>
+              <EntityRefLink
+                entity="meal"
+                id={mealId}
+                name={group?.label ?? "Meal"}
+                bare
+              />
               {first && (
                 <span className="text-muted-foreground">
                   {" · "}
@@ -189,13 +188,13 @@ export function ShoppingMatrix({
           const blocked = blockedByColumn.get(key);
           return (
             <>
-              <Link
-                {...entityDetailLink("recipe", column.recipeId)}
-                title={column.recipeName}
-                className="block truncate font-medium tracking-normal normal-case hover:underline"
-              >
-                {column.recipeName}
-              </Link>
+              <EntityRefLink
+                entity="recipe"
+                id={column.recipeId}
+                name={column.recipeName}
+                bare
+                className="truncate tracking-normal normal-case"
+              />
               <Row justify="end" align="center" gap="tight">
                 {column.scale !== 1 && (
                   <span className="text-2xs font-normal tracking-normal text-primary normal-case">
@@ -227,16 +226,13 @@ export function ShoppingMatrix({
               />
             )}
             {row.item.ingredientId ? (
-              <Link
-                {...entityDetailLink("ingredient", row.item.ingredientId)}
-                title={row.item.name}
-                className={cn(
-                  "truncate hover:underline",
-                  row.isChecked && "line-through",
-                )}
-              >
-                {row.item.name}
-              </Link>
+              <EntityRefLink
+                entity="ingredient"
+                id={row.item.ingredientId}
+                name={row.item.name}
+                bare
+                className={cn("truncate", row.isChecked && "line-through")}
+              />
             ) : (
               <span
                 title={row.item.name}

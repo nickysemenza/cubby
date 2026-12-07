@@ -169,13 +169,11 @@ export function OrderRecoveryInbox({
             rowHeader: true,
             cell: (row) =>
               row.vendorShortcode ? (
-                <Link
-                  to="/vendors/$shortcode"
-                  params={{ shortcode: row.vendorShortcode }}
-                  className="text-link hover:underline"
-                >
-                  {row.vendorName}
-                </Link>
+                <EntityRefLink
+                  entity="vendor"
+                  id={row.vendorShortcode}
+                  name={row.vendorName}
+                />
               ) : (
                 row.vendorName
               ),

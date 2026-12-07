@@ -3,11 +3,13 @@ import type { EntityFieldProvenance } from "@cubby/schemas/entity-fields";
 import { fieldValueOf } from "@cubby/schemas/field-envelope";
 import type { LocationShortcode } from "@cubby/schemas/identifiers";
 import { useQueryClient } from "@tanstack/react-query";
-import { Link } from "@tanstack/react-router";
 import { type ReactNode, useMemo } from "react";
 import type { z } from "zod";
 
-import { EntityRefLink } from "~/entity/components/entity-ref-link";
+import {
+  EntityRefLink,
+  EntityRouteLink,
+} from "~/entity/components/entity-ref-link";
 import { ProductGtin } from "~/entity/components/product-gtin";
 import { entities, entityDetailParams } from "~/entity/entities";
 import { entityMutationOptionsFactory } from "~/entity/entity-contracts";
@@ -152,12 +154,13 @@ export const inventoryListOverride = defineListOverride<
                 // The click-through to the entry's detail page survives the
                 // editable (same link-in-display pattern as the name column).
                 renderDisplay: (content, row) => (
-                  <Link
+                  <EntityRouteLink
                     to={entities.inventory.routes.detail}
                     params={entityDetailParams(row.id)}
+                    tone="identity"
                   >
                     {content}
-                  </Link>
+                  </EntityRouteLink>
                 ),
               },
             ),

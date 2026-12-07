@@ -105,6 +105,10 @@ export const { definition, readSchemas } = defineEntityModel({
   identifiers: { brand: "VendorAccountId", shortcode: "VACCT-" },
   presentation: {
     list: {
+      primarySearch: {
+        key: "displayName",
+        placeholder: "Search vendor accounts...",
+      },
       rail: [{ field: "purchaseCount" }],
     },
     titleField: "displayName",

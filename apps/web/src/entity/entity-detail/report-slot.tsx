@@ -38,6 +38,7 @@ import { Description } from "~/ui/text/description";
 import { EnumPill } from "~/ui/text/enum-pill";
 import { Eyebrow } from "~/ui/text/eyebrow";
 import { CurrencyValue } from "~/ui/values/currency-value";
+import { MeterBar } from "~/ui/values/meter-bar";
 
 import { DetailAction, reportDetailActionsFor } from "./detail-action-bar";
 import { RecordsBlockView, RecordsDetailActions } from "./records-block";
@@ -193,10 +194,7 @@ function Chart({ block }: { block: Extract<ReportBlock, { kind: "chart" }> }) {
               {formatValue(entry.value, block.format)}
             </span>
           </Row>
-          <div
-            className="h-1 bg-chart-1"
-            style={{ width: `${(Math.abs(entry.value) / max) * 100}%` }}
-          />
+          <MeterBar value={Math.abs(entry.value)} max={max} size="xs" />
         </li>
       ))}
     </Stack>

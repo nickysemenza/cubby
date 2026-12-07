@@ -11,6 +11,7 @@ import type { ReactNode } from "react";
 import { z } from "zod";
 
 import { EntityCover } from "~/entity/components/entity-cover";
+import { EntityRouteLink } from "~/entity/components/entity-ref-link";
 import { entityHeroWhen } from "~/entity/display/entity-display";
 import {
   entities,
@@ -174,13 +175,14 @@ function DetailBreadcrumb({
           <span key={crumb.id} className="inline-flex items-center gap-x-1">
             <Separator />
             {parsed.success && isBrowserRoutedEntity(parsed.data) ? (
-              <Link
+              <EntityRouteLink
                 to={entities[parsed.data].routes.detail}
                 params={entityDetailParams(crumb.id)}
-                className="hover:text-foreground"
+                tone="muted"
+                className="font-normal"
               >
                 {crumb.name}
-              </Link>
+              </EntityRouteLink>
             ) : (
               <span>{crumb.name}</span>
             )}

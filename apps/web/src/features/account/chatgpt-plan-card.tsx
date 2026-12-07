@@ -3,13 +3,16 @@ import {
   chatGptModel,
   chatGptStatus,
 } from "@cubby/schemas/chatgpt";
-import { getErrorMessage } from "@cubby/shared";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { z } from "zod";
 
 import { copyTextWithToast } from "~/lib/clipboard";
 import { StaticTable } from "~/ui/data-table/static-table";
+import {
+  ActionFailureNotice,
+  InlineLoadFailure,
+} from "~/ui/feedback/load-failure";
 import { useHydrated } from "~/ui/hooks/use-hydrated";
 import { Row } from "~/ui/layout/row";
 import { Stack } from "~/ui/layout/stack";
@@ -119,14 +122,11 @@ export function ChatGptPlanSettings() {
         {!hydrated || status.isPending ? (
           <StatusText>Checking ChatGPT connection…</StatusText>
         ) : status.isError ? (
-          <Stack gap="sm">
-            <StatusText tone="destructive">
-              {getErrorMessage(status.error)}
-            </StatusText>
-            <Button variant="outline" onClick={() => void status.refetch()}>
-              Retry connection
-            </Button>
-          </Stack>
+          <InlineLoadFailure
+            title="the ChatGPT connection"
+            error={status.error}
+            onRetry={() => void status.refetch()}
+          />
         ) : connected ? (
           <>
             <Row align="center" justify="between" gap="sm" wrap>
@@ -186,6 +186,7 @@ export function ChatGptPlanSettings() {
                     models={models.data}
                     pending={models.isPending}
                     error={models.error}
+                    onRetry={() => void models.refetch()}
                   />
                 </div>
               </>
@@ -234,14 +235,16 @@ export function ChatGptPlanSettings() {
           </Stack>
         ) : null}
         {dismiss.isError ? (
-          <StatusText tone="destructive">
-            {getErrorMessage(dismiss.error)}
-          </StatusText>
+          <ActionFailureNotice
+            title="Couldn't dismiss the notice"
+            error={dismiss.error}
+          />
         ) : null}
         {disconnect.isError ? (
-          <StatusText tone="destructive">
-            {getErrorMessage(disconnect.error)}
-          </StatusText>
+          <ActionFailureNotice
+            title="Couldn't disconnect ChatGPT"
+            error={disconnect.error}
+          />
         ) : null}
       </Stack>
     </div>
@@ -252,10 +255,12 @@ function AvailableModels({
   models,
   pending,
   error,
+  onRetry,
 }: {
   models: z.infer<typeof modelList> | undefined;
   pending: boolean;
   error: Error | null;
+  onRetry: () => void;
 }) {
   return (
     <>
@@ -263,7 +268,11 @@ function AvailableModels({
       {pending ? (
         <StatusText>Loading available models…</StatusText>
       ) : error !== null ? (
-        <StatusText tone="destructive">{getErrorMessage(error)}</StatusText>
+        <InlineLoadFailure
+          title="available models"
+          error={error}
+          onRetry={onRetry}
+        />
       ) : models?.length ? (
         <StaticTable
           rows={models}

@@ -58,8 +58,8 @@ export function getStatusChartColor(value: string | null | undefined): string {
   );
   return tone === "destructive"
     ? "var(--chart-negative)"
-    : tone === "warning"
-      ? "var(--warning)"
+    : tone === "default"
+      ? "var(--needs)"
       : "var(--chart-neutral)";
 }
 

@@ -11,6 +11,7 @@ import {
 
 import { OptionGlyph } from "~/ui/media/option-glyph";
 import { LazyTooltip } from "~/ui/primitives/tooltip";
+import { STAGE_PRESENTATION } from "~/ui/records/state-badge";
 import { NoneValue } from "~/ui/text/none-value";
 import { Pill } from "~/ui/text/pill";
 import { DenseCellContext } from "~/ui/values/stacked-value";
@@ -21,15 +22,14 @@ import { DenseCellContext } from "~/ui/values/stacked-value";
  */
 const CHIP = "overflow-hidden border-transparent whitespace-nowrap";
 
-/** Only the declared stage calls attention to a state. */
-const STAGE_TONES = {
-  ended: "text-muted-foreground",
-  stuck: "bg-destructive-surface text-destructive",
-  working: "text-foreground",
-  needs_you: "bg-warning-surface text-warning-ink",
-  waiting: "text-muted-foreground",
-  done: "text-foreground",
-} satisfies Record<KernelStage, string>;
+/**
+ * A declared stage draws from `StateBadge`'s one stage table: the exception
+ * stages fill, every other stage reads in its label tone.
+ */
+const stageTone = (stage: KernelStage) => {
+  const { fill, tone } = STAGE_PRESENTATION[stage];
+  return cn(fill, tone);
+};
 
 /**
  * An explicit condition tone on a status pill with no declared stage. Known
@@ -40,12 +40,12 @@ const STATUS_TONES: Record<string, string> = {
   "var(--destructive)": "bg-destructive-surface text-destructive",
   "var(--positive)": "bg-positive-surface text-positive",
   "var(--info)": "bg-info-surface text-info",
-  "var(--neutral-status)": STAGE_TONES.waiting,
+  "var(--neutral-status)": STAGE_PRESENTATION.waiting.tone,
 };
 
 function statusTone(stage: KernelStage | undefined, color: string | undefined) {
-  if (stage) return { className: STAGE_TONES[stage] };
-  if (color === undefined) return { className: STAGE_TONES.waiting };
+  if (stage) return { className: stageTone(stage) };
+  if (color === undefined) return { className: stageTone("waiting") };
   const known = STATUS_TONES[color];
   if (known) return { className: known };
   return { className: "", color, backgroundColor: optionTint(color) };
@@ -110,8 +110,7 @@ export function EnumPill({
   const tone = status ? statusTone(stage, explicitColor) : undefined;
   const exception =
     status &&
-    (stage === "stuck" ||
-      stage === "needs_you" ||
+    ((stage !== undefined && STAGE_PRESENTATION[stage].fill !== null) ||
       (!stage &&
         (explicitColor === "var(--warning)" ||
           explicitColor === "var(--destructive)")));

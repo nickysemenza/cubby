@@ -31,7 +31,7 @@ import type { EntityDetailByEntity } from "~/entity/model/detail-contracts";
 import { meal as mealOperations } from "~/integrations/tanstack-query/generated/domains/meal.gen";
 import { Picker } from "~/ui/combobox/picker";
 import { showErrorToast } from "~/ui/feedback/error-details";
-import { SimpleLoading } from "~/ui/feedback/loading-skeletons";
+import { LoadingLine } from "~/ui/feedback/loading-line";
 import { draftNumber, NumberInput, numberDraft } from "~/ui/forms/number-input";
 import { Disclosure } from "~/ui/layout/disclosure";
 import { Panel } from "~/ui/layout/panel";
@@ -218,7 +218,7 @@ function MealPreparationOverlays({
         }}
       >
         {preparation.isLoadingSourceChoices ? (
-          <SimpleLoading text="Loading prepared recipes…" />
+          <LoadingLine align="center" label="Loading prepared recipes…" />
         ) : preparation.sourceChoices.length ? (
           <Picker
             mode="choose"

@@ -45,6 +45,17 @@ export function funnelPillText(edge: NocDrawnEdge): string {
   return `${volume} · ${shares.kept}% kept · ${shares.drop}% drop`;
 }
 
+/**
+ * The pill's painted text: the volume and kept share only, so it fits the
+ * gap between stage columns instead of covering their cards. The split bar
+ * under it and its accessible name carry the drop share.
+ */
+function funnelPillShortText(edge: NocDrawnEdge): string {
+  const volume = formatCount(edge.volume);
+  if (!edge.funnel) return `${volume} · ${edge.label}`;
+  return `${volume} · ${funnelShares(edge.funnel).kept}% kept`;
+}
+
 const NocFunnelEdge = memo(function NocFunnelEdge({
   id,
   sourceX,
@@ -73,6 +84,7 @@ const NocFunnelEdge = memo(function NocFunnelEdge({
   const opacity = EMPHASIS_OPACITY[emphasis];
   const shares = edge.funnel ? funnelShares(edge.funnel) : null;
   const text = funnelPillText(edge);
+  const shortText = funnelPillShortText(edge);
   const showPill = showLabels || Boolean(selected);
 
   return (
@@ -116,18 +128,19 @@ const NocFunnelEdge = memo(function NocFunnelEdge({
               type="button"
               aria-pressed={Boolean(selected)}
               aria-label={`Inspect flow ${text}`}
+              title={text}
               onClick={(event) => {
                 event.stopPropagation();
                 onInspect(id);
               }}
               className={cn(
-                "flex cursor-pointer flex-col items-stretch gap-0.5 rounded-[4px] border bg-card px-1.5 py-0.5 font-mono text-xs leading-4 tabular-nums",
+                "flex max-w-28 cursor-pointer flex-col items-stretch gap-0.5 rounded-[4px] border bg-card px-1.5 py-0.5 font-mono text-xs leading-4 tabular-nums",
                 selected
                   ? "border-primary text-primary"
                   : "border-border text-foreground hover:border-primary/60",
               )}
             >
-              <span className="whitespace-nowrap">{text}</span>
+              <span className="truncate">{shortText}</span>
               {shares ? (
                 <span aria-hidden className="flex h-px w-full overflow-hidden">
                   <span

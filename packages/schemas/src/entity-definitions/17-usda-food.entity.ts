@@ -30,7 +30,7 @@ export const { definition, readSchemas } = defineEntityModel(
     identifiers: { brand: null, shortcode: null },
     presentation: {
       titleField: "description",
-      domain: "pantry",
+      domain: "cook",
       description: "USDA foods available for product nutrition links.",
       emptyState: {
         title: "Nothing found in the USDA database",

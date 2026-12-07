@@ -21,7 +21,7 @@ import { RowsIcon } from "@phosphor-icons/react/dist/csr/Rows";
 import { SortAscendingIcon } from "@phosphor-icons/react/dist/csr/SortAscending";
 import { SortDescendingIcon } from "@phosphor-icons/react/dist/csr/SortDescending";
 import { XIcon } from "@phosphor-icons/react/dist/csr/X";
-import type { Header, RowData } from "@tanstack/react-table";
+import type { Column, Header, RowData } from "@tanstack/react-table";
 import { flexRender } from "@tanstack/react-table";
 import { cn } from "cn";
 import { type ReactNode, useCallback, useMemo, useRef } from "react";
@@ -109,10 +109,23 @@ export function HeaderLabel({
   );
 }
 
+/** The label a column paints when nothing else competes for it. */
+function paintedShort<TData extends RowData>(
+  column: Column<typeof cubbyTableFeatures, TData, unknown>,
+) {
+  const header = column.columnDef.header;
+  return (
+    column.columnDef.meta?.shortHeader ??
+    (typeof header === "string" ? header : undefined)
+  );
+}
+
 /**
  * What a header paints for its label: the counted entity's icon and "#"
- * when no other visible column counts the same entity, else its short label,
- * led by the linked entity's icon when every cell links to one entity.
+ * when it is the only visible count column (two would read "# #"), else its
+ * short label, led by the linked entity's icon when every cell links to one
+ * entity. A short label another visible column also paints ("Products" for
+ * both a count and a relation) falls back to the full label.
  */
 function headerContent<TData extends RowData>(
   header: Header<typeof cubbyTableFeatures, TData, unknown>,
@@ -120,16 +133,17 @@ function headerContent<TData extends RowData>(
   if (header.isPlaceholder) return null;
   const meta = header.column.columnDef.meta;
   const countOf = meta?.countOf;
+  const others = header
+    .getContext()
+    .table.getVisibleLeafColumns()
+    .filter((column) => column.id !== header.column.id);
   const unique =
     countOf !== undefined &&
-    header
-      .getContext()
-      .table.getVisibleLeafColumns()
-      .every(
-        (column) =>
-          column.id === header.column.id ||
-          column.columnDef.meta?.countOf !== countOf,
-      );
+    others.every((column) => column.columnDef.meta?.countOf === undefined);
+  const short = meta?.shortHeader;
+  const clashes =
+    short !== undefined &&
+    others.some((column) => paintedShort(column) === short);
   if (unique)
     return (
       <span data-header-count="" className="inline-flex items-center gap-px">
@@ -138,8 +152,9 @@ function headerContent<TData extends RowData>(
       </span>
     );
   const label =
-    meta?.shortHeader ??
-    flexRender(header.column.columnDef.header, header.getContext());
+    short !== undefined && !clashes
+      ? short
+      : flexRender(header.column.columnDef.header, header.getContext());
   if (!columnEntityTarget(meta)) return label;
   return (
     <>

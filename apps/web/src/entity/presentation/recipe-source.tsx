@@ -58,6 +58,7 @@ export function RecipeSourceLink({
         </>
       );
       return s.cookbookId ? (
+        // oxlint-disable-next-line cubby/no-raw-entity-shortcode -- a composed source row (icon + book), not a record name
         <Link
           to="/cookbooks/$shortcode"
           params={{ shortcode: s.cookbookId }}

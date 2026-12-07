@@ -784,6 +784,10 @@ export const { definition, readSchemas } = defineEntityModel({
       maintenanceProjectName: { via: "project.name" },
     },
     sort: {
+      // "All" opens on the work moving now: the most recently touched tasks
+      // first. `sortOrder` is the board's manual order; descending it put
+      // the last-dragged card on top of an unrelated list.
+      defaultOverride: "updatedAt",
       fields: [
         "sortOrder",
         "name",

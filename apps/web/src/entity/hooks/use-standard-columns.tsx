@@ -7,14 +7,8 @@ import {
   machineryEtaLabel,
 } from "@cubby/schemas/field-envelope-presentation";
 import { machineryListFields } from "@cubby/schemas/kernel/machinery";
-import type { KernelActor, KernelStage } from "@cubby/schemas/kernel/stage";
+import type { KernelActor } from "@cubby/schemas/kernel/stage";
 import type { UnitMapping } from "@cubby/schemas/unitmapping";
-import { CheckCircleIcon } from "@phosphor-icons/react/dist/csr/CheckCircle";
-import { ClockIcon } from "@phosphor-icons/react/dist/csr/Clock";
-import { MinusCircleIcon } from "@phosphor-icons/react/dist/csr/MinusCircle";
-import { SpinnerGapIcon } from "@phosphor-icons/react/dist/csr/SpinnerGap";
-import { WarningCircleIcon } from "@phosphor-icons/react/dist/csr/WarningCircle";
-import { XCircleIcon } from "@phosphor-icons/react/dist/csr/XCircle";
 import { useQueryClient } from "@tanstack/react-query";
 import type { CellData } from "@tanstack/react-table";
 import { cn } from "cn";
@@ -57,6 +51,7 @@ import {
 import { type FilterConfig } from "~/ui/data-table/table-meta";
 import { LazyTooltip } from "~/ui/primitives/tooltip";
 import { KindTag } from "~/ui/records/kind-tag";
+import { STAGE_PRESENTATION, StageGlyph } from "~/ui/records/state-badge";
 
 /** Filter definition for use in useEntityList options */
 interface FilterDef {
@@ -96,18 +91,6 @@ function rowMachinery(row: object) {
 
 type MachinerySummary = z.infer<typeof machineryListFields>;
 
-const STAGE_ICON = {
-  done: { Icon: CheckCircleIcon, tone: "text-positive/85" },
-  working: { Icon: SpinnerGapIcon, tone: "text-running" },
-  waiting: { Icon: ClockIcon, tone: "text-muted-foreground/75" },
-  needs_you: { Icon: WarningCircleIcon, tone: "text-needs" },
-  stuck: { Icon: XCircleIcon, tone: "text-destructive" },
-  ended: { Icon: MinusCircleIcon, tone: "text-muted-foreground/60" },
-} as const satisfies Record<
-  KernelStage,
-  { Icon: typeof ClockIcon; tone: string }
->;
-
 function compactActorLabel(actor: KernelActor): string {
   switch (actor) {
     case "agent":
@@ -122,7 +105,7 @@ function compactActorLabel(actor: KernelActor): string {
 }
 
 function MachineryStageCell({ work }: { work: MachinerySummary }) {
-  const { Icon, tone } = STAGE_ICON[work.stage];
+  const { mark, fill } = STAGE_PRESENTATION[work.stage];
   const stageLabel = kernelStageLabel(work.stage);
   const actorLabel = work.nextActor ? kernelActorLabel(work.nextActor) : null;
   const compactText =
@@ -167,12 +150,10 @@ function MachineryStageCell({ work }: { work: MachinerySummary }) {
         data-machinery-stage={work.stage}
         className={cn(
           "inline-flex max-w-full min-w-0 items-center gap-1 text-xs",
-          work.stage === "needs_you" || work.stage === "stuck"
-            ? cn(tone, "font-medium")
-            : "text-muted-foreground",
+          fill ? cn(mark, "font-medium") : "text-muted-foreground",
         )}
       >
-        <Icon aria-hidden className={cn("size-3.5 shrink-0", tone)} />
+        <StageGlyph stage={work.stage} />
         {compactText ? (
           <span className="min-w-0 truncate">{compactText}</span>
         ) : (

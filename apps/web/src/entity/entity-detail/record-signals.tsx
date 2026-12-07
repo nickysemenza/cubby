@@ -12,16 +12,13 @@ import {
   useQuery,
   useQueryClient,
 } from "@tanstack/react-query";
-import { Link, useNavigate } from "@tanstack/react-router";
+import { useNavigate } from "@tanstack/react-router";
 import { lazy, type ReactNode, Suspense } from "react";
 
+import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { renderDetailFieldValue } from "~/entity/display/entity-display";
 import { readRecordState } from "~/entity/display/list-renderers/generic-state";
-import {
-  entities,
-  entityDetailParams,
-  isBrowserRoutedEntity,
-} from "~/entity/entities";
+import { isBrowserRoutedEntity } from "~/entity/entities";
 import { WhyValue } from "~/entity/fields/explanation/why-value";
 import { useMachinery } from "~/entity/machinery/record-machinery";
 import { entityMetadata } from "~/entity/metadata";
@@ -37,6 +34,7 @@ import { formatCount, formatCurrency } from "~/lib/number-format";
 import { SparkBars } from "~/ui/charts/spark-bars";
 import { ErrorDisplay } from "~/ui/feedback/error-display";
 import { useHydrated } from "~/ui/hooks/use-hydrated";
+import { Panel } from "~/ui/layout/panel";
 import {
   Popover,
   PopoverContent,
@@ -44,7 +42,7 @@ import {
 } from "~/ui/primitives/popover";
 import { Skeleton } from "~/ui/primitives/skeleton";
 import { type KeyNumber, KeyNumbers } from "~/ui/records/key-numbers";
-import { StateMark } from "~/ui/records/state-badge";
+import { StateMark, StageGlyph, StateBadge } from "~/ui/records/state-badge";
 
 import { readPathValue } from "../read-path";
 import type { DetailRecordOf, GenericDetailEntity } from "./detail-record";
@@ -528,7 +526,7 @@ const needsMark = (failed: boolean) =>
   failed ? (
     <StateMark kind="failed" />
   ) : (
-    <StateMark kind="needs" className="size-1.5 rounded-full bg-needs" />
+    <StageGlyph stage="needs_you" className="size-1.5 rounded-full" />
   );
 
 /** One open item: its number key, its mark, what waits and its action. */
@@ -593,20 +591,20 @@ export function RecordNeedsBar<E extends GenericDetailEntity>({
   const queued = needs.items.length + needs.rows.length;
   const offset = queued + (needs.suggestions > 0 ? 1 : 0);
   return (
-    <section
+    <Panel
+      tone="record"
       aria-label="Needs you"
       data-record-needs
-      className="record-card record-needs"
+      className="record-needs"
+      render={<section />}
     >
       <div className="flex min-w-0 flex-wrap items-center gap-x-4 gap-y-1">
-        <span
-          data-testid="needs-you"
-          className="inline-flex h-(--pill-height) shrink-0 items-center gap-1.5 rounded-full bg-needs px-2 text-xs font-semibold text-needs-foreground"
-        >
-          Needs you
-          <span className="font-mono tabular-nums">
-            {formatCount(needs.count)}
-          </span>
+        <span data-testid="needs-you" className="shrink-0">
+          <StateBadge
+            option={{ label: "Needs you", stage: "needs_you" }}
+            phase="needs"
+            reason={formatCount(needs.count)}
+          />
         </span>
         {needs.error ? (
           <ErrorDisplay error={needs.error} title="Needs you" />
@@ -623,13 +621,13 @@ export function RecordNeedsBar<E extends GenericDetailEntity>({
                 {target.success &&
                 item.id &&
                 isBrowserRoutedEntity(target.data) ? (
-                  <Link
-                    to={entities[target.data].routes.detail}
-                    params={entityDetailParams(item.id)}
+                  <EntityRefLink
+                    entity={target.data}
+                    id={item.id}
+                    name={item.title}
+                    bare
                     className="min-w-0"
-                  >
-                    {item.title}
-                  </Link>
+                  />
                 ) : (
                   <span className="min-w-0">{item.title}</span>
                 )}
@@ -701,6 +699,6 @@ export function RecordNeedsBar<E extends GenericDetailEntity>({
           </Suspense>
         </div>
       ) : null}
-    </section>
+    </Panel>
   );
 }

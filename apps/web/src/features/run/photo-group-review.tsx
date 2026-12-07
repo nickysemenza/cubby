@@ -74,8 +74,11 @@ import { createRequestBatcher } from "~/integrations/tanstack-query/request-batc
 import { Picker as SuggestPicker } from "~/ui/combobox/picker";
 import { EmptyState } from "~/ui/feedback/empty-state";
 import { showErrorToast } from "~/ui/feedback/error-details";
+import { InlineLoadFailure } from "~/ui/feedback/load-failure";
+import { LoadingLine } from "~/ui/feedback/loading-line";
 import { useIsMobile } from "~/ui/hooks/use-mobile";
 import { Disclosure } from "~/ui/layout/disclosure";
+import { Panel } from "~/ui/layout/panel";
 import { Row } from "~/ui/layout/row";
 import { Section } from "~/ui/layout/section";
 import { Stack } from "~/ui/layout/stack";
@@ -1092,7 +1095,11 @@ function ExistingProductChanges({
         green; removed text is red and struck through.
       </Description>
       {current.isError ? (
-        <StatusText tone="destructive">{current.error.message}</StatusText>
+        <InlineLoadFailure
+          title="the current Product"
+          error={current.error}
+          onRetry={() => void current.refetch()}
+        />
       ) : null}
       {product ? (
         <Stack gap="sm">
@@ -1818,9 +1825,11 @@ function ProductPanel({
             identifiers={productIdentifiers}
           />
           {currentProduct.isError ? (
-            <StatusText tone="destructive">
-              {currentProduct.error.message}
-            </StatusText>
+            <InlineLoadFailure
+              title="the current Product"
+              error={currentProduct.error}
+              onRetry={() => void currentProduct.refetch()}
+            />
           ) : null}
           {product.existing ? (
             currentProduct.data ? (
@@ -1947,11 +1956,10 @@ function PhotoProductSuggestions({
       {selectedClosest ? null : !group ? (
         <Description size="xs">Checking existing Products…</Description>
       ) : closest && strongDuplicate ? (
-        <Row
-          gap="xs"
-          align="center"
-          wrap
-          className="rounded bg-warning/10 px-2 py-1 text-xs text-warning"
+        <Panel
+          tone="warning"
+          className="text-xs"
+          render={<Row gap="xs" align="center" wrap />}
         >
           Possible duplicate:
           <EntityRefLink
@@ -1961,7 +1969,7 @@ function PhotoProductSuggestions({
           <Button size="sm" variant="ghost" onClick={() => setOpen(!open)}>
             {open ? "Hide" : "Compare"}
           </Button>
-        </Row>
+        </Panel>
       ) : closest ? (
         // Weak lexical neighbours are not evidence; offer the list without naming one.
         <Button
@@ -3236,9 +3244,15 @@ export function PhotoGroupReview({
     });
 
   if (query.isLoading && !query.data)
-    return <StatusText>Loading proposed groups…</StatusText>;
+    return <LoadingLine label="Loading proposed groups…" />;
   if (query.isError && !query.data)
-    return <StatusText tone="destructive">{query.error.message}</StatusText>;
+    return (
+      <InlineLoadFailure
+        title="proposed groups"
+        error={query.error}
+        onRetry={() => void query.refetch()}
+      />
+    );
   if (!query.data) return null;
 
   const { review, images } = query.data;
