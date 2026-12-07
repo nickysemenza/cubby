@@ -11,17 +11,23 @@ import { integer, pgSchema, text, timestamp, uuid } from "drizzle-orm/pg-core";
 import { z } from "zod";
 
 import type { Database } from "~/server/db/database";
+import { textArrayParam } from "~/server/db/helpers/array-param";
+import { uuidArrayParam } from "~/server/db/helpers/query";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { vendor } from "~/server/db/schema";
 import {
+  allScopes,
   defineAsk,
   defineEvidence,
   defineModule,
   defineReconciler,
   bindingWrites,
   recordSubject,
+  rowRule,
   source,
+  valuesAsScopeKeys,
   writes,
+  type Dependents,
   type DriftPolicy,
 } from "~/server/kernel/declare";
 
@@ -133,10 +139,67 @@ export const PURCHASE_SCOPE = "fixture.purchase";
 export const CATEGORY_SCOPE = "fixture.category";
 export const PURCHASE_TABLE = "FixturePurchase";
 
+/** A fixture order scope reads its own charges and receipts and the charges bound to it. */
+const purchaseDependents = (predicateReceipts: boolean): Dependents => ({
+  rules: [
+    { family: "order:", scopes: valuesAsScopeKeys },
+    rowRule(
+      "row:FixtureCharge:",
+      (ids) => sql`
+        SELECT charge."orderRef" AS key FROM kernel_fixture."FixtureCharge" charge
+        WHERE charge.id = ANY(${uuidArrayParam(ids)})
+        UNION
+        SELECT bound."scopeKey" FROM "EvidenceBinding" bound
+        WHERE bound."scopeKind" = ${PURCHASE_SCOPE}
+          AND bound."factId" = ANY(${textArrayParam(ids)})`,
+    ),
+    rowRule(
+      "row:FixtureReceipt:",
+      (ids) => sql`
+        SELECT receipt."orderRef" AS key FROM kernel_fixture."FixtureReceipt" receipt
+        WHERE receipt.id = ANY(${uuidArrayParam(ids)})
+        UNION
+        SELECT bought."orderRef" AS key FROM kernel_fixture."FixturePurchase" bought
+        WHERE bought."receiptId" = ANY(${uuidArrayParam(ids)})`,
+    ),
+    ...(predicateReceipts
+      ? [
+          {
+            family: "table:FixtureReceipt",
+            exact: true as const,
+            scopes: () => allScopes(PURCHASE_SCOPE),
+          },
+        ]
+      : []),
+  ],
+  // Predicate receipt reads are paired with the receipt row/table rules above.
+  unread: predicateReceipts
+    ? ["column:", "merchant:"]
+    : ["table:", "column:", "merchant:"],
+});
+
+/** A fixture category scope reads its Purchase and the receipt hints of its merchant. */
+const categoryDependents: Dependents = {
+  rules: [
+    { family: "row:FixturePurchase:", scopes: valuesAsScopeKeys },
+    { family: `decision:${PURCHASE_TABLE}:`, scopes: valuesAsScopeKeys },
+    {
+      family: "merchant:",
+      scopes: (merchants) => sql`
+        SELECT bought.id::text AS key FROM kernel_fixture."FixturePurchase" bought
+        WHERE bought.merchant = ANY(${textArrayParam(merchants)})`,
+    },
+  ],
+  unread: ["table:", "column:", "order:"],
+};
+
 export const chargeEvidence = defineEvidence({
   kind: "fixture.charge",
   table: fixtureCharge,
   keys: (row) => [`order:${row.orderRef}`],
+  lookup: {
+    "order:": (refs) => inArray(fixtureCharge.orderRef, [...refs]),
+  },
   discovers: (row) => [{ kind: PURCHASE_SCOPE, key: row.orderRef }],
 });
 
@@ -154,6 +217,11 @@ export const receiptEvidence = defineEvidence({
     `order:${row.orderRef}`,
     ...(row.merchant ? [`merchant:${row.merchant}`] : []),
   ],
+  lookup: {
+    "order:": (refs) => inArray(fixtureReceipt.orderRef, [...refs]),
+    "merchant:": (merchants) =>
+      inArray(fixtureReceipt.merchant, [...merchants]),
+  },
   discovers: (row) => [{ kind: PURCHASE_SCOPE, key: row.orderRef }],
   ownership: {
     key: sql`${fixtureReceipt.owner}`,
@@ -379,6 +447,7 @@ export function fixtureModule(hooks: FixtureHooks = {}) {
           } satisfies DriftPolicy,
         }
       : {}),
+    dependents: purchaseDependents(!!hooks.predicateReceipts),
     async load(reads, keys) {
       await hooks.onLoad?.(PURCHASE_SCOPE, keys);
       const entries = await Promise.all(
@@ -570,6 +639,7 @@ export function fixtureModule(hooks: FixtureHooks = {}) {
     ],
     writes: [categoryWrites],
     asks: [categorize],
+    dependents: categoryDependents,
     async load(reads, keys) {
       await hooks.onLoad?.(CATEGORY_SCOPE, keys);
       const entries = await Promise.all(

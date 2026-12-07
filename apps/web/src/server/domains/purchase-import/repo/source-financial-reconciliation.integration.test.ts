@@ -17,7 +17,6 @@ import { relationalSql } from "~/server/db/helpers/relational-sql";
 import {
   drift,
   evidenceBinding,
-  factKey,
   manualEntry,
   recordKey,
   scopeState,
@@ -1283,11 +1282,10 @@ describe("accepted source financial reconciliation", () => {
         })
         .returning({ id: manualEntry.id });
       if (!snapshot) throw new Error("Synthetic aggregate snapshot is missing");
-      await database.insert(factKey).values({
-        key: `purchaseEvent:${scope.key}`,
-        factKind: "manualEntry",
-        factId: snapshot.id,
-      });
+      await database
+        .update(manualEntry)
+        .set({ factKeys: [`purchaseEvent:${scope.key}`] })
+        .where(eq(manualEntry.id, snapshot.id));
       await database.insert(evidenceBinding).values({
         scopeKind: scope.kind,
         scopeKey: scope.key,

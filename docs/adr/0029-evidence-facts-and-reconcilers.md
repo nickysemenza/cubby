@@ -35,67 +35,72 @@ own the executable interface.
 ### Invalidation and publication
 
 A writer discovers scopes from changed facts and invalidates existing consumers
-through their recorded keys in the same transaction. An initial empty search
-for an order must wake when its first candidate appears. A lookup registers
-both its key and the revision it read. If a writer changed that revision
-before registration, the consumer owes another visit. A scope replaces its
-dependencies as it computes; discarded inputs cease to wake it. Reordering
-work can improve throughput but cannot determine the result. Repeated changes
-to one pending scope coalesce without pushing an already-due visit into the
-future.
+from current rows in the same transaction. No table stores which scope read
+which key. An initial empty search for an order must wake when its first
+candidate appears. Reordering work can improve throughput but cannot
+determine the result. Repeated changes to one pending scope coalesce without
+pushing an already-due visit into the future.
 
-#### Shadow-mode rollout gate
+#### Row-derived discovery
 
-`ScopeDep` stores each scope's read keys, `KeyRev` stores each key's
-revision and `FactKey` indexes evidence by key. A later change can drop all
-three only if Cubby can find every affected scope from current rows. Each
-reconciler declares `dependents`
+Each reconciler declares `dependents`
 ([kernel/dependents.ts](../../apps/web/src/server/kernel/dependents.ts)).
-Its rules map a key family to the scopes that read it. Its `unread` list
-names declared families the reconciler never reads. Its `unresolved` list
-names families with no rule yet, with a reason, and marks families a rule
-covers only in part. The kernel derives the shared families: decisions on a
-scope or one of its records, owned records, bindings and Asks. A unit test
-fails when a declared family appears in none of those lists. Domain reads
-of `FactKey` for `orderObservation` go only through
-[order-observation-keys.ts](../../apps/web/src/server/domains/purchase-money/repo/order-observation-keys.ts),
-so retiring the index changes one module. Pass effect receipts use their own
-`PassEffectReceipt` table, not `KeyRev`.
+Its rules map a key family to SQL that finds, from current rows, every scope
+that can read a key of that family. Its `unread` list names declared families
+the reconciler never reads. The kernel derives the shared families: decisions
+on a scope or one of its records, owned records, bindings, Asks and declared
+read indexes. `markDirty` wakes the union of the explicit discoveries, each
+reconciler's `discover` and its `dependents`. Only known scopes wake: a scope
+with a `ScopeState` or `ScopeDirty` row.
 
-`ScopeDep` still decides which scopes `markDirty` wakes. After each wake,
-`markDirty` runs a read-only shadow comparison
-([kernel/shadow-discover.ts](../../apps/web/src/server/kernel/shadow-discover.ts)).
-The comparison runs in its own savepoint with a 500 ms timeout, so it cannot
-fail the write, delay it unbounded or change its wake. It reports every
-`ScopeDep` target the following missed: the explicit discoveries, the
-reconciler's `discover` and its `dependents`. Each miss is reported as a
-`kernel.shadow-discover` log line and a `shadow_discover_miss` Analytics
-Engine point, grouped by scope kind and key family. A scope is unsettled
-unless it has ended, merged, or is done with no gap. An unsettled miss logs a
-warning. A settled miss logs at info.
+Completeness is enforced twice. A unit test fails when a declared family
+appears in no rule and no `unread` entry; there is no partial or unresolved
+classification. At runtime, every key a computation records must match a
+rule or an `unread` family, or the computation fails with a contract error
+before it can publish. A reconciler that reads a new family therefore fails
+loudly instead of silently missing a wake.
 
-Keep `ScopeDep`, `KeyRev` and `FactKey` until all of these hold:
+A shared lookup index (`sharedLookup`) wakes only unsettled scopes: dirty
+scopes, scopes with an open gap other than drift, and scopes whose basis has
+no facts and no binding yet. This mirrors compute, which protects an accepted
+scope's shared lookups from changing its output. An index that routes until
+accepted also wakes scopes that do not yet own a record of its entity.
 
-1. Production has run with shadow mode for at least 14 consecutive days and
-   has logged no unsettled miss.
-2. Every settled miss in that window has an explanation. Either the family
-   is a known no-op for accepted history, or a rule now covers it.
-3. No reconciler declares an `unresolved` or partial family. Each was either
-   given a rule or proved unread, and that change restarted the 14 days.
-4. The comparison's p95 latency stays below its timeout, and its timeouts
-   are under 0.1% of `markDirty` calls.
+Evidence keys live on the evidence rows. `SourceOrderObservation.factKeys`
+and `ManualEntry.factKeys` hold each fact's order, identity, claim and
+payment keys under GIN indexes, so an order key resolves through one indexed
+lookup ([order-observation-keys.ts](../../apps/web/src/server/domains/purchase-money/repo/order-observation-keys.ts)).
+Index change detection and membership compare in memory against those rows.
+The vendor-merge order-key move rewrites these columns in place. Pass effect
+receipts use their own `PassEffectReceipt` table.
 
-Only then may `markDirty` wake from discovery alone. Dropping the tables is
-a separate staged destructive migration
-([production migrations](../runbooks/production-migrations.md#staged-destructive-migration-rare)).
+Over-waking is safe and under-waking is a bug, so rules approximate soundly.
+The known costs are:
+
+- A transaction amount reaches peers and purchases by `abs(amountMinor)` with
+  no plain amount index. That search scans `FinancialTransaction` within the
+  household.
+- A `fields` veto on a JSON, array or timestamp column wakes every record of
+  that entity, because a text match on the stored value is not exact.
+- A label rename wakes each record that references the label and its
+  siblings.
+- A vendor merge scans `ScopeState` inputs, basis and gaps for each moved
+  order key.
+- Rare reference data (accounts, statement cores, ledger parties, members,
+  spending categories, vendor accounts) wakes every known scope of the
+  reconciler.
 
 A worker claims a scope, loads its inputs, computes its desired records and
 compares them with the live bindings. It can do expensive reads and computation
-outside the write transaction. Publication takes the household write gate and
-checks the claim, input revisions and scope sequence. A changed input or expired
-claim discards the speculative result. Commit records the resulting values,
-bindings, decisions, work and downstream invalidations together. A failure
-cannot publish money without publishing the evidence that accounts for it.
+outside the write transaction. Publication takes the lane's write gate, locks
+the scope's `ScopeDirty` row and checks its claim token and `seq`. Every input
+mutation raises the `seq` of each scope its keys reach through the rules above,
+including a first-run scope and a scope in another lane. A moved `seq` or an
+expired claim discards the speculative result. Drift approval publishes only
+an effect that still matches under the same fence. Commit records the
+resulting values, bindings, decisions, work and downstream invalidations
+together. A failure cannot publish money without publishing the evidence that
+accounts for it.
 
 The write gate is split by lane into three independent transaction-scoped
 advisory locks so background mail and catalog work never queue interactive

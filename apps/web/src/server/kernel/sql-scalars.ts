@@ -13,9 +13,6 @@ export const int8 = z
   .transform(Number)
   .refine(Number.isSafeInteger, "int8 exceeds a safe integer");
 
-/** A `jsonb_object_agg(key, rev)` revision map. */
-export const int8Map = z.record(z.string(), int8);
-
 /** `isoText` output → an instant. */
 export const isoInstant = z.iso
   .datetime()

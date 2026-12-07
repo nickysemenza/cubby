@@ -248,7 +248,12 @@ export async function loadOrderPurchaseInput(
   }: { eventBindings: Binding[]; storedBindings: Binding[] },
 ): Promise<Input> {
   const [facts, boundOrders, boundPayments] = await Promise.all([
-    reads.facts(orderEvidence, [input.key]),
+    // Only an order scope key names order observations; a bank-keyed event
+    // reaches its orders through its bindings.
+    reads.facts(
+      orderEvidence,
+      input.key.startsWith("order:") ? [input.key] : [],
+    ),
     reads.rows(
       sourceOrderObservation,
       eventBindings.flatMap((row) =>

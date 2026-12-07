@@ -4,31 +4,30 @@ import { textArrayParam } from "~/server/db/helpers/array-param";
 import { uuidArrayParam } from "~/server/db/helpers/query";
 
 import type { Key, Reconciler } from "./define";
+import { DRIFT_GAP_INPUTS } from "./held-gap";
 import { entityShortcodes } from "./identity-keys";
-import { acceptedContentKey } from "./reads";
+import { KernelContractError } from "./reads";
 
 /**
- * Reverse dependency discovery (ADR 0029, "Shadow-mode rollout gate").
+ * Reverse dependency discovery (ADR 0029, "Invalidation and publication").
  *
- * `ScopeDep` records, per scope, every key its last computation read, and
- * `markDirty` wakes the scopes holding a raised key. Retiring `ScopeDep`
- * (with `KeyRev` and `FactKey`) needs the opposite direction: given raised
- * keys, find every scope that would have read one of them from the rows the
- * keys name. A reconciler declares that as its {@link Dependents}:
+ * A mutation names the keys it changed; `markDirty` wakes every scope that
+ * reads one of them, resolved from current rows. A reconciler declares that
+ * resolution as its {@link Dependents}:
  *
  * - `rules` resolve one key family (a key prefix) to the reconciler's scope
- *   keys from current rows, without `ScopeDep` or `FactKey`;
- * - `unresolved` names each family it can read that no rule resolves yet,
- *   with the reason.
+ *   keys from current rows;
+ * - `unread` names each declared family the reconciler never reads.
  *
  * The kernel adds the families every reconciler shares (see
- * {@link kernelDependentRules}). Until the rollout gate passes, `ScopeDep`
- * stays authoritative for waking and these rules only feed shadow mode,
- * which reports every unsettled scope `ScopeDep` woke that they missed.
+ * {@link kernelDependentRules}). Every declared family must be covered by a
+ * rule or stated unread; `dependents.unit.test.ts` enforces it.
  */
 export type DependentRule = {
   /** The key prefix this rule resolves; the remainder of each key is its value. */
   readonly family: string;
+  /** Additional key prefixes resolved by this same SQL template in one pass. */
+  readonly alsoFamilies?: readonly string[];
   /** The family is one exact key rather than a prefix. */
   readonly exact?: true;
   /** `SELECT <text> AS key` of this reconciler's scope keys reading `values`. */
@@ -38,14 +37,9 @@ export type DependentRule = {
 export type Dependents = {
   readonly rules: readonly DependentRule[];
   /**
-   * Families read but not resolvable from current rows yet, by reason. A
-   * family that also has a rule is resolved only in part.
-   */
-  readonly unresolved?: Readonly<Record<string, string>>;
-  /**
-   * Declared families this reconciler never reads (for example a table it
-   * reads only by row, never by column or predicate). Shadow mode reports a
-   * wrong entry as a miss.
+   * Declared families this reconciler never reads, or whose changes cannot
+   * change its output (for example a table it reads only by row, never by
+   * column or predicate).
    */
   readonly unread?: readonly string[];
 };
@@ -56,11 +50,68 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
 export const uuidValues = (values: readonly string[]) =>
   values.filter((value) => UUID.test(value)).map((id) => id.toLowerCase());
 
+const sqlText = (value: string) => sql.raw(`'${value.replaceAll("'", "''")}'`);
+
+/**
+ * Whether the text `key` names a scope of `scope` that has run or is pending.
+ * A pending scope counts: its first run may be loading right now, and only a
+ * raised `seq` fences that run against this write.
+ */
+export const isKnownScope = (scope: string, key: SQL) => sql`(
+  EXISTS (
+    SELECT 1 FROM "ScopeState" known_state
+    WHERE known_state."scopeKind" = ${sqlText(scope)} AND known_state."scopeKey" = ${key}
+  ) OR EXISTS (
+    SELECT 1 FROM "ScopeDirty" known_dirty
+    WHERE known_dirty."scopeKind" = ${sqlText(scope)} AND known_dirty."scopeKey" = ${key}
+  ))`;
+
 /** Values that already are scope keys of `scope`, limited to known scopes. */
 export const knownScopeKeys = (scope: string, values: readonly string[]) => sql`
-  SELECT state."scopeKey" AS key FROM "ScopeState" state
-  WHERE state."scopeKind" = ${scope}
-    AND state."scopeKey" = ANY(${textArrayParam(values)})`;
+  SELECT value AS key FROM unnest(${textArrayParam(values)}) AS value
+  WHERE ${isKnownScope(scope, sql`value`)}`;
+
+/**
+ * Every known scope of `scope`. Only reference data that changes rarely and
+ * that a reconciler reads across most of its scopes (an account, a party, a
+ * member) resolves this widely; the extra visits find their inputs unchanged.
+ */
+export const allScopes = (scope: string) => sql`
+  SELECT state."scopeKey" AS key FROM "ScopeState" state WHERE state."scopeKind" = ${sqlText(scope)}
+  UNION
+  SELECT dirty."scopeKey" FROM "ScopeDirty" dirty WHERE dirty."scopeKind" = ${sqlText(scope)}`;
+
+/** A rule waking every known scope of `scope`; see {@link allScopes}. */
+export const everyScopeRule = (
+  scope: string,
+  family: string,
+): DependentRule => ({
+  family,
+  scopes: () => allScopes(scope),
+});
+
+const DRIFT_GAP_LIST_SQL = sql.raw(
+  [...DRIFT_GAP_INPUTS].map((v) => `'${v.replaceAll("'", "''")}'`).join(", "),
+);
+
+/**
+ * Scopes of `scope` that a shared lookup can still change: pending scopes,
+ * scopes holding an open (non-drift) gap, and scopes with no accepted basis
+ * or binding. An accepted scope ignores shared lookup changes (see
+ * `protectSharedLookups` in compute).
+ */
+export const unsettledScopes = (scope: string) => sql`
+  SELECT dirty."scopeKey" AS key FROM "ScopeDirty" dirty WHERE dirty."scopeKind" = ${sqlText(scope)}
+  UNION
+  SELECT state."scopeKey" FROM "ScopeState" state
+  WHERE state."scopeKind" = ${sqlText(scope)}
+    AND state.gaps <> '[]'::jsonb
+    AND EXISTS (
+      SELECT 1 FROM jsonb_array_elements(state.gaps) gap
+      WHERE NOT (gap->>'input' IN (${DRIFT_GAP_LIST_SQL})))`;
+
+/** The empty scope-key set. */
+export const noScopes = sql`SELECT NULL::text AS key WHERE false`;
 
 /** Values that name a scope key of `scope`, whether or not it has run. */
 export const valuesAsScopeKeys = (values: readonly string[]) =>
@@ -78,7 +129,7 @@ export const recordOwners = (
       SELECT owner."scopeKey" AS key FROM "RecordKey" owner
       WHERE owner."scopeKind" = ${scope} AND owner.entity = ${entity}
         AND owner."entityId" = ANY(${uuidArrayParam(uuids)})`
-    : sql`SELECT NULL::text AS key WHERE false`;
+    : noScopes;
 };
 
 /** A rule for uuid row ids resolved through one domain column. */
@@ -89,7 +140,7 @@ export const rowRule = (
   family,
   scopes: (values) => {
     const ids = uuidValues(values);
-    return ids.length ? scopes(ids) : sql`SELECT NULL::text AS key WHERE false`;
+    return ids.length ? scopes(ids) : noScopes;
   },
 });
 
@@ -98,15 +149,13 @@ const recordEntity = (target: Reconciler["writes"][number]) =>
 
 /**
  * The families every reconciler shares, resolved from kernel rows:
- * the scope's own decision and ownership keys, owned records, member
- * decisions on a scope or record subject, evidence bindings it owns and the
- * Asks it waits on.
+ * the scope's own ownership keys, owned records, member decisions on a scope
+ * or record subject, evidence bindings it owns and the Asks it waits on.
  */
 function kernelDependentRules(reconciler: Reconciler): DependentRule[] {
   const scope = reconciler.scope;
   const written = reconciler.writes.filter((target) => !target.bindingKind);
   const rules: DependentRule[] = [
-    { family: `scope-decision:${scope}:`, scopes: valuesAsScopeKeys },
     { family: `owned:${scope}:`, scopes: valuesAsScopeKeys },
     // A decision addressed to the scope itself (`<scope>:<key>` subjects:
     // booking authority, member choices) or to its drift proposal.
@@ -126,10 +175,11 @@ function kernelDependentRules(reconciler: Reconciler): DependentRule[] {
         SELECT state."scopeKey" AS key FROM "ScopeState" state
         WHERE state."scopeKind" = ${scope} AND state.gaps <> '[]'::jsonb`,
     },
-    // A first answer for a hash reaches the scopes that asked for it.
+    // A first answer or terminal Ask decision reaches the scopes that asked for it.
     {
       family: "answer:",
-      scopes: (values) => sql`
+      alsoFamilies: ["decision:ask:"],
+      scopes: (values: readonly string[]) => sql`
         SELECT waiter."scopeKey" AS key FROM "AskScope" waiter
         JOIN "Ask" asked ON asked.id = waiter."askId"
         WHERE waiter."scopeKind" = ${scope}
@@ -139,19 +189,57 @@ function kernelDependentRules(reconciler: Reconciler): DependentRule[] {
   for (const target of written) {
     const entity = recordEntity(target);
     const owners = (ids: readonly string[]) => recordOwners(scope, entity, ids);
-    rules.push(
-      { family: `owner:${entity}:`, scopes: owners },
-      { family: `decision:${entity}:`, scopes: owners },
-      { family: `row:${target.name}:`, scopes: owners },
-    );
+    rules.push({
+      family: `owner:${entity}:`,
+      alsoFamilies: [`decision:${entity}:`, `row:${target.name}:`],
+      scopes: owners,
+    });
   }
+  const declaredFamilies = new Set(
+    (reconciler.dependents?.rules ?? []).flatMap((rule) => ruleFamilies(rule)),
+  );
+  // A shared lookup reaches only scopes it can still change; a routing index
+  // only scopes that own no accepted record of its entity yet — unless the
+  // reconciler declared a narrower rule for that index family.
+  const sharedLookupFamilies: string[] = [];
+  const routesByEntity = new Map<string, string[]>();
+  for (const source of reconciler.reads) {
+    if (source.type !== "table") continue;
+    for (const index of source.indexes ?? []) {
+      const family = `index:${index.name}:`;
+      if (declaredFamilies.has(family)) continue;
+      if (index.sharedLookup) sharedLookupFamilies.push(family);
+      if (index.routesUntilAccepted) {
+        const list = routesByEntity.get(index.routesUntilAccepted) ?? [];
+        list.push(family);
+        routesByEntity.set(index.routesUntilAccepted, list);
+      }
+    }
+  }
+  if (sharedLookupFamilies.length)
+    rules.push({
+      family: sharedLookupFamilies[0]!,
+      alsoFamilies: sharedLookupFamilies.slice(1),
+      scopes: () => unsettledScopes(scope),
+    });
+  for (const [entity, families] of routesByEntity)
+    rules.push({
+      family: families[0]!,
+      alsoFamilies: families.slice(1),
+      scopes: () => sql`
+        SELECT known.key FROM (${allScopes(scope)}) known
+        WHERE NOT EXISTS (
+          SELECT 1 FROM "RecordKey" owner
+          WHERE owner."scopeKind" = ${sqlText(scope)} AND owner."scopeKey" = known.key
+            AND owner.entity = ${sqlText(entity)})`,
+    });
   if (reconciler.reads.some((source) => source.type === "bindings"))
     rules.push(
       {
         family: "binding:event:",
         scopes: (values) => sql`
           SELECT bound."scopeKey" AS key FROM "EvidenceBinding" bound
-          WHERE bound."scopeKind" = ${scope}
+          WHERE bound."scopeKind" = ${sqlText(scope)}
             AND bound."eventKey" = ANY(${textArrayParam(values)})
           UNION ${knownScopeKeys(scope, values)}`,
       },
@@ -159,7 +247,7 @@ function kernelDependentRules(reconciler: Reconciler): DependentRule[] {
         family: "binding:fact:",
         scopes: (values) => sql`
           SELECT bound."scopeKey" AS key FROM "EvidenceBinding" bound
-          WHERE bound."scopeKind" = ${scope}
+          WHERE bound."scopeKind" = ${sqlText(scope)}
             AND bound."factKind" || ':' || bound."factId" = ANY(${textArrayParam(values)})`,
       },
     );
@@ -176,7 +264,6 @@ function kernelDependentRules(reconciler: Reconciler): DependentRule[] {
 export function declaredKeyFamilies(reconciler: Reconciler): string[] {
   const scope = reconciler.scope;
   const families = new Set<string>([
-    `scope-decision:${scope}:`,
     `owned:${scope}:`,
     `decision:${scope}:`,
     `decision:drift:${scope}:`,
@@ -203,10 +290,10 @@ export function declaredKeyFamilies(reconciler: Reconciler): string[] {
     families.add(`table:${source.name}`);
     for (const column of source.columns)
       families.add(`column:${source.name}:${column}`);
-    for (const index of source.indexes ?? []) {
+    // Accepted lookup content is compared on the next visit, never raised by
+    // a write: the lookup's own index key wakes the scope.
+    for (const index of source.indexes ?? [])
       families.add(`index:${index.name}:`);
-      families.add(acceptedContentKey(`index:${index.name}:`));
-    }
   }
   if (reconciler.identityKinds?.length) {
     families.add("row:Entity:");
@@ -221,32 +308,69 @@ export const dependentRules = (reconciler: Reconciler): DependentRule[] => [
   ...(reconciler.dependents?.rules ?? []),
 ];
 
-/** How a family is covered: by rules, by a stated gap, or not at all. */
+const ruleFamilies = (rule: DependentRule): readonly string[] =>
+  rule.alsoFamilies ? [rule.family, ...rule.alsoFamilies] : [rule.family];
+
+/** How a family is covered: by rules, stated unread, or not at all. */
 export function familyCoverage(
   reconciler: Reconciler,
   family: string,
-): "rule" | "partial" | "unread" | "unresolved" | "missing" {
-  const unresolved = Object.keys(reconciler.dependents?.unresolved ?? {});
+): "rule" | "unread" | "missing" {
   if (
     dependentRules(reconciler).some((rule) =>
-      rule.exact ? rule.family === family : covers(rule.family, family),
+      ruleFamilies(rule).some((rf) =>
+        rule.exact ? rf === family : covers(rf, family),
+      ),
     )
   )
-    return unresolved.some((prefix) => covers(prefix, family))
-      ? "partial"
-      : "rule";
+    return "rule";
   if (
     (reconciler.dependents?.unread ?? []).some((prefix) =>
       covers(prefix, family),
     )
   )
     return "unread";
-  if (unresolved.some((prefix) => covers(prefix, family))) return "unresolved";
   return "missing";
 }
 
 /** A rule family covers a declared family it equals or is a prefix of. */
 const covers = (rule: string, family: string) => family.startsWith(rule);
+
+const coverage = new WeakMap<Reconciler, (key: Key) => boolean>();
+
+/**
+ * Throw unless every key a scope recorded belongs to a family a rule resolves
+ * or the reconciler states unread: a read no rule resolves would never wake
+ * its scope. Accepted lookup content is compared on the next visit, never
+ * raised by a write.
+ */
+export function assertResolvableReads(
+  reconciler: Reconciler,
+  keys: Iterable<Key>,
+): void {
+  // A fixture reconciler without declared dependents is woken only by kernel
+  // families and explicit discovery; every production reconciler declares them.
+  if (!reconciler.dependents) return;
+  let resolvable = coverage.get(reconciler);
+  if (!resolvable) {
+    const rules = dependentRules(reconciler);
+    const unread = reconciler.dependents?.unread ?? [];
+    resolvable = (key) =>
+      key.startsWith("accepted-content:") ||
+      rules.some((rule) =>
+        ruleFamilies(rule).some((rf) =>
+          rule.exact ? rf === key : key.startsWith(rf),
+        ),
+      ) ||
+      unread.some((prefix) => key.startsWith(prefix));
+    coverage.set(reconciler, resolvable);
+  }
+  for (const key of keys)
+    if (!resolvable(key))
+      throw new KernelContractError(
+        `Reconciler ${reconciler.scope} read ${key}, which no dependents rule resolves`,
+      );
+}
 
 /**
  * `SELECT key` of the reconciler's scopes reading any of `keys`, or null
@@ -259,11 +383,17 @@ export function dependentsSql(
 ): SQL | null {
   const parts: SQL[] = [];
   for (const rule of dependentRules(reconciler)) {
-    const values = rule.exact
-      ? keys.filter((key) => key === rule.family)
-      : keys.flatMap((key) =>
-          key.startsWith(rule.family) ? [key.slice(rule.family.length)] : [],
-        );
+    const families = ruleFamilies(rule);
+    const values = [
+      ...new Set(
+        rule.exact
+          ? keys.filter((key) => families.includes(key))
+          : keys.flatMap((key) => {
+              const matched = families.find((rf) => key.startsWith(rf));
+              return matched !== undefined ? [key.slice(matched.length)] : [];
+            }),
+      ),
+    ];
     if (values.length) parts.push(sql`(${rule.scopes(values)})`);
   }
   return parts.length ? sql.join(parts, sql` UNION `) : null;

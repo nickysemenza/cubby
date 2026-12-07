@@ -19,6 +19,7 @@ import { recordSourceTransactionRecords } from "~/server/domains/transaction-imp
 import * as changes from "~/server/generic/changes/repo/change";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
 import { systemPrincipal } from "~/server/http/authenticate";
+import { observeDirtyKeys } from "~/server/kernel/dirty";
 
 import { sourceTransactionRecordHandlers } from "./source-transaction-record.server";
 
@@ -317,20 +318,18 @@ describe("finance.record evidence admission", () => {
         expenses: 0,
       },
     ]);
-    const revisions = await getDb(ctx.db).execute(
-      sql`SELECT key, rev FROM "KeyRev" ORDER BY key`,
-      "objects",
-    );
-    expect(await invoke()).toMatchObject({
-      ok: true,
-      data: { inserted: 0, unchanged: 1 },
-    });
+    // An unchanged replay reports no change, so it wakes no reader.
+    const raised: string[] = [];
+    const stop = observeDirtyKeys((keys) => raised.push(...keys));
+    try {
+      expect(await invoke()).toMatchObject({
+        ok: true,
+        data: { inserted: 0, unchanged: 1 },
+      });
+    } finally {
+      stop();
+    }
     expect(await read()).toEqual(before);
-    expect(
-      await getDb(ctx.db).execute(
-        sql`SELECT key, rev FROM "KeyRev" ORDER BY key`,
-        "objects",
-      ),
-    ).toEqual(revisions);
+    expect(raised).toEqual([]);
   });
 });

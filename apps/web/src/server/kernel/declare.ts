@@ -45,9 +45,14 @@ export {
   scopeOwnerKey,
 } from "./keys";
 export {
+  allScopes,
+  everyScopeRule,
+  isKnownScope,
   knownScopeKeys,
+  noScopes,
   recordOwners,
   rowRule,
+  unsettledScopes,
   uuidValues,
   valuesAsScopeKeys,
   type DependentRule,

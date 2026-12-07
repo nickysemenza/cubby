@@ -27,7 +27,7 @@ import {
 } from "~/server/kernel/work-item-projection";
 
 import type { ColumnRef, ColumnValues, ScopeRef } from "./define";
-import { reindexRows, rowIndexKeys } from "./index-keys";
+import { rowIndexChanges, rowIndexKeys } from "./index-keys";
 import {
   bindingEventKey,
   bindingFactKey,
@@ -311,7 +311,7 @@ export async function mergeRecords(
     ownerKey(entity, keepId),
     ownerKey(entity, loserId),
     ...before.flatMap((row) => rowIndexKeys(registry, target.name, row)),
-    ...(await reindexRows(q, registry, target.name, [keepId, loserId], after)),
+    ...rowIndexChanges(registry, target.name, [keepId, loserId], after, before),
   ];
   const scopes = new Map<string, ScopeRef>();
   for (const owner of [...survivorOwners, ...absorbedOwners])

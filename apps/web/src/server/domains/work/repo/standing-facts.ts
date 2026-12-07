@@ -38,7 +38,7 @@ import {
   statementSellerResearch,
   statementSellerSubject,
 } from "@cubby/schemas/statement-answers";
-import { and, eq, getTableName, inArray, isNull, sql } from "drizzle-orm";
+import { and, eq, inArray, isNull, sql } from "drizzle-orm";
 import { z } from "zod";
 
 import type { Database } from "~/server/db/database";
@@ -759,9 +759,10 @@ export async function readStandingFactImpact(
     const index = declarations[kind].index();
     return index ? [index] : [];
   });
-  const counts = await dependentScopeCounts(db, {
-    factKinds: indexes.map((index) => `index:${getTableName(index.table)}`),
-    keyPrefixes: indexes.map((index) => `index:${index.name}:`),
+  const { productionKernel } = await import("~/server/kernel/kernel");
+  const kernel = await productionKernel();
+  const counts = await dependentScopeCounts(db, kernel.registry, {
+    indexes,
     limit: 15,
   });
   return counts.map((row) => impactRow.parse(row));

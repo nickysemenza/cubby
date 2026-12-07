@@ -126,7 +126,7 @@ import type {
   ScopeRef,
   EvidenceRow,
 } from "./define";
-import { markDirty } from "./dirty";
+import { markDirty, scopesReadingSql } from "./dirty";
 import {
   answerRequestColumns,
   askEnvelope,
@@ -2091,15 +2091,24 @@ async function recoverTerminalAsks(
               );
           await withdrawUnknownAsks(tx, ids);
           const keys = ended.map(({ inputHash }) => answerKey(inputHash));
-          const { rows: settledScopes } = await out.execute<ScopeRef>(sql`
-          SELECT DISTINCT d."scopeKind" AS kind, d."scopeKey" AS key
-          FROM "ScopeDep" d JOIN "ScopeState" s USING ("scopeKind", "scopeKey")
-          WHERE d.key = ANY(${textArrayParam(keys)})
-            AND (s."mergedIntoKey" IS NOT NULL OR NOT s.gaps @> jsonb_build_array(
-              jsonb_build_object('inputHash', substr(d.key, length('answer:') + 1))))
+          const { rows: settledScopes } = !ended.length
+            ? { rows: [] }
+            : await out.execute<ScopeRef>(sql`
+          SELECT DISTINCT s."scopeKind" AS kind, s."scopeKey" AS key
+          FROM (${sql.join(
+            ended.map(
+              ({ inputHash }) => sql`
+            SELECT reader.kind, reader.key, ${inputHash}::text AS hash
+            FROM (${scopesReadingSql(registry, [answerKey(inputHash)])}) reader`,
+            ),
+            sql` UNION ALL `,
+          )}) reader
+          JOIN "ScopeState" s ON (s."scopeKind", s."scopeKey") = (reader.kind, reader.key)
+          WHERE s."mergedIntoKey" IS NOT NULL OR NOT s.gaps @> jsonb_build_array(
+            jsonb_build_object('inputHash', reader.hash))
         `);
-          // Raise the answer revision to fence in-flight loads. Wake only scopes
-          // whose published question still depends on the terminal outcome.
+          // Dirty the readers to fence in-flight loads. Wake only scopes whose
+          // published question still depends on the terminal outcome.
           const dirtied = await markDirty(out, registry, {
             keys,
             excludes: settledScopes,

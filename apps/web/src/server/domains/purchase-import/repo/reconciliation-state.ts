@@ -230,6 +230,7 @@ async function loadReconciliationSource(
             preparation: historical.order.evidenceFingerprint,
             content: historical.originalContent,
           }),
+          factKeys: [],
           createdAt: historical.order.createdAt,
         }
       : observed?.observation;

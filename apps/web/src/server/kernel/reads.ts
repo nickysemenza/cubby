@@ -1,11 +1,10 @@
 /**
- * Keyed reads record the revision and rows from the same statement, including
- * misses. Same-tick reads coalesce across scopes into one statement per source.
+ * Keyed reads record, per key, a fingerprint of the rows the read returned,
+ * including misses. Same-tick reads coalesce across scopes into one statement
+ * per source.
  */
 import type { BindingBasis } from "@cubby/schemas/kernel/machinery";
 import {
-  and,
-  eq,
   or,
   getTableColumns,
   getTableName,
@@ -21,7 +20,7 @@ import {
   textArrayParam,
   columnArrayParam,
 } from "~/server/db/helpers/array-param";
-import { evidenceBinding, factKey } from "~/server/db/kernel-schema";
+import { evidenceBinding } from "~/server/db/kernel-schema";
 import type { RepositoryQueryClient } from "~/server/db/repository-access.boundary";
 import { sha256Text } from "~/server/lib/sha256-text";
 
@@ -37,7 +36,13 @@ import type {
   Reconciler,
   ReadIndex,
 } from "./define";
-import { readKeyRevs } from "./dirty";
+import { factLookupWhere, rowFactKeys } from "./evidence-keys";
+import {
+  ABSENT,
+  fingerprint,
+  fingerprintAll,
+  type Fingerprint,
+} from "./fingerprint";
 import {
   canonicalJson,
   bindingEventKey,
@@ -46,71 +51,64 @@ import {
   indexKey,
   columnKey,
 } from "./keys";
-import { int8Map } from "./sql-scalars";
 
 type Q = Pick<RepositoryQueryClient, "select" | "execute">;
-
-export class LockedReadChangedError extends Error {}
 
 export class KernelContractError extends Error {
   override name = "KernelContractError";
 }
 
-/** One row holding the stored `KeyRev` revisions of `keys` as jsonb. */
-export const revisionsSource = (keys: readonly Key[]) =>
-  sql`(SELECT coalesce(jsonb_object_agg(key, rev), '{}'::jsonb) AS revs FROM "KeyRev" WHERE key = ANY(${textArrayParam(keys)})) revisions`;
-
-/** Attach the shared revision map to one result row, including for an empty left join. */
-export const revisionsOnce = sql<unknown>`CASE WHEN row_number() OVER () = 1 THEN revisions.revs END`;
-
-const storedRevisions = int8Map.nullish();
-
-/** Every key's revision from a `revisionsSource` value; an unstored key is 0. */
-export const parseRevisions = (keys: readonly Key[], value: unknown) => {
-  const revs = storedRevisions.parse(value);
-  return new Map(keys.map((key) => [key, revs?.[key] ?? 0]));
-};
-
 type TableProjection = "id" | Record<string, PgColumn>;
 
 /**
- * The rows of `table` matching `where` and the revisions of `keys`, from one
- * statement: a write between a separate revision read and the data read would
- * otherwise pair old rows with a revision that already covers the write.
+ * Fingerprints of a batch query's rows for each scope's keys. Rows naming
+ * their scope in a `key` column fingerprint per scope when no key is shared;
+ * otherwise every key reads the whole result.
  */
-async function selectWithRevisions(
-  q: Q,
-  table: PgTable,
-  where: SQL,
-  keys: readonly Key[],
-  projection?: TableProjection,
-): Promise<{ rows: ColumnValues[]; revs: Map<Key, number> }> {
-  const fields =
-    projection === "id"
-      ? { id: idColumn(table) }
-      : (projection ?? getTableColumns(table));
-  if (!keys.length)
-    return {
-      rows: await q.select(fields).from(table).where(where),
-      revs: new Map(),
-    };
-  const result = await q
-    .select({
-      revs: revisionsOnce,
-      row: fields,
-    })
-    .from(revisionsSource(keys))
-    .leftJoin(table, where);
-  const rows: ColumnValues[] = [];
-  for (const entry of result) if (entry.row) rows.push(entry.row);
-  return {
-    rows,
-    revs: parseRevisions(
-      keys,
-      result.find((entry) => entry.revs !== null)?.revs,
-    ),
-  };
+function scopedPrints(
+  keys: ReadonlyMap<string, readonly Key[]>,
+  rows: readonly unknown[],
+): Map<Key, Fingerprint> {
+  const owners = new Map<Key, string[]>();
+  for (const [scope, own] of keys)
+    for (const key of new Set(own))
+      owners.set(key, [...(owners.get(key) ?? []), scope]);
+  const byScope = new Map<string, unknown[]>();
+  const partitioned = rows.every((row) => {
+    const scope =
+      row && typeof row === "object" && "key" in row ? row.key : undefined;
+    if (typeof scope !== "string" || !keys.has(scope)) return false;
+    byScope.set(scope, [...(byScope.get(scope) ?? []), row]);
+    return true;
+  });
+  const whole = fingerprint(rows.map((row) => canonicalJson(row)).sort());
+  return new Map(
+    [...owners].map(([key, scopes]) => [
+      key,
+      partitioned && scopes.length === 1
+        ? fingerprint(
+            (byScope.get(scopes[0]!) ?? [])
+              .map((row) => canonicalJson(row))
+              .sort(),
+          )
+        : whole,
+    ]),
+  );
 }
+
+/**
+ * Rows in identity order, so one result always fingerprints alike. A table
+ * with no single identity column (a composite key such as `RecordKey`) orders
+ * by each row's own fingerprint.
+ */
+const sortedRows = (
+  rows: readonly ColumnValues[],
+  identity: string | undefined,
+) => {
+  const order = (row: ColumnValues) =>
+    identity === undefined ? fingerprint(row) : String(row[identity]);
+  return [...rows].sort((left, right) => (order(left) < order(right) ? -1 : 1));
+};
 
 /** A reconciled or evidence table's `id` column. */
 export function idColumn(table: PgTable): PgColumn {
@@ -128,6 +126,71 @@ export const identityProperty = (table: PgTable) =>
   Object.entries(getTableColumns(table)).find(
     ([, value]) => value === idColumn(table),
   )![0];
+
+const STANDARD_METADATA = [
+  "id",
+  "shortcode",
+  "createdAt",
+  "updatedAt",
+  "deletedAt",
+] as const;
+
+/** Columns `tableReader` selects for `table` under `reconciler`, or undefined for all. */
+export function projectedTableColumns(
+  reconciler: Reconciler,
+  table: PgTable,
+): Record<string, PgColumn> | undefined {
+  const name = getTableName(table);
+  if (
+    reconciler.reads.some(
+      (ref) =>
+        ref.type === "evidence" && getTableName(ref.evidence.table) === name,
+    )
+  )
+    return undefined;
+  const refs = reconciler.reads.filter(
+    (ref): ref is Extract<typeof ref, { type: "table" }> =>
+      ref.type === "table" && ref.name === name,
+  );
+  if (!refs.length || refs.some((ref) => ref.columns.length === 0))
+    return undefined;
+  const allColumns = getTableColumns(table);
+  const wanted = new Set<string>([
+    ...Object.entries(allColumns)
+      .filter(([, column]) => column.primary)
+      .map(([key]) => key),
+    ...STANDARD_METADATA,
+  ]);
+  for (const ref of refs) {
+    for (const column of ref.columns) wanted.add(column);
+    for (const column of ref.select ?? []) wanted.add(column);
+    for (const index of ref.indexes ?? []) {
+      for (const column of index.columns ?? []) wanted.add(column);
+    }
+  }
+  const projected: Record<string, PgColumn> = {};
+  for (const [key, column] of Object.entries(allColumns)) {
+    if (wanted.has(key)) projected[key] = column;
+  }
+  return Object.keys(projected).length === Object.keys(allColumns).length
+    ? undefined
+    : projected;
+}
+
+/** Fingerprint of a single row under the exact projection `tableReader` reads. */
+export function projectedRowFingerprint(
+  reconciler: Reconciler,
+  table: PgTable,
+  row: ColumnValues | null,
+): Fingerprint {
+  if (!row) return fingerprint(null);
+  const fields =
+    projectedTableColumns(reconciler, table) ?? getTableColumns(table);
+  const projected: ColumnValues = {};
+  for (const key of Object.keys(fields))
+    projected[key] = key in row ? row[key] : null;
+  return fingerprint(projected);
+}
 
 /** Snapshot tables use their entity foreign key as their primary identity. */
 export function rowIdentity(table: PgTable, row: ColumnValues): string {
@@ -155,9 +218,9 @@ const captureMetadata = new Set([
   "contentFingerprint",
 ]);
 
-/** Keys read per scope, with the revision each first saw, and the facts it read. */
+/** Keys read per scope, with the fingerprint each first saw, and the facts it read. */
 export class KeyLedger {
-  private readonly scopes = new Map<string, Map<Key, number>>();
+  private readonly scopes = new Map<string, Map<Key, Fingerprint>>();
   private readonly facts = new Map<string, Map<string, FactRef>>();
   private readonly observations = new Map<string, Map<Key, ObservedFact[]>>();
   private readonly local = new Map<string, Set<Key>>();
@@ -229,16 +292,16 @@ export class KeyLedger {
 
   record(
     scopeKey: string,
-    revs: ReadonlyMap<Key, number>,
+    prints: ReadonlyMap<Key, Fingerprint>,
     keys: readonly Key[],
   ) {
-    const ledger = this.scopes.get(scopeKey) ?? new Map<Key, number>();
+    const ledger = this.scopes.get(scopeKey) ?? new Map<Key, Fingerprint>();
     for (const key of keys)
-      if (!ledger.has(key)) ledger.set(key, revs.get(key) ?? 0);
+      if (!ledger.has(key)) ledger.set(key, prints.get(key) ?? ABSENT);
     this.scopes.set(scopeKey, ledger);
   }
 
-  of(scopeKey: string): ReadonlyMap<Key, number> {
+  of(scopeKey: string): ReadonlyMap<Key, Fingerprint> {
     return this.scopes.get(scopeKey) ?? new Map();
   }
 }
@@ -255,7 +318,7 @@ export interface ScopeReads {
     values: readonly string[],
   ): Promise<InferSelectModel<T>[]>;
   /**
-   * Prepare a source-derived question under tracked roster revisions. The
+   * Prepare a source-derived question under tracked roster fingerprints. The
    * callback is read-only and makes no producer call. A bare table depends on
    * every declared column; `{ table, columns }` on only the declared columns
    * the question reads, so writes to the others do not dirty the scope;
@@ -341,9 +404,8 @@ type Pending<T> = {
 
 export type ReadMode = {
   db?: Database;
-  /** Locked runs read each key's revision behind the gate they hold to commit. */
+  /** Locked runs load, compute and publish behind the gate they hold to commit. */
   locked: boolean;
-  lockedRevisions?: ReadonlyMap<Key, number>;
   /** A released preview derives without baseline bindings. */
   hideBaseline: boolean;
 };
@@ -386,42 +448,23 @@ export function createReads(
     )
       throw new KernelContractError(`Undeclared index ${index.name}`);
   };
-  const observedRevisions = new Map<Key, number>();
-  /** A key keeps the revision it was first read at for the whole batch. */
-  const observe = (keys: readonly Key[], revs: ReadonlyMap<Key, number>) => {
-    for (const [key, rev] of revs)
-      if (!observedRevisions.has(key)) observedRevisions.set(key, rev);
+  const observedPrints = new Map<Key, Fingerprint>();
+  /** A key keeps the fingerprint it was first read at for the whole batch. */
+  const observe = (
+    keys: readonly Key[],
+    prints: ReadonlyMap<Key, Fingerprint>,
+  ) => {
+    for (const [key, print] of prints)
+      if (!observedPrints.has(key)) observedPrints.set(key, print);
     return new Map(
       keys.map((key) => {
-        const rev = observedRevisions.get(key);
-        if (rev === undefined)
-          throw new KernelContractError(`Read ${key} without its revision`);
-        return [key, rev];
+        const print = observedPrints.get(key);
+        if (print === undefined)
+          throw new KernelContractError(`Read ${key} without its fingerprint`);
+        return [key, print];
       }),
     );
   };
-  const lockedRevisionsOf = (keys: readonly Key[]) => {
-    if (keys.some((key) => !mode.lockedRevisions!.has(key)))
-      throw new LockedReadChangedError();
-    return new Map(keys.map((key) => [key, mode.lockedRevisions!.get(key)!]));
-  };
-  const revisions = async (keys: readonly Key[]) =>
-    mode.lockedRevisions
-      ? lockedRevisionsOf(keys)
-      : observe(
-          keys,
-          await readKeyRevs(
-            q,
-            keys.filter((key) => !observedRevisions.has(key)),
-          ),
-        );
-  const standardMetadata = [
-    "id",
-    "shortcode",
-    "createdAt",
-    "updatedAt",
-    "deletedAt",
-  ];
   const projectedFieldsCache = new Map<
     string,
     Record<string, PgColumn> | undefined
@@ -431,40 +474,7 @@ export function createReads(
   ): Record<string, PgColumn> | undefined => {
     const name = getTableName(table);
     if (projectedFieldsCache.has(name)) return projectedFieldsCache.get(name);
-    if (observableTables.has(name)) {
-      projectedFieldsCache.set(name, undefined);
-      return undefined;
-    }
-    const refs = reconciler.reads.filter(
-      (ref): ref is Extract<typeof ref, { type: "table" }> =>
-        ref.type === "table" && ref.name === name,
-    );
-    if (!refs.length || refs.some((ref) => ref.columns.length === 0)) {
-      projectedFieldsCache.set(name, undefined);
-      return undefined;
-    }
-    const allColumns = getTableColumns(table);
-    const wanted = new Set<string>([
-      ...Object.entries(allColumns)
-        .filter(([, column]) => column.primary)
-        .map(([key]) => key),
-      ...standardMetadata,
-    ]);
-    for (const ref of refs) {
-      for (const column of ref.columns) wanted.add(column);
-      for (const column of ref.select ?? []) wanted.add(column);
-      for (const index of ref.indexes ?? []) {
-        for (const column of index.columns ?? []) wanted.add(column);
-      }
-    }
-    const projected: Record<string, PgColumn> = {};
-    for (const [key, column] of Object.entries(allColumns)) {
-      if (wanted.has(key)) projected[key] = column;
-    }
-    const result =
-      Object.keys(projected).length === Object.keys(allColumns).length
-        ? undefined
-        : projected;
+    const result = projectedTableColumns(reconciler, table);
     projectedFieldsCache.set(name, result);
     return result;
   };
@@ -494,47 +504,109 @@ export function createReads(
         }),
     );
   };
-  /** Rows and the revisions of `keys`, from the same statement. */
+  /**
+   * Each key's fingerprint within one predicate result: a row key by its row,
+   * a declared index key by its membership, any other key by the whole result.
+   */
+  const keyPrints = (
+    table: PgTable,
+    rows: readonly ColumnValues[],
+    keys: readonly Key[],
+  ): Map<Key, Fingerprint> => {
+    const name = getTableName(table);
+    const columns = getTableColumns(table);
+    const primary = Object.entries(columns).filter(
+      ([, column]) => column.primary,
+    );
+    const identity =
+      "id" in columns
+        ? "id"
+        : primary.length === 1
+          ? primary[0]![0]
+          : undefined;
+    const rowPrefix = `row:${name}:`;
+    const indexes = reconciler.reads.flatMap((ref) =>
+      ref.type === "table" && ref.name === name ? (ref.indexes ?? []) : [],
+    );
+    let whole: Fingerprint | undefined;
+    let byId: Map<string, ColumnValues> | undefined;
+    const prints = new Map<Key, Fingerprint>();
+    for (const key of keys) {
+      if (key.startsWith(rowPrefix)) {
+        byId ??= new Map(
+          rows.map((row) => [String(row[identity ?? "id"] ?? row.id), row]),
+        );
+        prints.set(
+          key,
+          fingerprint(byId.get(key.slice(rowPrefix.length)) ?? null),
+        );
+        continue;
+      }
+      const index = indexes.find((candidate) =>
+        key.startsWith(`index:${candidate.name}:`),
+      );
+      if (index && rows.every((row) => Object.keys(row).length > 1)) {
+        const value = key.slice(`index:${index.name}:`.length);
+        prints.set(
+          key,
+          fingerprint(
+            sortedRows(
+              rows.filter((row) => index.values(row).includes(value)),
+              identity,
+            ).map((row) => [
+              identity === undefined
+                ? fingerprint(row)
+                : String(row[identity] ?? row.id),
+              index.project ? index.project(row, value) : row,
+            ]),
+          ),
+        );
+        continue;
+      }
+      whole ??= fingerprint(sortedRows(rows, identity));
+      prints.set(key, whole);
+    }
+    return prints;
+  };
+  /** The rows of `table` matching `where`, under the declared projection. */
+  const selectRows = async (
+    table: PgTable,
+    where: SQL,
+    projection?: TableProjection,
+  ): Promise<ColumnValues[]> => {
+    const resolved = projection ?? tableProjection(table);
+    const fields =
+      resolved === "id"
+        ? { id: idColumn(table) }
+        : (resolved ?? getTableColumns(table));
+    const rows: ColumnValues[] = await q
+      .select(fields)
+      .from(table)
+      .where(where);
+    return guardProjectedRows(table, resolved, rows);
+  };
+  /** Rows, and every key fingerprinted by the whole result. */
   const revised = async (
     table: PgTable,
     where: SQL,
     keys: readonly Key[],
     projection?: TableProjection,
   ) => {
-    const resolved = projection ?? tableProjection(table);
-    if (mode.lockedRevisions) {
-      const revs = lockedRevisionsOf(keys);
-      const fields =
-        resolved === "id"
-          ? { id: idColumn(table) }
-          : (resolved ?? getTableColumns(table));
-      const rows = await q.select(fields).from(table).where(where);
-      return { rows: guardProjectedRows(table, resolved, rows), revs };
-    }
-    const read = await selectWithRevisions(
-      q,
-      table,
-      where,
-      keys.filter((key) => !observedRevisions.has(key)),
-      resolved,
-    );
-    return {
-      rows: guardProjectedRows(table, resolved, read.rows),
-      revs: observe(keys, read.revs),
-    };
+    const rows = await selectRows(table, where, projection);
+    return { rows, prints: observe(keys, keyPrints(table, rows, keys)) };
   };
   const recordAll = (
     scopes: readonly string[],
-    revs: ReadonlyMap<Key, number>,
+    prints: ReadonlyMap<Key, Fingerprint>,
     keys: readonly Key[],
   ) => {
-    for (const scope of scopes) ledger.record(scope, revs, keys);
+    for (const scope of scopes) ledger.record(scope, prints, keys);
   };
 
   /** Coalesce same-tick requests of one source into one statement. */
   const coalesced = <R>(
     run: (keys: readonly Key[]) => Promise<{
-      revs: ReadonlyMap<Key, number>;
+      prints: ReadonlyMap<Key, Fingerprint>;
       pick: (keys: readonly Key[]) => R;
     }>,
   ) => {
@@ -548,9 +620,9 @@ export function createReads(
           queue = [];
           const all = [...new Set(flushed.flatMap((entry) => entry.keys))];
           void (async () => {
-            const { revs, pick } = await run(all);
+            const { prints, pick } = await run(all);
             for (const entry of flushed) {
-              recordAll(entry.scopes, revs, entry.keys);
+              recordAll(entry.scopes, prints, entry.keys);
               entry.resolve(pick(entry.keys));
             }
           })().catch((error: unknown) => {
@@ -563,7 +635,7 @@ export function createReads(
   /**
    * One reader per table: the row reads and index lookups of one tick share a
    * statement, and a row read once by its key serves the rest of the batch at
-   * the revision it was read at.
+   * the fingerprint it was read at.
    */
   const tableReaders = new Map<
     string,
@@ -606,7 +678,7 @@ export function createReads(
       ];
       // An OR across branches is planned as one filter, so one unindexable
       // branch scans the whole table. Each branch selects identities on its
-      // own plan; the outer read stays one statement with its revisions.
+      // own plan; the outer read stays one statement.
       const where =
         predicates.length > 1
           ? sql`${identity} = ANY(ARRAY(${sql.join(
@@ -617,24 +689,41 @@ export function createReads(
               sql` UNION `,
             )}))`
           : predicates[0];
-      const read = where
-        ? await revised(table, where, [
-            ...ids.map((id) => rowKey(name, id)),
-            ...[...lookups].flatMap(([index, values]) =>
-              values.map((value) => indexKey(index.name, value)),
-            ),
-          ])
-        : { rows: [], revs: new Map<Key, number>() };
+      const rows = where ? await selectRows(table, where) : [];
       // Only a row read by its own key is cached: an index lookup observes the
-      // index key, not the row's revision.
+      // index key's membership, not the row.
       const direct = new Set(ids);
       for (const id of ids) byId.set(id, null);
-      for (const row of read.rows)
+      for (const row of rows)
         if (direct.has(identityOf(row))) byId.set(identityOf(row), row);
+      const prints = new Map<Key, Fingerprint>();
+      for (const id of ids)
+        prints.set(rowKey(name, id), fingerprint(byId.get(id) ?? null));
+      for (const [index, values] of lookups) {
+        const wanted = new Set(values);
+        const members = new Map<string, [string, unknown][]>(
+          values.map((value) => [value, []]),
+        );
+        for (const row of rows)
+          for (const value of new Set(index.values(row)))
+            if (wanted.has(value))
+              members
+                .get(value)!
+                .push([
+                  identityOf(row),
+                  index.project ? index.project(row, value) : row,
+                ]);
+        for (const [value, entries] of members)
+          prints.set(
+            indexKey(index.name, value),
+            fingerprint(
+              entries.sort(([left], [right]) => (left < right ? -1 : 1)),
+            ),
+          );
+      }
+      const read = { rows };
       return {
-        revs: mode.lockedRevisions
-          ? lockedRevisionsOf(keys)
-          : observe(keys, read.revs),
+        prints: observe(keys, prints),
         pick: (requested) => {
           const wanted = new Set(requested);
           const index = requested[0] ? indexOf(requested[0]) : undefined;
@@ -685,10 +774,9 @@ export function createReads(
       predicates.push(
         sql`${evidenceBinding.eventKey} = ANY(${textArrayParam(events)})`,
       );
-    const { rows, revs } = await revised(
+    const rows = await selectRows(
       evidenceBinding,
       or(...predicates) ?? sql`false`,
-      keys,
     );
     // SAFETY: rows come from `select().from(evidenceBinding)`.
     const bindings: Binding[] = (
@@ -699,8 +787,25 @@ export function createReads(
       basis: row.basis,
       scope: { kind: row.scopeKind, key: row.scopeKey },
     }));
+    const matching = new Map<Key, string[]>(keys.map((key) => [key, []]));
+    for (const binding of bindings) {
+      const print = canonicalJson(binding);
+      for (const key of [
+        bindingEventKey(binding.eventKey),
+        bindingFactKey(binding.fact),
+      ])
+        matching.get(key)?.push(print);
+    }
     return {
-      revs,
+      prints: observe(
+        keys,
+        new Map(
+          [...matching].map(([key, entries]) => [
+            key,
+            fingerprint(entries.sort()),
+          ]),
+        ),
+      ),
       pick: (requested) => {
         const wanted = new Set(requested);
         return bindings.filter(
@@ -847,9 +952,8 @@ export function createReads(
             );
         return (columns ?? declared).map((column) => columnKey(name, column));
       });
-      const revs = await revisions(keys);
       const value = await load(mode.db);
-      recordAll(scopes, revs, keys);
+      recordAll(scopes, observe(keys, fingerprintAll(keys, value)), keys);
       if (single) ledger.recordLocal(scopes, keys);
       return value;
     },
@@ -878,63 +982,26 @@ export function createReads(
       if (!reader) {
         reader = coalesced(async (all) => {
           const table: PgTable = evidence.table;
-          const where = and(
-            eq(factKey.factKind, evidence.kind),
-            sql`${factKey.key} = ANY(${textArrayParam(all)})`,
-          )!;
-          const id = idColumn(table);
-          const sameId = eq(sql`${id}::text`, factKey.factId);
-          // Match the indexed UUID before checking the exact stored text.
-          const join =
-            id.getSQLType() === "uuid"
-              ? and(
-                  sql`${id} = CASE WHEN pg_input_is_valid(${factKey.factId}, ${"uuid"})
-                  THEN ${factKey.factId}::uuid END`,
-                  sameId,
-                )!
-              : sameId;
-          const unseen = all.filter((key) => !observedRevisions.has(key));
-          let joined: { key: string; row: unknown }[] = [];
-          let revs: ReadonlyMap<Key, number> = new Map();
-          if (all.length && (mode.lockedRevisions || !unseen.length)) {
-            revs = mode.lockedRevisions
-              ? lockedRevisionsOf(all)
-              : observe(all, new Map());
-            joined = await q
-              .select({ key: factKey.key, row: table })
-              .from(factKey)
-              .innerJoin(table, join)
-              .where(where);
-          } else if (all.length) {
-            // One statement for the revisions and the facts; see `selectWithRevisions`.
-            const result = await q
-              .select({
-                revs: revisionsOnce,
-                key: factKey.key,
-                row: table,
-              })
-              .from(revisionsSource(unseen))
-              .leftJoin(factKey, where)
-              .leftJoin(table, join);
-            revs = observe(
-              all,
-              parseRevisions(
-                unseen,
-                result.find((entry) => entry.revs !== null)?.revs,
-              ),
-            );
-            for (const entry of result)
-              if (entry.key && entry.row)
-                joined.push({ key: entry.key, row: entry.row });
-          }
-          const byKey = new Map<Key, unknown[]>();
-          for (const entry of joined) {
-            const list = byKey.get(entry.key) ?? [];
-            list.push(entry.row);
-            byKey.set(entry.key, list);
-          }
+          const rows: ColumnValues[] = all.length
+            ? await q.select().from(table).where(factLookupWhere(evidence, all))
+            : [];
+          const wanted = new Set(all);
+          const byKey = new Map<Key, ColumnValues[]>(
+            all.map((key) => [key, []]),
+          );
+          for (const row of rows)
+            for (const key of new Set(rowFactKeys(evidence, row)))
+              if (wanted.has(key)) byKey.get(key)!.push(row);
+          const identity = identityProperty(table);
+          for (const [key, entries] of byKey)
+            byKey.set(key, sortedRows(entries, identity));
           return {
-            revs,
+            prints: observe(
+              all,
+              new Map(
+                [...byKey].map(([key, entries]) => [key, fingerprint(entries)]),
+              ),
+            ),
             pick: (requested) =>
               new Map(requested.map((key) => [key, byKey.get(key) ?? []])),
           };
@@ -957,8 +1024,8 @@ export function createReads(
       where: SQL,
     ) {
       const predicateKeys = selectKeys(table, keys);
-      const { rows, revs } = await revised(table, where, predicateKeys);
-      recordAll(scopes, revs, predicateKeys);
+      const { rows, prints } = await revised(table, where, predicateKeys);
+      recordAll(scopes, prints, predicateKeys);
       if (single) ledger.recordLocal(scopes, keys);
       const name = getTableName(table);
       const evidence =
@@ -971,8 +1038,8 @@ export function createReads(
 
     async selectIds(table, keys, where) {
       const predicateKeys = selectKeys(table, keys);
-      const { rows, revs } = await revised(table, where, predicateKeys, "id");
-      recordAll(scopes, revs, predicateKeys);
+      const { rows, prints } = await revised(table, where, predicateKeys, "id");
+      recordAll(scopes, prints, predicateKeys);
       if (single) ledger.recordLocal(scopes, keys);
       return rows.map((row) => ({ id: String(row.id) }));
     },
@@ -1026,16 +1093,17 @@ export function createReads(
       query: SQL,
     ) {
       const all = [...new Set([...keys.values()].flat())];
-      const locked = mode.lockedRevisions ? lockedRevisionsOf(all) : null;
-      const fresh = locked
-        ? []
-        : all.filter((key) => !observedRevisions.has(key));
-      const { rows } = await q.execute<{ revs: unknown; row: T | null }>(sql`
-        SELECT ${revisionsOnce} AS revs, to_jsonb(candidate) AS row FROM ${revisionsSource(fresh)}
-        LEFT JOIN LATERAL (${query}) candidate ON TRUE`);
-      const revs = locked ?? observe(all, parseRevisions(fresh, rows[0]?.revs));
+      const { rows } = await q.execute<{ row: T | null }>(sql`
+        SELECT to_jsonb(candidate) AS row FROM (${query}) candidate`);
+      const prints = observe(
+        all,
+        scopedPrints(
+          keys,
+          rows.map(({ row }) => row),
+        ),
+      );
       for (const [scope, own] of keys) {
-        ledger.record(scope, revs, own);
+        ledger.record(scope, prints, own);
         ledger.recordLocal([scope], own);
       }
       return rows.flatMap(({ row }) => (row === null ? [] : [row]));
@@ -1048,9 +1116,9 @@ export function createReads(
       requireTable(table);
       const all = [...new Set([...keys.values()].flat())];
       if (!all.length) return [];
-      const { rows, revs } = await revised(table, where, all);
+      const { rows, prints } = await revised(table, where, all);
       for (const [scope, own] of keys) {
-        ledger.record(scope, revs, own);
+        ledger.record(scope, prints, own);
         ledger.recordLocal([scope], own);
       }
       // SAFETY: rows come from `select().from(table)` of this same table.

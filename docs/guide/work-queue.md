@@ -168,7 +168,7 @@ flowchart TD
 
 ```mermaid
 flowchart TD
-  Inputs["Observation, Answer or Decision"] --> Keys["KeyRev and ScopeDep"] --> Dirty["ScopeDirty"]
+  Inputs["Observation, Answer or Decision"] --> Keys["Dependents rules over current rows"] --> Dirty["ScopeDirty"]
   Dirty --> Compute["Claim and compute"]
   Compute -->|Unchanged accepted inputs| Stamp["Update policy stamp"] --> State["ScopeState"]
   Compute -->|Open unbooked scope or changed inputs| Plan["Plan effects"]

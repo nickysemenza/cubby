@@ -30,7 +30,11 @@ import {
   columnArrayParam,
   textArrayParam,
 } from "~/server/db/helpers/array-param";
-import { canonicalUuids, uuidArrayParam } from "~/server/db/helpers/query";
+import {
+  canonicalUuids,
+  householdDaySqlText,
+  uuidArrayParam,
+} from "~/server/db/helpers/query";
 import { decision } from "~/server/db/kernel-schema";
 import { recordKey } from "~/server/db/kernel-schema";
 import { emailReadSnapshot } from "~/server/db/read-snapshot-schema";
@@ -62,6 +66,7 @@ import {
   strongestLinkState,
   emailSuggestedEvidenceSql,
   readExactOrderLinkCandidates,
+  SUGGESTION_WINDOW_DAYS,
 } from "~/server/domains/email/repo/email-purchase-links";
 import { originalEvents } from "~/server/domains/email/repo/email-read-indexes";
 import {
@@ -70,6 +75,7 @@ import {
   PURCHASER_QUESTION_REASON,
   readEmailImportQuestionReasons,
 } from "~/server/domains/email/repo/import-question-policy";
+import { vendorPurchases } from "~/server/domains/financial-transaction/repo/money-read-indexes";
 import { purchaserQuestionActions } from "~/server/domains/purchase-import/repo/purchaser-evidence";
 import {
   emailEvidence,
@@ -92,6 +98,7 @@ import {
   effectiveBindings,
   defineReconciler,
   indexKey,
+  everyScopeRule,
   rowKey,
   rowRule,
   scopeOwnerKey,
@@ -912,6 +919,95 @@ const emailsOfEvents = (ids: readonly string[]) => sql`
 const ownEmailIds = (ids: readonly string[]) =>
   valuesAsScopeKeys(uuidValues(ids));
 
+/** Emails whose original carries an order mail event matching `where`. */
+const emailsOfEventsWhere = (where: SQL) => sql`
+  SELECT mail.id::text AS key FROM "OrderMailEvent" event
+  JOIN "Email" mail ON mail."orderMailId" = event."orderMailId"
+  WHERE ${where}`;
+
+/** `<vendor uuid>:<YYYY-MM-DD>`, a `purchase.vendorDate` value. */
+const VENDOR_DATE = /^[0-9a-f-]{36}:\d{4}-\d{2}-\d{2}$/iu;
+
+/**
+ * Emails whose amount-and-date suggestions can include a Purchase of one of
+ * the `("vendorId", date)` rows: the Vendor's originals received within the
+ * suggestion window of that date. The amount is left out: a changed total
+ * raises no key of its prior value.
+ */
+const suggestingEmails = (purchases: SQL) => sql`
+  SELECT mail.id::text AS key FROM (${purchases}) suggested
+  JOIN "OrderMail" original ON original."vendorId" = suggested."vendorId"
+  JOIN "Email" mail ON mail."orderMailId" = original.id
+  WHERE mail."receivedAt" IS NOT NULL AND suggested.date IS NOT NULL
+    AND ${sql.raw(householdDaySqlText(`mail."receivedAt"`))} BETWEEN suggested.date - ${sql.raw(String(SUGGESTION_WINDOW_DAYS + 1))}::integer
+      AND suggested.date + ${sql.raw(String(SUGGESTION_WINDOW_DAYS + 1))}::integer`;
+
+/**
+ * Emails whose link decisions, or whose order events' decisions and automatic
+ * bindings, name one of `tokens` (Entity ids or shortcodes). A link subject
+ * also reaches the Emails whose order events its own link decisions name.
+ */
+const emailsNamingTokens = (tokens: SQL) => sql`
+  WITH named AS (${tokens}),
+  subjects AS (
+    SELECT DISTINCT choice.subject FROM "Decision" choice
+    WHERE (starts_with(choice.subject, 'email:') OR starts_with(choice.subject, 'emailEvent:'))
+      AND (choice.value #>> '{}' IN (SELECT * FROM named)
+        OR choice.value->>'purchaseId' IN (SELECT * FROM named)
+        OR (starts_with(choice.field, 'link:') AND split_part(choice.field, ':', 2) IN (SELECT * FROM named)))
+  )
+  SELECT substr(subject, length('email:') + 1) AS key FROM subjects WHERE starts_with(subject, 'email:')
+  UNION
+  ${emailsOfEventsWhere(sql`event.id::text IN (
+    SELECT substr(subject, length('emailEvent:') + 1) FROM subjects WHERE starts_with(subject, 'emailEvent:')
+    UNION
+    SELECT linked.value->>'eventId' FROM "Decision" linked
+    WHERE linked.subject IN (SELECT subject FROM subjects) AND linked.field LIKE 'link:%'
+    UNION
+    SELECT bound."factId" FROM "EvidenceBinding" bound
+    WHERE bound."factKind" = ${emailLinkEventEvidence.kind}
+      AND split_part(bound."eventKey", ':', 1) IN (SELECT * FROM named))`)}`;
+
+/**
+ * Emails that can name one of the Purchases `purchases` (a `SELECT` of ids):
+ * through an order observation, a bound purchaseEvent scope that owns it, a
+ * link decision or automatic binding naming it or an Entity merged into it,
+ * an order event of its order id, or an amount-and-date suggestion.
+ */
+const emailsNamingPurchases = (purchases: SQL) => sql`
+  WITH target_ids AS MATERIALIZED (${purchases}),
+  named_purchase AS (
+    SELECT held.id, held."vendorId", held."orderId", held.date
+    FROM "Purchase" held WHERE held.id IN (SELECT id FROM target_ids)
+  ),
+  owner AS (
+    SELECT rk."scopeKey" FROM "RecordKey" rk
+    WHERE rk."scopeKind" = 'purchaseEvent' AND rk.entity = ${sqlEnumConstant(entitySchema, "purchase")}
+      AND rk."entityId" IN (SELECT id FROM target_ids)
+  ),
+  bound AS (
+    SELECT binding."factId" FROM "EvidenceBinding" binding
+    WHERE binding."factKind" = 'orderObservation'
+      AND ((binding."scopeKind" = 'purchaseEvent' AND binding."scopeKey" IN (SELECT "scopeKey" FROM owner))
+        OR binding."eventKey" IN (SELECT "scopeKey" FROM owner))
+  )
+  SELECT observation."emailId"::text AS key FROM "SourceOrderObservation" observation
+  WHERE observation."emailId" IS NOT NULL
+    AND (observation."purchaseId" IN (SELECT id FROM target_ids)
+      OR observation.id::text IN (SELECT "factId" FROM bound))
+  UNION
+  (${emailsNamingTokens(sql`
+    SELECT entity.id::text FROM "Entity" entity
+    WHERE entity.id IN (SELECT id FROM target_ids) OR entity."mergedIntoId" IN (SELECT id FROM target_ids)
+    UNION
+    SELECT entity.shortcode FROM "Entity" entity
+    WHERE (entity.id IN (SELECT id FROM target_ids) OR entity."mergedIntoId" IN (SELECT id FROM target_ids))
+      AND entity.shortcode IS NOT NULL`)})
+  UNION
+  ${emailsOfEventsWhere(sql`event."orderId" IN (SELECT "orderId" FROM named_purchase WHERE "orderId" IS NOT NULL)`)}
+  UNION
+  ${suggestingEmails(sql`SELECT "vendorId", date FROM named_purchase`)}`;
+
 /**
  * An emailState scope is keyed by its Email id and reads its own Email,
  * predictions, observations, outcomes, original, run and ledger party, plus
@@ -919,12 +1015,17 @@ const ownEmailIds = (ids: readonly string[]) =>
  */
 const emailStateDependents: Dependents = {
   rules: [
-    { family: "row:Email:", scopes: ownEmailIds },
-    { family: "row:EmailReadSnapshot:", scopes: ownEmailIds },
-    { family: `index:${emailPredictions.name}:`, scopes: ownEmailIds },
-    { family: `index:${emailOrderObservations.name}:`, scopes: ownEmailIds },
-    { family: `index:${emailOutcomes.name}:`, scopes: ownEmailIds },
-    { family: "decision:email:", scopes: ownEmailIds },
+    {
+      family: "row:Email:",
+      alsoFamilies: [
+        "row:EmailReadSnapshot:",
+        `index:${emailPredictions.name}:`,
+        `index:${emailOrderObservations.name}:`,
+        `index:${emailOutcomes.name}:`,
+        "decision:email:",
+      ],
+      scopes: ownEmailIds,
+    },
     rowRule(
       "row:EmailClassificationObservation:",
       (ids) =>
@@ -955,9 +1056,13 @@ const emailStateDependents: Dependents = {
         WHERE operation."runId" = ANY(${uuidArrayParam(ids)})
           AND operation.kind = 'target_outcome' AND operation.result->'mailOutcome' IS NOT NULL`,
     ),
-    rowRule("row:OrderMailEvent:", emailsOfEvents),
-    rowRule("decision:emailEvent:", emailsOfEvents),
-    rowRule(`index:${eventLinkDecisions.name}:`, emailsOfEvents),
+    {
+      ...rowRule("row:OrderMailEvent:", emailsOfEvents),
+      alsoFamilies: [
+        "decision:emailEvent:",
+        `index:${eventLinkDecisions.name}:`,
+      ],
+    },
     // Bindings of this Email's order observations and order events, whoever
     // owns them, and the purchaseEvent scopes that own them.
     {
@@ -980,32 +1085,101 @@ const emailStateDependents: Dependents = {
           AND (bound."eventKey" = ANY(${textArrayParam(keys)})
             OR (bound."scopeKind" = 'purchaseEvent' AND bound."scopeKey" = ANY(${textArrayParam(keys)})))`,
     },
+    // Another Email's link decision naming one of this Email's order events.
+    rowRule(
+      "decision:email:",
+      (ids) => sql`
+        ${ownEmailIds(ids)}
+        UNION
+        ${emailsOfEventsWhere(sql`event.id::text IN (
+          SELECT linked.value->>'eventId' FROM "Decision" linked
+          WHERE linked.subject = ANY(${textArrayParam(ids.map((id) => `email:${id}`))})
+            AND linked.field LIKE 'link:%')`)}`,
+    ),
+    rowRule("row:Purchase:", (ids) =>
+      emailsNamingPurchases(sql`SELECT unnest(${uuidArrayParam(ids)}) AS id`),
+    ),
+    rowRule("row:VendorAccount:", (ids) =>
+      emailsNamingPurchases(
+        sql`SELECT held.id AS id FROM "Purchase" held WHERE held."vendorAccountId" = ANY(${uuidArrayParam(ids)})`,
+      ),
+    ),
+    {
+      family: `index:${orderPurchaseCandidates.name}:`,
+      scopes: (orders) =>
+        emailsOfEventsWhere(
+          sql`event."orderId" = ANY(${textArrayParam(orders)})`,
+        ),
+    },
+    rowRule(
+      `index:${vendorPurchaseCandidates.name}:`,
+      (vendors) => sql`
+        SELECT mail.id::text AS key FROM "OrderMail" original
+        JOIN "Email" mail ON mail."orderMailId" = original.id
+        WHERE original."vendorId" = ANY(${uuidArrayParam(vendors)})
+          AND EXISTS (
+            SELECT 1 FROM "OrderMailEvent" event WHERE event."orderMailId" = original.id
+              AND event."supersededAt" IS NULL AND event.amount IS NOT NULL)`,
+    ),
+    // A Purchase whose Vendor or date moved stops matching the Emails it
+    // suggested under its prior Vendor and date.
+    {
+      family: `index:${vendorPurchases.name}:`,
+      scopes: (values) =>
+        suggestingEmails(
+          sql`SELECT substr(value, 1, 36)::uuid AS "vendorId", substr(value, 38)::date AS date
+            FROM unnest(${textArrayParam(values.filter((value) => VENDOR_DATE.test(value)))}) AS value`,
+        ),
+    },
+    // A standing link answer for a party, Vendor and order group.
+    {
+      family: `index:${emailLinkGroups.name}:`,
+      scopes: (groups) => sql`
+        SELECT mail.id::text AS key FROM unnest(${textArrayParam(groups)}) AS grouped(subject)
+        JOIN "Email" mail ON mail."ledgerPartyId"::text = split_part(substr(grouped.subject, length('emailLinkGroup:') + 1), '/', 1)
+        JOIN "OrderMail" original ON original.id = mail."orderMailId"
+          AND original."vendorId"::text = split_part(substr(grouped.subject, length('emailLinkGroup:') + 1), '/', 2)`,
+    },
+    // A standing purchaser for a party and Vendor: the party's mailbox.
+    {
+      family: `index:${standingPurchasers.name}:`,
+      scopes: (values) => sql`
+        SELECT mail.id::text AS key FROM "Email" mail
+        WHERE mail."ledgerPartyId"::text = ANY(${textArrayParam(values.map((value) => value.split(":")[0]!))})`,
+    },
+    // A purchaser question reads the household's members and the Vendors a
+    // sender names; members change rarely, so every pending question wakes.
+    ...[`index:${purchaserMembers.name}:`, "row:user:"].map((family) =>
+      everyScopeRule("emailState", family),
+    ),
+    {
+      family: `index:${purchaserSender.name}:`,
+      scopes: (senders) => sql`
+        SELECT mail.id::text AS key FROM "Email" mail
+        WHERE lower(mail.sender) LIKE ANY(${textArrayParam(senders.map((sender) => `%${sender.toLowerCase().replaceAll("\\", "\\\\").replaceAll("%", "\\%").replaceAll("_", "\\_")}%`))})`,
+    },
+    // Identities a link choice or an automatic binding names.
+    rowRule("row:Entity:", (ids) =>
+      emailsNamingTokens(sql`SELECT unnest(${textArrayParam(ids)}) UNION
+        SELECT shortcode FROM "Entity" WHERE id = ANY(${uuidArrayParam(ids)}) AND shortcode IS NOT NULL`),
+    ),
+    {
+      family: `index:${entityShortcodes.name}:`,
+      scopes: (codes) =>
+        emailsNamingTokens(sql`SELECT unnest(${textArrayParam(codes)}) UNION
+          SELECT id::text FROM "Entity" WHERE shortcode = ANY(${textArrayParam(codes)})`),
+    },
   ],
-  unread: ["table:", "column:", "row:Decision:", "row:Vendor:"],
-  unresolved: {
-    "decision:email:":
-      "partial: another Email's link decision naming one of this Email's order events",
-    "row:Purchase:":
-      "Purchases named by bindings, observations and link choices",
-    [`index:${orderPurchaseCandidates.name}:`]:
-      "Purchases sharing an order id with this Email's events",
-    [`index:${vendorPurchaseCandidates.name}:`]:
-      "Purchases of the original's Vendor for amount-and-date links",
-    [`index:${emailLinkGroups.name}:`]:
-      "link groups offered as standing answers",
-    [`index:${standingPurchasers.name}:`]:
-      "standing purchaser of a recorded mail outcome group",
-    [`index:${purchaserMembers.name}:`]: "purchaser members of the mailbox",
-    [`index:${purchaserSender.name}:`]: "sender Vendors of the original",
-    "index:entity.shortcode:": "shortcodes named by link choices",
-    "row:Entity:": "identity rows named by link choices",
-    "row:EntityIdentity:": "identity rows named by link choices",
-    "accepted-content:index:": "accepted lookup content of the same indexes",
-    "row:RecordKey:": "Purchases owned by bound purchaseEvent scopes",
-    "row:RunOperation:": "outcome operations of this Email",
-    "row:VendorAccount:": "standing purchaser accounts",
-    "row:user:": "member users behind a purchaser question",
-  },
+  // RecordKey rows are read by their scope owner keys; operations and
+  // standing purchasers by their indexes.
+  unread: [
+    "table:",
+    "column:",
+    "row:Decision:",
+    "row:Vendor:",
+    "row:RecordKey:",
+    "row:RunOperation:",
+  ],
 };
 
 export const emailState = defineReconciler<Input>({

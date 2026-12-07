@@ -32,8 +32,11 @@ export function rowChangeKeys(
     .some((reader) =>
       reader.columns.some((column) => change.columns.includes(column)),
     );
+  const isEvidence = [...registry.evidence.values()].some(
+    (evidence) => getTableName(evidence.table) === name,
+  );
   const rows =
-    read || registry.discoveryTables.has(name)
+    read || isEvidence || registry.discoveryTables.has(name)
       ? change.ids.map((id) => rowKey(name, id))
       : [];
   return read

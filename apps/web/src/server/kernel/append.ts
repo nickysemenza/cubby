@@ -4,8 +4,8 @@
  * inserts; the evidence table's unique constraints on source
  * identity decide a race between two writers of the same observation, and the
  * loser inserts nothing.
- * In the same transaction it records the rows' fact keys and dirties every
- * scope they discover or that read one of their keys, including the declared
+ * In the same transaction it stores the rows' fact keys where the kind keeps
+ * them, and dirties every scope they discover or that read one of their keys, including the declared
  * read-index memberships of the inserted rows, and wakes the runner after
  * commit only when it dirtied one.
  */
@@ -29,7 +29,8 @@ import type {
   Key,
   ScopeRef,
 } from "./define";
-import { insertFactKeys, markDirty } from "./dirty";
+import { markDirty } from "./dirty";
+import { storeFactKeys } from "./evidence-keys";
 import { anyGateHeld, enterHouseholdGate, type GateLane } from "./gate";
 import { membershipKeys, relatedMemberships, rowIndexKeys } from "./index-keys";
 import { tableKey, columnKey } from "./keys";
@@ -166,6 +167,7 @@ export async function append(
           : value,
       );
       const inserted = await insertEvidence(tx, evidence, insertValues);
+      await storeFactKeys(q, evidence, inserted);
       for (const row of inserted) {
         // SAFETY: returned rows are this evidence table's select model.
         const typed = row as Parameters<EvidenceKind["keys"]>[0];
@@ -194,7 +196,6 @@ export async function append(
         ),
       );
     }
-    await insertFactKeys(q, facts);
     const dirtied = await markDirty(q, registry, {
       keys: [
         ...new Set([

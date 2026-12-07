@@ -54,7 +54,7 @@ export const reconcilerGate = (
 /**
  * Derive the write gate lane for an Ask's Answer publication and invalidation.
  * Explicit declarations win; otherwise any money or mail reconciler declaring
- * the Ask pins it to that lane so `KeyRev` raises serialize with its readers.
+ * the Ask pins it to that lane so its invalidations serialize with its readers.
  */
 export function askGateLane(
   registry: KernelRegistry,

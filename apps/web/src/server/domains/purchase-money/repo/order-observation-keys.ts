@@ -1,7 +1,6 @@
-import { and, eq, inArray, sql, type SQL } from "drizzle-orm";
+import { arrayOverlaps, sql, type SQL } from "drizzle-orm";
 
 import { textArrayParam } from "~/server/db/helpers/array-param";
-import { factKey } from "~/server/db/kernel-schema";
 import {
   repositoryQueries,
   type RepositoryQueryInput,
@@ -9,20 +8,19 @@ import {
 import { sourceOrderObservation } from "~/server/db/retained-tables";
 
 /**
- * The one owner of every domain read of the kernel `FactKey` index for
- * `orderObservation` facts (ADR 0029, "Shadow-mode rollout gate"). An order
- * observation's fact keys name the `purchaseEvent` order scopes
+ * The one owner of every domain read of an order observation's kernel keys
+ * (ADR 0029, "Invalidation and publication"). An observation's stored,
+ * GIN-indexed `factKeys` name the `purchaseEvent` order scopes
  * (`order:vendor:`, `order:occurrence:`, `order:source:`) and its alternate
- * identity tokens (`order-identity:`) that `orderEvidence.keys` publishes.
- * Purchase money and evidence intake read those keys only through this
- * module, so retiring `FactKey` changes one file.
+ * identity tokens (`order-identity:`) that `orderEvidence.keys` publishes; a
+ * Vendor merge re-keys them in place. Purchase money and evidence intake read
+ * those keys only through this module.
  */
-const ORDER_OBSERVATION = "orderObservation";
 
 /** Order scope keys only; alternate identity tokens are not scopes. */
 const orderScopeKeySql = (key: SQL) => sql`
-  (${key} LIKE 'order:vendor:%' OR ${key} LIKE 'order:occurrence:%'
-    OR ${key} LIKE 'order:source:%')
+  (starts_with(${key}, 'order:vendor:') OR starts_with(${key}, 'order:occurrence:')
+    OR starts_with(${key}, 'order:source:'))
 `;
 
 /**
@@ -33,65 +31,48 @@ const orderScopeKeySql = (key: SQL) => sql`
 export const orderScopeSubjectsOfObservationSql = (
   observationId: SQL,
 ): SQL => sql`(
-  SELECT 'purchaseEvent:' || order_fact.key FROM "FactKey" order_fact
-  WHERE order_fact."factKind" = ${ORDER_OBSERVATION}
-    AND order_fact."factId" = (${observationId})::text
+  SELECT 'purchaseEvent:' || order_fact.key
+  FROM "SourceOrderObservation" order_observation
+  CROSS JOIN unnest(order_observation."factKeys") AS order_fact(key)
+  WHERE order_observation.id = (${observationId})::uuid
     AND ${orderScopeKeySql(sql`order_fact.key`)}
 )`;
 
-/** `SELECT key` of the order scope keys the observations `ids` reach. */
-export const orderScopeKeysOfObservationsSql = (ids: readonly string[]): SQL =>
-  sql`
-  SELECT order_fact.key FROM "FactKey" order_fact
-  WHERE order_fact."factKind" = ${ORDER_OBSERVATION}
-    AND order_fact."factId" = ANY(${textArrayParam(ids)})
-    AND ${orderScopeKeySql(sql`order_fact.key`)}`;
-
 /**
- * `SELECT key` of the order scope keys reached by every observation naming
- * one of `keys` (an alternate `order-identity:` token or an order scope key).
+ * Order scope keys any observation names that match one of `patterns` (SQL
+ * LIKE). A pattern is no index lookup: only a Vendor merge, which is rare and
+ * member-initiated, scans the observations this way.
  */
-export const orderScopeKeysNamingSql = (keys: readonly string[]): SQL => sql`
-  SELECT order_scope.key FROM "FactKey" named
-  JOIN "FactKey" order_scope ON order_scope."factKind" = named."factKind"
-    AND order_scope."factId" = named."factId"
-    AND ${orderScopeKeySql(sql`order_scope.key`)}
-  WHERE named."factKind" = ${ORDER_OBSERVATION}
-    AND named.key = ANY(${textArrayParam(keys)})`;
-
-/** Order scope keys any observation names that match one of `patterns` (SQL LIKE). */
 export const orderObservationKeysLikeSql = (
   patterns: readonly string[],
 ): SQL => sql`(
-  SELECT order_fact.key FROM "FactKey" order_fact
-  WHERE order_fact."factKind" = ${ORDER_OBSERVATION}
-    AND order_fact.key LIKE ANY (${textArrayParam(patterns)})
+  SELECT order_fact.key
+  FROM "SourceOrderObservation" order_observation
+  CROSS JOIN unnest(order_observation."factKeys") AS order_fact(key)
+  WHERE order_fact.key LIKE ANY (${textArrayParam(patterns)})
 )`;
 
 /** Whether some observation names the order scope key `key`. */
 export const orderObservationNamesKeySql = (key: SQL): SQL<boolean> =>
   sql<boolean>`EXISTS (
-    SELECT 1 FROM "FactKey" order_fact
-    WHERE order_fact.key = ${key} AND order_fact."factKind" = ${ORDER_OBSERVATION}
+    SELECT 1 FROM "SourceOrderObservation" order_observation
+    WHERE order_observation."factKeys" @> ARRAY[(${key})::text]
   )`;
 
-/** Every observation, with the key it matched, that names one of `keys`. */
+/** Every observation, with each key it matched, that names one of `keys`. */
 export async function orderObservationsNaming(
   db: RepositoryQueryInput,
   keys: readonly string[],
 ) {
   if (!keys.length) return [];
-  return repositoryQueries(db)
-    .select({ key: factKey.key, observation: sourceOrderObservation })
-    .from(factKey)
-    .innerJoin(
-      sourceOrderObservation,
-      eq(factKey.factId, sql`${sourceOrderObservation.id}::text`),
-    )
-    .where(
-      and(
-        eq(factKey.factKind, ORDER_OBSERVATION),
-        inArray(factKey.key, [...keys]),
-      ),
-    );
+  const wanted = new Set(keys);
+  const observations = await repositoryQueries(db)
+    .select()
+    .from(sourceOrderObservation)
+    .where(arrayOverlaps(sourceOrderObservation.factKeys, [...wanted]));
+  return observations.flatMap((observation) =>
+    observation.factKeys
+      .filter((key) => wanted.has(key))
+      .map((key) => ({ key, observation })),
+  );
 }

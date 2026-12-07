@@ -25,7 +25,6 @@ import {
   manualEntry,
   evidenceBinding,
   drift,
-  keyRev,
   recordKey,
   scopeState,
   scopeDirty,
@@ -132,18 +131,20 @@ import {
   evidenceRow,
   recordSubject,
   recordIdentity,
+  knownScopeKeys,
+  noScopes,
 } from "./declare";
 import type { Reconciler } from "./define";
-import { markDirty } from "./dirty";
+import { markDirty, observeDirtyKeys } from "./dirty";
 import { approveByCubby } from "./drift";
 import { askEnvelope, inputHashOf } from "./envelope";
+import { ABSENT } from "./fingerprint";
 import { enterWriteTransaction, householdWrite } from "./gate";
 import { createKernel, type Kernel } from "./kernel";
 import { answerKey, scopeOwnerKey } from "./keys";
 import { runClaimedPages } from "./pass";
 import { machineryActorSql, machineryStageSql } from "./projection";
 import { visitIntent } from "./publication-intent";
-import { LockedReadChangedError } from "./reads";
 import { ownedColumns } from "./registry";
 import { dependentScope } from "./testing/dependent-scope.fixtures";
 import {
@@ -601,6 +602,23 @@ describe("evidence-facts kernel", () => {
         source.table(fixtureReceipt, ["sourceRef", "amountMinor"]),
       ],
       writes: [output],
+      dependents: {
+        rules: [
+          {
+            family: "row:FixtureReceipt:",
+            scopes: () => sql`SELECT ${scope.key}::text AS key`,
+          },
+          {
+            family: `index:${vendorIdentityRows.name}:`,
+            scopes: () => sql`SELECT ${scope.key}::text AS key`,
+          },
+          {
+            family: `index:${vendorMerchants.name}:`,
+            scopes: () => sql`SELECT ${scope.key}::text AS key`,
+          },
+        ],
+        unread: ["table:", "column:", "row:Vendor:"],
+      },
       async load(reads, keys) {
         return new Map(
           await Promise.all(
@@ -1361,12 +1379,6 @@ describe("evidence-facts kernel", () => {
       await kernel.append(ctx.db, [evidenceRow(evidence, saved!)]),
     ).toEqual([]);
     expect(await identities()).toHaveLength(before.length + 1);
-    const [indexed] = (
-      await repositoryQueries(ctx.db).execute<{ n: number }>(sql`
-      SELECT count(*)::int AS n FROM "FactKey" WHERE "factKind" = ${evidence.kind} AND "factId" = ${saved!.id}
-    `)
-    ).rows;
-    expect(indexed?.n).toBe(1);
     await expect(
       kernel.append(ctx.db, [
         evidenceRow(evidence, {
@@ -1626,6 +1638,22 @@ describe("evidence-facts kernel", () => {
       lane: "money",
       reads: [indexes],
       writes: [],
+      dependents: {
+        rules: [
+          {
+            family: `index:${vendorIdentityRows.name}:`,
+            scopes: () => sql`SELECT ${"identity"}::text AS key`,
+          },
+          {
+            family: `index:${vendorMerchants.name}:`,
+            scopes: (values) =>
+              values.includes(newAlias)
+                ? sql`SELECT 'descriptor'::text AS key`
+                : noScopes,
+          },
+        ],
+        unread: ["table:", "column:", "row:"],
+      },
       async load(reads, keys) {
         return new Map(
           await Promise.all(
@@ -2544,10 +2572,6 @@ describe("evidence-facts kernel", () => {
       });
     await seed(sharedHash, "synthetic shared answer");
     await seed(otherHash, "synthetic distinct answer");
-    await q.insert(keyRev).values([
-      { key: answerKey(sharedHash), rev: 7 },
-      { key: answerKey(otherHash), rev: 3 },
-    ]);
 
     const reconciler = defineReconciler<readonly unknown[]>({
       scope: "fixture.scopedAnswer",
@@ -2602,38 +2626,35 @@ describe("evidence-facts kernel", () => {
       null,
       null,
     ]);
-    expect(outcomes.map((outcome) => Object.fromEntries(outcome.keys))).toEqual(
-      [
-        { [answerKey(sharedHash)]: 7, [answerKey(pendingHash)]: 0 },
-        { [answerKey(sharedHash)]: 7, [answerKey(otherHash)]: 3 },
-        { [answerKey(sharedHash)]: 7, [answerKey(pendingHash)]: 0 },
-      ],
-    );
-
-    const refused = await computeBatch(q, kernel.registry, reconciler, scopes, {
-      locked: true,
-      hideBaseline: false,
-      lockedRevisions: new Map(),
+    // Every consumer records the shared Answer's content once it is read; a
+    // pending Answer reads absent until it settles.
+    const prints = outcomes.map((outcome) => Object.fromEntries(outcome.keys));
+    const shared = prints[0]![answerKey(sharedHash)];
+    expect(shared).toBeDefined();
+    expect(shared).not.toBe(ABSENT);
+    expect(prints[0]).toEqual({
+      [answerKey(sharedHash)]: shared,
+      [answerKey(pendingHash)]: ABSENT,
     });
-    expect(
-      refused.every(({ error }) => error instanceof LockedReadChangedError),
-    ).toBe(true);
+    expect(prints[1]![answerKey(sharedHash)]).toBe(shared);
+    expect(prints[1]![answerKey(otherHash)]).not.toBe(ABSENT);
+    expect(prints[2]).toEqual(prints[0]);
 
     await seed(pendingHash, "synthetic settled answer");
-    await q.insert(keyRev).values({ key: answerKey(pendingHash), rev: 1 });
     const fresh = await compute();
-    expect(
-      fresh.map((outcome) => outcome.keys.get(answerKey(pendingHash))),
-    ).toEqual([1, undefined, 1]);
+    const settled = fresh.map((outcome) =>
+      outcome.keys.get(answerKey(pendingHash)),
+    );
+    expect(settled[1]).toBeUndefined();
+    expect(settled[0]).not.toBe(ABSENT);
+    expect(settled[2]).toBe(settled[0]);
     expect(produce).not.toHaveBeenCalled();
   });
 
-  it("fences a key read with no revision row and never stores a zero revision", async () => {
-    // Two vendor ids no writer has raised: each read finds no row.
+  it("fences a write between a first load and its apply through the scope's seq", async () => {
+    // Two vendor ids no writer has touched: each read finds no row.
     const raised = crypto.randomUUID();
     const untouched = crypto.randomUUID();
-    const raisedKey = `row:Vendor:${raised}`;
-    const untouchedKey = `row:Vendor:${untouched}`;
     let loads = 0;
     const reconciler = defineReconciler<null>({
       scope: "fixture.unraisedKey",
@@ -2641,11 +2662,20 @@ describe("evidence-facts kernel", () => {
       version: 1,
       reads: [source.table(vendor, ["name"])],
       writes: [],
+      dependents: {
+        rules: [
+          {
+            family: "row:Vendor:",
+            scopes: () => sql`SELECT 'synthetic'::text AS key`,
+          },
+        ],
+        unread: ["table:", "column:", "decision:synthetic:split:"],
+      },
       async load(reads, keys) {
         await reads.for(keys[0]!).rows(vendor, [raised, untouched]);
         loads += 1;
-        // A mutation between the load and its apply raises a key from absent;
-        // no dependency names it yet, so only the revision fence sees it.
+        // A mutation between the load and its apply wakes the scope through
+        // its dependents; the raised seq fences the apply.
         if (loads === 1)
           await kernel.changed(ctx.db, {
             table: vendor,
@@ -2663,14 +2693,6 @@ describe("evidence-facts kernel", () => {
     ]);
     const scope = { kind: reconciler.scope, key: "synthetic" };
     const q = repositoryQueries(ctx.db);
-    const storedRevisions = async () =>
-      (
-        await q.execute<{ key: string; rev: number }>(
-          sql`SELECT key, rev::int AS rev FROM "KeyRev"
-              WHERE key IN (${raisedKey}, ${untouchedKey}) ORDER BY key`,
-        )
-      ).rows;
-    expect(await storedRevisions()).toEqual([]);
     await kernel.changed(ctx.db, {
       table: fixturePurchase,
       ids: [],
@@ -2699,22 +2721,6 @@ describe("evidence-facts kernel", () => {
     expect((await run()).map((item) => item.status)).toEqual(["applied"]);
     expect(loads).toBe(2);
     expect(await dirty()).toBe(0);
-    expect(await storedRevisions()).toEqual([{ key: raisedKey, rev: 1 }]);
-    expect(
-      (
-        await q.execute<{ key: string }>(
-          sql`SELECT key FROM "ScopeDep" WHERE "scopeKind" = ${scope.kind}
-              AND key IN (${raisedKey}, ${untouchedKey}) ORDER BY key`,
-        )
-      ).rows.map((row) => row.key),
-    ).toEqual([raisedKey, untouchedKey].sort());
-    expect(
-      (
-        await q.execute<{ n: number }>(
-          sql`SELECT count(*)::int AS n FROM "KeyRev" WHERE rev <= 0`,
-        )
-      ).rows[0]!.n,
-    ).toBe(0);
   });
 
   it("renews a compute batch together without reviving expired scopes", async () => {
@@ -2913,7 +2919,7 @@ describe("evidence-facts kernel", () => {
             await repositoryTransactionDatabase(db, async (tx) => {
               const out = repositoryQueries(tx);
               await out.execute(
-                sql`INSERT INTO "KeyRev" (key, rev) VALUES (${syntheticKey}, 1)`,
+                sql`INSERT INTO "PassEffectReceipt" (key) VALUES (${syntheticKey})`,
               );
               await markDirty(out, kernel.registry, {
                 keys: [syntheticKey],
@@ -2936,8 +2942,8 @@ describe("evidence-facts kernel", () => {
             await runDispatchedPass(ctx.db, kernel.registry, firstTarget!),
           ).toBe(true);
         });
-        const written = await q.execute<{ rev: number }>(
-          sql`SELECT rev FROM "KeyRev" WHERE key = ${syntheticKey}`,
+        const written = await q.execute<{ key: string }>(
+          sql`SELECT key FROM "PassEffectReceipt" WHERE key = ${syntheticKey}`,
         );
         expect(written.rows).toEqual([]);
         const afterContention = await machinery.getScheduledPass(name);
@@ -3133,7 +3139,7 @@ describe("evidence-facts kernel", () => {
             done: true,
             publish: async (tx) => {
               await repositoryQueries(tx).execute(
-                sql`INSERT INTO "KeyRev" (key, rev) VALUES ('synthetic:atomic-pass', 1)`,
+                sql`INSERT INTO "PassEffectReceipt" (key) VALUES ('synthetic:atomic-pass')`,
               );
               throw new Error("Synthetic publication failure");
             },
@@ -3152,7 +3158,7 @@ describe("evidence-facts kernel", () => {
         expect(
           (
             await q.execute<{ key: string }>(
-              sql`SELECT key FROM "KeyRev" WHERE key = 'synthetic:atomic-pass'`,
+              sql`SELECT key FROM "PassEffectReceipt" WHERE key = 'synthetic:atomic-pass'`,
             )
           ).rows,
         ).toEqual([]);
@@ -4583,6 +4589,20 @@ describe("evidence-facts kernel", () => {
       version: 1,
       reads: [source.table(vendor, ["name"])],
       writes: [target],
+      dependents: {
+        rules: [
+          {
+            family: `decision:${external}`,
+            exact: true,
+            scopes: () => sql`SELECT 'c'::text AS key`,
+          },
+          {
+            family: "row:Vendor:",
+            scopes: () => sql`SELECT 'b'::text AS key`,
+          },
+        ],
+        unread: ["table:", "column:", "decision:synthetic:split:"],
+      },
       async load(reads, keys) {
         await Promise.all(
           keys
@@ -6224,12 +6244,6 @@ describe("evidence-facts kernel", () => {
       .select()
       .from(fixtureReceipt)
       .where(eq(fixtureReceipt.sourceRef, "mail-ORD-G-Synthetic Grocer"));
-    const rosterRev = async () =>
-      (
-        await repositoryQueries(ctx.db).execute<{ rev: number }>(
-          sql`SELECT coalesce(max(rev), 0)::int AS rev FROM "KeyRev" WHERE key=${`table:${PURCHASE_TABLE}`}`,
-        )
-      ).rows[0]!.rev;
     // A scope whose index lookup found no purchase for the original receipt.
     const byReceipt = defineReadIndex(fixturePurchase, {
       name: "fixture.purchase.receipt",
@@ -6242,6 +6256,16 @@ describe("evidence-facts kernel", () => {
       version: 1,
       reads: [source.table(fixturePurchase, ["receiptId"], [byReceipt])],
       writes: [],
+      dependents: {
+        rules: [
+          {
+            family: `index:${byReceipt.name}:`,
+            scopes: (values) =>
+              knownScopeKeys("fixture.receipt-purchases", values),
+          },
+        ],
+        unread: ["table:", "column:", "row:"],
+      },
       async load(reads, keys) {
         return new Map(
           await Promise.all(
@@ -6270,7 +6294,8 @@ describe("evidence-facts kernel", () => {
     const watched = { kind: watcher.scope, key: originalReceipt!.id };
     await watching.reconcileNow(ctx.db, [watched]);
     expect(await dirtyCount(ctx.db)).toBe(0);
-    const beforeRepoint = await rosterRev();
+    const raisedKeys: string[] = [];
+    const stopObserving = observeDirtyKeys((keys) => raisedKeys.push(...keys));
     const changed = await repositoryTransactionDatabase(ctx.db, (tx) =>
       watching.repointOwnedReference(tx, {
         table: fixturePurchase,
@@ -6316,7 +6341,8 @@ describe("evidence-facts kernel", () => {
       )[0]?.purchaseId,
     ).toBeNull();
     expect(changed).toBe(1);
-    expect(await rosterRev()).toBe(beforeRepoint + 1);
+    expect(raisedKeys).toContain(`table:${PURCHASE_TABLE}`);
+    raisedKeys.length = 0;
     expect(
       (
         await repositoryQueries(ctx.db).execute<{ key: string }>(
@@ -6335,7 +6361,8 @@ describe("evidence-facts kernel", () => {
         }),
       ),
     ).toBe(0);
-    expect(await rosterRev()).toBe(beforeRepoint + 1);
+    stopObserving();
+    expect(raisedKeys).not.toContain(`table:${PURCHASE_TABLE}`);
     const [repointed] = await purchases(ctx.db);
     expect(repointed?.receiptId).toBe(originalReceipt!.id);
     await expect(

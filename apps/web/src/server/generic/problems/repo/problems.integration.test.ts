@@ -27,7 +27,7 @@ import { resolveLiveShortcode } from "~/server/generic/shortcode/repo/shortcode-
 import { requireActor } from "~/server/http/request-context";
 import { decide, reconcileNow } from "~/server/kernel/api";
 import { recordSubject, rowKey } from "~/server/kernel/declare";
-import { raiseKeys } from "~/server/kernel/testing/raise-keys.fixtures";
+import { markKeys } from "~/server/kernel/testing/mark-keys.fixtures";
 import { captureBackgroundQueue } from "~/server/testing/background-queue";
 import { publishQualityFixtures } from "~/server/testing/quality.fixtures";
 import {
@@ -195,7 +195,7 @@ describe("Purchase Needs review view", () => {
       notes: null,
     });
 
-    await raiseKeys(
+    await markKeys(
       ctx.db,
       [rowKey("FinancialTransaction", refund.id)],
       "synthetic settlement inserted",
@@ -462,7 +462,7 @@ describe("problems — duplicate purchase candidates", () => {
       sourceCategory: null,
       notes: null,
     });
-    await raiseKeys(
+    await markKeys(
       ctx.db,
       [
         rowKey("FinancialTransaction", txA.id),
@@ -571,7 +571,7 @@ describe("problems — duplicate purchase candidates", () => {
       notes: null,
     });
 
-    await raiseKeys(
+    await markKeys(
       ctx.db,
       [
         rowKey("Purchase", acmeBankId),
@@ -647,7 +647,7 @@ describe("problems — purchase financial settlement mismatches", () => {
       sourceCategory: null,
       notes: null,
     });
-    await raiseKeys(
+    await markKeys(
       ctx.db,
       [rowKey("FinancialTransaction", transaction.id)],
       "synthetic settlement inserted",

@@ -895,20 +895,26 @@ async function approveOne(
           FROM "ScopeDirty" WHERE ("scopeKind", "scopeKey") = (${scope.kind}, ${scope.key})
           FOR UPDATE`);
           if (queued.rows[0]?.active) return { ...of, status: "busy" };
-          await decide(tx, registry, actor, [
-            {
-              channel: "assignment",
-              kind: "set",
-              subject: driftSubject(scope),
-              field: "approval",
-              value: {
+          await decide(
+            tx,
+            registry,
+            actor,
+            [
+              {
+                channel: "assignment",
+                kind: "set",
+                subject: driftSubject(scope),
+                field: "approval",
+                value: {
+                  proposalHash,
+                  scope: options.approvalScope,
+                  keepRecorded: true,
+                },
                 proposalHash,
-                scope: options.approvalScope,
-                keepRecorded: true,
               },
-              proposalHash,
-            },
-          ]);
+            ],
+            { excludes: [scope] },
+          );
           await retireProposal(
             writes,
             scope,
@@ -1020,20 +1026,26 @@ async function approveOne(
         );
         if (!lease.rows[0]?.live) throw refused("lease-lapsed");
         const rule = options.rule?.(plan) ?? null;
-        await decide(tx, registry, actor, [
-          {
-            channel: "assignment",
-            kind: "set",
-            subject: driftSubject(scope),
-            field: "approval",
-            value: {
+        await decide(
+          tx,
+          registry,
+          actor,
+          [
+            {
+              channel: "assignment",
+              kind: "set",
+              subject: driftSubject(scope),
+              field: "approval",
+              value: {
+                proposalHash,
+                scope: options.approvalScope,
+                ...(rule ? { rule } : {}),
+              },
               proposalHash,
-              scope: options.approvalScope,
-              ...(rule ? { rule } : {}),
             },
-            proposalHash,
-          },
-        ]);
+          ],
+          { excludes: [scope] },
+        );
         return { ...of, status: "applied", rule };
       },
       { mode: options.mode, budget: "atomic" },
@@ -1664,6 +1676,7 @@ async function approveReviewedChunk(
             },
             proposalHash: item.entry.proposalHash,
           })),
+          { excludes: ready.map((item) => item.entry.scope) },
         );
         for (const item of ready) {
           resolved.set(item.entry.scope.key, {

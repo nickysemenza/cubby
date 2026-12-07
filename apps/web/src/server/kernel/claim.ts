@@ -407,6 +407,8 @@ export type ClaimedScope = {
   deadline: Date;
   routine?: boolean;
   reason?: string;
+  /** A member decision addressed the scope: its visit recomputes. */
+  memberDecided?: boolean;
 };
 
 // A bank revision can leave an interim split until its settlement owner
@@ -478,6 +480,7 @@ const scopeClaimRow = z.object({
   deadline: isoInstant.nullable(),
   reason: z.string(),
   routine: z.boolean(),
+  memberDecided: z.boolean(),
 });
 
 export async function claimScopeBatch(
@@ -557,7 +560,7 @@ export async function claimScopeBatch(
       "claimedSeq" = d.seq
     FROM picked WHERE (d."scopeKind", d."scopeKey") = (picked."scopeKind", picked."scopeKey")
     RETURNING d."scopeKind", d."scopeKey", d.seq, d.attempts, d.conflicts, d.reason,
-      d."admittedAt" IS NULL AS routine,
+      d."admittedAt" IS NULL AS routine, d."memberDecided",
       ${isoText(sql`d."updatedAt"`)} AS "updatedAt", ${isoText(sql`d."claimDeadline"`)} AS deadline`);
   const claimed = decodeRows(result, scopeClaimRow);
   for (const row of claimed) {
@@ -578,6 +581,7 @@ export async function claimScopeBatch(
             deadline: row.deadline,
             token,
             routine: row.routine,
+            memberDecided: row.memberDecided,
           },
         ]
       : [],

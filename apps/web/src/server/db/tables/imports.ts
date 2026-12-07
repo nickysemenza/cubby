@@ -160,9 +160,20 @@ export const sourceOrderObservation = pgTable(
     >(),
     screenshotImageId: uuid("screenshotImageId").$type<EntityId<"image">>(),
     contentFingerprint: text("contentFingerprint").notNull(),
+    /**
+     * The kernel keys this observation is read by. A Vendor merge re-keys its
+     * order scopes, so they are state rather than a function of the row.
+     */
+    factKeys: text("factKeys")
+      .array()
+      .notNull()
+      .default(sql`'{}'::text[]`),
     createdAt: timestamp("createdAt", { mode: "date" }).notNull().defaultNow(),
   },
   (table): PgTableExtraConfigValue[] => [
+    index("SourceOrderObservation_factKeys_idx")
+      .using("gin", table.factKeys)
+      .with({ fastupdate: false }),
     foreignKey({
       name: [
         "SourceOrderObservation",

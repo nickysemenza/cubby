@@ -1,5 +1,5 @@
 import { decisionChannel } from "@cubby/schemas/kernel/stage";
-import { sql } from "drizzle-orm";
+import { sql, type SQL } from "drizzle-orm";
 import { z } from "zod";
 
 import { plainDateDaysBetween, shiftPlainDate } from "~/lib/household-date";
@@ -32,7 +32,10 @@ import {
   decisionKey,
   defineModule,
   defineReconciler,
-  knownScopeKeys,
+  everyScopeRule,
+  isKnownScope,
+  noScopes,
+  recordOwners,
   rowRule,
   source,
   valuesAsScopeKeys,
@@ -229,6 +232,57 @@ function automaticLegs(
   return reverse?.id === anchor.id && !others.length ? [anchor, other] : null;
 }
 
+/** `abs(amount):YYYY-MM-DD`, the spelling of a `transaction.amountDay` value. */
+const AMOUNT_DAY = /^\d+:\d{4}-\d{2}-\d{2}$/u;
+
+const LEG_COLUMNS = sql.raw(
+  `leg.id, leg."ledgerTransferId", leg.shortcode, leg."amountMinor", leg."transactionDate", leg."postedDate"`,
+);
+
+/**
+ * The pairs that can read one of the `seeds` legs (`SELECT` of
+ * {@link LEG_COLUMNS}) or one of the transactions `named` by id or shortcode.
+ * A pair reads its anchor, the legs it links or a member names, every row of
+ * the same absolute amount within five days of the anchor, and every row
+ * within five days of one of those legs. So a leg is read only by a pair
+ * whose anchor, linked leg or named leg has the leg's absolute amount within
+ * ten days of it.
+ */
+function scopesOfLegs(seeds: SQL, named: readonly string[] = []): SQL {
+  const amountDay = (row: string) =>
+    sql.raw(
+      `(abs(${row}."amountMinor")::text || ':' || (coalesce(${row}."transactionDate", ${row}."postedDate") - DATE '1970-01-01')::text)`,
+    );
+  return sql`
+    WITH seed AS (${seeds}),
+    near AS (
+      SELECT seed.id, seed."ledgerTransferId", seed.shortcode FROM seed WHERE seed.id IS NOT NULL
+      UNION
+      SELECT leg.id, leg."ledgerTransferId", leg.shortcode FROM seed
+      CROSS JOIN generate_series(-10, 10) AS shift(days)
+      JOIN "FinancialTransaction" leg ON ${amountDay("leg")} =
+        abs(seed."amountMinor")::text || ':' || (coalesce(seed."transactionDate", seed."postedDate") - DATE '1970-01-01' + shift.days)::text
+    ),
+    names AS (
+      SELECT near.id::text AS name FROM near
+      UNION SELECT near.shortcode FROM near WHERE near.shortcode IS NOT NULL
+      UNION SELECT unnest(${textArrayParam(named)})
+    )
+    SELECT name AS key FROM names WHERE ${isKnownScope("transferPair", sql`name`)}
+    UNION
+    SELECT owner."scopeKey" FROM near
+    JOIN "RecordKey" owner ON owner."scopeKind" = 'transferPair'
+      AND owner.entity = 'ledgerTransfer' AND owner."entityId" = near."ledgerTransferId"
+    UNION
+    SELECT substr(chosen.subject, length('transferPair:') + 1) FROM "Decision" chosen
+    WHERE starts_with(chosen.subject, 'transferPair:') AND chosen.field = 'transactions'
+      AND chosen.value ?| ARRAY(SELECT name FROM names)
+    UNION
+    SELECT entry.payload->>'transferPair' FROM "ManualEntry" entry
+    WHERE entry.payload->>'transferPair' IS NOT NULL
+      AND entry.payload->'transactionIds' ?| ARRAY(SELECT name FROM names)`;
+}
+
 const transferPair = defineReconciler<Input>({
   scope: "transferPair",
   identityKinds: ["financialTransaction"],
@@ -291,23 +345,53 @@ const transferPair = defineReconciler<Input>({
           WHERE entry.id = ANY(${uuidArrayParam(ids)})
             AND entry.payload->>'transferPair' IS NOT NULL`,
       ),
-      // A leg row: the anchor itself, a scope whose transfer it links, or a
-      // scope whose member decision names it.
-      rowRule(
-        "row:FinancialTransaction:",
-        (ids) => sql`
-          ${knownScopeKeys("transferPair", ids)}
-          UNION
-          SELECT owner."scopeKey" FROM "FinancialTransaction" leg
-          JOIN "RecordKey" owner ON owner."scopeKind" = 'transferPair'
-            AND owner.entity = 'ledgerTransfer' AND owner."entityId" = leg."ledgerTransferId"
-          WHERE leg.id = ANY(${uuidArrayParam(ids)})
-          UNION
-          SELECT substr(chosen.subject, length('transferPair:') + 1)
-          FROM "Decision" chosen
-          WHERE starts_with(chosen.subject, 'transferPair:') AND chosen.field = 'transactions'
-            AND chosen.value ?| ${textArrayParam(ids)}`,
-      ),
+      // A leg row, its identity, booking Expenses and allocations.
+      {
+        ...rowRule("row:FinancialTransaction:", (ids) =>
+          scopesOfLegs(
+            sql`SELECT ${LEG_COLUMNS} FROM "FinancialTransaction" leg WHERE leg.id = ANY(${uuidArrayParam(ids)})`,
+            ids,
+          ),
+        ),
+        alsoFamilies: ["row:Entity:", `index:${transactionAllocations.name}:`],
+      },
+      {
+        family: `index:${entityShortcodes.name}:`,
+        alsoFamilies: [`index:${bookingExpenses.name}:`],
+        scopes: (codes: readonly string[]) =>
+          scopesOfLegs(
+            sql`SELECT ${LEG_COLUMNS} FROM "FinancialTransaction" leg WHERE leg.shortcode = ANY(${textArrayParam(codes)})`,
+            codes,
+          ),
+      },
+      // A transfer and the legs it links.
+      {
+        ...rowRule(
+          "row:LedgerTransfer:",
+          (ids) => sql`
+            ${recordOwners("transferPair", "ledgerTransfer", ids)}
+            UNION
+            (${scopesOfLegs(sql`SELECT ${LEG_COLUMNS} FROM "FinancialTransaction" leg WHERE leg."ledgerTransferId" = ANY(${uuidArrayParam(ids)})`)})`,
+        ),
+        alsoFamilies: [`index:${linkedLegs.name}:`],
+      },
+      // A row entering or leaving an amount-and-day window.
+      {
+        family: `index:${transactionCandidates.name}:`,
+        scopes: (values) => {
+          const windows = values.filter((value) => AMOUNT_DAY.test(value));
+          return windows.length
+            ? scopesOfLegs(sql`
+                SELECT NULL::uuid AS id, NULL::uuid AS "ledgerTransferId", NULL::text AS shortcode,
+                  split_part(value, ':', 1)::bigint AS "amountMinor",
+                  split_part(value, ':', 2)::date AS "transactionDate", NULL::date AS "postedDate"
+                FROM unnest(${textArrayParam(windows)}) AS value`)
+            : noScopes;
+        },
+      },
+      // Accounts and parties are reference data read across every pair.
+      everyScopeRule("transferPair", `index:${accountCore.name}:`),
+      everyScopeRule("transferPair", "row:LedgerParty:"),
     ],
     unread: [
       "table:",
@@ -317,20 +401,6 @@ const transferPair = defineReconciler<Input>({
       "row:FinancialAccount:",
       "row:FinancialTransactionAllocation:",
     ],
-    unresolved: {
-      [`index:${transactionCandidates.name}:`]:
-        "amount-and-day windows around each anchor and its candidates",
-      [`index:${linkedLegs.name}:`]: "legs linked to an owned transfer",
-      [`index:${accountCore.name}:`]: "accounts of every candidate leg",
-      [`index:${bookingExpenses.name}:`]: "booking Expenses of candidate legs",
-      [`index:${transactionAllocations.name}:`]:
-        "allocations of candidate legs",
-      "accepted-content:index:": "accepted lookup content of the same indexes",
-      "index:entity.shortcode:": "shortcodes named by a member's leg decision",
-      "row:Entity:": "identity fences on decided legs",
-      "row:LedgerParty:": "parties of candidate legs' accounts",
-      "row:LedgerTransfer:": "partial: transfers linked by candidate legs",
-    },
   },
   async load(reads, keys) {
     // Every scope reads its own anchor, manual entry, decided legs, candidates

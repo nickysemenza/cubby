@@ -22,6 +22,7 @@ import {
   financialTransaction,
   financialTransactionAllocation,
 } from "~/server/db/schema";
+import { sqlEnumConstant, sqlEnumList } from "~/server/db/sql-enum";
 import { purchaseListsItemsSql } from "~/server/domains/purchase/repo/purchase-evidence-policy";
 import type { PurchaseFinancialAggregate } from "~/server/domains/purchase/repo/purchase-financial-aggregates";
 import { liveAliasSqlText } from "~/server/lib/live-row";
@@ -102,8 +103,9 @@ export const settleableUnpricedExpenseCount = (purchaseId: SQL) =>
 /** Vendor paperwork excludes household reimbursements; spend and settlement
  * continue to include every incurred Expense, including those credits. */
 const vendorExpenses = (purchaseId: SQL) =>
-  related(expense, (e) => eq(e.purchaseId, purchaseId)).where((e) =>
-    eq(e.economicRole, VENDOR_ROLE),
+  related(expense, (e) => eq(e.purchaseId, purchaseId)).where(
+    (e) =>
+      sql`${e.economicRole} = ${sqlEnumConstant(expenseCreateInput.shape.economicRole, VENDOR_ROLE)}`,
   );
 
 export const vendorExpenseTotal = (purchaseId: SQL) =>
@@ -135,14 +137,22 @@ const status = financialTransactionStatus.enum;
  * that it posted.
  */
 export const outstandingSettlementSql = (value: SQLWrapper) =>
-  sql`${value} IN (${status.expected}, ${status.observed}, ${status.pending})`;
+  sql`${value} IN (${sqlEnumList(financialTransactionStatus, [status.expected, status.observed, status.pending])})`;
 
 const VENDOR_ROLE = expenseCreateInput.shape.economicRole.parse("vendor");
 const SETTLEMENT_MISMATCH: DataCheck = "settlement_mismatch";
 
-const settlementKindList = sql.join(
-  purchaseSettlementKinds.map((kind) => sql`${kind}`),
-  sql`, `,
+const settlementKindList = sqlEnumList(
+  financialTransactionKind,
+  purchaseSettlementKinds,
+);
+const VOID_STATUS_SQL = sqlEnumConstant(
+  financialTransactionStatus,
+  status.void,
+);
+const POSTED_STATUS_SQL = sqlEnumConstant(
+  financialTransactionStatus,
+  status.posted,
 );
 
 /** Compare projected allocations while settlement is outstanding. */
@@ -159,13 +169,13 @@ const purchaseFinancialComparisonTotal = (purchaseId: SQL) =>
     JOIN "FinancialTransaction" ft ON ft."id" = a."transactionId"
     WHERE a."purchaseId" = ${purchaseId} AND ${notDeleted("a")}
       AND ${notDeleted("ft")} AND ft."kind" IN (${settlementKindList})
-      AND ft."status" <> ${status.void}
+      AND ft."status" <> ${VOID_STATUS_SQL}
   ) ELSE (
     SELECT COALESCE(sum((${minorToDollarsSql(sql`a."amountMinor"`, "numeric")})), 0)::double precision FROM "FinancialTransactionAllocation" a
     JOIN "FinancialTransaction" ft ON ft."id" = a."transactionId"
     WHERE a."purchaseId" = ${purchaseId} AND ${notDeleted("a")}
       AND ${notDeleted("ft")} AND ft."kind" IN (${settlementKindList})
-      AND ft."status" = ${status.posted}
+      AND ft."status" = ${POSTED_STATUS_SQL}
   ) END)`;
 
 /**
@@ -184,7 +194,7 @@ const purchaseFinancialMismatchRaw = (purchaseId: SQL) => sql`
       AND ${notDeleted("a")}
       AND ${notDeleted("ft")}
       AND ft."kind" IN (${settlementKindList})
-      AND ft."status" <> ${status.void}
+      AND ft."status" <> ${VOID_STATUS_SQL}
   )
   AND floor(${purchaseFinancialComparisonTotal(purchaseId)} * 100 + 0.5)
     IS DISTINCT FROM floor((${settleableExpenseTotal(purchaseId)}) * 100 + 0.5)`;
@@ -199,7 +209,7 @@ export const purchaseFinancialMismatch = (purchaseId: SQL) => sql`
   AND NOT EXISTS (
     SELECT 1 FROM "DataException" exception
     WHERE exception."entityId" = ${purchaseId}
-      AND exception."check" = ${SETTLEMENT_MISMATCH}
+      AND exception."check" = ${sql.raw(`'${SETTLEMENT_MISMATCH}'`)}
   )`;
 
 /**

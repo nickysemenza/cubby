@@ -1,14 +1,16 @@
 /**
- * Reverse discovery coverage (ADR 0029, "Shadow-mode rollout gate"): every
- * key family a registered reconciler's declaration lets it read is either
- * resolved by a dependents rule, stated as never read, or stated as
- * unresolved with a reason. A new family fails here until it is classified.
+ * Reverse discovery coverage (ADR 0029, "Invalidation and publication"):
+ * every key family a registered reconciler's declaration lets it read is
+ * either resolved by a dependents rule or stated as never read. A new family
+ * fails here until it is classified; a recorded key outside every family
+ * fails its computation at runtime (`assertResolvableReads`).
  */
 import { PgDialect } from "drizzle-orm/pg-core";
 import { describe, expect, it } from "vitest";
 
 import type { Reconciler } from "./define";
 import {
+  assertResolvableReads,
   declaredKeyFamilies,
   dependentRules,
   dependentsSql,
@@ -68,9 +70,52 @@ describe("reconciler dependents coverage", () => {
     },
   );
 
+  it.each(reconcilers.map((reconciler) => [reconciler.scope, reconciler]))(
+    "%s parenthesizes every WITH it unions",
+    (_scope, reconciler) => {
+      // Postgres rejects `... UNION WITH ...`; a rule composing a CTE query
+      // into a union must wrap it in parentheses.
+      const unparenthesized = dependentRules(reconciler).flatMap((rule) => {
+        const key = rule.exact ? rule.family : `${rule.family}${SYNTHETIC_ID}`;
+        const query = render(reconciler, [key]);
+        return query && /\b(UNION|IN)\s+WITH\b/iu.test(query.sql)
+          ? [rule.family]
+          : [];
+      });
+      expect(unparenthesized).toEqual([]);
+    },
+  );
+
   it("finds nothing for keys outside every family", () => {
     for (const reconciler of reconcilers)
       expect(render(reconciler, ["unrelated-family:synthetic"])).toBeNull();
+  });
+
+  it.each(reconcilers.map((reconciler) => [reconciler.scope, reconciler]))(
+    "%s resolves from current rows, never retired dependency tables",
+    (_scope, reconciler) => {
+      const retired = dependentRules(reconciler).flatMap((rule) => {
+        const key = rule.exact ? rule.family : `${rule.family}${SYNTHETIC_ID}`;
+        const query = render(reconciler, [key]);
+        return query && /"(ScopeDep|FactKey|KeyRev)"/u.test(query.sql)
+          ? [rule.family]
+          : [];
+      });
+      expect(retired).toEqual([]);
+    },
+  );
+
+  it("rejects a recorded key no rule resolves", () => {
+    const shipment = registry.reconcilers.get("shipment")!;
+    expect(() =>
+      assertResolvableReads(shipment, [`row:Shipment:${SYNTHETIC_ID}`]),
+    ).not.toThrow();
+    expect(() =>
+      assertResolvableReads(shipment, ["accepted-content:index:synthetic:x"]),
+    ).not.toThrow();
+    expect(() =>
+      assertResolvableReads(shipment, ["unrelated-family:synthetic"]),
+    ).toThrow(/no dependents rule resolves/u);
   });
 });
 
@@ -79,7 +124,7 @@ describe("kernel families", () => {
 
   it("resolves a scope's own decision and ownership keys to the scope", () => {
     const query = render(shipment, [
-      "scope-decision:shipment:synthetic-scope",
+      "decision:shipment:synthetic-scope",
       "owned:shipment:synthetic-scope",
     ])!;
     expect(query.params).toContain('{"synthetic-scope"}');
@@ -128,7 +173,7 @@ describe("domain families", () => {
     );
   });
 
-  it("routes order observations and identity tokens through the FactKey seam", () => {
+  it("routes order observations and identity tokens through stored observation keys", () => {
     const purchase = registry.reconcilers.get("purchaseEvent")!;
     for (const key of [
       `row:SourceOrderObservation:${SYNTHETIC_ID}`,
@@ -136,9 +181,17 @@ describe("domain families", () => {
       "order-identity:synthetic-vendor:SYN-2",
     ]) {
       const query = render(purchase, [key])!;
-      expect(query.sql).toContain('"FactKey"');
+      expect(query.sql).toContain('"SourceOrderObservation"');
+      expect(query.sql).toContain('"factKeys"');
       expect(query.params).toContain("orderObservation");
     }
+  });
+
+  it("wakes only unsettled scopes for a shared lookup", () => {
+    const purchase = registry.reconcilers.get("purchaseEvent")!;
+    const query = render(purchase, ["index:vendor.merchant:synthetic"])!;
+    expect(query.sql).toContain('"ScopeDirty"');
+    expect(query.sql).toMatch(/gaps <> '\[\]'/u);
   });
 
   it("routes an Email's predictions and original to its emailState scope", () => {

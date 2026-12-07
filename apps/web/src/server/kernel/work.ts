@@ -1,7 +1,11 @@
 import { entitySchema } from "@cubby/schemas/entity";
 /** Batched reads for Needs you and the work carrying a Run. */
 import { PREPARED_IMPORT_SCOPE } from "@cubby/schemas/kernel/background-work";
-import { passWork, type PassWork } from "@cubby/schemas/kernel/machinery";
+import {
+  passWork,
+  type PassWork,
+  type ScopeInputRef,
+} from "@cubby/schemas/kernel/machinery";
 import {
   GROUP_ANSWER_FIELD,
   gapWorkClass,
@@ -722,9 +726,12 @@ export async function readRunWork(
           costMicros: number;
         }>(sql`
         WITH facts AS (${facts}), wanted AS (
-          SELECT DISTINCT d."scopeKind" AS kind, d."scopeKey" AS key
-          FROM facts f JOIN "FactKey" k ON k."factKind" = f.kind AND k."factId" = f.id
-          JOIN "ScopeDep" d ON d.key = k.key
+          SELECT b."scopeKind" AS kind, b."scopeKey" AS key
+          FROM facts f JOIN "EvidenceBinding" b ON (b."factKind", b."factId") = (f.kind, f.id)
+          UNION SELECT s."scopeKind", s."scopeKey" FROM facts f JOIN "ScopeState" s
+            ON s.inputs @> jsonb_build_array(jsonb_build_object(
+              'kind', ${"evidence" satisfies ScopeInputRef["kind"]}::text,
+              'fact', jsonb_build_object('kind', f.kind, 'id', f.id)))
           UNION SELECT "scopeKind", "scopeKey" FROM "AskScope" WHERE "runId" = ${runId}::uuid
           UNION SELECT 'fields', 'run:' || ${runId}::text
           UNION SELECT 'quality', 'run:' || ${runId}::text

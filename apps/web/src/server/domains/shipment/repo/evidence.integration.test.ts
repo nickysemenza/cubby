@@ -25,7 +25,6 @@ import {
   shipmentSourcePackage,
   vendor,
   expense,
-  factKey,
   inventoryEntry,
   email,
   ledgerParty,
@@ -39,6 +38,7 @@ import {
 } from "~/server/domains/purchase-import/operations/order-import.fixtures";
 import { shipmentTrackingReport } from "~/server/domains/shipment/repo/report-shipment";
 import { updateShipmentWhere } from "~/server/domains/shipment/repo/shipment-mutations";
+import { shipmentCaptureEvidence } from "~/server/domains/shipment/repo/source-evidence";
 import { mergeVendors } from "~/server/domains/vendor/repo/vendor";
 import { executeEntity } from "~/server/entity-kernel/execute";
 import { getEntityGraph } from "~/server/generic/entity-graph/repo/entity-graph";
@@ -627,20 +627,11 @@ describe("Shipment retained evidence", () => {
     expect(captures).toHaveLength(1);
     expect(captures[0]?.source).toEqual(input.source);
     expect(captures[0]?.actorUserId).toBe(ctx.actor.userId);
-    const captureKeys = await getDb(ctx.db)
-      .select({ key: factKey.key, kind: factKey.factKind })
-      .from(factKey)
-      .where(eq(factKey.factId, captures[0]!.id));
-    expect(captureKeys).toEqual(
+    // Capture keys are a function of the row; lookups find it by them.
+    expect(shipmentCaptureEvidence.keys(captures[0]!)).toEqual(
       expect.arrayContaining([
-        {
-          key: `row:ShipmentSourceCapture:${captures[0]!.id}`,
-          kind: "shipment.capture",
-        },
-        {
-          key: `shipment:source:${captures[0]!.sourceKey}`,
-          kind: "shipment.capture",
-        },
+        `row:ShipmentSourceCapture:${captures[0]!.id}`,
+        `shipment:source:${captures[0]!.sourceKey}`,
       ]),
     );
     if (input.source.kind !== "sms_export")

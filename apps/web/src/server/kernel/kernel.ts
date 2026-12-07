@@ -42,7 +42,7 @@ import type {
   Pass,
   ScopeRef,
 } from "./define";
-import { markDirty, replaceFactKeys, type DirtiedScopes } from "./dirty";
+import { markDirty, type DirtiedScopes } from "./dirty";
 import {
   approveDrift,
   approveReviewedDrift,
@@ -52,9 +52,14 @@ import {
   type ReviewedApproval,
 } from "./drift";
 import type { ReviewedDrift } from "./drift-review";
+import { storeFactKeys, storedFactKeys } from "./evidence-keys";
 import { enterHouseholdGate, householdWrite } from "./gate";
 import { mergeRecords, type MergeVerdict } from "./identity";
-import { membershipKeys, reindexRows, relatedMemberships } from "./index-keys";
+import {
+  membershipKeys,
+  relatedMemberships,
+  rowIndexChanges,
+} from "./index-keys";
 import { machinery } from "./machinery";
 import {
   scheduleMachineryPass,
@@ -118,8 +123,8 @@ export type Kernel = {
    * dirties the scopes that read them; see {@link KernelChange}.
    */
   changed(db: Database, change: KernelChange): Promise<number>;
-  /** Raise derived keys under the household write gate the caller holds. */
-  raiseKeys(
+  /** Mark the scopes reading derived keys dirty, under the write gate the caller holds. */
+  markKeys(
     q: Pick<RepositoryQueryClient, "execute">,
     keys: readonly Key[],
     reason: string,
@@ -240,7 +245,7 @@ export function createKernel(modules: readonly DomainModule[]): Kernel {
       machinery(db, bound, viewer, ref, options),
     withAsk: (db, kind, input, options) =>
       withAsk(db, bound, kind, input, options),
-    raiseKeys: (q, keys, reason) =>
+    markKeys: (q, keys, reason) =>
       keys.length
         ? markDirty(q, bound, { keys: [...new Set(keys)], reason })
         : Promise.resolve({ count: 0, routine: false }),
@@ -353,21 +358,23 @@ export function createKernel(modules: readonly DomainModule[]): Kernel {
         if (getTableName(evidence.table) !== name || !write.ids.length)
           continue;
         const q = repositoryQueries(db);
-        const rows = await writtenRows(evidence.table);
-        const indexed = rows.map((row) => {
+        // Stored keys are state the writer's own rows do not carry.
+        const rows = storedFactKeys(evidence)
+          ? await q
+              .select()
+              .from(evidence.table)
+              .where(inArray(idColumn(evidence.table), [...write.ids]))
+          : await writtenRows(evidence.table);
+        for (const row of rows)
           // SAFETY: selected from this evidence kind's own table.
-          const typed = row as Parameters<typeof evidence.keys>[0];
-          discovers.push(...evidence.discovers(typed));
-          return {
-            kind: evidence.kind,
-            id: String(row.id),
-            keys: evidence.keys(typed),
-          };
-        });
-        evidenceKeys.push(
-          ...(await replaceFactKeys(q, evidence.kind, write.ids, indexed)),
-          ...indexed.flatMap((row) => row.keys),
+          discovers.push(...evidence.discovers(row as never));
+        const { previous, next } = await storeFactKeys(
+          q,
+          evidence,
+          rows,
+          new Map((write.before ?? []).map((row) => [String(row.id), row])),
         );
+        evidenceKeys.push(...previous, ...next);
       }
       const indexed =
         (bound.indexes.get(name) ?? []).find((index) => !index.related)
@@ -401,14 +408,7 @@ export function createKernel(modules: readonly DomainModule[]): Kernel {
             })),
         ];
         evidenceKeys.push(
-          ...(await reindexRows(
-            repositoryQueries(db),
-            bound,
-            name,
-            write.ids,
-            rows,
-            write.before,
-          )),
+          ...rowIndexChanges(bound, name, write.ids, rows, write.before),
           ...membershipKeys(
             await relatedMemberships(
               db,

@@ -5,14 +5,17 @@
  * indexed keys.
  */
 import { kernelStage } from "@cubby/schemas/kernel/stage";
-import { sql } from "drizzle-orm";
+import { and, inArray, isNull, sql } from "drizzle-orm";
 
 import type { Database } from "~/server/db/database";
-import { textArrayParam } from "~/server/db/helpers/array-param";
-import { notDeleted } from "~/server/db/helpers/predicates";
+import { entityIdentity } from "~/server/db/entity-identity-schema";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { sqlEnumConstant } from "~/server/db/sql-enum";
 
+import type { ColumnValues, Key, ReadIndex } from "./define";
+import { scopesReadingSql } from "./dirty";
+import { indexKey } from "./keys";
+import type { KernelRegistry } from "./registry";
 import { isoText } from "./sql-time";
 import { askWork, scopeWork } from "./work-state";
 
@@ -99,34 +102,68 @@ export async function scopeReadInputCurrently(
 }
 
 /**
- * How many scopes read each indexed key, per record holding it: the records
- * among `factKinds` whose stored keys start with one of `keyPrefixes`,
- * largest dependents first.
+ * How many scopes read each indexed key, per record holding it: each record
+ * of the `indexes` tables, with the scopes its memberships reach resolved
+ * from current rows, largest dependents first.
  */
 export async function dependentScopeCounts(
   db: Database,
-  input: {
-    factKinds: readonly string[];
-    keyPrefixes: readonly string[];
-    limit: number;
-  },
+  registry: KernelRegistry,
+  input: { indexes: readonly ReadIndex[]; limit: number },
 ): Promise<{ shortcode: string; label: string; affectedCount: number }[]> {
-  const { rows } = await repositoryQueries(db).execute<{
-    shortcode: string;
-    label: string;
-    affectedCount: number;
-  }>(sql`WITH keys AS MATERIALIZED (
-      SELECT f.key, prefix.value AS prefix, f."factId"::uuid AS "entityId"
-      FROM "FactKey" f
-      JOIN unnest(${textArrayParam([...input.keyPrefixes])}) AS prefix(value) ON starts_with(f.key, prefix.value)
-      WHERE f."factKind" = ANY(${textArrayParam([...input.factKinds])})
-        AND pg_input_is_valid(f."factId", 'uuid')
+  const q = repositoryQueries(db);
+  const entries: { shortcode: string; label: string; keys: Key[] }[] = [];
+  for (const index of input.indexes) {
+    const rows: ColumnValues[] = await q.select().from(index.table);
+    const ids = rows.map((row) => String(row.id));
+    if (!ids.length) continue;
+    const entities = await q
+      .select({ id: entityIdentity.id, shortcode: entityIdentity.shortcode })
+      .from(entityIdentity)
+      .where(
+        and(inArray(entityIdentity.id, ids), isNull(entityIdentity.deletedAt)),
+      );
+    const shortcodes = new Map(
+      entities.flatMap(({ id, shortcode }) =>
+        shortcode ? [[id, shortcode] as const] : [],
+      ),
+    );
+    for (const row of rows) {
+      const shortcode = shortcodes.get(String(row.id));
+      const keys = index
+        .values(row)
+        .map((value) => indexKey(index.name, value));
+      if (shortcode && keys.length)
+        entries.push({ shortcode, label: index.name, keys });
+    }
+  }
+  const counts: { shortcode: string; label: string; affectedCount: number }[] =
+    [];
+  for (let start = 0; start < entries.length; start += COUNT_PAGE) {
+    const page = entries.slice(start, start + COUNT_PAGE);
+    const { rows } = await q.execute<{ entry: number; affectedCount: number }>(
+      sql`SELECT entry, count(DISTINCT (kind, key))::int AS "affectedCount" FROM (${sql.join(
+        page.map(
+          (entry, offset) =>
+            sql`SELECT ${offset}::int AS entry, reader.kind, reader.key FROM (${scopesReadingSql(registry, entry.keys)}) reader`,
+        ),
+        sql` UNION ALL `,
+      )}) readers WHERE key IS NOT NULL GROUP BY entry`,
+    );
+    for (const { entry, affectedCount } of rows) {
+      const { shortcode, label } = page[entry]!;
+      counts.push({ shortcode, label, affectedCount });
+    }
+  }
+  return counts
+    .sort(
+      (a, b) =>
+        b.affectedCount - a.affectedCount ||
+        (a.shortcode < b.shortcode ? -1 : a.shortcode > b.shortcode ? 1 : 0) ||
+        (a.label < b.label ? -1 : a.label > b.label ? 1 : 0),
     )
-    SELECT e.shortcode, split_part(k.prefix, ':', 2) AS label,
-      count(DISTINCT (d."scopeKind", d."scopeKey"))::int AS "affectedCount"
-    FROM keys k
-    JOIN "Entity" e ON e.id = k."entityId" AND ${notDeleted("e")}
-    JOIN "ScopeDep" d ON d.key = k.key
-    GROUP BY e.shortcode, label ORDER BY 3 DESC, e.shortcode, label LIMIT ${input.limit}`);
-  return rows;
+    .slice(0, input.limit);
 }
+
+/** Records one dependent-count statement resolves. */
+const COUNT_PAGE = 50;

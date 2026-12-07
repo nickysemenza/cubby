@@ -137,16 +137,17 @@ import {
   orderEvidence,
   retainedPaymentEvidence,
 } from "~/server/domains/purchase-money/repo/order-evidence";
-import {
-  orderScopeKeysNamingSql,
-  orderScopeKeysOfObservationsSql,
-} from "~/server/domains/purchase-money/repo/order-observation-keys";
 import { reconcileOrderPurchase } from "~/server/domains/purchase-money/repo/order-purchase-event";
 import {
   orderProofDependencies,
   paymentMatching,
   type PaymentMatchInput,
 } from "~/server/domains/purchase-money/repo/payment-match";
+import {
+  KEYED_PAYMENT_DAYS,
+  PURCHASE_CANDIDATE_DAYS,
+  purchaseEventDependents,
+} from "~/server/domains/purchase-money/repo/purchase-event-dependents";
 import type {
   Input,
   PurchaseEventBankInput,
@@ -177,15 +178,10 @@ import {
   bindingWrites,
   defineReconciler,
   indexKey,
-  knownScopeKeys,
   recordSubject,
-  rowRule,
   scopeOwnerKey,
   source,
-  uuidValues,
-  valuesAsScopeKeys,
   type ColumnRef,
-  type Dependents,
   type Pure,
   type Reads,
   type ScopeReads,
@@ -205,8 +201,6 @@ import {
   conservesPurchaseRewrite,
   purchaseConservationFacts,
 } from "./purchase-money-facts";
-
-const PURCHASE_CANDIDATE_DAYS = 14;
 
 type ChargeRoutingInput = Input & {
   vendorDistinctions: ReadonlySet<string>;
@@ -539,8 +533,6 @@ const orderPurchaser = (
 type KeyedProofPreview =
   | { fact: "posted statement" }
   | { fact: "dated payment"; purchaseId: string; day: string };
-
-const KEYED_PAYMENT_DAYS = 3;
 
 type ChargeAccount = ChargeRoutingInput["accounts"][number];
 
@@ -1148,75 +1140,6 @@ function isPurchaseProblemScope(key: string) {
   return key.startsWith(purchasePrefix) || key.startsWith(expensePrefix);
 }
 
-const prefixed = (prefix: string, values: readonly string[]) =>
-  sql`SELECT ${prefix} || value AS key FROM unnest(${textArrayParam(values)}) AS value`;
-const PURCHASE_SCOPE = "purchaseEvent";
-
-/**
- * Order scopes are keyed by their order scope key (`order:vendor:`,
- * `order:occurrence:`, `order:source:`), payment scopes by their payment key
- * and charge scopes by the FinancialTransaction id. Order observations reach
- * their scopes only through the `orderObservation` key seam.
- */
-const purchaseEventDependents: Dependents = {
-  rules: [
-    { family: "order:", scopes: (values) => prefixed("order:", values) },
-    {
-      family: "order-identity:",
-      scopes: (values) =>
-        orderScopeKeysNamingSql(
-          values.map((value) => `order-identity:${value}`),
-        ),
-    },
-    rowRule("row:SourceOrderObservation:", orderScopeKeysOfObservationsSql),
-    {
-      family: `binding:fact:${orderEvidence.kind}:`,
-      scopes: (ids) => orderScopeKeysOfObservationsSql(uuidValues(ids)),
-    },
-    {
-      family: "payment:",
-      scopes: (values) => sql`
-        SELECT state."scopeKey" AS key FROM "ScopeState" state
-        WHERE state."scopeKind" = ${PURCHASE_SCOPE}
-          AND state."scopeKey" = ANY(${textArrayParam(values.map((value) => `payment:${value}`))})`,
-    },
-    { family: "purchaseEvent:", scopes: valuesAsScopeKeys },
-    rowRule(
-      "row:ManualEntry:",
-      (ids) => sql`
-        SELECT entry.payload->>'purchaseEvent' AS key FROM "ManualEntry" entry
-        WHERE entry.id = ANY(${uuidArrayParam(ids)})
-          AND entry.payload->>'purchaseEvent' IS NOT NULL`,
-    ),
-    // A charge scope reads its own transaction, its decisions and allocations.
-    rowRule("row:FinancialTransaction:", (ids) =>
-      knownScopeKeys(PURCHASE_SCOPE, ids),
-    ),
-    rowRule("decision:financialTransaction:", (ids) =>
-      knownScopeKeys(PURCHASE_SCOPE, ids),
-    ),
-    rowRule(`index:${transactionAllocations.name}:`, (ids) =>
-      knownScopeKeys(PURCHASE_SCOPE, ids),
-    ),
-  ],
-  unread: ["table:", "column:"],
-  unresolved: {
-    "payment:":
-      "partial: charge scopes matching orders by amount or payment source",
-    "index:":
-      "partial: candidate, vendor, product and allocation lookups across orders and charges",
-    "accepted-content:index:": "accepted content of the same lookups",
-    "row:":
-      "partial: Purchases, Expenses, Products and peers read across scopes",
-    "decision:":
-      "partial: purchase, expense and vendor subjects shared by orders",
-    "record:financialTransaction:": "bank owners of allocated transactions",
-    "vendor:": "Vendor-wide standing facts",
-    "beneficiary:": "beneficiary standing facts",
-    "binding:": "partial: bindings of bank facts and peers' events",
-  },
-};
-
 function discoverPurchaseProblems(keys: readonly string[]) {
   const purchases = [
     ...new Set([
@@ -1295,8 +1218,8 @@ function discoverPurchaseProblems(keys: readonly string[]) {
        AND ${notDeleted("peer")}
        AND peer.date IS NOT NULL
        AND (
-         (peer.date BETWEEN ce.date - ${DUPLICATE_SPEND_DAY_WINDOW}::integer
-                        AND ce.date + ${DUPLICATE_SPEND_DAY_WINDOW}::integer)
+         (peer.date BETWEEN ce.date - ${sql.raw(String(DUPLICATE_SPEND_DAY_WINDOW))}::integer
+                        AND ce.date + ${sql.raw(String(DUPLICATE_SPEND_DAY_WINDOW))}::integer)
          OR (
            ce.norm_oid <> ''
            AND lower(regexp_replace(COALESCE(peer."orderId", ''), '[^a-zA-Z0-9]', '', 'g')) = ce.norm_oid
@@ -1332,43 +1255,43 @@ function discoverPurchaseProblems(keys: readonly string[]) {
           )
         )::bigint = ce.eff_total
     )
-    SELECT ${purchasePrefix} || affected.id::text AS key FROM affected
+    SELECT ${sql.raw(`'${purchasePrefix}'`)} || affected.id::text AS key FROM affected
     LEFT JOIN "Purchase" p ON p.id = affected.id AND ${notDeleted("p")}
     WHERE EXISTS (SELECT 1 FROM "ScopeState" state WHERE state."scopeKind" = 'purchaseEvent'
-        AND state."scopeKey" = ${purchasePrefix} || affected.id::text AND state.gaps <> '[]'::jsonb)
+        AND state."scopeKey" = ${sql.raw(`'${purchasePrefix}'`)} || affected.id::text AND state.gaps <> '[]'::jsonb)
       OR EXISTS (SELECT 1 FROM peer_purchases pp WHERE pp.affected_id = affected.id)
       OR (p.id IS NOT NULL AND (
         ${purchaseFinancialMismatch(sql`p.id`)}
         OR (p."statedTotalMinor" IS NOT NULL AND EXISTS (
           SELECT 1 FROM (${vendorExpenseAggregate(sql`p.id`)}) vendor_lines
           WHERE vendor_lines."expenseCount" > 0
-            AND abs(floor(vendor_lines.total * 100 + 0.5) - p."statedTotalMinor") > ${cents(RECONCILIATION_TOLERANCE)}
+            AND abs(floor(vendor_lines.total * 100 + 0.5) - p."statedTotalMinor") > ${sql.raw(String(cents(RECONCILIATION_TOLERANCE)))}
         ) AND NOT ${purchaseHasOrderOwner(sql`p.id`)})
       ))
     UNION
-    SELECT ${purchasePrefix} || pp.peer_id::text FROM peer_purchases pp
+    SELECT ${sql.raw(`'${purchasePrefix}'`)} || pp.peer_id::text FROM peer_purchases pp
     UNION
-    SELECT ${expensePrefix} || e.id::text FROM "Expense" e
+    SELECT ${sql.raw(`'${expensePrefix}'`)} || e.id::text FROM "Expense" e
     WHERE (e."purchaseId" IS NULL AND ${notDeleted("e")} AND NOT e.future
         AND e."costMinor" IS NOT NULL AND e."costMinor" <> 0
         AND (${expenses.length ? sql`e.id = ANY(${uuidArrayParam(expenses)}) OR` : sql``}
           EXISTS (SELECT 1 FROM candidate_totals p
-            WHERE e.date BETWEEN p.date - ${DUPLICATE_SPEND_DAY_WINDOW}::integer AND p.date + ${DUPLICATE_SPEND_DAY_WINDOW}::integer
+            WHERE e.date BETWEEN p.date - ${sql.raw(String(DUPLICATE_SPEND_DAY_WINDOW))}::integer AND p.date + ${sql.raw(String(DUPLICATE_SPEND_DAY_WINDOW))}::integer
               AND e."costMinor" IN (p.line_total, p."statedTotalMinor"))))
       ${
         expenses.length
           ? sql`OR (e.id = ANY(${uuidArrayParam(expenses)}) AND EXISTS (
         SELECT 1 FROM "ScopeState" state WHERE state."scopeKind" = 'purchaseEvent'
-          AND state."scopeKey" = ${expensePrefix} || e.id::text AND state.gaps <> '[]'::jsonb))`
+          AND state."scopeKey" = ${sql.raw(`'${expensePrefix}'`)} || e.id::text AND state.gaps <> '[]'::jsonb))`
           : sql``
       }
     UNION
     SELECT s."scopeKey" FROM affected
     JOIN "ScopeState" s ON s."scopeKind" = 'purchaseEvent'
       AND (
-        s.gaps @> jsonb_build_array(jsonb_build_object('cohort', ${duplicateSpendCohort}::text,
+        s.gaps @> jsonb_build_array(jsonb_build_object('cohort', ${sql.raw(`'${duplicateSpendCohort}'`)}::text,
           'relatedSubjects', jsonb_build_array('purchase:' || affected.id::text)))
-        OR s.gaps @> jsonb_build_array(jsonb_build_object('cohort', ${duplicatePurchaseCohort}::text,
+        OR s.gaps @> jsonb_build_array(jsonb_build_object('cohort', ${sql.raw(`'${duplicatePurchaseCohort}'`)}::text,
           'relatedSubjects', jsonb_build_array('purchase:' || affected.id::text)))
       )`;
 }

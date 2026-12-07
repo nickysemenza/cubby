@@ -40,6 +40,10 @@ export const shipmentPackageEvidence = defineEvidence({
     `shipment:${row.scopeKey}`,
     rowKey("ShipmentPackageObservation", row.id),
   ],
+  lookup: {
+    "shipment:": (keys) =>
+      sql`${shipmentPackageObservation.scopeKey} = ANY(${textArrayParam(keys)})`,
+  },
   discovers: (row) => [{ kind: "shipment", key: row.scopeKey }],
   ownership: {
     key: sql`${shipmentPackageObservation.actorUserId}`,
