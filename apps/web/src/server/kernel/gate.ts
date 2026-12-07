@@ -103,6 +103,14 @@ export function isHouseholdWriteBusy(error: unknown): boolean {
 
 /** True when Postgres detected a row-lock deadlock (`40P01`) or serialization/lock-set retry (`40001`). */
 export function isPgDeadlock(error: unknown): boolean {
+  if (
+    error &&
+    typeof error === "object" &&
+    "afterCommitFailure" in error &&
+    error.afterCommitFailure === true
+  ) {
+    return false;
+  }
   const code = findPgError(error)?.code;
   return code === "40P01" || code === "40001";
 }
