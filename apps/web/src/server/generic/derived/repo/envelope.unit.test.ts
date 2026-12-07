@@ -582,7 +582,7 @@ describe("canonical field reads", () => {
         // Explicit owner sets ownershipDecision provenance to "own"; this must
         // never suppress an unlinked entry's inferred acquisition purchase.
         decision: {
-          outcome: { kind: "value", value: null },
+          outcome: { kind: "value", value: "LPY-2345" },
           provenance: { kind: "own", ownership: { kind: "record" } },
         },
       });
