@@ -257,11 +257,18 @@ describe("bounded dependents resolution", () => {
         (family) => !rule.exact && keys.some((key) => key.startsWith(family)),
       ),
     ).length;
-    // `discover` resolves alone; rule expansions share at most three per statement.
-    expect(statements.length).toBe(1 + Math.ceil(ruleCount / 3));
-    expect(ruleCount).toBeGreaterThan(3);
+    // `discover` plus rule expansions pack at most four branches per statement.
+    expect(statements.length).toBe(Math.ceil((1 + ruleCount) / 4));
+    expect(ruleCount).toBeGreaterThan(4);
     for (const statement of statements)
       expect(statement).toMatch(/^select 'purchaseEvent'::text as kind/iu);
+  });
+
+  it("keeps a narrow write in a single statement", () => {
+    const statements = scopesReadingStatements(reconcilers, [
+      `row:FinancialAccount:${SYNTHETIC_ID}`,
+    ]);
+    expect(statements.length).toBe(1);
   });
 
   it("resolves nothing for no keys", () => {

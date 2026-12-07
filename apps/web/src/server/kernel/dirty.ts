@@ -83,20 +83,16 @@ const resolvedScope = z.object({
 });
 
 /**
- * The scopes reading `keys`, resolved in bounded statements (see
+ * The scopes reading `keys` across multiple bounded statements (see
  * {@link scopesReadingStatements}) so no single statement plans every
  * reconciler's dependents at once.
  */
 async function scopesReading(
   q: Q,
-  registry: KernelRegistry,
-  keys: readonly Key[],
+  statements: readonly ReturnType<typeof scopesReadingStatements>[number][],
 ): Promise<ScopeRef[]> {
   const found = new Map<string, ScopeRef>();
-  for (const statement of scopesReadingStatements(
-    registry.reconcilers.values(),
-    keys,
-  ))
+  for (const statement of statements)
     for (const row of decodeRows(await q.execute(statement), resolvedScope))
       if (row.key !== null)
         found.set(`${row.kind}\u0000${row.key}`, {
@@ -150,7 +146,16 @@ export async function markDirty(
       key: scope.key,
     })),
   );
-  const resolved = JSON.stringify(await scopesReading(q, registry, input.keys));
+  const readingStatements = scopesReadingStatements(
+    registry.reconcilers.values(),
+    input.keys,
+  );
+  const readingTargets =
+    readingStatements.length === 0
+      ? null
+      : readingStatements.length === 1
+        ? readingStatements[0]!
+        : sql`SELECT reading.kind, reading.key FROM jsonb_to_recordset(${JSON.stringify(await scopesReading(q, readingStatements))}::jsonb) AS reading(kind text, key text)`;
   const quietWaitCause =
     routine && workAdmissionQuietHoursEnd() !== null
       ? sql`${kernelWaitCause.enum.quiet_hours}::text`
@@ -169,8 +174,7 @@ export async function markDirty(
     targets AS (
       SELECT DISTINCT found.kind, found.key FROM (
         SELECT kind, key FROM explicit
-        UNION
-        SELECT reading.kind, reading.key FROM jsonb_to_recordset(${resolved}::jsonb) AS reading(kind text, key text)
+        ${readingTargets ? sql`UNION ${readingTargets}` : sql``}
       ) found
     ), upserted AS (
       INSERT INTO "ScopeDirty" ("scopeKind", "scopeKey", lane, seq, reason, "availableAt", "admittedAt", "waitCause", "memberDecided")
