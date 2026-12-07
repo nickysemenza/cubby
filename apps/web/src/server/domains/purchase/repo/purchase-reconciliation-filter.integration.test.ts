@@ -25,6 +25,7 @@ import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { expense, purchase as purchaseTable } from "~/server/db/schema";
 import { seedBankTransaction } from "~/server/domains/financial-transaction/repo/bank.fixtures";
 import { createPurchaseEventRecord } from "~/server/domains/financial-transaction/repo/purchase-event-mutations";
+import { awaitingPostingSql } from "~/server/domains/financial-transaction/repo/settlement-grace";
 import { pricedOrderLinesWait } from "~/server/domains/financial-transaction/repo/work-facts";
 import { readRecordWorkQueue } from "~/server/domains/work/service/work-queue-read";
 import { setDataException } from "~/server/generic/data-quality/repo/exceptions";
@@ -44,7 +45,6 @@ import {
   splitExpense,
   updatePurchase,
 } from "./purchase";
-import { awaitingPostingSql } from "./settlement-grace";
 
 // The `purchasesNotReconciling` Problem filters `reconciliation=mismatch`. That
 // worklist must be the `paperwork_mismatch` gap (declared binding), so a

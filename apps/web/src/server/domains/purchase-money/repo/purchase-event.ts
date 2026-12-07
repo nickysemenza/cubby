@@ -117,6 +117,10 @@ import {
   restorePurchaseValues,
 } from "~/server/domains/financial-transaction/repo/purchase-event-records";
 import {
+  postingGraceEndSql,
+  purchasePostingStartSql,
+} from "~/server/domains/financial-transaction/repo/settlement-grace";
+import {
   duplicatePurchaseCohort,
   duplicateSpendCohort,
   missingPurchasePaperwork,
@@ -148,10 +152,6 @@ import {
   recordPurchaseValue as record,
 } from "~/server/domains/purchase-money/repo/purchase-record";
 import { purchaserMembers } from "~/server/domains/purchase-money/repo/purchaser-read-indexes";
-import {
-  postingGraceEndSql,
-  purchasePostingStartSql,
-} from "~/server/domains/purchase/repo/settlement-grace";
 import { independentBankOccurrences } from "~/server/domains/transaction-import/repo/statement-evidence";
 import {
   bookingVendorCreations,
