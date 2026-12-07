@@ -467,16 +467,10 @@ export const mealHandlers = implementOperationDomain(mealContract, {
       ),
       input.nutrition,
     ),
-  planRecipe: async (context, input) =>
+  planRecipe: async (context, { nutrition, ...recipeInput }) =>
     addedMealRecipe(
-      await addRecipeToMealWorkflow(context, {
-        mealId: input.mealId,
-        recipeId: input.recipeId,
-        scale: input.scale,
-        sortOrder: input.sortOrder,
-        decisions: input.decisions,
-      }),
-      input.nutrition,
+      await addRecipeToMealWorkflow(context, recipeInput),
+      nutrition,
     ),
 });
 

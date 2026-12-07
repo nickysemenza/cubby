@@ -483,6 +483,18 @@ function omitKernelVerbAction(schema: z.ZodType): z.ZodType {
       return schema;
     return z.union([options[0]!, options[1]!, ...options.slice(2)]);
   }
+  if (schema instanceof z.ZodIntersection) {
+    const left =
+      schema.def.left instanceof z.ZodType
+        ? omitKernelVerbAction(schema.def.left)
+        : schema.def.left;
+    const right =
+      schema.def.right instanceof z.ZodType
+        ? omitKernelVerbAction(schema.def.right)
+        : schema.def.right;
+    if (left === schema.def.left && right === schema.def.right) return schema;
+    return z.intersection(left, right);
+  }
   return schema;
 }
 

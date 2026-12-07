@@ -259,9 +259,11 @@ describe("dated card attribution", () => {
           "entity",
           {
             action: "update",
-            entity: "financialAccount",
-            id: account.id,
-            data: { primaryCardholderId: morgan.id },
+            input: {
+              entity: "financialAccount",
+              id: account.id,
+              data: { primaryCardholderId: morgan.id },
+            },
           },
           kernelRequestContext(entityKernel),
           { entityKernel },

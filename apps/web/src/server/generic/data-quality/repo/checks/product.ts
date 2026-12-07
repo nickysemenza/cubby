@@ -135,7 +135,7 @@ const hasLiveIngredient = (t: Product) => sql`EXISTS (
 
 const hasUnitMapping = (t: Product) => sql`EXISTS (
   SELECT 1 FROM "ProductUnitMapping" dq_um
-  WHERE dq_um."productId" = ${outer(t.id)}
+  WHERE dq_um."productId" = ${outer(t.id)} AND ${notDeleted("dq_um")}
 )`;
 
 const hasNutrition = (t: Product) =>

@@ -209,7 +209,7 @@ impl ProductGraphs {
         if self
             .shared_pairs
             .iter()
-            .any(|p| pair_mentions_unit(p, unit))
+            .any(|p| pair_mentions_unit(p, unit) || pair_maps_each_to_container(p))
         {
             return false;
         }
@@ -223,6 +223,26 @@ impl ProductGraphs {
             }
         }
         true
+    }
+
+    fn can_bridge_product_container(&self, index: usize, unit: &str) -> bool {
+        if !is_retail_container(unit) {
+            return false;
+        }
+        if self
+            .shared_pairs
+            .iter()
+            .any(|p| pair_mentions_unit(p, unit) || pair_maps_each_to_container(p))
+        {
+            return false;
+        }
+        let Some(product) = self.products.get(index) else {
+            return false;
+        };
+        !product
+            .pairs
+            .iter()
+            .any(|p| pair_mentions_unit(p, unit) || pair_maps_each_to_container(p))
     }
 
     /// True when bridging a retail container to `each` cannot silently pick
@@ -284,7 +304,9 @@ impl ProductGraphs {
             return Ok(direct);
         }
         let unit = amount.unit().to_str();
-        if !self.can_bridge_container(&unit) {
+        // Keep implicit container->each bridging under `priced_each`'s ambiguity
+        // guard instead of matching the shared identity `each -> each` route.
+        if target == MeasureKind::Other("each".to_string()) || !self.can_bridge_container(&unit) {
             return Ok(None);
         }
         let each = as_each_measure(amount);
@@ -307,13 +329,16 @@ impl ProductGraphs {
     /// Inventory has a known product identity, while shared density and food
     /// mappings can still complete its own package route.
     pub fn product_weight(&self, index: usize, amount: &Measure) -> Option<Measure> {
-        convert(
-            amount,
-            None,
-            self.product_graph(index)?,
-            MeasureKind::Weight,
-        )
-        .map(|value| value.measure)
+        let graph = self.product_graph(index)?;
+        if let Some(resolved) = convert(amount, None, graph, MeasureKind::Weight) {
+            return Some(resolved.measure);
+        }
+        let unit = amount.unit().to_str();
+        if !self.can_bridge_product_container(index, &unit) {
+            return None;
+        }
+        let each = as_each_measure(amount);
+        convert(&each, None, graph, MeasureKind::Weight).map(|value| value.measure)
     }
 
     /// A price-only product may borrow an unambiguous sibling package; a
@@ -447,5 +472,45 @@ mod tests {
             .priced_each(0, &[one_can], None)
             .expect("explicit multipack price");
         assert!((priced.measure.value() - (1.0 / 6.0)).abs() < 1e-6);
+    }
+
+    #[test]
+    fn refuses_container_bridge_for_price_only_siblings_without_size() {
+        let first = product("PRD-P1", vec![], Some(2.0));
+        let second = product("PRD-P2", vec![], Some(3.5));
+        let graphs = ProductGraphs::new([&first, &second]);
+
+        let one_can = Measure::new("can", 1.0);
+        assert!(graphs.priced_each(0, &[one_can], None).is_none());
+    }
+
+    #[test]
+    fn bridges_retail_container_for_known_product_weight() {
+        let curry_box = product(
+            "PRD-BOX1",
+            vec![unit_mapping(1.0, "each", 92.0, "g")],
+            Some(4.44),
+        );
+        let six_pack = product(
+            "PRD-6PK",
+            vec![
+                unit_mapping(1.0, "each", 6.0, "can"),
+                unit_mapping(1.0, "can", 355.0, "g"),
+            ],
+            Some(12.0),
+        );
+        let graphs = ProductGraphs::new([&curry_box, &six_pack]);
+
+        let box_weight = graphs
+            .product_weight(0, &Measure::new("box", 1.0))
+            .expect("known product box weight");
+        assert_eq!(box_weight.value(), 92.0);
+        assert_eq!(box_weight.unit().to_str(), "g");
+
+        let can_weight = graphs
+            .product_weight(1, &Measure::new("can", 1.0))
+            .expect("explicit multipack can weight");
+        assert_eq!(can_weight.value(), 355.0);
+        assert_eq!(can_weight.unit().to_str(), "g");
     }
 }

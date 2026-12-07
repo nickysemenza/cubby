@@ -509,6 +509,16 @@ describe("MCP tool JSON Schema — toWire parity", () => {
       input: { actions: ["get"] },
     });
     expect(describedViaCall.isError).not.toBe(true);
+    // Scoped entity.describe omits the verb's top-level `action` inside `inputSchema`
+    // even for intersection schemas like create/update (`generatedMcpEntity*CommandSchema.and(resultDetail)`).
+    const describedCreate = await callMcpTool(server, "entity", {
+      action: "describe",
+      input: { actions: ["create", "update"], entity: "recipe" },
+    });
+    expect(describedCreate.isError).not.toBe(true);
+    const describedJson = JSON.stringify(describedCreate.structuredContent);
+    expect(describedJson).not.toContain('"const":"create"');
+    expect(describedJson).not.toContain('"const":"update"');
     // Flat calls to entity_read are refused cleanly in place.
     const flatRefused = await callMcpTool(server, "entity_read", {
       action: "get",

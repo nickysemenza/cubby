@@ -4107,6 +4107,12 @@ Rules:
             where: { kind: "purchaseProduct" },
           },
           { table: "ProductCategory", match: { id: "categoryId" } },
+          {
+            table: "Ingredient",
+            match: { id: "ingredientId" },
+            columns: ["deletedAt"],
+          },
+          { table: "ProductUnitMapping", match: { productId: "id" } },
           // A cutout counts only for the current bytes of an attached photo.
           {
             table: "Image",
