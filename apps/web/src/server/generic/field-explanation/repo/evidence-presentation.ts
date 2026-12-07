@@ -77,6 +77,16 @@ const DECISION_REASONS = {
     "Multiple distinct acquisitions are recorded. They cannot supply one inherited owner.",
   acquisition_single:
     "Exactly one applicable acquisition supplies the ownership context. Only acquisition lines count; funders and purchasers do not establish ownership.",
+  acquisition_purchase_linked:
+    "An acquisition purchase is explicitly linked on this inventory entry and overrides single-acquisition inference.",
+  acquisition_purchase_single:
+    "Inferred from the product's only recorded acquisition purchase.",
+  acquisition_purchase_absent:
+    "No applicable acquisition is recorded for this product.",
+  acquisition_purchase_multiple:
+    "Multiple distinct acquisitions are recorded for this product; link a specific purchase on this entry.",
+  acquisition_purchase_expense_only:
+    "The product's only recorded acquisition is a standalone expense with no linked purchase.",
   beneficiary_absent:
     "No beneficiary attribution is recorded on the applicable acquisition lines; account defaults may apply.",
   beneficiary_unknown:

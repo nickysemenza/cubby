@@ -16,7 +16,10 @@ import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { readExpenseById } from "~/server/domains/expense/repo/crud";
 import { expenseSpendingCategoryResolutionSql } from "~/server/domains/expense/repo/expense-category-resolution";
 import { resolveDraftExpenseFields } from "~/server/domains/expense/repo/expense-inheritance";
-import { inventoryOwnerResetResolution } from "~/server/domains/inventory/repo/ownership";
+import {
+  inventoryAcquisitionPurchaseResetResolution,
+  inventoryOwnerResetResolution,
+} from "~/server/domains/inventory/repo/ownership";
 import { effectiveProductPriceSql } from "~/server/domains/product/repo/pricing";
 import {
   financialTransactionEvidenceFieldResolutionsSql,
@@ -118,6 +121,14 @@ const sources = {
   },
   inventoryOwnership: {
     resolve: inventoryOwnershipReset,
+    mechanism: "default",
+  },
+  inventoryAcquisitionPurchase: {
+    resolve: (db, _field, internalId) =>
+      inventoryAcquisitionPurchaseResetResolution(
+        db,
+        parseEntityId("inventory", internalId),
+      ),
     mechanism: "default",
   },
   // Live Expense and kit history; services have no reset to preview.

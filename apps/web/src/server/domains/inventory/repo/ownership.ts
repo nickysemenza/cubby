@@ -5,10 +5,12 @@ import type {
   ResolvedListItem,
 } from "@cubby/schemas/field-resolution";
 import type {
+  ExpenseId,
   InventoryId,
   LedgerPartyId,
   ProductId,
   PurchaseId,
+  PurchaseShortcode,
   VendorAccountId,
 } from "@cubby/schemas/identifiers";
 import { parseEntityId, parseShortcodeFor } from "@cubby/schemas/identifiers";
@@ -75,6 +77,7 @@ type Acquisition = {
   purchaseId: PurchaseId | null;
   purchaseShortcode: string | null;
   expenseIds: string[];
+  expenseInternalIds: ExpenseId[];
   vendorAccountId: VendorAccountId | null;
 };
 
@@ -299,6 +302,12 @@ const addAcquisition = (
         expenseIds: [
           ...new Set([...existing.expenseIds, ...acquisition.expenseIds]),
         ].sort(),
+        expenseInternalIds: [
+          ...new Set([
+            ...existing.expenseInternalIds,
+            ...acquisition.expenseInternalIds,
+          ]),
+        ].sort(),
       }
     : acquisition;
   acquisitions.set(acquisition.key, merged);
@@ -326,6 +335,7 @@ const collectAcquisitions = (args: {
       purchaseId: purchaseRow?.id ?? null,
       purchaseShortcode: purchaseRow?.shortcode ?? null,
       expenseIds: [row.shortcode],
+      expenseInternalIds: [row.id],
       vendorAccountId: purchaseRow?.vendorAccountId ?? null,
     });
   }
@@ -354,6 +364,10 @@ const collectAcquisitions = (args: {
       expenseIds: applicableLines
         .filter((line) => line.isAcquisition)
         .map((line) => line.shortcode)
+        .sort(),
+      expenseInternalIds: applicableLines
+        .filter((line) => line.isAcquisition)
+        .map((line) => line.id)
         .sort(),
       vendorAccountId: row.vendorAccountId,
     });
@@ -822,12 +836,21 @@ const resolveEntryOwnership = async (
 ): Promise<EffectiveInventoryOwnership> => {
   const effective =
     entry.ownershipMode === "explicit" ? explicit : inherited.owner;
+  const fingerprintAcquisition = inherited.acquisition
+    ? {
+        key: inherited.acquisition.key,
+        purchaseId: inherited.acquisition.purchaseId,
+        purchaseShortcode: inherited.acquisition.purchaseShortcode,
+        expenseIds: inherited.acquisition.expenseIds,
+        vendorAccountId: inherited.acquisition.vendorAccountId,
+      }
+    : null;
   const evidenceFingerprint = await sha256Hex(
     JSON.stringify({
       ownershipMode: entry.ownershipMode,
       explicitOwnerId: explicit?.id ?? null,
       productId: entry.productId,
-      acquisition: inherited.acquisition,
+      acquisition: fingerprintAcquisition,
       inheritedOwnerId: inherited.owner?.id ?? null,
       inheritedSource: inherited.source,
       evidence: inherited.fingerprintEvidence,
@@ -915,9 +938,43 @@ export const inventoryOwnerResolution = (
   };
 };
 
+/**
+ * The shared field resolution for an entry's Acquisition purchase
+ * (`sourcePurchaseId`): an explicitly linked Purchase wins; otherwise the
+ * product's single applicable acquisition supplies its Purchase.
+ */
+export const inventoryAcquisitionPurchaseResolution = (args: {
+  explicitPurchaseShortcode: PurchaseShortcode | null;
+  inferredPurchaseShortcode: PurchaseShortcode | null;
+}): FieldResolution => {
+  const explicit = args.explicitPurchaseShortcode;
+  const inferred = args.inferredPurchaseShortcode;
+  const mode = explicit !== null ? "explicit" : "inherit";
+  return {
+    mode,
+    storedValue: explicit,
+    value: explicit ?? inferred,
+    fallbackValue: inferred,
+    source:
+      mode === "explicit"
+        ? "Linked on this entry"
+        : inferred !== null
+          ? "Inferred from the only recorded acquisition"
+          : "No single recorded acquisition purchase",
+    sourceEntity:
+      mode === "inherit" && inferred !== null
+        ? { entityKind: "purchase", entityId: inferred, name: null }
+        : null,
+    matchesFallback:
+      explicit !== null && inferred !== null && explicit === inferred,
+    canReset: mode === "explicit",
+  };
+};
+
 type InventoryOwnershipTrace = {
   intent: Pick<FieldDecisionStep, "source" | "reason" | "effect" | "observed">;
   ownership: EffectiveInventoryOwnership;
+  acquisition: Acquisition | null;
   steps: InventoryOwnershipStep[];
   fallbackSource: FieldResolution["sourceEntity"];
 };
@@ -989,6 +1046,7 @@ async function traceInventoryOwnership(
         ],
       },
       ownership: await resolveEntryOwnership(entry, inherited, explicit),
+      acquisition: inherited.acquisition,
       steps:
         entry.ownershipMode === "explicit"
           ? inherited.steps.map((step) =>
@@ -1059,6 +1117,35 @@ export async function inventoryOwnerResetResolution(
   ).get(id);
   if (!trace) throw new Error("Inventory ownership trace was not found");
   return inventoryOwnerResolution(trace.ownership, trace.steps);
+}
+
+/** The Acquisition purchase resolution an entry reads after clearing its explicit link. */
+export async function inventoryAcquisitionPurchaseResetResolution(
+  db: Database | DrizzleTransaction,
+  id: InventoryId,
+): Promise<FieldResolution> {
+  const row = await getRelationalDb(db).query.inventoryEntry.findFirst({
+    where: {
+      RAW: (table: PgTable) =>
+        relationalSql(
+          table,
+          and(eq(inventoryEntry.id, id), notDeleted(inventoryEntry)),
+        ),
+    },
+    columns: {
+      id: true,
+      productId: true,
+      ownershipMode: true,
+      ownerLedgerPartyId: true,
+    },
+  });
+  if (!row) throw new Error("Reset preview record was not found");
+  const trace = (await loadInventoryOwnershipTraces(db, [row])).get(id);
+  if (!trace) throw new Error("Inventory ownership trace was not found");
+  return inventoryAcquisitionPurchaseResolution({
+    explicitPurchaseShortcode: null,
+    inferredPurchaseShortcode: trace.ownership.evidence?.purchaseId ?? null,
+  });
 }
 
 export async function assertIndividualOwner(
@@ -1250,6 +1337,7 @@ export async function loadStoredInventoryOwnershipTraces(
     };
     out.set(entry.id, {
       ownership,
+      acquisition: null,
       steps: [],
       fallbackSource: parsed.data.fallbackSource,
       intent: {
@@ -1275,6 +1363,46 @@ export const inventoryOwnerFilterSql = () => sql`CASE
       AND ${notDeleted(alias(ledgerParty, "lp"))} AND lp.kind IN (${ledgerPartyKind.enum.member}, ${ledgerPartyKind.enum.guest})), ${OWNER_FILTER_HOUSEHOLD})
   ELSE (SELECT value->>'inheritedFilter' FROM (${declaredStoredSourceSql("inventory", "ownership", sql`${inventoryEntry.id}`)}) projected WHERE "decidedBy"#>>'{outcome,kind}' = 'value'
     AND "decidedBy"#>>'{provenance,kind}' <> ${fieldProvenance.options[0].shape.kind.value}) END`;
+
+const explicitLivePurchaseIdSql = () =>
+  sql<
+    string | null
+  >`(SELECT pu."id" FROM "Purchase" pu WHERE pu."id" = ${inventoryEntry.sourcePurchaseId} AND ${notDeleted("pu")})`;
+
+const explicitLivePurchaseShortcodeSql = () =>
+  sql<
+    string | null
+  >`(SELECT pu."shortcode" FROM "Purchase" pu WHERE pu."id" = ${inventoryEntry.sourcePurchaseId} AND ${notDeleted("pu")})`;
+
+/**
+ * Effective acquisition Purchase UUID: an explicit live `InventoryEntry.sourcePurchaseId`
+ * wins immediately; otherwise falls back to the live Purchase named in the published
+ * `ownership` snapshot (`ownership.evidence.purchaseId`).
+ */
+export const inventoryAcquisitionPurchaseIdSql = () => sql<
+  string | null
+>`COALESCE(
+  ${explicitLivePurchaseIdSql()},
+  (SELECT pu."id"
+     FROM (${declaredStoredSourceSql("inventory", "ownership", sql`${inventoryEntry.id}`)}) projected
+     INNER JOIN "Purchase" pu
+       ON pu."shortcode" = projected.value#>>'{ownership,evidence,purchaseId}'
+      AND ${notDeleted("pu")}
+    WHERE projected."decidedBy"#>>'{outcome,kind}' = 'value')
+)`;
+
+/** Effective acquisition Purchase shortcode, matching {@link inventoryAcquisitionPurchaseIdSql}. */
+export const inventoryAcquisitionPurchaseShortcodeSql = () => sql<
+  string | null
+>`COALESCE(
+  ${explicitLivePurchaseShortcodeSql()},
+  (SELECT pu."shortcode"
+     FROM (${declaredStoredSourceSql("inventory", "ownership", sql`${inventoryEntry.id}`)}) projected
+     INNER JOIN "Purchase" pu
+       ON pu."shortcode" = projected.value#>>'{ownership,evidence,purchaseId}'
+      AND ${notDeleted("pu")}
+    WHERE projected."decidedBy"#>>'{outcome,kind}' = 'value')
+)`;
 
 /** NULL means membership awaits a publication; false is a known nonmatch. */
 export const productOwnerFilterSql = (

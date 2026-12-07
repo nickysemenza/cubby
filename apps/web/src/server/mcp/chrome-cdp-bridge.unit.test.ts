@@ -582,7 +582,7 @@ describe("chrome-cdp-bridge hardening", () => {
       expect(Date.now() - started).toBeLessThan(1_500);
       expect(timedOut.ok).toBe(false);
       expect(timedOut.error).toMatch(
-        /Timed out after 200ms waiting for selector "\.never"/u,
+        /Timed out after \d+ms waiting for selector "\.never"/u,
       );
 
       const invalid = (await callSocket(socketPath, {

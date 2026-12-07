@@ -5,11 +5,22 @@ import {
   type ProvenanceFactRow,
   type ProvenanceLayerKey,
 } from "@cubby/schemas/field-explanation";
+import type {
+  ExpenseId,
+  ProductId,
+  PurchaseId,
+} from "@cubby/schemas/identifiers";
 import { parseEntityId } from "@cubby/schemas/identifiers";
-import { and, eq } from "drizzle-orm";
+import { and, eq, lte, sql } from "drizzle-orm";
 
+import { householdLocalDate } from "~/lib/household-date";
+import {
+  actualExpense,
+  expenseAcquisitionSql,
+} from "~/server/db/computed/expense-aggregate-sql";
 import { unwrapDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
+import { quotedTable } from "~/server/db/helpers/related";
 import {
   expense,
   inventoryEntry,
@@ -18,7 +29,7 @@ import {
   purchase,
 } from "~/server/db/schema";
 import { loadAttributionsForExpenses } from "~/server/domains/expense/repo/provenance";
-import { loadStoredInventoryOwnershipTraces } from "~/server/domains/inventory/repo/ownership";
+import { loadInventoryOwnershipTraces } from "~/server/domains/inventory/repo/ownership";
 import {
   loadAuthorizedObservationsForPurchases,
   loadPurchasersForPurchaseIds,
@@ -37,12 +48,48 @@ import {
   makeFactRow,
 } from "~/server/generic/field-explanation/repo/provenance-kit";
 
+async function loadApplicablePurchaseAcquisitionExpenses(
+  client: ReturnType<typeof unwrapDb>,
+  purchaseId: PurchaseId,
+  productId: ProductId,
+): Promise<{ ids: ExpenseId[]; shortcodes: string[] }> {
+  const lines = await client
+    .select({
+      id: expense.id,
+      shortcode: expense.shortcode,
+      productId: expense.productId,
+    })
+    .from(expense)
+    .where(
+      and(
+        eq(expense.purchaseId, purchaseId),
+        notDeleted(expense),
+        actualExpense(),
+        lte(expense.date, householdLocalDate()),
+        sql.raw(expenseAcquisitionSql(quotedTable(expense))),
+      ),
+    );
+  const productLines = lines.filter((line) => line.productId === productId);
+  const applicable =
+    productLines.length > 0
+      ? productLines
+      : lines.filter((line) => line.productId === null);
+  return {
+    ids: applicable.map((line) => line.id),
+    shortcodes: applicable.map((line) => line.shortcode).sort(),
+  };
+}
+
 function buildInventoryAcquisitionFact(
   code: string,
   entryRow: {
     sourceExpenseShortcode: string | null;
     sourceExpenseCost: bigint | null;
     sourcePurchaseShortcode: string | null;
+  },
+  inferred: {
+    purchaseShortcode: string | null;
+    multipleAcquisitions: boolean;
   },
 ): ProvenanceFactRow {
   const candidates: ProvenanceFactCandidate[] = [];
@@ -73,9 +120,25 @@ function buildInventoryAcquisitionFact(
         sourceLabel: `Purchase ${entryRow.sourcePurchaseShortcode}`,
         value: entryRow.sourcePurchaseShortcode,
         status: entryRow.sourceExpenseShortcode ? "fallback" : "won",
+        reason: "Explicitly linked to this inventory entry",
         entityRef: {
           entityKind: "purchase",
           entityId: entryRow.sourcePurchaseShortcode,
+        },
+      }),
+    );
+  } else if (inferred.purchaseShortcode) {
+    candidates.push(
+      makeCandidate({
+        idSeed: `${code}:acq:inferred-purchase`,
+        layerKey: "order",
+        sourceLabel: `Purchase ${inferred.purchaseShortcode}`,
+        value: inferred.purchaseShortcode,
+        status: entryRow.sourceExpenseShortcode ? "fallback" : "won",
+        reason: "Inferred from the only recorded acquisition",
+        entityRef: {
+          entityKind: "purchase",
+          entityId: inferred.purchaseShortcode,
         },
       }),
     );
@@ -86,18 +149,22 @@ function buildInventoryAcquisitionFact(
         idSeed: `${code}:acq:unset`,
         layerKey: "order",
         sourceLabel: "Acquisition correspondence",
-        value: "No direct expense link recorded",
-        status: "unset",
+        value: inferred.multipleAcquisitions
+          ? "Multiple acquisitions recorded"
+          : "No acquisition purchase recorded",
+        status: inferred.multipleAcquisitions ? "blocked" : "unset",
       }),
     );
   }
+  const effectivePurchaseShortcode =
+    entryRow.sourcePurchaseShortcode ?? inferred.purchaseShortcode;
   return makeFactRow({
     id: "acquisition-link",
     label: "Acquisition link",
     effectiveValue: entryRow.sourceExpenseShortcode
       ? `${entryRow.sourceExpenseShortcode}${entryRow.sourceExpenseCost !== null ? ` (${formatMinorDollars(entryRow.sourceExpenseCost)})` : ""}`
-      : (entryRow.sourcePurchaseShortcode ?? null),
-    whyField: null,
+      : (effectivePurchaseShortcode ?? null),
+    whyField: "sourcePurchaseId",
     candidates,
   });
 }
@@ -107,9 +174,10 @@ function buildInventoryOwnerFact(
   subject: EntityRef,
   explicit: boolean,
   effectiveOwner: { id: string; name: string } | null,
-  trace: Awaited<
-    ReturnType<typeof loadStoredInventoryOwnershipTraces>
-  > extends Map<unknown, infer T>
+  trace: Awaited<ReturnType<typeof loadInventoryOwnershipTraces>> extends Map<
+    unknown,
+    infer T
+  >
     ? T | undefined
     : never,
 ): ProvenanceFactRow {
@@ -183,6 +251,85 @@ function buildInventoryOwnerFact(
   });
 }
 
+type InventoryOwnershipTraceValue =
+  Awaited<ReturnType<typeof loadInventoryOwnershipTraces>> extends Map<
+    unknown,
+    infer T
+  >
+    ? T
+    : never;
+
+async function resolveProvenanceAcquisitionContext(
+  client: ReturnType<typeof unwrapDb>,
+  entryRow: {
+    productId: ProductId;
+    sourceExpenseId: ExpenseId | null;
+    sourceExpenseShortcode: string | null;
+    sourcePurchaseId: PurchaseId | null;
+    sourcePurchaseShortcode: string | null;
+  },
+  trace: InventoryOwnershipTraceValue | undefined,
+): Promise<{
+  effectivePurchaseId: PurchaseId | null;
+  inferredPurchaseShortcode: string | null;
+  effectiveExpenseIds: ExpenseId[];
+  attributionSourceRef: EntityRef | null;
+  attributionSourceLabel: string | null;
+}> {
+  const explicitPurchaseId =
+    entryRow.sourcePurchaseId && entryRow.sourcePurchaseShortcode
+      ? entryRow.sourcePurchaseId
+      : null;
+  const inferredPurchaseId = trace?.acquisition?.purchaseId ?? null;
+  const inferredPurchaseShortcode =
+    trace?.acquisition?.purchaseShortcode ?? null;
+  const effectivePurchaseId = explicitPurchaseId ?? inferredPurchaseId;
+  const effectivePurchaseShortcode =
+    entryRow.sourcePurchaseShortcode ?? inferredPurchaseShortcode;
+
+  let effectiveExpenseIds: ExpenseId[];
+  let expenseSourceShortcodes: string[];
+  if (entryRow.sourceExpenseId && entryRow.sourceExpenseShortcode) {
+    effectiveExpenseIds = [entryRow.sourceExpenseId];
+    expenseSourceShortcodes = [entryRow.sourceExpenseShortcode];
+  } else if (
+    explicitPurchaseId !== null &&
+    trace?.acquisition?.purchaseId !== explicitPurchaseId
+  ) {
+    const linkedExpenses = await loadApplicablePurchaseAcquisitionExpenses(
+      client,
+      explicitPurchaseId,
+      entryRow.productId,
+    );
+    effectiveExpenseIds = linkedExpenses.ids;
+    expenseSourceShortcodes = linkedExpenses.shortcodes;
+  } else {
+    effectiveExpenseIds = trace?.acquisition?.expenseInternalIds ?? [];
+    expenseSourceShortcodes = trace?.acquisition?.expenseIds ?? [];
+  }
+
+  const singleExpenseCode =
+    expenseSourceShortcodes.length === 1 ? expenseSourceShortcodes[0] : null;
+  const attributionSourceRef: EntityRef | null = singleExpenseCode
+    ? { entityKind: "expense", entityId: singleExpenseCode }
+    : effectivePurchaseShortcode
+      ? { entityKind: "purchase", entityId: effectivePurchaseShortcode }
+      : null;
+  const attributionSourceLabel = singleExpenseCode
+    ? `Expense ${singleExpenseCode}`
+    : effectivePurchaseShortcode
+      ? `Purchase ${effectivePurchaseShortcode}`
+      : null;
+
+  return {
+    effectivePurchaseId,
+    inferredPurchaseShortcode,
+    effectiveExpenseIds,
+    attributionSourceRef,
+    attributionSourceLabel,
+  };
+}
+
 export async function loadInventoryProvenance(
   context: EntityKernelContext,
   internalId: string,
@@ -239,12 +386,21 @@ export async function loadInventoryProvenance(
 
   if (!entryRow) return { facts: [], roles: [], redactedSources: 0 };
 
-  const purchaseIds = entryRow.sourcePurchaseId
-    ? [entryRow.sourcePurchaseId]
-    : [];
-  const [ownershipTraces, purchasers, settlements, observations, attributions] =
+  const ownershipTraces = await loadInventoryOwnershipTraces(context.db, [
+    entryRow,
+  ]);
+  const trace = ownershipTraces.get(entryRow.id);
+  const {
+    effectivePurchaseId,
+    inferredPurchaseShortcode,
+    effectiveExpenseIds,
+    attributionSourceRef,
+    attributionSourceLabel,
+  } = await resolveProvenanceAcquisitionContext(client, entryRow, trace);
+
+  const purchaseIds = effectivePurchaseId ? [effectivePurchaseId] : [];
+  const [purchasers, settlements, observations, attributions] =
     await Promise.all([
-      loadStoredInventoryOwnershipTraces(context.db, [entryRow]),
       loadPurchasersForPurchaseIds(context.db, purchaseIds),
       loadSettlementsForPurchases(context.db, purchaseIds),
       loadAuthorizedObservationsForPurchases(
@@ -252,12 +408,11 @@ export async function loadInventoryProvenance(
         context.actorContext.userId,
         purchaseIds,
       ),
-      entryRow.sourceExpenseId
-        ? loadAttributionsForExpenses(context.db, [entryRow.sourceExpenseId])
+      effectiveExpenseIds.length > 0
+        ? loadAttributionsForExpenses(context.db, effectiveExpenseIds)
         : Promise.resolve([]),
     ]);
 
-  const trace = ownershipTraces.get(entryRow.id);
   const explicit = entryRow.ownershipMode === "explicit";
   const effectiveOwner =
     trace?.ownership.effectiveOwner ??
@@ -273,6 +428,11 @@ export async function loadInventoryProvenance(
     effectiveOwner,
     trace,
   );
+  const multipleAcquisitions =
+    trace?.steps.some(
+      (step) =>
+        step.source === "acquisition" && step.reason === "acquisition_multiple",
+    ) ?? false;
 
   const facts: ProvenanceFactRow[] = [
     makeFactRow({
@@ -294,15 +454,18 @@ export async function loadInventoryProvenance(
         }),
       ],
     }),
-    buildInventoryAcquisitionFact(code, entryRow),
+    buildInventoryAcquisitionFact(code, entryRow, {
+      purchaseShortcode: inferredPurchaseShortcode,
+      multipleAcquisitions,
+    }),
     ownerFact,
   ];
 
-  const purchaserInfo = entryRow.sourcePurchaseId
-    ? purchasers.get(entryRow.sourcePurchaseId)
+  const purchaserInfo = effectivePurchaseId
+    ? purchasers.get(effectivePurchaseId)
     : undefined;
-  const settlement = entryRow.sourcePurchaseId
-    ? settlements.get(entryRow.sourcePurchaseId)
+  const settlement = effectivePurchaseId
+    ? settlements.get(effectivePurchaseId)
     : undefined;
   const funderShares = buildPartyShares(
     attributions.filter((row) => row.role === "funder"),
@@ -320,19 +483,13 @@ export async function loadInventoryProvenance(
         funderShares,
         cardShares,
         fallbackAccount: settlement?.transactions[0] ?? null,
-        explicitSourceRef: entryRow.sourceExpenseShortcode
-          ? { entityKind: "expense", entityId: entryRow.sourceExpenseShortcode }
-          : null,
+        explicitSourceRef: attributionSourceRef,
         whyField: null,
       }),
       buildBeneficiaryRole({
         shares: beneficiaryShares,
-        sourceLabel: entryRow.sourceExpenseShortcode
-          ? `Expense ${entryRow.sourceExpenseShortcode}`
-          : null,
-        sourceRef: entryRow.sourceExpenseShortcode
-          ? { entityKind: "expense", entityId: entryRow.sourceExpenseShortcode }
-          : null,
+        sourceLabel: attributionSourceLabel,
+        sourceRef: attributionSourceRef,
         whyField: null,
       }),
       {

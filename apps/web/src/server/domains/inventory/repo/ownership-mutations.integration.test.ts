@@ -1,3 +1,5 @@
+import { entityFieldEnvelopeSchemas } from "@cubby/schemas/entity-field-envelopes";
+import { fieldEnvelopeFor, fieldValueOf } from "@cubby/schemas/field-envelope";
 import {
   type LedgerPartyShortcode,
   type ProductId,
@@ -52,6 +54,10 @@ import {
 } from "~/server/domains/ledger-party/repo/ledger-party";
 import { attachPurchaseProducts } from "~/server/domains/purchase/repo/purchase-products";
 import { findOrCreateVendor } from "~/server/domains/vendor/repo/vendor";
+import { entityKernelContextSchema } from "~/server/entity-kernel/adapter";
+import { executeEntity } from "~/server/entity-kernel/execute";
+import { listOperations } from "~/server/entity-kernel/list-operations";
+import { explainField } from "~/server/generic/field-explanation/operations/field-explanation.server";
 import { resolveLiveShortcode } from "~/server/generic/shortcode/repo/shortcode-resolver";
 import { drainStoredDerived } from "~/server/testing/background-queue";
 import {
@@ -62,6 +68,7 @@ import {
   makeLocationInput,
   makeProductInput,
 } from "~/server/testing/repo.fixtures";
+import { createTestRequestContext } from "~/server/testing/request-context";
 
 import { applyInventoryOwnershipInTransaction } from "./ownership-mutations";
 
@@ -110,6 +117,7 @@ describe("inventory ownership mutations", () => {
       product,
       location,
       entryId: parseEntityId("inventory", entryId),
+      entryShortcode: entry.id,
     };
   };
 
@@ -681,6 +689,290 @@ describe("inventory ownership mutations", () => {
     ).toMatchObject({
       source: "explicit",
       effectiveOwner: { id: owner.output.id, kind: "guest" },
+    });
+  });
+
+  it("resolves acquisition purchase coherently across list, detail, filters, and explanation", async () => {
+    const context = () =>
+      entityKernelContextSchema.parse(
+        createTestRequestContext(ctx.db, {
+          auth: { userId: TEST_ACTOR.userId },
+        }),
+      );
+    const owner = await createLedgerParty(
+      ctx.db,
+      { name: "Synthetic Boots Owner", kind: "member", notes: null },
+      TEST_ACTOR,
+    );
+    const [itemized, sparse, multi] = await Promise.all([
+      createSubject("Acq itemized"),
+      createSubject("Acq sparse"),
+      createSubject("Acq multi"),
+    ]);
+    // Explicit owner on itemized entry — mirrors the production case where an
+    // explicit owner must not hide the inferred single acquisition purchase.
+    await setInventoryOwnership(
+      ctx.db,
+      itemized.entryId,
+      { mode: "explicit", ownerId: owner.output.id },
+      undefined,
+      TEST_ACTOR,
+    );
+    const itemizedPurchase = await addPurchase({
+      label: "itemized order",
+      lines: [
+        {
+          name: "Synthetic boots line",
+          ownerId: null,
+          productId: itemized.product.id,
+        },
+      ],
+    });
+    const sparsePurchase = await addPurchase({
+      label: "sparse lump-sum order",
+      links: [sparse.product.entityId],
+      lines: [
+        {
+          name: "Lump sum receipt total",
+          ownerId: owner.output.id,
+          productId: null,
+        },
+      ],
+    });
+    const multiPurchaseA = await addPurchase({
+      label: "multi order A",
+      lines: [
+        {
+          name: "Multi line A",
+          ownerId: owner.output.id,
+          productId: multi.product.id,
+        },
+      ],
+    });
+    await addPurchase({
+      label: "multi order B",
+      lines: [
+        {
+          name: "Multi line B",
+          ownerId: owner.output.id,
+          productId: multi.product.id,
+        },
+      ],
+    });
+
+    const itemizedCode = parseShortcodeFor(
+      "inventory",
+      itemized.entryShortcode,
+    );
+    const sparseCode = parseShortcodeFor("inventory", sparse.entryShortcode);
+    const multiCode = parseShortcodeFor("inventory", multi.entryShortcode);
+    const allIds = [itemizedCode, sparseCode, multiCode];
+    const itemizedPurchaseCode = parseShortcodeFor(
+      "purchase",
+      itemizedPurchase.purchase.shortcode,
+    );
+    const sparsePurchaseCode = parseShortcodeFor(
+      "purchase",
+      sparsePurchase.purchase.shortcode,
+    );
+    const multiPurchaseACode = parseShortcodeFor(
+      "purchase",
+      multiPurchaseA.purchase.shortcode,
+    );
+
+    // Before ownership publication, unlinked entries report `missing` and count
+    // as unresolved under the presence filter rather than falsely matching none.
+    const pendingDetail = entityFieldEnvelopeSchemas.inventory.detail.parse(
+      (
+        await executeEntity(context(), {
+          action: "get",
+          entity: "inventory",
+          id: itemizedCode,
+          missing: "error",
+        })
+      ).item,
+    );
+    expect(pendingDetail.fields.sourcePurchaseId.result).toEqual({
+      kind: "missing",
+    });
+    const pendingNone = await executeEntity(context(), {
+      action: "list",
+      entity: "inventory",
+      filters: { ids: allIds, sourcePurchaseIdPresenceFilter: "none" },
+      pagination: { pageIndex: 0, pageSize: 10 },
+    });
+    expect(pendingNone.items).toEqual([]);
+    expect(pendingNone.meta.unresolvedCount).toBe(3);
+
+    // Drain ownership snapshots: itemized & sparse infer their single purchase,
+    // while multi stays empty because two distinct acquisitions exist.
+    await drainStoredDerived(ctx.db);
+
+    const detail = entityFieldEnvelopeSchemas.inventory.detail.parse(
+      (
+        await executeEntity(context(), {
+          action: "get",
+          entity: "inventory",
+          id: itemizedCode,
+          missing: "error",
+        })
+      ).item,
+    );
+    expect(detail.fields.sourcePurchaseId).toMatchObject({
+      current: { assignment: { kind: "inherit" } },
+      result: {
+        kind: "cached",
+        decision: {
+          outcome: { kind: "value", value: itemizedPurchaseCode },
+          provenance: {
+            kind: "inherited",
+            source: { entityKind: "purchase", entityId: itemizedPurchaseCode },
+          },
+        },
+      },
+    });
+
+    const selected = await (
+      await listOperations("inventory")
+    ).listFields(
+      context(),
+      {
+        filters: { ids: allIds },
+        pagination: { pageIndex: 0, pageSize: 10 },
+      },
+      ["id", "sourcePurchaseId"],
+    );
+    const byId = new Map(
+      selected.items.map((row) => [
+        row.id,
+        fieldEnvelopeFor(row, "sourcePurchaseId"),
+      ]),
+    );
+    expect(fieldValueOf(byId.get(itemizedCode)!)).toBe(itemizedPurchaseCode);
+    expect(fieldValueOf(byId.get(sparseCode)!)).toBe(sparsePurchaseCode);
+    expect(fieldValueOf(byId.get(multiCode)!)).toBeNull();
+    expect(byId.get(multiCode)?.result).toMatchObject({
+      kind: "cached",
+      decision: {
+        outcome: { kind: "empty", reason: "unset" },
+        provenance: null,
+      },
+    });
+
+    const filteredByPurchase = await executeEntity(context(), {
+      action: "list",
+      entity: "inventory",
+      filters: { ids: allIds, sourcePurchaseId: [itemizedPurchaseCode] },
+      pagination: { pageIndex: 0, pageSize: 10 },
+    });
+    expect(filteredByPurchase.items.map((row) => row.id)).toEqual([
+      itemizedCode,
+    ]);
+    const filteredHas = await executeEntity(context(), {
+      action: "list",
+      entity: "inventory",
+      filters: { ids: allIds, sourcePurchaseIdPresenceFilter: "has" },
+      pagination: { pageIndex: 0, pageSize: 10 },
+    });
+    expect(filteredHas.items.map((row) => row.id).sort()).toEqual(
+      [itemizedCode, sparseCode].sort(),
+    );
+    const filteredNone = await executeEntity(context(), {
+      action: "list",
+      entity: "inventory",
+      filters: { ids: allIds, sourcePurchaseIdPresenceFilter: "none" },
+      pagination: { pageIndex: 0, pageSize: 10 },
+    });
+    expect(filteredNone.items.map((row) => row.id)).toEqual([multiCode]);
+    expect(filteredNone.meta.unresolvedCount).toBe(0);
+
+    // Explanation on an inferred entry reports the published acquisition evidence.
+    const inferredExplanation = await explainField(context(), {
+      entityKind: "inventory",
+      entityId: itemizedCode,
+      field: "sourcePurchaseId",
+      surface: "detail",
+    });
+    expect(inferredExplanation.rule.id).toBe("inventory.acquisition-purchase");
+    expect(inferredExplanation.publication).toEqual({ kind: "current" });
+    expect(inferredExplanation.sources).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          entity: { entityKind: "purchase", entityId: itemizedPurchaseCode },
+        }),
+      ]),
+    );
+
+    // Explicitly linking a Purchase on the multi-acquisition entry takes effect
+    // immediately across reads, filters, and live explanation with reset preview.
+    await executeEntity(context(), {
+      action: "update",
+      entity: "inventory",
+      id: multiCode,
+      data: { sourcePurchaseId: multiPurchaseACode },
+    });
+    const linkedDetail = entityFieldEnvelopeSchemas.inventory.detail.parse(
+      (
+        await executeEntity(context(), {
+          action: "get",
+          entity: "inventory",
+          id: multiCode,
+          missing: "error",
+        })
+      ).item,
+    );
+    expect(linkedDetail.fields.sourcePurchaseId).toMatchObject({
+      current: {
+        assignment: { kind: "value", value: multiPurchaseACode },
+        controls: { kind: "editable", reset: { kind: "available" } },
+      },
+      result: {
+        kind: "live",
+        decision: {
+          outcome: { kind: "value", value: multiPurchaseACode },
+          provenance: { kind: "own", ownership: { kind: "record" } },
+        },
+      },
+    });
+    const filteredLinked = await executeEntity(context(), {
+      action: "list",
+      entity: "inventory",
+      filters: { ids: allIds, sourcePurchaseId: [multiPurchaseACode] },
+      pagination: { pageIndex: 0, pageSize: 10 },
+    });
+    expect(filteredLinked.items.map((row) => row.id)).toEqual([multiCode]);
+
+    const linkedExplanation = await explainField(context(), {
+      entityKind: "inventory",
+      entityId: multiCode,
+      field: "sourcePurchaseId",
+      surface: "detail",
+    });
+    expect(linkedExplanation.rule.id).toBe("inventory.acquisition-purchase");
+    expect(linkedExplanation.resolutionEvidence?.steps).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          reason: "acquisition_purchase_linked",
+          effect: "used",
+        }),
+        expect.objectContaining({
+          reason: "acquisition_purchase_multiple",
+          effect: "overridden",
+        }),
+      ]),
+    );
+    expect(linkedExplanation.envelope.current.controls).toMatchObject({
+      kind: "editable",
+      reset: {
+        kind: "available",
+        preview: {
+          kind: "ready",
+          result: {
+            kind: "live",
+            decision: { outcome: { kind: "empty", reason: "unset" } },
+          },
+        },
+      },
     });
   });
 });

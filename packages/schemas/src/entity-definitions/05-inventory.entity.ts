@@ -481,16 +481,49 @@ export const { definition, readSchemas } = defineEntityModel(
         },
         {
           key: "sourcePurchaseId",
+          storedKey: "ownership",
+          storedPath: ["ownership", "evidence", "purchaseId"],
+          storedProjection: true,
           kind: "identifier",
           nullable: true,
           label: "Acquisition purchase",
           description:
-            "Durable link to the acquisition Purchase order associated with this physical copy.",
+            "Linked acquisition Purchase, otherwise inferred from the product's single recorded acquisition.",
           reference: { entity: "purchase" },
+          control: entitySelect(),
           display: {
             columnGroup: "Acquisition",
             listHidden: true,
             width: "md",
+          },
+          resolution: {
+            reset: { sourcePurchaseId: null },
+            resetSource: "inventoryAcquisitionPurchase",
+            confirm: {},
+            // Confirming an inferred purchase persists it as a durable per-copy link.
+            redundancy: "intentional",
+          },
+          explanation: {
+            evidence: { kind: "acquisitionPurchase" },
+            ruleId: "inventory.acquisition-purchase",
+            version: 1,
+            description:
+              "A Purchase explicitly linked on this inventory entry wins; otherwise, when the product has exactly one applicable acquisition with a Purchase, that Purchase is inferred.",
+            projections: {
+              list: "sourcePurchaseId",
+              detail: "sourcePurchaseId",
+              summary: "sourcePurchaseId",
+            },
+            sourceDependencies: [
+              {
+                path: "storedResult.ownership.evidence.purchaseId",
+                label: "Single recorded acquisition purchase",
+              },
+              {
+                path: "storedResult.ownership.evidence.expenseIds",
+                label: "Applicable acquisition expenses",
+              },
+            ],
           },
           validation: optionalVal(purchaseShortcode.nullable()),
         },
@@ -677,6 +710,10 @@ export const { definition, readSchemas } = defineEntityModel(
         locationRole: { type: "boolean" },
         ownerLedgerPartyId: {
           type: "text",
+        },
+        sourcePurchaseId: {
+          type: "text",
+          requiresResult: "ownership",
         },
         effectiveOwner: {
           predicate: "idMulti",
@@ -925,6 +962,24 @@ export const { definition, readSchemas } = defineEntityModel(
             { value: "inherit", label: "Inherited" },
             { value: "explicit", label: "Set here" },
           ],
+        },
+        // Matches the effective acquisition purchase (explicitly linked, else
+        // inferred from the product's single recorded acquisition).
+        {
+          columnId: "sourcePurchaseId",
+          urlKey: "sourcePurchase",
+          kind: "idMulti",
+          label: "Acquisition purchase",
+          placeholder: "Filter by acquisition purchase...",
+          brandRef: { entity: "purchase" },
+          deriveSchema: true,
+          derived: "sourcePurchaseId",
+          nullable: {
+            field: "sourcePurchaseIdPresenceFilter",
+            label: "acquisition purchase",
+          },
+          schemaDescription:
+            "Effective acquisition purchase: Purchase codes (explicitly linked or inferred from the product's single recorded acquisition). Values OR together; the presence filter matches whether an acquisition purchase is resolved.",
         },
         {
           columnId: "verifiedAt",
@@ -1191,6 +1246,10 @@ export const { definition, readSchemas } = defineEntityModel(
     },
     extensions: {
       ports: {
+        fieldEnvelope: {
+          module: "~/server/domains/inventory/repo/field-envelope",
+          export: "projectInventoryFieldEnvelopes",
+        },
         repository: {
           module: "~/server/domains/inventory/repo/repository",
           export: "inventoryRepository",

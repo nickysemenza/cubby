@@ -16,6 +16,7 @@ import {
 } from "~/server/domains/financial-transaction/repo/purchase-event-mutations";
 import { entityKernelContextSchema } from "~/server/entity-kernel/adapter";
 import { loadEntityProvenanceGraph } from "~/server/generic/field-explanation/operations/entity-provenance-graph";
+import { drainStoredDerived } from "~/server/testing/background-queue";
 import { createTestRequestContext } from "~/server/testing/request-context";
 
 const RAW_UUID_REGEX =
@@ -501,5 +502,129 @@ describe("entity provenance graph API", () => {
     expect(splitGraph.facts.some((f) => f.id === "source-observations")).toBe(
       false,
     );
+  });
+
+  it("populates inventory and purchase provenance roles from an inferred single acquisition when sourcePurchaseId is null", async () => {
+    const memberA = await insertWithShortcode(ctx.db, "ledgerParty", {
+      name: "Synthetic Casey",
+      kind: "member" as const,
+      userId: ctx.actor.userId,
+    });
+    const closet = await insertWithShortcode(ctx.db, "location", {
+      name: "Synthetic Guest Closet",
+      type: "room",
+    });
+    const vendorRow = await insertWithShortcode(ctx.db, "vendor", {
+      name: "Synthetic Bootmaker",
+    });
+    const productRow = await insertWithShortcode(ctx.db, "product", {
+      name: "Synthetic Work Boot",
+      brandId: vendorRow.id,
+    });
+    const account = await createRepoEntity(ctx, "financialAccount", {
+      name: "Synthetic Visa",
+      ledgerPartyId: parseShortcodeFor("ledgerParty", memberA.shortcode),
+    });
+    const purchaseRow = await insertWithShortcode(ctx.db, "purchase", {
+      vendorId: vendorRow.id,
+      date: "2026-06-15",
+      statedTotal: moneyToMinor(180),
+      purchaserOverrideId: memberA.id,
+    });
+    const txRow = await insertWithShortcode(ctx.db, "financialTransaction", {
+      accountId: account.entityId,
+      kind: "purchase",
+      status: "posted",
+      amount: moneyToMinor(180),
+      postedDate: "2026-06-15",
+      merchant: "SYNTHETIC BOOTMAKER",
+    });
+    await createPurchaseEventRecord(ctx.db, "FinancialTransactionAllocation", {
+      transactionId: txRow.id,
+      purchaseId: purchaseRow.id,
+      amountMinor: moneyToMinor(180),
+    });
+    const expenseRow = await insertWithShortcode(ctx.db, "expense", {
+      name: "Synthetic Work Boot",
+      cost: moneyToMinor(180),
+      date: "2026-06-15",
+      lineKind: "principal",
+      costType: "materials",
+      productId: productRow.id,
+      productQuantity: 1,
+      purchaseId: purchaseRow.id,
+    });
+    await createPurchaseEventRecords(ctx.db, "ExpenseAttribution", [
+      {
+        expenseId: expenseRow.id,
+        role: "beneficiary",
+        ledgerPartyId: memberA.id,
+        weight: 100,
+      },
+    ]);
+    // Unlinked InventoryEntry (sourceExpenseId = null, sourcePurchaseId = null)
+    const invRow = await insertWithShortcode(ctx.db, "inventory", {
+      productId: productRow.id,
+      locationId: closet.id,
+      amountValue: 1,
+      amountUnit: "each",
+      ownershipMode: "explicit",
+      ownerLedgerPartyId: memberA.id,
+    });
+
+    const invGraph = await loadEntityProvenanceGraph(
+      context(ctx.actor.userId),
+      {
+        entity: "inventory",
+        id: parseShortcodeFor("inventory", invRow.shortcode),
+        pageSize: 20,
+      },
+    );
+    const acqFact = invGraph.facts.find((f) => f.id === "acquisition-link");
+    expect(acqFact?.effectiveValue).toBe(purchaseRow.shortcode);
+    expect(acqFact?.whyField).toBe("sourcePurchaseId");
+    expect(acqFact?.candidates).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          value: purchaseRow.shortcode,
+          status: "won",
+          reason: "Inferred from the only recorded acquisition",
+          entityRef: {
+            entityKind: "purchase",
+            entityId: purchaseRow.shortcode,
+          },
+        }),
+      ]),
+    );
+    const roleMap = new Map(invGraph.roles.map((r) => [r.role, r]));
+    expect(roleMap.get("purchaser")?.summary).toContain("Synthetic Casey");
+    expect(roleMap.get("funder")?.summary).toContain("Synthetic Casey");
+    expect(roleMap.get("beneficiary")?.summary).toContain("Synthetic Casey");
+    expect(roleMap.get("physical_owner")?.summary).toBe("Synthetic Casey");
+    expect(JSON.stringify(invGraph)).not.toMatch(RAW_UUID_REGEX);
+
+    await drainStoredDerived(ctx.db);
+    const purchaseGraph = await loadEntityProvenanceGraph(
+      context(ctx.actor.userId),
+      {
+        entity: "purchase",
+        id: parseShortcodeFor("purchase", purchaseRow.shortcode),
+        pageSize: 20,
+      },
+    );
+    const copiesFact = purchaseGraph.facts.find(
+      (f) => f.id === "physical-copies",
+    );
+    expect(copiesFact?.candidates).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          reason: "Inferred from the only recorded acquisition",
+          entityRef: { entityKind: "inventory", entityId: invRow.shortcode },
+        }),
+      ]),
+    );
+    expect(
+      purchaseGraph.roles.find((r) => r.role === "physical_owner")?.summary,
+    ).toContain("Synthetic Casey");
   });
 });
