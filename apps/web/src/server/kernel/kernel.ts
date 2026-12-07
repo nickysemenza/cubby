@@ -316,7 +316,10 @@ export function createKernel(modules: readonly DomainModule[]): Kernel {
         : Promise.resolve({ count: 0, routine: false }),
     async lockWrites(db, write) {
       const lane = writeGateLane(bound, write);
-      if (lane) await enterHouseholdGate(db, "member", undefined, lane);
+      if (!lane) return;
+      await enterHouseholdGate(db, "member", undefined, lane, {
+        acceptAnyHeldGate: lane !== "money",
+      });
     },
     async changed(db, change) {
       if (!("table" in change)) {

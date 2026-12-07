@@ -291,6 +291,7 @@ async function enterGate(
     lane = "money",
     requireFirstLock = true,
     probeOnly = false,
+    acceptAnyHeldGate = false,
     budget = requestedMode === "member"
       ? (passWriteBudget() ?? "atomic")
       : requestedMode === "queued"
@@ -300,10 +301,11 @@ async function enterGate(
     lane?: GateLane;
     requireFirstLock?: boolean;
     probeOnly?: boolean;
+    acceptAnyHeldGate?: boolean;
     budget?: WriteBudget;
   } = {},
 ): Promise<void> {
-  if (gateHeld(q, lane)) return;
+  if (acceptAnyHeldGate ? anyGateHeld(q) : gateHeld(q, lane)) return;
   const mode = effectiveMode(requestedMode);
   const started = performance.now();
   const member = mode === "member";
@@ -320,7 +322,7 @@ async function enterGate(
       first: boolean;
       acquired: boolean;
     }>(sql`
-      WITH state AS MATERIALIZED (SELECT ${holdsGate(lane)} AS held,
+      WITH state AS MATERIALIZED (SELECT ${acceptAnyHeldGate ? holdsAnyGate : holdsGate(lane)} AS held,
         pg_current_xact_id_if_assigned() IS NULL AND NOT EXISTS (
           SELECT 1 FROM pg_locks WHERE pid = pg_backend_pid() AND locktype = 'advisory'
         ) AS first)
@@ -340,7 +342,11 @@ async function enterGate(
         });
       }
       const parent = parentTransaction(q);
-      if (parent && !("rollback" in parent)) {
+      if (
+        (!state.held || !acceptAnyHeldGate) &&
+        parent &&
+        !("rollback" in parent)
+      ) {
         let held = gatedTransactions.get(q);
         if (!held) {
           held = new Set();
@@ -380,10 +386,12 @@ export async function enterHouseholdGate(
   mode: WriteMode = "member",
   budget?: WriteBudget,
   lane: GateLane = "money",
+  options?: { acceptAnyHeldGate?: boolean },
 ): Promise<void> {
   await enterGate("execute" in db ? db : repositoryQueries(db), mode, {
     lane,
     budget,
+    acceptAnyHeldGate: options?.acceptAnyHeldGate,
   });
 }
 
