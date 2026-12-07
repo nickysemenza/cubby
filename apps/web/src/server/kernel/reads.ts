@@ -219,9 +219,12 @@ const captureMetadata = new Set([
   "contentFingerprint",
 ]);
 
-/** Keys read per scope, with the fingerprint each first saw, and the facts it read. */
+/** Keys read per scope, with the fingerprint each first saw per source, and the facts it read. */
 export class KeyLedger {
-  private readonly scopes = new Map<string, Map<Key, Fingerprint>>();
+  private readonly scopes = new Map<
+    string,
+    Map<Key, Map<string, Fingerprint>>
+  >();
   private readonly facts = new Map<string, Map<string, FactRef>>();
   private readonly observations = new Map<string, Map<Key, ObservedFact[]>>();
   private readonly local = new Map<string, Set<Key>>();
@@ -295,15 +298,36 @@ export class KeyLedger {
     scopeKey: string,
     prints: ReadonlyMap<Key, Fingerprint>,
     keys: readonly Key[],
+    source = "default",
   ) {
-    const ledger = this.scopes.get(scopeKey) ?? new Map<Key, Fingerprint>();
-    for (const key of keys)
-      if (!ledger.has(key)) ledger.set(key, prints.get(key) ?? ABSENT);
+    const ledger =
+      this.scopes.get(scopeKey) ?? new Map<Key, Map<string, Fingerprint>>();
+    for (const key of keys) {
+      let bySource = ledger.get(key);
+      if (!bySource) {
+        bySource = new Map();
+        ledger.set(key, bySource);
+      }
+      if (!bySource.has(source))
+        bySource.set(source, prints.get(key) ?? ABSENT);
+    }
     this.scopes.set(scopeKey, ledger);
   }
 
   of(scopeKey: string): ReadonlyMap<Key, Fingerprint> {
-    return this.scopes.get(scopeKey) ?? new Map();
+    const ledger = this.scopes.get(scopeKey);
+    if (!ledger) return new Map();
+    return new Map(
+      [...ledger].map(([key, bySource]) => {
+        if (bySource.size === 1) return [key, bySource.values().next().value!];
+        return [
+          key,
+          fingerprint(
+            [...bySource].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)),
+          ),
+        ];
+      }),
+    );
   }
 }
 
@@ -449,17 +473,23 @@ export function createReads(
     )
       throw new KernelContractError(`Undeclared index ${index.name}`);
   };
-  const observedPrints = new Map<Key, Fingerprint>();
-  /** A key keeps the fingerprint it was first read at for the whole batch. */
+  const observedPrints = new Map<string, Map<Key, Fingerprint>>();
+  /** A key keeps the fingerprint it was first read at from each source for the whole batch. */
   const observe = (
     keys: readonly Key[],
     prints: ReadonlyMap<Key, Fingerprint>,
+    source = "default",
   ) => {
+    let bySource = observedPrints.get(source);
+    if (!bySource) {
+      bySource = new Map();
+      observedPrints.set(source, bySource);
+    }
     for (const [key, print] of prints)
-      if (!observedPrints.has(key)) observedPrints.set(key, print);
+      if (!bySource.has(key)) bySource.set(key, print);
     return new Map(
       keys.map((key) => {
-        const print = observedPrints.get(key);
+        const print = bySource.get(key);
         if (print === undefined)
           throw new KernelContractError(`Read ${key} without its fingerprint`);
         return [key, print];
@@ -593,19 +623,26 @@ export function createReads(
     keys: readonly Key[],
     projection?: TableProjection,
   ) => {
+    const source = `table:${getTableName(table)}${projection === "id" ? ":id" : ""}`;
     const rows = await selectRows(table, where, projection);
-    return { rows, prints: observe(keys, keyPrints(table, rows, keys)) };
+    return {
+      rows,
+      prints: observe(keys, keyPrints(table, rows, keys), source),
+      source,
+    };
   };
   const recordAll = (
     scopes: readonly string[],
     prints: ReadonlyMap<Key, Fingerprint>,
     keys: readonly Key[],
+    source = "default",
   ) => {
-    for (const scope of scopes) ledger.record(scope, prints, keys);
+    for (const scope of scopes) ledger.record(scope, prints, keys, source);
   };
 
   /** Coalesce same-tick requests of one source into one statement. */
   const coalesced = <R>(
+    source: string,
     run: (keys: readonly Key[]) => Promise<{
       prints: ReadonlyMap<Key, Fingerprint>;
       pick: (keys: readonly Key[]) => R;
@@ -623,7 +660,7 @@ export function createReads(
           void (async () => {
             const { prints, pick } = await run(all);
             for (const entry of flushed) {
-              recordAll(entry.scopes, prints, entry.keys);
+              recordAll(entry.scopes, prints, entry.keys, source);
               entry.resolve(pick(entry.keys));
             }
           })().catch((error: unknown) => {
@@ -655,8 +692,9 @@ export function createReads(
     // A snapshot table's identity is its entity foreign key, not `id`.
     const identityOf = (row: ColumnValues) =>
       String(row[identityProperty(table)]);
+    const source = `table:${name}`;
     const byId = new Map<string, ColumnValues | null>();
-    const reader = coalesced<ColumnValues[]>(async (keys) => {
+    const reader = coalesced<ColumnValues[]>(source, async (keys) => {
       const ids = keys.flatMap((key) =>
         key.startsWith(rowPrefix) && !byId.has(key.slice(rowPrefix.length))
           ? [key.slice(rowPrefix.length)]
@@ -724,7 +762,7 @@ export function createReads(
       }
       const read = { rows };
       return {
-        prints: observe(keys, prints),
+        prints: observe(keys, prints, source),
         pick: (requested) => {
           const wanted = new Set(requested);
           const index = requested[0] ? indexOf(requested[0]) : undefined;
@@ -748,7 +786,7 @@ export function createReads(
     string,
     ReturnType<typeof coalesced<Map<Key, unknown[]>>>
   >();
-  const bindingReader = coalesced<Binding[]>(async (keys) => {
+  const bindingReader = coalesced<Binding[]>("binding", async (keys) => {
     const events = keys.flatMap((key) =>
       key.startsWith("binding:event:")
         ? [key.slice("binding:event:".length)]
@@ -806,6 +844,7 @@ export function createReads(
             fingerprint(entries.sort()),
           ]),
         ),
+        "binding",
       ),
       pick: (requested) => {
         const wanted = new Set(requested);
@@ -954,7 +993,12 @@ export function createReads(
         return (columns ?? declared).map((column) => columnKey(name, column));
       });
       const value = await load(mode.db);
-      recordAll(scopes, observe(keys, fingerprintAll(keys, value)), keys);
+      recordAll(
+        scopes,
+        observe(keys, fingerprintAll(keys, value), "prepare"),
+        keys,
+        "prepare",
+      );
       if (single) ledger.recordLocal(scopes, keys);
       return value;
     },
@@ -981,7 +1025,8 @@ export function createReads(
         );
       let reader = factReaders.get(evidence.kind);
       if (!reader) {
-        reader = coalesced(async (all) => {
+        const source = `fact:${evidence.kind}`;
+        reader = coalesced(source, async (all) => {
           const table: PgTable = evidence.table;
           const rows: ColumnValues[] = all.length
             ? await q.select().from(table).where(factLookupWhere(evidence, all))
@@ -1002,6 +1047,7 @@ export function createReads(
               new Map(
                 [...byKey].map(([key, entries]) => [key, fingerprint(entries)]),
               ),
+              source,
             ),
             pick: (requested) =>
               new Map(requested.map((key) => [key, byKey.get(key) ?? []])),
@@ -1025,8 +1071,12 @@ export function createReads(
       where: SQL,
     ) {
       const predicateKeys = selectKeys(table, keys);
-      const { rows, prints } = await revised(table, where, predicateKeys);
-      recordAll(scopes, prints, predicateKeys);
+      const { rows, prints, source } = await revised(
+        table,
+        where,
+        predicateKeys,
+      );
+      recordAll(scopes, prints, predicateKeys, source);
       if (single) ledger.recordLocal(scopes, keys);
       const name = getTableName(table);
       const evidence =
@@ -1039,8 +1089,13 @@ export function createReads(
 
     async selectIds(table, keys, where) {
       const predicateKeys = selectKeys(table, keys);
-      const { rows, prints } = await revised(table, where, predicateKeys, "id");
-      recordAll(scopes, prints, predicateKeys);
+      const { rows, prints, source } = await revised(
+        table,
+        where,
+        predicateKeys,
+        "id",
+      );
+      recordAll(scopes, prints, predicateKeys, source);
       if (single) ledger.recordLocal(scopes, keys);
       return rows.map((row) => ({ id: String(row.id) }));
     },
@@ -1102,9 +1157,10 @@ export function createReads(
           keys,
           rows.map(({ row }) => row),
         ),
+        "prepareEach",
       );
       for (const [scope, own] of keys) {
-        ledger.record(scope, prints, own);
+        ledger.record(scope, prints, own, "prepareEach");
         ledger.recordLocal([scope], own);
       }
       return rows.flatMap(({ row }) => (row === null ? [] : [row]));
@@ -1117,9 +1173,9 @@ export function createReads(
       requireTable(table);
       const all = [...new Set([...keys.values()].flat())];
       if (!all.length) return [];
-      const { rows, prints } = await revised(table, where, all);
+      const { rows, prints, source } = await revised(table, where, all);
       for (const [scope, own] of keys) {
-        ledger.record(scope, prints, own);
+        ledger.record(scope, prints, own, source);
         ledger.recordLocal([scope], own);
       }
       // SAFETY: rows come from `select().from(table)` of this same table.
