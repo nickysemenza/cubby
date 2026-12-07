@@ -1023,12 +1023,14 @@ describe("isolated Mail coordinator replay", () => {
                             const query = z
                               .object({
                                 action: z.literal("resolve"),
-                                entity: z.literal("product"),
-                                names: z.array(z.string()),
+                                input: z.object({
+                                  entity: z.literal("product"),
+                                  names: z.array(z.string()),
+                                }),
                               })
                               .safeParse(args);
                             if (query.success)
-                              nestedNames.push(...query.data.names);
+                              nestedNames.push(...query.data.input.names);
                           }
                         }
                         Object.values(value).forEach(inspect);
@@ -1047,13 +1049,15 @@ describe("isolated Mail coordinator replay", () => {
                       const query = z
                         .object({
                           action: z.literal("resolve"),
-                          entity: z.literal("product"),
-                          names: bulkReads
-                            ? z.array(z.string()).length(8)
-                            : z.array(z.string()).length(1),
+                          input: z.object({
+                            entity: z.literal("product"),
+                            names: bulkReads
+                              ? z.array(z.string()).length(8)
+                              : z.array(z.string()).length(1),
+                          }),
                         })
                         .safeParse(part.input);
-                      return query.success ? query.data.names : [];
+                      return query.success ? query.data.input.names : [];
                     });
                     const observed = readCode ? returnedNames : directNames;
                     fanoutVerified =

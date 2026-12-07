@@ -55,10 +55,14 @@ fn pair_mentions_unit(pair: &(Measure, Measure), unit: &str) -> bool {
     pair.0.unit().to_str() == unit || pair.1.unit().to_str() == unit
 }
 
+fn is_multipack_inner_unit(unit: &str) -> bool {
+    is_retail_container(unit) || matches!(unit, "pack" | "packet" | "sachet")
+}
+
 fn pair_maps_each_to_container(pair: &(Measure, Measure)) -> bool {
     let a = pair.0.unit().to_str();
     let b = pair.1.unit().to_str();
-    (a == "each" && is_retail_container(&b)) || (b == "each" && is_retail_container(&a))
+    (a == "each" && is_multipack_inner_unit(&b)) || (b == "each" && is_multipack_inner_unit(&a))
 }
 
 /// Keep the selected conversion and its route together, including canonical fallback.
@@ -248,18 +252,35 @@ impl ProductGraphs {
     /// True when bridging a retail container to `each` cannot silently pick
     /// between products of different package sizes.
     fn container_package_is_unambiguous(&self) -> bool {
+        if self.products.len() <= 1 {
+            return true;
+        }
+        // Multiple products are unambiguous only when every product resolves to
+        // the exact same weight or every product resolves to the exact same volume.
         let one_each = Measure::new("each", 1.0);
-        let weight = self.resolve_direct(&one_each, None, MeasureKind::Weight);
-        if weight.is_err() {
-            return false;
-        }
-        let volume = self.resolve_direct(&one_each, None, MeasureKind::Volume);
-        if volume.is_err() {
-            return false;
-        }
-        // Multiple priced/package products with no size evidence at all remain
-        // ambiguous unless there is only one product on the ingredient.
-        self.products.len() <= 1 || matches!(weight, Ok(Some(_))) || matches!(volume, Ok(Some(_)))
+        let all_match = |target: MeasureKind| -> bool {
+            let mut expected: Option<Measure> = None;
+            for (index, product) in self.products.iter().enumerate() {
+                if product.pairs.is_empty() {
+                    return false;
+                }
+                let Some(graph) = self.product_graph(index) else {
+                    return false;
+                };
+                let Some(resolved) = convert(&one_each, None, graph, target.clone()) else {
+                    return false;
+                };
+                if expected
+                    .as_ref()
+                    .is_some_and(|chosen| chosen != &resolved.measure)
+                {
+                    return false;
+                }
+                expected = Some(resolved.measure);
+            }
+            expected.is_some()
+        };
+        all_match(MeasureKind::Weight) || all_match(MeasureKind::Volume)
     }
 
     fn resolve_direct(
@@ -482,6 +503,37 @@ mod tests {
 
         let one_can = Measure::new("can", 1.0);
         assert!(graphs.priced_each(0, &[one_can], None).is_none());
+    }
+
+    #[test]
+    fn refuses_container_bridge_when_siblings_have_partial_or_incomparable_sizes() {
+        let sized = product(
+            "PRD-SIZED",
+            vec![unit_mapping(1.0, "each", 400.0, "g")],
+            Some(2.0),
+        );
+        let price_only = product("PRD-PRICE-ONLY", vec![], Some(0.99));
+        let volume_only = product(
+            "PRD-VOL",
+            vec![unit_mapping(1.0, "each", 1000.0, "ml")],
+            Some(3.0),
+        );
+
+        let one_can = Measure::new("can", 1.0);
+        let sized_and_price_only = ProductGraphs::new([&sized, &price_only]);
+        assert!(
+            sized_and_price_only
+                .priced_each(1, std::slice::from_ref(&one_can), None)
+                .is_none()
+        );
+
+        let weight_and_volume = ProductGraphs::new([&sized, &volume_only]);
+        assert!(
+            weight_and_volume
+                .priced_each(0, std::slice::from_ref(&one_can), None)
+                .is_none()
+        );
+        assert!(weight_and_volume.priced_each(1, &[one_can], None).is_none());
     }
 
     #[test]
