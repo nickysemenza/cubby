@@ -54,18 +54,54 @@ const RETIRED_ANSWER_FEATURES = [
   "entity.embedding",
 ] as const;
 
+/** Answers (by `inputHash`) one backfill window inspects. */
+const BACKFILL_WINDOW = 2_000;
+/** Asks (by `id`) one prune window inspects. */
+const ASK_PRUNE_WINDOW = 2_000;
+/** Wall-clock budget one retention page spends looping batches. */
+const RETENTION_PAGE_BUDGET_MS = 5_000;
+
 export type RetentionBatchOutcome = {
   affected: number;
   more: boolean;
 };
 
-export type MachineryRetentionPage = {
+/**
+ * A batch that walks its table once in key order: `after` is the last key the
+ * window inspected (null when it was empty), so the next window starts past
+ * every row already checked instead of re-evaluating them.
+ */
+export type KeysetBatchOutcome = RetentionBatchOutcome & {
+  after: string | null;
+};
+
+/** Retention drains one phase at a time, in this order. */
+export type MachineryRetentionPhase =
+  | "backfill"
+  | "asks"
+  | "answers"
+  | "aiUsage"
+  | "runInputs"
+  | "runProgress";
+
+export type MachineryRetentionCursor = {
+  phase: MachineryRetentionPhase;
+  /** The keyset position inside a keyset phase (`backfill`, `asks`). */
+  after: string | null;
+};
+
+type RetentionCounts = {
   answerIdentitiesBackfilled: number;
   asksPruned: number;
   answersPruned: number;
   aiUsageRolledUp: number;
   runInputsStripped: number;
   runProgressCompacted: number;
+};
+
+export type MachineryRetentionPage = RetentionCounts & {
+  /** Where the next page resumes; null once every phase has drained. */
+  cursor: MachineryRetentionCursor | null;
   more: boolean;
 };
 
@@ -93,28 +129,61 @@ const answerMetadataPendingSql = (answer: SQL, ask: SQL) => sql`(
  * record link from each surviving Ask onto its Answer, so the Ask can be
  * pruned once nothing waits on it. Answers committed since `commitAnswer`
  * carried them need no backfill.
+ *
+ * Each call inspects one window of Answers in `inputHash` order after
+ * `options.after`. An Answer whose Ask has no field, revision or record link
+ * keeps those columns null, so an unordered "pending" scan re-detoasts every
+ * already-checked `Ask.input` on each batch; the keyset walks the table once.
  */
 export async function backfillAnswerRequestIdentity(
   db: Database,
-  options: { batchSize?: number } = {},
-): Promise<RetentionBatchOutcome> {
-  const batchSize = options.batchSize ?? 500;
+  options: { after?: string | null; windowSize?: number } = {},
+): Promise<KeysetBatchOutcome> {
+  const windowSize = options.windowSize ?? BACKFILL_WINDOW;
+  const after = options.after ?? null;
   const q = getDb(db);
   const { rows } = await q.execute<{
-    inputHash: string;
-    feature: string;
+    last: string | null;
+    scanned: number;
+    inputHash: string | null;
+    feature: string | null;
     input: unknown;
+    recordKey: string | null;
   }>(sql`
-    SELECT r."inputHash", k.feature, k.input
-    FROM "Answer" r
-    JOIN "Ask" k ON k."inputHash" = r."inputHash"
-    WHERE r."requestIdentity" IS NULL OR ${answerMetadataPendingSql(sql`r`, sql`k`)}
-    LIMIT ${batchSize}
+    WITH win AS MATERIALIZED (
+      SELECT r."inputHash", r."requestIdentity", r.field, r.revision, r."recordKey"
+      FROM "Answer" r
+      ${after === null ? sql`` : sql`WHERE r."inputHash" > ${after}`}
+      ORDER BY r."inputHash"
+      LIMIT ${windowSize}
+    ),
+    edge AS (
+      SELECT max(w."inputHash") AS last, count(*)::int AS scanned FROM win w
+    )
+    SELECT e.last, e.scanned, p."inputHash", p.feature, p.input, p."recordKey"
+    FROM edge e
+    LEFT JOIN LATERAL (
+      SELECT w."inputHash", k.feature, k.input,
+        CASE WHEN w."recordKey" IS NULL THEN ${askRecordKeySql(sql`k.id`)} END
+          AS "recordKey"
+      FROM win w
+      JOIN "Ask" k ON k."inputHash" = w."inputHash"
+      WHERE w."requestIdentity" IS NULL
+        OR ${answerMetadataPendingSql(sql`w`, sql`k`)}
+    ) p ON true
   `);
-  const filled = rows.map((row) => ({
-    inputHash: row.inputHash,
-    ...answerRequestColumns(row.feature, row.input),
-  }));
+  const edge = rows[0];
+  const filled = rows.flatMap((row) =>
+    row.inputHash !== null && row.feature !== null
+      ? [
+          {
+            inputHash: row.inputHash,
+            recordKey: row.recordKey,
+            ...answerRequestColumns(row.feature, row.input),
+          },
+        ]
+      : [],
+  );
   if (filled.length)
     await q.execute(sql`
       UPDATE "Answer" r
@@ -122,14 +191,18 @@ export async function backfillAnswerRequestIdentity(
         "outputRevision" = coalesce(r."outputRevision", f."outputRevision"),
         field = coalesce(r.field, f.field),
         revision = coalesce(r.revision, f.revision),
-        "recordKey" = coalesce(r."recordKey", ${askRecordKeySql(sql`k.id`)})
+        "recordKey" = coalesce(r."recordKey", f."recordKey")
       FROM jsonb_to_recordset(${JSON.stringify(filled)}::jsonb)
           AS f("inputHash" text, "requestIdentity" text, "outputRevision" text,
-            field text, revision jsonb),
-        "Ask" k
-      WHERE r."inputHash" = f."inputHash" AND k."inputHash" = f."inputHash"
+            field text, revision jsonb, "recordKey" text)
+      WHERE r."inputHash" = f."inputHash"
     `);
-  return { affected: filled.length, more: rows.length >= batchSize };
+  const scanned = Number(edge?.scanned ?? 0);
+  return {
+    affected: filled.length,
+    more: scanned >= windowSize,
+    after: edge?.last ?? after,
+  };
 }
 
 /**
@@ -138,16 +211,32 @@ export async function backfillAnswerRequestIdentity(
  * output revision, so the Ask goes once nothing still needs it: no scope with
  * an open gap links or used it, no linked scope has yet to reconcile past the
  * answer, and no live Run waits on it. AskScope links cascade via FK.
+ *
+ * Each call inspects one window of Asks in `id` order after `options.after`,
+ * so a drain walks the table once instead of re-evaluating every retained
+ * Ask (and detoasting its input) on each batch.
  */
 export async function pruneRetiredAndSettledAsks(
   db: Database,
-  options: { now?: Date; batchSize?: number } = {},
-): Promise<RetentionBatchOutcome> {
+  options: { now?: Date; after?: string | null; windowSize?: number } = {},
+): Promise<KeysetBatchOutcome> {
   const now = options.now ?? new Date();
-  const batchSize = options.batchSize ?? 1_000;
+  const windowSize = options.windowSize ?? ASK_PRUNE_WINDOW;
+  const after = options.after ?? null;
   const cutoff = new Date(now.getTime() - SETTLED_ASK_RETENTION_DAYS * DAY_MS);
-  const { rows } = await getDb(db).execute<{ affected: number }>(sql`
-    WITH open_inputs AS (
+  const { rows } = await getDb(db).execute<{
+    affected: number;
+    last: string | null;
+    scanned: number;
+  }>(sql`
+    WITH win AS MATERIALIZED (
+      SELECT a.id
+      FROM "Ask" a
+      ${after === null ? sql`` : sql`WHERE a.id > ${after}::uuid`}
+      ORDER BY a.id
+      LIMIT ${windowSize}
+    ),
+    open_inputs AS (
       SELECT DISTINCT entry->>'inputHash' AS hash
       FROM "ScopeState" s
       CROSS JOIN LATERAL jsonb_array_elements(s.inputs) entry
@@ -156,7 +245,8 @@ export async function pruneRetiredAndSettledAsks(
     ),
     doomed AS (
       SELECT a.id
-      FROM "Ask" a
+      FROM win
+      JOIN "Ask" a ON a.id = win.id
       WHERE (
         (
           a.feature = ${"purchase.agent-turn"}
@@ -221,7 +311,6 @@ export async function pruneRetiredAndSettledAsks(
         FROM "ImageProcessingJob" j
         WHERE j."askId" = a.id AND ${notDeleted("j")}
       )
-      LIMIT ${batchSize}
       FOR UPDATE OF a SKIP LOCKED
     ),
     removed AS (
@@ -230,10 +319,17 @@ export async function pruneRetiredAndSettledAsks(
       WHERE a.id = d.id
       RETURNING a.id
     )
-    SELECT count(*)::int AS affected FROM removed
+    SELECT
+      (SELECT count(*)::int FROM removed) AS affected,
+      (SELECT w.id::text FROM win w ORDER BY w.id DESC LIMIT 1) AS last,
+      (SELECT count(*)::int FROM win) AS scanned
   `);
-  const affected = rows[0]?.affected ?? 0;
-  return { affected, more: affected >= batchSize };
+  const row = rows[0];
+  return {
+    affected: Number(row?.affected ?? 0),
+    more: Number(row?.scanned ?? 0) >= windowSize,
+    after: row?.last ?? after,
+  };
 }
 
 /**
@@ -525,30 +621,101 @@ export async function compactFinishedMailDiscoveryProgress(
   return { affected, more: affected >= batchSize };
 }
 
-/** Run one bounded retention page across Ask, Answer, AiUsage, and Run. */
+/**
+ * Phase order: Answers carry their Ask's metadata before Asks are pruned
+ * against it. Each phase drains before the next starts, so a page never
+ * re-runs a drained phase's full-table predicate.
+ */
+const RETENTION_PHASES: readonly {
+  phase: MachineryRetentionPhase;
+  count: keyof RetentionCounts;
+  batch: (
+    db: Database,
+    after: string | null,
+    now: Date,
+  ) => Promise<RetentionBatchOutcome & { after?: string | null }>;
+}[] = [
+  {
+    phase: "backfill",
+    count: "answerIdentitiesBackfilled",
+    batch: (db, after) => backfillAnswerRequestIdentity(db, { after }),
+  },
+  {
+    phase: "asks",
+    count: "asksPruned",
+    batch: (db, after, now) => pruneRetiredAndSettledAsks(db, { now, after }),
+  },
+  {
+    phase: "answers",
+    count: "answersPruned",
+    batch: (db, _after, now) => pruneRetiredAndEphemeralAnswers(db, { now }),
+  },
+  {
+    phase: "aiUsage",
+    count: "aiUsageRolledUp",
+    batch: (db, _after, now) => rollupOldAiUsage(db, { now }),
+  },
+  {
+    phase: "runInputs",
+    count: "runInputsStripped",
+    batch: (db, _after, now) => stripOldRunInputs(db, { now }),
+  },
+  {
+    phase: "runProgress",
+    count: "runProgressCompacted",
+    batch: (db, _after, now) =>
+      compactFinishedMailDiscoveryProgress(db, { now }),
+  },
+];
+
+/**
+ * Run one bounded retention page across Ask, Answer, AiUsage, and Run:
+ * batches of the cursor's phase loop until it drains (then the next phase
+ * starts) or the wall-clock budget is spent. At least one batch always runs.
+ * Without a cursor the page starts at the first phase.
+ */
 export async function runMachineryRetentionPage(
   db: Database,
-  options: { now?: Date } = {},
+  options: {
+    now?: Date;
+    cursor?: MachineryRetentionCursor | null;
+    budgetMs?: number;
+  } = {},
 ): Promise<MachineryRetentionPage> {
-  const identities = await backfillAnswerRequestIdentity(db);
-  const asks = await pruneRetiredAndSettledAsks(db, options);
-  const answers = await pruneRetiredAndEphemeralAnswers(db, options);
-  const usage = await rollupOldAiUsage(db, options);
-  const runs = await stripOldRunInputs(db, options);
-  const progress = await compactFinishedMailDiscoveryProgress(db, options);
+  const now = options.now ?? new Date();
+  const deadline =
+    performance.now() + (options.budgetMs ?? RETENTION_PAGE_BUDGET_MS);
+  const counts: RetentionCounts = {
+    answerIdentitiesBackfilled: 0,
+    asksPruned: 0,
+    answersPruned: 0,
+    aiUsageRolledUp: 0,
+    runInputsStripped: 0,
+    runProgressCompacted: 0,
+  };
+  let index = Math.max(
+    0,
+    RETENTION_PHASES.findIndex(
+      (entry) => entry.phase === options.cursor?.phase,
+    ),
+  );
+  let after = options.cursor?.after ?? null;
+  do {
+    const entry = RETENTION_PHASES[index]!;
+    const outcome = await entry.batch(db, after, now);
+    counts[entry.count] += outcome.affected;
+    if (outcome.more) {
+      after = outcome.after ?? null;
+    } else {
+      index += 1;
+      after = null;
+      if (index >= RETENTION_PHASES.length)
+        return { ...counts, cursor: null, more: false };
+    }
+  } while (performance.now() < deadline);
   return {
-    answerIdentitiesBackfilled: identities.affected,
-    asksPruned: asks.affected,
-    answersPruned: answers.affected,
-    aiUsageRolledUp: usage.affected,
-    runInputsStripped: runs.affected,
-    runProgressCompacted: progress.affected,
-    more:
-      identities.more ||
-      asks.more ||
-      answers.more ||
-      usage.more ||
-      runs.more ||
-      progress.more,
+    ...counts,
+    cursor: { phase: RETENTION_PHASES[index]!.phase, after },
+    more: true,
   };
 }

@@ -19,6 +19,10 @@ import {
   extractAndStoreImageMetadata,
   type ExtractImageMetadataPorts,
 } from "~/server/domains/image/service/image-metadata-extraction.service";
+import type {
+  MachineryRetentionCursor,
+  MachineryRetentionPhase,
+} from "~/server/domains/maintenance/repo/machinery-retention";
 import type { StepDriversFor } from "~/server/domains/run/service/run-step-registry";
 import {
   pageRetryRefs,
@@ -296,10 +300,34 @@ const expireRunsCursor = z.object({
   id: z.uuid(),
 });
 
+/** Labels each retention phase; its keys are every phase the repo drains. */
+const RETENTION_ACTIONS = {
+  backfill: "Copying request metadata onto Answers",
+  asks: "Pruning settled Asks",
+  answers: "Pruning retired Answers",
+  aiUsage: "Rolling up old AI usage",
+  runInputs: "Stripping old Run inputs",
+  runProgress: "Compacting finished mail discovery progress",
+} as const satisfies Record<MachineryRetentionPhase, string>;
+
+const retentionCursor = z.object({
+  phase: z.enum([
+    "backfill",
+    "asks",
+    "answers",
+    "aiUsage",
+    "runInputs",
+    "runProgress",
+  ] satisfies MachineryRetentionPhase[]),
+  after: z.string().nullable().default(null),
+}) satisfies z.ZodType<MachineryRetentionCursor>;
+
 const runsStepCursor = z
   .object({
     phase: z.enum(["expire", "reconcile", "retention"]),
     expireAfter: expireRunsCursor.nullable().default(null),
+    /** Where retention resumes: its phase and keyset position. */
+    retention: retentionCursor.nullable().default(null),
     expired: z.number().int().nonnegative().default(0),
     reconciled: z.number().int().nonnegative().default(0),
     answerIdentitiesBackfilled: z.number().int().nonnegative().default(0),
@@ -316,6 +344,7 @@ type RunsStepState = NonNullable<z.infer<typeof runsStepCursor>>;
 
 function runsStepMeta(state: RunsStepState) {
   return detail({
+    ...(state.retention && { retentionPhase: state.retention.phase }),
     expired: state.expired,
     reconciled: state.reconciled,
     answerIdentitiesBackfilled: state.answerIdentitiesBackfilled,
@@ -459,6 +488,7 @@ function runsStep(): StepDriver {
       ) ?? {
         phase: "expire" as const,
         expireAfter: null,
+        retention: null,
         expired: 0,
         reconciled: 0,
         answerIdentitiesBackfilled: 0,
@@ -489,10 +519,13 @@ function runsStep(): StepDriver {
       try {
         const { runMachineryRetentionPage } =
           await import("~/server/domains/maintenance/repo/machinery-retention");
-        const retention = await runMachineryRetentionPage(db);
+        const retention = await runMachineryRetentionPage(db, {
+          cursor: state.retention,
+        });
         const nextState: RunsStepState = {
           ...state,
           phase: "retention",
+          retention: retention.cursor,
           answerIdentitiesBackfilled:
             state.answerIdentitiesBackfilled +
             retention.answerIdentitiesBackfilled,
@@ -517,6 +550,9 @@ function runsStep(): StepDriver {
           },
           cursor: retention.more ? nextState : null,
           meta: runsStepMeta(nextState),
+          ...(retention.cursor && {
+            action: RETENTION_ACTIONS[retention.cursor.phase],
+          }),
           done: !retention.more,
         };
       } catch (error) {
