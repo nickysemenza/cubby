@@ -273,6 +273,8 @@ export const productionWorker = defineWorker({
 });
 
 export default defineConfig(({ mode }) => ({
+  // Nicky Main; every cf command in this package targets it.
+  accountId: "9f10f078d35d86c78dedece2300a6b88",
   worker:
     mode === "development" || process.env.CUBBY_DEV_PREVIEW_BUILD === "true"
       ? localWorker(

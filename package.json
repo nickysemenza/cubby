@@ -44,7 +44,7 @@
     "test:e2e:sim": "pnpm --dir apps/web exec tsx tooling/sim-e2e.ts",
     "apple": "node apps/apple/tooling/apple.ts",
     "wasm": "node scripts/ensure.ts wasm --build",
-    "deploy:all": "pnpm run wasm && pnpm --filter @cubby/web run deploy:cf",
+    "deploy:prod": "pnpm --filter @cubby/web run deploy:prod",
     "prepare": "[ ! -e .git ] || git config core.hooksPath .husky",
     "test:services:down": "node apps/web/tooling/dev-services/test-services.ts --down",
     "do-sql": "pnpm --dir apps/web exec tsx tooling/do-sql.ts",
