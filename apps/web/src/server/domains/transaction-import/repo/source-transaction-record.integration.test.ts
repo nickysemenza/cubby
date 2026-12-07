@@ -637,28 +637,30 @@ describe("statement row ledger", () => {
       "entity",
       {
         action: "commands",
-        resultDetail: "full",
-        commands: [
-          {
-            action: "update",
-            entity: "sourceTransactionRecord",
-            id: other.id,
-            data: {
-              identityResolution: {
-                ...review,
-                expectedFactFingerprint: other.factFingerprint,
-                expectedDisposition: "open",
-                judgment: { disposition: "open" },
+        input: {
+          resultDetail: "full",
+          commands: [
+            {
+              action: "update",
+              entity: "sourceTransactionRecord",
+              id: other.id,
+              data: {
+                identityResolution: {
+                  ...review,
+                  expectedFactFingerprint: other.factFingerprint,
+                  expectedDisposition: "open",
+                  judgment: { disposition: "open" },
+                },
               },
             },
-          },
-          {
-            action: "update",
-            entity: "sourceTransactionRecord",
-            id: unresolved.id,
-            data: { identityResolution: review },
-          },
-        ],
+            {
+              action: "update",
+              entity: "sourceTransactionRecord",
+              id: unresolved.id,
+              data: { identityResolution: review },
+            },
+          ],
+        },
       },
       kernelRequestContext(kernel),
       { entityKernel: kernel },

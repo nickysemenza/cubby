@@ -55,17 +55,14 @@ export const call = (
 export const currentRunId: ScriptValue = { $runId: true };
 
 /**
- * Generated capability tools publish {action, input}; the agent validates a
- * call against that schema, so a script nests its fields the same way. The
- * entity kernel tools keep their flat {action, ...fields} shape.
+ * All MCP tools publish {action, input}; the agent validates a call against
+ * that schema, so a script nests its action fields the same way.
  */
-const toolArguments = (
-  tool: string,
-  { action, ...fields }: Record<string, ScriptValue>,
-): Record<string, ScriptValue> =>
-  tool === "entity" || tool === "entity_read" || action === undefined
-    ? { ...(action === undefined ? {} : { action }), ...fields }
-    : { action, input: fields };
+const toolArguments = ({
+  action,
+  ...fields
+}: Record<string, ScriptValue>): Record<string, ScriptValue> =>
+  action === undefined ? fields : { action, input: fields };
 
 /** An MCP mutation; Mail omits the Run identity supplied by its host. */
 export const mcp = (
@@ -78,7 +75,7 @@ export const mcp = (
   call: id,
   tool: `mcp__cubby__${tool}`,
   args: {
-    ...toolArguments(tool, args),
+    ...toolArguments(args),
     _runExecution: {
       ...(runId === undefined ? {} : { runId }),
       operationId: id,
@@ -95,7 +92,7 @@ export const mcpRead = (
 ): ScriptStep => ({
   call: id,
   tool: `mcp__cubby__${tool}`,
-  args: toolArguments(tool, args),
+  args: toolArguments(args),
 });
 
 export type AwaitMarker =

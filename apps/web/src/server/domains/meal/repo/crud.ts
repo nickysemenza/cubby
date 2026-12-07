@@ -321,6 +321,7 @@ export const createMealWithEntityId = defineMutationWriter({
             recipeId: recipeIds[i]!,
             scale: r.scale,
             sortOrder: r.sortOrder ?? null,
+            estimatedYieldGrams: r.estimatedYieldGrams ?? null,
             decisions: r.decisions ?? null,
           })),
         );
@@ -480,6 +481,7 @@ export const addRecipeToMeal = async (
       recipeId,
       scale: input.scale,
       sortOrder: input.sortOrder ?? null,
+      estimatedYieldGrams: input.estimatedYieldGrams ?? null,
       decisions: input.decisions ?? null,
     });
     await logAuditEntry(tx, actor, {

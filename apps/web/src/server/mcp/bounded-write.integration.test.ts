@@ -76,27 +76,33 @@ describe("bounded MCP writes", () => {
         mode === "commands"
           ? {
               action: mode,
-              resultDetail: "full",
-              commands: selected.map((subject) => ({
-                action: "update",
-                entity: "product",
-                id: subject.id,
-                data,
-              })),
+              input: {
+                resultDetail: "full",
+                commands: selected.map((subject) => ({
+                  action: "update",
+                  entity: "product",
+                  id: subject.id,
+                  data,
+                })),
+              },
             }
           : mode === "bulkUpdate"
             ? {
                 action: mode,
-                entity: "product",
-                ids: selected.map((subject) => subject.id),
-                data,
+                input: {
+                  entity: "product",
+                  ids: selected.map((subject) => subject.id),
+                  data,
+                },
               }
             : {
                 action: mode,
-                entity: "product",
-                id: selected[0]!.id,
-                data,
-                resultDetail: "full",
+                input: {
+                  entity: "product",
+                  id: selected[0]!.id,
+                  data,
+                  resultDetail: "full",
+                },
               };
       const response = await callMcpTool(
         createMcpServer(),

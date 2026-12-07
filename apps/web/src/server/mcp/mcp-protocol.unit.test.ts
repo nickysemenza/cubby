@@ -616,11 +616,13 @@ describe("MCP protocol smoke", () => {
       "entity",
       {
         action: "commands",
-        commands: [
-          { action: "create", entity: "product", data: { name: "first" } },
-          { action: "create", entity: "product", data: { name: "boom" } },
-          { action: "create", entity: "product", data: { name: "third" } },
-        ],
+        input: {
+          commands: [
+            { action: "create", entity: "product", data: { name: "first" } },
+            { action: "create", entity: "product", data: { name: "boom" } },
+            { action: "create", entity: "product", data: { name: "third" } },
+          ],
+        },
       },
       {},
       nullKernel,
@@ -659,10 +661,12 @@ describe("MCP protocol smoke", () => {
       "entity",
       {
         action: "commands",
-        commands: [
-          { action: "create", entity: "product", data: { name: "first" } },
-          { action: "update", entity: "product", id: "PRD-4K7M", data: {} },
-        ],
+        input: {
+          commands: [
+            { action: "create", entity: "product", data: { name: "first" } },
+            { action: "update", entity: "product", id: "PRD-4K7M", data: {} },
+          ],
+        },
       },
       {
         headers: new Headers({ "idempotency-key": "synthetic-key" }),
@@ -707,7 +711,7 @@ describe("MCP protocol smoke", () => {
     const summary = await callMcpTool(
       server,
       "entity",
-      { action: "commands", commands: [command] },
+      { action: "commands", input: { commands: [command] } },
       {},
       nullKernel,
     );
@@ -719,7 +723,10 @@ describe("MCP protocol smoke", () => {
     const detail = await callMcpTool(
       server,
       "entity",
-      { action: "commands", commands: [command], resultDetail: "full" },
+      {
+        action: "commands",
+        input: { commands: [command], resultDetail: "full" },
+      },
       {},
       nullKernel,
     );
@@ -733,8 +740,12 @@ describe("MCP protocol smoke", () => {
       "entity",
       {
         action: "commands",
-        commands: [{ ...command, data: { name: "Missing receipt identity" } }],
-        resultDetail: "full",
+        input: {
+          commands: [
+            { ...command, data: { name: "Missing receipt identity" } },
+          ],
+          resultDetail: "full",
+        },
       },
       {},
       nullKernel,

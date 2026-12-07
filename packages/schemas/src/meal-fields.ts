@@ -23,6 +23,12 @@ export const mealRecipeInput = z.object({
     .nullable()
     .optional()
     .describe("Sort order within the meal"),
+  estimatedYieldGrams: mealYieldGrams
+    .nullable()
+    .optional()
+    .describe(
+      "Estimated total cooked yield in grams for this planned occurrence",
+    ),
   decisions: recipeDecisions
     .optional()
     .meta({ opaque: true })

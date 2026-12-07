@@ -151,7 +151,10 @@ import {
   loadLocationAncestorsWithIds,
   locationBreadcrumb,
 } from "~/server/domains/location/repo/tree";
-import { categoryFeatureSql } from "~/server/domains/product-category/repo/category-feature";
+import {
+  categoryFeatureInSql,
+  categoryFeatureSql,
+} from "~/server/domains/product-category/repo/category-feature";
 import {
   resolveProductCategory,
   loadCategorySummaries,
@@ -216,6 +219,7 @@ import { insertWithShortcode } from "~/server/generic/shortcode/repo/shortcode-u
 import { enterHouseholdGate } from "~/server/kernel/api";
 import { enterWriteTransaction } from "~/server/kernel/gate";
 import { liveAliasSqlText } from "~/server/lib/live-row";
+import { proposeSizeFromTitle } from "~/server/lib/title-unit-size";
 
 import { assertProductCategoryChange } from "./classification";
 import { type ProductRetainingEdgeKey } from "./edge-roles";
@@ -1639,6 +1643,36 @@ export async function createProvenProduct(
         source: mapping.source,
       })),
     );
+  } else {
+    const titleSize = proposeSizeFromTitle(newProduct.name);
+    if (titleSize) {
+      let consumable =
+        ingredientId != null ||
+        data.fdc_id != null ||
+        data.labelNutrition != null ||
+        data.kind === "consumable";
+      if (!consumable && data.kind !== "durable" && categoryId != null) {
+        const { rows } = await unwrapDb(tx).execute<{ matches: boolean }>(
+          sql`SELECT coalesce(${categoryFeatureInSql(sql`${categoryId}::uuid`, [
+            "food",
+            "tool-consumables",
+            "supplies",
+            "planting",
+          ])}, false) AS matches`,
+        );
+        consumable = Boolean(rows[0]?.matches);
+      }
+      if (consumable) {
+        await tx.insert(productUnitMappings).values({
+          productId: newProduct.id,
+          ...unitMappingColumns({
+            a: { value: 1, unit: "each" },
+            b: titleSize.amount,
+          }),
+          source: `title: ${JSON.stringify(titleSize.token)}`,
+        });
+      }
+    }
   }
 
   if (desiredExternalIds.length > 0) {

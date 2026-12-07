@@ -465,7 +465,8 @@
         {
           "recipeId": "RCP-2222",
           "scale": 2,
-          "sortOrder": 1
+          "sortOrder": 1,
+          "estimatedYieldGrams": null
         }
       ]
     },

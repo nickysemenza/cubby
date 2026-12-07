@@ -303,8 +303,8 @@ export default {
               : "Use eight separate ordinary mcp__cubby__entity_read calls, one name per call.";
       const lookupInstructions =
         env.READ_FANOUT_MODE === "bulk" || env.READ_FANOUT_MODE === "code-bulk"
-          ? 'Batch all names into one {action:"resolve",entity:"product",names:[...names]} query.'
-          : 'Each query must use {action:"resolve",entity:"product",names:[name]}. Do not combine names into a batched query: this controlled benchmark compares orchestration of independent reads.';
+          ? 'Batch all names into one {action:"resolve",input:{entity:"product",names:[...names]}} query.'
+          : 'Each query must use {action:"resolve",input:{entity:"product",names:[name]}}. Do not combine names into a batched query: this controlled benchmark compares orchestration of independent reads.';
       body = new TextEncoder().encode(
         JSON.stringify({
           ...parsed,

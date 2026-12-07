@@ -89,7 +89,7 @@ function jsonAt(node: JSONType, ...path: string[]): JSONType {
 }
 
 describe("MCP tool JSON Schema — toWire parity", () => {
-  it("describe returns the full input and output schemas for a named action", async () => {
+  it("describe returns input schemas by default and outputSchema when includeOutputSchema is true", async () => {
     const nutrition = tools.find((tool) => tool.name === "nutrition");
     if (!nutrition) throw new Error("Missing nutrition tool");
     expect(nutrition.inputJsonSchema).toMatchObject({
@@ -106,6 +106,17 @@ describe("MCP tool JSON Schema — toWire parity", () => {
       action: "plan_recipe",
       description: expect.any(String),
       inputSchema: { type: "object", properties: expect.any(Object) },
+    });
+    expect(described.actions[0]?.outputSchema).toBeUndefined();
+
+    const describedWithOutput = describeMcpActions(
+      nutrition,
+      ["plan_recipe"],
+      undefined,
+      { includeOutputSchema: true },
+    );
+    expect(describedWithOutput.actions[0]).toMatchObject({
+      action: "plan_recipe",
       outputSchema: { type: "object" },
     });
     const server = new McpServer({ name: "test", version: "1.0.0" });
@@ -125,6 +136,18 @@ describe("MCP tool JSON Schema — toWire parity", () => {
         {
           action: "plan_recipe",
           inputSchema: { type: "object", properties: expect.any(Object) },
+        },
+      ],
+    });
+    const describedOutputResult = await callMcpTool(server, "nutrition", {
+      action: "describe",
+      input: { actions: ["plan_recipe"], includeOutputSchema: true },
+    });
+    expect(describedOutputResult.isError).not.toBe(true);
+    expect(describedOutputResult.structuredContent).toMatchObject({
+      actions: [
+        {
+          action: "plan_recipe",
           outputSchema: { type: "object" },
         },
       ],
@@ -317,7 +340,8 @@ describe("MCP tool JSON Schema — toWire parity", () => {
     ).toBe(false);
   });
 
-  it("unifies entity_read, entity_graph_read, and field_explanation on compact { action, input } with { entity, id }", async () => {
+  it("unifies entity, entity_read, entity_graph_read, and field_explanation on compact { action, input } with entity-scoped describe", async () => {
+    const entityWrite = tools.find((tool) => tool.name === "entity");
     const entityRead = tools.find((tool) => tool.name === "entity_read");
     const entityGraphRead = tools.find(
       (tool) => tool.name === "entity_graph_read",
@@ -325,10 +349,15 @@ describe("MCP tool JSON Schema — toWire parity", () => {
     const fieldExplanation = tools.find(
       (tool) => tool.name === "field_explanation",
     );
-    if (!entityRead || !entityGraphRead || !fieldExplanation)
-      throw new Error("Missing unified read tools");
+    if (!entityWrite || !entityRead || !entityGraphRead || !fieldExplanation)
+      throw new Error("Missing unified entity tools");
 
-    for (const tool of [entityRead, entityGraphRead, fieldExplanation]) {
+    for (const tool of [
+      entityWrite,
+      entityRead,
+      entityGraphRead,
+      fieldExplanation,
+    ]) {
       expect(tool.compact).toBe(true);
       expect(tool.inputJsonSchema).toMatchObject({
         properties: {
@@ -338,9 +367,73 @@ describe("MCP tool JSON Schema — toWire parity", () => {
         required: ["action", "input"],
       });
       // Compact progressive-disclosure envelope stays well under 4 KB
-      // (shrinking entity_read from ~400 KB / ~100k tokens).
+      // (shrinking entity and entity_read from ~400 KB / ~100k tokens).
       expect(JSON.stringify(tool.inputJsonSchema).length).toBeLessThan(4_000);
     }
+
+    // Entity-scoped describe narrows entity.create to a single entity branch and prunes unused $defs.
+    const fullEntityCreate = describeMcpActions(entityWrite, ["create"]);
+    const recipeEntityCreate = describeMcpActions(
+      entityWrite,
+      ["create"],
+      undefined,
+      { entity: "recipe" },
+    );
+    expect(JSON.stringify(recipeEntityCreate).length).toBeLessThan(
+      JSON.stringify(fullEntityCreate).length / 2,
+    );
+    expect(JSON.stringify(recipeEntityCreate)).toContain('"const":"recipe"');
+    expect(JSON.stringify(recipeEntityCreate)).not.toContain(
+      '"const":"financialTransaction"',
+    );
+    const vendorEntityCreate = describeMcpActions(
+      entityWrite,
+      ["create"],
+      undefined,
+      { entity: "vendor" },
+    );
+    expect(JSON.stringify(vendorEntityCreate).length).toBeLessThan(5_000);
+    // Recipe create does not require `meta`, and discriminated entity validation names exact paths.
+    const createRecipeAction = requireAction("entity.create");
+    expect(
+      createRecipeAction.input.safeParse({
+        action: "create",
+        entity: "recipe",
+        data: {
+          name: "Synthetic Curry",
+          sections: [
+            {
+              name: null,
+              ingredients: [
+                {
+                  type: "ingredient",
+                  ingredientId: testShortcode("ingredient", "ABC1"),
+                  recipeId: null,
+                  amounts: [{ value: 1, unit: "cup" }],
+                },
+              ],
+              instructions: [{ instruction: "Cook." }],
+            },
+          ],
+        },
+      }).success,
+    ).toBe(true);
+    const badRecipe = createRecipeAction.input.safeParse({
+      action: "create",
+      entity: "recipe",
+      data: { sections: [] },
+    });
+    expect(badRecipe.success).toBe(false);
+    expect(
+      badRecipe.success
+        ? []
+        : badRecipe.error.issues.map((issue) => issue.path.join(".")),
+    ).toContain("data.name");
+    expect(() =>
+      describeMcpActions(entityWrite, ["create"], undefined, {
+        entity: "notAnEntity",
+      }),
+    ).toThrow(/does not support entity "notAnEntity"/u);
 
     const describedEntityRead = describeMcpActions(entityRead, ["get", "list"]);
     expect(describedEntityRead.actions).toHaveLength(2);
@@ -416,6 +509,16 @@ describe("MCP tool JSON Schema — toWire parity", () => {
       input: { actions: ["get"] },
     });
     expect(describedViaCall.isError).not.toBe(true);
+    // Scoped entity.describe omits the verb's top-level `action` inside `inputSchema`
+    // even for intersection schemas like create/update (`generatedMcpEntity*CommandSchema.and(resultDetail)`).
+    const describedCreate = await callMcpTool(server, "entity", {
+      action: "describe",
+      input: { actions: ["create", "update"], entity: "recipe" },
+    });
+    expect(describedCreate.isError).not.toBe(true);
+    const describedJson = JSON.stringify(describedCreate.structuredContent);
+    expect(describedJson).not.toContain('"const":"create"');
+    expect(describedJson).not.toContain('"const":"update"');
     // Flat calls to entity_read are refused cleanly in place.
     const flatRefused = await callMcpTool(server, "entity_read", {
       action: "get",

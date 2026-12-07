@@ -134,10 +134,8 @@ const scriptedReads: ScriptStep[] = readCode
       call("load-reads", "tool_search", { query: "entity_read", limit: 1 }),
       mcpRead("read-code-recovery", "entity_read", {
         action: "resolve",
-        input: {
-          entity: "product",
-          names: ["Synthetic ceramic mug"],
-        },
+        entity: "product",
+        names: ["Synthetic ceramic mug"],
       }),
       call("read-code", "codemode", {
         code: `if (typeof fetch !== "undefined" || typeof process !== "undefined" || typeof require !== "undefined" || "mcp__cubby__purchase_import" in tools || "claim_next_import_work" in tools || typeof models !== "undefined") throw new Error("Unexpected sandbox authority"); const declaration = await describeTool("mcp__cubby__entity_read"); if (!declaration.includes("action")) throw new Error("Read declaration missing"); const matches = await Promise.all(["Synthetic ceramic mug", "Synthetic tea towel"].map(name => tools.mcp__cubby__entity_read({action:"resolve",input:{entity:"product",names:[name]}}))); if (!matches.every(value => typeof value === "object" && Array.isArray(value.results))) throw new Error("Expected structured read objects"); text({kind:"read-code-success",successfulReads:matches.length,matches});`,
@@ -150,17 +148,13 @@ const scriptedReads: ScriptStep[] = readCode
       call("load-reads", "tool_search", { query: "entity_read", limit: 1 }),
       mcpRead("read-mug", "entity_read", {
         action: "resolve",
-        input: {
-          entity: "product",
-          names: ["Synthetic ceramic mug"],
-        },
+        entity: "product",
+        names: ["Synthetic ceramic mug"],
       }),
       mcpRead("read-towel", "entity_read", {
         action: "resolve",
-        input: {
-          entity: "product",
-          names: ["Synthetic tea towel"],
-        },
+        entity: "product",
+        names: ["Synthetic tea towel"],
       }),
     ];
 const evaluationBudget = scripted ? null : await liveReplayBudget();
@@ -1029,12 +1023,14 @@ describe("isolated Mail coordinator replay", () => {
                             const query = z
                               .object({
                                 action: z.literal("resolve"),
-                                entity: z.literal("product"),
-                                names: z.array(z.string()),
+                                input: z.object({
+                                  entity: z.literal("product"),
+                                  names: z.array(z.string()),
+                                }),
                               })
                               .safeParse(args);
                             if (query.success)
-                              nestedNames.push(...query.data.names);
+                              nestedNames.push(...query.data.input.names);
                           }
                         }
                         Object.values(value).forEach(inspect);
@@ -1053,13 +1049,15 @@ describe("isolated Mail coordinator replay", () => {
                       const query = z
                         .object({
                           action: z.literal("resolve"),
-                          entity: z.literal("product"),
-                          names: bulkReads
-                            ? z.array(z.string()).length(8)
-                            : z.array(z.string()).length(1),
+                          input: z.object({
+                            entity: z.literal("product"),
+                            names: bulkReads
+                              ? z.array(z.string()).length(8)
+                              : z.array(z.string()).length(1),
+                          }),
                         })
                         .safeParse(part.input);
-                      return query.success ? query.data.names : [];
+                      return query.success ? query.data.input.names : [];
                     });
                     const observed = readCode ? returnedNames : directNames;
                     fanoutVerified =

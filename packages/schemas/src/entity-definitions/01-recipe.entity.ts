@@ -327,7 +327,7 @@ export const { definition, readSchemas } = defineEntityModel(
           },
           validation: {
             read: rawRecipeTopLevelFields.meta,
-            create: recipeMeta,
+            create: recipeMeta.optional(),
             update: recipeMeta.optional(),
           },
         },
