@@ -48,8 +48,8 @@ import {
   assertWorkflowEffect,
   isWorkflowInterrupted,
 } from "~/server/workflows/runs/execution";
+import { advanceHostedStepRun } from "~/server/workflows/runs/hosted-step-run";
 import {
-  advanceHostedStepRun,
   resumeClaimedWorkflowRun,
   runFailureText,
 } from "~/server/workflows/runs/lifecycle";

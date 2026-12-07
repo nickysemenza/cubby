@@ -1,3 +1,7 @@
+import {
+  expectedProblemKeys,
+  problemQuery,
+} from "@cubby/schemas/entity-definitions/problems/problem-registry";
 import { problemsTypeSliceOut } from "@cubby/schemas/mcp";
 import { referentialLivenessViolationsMcpOut } from "@cubby/schemas/problems";
 import { z } from "zod";
@@ -9,34 +13,32 @@ import {
   problemsStreamsContract,
 } from "~/contracts/problems.contract";
 import { readProblemCounts } from "~/server/generic/problems/operations/problem-counts.server";
+import {
+  deleteUnusedIngredientsWorkflow,
+  pruneAllUnusedAliasesWorkflow,
+  reparseStaleWorkflow,
+} from "~/server/generic/problems/operations/problem-workflows.server";
+import {
+  dryRunPruneAliases,
+  dryRunReparse,
+  findMaintenanceCounts,
+  findProblemByType,
+} from "~/server/generic/problems/service/problems.service";
 import { implementOperationDomain } from "~/server/operation-runtime/operation-domain.server";
 import { implementSubscriptionDomain } from "~/server/operation-runtime/subscription-domain.server";
 
 import { publicProblemSlice } from "./problem-public-read";
 
-// Load detector groups only for the operations that need them.
-const problemWorkflows = () =>
-  import("~/server/generic/problems/operations/problem-workflows.server");
-const problemDetectors = () =>
-  import("~/server/generic/problems/service/problems.service");
-const problemExecution = () =>
-  import("~/server/generic/problems/service/problem-execution.service");
-
 /** Problem reads are authoritative so fixes disappear on the next fetch. */
 export const problemsHandlers = implementOperationDomain(problemsContract, {
-  getMaintenanceCounts: async (context) =>
-    (await problemDetectors()).findMaintenanceCounts(context.db),
-  dryRunReparse: async (context) =>
-    (await problemDetectors()).dryRunReparse(context.db),
-  dryRunPruneAliases: async (context) =>
-    (await problemDetectors()).dryRunPruneAliases(context.db),
-  deleteUnused: async (context, input) =>
-    (await problemWorkflows()).deleteUnusedIngredientsWorkflow(context, input),
+  getMaintenanceCounts: (context) => findMaintenanceCounts(context.db),
+  dryRunReparse: (context) => dryRunReparse(context.db),
+  dryRunPruneAliases: (context) => dryRunPruneAliases(context.db),
+  deleteUnused: (context, input) =>
+    deleteUnusedIngredientsWorkflow(context, input),
   report: async (context, input) => {
     if (problemReportWantsCounts(input) || input.type === undefined)
       return readProblemCounts(context);
-    const { expectedProblemKeys, problemQuery } =
-      await import("@cubby/schemas/entity-definitions/problems/problem-registry");
     const key = z.enum(expectedProblemKeys).safeParse(input.type);
     if (!key.success)
       return {
@@ -47,9 +49,7 @@ export const problemsHandlers = implementOperationDomain(problemsContract, {
     if (!definition) throw new Error("Problem query registry is incomplete");
     const slice = await publicProblemSlice(
       context.db,
-      await (
-        await problemExecution()
-      ).findProblemByType(
+      await findProblemByType(
         context.db,
         definition.key,
         context.upcLookupClient,
@@ -90,9 +90,7 @@ export const integrityProblemsHandlers = implementOperationDomain(
       integrityProblemsContract.ops.getByType.output.parse(
         await publicProblemSlice(
           context.db,
-          await (
-            await problemExecution()
-          ).findProblemByType(
+          await findProblemByType(
             context.db,
             input.key,
             context.upcLookupClient,
@@ -106,17 +104,9 @@ export const integrityProblemsHandlers = implementOperationDomain(
 export const problemsStreamHandlers = implementSubscriptionDomain(
   problemsStreamsContract,
   {
-    reparseStale: async (context, _input, signal) =>
-      (await problemWorkflows()).reparseStaleWorkflow(
-        context,
-        undefined,
-        signal,
-      ),
-    pruneAllUnusedAliases: async (context, _input, signal) =>
-      (await problemWorkflows()).pruneAllUnusedAliasesWorkflow(
-        context,
-        undefined,
-        signal,
-      ),
+    reparseStale: (context, _input, signal) =>
+      reparseStaleWorkflow(context, undefined, signal),
+    pruneAllUnusedAliases: (context, _input, signal) =>
+      pruneAllUnusedAliasesWorkflow(context, undefined, signal),
   },
 );

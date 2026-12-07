@@ -175,6 +175,7 @@ const sectionIngredientToAPI = (
     itemsRelation: sectionIngredient.itemsRelation,
     quantity: sectionIngredient.quantity,
     parseQuality: sectionIngredient.parseQuality,
+    retainedFraction: sectionIngredient.retainedFraction,
     createdAt: sectionIngredient.createdAt,
     updatedAt: sectionIngredient.updatedAt,
   };
@@ -249,6 +250,7 @@ export const dbRecipeToTopLevel = (
       : null,
     defaultSubstituteIngredientName:
       recipeData.defaultSubstituteIngredient?.name ?? null,
+    isStaple: recipeData.isStaple,
   };
 };
 

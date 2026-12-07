@@ -22,6 +22,10 @@ import {
   preparingWithoutProviders,
   withAiInputs,
 } from "~/server/ai/evaluation-inputs";
+import {
+  dependencyStamps,
+  compiledRefreshManifest,
+} from "~/server/ai/policy/refresh-manifest";
 import type { Database } from "~/server/db";
 import {
   hasAcceptedEmailAssociation,
@@ -60,6 +64,7 @@ import {
   WorkDeferredError,
   WorkSupersededError,
 } from "~/server/kernel/work-errors";
+import { publishBackgroundTasks } from "~/server/workflows/background-tasks/publish";
 
 import {
   deferClassificationRefresh,
@@ -118,6 +123,7 @@ import {
   type MailTriage,
 } from "./triage";
 import type { GmailClassificationCall } from "./triage-model";
+import { productionMailTriage, productionMailRelevance } from "./triage-model";
 import {
   classifyUncertainMailFor,
   collectUncertainMail,
@@ -163,7 +169,6 @@ const routingPorts = (
       (async (content) => {
         if (!input.runId)
           throw new Error("Gmail triage requires its discovery or search Run");
-        const { productionMailTriage } = await import("./triage-model");
         return productionMailTriage(
           db,
           input.runId,
@@ -179,7 +184,6 @@ const routingPorts = (
           throw new Error(
             "Gmail relevance interpretation requires its discovery or search Run",
           );
-        const { productionMailRelevance } = await import("./triage-model");
         return productionMailRelevance(
           db,
           input.runId,
@@ -379,11 +383,7 @@ async function observeClassification(
     unchanged,
   );
   if (unchanged && !conflict) return;
-  const { dependencyStamps } =
-    await import("~/server/ai/policy/refresh-manifest");
-  const manifest = await (
-    await import("~/server/ai/policy/refresh-manifest")
-  ).compiledRefreshManifest();
+  const manifest = await compiledRefreshManifest();
   const dependencies = dependencyStamps(manifest, [
     ...(input.refreshDependencies ?? []).map((stamp) => stamp.feature),
     ...calls.flatMap((entry) => (entry?.operation ? [entry.operation] : [])),
@@ -1350,9 +1350,7 @@ async function acquireEligible(
               input.reclassify ||
               (current?.checksum !== checksum && current?.runId))
           )
-            await (
-              await import("~/server/workflows/background-tasks/publish")
-            ).publishBackgroundTasks(
+            await publishBackgroundTasks(
               tx,
               [
                 {
@@ -1461,8 +1459,6 @@ async function ingestHistoryAcquisitionBatches(
   executionPolicy: Awaited<ReturnType<typeof gmailExecutionPolicy>>,
   outcome: GmailIngestOutcome,
 ): Promise<GmailIngestOutcome> {
-  const { dependencyStamps, compiledRefreshManifest } =
-    await import("~/server/ai/policy/refresh-manifest");
   const manifest = await compiledRefreshManifest();
   const dependencies = dependencyStamps(
     manifest,

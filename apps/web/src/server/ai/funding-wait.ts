@@ -11,13 +11,23 @@ import {
 import type { Database } from "~/server/db";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
+import {
+  countFundingWaitingImageJobs,
+  wakeFundingWaitingImageJobs,
+} from "~/server/domains/image-processing/repo/image-processing-history";
+import * as discovery from "~/server/domains/run/repo/execution-context";
+import { pauseForFunding } from "~/server/domains/run/repo/execution-context";
+import * as imports from "~/server/domains/run/repo/run-control";
 import { releaseFundingWaits } from "~/server/kernel/api";
+import { wakeAfterCommit } from "~/server/kernel/wake";
 import { retryDoCall } from "~/server/lib/do-retry";
 import {
   getProviderGateStub,
   noteHouseholdMachineryParkedCause,
   wakeMachineryByCause,
 } from "~/server/machinery/client";
+
+import { readAiFundingSources } from "./funding-sources";
 
 /** Preserve the raw refusal and fence a stale Run report when given its generation. */
 export async function stopForFunding(
@@ -32,9 +42,7 @@ export async function stopForFunding(
     paidFundingStopMessage(raw, status),
   );
   if (runId) {
-    await (
-      await import("~/server/domains/run/repo/execution-context")
-    ).pauseForFunding(db, runId, stop, generation);
+    await pauseForFunding(db, runId, stop, generation);
     // Stamp frozen funding deadline for RunDO-hosted Runs (commitSeq IS NOT NULL)
     // so fundingWaitUntilSql and pendingFundingResumeAt observe it without a Pass row.
     // Exclude `mail_reclassify` because `mailReclassificationCheckpoint` is a strict Zod object.
@@ -79,10 +87,6 @@ const fundingWaiters: readonly FundingWait[] = [
   {
     name: "runs",
     async count(db, now) {
-      const [imports, discovery] = await Promise.all([
-        import("~/server/domains/run/repo/run-control"),
-        import("~/server/domains/run/repo/execution-context"),
-      ]);
       const counts = await Promise.all([
         imports.countFundingStoppedImports(db, now),
         discovery.countFundingPausedDiscovery(db, now),
@@ -90,10 +94,6 @@ const fundingWaiters: readonly FundingWait[] = [
       return counts[0] + counts[1];
     },
     async wake(db, now) {
-      const [imports, discovery] = await Promise.all([
-        import("~/server/domains/run/repo/run-control"),
-        import("~/server/domains/run/repo/execution-context"),
-      ]);
       return (
         (await imports.redispatchFundingPausedImports(db, now)) +
         (await discovery.releaseFundingPausedDiscovery(db, now))
@@ -102,14 +102,8 @@ const fundingWaiters: readonly FundingWait[] = [
   },
   {
     name: "images",
-    count: async (db) =>
-      (
-        await import("~/server/domains/image-processing/repo/image-processing-history")
-      ).countFundingWaitingImageJobs(db),
-    wake: async (db) =>
-      (
-        await import("~/server/domains/image-processing/repo/image-processing-history")
-      ).wakeFundingWaitingImageJobs(db),
+    count: async (db) => countFundingWaitingImageJobs(db),
+    wake: async (db) => wakeFundingWaitingImageJobs(db),
   },
 ];
 
@@ -130,7 +124,6 @@ export async function readFundingWaits(db: Database, now = new Date()) {
 }
 
 export async function resumeFundingPausedRuns(db: Database, now = new Date()) {
-  const { readAiFundingSources } = await import("./funding");
   const sources = await readAiFundingSources({ now });
   if (!Object.values(sources).some((source) => source.availability.usable))
     return 0;
@@ -147,7 +140,7 @@ export async function resumeFundingPausedRuns(db: Database, now = new Date()) {
   } finally {
     // A failing waiter may follow another's committed release.
     if (woken || failed) {
-      await (await import("~/server/kernel/wake")).wakeAfterCommit(db);
+      await wakeAfterCommit(db);
     }
     const aiGate = getProviderGateStub("ai:gateway");
     if (aiGate) {

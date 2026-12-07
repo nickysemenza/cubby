@@ -34,6 +34,7 @@ import type { PgTable } from "drizzle-orm/pg-core";
 import { groupBy } from "es-toolkit";
 import { z } from "zod";
 
+import { prepareFieldQuestions } from "~/server/ai/fields/produce";
 import { productBrandAliases } from "~/server/ai/fields/repo/product-brand-aliases";
 import type { ModelInput } from "~/server/ai/model-asks";
 import {
@@ -49,6 +50,7 @@ import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { auditLog } from "~/server/db/retained-tables";
 import { product, productCategory, spendingCategory } from "~/server/db/schema";
 import { SHORTCODE_TABLE } from "~/server/generated/shortcode-tables.gen";
+import { publishBrandResearchCollision } from "~/server/generic/data-quality/repo/exceptions";
 import { queryEmbeddingAsk } from "~/server/generic/embedding/module";
 import {
   defineReadIndex,
@@ -905,7 +907,7 @@ async function load(
         requests.map((request) => [request.input, reads.for(request.scopeKey)]),
       );
       const prepared = await reads.prepare([], async (db) =>
-        (await import("~/server/ai/fields/produce")).prepareFieldQuestions(
+        prepareFieldQuestions(
           db,
           requests.map((request) => request.input),
           {
@@ -1285,8 +1287,6 @@ export function fieldsReconciler(
     load: (reads, keys) => load(reads, keys, ask === fieldAsk),
     async publishGaps(tx, scope, gaps) {
       if (gaps.some((gap) => gap.cohort === "brand_collision")) {
-        const { publishBrandResearchCollision } =
-          await import("~/server/generic/data-quality/repo/exceptions");
         for (const gap of gaps)
           if (gap.cohort === "brand_collision" && gap.relatedSubjects?.[0])
             await publishBrandResearchCollision(

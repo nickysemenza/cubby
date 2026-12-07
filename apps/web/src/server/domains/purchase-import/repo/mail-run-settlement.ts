@@ -16,6 +16,7 @@ import {
   databaseForTransaction,
 } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
+import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { ledgerParty, run as runTable, runOperation } from "~/server/db/schema";
 import { emitEmailRunAssignment } from "~/server/domains/purchase-import/repo/mail-run-kernel";
 import {
@@ -145,8 +146,6 @@ export async function finishEmptyMailRun(
   runId: RunId,
   eventId: string,
 ) {
-  const { repositoryQueries } =
-    await import("~/server/db/repository-access.boundary");
   const peek = await readMailRunSources(repositoryQueries(db), runId, true);
   if (peek.some(researchingMailSource)) return;
   await withTransaction(db, async (tx) => {

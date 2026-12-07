@@ -52,7 +52,7 @@ const callKernel = (
   return callMcpTool(
     createMcpServer(),
     isRead ? "entity_read" : "entity",
-    isRead ? { action, input: rest } : command,
+    { action, input: rest },
     kernelRequestContext(entityKernel),
     { entityKernel },
   );
@@ -865,9 +865,11 @@ describe("MCP entity kernel boundary", () => {
         "entity",
         {
           action: "resolve",
-          entity: "ingredient",
-          names: ["Example Thyme", "Example Sage"],
-          linkProductId: product.id,
+          input: {
+            entity: "ingredient",
+            names: ["Example Thyme", "Example Sage"],
+            linkProductId: product.id,
+          },
         },
         kernelRequestContext(entityKernel),
         { entityKernel },
@@ -968,7 +970,10 @@ describe("MCP entity kernel boundary", () => {
     const refused = await callMcpTool(
       createMcpServer(),
       "entity",
-      { action: "resolve", entity: "vendor", names: ["Unknown Synthetic"] },
+      {
+        action: "resolve",
+        input: { entity: "vendor", names: ["Unknown Synthetic"] },
+      },
       kernelRequestContext(entityKernel),
       { entityKernel },
     );

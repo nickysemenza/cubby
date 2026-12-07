@@ -86,3 +86,6 @@ export const ingredientApplicabilityKey = z.enum([
 export type IngredientApplicabilityKey = z.infer<
   typeof ingredientApplicabilityKey
 >;
+
+export const derivedNutritionMode = z.enum(["conserved", "override"]);
+export type DerivedNutritionMode = z.infer<typeof derivedNutritionMode>;

@@ -65,10 +65,10 @@ import {
   expenseDerivedMembershipSql,
   expenseDerivedReadSql,
   expenseProjectMembershipSql,
-  prepareExpenseDerivedRead,
   type ExpenseDerivedBatchRead,
 } from "./expense-derived-read";
 import { expenseFlowSankey } from "./flow-sankey";
+import { prepareExpenseDerivedRead } from "./lookup";
 import { recomputeRecipesForPriceAffectedProducts } from "./price-affected-recipes";
 
 // Public reads must retain line classification and never turn settlement amounts into item spend.

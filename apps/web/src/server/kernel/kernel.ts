@@ -12,16 +12,22 @@ import {
 } from "@cubby/schemas/kernel/capability";
 import type { Machinery } from "@cubby/schemas/kernel/machinery";
 import type { NeedsYouPage, RunWork } from "@cubby/schemas/kernel/work";
+import { searchableEntitySchema } from "@cubby/schemas/search";
 import { getTableName, inArray } from "drizzle-orm";
 import type { PgTable } from "drizzle-orm/pg-core";
 
 import type { Database } from "~/server/db/database";
 import { withKernelApply } from "~/server/db/kernel-apply-context";
 import { registerOwnedColumns } from "~/server/db/owned-columns";
+import { recordPiWrites } from "~/server/db/pi-write-context";
 import {
   repositoryQueries,
   type RepositoryQueryClient,
 } from "~/server/db/repository-access.boundary";
+import {
+  requestSnapshotForWrite,
+  requestDerivedCatchUp,
+} from "~/server/generic/derived/repo/rebuild";
 
 import { append } from "./append";
 import { withAsk, type AskWaiters } from "./ask";
@@ -258,7 +264,6 @@ export function createKernel(modules: readonly DomainModule[]): Kernel {
         return raiseDerived(db, keys, reason);
       }
       const write = change;
-      const { recordPiWrites } = await import("~/server/db/pi-write-context");
       await recordPiWrites(db, write.ids);
       const name = changedTable(write);
       if (
@@ -266,8 +271,6 @@ export function createKernel(modules: readonly DomainModule[]): Kernel {
         bound.passes.has("derived.snapshot") &&
         (write.created || write.columns.length)
       ) {
-        const { requestSnapshotForWrite } =
-          await import("~/server/generic/derived/repo/rebuild");
         const before = new Map(
           (write.before ?? []).map((row) => [String(row.id), row]),
         );
@@ -295,8 +298,6 @@ export function createKernel(modules: readonly DomainModule[]): Kernel {
             !!write.created,
             (tx) => wakeAfterCommit(tx, { routine: true }),
           );
-          const { searchableEntitySchema } =
-            await import("@cubby/schemas/search");
           const searchable = write.entity
             ? searchableEntitySchema.safeParse(write.entity)
             : null;
@@ -305,8 +306,6 @@ export function createKernel(modules: readonly DomainModule[]): Kernel {
             name === "RecipeSection" ||
             name === "RecipeSectionIngredient";
           if (searchable?.success || needsRecipeTotalsCatchUp) {
-            const { requestDerivedCatchUp } =
-              await import("~/server/generic/derived/repo/rebuild");
             const dirtySearchRefs =
               searchable?.success && !write.created && write.ids.length <= 20
                 ? write.ids.map((entityId) => ({

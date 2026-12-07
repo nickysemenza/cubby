@@ -57,6 +57,11 @@ import {
   emailLinkDecisionsForEmailsSql,
   emailLinkDecisionsReadForEmails,
 } from "~/server/domains/email/repo/email-decision-sql";
+import {
+  emailEvidence,
+  emailPredictionEvidence,
+  emailStateColumns,
+} from "~/server/domains/email/repo/email-evidence";
 import type { emailLinkProjection } from "~/server/domains/email/repo/email-link-decision";
 import { purchaseLinkQuestionActions } from "~/server/domains/email/repo/email-purchase-decision";
 import {
@@ -77,11 +82,7 @@ import {
 } from "~/server/domains/email/repo/import-question-policy";
 import { vendorPurchases } from "~/server/domains/financial-transaction/repo/money-read-indexes";
 import { purchaserQuestionActions } from "~/server/domains/purchase-import/repo/purchaser-evidence";
-import {
-  emailEvidence,
-  mailOwnerUserIdSql,
-  orderEvidence,
-} from "~/server/domains/purchase-money/repo/order-evidence";
+import { orderEvidence } from "~/server/domains/purchase-money/repo/order-evidence";
 import {
   purchaserMembers,
   purchaserSender,
@@ -90,7 +91,7 @@ import { standingPurchasers } from "~/server/domains/vendor-account/repo/purchas
 import {
   offersStandingFact,
   standingFactKey,
-} from "~/server/domains/work/repo/standing-facts";
+} from "~/server/domains/work/repo/standing-fact-keys";
 import {
   defineEvidence,
   bindingWritesFor,
@@ -115,27 +116,13 @@ import {
 import { entityShortcodes } from "~/server/kernel/identity-keys";
 import { decisionKey } from "~/server/kernel/keys";
 
+export { emailPredictionEvidence };
+
 export const emailLinkEventEvidence = defineEvidence({
   kind: "email.order-event",
   table: orderMailEvent,
   keys: (row) => [rowKey("OrderMailEvent", row.id)],
   discovers: () => [],
-});
-
-export const emailPredictionEvidence = defineEvidence({
-  kind: "email.prediction",
-  table: emailClassificationObservation,
-  keys: (row) => [
-    rowKey("Email", row.emailId),
-    rowKey("EmailClassificationObservation", row.id),
-  ],
-  discovers: (row) => [{ kind: "emailState", key: row.emailId }],
-  // includes-deleted: an immutable prediction retains the source Email's ownership after deletion.
-  ownership: {
-    key: sql`${emailClassificationObservation.emailId}`,
-    userId: sql`(SELECT ${mailOwnerUserIdSql(sql`original."ledgerPartyId"`)}
-      FROM "Email" original WHERE original.id=${emailClassificationObservation.emailId})`,
-  },
 });
 /**
  * Per-Email read indexes. Each indexed column is set once at insert and never
@@ -234,12 +221,6 @@ const emailOutcomes = defineReadIndex(runOperation, {
       AND ${runOperation.result} #>> '{target,entityId}' = ANY(${textArrayParam(values)})`,
 });
 
-export const emailStateColumns = [
-  "classification",
-  "classificationStage",
-  "classificationReason",
-  "classificationVersion",
-] as const;
 const emailStateRecords = writes(email, emailStateColumns, {
   projection: "columns",
   review: { money: [], ownership: [] },

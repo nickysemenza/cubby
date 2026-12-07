@@ -32,6 +32,7 @@ import { WorkSupersededError } from "~/server/kernel/work-errors";
 import { retryDoCall } from "~/server/lib/do-retry";
 import type { CoordinatorSlotResult } from "~/server/machinery/household/rpc";
 import type { ProviderGateAcquireResult } from "~/server/machinery/provider-gate/rpc";
+import { loadCoordinatorRuntime } from "~/server/workflows/runs/hosted-coordinator";
 import { runPurposeLifecycle } from "~/server/workflows/runs/run-purposes";
 
 import type { RunActorHost, RunTurnOutcome } from "./host";
@@ -489,10 +490,8 @@ export async function executeCoordinatorTurn(
         sendBefore: Date.now() + SEND_WINDOW_MS,
       };
 
-      const { loadCoordinatorRuntime } =
-        await import("~/server/workflows/catch-up");
       const { deliverPurchaseDispatch, coordinatorEnvironment } =
-        await loadCoordinatorRuntime();
+        loadCoordinatorRuntime();
       const pending: Promise<unknown>[] = [];
       const hostEnv = coordinatorEnvironment(
         host.env,

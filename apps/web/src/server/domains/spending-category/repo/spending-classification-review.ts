@@ -22,9 +22,11 @@ import {
   spendingClassificationRevision,
   type ExpenseSpendingCategoryResolutionDraft,
 } from "~/server/domains/expense/repo/expense-category-resolution";
-import { expenseDerivedReadSql } from "~/server/domains/expense/repo/expense-derived-read";
 import {
+  expenseDerivedReadSql,
   loadExpenseJointAllocations,
+} from "~/server/domains/expense/repo/expense-derived-read";
+import {
   parseExpenseJointAllocationRows,
   type ExpenseJointAllocationRawRow,
   type ExpenseJointAllocationRow,

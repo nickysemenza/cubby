@@ -71,12 +71,7 @@ export const projectAttention = listPrepare((db) =>
   }),
 );
 
-/**
- * Each project-grain attention type's list filter value. Read on render, not
- * at load: task and expense lists import `projectScaffold` for their project
- * scope, and `attention.ts` reaches the task list (through task
- * actionability) before its own exports exist.
- */
+/** Each project-grain attention type's list filter value. */
 const attentionFilterOf = (type: string) =>
   Object.entries(projectAttentionFilterTypes).find(
     ([, attention]) => attention === type,

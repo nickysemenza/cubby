@@ -254,13 +254,6 @@ export function buildEntityCrudBindings<
   >;
 }
 
-const unionOrNever = <T extends z.ZodType>(variants: readonly T[]) => {
-  if (variants.length === 0) return z.never();
-  if (variants.length === 1) return variants[0]!;
-  // SAFETY: length >= 2 is checked by the two guards above.
-  return z.union(variants as [T, T, ...T[]]);
-};
-
 const discriminatedOrNever = <T extends z.ZodObject>(
   variants: readonly T[],
 ) => {
@@ -289,7 +282,7 @@ export function buildCreateCommandSchema<
     });
   });
   // SAFETY: every variant correlates `entity` with its own `createInput` schema.
-  return unionOrNever(variants) as z.ZodType<
+  return discriminatedOrNever(variants) as z.ZodType<
     CreateCommandOutput<Bindings, Entities>,
     CreateCommandInput<Bindings, Entities>
   >;
@@ -316,7 +309,7 @@ export function buildUpdateCommandSchema<
     });
   });
   // SAFETY: every variant correlates `entity`, branded `id`, and its `updateInput` schema.
-  return unionOrNever(variants) as z.ZodType<
+  return discriminatedOrNever(variants) as z.ZodType<
     UpdateCommandOutput<Bindings, Entities>,
     UpdateCommandInput<Bindings, Entities>
   >;
@@ -355,7 +348,7 @@ export function buildBulkUpdateCommandFactory<
       });
     });
     // SAFETY: every variant correlates `entity` with its own `bulkUpdateInput` schema.
-    return unionOrNever(variants) as z.ZodType<
+    return discriminatedOrNever(variants) as z.ZodType<
       BulkUpdateCommandOutput<Bindings, Entities>,
       BulkUpdateCommandInput<Bindings, Entities>
     >;

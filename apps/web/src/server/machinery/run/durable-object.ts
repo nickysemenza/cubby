@@ -1786,8 +1786,9 @@ export class RunDurableObject extends SqlDurableObject implements RunActorRpc {
   ): Promise<RunTurnOutcome> {
     switch (purpose) {
       case "shop_sync": {
-        const { executeShopSyncTurn } = await import("./shop-sync-runner");
-        return executeShopSyncTurn(host);
+        const { executeHostedShopSyncTurn } =
+          await import("~/server/workflows/runs/hosted-shop-sync");
+        return executeHostedShopSyncTurn(host);
       }
       case "mail_discovery": {
         const { executeMailDiscoveryTurn } =

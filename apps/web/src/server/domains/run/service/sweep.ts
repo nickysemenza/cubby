@@ -13,6 +13,7 @@ import {
 import type { RunStepError } from "@cubby/schemas/run-step";
 import { z } from "zod";
 
+import { settleFieldAnswerEffects } from "~/server/ai/fields/repo/answer-effects";
 import type { Database } from "~/server/db";
 import { buildCrudServices } from "~/server/http/request-context";
 import {
@@ -34,6 +35,10 @@ import { launchWorkflowRun } from "~/server/workflows/runs/lifecycle";
 import { ensureRun } from "../repo/ensure-run";
 import type { StepRunOwner } from "../repo/run-step";
 import type { StepDriversFor } from "./run-step-registry";
+import {
+  rosterSuggestionTargetsPage,
+  suggestionSweepInput,
+} from "./suggestion-sweep";
 
 /**
  * Starts a Sweep: the declared steps of each family in scope, run by the
@@ -179,8 +184,6 @@ const fieldRoster: StepDriversFor<"sweep">["field_roster"] = {
     );
     const target = targets[targetIndex];
     if (!target) return { kind: "progress", done: true };
-    const { rosterSuggestionTargetsPage, suggestionSweepInput } =
-      await import("./suggestion-sweep");
     const context = {
       ...buildCrudServices(db),
       actorContext: buildActorContext(run.actorUserId, run.channel, {
@@ -236,9 +239,7 @@ const fieldEvaluate: StepDriversFor<"sweep">["field_evaluate"] = {
       | undefined;
     if (pending === 0) {
       const cursor = fieldEvaluateCursorSchema.parse(step.cursor ?? null);
-      effects = await (
-        await import("~/server/ai/fields/repo/answer-effects")
-      ).settleFieldAnswerEffects(
+      effects = await settleFieldAnswerEffects(
         db,
         run.id,
         buildActorContext(run.actorUserId, run.channel, { runId: run.id }),

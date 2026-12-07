@@ -13,7 +13,11 @@ import {
   loadExpenseAnalysisPeriod,
   loadExpenseFacetCounts,
 } from "~/server/domains/expense/repo/analyze";
-import { expenseDerivedValueSql } from "~/server/domains/expense/repo/expense-derived-read";
+import {
+  expenseDerivedValueSql,
+  loadExpenseJointAllocations,
+  loadExpenseProjectAllocations,
+} from "~/server/domains/expense/repo/expense-derived-read";
 import { updatePurchaseEventWhere } from "~/server/domains/financial-transaction/repo/purchase-event-mutations";
 import { createPurchaseEventRecord } from "~/server/domains/financial-transaction/repo/purchase-event-mutations";
 import {
@@ -21,10 +25,6 @@ import {
   makeProductInput,
 } from "~/server/testing/repo.fixtures";
 
-import {
-  loadExpenseJointAllocations,
-  loadExpenseProjectAllocations,
-} from "./expense-project-allocation";
 import { loadExpenseSpendingAllocations } from "./expense-spending-allocation";
 
 const ctx = withTestDb("mcp");

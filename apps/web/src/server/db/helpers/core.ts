@@ -411,25 +411,6 @@ export const withTransaction = async <T>(
 };
 
 /**
- * `householdWrite` for a callback that takes the native transaction: read
- * committed, with the household write gate as its first statement, so every
- * read after it sees the writers the gate serialized before it.
- */
-export const withHouseholdWrite = async <T>(
-  db: Database,
-  fn: (tx: DrizzleTransaction) => Promise<T>,
-  mode: "member" | "background" | "queued" = "member",
-  lane: "money" | "mail" | "catalog" = "money",
-): Promise<T> => {
-  const { openHouseholdWriteTransaction } =
-    await import("~/server/kernel/gate");
-  return withTransaction(db, async (tx) => {
-    await openHouseholdWriteTransaction(tx, mode, lane);
-    return fn(tx);
-  });
-};
-
-/**
  * Composable transaction: **join** the caller's transaction when one is already
  * open, otherwise open one.
  *
@@ -475,15 +456,6 @@ export const databaseForTransaction = (tx: DrizzleTransaction): Database => {
   if (before) beforeCommitQueues.set(database, before);
   return database;
 };
-
-/** {@link withHouseholdWrite} whose callback receives a transaction-backed `Database`. */
-export const withHouseholdWriteDatabase = <T>(
-  db: Database,
-  fn: (transactionDb: Database) => Promise<T>,
-  mode?: "member" | "background" | "queued",
-  lane?: "money" | "mail" | "catalog",
-): Promise<T> =>
-  withHouseholdWrite(db, (tx) => fn(databaseForTransaction(tx)), mode, lane);
 
 /** {@link withTransaction} whose callback receives a transaction-backed `Database`. */
 export const withTransactionDatabase = async <T>(

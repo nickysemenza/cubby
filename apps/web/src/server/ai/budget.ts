@@ -12,6 +12,7 @@ import { aiUsage } from "~/server/db/schema";
 import { WorkDeferredError } from "~/server/kernel/work-errors";
 
 import { aiBudgetWindow, fundingResumeAt } from "./budget-window";
+import { planPauseRefusal } from "./funding-sources";
 
 /**
  * Frontier chat-model spend per fixed six-hour UTC window (ADR 0027), for
@@ -113,5 +114,5 @@ export function withPlanAvailability<R>(
   preflight: ((request: R) => Promise<string | null>) | undefined,
 ): ((request: R) => Promise<string | null>) | undefined {
   if (preflight || !db || !aiBudgetCovers(call.model)) return preflight;
-  return async () => (await import("./funding")).planPauseRefusal();
+  return () => planPauseRefusal();
 }

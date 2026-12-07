@@ -227,12 +227,14 @@ describe("MCP catalog schemas", () => {
     });
     accepts("entity", {
       action: "update",
-      entity: "product",
-      id: "PRD-4K7M",
-      data: {
-        brandId: "VEN-4K7M",
-        notes:
-          "EXP-4K7M: Original order line; observed 2026-07-20; Blue, single",
+      input: {
+        entity: "product",
+        id: "PRD-4K7M",
+        data: {
+          brandId: "VEN-4K7M",
+          notes:
+            "EXP-4K7M: Original order line; observed 2026-07-20; Blue, single",
+        },
       },
     });
     accepts("image", {
@@ -542,31 +544,38 @@ describe("MCP catalog schemas", () => {
   it("keeps public entity-id fields self-describing in the published schemas", async () => {
     const uuidExceptions = new Set([
       // delete/bulkUpdate take one kind's ids; the kernel checks each against
-      // that kind's shortcode, since one flat `ids` serves every kind.
-      "entity.ids",
+      // that kind's shortcode, since one `ids` field serves every kind.
+      "entity.delete.ids",
+      "entity.bulkUpdate.ids",
       // Trace also accepts a member-owned provider message ID or an entity UUID.
       "entity_graph_read.trace.id",
-      "entity.data.externalIds[].id",
-      "entity.data.sections[].id",
-      "entity.data.sections[].ingredients[].id",
-      "entity.data.sections[].ingredients[].options[].id",
-      "entity.data.sections[].instructions[].id",
-      "entity.data.unitMappings[].id",
+      "entity.create.data.externalIds[].id",
+      "entity.create.data.sections[].id",
+      "entity.create.data.sections[].ingredients[].id",
+      "entity.create.data.sections[].ingredients[].options[].id",
+      "entity.create.data.sections[].instructions[].id",
+      "entity.create.data.unitMappings[].id",
+      "entity.update.data.externalIds[].id",
+      "entity.update.data.sections[].id",
+      "entity.update.data.sections[].ingredients[].id",
+      "entity.update.data.sections[].ingredients[].options[].id",
+      "entity.update.data.sections[].instructions[].id",
+      "entity.update.data.unitMappings[].id",
       // Bulk patches retain the ordinary child-row shape; these optional ids
       // identify collection children, never shortcode entities.
-      "entity.data.unitMappings[].value.id",
-      "entity.data.sections[].key.id",
-      "entity.data.sections[].key.ingredients[].id",
-      "entity.data.sections[].key.ingredients[].options[].id",
-      "entity.data.sections[].key.instructions[].id",
+      "entity.bulkUpdate.data.unitMappings[].value.id",
+      "entity.bulkUpdate.data.sections[].key.id",
+      "entity.bulkUpdate.data.sections[].key.ingredients[].id",
+      "entity.bulkUpdate.data.sections[].key.ingredients[].options[].id",
+      "entity.bulkUpdate.data.sections[].key.instructions[].id",
       // entity.commands items are the same create/update commands, so they
       // carry the same child-row ids (the ones an update edits in place).
-      "entity.commands[].data.externalIds[].id",
-      "entity.commands[].data.sections[].id",
-      "entity.commands[].data.sections[].ingredients[].id",
-      "entity.commands[].data.sections[].ingredients[].options[].id",
-      "entity.commands[].data.sections[].instructions[].id",
-      "entity.commands[].data.unitMappings[].id",
+      "entity.commands.commands[].data.externalIds[].id",
+      "entity.commands.commands[].data.sections[].id",
+      "entity.commands.commands[].data.sections[].ingredients[].id",
+      "entity.commands.commands[].data.sections[].ingredients[].options[].id",
+      "entity.commands.commands[].data.sections[].instructions[].id",
+      "entity.commands.commands[].data.unitMappings[].id",
       // Product resolve lines carry retailer/catalog identifiers (ASIN, SKU),
       // not Cubby entity ids.
       "entity_read.resolve.lines[].externalIds[].id",

@@ -61,6 +61,7 @@ import {
   getSubRecipeClosure,
 } from "~/server/domains/recipe/repo/crud";
 import {
+  commitRecipeTotals,
   getRecipeTotalsState,
   markRecipesStale,
   selectAllActiveRecipeIds,
@@ -69,6 +70,7 @@ import {
 import type { UsdaFoodBatchPort } from "~/server/domains/usda-food/repo/usda-helpers";
 import { createAppError } from "~/server/errors/app-error";
 import { recordChange } from "~/server/generic/changes/repo/change";
+import { requestDerivedCatchUp } from "~/server/generic/derived/repo/rebuild";
 import {
   resolveAllPresent,
   resolveLiveShortcodes,
@@ -157,15 +159,25 @@ const usdaMissesFor = (
     seen.add(targetId);
     const entry = ingMap[targetId];
     if (!entry) continue;
-    for (const p of entry.product) {
-      // A label supersedes the fdc lookup outright, so a labelled product's
-      // fdc miss isn't a real gap — it already has nutrition.
-      if (p.fdc_id != null && p.food == null && p.labelNutrition == null) {
-        misses.push({
-          ingredientName: entry.name,
-          productName: p.name,
-          fdcId: p.fdc_id,
-        });
+    const entriesToCheck = [entry];
+    if (entry.derivedFromIngredientId && entry.nutritionMode === "conserved") {
+      const source = ingMap[entry.derivedFromIngredientId];
+      if (source && !seen.has(source.id)) {
+        seen.add(source.id);
+        entriesToCheck.push(source);
+      }
+    }
+    for (const candidate of entriesToCheck) {
+      for (const p of candidate.product) {
+        // A label supersedes the fdc lookup outright, so a labelled product's
+        // fdc miss isn't a real gap — it already has nutrition.
+        if (p.fdc_id != null && p.food == null && p.labelNutrition == null) {
+          misses.push({
+            ingredientName: candidate.name,
+            productName: p.name,
+            fdcId: p.fdc_id,
+          });
+        }
       }
     }
   }
@@ -214,7 +226,7 @@ export class RecipeCostingService {
     const recipes = await getRecipesByIDs(this.db, [recipeId]);
     const recipeMap = await getSubRecipeClosure(this.db, recipes);
     const closure = [...recipes, ...Object.values(recipeMap)];
-    const ingredients = await getIngredientsByIDsLean(
+    const initialIngredients = await getIngredientsByIDsLean(
       this.db,
       await resolveAllPresent(
         this.db,
@@ -222,9 +234,25 @@ export class RecipeCostingService {
         collectCostingIngredientIds(closure),
       ),
     );
+    const loadedCodes = new Set(initialIngredients.map((i) => i.id));
+    const derivedSourceCodes = uniq(
+      initialIngredients.flatMap((i) =>
+        i.derivedFromIngredientId && !loadedCodes.has(i.derivedFromIngredientId)
+          ? [i.derivedFromIngredientId]
+          : [],
+      ),
+    );
+    const derivedSources =
+      derivedSourceCodes.length > 0
+        ? await getIngredientsByIDsLean(
+            this.db,
+            await resolveAllPresent(this.db, "ingredient", derivedSourceCodes),
+          )
+        : [];
+    const ingredients = [...initialIngredients, ...derivedSources];
     const fingerprint = await sha256Hex(
       JSON.stringify([
-        "recipe-costing-input-v3",
+        "recipe-costing-input-v5",
         closure
           .map((recipe) => recipeWasmInput(recipe, getRecipeIngredientName))
           .sort((a, b) => a.id.localeCompare(b.id)),
@@ -232,6 +260,9 @@ export class RecipeCostingService {
           .map((ingredient) => ({
             id: ingredient.id,
             naKinds: ingredient.naKinds,
+            derivedFromIngredientId: ingredient.derivedFromIngredientId,
+            yieldFactor: ingredient.yieldFactor,
+            nutritionMode: ingredient.nutritionMode,
             products: ingredient.product
               .map((product) => ({
                 id: product.id,
@@ -287,12 +318,36 @@ export class RecipeCostingService {
           Object.keys(recipeMap).length,
         );
         span.setAttribute("ingredient.count", ingredientIds.length);
-        const ingredients = await getIngredientsByIDs(
+        const initialIngredients = await getIngredientsByIDs(
           this.db,
           this.usdaClient,
           await resolveAllPresent(this.db, "ingredient", ingredientIds),
         );
-        const ingMap = keyBy(ingredients, (i) => i.id);
+        const loadedCodes = new Set(initialIngredients.map((i) => i.id));
+        const derivedSourceCodes = uniq(
+          initialIngredients.flatMap((i) =>
+            i.derivedFromIngredientId &&
+            !loadedCodes.has(i.derivedFromIngredientId)
+              ? [i.derivedFromIngredientId]
+              : [],
+          ),
+        );
+        const derivedSources =
+          derivedSourceCodes.length > 0
+            ? await getIngredientsByIDs(
+                this.db,
+                this.usdaClient,
+                await resolveAllPresent(
+                  this.db,
+                  "ingredient",
+                  derivedSourceCodes,
+                ),
+              )
+            : [];
+        const ingMap = keyBy(
+          [...initialIngredients, ...derivedSources],
+          (i) => i.id,
+        );
         return { ingMap, recipeMap };
       },
     );
@@ -525,11 +580,18 @@ export class RecipeCostingService {
     };
   }
 
-  /** Explicit background recompute records the same broad recipes Job. */
+  /** Compute and persist derived totals synchronously for explicit single-recipe refreshes. */
   async recompute(recipeIds: RecipeId[]): Promise<number> {
-    return this.dispatchRecompute(recipeIds, {
-      source: "recipe-costing.explicit",
+    const ids = uniq(recipeIds);
+    if (ids.length === 0) return 0;
+    const totals = await this.computeStoredTotals(ids);
+    const updates = ids.flatMap((id) => {
+      const value = totals.get(id);
+      return value ? [{ id, totals: value }] : [];
     });
+    if (updates.length === 0) return 0;
+    await commitRecipeTotals(this.db, { updates, freshOnlyIds: [] });
+    return updates.length;
   }
 
   async recomputeQueued(recipeIds: RecipeId[]): Promise<number> {
@@ -576,8 +638,6 @@ export class RecipeCostingService {
     const ids = uniq(recipeIds);
     if (ids.length === 0) return 0;
     await markRecipesStale(this.db, ids);
-    const { requestDerivedCatchUp } =
-      await import("~/server/generic/derived/repo/rebuild");
     await requestDerivedCatchUp(this.db);
     return ids.length;
   }

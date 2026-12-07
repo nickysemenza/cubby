@@ -45,12 +45,12 @@ import { getDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { expense, project, purchase, vendor } from "~/server/db/schema";
 
+import { executeExpenseDerivedBatch } from "./expense-derived-read";
+import { principalExpenseInheritanceSql } from "./expense-inheritance";
 import {
-  executeExpenseDerivedBatch,
   prepareExpenseDerivedRead,
   type PreparedExpenseDerivedRead,
-} from "./expense-derived-read";
-import { principalExpenseInheritanceSql } from "./expense-inheritance";
+} from "./lookup";
 
 const summaryFields = (cost: SQL<number | null>) => ({
   ...expenseAggregateFields(cost),

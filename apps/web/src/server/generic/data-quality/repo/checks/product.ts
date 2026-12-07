@@ -128,6 +128,19 @@ const hasLiveCategory = (t: Product) => sql`EXISTS (
   WHERE dq_cat."id" = ${outer(t.categoryId)} AND ${notDeleted("dq_cat")}
 )`;
 
+const hasLiveIngredient = (t: Product) => sql`EXISTS (
+  SELECT 1 FROM "Ingredient" dq_ing
+  WHERE dq_ing."id" = ${outer(t.ingredientId)} AND ${notDeleted("dq_ing")}
+)`;
+
+const hasUnitMapping = (t: Product) => sql`EXISTS (
+  SELECT 1 FROM "ProductUnitMapping" dq_um
+  WHERE dq_um."productId" = ${outer(t.id)} AND ${notDeleted("dq_um")}
+)`;
+
+const hasNutrition = (t: Product) =>
+  sql<boolean>`(${t.fdc_id} IS NOT NULL OR ${t.labelNutrition} IS NOT NULL OR ${t.usdaUnavailable} IS TRUE)`;
+
 const DURABLE_PRODUCT_FEATURES: readonly ProductCategoryFeature[] = [
   "tools",
   "tool-accessories",
@@ -234,7 +247,7 @@ const liveChecks = (t: Product) => ({
     WHEN ${hasDisplayableImage(t)} THEN ${entityQualityCheckState.enum.pass}::text ELSE ${entityQualityCheckState.enum.gap}::text END`,
 });
 
-const PRODUCT_QUALITY_RULES_VERSION = 4;
+const PRODUCT_QUALITY_RULES_VERSION = 5;
 
 type ProductQualityRecord = Awaited<
   ReturnType<typeof loadProductQualityRecords>
@@ -279,6 +292,19 @@ export const productChecks = defineStoredEntityChecks({
         !["gift", "previously_owned"].includes(r.acquisitionOrigin),
       observed((r) => r.hasAcquiringExpense || r.hasPurchaseProductLink),
     ),
+    product_nutrition: when(
+      (r) => !r.commodity && !r.miscCollection && !r.service && r.hasIngredient,
+      observed((r) => r.hasNutrition),
+    ),
+    product_package_size: when(
+      (r) =>
+        !r.commodity &&
+        !r.miscCollection &&
+        !r.service &&
+        r.hasIngredient &&
+        r.hasPrice,
+      observed((r) => r.hasUnitMapping),
+    ),
   },
 });
 
@@ -311,6 +337,9 @@ async function loadProductQualityRecords(
       hasAmazonId: sql<boolean>`${hasAmazonId(product)}`,
       hasAcquiringExpense: sql<boolean>`${hasAcquiringExpense(product)}`,
       hasPurchaseProductLink: sql<boolean>`${hasPurchaseProductLink(product)}`,
+      hasIngredient: sql<boolean>`${hasLiveIngredient(product)}`,
+      hasNutrition: sql<boolean>`${hasNutrition(product)}`,
+      hasUnitMapping: sql<boolean>`${hasUnitMapping(product)}`,
     })
     .from(product)
     .where(

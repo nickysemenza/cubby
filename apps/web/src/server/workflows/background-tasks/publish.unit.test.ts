@@ -4,7 +4,7 @@ import { describe, expect, it, vi } from "vitest";
 import * as cfEnv from "~/server/cf-env";
 import { runWithExecutionCtx } from "~/server/cf-env";
 
-import { collectDeliveryWakes, wakeAt, wakeKernel } from "./publish";
+import { collectDeliveryWakes, wakeAt, wakeKernel } from "./wake-transport";
 
 describe("Job wake transport", () => {
   it("sends nothing inside a delivery and returns its earliest future wake", async () => {

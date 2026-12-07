@@ -100,6 +100,7 @@ import {
   mailAttempts,
 } from "./mail-attempts";
 import { readPiModelUsage } from "./model-usage";
+import { readCodeExtension } from "./read-code";
 import { RunSettlement, SETTLEMENT_POLL_MS } from "./run-settlement";
 import { renderSignal } from "./signals";
 import { CLAIM_IMPORT_WORK_TOOL } from "./tool-protocol";
@@ -962,7 +963,6 @@ export class PurchaseImportRunAgent
     );
     this.registry.install(createToolSearchExtension());
     if (readCode && this.agentEnv.readCodeSandbox) {
-      const { readCodeExtension } = await import("./read-code");
       this.registry.install(
         readCodeExtension(await this.agentEnv.readCodeSandbox(), purpose),
       );

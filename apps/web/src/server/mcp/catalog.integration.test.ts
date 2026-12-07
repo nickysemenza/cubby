@@ -516,7 +516,7 @@ describe("MCP catalog", () => {
         tool,
         {
           action,
-          ...(tool === "entity" ? args : { input: args }),
+          input: args,
           _runExecution: {
             runId,
             operationId: crypto.randomUUID(),

@@ -17,6 +17,7 @@ import type {
   EntitySchemaBindingEntity,
   EntitySchemaBindingMap,
 } from "~/server/generated/entity-bindings.gen";
+import { ENTITY_SCHEMA_BINDINGS } from "~/server/generated/entity-bindings.gen";
 import type { PageFieldReadContexts } from "~/server/generic/derived/repo/read-context";
 import type { EntityListScaffold } from "~/server/generic/list/repo/list";
 import type {
@@ -129,8 +130,6 @@ export type EntityPublicOutput<E extends EntitySchemaBindingEntity> =
 export async function parseEntityPublicOutput<
   E extends EntitySchemaBindingEntity,
 >(entity: E, value: UnparsedEntityOutput): Promise<EntityPublicOutput<E>> {
-  const { ENTITY_SCHEMA_BINDINGS } =
-    await import("~/server/generated/entity-bindings.gen");
   const parsed = ENTITY_SCHEMA_BINDINGS[entity].output.parse(value);
   // SAFETY: E selects this exact entry in the generated schema binding map;
   // `.parse` above applies that entry's transformations before restoration.

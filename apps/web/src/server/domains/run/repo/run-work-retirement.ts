@@ -1,51 +1,30 @@
 import { askState } from "@cubby/schemas/kernel/machinery";
-import { runStatus } from "@cubby/schemas/run-fields";
-import { ENDED_RUN_STATUSES } from "@cubby/schemas/run-work-progress";
 import { sql, type SQL } from "drizzle-orm";
 
 import type { Database } from "~/server/db/database";
-import { textArrayParam } from "~/server/db/helpers/array-param";
-import { notDeleted } from "~/server/db/helpers/predicates";
-import { openAskWorkWhere } from "~/server/db/kernel-schema";
 import {
   repositoryAfterCommit,
   repositoryQueries,
   repositoryTransactionDatabase,
 } from "~/server/db/repository-access.boundary";
+import { scheduleMachineryPass } from "~/server/kernel/api";
 import { withdrawUnknownAsks } from "~/server/kernel/ask-retry-publication";
 import { rawError } from "~/server/kernel/claim";
 import { enterWriteTransaction } from "~/server/kernel/gate";
-import { scheduleMachineryPass } from "~/server/kernel/pass";
 import { isoText } from "~/server/kernel/sql-time";
 import { retryDoCall } from "~/server/lib/do-retry";
 import { getRunStub } from "~/server/machinery/client";
 
-export const HOSTED_TURN_RETIREMENT_PASS = "runs.retire-hosted-turns";
-export const PURCHASE_AGENT_TURN_FEATURE = "purchase.agent-turn";
+import {
+  currentHostedTurnOwnerSql as currentOwner,
+  hostedTurnOwnerSql as owner,
+  obsoleteHostedTurnSql as obsoleteTurn,
+  openHostedTurnSql as openTurn,
+  PURCHASE_AGENT_TURN_FEATURE,
+} from "./hosted-turn-predicates";
 
-const ownerId = sql`a.input#>>'{input,runId}'`;
-const owner = sql`r.id = CASE WHEN pg_input_is_valid(${ownerId}, ${"uuid"}) THEN (${ownerId})::uuid END`;
-// Statement-history Asks are hosted by their own Pass, outside Run retirement.
-const openTurn = sql`a.feature = ${PURCHASE_AGENT_TURN_FEATURE} AND a.hosted AND ${openAskWorkWhere(sql`a.state`, sql`a."cancelledAt"`)}`;
-const openExecution = sql`(r."commitSeq" IS NOT NULL AND r.status = ${runStatus.enum.running}
-  AND ${notDeleted("r")} AND r."retiredAt" IS NULL)`;
-const sameGeneration = sql`a.input#>>'{input,generation}' = r."dispatchEventId"::text`;
-const ended = sql`r.status = ANY(${textArrayParam(ENDED_RUN_STATUSES)})`;
-// A member pause closes its Pass and resume dispatches a new generation.
-// System pauses with an open Pass can still replay the same turn.
-const currentOwner = sql`${sameGeneration} AND ${notDeleted("r")} AND r."retiredAt" IS NULL
-  AND NOT (${ended})
-  AND (r.status NOT IN (${runStatus.enum.paused}, ${runStatus.enum.paused_auth}, ${runStatus.enum.paused_offline}) OR ${openExecution})`;
-const obsoleteTurn = sql`(NOT coalesce(${currentOwner}, false)
-  OR (a.state = ${askState.enum.unknown} AND NOT coalesce(a."claimDeadline" > now(), false)
-    AND NOT ${openExecution}))`;
-
-// includes-deleted: a deleted Run also retires its hosted turns.
-export const hostedTurnRetiringSql = (id: SQL): SQL => sql`EXISTS (
-  SELECT FROM (
-    SELECT a.id FROM "Ask" a LEFT JOIN "Run" r ON ${owner}
-    WHERE ${openTurn} AND ${obsoleteTurn}
-  ) retiring WHERE retiring.id = ${id})`;
+export { PURCHASE_AGENT_TURN_FEATURE };
+export const HOSTED_TURN_RETIREMENT_PASS = "runs.retire-hosted-turns" as const;
 
 /** Read the state of candidate turns through the Ask and Run primary keys. */
 export function retiringHostedTurnsFor(candidateIds: SQL): SQL {
@@ -69,10 +48,6 @@ export async function hostedTurnCanPublish(db: Database, askId: string) {
     SELECT 1 AS allowed FROM "Run" r JOIN "Ask" a ON ${owner}
     WHERE a.id = ${askId}::uuid AND ${currentOwner} FOR SHARE OF r NOWAIT`);
   return rows.length > 0;
-}
-
-export function hostedTurnRetired(lastError: string | null): boolean {
-  return lastError?.includes('"hostedTurnRetired": true') ?? false;
 }
 
 export async function hasObsoleteHostedTurns(db: Database): Promise<boolean> {
@@ -190,9 +165,7 @@ export async function requestHostedTurnRetirement(
   db: Database,
   memberRequested = false,
 ) {
-  const { hostedTurnRetirementPass } =
-    await import("~/server/workflows/runs/hosted-turn-retirement-pass");
-  await scheduleMachineryPass(db, hostedTurnRetirementPass, {
+  await scheduleMachineryPass(db, HOSTED_TURN_RETIREMENT_PASS, {
     memberRequested,
   });
 }

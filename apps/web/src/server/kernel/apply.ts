@@ -43,11 +43,19 @@ import {
   scopeState,
 } from "~/server/db/kernel-schema";
 import {
+  piPublicationCheck,
+  PiCohortEvidenceWait,
+} from "~/server/db/pi-write-context";
+import {
   repositoryParentDatabase,
   repositoryQueries,
   repositoryTransactionDatabase,
   type RepositoryQueryClient,
 } from "~/server/db/repository-access.boundary";
+import {
+  publishBankPaymentNotice,
+  paymentNoticeCohort,
+} from "~/server/domains/purchase-money/repo/payment-notice";
 import { isShortcodeEntity } from "~/server/entity-kernel/repo/entity-identity";
 import { isEntityShortcodeCollision } from "~/server/entity-kernel/repo/entity-identity-writer";
 import {
@@ -109,7 +117,12 @@ import {
   type Difference,
 } from "./diff";
 import { markDirty } from "./dirty";
-import { driftGaps, proposalOf, recordDrifts, currentDriftPlan } from "./drift";
+import {
+  driftGaps,
+  proposalOf,
+  recordDrifts,
+  currentDriftPlan,
+} from "./drift-proposals";
 import {
   driftPlan,
   driftRuling,
@@ -1670,7 +1683,6 @@ async function applyBatch(
   const discovered: ScopeRef[] = plans.flatMap((plan) => [
     ...plan.computed.desired!.emits,
   ]);
-  const { piPublicationCheck } = await import("~/server/db/pi-write-context");
   const charge = piPublicationCheck();
   const footprint = new Set<string>();
   const entities = new Set<string>();
@@ -2060,8 +2072,6 @@ async function applyBatch(
       plan.gaps.length
     )
       continue;
-    const { publishBankPaymentNotice, paymentNoticeCohort } =
-      await import("~/server/domains/purchase-money/repo/payment-notice");
     const conflict = await publishBankPaymentNotice(tx, key);
     if (conflict)
       plan.gaps.push({
@@ -2840,8 +2850,6 @@ async function applyPage(
     if (before && after) advanceSiblingFences(siblings, before, after);
     return results;
   } catch (error) {
-    const { PiCohortEvidenceWait } =
-      await import("~/server/db/pi-write-context");
     if (error instanceof PiCohortEvidenceWait) throw error;
     if (gateBusyAtAdmission(error)) {
       await releaseClaims(repositoryQueries(db), claimed, "busy");

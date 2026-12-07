@@ -464,6 +464,30 @@ describe("step-ledger Runs", () => {
     expect(current.ratePerSecond).toBeGreaterThan(0);
   });
 
+  // A long step reports no event between its start and finish; each page is its heartbeat.
+  it("advances the Run heartbeat on every recorded step page", async () => {
+    const { id, params } = await startRun();
+    const pages = scripted("exif", [
+      { kind: "progress", delta: { done: 1 }, cursor: { n: 1 }, done: false },
+      { kind: "progress", delta: { done: 1 }, cursor: { n: 2 }, done: false },
+      { kind: "progress", done: true },
+    ]);
+    await advanceStepRun(ctx.db, params, [pages.entry]);
+    const earlier = new Date(Date.now() - 60 * 60_000);
+    await getDb(ctx.db)
+      .update(run)
+      .set({ heartbeatAt: earlier })
+      .where(eq(run.id, id));
+    await advanceStepRun(ctx.db, params, [pages.entry]);
+    const [row] = await getDb(ctx.db)
+      .select({ heartbeatAt: run.heartbeatAt })
+      .from(run)
+      .where(eq(run.id, id));
+    expect(row!.heartbeatAt!.getTime()).toBeGreaterThan(
+      earlier.getTime() + 30 * 60_000,
+    );
+  });
+
   // Reopening a failed pass must stop presenting its terminal sample before its next page.
   it("resets the active progress sample immediately on a step retry", async () => {
     const { id, params } = await startRun();

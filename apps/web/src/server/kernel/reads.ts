@@ -44,6 +44,7 @@ import {
   type Fingerprint,
 } from "./fingerprint";
 import {
+  acceptedContentKey,
   canonicalJson,
   bindingEventKey,
   bindingFactKey,
@@ -307,7 +308,7 @@ export class KeyLedger {
 }
 
 /** The reads one scope makes; every read records its keys for that scope. */
-export const acceptedContentKey = (key: Key): Key => `accepted-content:${key}`;
+export { acceptedContentKey };
 
 export interface ScopeReads {
   /** Compare a loaded row using the owner's versioned evidence projection. */

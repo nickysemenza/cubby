@@ -5,6 +5,7 @@ import { z } from "zod";
 
 import { getAppOrigin } from "~/server/cf-env";
 import type { Database } from "~/server/db";
+import { calendarFeedStateFor } from "~/server/domains/calendar/repo/client";
 import { repairImageProcessingWork } from "~/server/domains/image-processing/service/image-processing-maintenance";
 import {
   clearImageMetadataOutcomes,
@@ -19,13 +20,31 @@ import {
   extractAndStoreImageMetadata,
   type ExtractImageMetadataPorts,
 } from "~/server/domains/image/service/image-metadata-extraction.service";
+import {
+  runMachineryRetentionPage,
+  type MachineryRetentionCursor,
+  type MachineryRetentionPhase,
+} from "~/server/domains/maintenance/repo/machinery-retention";
+import { advanceWaitingPhotoRuns } from "~/server/domains/photo-import/repo/run/lifecycle";
+import { productionOrderMailAttachmentStorage } from "~/server/domains/purchase-import/repo/gmail/attachment-storage";
+import {
+  disposeUnrelatedOriginalsPage,
+  disposeExpiredSearchOriginalsPage,
+} from "~/server/domains/purchase-import/repo/gmail/persistence";
 import type { StepDriversFor } from "~/server/domains/run/service/run-step-registry";
 import {
   pageRetryRefs,
   type StepContext,
   type StepDriver,
-} from "~/server/domains/run/service/step-run";
+} from "~/server/domains/run/service/step-driver";
+import { retireStillOrphanedSearchArtifacts } from "~/server/generic/embedding/repo/entity-embedding-cleanup";
+import { getSearchDocumentOrphanPage } from "~/server/generic/search/repo/search-document";
 import { isHouseholdWriteBusy } from "~/server/kernel/gate";
+import {
+  expireStaleRunsPageForMaintenance,
+  reconcileOrphanedHostedRuns,
+  retireCoordinators,
+} from "~/server/workflows/catch-up";
 import { runFailureText } from "~/server/workflows/runs/lifecycle";
 
 /** Uploads abandoned after presign; the same threshold the presign cull uses. */
@@ -111,13 +130,6 @@ function searchArtifactCleanupStep(): StepDriver {
   return {
     page: async ({ db, step }) => {
       const cursor = searchCleanupCursor.parse(step.cursor ?? null) ?? {};
-      const [
-        { getSearchDocumentOrphanPage },
-        { retireStillOrphanedSearchArtifacts },
-      ] = await Promise.all([
-        import("~/server/generic/search/repo/search-document"),
-        import("~/server/generic/embedding/repo/entity-embedding-cleanup"),
-      ]);
       const page = await getSearchDocumentOrphanPage(db, {
         cursor:
           cursor.entityKind && cursor.entityId
@@ -296,10 +308,34 @@ const expireRunsCursor = z.object({
   id: z.uuid(),
 });
 
+/** Labels each retention phase; its keys are every phase the repo drains. */
+const RETENTION_ACTIONS = {
+  backfill: "Copying request metadata onto Answers",
+  asks: "Pruning settled Asks",
+  answers: "Pruning retired Answers",
+  aiUsage: "Rolling up old AI usage",
+  runInputs: "Stripping old Run inputs",
+  runProgress: "Compacting finished mail discovery progress",
+} as const satisfies Record<MachineryRetentionPhase, string>;
+
+const retentionCursor = z.object({
+  phase: z.enum([
+    "backfill",
+    "asks",
+    "answers",
+    "aiUsage",
+    "runInputs",
+    "runProgress",
+  ] satisfies MachineryRetentionPhase[]),
+  after: z.string().nullable().default(null),
+}) satisfies z.ZodType<MachineryRetentionCursor>;
+
 const runsStepCursor = z
   .object({
     phase: z.enum(["expire", "reconcile", "retention"]),
     expireAfter: expireRunsCursor.nullable().default(null),
+    /** Where retention resumes: its phase and keyset position. */
+    retention: retentionCursor.nullable().default(null),
     expired: z.number().int().nonnegative().default(0),
     reconciled: z.number().int().nonnegative().default(0),
     answerIdentitiesBackfilled: z.number().int().nonnegative().default(0),
@@ -316,6 +352,7 @@ type RunsStepState = NonNullable<z.infer<typeof runsStepCursor>>;
 
 function runsStepMeta(state: RunsStepState) {
   return detail({
+    ...(state.retention && { retentionPhase: state.retention.phase }),
     expired: state.expired,
     reconciled: state.reconciled,
     answerIdentitiesBackfilled: state.answerIdentitiesBackfilled,
@@ -343,8 +380,6 @@ async function maintainRunHistory(
 }> {
   if (state.phase === "expire") {
     try {
-      const { expireStaleRunsPageForMaintenance } =
-        await import("~/server/workflows/runs/lifecycle");
       const expirePage = await expireStaleRunsPageForMaintenance(
         db,
         new Date(),
@@ -425,8 +460,6 @@ async function maintainRunHistory(
     }
   }
   try {
-    const { reconcileOrphanedHostedRuns } =
-      await import("~/server/workflows/catch-up");
     const count = await reconcileOrphanedHostedRuns(db);
     return {
       done: count,
@@ -459,6 +492,7 @@ function runsStep(): StepDriver {
       ) ?? {
         phase: "expire" as const,
         expireAfter: null,
+        retention: null,
         expired: 0,
         reconciled: 0,
         answerIdentitiesBackfilled: 0,
@@ -487,12 +521,13 @@ function runsStep(): StepDriver {
         };
       }
       try {
-        const { runMachineryRetentionPage } =
-          await import("~/server/domains/maintenance/repo/machinery-retention");
-        const retention = await runMachineryRetentionPage(db);
+        const retention = await runMachineryRetentionPage(db, {
+          cursor: state.retention,
+        });
         const nextState: RunsStepState = {
           ...state,
           phase: "retention",
+          retention: retention.cursor,
           answerIdentitiesBackfilled:
             state.answerIdentitiesBackfilled +
             retention.answerIdentitiesBackfilled,
@@ -517,6 +552,9 @@ function runsStep(): StepDriver {
           },
           cursor: retention.more ? nextState : null,
           meta: runsStepMeta(nextState),
+          ...(retention.cursor && {
+            action: RETENTION_ACTIONS[retention.cursor.phase],
+          }),
           done: !retention.more,
         };
       } catch (error) {
@@ -560,13 +598,6 @@ function originalDisposalStep(): StepDriver {
         expiredDone: false,
         gateRetries: 0,
       };
-      const [
-        { disposeUnrelatedOriginalsPage, disposeExpiredSearchOriginalsPage },
-        { productionOrderMailAttachmentStorage },
-      ] = await Promise.all([
-        import("~/server/domains/purchase-import/repo/gmail/persistence"),
-        import("~/server/domains/purchase-import/repo/gmail/attachment-storage"),
-      ]);
       // Run unrelated and expired disposal sequentially so their mail-lane
       // household gate writes never contend with each other.
       const unrelatedResult = state.unrelatedDone
@@ -758,14 +789,10 @@ export function maintenanceStepDrivers(
       },
     },
     "photo-runs": onceStep(async ({ db }) => {
-      const { advanceWaitingPhotoRuns } =
-        await import("~/server/domains/photo-import/repo/run/lifecycle");
       return { done: await advanceWaitingPhotoRuns(db) };
     }),
     coordinators: onceStep(async ({ db }) => {
       if (RETIRE_COORDINATORS_AFTER_MS === null) return { done: 0 };
-      const { retireCoordinators } =
-        await import("~/server/workflows/catch-up");
       const retired = await retireCoordinators(
         db,
         new Date(Date.now() - RETIRE_COORDINATORS_AFTER_MS),
@@ -781,8 +808,6 @@ export function maintenanceStepDrivers(
     calendar: onceStep(async () => {
       const origin = getAppOrigin();
       if (!origin) return { done: 0, meta: detail({ refreshed: false }) };
-      const { calendarFeedStateFor } =
-        await import("~/server/domains/calendar/repo/client");
       await (await calendarFeedStateFor(origin)).refreshNow("cron.daily");
       return { done: 0, meta: detail({ refreshed: true }) };
     }),

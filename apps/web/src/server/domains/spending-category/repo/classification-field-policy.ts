@@ -20,6 +20,7 @@ import { inArray, sql, type SQL } from "drizzle-orm";
 import type { Database, DrizzleTransaction } from "~/server/db";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { categoryFeatureInSql } from "~/server/domains/product-category/repo/category-feature";
+import { getCategoryFeaturesByShortcode } from "~/server/domains/product-category/repo/category-feature-read";
 import { createAppError } from "~/server/errors/app-error";
 
 type Db = Database | DrizzleTransaction;
@@ -43,11 +44,7 @@ const classificationSources = {
   "productCategory.feature": {
     // Late import: data-quality checks read this module, and the category
     // repository imports the list scaffold that loads those checks.
-    resolve: async (db, codes) => {
-      const { getCategoryFeaturesByShortcode } =
-        await import("~/server/domains/product-category/repo/product-category");
-      return getCategoryFeaturesByShortcode(db, codes);
-    },
+    resolve: (db, codes) => getCategoryFeaturesByShortcode(db, codes),
     valueInSql: (reference, values) => {
       // SAFETY: generator validation restricts this source to productCategory.feature values.
       return categoryFeatureInSql(

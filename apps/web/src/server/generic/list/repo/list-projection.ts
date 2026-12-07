@@ -48,6 +48,7 @@ import {
   type RepositoryReadSchema,
 } from "~/server/generic/list/repo/list-read-schema";
 import { lookupEntityReferences } from "~/server/generic/shortcode/repo/shortcode-resolver";
+import { loadSuggestionRowCounts } from "~/server/generic/suggestions/repo/suggestion-row-counts";
 import { machineryCapability, loadMachineryRows } from "~/server/kernel/api";
 
 import { ListContext, derivedFieldsOf } from "./field-compiler";
@@ -300,8 +301,6 @@ export function listReadPlan<Row>(
   const modelFields: EntityFieldModel["fields"] =
     entityFieldModels[entity].fields;
   const suggestionCounts = bind.ids(async (page) => {
-    const { loadSuggestionRowCounts } =
-      await import("~/server/generic/suggestions/repo/suggestion-row-counts");
     return loadSuggestionRowCounts(page.db, entity, page.ids);
   });
   const machinery = bind.ids(async (page) => {

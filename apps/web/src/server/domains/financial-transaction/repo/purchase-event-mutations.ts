@@ -22,10 +22,12 @@ import { activeRecordKeySql } from "~/server/db/helpers/record-key";
 import { evidenceBinding, recordKey } from "~/server/db/kernel-schema";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { financialFieldAssignments } from "~/server/domains/financial-transaction/repo/event-assignments";
+import { manualTransactionEvidence } from "~/server/domains/financial-transaction/repo/manual-evidence";
 import type {
   purchaseEventTables,
   PurchaseEventTable,
 } from "~/server/domains/financial-transaction/repo/purchase-event-records";
+import { purchaseEventTables as purchaseEventTablesImported } from "~/server/domains/financial-transaction/repo/purchase-event-records";
 import { createAppError } from "~/server/errors/app-error";
 import {
   householdWrite,
@@ -89,11 +91,8 @@ export async function createPurchaseEventRecords<K extends PurchaseEventTable>(
   return householdWrite(
     isTransaction(db) ? databaseForTransaction(db) : db,
     async (database) => {
-      const { purchaseEventTables } =
-        await import("~/server/domains/financial-transaction/repo/purchase-event-records");
+      const purchaseEventTables = purchaseEventTablesImported;
       const { target, table } = purchaseEventTables[entity];
-      const { manualTransactionEvidence } =
-        await import("~/server/domains/financial-transaction/repo/manual-evidence");
       const parentIds = inputs.flatMap((values) =>
         "purchaseId" in values && typeof values.purchaseId === "string"
           ? [values.purchaseId]
@@ -279,8 +278,7 @@ export async function updatePurchaseEventRecords<K extends PurchaseEventTable>(
 ): Promise<void> {
   if (!changes.length) return;
   return householdWrite(db, async (db) => {
-    const { purchaseEventTables } =
-      await import("~/server/domains/financial-transaction/repo/purchase-event-records");
+    const purchaseEventTables = purchaseEventTablesImported;
     const { target } = purchaseEventTables[entity];
     const owners = await repositoryQueries(db)
       .select()
@@ -346,8 +344,7 @@ export async function updatePurchaseEventWhere<K extends PurchaseEventTable>(
 ): Promise<InferSelectModel<Table<K>>[]> {
   const source = isTransaction(db) ? databaseForTransaction(db) : db;
   return householdWrite(source, async (database) => {
-    const { purchaseEventTables } =
-      await import("~/server/domains/financial-transaction/repo/purchase-event-records");
+    const purchaseEventTables = purchaseEventTablesImported;
     const { table, target } = purchaseEventTables[entity];
     const columns = getTableColumns(table);
     const columnFor = (field: string) => {
@@ -457,8 +454,7 @@ export async function rejectPurchaseEventWhere<K extends PurchaseEventTable>(
   actor: ActorContext = systemActor(),
 ): Promise<void> {
   const database = isTransaction(db) ? databaseForTransaction(db) : db;
-  const { purchaseEventTables } =
-    await import("~/server/domains/financial-transaction/repo/purchase-event-records");
+  const purchaseEventTables = purchaseEventTablesImported;
   const { table, target } = purchaseEventTables[entity];
   const rows = await repositoryQueries(database)
     .select({ id: table.id })

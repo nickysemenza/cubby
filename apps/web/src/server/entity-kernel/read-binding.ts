@@ -1,5 +1,7 @@
 import type { z } from "zod";
 
+import * as bindings from "~/server/generated/entity-kernel-bindings.gen";
+
 import type { EntityBindingSchemas, EntityKernelReadBinding } from "./adapter";
 import type { EntityKernelEntity } from "./contracts";
 
@@ -12,7 +14,5 @@ type EntityReadSchemas = EntityBindingSchemas & {
 export async function loadEntityReadBinding(
   entity: EntityKernelEntity,
 ): Promise<EntityKernelReadBinding<EntityKernelEntity, EntityReadSchemas>> {
-  const bindings =
-    await import("~/server/generated/entity-kernel-bindings.gen");
   return bindings.repositoryReadBinding(entity).load();
 }

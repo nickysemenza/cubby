@@ -1466,6 +1466,25 @@ async function seedDeletePolicyStagingRows(
       amountMinor: 1n,
     });
   await seedMealChildRows(db, ids);
+  const ingredientCode = shortcodeByPrefix.get("ING-");
+  if (ingredientCode) {
+    await executeEntity(buildKernelContext(db), {
+      action: "create",
+      entity: "ingredient",
+      data: {
+        name: "Synthetic derived delete-policy ingredient",
+        aliases: [],
+        naKinds: [],
+        usuallyOnHand: false,
+        derivedFromIngredientId: parseShortcodeFor(
+          "ingredient",
+          ingredientCode,
+        ),
+        yieldFactor: 2.3,
+        nutritionMode: "conserved",
+      },
+    });
+  }
   await seedShipmentReferences(db, shortcodeByPrefix);
   await seedLedgerSourceClaims(db, ids);
   await seedSourceTransactionRecord(db, ids);

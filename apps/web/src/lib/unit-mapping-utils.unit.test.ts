@@ -8,6 +8,7 @@ import {
   getAllUnitMappingsFromProduct,
   getProductDisplays,
   toWFoodInput,
+  usdaFoodState,
 } from "./unit-mapping-utils";
 
 // Note: unit-mapping STRING parsing (the "4 lb = $5" formats) lives upstream in
@@ -121,5 +122,22 @@ describe("nutrition mapping inputs", () => {
     expect(toWFoodInput(food).nutrients_per_100).toEqual([
       { unit: "g protein", amount: 0 },
     ]);
+  });
+
+  it("classifies unambiguous raw vs cooked USDA food descriptions", () => {
+    expect(usdaFoodState("Rice, white, short-grain, raw, unenriched")).toBe(
+      "raw",
+    );
+    expect(usdaFoodState("Rice, white, short-grain, cooked, unenriched")).toBe(
+      "cooked",
+    );
+    expect(usdaFoodState("Pork, cured, bacon, cooked, pan-fried")).toBe(
+      "cooked",
+    );
+    expect(usdaFoodState("Almonds, dry roasted, without salt added")).toBe(
+      "cooked",
+    );
+    expect(usdaFoodState("WHEY PROTEIN POWDER")).toBeNull();
+    expect(usdaFoodState("Oatmeal, prepared from dry, cooked")).toBe("cooked");
   });
 });

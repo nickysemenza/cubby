@@ -72,14 +72,16 @@ describe("MCP batch actions", () => {
       "entity",
       {
         action: "commands",
-        commands: [
-          {
-            action: "update",
-            entity: "product",
-            id: "PRD-4K7M",
-            data: { brandId: "VEN-4K7M" },
-          },
-        ],
+        input: {
+          commands: [
+            {
+              action: "update",
+              entity: "product",
+              id: "PRD-4K7M",
+              data: { brandId: "VEN-4K7M" },
+            },
+          ],
+        },
       },
       {},
       {

@@ -18,22 +18,75 @@ import {
   stopForReviewInput,
 } from "@cubby/schemas/purchase-agent-services";
 import { purchaseAgentEvent } from "@cubby/schemas/purchase-import";
+import { runStatus } from "@cubby/schemas/run-fields";
 import { supportedChatModelSchema } from "@cubby/shared/ai/models";
 import { retryWithBackoff } from "@cubby/shared/retry";
 import { sha256Uuid } from "@cubby/shared/sha256";
+import { DrizzleQueryError, sql } from "drizzle-orm";
 import { z } from "zod";
 
+import { recordAiUsage } from "~/server/ai/usage";
 import { runWithExecutionCtx, withCfEnv } from "~/server/cf-env";
 import type { Database } from "~/server/db";
+import { db, withInvocationDb } from "~/server/db";
+import { notDeleted } from "~/server/db/helpers/predicates";
+import { repositoryQueries } from "~/server/db/repository-access.boundary";
+import { claimPhotoInventoryWork } from "~/server/domains/photo-import/repo/run/photo-run";
 import type {
   PurchaseCoordinatorClaim,
   PurchaseDispatchEnvironment,
   RunServices,
 } from "~/server/domains/purchase-agent/service/environment";
+import { readRunEmailId } from "~/server/domains/purchase-import/repo/gmail/persistence";
+import { assertCoordinatorPaidSend } from "~/server/domains/purchase-import/service/execution-transport";
+import {
+  findActivePurchaseAgentGrant,
+  PURCHASE_AGENT_OAUTH_CLIENT_ID,
+} from "~/server/domains/run/repo/agent-auth";
+import { readRun } from "~/server/domains/run/repo/ai-work-state";
+import * as runOperationModule from "~/server/domains/run/repo/operation";
+import * as runControlModule from "~/server/domains/run/repo/run-control";
+import {
+  findPgError,
+  isTransientConnectionError,
+} from "~/server/errors/db-errors";
+import {
+  delegatedMcpPrincipal,
+  delegatedRunHolds,
+} from "~/server/http/authenticate";
 import { assertNotInMaintenance } from "~/server/http/maintenance";
+import {
+  createRequestContext,
+  requireActor,
+} from "~/server/http/request-context";
+import { memoizeInRequest, withRequestMemo } from "~/server/http/request-memo";
+import { ClaimLapsedError } from "~/server/kernel/claim";
 import { retryWriteAdmission } from "~/server/kernel/gate";
 import { WorkSupersededError } from "~/server/kernel/work-errors";
+import { retryDoCall } from "~/server/lib/do-retry";
 import { withExternalOAuthMember } from "~/server/lib/external-oauth-member";
+import { getRunStub } from "~/server/machinery/client";
+import { purchaseAgentToolCatalog } from "~/server/mcp/agent-tool-catalog";
+import { unauthorizedResponse } from "~/server/mcp/auth";
+import {
+  handleMcpHttpRequest,
+  serveMcpWithPrincipal,
+} from "~/server/mcp/http-handler";
+import {
+  buildRunActorInput,
+  startOrResumeRunActor,
+  toRunActorTrigger,
+} from "~/server/workflows/runs/lifecycle";
+
+import { recordMailAttempt } from "../repo/mail-attempts";
+import {
+  assertRetirableLegacySession,
+  coordinatorRetired,
+  assertRetirableRun,
+} from "../repo/run-retirement";
+import { runAgentTurn } from "./agent-turn-ask";
+import { claimMailImportWork } from "./mail-import-claim";
+import { stopRunForReview, reconcileSettledRun } from "./run-review";
 
 /** The MCP endpoint the delegation bearer's audience names. */
 const MCP_URL = "https://cubby.internal/api/mcp";
@@ -45,9 +98,9 @@ function withHostDatabase<T>(
   env: Env,
   ctx: HostContext,
   fn: (
-    database: typeof import("~/server/db").db,
-    service: typeof import("~/server/domains/run/repo/run-control"),
-    operation: typeof import("~/server/domains/run/repo/operation"),
+    database: typeof db,
+    service: typeof runControlModule,
+    operation: typeof runOperationModule,
   ) => Promise<T>,
 ): Promise<T> {
   assertNotInMaintenance(env);
@@ -55,16 +108,11 @@ function withHostDatabase<T>(
     env.HYPERDRIVE_BACKGROUND?.connectionString ??
     env.HYPERDRIVE.connectionString;
   return withCfEnv(env, () =>
-    runWithExecutionCtx(ctx, async () => {
-      const { db, withInvocationDb } = await import("~/server/db");
-      return withInvocationDb(connectionString, async () =>
-        fn(
-          db,
-          await import("~/server/domains/run/repo/run-control"),
-          await import("~/server/domains/run/repo/operation"),
-        ),
-      );
-    }),
+    runWithExecutionCtx(ctx, async () =>
+      withInvocationDb(connectionString, async () =>
+        fn(db, runControlModule, runOperationModule),
+      ),
+    ),
   );
 }
 
@@ -81,11 +129,6 @@ export async function admissionRead<T>(
   read: () => Promise<T>,
   wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms)),
 ): Promise<T> {
-  const [{ findPgError, isTransientConnectionError }, { DrizzleQueryError }] =
-    await Promise.all([
-      import("~/server/errors/db-errors"),
-      import("drizzle-orm"),
-    ]);
   try {
     return await retryWithBackoff(read, {
       delayFor: (outcome, attempt) =>
@@ -134,13 +177,10 @@ export function wakeWaitingDispatch(
   options: { memberRequested?: boolean } = {},
 ): Promise<void> {
   return withHostDatabase(env, ctx, async (db) => {
-    const { getRunStub } = await import("~/server/machinery/client");
     const stub = getRunStub(rawRunId);
     if (!stub) return;
-    const { readRun } = await import("~/server/domains/run/repo/ai-work-state");
     const current = await readRun(db, runEntityId.parse(rawRunId));
     if (!current || current.commitSeq === null) return;
-    const { retryDoCall } = await import("~/server/lib/do-retry");
     const reason = options.memberRequested ? "member_prompt" : "agent_alarm";
     await retryDoCall(
       async () => {
@@ -155,11 +195,6 @@ export function wakeWaitingDispatch(
             current.purpose,
           );
           if (parsedPurpose.success) {
-            const {
-              buildRunActorInput,
-              startOrResumeRunActor,
-              toRunActorTrigger,
-            } = await import("~/server/workflows/runs/lifecycle");
             const initialEvent =
               current.coordinatorStartedAt === null &&
               current.dispatchEventId !== null
@@ -201,19 +236,6 @@ export async function fenceDispatchOnDb(
   _token: string,
   generation?: string | null,
 ): Promise<void> {
-  const [
-    { runStatus },
-    { sql },
-    { notDeleted },
-    { repositoryQueries },
-    { ClaimLapsedError },
-  ] = await Promise.all([
-    import("@cubby/schemas/run-fields"),
-    import("drizzle-orm"),
-    import("~/server/db/helpers/predicates"),
-    import("~/server/db/repository-access.boundary"),
-    import("~/server/kernel/claim"),
-  ]);
   const parsedRunId = runEntityId.parse(runId);
   const result = await repositoryQueries(db).execute<{
     hostedLive: boolean;
@@ -261,7 +283,6 @@ export function agentModelTurn(
     const scope = await service.loadRunScope(db, runEntityId.parse(rawRunId));
     if (scope.public.dispatchEventId !== input.generation)
       throw new WorkSupersededError();
-    const { runAgentTurn } = await import("./agent-turn-ask");
     return withExternalOAuthMember(
       async () => scope.ledgerPartyId,
       () =>
@@ -277,8 +298,6 @@ export function authorizeLegacyRetirement(
   agentSessionId: string,
 ) {
   return withHostDatabase(env, ctx, async (db) => {
-    const { assertRetirableLegacySession } =
-      await import("../repo/run-retirement");
     await assertRetirableLegacySession(db, agentSessionId);
   });
 }
@@ -353,19 +372,15 @@ export function runServicesFor(
     admitPaidInference: () =>
       admissionRead(() =>
         withDatabase(async (db) => {
-          await (
-            await import("~/server/domains/purchase-import/service/execution-transport")
-          ).assertCoordinatorPaidSend(db, runId);
+          await assertCoordinatorPaidSend(db, runId);
         }),
       ),
     coordinatorRetired: () =>
       withDatabase(async (db) => {
-        const { coordinatorRetired } = await import("../repo/run-retirement");
         return coordinatorRetired(db, runId);
       }),
     authorizeRetirement: () =>
       withDatabase(async (db) => {
-        const { assertRetirableRun } = await import("../repo/run-retirement");
         return assertRetirableRun(db, runId);
       }),
     loadScope: () =>
@@ -401,8 +416,6 @@ export function runServicesFor(
     authorize: () =>
       withDatabase(async (db, service) => {
         const scope = await service.loadRunScope(db, runId);
-        const { findActivePurchaseAgentGrant } =
-          await import("~/server/domains/run/repo/agent-auth");
         if (await findActivePurchaseAgentGrant(db, scope.actorUserId)) return;
         await service.pauseRunForAuthorization(db, runId);
         throw new Error("Purchase Agent authorization is required");
@@ -422,21 +435,6 @@ export function runServicesFor(
           : await request.arrayBuffer();
       return withHostDatabase(env, ctx, async (db, service) => {
         if (fence) await fence(db);
-        const [
-          { PURCHASE_AGENT_OAUTH_CLIENT_ID },
-          { delegatedMcpPrincipal, delegatedRunHolds },
-          { createRequestContext, requireActor },
-          { memoizeInRequest, withRequestMemo },
-          { unauthorizedResponse },
-          { handleMcpHttpRequest, serveMcpWithPrincipal },
-        ] = await Promise.all([
-          import("~/server/domains/run/repo/agent-auth"),
-          import("~/server/http/authenticate"),
-          import("~/server/http/request-context"),
-          import("~/server/http/request-memo"),
-          import("~/server/mcp/auth"),
-          import("~/server/mcp/http-handler"),
-        ]);
         const auth = await service.loadAgentMcpAuth(
           db,
           runId,
@@ -470,7 +468,6 @@ export function runServicesFor(
         )
           return unauthorizedResponse();
         if (!fence) {
-          const { ClaimLapsedError } = await import("~/server/kernel/claim");
           try {
             await fenceDispatchOnDb(
               db,
@@ -524,11 +521,7 @@ export function runServicesFor(
     mailAttempt: (input) => {
       const parsed = mailAttemptInput.parse(input);
       return withAgentDatabase(async (db) =>
-        (await import("../repo/mail-attempts")).recordMailAttempt(
-          db,
-          runId,
-          parsed,
-        ),
+        recordMailAttempt(db, runId, parsed),
       );
     },
     claimNextWork: (input) => {
@@ -546,13 +539,9 @@ export function runServicesFor(
             const purpose = agentImportRunPurpose.parse(scope.public.purpose);
             switch (purpose) {
               case "mail_import":
-                return (
-                  await import("./mail-import-claim")
-                ).claimMailImportWork(db, runId);
+                return claimMailImportWork(db, runId);
               case "photo_inventory":
-                return (
-                  await import("~/server/domains/photo-import/repo/run/photo-run")
-                ).claimPhotoInventoryWork(db, runId);
+                return claimPhotoInventoryWork(db, runId);
             }
           },
         ),
@@ -564,7 +553,6 @@ export function runServicesFor(
       if (claimToken && !claimToken())
         return Promise.reject(new Error("Coordinator has no active claim"));
       return withHostDatabase(env, ctx, async (db, service) => {
-        const { recordAiUsage } = await import("~/server/ai/usage");
         let emailId: EmailId | null = null;
         if (source) {
           const cacheKey = `${source.mailboxId}\0${source.messageId}`;
@@ -572,8 +560,6 @@ export function runServicesFor(
           if (cached !== undefined) {
             emailId = cached;
           } else {
-            const { readRunEmailId } =
-              await import("~/server/domains/purchase-import/repo/gmail/persistence");
             emailId = await readRunEmailId(db, { runId, ...source });
             if (emailId) {
               if (emailIdCache.size >= MAX_CACHED_EMAIL_IDS)
@@ -617,7 +603,7 @@ export function runServicesFor(
           { ...payload, kind: "stop_for_review", payload },
           async () =>
             retryWriteAdmission(async () =>
-              (await import("./run-review")).stopRunForReview(db, {
+              stopRunForReview(db, {
                 runId,
                 operationId: payload.operationId,
                 kind:
@@ -650,17 +636,13 @@ export function runServicesFor(
         receivedEventIds: new Set(parsed.receivedEventIds),
       };
       return retryWriteAdmission(() =>
-        withDatabase(async (db) =>
-          (await import("./run-review")).reconcileSettledRun(db, payload),
-        ),
+        withDatabase(async (db) => reconcileSettledRun(db, payload)),
       );
     },
   };
 }
 
 export async function purchaseAgentMcpTools() {
-  const { purchaseAgentToolCatalog } =
-    await import("~/server/mcp/agent-tool-catalog");
   return purchaseAgentToolCatalog();
 }
 

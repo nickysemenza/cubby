@@ -34,16 +34,16 @@ import {
 } from "~/server/domains/product/repo/find-by-external-ids";
 import { lockProductIdentifierParents } from "~/server/domains/product/repo/identifier-locks";
 import {
-  lookupProductIdentifierSources,
-  resolveProductIdentifierSource,
-} from "~/server/domains/product/repo/product-identifier-source";
-import {
   assertProductCreationProof,
+  findExactProductNameMatchesByName,
   loadProductCreationFacts,
   type IdentityGuardFacts,
   type PendingOwner,
-} from "~/server/domains/product/repo/resolve-names";
-import { findExactProductNameMatchesByName } from "~/server/domains/product/repo/resolve-names";
+} from "~/server/domains/product/repo/identity-guard";
+import {
+  lookupProductIdentifierSources,
+  resolveProductIdentifierSource,
+} from "~/server/domains/product/repo/product-identifier-source";
 import { planLineMatch } from "~/server/domains/purchase-money/policy/accepted-source";
 import { type ExistingExpenseSnapshot } from "~/server/domains/purchase-money/policy/import-lines";
 import { importLineWritePolicy } from "~/server/domains/purchase-money/policy/import-plan";
@@ -64,6 +64,7 @@ import {
   learnPurchaseProductExternalId,
   PurchaseProductExternalIdCollisionError,
 } from "./external-id-learning";
+import { reconsiderRetainedImportProductsAfterCommit } from "./retained-product-reconsideration-runner";
 
 export async function existingExpenses(
   tx: DrizzleTransaction,
@@ -629,9 +630,11 @@ export function lineProductResolver(
           externalId,
         }));
       if (skus.length)
-        await (
-          await import("~/server/domains/purchase-import/repo/retained-product-reconsideration")
-        ).reconsiderRetainedImportProductsAfterCommit(tx, options.actor, skus);
+        await reconsiderRetainedImportProductsAfterCommit(
+          tx,
+          options.actor,
+          skus,
+        );
     },
   };
 }

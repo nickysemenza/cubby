@@ -1,6 +1,7 @@
 import { parseEntityId } from "@cubby/schemas/identifiers";
 import { and, inArray, isNull } from "drizzle-orm";
 
+import { withTransaction } from "~/server/db/helpers/core";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import {
   financialTransaction,
@@ -8,6 +9,7 @@ import {
   sourceOccurrence,
 } from "~/server/db/schema";
 import { createAppError } from "~/server/errors/app-error";
+import { finalizeMerge } from "~/server/generic/merge/repo/core";
 import { repointOwnedReference, changed } from "~/server/kernel/api";
 import type { MergePort } from "~/server/kernel/declare";
 
@@ -77,8 +79,6 @@ export const mergeBankEvents: MergePort = async (
     ids: moved.map((row) => row.id),
     columns: ["acceptedTransactionId"],
   });
-  const { finalizeMerge } = await import("~/server/generic/merge/repo/core");
-  const { withTransaction } = await import("~/server/db/helpers/core");
   await withTransaction(db, (tx) =>
     finalizeMerge(tx, {
       entity: "financialTransaction",

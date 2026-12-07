@@ -62,13 +62,7 @@ import {
 } from "~/server/ai/usage";
 import { withAskDbLimiter, withAsk } from "~/server/kernel/api";
 import { insideProduce } from "~/server/kernel/produce-ledger";
-import {
-  call,
-  runEffect,
-  Thrown,
-  traced,
-  Wave,
-} from "~/server/lib/effect-runtime";
+import { call, runEffect, Thrown, traced } from "~/server/lib/effect-runtime";
 
 import { aiWorkDeferral, withCooperativeAiWork } from "./cooperative-work";
 import {
@@ -85,6 +79,8 @@ import {
   gatewayProviderStop,
   isGatewayAdmissionWait,
 } from "./gateway-egress-client";
+import { modelAskSpecFor } from "./model-ask-spec";
+import { retainModelMedia } from "./model-media";
 import { DECISION_DEADLINE_MS } from "./policy/decision-deadline";
 
 const DECISION_MAX_CHOICES = 255;
@@ -776,43 +772,6 @@ export function settleDecisionWorkItems<T, V>(
   );
 }
 
-/**
- * Two branches of one work item whose questions join the same wave: a branch's
- * question waits until the other branch asks or ends. Every started branch
- * settles before the first failure surfaces, in branch order.
- */
-export async function settleDecisionBranches<A, B>(
-  first: () => Promise<A>,
-  second: () => Promise<B>,
-): Promise<[A, B]> {
-  const ask = preparingAiInputs() ? undefined : decisionWork.getStore();
-  // Each held question joins the owning wave on its own, so one refused
-  // question fails alone.
-  const wave =
-    ask &&
-    new Wave<{ args: DecisionChoiceArgs }, DecisionChoiceResult>(
-      "ai.decision.branches",
-      2,
-      ([question]) =>
-        call(() => ask(question!.args)).pipe(Effect.map((result) => [result])),
-      { fits: () => false },
-    );
-  const branch = <V>(index: number, run: () => Promise<V>) =>
-    wave
-      ? decisionWork.run(
-          (args) => wave.ask(index, { args }),
-          () => run().finally(() => wave.pass(index)),
-        )
-      : run();
-  const [a, b] = await Promise.allSettled([
-    branch(0, first),
-    branch(1, second),
-  ]);
-  if (a.status === "rejected") throw a.reason;
-  if (b.status === "rejected") throw b.reason;
-  return [a.value, b.value];
-}
-
 export async function runDecisionChoices(
   args: readonly DecisionChoiceArgs[],
 ): Promise<DecisionChoiceResult[]> {
@@ -829,7 +788,7 @@ export async function runDecisionChoices(
 }
 
 /** A finite set of independent work: retain ownership and settle every started request. */
-export async function settleDecisionChoices<T>(
+async function settleDecisionChoices<T>(
   items: readonly T[],
   questionFor: (item: T) => DecisionChoiceArgs,
   options: {
@@ -978,8 +937,7 @@ async function runDecisionChoiceInternal(
       ranked: [],
     };
   if (args.usage.db && !args.usage.ownAsk && !insideProduce() && !args.port) {
-    const { modelAskFor } = await import("./model-asks");
-    const kind = modelAskFor(feature);
+    const kind = modelAskSpecFor(feature);
     const result = await withAsk(
       args.usage.db,
       {
@@ -999,9 +957,7 @@ async function runDecisionChoiceInternal(
           };
         },
       },
-      await (
-        await import("./model-media")
-      ).retainModelMedia({
+      await retainModelMedia({
         kind: "choice",
         model: feature.model,
         subject: args.subject,

@@ -33,11 +33,7 @@ import {
   inheritedFieldSql,
 } from "~/server/db/computed/effective-field";
 import { DECLARED_EDGE_DELETE_POLICIES } from "~/server/db/generated/declared-edges.gen";
-import {
-  unwrapDb,
-  withHouseholdWrite,
-  withTransaction,
-} from "~/server/db/helpers/core";
+import { unwrapDb, withTransaction } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { relationalSql } from "~/server/db/helpers/relational-sql";
 import { buildPartialUpdateValues } from "~/server/db/helpers/transform";
@@ -72,6 +68,7 @@ import { listScaffold } from "~/server/generic/list/repo/list";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
 import { insertWithShortcode } from "~/server/generic/shortcode/repo/shortcode-utils";
 import { enterHouseholdGate } from "~/server/kernel/gate";
+import { withHouseholdWrite } from "~/server/kernel/household-write";
 
 import { accountPartyPeriodItemsSql } from "./funding-sql";
 

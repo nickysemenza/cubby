@@ -6,6 +6,8 @@
  * owned set comes from the reconcilers registered in `kernel/modules.ts`, so
  * it switches on per domain as each module is added.
  */
+import { loadProductionKernel } from "~/server/kernel/production-loader";
+
 import { inKernelApply } from "./kernel-apply-context";
 
 export type OwnedColumn = {
@@ -17,7 +19,6 @@ export type OwnedColumn = {
 
 /** `schema.table` (or `table`) → column → owning scope kind. */
 const owned = new Map<string, Map<string, string>>();
-let production: Promise<void> | null = null;
 
 const tableId = (schema: string | null, table: string) =>
   schema ? `${schema}.${table}` : table;
@@ -377,17 +378,7 @@ export async function guardOwnedWrites(
       );
   }
   if (inKernelApply()) return;
-  // A failed load is retried by the next write: caching the rejection would
-  // fail every later write in the isolate.
-  production ??= import("~/server/kernel/kernel")
-    .then(async (kernel) => {
-      await kernel.productionKernel();
-    })
-    .catch((error: unknown) => {
-      production = null;
-      throw error;
-    });
-  await production;
+  await loadProductionKernel();
   const hits = ownedWrites(sql, params);
   if (hits.length)
     throw new OwnedColumnWriteError(

@@ -17,6 +17,7 @@ import { runProductionKernel } from "~/server/kernel/api";
 import { ClaimLapsedError, drainWorkState } from "~/server/kernel/claim";
 import { touchDrainWork, withExplicitDrain } from "~/server/kernel/context";
 import { definePass } from "~/server/kernel/define";
+import { productionKernel } from "~/server/kernel/kernel";
 import { KERNEL_SLICE_MS } from "~/server/kernel/runner";
 import { retryDoCall } from "~/server/lib/do-retry";
 import { call, leased, runEffect } from "~/server/lib/effect-runtime";
@@ -58,9 +59,7 @@ export const drainPass = definePass({
           return withExplicitDrain(async () => {
             for (const work of pending ?? [])
               touchDrainWork(work.kind, work.name, work.key);
-            const { registry } = await (
-              await import("~/server/kernel/kernel")
-            ).productionKernel();
+            const { registry } = await productionKernel();
             if (progress.phase === "admitting") {
               const requestedAt = new Date(
                 Date.parse(progress.startedAt) + admissionClockOffset(),

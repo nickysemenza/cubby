@@ -1,6 +1,7 @@
 import { cookbookRunReportSchema } from "@cubby/schemas/cookbook";
 import type { ReportBlock, ReportCommand } from "@cubby/schemas/entity-report";
 import { cookbookShortcode, type CookbookId } from "@cubby/schemas/identifiers";
+import { COOKBOOK_COMMAND_CHUNK } from "@cubby/schemas/import-recipe";
 import { countLabel } from "@cubby/shared/pluralize";
 import { and, eq, sql } from "drizzle-orm";
 
@@ -9,6 +10,7 @@ import type { Database } from "~/server/db";
 import { getDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { cookbook } from "~/server/db/schema";
+import { getCookbookSourceCoverage } from "~/server/domains/cookbook/repo/cookbook";
 
 const RETIRED_FORMAT_NOTE: ReportBlock = {
   kind: "note",
@@ -149,11 +151,6 @@ export async function cookbookImportProgressReport(
   id: CookbookId,
 ): Promise<ReportBlock[]> {
   const cookbookId = cookbookShortcode.parse(code);
-  const [{ getCookbookSourceCoverage }, { COOKBOOK_COMMAND_CHUNK }] =
-    await Promise.all([
-      import("~/server/domains/cookbook/repo/cookbook"),
-      import("@cubby/schemas/import-recipe"),
-    ]);
   const [row] = await getDb(db)
     .select({ retired: retiredFormat })
     .from(cookbook)

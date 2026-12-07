@@ -1,3 +1,4 @@
+import type { DerivedNutritionMode } from "@cubby/schemas/codec";
 import {
   type IngredientId,
   type IngredientShortcode,
@@ -89,8 +90,12 @@ type AvailabilityProduct = z.output<typeof availabilityProduct> &
 
 export type AvailabilityIngredient = {
   id: IngredientShortcode;
+  internalId: IngredientId;
   name: string;
   usuallyOnHand: boolean;
+  derivedFromIngredientInternalId: IngredientId | null;
+  yieldFactor: number | null;
+  nutritionMode: DerivedNutritionMode | null;
   product: AvailabilityProduct[];
 };
 
@@ -119,6 +124,9 @@ export const getIngredientAvailabilityInputs = async (
             shortcode: ingredient.shortcode,
             name: ingredient.name,
             usuallyOnHand: ingredient.usuallyOnHand,
+            derivedFromIngredientId: ingredient.derivedFromIngredientId,
+            yieldFactor: ingredient.yieldFactor,
+            nutritionMode: ingredient.nutritionMode,
           })
           .from(ingredient)
           .where(and(inArray(ingredient.id, [...ids]), notDeleted(ingredient))),
@@ -135,8 +143,12 @@ export const getIngredientAvailabilityInputs = async (
           ? [
               {
                 id: parseShortcodeFor("ingredient", row.shortcode),
+                internalId: row.id,
                 name: row.name,
                 usuallyOnHand: row.usuallyOnHand,
+                derivedFromIngredientInternalId: row.derivedFromIngredientId,
+                yieldFactor: row.yieldFactor,
+                nutritionMode: row.nutritionMode,
                 product: productsById.get(id) ?? [],
               },
             ]

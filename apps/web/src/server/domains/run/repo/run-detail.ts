@@ -1,9 +1,5 @@
 import { entityRefKey } from "@cubby/schemas/entity";
-import {
-  parseEntityRef,
-  vendorAccountId,
-  type RunId,
-} from "@cubby/schemas/identifiers";
+import { parseEntityRef, type RunId } from "@cubby/schemas/identifiers";
 import {
   agentImportRunPurpose,
   coordinatorModelFor,
@@ -27,12 +23,11 @@ import {
   runInputsErased,
   runRetirementReason,
 } from "@cubby/schemas/run-fields";
-import { and, asc, desc, eq, inArray, notInArray, sql } from "drizzle-orm";
+import { and, asc, desc, eq, notInArray, sql } from "drizzle-orm";
 import { z } from "zod";
 
 import type { RunDetail, RunLogEntry } from "~/contracts/run.contract";
-import type { Database, DrizzleClient, DrizzleTransaction } from "~/server/db";
-import { vendorAccountLabelSql } from "~/server/db/computed/vendor-account-label";
+import type { Database } from "~/server/db";
 import { getDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import {
@@ -40,14 +35,12 @@ import {
   importPreparedOrder,
   importPreparedLine,
   auditLog,
-  entityIdentity,
   purchase,
   run as runTable,
   runControlEvent,
   runOperation,
-  vendorAccount,
+  runStep,
 } from "~/server/db/schema";
-import type { RunTargetRow } from "~/server/domains/run/repo/purpose-lifecycle";
 import { getRunHeaderByShortcode } from "~/server/domains/run/repo/run";
 import {
   buildRunHealth,
@@ -55,86 +48,12 @@ import {
 } from "~/server/domains/run/repo/run-health";
 import { DEBUG_EVENT_KIND } from "~/server/domains/run/repo/run-operation";
 import { sanitizeRunErrorText } from "~/server/domains/run/run-phrases";
+import { lookupEntityLabels } from "~/server/generic/shortcode/repo/shortcode-resolver";
 import { usageModelTier } from "~/server/observability/execution-tier";
-import { runPurposeLifecycle } from "~/server/workflows/runs/run-purposes";
 
 import { loadRunReportedWork } from "./import-review-gaps";
-import { listRunTargetOutcomes, readMailRunGapCategories } from "./run-target";
-
-/**
- * The target outcome receipts of a Run without its own roster, with the
- * public codes its detail shows.
- */
-async function receiptTargets(
-  client: DrizzleClient | DrizzleTransaction,
-  runId: RunId,
-) {
-  const receipts = await listRunTargetOutcomes(client, [runId]);
-  const identities = receipts.length
-    ? await client
-        .select({ id: entityIdentity.id, shortcode: entityIdentity.shortcode })
-        .from(entityIdentity)
-        .where(
-          inArray(
-            entityIdentity.id,
-            receipts.map((receipt) => receipt.entityId),
-          ),
-        )
-    : [];
-  const accountIds = receipts.flatMap((receipt) =>
-    receipt.vendorAccountId
-      ? [vendorAccountId.parse(receipt.vendorAccountId)]
-      : [],
-  );
-  const accounts = accountIds.length
-    ? await client
-        .select({
-          id: vendorAccount.id,
-          shortcode: vendorAccount.shortcode,
-          label: vendorAccountLabelSql,
-        })
-        .from(vendorAccount)
-        .where(inArray(vendorAccount.id, accountIds))
-    : [];
-  return receipts.map((receipt) => ({
-    ...receipt,
-    position: receipt.position ?? null,
-    vendorAccountId: receipt.vendorAccountId ?? null,
-    vendorAccountCode:
-      accounts.find((account) => account.id === receipt.vendorAccountId)
-        ?.shortcode ?? null,
-    vendorAccountLabel:
-      accounts.find((account) => account.id === receipt.vendorAccountId)
-        ?.label ?? null,
-    sourceKind: receipt.sourceKind ?? null,
-    sourceExternalKey: receipt.sourceExternalKey ?? null,
-    entityCode:
-      identities.find((identity) => identity.id === receipt.entityId)
-        ?.shortcode ?? null,
-    completedAt: receipt.completedAt ? new Date(receipt.completedAt) : null,
-  }));
-}
-/**
- * A Run's roster: its purpose's own targets, or its outcome receipts when the
- * purpose keeps none.
- */
-async function runTargets(
-  client: DrizzleClient | DrizzleTransaction,
-  run: { id: RunId; purpose: string },
-): Promise<RunTargetRow[]> {
-  const lifecycle = await runPurposeLifecycle(run.purpose);
-  return lifecycle
-    ? lifecycle.targets(client, run.id)
-    : receiptTargets(client, run.id);
-}
-
-/** The authoritative roster and latest applicable outcomes used by shared Run progress. */
-export function readRunProgressTargets(
-  db: Database,
-  run: { id: RunId; purpose: string },
-) {
-  return runTargets(getDb(db), run);
-}
+import { readMailRunGapCategories } from "./run-target";
+import { runTargets } from "./run-targets";
 
 /**
  * Historical provider-pagination and mailbox-binding receipts: host authority,
@@ -370,6 +289,7 @@ export async function loadRunDetail(
     targets,
     agentModelUsage,
     gapCategories,
+    [lastStep],
   ] = await Promise.all([
     readRunHealthRows(db, run.id, now),
     database
@@ -430,9 +350,15 @@ export async function loadRunDetail(
     run.purpose === "mail_import"
       ? readMailRunGapCategories(database, run.id)
       : Promise.resolve(new Map<string, never>()),
+    database
+      .select({
+        at: sql<Date | null>`max(${runStep.updatedAt})`.mapWith(
+          runStep.updatedAt,
+        ),
+      })
+      .from(runStep)
+      .where(eq(runStep.runId, run.id)),
   ]);
-  const { lookupEntityLabels } =
-    await import("~/server/generic/shortcode/repo/shortcode-resolver");
   const targetNames = await lookupEntityLabels(
     db,
     targets.map((target) => parseEntityRef(target.entityKind, target.entityId)),
@@ -489,6 +415,7 @@ export async function loadRunDetail(
     heartbeat: run.heartbeatAt,
     endedAt: header.endedAt,
     progress,
+    lastStepAt: lastStep?.at ?? null,
     lastTool: operations.at(-1),
     cost,
     lastWatchdogNudgeAt:

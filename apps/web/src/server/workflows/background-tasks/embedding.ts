@@ -1,5 +1,10 @@
 import type { Database } from "~/server/db";
-import { getSemanticEmbeddingConfig } from "~/server/generic/embedding/service/semantic/config";
+import {
+  EMBEDDING_SYNC_KEY,
+  EMBEDDING_SYNC_PASS,
+  getSemanticEmbeddingConfig,
+  PHOTO_EMBEDDING_SYNC_PASS,
+} from "~/server/generic/embedding/service/semantic/config";
 import {
   embedTexts,
   semanticEmbeddingsConfigured,
@@ -29,9 +34,7 @@ export async function scheduleEmbeddingSync(
   db: Database,
   options?: { memberRequested?: boolean },
 ): Promise<void> {
-  const { EMBEDDING_SYNC_KEY, embeddingSyncPass } =
-    await import("~/server/generic/embedding/module");
-  await scheduleMachineryPass(db, embeddingSyncPass, {
+  await scheduleMachineryPass(db, EMBEDDING_SYNC_PASS, {
     key: EMBEDDING_SYNC_KEY,
     memberRequested: options?.memberRequested,
   });
@@ -42,9 +45,7 @@ export async function schedulePhotoEmbeddingSync(
   db: Database,
   options?: { memberRequested?: boolean },
 ): Promise<void> {
-  const { EMBEDDING_SYNC_KEY, photoEmbeddingSyncPass } =
-    await import("~/server/generic/embedding/module");
-  await scheduleMachineryPass(db, photoEmbeddingSyncPass, {
+  await scheduleMachineryPass(db, PHOTO_EMBEDDING_SYNC_PASS, {
     key: EMBEDDING_SYNC_KEY,
     memberRequested: options?.memberRequested,
   });

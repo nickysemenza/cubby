@@ -16,6 +16,10 @@ import {
 } from "~/server/domains/run/repo/run-operation";
 import { createAppError } from "~/server/errors/app-error";
 import {
+  prepareQualityPublications,
+  publishQualitySnapshots,
+} from "~/server/generic/data-quality/repo/stored";
+import {
   householdWrite,
   resolveForRead,
   lockWrites,
@@ -184,8 +188,6 @@ export async function completeMemberSessionAssignment(
       (view) => view.family === "research" && view.entity === target.entityKind,
     );
     if (research) {
-      const { prepareQualityPublications, publishQualitySnapshots } =
-        await import("~/server/generic/data-quality/repo/stored");
       const ids = [target.entityId];
       await publishQualitySnapshots(tx, {
         kind: research.entity,

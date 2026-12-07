@@ -289,9 +289,15 @@ async function writeRunStepPage(
       ),
     )
     .returning({ id: runStep.id });
-  if (changed.length)
-    await recordChange(db, { kind: "projection", categories: ["run"] });
-  return changed.length > 0;
+  if (!changed.length) return false;
+  // A recorded page is the Run's heartbeat: a long step otherwise reports
+  // only its start and finish, so the Run read stale for the whole step.
+  await getDb(db)
+    .update(run)
+    .set({ heartbeatAt: now })
+    .where(eq(run.id, runId));
+  await recordChange(db, { kind: "projection", categories: ["run"] });
+  return true;
 }
 
 /**

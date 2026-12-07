@@ -4,6 +4,7 @@ import { getTableConfig, type PgTable } from "drizzle-orm/pg-core";
 
 import type { Database } from "~/server/db/database";
 import { withKernelApply } from "~/server/db/kernel-apply-context";
+import { recordPiWrites } from "~/server/db/pi-write-context";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 
 import type { ColumnValues } from "./define";
@@ -93,7 +94,6 @@ export async function repointOwnedReference(
         .where(where)
         .returning(),
   );
-  const { recordPiWrites } = await import("~/server/db/pi-write-context");
   await recordPiWrites(
     tx,
     rows.map((row) => String(row.id)),

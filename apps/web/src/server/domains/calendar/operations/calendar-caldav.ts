@@ -23,6 +23,7 @@ import {
   shiftPlainDate,
 } from "~/lib/household-date";
 import { compactEstimateText, formatEstimate } from "~/lib/nutrition-format";
+import { inferFieldSuggestions } from "~/server/ai/operations/ai.server";
 import type { Database, DrizzleTransaction } from "~/server/db";
 import { effectiveFieldSql } from "~/server/db/computed/effective-field";
 import {
@@ -188,8 +189,6 @@ async function suggestTaskTrade(
   actorId: UserId,
   summary: string,
 ): Promise<Trade | null> {
-  const { inferFieldSuggestions } =
-    await import("~/server/ai/operations/ai.server");
   const output = await inferFieldSuggestions(
     { db, actorContext: buildActorContext(actorId, "caldav") },
     {

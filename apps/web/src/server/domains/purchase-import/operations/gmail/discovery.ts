@@ -46,6 +46,7 @@ import { email as emailTable, run as runTable } from "~/server/db/schema";
 import { recordDiscoveryEmailReceipt } from "~/server/domains/email/repo/discovery-email-audit";
 import { historyDeferredEmailSql } from "~/server/domains/email/repo/email-sql";
 import { launchQueuedControlledMailImport } from "~/server/domains/purchase-import/operations/gmail/controlled-import";
+import { settleClassifiedMailLink } from "~/server/domains/purchase-import/operations/mail-import-claim";
 import {
   findControlledMailImport,
   controlledDeferredMailIds,
@@ -77,6 +78,7 @@ import {
 import { emitEmailRunAssignment } from "~/server/domains/purchase-import/repo/mail-run-kernel";
 import { HISTORICAL_MAIL_SOURCE_IDENTITY_VERSION } from "~/server/domains/purchase-import/repo/mail-source-identity";
 import { readRun } from "~/server/domains/run/repo/ai-work-state";
+import { writeRunningAttemptProgress } from "~/server/domains/run/repo/ai-work-state";
 import { ensureRun } from "~/server/domains/run/repo/ensure-run";
 import {
   runPassMemberRequested,
@@ -128,6 +130,7 @@ import {
 } from "../../repo/gmail/sync";
 import { isGmailAuthorizationFailure } from "../../repo/gmail/tokens";
 import type { startMailImport } from "../../repo/mail-import-run";
+import { startMailImport as startMailImportImported } from "../../repo/mail-import-run";
 import { ingestGmailMessages } from "../../service/gmail/ingest";
 import type { MailRelevance } from "../../service/gmail/relevance";
 import type { MailTriage } from "../../service/gmail/triage";
@@ -1135,9 +1138,7 @@ export async function listMailDiscovery(
       page.messageIds = page.messageIds.filter((id) => !known.has(id));
     }
     const more = continuing(page.nextCoverage);
-    const frozen = await (
-      await import("~/server/domains/run/repo/ai-work-state")
-    ).writeRunningAttemptProgress(
+    const frozen = await writeRunningAttemptProgress(
       db,
       runEntityId.parse(params.runId),
       params.attempt,
@@ -1202,9 +1203,7 @@ export async function saveMailDiscoveryBatch(
       historyAcquisition: page.broad,
       triage: ports.triage,
       relevance: ports.relevance,
-      settleClassifiedLink: (
-        await import("~/server/domains/purchase-import/operations/mail-import-claim")
-      ).settleClassifiedMailLink,
+      settleClassifiedLink: settleClassifiedMailLink,
       storage: ports.storage,
     });
     const scope = claimed.progress.discoveryScope;
@@ -1432,10 +1431,7 @@ async function admitDiscoveryOriginals(
   const memberRequested = await runPassMemberRequested(db, claimed.row.id);
   for (const messageIds of await mailAdmissionBatches(db, claimed, ids)) {
     if (!(await discoveryStillClaimed(db, params))) return;
-    await (
-      ports.research ??
-      (await import("../../repo/mail-import-run")).startMailImport
-    )(db, {
+    await (ports.research ?? startMailImportImported)(db, {
       ledgerPartyId: claimed.ledgerPartyId,
       userId: claimed.row.actorUserId,
       parentRunId: claimed.row.id,

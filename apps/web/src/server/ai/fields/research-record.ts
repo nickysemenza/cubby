@@ -47,6 +47,7 @@ import {
   askSubject,
   ASK_OUTCOME_FIELD,
 } from "~/server/kernel/declare";
+import { productionKernel } from "~/server/kernel/kernel";
 
 import {
   fieldsPlanOf,
@@ -221,7 +222,6 @@ export async function recordFieldResearch(
   if (research.notes && !getTableColumns(plan.table).notes)
     throw refused(`${plan.entity} records have no notes to append to.`);
   const proposal = await storedValue(db, plan, field, research);
-  const { productionKernel } = await import("~/server/kernel/kernel");
   const registry = (await productionKernel()).registry;
   const executor = actor.agentId ?? `member:${actor.userId}`;
   const sessionId = research.run

@@ -24,6 +24,7 @@ const ingredientProvenance = {
   itemsRelation: itemsRelation.nullish(),
   quantity: storedIngredientQuantitySchema.nullish(),
   parseQuality: storedParseQualitySchema.nullish(),
+  retainedFraction: z.number().gt(0).lte(1).nullish(),
 };
 
 /**

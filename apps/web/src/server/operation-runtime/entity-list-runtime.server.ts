@@ -3,6 +3,7 @@ import { z } from "zod";
 import { entityListContract } from "~/contracts/entity-list.contract";
 import { entityListInputSchema } from "~/entity/model/list-contracts";
 import { loadEntityListSchemas } from "~/entity/model/read-schemas/loaders";
+import { executeEntityAs } from "~/server/entity-kernel/execute";
 import { resolveFilterTokens } from "~/server/entity-kernel/filter-tokens";
 import { listOperations } from "~/server/entity-kernel/list-operations";
 import { executeEntitySelectionIds } from "~/server/entity-kernel/selection-ids";
@@ -111,8 +112,6 @@ export const entityListHandlers = implementOperationDomain(entityListContract, {
           selectedFields: input.fields,
         } as unknown as z.output<typeof schemas.selectedListOutput>;
       }
-      const { executeEntityAs } =
-        await import("~/server/entity-kernel/execute");
       const result = await executeEntityAs(context, "list", resolved);
       // SAFETY: as above, the kernel list returns validated public envelopes.
       return {

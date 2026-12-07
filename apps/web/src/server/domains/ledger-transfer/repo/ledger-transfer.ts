@@ -17,10 +17,7 @@ import {
 import type { Database, DrizzleTransaction } from "~/server/db";
 import { minorToDollarsSql } from "~/server/db/computed/money";
 import { DECLARED_EDGE_DELETE_POLICIES } from "~/server/db/generated/declared-edges.gen";
-import {
-  databaseForTransaction,
-  withHouseholdWrite,
-} from "~/server/db/helpers/core";
+import { databaseForTransaction } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { outer, related } from "~/server/db/helpers/related";
 import {
@@ -54,8 +51,10 @@ import {
   resolveAllOrThrow,
   resolveOrThrow,
 } from "~/server/generic/shortcode/repo/shortcode-resolver";
+import { withHouseholdWrite } from "~/server/kernel/household-write";
 
 import { updateTransferEvent } from "./transfer-mutations";
+import { createTransferEvent } from "./transfer-mutations";
 
 const transferSourceClaimsSql = sql<LedgerSourceClaimRow[]>`COALESCE((
   SELECT jsonb_agg(jsonb_strip_nulls(jsonb_build_object(
@@ -256,7 +255,6 @@ export const createLedgerTransfer = defineMutationWriter({
     data: LedgerTransferCreateInput,
     actor: ActorContext,
   ) => {
-    const { createTransferEvent } = await import("./transfer-mutations");
     const id = await withHouseholdWrite(db, async (tx) => {
       const parties = await resolvePartyIds(tx, data);
       const evidence = await resolveAllOrThrow(

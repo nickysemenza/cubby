@@ -27,6 +27,8 @@ import { getHouseholdMachineryStub } from "~/server/machinery/client";
 /** Matches `RUN_WAITER` in `server/kernel/vocab.ts` without crossing the repository boundary. */
 const RUN_WAITER = "run";
 const STALE_RUN_GRACE_MS = 15 * 60_000;
+/** The claim a live RunDO turn holds in health: its stall cutoff, not a timer. */
+const RUN_ACTOR_CLAIM = "run_actor";
 
 /** Only live waiter links authorize attribution of a shared Ask to a Run. */
 const runOwnsAsk = (runId: SQL) => askWaitedOnByRun(sql`a`, runId);
@@ -100,7 +102,7 @@ function summarizeActorHealth(
     key: summary.runId,
     stage,
     cursor: null,
-    claimToken: liveRunning ? "run_actor" : null,
+    claimToken: liveRunning ? RUN_ACTOR_CLAIM : null,
     claimDeadline: liveRunning
       ? new Date(updatedMs + STALE_RUN_GRACE_MS).toISOString()
       : null,
@@ -218,6 +220,8 @@ export function buildRunHealth(
     failureCode: string | null;
     heartbeat: Date | null;
     progress: RunProgressEvent[];
+    /** The latest recorded step page: a long step's progress between its events. */
+    lastStepAt?: Date | null;
     endedAt: Date | null;
     now: Date;
     lastTool: WorkOperation | undefined;
@@ -271,6 +275,7 @@ export function buildRunHealth(
   const at = Math.max(
     ...phases.map((p) => Date.parse(p.endedAt ?? p.startedAt)),
     input.lastTool?.completedAt?.getTime() ?? 0,
+    input.lastStepAt?.getTime() ?? 0,
   );
   const age = (ms: number) =>
     Math.max(0, Math.floor((input.now.getTime() - ms) / 1000));
@@ -279,14 +284,7 @@ export function buildRunHealth(
   const nextWakeAt =
     ended || (verdict === "held" && !waitingOn?.until) || verdict === "stalled"
       ? null
-      : (waitingOn?.until ??
-        (actualLease && !actualLease.expired
-          ? actualLease.deadline
-          : (active
-              .filter((p) => p.stage === "waiting")
-              .map((p) => p.availableAt)
-              .filter((at): at is string => !!at)
-              .sort()[0] ?? null)));
+      : nextWake(active, actualLease, waitingOn);
   return {
     verdict,
     waitingOn: ended ? null : waitingOn,
@@ -318,6 +316,33 @@ export function buildRunHealth(
     externalGate: ended ? null : externalGate,
     debug: { passes },
   };
+}
+
+/**
+ * When the Run next moves on its own. A working RunDO re-arms its alarm right
+ * after each turn; its lease deadline is only the stall cutoff, so it is no
+ * wake.
+ */
+function nextWake(
+  active: PassDebug[],
+  lease: ReturnType<typeof runLease>,
+  waitingOn: RunWaitingOn | null,
+): string | null {
+  if (waitingOn?.until) return waitingOn.until;
+  if (lease && !lease.expired) {
+    const actorTurning = active.some(
+      (p) =>
+        p.claimToken === RUN_ACTOR_CLAIM && p.claimDeadline === lease.deadline,
+    );
+    return actorTurning ? null : lease.deadline;
+  }
+  return (
+    active
+      .filter((p) => p.stage === "waiting")
+      .map((p) => p.availableAt)
+      .filter((at): at is string => !!at)
+      .sort()[0] ?? null
+  );
 }
 
 function healthVerdict(facts: {

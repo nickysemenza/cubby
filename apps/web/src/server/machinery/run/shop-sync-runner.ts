@@ -93,10 +93,6 @@ export function registerShopSyncDomainPorts(ports: ShopSyncDomainPorts): void {
 
 async function resolveShopSyncDomainPorts(): Promise<ShopSyncDomainPorts> {
   if (!registeredDomainPorts) {
-    // Bootstraps domain port registration via the sanctioned workflows entry point.
-    await import("~/server/workflows/kernel-passes");
-  }
-  if (!registeredDomainPorts) {
     throw new Error("Shop sync domain ports are not registered.");
   }
   return registeredDomainPorts;

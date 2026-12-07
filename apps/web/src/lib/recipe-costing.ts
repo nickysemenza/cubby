@@ -7,6 +7,8 @@ import type {
   WCostingInput,
   WCostingRecipe,
   WCostingRow,
+  WDerivedNeedsInput,
+  WDerivedNeedsResult,
   WLineOption,
   WMeasureResult,
   WNeedsInput,
@@ -60,18 +62,24 @@ import { wasm } from "~/lib/wasm";
 export type RecipeCostingIngredient = Pick<
   IngredientWithFoodLeanOut,
   "id" | "name" | "naKinds"
-> & {
-  product: Pick<
-    RawProductWithMappingsAndFood,
-    | "id"
-    | "price"
-    | "unitMappings"
-    | "food"
-    | "labelNutrition"
-    | "fdc_id"
-    | "primaryGtin"
-  >[];
-};
+> &
+  Partial<
+    Pick<
+      IngredientWithFoodLeanOut,
+      "derivedFromIngredientId" | "yieldFactor" | "nutritionMode"
+    >
+  > & {
+    product: Pick<
+      RawProductWithMappingsAndFood,
+      | "id"
+      | "price"
+      | "unitMappings"
+      | "food"
+      | "labelNutrition"
+      | "fdc_id"
+      | "primaryGtin"
+    >[];
+  };
 
 // The costing engine (two-pass totals, consumption model, sub-recipe yield
 // scaling, baker %, diagnostics) lives in Rust — recipebridge's costing module
@@ -175,6 +183,10 @@ export const convertAmountsToPrice = (
 export const evaluateAvailability = (
   input: WAvailabilityInput,
 ): WAvailabilityResult => wasm.evaluate_availability(input);
+
+export const convertDerivedNeeds = (
+  input: WDerivedNeedsInput,
+): WDerivedNeedsResult => wasm.convert_derived_needs(input);
 
 /**
  * Flatten planned recipe lines into scaled per-ingredient needs, recursing
@@ -324,8 +336,12 @@ const toWRow = (
     section_name: row.sectionName,
     optional: row.optional ?? false,
     ...(row.usage ? { usage: row.usage } : {}),
+    ...(row.form != null ? { form: row.form } : {}),
     ...(row.densityQualifier
       ? { density_qualifier: row.densityQualifier }
+      : {}),
+    ...(row.retainedFraction != null
+      ? { retained_fraction: row.retainedFraction }
       : {}),
     ...(options.length > 0 ? { options } : {}),
   };
@@ -409,7 +425,11 @@ const rowNutritionSource = (
   if (!targetId) return "none";
   const ing = ingMap[targetId];
   if (!ing) return "none";
-  const sources = ing.product.map((p) => productNutritionSource(p));
+  const nutritionIng =
+    ing.derivedFromIngredientId && ing.nutritionMode === "conserved"
+      ? (ingMap[ing.derivedFromIngredientId] ?? ing)
+      : ing;
+  const sources = nutritionIng.product.map((p) => productNutritionSource(p));
   const hasLabel = sources.includes("label");
   const hasUsda = sources.includes("usda");
   if (hasLabel && hasUsda) return "mixed";
@@ -448,6 +468,7 @@ const toRowDiagnostic = (
       : { ok: false, error: r.nutrients.error },
     nutritionSource: rowNutritionSource(r, ingMap),
     missing: r.missing,
+    ...(r.warnings && r.warnings.length > 0 ? { warnings: r.warnings } : {}),
   };
   if (r.paths) {
     diagnostic.paths = {
@@ -578,6 +599,17 @@ export const computeRecipeCostingList = (
       id,
       products: ing.product.map(toWProductInput),
       nutrient_opt_out_codes: nutrientOptOutCodes(ing.naKinds ?? []),
+      ...(ing.derivedFromIngredientId &&
+      ing.yieldFactor != null &&
+      ing.nutritionMode
+        ? {
+            derived_from: {
+              source_ingredient_id: ing.derivedFromIngredientId,
+              yield_factor: ing.yieldFactor,
+              nutrition_mode: ing.nutritionMode,
+            },
+          }
+        : {}),
     })),
     nutrient_targets: nutrientTargets(),
     explain: opts.explain ?? false,

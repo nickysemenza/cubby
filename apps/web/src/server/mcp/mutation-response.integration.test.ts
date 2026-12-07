@@ -215,12 +215,14 @@ describe("mutation response demand", () => {
       "entity",
       {
         action: "create",
-        entity: "product",
-        resultDetail: "summary",
-        data: makeProductInput({
-          name: "Synthetic historical ingredient product",
-          ingredientId: ingredientShortcode.parse(ingredient.shortcode),
-        }),
+        input: {
+          entity: "product",
+          resultDetail: "summary",
+          data: makeProductInput({
+            name: "Synthetic historical ingredient product",
+            ingredientId: ingredientShortcode.parse(ingredient.shortcode),
+          }),
+        },
       },
       kernelRequestContext(context),
       { entityKernel: context },
@@ -239,10 +241,12 @@ describe("mutation response demand", () => {
       "entity",
       {
         action: "update",
-        entity: "product",
-        id,
-        resultDetail: "summary",
-        data: { name: "Synthetic renamed historical ingredient product" },
+        input: {
+          entity: "product",
+          id,
+          resultDetail: "summary",
+          data: { name: "Synthetic renamed historical ingredient product" },
+        },
       },
       kernelRequestContext(context),
       { entityKernel: context },
@@ -317,13 +321,15 @@ describe("mutation response demand", () => {
         "entity",
         {
           action: "create",
-          entity: "product",
-          resultDetail,
-          data: makeProductInput({
-            name: expectedName,
-            ingredientId: ingredientShortcode.parse(ingredient.shortcode),
-            price: 2,
-          }),
+          input: {
+            entity: "product",
+            resultDetail,
+            data: makeProductInput({
+              name: expectedName,
+              ingredientId: ingredientShortcode.parse(ingredient.shortcode),
+              price: 2,
+            }),
+          },
         },
         kernelRequestContext(context),
         { entityKernel: context },
@@ -344,10 +350,12 @@ describe("mutation response demand", () => {
         "entity",
         {
           action: "update",
-          entity: "product",
-          id: identity,
-          data: { name: expectedName },
-          resultDetail,
+          input: {
+            entity: "product",
+            id: identity,
+            data: { name: expectedName },
+            resultDetail,
+          },
         },
         kernelRequestContext(context),
         { entityKernel: context },
@@ -372,24 +380,26 @@ describe("mutation response demand", () => {
           "entity",
           {
             action: "create",
-            entity,
-            resultDetail,
-            data:
-              entity === "task"
-                ? { name, trade: "other" }
-                : makeProductInput({
-                    name,
-                    externalIds: [
-                      {
-                        source: "gtin",
-                        kind: "gtin_14",
-                        externalId:
-                          resultDetail === "summary"
-                            ? "02900000000018"
-                            : "02900000000025",
-                      },
-                    ],
-                  }),
+            input: {
+              entity,
+              resultDetail,
+              data:
+                entity === "task"
+                  ? { name, trade: "other" }
+                  : makeProductInput({
+                      name,
+                      externalIds: [
+                        {
+                          source: "gtin",
+                          kind: "gtin_14",
+                          externalId:
+                            resultDetail === "summary"
+                              ? "02900000000018"
+                              : "02900000000025",
+                        },
+                      ],
+                    }),
+            },
           },
           kernelRequestContext(context),
           { entityKernel: context },
@@ -407,10 +417,12 @@ describe("mutation response demand", () => {
           "entity",
           {
             action: "update",
-            entity,
-            id,
-            data: { name: updatedName },
-            resultDetail,
+            input: {
+              entity,
+              id,
+              data: { name: updatedName },
+              resultDetail,
+            },
           },
           kernelRequestContext(context),
           { entityKernel: context },

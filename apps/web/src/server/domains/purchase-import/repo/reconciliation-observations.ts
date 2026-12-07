@@ -8,7 +8,6 @@ import {
   sourceOrderObservationBindings,
   type ImportWriterInput,
 } from "@cubby/schemas/purchase-import";
-import { sha256Hex } from "@cubby/shared/sha256";
 import { and, asc, eq, inArray, isNotNull, isNull, or, sql } from "drizzle-orm";
 import { z } from "zod";
 
@@ -28,8 +27,10 @@ import {
   purchase,
   sourceOrderObservation,
 } from "~/server/db/schema";
+import { recordImportedShipmentEvidence } from "~/server/domains/purchase-import/repo/shipment-intake";
 import { orderEventKey } from "~/server/domains/purchase-money/policy/payment-keys";
 import { resolveOrderScopeKeys } from "~/server/domains/purchase-money/repo/order-aliases";
+import { orderEvidence } from "~/server/domains/purchase-money/repo/order-evidence";
 import {
   type LiveSourceOrder,
   readImportSourceClaimFamily,
@@ -39,25 +40,19 @@ import {
   sourceObservationIdentityMatches,
   sourceObservationIdentitySql,
 } from "~/server/domains/purchase-money/repo/source-observation-identity";
+import { logAuditEntry } from "~/server/generic/audit-log/repo/audit-log";
 import { append } from "~/server/kernel/api";
 import { evidenceRow } from "~/server/kernel/declare";
 import { enterWriteTransaction } from "~/server/kernel/gate";
-import { jsonSnapshot } from "~/server/lib/canonical-json";
 
-/** JSONB changes object-key order; review hashes must describe values, not serialization order. */
-export function reconciliationFingerprint(value: unknown): Promise<string> {
-  const objectSchema = z.record(z.string(), z.json());
-  const canonical = (input: z.infer<typeof jsonSnapshot>): string => {
-    if (Array.isArray(input)) return `[${input.map(canonical).join(",")}]`;
-    const object = objectSchema.safeParse(input);
-    if (!object.success) return JSON.stringify(input);
-    return `{${Object.keys(object.data)
-      .sort()
-      .map((key) => `${JSON.stringify(key)}:${canonical(object.data[key]!)}`)
-      .join(",")}}`;
-  };
-  return sha256Hex(canonical(jsonSnapshot.parse(value)));
-}
+import { reconciliationFingerprint } from "./reconciliation-fingerprint";
+import {
+  planReconciliationBindings,
+  planReconciliationFinal,
+  planReconciliationOutputFingerprint,
+} from "./reconciliation-plan";
+
+export { reconciliationFingerprint };
 
 /** Subject-free captures prove their Purchase through the live economic event owner. */
 export async function sourceObservationOwnsPurchase(
@@ -208,11 +203,12 @@ export async function recordSourceOrderObservation(
   const [orderScopeKey] = await resolveOrderScopeKeys(db, [values]);
   const observationId = crypto.randomUUID();
   await append(db, [
-    evidenceRow(
-      (await import("~/server/domains/purchase-money/repo/order-evidence"))
-        .orderEvidence,
-      { ...values, orderScopeKey, id: observationId, createdAt: new Date() },
-    ),
+    evidenceRow(orderEvidence, {
+      ...values,
+      orderScopeKey,
+      id: observationId,
+      createdAt: new Date(),
+    }),
   ]);
   const [created] = await tx
     .select()
@@ -411,11 +407,6 @@ export async function recordReviewedSourceMetadata(
     typeof import("@cubby/schemas/purchase-import").sourceOrderReconciliationReview
   >,
 ): Promise<void> {
-  const {
-    planReconciliationBindings,
-    planReconciliationOutputFingerprint,
-    planReconciliationFinal,
-  } = await import("./reconciliation-plan");
   const claimId =
     state.association?.sourceClaimId ??
     state.observation.sourceClaimId ??
@@ -556,14 +547,10 @@ export async function recordReviewedSourceMetadata(
     fix,
     state.family.root.ledgerPartyId,
   );
-  await (
-    await import("~/server/domains/purchase-import/repo/shipment-intake")
-  ).recordImportedShipmentEvidence(
+  await recordImportedShipmentEvidence(
     databaseForTransaction(tx),
     final.shipment,
     actor,
   );
-  await (
-    await import("~/server/generic/audit-log/repo/audit-log")
-  ).logAuditEntry(tx, actor, final.audit);
+  await logAuditEntry(tx, actor, final.audit);
 }

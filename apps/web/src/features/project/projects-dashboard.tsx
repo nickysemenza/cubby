@@ -51,6 +51,7 @@ import { type KeyNumber, KeyNumbers } from "~/ui/records/key-numbers";
 import { Badge } from "~/ui/reui/badge";
 import { DateDisplay } from "~/ui/values/date-display";
 
+import { TaskStatusBoard } from "./charts/task-status-board";
 import {
   defaultFilters,
   type Filters,
@@ -68,11 +69,6 @@ import { StatusIcon } from "./shared";
 const ProjectAnalytics = lazy(() =>
   import("./project-portfolio-analytics-view").then((m) => ({
     default: m.ProjectPortfolioAnalyticsView,
-  })),
-);
-const TaskStatusBoard = lazy(() =>
-  import("./charts/task-status-board").then((m) => ({
-    default: m.TaskStatusBoard,
   })),
 );
 
@@ -351,12 +347,10 @@ function OverviewView({
         title="Task status"
         caption="Projects with the most open work first"
       >
-        <Suspense fallback={<Skeleton className="h-48 w-full" />}>
-          <TaskStatusBoard
-            breakdown={data.taskStatusByProject}
-            projects={data.projects}
-          />
-        </Suspense>
+        <TaskStatusBoard
+          breakdown={data.taskStatusByProject}
+          projects={data.projects}
+        />
       </Section>
     </Stack>
   );

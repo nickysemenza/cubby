@@ -1,5 +1,4 @@
 import { Link } from "@tanstack/react-router";
-import { lazy, Suspense } from "react";
 
 import { createActionFor } from "~/entity/actions/action-items";
 import { CreateDialogAction } from "~/entity/editing/create-dialog-action";
@@ -16,6 +15,7 @@ import { Button } from "~/ui/primitives/button";
 
 import { Arriving } from "./arriving";
 import { CubbyHandled } from "./cubby-handled";
+import EntityCount from "./entitycount";
 import type { HomeAsOfWindow } from "./home-as-of-window";
 import { HomeKeyNumbers } from "./home-key-numbers";
 import { HomeCard, HomeRowsLoading } from "./home-list";
@@ -29,8 +29,6 @@ import { PinnedViews } from "./pinned-views";
 import { RecentActivityFeed } from "./recent-activity-feed";
 import { WhereIsMyUpdate } from "./where-is-my-update";
 import { WorkStatusLine } from "./work-status-line";
-
-const EntityCount = lazy(() => import("./entitycount"));
 
 const LOG_MEAL = createActionFor("meal");
 const NEW_TASK = createActionFor("task");
@@ -100,15 +98,7 @@ export function TodayPage({ asOf }: { asOf: HomeAsOfWindow }) {
                 title="Browse records"
                 caption="Jump into any record list or add a new item"
               >
-                <Suspense
-                  fallback={
-                    <output className="block min-h-24 text-sm text-muted-foreground">
-                      Loading record counts…
-                    </output>
-                  }
-                >
-                  <EntityCount />
-                </Suspense>
+                <EntityCount />
               </Section>
             </HomeCard>
           </div>

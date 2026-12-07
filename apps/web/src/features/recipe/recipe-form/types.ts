@@ -100,6 +100,7 @@ const ingItemFields = {
   itemsRelation: itemsRelation.nullish(),
   quantity: storedIngredientQuantitySchema.nullish(),
   parseQuality: parseQualityDraft.nullish(),
+  retainedFraction: z.number().gt(0).lte(1).nullish(),
   // The current ingredient's aliases, so the "re-parse" check can tell real drift
   // from a parse that just matches one of its aliases. Display-only, not submitted.
   aliases: z.array(z.string()).optional(),

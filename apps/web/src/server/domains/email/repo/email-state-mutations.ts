@@ -9,6 +9,15 @@ import {
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { email, emailClassificationObservation } from "~/server/db/schema";
 import {
+  emailPredictionEvidence,
+  emailStateColumns,
+} from "~/server/domains/email/repo/email-evidence";
+import { recordEmailClassificationApplication } from "~/server/domains/purchase-import/repo/gmail/observations";
+import {
+  gmailPublicationTransaction,
+  deferEmailStateReconcile,
+} from "~/server/domains/purchase-import/repo/gmail/publication-context";
+import {
   householdWrite,
   append,
   reconcileNow,
@@ -60,10 +69,6 @@ async function writeEmailState(
   settle: "readBack" | "write" | "caller",
 ) {
   const source = isTransaction(db) ? databaseForTransaction(db) : db;
-  const { emailStateColumns, emailPredictionEvidence } =
-    await import("~/server/domains/email/repo/email-state");
-  const { gmailPublicationTransaction, deferEmailStateReconcile } =
-    await import("~/server/domains/purchase-import/repo/gmail/admitted-source");
   // Inside a Gmail publication the write joins it (see `joinGmailPublication`).
   const write = (
     work: (database: Database) => Promise<(typeof email.$inferSelect)[]>,
@@ -125,8 +130,6 @@ async function writeEmailState(
           previous.reason === input.reason &&
           previous.classificationVersion === input.classificationVersion
         ) {
-          const { recordEmailClassificationApplication } =
-            await import("~/server/domains/purchase-import/repo/gmail/observations");
           // Reconciled with the written rows below.
           await recordEmailClassificationApplication(database, previous.id, {
             reconcile: false,

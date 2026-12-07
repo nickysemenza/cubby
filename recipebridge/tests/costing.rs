@@ -37,6 +37,7 @@ fn mapping(a: (f64, &str), b: (f64, &str)) -> WUnitMapping {
 fn ingredient(id: &str, mappings: Vec<WUnitMapping>) -> WCostingIngredient {
     WCostingIngredient {
         nutrient_opt_out_codes: vec![],
+        derived_from: None,
         id: id.to_string(),
         products: vec![WProductInput {
             id: format!("prod-{id}"),
@@ -55,6 +56,7 @@ fn ingredient(id: &str, mappings: Vec<WUnitMapping>) -> WCostingIngredient {
 fn priced_ingredient(id: &str, price: f64, mappings: Vec<WUnitMapping>) -> WCostingIngredient {
     WCostingIngredient {
         nutrient_opt_out_codes: vec![],
+        derived_from: None,
         id: id.to_string(),
         products: vec![WProductInput {
             id: format!("prod-{id}"),
@@ -69,6 +71,7 @@ fn priced_ingredient(id: &str, price: f64, mappings: Vec<WUnitMapping>) -> WCost
 fn empty_ingredient(id: &str) -> WCostingIngredient {
     WCostingIngredient {
         nutrient_opt_out_codes: vec![],
+        derived_from: None,
         id: id.to_string(),
         products: vec![],
     }
@@ -875,6 +878,7 @@ fn scalar_priced_product_still_costs_whole_packages_exactly() {
 fn stored_money_edge_wins_when_cheaper_than_the_scalar_price() {
     let olive_oil = WCostingIngredient {
         nutrient_opt_out_codes: vec![],
+        derived_from: None,
         id: "olive-oil".to_string(),
         products: vec![
             // 750 ml bottle @ $15.29 → $0.0204/ml
@@ -917,6 +921,7 @@ fn scalar_price_wins_when_cheaper_than_the_stored_money_edge() {
     // that. The bag works out to $0.10 for 100 g, the edge to $1.00.
     let both = WCostingIngredient {
         nutrient_opt_out_codes: vec![],
+        derived_from: None,
         id: "both".to_string(),
         products: vec![WProductInput {
             id: "prod-both".to_string(),
@@ -994,6 +999,7 @@ fn packaged(id: &str, price: Option<f64>, mappings: Vec<WUnitMapping>) -> WProdu
 fn multi_product(id: &str, products: Vec<WProductInput>) -> WCostingIngredient {
     WCostingIngredient {
         nutrient_opt_out_codes: vec![],
+        derived_from: None,
         id: id.to_string(),
         products,
     }

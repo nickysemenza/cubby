@@ -27,6 +27,7 @@ import {
 } from "~/server/domains/purchase/repo/purchase-product-pills";
 import { editShipmentReferences } from "~/server/domains/shipment/repo/evidence";
 import { shipmentSearch } from "~/server/domains/shipment/repo/search-read-shipment";
+import { updateShipmentWhere } from "~/server/domains/shipment/repo/shipment-mutations";
 import { loadEmailsByShipmentIds } from "~/server/domains/shop/repo/shop-order-emails";
 import {
   createEntityCrud,
@@ -37,6 +38,7 @@ import {
 } from "~/server/entity-kernel/repo/repository";
 import { createAppError } from "~/server/errors/app-error";
 import { listScaffold } from "~/server/generic/list/repo/list";
+import { policyDelete } from "~/server/generic/removal/repo/dispositions";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
 
 const loadShipmentProducts = async (
@@ -169,9 +171,6 @@ const updateShipment = defineMutationWriter({
           { shipmentId: code, carrierId, extraTrackingNumbers },
           actor,
         );
-      const { updateShipmentWhere } =
-        await import("~/server/domains/shipment/repo/shipment-mutations");
-      const { eq } = await import("drizzle-orm");
       const id = await resolveOrThrow(tx, "shipment", code);
       await updateShipmentWhere(tx, otherFields, eq(shipment.id, id), actor);
       return readOutput({ entityId: id });
@@ -188,8 +187,6 @@ export const shipmentRepository = defineRepository("shipment", {
         "CONSTRAINT_VIOLATION",
         "Retiring a Shipment requires an interactive member decision.",
       );
-    const { policyDelete } =
-      await import("~/server/generic/removal/repo/dispositions");
     return policyDelete("shipment", DECLARED_EDGE_DELETE_POLICIES.shipment)(
       ctx.db,
       ids,

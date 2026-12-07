@@ -3,15 +3,23 @@ import { sql, type SQL } from "drizzle-orm";
 
 import type { UnparsedError } from "~/lib/error-utils";
 import type { Database } from "~/server/db";
+import { repositoryQueries } from "~/server/db/repository-access.boundary";
+import { ringDueDeviceWork } from "~/server/domains/image-processing/repo/image-processing-ring";
+import { dispatchBackgroundAlerts } from "~/server/generic/push/repo/delivery";
 import { runDispatchedPass, runProductionKernel } from "~/server/kernel/api";
+import { kernelSliceDeadline, withWorkContext } from "~/server/kernel/context";
+import { productionKernel } from "~/server/kernel/kernel";
+import { KERNEL_SLICE_MS, kernelNextSql } from "~/server/kernel/runner";
+import { markHouseholdMachineryDirtyDrained } from "~/server/machinery/client";
 
 import type { BackgroundQueueBatch } from "../background-queue-types";
+import { ackWakeRecovery } from "./wake-recovery";
 import {
   clearDeliveredWakes,
   collectDeliveryWakes,
   offerWake,
   wakeKernel,
-} from "./publish";
+} from "./wake-transport";
 
 export interface BackgroundQueueConsumerPorts {
   readonly captureException: (error: UnparsedError) => void;
@@ -37,11 +45,6 @@ export async function handleBackgroundQueueBatch(
   batch: BackgroundQueueBatch,
   ports: BackgroundQueueConsumerPorts,
 ) {
-  const { KERNEL_SLICE_MS, kernelNextSql } =
-    await import("~/server/kernel/runner");
-  const { productionKernel } = await import("~/server/kernel/kernel");
-  const { repositoryQueries } =
-    await import("~/server/db/repository-access.boundary");
   try {
     const bodies = batch.messages.map(
       (message) => backgroundTaskMessageSchema.safeParse(message.body).data,
@@ -63,10 +66,7 @@ export async function handleBackgroundQueueBatch(
     const hasScheduledWake =
       bodies.some((body) => Boolean(body?.at) && !body?.routine) ||
       replayed.some((wake) => Boolean(wake.at));
-    if (hasRing)
-      await (
-        await import("~/server/domains/image-processing/repo/image-processing-ring")
-      ).ringDueDeviceWork(db);
+    if (hasRing) await ringDueDeviceWork(db);
     const dispatchPasses = [
       ...new Map(
         bodies
@@ -90,8 +90,6 @@ export async function handleBackgroundQueueBatch(
     const { result, future } = await collectDeliveryWakes(async () => {
       let passesRan = 0;
       if (dispatchPasses.length > 0) {
-        const { kernelSliceDeadline, withWorkContext } =
-          await import("~/server/kernel/context");
         const batchDeadline = Date.now() + KERNEL_SLICE_MS;
         await withWorkContext(async () => {
           for (let i = 0; i < dispatchPasses.length; i++) {
@@ -127,8 +125,6 @@ export async function handleBackgroundQueueBatch(
       let alertAt: Date | null = null;
       if (ran > 0 || hasRing || hasScheduledWake) {
         try {
-          const { dispatchBackgroundAlerts } =
-            await import("~/server/generic/push/repo/delivery");
           alertAt = await dispatchBackgroundAlerts(db);
         } catch (error) {
           ports.captureException(error);
@@ -193,7 +189,6 @@ export async function handleBackgroundQueueBatch(
       body?.recovery ? [body.recovery] : [],
     );
     if (recovery.length || recoveryBatches.length) {
-      const { ackWakeRecovery } = await import("./wake-recovery");
       await Promise.all([
         ackWakeRecovery(recovery),
         ...recoveryBatches.map(({ id, wakes }) =>
@@ -206,8 +201,6 @@ export async function handleBackgroundQueueBatch(
     }
     for (const message of batch.messages) message.ack();
     if (shouldDrainScopes) {
-      const { markHouseholdMachineryDirtyDrained } =
-        await import("~/server/machinery/client");
       const dueUnclaimedRetryMs =
         DUE_UNCLAIMED_RETRY_MS * 2 ** (result.ran ? 0 : emptyTurns);
       const nextImmediateAtMs = immediate

@@ -1,22 +1,9 @@
 /** Model calls owe Answers to the kernel; transports own no application cache. */
 import { runEntityId } from "@cubby/schemas/identifiers";
 import { FIELDS_SCOPE } from "@cubby/schemas/kernel/capability";
-import {
-  openAiEffortSchema,
-  providerFor,
-  supportedChatModelSchema,
-  supportedDecisionModelSchema,
-} from "@cubby/shared/ai/models";
 import { sql } from "drizzle-orm";
 import { z } from "zod";
 
-import { AiBudgetExhaustedError } from "~/server/ai/budget";
-import { decisionImageSchema } from "~/server/ai/policy/decision-choice";
-import {
-  AI_FEATURES,
-  RUN_SUMMARY_FEATURE,
-  historyFeatures,
-} from "~/server/ai/policy/features";
 import type {
   AiFeature,
   AiStructuredFeature,
@@ -26,123 +13,25 @@ import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { defineAsk } from "~/server/kernel/declare";
 import { RECORD_WAITER } from "~/server/kernel/vocab";
 
-import { storedDecisionImage, resolveDecisionMedia } from "./model-media";
+import { runDecisionChoice } from "./decision-model";
+import {
+  admitModel,
+  isHistoryFeature,
+  modelAskDeclarations,
+  modelAskFeatureName,
+  modelAskSpecFor,
+} from "./model-ask-spec";
+import { resolveDecisionMedia } from "./model-media";
+import { runStructuredFeature } from "./run-feature";
 
-const source = z.discriminatedUnion("type", [
-  z.object({
-    type: z.literal("url"),
-    value: z.string(),
-    mimeType: z.string().optional(),
-    contentHash: z.string().optional(),
-  }),
-  z.object({
-    type: z.literal("inline"),
-    value: z.string(),
-    mimeType: z.string(),
-  }),
-]);
-export const modelRequest = z.object({
-  systemPrompts: z.array(z.string()),
-  messages: z.array(
-    z.object({
-      role: z.literal("user"),
-      content: z.union([
-        z.string(),
-        z.array(
-          z.union([
-            z.object({ type: z.literal("text"), content: z.string() }),
-            z.object({ type: z.literal("image"), source }),
-            z.object({
-              type: z.literal("document"),
-              source: z.object({
-                type: z.enum(["url", "inline"]),
-                value: z.string(),
-                mimeType: z.string(),
-              }),
-            }),
-          ]),
-        ),
-      ]),
-    }),
-  ),
-});
-export const modelInput = z.discriminatedUnion("kind", [
-  z.object({
-    kind: z.literal("structured"),
-    request: modelRequest,
-    model: supportedChatModelSchema,
-    tier: z.enum(["fast", "standard", "quality"]).optional(),
-    revision: z.json().optional(),
-    parameters: z
-      .object({
-        maxTokens: z.number(),
-        effort: openAiEffortSchema.optional(),
-        schema: z.record(z.string(), z.json()),
-      })
-      .optional(),
-  }),
-  z.object({
-    kind: z.literal("choice"),
-    model: supportedDecisionModelSchema,
-    subject: z.string(),
-    rules: z.string(),
-    choices: z.array(z.string()),
-    allowNone: z.boolean(),
-    images: z
-      .array(z.union([decisionImageSchema, storedDecisionImage]))
-      .optional(),
-  }),
-]);
-export const modelOutput = z.object({
-  value: z.json(),
-  model: z.string().nullable(),
-});
-export type ModelInput = z.infer<typeof modelInput>;
-export type ModelOutput = z.infer<typeof modelOutput>;
-
-/** Capture every structured transport parameter before the Ask is queued. */
-export function structuredModelInput<T>(
-  feature: AiStructuredFeature<T>,
-  request: z.infer<typeof modelRequest>,
-  revision?: z.infer<ReturnType<typeof z.json>>,
-) {
-  return {
-    kind: "structured" as const,
-    request,
-    model: feature.model,
-    tier: feature.tier,
-    revision,
-    parameters: {
-      maxTokens: feature.maxTokens,
-      effort: feature.effort,
-      schema: z
-        .record(z.string(), z.json())
-        .parse(z.toJSONSchema(feature.schema)),
-    },
-  };
-}
-
-/**
- * A chat-tier model Ask becomes sent only while one of its funding sources is
- * usable; `planAndPaidOnly` routes on the plan and paid rungs alone.
- */
-export async function admitModel(
-  db: Database,
-  tier: AiFeature["tier"],
-  planAndPaidOnly = false,
-): Promise<void> {
-  if (tier === "decision" || tier === "embedding" || tier === "extraction")
-    return;
-  const status = await (await import("./funding")).readAiFundingStatus(db);
-  if (
-    (planAndPaidOnly
-      ? [status.plan, status.paid]
-      : [status.credit, status.openaiCredit, status.plan, status.paid]
-    ).some((route) => route.availability.usable)
-  )
-    return;
-  throw new AiBudgetExhaustedError(status);
-}
+export {
+  admitModel,
+  modelInput,
+  modelOutput,
+  structuredModelInput,
+  type ModelInput,
+  type ModelOutput,
+} from "./model-ask-spec";
 
 /**
  * The record a queued model Ask is for, from its waiters, so the producer's
@@ -170,39 +59,9 @@ async function askEntity(
     : null;
 }
 
-const featureName = (feature: AiFeature) =>
-  feature.feature === "field-suggestion"
-    ? "field-suggestion.choice"
-    : feature.feature;
-const isHistoryFeature = (feature: AiFeature) =>
-  historyFeatures.some((f) => f.feature === feature.feature);
-const isModelAskFeature = (feature: AiFeature) =>
-  feature.tier !== "embedding" && feature.tier !== "extraction";
-const declarations = [...AI_FEATURES, RUN_SUMMARY_FEATURE].filter(
-  isModelAskFeature,
-);
-
-export const modelAsks = declarations.map((feature) =>
+export const modelAsks = modelAskDeclarations.map((feature) =>
   defineAsk({
-    feature: featureName(feature),
-    producer: "model",
-    hosted: isHistoryFeature(feature),
-    promptVersion: feature.promptVersion,
-    input: modelInput,
-    output: modelOutput,
-    policy: {
-      tier: feature.tier,
-      outputRevision:
-        "schema" in feature
-          ? JSON.stringify(z.toJSONSchema(feature.schema))
-          : "decision-choice.v1",
-    },
-    label: feature.feature,
-    includedRoute: (input) =>
-      input.kind === "choice" && providerFor(input.model) === "cloudflare"
-        ? "workers_ai"
-        : null,
-    admit: (db) => admitModel(db, feature.tier, isHistoryFeature(feature)),
+    ...modelAskSpecFor(feature),
     async produce(input, { db, runId, attributedRunId, ask }) {
       const usage = {
         db,
@@ -218,9 +77,7 @@ export const modelAsks = declarations.map((feature) =>
       if (input.kind === "choice") {
         if (feature.tier !== "decision")
           throw new Error("A structured feature cannot answer a choice Ask");
-        const value = await (
-          await import("./decision-model")
-        ).runDecisionChoice({
+        const value = await runDecisionChoice({
           feature: {
             ...feature,
             promptVersion: ask.promptVersion ?? feature.promptVersion,
@@ -242,9 +99,7 @@ export const modelAsks = declarations.map((feature) =>
         throw new Error("A choice feature cannot answer a structured Ask");
       let model: string | null = null;
       let details: { raw: string; tier: string } | undefined;
-      const value = await (
-        await import("./run-feature")
-      ).runStructuredFeature<unknown>(
+      const value = await runStructuredFeature<unknown>(
         {
           ...feature,
           promptVersion: ask.promptVersion ?? feature.promptVersion,
@@ -286,7 +141,9 @@ export function modelAskFor(
       Pick<AiStructuredFeature<unknown>, "schema" | "maxTokens" | "effort">
     >,
 ) {
-  const found = modelAsks.find((ask) => ask.feature === featureName(feature));
+  const found = modelAsks.find(
+    (ask) => ask.feature === modelAskFeatureName(feature),
+  );
   if (!found) throw new Error(`No model Ask declared for ${feature.feature}`);
   return {
     ...found,

@@ -82,6 +82,26 @@ domains between `src/app/` and `src/features/` under different names.
   code-split `_authenticated` layout, the home route, and the command menu so
   the tables stay out of the Worker's first-request chunk. Client and server
   trees stay separate.
+- **Lazy import seams and acyclic server graph.** Server code uses static
+  imports by default. `cubby/no-arbitrary-dynamic-import` (oxlint, zero
+  baseline) confines `import()` and lazy `import.meta.glob()` under
+  `apps/web/src/server/` to explicit seam kinds (maintained in
+  `tools/oxlint/cubby/rules/no-arbitrary-dynamic-import.ts`): Cloudflare Worker
+  entry points (`worker/{http,queue,email,scheduled}.ts`), Durable Object
+  shells exported from `cf-server.ts`, HTTP/MCP/operation-runtime boundaries
+  (`http/routes/`, `http/authenticate.ts`, `http/request-context.ts`, `mcp/`,
+  `operation-runtime/{operation.server,operation-handlers.server}.ts`,
+  `observability/tracing.ts`), and named composition roots and target-pinned
+  loader/port seams (`db/repository-access.boundary.ts`,
+  `kernel/{kernel,api,ports,production-loader}.ts`,
+  `workflows/runs/run-purposes.ts`,
+  `entity-kernel/{scaffold-loader,read-loaders,metadata/loaders,metadata/canonical-edit-validator.server,repo/repository}.ts`,
+  `domains/product/service/upc-lookup.ts`,
+  `domains/financial-transaction/repo/purchase-event-records.ts`).
+  Cross-module cycles are broken by extracting shared leaf modules rather than
+  hiding them behind dynamic imports, and
+  `apps/web/tooling/checks/repo-invariants.test.ts` enforces that non-schema
+  server modules remain free of static import cycles.
 - **Naming and shape guards.** Under `apps/web/{src,tests,generator}`, TS/TSX
   files and all folders are kebab-case,
   except TanStack route files (their `$param` names are URL contract). No

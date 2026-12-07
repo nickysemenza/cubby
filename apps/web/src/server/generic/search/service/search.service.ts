@@ -19,6 +19,7 @@ import { normalizeSearchText } from "~/lib/search-normalization";
 import type { Database } from "~/server/db";
 import { resolveEntityDisplayImages } from "~/server/entity-kernel/repo/entity-display-image";
 import { loadRecordEmojiReferences } from "~/server/entity-kernel/repo/entity-emoji";
+import { kernelScaffold } from "~/server/entity-kernel/scaffolds";
 import {
   type EntityEmbeddingCandidate,
   findSemanticEntityCandidates,
@@ -171,7 +172,6 @@ const loadSearchFacts = async (
   db: Database,
   candidates: InternalSearchCandidate[],
 ) => {
-  const { kernelScaffold } = await import("~/server/entity-kernel/scaffolds");
   const batches = new Map<SearchFactLoader, SearchHitRef[]>();
   for (const candidate of candidates) {
     const load = kernelScaffold(candidate.entityKind)?.search?.facts;

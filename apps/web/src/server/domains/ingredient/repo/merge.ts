@@ -58,10 +58,23 @@ export type MergeSummary = MergeSummaryOut & {
  * caller is on so a dry-run and the transactional path share one query shape.
  */
 const recipeIdsUsingIngredients = async (
-  conn: Pick<ReturnType<typeof getDb>, "selectDistinct">,
+  conn: Pick<ReturnType<typeof getDb>, "selectDistinct" | "select">,
   ingredientIds: IngredientId[],
 ): Promise<RecipeId[]> => {
   if (ingredientIds.length === 0) return [];
+  const derivedRows = await conn
+    .select({ id: ingredient.id })
+    .from(ingredient)
+    .where(
+      and(
+        inArray(ingredient.derivedFromIngredientId, ingredientIds),
+        notDeleted(ingredient),
+      ),
+    );
+  const expandedIngredientIds = uniq([
+    ...ingredientIds,
+    ...derivedRows.map((row) => row.id),
+  ]);
   const [directRows, optionRows, defaultSubRows] = await Promise.all([
     conn
       .selectDistinct({ recipeId: recipeSection.recipeId })
@@ -70,7 +83,9 @@ const recipeIdsUsingIngredients = async (
         recipeSection,
         eq(recipeSectionIngredient.recipeSectionId, recipeSection.id),
       )
-      .where(inArray(recipeSectionIngredient.ingredientId, ingredientIds)),
+      .where(
+        inArray(recipeSectionIngredient.ingredientId, expandedIngredientIds),
+      ),
     conn
       .selectDistinct({ recipeId: recipeSection.recipeId })
       .from(recipeSectionIngredientOption)
@@ -86,12 +101,17 @@ const recipeIdsUsingIngredients = async (
         eq(recipeSectionIngredient.recipeSectionId, recipeSection.id),
       )
       .where(
-        inArray(recipeSectionIngredientOption.ingredientId, ingredientIds),
+        inArray(
+          recipeSectionIngredientOption.ingredientId,
+          expandedIngredientIds,
+        ),
       ),
     conn
       .selectDistinct({ recipeId: recipe.id })
       .from(recipe)
-      .where(inArray(recipe.defaultSubstituteIngredientId, ingredientIds)),
+      .where(
+        inArray(recipe.defaultSubstituteIngredientId, expandedIngredientIds),
+      ),
   ]);
   return uniq([
     ...directRows.map((r) => r.recipeId),
@@ -242,6 +262,65 @@ export const mergeIngredients = async (
       loserIds: uniqueAliases,
       liveOnly: false,
       overrides: {
+        "Ingredient.derivedFromIngredientId": async (mergeTx, loserIds) => {
+          // If the survivor itself derived from a loser, clear its derivation
+          // so repointing never creates a self-reference.
+          await mergeTx
+            .update(ingredient)
+            .set({
+              derivedFromIngredientId: null,
+              yieldFactor: null,
+              nutritionMode: null,
+            })
+            .where(
+              and(
+                eq(ingredient.id, target),
+                inArray(ingredient.derivedFromIngredientId, [...loserIds]),
+              ),
+            );
+          // Any remaining children (including tombstones) pointing at a loser
+          // repoint onto the survivor unless the survivor itself is derived
+          // (depth-1 invariant: refuse merging a source with live derived
+          // children into an already-derived ingredient).
+          const [survivorRow] = await mergeTx
+            .select({
+              derivedFromIngredientId: ingredient.derivedFromIngredientId,
+            })
+            .from(ingredient)
+            .where(eq(ingredient.id, target))
+            .limit(1);
+          const dependentRows = await mergeTx
+            .select({ id: ingredient.id, deletedAt: ingredient.deletedAt })
+            .from(ingredient)
+            .where(inArray(ingredient.derivedFromIngredientId, [...loserIds]));
+          if (dependentRows.length === 0) return;
+          if (survivorRow?.derivedFromIngredientId != null) {
+            const hasLiveDependent = dependentRows.some(
+              (row) => row.deletedAt === null,
+            );
+            if (hasLiveDependent) {
+              throw createAppError(
+                "CONSTRAINT_VIOLATION",
+                "Cannot merge a source ingredient with live derived ingredients into another derived ingredient (max depth 1).",
+              );
+            }
+            await mergeTx
+              .update(ingredient)
+              .set({
+                derivedFromIngredientId: null,
+                yieldFactor: null,
+                nutritionMode: null,
+              })
+              .where(
+                inArray(ingredient.derivedFromIngredientId, [...loserIds]),
+              );
+            return;
+          }
+          await mergeTx
+            .update(ingredient)
+            .set({ derivedFromIngredientId: target })
+            .where(inArray(ingredient.derivedFromIngredientId, [...loserIds]));
+        },
         "RecipeSectionIngredientOption.ingredientId": async (
           mergeTx,
           loserIds,

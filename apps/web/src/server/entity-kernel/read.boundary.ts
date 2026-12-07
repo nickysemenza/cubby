@@ -2,6 +2,7 @@ import type { Entity } from "@cubby/schemas/entity";
 import type { SQL } from "drizzle-orm";
 
 import type { RepositoryQueryInput } from "~/server/db/repository-access.boundary";
+import * as bindings from "~/server/generated/entity-kernel-bindings.gen";
 import type { PageFieldReadContexts } from "~/server/generic/derived/repo/read-context";
 
 /** Declaration boundary: repository compilers do not follow the domain loader graph. */
@@ -16,8 +17,6 @@ export async function repositoryReadBinding(entity: Entity): Promise<{
     keys?: readonly string[],
   ) => Promise<PageFieldReadContexts>;
 }> {
-  const bindings =
-    await import("~/server/generated/entity-kernel-bindings.gen");
   const binding = bindings.repositoryReadBinding(entity);
   return {
     ...binding,

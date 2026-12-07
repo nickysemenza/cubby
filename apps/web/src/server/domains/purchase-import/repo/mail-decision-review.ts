@@ -30,6 +30,8 @@ import {
 } from "~/server/domains/email/repo/email-decision-sql";
 import { emailReviewsRead } from "~/server/domains/email/repo/email-decision-sql";
 import { emailLinkSubject } from "~/server/domains/email/repo/email-link-decision";
+import { decideEmailPurchase } from "~/server/domains/email/repo/email-purchase-decision";
+import { emailPurchaseChoiceBasis } from "~/server/domains/email/repo/email-purchase-links";
 import {
   appendEmailReview,
   appendEmailReviewWithInsertion,
@@ -37,6 +39,12 @@ import {
 import type { EmailEvidenceWriteScope } from "~/server/domains/purchase-import/repo/email-evidence-write-scope";
 import { withEmailReviewBoundary } from "~/server/domains/purchase-import/repo/email-review-intent";
 import type { PreparedEmailRelevanceCorrection } from "~/server/domains/purchase-import/repo/gmail/relevance-correction";
+import {
+  publishPreparedEmailRelevanceCorrection,
+  prepareEmailRelevanceCorrection,
+  withEmailRelevancePreparation,
+  EmailCorrectionCleanupError,
+} from "~/server/domains/purchase-import/repo/gmail/relevance-correction";
 import {
   mailOutcomeByHandleSql,
   storedMailOutcome,
@@ -285,10 +293,6 @@ async function applyReview(
       .where(and(eq(purchase.id, current.purchaseId), notDeleted(purchase)))
       .limit(1);
     if (!mail || !target) throw new Error("Email link target no longer exists");
-    const { decideEmailPurchase } =
-      await import("~/server/domains/email/repo/email-purchase-decision");
-    const { emailPurchaseChoiceBasis } =
-      await import("~/server/domains/email/repo/email-purchase-links");
     await decideEmailPurchase(
       db,
       {
@@ -338,8 +342,6 @@ async function applyReview(
       throw new Error("Email application requires its outer write scope");
     if (!prepared || prepared.emailId !== handle.emailId)
       throw new Error("Email review requires its source-bound preparation");
-    const { publishPreparedEmailRelevanceCorrection } =
-      await import("~/server/domains/purchase-import/repo/gmail/relevance-correction");
     await publishPreparedEmailRelevanceCorrection(
       db,
       prepared,
@@ -395,12 +397,6 @@ async function prepareAndApplyRelevance(
     .where(eq(email.id, parseEntityId("email", subject.recordId)))
     .limit(1);
   if (!source) throw new Error("Email no longer exists");
-  const {
-    prepareEmailRelevanceCorrection,
-    withEmailRelevancePreparation,
-    EmailCorrectionCleanupError,
-  } =
-    await import("~/server/domains/purchase-import/repo/gmail/relevance-correction");
   let prepared: PreparedEmailRelevanceCorrection;
   try {
     prepared = await prepareEmailRelevanceCorrection(

@@ -49,11 +49,12 @@ import {
   repositoryWritableDatabase,
   type RepositoryQueryClient,
 } from "~/server/db/repository-access.boundary";
+import { askFundingRun } from "~/server/domains/run/repo/execution-read";
 import {
   hostedTurnRetired,
   hostedTurnRetiringSql,
   PURCHASE_AGENT_TURN_FEATURE,
-} from "~/server/domains/run/repo/run-work-retirement";
+} from "~/server/domains/run/repo/hosted-turn-predicates";
 import { findPgError, isHouseholdGateRefusal } from "~/server/errors/db-errors";
 import {
   askRecoveryPolicies,
@@ -78,9 +79,11 @@ import {
   memberRunIdSql,
   PASS_MEMBER_KEY,
 } from "~/server/kernel/pass-timing";
+import { loadProductionKernel } from "~/server/kernel/production-loader";
 import { quietHoursWaitCause } from "~/server/kernel/quiet-hours";
 import { isoText } from "~/server/kernel/sql-time";
 import {
+  HostedAnswerPublicationWait,
   WorkDeferredError,
   WorkEvidenceObsoleteError,
   WorkRetryableError,
@@ -97,7 +100,13 @@ import type {
   HostedRunPurpose,
   RunActorState,
 } from "~/server/machinery/run/rpc";
+import {
+  buildRunActorInput,
+  startOrResumeRunActor,
+  toRunActorTrigger,
+} from "~/server/workflows/runs/run-actor";
 
+import { append } from "./append";
 import {
   requestAskRetryPublication,
   publishUnknownAsks,
@@ -508,8 +517,7 @@ export async function registerUnknownAskWait(
     FROM jsonb_to_recordset(${JSON.stringify(rows)}::jsonb) AS w(kind text, key text, "runId" text)
     ON CONFLICT ("askId", "scopeKind", "scopeKey") DO UPDATE
       SET "cancelledAt" = NULL WHERE "AskScope"."cancelledAt" IS NOT NULL`);
-  const { productionKernel } = await import("~/server/kernel/kernel");
-  await requestAskRetryPublication(tx, (await productionKernel()).registry);
+  await requestAskRetryPublication(tx, (await loadProductionKernel()).registry);
   return "waiting";
 }
 
@@ -634,9 +642,6 @@ async function wakeWaitingRunActorsAndPasses(
     async () => {
       if (runs.length) {
         const wakeReason = member ? "ask_member_settled" : "ask_settled";
-        let lifecyclePromise:
-          | Promise<typeof import("~/server/workflows/runs/lifecycle")>
-          | undefined;
         await Promise.all(
           runs.map(async (run) => {
             const stub = getRunStub(run.runId);
@@ -649,13 +654,6 @@ async function wakeWaitingRunActorsAndPasses(
                 },
               );
               if (state.status === "empty") {
-                lifecyclePromise ??=
-                  import("~/server/workflows/runs/lifecycle");
-                const {
-                  buildRunActorInput,
-                  startOrResumeRunActor,
-                  toRunActorTrigger,
-                } = await lifecyclePromise;
                 const memberProgress =
                   typeof run.progress === "object" &&
                   run.progress !== null &&
@@ -965,13 +963,6 @@ async function publishAnswer(
   }
 }
 
-/** The host can park without turning publication into a provider retry. */
-export class HostedAnswerPublicationWait extends Error {
-  constructor(readonly until: Date) {
-    super("Waiting to publish the retained model response.");
-  }
-}
-
 /** Keep a transmitted Ask fenced and schedule the expiry owner's next read. */
 async function deferAnswerRecovery(
   db: Database,
@@ -1261,9 +1252,7 @@ async function executeClaimedCalls(
           !entry.kind.runOwner &&
           (entry.kind.admit || entry.kind.admitRoute) &&
           requester
-            ? await (
-                await import("~/server/domains/run/repo/execution-context")
-              ).askFundingRun(db, runEntityId.parse(requester))
+            ? await askFundingRun(db, runEntityId.parse(requester))
             : requester;
         fundingRuns.set(entry.ask.id, fundingRun);
         if (entry.kind.runOwner && !fundingRun) {
@@ -2487,8 +2476,7 @@ async function settleUnavailableRoute(
     sql`SELECT feature FROM "Ask" WHERE ${changed}`,
   );
   if (!held.rows[0]) return null;
-  const kinds =
-    registry ?? (await (await import("./kernel")).productionKernel()).registry;
+  const kinds = registry ?? (await loadProductionKernel()).registry;
   const registered = kinds.asks.get(held.rows[0].feature);
   const lane: GateLane = registered ? askGateLane(kinds, registered) : "money";
   return runInBatchGate(() =>
@@ -2678,7 +2666,6 @@ export async function settleExternalAsk<I, O>(
       );
       if (!(await options.validate(tx, input))) return { status: "refused" };
       const output = kind.output.parse(produced.output);
-      const { append } = await import("./append");
       await append(tx, registry, await options.evidence(tx, output), {
         runId: options.runId,
       });

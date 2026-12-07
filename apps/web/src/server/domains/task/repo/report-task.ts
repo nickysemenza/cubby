@@ -8,6 +8,7 @@ import { z } from "zod";
 
 import { effectiveTaskDueDate } from "~/lib/task-dates";
 import type { Database } from "~/server/db";
+import { getTaskTodayBriefing } from "~/server/domains/task/repo/today-briefing";
 
 type ReportBadge = NonNullable<
   Extract<
@@ -95,7 +96,5 @@ export async function taskCollectionReport(
   if (scope.kind !== "list" || scope.entity !== "task")
     throw new Error("Expected a Task list report scope.");
   z.strictObject({}).parse(scope.filters);
-  const { getTaskTodayBriefing } =
-    await import("~/server/domains/task/repo/today-briefing");
   return taskBriefingReport(await getTaskTodayBriefing(db));
 }

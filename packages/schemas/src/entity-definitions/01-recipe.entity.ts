@@ -1,4 +1,8 @@
-import { presenceOptions, relatedFilterTriplet } from "./filter-helpers";
+import {
+  booleanOptions,
+  presenceOptions,
+  relatedFilterTriplet,
+} from "./filter-helpers";
 import { fkEdge } from "./edges";
 import { galleryImagesField, galleryWriteFields } from "./image-fields";
 import {
@@ -242,6 +246,7 @@ export const { definition, readSchemas } = defineEntityModel(
               "yield",
               "tags",
               "notes",
+              "isStaple",
               "forkedFromRecipeId",
               "defaultSubstituteIngredientId",
             ],
@@ -327,7 +332,7 @@ export const { definition, readSchemas } = defineEntityModel(
           },
           validation: {
             read: rawRecipeTopLevelFields.meta,
-            create: recipeMeta,
+            create: recipeMeta.optional(),
             update: recipeMeta.optional(),
           },
         },
@@ -753,6 +758,20 @@ export const { definition, readSchemas } = defineEntityModel(
           { nullable: true },
         ),
         {
+          key: "isStaple",
+          label: "Staple",
+          kind: "boolean",
+          description:
+            "Batch-cooked household staple (e.g. steamed rice, stock) regularly made and reused across meals.",
+          control: { kind: "checkbox" },
+          display: { list: false },
+          validation: {
+            read: rawRecipeTopLevelFields.isStaple,
+            create: z.boolean().optional(),
+            update: z.boolean().optional(),
+          },
+        },
+        {
           output: false,
           key: "totalsComputedAt",
           kind: "timestamp",
@@ -836,6 +855,7 @@ export const { definition, readSchemas } = defineEntityModel(
         "cookbookExtractionRevision",
         "forkedFromRecipeId",
         "defaultSubstituteIngredientId",
+        { key: "isStaple", defaultValue: false },
         {
           key: "yield",
           specialized: "json:yield",
@@ -899,8 +919,67 @@ export const { definition, readSchemas } = defineEntityModel(
               where: { entityKind: "product" },
             },
             {
+              table: "EntityExternalId",
+              match: { entityId: "id" },
+              path: [
+                { table: "Product", from: "id", to: "ingredientId" },
+                {
+                  table: "Ingredient",
+                  from: "derivedFromIngredientId",
+                  to: "id",
+                },
+                {
+                  table: "RecipeSectionIngredient",
+                  from: "ingredientId",
+                  to: "recipeSectionId",
+                },
+                { table: "RecipeSection", from: "id", to: "recipeId" },
+              ],
+              where: { entityKind: "product" },
+            },
+            {
               table: "Ingredient",
               match: { id: "id" },
+              path: [
+                {
+                  table: "RecipeSectionIngredient",
+                  from: "ingredientId",
+                  to: "recipeSectionId",
+                },
+                { table: "RecipeSection", from: "id", to: "recipeId" },
+              ],
+            },
+            {
+              table: "Ingredient",
+              match: { id: "id" },
+              path: [
+                {
+                  table: "Ingredient",
+                  from: "derivedFromIngredientId",
+                  to: "id",
+                },
+                {
+                  table: "RecipeSectionIngredient",
+                  from: "ingredientId",
+                  to: "recipeSectionId",
+                },
+                { table: "RecipeSection", from: "id", to: "recipeId" },
+              ],
+            },
+            {
+              table: "Product",
+              match: { ingredientId: "id" },
+              columns: [
+                "name",
+                "shortcode",
+                "ingredientId",
+                "categoryId",
+                "fdc_id",
+                "labelNutrition",
+                "usdaUnavailable",
+                "price",
+                "deletedAt",
+              ],
               path: [
                 {
                   table: "RecipeSectionIngredient",
@@ -925,6 +1004,11 @@ export const { definition, readSchemas } = defineEntityModel(
                 "deletedAt",
               ],
               path: [
+                {
+                  table: "Ingredient",
+                  from: "derivedFromIngredientId",
+                  to: "id",
+                },
                 {
                   table: "RecipeSectionIngredient",
                   from: "ingredientId",
@@ -986,6 +1070,24 @@ export const { definition, readSchemas } = defineEntityModel(
                 { table: "RecipeSection", from: "id", to: "recipeId" },
               ],
             },
+            {
+              table: "ProductUnitMapping",
+              match: { productId: "id" },
+              path: [
+                { table: "Product", from: "id", to: "ingredientId" },
+                {
+                  table: "Ingredient",
+                  from: "derivedFromIngredientId",
+                  to: "id",
+                },
+                {
+                  table: "RecipeSectionIngredient",
+                  from: "ingredientId",
+                  to: "recipeSectionId",
+                },
+                { table: "RecipeSection", from: "id", to: "recipeId" },
+              ],
+            },
           ],
           dependsOn: [
             {
@@ -993,6 +1095,24 @@ export const { definition, readSchemas } = defineEntityModel(
               key: "price",
               path: [
                 { table: "Product", from: "id", to: "ingredientId" },
+                {
+                  table: "RecipeSectionIngredient",
+                  from: "ingredientId",
+                  to: "recipeSectionId",
+                },
+                { table: "RecipeSection", from: "id", to: "recipeId" },
+              ],
+            },
+            {
+              entity: "product",
+              key: "price",
+              path: [
+                { table: "Product", from: "id", to: "ingredientId" },
+                {
+                  table: "Ingredient",
+                  from: "derivedFromIngredientId",
+                  to: "id",
+                },
                 {
                   table: "RecipeSectionIngredient",
                   from: "ingredientId",
@@ -1060,6 +1180,7 @@ export const { definition, readSchemas } = defineEntityModel(
             "cookbookId",
             "tags",
             "notes",
+            "isStaple",
             "sections",
             "forkedFromRecipeId",
             "defaultSubstituteIngredientId",
@@ -1173,6 +1294,15 @@ export const { definition, readSchemas } = defineEntityModel(
           deriveSchema: true,
           brandRef: { entity: "recipe" },
           placeholder: "Filter by forked-from recipe...",
+        },
+        {
+          columnId: "isStaple",
+          field: "isStaple",
+          kind: "boolean",
+          deriveSchema: true,
+          placeholder: "Filter staple recipes...",
+          schemaDescription: "Filter by batch-cooked staple recipes",
+          options: booleanOptions("Staple", "Not staple"),
         },
         {
           columnId: "name",

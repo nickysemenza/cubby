@@ -19,10 +19,7 @@ import { z } from "zod";
 
 import { scrubErrorMessage } from "~/lib/error-diagnostics";
 import type { Database, DrizzleTransaction } from "~/server/db";
-import {
-  databaseForTransaction,
-  withHouseholdWrite,
-} from "~/server/db/helpers/core";
+import { databaseForTransaction } from "~/server/db/helpers/core";
 import {
   emailClassificationObservation,
   emailCandidateObservation,
@@ -30,8 +27,10 @@ import {
   email as emailTable,
   run,
 } from "~/server/db/schema";
+import { emailPredictionEvidence } from "~/server/domains/email/repo/email-evidence";
 import { appendEmailReview } from "~/server/domains/email/repo/email-review-write";
 import { readRetainedMail } from "~/server/domains/mail/repo/retained-mail";
+import { prepareEmailEvidenceCandidates } from "~/server/domains/purchase-import/repo/gmail/evidence-candidates";
 import { recordChange } from "~/server/generic/changes/repo/change";
 import { findOrCreateWithShortcode } from "~/server/generic/shortcode/repo/shortcode-utils";
 import { append, decide, changed, reconcileNow } from "~/server/kernel/api";
@@ -40,12 +39,13 @@ import {
   recordIdentity,
   recordSubject,
 } from "~/server/kernel/declare";
+import { withHouseholdWrite } from "~/server/kernel/household-write";
 
 import {
   deferEmailStateReconcile,
   isRunLockedInGmailPublication,
   joinGmailPublication,
-} from "./admitted-source";
+} from "./publication-context";
 
 const withMailWrite = <T>(
   db: Database,
@@ -95,8 +95,6 @@ export async function snapshotStoredEmailPrediction(
         )
         .limit(1)
     : [];
-  const { emailPredictionEvidence } =
-    await import("~/server/domains/email/repo/email-state");
   const values = {
     ...emailClassificationObservationInput.parse({
       emailId: email.id,
@@ -264,8 +262,6 @@ export async function recordEmailClassificationObservation(
       : parsed.runId
         ? "automatic"
         : "unknown";
-    const { emailPredictionEvidence } =
-      await import("~/server/domains/email/repo/email-state");
     const id = recordIdentity(
       { kind: "emailState", key: email.id },
       "EmailClassificationObservation",
@@ -502,8 +498,6 @@ export async function recordEmailCandidateObservation(
       original.content.bodyHtml ?? original.content.bodyText ?? "";
     if ((await sha256Hex(content)) !== preview.contentChecksum)
       throw new Error("Email candidate source changed before persistence");
-    const { prepareEmailEvidenceCandidates } =
-      await import("~/server/domains/purchase-import/repo/gmail/evidence-candidates");
     const prepared = await prepareEmailEvidenceCandidates({
       sourceKey: preview.sourceKey,
       checksum: preview.checksum,

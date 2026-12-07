@@ -20,6 +20,7 @@ import {
 import { unwrapDb, withTransactionOn } from "~/server/db/helpers/core";
 import { sourceTransactionRecord } from "~/server/db/schema";
 import { sourceTransactionRecordSearch } from "~/server/domains/transaction-import/repo/search-read-source-transaction-record";
+import { resolveSourceIdentity } from "~/server/domains/transaction-import/repo/source-identity-resolution";
 import {
   sourceObservationMatchStates,
   sourceObservationFacts,
@@ -309,8 +310,6 @@ const updateSource = defineMutationWriter({
     const id = await resolveOrThrow(db, "sourceTransactionRecord", code);
     return withTransactionOn(db, async (tx) => {
       if (data.identityResolution) {
-        const { resolveSourceIdentity } =
-          await import("~/server/domains/transaction-import/repo/source-identity-resolution");
         await resolveSourceIdentity(tx, id, data.identityResolution, actor);
       }
       await updateSourceObservationJudgments(

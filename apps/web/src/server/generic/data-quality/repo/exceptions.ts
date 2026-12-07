@@ -60,6 +60,7 @@ import {
 import { householdWrite, reconcileNow } from "~/server/kernel/api";
 import { recordSubject } from "~/server/kernel/declare";
 import { enterHouseholdGate } from "~/server/kernel/gate";
+import { syncWorkItemsForScopes } from "~/server/kernel/work-item-projection";
 import {
   publishWorkGap,
   researchDuplicateScope,
@@ -740,8 +741,6 @@ async function removeResearchDuplicates(
     RETURNING "scopeKey", ARRAY[split_part(gaps #>> '{0,actions,0,subject}', ':', 2),
       split_part(gaps #>> '{0,actions,0,field}', ':', 2)] AS ids`);
   if (owned.rows.length) {
-    const { syncWorkItemsForScopes } =
-      await import("~/server/kernel/work-item-projection");
     await syncWorkItemsForScopes(
       query,
       owned.rows.map((row) => ({

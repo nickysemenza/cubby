@@ -37,6 +37,7 @@ import type {
   KernelChange,
   MachineryPass,
   Outcome,
+  ReadIndex,
   ScopeRef,
 } from "./define";
 import type { MergeVerdict } from "./identity";
@@ -45,14 +46,12 @@ import {
   scheduleMachineryPass as schedulePass,
   type ScheduleMachineryPassOptions,
 } from "./pass";
+import { loadProductionKernel as productionKernel } from "./production-loader";
 import type { MachineryListRow } from "./projection";
 import type { OwnedReferenceRepoint } from "./repoint";
 import type { KernelRun } from "./runner";
 import type { NeedsYouOptions, RunAskSummary } from "./work";
-
-/** The production kernel, loaded with every domain module on first use. */
-const productionKernel = async (): Promise<Kernel> =>
-  (await import("./kernel")).productionKernel();
+import { dependentScopeCounts as readDependentScopeCounts } from "./work-state-read";
 
 export {
   checkWorkItemConsistency,
@@ -435,9 +434,13 @@ export async function countNeedsYou(
     import("./work"),
   ]);
   if (!memberPartyId) return countOnRegistry(db, registry, { memberPartyId });
-  const { retainedOrderIdentityOffers } =
-    await import("~/server/domains/purchase-import/repo/reconciliation-publication");
-  const offers = await retainedOrderIdentityOffers(db, memberPartyId);
+  const offers = (
+    await Promise.all(
+      registry.needsYouOffers.map((provider) =>
+        provider.load(db, memberPartyId),
+      ),
+    )
+  ).flat();
   return countOnRegistry(db, registry, {
     memberPartyId,
     additional: offers,
@@ -449,17 +452,20 @@ export async function needsYou(
   db: Database,
   options?: NeedsYouOptions,
 ): Promise<NeedsYouPage> {
+  const kernel = await productionKernel();
   const partyId = options?.memberPartyId;
-  if (
-    !partyId ||
-    (options.actor && options.actor !== "you") ||
-    (options.entities && !options.entities.includes("purchase"))
-  )
-    return (await productionKernel()).needsYou(db, options);
-  const { retainedOrderIdentityOffers } =
-    await import("~/server/domains/purchase-import/repo/reconciliation-publication");
-  const offers = await retainedOrderIdentityOffers(db, partyId);
-  return (await productionKernel()).needsYou(db, {
+  if (!partyId || (options.actor && options.actor !== "you"))
+    return kernel.needsYou(db, options);
+  const providers = kernel.registry.needsYouOffers.filter(
+    (provider) =>
+      !options.entities ||
+      provider.entities.some((entity) => options.entities!.includes(entity)),
+  );
+  if (!providers.length) return kernel.needsYou(db, options);
+  const offers = (
+    await Promise.all(providers.map((provider) => provider.load(db, partyId)))
+  ).flat();
+  return kernel.needsYou(db, {
     ...options,
     additional: [
       ...(options.additional ?? []),
@@ -487,4 +493,13 @@ export async function runAskSummary(
   runId: string,
 ): Promise<RunAskSummary> {
   return (await import("./work")).readRunAskSummary(db, runId);
+}
+
+/** Records holding standing facts, ordered by dependent scope count. */
+export async function dependentScopeCounts(
+  db: Database,
+  input: { indexes: readonly ReadIndex[]; limit: number },
+) {
+  const { registry } = await productionKernel();
+  return readDependentScopeCounts(db, registry, input);
 }

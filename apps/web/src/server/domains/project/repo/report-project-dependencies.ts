@@ -5,7 +5,7 @@ import {
   expenseAnalytics,
   expenseSpendSummary,
 } from "~/server/domains/expense/repo/analytics";
-import { prepareExpenseDerivedRead } from "~/server/domains/expense/repo/expense-derived-read";
+import { prepareExpenseDerivedRead } from "~/server/domains/expense/repo/lookup";
 import type { ProjectReportContext } from "~/server/domains/project/repo/report-project";
 import {
   collectDescendantIds,

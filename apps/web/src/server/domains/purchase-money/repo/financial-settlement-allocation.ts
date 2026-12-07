@@ -10,6 +10,7 @@ import { purchase } from "~/server/db/schema";
 import { updateFinancialTransaction } from "~/server/domains/financial-transaction/repo/financial-transaction";
 import { readAllocations } from "~/server/domains/financial-transaction/repo/financial-transaction-allocations";
 import { transactionSettlementConflicts } from "~/server/domains/financial-transaction/repo/settlement-conflicts";
+import { convergeFinancialEvidence } from "~/server/domains/purchase-money/repo/financial-convergence";
 import { createAppError } from "~/server/errors/app-error";
 import { setDataException } from "~/server/generic/data-quality/repo/exceptions";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
@@ -93,8 +94,6 @@ export async function applyFinancialSettlementAllocation(
           "Settlement allocations changed after this proposal. Review the current graph before saving; your draft has not been applied.",
         );
       if (actor.agentId?.startsWith("pi:")) {
-        const { convergeFinancialEvidence } =
-          await import("~/server/domains/purchase-money/repo/financial-convergence");
         const result = await convergeFinancialEvidence(
           txDb,
           { transactionId: input.transactionId },

@@ -53,6 +53,7 @@
               "options": [],
               "quantity": null,
               "parseQuality": null,
+              "retainedFraction": null,
               "createdAt": "2026-01-01T00:00:00.000Z",
               "updatedAt": "2026-01-01T00:00:00.000Z",
               "type": "ingredient",
@@ -84,6 +85,7 @@
               "options": [],
               "quantity": null,
               "parseQuality": null,
+              "retainedFraction": null,
               "createdAt": "2026-01-01T00:00:00.000Z",
               "updatedAt": "2026-01-01T00:00:00.000Z",
               "type": "recipe",
@@ -113,6 +115,7 @@
                 "forkedFromRecipeName": null,
                 "defaultSubstituteIngredientId": null,
                 "defaultSubstituteIngredientName": null,
+                "isStaple": false,
                 "fields": {
                   "servings": {
                     "current": {
@@ -228,6 +231,7 @@
               "options": [],
               "quantity": null,
               "parseQuality": null,
+              "retainedFraction": null,
               "createdAt": "2026-01-01T00:00:00.000Z",
               "updatedAt": "2026-01-01T00:00:00.000Z",
               "type": "ingredient",
@@ -280,7 +284,8 @@
               "densityQualifier": null,
               "itemsRelation": null,
               "quantity": null,
-              "parseQuality": null
+              "parseQuality": null,
+              "retainedFraction": null
             },
             {
               "type": "recipe",
@@ -302,7 +307,8 @@
               "densityQualifier": null,
               "itemsRelation": null,
               "quantity": null,
-              "parseQuality": null
+              "parseQuality": null,
+              "retainedFraction": null
             }
           ],
           "instructions": [
@@ -335,7 +341,8 @@
               "densityQualifier": null,
               "itemsRelation": null,
               "quantity": null,
-              "parseQuality": null
+              "parseQuality": null,
+              "retainedFraction": null
             }
           ]
         },
@@ -465,7 +472,8 @@
         {
           "recipeId": "RCP-2222",
           "scale": 2,
-          "sortOrder": 1
+          "sortOrder": 1,
+          "estimatedYieldGrams": null
         }
       ]
     },

@@ -27,6 +27,10 @@ import {
 import { requestDerivedRebuild } from "~/server/generic/derived/repo/rebuild";
 import { runSnapshotPage } from "~/server/generic/derived/snapshot.fixtures";
 import { prepareProductConversionCoverage } from "~/server/generic/problems/service/problems.service";
+import { runDispatchedPass, runProductionKernel } from "~/server/kernel/api";
+import { productionKernel } from "~/server/kernel/kernel";
+import { kernelNextSql } from "~/server/kernel/runner";
+import { withHostedRunExecution } from "~/server/machinery/run/fence";
 import { DatabaseFreshnessFake } from "~/server/testing/database-freshness";
 import { HouseholdMachineryFake } from "~/server/testing/household-machinery";
 import { derivedComputes } from "~/server/workflows/derived-computes";
@@ -243,11 +247,6 @@ export function captureBackgroundQueue() {
       db: Database,
       options: { maxTasks?: number } = {},
     ): Promise<number> {
-      const [{ runDispatchedPass, runProductionKernel }, { productionKernel }] =
-        await Promise.all([
-          import("~/server/kernel/api"),
-          import("~/server/kernel/kernel"),
-        ]);
       const { ran } = await runProductionKernel(db, {
         budgetMs: options.maxTasks ?? 20_000,
       });
@@ -278,8 +277,6 @@ export async function withTestRunExecution<T>(
     isCancelled?: () => boolean;
   } = {},
 ): Promise<T> {
-  const { withHostedRunExecution } =
-    await import("~/server/machinery/run/fence");
   const rows = (
     await repositoryQueries(db).execute<{
       commitSeq: number | null;
@@ -313,8 +310,6 @@ export async function withTestRunExecution<T>(
  * exactly when it leaves such work (ADR 0029 section 7).
  */
 export async function hasClaimableWork(db: Database): Promise<boolean> {
-  const { productionKernel } = await import("~/server/kernel/kernel");
-  const { kernelNextSql } = await import("~/server/kernel/runner");
   const { rows } = await repositoryQueries(db).execute<{
     claimable: boolean;
   }>(

@@ -50,6 +50,10 @@ const applyPatch = (line: LineInput, patch: RecipeLinePatch): LineInput => {
     itemsRelation: line.itemsRelation,
     quantity: line.quantity,
     parseQuality: line.parseQuality,
+    retainedFraction:
+      patch.retainedFraction !== undefined
+        ? patch.retainedFraction
+        : line.retainedFraction,
   };
 
   if (patch.promoteOptionIndex !== undefined) {

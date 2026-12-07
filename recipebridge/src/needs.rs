@@ -594,6 +594,7 @@ impl<'a> Expander<'a> {
                 quantity: row.quantity.as_ref(),
                 modifier: row.modifier.as_deref(),
                 density_qualifier: row.density_qualifier,
+                retained_fraction: None,
                 options: &row.options,
             };
             let resolved = resolve_line(&primary, &full_path, decisions, default_sub);

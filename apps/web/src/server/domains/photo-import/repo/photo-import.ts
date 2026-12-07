@@ -29,11 +29,7 @@ import {
   type PhotoImportCommitInput,
 } from "~/contracts/photo-import.contract";
 import type { Database } from "~/server/db";
-import {
-  getDb,
-  withTransaction,
-  withHouseholdWriteDatabase,
-} from "~/server/db/helpers/core";
+import { getDb, withTransaction } from "~/server/db/helpers/core";
 import {
   associatePendingImages,
   galleryBinding,
@@ -48,6 +44,7 @@ import {
   photoRunImage,
   vendor,
 } from "~/server/db/schema";
+import { scheduleAutomaticSubjectLiftIfEligible } from "~/server/domains/image-processing/repo/image-processing-submission";
 import { persistVerifiedUpload } from "~/server/domains/image/repo/verified-upload";
 import {
   replaceSingularAttachment,
@@ -60,6 +57,7 @@ import {
   resolveAllOrThrow,
   resolveOrThrow,
 } from "~/server/generic/shortcode/repo/shortcode-resolver";
+import { withHouseholdWriteDatabase } from "~/server/kernel/household-write";
 
 /**
  * The one order every photo-run read uses: capture time, because grouping a
@@ -508,8 +506,6 @@ export async function attachImportedGalleryImages<E extends GalleryEntity>(
     startSortOrder,
     { activate: false },
   );
-  const { scheduleAutomaticSubjectLiftIfEligible } =
-    await import("~/server/domains/image-processing/repo/image-processing-submission");
   await scheduleAutomaticSubjectLiftIfEligible(db, imageIds);
 }
 
@@ -557,8 +553,6 @@ const attachSingularImage = async (
       );
     }
     await replaceSingularAttachment(tx, destinationId, binding.role, imageId);
-    const { scheduleAutomaticSubjectLiftIfEligible } =
-      await import("~/server/domains/image-processing/repo/image-processing-submission");
     await scheduleAutomaticSubjectLiftIfEligible(tx, [imageId]);
     await tx
       .update(binding.table)

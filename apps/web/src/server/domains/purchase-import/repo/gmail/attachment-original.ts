@@ -12,6 +12,7 @@ import type { Database } from "~/server/db";
 import { getDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { image, orderMailAttachment } from "~/server/db/schema";
+import { inspectImageFile } from "~/server/domains/image/repo/image-integrity";
 import { createAppError } from "~/server/errors/app-error";
 
 export type MailAttachmentReader = (
@@ -86,8 +87,6 @@ export async function loadMailAttachmentOriginal(
   if (generic) {
     // A generic transport label makes no format claim. Identify only supported
     // bytes; filenames and provider metadata cannot certify a readable format.
-    const { inspectImageFile } =
-      await import("~/server/domains/image/repo/image-integrity");
     try {
       contentType = (await inspectImageFile(bytes, "application/octet-stream"))
         .contentType;

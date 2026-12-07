@@ -20,6 +20,8 @@ export const scopeId = (scope: ScopeRef) => `${scope.kind}\u0000${scope.key}`;
 
 /** A row of a declared table, read by id. */
 export const rowKey = (table: string, id: string): Key => `row:${table}:${id}`;
+/** Key for accepted content snapshots derived from a base key. */
+export const acceptedContentKey = (key: Key): Key => `accepted-content:${key}`;
 /** Membership and values of a declared table, including empty predicate reads. */
 export const tableKey = (table: string): Key => `table:${table}`;
 /** Public identity and optimistic revision for an offered standing answer. */

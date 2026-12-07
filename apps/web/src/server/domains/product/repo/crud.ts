@@ -151,7 +151,10 @@ import {
   loadLocationAncestorsWithIds,
   locationBreadcrumb,
 } from "~/server/domains/location/repo/tree";
-import { categoryFeatureSql } from "~/server/domains/product-category/repo/category-feature";
+import {
+  categoryFeatureInSql,
+  categoryFeatureSql,
+} from "~/server/domains/product-category/repo/category-feature";
 import {
   resolveProductCategory,
   loadCategorySummaries,
@@ -167,20 +170,22 @@ import {
   productMatchesGtinTerm,
 } from "~/server/domains/product/repo/gtin";
 import { lockProductIdentifierParents } from "~/server/domains/product/repo/identifier-locks";
-import { projectProductUnitPriceBatch } from "~/server/domains/product/repo/list-enrichment";
-import { buildNutritionDisplay } from "~/server/domains/product/repo/nutrition-display";
-import { productSellerMembershipsSql } from "~/server/domains/product/repo/product-counterparties";
-import { assertProductIdentifierIssuerSources } from "~/server/domains/product/repo/product-identifier-source";
-import { productSpendingEvidenceSql } from "~/server/domains/product/repo/product-spending";
 import {
   assertProductCreationProof,
   loadProductCreationFacts,
   type IdentityGuardFacts,
   type PendingOwner,
-} from "~/server/domains/product/repo/resolve-names";
+} from "~/server/domains/product/repo/identity-guard";
+import { projectProductUnitPriceBatch } from "~/server/domains/product/repo/list-enrichment";
+import { buildNutritionDisplay } from "~/server/domains/product/repo/nutrition-display";
+import { originalProductReferencesSql } from "~/server/domains/product/repo/original-product-references";
+import { productSellerMembershipsSql } from "~/server/domains/product/repo/product-counterparties";
+import { assertProductIdentifierIssuerSources } from "~/server/domains/product/repo/product-identifier-source";
+import { productSpendingEvidenceSql } from "~/server/domains/product/repo/product-spending";
 import { productSearch as productSearchRead } from "~/server/domains/product/repo/search-read-product";
 import { serviceCategorySql } from "~/server/domains/product/repo/service-category";
 import { loadProductDisplay } from "~/server/domains/product/repo/stock-facts";
+import { reconsiderRetainedImportProductsForProductsAfterCommit } from "~/server/domains/purchase-import/repo/retained-product-reconsideration-runner";
 import { resolveProductBrand } from "~/server/domains/vendor/repo/product-brand";
 import { externalIdsLabel } from "~/server/entity-kernel/repo/detail-display-labels";
 import { resolveEntityDisplayImages } from "~/server/entity-kernel/repo/entity-display-image";
@@ -216,6 +221,7 @@ import { insertWithShortcode } from "~/server/generic/shortcode/repo/shortcode-u
 import { enterHouseholdGate } from "~/server/kernel/api";
 import { enterWriteTransaction } from "~/server/kernel/gate";
 import { liveAliasSqlText } from "~/server/lib/live-row";
+import { proposeSizeFromTitle } from "~/server/lib/title-unit-size";
 
 import { assertProductCategoryChange } from "./classification";
 import { type ProductRetainingEdgeKey } from "./edge-roles";
@@ -1639,6 +1645,36 @@ export async function createProvenProduct(
         source: mapping.source,
       })),
     );
+  } else {
+    const titleSize = proposeSizeFromTitle(newProduct.name);
+    if (titleSize) {
+      let consumable =
+        ingredientId != null ||
+        data.fdc_id != null ||
+        data.labelNutrition != null ||
+        data.kind === "consumable";
+      if (!consumable && data.kind !== "durable" && categoryId != null) {
+        const { rows } = await unwrapDb(tx).execute<{ matches: boolean }>(
+          sql`SELECT coalesce(${categoryFeatureInSql(sql`${categoryId}::uuid`, [
+            "food",
+            "tool-consumables",
+            "supplies",
+            "planting",
+          ])}, false) AS matches`,
+        );
+        consumable = Boolean(rows[0]?.matches);
+      }
+      if (consumable) {
+        await tx.insert(productUnitMappings).values({
+          productId: newProduct.id,
+          ...unitMappingColumns({
+            a: { value: 1, unit: "each" },
+            b: titleSize.amount,
+          }),
+          source: `title: ${JSON.stringify(titleSize.token)}`,
+        });
+      }
+    }
   }
 
   if (desiredExternalIds.length > 0) {
@@ -1673,9 +1709,7 @@ export async function createProvenProduct(
       newProduct.brandId,
     );
   if (hasIdentitySignal)
-    await (
-      await import("~/server/domains/purchase-import/repo/retained-product-reconsideration")
-    ).reconsiderRetainedImportProductsForProductsAfterCommit(tx, actor, [
+    await reconsiderRetainedImportProductsForProductsAfterCommit(tx, actor, [
       newProduct.id,
     ]);
 
@@ -2151,11 +2185,11 @@ export async function updateProduct<TOutput>(
               !beforeIds.has(`${kind}\0${source}\0${externalId}`),
           );
         if (addedExternalId || changedIdentityFields)
-          await (
-            await import("~/server/domains/purchase-import/repo/retained-product-reconsideration")
-          ).reconsiderRetainedImportProductsForProductsAfterCommit(tx, actor, [
-            updated.id,
-          ]);
+          await reconsiderRetainedImportProductsForProductsAfterCommit(
+            tx,
+            actor,
+            [updated.id],
+          );
       }
       await recordChange(tx, { kind: "source", categories: ["product"] });
 
@@ -2540,8 +2574,6 @@ const liveColumnDependents = <TTable extends PgTable>(
 
 const PRODUCT_RETAINING_DEPENDENTS = {
   "ImportSourceProduct.productId": async (tx, ids) => {
-    const { originalProductReferencesSql } =
-      await import("~/server/domains/product/repo/original-product-references");
     const retained = await tx.execute<{ productId: string }>(sql`
       SELECT DISTINCT original."productId" FROM ${originalProductReferencesSql} original
       WHERE original."productId" = ANY(${uuidArrayParam(ids)})`);

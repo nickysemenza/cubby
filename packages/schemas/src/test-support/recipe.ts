@@ -98,6 +98,7 @@ export const testSubRecipeLine = (line: {
       forkedFromRecipeName: null,
       defaultSubstituteIngredientId: null,
       defaultSubstituteIngredientName: null,
+      isStaple: false,
       ...STAMP,
     },
     ...STAMP,

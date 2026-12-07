@@ -26,6 +26,7 @@ import { getDb, unwrapDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { relationalSql } from "~/server/db/helpers/relational-sql";
 import { requestedRows } from "~/server/db/helpers/requested";
+import { decision } from "~/server/db/kernel-schema";
 import {
   expense,
   expenseAttribution,
@@ -57,6 +58,8 @@ import { allocationDollars } from "~/server/domains/financial-transaction/repo/a
 import { readSettlementBooking } from "~/server/domains/financial-transaction/repo/financial-transaction-allocations";
 import type { FinancialTransactionDollars } from "~/server/domains/financial-transaction/repo/transaction-money";
 import { transactionDollars } from "~/server/domains/financial-transaction/repo/transaction-money";
+import { acceptedOrdersBoundTo } from "~/server/domains/purchase-money/repo/accepted-order-read";
+import { settleOrderEvidence } from "~/server/domains/purchase-money/repo/settle-order-evidence";
 import { unpricedForeignExpenseSql } from "~/server/domains/purchase-money/repo/writer-policy";
 import { merchantVendorInferenceFor } from "~/server/domains/vendor/repo/merchant-vendor-inference";
 import { resolveNames } from "~/server/entity-kernel/resolve";
@@ -66,6 +69,7 @@ import {
   resolveOrThrow,
 } from "~/server/generic/shortcode/repo/shortcode-resolver";
 import { householdWrite, decide, reconcileNow } from "~/server/kernel/api";
+import { jsonSnapshot } from "~/server/lib/canonical-json";
 
 const reimbursementRole = sqlEnumConstant(
   expenseEconomicRoleSchema,
@@ -1102,7 +1106,6 @@ export async function commitFinancialBooking(
       review.transactionId,
     );
     const scope = { kind: "purchaseEvent", key: id };
-    const { decision } = await import("~/server/db/kernel-schema");
     const [held] = await getDb(database)
       .select()
       .from(decision)
@@ -1129,7 +1132,6 @@ export async function commitFinancialBooking(
       return constraintViolation(
         "Booking changed after review; preview it again",
       );
-    const { jsonSnapshot } = await import("~/server/lib/canonical-json");
     const choices = Object.entries({
       ...financialBookingInput.parse({
         ...review,
@@ -1148,8 +1150,6 @@ export async function commitFinancialBooking(
         scopes: [scope],
       }));
     await decide(database, actor, choices);
-    const { acceptedOrdersBoundTo } =
-      await import("~/server/domains/purchase-money/repo/accepted-order-read");
     const targetId = review.purchaseId
       ? await resolveOrThrow(database, "purchase", review.purchaseId)
       : null;
@@ -1158,10 +1158,7 @@ export async function commitFinancialBooking(
           .select()
           .from(acceptedOrdersBoundTo((id) => eq(id, targetId)))
       : [];
-    if (orders.length)
-      await (
-        await import("~/server/domains/purchase-money/repo/settle-order-evidence")
-      ).settleOrderEvidence(database, orders);
+    if (orders.length) await settleOrderEvidence(database, orders);
     const outcomes = await reconcileNow(database, [scope], { revive: actor });
     const saved = await readSettlementBooking(
       database,

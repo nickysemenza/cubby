@@ -52,6 +52,24 @@ describe("meal portion estimates", () => {
     });
   });
 
+  it("extracts weight yield from recipe.yield.equivalents when primary yield is volume", () => {
+    const basis = yieldBasisFor(
+      null,
+      null,
+      {
+        value: 2,
+        unit: "cup",
+        equivalents: [{ value: 480, unit: "g", unitKind: "weight" }],
+      },
+      1.5,
+    );
+    expect(basis).toEqual({
+      kind: "recipe",
+      lowerGrams: 720,
+      upperGrams: null,
+    });
+  });
+
   it("scales every nutrient before applying a ranged recipe yield", () => {
     const basis = yieldBasisFor(
       null,

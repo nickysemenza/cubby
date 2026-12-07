@@ -257,8 +257,6 @@ export async function findVisualProductMatches(
   }
 }
 
-export type VisualSimilarityByProduct = Map<ProductId, number>;
-
 const VISUAL_GROUP_LOOKUP_IMAGE_LIMIT = 3;
 
 /**

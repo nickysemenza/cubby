@@ -1,6 +1,7 @@
 import type { EntityReportInput } from "@cubby/schemas/entity-report";
 
 import type { Database } from "~/server/db";
+import { projectPortfolioReport } from "~/server/domains/project/repo/report-portfolio";
 import {
   projectAnalyticsReport,
   projectBudgetReport,
@@ -17,9 +18,7 @@ import { reportDependency } from "~/server/generic/entity-report/repo/dependency
 export const reportBindings = {
   collection: {
     "project.analytics": async (db: Database, input: EntityReportInput) =>
-      (
-        await import("~/server/domains/project/repo/report-portfolio")
-      ).projectPortfolioReport(db, input),
+      projectPortfolioReport(db, input),
   },
   "project.budget": reportDependency(async (execution) => ({
     blocks: await projectBudgetReport(

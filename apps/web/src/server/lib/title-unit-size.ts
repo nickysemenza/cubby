@@ -104,6 +104,36 @@ const normalize = (value: string) =>
 
 const SIZED_KINDS = new Set(["weight", "volume"]);
 
+const METRIC_SIZE_UNITS = new Set(["g", "kg", "mg", "ml", "l"]);
+
+const tryParseSizedMatch = (
+  match: RegExpMatchArray,
+): {
+  match: RegExpMatchArray;
+  amount: Amount;
+  kind: string;
+  base: number;
+} | null => {
+  const token = match[0];
+  if (token === undefined) return null;
+  try {
+    const amount = wasm.parse_amount(token);
+    if (!Number.isFinite(amount.value) || amount.value <= 0) return null;
+    const kind = wasm.amount_kind(amount);
+    if (!SIZED_KINDS.has(kind)) return null;
+    const converted = wasm.conv_amount_to_kind([], kind, amount);
+    if (!Number.isFinite(converted.value) || converted.value <= 0) return null;
+    return {
+      match,
+      amount: { value: amount.value, unit: amount.unit },
+      kind,
+      base: converted.value,
+    };
+  } catch {
+    return null;
+  }
+};
+
 const findUnambiguousSizeMatch = (name: string) => {
   const { worded, bare, range } = getVocabulary();
   if (range.test(name)) return null;
@@ -119,9 +149,35 @@ const findUnambiguousSizeMatch = (name: string) => {
   );
   if (hasMultiplier) return null;
 
-  // Repeated identical sizes are harmless; distinct sizes are ambiguous.
-  const distinct = new Set(matches.map((match) => normalize(match[0])));
-  return distinct.size === 1 ? (matches[0] ?? null) : null;
+  // Repeated identical sizes are harmless.
+  const byNormalized = new Map<string, RegExpMatchArray>();
+  for (const match of matches) {
+    const key = normalize(match[0]);
+    if (!byNormalized.has(key)) byNormalized.set(key, match);
+  }
+  if (byNormalized.size === 1) return [...byNormalized.values()][0] ?? null;
+
+  // Dual imperial/metric package labels (e.g. "3.2 oz (92g)") state one size
+  // twice: accept when every distinct token converts to the same weight/volume
+  // within 3%, preferring the metric token when present.
+  if (byNormalized.size === 2) {
+    const parsed = [...byNormalized.values()].map(tryParseSizedMatch);
+    const [first, second] = parsed;
+    if (
+      first &&
+      second &&
+      first.kind === second.kind &&
+      first.amount.unit !== second.amount.unit &&
+      Math.abs(first.base - second.base) / Math.max(first.base, second.base) <=
+        0.03
+    ) {
+      if (METRIC_SIZE_UNITS.has(first.amount.unit)) return first.match;
+      if (METRIC_SIZE_UNITS.has(second.amount.unit)) return second.match;
+      return first.match;
+    }
+  }
+
+  return null;
 };
 
 const isHighLoadHardgood = (name: string, amount: Amount, kind: string) =>

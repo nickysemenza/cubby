@@ -196,6 +196,7 @@ const recipeLineDecision = z.strictObject({
   subRecipeMode: subRecipeDecisionMode.optional(),
   substituteIngredientId: ingredientShortcode.optional(),
   amountsOverride: z.array(amount).min(1).optional(),
+  retainedFraction: z.number().gt(0).lte(1).optional(),
 });
 export type RecipeLineDecision = z.infer<typeof recipeLineDecision>;
 
@@ -241,6 +242,16 @@ const conversionStep = z.object({
   factor: z.number(),
 });
 
+const rowWarningCode = z.enum([
+  "raw_cooked_mismatch",
+  "subrecipe_weight_yield_missing",
+]);
+
+const rowWarning = z.object({
+  code: rowWarningCode,
+  message: z.string(),
+});
+
 export const rowDiagnostic = z.object({
   id: z.string(),
   name: z.string(),
@@ -265,6 +276,8 @@ export const rowDiagnostic = z.object({
    */
   nutritionSource: z.enum(["label", "usda", "mixed", "none"]).nullable(),
   missing: rowMissing,
+  /** Non-fatal costing warnings (e.g. raw-vs-cooked USDA state mismatch). */
+  warnings: z.array(rowWarning).optional(),
   /** Unit-graph routes per measure (explain endpoint only; null = no path). */
   paths: z
     .object({
@@ -408,6 +421,8 @@ export const rawRecipeTopLevelFields = {
   // Optional household default store-bought substitute when this recipe is used as a sub-recipe.
   defaultSubstituteIngredientId: ingredientShortcode.nullable().optional(),
   defaultSubstituteIngredientName: z.string().nullable().optional(),
+  // Batch-cooked household staple (e.g. steamed rice, chicken stock).
+  isStaple: z.boolean().default(false),
 };
 
 export const rawRecipeTopLevel = z.object(rawRecipeTopLevelFields);

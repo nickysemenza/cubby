@@ -25,6 +25,7 @@ import type { PgTable } from "drizzle-orm/pg-core";
 import { operationCommandRequest } from "~/contracts/define";
 import { recipeContract } from "~/contracts/recipe.contract";
 import { computeParseDrift, driftAxes } from "~/lib/parse-drift";
+import { wasm } from "~/lib/wasm";
 import type { Database } from "~/server/db";
 import { getDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
@@ -76,7 +77,6 @@ const records = (
  * report has recipe lines to word.
  */
 export const amountFormatter = async () => {
-  const { wasm } = await import("~/lib/wasm");
   return (amount: Amount) => {
     const request: Parameters<typeof wasm.format_amount_labeled>[0] = {
       value: amount.value,
@@ -199,7 +199,6 @@ const driftExtras = async (
   usages: readonly UsageForItems[],
   knownNames: readonly string[],
 ) => {
-  const { wasm } = await import("~/lib/wasm");
   const fresh = wasm.parse_ingredient_lines(
     usages.map((usage) => usage.rawLine ?? ""),
   );

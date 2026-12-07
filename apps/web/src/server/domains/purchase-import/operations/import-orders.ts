@@ -70,6 +70,7 @@ import {
   reconcileEmailOrderInputs,
 } from "~/server/domains/email/repo/email-purchase-decision";
 import { decideExpenseLineRole } from "~/server/domains/expense/service/expense-line-role";
+import { convergePhysicalCopyLinksForPurchases } from "~/server/domains/inventory/repo/acquisition-convergence";
 import {
   parseMailSourceKey,
   type RetainedMail,
@@ -106,11 +107,18 @@ import {
   mailSourceTransferReceipt,
 } from "~/server/domains/purchase-import/repo/mail-run-membership";
 import { settleMailRunInReview } from "~/server/domains/purchase-import/repo/mail-run-settlement";
+import {
+  promoteHistoricalAcceptedObservation,
+  acceptedSourceExtraction,
+} from "~/server/domains/purchase-import/repo/reconciliation-observations";
 import { publishHeldOrderReview } from "~/server/domains/purchase-import/repo/reconciliation-publication";
+import { recordImportedShipmentEvidence } from "~/server/domains/purchase-import/repo/shipment-intake";
+import { resolvePreparedImportProducts } from "~/server/domains/purchase-import/repo/writer";
 import {
   acceptedOrders,
   acceptedOrdersForEmailSql,
 } from "~/server/domains/purchase-money/repo/accepted-order-read";
+import { prepareDeletedPurchaseReimport } from "~/server/domains/purchase-money/repo/deleted-purchase-reimport";
 import {
   MODEL_STYLE_MATCH_REASON,
   modelStyleTokens,
@@ -137,6 +145,7 @@ import {
   lineExternalIdentity,
   lineIdentifierRequests,
 } from "~/server/domains/purchase-money/repo/writer-decisions";
+import { attachPurchaseProducts } from "~/server/domains/purchase/repo/purchase-products";
 import { actorSnapshot, ensureRun } from "~/server/domains/run/repo/ensure-run";
 import {
   importReviewGap,
@@ -161,6 +170,7 @@ import { householdWrite, decide, changed } from "~/server/kernel/api";
 import { recordSubject } from "~/server/kernel/declare";
 import { enterWriteTransaction } from "~/server/kernel/gate";
 import { canonicalJson, jsonSnapshot } from "~/server/lib/canonical-json";
+import { publishBackgroundTasks } from "~/server/workflows/background-tasks/publish";
 
 import {
   assertCreatedVendorIdentity,
@@ -1798,9 +1808,7 @@ async function commitInRun(
               batch: batchReceipts,
               stableOrderId: order.stableOrderId,
               promoteObservation: async (tx, sourceOrderId) =>
-                (
-                  await import("~/server/domains/purchase-import/repo/reconciliation-observations")
-                ).promoteHistoricalAcceptedObservation(tx, sourceOrderId),
+                promoteHistoricalAcceptedObservation(tx, sourceOrderId),
             });
             orderTargets.set(order.id, targetPurchaseId);
             // The same bytes this member's accepted source already holds,
@@ -1907,9 +1915,7 @@ async function commitInRun(
               retainedOriginal &&
               retainedOriginal.ledgerPartyId === scope.ledgerPartyId
             ) {
-              await (
-                await import("~/server/domains/purchase-import/repo/reconciliation-observations")
-              ).acceptedSourceExtraction(
+              await acceptedSourceExtraction(
                 getDb(database),
                 retainedOrder.association,
               );
@@ -2005,8 +2011,6 @@ async function commitInRun(
               throw new Error("The prepared source capture is missing");
             if (previousOrders.some((row) => row.orderKey === capture.orderKey))
               retainedProductReviews.add(prepared.stableOrderId);
-            const { resolvePreparedImportProducts } =
-              await import("~/server/domains/purchase-import/repo/writer");
             const productVendorId =
               storedOrder.order.vendorId ?? scope.vendorId;
             if (!productVendorId)
@@ -2181,8 +2185,6 @@ async function commitInRun(
               observations.map((row) => row.id),
             ),
           );
-        const { prepareDeletedPurchaseReimport } =
-          await import("~/server/domains/purchase-money/repo/deleted-purchase-reimport");
         const reimports = await prepareDeletedPurchaseReimport(
           database,
           observations.filter(
@@ -2329,9 +2331,7 @@ async function commitInRun(
         await reconcileEmailOrderInputs(database, {
           purchaseIds: acceptedPurchaseIds,
         });
-        await (
-          await import("~/server/domains/inventory/repo/acquisition-convergence")
-        ).convergePhysicalCopyLinksForPurchases(
+        await convergePhysicalCopyLinksForPurchases(
           database,
           acceptedPurchaseIds,
           actor,
@@ -2467,9 +2467,7 @@ async function commitInRun(
                   (id) => !lines.some((line) => line.productId === id),
                 );
                 if (identityOnly.length)
-                  await (
-                    await import("~/server/domains/purchase/repo/purchase-products")
-                  ).attachPurchaseProducts(
+                  await attachPurchaseProducts(
                     database,
                     saved.id,
                     identityOnly,
@@ -2483,9 +2481,7 @@ async function commitInRun(
                 saved.id,
                 observation.extraction.candidate?.orderAliases,
               );
-              await (
-                await import("~/server/domains/purchase-import/repo/shipment-intake")
-              ).recordImportedShipmentEvidence(
+              await recordImportedShipmentEvidence(
                 database,
                 {
                   source: {
@@ -2645,9 +2641,7 @@ async function commitInRun(
             (item) => item.outcome === "created" || item.outcome === "updated",
           )
         )
-          await (
-            await import("~/server/workflows/background-tasks/publish")
-          ).publishBackgroundTasks(
+          await publishBackgroundTasks(
             database,
             [
               {

@@ -60,6 +60,12 @@ export const mealAddRecipeInput = z.object({
     .nullable()
     .optional()
     .describe("Sort order within the meal"),
+  estimatedYieldGrams: mealYieldGrams
+    .nullable()
+    .optional()
+    .describe(
+      "Estimated total cooked yield in grams for this planned occurrence (used for per-gram portions until actualYieldGrams is measured)",
+    ),
   decisions: recipeDecisions
     .optional()
     .describe("Per-line cook/plan decisions keyed by transitive line path"),

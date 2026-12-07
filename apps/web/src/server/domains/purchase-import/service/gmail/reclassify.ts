@@ -51,6 +51,7 @@ import {
   routeGmailMessage,
   type MailTriage,
 } from "./triage";
+import { productionMailTriage, productionMailRelevance } from "./triage-model";
 
 type IngestPorts = Pick<
   Parameters<typeof ingestGmailMessages>[2],
@@ -187,7 +188,7 @@ export async function previewMailTriage(
     let relevanceCalls = 0;
     const triage =
       ports.triage ??
-      (await import("./triage-model")).productionMailTriage(
+      productionMailTriage(
         db,
         created.id,
         (call) => {
@@ -215,7 +216,7 @@ export async function previewMailTriage(
     if (decision.classification === "uncertain") {
       const interpret =
         ports.relevance ??
-        (await import("./triage-model")).productionMailRelevance(
+        productionMailRelevance(
           db,
           created.id,
           (call) => {

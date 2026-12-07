@@ -2,6 +2,7 @@ import { systemActor } from "@cubby/schemas/context";
 import { parseEntityId } from "@cubby/schemas/identifiers";
 import { z } from "zod";
 
+import { withTransaction } from "~/server/db/helpers/core";
 import {
   expense,
   expenseAttribution,
@@ -51,7 +52,6 @@ export const purchaseRecords = writes(
         systemActor(),
       )),
     merge: async (db, { keepId, loserIds, actor }) => {
-      const { withTransaction } = await import("~/server/db/helpers/core");
       const { foldChargeContents } =
         await import("~/server/domains/purchase/repo/purchase");
       await withTransaction(db, async (tx) => {

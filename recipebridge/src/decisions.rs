@@ -92,6 +92,9 @@ pub struct WRecipeLineDecision {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "wasm", tsify(optional))]
     pub amounts_override: Option<Vec<WAmount>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "wasm", tsify(optional))]
+    pub retained_fraction: Option<f64>,
 }
 
 /// Map of transitive line path keys to cook/plan decisions.
@@ -136,6 +139,7 @@ pub struct PrimaryLine<'a> {
     pub quantity: Option<&'a WQuantity>,
     pub modifier: Option<&'a str>,
     pub density_qualifier: Option<DensityQualifier>,
+    pub retained_fraction: Option<f64>,
     pub options: &'a [WLineOption],
 }
 
@@ -149,6 +153,7 @@ pub struct ResolvedLine {
     pub quantity: Option<WQuantity>,
     pub modifier: Option<String>,
     pub density_qualifier: Option<DensityQualifier>,
+    pub retained_fraction: Option<f64>,
     pub excluded: bool,
     pub sub_recipe_mode: WSubRecipeDecisionMode,
     pub active_option_index: Option<u32>,
@@ -233,6 +238,7 @@ fn from_option(
         quantity,
         modifier,
         density_qualifier,
+        retained_fraction: primary.retained_fraction,
         excluded,
         sub_recipe_mode,
         active_option_index: Some(active_option_index),
@@ -254,6 +260,7 @@ fn from_primary(
         quantity: primary.quantity.cloned(),
         modifier: primary.modifier.map(str::to_string),
         density_qualifier: primary.density_qualifier,
+        retained_fraction: primary.retained_fraction,
         excluded,
         sub_recipe_mode,
         active_option_index: Some(0),
@@ -293,6 +300,7 @@ pub fn resolve_line(
             quantity: primary.quantity.cloned(),
             modifier: primary.modifier.map(str::to_string),
             density_qualifier: primary.density_qualifier,
+            retained_fraction: primary.retained_fraction,
             excluded,
             sub_recipe_mode,
             active_option_index: None,
@@ -361,6 +369,7 @@ pub fn resolve_line(
                 quantity: primary.quantity.cloned(),
                 modifier: primary.modifier.map(str::to_string),
                 density_qualifier: primary.density_qualifier,
+                retained_fraction: primary.retained_fraction,
                 excluded,
                 sub_recipe_mode,
                 active_option_index: None,
@@ -386,6 +395,14 @@ pub fn resolve_line(
     {
         resolved.amounts = amts.clone();
         resolved.quantity = None;
+        resolved.decision_source = WDecisionSource::Decision;
+    }
+
+    if let Some(retained) = decision
+        .and_then(|d| d.retained_fraction)
+        .filter(|v| v.is_finite() && *v > 0.0 && *v <= 1.0)
+    {
+        resolved.retained_fraction = Some(retained);
         resolved.decision_source = WDecisionSource::Decision;
     }
 

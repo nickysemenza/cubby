@@ -22,6 +22,10 @@ import {
 import { requireMemberControl } from "~/server/domains/run/repo/agent-capabilities";
 import type { AuthenticatedRequestContext } from "~/server/http/request-context";
 import { scheduleMachineryPass } from "~/server/kernel/api";
+import { releaseParkedProbes } from "~/server/kernel/claim";
+import { publishBackgroundTasks } from "~/server/workflows/background-tasks/publish";
+import { MAILBOX_DISCOVERY_PASS } from "~/server/workflows/pass-names";
+import { promoteMailDiscovery } from "~/server/workflows/runs/control";
 
 /** Mail import belongs to a household member's ledger party. */
 export async function memberParty(context: AuthenticatedRequestContext) {
@@ -74,16 +78,12 @@ export async function changeMailImport(
     if (change.kind === "switch") await setMailImport(tx, change);
     else await resumeControlledMailImport(tx, change.mailboxId);
     if (change.kind === "resume" || change.enabled)
-      await (
-        await import("~/server/kernel/claim")
-      ).releaseParkedProbes(
+      await releaseParkedProbes(
         tx,
         ["configuration"],
         `paused for mailbox ${change.mailboxId}`,
       );
-    await (
-      await import("~/server/workflows/background-tasks/publish")
-    ).publishBackgroundTasks(
+    await publishBackgroundTasks(
       tx,
       [
         {
@@ -106,9 +106,7 @@ export async function setMailHistory(
   await memberParty(context);
   await withTransactionDatabase(context.db, async (tx) => {
     await setHistoricalMailImport(tx, enabled);
-    const { mailboxDiscoveryPass } =
-      await import("~/server/workflows/purchase-discovery-pass");
-    await scheduleMachineryPass(tx, mailboxDiscoveryPass, {
+    await scheduleMachineryPass(tx, MAILBOX_DISCOVERY_PASS, {
       memberRequested: true,
     });
   });
@@ -150,8 +148,6 @@ export async function promoteMemberMailDiscovery(
   runId: z.infer<typeof runShortcode>,
 ) {
   const party = await memberParty(context);
-  const { promoteMailDiscovery } =
-    await import("~/server/workflows/runs/control");
   const promoted = await promoteMailDiscovery(
     context.db,
     context.actorContext,

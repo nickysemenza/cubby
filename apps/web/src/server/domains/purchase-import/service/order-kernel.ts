@@ -3,6 +3,9 @@ import {
   emailPredictionEvidence,
   emailLinkEventEvidence,
 } from "~/server/domains/email/repo/email-state";
+import { commitAcceptedSourceOrderReconciliation } from "~/server/domains/purchase-import/repo/reconciliation";
+import { retainedOrderIdentityOffers } from "~/server/domains/purchase-import/repo/reconciliation-publication";
+import { registerRetainedProductReconsiderationCommit } from "~/server/domains/purchase-import/repo/retained-product-reconsideration-runner";
 import {
   emailEvidence,
   mailOriginalEvidence,
@@ -26,4 +29,11 @@ export const orderKernelModule = defineModule({
     orderEvidence,
     retainedPaymentEvidence,
   ],
+  needsYouOffers: [
+    { entities: ["purchase"], load: retainedOrderIdentityOffers },
+  ],
 });
+
+registerRetainedProductReconsiderationCommit(
+  commitAcceptedSourceOrderReconciliation,
+);
