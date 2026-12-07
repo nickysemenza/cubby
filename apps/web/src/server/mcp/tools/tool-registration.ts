@@ -230,16 +230,16 @@ function renderToolError(
 ): CallToolResult {
   const causes =
     detail.diagnostics?.causes
-      .map((cause) =>
-        cause.code ? `${cause.message} (${cause.code})` : cause.message,
-      )
       .filter(
-        (message) =>
+        ({ message }) =>
           message !== detail.message &&
           !(
             detail.validationIssues?.length &&
             message.trimStart().startsWith("[")
           ),
+      )
+      .map((cause) =>
+        cause.code ? `${cause.message} (${cause.code})` : cause.message,
       ) ?? [];
   const issues = detail.validationIssues?.map(({ path, message }) => ({
     path,

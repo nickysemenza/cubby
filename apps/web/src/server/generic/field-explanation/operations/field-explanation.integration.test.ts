@@ -175,6 +175,24 @@ describe("derived field explanations against canonical records", () => {
     },
   );
 
+  it("refuses a field with no declared explanation as a bad request", async () => {
+    const vendor = await createRepoEntity(ctx, "vendor", {
+      name: "Synthetic unexplained vendor",
+    });
+    await expect(
+      explainField(context(), {
+        entityKind: "vendor",
+        entityId: parseShortcodeFor("vendor", vendor.output.id),
+        field: "name",
+        surface: "list",
+      }),
+    ).rejects.toMatchObject({
+      code: "BAD_REQUEST",
+      reason: "EXPLAIN_TARGET_UNSUPPORTED",
+      message: "vendor.name has no declared explanation",
+    });
+  });
+
   it("explains a blocked mapping without suppressing a deliberate Purchase fallback", async () => {
     const f = await categoryContextFixture("restaurant");
     const blocked = await insertWithShortcode(ctx.db, "productCategory", {
