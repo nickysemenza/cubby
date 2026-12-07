@@ -2,20 +2,14 @@ import type { EntityId } from "@cubby/schemas/identifiers";
 import type {
   ExpenseAttributionId,
   ExpenseId,
-  FinancialAccountId,
   FinancialTransactionId,
   LedgerPartyId,
   PurchaseId,
   SourceOccurrenceId,
   SourceTransactionRecordId,
-  TransactionImportId,
 } from "@cubby/schemas/identifiers";
 import type { ContributionRole } from "@cubby/schemas/ledger-party";
 import { contributionRole } from "@cubby/schemas/ledger-party-fields";
-import {
-  sourceTransactionRecordDisposition,
-  sourceTransactionRecordDispositionReason,
-} from "@cubby/schemas/source-transaction-record-fields";
 import { sql, getTableName } from "drizzle-orm";
 import {
   type PgTableExtraConfigValue,
@@ -37,7 +31,6 @@ import {
 import { externalSource } from "../external-identifier-tables";
 import {
   expense,
-  financialAccount,
   financialTransaction,
   ledgerParty,
   purchase,
@@ -45,7 +38,7 @@ import {
   sourceTransactionRecord,
   transactionImport,
 } from "../generated/entity-table-definitions.gen";
-import { sqlEnumConstant, sqlEnumList } from "../sql-enum";
+import { sqlEnumList } from "../sql-enum";
 
 export const financialTransactionAllocation = pgTable(
   "FinancialTransactionAllocation",
@@ -173,98 +166,6 @@ export const expenseAttribution = pgTable(
     check(
       "ExpenseAttribution_weight_check",
       sql`${table.weight} > 0 AND ${table.weight} <= 9007199254740991`,
-    ),
-  ],
-);
-
-export const sourceObservationAnnotation = pgTable(
-  "SourceObservationAnnotation",
-  {
-    observationId: uuid("observationId")
-      .primaryKey()
-      .$type<SourceTransactionRecordId>(),
-    accountId: uuid("accountId").$type<FinancialAccountId>(),
-    disposition: text("disposition").notNull().default("open"),
-    dispositionReason: text("dispositionReason"),
-    dispositionNote: text("dispositionNote"),
-    supersededByObservationId: uuid(
-      "supersededByObservationId",
-    ).$type<SourceTransactionRecordId>(),
-    notes: text("notes"),
-    current: boolean("current").notNull().default(true),
-    withdrawnAt: timestamp("withdrawnAt", { mode: "date" }),
-    withdrawalImportId: uuid("withdrawalImportId").$type<TransactionImportId>(),
-    lastObservedAt: timestamp("lastObservedAt", { mode: "date" })
-      .notNull()
-      .defaultNow(),
-    updatedAt: timestamp("updatedAt", { mode: "date" })
-      .notNull()
-      .defaultNow()
-      .$onUpdate(() => new Date()),
-  },
-  (table): PgTableExtraConfigValue[] => [
-    foreignKey({
-      name: [
-        "SourceObservationAnnotation",
-        "observationId",
-        getTableName(sourceTransactionRecord),
-        "id",
-        "fk",
-      ]
-        .join("_")
-        .slice(0, 63),
-      columns: [table.observationId],
-      foreignColumns: [sourceTransactionRecord.id],
-    }),
-    foreignKey({
-      name: [
-        "SourceObservationAnnotation",
-        "accountId",
-        getTableName(financialAccount),
-        "id",
-        "fk",
-      ]
-        .join("_")
-        .slice(0, 63),
-      columns: [table.accountId],
-      foreignColumns: [financialAccount.id],
-    }),
-    foreignKey({
-      name: [
-        "SourceObservationAnnotation",
-        "supersededByObservationId",
-        getTableName(sourceTransactionRecord),
-        "id",
-        "fk",
-      ]
-        .join("_")
-        .slice(0, 63),
-      columns: [table.supersededByObservationId],
-      foreignColumns: [sourceTransactionRecord.id],
-    }),
-    foreignKey({
-      name: [
-        "SourceObservationAnnotation",
-        "withdrawalImportId",
-        getTableName(transactionImport),
-        "id",
-        "fk",
-      ]
-        .join("_")
-        .slice(0, 63),
-      columns: [table.withdrawalImportId],
-      foreignColumns: [transactionImport.id],
-    }),
-    index("SourceObservationAnnotation_account_idx").on(table.accountId),
-    index("SourceObservationAnnotation_superseded_idx").on(
-      table.supersededByObservationId,
-    ),
-    index("SourceObservationAnnotation_withdrawal_idx").on(
-      table.withdrawalImportId,
-    ),
-    check(
-      "SourceObservationAnnotation_disposition_check",
-      sql`(${table.disposition} = ${sqlEnumConstant(sourceTransactionRecordDisposition, "open")} AND ${table.dispositionReason} IS NULL AND ${table.dispositionNote} IS NULL) OR (${table.disposition} = ${sqlEnumConstant(sourceTransactionRecordDisposition, "ignored")} AND ${table.dispositionReason} IN (${sqlEnumList(sourceTransactionRecordDispositionReason)}) AND ${table.dispositionNote} IS NOT NULL)`,
     ),
   ],
 );

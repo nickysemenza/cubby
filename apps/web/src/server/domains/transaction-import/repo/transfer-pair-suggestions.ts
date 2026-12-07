@@ -1,8 +1,6 @@
 import { suggestionReviewFamilies } from "@cubby/schemas/suggestion-review-family";
-import { sql } from "drizzle-orm";
 
 import type { SuggestionFamilyDeclaration } from "~/server/generic/suggestions/repo/suggestion-family-declaration";
-import { declareAffectedRecords } from "~/server/generic/suggestions/repo/suggestion-record-discovery";
 
 /** Transfer reviews live on transferPair scopes and expose their identity actions through Needs you. */
 export const transferPairSuggestions: SuggestionFamilyDeclaration<"transfer_pair"> =
@@ -18,10 +16,4 @@ export const transferPairSuggestions: SuggestionFamilyDeclaration<"transfer_pair
       resolved: 0,
       fields: [],
     }),
-    ...declareAffectedRecords({
-      roles: ["outflow", "inflow"],
-      forward: () => sql`'[]'::jsonb`,
-      references: [],
-    }),
-    actionable: sql`false`,
   };

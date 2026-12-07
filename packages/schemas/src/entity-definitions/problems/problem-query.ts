@@ -46,9 +46,7 @@ export type DiagnosticKey =
   | "duplicate-product-identities"
   | "orphaned-products"
   | "unconnected-entities"
-  | "partially-imported-cookbooks"
   | "tools-used-outside-ownership"
-  | "image-metadata-outcomes"
   | "weight-sold-products"
   | "duplicate-vendors"
   | "referential-liveness-violations"
@@ -62,10 +60,8 @@ export type DiagnosticKey =
   | "duplicate-issuer-order-ids"
   | "shipment-fulfillment-anomalies"
   | "cancellation-conservation-violations"
-  | "expense-label-and-category-anomalies"
   | "cookbook-source-coverage-gaps"
-  | "title-derivable-unit-size"
-  | "project-date-window-drift";
+  | "title-derivable-unit-size";
 
 export type EntityProblemSource = {
   kind: "entity";
@@ -88,7 +84,7 @@ type DerivedProblemSource = {
 
 export type ProblemSource = EntityProblemSource | DerivedProblemSource;
 
-type ProblemExecutionLane = "fast" | "coverage" | "upc" | "tracker";
+type ProblemExecutionLane = "fast" | "coverage" | "upc";
 
 type ProblemContinuation =
   | { kind: "entity-list" }

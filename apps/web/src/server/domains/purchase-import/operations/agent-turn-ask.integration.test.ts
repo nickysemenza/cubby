@@ -5,15 +5,9 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { receivedGatewayResponse } from "~/server/ai/gateway-egress-client";
 import { setCfEnv } from "~/server/cf-env";
-import {
-  repositoryQueries,
-  repositoryTransactionDatabase,
-} from "~/server/db/repository-access.boundary";
+import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { ensureRun } from "~/server/domains/run/repo/ensure-run";
-import {
-  admitHouseholdGate,
-  HouseholdWriteBusyError,
-} from "~/server/kernel/gate";
+import { ClaimLapsedError } from "~/server/kernel/claim";
 import { refusedBeforeSending } from "~/server/kernel/produce-ledger";
 import { WorkDeferredError } from "~/server/kernel/work-errors";
 
@@ -35,17 +29,6 @@ describe("agent model turn", () => {
           (SELECT count(*)::int FROM "Answer" r WHERE r."inputHash" = a."inputHash") AS answers
         FROM "Ask" a WHERE a.input->${"input"}->>${"generation"} = ${generation}`)
     ).rows;
-  const holdGate = async () => {
-    const locked = Promise.withResolvers<void>();
-    const release = Promise.withResolvers<void>();
-    const holder = repositoryTransactionDatabase(ctx.db, async (tx) => {
-      await admitHouseholdGate(repositoryQueries(tx));
-      locked.resolve();
-      await release.promise;
-    });
-    await locked.promise;
-    return { holder, release: release.resolve };
-  };
   const readDeadline = async (generation: string) =>
     (
       await repositoryQueries(ctx.db).execute<{ deadline: number }>(sql`
@@ -164,7 +147,6 @@ describe("agent model turn", () => {
       trigger: "manual",
     });
     let transmitted = 0;
-    const gate = Promise.withResolvers<Awaited<ReturnType<typeof holdGate>>>();
     const firstSent = Promise.withResolvers<void>();
     const respond = Promise.withResolvers<void>();
     const input = {
@@ -179,7 +161,6 @@ describe("agent model turn", () => {
       transmitted += 1;
       firstSent.resolve();
       await respond.promise;
-      gate.resolve(await holdGate());
       return receivedGatewayResponse(Response.json({ output: "synthetic" }));
     };
     const fence = async () => {};
@@ -197,19 +178,6 @@ describe("agent model turn", () => {
       expect(transmitted).toBe(1);
     } finally {
       respond.resolve();
-      const { holder, release } = await gate.promise;
-      try {
-        await vi.waitUntil(
-          async () => (await readDeadline(input.generation)) > deadline,
-          {
-            timeout: 5_000,
-            interval: 20,
-          },
-        );
-      } finally {
-        release();
-        await holder;
-      }
     }
     expect((await first).status).toBe(200);
     const replay = await runAgentTurn(ctx.db, input, send, fence);
@@ -220,22 +188,18 @@ describe("agent model turn", () => {
     ]);
   });
 
-  it("stops retrying a busy gate once its claim moved, publishing nothing", async () => {
+  it("refuses settlement once its claim moved, publishing nothing", async () => {
     const runId = await ensureRun(ctx.db, ctx.actor, {
       purpose: "maintenance",
       trigger: "manual",
     });
     const other = crypto.randomUUID();
     let transmitted = 0;
-    let gate: Awaited<ReturnType<typeof holdGate>> | undefined;
     const turn = runAgentTurn(
       ctx.db,
       { runId, generation: "synthetic-moved", request: { turn: 1 } },
       async () => {
         transmitted += 1;
-        gate = await holdGate();
-        // The claim passes to another caller while this response is in hand;
-        // the gate admits a retry, so only the failed renewal stops one.
         await repositoryQueries(ctx.db).execute(sql`
           UPDATE "Ask" SET "claimToken" = ${other}::uuid
           WHERE input->${"input"}->>${"generation"} = ${"synthetic-moved"}`);
@@ -243,12 +207,7 @@ describe("agent model turn", () => {
       },
       async () => {},
     );
-    try {
-      await expect(turn).rejects.toBeInstanceOf(HouseholdWriteBusyError);
-    } finally {
-      gate?.release();
-      await gate?.holder;
-    }
+    await expect(turn).rejects.toBeInstanceOf(ClaimLapsedError);
     expect(transmitted).toBe(1);
     expect(await turnState("synthetic-moved")).toEqual([
       { state: "sent", attempts: 0, token: other, answers: 0 },

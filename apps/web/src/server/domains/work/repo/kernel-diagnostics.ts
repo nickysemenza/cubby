@@ -1,7 +1,6 @@
 import type { ActorContext } from "@cubby/schemas/context";
 import { problemQuery } from "@cubby/schemas/entity-definitions/problems/problem-registry";
 import type { ProblemKey } from "@cubby/schemas/problems";
-import { HOUSEHOLD_PROJECT_SHORTCODE } from "@cubby/schemas/project-fields";
 import {
   workDiagnostics,
   type WorkStatus,
@@ -12,7 +11,6 @@ import type { z } from "zod";
 
 import { quietHoursEnd } from "~/lib/household-date";
 import type { Database } from "~/server/db/database";
-import { declaredStoredSourceSql } from "~/server/db/derived-source-sql";
 import { textArrayParam } from "~/server/db/helpers/array-param";
 import { withTransactionDatabase } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
@@ -309,36 +307,12 @@ async function workQueueSql(registry: KernelRegistry) {
         OR ${askWork.waitedOn.sql(sql`w`)}))`;
 }
 
-/**
- * Published integrity counts joined directly into `readKernelHealth`'s single
- * query so health checks keep their 1-query budget.
- */
-function publishedIntegrityStuckGroupsSql(): SQL {
-  const branches = PUBLISHED_INTEGRITY.map(
-    (key) =>
-      sql`SELECT ${"integrity"}::text AS type, ${integrityKind(key)}::text AS kind, ${"integrity_violation"}::text AS reason, ((pub.counts->>${key})::int) AS count FROM pub WHERE coalesce((pub.counts->>${key})::int, 0) > 0`,
-  );
-  return sql`WITH pub AS (
-    SELECT CASE
-      WHEN v."computedAt" IS NOT NULL AND v."decidedBy"->'outcome'->>'kind' = 'value'
-        THEN v.value->'counts'
-      ELSE NULL::jsonb
-    END AS counts
-    FROM "Project" p
-    LEFT JOIN LATERAL (${declaredStoredSourceSql("project", "workDiagnosticFacts", sql`p.id`)}) v ON true
-    WHERE p.shortcode = ${HOUSEHOLD_PROJECT_SHORTCODE} AND ${notDeleted("p")}
-    LIMIT 1
-  )
-  ${sql.join(branches, sql` UNION ALL `)}`;
-}
-
 /** Household totals contain aggregate metadata only, including for private or unlinked work. */
 export async function readKernelHealth(db: Database, now: Date) {
   const { registry } = await productionKernel();
   const work = await workQueueSql(registry);
   const minute = new Date(Math.floor(now.getTime() / 60_000) * 60_000);
   const at = sql`${minute.toISOString()}::timestamp`;
-  const publishedIntegrity = publishedIntegrityStuckGroupsSql();
   const [healthResult, machinery] = await Promise.all([
     repositoryQueries(db).execute<
       Pick<WorkStatus, "lastFinishedAt" | "stuckGroups"> & {
@@ -348,8 +322,6 @@ export async function readKernelHealth(db: Database, now: Date) {
       WITH work AS MATERIALIZED (${work}),
       stuck_groups AS (
         ${stuckGroups}
-        UNION ALL
-        SELECT type, kind, reason, count FROM (${publishedIntegrity}) pi
       )
       SELECT
       ${isoText(lastFinished)} AS "lastFinishedAt",

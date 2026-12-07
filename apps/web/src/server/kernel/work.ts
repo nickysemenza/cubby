@@ -53,7 +53,7 @@ import { getHouseholdMachineryStub } from "~/server/machinery/client";
 
 import { memberAskRetryGaps } from "./ask-retry-publication";
 import { MAX_SCOPE_ATTEMPTS } from "./claim";
-import type { ColumnValues, Key, ReadIndex } from "./define";
+import type { ColumnValues, Key, ReadIndex, Reconciler } from "./define";
 import { scopesReadingSql } from "./dependents";
 import { machineryErrorText } from "./error-presentation";
 import { indexKey } from "./keys";
@@ -819,8 +819,41 @@ export async function readRunWork(
   );
 }
 
-/** Records one dependent-count statement resolves. */
-const DEPENDENT_COUNT_PAGE = 50;
+/** Unique key-dependent groups resolved per statement. */
+const DEPENDENT_COUNT_PAGE = 10;
+
+function classifyIndexReconcilers(
+  reconcilers: Iterable<Reconciler>,
+  index: ReadIndex,
+  allIndexKeys: readonly Key[],
+): { broadcast: Reconciler[]; keyDependent: Reconciler[] } {
+  const family = `index:${index.name}:`;
+  const broadcast: Reconciler[] = [];
+  const keyDependent: Reconciler[] = [];
+  for (const reconciler of reconcilers) {
+    const hasCustomRule = (reconciler.dependents?.rules ?? []).some(
+      (rule) =>
+        rule.family === family ||
+        (rule.alsoFamilies?.includes(family) ?? false),
+    );
+    const hasDiscover = reconciler.discover?.(allIndexKeys) != null;
+    if (hasCustomRule || hasDiscover) {
+      keyDependent.push(reconciler);
+      continue;
+    }
+    const usesBroadcastIndex = reconciler.reads.some(
+      (source) =>
+        source.type === "table" &&
+        (source.indexes ?? []).some(
+          (declared) =>
+            declared.name === index.name &&
+            (declared.sharedLookup || Boolean(declared.routesUntilAccepted)),
+        ),
+    );
+    if (usesBroadcastIndex) broadcast.push(reconciler);
+  }
+  return { broadcast, keyDependent };
+}
 
 /**
  * How many scopes read each indexed key, per record holding it: each record
@@ -833,49 +866,137 @@ export async function readDependentScopeCounts(
   input: { indexes: readonly ReadIndex[]; limit: number },
 ): Promise<{ shortcode: string; label: string; affectedCount: number }[]> {
   const q = repositoryQueries(db);
-  const entries: { shortcode: string; label: string; keys: Key[] }[] = [];
+  const counts: { shortcode: string; label: string; affectedCount: number }[] =
+    [];
+
   for (const index of input.indexes) {
     const rows: ColumnValues[] = await q.select().from(index.table);
-    const ids = rows.map((row) => String(row.id));
-    if (!ids.length) continue;
+    const keyedRows: { id: string; keys: Key[] }[] = [];
+    for (const row of rows) {
+      const keys = index
+        .values(row)
+        .map((value) => indexKey(index.name, value));
+      if (keys.length) keyedRows.push({ id: String(row.id), keys });
+    }
+    if (!keyedRows.length) continue;
+
     const entities = await q
       .select({ id: entityIdentity.id, shortcode: entityIdentity.shortcode })
       .from(entityIdentity)
       .where(
-        and(inArray(entityIdentity.id, ids), isNull(entityIdentity.deletedAt)),
+        and(
+          inArray(
+            entityIdentity.id,
+            keyedRows.map((row) => row.id),
+          ),
+          isNull(entityIdentity.deletedAt),
+        ),
       );
     const shortcodes = new Map(
       entities.flatMap(({ id, shortcode }) =>
         shortcode ? [[id, shortcode] as const] : [],
       ),
     );
-    for (const row of rows) {
-      const shortcode = shortcodes.get(String(row.id));
-      const keys = index
-        .values(row)
-        .map((value) => indexKey(index.name, value));
-      if (shortcode && keys.length)
-        entries.push({ shortcode, label: index.name, keys });
+    const indexEntries: {
+      shortcode: string;
+      label: string;
+      keys: Key[];
+      signature: string;
+    }[] = [];
+    for (const row of keyedRows) {
+      const shortcode = shortcodes.get(row.id);
+      if (!shortcode) continue;
+      const uniqueKeys = [...new Set(row.keys)].sort();
+      indexEntries.push({
+        shortcode,
+        label: index.name,
+        keys: uniqueKeys,
+        signature: uniqueKeys.join("\0"),
+      });
     }
-  }
-  const counts: { shortcode: string; label: string; affectedCount: number }[] =
-    [];
-  for (let start = 0; start < entries.length; start += DEPENDENT_COUNT_PAGE) {
-    const page = entries.slice(start, start + DEPENDENT_COUNT_PAGE);
-    const { rows } = await q.execute<{ entry: number; affectedCount: number }>(
-      sql`SELECT entry, count(DISTINCT (kind, key))::int AS "affectedCount" FROM (${sql.join(
-        page.map(
-          (entry, offset) =>
-            sql`SELECT ${offset}::int AS entry, reader.kind, reader.key FROM (${scopesReadingSql(registry.reconcilers.values(), entry.keys)}) reader`,
-        ),
-        sql` UNION ALL `,
-      )}) readers WHERE key IS NOT NULL GROUP BY entry`,
+    if (!indexEntries.length) continue;
+
+    const allIndexKeys = [
+      ...new Set(indexEntries.flatMap((entry) => entry.keys)),
+    ];
+    const { broadcast, keyDependent } = classifyIndexReconcilers(
+      registry.reconcilers.values(),
+      index,
+      allIndexKeys,
     );
-    for (const { entry, affectedCount } of rows) {
-      const { shortcode, label } = page[entry]!;
-      counts.push({ shortcode, label, affectedCount });
+
+    // Key-independent broadcast rules (sharedLookup / routesUntilAccepted) return
+    // the exact same scope set for every record of this index — resolve them
+    // once instead of repeating `ScopeDirty UNION ScopeState` per record.
+    let broadcastCount = 0;
+    if (broadcast.length) {
+      const { rows: broadcastRows } = await q.execute<{
+        affectedCount: number;
+      }>(
+        sql`SELECT count(DISTINCT (kind, key))::int AS "affectedCount"
+          FROM (${scopesReadingSql(broadcast, indexEntries[0]!.keys)}) reader
+          WHERE key IS NOT NULL`,
+      );
+      broadcastCount = broadcastRows[0]?.affectedCount ?? 0;
+    }
+
+    if (!keyDependent.length) {
+      if (broadcastCount > 0) {
+        for (const { shortcode, label } of indexEntries) {
+          counts.push({ shortcode, label, affectedCount: broadcastCount });
+        }
+      }
+      continue;
+    }
+
+    // Deduplicate entries that share an identical key set before querying
+    // key-dependent reconcilers in small bounded batches.
+    const uniqueGroups = [
+      ...new Map(
+        indexEntries.map((entry) => [entry.signature, entry.keys]),
+      ).entries(),
+    ].map(([signature, keys]) => ({ signature, keys }));
+    const groupCounts = new Map<string, number>();
+
+    for (
+      let start = 0;
+      start < uniqueGroups.length;
+      start += DEPENDENT_COUNT_PAGE
+    ) {
+      const page = uniqueGroups.slice(start, start + DEPENDENT_COUNT_PAGE);
+      const { rows: pageRows } = await q.execute<{
+        entry: number;
+        affectedCount: number;
+      }>(
+        sql`SELECT entry, count(DISTINCT (kind, key))::int AS "affectedCount" FROM (${sql.join(
+          page.map(
+            (group, offset) =>
+              sql`SELECT ${offset}::int AS entry, reader.kind, reader.key FROM (${scopesReadingSql(keyDependent, group.keys)}) reader`,
+          ),
+          sql` UNION ALL `,
+        )}) readers WHERE key IS NOT NULL GROUP BY entry`,
+      );
+      for (const { entry, affectedCount } of pageRows) {
+        const group = page[entry];
+        if (group) groupCounts.set(group.signature, affectedCount);
+      }
+    }
+
+    // Broadcast and key-dependent reconciler sets have disjoint `scopeKind`s,
+    // so their distinct `(kind, key)` counts add without overlap.
+    for (const entry of indexEntries) {
+      const affectedCount =
+        broadcastCount + (groupCounts.get(entry.signature) ?? 0);
+      if (affectedCount > 0) {
+        counts.push({
+          shortcode: entry.shortcode,
+          label: entry.label,
+          affectedCount,
+        });
+      }
     }
   }
+
   return counts
     .sort(
       (a, b) =>

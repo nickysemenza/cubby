@@ -42,7 +42,6 @@ import {
   aiUsage,
   emailCandidateObservation,
   emailClassificationObservation,
-  emailReview,
   emailRetrievalFailure,
   ledgerParty,
   email as emailTable,
@@ -54,6 +53,7 @@ import { readEmailAssociations } from "~/server/domains/email/repo/email";
 import {
   emailReviewsRead,
   emailReviewsReadFields,
+  type EmailReviewRow,
 } from "~/server/domains/email/repo/email-decision-sql";
 import { readEmailPurchaseLinks } from "~/server/domains/email/repo/email-purchase-links";
 import { loadEmailImportOutcomes } from "~/server/domains/email/repo/import-outcome";
@@ -552,7 +552,7 @@ function memberRow(
   email: EmailRow,
   review:
     | {
-        label: typeof emailReview.$inferSelect;
+        label: EmailReviewRow;
         prediction: typeof emailClassificationObservation.$inferSelect;
       }
     | undefined,

@@ -17,7 +17,6 @@ import {
   type ProblemKey,
   productWithIslandedMappingsSchema,
 } from "@cubby/schemas/problems-raw-read";
-import type { ProjectAttentionIncompleteIds } from "@cubby/schemas/project";
 import { isMiscProduct, isNonFoodCategory } from "@cubby/shared";
 import { sum, uniq, uniqBy } from "es-toolkit";
 import { z } from "zod";
@@ -34,7 +33,6 @@ import {
   writeProductConversionCoverageProjection,
 } from "~/server/domains/product/repo/conversion-coverage";
 import { foodLookupParamFromProduct } from "~/server/domains/product/repo/helpers";
-import { computeAttentionItems } from "~/server/domains/project/repo/attention";
 import { countStaleRecipeTotals } from "~/server/domains/recipe/repo/totals";
 import type { UsdaFoodBatchPort } from "~/server/domains/usda-food/repo/usda-helpers";
 import { batchEnrichWithFood } from "~/server/domains/usda-food/repo/usda-helpers";
@@ -391,14 +389,9 @@ const findEntityProblemByType = async (
   type: ProblemKey;
   items: unknown[];
   total: number;
-  incompleteProjectIds?: ProjectAttentionIncompleteIds;
 }> => {
-  const attentionItems =
-    key === "projectsWithDateDrift"
-      ? await computeAttentionItems(db)
-      : undefined;
   const result = await executeProblem(db, key, {
-    diagnostic: { upcLookupClient, attentionItems },
+    diagnostic: { upcLookupClient },
     ...(page ? { pageIndex: page.pageIndex, sampleSize: page.pageSize } : {}),
   });
   if (
@@ -415,9 +408,6 @@ const findEntityProblemByType = async (
     type: key,
     items: [...result.items],
     total: result.count,
-    ...(attentionItems
-      ? { incompleteProjectIds: attentionItems.incompleteProjectIds }
-      : {}),
   };
 };
 
@@ -432,11 +422,10 @@ export const findProblemByType = async (
   type: ProblemKey;
   items: unknown[];
   total: number;
-  incompleteProjectIds?: ProjectAttentionIncompleteIds;
 }> => {
   const definition = problemQuery(key);
   if (!definition) throw new Error(`No registered Problem declares "${key}"`);
-  if (definition.source.kind === "derived" && key !== "projectsWithDateDrift") {
+  if (definition.source.kind === "derived") {
     const result = await executeProblem(db, key, {
       diagnostic: { upcLookupClient },
       ...(page ? { pageIndex: page.pageIndex, sampleSize: page.pageSize } : {}),

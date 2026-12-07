@@ -31,6 +31,7 @@ import {
   importReviewHistory,
 } from "~/server/domains/run/repo/import-review-read";
 import { presentedReviewStatus } from "~/server/domains/run/repo/import-review-read";
+import { readMailRunOutcomeCounts } from "~/server/domains/run/repo/run-target";
 import { recordChange } from "~/server/generic/changes/repo/change";
 import { enterHouseholdGate, changed } from "~/server/kernel/api";
 
@@ -215,12 +216,59 @@ export async function completeSettledMailRun(
   runId: RunId,
 ) {
   const now = new Date();
+  const [current] = await tx
+    .select({
+      ordersSeen: runTable.ordersSeen,
+      imported: runTable.imported,
+      updated: runTable.updated,
+      skipped: runTable.skipped,
+    })
+    .from(runTable)
+    .where(eq(runTable.id, runId));
+  const outcomeCounts = (await readMailRunOutcomeCounts(tx, [runId])).get(
+    runId,
+  );
+  const outcomeImported = outcomeCounts?.imported ?? 0;
+  const outcomeUpdated = outcomeCounts?.linked ?? 0;
+  const outcomeSkipped =
+    (outcomeCounts?.unrelated ?? 0) +
+    (outcomeCounts?.waiting ?? 0) +
+    (outcomeCounts?.needsResearch ?? 0) +
+    (outcomeCounts?.needsMember ?? 0);
+  const outcomeTotal = outcomeImported + outcomeUpdated + outcomeSkipped;
+  const sources = outcomeTotal === 0 ? await readMailRunSources(tx, runId) : [];
+  const fallbackImported = sources.filter(
+    (source) => source.email.status === "completed",
+  ).length;
+  const fallbackSkipped = sources.filter(
+    (source) =>
+      source.email.status === "excluded" || source.email.status === "unsettled",
+  ).length;
+  const imported = Math.max(
+    current?.imported ?? 0,
+    outcomeTotal > 0 ? outcomeImported : fallbackImported,
+  );
+  const updated = Math.max(current?.updated ?? 0, outcomeUpdated);
+  const skipped = Math.max(
+    current?.skipped ?? 0,
+    outcomeTotal > 0 ? outcomeSkipped : fallbackSkipped,
+  );
+  const ordersSeen = Math.max(
+    current?.ordersSeen ?? 0,
+    outcomeTotal,
+    sources.length,
+    imported + updated + skipped,
+  );
   await tx
     .update(runTable)
     .set({
       status: "completed",
       auditedAt: now,
       endedAt: sql`coalesce(${runTable.endedAt}, ${now.toISOString()}::timestamp)`,
+      ordersSeen,
+      imported,
+      updated,
+      skipped,
       updatedAt: now,
     })
     .where(eq(runTable.id, runId));
@@ -228,7 +276,15 @@ export async function completeSettledMailRun(
     table: runTable,
     entity: "run",
     ids: [runId],
-    columns: ["status", "endedAt", "updatedAt"],
+    columns: [
+      "status",
+      "endedAt",
+      "ordersSeen",
+      "imported",
+      "updated",
+      "skipped",
+      "updatedAt",
+    ],
   });
   await emitEmailRunAssignment(
     tx,

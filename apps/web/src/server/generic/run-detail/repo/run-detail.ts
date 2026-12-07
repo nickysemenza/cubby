@@ -1,17 +1,14 @@
 import { sweepRunInput } from "@cubby/schemas/run-fields";
 import type { SuggestionFamily } from "@cubby/schemas/suggestion";
-import { and, count, desc, eq } from "drizzle-orm";
-import { z } from "zod";
+import { eq } from "drizzle-orm";
 
 import {
-  RUN_DECISION_LIMIT,
-  runDecisionStatus,
   type RunDecisionsOut,
   type RunDetailStepsOut,
 } from "~/contracts/run-detail.contract";
 import type { Database } from "~/server/db";
 import { getDb } from "~/server/db/helpers/core";
-import { suggestionTable, run } from "~/server/db/schema";
+import { run } from "~/server/db/schema";
 import { readRunSteps } from "~/server/domains/run/repo/run-step";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
 
@@ -59,53 +56,12 @@ export async function readRunDetailSteps(
   };
 }
 
-/**
- * The Suggestions a Run published in one family, newest first: every
- * candidate, blocked ones included, with its stored judgment and status.
- */
+/** Legacy Suggestion-table decisions are retired; validate the Run shortcode and return empty. */
 export async function readRunDecisions(
   db: Database,
   code: string,
-  family: SuggestionFamily,
+  _family: SuggestionFamily,
 ): Promise<RunDecisionsOut> {
-  const runId = await resolveOrThrow(db, "run", code);
-  const scope = and(
-    eq(suggestionTable.runId, runId),
-    eq(suggestionTable.family, family),
-  );
-  const [rows, [total]] = await Promise.all([
-    getDb(db)
-      .select({
-        id: suggestionTable.id,
-        family: suggestionTable.family,
-        status: suggestionTable.status,
-        active: suggestionTable.active,
-        judgment: suggestionTable.judgment,
-        producer: suggestionTable.producer,
-        createdAt: suggestionTable.createdAt,
-        updatedAt: suggestionTable.updatedAt,
-      })
-      .from(suggestionTable)
-      .where(scope)
-      .orderBy(desc(suggestionTable.createdAt), desc(suggestionTable.id))
-      .limit(RUN_DECISION_LIMIT),
-    getDb(db).select({ value: count() }).from(suggestionTable).where(scope),
-  ]);
-  return {
-    rows: rows.map((row) => ({
-      ...row,
-      status: runDecisionStatus.parse(row.status),
-      judgment: z.json().parse(row.judgment),
-      producer: row.producer
-        ? {
-            kind: row.producer.kind,
-            model: row.producer.model,
-            revision: row.producer.revision,
-          }
-        : null,
-      createdAt: row.createdAt.toISOString(),
-      updatedAt: row.updatedAt.toISOString(),
-    })),
-    total: total?.value ?? 0,
-  };
+  await resolveOrThrow(db, "run", code);
+  return { rows: [], total: 0 };
 }

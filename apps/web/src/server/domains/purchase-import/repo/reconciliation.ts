@@ -185,10 +185,7 @@ import {
   reconciliationFingerprint,
   recordReviewedSourceMetadata,
 } from "./reconciliation-observations";
-import {
-  canonicalizeReviewedLegacyOriginal,
-  recordReviewedOriginal,
-} from "./reconciliation-original-review";
+import { recordReviewedOriginal } from "./reconciliation-original-review";
 import {
   originalExpenseQuantity,
   planReconciliationLine,
@@ -1364,21 +1361,12 @@ export async function commitSourceOrderReconciliation(
       throw new Error(
         "Review the retained original and its replacement lines before approval.",
       );
-    const canonical = await canonicalizeReviewedLegacyOriginal(
+    state.observation = await recordReviewedOriginal(
       tx,
       state.association,
       state.family,
       fix.retainedPreparation,
       actor,
-    );
-    state.family = canonical.family;
-    state.observation = await recordReviewedOriginal(
-      tx,
-      state.association,
-      canonical.family,
-      fix.retainedPreparation,
-      actor,
-      canonical.reviewedLegacyChecksum,
     );
   }
   await applySourceOrderReconciliation(tx, state, approved, actor, current);
@@ -1935,20 +1923,9 @@ async function acceptedObservation(
     if (preparation) {
       const association = alias.association;
       const review = await withTransaction(db, async (tx) => {
-        const canonical = await canonicalizeReviewedLegacyOriginal(
-          tx,
-          association,
-          family,
-          preparation,
-          actor,
-        );
-        canonicalSource = {
-          kind: canonical.family.root.kind,
-          externalKey: canonical.family.root.externalKey,
-        };
         const owned = await readSourceFamilyOrder(
           tx,
-          canonical.family,
+          family,
           association.orderKey,
           "update",
         );
@@ -1963,10 +1940,9 @@ async function acceptedObservation(
         const observation = await recordReviewedOriginal(
           tx,
           owned.association,
-          canonical.family,
+          family,
           preparation,
           actor,
-          canonical.reviewedLegacyChecksum,
         );
         if (association.acceptedObservationId) {
           const [accepted] = await tx

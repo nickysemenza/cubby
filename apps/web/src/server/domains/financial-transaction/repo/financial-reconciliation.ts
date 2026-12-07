@@ -10,7 +10,7 @@ import {
   financialTransactionKind,
 } from "@cubby/schemas/financial-transaction-fields";
 import { expenseCreateInput } from "@cubby/schemas/project";
-import { cents } from "@cubby/shared";
+import { cents, round2 } from "@cubby/shared";
 import {
   and,
   eq,
@@ -400,7 +400,10 @@ export function calculateFinancialReconciliation(
     Number(input.settleableUnpricedExpenseCount) === 0 && transactionCount > 0;
   const comparisonTotal =
     outstandingTransactionCount > 0 ? projectedTotal : postedTotal;
-  const delta = comparable ? comparisonTotal - settleableExpenseTotal : null;
+  const rawDelta = comparable
+    ? round2(comparisonTotal - settleableExpenseTotal)
+    : null;
+  const delta = rawDelta === 0 ? 0 : rawDelta;
 
   return {
     status: !comparable

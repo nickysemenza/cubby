@@ -54,6 +54,7 @@ import { distinctWebsiteDomain } from "~/lib/vendor/domains";
 import { holdFieldsValues } from "~/server/ai/fields/repo/field-decisions";
 import { fieldLabelIndexName } from "~/server/ai/fields/repo/plan";
 import type { Database, DrizzleTransaction } from "~/server/db";
+import { advisoryXactLock } from "~/server/db/advisory-lock";
 import { externalSource } from "~/server/db/external-identifier-tables";
 import { DECLARED_EDGE_MERGE_POLICIES } from "~/server/db/generated/declared-edges.gen";
 import { DECLARED_EDGE_DELETE_POLICIES } from "~/server/db/generated/declared-edges.gen";
@@ -152,6 +153,7 @@ import {
 } from "~/server/entity-kernel/repo/singular-attachment";
 import { resolveNames } from "~/server/entity-kernel/resolve";
 import { AppError, createAppError } from "~/server/errors/app-error";
+import { isUniqueViolation } from "~/server/errors/db-errors";
 import { ENTITY_STORED_WRITES } from "~/server/generated/entity-write-bindings.gen";
 import { logAuditEntry } from "~/server/generic/audit-log/repo/audit-log";
 import { loadVendorPurchaseEvidence } from "~/server/generic/field-explanation/repo/field-explanation-evidence";
@@ -695,8 +697,10 @@ export const findOrCreateVendor = async (
   },
 ): Promise<VendorId> => {
   const trimmed = name.trim();
+  const normalizedName = trimmed.replace(/\s+/g, " ").toLowerCase();
   return withTransactionOn(db, async (tx) => {
     await enterVendorNameWrite(tx);
+    await advisoryXactLock(tx, "vendor-name", normalizedName);
     const cleared = new Set(identity?.distinctFrom ?? []);
     const byName = await vendorIdentityMatches(tx, {
       names: [trimmed],
@@ -744,10 +748,30 @@ export const findOrCreateVendor = async (
         );
     }
 
-    const row = await insertWithShortcode(tx, "vendor", {
-      name: trimmed,
-      ...(identity?.website ? { website: identity.website } : {}),
-    });
+    let row: typeof vendor.$inferSelect;
+    try {
+      row = await tx.transaction((sp) =>
+        insertWithShortcode(sp, "vendor", {
+          name: trimmed,
+          ...(identity?.website ? { website: identity.website } : {}),
+        }),
+      );
+    } catch (error) {
+      if (!isUniqueViolation(error, "Vendor_name_live_key")) throw error;
+      const raced = await vendorIdentityMatches(tx, {
+        names: [trimmed],
+        website: null,
+        excludeIds: identity?.excludeIds,
+        ordinaryOnly: identity?.brand,
+      });
+      const winner = raced.find(
+        (candidate) =>
+          candidate.name.trim().replace(/\s+/g, " ").toLowerCase() ===
+          normalizedName,
+      );
+      if (winner) return winner.id;
+      throw error;
+    }
     await reportVendorNameWrite(tx, row.id, ["name"]);
     if (identity?.actor && cleared.size) {
       const candidates = new Set(

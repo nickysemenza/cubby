@@ -27,7 +27,7 @@ const workDiagnosticEntry = z.object({
     .min(1),
 });
 
-export const workDiagnosticCounts = z.object({
+const workDiagnosticCounts = z.object({
   counts: z
     .record(diagnosticKey, diagnosticCount)
     .refine((counts) => Object.keys(counts).length <= 64),

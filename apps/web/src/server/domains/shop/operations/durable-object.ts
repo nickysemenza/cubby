@@ -24,6 +24,29 @@ import type { ShopAccountRpc } from "./rpc";
 
 const log = createLogger("shop.do");
 
+function formatRetryDuration(ms: number): string {
+  const totalSeconds = Math.max(1, Math.ceil(ms / 1_000));
+  const hours = Math.floor(totalSeconds / 3_600);
+  const minutes = Math.floor((totalSeconds % 3_600) / 60);
+  const seconds = totalSeconds % 60;
+  if (hours > 0) return minutes > 0 ? `${hours}h ${minutes}m` : `${hours}h`;
+  if (minutes > 0)
+    return minutes < 10 && seconds > 0
+      ? `${minutes}m ${seconds}s`
+      : `${minutes}m`;
+  return `${seconds}s`;
+}
+
+function formatShopRateLimitIssue(
+  retryAfterMs: number,
+  details: { streak: number; lastErrorDetail: string | null },
+): string {
+  const wait = formatRetryDuration(retryAfterMs);
+  const streak = details.streak > 1 ? `; streak ${details.streak}` : "";
+  const detail = details.lastErrorDetail ? `: ${details.lastErrorDetail}` : ".";
+  return `Shop rate-limited (retry in ${wait}${streak})${detail}`;
+}
+
 type ShopRuntime = {
   store: ShopAccountStore;
   oauth: ShopOAuthSession;
@@ -167,8 +190,16 @@ export class ShopAccountDurableObject
     };
   }
   async status() {
-    const { oauth } = await this.getRuntime();
-    return oauth.status();
+    const { store, oauth } = await this.getRuntime();
+    const status = await oauth.status();
+    if (!status.issue && status.connected && status.retryAfterMs > 0) {
+      const details = await store.gateDetails();
+      return {
+        ...status,
+        issue: formatShopRateLimitIssue(status.retryAfterMs, details),
+      };
+    }
+    return status;
   }
   async clearRateLimit() {
     const now = Date.now();

@@ -15,16 +15,10 @@ import type { ProjectAttentionReport } from "@cubby/schemas/project";
 
 import { isUnknownBrandName } from "~/lib/brand-name-utils";
 import type { Database } from "~/server/db";
-import {
-  countImageMetadataOutcomes,
-  listImageMetadataOutcomes,
-} from "~/server/domains/image/repo/image";
 import { readCachedUpcLookups } from "~/server/domains/product/repo/upc-lookup-cache";
 import type { UpcLookupService } from "~/server/domains/product/service/upc-lookup";
-import { computeAttentionItems } from "~/server/domains/project/repo/attention";
 import { projectAttention } from "~/server/domains/project/repo/lookup";
 import { findOrphanEntities } from "~/server/generic/entity-links/repo/entity-edge-source";
-import { findPartiallyImportedCookbooks } from "~/server/generic/problems/repo/detectors-cookbook";
 import {
   findIncompleteTransactionImports,
   findInvalidFinancialJson,
@@ -37,7 +31,6 @@ import {
   findDependencyCycles,
   findDuplicateIssuerOrderIds,
   findDuplicateSettledMoney,
-  findExpenseLabelAndCategoryAnomalies,
   findRecordKeyLivenessViolations,
   findReferentialLivenessViolations,
   findShipmentFulfillmentAnomalies,
@@ -188,22 +181,6 @@ const runUpcProposals = async (
   });
 };
 
-/** Date-window drift reads the tracker's attention relation; unknown inputs make it stale. */
-const dateWindowDrift = async (db: Database, options: DiagnosticRunOptions) => {
-  const report = options.attentionItems ?? (await computeAttentionItems(db));
-  const missing = report.incompleteProjectIds.length;
-  return {
-    items: report.items.filter((item) => item.type === "date_window_drift"),
-    status:
-      missing > 0
-        ? {
-            state: "stale" as const,
-            message: `Attention inputs are unavailable for ${missing} projects; this count includes known findings only.`,
-          }
-        : healthy,
-  };
-};
-
 /** Exhaustive adapter registry: a new DiagnosticKey cannot be silently raw. */
 export const diagnosticAdapters = {
   "product-identifiers-outside-issuer": listed((db) =>
@@ -226,22 +203,9 @@ export const diagnosticAdapters = {
       status: healthy,
     }),
   },
-  "partially-imported-cookbooks": listed((db) =>
-    findPartiallyImportedCookbooks(db),
-  ),
   "tools-used-outside-ownership": listed((db) =>
     findToolsUsedOutsideOwnership(db),
   ),
-  "image-metadata-outcomes": {
-    sample: listed((db) => listImageMetadataOutcomes(db)).sample,
-    count: async (db) => {
-      const counts = await countImageMetadataOutcomes(db);
-      return {
-        count: counts.original_missing + counts.extraction_failed,
-        status: healthy,
-      };
-    },
-  },
   "weight-sold-products": listed((db) => findWeightSoldProducts(db)),
   "duplicate-vendors": listed((db) => findDuplicateVendors(db)),
   "referential-liveness-violations": {
@@ -269,9 +233,6 @@ export const diagnosticAdapters = {
   "cancellation-conservation-violations": listed((db) =>
     findCancellationConservationViolations(db),
   ),
-  "expense-label-and-category-anomalies": listed((db) =>
-    findExpenseLabelAndCategoryAnomalies(db),
-  ),
   "cookbook-source-coverage-gaps": listed((db) =>
     findCookbookSourceCoverageGaps(db),
   ),
@@ -281,16 +242,6 @@ export const diagnosticAdapters = {
   "incomplete-transaction-imports": listed((db) =>
     findIncompleteTransactionImports(db),
   ),
-  "project-date-window-drift": {
-    sample: async (db, options, limit) => {
-      const { items, status } = await dateWindowDrift(db, options);
-      return { items: items.slice(0, limit), count: items.length, status };
-    },
-    count: async (db, options) => {
-      const { items, status } = await dateWindowDrift(db, options);
-      return { count: items.length, status };
-    },
-  },
 } as const satisfies Record<DiagnosticKey, DiagnosticAdapter>;
 
 /** Membership, grain, freshness and remediation policy share one registered declaration. */

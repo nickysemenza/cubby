@@ -1,5 +1,7 @@
 import type { EntityRelationPageInput } from "@cubby/schemas/common";
 import type { ActorContext } from "@cubby/schemas/context";
+import type { DataCheckOf } from "@cubby/schemas/data-quality";
+import { entitySchema } from "@cubby/schemas/entity";
 import { entityFieldModels } from "@cubby/schemas/entity-fields";
 import {
   resolveExpenseLineKind,
@@ -135,6 +137,7 @@ import {
   calculateFinancialReconciliation,
   hasPostedSettlementCharge,
   postedRefundTotal,
+  purchaseFinancialMismatch,
   settleableExpenseTotal,
   settleableUnpricedExpenseCount,
   vendorExpenseAggregate,
@@ -222,10 +225,6 @@ import {
   logAuditEntries,
   logAuditEntry,
 } from "~/server/generic/audit-log/repo/audit-log";
-import {
-  gapCondition,
-  publishedGapMembership,
-} from "~/server/generic/data-quality/repo/sql";
 import {
   loadPurchaseDocumentEvidence,
   loadPurchaseExpenseEvidence,
@@ -399,29 +398,39 @@ const sourceToleranceMinorSql = (currency: SQLWrapper): SQL =>
     sql`, `,
   )}) THEN 0 ELSE ${sourceReconciliationToleranceMinor("EUR")} END)`;
 
+const PAPERWORK_MISMATCH_CHECK: DataCheckOf<"purchase"> = "paperwork_mismatch";
+
 const reconciliationSql = (): SQL => {
   const tolerance = cents(RECONCILIATION_TOLERANCE);
   const aggregate = vendorExpenseAggregate(purchaseId);
   const refund = purchasePostedRefundTotal;
+  const paperworkWaived = sql`EXISTS (
+    SELECT 1 FROM "DataException" exception
+    WHERE exception."entityId" = ${purchaseId}
+      AND exception."entityKind" = ${entitySchema.enum.purchase}
+      AND exception."check" = ${sql.raw(`'${PAPERWORK_MISMATCH_CHECK}'`)}
+  )`;
   // One vendor-expense scan feeds every verdict; the delta and refund are
   // whole cents, as `reconcilePurchase` compares them. Mirrors its
   // zero-expense guard: once the totals fail to match, a purchase with no
-  // lines is `unknown` rather than a mismatch.
+  // lines is `unknown` rather than a mismatch. A recorded `paperwork_mismatch`
+  // DataException suppresses the mismatch verdict live without reading QualitySnapshot.
   // A foreign purchase reconciles in its source currency, to one minor unit
   // (none for a zero-decimal currency); USD-native lines carry no source cost
   // and stay out of the comparison. A posted refund explains only a USD gap.
   return sql`(SELECT CASE
-    WHEN ${gapCondition("purchase", "paperwork_mismatch", purchase)} THEN ${purchaseReconciliation.enum.mismatch}::text
     WHEN verdict."sourceCurrency" IS NOT NULL AND verdict."sourceStated" IS NOT NULL THEN CASE
       WHEN abs(verdict."sourceDelta") <= verdict."sourceTolerance" THEN ${purchaseReconciliation.enum.match}::text
       WHEN verdict."sourceExpenseCount" = 0 THEN ${purchaseReconciliation.enum.unknown}::text
       WHEN verdict.stated IS NOT NULL AND verdict."unpricedCount" = 0 AND verdict."sourceUnpricedCount" = 0
         AND verdict.delta < ${-tolerance} AND verdict.refund = verdict.delta THEN ${purchaseReconciliation.enum.refund_adjusted}::text
+      WHEN NOT ${paperworkWaived} THEN ${purchaseReconciliation.enum.mismatch}::text
     END
     WHEN verdict.stated IS NULL OR NOT (abs(verdict.delta) <= ${tolerance} OR verdict."expenseCount" > 0) THEN ${purchaseReconciliation.enum.unknown}::text
     WHEN abs(verdict.delta) <= ${tolerance} THEN ${purchaseReconciliation.enum.match}::text
     WHEN verdict."unpricedCount" = 0 AND verdict.delta < ${-tolerance}
       AND verdict.refund = verdict.delta THEN ${purchaseReconciliation.enum.refund_adjusted}::text
+    WHEN NOT ${paperworkWaived} THEN ${purchaseReconciliation.enum.mismatch}::text
   END FROM (
     SELECT ${purchase.statedTotal} AS stated,
       floor((agg.total * 100)::numeric + 0.5) - ${purchase.statedTotal} AS delta,
@@ -451,17 +460,8 @@ export const purchaseScaffold = listScaffold("purchase", purchase, {
       WHEN ${purchaseUnpricedExpenseCount} > 0 THEN ${purchaseExpenseStatus.enum.unpriced}::text
       ELSE ${purchaseExpenseStatus.enum.priced}::text END`,
     hasDocuments: sql`${purchaseDocumentCount} > 0`,
-    financialReconciliation: sql`CASE WHEN ${gapCondition("purchase", "settlement_mismatch", purchase)} THEN ${purchaseFinancialReconciliation.enum.mismatch}::text END`,
-    reconciliation: {
-      sql: reconciliationSql(),
-      match: (selection) =>
-        "options" in selection &&
-        selection.options.every(
-          (value) => value === purchaseReconciliation.enum.mismatch,
-        )
-          ? publishedGapMembership("purchase", "paperwork_mismatch", purchase)
-          : undefined,
-    },
+    financialReconciliation: sql`CASE WHEN ${purchaseFinancialMismatch(purchaseId)} THEN ${purchaseFinancialReconciliation.enum.mismatch}::text END`,
+    reconciliation: reconciliationSql(),
     effectivePurchaser: {
       value: purchasePurchaserSql,
       set: purchasePurchaserSetSql,

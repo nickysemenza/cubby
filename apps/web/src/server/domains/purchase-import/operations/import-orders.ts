@@ -139,6 +139,7 @@ import {
   commitOrderEvidence,
   readOrderSettlement,
 } from "~/server/domains/purchase-money/repo/order-purchase-settlement";
+import { lockPartySettlement } from "~/server/domains/purchase-money/repo/settlement-lock";
 import { recordRetainedImportAcceptance } from "~/server/domains/purchase-money/repo/source-claim-family";
 import { sourceOrderKey } from "~/server/domains/purchase-money/repo/source-order-key";
 import {
@@ -1598,6 +1599,9 @@ async function commitInRun(
           })
         : null;
       return householdWrite(db, async (database) => {
+        // Serialize same-member purchase-import commits so opposite Product
+        // orders cannot deadlock and concurrent prepares observe the winner.
+        await lockPartySettlement(getDb(database), scope.ledgerPartyId);
         // Cancellation locks the Run before the operation row too.
         await getDb(database)
           .select({ id: runTable.id })

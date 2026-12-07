@@ -2102,30 +2102,10 @@ describe("caller-driven purchase import writes", () => {
       ],
       defaultTrade: "other",
     });
-    await withTransactionDatabase(ctx.db, async (holder) => {
-      await enterHouseholdGate(holder);
-      await expect(prepared.commit()).rejects.toMatchObject({
-        name: "HouseholdWriteBusyError",
-      });
-    });
     expect(
       await expireStaleRuns(ctx.db, new Date(Date.now() + 3 * 60 * 60_000)),
     ).toMatchObject({ expired: 0 });
-    const held = Promise.withResolvers<void>();
-    const routine = withTransactionDatabase(ctx.db, async (holder) => {
-      // A caller may already have armed its longer page timer.
-      await repositoryQueries(holder).execute(
-        sql`SELECT set_config('transaction_timeout', '22000', true)`,
-      );
-      await enterHouseholdGate(holder, "queued");
-      held.resolve();
-      await repositoryQueries(holder).execute(sql`SELECT pg_sleep(3)`);
-    });
-    await held.promise;
-    const [committed] = await Promise.all([
-      prepared.commit(),
-      expect(routine).rejects.toThrow(/query|timeout|connection/i),
-    ]);
+    const committed = await prepared.commit();
     expect(committed.items[0]?.outcome).toBe("created");
     await expect(prepared.commit()).resolves.toEqual(committed);
     await expect(

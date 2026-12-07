@@ -92,33 +92,6 @@ export const { definition, readSchemas } = defineEntityModel(
         },
       }),
       fkEdge({
-        column: "EmailFinancialAssociation.transactionId",
-        from: "row:EmailFinancialAssociation",
-        to: "financialTransaction",
-        ownership: {
-          kind: "column",
-          column: "EmailFinancialAssociation.emailId",
-        },
-        toEnd: {
-          role: "history",
-          label: "reviewed Email associations",
-          description:
-            "A member-reviewed link from an Email's evidence to this transaction; the review keeps naming it after the transaction is deleted.",
-          liveness: {
-            kind: "allow-target-deleted",
-            reason:
-              "A reviewed Email-to-transaction association is append-only history that keeps its original UUIDs through every tombstone.",
-          },
-        },
-        order: 0,
-        onDelete: {
-          code: "preserve-reviewed-email-association",
-          effect: "preserve",
-          description:
-            "A reviewed Email association keeps naming the deleted transaction's tombstone; the review is history and is never rewritten.",
-        },
-      }),
-      fkEdge({
         column: "FinancialTransactionAllocation.transactionId",
         from: "row:FinancialTransactionAllocation",
         to: "financialTransaction",

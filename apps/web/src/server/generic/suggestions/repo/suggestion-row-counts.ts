@@ -1,18 +1,10 @@
-import { suggestionStatus } from "@cubby/schemas/ai";
-import { and, sql } from "drizzle-orm";
+import { sql } from "drizzle-orm";
 
 import type { Database, DrizzleTransaction } from "~/server/db";
 import { textArrayParam } from "~/server/db/helpers/array-param";
-import {
-  databaseForTransaction,
-  isTransaction,
-  unwrapDb,
-} from "~/server/db/helpers/core";
-import { requested } from "~/server/db/helpers/requested";
-import { suggestionTable } from "~/server/db/schema";
-import { suggestionStateAdmission } from "~/server/generic/suggestions/repo/suggestion-touching";
+import { unwrapDb } from "~/server/db/helpers/core";
 
-/** Count current decision gaps and the retained money-family review proposals. */
+/** Count current kernel field-decision gaps per record. */
 export async function loadSuggestionRowCounts(
   db: Database | DrizzleTransaction,
   entity: string,
@@ -20,38 +12,6 @@ export async function loadSuggestionRowCounts(
 ): Promise<Map<string, number>> {
   const counts = new Map<string, number>(ids.map((id) => [id, 0]));
   if (!ids.length) return counts;
-  const database = isTransaction(db) ? databaseForTransaction(db) : db;
-  const records = requested(ids.map((id) => ({ entity, id })));
-  const rows = await unwrapDb(db)
-    .select({
-      recordId: suggestionTable.recordId,
-      count: sql<number>`count(*)::int`,
-    })
-    .from(suggestionTable)
-    .where(
-      and(
-        records.match({
-          entity: sql`${suggestionTable.entity}`,
-          id: sql`${suggestionTable.recordId}`,
-        }),
-        suggestionStateAdmission(
-          database,
-          {
-            kind: "suggestions",
-            families: ["transfer_pair"],
-            status: suggestionStatus.enum.pending,
-          },
-          {
-            family: sql`${suggestionTable.family}`,
-            status: sql`${suggestionTable.status}`,
-            active: sql`${suggestionTable.active}`,
-            runId: sql`${suggestionTable.runId}`,
-          },
-        ),
-      ),
-    )
-    .groupBy(suggestionTable.recordId);
-  for (const row of rows) if (row.recordId) counts.set(row.recordId, row.count);
   const kernel = await unwrapDb(db).execute<{
     recordId: string;
     count: number;

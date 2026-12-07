@@ -410,7 +410,11 @@ describe("purchase import identifier collisions", () => {
       await withTransaction(ctx.db, async (tx) => {
         await lockPartySettlement(tx, f.party.id);
         commits = Promise.allSettled([first.commit(), second.commit()]);
-        const key = sql`hashtextextended('cubby:household-write', 0)`;
+        const settlementKey = JSON.stringify([
+          "purchase-settlement",
+          f.party.id,
+        ]);
+        const key = sql`hashtextextended(${settlementKey}, 0)`;
         await expect
           .poll(
             () =>

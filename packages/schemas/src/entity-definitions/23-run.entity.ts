@@ -383,27 +383,6 @@ export const { definition, readSchemas } = defineEntityModel({
       },
     }),
     fkEdge({
-      column: "Suggestion.runId",
-      from: "row:Suggestion",
-      to: "run",
-      ownership: {
-        kind: "excluded",
-        reason:
-          "Workflow evidence about entities, not a relationship between them.",
-      },
-      toEnd: {
-        role: "history",
-        label: "Suggestions",
-        description:
-          "Nullable execution provenance; deleting the Run preserves Suggestions and their decisions.",
-        liveness: {
-          kind: "allow-target-deleted",
-          reason:
-            "Field reviews retain execution provenance after archival or deletion.",
-        },
-      },
-    }),
-    fkEdge({
       column: "Purchase.runId",
       from: "purchase",
       to: "run",

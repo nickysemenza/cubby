@@ -10,10 +10,6 @@ import { workRecordFactsFor } from "~/server/domains/work/repo/record-facts";
 import { workSourceAuthority } from "~/server/domains/work/repo/record-owners";
 import { labelSql } from "~/server/generic/entity-graph/repo/record-label";
 import { SHORTCODE_TABLE } from "~/server/generic/shortcode/repo/shortcode-tables";
-import {
-  pendingSuggestionRecordsSql,
-  UNAPPLIED_CORRECTION_REASON,
-} from "~/server/generic/suggestions/repo/suggestion-work-tokens";
 import { recordScope } from "~/server/generic/work-queue/repo/work-declarations";
 import {
   admittedReasons,
@@ -24,6 +20,22 @@ import {
 const UUID_PATTERN =
   "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$";
 
+function pendingFieldSuggestionRecordsSql(
+  admitted: ReadonlySet<string>,
+  record?: { entity: string; shortcode: string; uuid: string },
+) {
+  if (!admitted.has("field"))
+    return sql`SELECT NULL::text AS family, NULL::text AS entity, NULL::text AS token WHERE false`;
+  return sql`SELECT ${"field"}::text AS family, split_part(s."scopeKey", ':', 1) AS entity, split_part(s."scopeKey", ':', 2) AS token
+    FROM "ScopeState" s WHERE s."scopeKind"='fields'
+    ${record ? sql`AND s."scopeKey" IN (${record.entity + ":" + record.uuid}, ${record.entity + ":" + record.shortcode})` : sql``}
+    AND EXISTS (
+      SELECT 1 FROM jsonb_array_elements(s.gaps) gap
+      CROSS JOIN LATERAL jsonb_array_elements(gap->'actions') action
+      WHERE gap->>'kind' = ${"decision"}
+        AND action->>'subject' = s."scopeKey" AND action ? ${"field"})`;
+}
+
 const source: WorkSource = {
   id: "pending-suggestions",
   family: "suggestion",
@@ -32,11 +44,7 @@ const source: WorkSource = {
   mixedRecordSource: true,
   link: { kind: "suggestions" },
   admittedReasonsOnly: true,
-  reasons: Object.entries({
-    field: "Pending field suggestions",
-    transfer_pair: "Pending transfer pairs",
-    [UNAPPLIED_CORRECTION_REASON]: "Unapplied member correction",
-  }).map(([family, label]) => ({ key: `suggestions:${family}`, label })),
+  reasons: [{ key: "suggestions:field", label: "Pending field suggestions" }],
   candidates: async (db, scope) => {
     const entityFilter = and(
       scope.entityFilter,
@@ -82,8 +90,7 @@ const source: WorkSource = {
           name: "work_suggestion_refs",
           sql: sql`SELECT family, entity, token,
             CASE WHEN token ~ ${UUID_PATTERN} THEN token::uuid END AS record_uuid
-            FROM (${pendingSuggestionRecordsSql(
-              undefined,
+            FROM (${pendingFieldSuggestionRecordsSql(
               new Set(
                 admittedReasons(scope, source.reasons).map((reason) =>
                   reason.key.slice("suggestions:".length),

@@ -37,7 +37,6 @@ import {
   type SuggestionKey,
   emptyPendingCounts,
 } from "~/server/generic/suggestions/repo/suggestion-presentation";
-import { touchingSuggestionFamilies } from "~/server/generic/suggestions/repo/suggestion-touching";
 import { jsonCursor } from "~/server/lib/json-cursor";
 
 const STRENGTH_RANK = { strong: 2, medium: 1, weak: 0 } as const;
@@ -249,15 +248,10 @@ async function preparedFacts(
   filters: SuggestionListFilters,
   needs: ReadonlySet<string>,
 ) {
-  const { families, touching, matchedFamilies, familyScope } =
-    await scopedFamilyQuery(db, filters);
-  const selected = families.filter(
-    (family) =>
-      family === "field" || !matchedFamilies || matchedFamilies.has(family),
-  );
+  const { families, familyScope } = await scopedFamilyQuery(db, filters);
   const keyed: SuggestionKey[] = [];
   const parts: SQL[] = [];
-  for (const family of selected) {
+  for (const family of families) {
     const presentation = suggestionFamilies[family];
     if ("facts" in presentation && presentation.facts) {
       const query = presentation.facts(familyScope, needs);
@@ -266,22 +260,8 @@ async function preparedFacts(
     }
     if (!presentation.keys) continue;
     keyed.push(
-      ...(
-        await presentation.keys(
-          db,
-          family === "field"
-            ? {
-                ...familyScope,
-                suggestionIds: undefined,
-              }
-            : familyScope,
-        )
-      ).filter(
-        (key) =>
-          (filters.status !== "pending" || key.automaticRule === null) &&
-          (key.family === "field" ||
-            !touching ||
-            touching.has(key.suggestionId)),
+      ...(await presentation.keys(db, familyScope)).filter(
+        (key) => filters.status !== "pending" || key.automaticRule === null,
       ),
     );
   }
@@ -426,32 +406,12 @@ const familiesOf = (filters: SuggestionListFilters) =>
 async function scopedFamilyQuery(db: Database, filters: SuggestionListFilters) {
   const families = familiesOf(filters);
   const query = await familyQuery(db, filters);
-  const storedFamilies = families.filter((family) => family !== "field");
-  const matched = storedFamilies.length
-    ? await touchingSuggestionFamilies(db, {
-        entity: filters.recordEntity,
-        records: query.records,
-        eligibility: {
-          kind: "suggestions",
-          families: storedFamilies,
-          status: filters.status,
-          runCode: filters.runId,
-        },
-      })
-    : null;
-  const touching = matched ? new Set(matched.keys()) : null;
-  const matchedFamilies = matched
-    ? new Set([...matched.values()].flat())
-    : null;
-  const familyScope = {
+  const familyScope: SuggestionFamilyQuery = {
     filters: query.filters,
     records: query.records,
-    suggestionIds: touching ? [...touching] : undefined,
   };
   return {
     families,
-    touching,
-    matchedFamilies,
     familyScope,
     records: query.records,
   };

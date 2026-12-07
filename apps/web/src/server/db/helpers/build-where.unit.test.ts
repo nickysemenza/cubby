@@ -277,12 +277,11 @@ describe("mealScaffold.where", () => {
   const where = (filters: MealFilters) =>
     Promise.resolve(renderWhereSql(mealScaffold.where(filters)));
 
-  it("recipeCostCoverage=true reads the stored recipe-cost gap", async () => {
+  it("recipeCostCoverage=true queries live MealRecipe and Recipe cost coverage", async () => {
     const rendered = await where({ recipeCostCoverage: true });
-    // Declared quality checks read the typed snapshot (ADR 0025).
-    expect(rendered).toContain(`dq.checks->>`);
-    expect(rendered).toContain('FROM "QualitySnapshot" dq');
-    expect(rendered).toContain("= 'gap'");
+    expect(rendered).toContain('"MealRecipe"');
+    expect(rendered).toContain('"Recipe"');
+    expect(rendered).not.toContain('"QualitySnapshot"');
   });
 });
 

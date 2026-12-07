@@ -77,8 +77,9 @@ export async function findIncompleteTransactionImports(
     LEFT JOIN "SourceTransactionRecord" sr
       ON sr.id = member."statementRowId" AND ${notDeleted("sr")}
     WHERE ${notDeleted("si")} AND si."rowCountDeclared" IS NOT NULL
-    GROUP BY si.id, si.source, si.label, si.fingerprint, si."rowCountDeclared"
+    GROUP BY si.id, si.source, si.label, si.fingerprint, si."rowCountDeclared", si.coverage, si."completedAt"
     HAVING count(sr.id) < si."rowCountDeclared"
+      OR (si.coverage IS NOT NULL AND si."completedAt" IS NULL)
   `);
   return result.rows.map((row) => ({
     source: row.source,

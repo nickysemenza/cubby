@@ -87,8 +87,6 @@ import {
   purchase,
   ledgerTransfer,
   entityExternalId,
-  email as emailTable,
-  emailFinancialAssociation,
   entityHiddenImage,
   entityImagePreference,
   entityLink,
@@ -110,7 +108,6 @@ import {
   photoGroupProposal,
   photoRunImage,
   sourceTransactionRecord,
-  sourceObservationAnnotation,
 } from "~/server/db/schema";
 import { publishEmailLinkDecision } from "~/server/domains/email/repo/email-link-write";
 import { updateBankTransactionsWhere } from "~/server/domains/financial-transaction/repo/bank.fixtures";
@@ -1038,13 +1035,6 @@ async function seedSourceTransactionRecord(db: Database, ids: StagingIds) {
   });
   if (!predecessor || !successor)
     throw new Error("Synthetic source record staging failed");
-  await getDb(db)
-    .update(sourceObservationAnnotation)
-    .set({
-      accountId: ids.financialAccountId,
-      supersededByObservationId: successor.id,
-    })
-    .where(eq(sourceObservationAnnotation.observationId, predecessor.id));
 }
 
 /**
@@ -1306,36 +1296,6 @@ async function seedOrderMailAttachment(db: Database, ids: StagingIds) {
 }
 
 /** ImageProcessingJob.imageId and ImageDerivative.imageId. */
-/** A reviewed Email-to-transaction link; account and transaction deletes preserve it. */
-async function seedEmailFinancialAssociation(db: Database, ids: StagingIds) {
-  const { financialTransactionId, financialAccountId } = ids;
-  if (!financialTransactionId || !financialAccountId) return;
-  const party = await insertWithShortcode(db, "ledgerParty", {
-    name: "Delete policy financial review party",
-    kind: "guest",
-  });
-  const mail = await retainedMailFixture(db, {
-    ledgerPartyId: party.id,
-    mailboxId: "delete-policy-mailbox",
-    messageId: "delete-policy-financial-msg-1",
-    checksum: "delete-policy-financial-checksum",
-  });
-  const [reviewed] = await getDb(db)
-    .select({ shortcode: emailTable.shortcode })
-    .from(emailTable)
-    .where(eq(emailTable.orderMailId, mail.id));
-  if (!reviewed) throw new Error("Synthetic Email did not persist");
-  await insertAndReturn(db, emailFinancialAssociation, {
-    emailId: await resolveOrThrow(db, "email", reviewed.shortcode),
-    evidenceChecksum: "delete-policy-financial-checksum",
-    transactionId: financialTransactionId,
-    reviewedAccountId: financialAccountId,
-    sourceAccountLabel: "Synthetic card ending 0000",
-    reviewReason: "Delete policy fixture review",
-    decidedByUserId: buildKernelContext(db).actorContext.userId,
-  });
-}
-
 async function seedImageProcessingRows(db: Database, ids: StagingIds) {
   if (!ids.imageId) return;
   await insertAndReturn(db, imageDerivative, {
@@ -1502,7 +1462,6 @@ async function seedDeletePolicyStagingRows(
   await seedRunOwnedRows(db, ids, runId);
   await seedRunEvidenceRows(db, ids, runId);
   await seedOrderMailAttachment(db, ids);
-  await seedEmailFinancialAssociation(db, ids);
   await seedImageProcessingRows(db, ids);
 }
 

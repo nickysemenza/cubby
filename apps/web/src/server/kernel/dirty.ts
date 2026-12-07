@@ -24,8 +24,8 @@ import { MAX_SCOPE_ATTEMPTS } from "./claim";
 import { isRoutineScopeWork } from "./context";
 import type { Key, ScopeRef } from "./define";
 import { scopesReadingStatements } from "./dependents";
-import { admitHouseholdGate, anyGateHeld, type GateLane } from "./gate";
-import { reconcilerGate, type KernelRegistry } from "./registry";
+import type { GateLane } from "./gate";
+import type { KernelRegistry } from "./registry";
 import { int8, decodeRows } from "./sql-scalars";
 
 type Q = Pick<RepositoryQueryClient, "execute">;
@@ -47,30 +47,9 @@ export type DirtyInput = {
   routine?: boolean;
   /** An explicit member action may bring forward an exhausted scope. */
   revive?: boolean;
-  /** Gate lane to admit when the transaction does not already hold a lane gate. */
+  /** Optional lane hint retained for caller compatibility. */
   lane?: GateLane;
 };
-
-function inferDirtyGateLane(
-  registry: KernelRegistry,
-  input: DirtyInput,
-): GateLane {
-  if (input.lane) return input.lane;
-  const discovered = input.discovers ?? [];
-  if (discovered.length && !input.keys.length) {
-    const gates = new Set(
-      discovered.map((scope) => {
-        const reconciler = registry.reconcilers.get(scope.kind);
-        return reconciler ? reconcilerGate(reconciler) : "money";
-      }),
-    );
-    if (gates.size === 1) {
-      const [gate] = gates;
-      if (gate === "mail" || gate === "catalog") return gate;
-    }
-  }
-  return "money";
-}
 
 export type DirtiedScopes = {
   count: number;
@@ -128,8 +107,6 @@ export async function markDirty(
 ): Promise<DirtiedScopes> {
   if (!("rollback" in q))
     return repositorySavepoint(q, (tx) => markDirty(tx, registry, input));
-  if (!anyGateHeld(q))
-    await admitHouseholdGate(q, inferDirtyGateLane(registry, input));
   for (const observe of keyObservers) observe(input.keys);
   const kinds = [...registry.reconcilers.values()];
   if (!kinds.length) return { count: 0, routine: false };

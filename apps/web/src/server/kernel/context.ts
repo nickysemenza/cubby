@@ -78,7 +78,6 @@ export const routineGate = () =>
   isRoutineScopeWork() || passPage.getStore()?.routine === true;
 export const inPassPage = () => passPage.getStore() !== undefined;
 export const passPageStartedAt = () => passPage.getStore()?.startedAt;
-export const passWriteBudget = () => passPage.getStore()?.sizing?.writeBudget;
 export const passPageLimit = (limit: number) => {
   const page = passPage.getStore();
   const size = Math.max(1, Math.floor(limit / 2 ** (page?.failures ?? 0)));

@@ -36,11 +36,7 @@ import { holdFieldsValues } from "~/server/ai/fields/repo/field-decisions";
 import type { Database, DrizzleClient, DrizzleTransaction } from "~/server/db";
 import { DECLARED_EDGE_MERGE_POLICIES } from "~/server/db/generated/declared-edges.gen";
 import { DECLARED_EDGE_MERGE_HOOKS } from "~/server/db/generated/declared-edges.gen";
-import {
-  databaseForTransaction,
-  getDb,
-  withTransaction,
-} from "~/server/db/helpers/core";
+import { getDb, withTransaction } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { lockAndValidateForDelete } from "~/server/db/helpers/query";
 import { relationalSql } from "~/server/db/helpers/relational-sql";
@@ -75,7 +71,6 @@ import {
 } from "~/server/domains/product-category/repo/product-category";
 import { markProductConversionCoverageInputStale } from "~/server/domains/product/repo/conversion-coverage";
 import { lockProductIdentifierParents } from "~/server/domains/product/repo/identifier-locks";
-import { assertNoRecordedVariantConflict } from "~/server/domains/product/repo/product-variant-evidence";
 import { unitMappingSides } from "~/server/domains/product/repo/unit-mappings";
 import {
   impact,
@@ -1318,10 +1313,6 @@ export const mergeProducts = async (
         "CONSTRAINT_VIOLATION",
         "Confirmed variant conflict prevents Product merging",
       );
-    await assertNoRecordedVariantConflict(databaseForTransaction(tx), [
-      keepId,
-      ...loserIds,
-    ]);
 
     // Rebuild after the locks: preview is advisory, while this is the plan the
     // executor is allowed to trust.

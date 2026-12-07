@@ -16,6 +16,7 @@ import {
 import type { RecipeDecisions } from "@cubby/schemas/recipe-shared";
 import { and, asc, eq, gte, inArray, lte, type SQL, sql } from "drizzle-orm";
 import type { PgTable } from "drizzle-orm/pg-core";
+import { z } from "zod";
 
 import { mealRepositoryReadSchema } from "~/entity/generated/entity-schema-bindings.meal.gen";
 import { holdFieldsValues } from "~/server/ai/fields/repo/field-decisions";
@@ -41,6 +42,7 @@ import { relations } from "~/server/db/helpers/relations";
 import { mapImages } from "~/server/db/helpers/transform";
 import { getRelationalDb } from "~/server/db/relational";
 import { meal, mealRecipe, mealRecipePortion } from "~/server/db/schema";
+import { sqlEnumConstant } from "~/server/db/sql-enum";
 import { syncEntityImages } from "~/server/domains/image/repo/entity-image-sync";
 import { mealSearch } from "~/server/domains/meal/repo/search-read-meal";
 import {
@@ -50,7 +52,6 @@ import {
 import { createEntityReader } from "~/server/entity-kernel/repo/repository";
 import { createAppError } from "~/server/errors/app-error";
 import { logAuditEntry } from "~/server/generic/audit-log/repo/audit-log";
-import { gapCondition } from "~/server/generic/data-quality/repo/sql";
 import { listScaffold } from "~/server/generic/list/repo/list";
 import { deleteByPolicy } from "~/server/generic/removal/repo/dispositions";
 import {
@@ -85,6 +86,16 @@ type MealColumnPatch = {
   mealKind?: MealCreateInput["mealKind"];
 };
 
+const mealRecipeCostStatus = z.enum(["partial", "unavailable"]);
+const partialMealRecipeCost = sqlEnumConstant(
+  mealRecipeCostStatus,
+  mealRecipeCostStatus.enum.partial,
+);
+const unavailableMealRecipeCost = sqlEnumConstant(
+  mealRecipeCostStatus,
+  mealRecipeCostStatus.enum.unavailable,
+);
+
 // `mealType` must sort by slot, not by slug: a plain text ordering puts
 // dessert before dinner, which reads as a broken table. `mealTypeValues`
 // declaration order IS clock order (the calendar sorts a day by it), so
@@ -96,11 +107,21 @@ export const mealScaffold = listScaffold("meal", meal, {
     mealType: sql`array_position(${sql.raw(
       `ARRAY[${mealTypeValues.map((v) => `'${v}'`).join(",")}]::text[]`,
     )}, ${meal.mealType})`,
-    recipeCostCoverage: gapCondition(
-      "meal",
-      "meal_recipe_cost_incomplete",
-      meal,
-    ),
+    recipeCostCoverage: sql`EXISTS (
+      SELECT 1 FROM "MealRecipe" meal_cost_recipe
+      JOIN "Recipe" recipe_cost
+        ON recipe_cost."id" = meal_cost_recipe."recipeId"
+      WHERE meal_cost_recipe."mealId" = ${meal.id}
+        AND ${notDeleted("meal_cost_recipe")}
+        AND ${notDeleted("recipe_cost")}
+        AND (
+          recipe_cost."totals" -> 'cost' ->> 'status' = ${partialMealRecipeCost}
+          OR (
+            recipe_cost."totals" -> 'cost' ->> 'status' = ${unavailableMealRecipeCost}
+            AND COALESCE((recipe_cost."totals" #>> '{cost,coverage,total}')::int, 0) > 0
+          )
+        )
+    )`,
   },
   read: {
     title: sql`COALESCE(NULLIF(${trimTextSql(meal.name)}, ''), ${meal.date}::text)`,

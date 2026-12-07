@@ -298,7 +298,6 @@
     "./entity-definitions/problems/problem-query": "./src/entity-definitions/problems/problem-query.ts",
     "./entity-definitions/problems/problem-registry": "./src/entity-definitions/problems/problem-registry.ts",
     "./entity-definitions/problems/queries/derived": "./src/entity-definitions/problems/queries/derived.ts",
-    "./entity-definitions/problems/queries/tracker": "./src/entity-definitions/problems/queries/tracker.ts",
     "./entity-definitions/problems/queries/product-coverage": "./src/entity-definitions/problems/queries/product-coverage.ts",
     "./entity-definitions/list-filters": "./src/entity-definitions/list-filters.ts",
     "./entity-definitions/problems/filter-fields": "./src/entity-definitions/problems/filter-fields.ts",

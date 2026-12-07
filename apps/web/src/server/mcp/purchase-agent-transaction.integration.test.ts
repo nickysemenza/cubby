@@ -86,39 +86,23 @@ describe("purchase-agent transaction", () => {
   ) => inPurchaseAgentTransaction(mcpTestPrincipal(requestContext()), run);
 
   it(
-    "returns retryable busy before a delegated write has started",
+    "returns retryable busy on row-lock timeout and enforces bounded SET LOCAL write limits",
     { timeout: 30_000 },
     async () => {
+      const lockedIngredient = await findOrCreateIngredient(
+        ctx.db,
+        "gate lock target ingredient",
+      );
       const locked = Promise.withResolvers<void>();
       const release = Promise.withResolvers<void>();
       const holder = withTransactionDatabase(ctx.db, async (tx) => {
         await getDb(tx).execute(
-          sql`SELECT pg_advisory_xact_lock(hashtextextended('cubby:household-write',0))`,
+          sql`SELECT id FROM "Ingredient" WHERE id = ${lockedIngredient.id} FOR UPDATE`,
         );
         locked.resolve();
         await release.promise;
       });
       await Promise.race([locked.promise, holder]);
-      const publish = vi.fn(async () => true);
-      try {
-        await expect(
-          withDatabaseWriteOutcome(async () => {
-            await withTransactionDatabase(ctx.db, async (tx) => {
-              await getDb(tx).execute(sql`SELECT 1`);
-            });
-            return inTransaction(publish);
-          }),
-        ).rejects.toMatchObject({
-          reason: "DATABASE_WRITE_BUSY",
-        });
-        expect(publish).not.toHaveBeenCalled();
-      } finally {
-        release.resolve();
-        await holder;
-      }
-      expect(await inTransaction(publish)).toBe(true);
-      expect(publish).toHaveBeenCalledOnce();
-
       const scopedWrite = <T>(
         work: (tx: Parameters<typeof withTransactionDatabase>[0]) => Promise<T>,
       ) =>
@@ -126,6 +110,32 @@ describe("purchase-agent transaction", () => {
           mcpTestPrincipal(requestContext()),
           (_principal, tx) => work(tx),
         );
+      try {
+        await expect(
+          withDatabaseWriteOutcome(async () => {
+            await withTransactionDatabase(ctx.db, async (tx) => {
+              await getDb(tx).execute(sql`SELECT 1`);
+            });
+            return scopedWrite(async (tx) => {
+              await getDb(tx).execute(sql`SET LOCAL lock_timeout = '50ms'`);
+              await getDb(tx).execute(
+                sql`SELECT id FROM "Ingredient" WHERE id = ${lockedIngredient.id} FOR UPDATE`,
+              );
+              return true;
+            });
+          }),
+        ).rejects.toMatchObject({
+          reason: "DATABASE_WRITE_BUSY",
+        });
+      } finally {
+        release.resolve();
+        await holder;
+      }
+
+      const publish = vi.fn(async () => true);
+      expect(await inTransaction(publish)).toBe(true);
+      expect(publish).toHaveBeenCalledOnce();
+
       const ingredient = await findOrCreateIngredient(
         ctx.db,
         "gate test ingredient",
@@ -141,11 +151,18 @@ describe("purchase-agent transaction", () => {
             )
             SELECT id FROM changed
           `);
-          await withTransactionDatabase(ctx.db, async (holder) => {
-            await getDb(holder).execute(
-              sql`SELECT pg_advisory_xact_lock(hashtextextended('cubby:household-write',0))`,
+          await withTransactionDatabase(ctx.db, async (holderTx) => {
+            await getDb(holderTx).execute(
+              sql`SELECT id FROM "Ingredient" WHERE id = ${ingredient.id} FOR UPDATE`,
             );
-            await householdWrite(ctx.db, publish).catch((error: unknown) => {
+            await householdWrite(ctx.db, async (tx) => {
+              await repositoryQueries(tx).execute(
+                sql`SET LOCAL lock_timeout = '50ms'`,
+              );
+              await repositoryQueries(tx).execute(
+                sql`SELECT id FROM "Ingredient" WHERE id = ${ingredient.id} FOR UPDATE`,
+              );
+            }).catch((error: unknown) => {
               lockState = findPgError(error)?.code;
               throw translateDatabaseWriteFailure(error) ?? error;
             });
@@ -159,14 +176,17 @@ describe("purchase-agent transaction", () => {
       const limits = await scopedWrite(async (tx) => {
         const { rows } = await repositoryQueries(tx).execute<{
           mode: string;
+          lockMs: number;
           budget: number;
         }>(sql`SELECT current_setting('cubby.write_limits') AS mode,
+          extract(epoch FROM current_setting('lock_timeout')::interval)::float8 * 1000 AS "lockMs",
           extract(epoch FROM current_setting('transaction_timeout')::interval)::float8 AS budget`);
         return rows[0]!;
       });
       expect(limits.mode).toBe("queued");
+      expect(limits.lockMs).toBe(2000);
       expect(limits.budget).toBeGreaterThan(0);
-      expect(limits.budget).toBeLessThanOrEqual(1.5);
+      expect(limits.budget).toBeLessThanOrEqual(25);
       await expect(
         scopedWrite(async (tx) => {
           await getDb(tx).execute(sql`SET LOCAL statement_timeout = '25ms'`);

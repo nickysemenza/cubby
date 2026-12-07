@@ -24,6 +24,7 @@ export type EntityPayloadValues<T extends PgTable> = InferInsertModel<T> & {
   shortcode: string;
   id?: string;
   createdAt?: Date;
+  updatedAt?: Date;
   deletedAt?: Date | null;
 };
 
@@ -35,12 +36,18 @@ export async function insertPayloadsWithIdentities<T extends PgTable>(
   values: readonly EntityPayloadValues<T>[],
 ): Promise<InferSelectModel<T>[]> {
   if (values.length === 0) return [];
-  const rows = values.map((values) => ({
-    ...values,
-    id: values.id ?? crypto.randomUUID(),
-    createdAt: values.createdAt ?? new Date(),
-    deletedAt: values.deletedAt ?? null,
-  }));
+  const columns = getTableColumns(table);
+  const hasUpdatedAt = "updatedAt" in columns;
+  const rows = values.map((value) => {
+    const createdAt = value.createdAt ?? new Date();
+    return {
+      ...value,
+      id: value.id ?? crypto.randomUUID(),
+      createdAt,
+      ...(hasUpdatedAt ? { updatedAt: value.updatedAt ?? createdAt } : {}),
+      deletedAt: value.deletedAt ?? null,
+    };
+  });
   await tx.insert(entityIdentity).values(
     rows.map((row) => ({
       id: row.id,
@@ -50,10 +57,7 @@ export async function insertPayloadsWithIdentities<T extends PgTable>(
       deletedAt: row.deletedAt,
     })),
   );
-  const created = await tx
-    .insert(table)
-    .values(rows)
-    .returning(getTableColumns(table));
+  const created = await tx.insert(table).values(rows).returning(columns);
   // SAFETY: The returning projection contains every column of this same T.
   return created as InferSelectModel<T>[];
 }

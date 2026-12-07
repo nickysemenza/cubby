@@ -3,7 +3,6 @@ import {
   type SuggestionListFilters,
 } from "@cubby/schemas/suggestion-list";
 import { suggestionReviewFamilies } from "@cubby/schemas/suggestion-review-family";
-import { sql } from "drizzle-orm";
 
 import type { Database } from "~/server/db";
 
@@ -15,7 +14,6 @@ import {
 } from "./field-gaps";
 import type { SuggestionFamilyDeclaration } from "./suggestion-family-declaration";
 import { keyBase, verbs } from "./suggestion-presentation";
-import { declareAffectedRecords } from "./suggestion-record-discovery";
 
 const readPage = (
   db: Database,
@@ -90,10 +88,4 @@ export const fieldFamily: SuggestionFamilyDeclaration<"field"> = {
       fields,
     };
   },
-  ...declareAffectedRecords({
-    roles: ["subject"],
-    forward: () => sql`'[]'::jsonb`,
-    references: [],
-  }),
-  actionable: sql`false`,
 };

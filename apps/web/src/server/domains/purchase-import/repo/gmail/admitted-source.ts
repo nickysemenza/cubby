@@ -37,7 +37,6 @@ import {
   withEmailEvidenceWrite,
   type EmailEvidenceWriteScope,
 } from "~/server/domains/purchase-import/repo/email-evidence-write-scope";
-import { supersedeLegacyEmails } from "~/server/domains/purchase-import/repo/gmail/legacy-email-supersession";
 import { runInGmailPublication } from "~/server/domains/purchase-import/repo/gmail/publication-context";
 import {
   saveReclassificationReceipt,
@@ -514,11 +513,6 @@ export async function publishHistoryAcquisitionBatch(
         }),
       ),
     ]);
-    await supersedeLegacyEmails(tx, {
-      ledgerPartyId: input.ledgerPartyId,
-      mailboxId: input.mailboxId,
-      messageIds: prepared.map(({ item }) => item.messageId),
-    });
     if (requester?.purpose === "mail_discovery") {
       const insertedRows = await tx
         .select({

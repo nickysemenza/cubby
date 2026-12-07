@@ -1,0 +1,699 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "8f9f5884-2825-4a5e-ac14-41b5e1333b9a",
+  "prevIds": [
+    "da779e7c-1fe4-4e2d-8792-81cad2ee73aa"
+  ],
+  "footprints": [
+    {
+      "statementType": "drop_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "SourceObservationAnnotation"
+      ],
+      "writes": [
+        "s|tbl|public.SourceObservationAnnotation",
+        "n|tbl|public.SourceObservationAnnotation",
+        "e|tbl|public.SourceObservationAnnotation",
+        "n|rel|public.SourceObservationAnnotation",
+        "n|type|public.SourceObservationAnnotation"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "drop_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "EmailFinancialAssociation"
+      ],
+      "writes": [
+        "s|tbl|public.EmailFinancialAssociation",
+        "n|tbl|public.EmailFinancialAssociation",
+        "e|tbl|public.EmailFinancialAssociation",
+        "n|rel|public.EmailFinancialAssociation",
+        "n|type|public.EmailFinancialAssociation"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "drop_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "EmailReview"
+      ],
+      "writes": [
+        "s|tbl|public.EmailReview",
+        "n|tbl|public.EmailReview",
+        "e|tbl|public.EmailReview",
+        "n|rel|public.EmailReview",
+        "n|type|public.EmailReview"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "drop_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "Suggestion"
+      ],
+      "writes": [
+        "s|tbl|public.Suggestion",
+        "n|tbl|public.Suggestion",
+        "e|tbl|public.Suggestion",
+        "n|rel|public.Suggestion",
+        "n|type|public.Suggestion"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "drop_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "PassEffectReceipt"
+      ],
+      "writes": [
+        "s|tbl|public.PassEffectReceipt",
+        "n|tbl|public.PassEffectReceipt",
+        "e|tbl|public.PassEffectReceipt",
+        "n|rel|public.PassEffectReceipt",
+        "n|type|public.PassEffectReceipt"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "drop_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "ProjectReadSnapshot",
+        "workDiagnosticFacts"
+      ],
+      "writes": [
+        "s|col|public.ProjectReadSnapshot.workDiagnosticFacts",
+        "n|col|public.ProjectReadSnapshot.workDiagnosticFacts",
+        "e|col|public.ProjectReadSnapshot.workDiagnosticFacts"
+      ],
+      "reads": [
+        "n|tbl|public.ProjectReadSnapshot",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "drop_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "ProjectReadSnapshot",
+        "workDiagnosticFactsDecision"
+      ],
+      "writes": [
+        "s|col|public.ProjectReadSnapshot.workDiagnosticFactsDecision",
+        "n|col|public.ProjectReadSnapshot.workDiagnosticFactsDecision",
+        "e|col|public.ProjectReadSnapshot.workDiagnosticFactsDecision"
+      ],
+      "reads": [
+        "n|tbl|public.ProjectReadSnapshot",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "drop_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "ProjectReadSnapshot",
+        "workDiagnosticFactsComputedAt"
+      ],
+      "writes": [
+        "s|col|public.ProjectReadSnapshot.workDiagnosticFactsComputedAt",
+        "n|col|public.ProjectReadSnapshot.workDiagnosticFactsComputedAt",
+        "e|col|public.ProjectReadSnapshot.workDiagnosticFactsComputedAt"
+      ],
+      "reads": [
+        "n|tbl|public.ProjectReadSnapshot",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "drop_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "ProjectReadSnapshot",
+        "workDiagnosticFactsSort"
+      ],
+      "writes": [
+        "s|col|public.ProjectReadSnapshot.workDiagnosticFactsSort",
+        "n|col|public.ProjectReadSnapshot.workDiagnosticFactsSort",
+        "e|col|public.ProjectReadSnapshot.workDiagnosticFactsSort"
+      ],
+      "reads": [
+        "n|tbl|public.ProjectReadSnapshot",
+        "n|sch|public"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "drop",
+      "key": "tables\u0000[\"public\",\"SourceObservationAnnotation\"]"
+    },
+    {
+      "op": "drop",
+      "key": "tables\u0000[\"public\",\"EmailFinancialAssociation\"]"
+    },
+    {
+      "op": "drop",
+      "key": "tables\u0000[\"public\",\"EmailReview\"]"
+    },
+    {
+      "op": "drop",
+      "key": "tables\u0000[\"public\",\"Suggestion\"]"
+    },
+    {
+      "op": "drop",
+      "key": "tables\u0000[\"public\",\"PassEffectReceipt\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"SourceObservationAnnotation\",\"observationId\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"SourceObservationAnnotation\",\"accountId\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"SourceObservationAnnotation\",\"disposition\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"SourceObservationAnnotation\",\"dispositionReason\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"SourceObservationAnnotation\",\"dispositionNote\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"SourceObservationAnnotation\",\"supersededByObservationId\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"SourceObservationAnnotation\",\"notes\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"SourceObservationAnnotation\",\"current\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"SourceObservationAnnotation\",\"withdrawnAt\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"SourceObservationAnnotation\",\"withdrawalImportId\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"SourceObservationAnnotation\",\"lastObservedAt\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"SourceObservationAnnotation\",\"updatedAt\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"EmailFinancialAssociation\",\"id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"EmailFinancialAssociation\",\"emailId\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"EmailFinancialAssociation\",\"evidenceChecksum\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"EmailFinancialAssociation\",\"transactionId\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"EmailFinancialAssociation\",\"reviewedAccountId\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"EmailFinancialAssociation\",\"sourceAccountLabel\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"EmailFinancialAssociation\",\"reviewReason\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"EmailFinancialAssociation\",\"decidedByUserId\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"EmailFinancialAssociation\",\"createdAt\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"EmailReview\",\"id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"EmailReview\",\"family\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"EmailReview\",\"subjectId\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"EmailReview\",\"emailId\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"EmailReview\",\"originalId\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"EmailReview\",\"checksum\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"EmailReview\",\"classification\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"EmailReview\",\"operationId\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"EmailReview\",\"verdict\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"EmailReview\",\"correction\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"EmailReview\",\"reason\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"EmailReview\",\"evidence\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"EmailReview\",\"intent\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"EmailReview\",\"authority\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"EmailReview\",\"actorUserId\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"EmailReview\",\"subject\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"EmailReview\",\"receipt\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"EmailReview\",\"metadata\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"EmailReview\",\"createdAt\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"Suggestion\",\"id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"Suggestion\",\"publicationKey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"Suggestion\",\"family\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"Suggestion\",\"subject\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"Suggestion\",\"judgment\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"Suggestion\",\"producer\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"Suggestion\",\"evidence\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"Suggestion\",\"decisions\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"Suggestion\",\"runId\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"Suggestion\",\"ledgerPartyId\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"Suggestion\",\"entity\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"Suggestion\",\"recordId\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"Suggestion\",\"field\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"Suggestion\",\"evaluationId\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"Suggestion\",\"provenance\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"Suggestion\",\"acceptanceReceipt\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"Suggestion\",\"supersessionReceipt\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"Suggestion\",\"currentValue\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"Suggestion\",\"suggestedValue\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"Suggestion\",\"confidence\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"Suggestion\",\"runnerUpValue\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"Suggestion\",\"runnerUpConfidence\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"Suggestion\",\"model\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"Suggestion\",\"kind\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"Suggestion\",\"status\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"Suggestion\",\"correctValue\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"Suggestion\",\"data\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"Suggestion\",\"fingerprint\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"Suggestion\",\"suppression\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"Suggestion\",\"active\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"Suggestion\",\"createdAt\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"Suggestion\",\"updatedAt\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"ProjectReadSnapshot\",\"workDiagnosticFacts\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"ProjectReadSnapshot\",\"workDiagnosticFactsDecision\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"ProjectReadSnapshot\",\"workDiagnosticFactsComputedAt\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"ProjectReadSnapshot\",\"workDiagnosticFactsSort\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"PassEffectReceipt\",\"key\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"PassEffectReceipt\",\"createdAt\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"SourceObservationAnnotation_account_idx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"SourceObservationAnnotation_superseded_idx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"SourceObservationAnnotation_withdrawal_idx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"EmailFinancialAssociation_email_evidence_transaction_key\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"EmailFinancialAssociation_transaction_idx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"EmailReview_operation_key\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"EmailReview_email_idx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"EmailReview_original_idx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"Suggestion_publication_key\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"Suggestion_family_active_idx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"Suggestion_run_status_idx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"Suggestion_member_decision_idx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"Suggestion_active_suppression_idx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"Suggestion_ledger_party_idx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"Suggestion_evaluation_idx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"Suggestion_entity_field_status_idx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"Suggestion_entity_record_status_idx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"Suggestion_active_value_status_idx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"Suggestion_served_other_id_idx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"Suggestion_served_source_ref_idx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"Suggestion_reference_records_idx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "fks\u0000[\"public\",\"SourceObservationAnnotation\",\"SourceObservationAnnotation_observationId_SourceTransactionReco\"]"
+    },
+    {
+      "op": "drop",
+      "key": "fks\u0000[\"public\",\"SourceObservationAnnotation\",\"SourceObservationAnnotation_accountId_FinancialAccount_id_fk\"]"
+    },
+    {
+      "op": "drop",
+      "key": "fks\u0000[\"public\",\"SourceObservationAnnotation\",\"SourceObservationAnnotation_supersededByObservationId_SourceTra\"]"
+    },
+    {
+      "op": "drop",
+      "key": "fks\u0000[\"public\",\"SourceObservationAnnotation\",\"SourceObservationAnnotation_withdrawalImportId_TransactionImpor\"]"
+    },
+    {
+      "op": "drop",
+      "key": "fks\u0000[\"public\",\"EmailFinancialAssociation\",\"EmailFinancialAssociation_emailId_Email_id_fk\"]"
+    },
+    {
+      "op": "drop",
+      "key": "fks\u0000[\"public\",\"EmailFinancialAssociation\",\"EmailFinancialAssociation_transactionId_FinancialTransaction_id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "fks\u0000[\"public\",\"EmailFinancialAssociation\",\"EmailFinancialAssociation_reviewedAccountId_FinancialAccount_id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "fks\u0000[\"public\",\"EmailFinancialAssociation\",\"EmailFinancialAssociation_decidedByUserId_user_id_fk\"]"
+    },
+    {
+      "op": "drop",
+      "key": "fks\u0000[\"public\",\"Suggestion\",\"Suggestion_runId_Run_id_fk\"]"
+    },
+    {
+      "op": "drop",
+      "key": "fks\u0000[\"public\",\"Suggestion\",\"Suggestion_ledgerPartyId_LedgerParty_id_fk\"]"
+    },
+    {
+      "op": "drop",
+      "key": "pks\u0000[\"public\",\"SourceObservationAnnotation\",\"SourceObservationAnnotation_pkey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "pks\u0000[\"public\",\"EmailFinancialAssociation\",\"EmailFinancialAssociation_pkey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "pks\u0000[\"public\",\"EmailReview\",\"EmailReview_pkey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "pks\u0000[\"public\",\"Suggestion\",\"Suggestion_pkey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "pks\u0000[\"public\",\"PassEffectReceipt\",\"PassEffectReceipt_pkey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "checks\u0000[\"public\",\"SourceObservationAnnotation\",\"SourceObservationAnnotation_disposition_check\"]"
+    },
+    {
+      "op": "drop",
+      "key": "checks\u0000[\"public\",\"EmailFinancialAssociation\",\"EmailFinancialAssociation_evidenceChecksum_check\"]"
+    },
+    {
+      "op": "drop",
+      "key": "checks\u0000[\"public\",\"EmailFinancialAssociation\",\"EmailFinancialAssociation_sourceAccountLabel_check\"]"
+    },
+    {
+      "op": "drop",
+      "key": "checks\u0000[\"public\",\"EmailFinancialAssociation\",\"EmailFinancialAssociation_reviewReason_check\"]"
+    },
+    {
+      "op": "drop",
+      "key": "checks\u0000[\"public\",\"EmailReview\",\"EmailReview_family_check\"]"
+    },
+    {
+      "op": "drop",
+      "key": "checks\u0000[\"public\",\"EmailReview\",\"EmailReview_verdict_check\"]"
+    },
+    {
+      "op": "drop",
+      "key": "checks\u0000[\"public\",\"EmailReview\",\"EmailReview_authority_check\"]"
+    },
+    {
+      "op": "drop",
+      "key": "checks\u0000[\"public\",\"EmailReview\",\"EmailReview_classification_check\"]"
+    },
+    {
+      "op": "drop",
+      "key": "checks\u0000[\"public\",\"Suggestion\",\"Suggestion_domain_owned_family_check\"]"
+    },
+    {
+      "op": "drop",
+      "key": "checks\u0000[\"public\",\"Suggestion\",\"Suggestion_kind_check\"]"
+    },
+    {
+      "op": "drop",
+      "key": "checks\u0000[\"public\",\"Suggestion\",\"Suggestion_status_check\"]"
+    },
+    {
+      "op": "drop",
+      "key": "checks\u0000[\"public\",\"Suggestion\",\"Suggestion_confidence_check\"]"
+    }
+  ]
+}

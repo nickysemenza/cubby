@@ -104,14 +104,12 @@ import { textArrayParam } from "~/server/db/helpers/array-param";
 import { getDb } from "~/server/db/helpers/core";
 import { findDirectedDependencyCycles } from "~/server/db/helpers/dependency-graph";
 import { notDeleted } from "~/server/db/helpers/predicates";
-import { uuidArrayParam } from "~/server/db/helpers/query";
 import {
   activeRecordKeySql,
   mergedRecordKeySql,
 } from "~/server/db/helpers/record-key";
-import { cookbook, entityLink, expense, recipe } from "~/server/db/schema";
+import { cookbook, entityLink, recipe } from "~/server/db/schema";
 import { emailLinkDecisionsForPurchasesSql } from "~/server/domains/email/repo/email-decision-sql";
-import { expenseDerivedReadSql } from "~/server/domains/expense/repo/expense-derived-read";
 import { liveLinks } from "~/server/generic/entity-links/repo/entity-links";
 import { lookupShortcodes } from "~/server/generic/shortcode/repo/shortcode-resolver";
 
@@ -903,110 +901,6 @@ export async function findCancellationConservationViolations(
   });
 }
 
-type BlankLabelExpenseRow = {
-  shortcode: string;
-  name: string;
-  costMinor: string | number | null;
-};
-
-type UncategorizedExpenseRow = {
-  shortcode: string;
-  name: string;
-  unknownCategoryCents: string | number;
-};
-
-/**
- * Bounded read-only detector for whitespace-only Expense labels and
- * uncategorized actual Expense cents (using canonical category inheritance on
- * a bounded high-value candidate slice).
- */
-export async function findExpenseLabelAndCategoryAnomalies(
-  db: Database,
-): Promise<ProblemItem<"expenseLabelAndCategoryAnomalies">[]> {
-  const client = getDb(db);
-  const [blankRows, uncategorizedCandidates] = await Promise.all([
-    client.execute<BlankLabelExpenseRow>(sql`
-      SELECT e.shortcode, e.name, e."costMinor"
-      FROM "Expense" e
-      WHERE ${notDeleted("e")}
-        AND btrim(e.name) = ''
-      ORDER BY e."createdAt" DESC, e.shortcode
-      LIMIT ${ROW_CAP}
-    `),
-    client
-      .select({ id: expense.id })
-      .from(expense)
-      .where(
-        and(
-          notDeleted(expense),
-          sql`${expense.future} = false`,
-          sql`${expense.cost} IS NOT NULL AND ${expense.cost} <> 0`,
-          sql`${expense.lineKind} <> ${expenseLineKindSchema.enum.unclassified}`,
-          sql`${expense.spendingCategoryId} IS NULL`,
-          sql`NOT EXISTS (
-            SELECT 1 FROM "Purchase" p
-            WHERE p.id = ${expense.purchaseId}
-              AND ${notDeleted("p")}
-              AND p."lifecycleDisposition" = ${purchaseLifecycleDisposition.enum.cancelled}
-          )`,
-        ),
-      )
-      .orderBy(sql`abs(${expense.cost}) DESC, ${expense.shortcode}`)
-      .limit(ROW_CAP * 4),
-  ]);
-
-  const items: ProblemItem<"expenseLabelAndCategoryAnomalies">[] =
-    blankRows.rows.map((row) => {
-      const expenseId = parseShortcodeFor("expense", row.shortcode);
-      return problemDetectors.expenseLabelAndCategoryAnomalies.item.parse({
-        kind: "blank_label",
-        expenseId,
-        name: row.name,
-        unknownCategoryCents: 0,
-        description: `Expense ${expenseId} has a blank or whitespace-only label.`,
-      });
-    });
-
-  const remaining = ROW_CAP - items.length;
-  if (remaining > 0 && uncategorizedCandidates.length > 0) {
-    const candidateIds = uncategorizedCandidates.map((row) => row.id);
-    const missingCategoryRows = await client.execute<UncategorizedExpenseRow>(
-      sql`
-        SELECT
-          e.shortcode,
-          e.name,
-          coalesce(sum(c."attributedCents"::bigint) FILTER (WHERE c."spendingCategoryId" IS NULL OR c."categoryIncomplete"), 0)::bigint AS "unknownCategoryCents"
-        FROM "Expense" e
-        JOIN (${expenseDerivedReadSql("shares", {
-          expenseIds: uuidArrayParam(candidateIds),
-        })}) c ON c."expenseId" = e.id
-        WHERE ${notDeleted("e")}
-          AND e.id = ANY(${uuidArrayParam(candidateIds)})
-        GROUP BY e.id, e.shortcode, e.name
-        HAVING bool_or(c."spendingCategoryId" IS NULL OR c."categoryIncomplete")
-          AND coalesce(sum(c."attributedCents"::bigint) FILTER (WHERE c."spendingCategoryId" IS NULL OR c."categoryIncomplete"), 0) <> 0
-        ORDER BY abs(coalesce(sum(c."attributedCents"::bigint) FILTER (WHERE c."spendingCategoryId" IS NULL OR c."categoryIncomplete"), 0)) DESC, e.shortcode
-        LIMIT ${remaining}
-      `,
-    );
-    for (const row of missingCategoryRows.rows) {
-      const expenseId = parseShortcodeFor("expense", row.shortcode);
-      const unknownCategoryCents = Number(row.unknownCategoryCents);
-      items.push(
-        problemDetectors.expenseLabelAndCategoryAnomalies.item.parse({
-          kind: "unknown_category_cents",
-          expenseId,
-          name: row.name,
-          unknownCategoryCents,
-          description: `Expense ${expenseId} (${row.name}) has ${unknownCategoryCents}¢ without an effective spending category.`,
-        }),
-      );
-    }
-  }
-
-  return items;
-}
-
 export type CookbookSourceCoverageSummary = {
   totalSourceRecipes: number;
   missingSourceIdCount: number;
@@ -1226,7 +1120,7 @@ export async function findShipmentFulfillmentAnomalies(
           SELECT DISTINCT ON (d."purchaseId")
             d."purchaseId",
             e.shortcode AS "emailCode"
-          FROM ${emailLinkDecisionsForPurchasesSql(sql`SELECT DISTINCT "purchaseId" FROM open_shipments`)} d
+          FROM ${emailLinkDecisionsForPurchasesSql(sql`SELECT DISTINCT "purchaseId" AS id FROM open_shipments`)} d
           JOIN "OrderMailEvent" ome ON ome.id = d."eventId"
           JOIN "Email" e ON e."orderMailId" = ome."orderMailId" AND ${notDeleted("e")}
           WHERE d.active = true
@@ -1275,14 +1169,25 @@ export async function findShipmentFulfillmentAnomalies(
         LIMIT ${ROW_CAP}
       `),
       database.execute<UnlinkedShopOrderRow>(sql`
+        WITH capture_observations AS (
+          SELECT ssc."shopOrderId", o."shipmentId"
+          FROM "ShipmentSourceCapture" ssc
+          JOIN "ShipmentObservationCapture" soc ON soc."captureId" = ssc.id
+          JOIN "ShipmentObservation" o ON o.id = soc."observationId" AND o."supersededById" IS NULL
+          WHERE ssc."shopOrderId" IS NOT NULL
+          UNION
+          SELECT ssc."shopOrderId", o."shipmentId"
+          FROM "ShipmentSourceCapture" ssc
+          JOIN "ShipmentObservation" o ON o."sourceCaptureId" = ssc.id AND o."supersededById" IS NULL
+          WHERE ssc."shopOrderId" IS NOT NULL
+        )
         SELECT DISTINCT ON (so.shortcode)
           so.shortcode AS "shopOrderCode",
           p.shortcode AS "purchaseCode",
           s.shortcode AS "shipmentCode"
         FROM "ShopOrder" so
-        JOIN "ShipmentSourceCapture" ssc ON ssc."shopOrderId" = so.id
-        JOIN "ShipmentObservation" o ON o."sourceCaptureId" = ssc.id AND o."supersededById" IS NULL
-        JOIN "Shipment" s ON s.id = o."shipmentId" AND ${notDeleted("s")}
+        JOIN capture_observations co ON co."shopOrderId" = so.id
+        JOIN "Shipment" s ON s.id = co."shipmentId" AND ${notDeleted("s")}
         JOIN "Purchase" p ON p.id = s."purchaseId" AND ${notDeleted("p")}
         WHERE ${notDeleted("so")}
           AND so."linkedPurchaseId" IS NULL

@@ -392,32 +392,6 @@ export const { definition, readSchemas } = defineEntityModel({
       },
     }),
     fkEdge({
-      column: "Suggestion.ledgerPartyId",
-      from: "row:Suggestion",
-      to: "ledgerParty",
-      ownership: {
-        kind: "excluded",
-        reason:
-          "Workflow evidence about entities, not a relationship between them.",
-      },
-      toEnd: {
-        role: "history",
-        label: "import findings",
-        description: "The member whose import requires review.",
-      },
-      order: 15,
-      onDelete: {
-        code: "block-import-findings",
-        effect: "block",
-        description: "Import findings retain the member scope.",
-      },
-      onMerge: {
-        code: "block-import-findings",
-        effect: "block",
-        description: "Import findings prevent member merges.",
-      },
-    }),
-    fkEdge({
       column: "MailboxCursor.ledgerPartyId",
       from: "row:MailboxCursor",
       to: "ledgerParty",

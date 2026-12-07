@@ -279,26 +279,6 @@ export const { definition, readSchemas } = defineEntityModel({
       },
     }),
     fkEdge({
-      column: "EmailFinancialAssociation.emailId",
-      from: "row:EmailFinancialAssociation",
-      to: "email",
-      ownership: {
-        kind: "column",
-        column: "EmailFinancialAssociation.emailId",
-      },
-      toEnd: {
-        role: "history",
-        label: "financial associations",
-        description:
-          "A member-reviewed link from this Email's evidence to a settlement transaction, retained through its tombstone.",
-        liveness: {
-          kind: "allow-target-deleted",
-          reason:
-            "A reviewed Email-to-transaction association is append-only history that keeps its original UUIDs through every tombstone.",
-        },
-      },
-    }),
-    fkEdge({
       column: "EmailRetrievalFailure.emailId",
       from: "row:EmailRetrievalFailure",
       to: "email",
@@ -1360,8 +1340,6 @@ export const { definition, readSchemas } = defineEntityModel({
           where: { purpose: "mail_import" },
           columns: ["status", "deletedAt", "input", "ledgerPartyId"],
         },
-        // Appended: a member's review is an Email quality input.
-        { table: "EmailReview", match: { emailId: "id" } },
       ],
       checks: [
         {

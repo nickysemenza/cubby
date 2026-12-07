@@ -10,7 +10,6 @@ import { locationValuation } from "@cubby/schemas/location-fields";
 import { productReadFacts } from "@cubby/schemas/product-read-fields";
 import { projectRollupResult } from "@cubby/schemas/project-output-fields";
 import { shipmentEventSummarySchema } from "@cubby/schemas/shipment-fields";
-import { workDiagnosticFacts } from "@cubby/schemas/work-diagnostic-facts";
 import { foodSummary } from "@cubby/usda";
 import { sql } from "drizzle-orm";
 import {
@@ -152,10 +151,6 @@ export const projectReadSnapshot = readSnapshotTable(
   "project",
   {
     ...snapshotField("completionYear", text("completionYear")),
-    ...snapshotField(
-      "workDiagnosticFacts",
-      jsonb("workDiagnosticFacts").$type<z.infer<typeof workDiagnosticFacts>>(),
-    ),
     ...snapshotField(
       "rollups",
       jsonb("rollups").$type<z.infer<typeof projectRollupResult>>(),

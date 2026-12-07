@@ -77,60 +77,6 @@ export const { definition, readSchemas } = defineEntityModel({
           "An account cannot be deleted while live statement rows are assigned to it. The column is nullable, so detaching would succeed silently — and it would discard the triage judgment that put the row on this account while leaving the row looking untriaged.",
       },
     }),
-    fkEdge({
-      column: "EmailFinancialAssociation.reviewedAccountId",
-      from: "row:EmailFinancialAssociation",
-      to: "financialAccount",
-      ownership: {
-        kind: "column",
-        column: "EmailFinancialAssociation.emailId",
-      },
-      toEnd: {
-        role: "history",
-        label: "reviewed Email associations",
-        description:
-          "The account a member confirmed when linking an Email to a settlement transaction; the review keeps naming it after the account is deleted.",
-        liveness: {
-          kind: "allow-target-deleted",
-          reason:
-            "A reviewed Email-to-transaction association is append-only history that keeps its original UUIDs through every tombstone.",
-        },
-      },
-      order: 0,
-      onDelete: {
-        code: "preserve-reviewed-email-association",
-        effect: "preserve",
-        description:
-          "A reviewed Email association keeps naming the deleted account's tombstone; the review is history and is never rewritten.",
-      },
-    }),
-    fkEdge({
-      column: "SourceObservationAnnotation.accountId",
-      from: "row:SourceObservationAnnotation",
-      to: "financialAccount",
-      ownership: {
-        kind: "column",
-        column: "SourceObservationAnnotation.observationId",
-      },
-      toEnd: {
-        role: "history",
-        label: "original source account judgments",
-        description:
-          "Each retained observation keeps its original account judgment; unresolved active assignments are guarded by account deletion.",
-        liveness: {
-          kind: "allow-target-deleted",
-          reason:
-            "Promoted observations retain their original account history after current occurrence judgments change.",
-        },
-      },
-      order: 4,
-      onDelete: {
-        code: "preserve-source-account-history",
-        effect: "preserve",
-        description:
-          "Original observation judgments retain their account tombstone; current assignments are guarded by the occurrence edge.",
-      },
-    }),
   ],
 
   names: { singular: "Financial Account", plural: "Accounts" },

@@ -6,7 +6,6 @@ import {
 } from "@cubby/schemas/entity-definitions/problems/problem-query";
 import { derivedProblemQueries } from "@cubby/schemas/entity-definitions/problems/queries/derived";
 import { productCoverageProblemQueries } from "@cubby/schemas/entity-definitions/problems/queries/product-coverage";
-import { trackerProblemQueries } from "@cubby/schemas/entity-definitions/problems/queries/tracker";
 
 /**
  * The one canonical roster for Problems presentation and continuation.
@@ -24,7 +23,6 @@ export const expectedProblemKeys =
 
 const definitions: readonly ProblemQuery[] = [
   ...productCoverageProblemQueries,
-  ...trackerProblemQueries,
   ...derivedProblemQueries,
 ];
 validateProblemQueries(definitions, expectedProblemKeys);

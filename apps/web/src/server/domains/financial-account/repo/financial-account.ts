@@ -28,6 +28,7 @@ import {
   financialAccountSchemaBindings,
 } from "~/entity/generated/entity-schema-bindings.financialAccount.gen";
 import type { Database, DrizzleTransaction } from "~/server/db";
+import { advisoryXactLocks } from "~/server/db/advisory-lock";
 import {
   effectiveFieldSql,
   inheritedFieldSql,
@@ -251,6 +252,14 @@ async function assertAliasesAvailable(
   aliases: FinancialAccountCreateInput["sourceAliases"],
   exceptId?: FinancialAccountId,
 ) {
+  const externalKeys = aliases.flatMap((alias) =>
+    alias.externalAccountId
+      ? [`${alias.source}:${alias.externalAccountId}`]
+      : [],
+  );
+  if (externalKeys.length) {
+    await advisoryXactLocks(unwrapDb(db), "account-alias", externalKeys);
+  }
   for (const alias of aliases) {
     if (!alias.externalAccountId) continue;
     const rows = await unwrapDb(db).execute<{ id: string }>(sql`

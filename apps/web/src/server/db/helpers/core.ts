@@ -258,16 +258,19 @@ const flushAfterCommit = async (
     }
   }
   if (failures.length === 1)
-    throw new Error(
-      "Transaction committed, but an after-commit effect failed",
-      {
+    throw Object.assign(
+      new Error("Transaction committed, but an after-commit effect failed", {
         cause: failures[0],
-      },
+      }),
+      { afterCommitFailure: true },
     );
   if (failures.length > 1)
-    throw new AggregateError(
-      failures,
-      `Transaction committed, but ${failures.length} after-commit effects failed`,
+    throw Object.assign(
+      new AggregateError(
+        failures,
+        `Transaction committed, but ${failures.length} after-commit effects failed`,
+      ),
+      { afterCommitFailure: true },
     );
 };
 

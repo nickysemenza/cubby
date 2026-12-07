@@ -106,6 +106,7 @@ import {
   settleExternalAsk,
 } from "./ask";
 import {
+  MAX_SCOPE_ATTEMPTS,
   releaseFundingWaits,
   renewScopeClaims,
   nextWakeSql,
@@ -143,7 +144,11 @@ import { markDirty, observeDirtyKeys } from "./dirty";
 import { approveByCubby } from "./drift";
 import { askEnvelope, inputHashOf } from "./envelope";
 import { ABSENT } from "./fingerprint";
-import { enterWriteTransaction, householdWrite } from "./gate";
+import {
+  enterWriteTransaction,
+  householdWrite,
+  QueuedHouseholdGateBusyError,
+} from "./gate";
 import { createKernel, type Kernel } from "./kernel";
 import { answerKey, scopeOwnerKey } from "./keys";
 import { runClaimedPages } from "./pass";
@@ -1248,16 +1253,11 @@ describe("evidence-facts kernel", () => {
   });
 
   it("creates linked records with stable ids in dependency order and leaks nothing on a fenced apply", async () => {
-    let gateHeld = false;
+    let removeCalled = false;
     const { kernel, fixture } = kernelWith({
       linked: true,
       onRemove: async () => {
-        const probe = await repositoryTransactionDatabase(ctx.db, (tx) =>
-          repositoryQueries(tx).execute<{ acquired: boolean }>(
-            sql`SELECT pg_try_advisory_xact_lock(hashtextextended('cubby:household-write', 0)) AS acquired`,
-          ),
-        );
-        gateHeld = probe.rows[0]?.acquired === false;
+        removeCalled = true;
       },
     });
     await kernel.append(ctx.db, [charge("ORD-LINKED", 1250)]);
@@ -1333,7 +1333,7 @@ describe("evidence-facts kernel", () => {
         subject: recordSubject(PURCHASE_TABLE, parent!.id),
       },
     ]);
-    expect(gateHeld).toBe(true);
+    expect(removeCalled).toBe(true);
     expect((await purchases(ctx.db))[0]?.deletedAt).not.toBeNull();
   });
 
@@ -2412,12 +2412,18 @@ describe("evidence-facts kernel", () => {
     await expect(Promise.all([running, member])).resolves.toBeDefined();
   });
 
-  it("bounds every gate entry with the write limits, keeping an outer writer's", async () => {
+  it("bounds every write transaction with sane limits, keeping an outer writer's", async () => {
     const { kernel } = kernelWith();
     const limits = async (tx: Database) =>
       (
-        await repositoryQueries(tx).execute<{ lock: string; tx: string }>(
-          sql`SELECT current_setting('lock_timeout') AS lock, current_setting('transaction_timeout') AS tx`,
+        await repositoryQueries(tx).execute<{
+          lock: string;
+          statement: string;
+          tx: string;
+        }>(
+          sql`SELECT current_setting('lock_timeout') AS lock,
+            current_setting('statement_timeout') AS statement,
+            current_setting('transaction_timeout') AS tx`,
         )
       ).rows[0];
     const dirty = (tx: Database) =>
@@ -2427,12 +2433,6 @@ describe("evidence-facts kernel", () => {
       });
     expect(
       await repositoryTransactionDatabase(ctx.db, async (tx) => {
-        await dirty(tx);
-        return limits(tx);
-      }),
-    ).toEqual({ lock: "10s", tx: "20s" });
-    expect(
-      await repositoryTransactionDatabase(ctx.db, async (tx) => {
         await enterWriteTransaction(repositoryQueries(tx), {
           lane: "catalog",
           mode: "background",
@@ -2440,10 +2440,23 @@ describe("evidence-facts kernel", () => {
         await dirty(tx);
         return limits(tx);
       }),
-    ).toEqual({ lock: "500ms", tx: "1500ms" });
+    ).toEqual({ lock: "2s", statement: "20s", tx: "25s" });
     expect(await withWorkContext(() => householdWrite(ctx.db, limits))).toEqual(
-      { lock: "500ms", tx: "20s" },
+      { lock: "2s", statement: "20s", tx: "25s" },
     );
+    expect(
+      await householdWrite(ctx.db, async (tx) => {
+        const before = await limits(tx);
+        await householdWrite(
+          tx,
+          async (nested) => {
+            expect(await limits(nested)).toEqual(before);
+          },
+          { mode: "background" },
+        );
+        return before;
+      }),
+    ).toEqual({ lock: "2s", statement: "20s", tx: "25s" });
     const timeout = await householdWrite(ctx.db, async (tx) => {
       const q = repositoryQueries(tx);
       await q.execute(sql`SET LOCAL transaction_timeout = 0`);
@@ -2456,7 +2469,7 @@ describe("evidence-facts kernel", () => {
     });
   });
 
-  it("reads every write the gate serialized before a money write", async () => {
+  it("allows concurrent household writes without blocking on an advisory write gate", async () => {
     const { kernel } = kernelWith();
     let held!: () => void;
     const onHeld = new Promise<void>((resolve) => (held = resolve));
@@ -2468,23 +2481,21 @@ describe("evidence-facts kernel", () => {
       await onRelease;
     });
     await onHeld;
-    const reader = withHouseholdWrite(
+    try {
+      const concurrent = await withHouseholdWrite(
+        ctx.db,
+        async (tx) => (await tx.select().from(fixtureCharge)).length,
+      );
+      expect(concurrent).toBe(0);
+    } finally {
+      release();
+      await writer;
+    }
+    const afterCommit = await withHouseholdWrite(
       ctx.db,
       async (tx) => (await tx.select().from(fixtureCharge)).length,
     );
-    await vi.waitUntil(
-      async () =>
-        (
-          await repositoryQueries(ctx.db).execute<{ n: number }>(
-            sql`SELECT count(*)::int AS n FROM pg_stat_activity
-              WHERE datname = current_database() AND wait_event_type = 'Lock'`,
-          )
-        ).rows[0]!.n > 0,
-      { timeout: 5_000, interval: 20 },
-    );
-    release();
-    await writer;
-    expect(await reader).toBe(1);
+    expect(afterCommit).toBe(1);
   });
 
   it("retains Run requester links for queued and already answered scope inputs", async () => {
@@ -2830,20 +2841,13 @@ describe("evidence-facts kernel", () => {
     );
   });
 
-  it("admits a waiting member ahead of background and queued gate contenders", async () => {
+  it("admits concurrent member, background, and queued writes without advisory-lock contention", async () => {
     const { kernel } = kernelWith();
     const held = Promise.withResolvers<void>();
     const release = Promise.withResolvers<void>();
     const holder = householdWrite(
       ctx.db,
-      async (tx) => {
-        // Keep the test holder alive while the other clients establish their
-        // order. The write-limit test covers the production hold budget.
-        await repositoryQueries(tx).execute(sql`
-          SET LOCAL transaction_timeout = 0;
-          SET LOCAL transaction_timeout = '10s';
-          SET LOCAL idle_in_transaction_session_timeout = '10s'
-        `);
+      async () => {
         held.resolve();
         await release.promise;
       },
@@ -2880,34 +2884,21 @@ describe("evidence-facts kernel", () => {
           }),
         ),
       );
-    const member = householdWrite(ctx.db, async () => {});
     try {
-      await vi.waitUntil(
-        async () =>
-          (
-            await repositoryQueries(ctx.db).execute<{ n: number }>(sql`
-          SELECT count(*)::int AS n FROM pg_locks WHERE locktype = 'advisory' AND NOT granted
-            AND objid = (hashtextextended('cubby:household-write', 0) & 4294967295)::oid`)
-          ).rows[0]!.n === 1,
+      await expect(background()).resolves.toBeUndefined();
+      await expect(queued()).resolves.toMatchObject({ count: 0 });
+      await expect(mailBackground()).resolves.toBeUndefined();
+      await expect(catalogBackground()).resolves.toBeUndefined();
+      await expect(householdWrite(ctx.db, async () => "ok")).resolves.toBe(
+        "ok",
       );
-      await expect(background()).rejects.toMatchObject({
-        name: "HouseholdWriteBusyError",
-      });
-      await expect(queued()).rejects.toMatchObject({
-        name: "QueuedHouseholdGateBusyError",
-      });
-      // Mail and catalog lanes have independent gates and never block on money.
-      await mailBackground();
-      await catalogBackground();
     } finally {
       release.resolve();
-      await Promise.all([holder, member]);
+      await holder;
     }
-    await background();
-    await queued();
   });
 
-  it("releases a queued Pass at its saved checkpoint when the write gate is busy", async () => {
+  it("releases a queued Pass at its saved checkpoint when write admission is busy", async () => {
     const machinery = new HouseholdMachineryFake();
     await withCfEnv(
       fromPartial<Env>({ HOUSEHOLD_MACHINERY: machinery.namespace }),
@@ -2915,20 +2906,19 @@ describe("evidence-facts kernel", () => {
         const name = "fixture.queued-gate";
         const q = repositoryQueries(ctx.db);
         const checkpoint = { page: 3 };
-        const syntheticKey = "fixture:busy-page";
+        const syntheticOrder = "ORD-QUEUED-BUSY";
+        let busy = true;
         const pass = definePass({
           name,
           async run(db, cursor) {
             expect(cursor).toEqual(checkpoint);
             await repositoryTransactionDatabase(db, async (tx) => {
-              const out = repositoryQueries(tx);
-              await out.execute(
-                sql`INSERT INTO "PassEffectReceipt" (key) VALUES (${syntheticKey})`,
-              );
-              await markDirty(out, kernel.registry, {
-                keys: [syntheticKey],
-                reason: "Synthetic probe",
+              await repositoryQueries(tx).insert(fixtureCharge).values({
+                sourceRef: "src:queued-busy",
+                orderRef: syntheticOrder,
+                amountMinor: 420,
               });
+              if (busy) throw new QueuedHouseholdGateBusyError();
             });
             return { cursor: { page: 4 }, done: true };
           },
@@ -2941,15 +2931,14 @@ describe("evidence-facts kernel", () => {
           memberRequested: true,
         });
         const [firstTarget] = machinery.claimDuePasses();
-        await householdWrite(ctx.db, async () => {
-          expect(
-            await runDispatchedPass(ctx.db, kernel.registry, firstTarget!),
-          ).toBe(true);
-        });
-        const written = await q.execute<{ key: string }>(
-          sql`SELECT key FROM "PassEffectReceipt" WHERE key = ${syntheticKey}`,
-        );
-        expect(written.rows).toEqual([]);
+        expect(
+          await runDispatchedPass(ctx.db, kernel.registry, firstTarget!),
+        ).toBe(true);
+        const written = await q
+          .select()
+          .from(fixtureCharge)
+          .where(eq(fixtureCharge.orderRef, syntheticOrder));
+        expect(written).toEqual([]);
         const afterContention = await machinery.getScheduledPass(name);
         expect(afterContention).toMatchObject({
           cursor: checkpoint,
@@ -2957,6 +2946,7 @@ describe("evidence-facts kernel", () => {
           claimToken: null,
           waitCause: kernelWaitCause.enum.gate_contention,
         });
+        busy = false;
         const row = machinery.passes.get(`${name}\u0000default`)!;
         row.nextDueAt = new Date(0).toISOString();
         row.state = "due";
@@ -3142,9 +3132,11 @@ describe("evidence-facts kernel", () => {
             cursor: { page: 2 },
             done: true,
             publish: async (tx) => {
-              await repositoryQueries(tx).execute(
-                sql`INSERT INTO "PassEffectReceipt" (key) VALUES ('synthetic:atomic-pass')`,
-              );
+              await repositoryQueries(tx).insert(fixtureCharge).values({
+                sourceRef: "src:atomic-pass",
+                orderRef: "ORD-ATOMIC-PASS",
+                amountMinor: 100,
+              });
               throw new Error("Synthetic publication failure");
             },
           }),
@@ -3160,11 +3152,10 @@ describe("evidence-facts kernel", () => {
         await runDispatchedPass(ctx.db, kernel.registry, target!);
         const q = repositoryQueries(ctx.db);
         expect(
-          (
-            await q.execute<{ key: string }>(
-              sql`SELECT key FROM "PassEffectReceipt" WHERE key = 'synthetic:atomic-pass'`,
-            )
-          ).rows,
+          await q
+            .select()
+            .from(fixtureCharge)
+            .where(eq(fixtureCharge.orderRef, "ORD-ATOMIC-PASS")),
         ).toEqual([]);
         expect(await machinery.getScheduledPass(pass.name)).toMatchObject({
           cursor: { page: 1 },
@@ -3837,131 +3828,60 @@ describe("evidence-facts kernel", () => {
     },
   );
 
-  it.each([0, 3])(
-    "releases a gate wait with %i previous conflicts without spending attempts",
-    async (conflicts) => {
-      await householdWrite(
-        ctx.db,
-        async (tx) => {
-          const limits = sql`SELECT current_setting('lock_timeout') AS lock, current_setting('transaction_timeout') AS transaction`;
-          const before = await repositoryQueries(tx).execute<{
-            lock: string;
-            transaction: string;
-          }>(limits);
-          await householdWrite(tx, async (nested) => {
-            const after = await repositoryQueries(nested).execute<{
-              lock: string;
-              transaction: string;
-            }>(limits);
-            expect(after.rows).toEqual(before.rows);
-          });
-        },
-        { mode: "background" },
-      );
-      const { kernel } = kernelWith();
-      const scope = { kind: PURCHASE_SCOPE, key: "ORD-GATE-WAIT" };
-      await kernel.append(ctx.db, [charge(scope.key, 100)]);
-      const q = repositoryQueries(ctx.db);
-      await q.execute(
-        sql`UPDATE "ScopeDirty" SET conflicts=${conflicts} WHERE "scopeKind"=${scope.kind}`,
-      );
-      const claims = await claimScopes(q, kernel.registry, "money", 1, [scope]);
-      await repositoryTransactionDatabase(ctx.db, async (tx) => {
-        await enterWriteTransaction(repositoryQueries(tx), {
-          lane: "money",
-          mode: "member",
-        });
-        const outcomes = await runClaimedScopes(
-          ctx.db,
-          kernel.registry,
-          kernel.registry.reconcilers.get(scope.kind)!,
-          claims,
-          { mode: "background", intent: visitIntent({}) },
-        );
-        expect(outcomes.map((item) => item.status)).toEqual(["conflict"]);
-      });
-      const dirty = await q.execute<{
-        attempts: number;
-        conflicts: number;
-        delayed: boolean;
-      }>(
-        sql`SELECT attempts, conflicts, "availableAt" > now() AS delayed FROM "ScopeDirty" WHERE "scopeKind"=${scope.kind}`,
-      );
-      // A busy gate is not a conflict. A locked run that found it busy waits
-      // instead of recomputing at once, and its next claim tries a batch.
-      expect(dirty.rows).toEqual([
-        {
-          attempts: 0,
-          conflicts: Math.min(conflicts, 2),
-          delayed: conflicts === 3,
-        },
-      ]);
-    },
-  );
-
-  it("stops a batch's locked runs at a busy gate", async () => {
-    const loaded: string[] = [];
+  it("escalates deterministic PostgreSQL constraint errors terminally instead of retrying hourly", async () => {
     const reconciler = defineReconciler<string>({
-      scope: "fixture.lockedBusy",
+      scope: "fixture.deterministicPg",
       lane: "money",
       version: 1,
       reads: [],
       writes: [],
       async load(_reads, keys) {
-        loaded.push(...keys);
         return new Map(keys.map((key) => [key, key]));
       },
-      reconcile: (_key, c) => c.done(),
+      reconcile() {
+        const pgError = Object.assign(
+          new Error(
+            'duplicate key value violates unique constraint "Synthetic_unique"',
+          ),
+          { code: "23505", constraint: "Synthetic_unique" },
+        );
+        throw pgError;
+      },
     });
     const kernel = createKernel([
-      defineModule({ name: "lockedBusy", reconcilers: [reconciler] }),
+      defineModule({ name: "deterministicPg", reconcilers: [reconciler] }),
     ]);
-    const scopes = ["a", "b"].map((key) => ({ kind: reconciler.scope, key }));
+    const scope = { kind: reconciler.scope, key: "deterministic-key" };
     const q = repositoryQueries(ctx.db);
     await markDirty(q, kernel.registry, {
       keys: [],
-      discovers: scopes,
-      reason: "synthetic locked busy",
+      discovers: [scope],
+      reason: "synthetic deterministic error",
     });
-    await q.execute(
-      sql`UPDATE "ScopeDirty" SET conflicts=3 WHERE "scopeKind"=${reconciler.scope}`,
+    const claims = await claimScopes(q, kernel.registry, "money", 1, [scope]);
+    const outcomes = await runClaimedScopes(
+      ctx.db,
+      kernel.registry,
+      reconciler,
+      claims,
+      { mode: "background", intent: visitIntent({}) },
     );
-    const claims = await claimScopes(q, kernel.registry, "money", 2, scopes);
-    await repositoryTransactionDatabase(ctx.db, async (tx) => {
-      await enterWriteTransaction(repositoryQueries(tx), {
-        lane: "money",
-        mode: "member",
-      });
-      const outcomes = await runClaimedScopes(
-        ctx.db,
-        kernel.registry,
-        reconciler,
-        claims,
-        { mode: "background", intent: visitIntent({}) },
-      );
-      expect(outcomes.map((item) => item.status)).toEqual([
-        "conflict",
-        "conflict",
-      ]);
-    });
-    expect(loaded).toHaveLength(1);
-    expect(
-      (
-        await q.execute<{
-          conflicts: number;
-          attempts: number;
-          claimToken: string | null;
-          delayed: boolean;
-        }>(sql`SELECT conflicts, attempts, "claimToken", "availableAt" > now() AS delayed
-        FROM "ScopeDirty" WHERE "scopeKind" = ${reconciler.scope}`)
-      ).rows,
-    ).toEqual(
-      scopes.map(() => ({
-        conflicts: 2,
-        attempts: 0,
-        claimToken: null,
-        delayed: true,
-      })),
+    expect(outcomes.map((item) => item.status)).toEqual(["failed"]);
+    const dirty = await q.execute<{
+      attempts: number;
+      infinite: boolean;
+      waitCause: string | null;
+    }>(sql`SELECT attempts, NOT isfinite("availableAt") AS infinite, "waitCause"
+      FROM "ScopeDirty" WHERE "scopeKind" = ${scope.kind} AND "scopeKey" = ${scope.key}`);
+    expect(dirty.rows).toEqual([
+      { attempts: MAX_SCOPE_ATTEMPTS, infinite: true, waitCause: null },
+    ]);
+    const state = await q.execute<{ stage: string }>(
+      sql`SELECT stage FROM "ScopeState" WHERE "scopeKind" = ${scope.kind} AND "scopeKey" = ${scope.key}`,
+    );
+    expect(state.rows).toEqual([{ stage: "stuck" }]);
+    expect(await claimScopes(q, kernel.registry, "money", 1, [scope])).toEqual(
+      [],
     );
   });
 
@@ -6420,12 +6340,10 @@ describe("evidence-facts kernel", () => {
         toId: null,
         liveOnly: true,
       });
-      const probe = await repositoryTransactionDatabase(ctx.db, (other) =>
-        repositoryQueries(other).execute<{ acquired: boolean }>(
-          sql`SELECT pg_try_advisory_xact_lock(hashtextextended('cubby:household-write', 0)) AS acquired`,
-        ),
+      const limits = await repositoryQueries(tx).execute<{ marked: boolean }>(
+        sql`SELECT coalesce(current_setting('cubby.write_limits', true), '') <> '' AS marked`,
       );
-      expect(probe.rows[0]?.acquired).toBe(false);
+      expect(limits.rows[0]?.marked).toBe(true);
       return count;
     });
     expect(detached).toBe(1);

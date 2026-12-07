@@ -3,6 +3,7 @@ import { parseShortcodeFor } from "@cubby/schemas/identifiers";
 import { and, eq, isNull } from "drizzle-orm";
 
 import type { Database, DrizzleTransaction } from "~/server/db";
+import { advisoryXactLock } from "~/server/db/advisory-lock";
 import { withTransaction } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { vendor } from "~/server/db/schema";
@@ -37,6 +38,13 @@ export async function resolveProductBrandName(
   const { name, generic } = claim;
   return withTransaction(db, async (tx) => {
     await enterVendorNameWrite(tx);
+    if (!generic) {
+      await advisoryXactLock(
+        tx,
+        "vendor-name",
+        name.replace(/\s+/g, " ").toLowerCase(),
+      );
+    }
     const matches = await tx
       .select({ id: vendor.id, shortcode: vendor.shortcode })
       .from(vendor)

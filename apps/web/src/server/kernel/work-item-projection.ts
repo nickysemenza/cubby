@@ -54,10 +54,6 @@ const livePublishedPairExpr = (kind: SQL, key: SQL) => sql`(
         AND e.kind = split_part(pair.ref, ':', 1) AND ${notDeleted("e")} AND e."mergedIntoId" IS NULL)
   ))`;
 
-const storedCatalogResearchWait = (kind: SQL, key: SQL, gap: SQL) =>
-  sql`(${kind} = 'quality' AND split_part(${key}, ':', 1) IN (${"product"}, ${"vendor"})
-    AND ${gap}->>'kind' = ${"evidence"})`;
-
 const purchaseHasOrderOwnerExpr = (id: SQL) => sql<boolean>`EXISTS (
   SELECT FROM "RecordKey" owner
   WHERE owner."scopeKind" = 'purchaseEvent' AND owner.entity = ${entitySchema.enum.purchase}
@@ -210,9 +206,8 @@ function projectWorkItemsSql(
       LEFT JOIN "Drift" p USING ("scopeKind", "scopeKey")
       CROSS JOIN LATERAL jsonb_array_elements(s.gaps) WITH ORDINALITY AS stored(gap, pos)
       CROSS JOIN LATERAL (SELECT stored.gap WHERE ${visibleFieldGapSql(sql`s."scopeKind"`, sql`stored.gap`)} OFFSET 0) detail
-      WHERE s."scopeKind" NOT IN (${ASK_RETRY_SCOPE}, 'importReview', ${PREPARED_IMPORT_SCOPE})
+      WHERE s."scopeKind" NOT IN (${ASK_RETRY_SCOPE}, 'importReview', 'quality', ${PREPARED_IMPORT_SCOPE})
         AND ${openScopeWorkWhere(sql`s.gaps`, sql`s."mergedIntoKey"`)}
-        AND NOT ${storedCatalogResearchWait(sql`s."scopeKind"`, sql`s."scopeKey"`, sql`stored.gap`)}
         AND ${livePublishedPairExpr(sql`s."scopeKind"`, sql`s."scopeKey"`)}
         AND detail.gap->>'askState' IS DISTINCT FROM ${kernelGap.shape.askState.unwrap().unwrap().enum.abandoned}
         AND detail.gap->>${"inputHash"} IS NULL
@@ -232,7 +227,7 @@ function projectWorkItemsSql(
           SELECT CASE WHEN pg_input_is_valid(split_part(m."scopeKey", ':', 2), ${"uuid"})
                       THEN split_part(m."scopeKey", ':', 2)::uuid END AS id
         ) parsed
-        WHERE m."scopeKind" IN ('fields', 'quality')
+        WHERE m."scopeKind" IN ('fields', 'productConversion')
           AND m."scopeKey" = split_part(m."scopeKey", ':', 1) || ':' || parsed.id::text
         UNION ALL
         SELECT m."scopeKind", m."scopeKey", m."preferPurchase", parsed.id, consumer.entity, false
@@ -304,7 +299,7 @@ function projectWorkItemsSql(
         (m."scopeKind" = 'shipmentPacket' AND starts_with(m."scopeKey", 'work:shipment-packet:'))
         OR (subject.entity = ${entitySchema.enum.email} AND m."scopeKind" = 'bankEvent' AND starts_with(m."scopeKey", 'work:payment-notice:'))
       ) AS "memberScoped",
-      (m."scopeKind" = 'quality' AND m.rules IS NOT DISTINCT FROM 'derived-work' AND m.gap->>'cohort' IS NOT NULL) AS "isPublishedQuality",
+      false AS "isPublishedQuality",
       (coalesce(m.gap->'actions', '[]'::jsonb) @> ${JSON.stringify([{ field: GROUP_ANSWER_FIELD }])}::jsonb) AS "isGroupAnswer",
       (jsonb_array_length(coalesce(m.gap->'actions', '[]'::jsonb)) > 0) AS "hasActions",
       (
