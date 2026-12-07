@@ -2,8 +2,9 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
+import vm from "node:vm";
 
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 interface BridgeModule {
   APPROVED_READ_EXTRACTORS: Readonly<Record<string, string>>;
@@ -21,6 +22,7 @@ interface BridgeModule {
     logger?: { log?: (...args: unknown[]) => void };
     createWebSocket?: (url: string) => FakeCdpWebSocket;
   }) => Promise<{
+    server: { listening: boolean };
     socketPath: string;
     ownedTargets: Set<string>;
     shutdown: () => Promise<{
@@ -29,6 +31,10 @@ interface BridgeModule {
       failedOwnedTargets?: unknown[];
     }>;
   }>;
+  buildWaitForExpression: (condition: {
+    selector?: string;
+    text?: string;
+  }) => string;
   ensurePrivateSocketDir: (socketPath: string) => string;
 }
 
@@ -51,6 +57,7 @@ const bridgeScriptUrl = pathToFileURL(
 const {
   APPROVED_READ_EXTRACTORS,
   assertApprovedOrigin,
+  buildWaitForExpression,
   callSocket,
   createBridgeServer,
   ensurePrivateSocketDir,
@@ -409,5 +416,222 @@ describe("chrome-cdp-bridge hardening", () => {
         /Refused unapproved protocol/u,
       );
     }
+  });
+
+  it("replies to an HTTP shutdown immediately, then closes the server, socket, and WebSocket", async () => {
+    const socketPath = makeTempSocketPath("shutdown.sock");
+    const closedTargets: string[] = [];
+    let socket: FakeCdpWebSocket | undefined;
+    const bridge = await createBridgeServer({
+      socketPath,
+      commandTimeoutMs: 1_000,
+      logger: { log: () => {} },
+      createWebSocket: () => {
+        socket = new FakeCdpWebSocket((msg) => {
+          if (msg.method === "Target.createTarget") {
+            return { targetId: "owned-tab-1" };
+          }
+          if (msg.method === "Target.closeTarget") {
+            closedTargets.push(String(msg.params?.targetId));
+            return { success: true };
+          }
+          return {};
+        });
+        return socket;
+      },
+    });
+
+    const opened = (await callSocket(socketPath, {
+      action: "open",
+      url: "https://orders.example.test/history",
+      waitReady: false,
+    })) as { ok: boolean };
+    expect(opened.ok).toBe(true);
+
+    // Before the fix the handler awaited server.close() inside the shutdown
+    // request itself and only returned at the client's socket timeout.
+    const started = Date.now();
+    const response = (await callSocket(
+      socketPath,
+      { action: "shutdown" },
+      5_000,
+    )) as {
+      ok: boolean;
+      result: { ok: boolean; closedOwnedTargets: string[] };
+    };
+    expect(Date.now() - started).toBeLessThan(1_500);
+    expect(response).toMatchObject({
+      ok: true,
+      result: { ok: true, closedOwnedTargets: ["owned-tab-1"] },
+    });
+    expect(closedTargets).toEqual(["owned-tab-1"]);
+
+    await vi.waitFor(
+      () => {
+        expect(bridge.server.listening).toBe(false);
+        expect(fs.existsSync(socketPath)).toBe(false);
+        expect(socket?.readyState).toBe(3);
+      },
+      { timeout: 1_500, interval: 20 },
+    );
+
+    // A later in-process shutdown (e.g. SIGTERM) resolves at once with the same summary.
+    const again = await bridge.shutdown();
+    expect(again.closedOwnedTargets).toEqual(["owned-tab-1"]);
+  });
+
+  it("waits for SPA hydration by selector and text with bounded, read-only polling", async () => {
+    const socketPath = makeTempSocketPath("wait.sock");
+    const rowsProbe = buildWaitForExpression({ selector: ".order-row" });
+    const textProbe = buildWaitForExpression({ text: "Order #42" });
+    const neverProbe = buildWaitForExpression({ selector: ".never" });
+    const invalidProbe = buildWaitForExpression({ selector: "[[bad" });
+    let hydrationPolls = 0;
+
+    const bridge = await createBridgeServer({
+      socketPath,
+      commandTimeoutMs: 2_000,
+      allowedOrigins: ["https://orders.example.test"],
+      logger: { log: () => {} },
+      createWebSocket: () =>
+        new FakeCdpWebSocket((msg) => {
+          if (msg.method === "Target.getTargets") {
+            return {
+              targetInfos: [
+                {
+                  targetId: "owned-tab-1",
+                  type: "page",
+                  title: "Orders",
+                  url: "https://orders.example.test/history",
+                },
+              ],
+            };
+          }
+          if (msg.method === "Target.createTarget") {
+            return { targetId: "owned-tab-1" };
+          }
+          if (msg.method === "Target.attachToTarget") {
+            return { sessionId: "sid:owned-tab-1" };
+          }
+          if (msg.method === "Runtime.evaluate") {
+            const expression = msg.params?.expression;
+            if (expression === "document.readyState") {
+              return { result: { value: "complete" } };
+            }
+            if (expression === rowsProbe || expression === textProbe) {
+              hydrationPolls += 1;
+              return {
+                result: { value: { matched: hydrationPolls >= 3 } },
+              };
+            }
+            if (expression === neverProbe) {
+              return { result: { value: { matched: false } } };
+            }
+            if (expression === invalidProbe) {
+              return {
+                result: {
+                  value: { matched: false, invalidSelector: "not valid" },
+                },
+              };
+            }
+          }
+          return {};
+        }),
+    });
+
+    try {
+      const opened = (await callSocket(socketPath, {
+        action: "open",
+        url: "https://orders.example.test/history",
+        waitFor: { selector: ".order-row" },
+      })) as {
+        ok: boolean;
+        result: { readyState: string; waited: Record<string, unknown> };
+      };
+      expect(opened.ok).toBe(true);
+      expect(opened.result.readyState).toBe("complete");
+      expect(opened.result.waited).toMatchObject({
+        selector: ".order-row",
+        matched: true,
+      });
+      expect(hydrationPolls).toBe(3);
+
+      hydrationPolls = 0;
+      const byText = (await callSocket(socketPath, {
+        action: "wait_for",
+        targetId: "owned-tab-1",
+        text: "Order #42",
+      })) as { ok: boolean; result: Record<string, unknown> };
+      expect(byText).toMatchObject({
+        ok: true,
+        result: {
+          targetId: "owned-tab-1",
+          origin: "https://orders.example.test",
+          text: "Order #42",
+          matched: true,
+        },
+      });
+
+      const started = Date.now();
+      const timedOut = (await callSocket(socketPath, {
+        action: "wait_for",
+        targetId: "owned-tab-1",
+        selector: ".never",
+        timeoutMs: 200,
+      })) as { ok: boolean; error?: string };
+      expect(Date.now() - started).toBeLessThan(1_500);
+      expect(timedOut.ok).toBe(false);
+      expect(timedOut.error).toMatch(
+        /Timed out after 200ms waiting for selector "\.never"/u,
+      );
+
+      const invalid = (await callSocket(socketPath, {
+        action: "wait_for",
+        targetId: "owned-tab-1",
+        selector: "[[bad",
+      })) as { ok: boolean; error?: string };
+      expect(invalid.ok).toBe(false);
+      expect(invalid.error).toMatch(/Invalid wait selector/u);
+
+      const missing = (await callSocket(socketPath, {
+        action: "wait_for",
+        targetId: "owned-tab-1",
+      })) as { ok: boolean; error?: string };
+      expect(missing.ok).toBe(false);
+      expect(missing.error).toMatch(/requires selector and\/or text/u);
+    } finally {
+      await bridge.shutdown();
+    }
+  });
+
+  it("evaluates wait probes against the page DOM", () => {
+    const runProbe = (
+      condition: { selector?: string; text?: string },
+      page: { selectors: string[]; text: string },
+    ) =>
+      vm.runInNewContext(buildWaitForExpression(condition), {
+        location: { href: "https://orders.example.test/history" },
+        document: {
+          body: { innerText: page.text },
+          documentElement: { textContent: page.text },
+          querySelector: (selector: string) => {
+            if (selector.startsWith("[[")) throw new Error("bad selector");
+            return page.selectors.includes(selector) ? {} : null;
+          },
+        },
+      }) as { matched: boolean; invalidSelector?: string };
+
+    const hydrated = { selectors: [".order-row"], text: "Order #42 shipped" };
+    const skeleton = { selectors: [], text: "Loading" };
+
+    expect(runProbe({ selector: ".order-row" }, hydrated).matched).toBe(true);
+    expect(runProbe({ selector: ".order-row" }, skeleton).matched).toBe(false);
+    expect(runProbe({ text: "Order #42" }, hydrated).matched).toBe(true);
+    expect(
+      runProbe({ selector: ".order-row", text: "Order #99" }, hydrated).matched,
+    ).toBe(false);
+    expect(runProbe({ selector: "[[bad" }, hydrated).invalidSelector).toMatch(
+      /bad selector/u,
+    );
   });
 });
