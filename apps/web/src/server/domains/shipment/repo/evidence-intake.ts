@@ -1073,8 +1073,11 @@ export async function carrierConflictActions(
   return actions;
 }
 
-/** Retire every source's carrier-conflict gap on a Shipment whose carrier this pass settled. */
-async function retireCarrierConflicts(db: Database, shipmentId: string) {
+/**
+ * Retire every source's carrier-conflict gap on a Shipment whose carrier is
+ * settled: by this intake pass, or by a member's or Pi's carrier ruling.
+ */
+export async function retireCarrierConflicts(db: Database, shipmentId: string) {
   const retired = await getDb(db).execute<{ scopeKey: string }>(sql`
     DELETE FROM "ScopeState"
     WHERE "scopeKind" = ${SHIPMENT_PACKET_SCOPE} AND rules = 'work-publication'

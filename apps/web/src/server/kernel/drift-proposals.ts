@@ -90,8 +90,8 @@ async function corroboratedProofs(
 /**
  * Whether current evidence holds a proof, read in the caller's transaction.
  * Never reuse a result across transactions: an approval re-reads its proof
- * evidence under its own write gate. An insert proof also returns the facts
- * its read-back must preserve.
+ * evidence under its own write gate. An insert or first-allocation proof also
+ * returns the facts its read-back must preserve.
  */
 export async function proofHolds(
   tx: Database,
@@ -108,6 +108,16 @@ export async function proofHolds(
         proof.insert,
         false,
       );
+      return readBack == null ? { holds: false } : { holds: true, readBack };
+    }
+    case "firstAllocation": {
+      const readBack =
+        await computed.reconciler.drift?.conservesFirstAllocation?.(
+          tx,
+          computed.scope,
+          proof.rows,
+          false,
+        );
       return readBack == null ? { holds: false } : { holds: true, readBack };
     }
     case "corrections":

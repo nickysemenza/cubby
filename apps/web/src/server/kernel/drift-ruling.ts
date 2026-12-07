@@ -9,9 +9,11 @@ import { difference, isEmptyDifference, type Difference } from "./diff";
 /**
  * `clean`: nothing to write or ask. `fill`: only empty values filled, or asks
  * that fill them; a normal run applies it under the kept baseline. `rewrite`: a record change Cubby approves when the scope's
- * money facts read back unchanged, or a correction of its own proofs it
- * approves when a current decision binding corroborates each one; a
- * kept-baseline change of evidence bindings alone rests on the same proofs.
+ * money facts read back unchanged, a first booking over an empty baseline it
+ * approves when the reconciler proves it settles recorded money exactly, or a
+ * correction of its own proofs it approves when a current decision binding
+ * corroborates each one; a kept-baseline change of evidence bindings alone
+ * rests on the same proofs.
  * `hold`: a member decides. `disagreement`:
  * accepted inputs contradict each other; the reconciler's own gaps say who
  * resolves it.
@@ -273,6 +275,44 @@ function isolatedInsert(computed: Computed, diff: Difference) {
 }
 
 /**
+ * The records a first booking over an empty cutover baseline inserts, when
+ * that is all the change does: the scope owns no accepted record and keeps no
+ * other baseline, and the change only inserts records and gives up its
+ * `baseline:empty:` binding, with no record update, removal, rejection, merge,
+ * attachment, ask or disagreement. Null otherwise. Whether the inserts
+ * conserve money already recorded is the reconciler's own read-back.
+ */
+export function firstAllocationRows(computed: Computed, diff: Difference) {
+  const prefix = `baseline:empty:${computed.scope.kind}:`;
+  const emptyBaseline = (binding: { basis: string; eventKey: string }) =>
+    binding.basis === "baseline" && binding.eventKey.startsWith(prefix);
+  const rows = diff.inserts.filter((entry) => !entry.target.projection);
+  if (
+    !rows.length ||
+    diff.updates.some((entry) => !entry.target.projection) ||
+    diff.removals.length ||
+    diff.rejections.length ||
+    diff.merges.length ||
+    newAttachments(computed).length ||
+    computed.missing.length ||
+    computed.desired?.disagreements.length ||
+    computed.owned.some((record) => !record.target.projection) ||
+    !computed.storedBindings.some(emptyBaseline) ||
+    computed.storedBindings.some(
+      (binding) => binding.basis === "baseline" && !emptyBaseline(binding),
+    ) ||
+    !diff.bindingsRemove.length ||
+    !diff.bindingsRemove.every(emptyBaseline)
+  )
+    return null;
+  return rows.map((entry) => ({
+    table: entry.target.name,
+    id: entry.id,
+    values: entry.values,
+  }));
+}
+
+/**
  * The proofs a change corrects when it does nothing else: each replaces the
  * scope's own `proven` binding of a fact with a `proven` binding of that fact
  * to another event. Null for any record, ownership, baseline, decision or ask
@@ -339,12 +379,18 @@ export function driftRuling(computed: Computed, diff: Difference): DriftRuling {
 export type DriftProof =
   | { kind: "conserved" }
   | { kind: "insert"; insert: NonNullable<ReturnType<typeof isolatedInsert>> }
+  | {
+      kind: "firstAllocation";
+      rows: NonNullable<ReturnType<typeof firstAllocationRows>>;
+    }
   | { kind: "corrections"; corrections: ProofCorrection[] };
 
 /**
- * A money read-back the reconciler declares, else an isolated insert it can
- * prove, else corrections of the scope's own proofs. Whether current evidence
- * holds the proof is read separately inside each transaction that relies on it.
+ * An isolated insert the reconciler can prove, else corrections of the
+ * scope's own proofs it declares, else a first booking over an empty baseline
+ * it proves conserved, else its money read-back, else corrections of the
+ * scope's own proofs. Whether current evidence holds the proof is read
+ * separately inside each transaction that relies on it.
  */
 export function driftProof(
   computed: Computed,
@@ -358,6 +404,12 @@ export function driftProof(
     : null;
   if (declaredCorrections)
     return { kind: "corrections", corrections: declaredCorrections };
+  // A rewrite read-back sees no money before a first booking, so the booking
+  // rests on its own conservation proof instead.
+  const first = policy?.conservesFirstAllocation
+    ? firstAllocationRows(computed, diff)
+    : null;
+  if (first) return { kind: "firstAllocation", rows: first };
   if (policy?.conserved) return { kind: "conserved" };
   const corrections = proofCorrections(computed, diff);
   return corrections ? { kind: "corrections", corrections } : null;

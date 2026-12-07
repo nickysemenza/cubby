@@ -37,6 +37,7 @@ import {
 } from "~/server/domains/purchase-import/repo/reconciliation-publication";
 import { provenPurchasePosting } from "~/server/domains/purchase-money/repo/settlement-proof";
 import { requireMemberControl } from "~/server/domains/run/repo/agent-capabilities";
+import { retireCarrierConflicts } from "~/server/domains/shipment/repo/evidence-intake";
 import { runBackgroundWorkNow } from "~/server/domains/work/repo/background-work-control";
 /**
  * The machinery read and the decisions it offers (ADR 0029 section 10). An
@@ -52,6 +53,10 @@ import {
   recordStandingFact,
 } from "~/server/domains/work/repo/standing-facts";
 import { readWorkFlow } from "~/server/domains/work/repo/work-flow";
+import {
+  admitted,
+  rulesShipmentCarrier,
+} from "~/server/domains/work/service/machinery-admission";
 import { readRecordGaps } from "~/server/domains/work/service/record-gaps";
 import { createAppError } from "~/server/errors/app-error";
 import { assertRecordWorkUnchanged } from "~/server/generic/audit-log/repo/audit-log";
@@ -124,30 +129,6 @@ async function readMachinery(
     input.field ? { field: input.field } : undefined,
   );
   return read.scopes.length ? read : null;
-}
-
-/** A decision the record's read offers, or a field decision on the record. */
-function admitted(
-  read: Machinery,
-  subject: string,
-  decision: DecideInput["decisions"][number],
-  pi: boolean,
-) {
-  const target = decision.subject ?? subject;
-  if (pi && target !== subject) return false;
-  if (!pi && target === subject && decision.channel !== "identity") return true;
-  return read.gaps.items.some(
-    (gap) =>
-      (!pi || (gap.actor === "agent" && gap.workClass !== "member_hold")) &&
-      gap.actions.some(
-        (action) =>
-          action.channel === decision.channel &&
-          action.kind === decision.kind &&
-          action.subject === target &&
-          action.field === (decision.field ?? null) &&
-          isEqual(action.value ?? null, decision.value ?? null),
-      ),
-  );
 }
 
 async function decideForRecord(
@@ -455,6 +436,10 @@ async function prepareRecordDecision(
             decision.field,
           );
       }
+      // A carrier ruling answers the Shipment's carrier conflicts now; intake
+      // would otherwise retire them only on its next pass.
+      if (rulesShipmentCarrier(input.entity, subject, input.decisions))
+        await retireCarrierConflicts(tx, record.id);
       return { decisions };
     },
   };

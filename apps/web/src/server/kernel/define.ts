@@ -884,6 +884,20 @@ export type DriftPolicy = {
     row: { table: string; id: string; values: ColumnValues },
     inserted: boolean,
   ): Promise<Json | null>;
+  /**
+   * Prove a first booking over an empty cutover baseline conserves money the
+   * household already recorded (a posted bank charge, say). Read before the
+   * writes from the proposed rows and after them (`written`) from storage, it
+   * returns the facts the booking must preserve, or null when the rows do not
+   * settle that money exactly. Unequal reads roll the approval back to a
+   * member.
+   */
+  conservesFirstAllocation?(
+    tx: Database,
+    scope: ScopeRef,
+    rows: readonly { table: string; id: string; values: ColumnValues }[],
+    written: boolean,
+  ): Promise<Json | null>;
   /** Recheck independent current evidence for moves without a member binding. */
   provesCorrections?(
     tx: Database,

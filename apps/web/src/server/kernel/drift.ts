@@ -722,16 +722,17 @@ const isCommitConstraintViolation = (error: unknown) =>
 const PROOF_RULE = {
   conserved: "money-conserving rewrite",
   insert: "independently proven insert",
+  firstAllocation: "conserved first allocation",
   corrections: "corroborated proof correction",
 } as const satisfies Record<DriftProof["kind"], string>;
 
 /**
  * Cubby approves a rewrite itself (ADR 0029 section 11) through the same
  * gated approval, recording a Cubby-authored Decision citing the rule: under
- * the reconciler's money read-back where it declares one, else only as a
- * corroborated correction of the scope's own proofs. A proposal the guard
- * refuses, or that changed since it was ruled, becomes a Member hold with
- * its approve action.
+ * the reconciler's insert or first-allocation proof or money read-back where
+ * it declares one, else only as a corroborated correction of the scope's own
+ * proofs. A proposal the guard refuses, or that changed since it was ruled,
+ * becomes a Member hold with its approve action.
  */
 export async function approveByCubby(
   db: Database,
@@ -759,6 +760,28 @@ export async function approveByCubby(
         );
         if (after == null || canonicalJson(after) !== canonicalJson(before))
           throw new KernelRefusal("The insert did not preserve its read-back");
+      };
+    }
+    // A first booking over an empty baseline: the proposed rows settle money
+    // already recorded exactly, and the stored rows read back the same facts.
+    if (proof?.kind === "firstAllocation") {
+      if (!check.holds)
+        throw new KernelRefusal(
+          `${computed.scope.kind} ${computed.scope.key}: the first booking does not conserve recorded money`,
+        );
+      const before = check.readBack;
+      return async () => {
+        const after =
+          await computed.reconciler.drift?.conservesFirstAllocation?.(
+            tx,
+            computed.scope,
+            proof.rows,
+            true,
+          );
+        if (after == null || canonicalJson(after) !== canonicalJson(before))
+          throw new KernelRefusal(
+            `${computed.scope.kind} ${computed.scope.key}: the first booking did not read back conserved`,
+          );
       };
     }
     // The owner rule without a money read-back: the change only replaces the
