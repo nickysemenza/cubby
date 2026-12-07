@@ -21,7 +21,7 @@ function vitalsOf(
       key: "pantry",
       node: (
         <Link to="/inventory" className={link}>
-          Pantry recounted {ago(vitals.pantryRecountAgeDays)}
+          Inventory recounted {ago(vitals.pantryRecountAgeDays)}
         </Link>
       ),
     });

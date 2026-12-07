@@ -126,7 +126,12 @@ export function EntityCover({
         loadingFallback={mediaFallback}
         displayWidth={size ?? 64}
         fit={effectiveFit}
-        className="absolute inset-0 h-full w-full bg-card"
+        // A contained mark (vendor logo, product cutout) sits on the logo
+        // plate, which lightens in dark mode so black artwork stays visible.
+        className={cn(
+          "absolute inset-0 h-full w-full",
+          effectiveFit === "contain" ? "bg-logo-plate" : "bg-card",
+        )}
       />
       {/* A row-height or inline cover has no room for "+N" beside the
           image, so the label only hid it; the image chain lists the rest. */}

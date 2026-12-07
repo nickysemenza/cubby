@@ -1065,7 +1065,7 @@ export function createCurrencyColumn<
       meta: {
         numeric: true,
         valueKind: "money",
-        className: cn(options?.className ?? "w-32", "truncate"),
+        className: cn(options?.className ?? "w-32", "whitespace-nowrap"),
       },
       footer: (info) => {
         // Only a server aggregate can represent the full filtered set.

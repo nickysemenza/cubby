@@ -484,7 +484,8 @@ it("fits populated declared money, count, date and identifier columns", async ()
   };
   await waitFor(() => {
     expect(width("expenseCount")).toBeLessThanOrEqual(48);
-    expect(width("cost")).toBeLessThanOrEqual(88);
+    // Money keeps its six-figure floor: fit samples only the first rows.
+    expect(width("cost")).toBeLessThanOrEqual(104);
     // One line at 24px rows: "Sep 3 · ’25 · 1y ago".
     expect(width("purchaseDate")).toBeLessThanOrEqual(128);
     expect(width("primaryGtin")).toBeLessThanOrEqual(96);

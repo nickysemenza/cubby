@@ -22,7 +22,10 @@ import {
   identitySecondLineFields,
   renderCompactFieldValue,
 } from "~/entity/display/entity-display";
-import { fieldOptions } from "~/entity/display/list-renderers/generic-state";
+import {
+  fieldOptions,
+  readRecordState,
+} from "~/entity/display/list-renderers/generic-state";
 import { browserEntityDefinition, getSortableFields } from "~/entity/entities";
 import { identityWidthClassName } from "~/entity/entity-list/identity-list-config";
 import { readRecordField } from "~/entity/entity-references";
@@ -559,9 +562,22 @@ export function useStandardColumns<TData extends BaseListRow>({
           add(withManifestFilter(standardDefinitions.image, "image"));
         }
         add(withManifestFilter(identityDefinition, titleField));
+        // The machinery reads the record's data gaps; a record whose own
+        // declared state failed (a Run that ended Failed) is Stuck, never a
+        // green Done beside its Failed state.
+        const stageWork = (row: TData) => {
+          const work = rowMachinery(row);
+          if (
+            work &&
+            (work.stage === "done" || work.stage === "ended") &&
+            readRecordState(queryClient, entity, row)?.failed
+          )
+            return { ...work, stage: "stuck" as const };
+          return work;
+        };
         add(
           withManifestFilter(
-            columnHelper.accessor((row) => rowMachinery(row)?.stage ?? null, {
+            columnHelper.accessor((row) => stageWork(row)?.stage ?? null, {
               id: "machineryStage",
               header: "Stage",
               enableSorting: true,
@@ -569,7 +585,7 @@ export function useStandardColumns<TData extends BaseListRow>({
                 className: "w-24",
               },
               cell: ({ row }) => {
-                const work = rowMachinery(row.original);
+                const work = stageWork(row.original);
                 return work ? <MachineryStageCell work={work} /> : null;
               },
             }),

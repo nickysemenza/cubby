@@ -16,6 +16,7 @@ import { useNavigate } from "@tanstack/react-router";
 import { lazy, type ReactNode, Suspense } from "react";
 
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
+import { detailFieldRenderersFor } from "~/entity/display/detail-field-renderers";
 import { renderDetailFieldValue } from "~/entity/display/entity-display";
 import { readRecordState } from "~/entity/display/list-renderers/generic-state";
 import { isBrowserRoutedEntity } from "~/entity/entities";
@@ -392,6 +393,9 @@ export function RecordGlance<E extends GenericDetailEntity>({
   if (slots.length === 0) return null;
   const fields: readonly Field[] = entityMetadata(queryClient, entity).fields
     .fields;
+  // A structured field's domain renderer (an option label over a derived
+  // JSON value) wins over the generic scalar, as it does in the facts card.
+  const renderers = detailFieldRenderersFor(queryClient, entity) ?? {};
   const reportSlots = slots.flatMap((slot) =>
     slot.kind === "report" ? [slot.slot] : [],
   );
@@ -407,11 +411,16 @@ export function RecordGlance<E extends GenericDetailEntity>({
         const field = fields.find(
           (candidate) => candidate.key === slot.fields[0],
         );
+        const render = field ? renderers[field.key] : undefined;
         return {
           ...base,
-          value: field
-            ? renderDetailFieldValue(queryClient, entity, record, field)
-            : null,
+          value: render
+            ? // SAFETY: `detailFieldRenderersFor` hands back this entity's own
+              // renderers, each typed against the record this page received.
+              render(record as never, queryClient).value
+            : field
+              ? renderDetailFieldValue(queryClient, entity, record, field)
+              : null,
         };
       }
       case "chart":

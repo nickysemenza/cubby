@@ -12,7 +12,7 @@ import {
 import { OptionGlyph } from "~/ui/media/option-glyph";
 import { LazyTooltip } from "~/ui/primitives/tooltip";
 import { STAGE_PRESENTATION } from "~/ui/records/state-badge";
-import { NoneValue } from "~/ui/text/none-value";
+import { NONE_VALUE_TONE, NoneValue } from "~/ui/text/none-value";
 import { Pill } from "~/ui/text/pill";
 import { DenseCellContext } from "~/ui/values/stacked-value";
 
@@ -165,7 +165,8 @@ export function BooleanValue({
   trueLabel?: string;
   falseLabel?: string;
 }) {
-  // A No in a table cell is blank; it is a value, so it never offers "Add…".
+  // A No in a table cell is a faint dash, so the column never reads as a
+  // missing value; it is a value, so it never offers "Add…".
   const inCell = useContext(DenseCellContext) !== null;
   return value ? (
     <span className="inline-flex items-center gap-1 text-positive">
@@ -174,7 +175,13 @@ export function BooleanValue({
     </span>
   ) : (
     <span className="inline-flex items-center">
-      {!inCell && <NoneValue />}
+      {inCell ? (
+        <span aria-hidden className={cn(NONE_VALUE_TONE, "select-none")}>
+          —
+        </span>
+      ) : (
+        <NoneValue />
+      )}
       <span className="sr-only">{falseLabel}</span>
     </span>
   );

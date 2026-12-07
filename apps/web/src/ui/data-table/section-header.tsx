@@ -5,6 +5,7 @@ import { InfoIcon } from "@phosphor-icons/react/dist/csr/Info";
 import { cn } from "cn";
 import type { ReactNode } from "react";
 
+import { formatCount } from "~/lib/number-format";
 import { LazyPopover } from "~/ui/primitives/popover";
 
 /** A phase section's square mark: Needs you, Active, Recently finished. */
@@ -164,7 +165,7 @@ export function SectionHeader({
           )}
         </h3>
         <span className="text-xs text-muted-foreground tabular-nums">
-          {count}
+          {formatCount(count)}
         </span>
         {aside ? (
           <div className="flex min-w-0 items-center gap-2 text-xs">{aside}</div>

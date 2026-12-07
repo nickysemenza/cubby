@@ -1,4 +1,5 @@
 import { fieldValueOf } from "@cubby/schemas/field-envelope";
+import { sentenceCase } from "@cubby/shared/text-case";
 
 import { DetailAction } from "~/entity/entity-detail/detail-action-bar";
 import { RunSentryAction } from "~/entity/entity-detail/report-slot";
@@ -14,6 +15,15 @@ export const runDetailFields = {
       </span>
     ),
   }),
+  // `job_failed` reads "Job failed"; the stored code stays in the tooltip.
+  "run-failure-code": (run) =>
+    run.failureCode
+      ? {
+          value: (
+            <span title={run.failureCode}>{sentenceCase(run.failureCode)}</span>
+          ),
+        }
+      : { value: <NoneValue /> },
   "run-failure-details": (run) => {
     const error = run.dispatchError;
     if (!error) return { value: <NoneValue /> };

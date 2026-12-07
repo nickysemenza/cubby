@@ -125,7 +125,7 @@ export function SearchScopeStrip({
       ref={scroller}
       aria-label="Filter search by type"
       className={cn(
-        "flex items-center gap-1 overflow-x-auto px-2 py-1.5",
+        "flex min-w-0 items-center gap-1 overflow-x-auto px-2 py-1.5",
         OVERFLOW_FADE_X,
         className,
       )}

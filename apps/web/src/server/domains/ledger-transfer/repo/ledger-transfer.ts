@@ -91,19 +91,22 @@ const transferParty = (column: typeof ledgerTransfer.fromPartyId) =>
   });
 const fromParty = transferParty(ledgerTransfer.fromPartyId);
 const toParty = transferParty(ledgerTransfer.toPartyId);
+/** The transfer's title names both ends: "From → To". */
+const transferTitleSql = sql<string>`(${fromParty.value<string>((party) => party.name)} || ' → ' || ${toParty.value<string>((party) => party.name)})`;
 
 const partyKind = z.enum(["member", "guest", "household"]);
 
 const ledgerTransferScaffold = listScaffold("ledgerTransfer", ledgerTransfer, {
   readSchema: ledgerTransferRepositoryReadSchema,
   read: {
-    title: fromParty.value<string>((party) => party.name),
+    title: transferTitleSql,
     // Keys outside the read schema are helper columns the bindings read.
     columns: {
-      // includes-deleted: `fromPartyName` is the entity's non-null titleField
-      // and `toPartyName` mirrors it; a soft-deleted party's name must not
+      // includes-deleted: `displayName` is the entity's non-null titleField
+      // over both party names; a soft-deleted party's name must not
       // read as SQL NULL into a `z.string()` read schema. The party
       // shortcodes resolve across a soft-deleted party for the same reason.
+      displayName: transferTitleSql,
       fromPartyName: fromParty.value<string>((party) => party.name),
       toPartyName: toParty.value<string>((party) => party.name),
       sourceClaims: transferSourceClaimsSql,

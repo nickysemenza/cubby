@@ -318,6 +318,7 @@ export const nativeCoverage = {
       "product-tags",
       "financial-transaction-allocations",
       "run-failure-details",
+      "run-failure-code",
       "run-ai-cost",
       "email-import-outcome",
       "shipment-order",

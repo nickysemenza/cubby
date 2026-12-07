@@ -408,6 +408,7 @@ export const { definition, readSchemas } = defineEntityModel({
       {
         key: "ledgerPartyId",
         kind: "identifier",
+        label: "Person",
         nullable: true,
         reference: { entity: "ledgerParty" },
         control: entitySelect(),
@@ -594,7 +595,7 @@ export const { definition, readSchemas } = defineEntityModel({
       {
         columnId: "ledgerPartyId",
         kind: "idMulti",
-        placeholder: "Filter by owner...",
+        placeholder: "Filter by person...",
         brandRef: { entity: "ledgerParty" },
         currentMember: true,
         deriveSchema: true,

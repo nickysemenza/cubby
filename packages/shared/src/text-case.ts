@@ -45,3 +45,11 @@ export const humanize = (value: string): string =>
   capitalize(
     value.replace(/([a-z0-9])([A-Z])/g, "$1 $2").replace(/[_-]+/g, " "),
   );
+
+/**
+ * A machine key into sentence case: `job_failed`, `purchaseEvent` →
+ * `Job failed`, `Purchase event`. Unlike {@link humanize} every word after
+ * the first is lower-cased, for a code read as a phrase rather than a title.
+ */
+export const sentenceCase = (value: string): string =>
+  capitalize(humanize(value).toLowerCase());

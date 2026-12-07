@@ -20,10 +20,7 @@ export function MainNavEnhancements({
   return (
     <>
       <nav
-        className={cn(
-          "hidden items-center space-x-4 md:flex lg:space-x-6",
-          className,
-        )}
+        className={cn("hidden items-center gap-3 md:flex xl:gap-4", className)}
         {...props}
       >
         {topNavItems.map((item) => (

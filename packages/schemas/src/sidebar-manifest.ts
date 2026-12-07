@@ -106,7 +106,7 @@ export const SIDEBAR_SECTIONS = [
   },
   {
     id: "pantry",
-    label: "Pantry",
+    label: "Inventory",
     domain: "pantry",
     defaultFolded: false,
     destinations: [

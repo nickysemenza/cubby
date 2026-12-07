@@ -59,7 +59,11 @@ function CountBadgeLink({
       stale={stale}
       badge={
         (count !== undefined || stale) && (
-          <span className="ml-auto flex shrink-0 items-center gap-1 pl-1 font-mono text-xs text-muted-foreground/80 tabular-nums">
+          // Full-strength muted ink: at 80% it fell to 3.2–3.6:1 on the light
+          // sidebar. Full strength is ≥4.7:1 on every light surface and both
+          // dark sidebars; the dark domain-tinted current row only reaches
+          // 4.0:1, so the current row's count takes the body ink.
+          <span className="ml-auto flex shrink-0 items-center gap-1 pl-1 font-mono text-xs text-muted-foreground tabular-nums in-[[aria-current=page]]:text-foreground">
             {stale && <BadgeWarning />}
             {count !== undefined && <BadgeCount count={count} noun="records" />}
           </span>

@@ -1441,9 +1441,17 @@ export function EntityBasicInfo<TRecord extends object>({
 
 /** The concrete value shapes a generic editable control can save. */
 // `nullish`: an optional read key absent from a partial projection edits
-// from empty rather than failing the whole fields section.
+// from empty rather than failing the whole fields section. A timestamp read
+// arrives as a `Date` over the SSR/server-function transport and as an ISO
+// string over JSON; both edit as the ISO string.
 const editableFieldValue = z
-  .union([z.string(), z.number(), z.boolean(), storedDateRangeSchema])
+  .union([
+    z.string(),
+    z.number(),
+    z.boolean(),
+    z.date().transform((date) => date.toISOString()),
+    storedDateRangeSchema,
+  ])
   .nullish();
 export type EditableFieldValue = Exclude<
   z.output<typeof editableFieldValue>,
@@ -1568,6 +1576,13 @@ function renderEditableField<TRecord extends object>(
                 )
               ) : v && prose ? (
                 <ShortcodeProse>{v}</ShortcodeProse>
+              ) : v && format === "timestamp" ? (
+                renderFormattedScalar(
+                  queryClient,
+                  format,
+                  { kind: "timestamp", raw: v },
+                  surface,
+                )
               ) : (
                 (v ?? <NoneValue />)
               ),

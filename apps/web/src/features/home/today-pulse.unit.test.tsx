@@ -247,7 +247,7 @@ describe("Today household refresh", () => {
     const vitals = await screen.findByRole("navigation", {
       name: "Household vitals",
     });
-    expect(vitals).toHaveTextContent("Pantry recounted 12d ago");
+    expect(vitals).toHaveTextContent("Inventory recounted 12d ago");
     expect(vitals).toHaveTextContent("3 recipes missing nutrition");
     expect(vitals).toHaveTextContent("Garden logged 5d ago");
     expect(vitals).toHaveTextContent("2 maintenance tasks due");

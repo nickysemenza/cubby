@@ -94,6 +94,7 @@ const buildDetailRendererCoverage = () => {
       "run-failure-details": implemented(
         runDetailFields["run-failure-details"],
       ),
+      "run-failure-code": implemented(runDetailFields["run-failure-code"]),
     },
     financialAccount: {
       "financial-account-identity": implemented(

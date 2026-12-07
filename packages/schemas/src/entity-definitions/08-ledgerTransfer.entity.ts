@@ -72,8 +72,8 @@ export const { definition, readSchemas } = defineEntityModel({
   route: { basePath: "ledger-transfers" },
   table: "LedgerTransfer",
   identifiers: { brand: "LedgerTransferId", shortcode: "LTR-" },
-  // Ledger transfers have no name field; `fromPartyName` is the most
-  // identifying human-readable value a transfer carries.
+  // Ledger transfers have no name field; `displayName` ("From → To") is the
+  // most identifying human-readable value a transfer carries.
   presentation: {
     edit: {
       sections: [
@@ -88,7 +88,7 @@ export const { definition, readSchemas } = defineEntityModel({
       primarySearch: { key: "q", placeholder: "Search transfer notes..." },
       rail: [{ field: "amount", sub: "date" }],
     },
-    titleField: "fromPartyName",
+    titleField: "displayName",
     domain: "finance",
     description: "Transfers recorded between ledger parties.",
     emptyState: {
@@ -116,16 +116,16 @@ export const { definition, readSchemas } = defineEntityModel({
           fields: ["date"],
         },
         {
-          kind: "records",
+          kind: "fields",
           id: "from",
           title: "From",
-          viewKey: "relation:from-party",
+          fields: ["fromPartyId"],
         },
         {
-          kind: "records",
+          kind: "fields",
           id: "to",
           title: "To",
-          viewKey: "relation:to-party",
+          fields: ["toPartyId"],
         },
         {
           kind: "fields",
@@ -192,6 +192,7 @@ export const { definition, readSchemas } = defineEntityModel({
         },
         validation: requiredVal(ledgerPartyShortcode),
       },
+      hiddenField("displayName", "text", z.string()),
       hiddenField("fromPartyName", "text", z.string()),
       hiddenField("toPartyName", "text", z.string()),
       {
@@ -427,6 +428,8 @@ export const { definition, readSchemas } = defineEntityModel({
     delete: { mode: "soft", bulk: true },
     merge: false,
     dataQuality: {
+      // A transfer is money movement; it has no imagery to complete.
+      displayImage: false,
       inputs: [
         {
           table: "FinancialTransaction",

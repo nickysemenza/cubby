@@ -2,6 +2,7 @@ import { type Entity, entitySchema } from "@cubby/schemas/entity";
 import { kernelStageLabel } from "@cubby/schemas/field-envelope-presentation";
 import { GROUP_ANSWER_FIELD } from "@cubby/schemas/kernel/stage";
 import type { NeedsYouPage } from "@cubby/schemas/kernel/work";
+import { capitalize, sentenceCase } from "@cubby/shared/text-case";
 import { useMutation, useQuery, useSuspenseQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { startTransition, useState } from "react";
@@ -40,9 +41,6 @@ const PAGE_SIZE = 50;
 type NeedsYouItem = NeedsYouPage["items"][number];
 
 type GapGroup = NonNullable<NeedsYouPage["groups"]>[number];
-
-const sentenceCase = (text: string) =>
-  text.charAt(0).toUpperCase() + text.slice(1);
 
 function kindCount(group: GapGroup, entity: Entity | undefined) {
   const label = entity
@@ -501,13 +499,13 @@ function GapLine({ group }: { group: GapGroup }) {
   return (
     <li className="border-b border-hairline-soft py-1.5 last:border-b-0">
       <Disclosure
-        summary={sentenceCase(group.firstGap)}
+        summary={capitalize(group.firstGap)}
         meta={
           <>
-            {kindCount(group, entity)} · {group.reconciler} · {group.gapKind}
-            {group.holdKind
-              ? ` · ${group.holdKind.replaceAll("_", " ")}`
-              : null}
+            {/* Reconciler and gap kinds are stored keys (`purchaseEvent`). */}
+            {kindCount(group, entity)} · {sentenceCase(group.reconciler)} ·{" "}
+            {sentenceCase(group.gapKind)}
+            {group.holdKind ? ` · ${sentenceCase(group.holdKind)}` : null}
             {" · Since "}
             <DateDisplay timestamp={group.since} clock="day" />
           </>
