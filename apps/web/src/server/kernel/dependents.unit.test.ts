@@ -15,6 +15,7 @@ import {
   dependentRules,
   dependentsSql,
   familyCoverage,
+  scopesReadingStatements,
 } from "./dependents";
 import { KERNEL_MODULES } from "./modules";
 import { buildRegistry } from "./registry";
@@ -230,5 +231,40 @@ describe("domain families", () => {
         "transferPair:synthetic",
       ])!.params,
     ).toContain('{"synthetic"}');
+  });
+});
+
+describe("bounded dependents resolution", () => {
+  const purchase = registry.reconcilers.get("purchaseEvent")!;
+  // A write's keys spanning many purchaseEvent rule families.
+  const keys = [
+    `row:Purchase:${SYNTHETIC_ID}`,
+    `row:Expense:${SYNTHETIC_ID}`,
+    `row:FinancialTransaction:${SYNTHETIC_ID}`,
+    `row:SourceOrderObservation:${SYNTHETIC_ID}`,
+    `row:PurchasePaymentEvidence:${SYNTHETIC_ID}`,
+    `row:Shipment:${SYNTHETIC_ID}`,
+    `row:Vendor:${SYNTHETIC_ID}`,
+    `row:Product:${SYNTHETIC_ID}`,
+  ];
+
+  it("splits a wide write into statements of a few rule expansions each", () => {
+    const statements = scopesReadingStatements([purchase], keys).map(
+      (statement) => dialect.sqlToQuery(statement).sql,
+    );
+    const ruleCount = dependentRules(purchase).filter((rule) =>
+      [rule.family, ...(rule.alsoFamilies ?? [])].some(
+        (family) => !rule.exact && keys.some((key) => key.startsWith(family)),
+      ),
+    ).length;
+    // `discover` resolves alone; rule expansions share at most three per statement.
+    expect(statements.length).toBe(1 + Math.ceil(ruleCount / 3));
+    expect(ruleCount).toBeGreaterThan(3);
+    for (const statement of statements)
+      expect(statement).toMatch(/^select 'purchaseEvent'::text as kind/iu);
+  });
+
+  it("resolves nothing for no keys", () => {
+    expect(scopesReadingStatements(reconcilers, [])).toEqual([]);
   });
 });

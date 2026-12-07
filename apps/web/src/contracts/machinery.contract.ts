@@ -21,6 +21,7 @@ import {
 } from "@cubby/schemas/kernel/work";
 import { workFlow } from "@cubby/schemas/kernel/work-flow";
 import { healthDigest } from "@cubby/schemas/observability";
+import { PASS_KEY_MAX_LENGTH } from "@cubby/schemas/queue-messages";
 import { scheduledJobs } from "@cubby/schemas/scheduled-jobs";
 import { workCauseKey, workCauseOrder } from "@cubby/schemas/work-queue";
 import { z } from "zod";
@@ -132,7 +133,7 @@ export const machineryContract = defineContract(
         "Promote a scheduled Durable Object pass to immediate priority and wake the scheduler.",
       input: z.strictObject({
         name: z.string().min(1).max(160),
-        key: z.string().min(1).max(200),
+        key: z.string().min(1).max(PASS_KEY_MAX_LENGTH),
       }),
       output: z.object({ promoted: z.boolean() }),
       invalidates: ["runOnly"],
@@ -141,7 +142,7 @@ export const machineryContract = defineContract(
       description: "Retry a waiting or failed Durable Object pass immediately.",
       input: z.strictObject({
         name: z.string().min(1).max(160),
-        key: z.string().min(1).max(200),
+        key: z.string().min(1).max(PASS_KEY_MAX_LENGTH),
       }),
       output: z.object({ retried: z.boolean() }),
       invalidates: ["runOnly"],

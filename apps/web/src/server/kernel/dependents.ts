@@ -381,6 +381,12 @@ export function dependentsSql(
   reconciler: Reconciler,
   keys: readonly Key[],
 ): SQL | null {
+  const parts = dependentsParts(reconciler, keys);
+  return parts.length ? sql.join(parts, sql` UNION `) : null;
+}
+
+/** Each matching rule's parenthesized `SELECT key`, in rule order. */
+function dependentsParts(reconciler: Reconciler, keys: readonly Key[]): SQL[] {
   const parts: SQL[] = [];
   for (const rule of dependentRules(reconciler)) {
     const families = ruleFamilies(rule);
@@ -396,7 +402,7 @@ export function dependentsSql(
     ];
     if (values.length) parts.push(sql`(${rule.scopes(values)})`);
   }
-  return parts.length ? sql.join(parts, sql` UNION `) : null;
+  return parts;
 }
 
 /**
@@ -411,13 +417,56 @@ export function scopesReadingSql(
     ? [...reconcilers].flatMap((reconciler) =>
         [reconciler.discover?.(keys), dependentsSql(reconciler, keys)]
           .filter((from) => from != null)
-          .map(
-            (from) =>
-              sql`SELECT ${sqlText(reconciler.scope)}::text AS kind, found.key FROM (${from}) found`,
-          ),
+          .map((from) => scopeKindSelect(reconciler, from)),
       )
     : [];
   return parts.length
     ? sql.join(parts, sql` UNION `)
     : sql`SELECT NULL::text AS kind, NULL::text AS key WHERE false`;
+}
+
+const scopeKindSelect = (reconciler: Reconciler, from: SQL) =>
+  sql`SELECT ${sqlText(reconciler.scope)}::text AS kind, found.key FROM (${from}) found`;
+
+/**
+ * Dependent rules resolved by one statement. A write's keys can match many
+ * rules whose expansions each join several money tables; one statement over
+ * all of them plans and holds every branch at once, which can exhaust the
+ * database's memory or the publication's budget. Bounded statements keep each
+ * plan small while the caller still dirties the union.
+ */
+const DEPENDENT_RULES_PER_STATEMENT = 3;
+
+/**
+ * The resolution {@link scopesReadingSql} performs, split into statements of
+ * at most {@link DEPENDENT_RULES_PER_STATEMENT} rule expansions, each a
+ * `SELECT kind, key`. A reconciler's `discover` resolves in its own statement.
+ */
+export function scopesReadingStatements(
+  reconcilers: Iterable<Reconciler>,
+  keys: readonly Key[],
+): SQL[] {
+  if (!keys.length) return [];
+  const statements: SQL[] = [];
+  for (const reconciler of reconcilers) {
+    const discovered = reconciler.discover?.(keys);
+    if (discovered != null)
+      statements.push(scopeKindSelect(reconciler, discovered));
+    const parts = dependentsParts(reconciler, keys);
+    for (
+      let start = 0;
+      start < parts.length;
+      start += DEPENDENT_RULES_PER_STATEMENT
+    )
+      statements.push(
+        scopeKindSelect(
+          reconciler,
+          sql.join(
+            parts.slice(start, start + DEPENDENT_RULES_PER_STATEMENT),
+            sql` UNION `,
+          ),
+        ),
+      );
+  }
+  return statements;
 }

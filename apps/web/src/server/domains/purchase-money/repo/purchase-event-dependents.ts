@@ -102,16 +102,30 @@ const known = (keys: SQL) => sql`
 const chargesAmong = (ids: SQL) =>
   known(sql`SELECT id::text FROM ${select(ids)} AS charge(id)`);
 
-/** Known unbooked charge scopes dated within `days` of one of `dates` (a `SELECT` of date). */
-const chargesNear = (dates: SQL, days: number) =>
-  known(sql`
-    SELECT charge.id::text FROM ${select(dates)} AS near(day)
-    JOIN "FinancialTransaction" charge
-      ON (charge."transactionDate" BETWEEN near.day - ${sql.raw(String(days))}::integer AND near.day + ${sql.raw(String(days))}::integer
-        OR charge."postedDate" BETWEEN near.day - ${sql.raw(String(days))}::integer AND near.day + ${sql.raw(String(days))}::integer)
+/**
+ * Known unbooked charge scopes dated within `days` of one of `dates` (a
+ * `SELECT` of date). Each date column is ranged through its own index over
+ * the distinct days; an OR of both columns would scan charges per day.
+ */
+const chargesNear = (dates: SQL, days: number) => {
+  const span = sql.raw(String(days));
+  return known(sql`
+    WITH near AS MATERIALIZED (
+      SELECT DISTINCT day FROM ${select(dates)} AS given(day) WHERE day IS NOT NULL
+    ), dated AS MATERIALIZED (
+      SELECT charge.id FROM near
+      JOIN "FinancialTransaction" charge
+        ON charge."transactionDate" BETWEEN near.day - ${span}::integer AND near.day + ${span}::integer
+      UNION
+      SELECT charge.id FROM near
+      JOIN "FinancialTransaction" charge
+        ON charge."postedDate" BETWEEN near.day - ${span}::integer AND near.day + ${span}::integer
+    )
+    SELECT dated.id::text FROM dated
     WHERE NOT EXISTS (
       SELECT 1 FROM "FinancialTransactionAllocation" booked
-      WHERE booked."transactionId" = charge.id AND ${notDeleted("booked")})`);
+      WHERE booked."transactionId" = dated.id AND ${notDeleted("booked")})`);
+};
 
 /**
  * Known charge scopes moving one of `amounts` (a `SELECT` of bigint) either
