@@ -27,7 +27,7 @@ import type {
 } from "@cubby/schemas/identifiers";
 import { generateShortcode } from "@cubby/shared";
 import { COMPANION_DEVICE_SYNC_MS } from "@cubby/shared/client-constants";
-import { and, eq } from "drizzle-orm";
+import { and, eq, isNull } from "drizzle-orm";
 
 import { type Database } from "~/server/db/database";
 import { notDeleted } from "~/server/db/helpers/predicates";
@@ -95,6 +95,7 @@ const selectInstallByInstallationId = (
       deviceId: device.id,
       deviceShortcode: device.shortcode,
       deviceName: device.name,
+      deviceOwnerId: device.ledgerPartyId,
       deviceInstallId: deviceInstall.id,
       deviceInstallShortcode: deviceInstall.shortcode,
       bundle: deviceInstall.bundle,
@@ -125,6 +126,7 @@ const selectDeviceByMachineKey = (
       deviceId: device.id,
       deviceShortcode: device.shortcode,
       deviceName: device.name,
+      deviceOwnerId: device.ledgerPartyId,
     })
     .from(deviceMachineKey)
     .innerJoin(device, eq(deviceMachineKey.deviceId, device.id))
@@ -151,6 +153,13 @@ const ensureMachineKey = async (
   return inserted.length > 0;
 };
 
+type MachineKeyParent = {
+  deviceId: DeviceId;
+  deviceShortcode: string;
+  deviceName: string;
+  deviceOwnerId: LedgerPartyId | null;
+};
+
 /**
  * Atomic Device + DeviceInstall registration shared by `device.register` and
  * `upsertDeviceFromHello`.
@@ -171,11 +180,34 @@ export async function registerDeviceInstall(
   const machineKey = input.machineKey?.trim() || null;
   const name = input.name.trim() || "Apple device";
   const now = new Date();
+  const owner = input.ledgerPartyId ?? null;
+  // Owner-less hellos (CLI) attach anywhere; an owned registration only joins
+  // a Device that is owner-less or already its own.
+  const attachableParent = (
+    candidate: MachineKeyParent | undefined,
+  ): MachineKeyParent | null =>
+    candidate &&
+    (!owner || !candidate.deviceOwnerId || candidate.deviceOwnerId === owner)
+      ? candidate
+      : null;
+  // A CLI-created Device has no owner; the first member app registration claims it.
+  const claimOwnerlessDevice = async (
+    tx: RepositoryQueryClient,
+    target: { deviceId: DeviceId; deviceOwnerId: LedgerPartyId | null },
+  ) => {
+    if (!owner || target.deviceOwnerId) return;
+    await tx
+      .update(device)
+      .set({ ledgerPartyId: owner })
+      .where(and(eq(device.id, target.deviceId), isNull(device.ledgerPartyId)));
+    target.deviceOwnerId = owner;
+  };
 
   const refresh = async (
     tx: RepositoryQueryClient,
     current: Awaited<ReturnType<typeof selectInstallByInstallationId>>[number],
   ): Promise<RegisterDeviceInstallResult> => {
+    await claimOwnerlessDevice(tx, current);
     const machineKeyAdded = await ensureMachineKey(
       tx,
       current.deviceId,
@@ -272,13 +304,16 @@ export async function registerDeviceInstall(
     );
     if (existingInTx) return refresh(tx, existingInTx);
 
-    let parent: {
-      deviceId: DeviceId;
-      deviceShortcode: string;
-      deviceName: string;
-    } | null = machineKey
-      ? ((await selectDeviceByMachineKey(tx, machineKey))[0] ?? null)
+    let parent: MachineKeyParent | null = machineKey
+      ? attachableParent((await selectDeviceByMachineKey(tx, machineKey))[0])
       : null;
+    // A machine key already held by another member's Device: give this
+    // install its own Device and leave the key with the first owner.
+    let keyForNewDevice = machineKey;
+    if (machineKey && !parent) {
+      const [held] = await selectDeviceByMachineKey(tx, machineKey);
+      if (held) keyForNewDevice = null;
+    }
 
     for (let attempt = 0; attempt < MAX_SHORTCODE_RETRIES; attempt++) {
       const outcome = await repositoryTransaction(
@@ -288,7 +323,9 @@ export async function registerDeviceInstall(
           let deviceCreated = false;
           let machineKeyAdded = false;
 
-          if (!resolvedParent) {
+          if (resolvedParent) {
+            await claimOwnerlessDevice(savepoint, resolvedParent);
+          } else {
             const createdDevice = await insertPayloadWithIdentity(
               savepoint,
               device,
@@ -300,16 +337,18 @@ export async function registerDeviceInstall(
                 ledgerPartyId: input.ledgerPartyId ?? null,
               },
             );
-            if (machineKey) {
-              await savepoint
-                .insert(deviceMachineKey)
-                .values({ deviceId: createdDevice.id, machineKey });
+            if (keyForNewDevice) {
+              await savepoint.insert(deviceMachineKey).values({
+                deviceId: createdDevice.id,
+                machineKey: keyForNewDevice,
+              });
               machineKeyAdded = true;
             }
             resolvedParent = {
               deviceId: createdDevice.id,
               deviceShortcode: createdDevice.shortcode,
               deviceName: createdDevice.name,
+              deviceOwnerId: owner,
             };
             deviceCreated = true;
           }
@@ -370,7 +409,8 @@ export async function registerDeviceInstall(
         if (machineKey) {
           const [winnerDevice] = await selectDeviceByMachineKey(tx, machineKey);
           if (winnerDevice) {
-            parent = winnerDevice;
+            parent = attachableParent(winnerDevice);
+            if (!parent) keyForNewDevice = null;
             return null;
           }
         }
