@@ -142,7 +142,9 @@ const toolUsedOutsideOwnershipSchema = withFieldEnvelopes(
  */
 const rawProductWithTitleDerivableSizeSchema = z.object({
   ...productProblemFields,
-  category: z.string().nullable(),
+  // The category path as text ("Produce > Onions"). Not `category`: Product's
+  // public read field of that name is the embedded ProductCategory row.
+  categoryPath: z.string().nullable(),
   // `amount` — the Rust title grammar that produces `proposed` always parses
   // a real unit token (that's the substring `token` echoes), so the added
   // `unit.min(1)` can't reject it.

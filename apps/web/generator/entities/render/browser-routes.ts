@@ -158,6 +158,7 @@ const renderDetailRoute = (entity: RoutedEntity): string => {
     "  loader: async ({ params, context, location }) => {\n" +
     "    await Promise.all([\n" +
     `      ensureDetailRecord(context.queryClient, ${query(`params.${detailParam}`)}, {\n` +
+    `        entity: ${JSON.stringify(entity.key)},\n` +
     `        shortcode: params.${detailParam},\n` +
     "        href: location.href,\n" +
     "      }),\n" +

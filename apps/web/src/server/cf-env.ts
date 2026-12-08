@@ -60,19 +60,21 @@ export const getExecutionCtx = (): WaitUntilContext | undefined =>
   executionCtxStore.getStore();
 
 /**
- * Runs `work` after `ready` and then every `waitUntil` task the current request
- * registered (including tasks those tasks registered) settle, keeping the
- * request alive for it. False outside a Worker fetch request.
+ * Runs `work` after `ready` (when provided) and then every `waitUntil` task
+ * the current request registered (including tasks those tasks registered)
+ * settle, keeping the request alive for it. Returns false outside a Worker
+ * execution context, or when neither `ready` nor any pending `waitUntil` task
+ * exists so the caller can close its resources synchronously before returning.
  */
 export const afterExecutionTasks = (
-  ready: Promise<void>,
+  ready: Promise<void> | undefined,
   work: () => Promise<void>,
 ): boolean => {
   const execution = executionCtxStore.getStore();
-  if (!execution) return false;
+  if (!execution || (!ready && execution.pending.size === 0)) return false;
   execution.untracked(
     (async () => {
-      await ready;
+      if (ready) await ready;
       while (execution.pending.size)
         await Promise.allSettled(execution.pending);
       await work();

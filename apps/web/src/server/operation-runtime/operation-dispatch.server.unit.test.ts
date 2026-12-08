@@ -2,6 +2,7 @@ import { fromPartial } from "@total-typescript/shoehorn";
 import { describe, expect, it, vi } from "vitest";
 
 import { browserOperationPath } from "~/lib/browser-operation-path";
+import { runWithExecutionCtx } from "~/server/cf-env";
 import {
   API_AUTH,
   BROWSER_AUTH,
@@ -190,5 +191,54 @@ describe("operation endpoint", () => {
     expect(loadWorkflowStreamHandler).toHaveBeenCalledWith(
       "product.backfillUPCImages",
     );
+  });
+
+  it("holds the request open for batch items and stops queued ones when the body is cancelled", async () => {
+    const release = Promise.withResolvers<void>();
+    const signals: AbortSignal[] = [];
+    const handler = vi.fn(
+      async ({ request }: { request: { signal: AbortSignal } }) => {
+        signals.push(request.signal);
+        await release.promise;
+        return { ok: true as const, data: null };
+      },
+    );
+    const { handleOperationRequest } = createOperationDispatch({
+      authenticate: async () => principal("browser"),
+      loadOperationHandler: async () => handler,
+    });
+    const operations = Array.from({ length: 6 }, () => "entity.detail");
+    const waitUntil: Promise<unknown>[] = [];
+    const response = await runWithExecutionCtx(
+      { waitUntil: (task) => waitUntil.push(task) },
+      () =>
+        handleOperationRequest(
+          new Request(
+            `https://cubby.example${browserOperationPath(operations)}`,
+            {
+              method: "POST",
+              headers: { "x-cubby-surface": "browser" },
+              body: JSON.stringify({
+                batch: operations.map((operation) => ({
+                  operation,
+                  input: {},
+                })),
+              }),
+            },
+          ),
+        ),
+    );
+
+    // The request's database scope closes only after this work settles.
+    expect(waitUntil).toHaveLength(1);
+    await vi.waitFor(() => expect(handler).toHaveBeenCalledTimes(4));
+    await response.body?.cancel();
+    await vi.waitFor(() =>
+      expect(signals.every((signal) => signal.aborted)).toBe(true),
+    );
+    release.resolve();
+    await Promise.all(waitUntil);
+    // The two items queued behind the concurrency limit never ran.
+    expect(handler).toHaveBeenCalledTimes(4);
   });
 });
