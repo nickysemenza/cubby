@@ -24,7 +24,7 @@ import {
   inheritedFieldSql,
   inheritedSourceSql,
 } from "~/server/db/computed/effective-field";
-import type { CategoryStockTracking } from "~/server/db/computed/product-category-sql";
+import type { CategoryDecision } from "~/server/db/computed/product-category-sql";
 import { unwrapDb, withTransaction } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { uuidArrayParam } from "~/server/db/helpers/query";
@@ -33,7 +33,7 @@ import { productCategory } from "~/server/db/schema";
 import { spendingCategory } from "~/server/db/schema";
 import { effectiveExpenseSpendingCategorySql } from "~/server/domains/expense/repo/expense-category-resolution";
 import { validateProductPolicy } from "~/server/domains/expense/repo/inheritance-validation";
-import { resolveStockTrackingField } from "~/server/domains/inventory/repo/stock-tracking";
+import { resolveCategoryDecisionField } from "~/server/domains/inventory/repo/stock-tracking";
 import { loadCategoryConnections } from "~/server/domains/product-category/repo/category-connections";
 import { assertReviewedSpendingClassification } from "~/server/domains/spending-category/repo/spending-classification-review-authorization";
 import {
@@ -76,7 +76,7 @@ async function stockTrackingFor(
   db: Database | DrizzleTransaction,
   rows: readonly Row[],
 ) {
-  if (rows.length === 0) return new Map<string, CategoryStockTracking>();
+  if (rows.length === 0) return new Map<string, CategoryDecision>();
   const inherited = z.array(inheritedStockTracking).parse(
     await unwrapDb(db)
       .select({
@@ -136,7 +136,7 @@ const categoryRead = {
           fieldResolutions: true,
         }),
         (row, loaded) => {
-          const stockTracked = resolveStockTrackingField(
+          const stockTracked = resolveCategoryDecisionField(
             row.stockTracked,
             loaded.get(row.id) ?? null,
             "category decision",

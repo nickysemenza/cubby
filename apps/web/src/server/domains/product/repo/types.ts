@@ -4,7 +4,7 @@ import type { ImageUrlSummary } from "@cubby/schemas/image-summary";
 import type { LocationAncestorOut } from "@cubby/schemas/location";
 import type { RawProductCategorySummary } from "@cubby/schemas/product-category-fields";
 
-import type { CategoryStockTracking } from "~/server/db/computed/product-category-sql";
+import type { CategoryDecision } from "~/server/db/computed/product-category-sql";
 import type { MappableImageRecord } from "~/server/db/helpers/transform";
 import type {
   cookbook,
@@ -25,7 +25,7 @@ type ProductSelect = typeof product.$inferSelect & {
   brandCode: import("@cubby/schemas/identifiers").VendorShortcode | null;
   classificationEvidence: string;
   category: RawProductCategorySummary | null;
-  categoryStockTracking: CategoryStockTracking | null;
+  categoryStockTracking: CategoryDecision | null;
 };
 type LocationSelect = typeof location.$inferSelect;
 

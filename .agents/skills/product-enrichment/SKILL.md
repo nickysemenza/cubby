@@ -23,7 +23,10 @@ A Product with `commodity: true` is interchangeable goods bought from any seller
 with no single listing (loose produce, bulk meat or fish, herb bunches); the
 brand, Identifier, Amazon ASIN and item-image checks do not apply to it. Set it only when
 that holds for every purchase on the Product: an unbranded good with a real
-listing (a cable, a mop pad) is not a commodity. An unknown brand stays
+listing (a cable, a mop pad) is not a commodity. A Product Category with
+`commodity: true` (inherited by its child categories unless one sets `false`)
+applies the same waiver to every Product filed under it, so prefer flagging a
+narrow category such as loose produce over flagging each Product. An unknown brand stays
 `brandId: null` so the gap remains visible. Select the system Generic / Unbranded
 Vendor only when the item is explicitly unbranded; that selection does not set
 commodity or waive identifier research.
@@ -32,7 +35,8 @@ commodity or waive identifier research.
 
 Brand, Identifier, and Category checks flag only active (≤1 year, non-consumable),
 stocked/stock-tracked, recurring (>1 acquisition), or durable goods (skipping
-one-off consumables, historical non-stocked items >1 year old, `commodity: true`,
+one-off consumables, historical non-stocked items >1 year old, `commodity: true`
+on the Product or its category,
 services, and `misc:` collections). Missing images (`product_image`,
 `product_display_image`) are optional polish and do not block `research-queue`.
 

@@ -85,9 +85,9 @@ import {
   productBrandCodeSql,
 } from "~/server/db/computed/product-brand-sql";
 import {
-  type CategoryStockTracking,
+  type CategoryDecision,
   categorySummarySql,
-  categoryStockTrackingSql,
+  categoryDecisionSql,
 } from "~/server/db/computed/product-category-sql";
 import { productClassificationEvidenceSql } from "~/server/db/computed/product-classification-evidence";
 import {
@@ -317,7 +317,7 @@ const productHasUsdaKey = sql`(${product.fdc_id} IS NOT NULL OR ${product.labelN
 /** The declared read's row: stored columns plus the helper columns bindings read. */
 type ProductReadRow = typeof product.$inferSelect & {
   readonly categorySummary: RawProductCategorySummary | null;
-  readonly categoryStockTrackingValue: CategoryStockTracking | null;
+  readonly categoryStockTrackingValue: CategoryDecision | null;
   readonly [key: string]: unknown;
 };
 
@@ -532,7 +532,8 @@ export const productScaffold = listScaffold<
       ),
       // Helper columns the category and stock bindings read on every page.
       categorySummary: categorySummarySql(sql`${product.categoryId}`),
-      categoryStockTrackingValue: categoryStockTrackingSql(
+      categoryStockTrackingValue: categoryDecisionSql(
+        "stockTracked",
         sql`${product.categoryId}`,
       ),
     },

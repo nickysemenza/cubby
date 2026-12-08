@@ -1,0 +1,47 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "67c9d1b1-0499-42a2-babd-8062d4a44e46",
+  "prevIds": [
+    "1f12b7b0-7002-4b97-aa62-1512c608082c"
+  ],
+  "footprints": [
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "ProductCategory",
+        "commodity"
+      ],
+      "writes": [
+        "s|col|public.ProductCategory.commodity",
+        "n|col|public.ProductCategory.commodity",
+        "e|col|public.ProductCategory.commodity"
+      ],
+      "reads": [
+        "n|tbl|public.ProductCategory",
+        "n|sch|public"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "ProductCategory",
+        "name": "commodity",
+        "type": "boolean",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    }
+  ]
+}

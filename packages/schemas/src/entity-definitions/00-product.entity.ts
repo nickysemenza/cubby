@@ -2038,11 +2038,12 @@ Rules:
           // Products whose maker was simply not filled in. Interchangeable
           // across sellers, not merely unbranded — an unbranded good with a real
           // listing stays checked. Drives `expected` on the brand, identifier and
-          // Amazon ASIN checks (`checks/product.ts`).
+          // Amazon ASIN checks (`checks/product.ts`), OR'd with the category's
+          // effective `commodity` decision.
           key: "commodity",
           kind: "boolean",
           description:
-            "Interchangeable goods bought from any seller with no single listing that identifies them (loose produce, bulk meat, herb bunches). Not expected to carry a brand, identifier, or Amazon ASIN.",
+            "Interchangeable goods bought from any seller with no single listing that identifies them (loose produce, bulk meat, herb bunches). Not expected to carry a brand, identifier, or Amazon ASIN. A Product filed under a commodity Product Category is treated as a commodity even when this is false.",
           control: { kind: "checkbox" },
           display: {
             columnGroup: "Catalog",

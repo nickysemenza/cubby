@@ -20,7 +20,7 @@ import {
 } from "@cubby/schemas/product-raw-read";
 import type { RawProductOutput } from "@cubby/schemas/product-raw-read";
 
-import type { CategoryStockTracking } from "~/server/db/computed/product-category-sql";
+import type { CategoryDecision } from "~/server/db/computed/product-category-sql";
 import { isNotDeleted } from "~/server/db/helpers/query";
 import {
   type MappableImageRecord,
@@ -34,7 +34,7 @@ import type {
   product,
   productUnitMappings,
 } from "~/server/db/schema";
-import { resolveStockTrackingField } from "~/server/domains/inventory/repo/stock-tracking";
+import { resolveCategoryDecisionField } from "~/server/domains/inventory/repo/stock-tracking";
 import type { MappableProductExternalId } from "~/server/domains/product/repo/external-id-types";
 import { parseWithContext } from "~/server/lib/zod-utils";
 
@@ -178,7 +178,7 @@ export const mapProductUnitMappings = (
 export const productFieldResolutions = (
   productData: Pick<typeof product.$inferSelect, "price" | "stockTracked"> & {
     category: RawProductCategorySummary | null;
-    categoryStockTracking: CategoryStockTracking | null;
+    categoryStockTracking: CategoryDecision | null;
   },
   pricing: ProductPricing,
 ): FieldResolutions => ({
@@ -187,7 +187,7 @@ export const productFieldResolutions = (
     pricing,
     isServiceProductCategory(productData.category),
   ),
-  stockTracked: resolveStockTrackingField(
+  stockTracked: resolveCategoryDecisionField(
     productData.stockTracked,
     productData.categoryStockTracking,
     "product decision",

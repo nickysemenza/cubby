@@ -157,6 +157,7 @@ export const { definition, readSchemas } = defineEntityModel({
             "sortOrder",
             "feature",
             "stockTracked",
+            "commodity",
           ],
         },
         {
@@ -647,6 +648,49 @@ Rules:
         validation: optionalVal(z.boolean().nullable()),
       },
       {
+        // A subtree default OR'd with each Product's own `commodity` flag:
+        // a commodity category waives brand, identifier and listing research
+        // for every Product filed under it (`checks/product.ts`).
+        key: "commodity",
+        kind: "boolean",
+        nullable: true,
+        description:
+          "Products in this category are interchangeable goods bought from any seller with no single listing (loose produce, bulk meat or fish, herb bunches), so they are not expected to carry a brand, identifier or Amazon ASIN. Unset inherits the nearest ancestor's decision; false keeps a child out of a commodity parent.",
+        control: { kind: "checkbox" },
+        display: { columnGroup: "Classification", listHidden: true },
+        resolution: {
+          reset: { commodity: null },
+          redundancy: "eligible",
+          inherit: { from: ["hierarchy"] },
+        },
+        explanation: {
+          ruleId: "productCategory.effective-commodity",
+          description:
+            "A category's own commodity decision wins; otherwise the nearest live ancestor with a decision supplies it. With neither, the category is not a commodity category.",
+          resolver: "field",
+          projections: {
+            list: "commodity",
+            detail: "commodity",
+            summary: "commodity",
+          },
+          sourceDependencies: [
+            {
+              path: "fields.commodity.current.assignment.value",
+              label: "Category decision",
+            },
+            {
+              path: "fields.commodity.current.controls.reset.preview.result.decision.outcome.value",
+              label: "Ancestor decision",
+            },
+            {
+              path: "fields.commodity.result.decision.provenance.source",
+              label: "Source category",
+            },
+          ],
+        },
+        validation: optionalVal(z.boolean().nullable()),
+      },
+      {
         key: "parentName",
         kind: "text",
         nullable: true,
@@ -743,6 +787,7 @@ Rules:
       { key: "sortOrder", defaultValue: 0 },
       { key: "feature", specialized: "enum:feature" },
       "stockTracked",
+      "commodity",
       { key: "createdAt" },
       { key: "updatedAt", specialized: "updated-at" },
       "deletedAt",
@@ -772,6 +817,7 @@ Rules:
           "sortOrder",
           "feature",
           "stockTracked",
+          "commodity",
         ],
         identity: ["emoji", "name"],
       },
@@ -830,6 +876,13 @@ Rules:
         deriveSchema: true,
         placeholder: "Filter by stock tracking...",
         options: booleanOptions("Tracked", "Not tracked"),
+      },
+      {
+        columnId: "commodity",
+        kind: "boolean",
+        deriveSchema: true,
+        placeholder: "Filter by commodity...",
+        options: booleanOptions("Commodity", "Not a commodity"),
       },
       {
         columnId: "effectiveSpendingCategory",

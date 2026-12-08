@@ -48,8 +48,8 @@ import {
   inheritedSourceSql,
 } from "~/server/db/computed/effective-field";
 import {
-  type CategoryStockTracking,
-  categoryStockTrackingSql,
+  type CategoryDecision,
+  categoryDecisionSql,
 } from "~/server/db/computed/product-category-sql";
 import { unwrapDb, withTransaction } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
@@ -58,7 +58,7 @@ import { buildPartialUpdateValues } from "~/server/db/helpers/transform";
 import { product, productCategory } from "~/server/db/schema";
 import { sqlEnumConstant } from "~/server/db/sql-enum";
 import { validateLiveInheritedPolicies } from "~/server/domains/expense/repo/inheritance-validation";
-import { resolveStockTrackingField } from "~/server/domains/inventory/repo/stock-tracking";
+import { resolveCategoryDecisionField } from "~/server/domains/inventory/repo/stock-tracking";
 import { categoryMappingSql } from "~/server/domains/product-category/repo/category-connections";
 import { loadCategoryConnections } from "~/server/domains/product-category/repo/category-connections";
 import { assertProductCategoryChange } from "~/server/domains/product/repo/classification";
@@ -94,7 +94,8 @@ type CategoryFacts = {
   feature: string | null;
   featureFallback: string | null;
   featureSource: { id: string; title: string } | null;
-  stockFallback: CategoryStockTracking | null;
+  stockFallback: CategoryDecision | null;
+  commodityFallback: CategoryDecision | null;
 };
 
 type CategoryPathRow = {
@@ -112,8 +113,8 @@ const parseFeature = (feature: string | null): ProductCategoryFeature | null =>
 
 /**
  * Each category's inherited facts from the declared chains
- * (`resolution.inherit`): its effective feature, the feature and stock
- * decision it would inherit, and the categories that made them.
+ * (`resolution.inherit`): its effective feature, the feature, stock and
+ * commodity decisions it would inherit, and the categories that made them.
  */
 const inheritedFactsFor = async (
   db: Database | DrizzleTransaction,
@@ -127,7 +128,8 @@ const inheritedFactsFor = async (
       ${inheritedFieldSql("productCategory", "feature", "c")} AS "featureFallback",
       (SELECT json_build_object('id', s."shortcode", ${"title"}::text, s."name") FROM "ProductCategory" s
         WHERE s."id" = (${featureSource}->>'id')::uuid) AS "featureSource",
-      ${categoryStockTrackingSql(sql`c."id"`, { inherited: true })} AS "stockFallback"
+      ${categoryDecisionSql("stockTracked", sql`c."id"`, { inherited: true })} AS "stockFallback",
+      ${categoryDecisionSql("commodity", sql`c."id"`, { inherited: true })} AS "commodityFallback"
     FROM "ProductCategory" c
     WHERE c."id" = ANY(${uuidArrayParam(ids)})
   `);
@@ -261,9 +263,14 @@ const categoryResolutions = (
       matchesFallback: value === fallbackValue,
       canReset: false,
     },
-    stockTracked: resolveStockTrackingField(
+    stockTracked: resolveCategoryDecisionField(
       row.stockTracked,
       facts?.stockFallback ?? null,
+      "category decision",
+    ),
+    commodity: resolveCategoryDecisionField(
+      row.commodity,
+      facts?.commodityFallback ?? null,
       "category decision",
     ),
   };
@@ -540,6 +547,7 @@ export const createProductCategory = defineMutationWriter({
         sortOrder: data.sortOrder,
         feature: data.feature,
         stockTracked: data.stockTracked,
+        commodity: data.commodity,
         spendingCategoryMode: data.spendingCategoryMode,
         spendingCategoryId,
       });
@@ -653,6 +661,7 @@ export const updateProductCategory = defineMutationWriter({
         sortOrder: data.sortOrder,
         feature: data.feature,
         stockTracked: data.stockTracked,
+        commodity: data.commodity,
       };
       const values = buildPartialUpdateValues(patch);
       if (Object.keys(values).length === 0) return;

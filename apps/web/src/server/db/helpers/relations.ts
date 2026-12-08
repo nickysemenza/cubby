@@ -32,7 +32,7 @@ import {
   productBrandCodeSql,
 } from "~/server/db/computed/product-brand-sql";
 import {
-  categoryStockTrackingSql,
+  categoryDecisionSql,
   categorySummarySql,
 } from "~/server/db/computed/product-category-sql";
 import { productClassificationEvidenceSql } from "~/server/db/computed/product-classification-evidence";
@@ -232,7 +232,7 @@ const productCategoryProjection = {
   categoryStockTracking: (table: PgTable) =>
     relationalSql(
       table,
-      categoryStockTrackingSql(sql`${product.categoryId}`).as(
+      categoryDecisionSql("stockTracked", sql`${product.categoryId}`).as(
         "categoryStockTracking",
       ),
     ),

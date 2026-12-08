@@ -4,7 +4,7 @@ import { vendorSpendingProfile } from "@cubby/schemas/spending-classification";
 import { sql, type SQL, type SQLWrapper } from "drizzle-orm";
 
 import { effectiveFieldSql } from "~/server/db/computed/effective-field";
-import { type CategoryStockTracking } from "~/server/db/computed/product-category-sql";
+import { type CategoryDecision } from "~/server/db/computed/product-category-sql";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { related } from "~/server/db/helpers/related";
 import { product } from "~/server/db/retained-tables";
@@ -18,9 +18,9 @@ import { inventoryEntry } from "~/server/generated/entity-table-definitions.gen"
  * One shape for a Product (fallback: its category's effective decision) and a
  * Product or Spending Category (fallback: its nearest deciding ancestor).
  */
-export const resolveStockTrackingField = (
+export const resolveCategoryDecisionField = (
   stored: boolean | null,
-  fallback: CategoryStockTracking | null,
+  fallback: CategoryDecision | null,
   ownSource: string,
   sourceKind: "productCategory" | "spendingCategory" = "productCategory",
 ): FieldResolution => {
