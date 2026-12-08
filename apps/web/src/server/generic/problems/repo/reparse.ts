@@ -24,7 +24,11 @@ import {
 import { and, count, eq, inArray, isNotNull, isNull, sql } from "drizzle-orm";
 import type { ReadonlyDeep } from "type-fest";
 
-import { computeParseDrift, hasDrift } from "~/lib/parse-drift";
+import {
+  computeParseDrift,
+  hasDrift,
+  trackedItemName,
+} from "~/lib/parse-drift";
 import { wasm } from "~/lib/wasm";
 import { type Database } from "~/server/db/database";
 import { updateAndReturn } from "~/server/db/helpers/crud";
@@ -158,10 +162,11 @@ export const findStaleIngredientParses = async (
       const row = rows[i]!;
       if (!row.rawLine) continue;
       const fresh = parsedLines[i]!;
-      const primaryName = fresh.items[0]?.name ?? "";
+      const knownNames = [row.storedName, ...row.storedAliases];
+      const primaryName = trackedItemName(fresh, knownNames);
       const drift = computeParseDrift(
         {
-          knownNames: [row.storedName, ...row.storedAliases],
+          knownNames,
           amounts: row.storedAmounts,
           modifier: row.storedModifier,
         },

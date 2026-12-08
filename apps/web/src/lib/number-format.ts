@@ -154,12 +154,12 @@ export function formatAiCostSubtotal(
   return `${formatAiCost(value)}${unpriced > 0 ? ` known · ${unpriced} unpriced` : complete === false ? " known · coverage unknown" : ""}`;
 }
 
-/** `$3.20` or `$3.20–$4.10`; a missing or equal upper prints once. */
+/** `$3.20` or `$3.20–$4.10`; a missing upper, or one that renders the same
+ * cents (an immaterial spread), prints once. */
 export function formatCurrencyRange(lower: number, upper?: number): string {
   const lowerText = usdText(lower, 2, 2);
-  return upper == null || upper === lower
-    ? lowerText
-    : `${lowerText}–${usdText(upper, 2, 2)}`;
+  const upperText = upper == null ? lowerText : usdText(upper, 2, 2);
+  return upperText === lowerText ? lowerText : `${lowerText}–${upperText}`;
 }
 
 /** Format currency in compact notation (e.g. "$1.2M"). */
