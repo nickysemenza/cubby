@@ -280,6 +280,12 @@ export type FixtureHooks = {
    */
   batchKernelReads?: boolean;
   /**
+   * Each purchase scope also reads, through its own `reads.for(key).select`,
+   * the RecordKeys of itself and these orders under their `owned:` keys, so
+   * batchmates read a shared key under different predicates.
+   */
+  ownerPeers?: (orderRef: string) => readonly string[];
+  /**
    * The purchase load reads only the `accept` slot of each order's
    * `fixture.note:<order>` Decisions, and its reconcile takes the merchant
    * from the subject's `note` slot through the kernel's Decision loader.
@@ -419,7 +425,7 @@ export function fixtureModule(hooks: FixtureHooks = {}) {
       source.evidence(receiptEvidence),
       source.bindings,
       source.table(fixtureCharge, ["orderRef", "amountMinor"]),
-      ...(hooks.batchKernelReads
+      ...(hooks.batchKernelReads || hooks.ownerPeers
         ? [
             source.table(decision, ["subject", "slot", "value"]),
             source.table(recordKey, [
@@ -501,6 +507,19 @@ export function fixtureModule(hooks: FixtureHooks = {}) {
             sql`${recordKey.scopeKind} = ${PURCHASE_SCOPE} AND ${recordKey.scopeKey} = ANY(${textArrayParam(keys)})`,
           ),
         ]);
+      if (hooks.ownerPeers)
+        await Promise.all(
+          keys.map((key) => {
+            const named = [key, ...hooks.ownerPeers!(key)];
+            return reads.for(key).select(
+              recordKey,
+              named.map((order) =>
+                scopeOwnerKey({ kind: PURCHASE_SCOPE, key: order }),
+              ),
+              sql`${recordKey.scopeKind} = ${PURCHASE_SCOPE} AND ${recordKey.scopeKey} = ANY(${textArrayParam(named)})`,
+            );
+          }),
+        );
       if (hooks.filteredNote)
         await reads.selectEach(
           decision,

@@ -63,7 +63,7 @@ import type {
 } from "~/server/domains/purchase-money/repo/purchase-event-input";
 import { unpricedForeignExpenseSql } from "~/server/domains/purchase-money/repo/writer-policy";
 import type { Binding, ScopeReads } from "~/server/kernel/declare";
-import { decisionKey, rowKey } from "~/server/kernel/keys";
+import { decisionKey, rowKey, scopeOwnerKey } from "~/server/kernel/keys";
 import { effectiveBindings } from "~/server/kernel/reads";
 
 const unique = <T extends { id: string }>(rows: readonly T[]): T[] => [
@@ -405,14 +405,11 @@ export async function loadOrderPurchaseInput(
       ),
     ),
   ];
-  // Own RecordKeys are serialized by the scope claim; other money rows retain
-  // their ordinary row and index revision fences below.
-  const owners = await reads.select(
-    recordKey,
-    [],
-    sql`
-    ${recordKey.scopeKind} = 'purchaseEvent'
-    AND ${recordKey.scopeKey} = ANY(${textArrayParam([
+  // Each named purchaseEvent scope's RecordKeys fence under its `owned:` key,
+  // so this read fingerprints the scopes it names rather than every RecordKey
+  // column, and a batch computes the same inputs as this scope alone.
+  const ownerScopeKeys = [
+    ...new Set([
       input.key,
       ...orderEvents,
       ...bankIds,
@@ -425,7 +422,16 @@ export async function loadOrderPurchaseInput(
             ]
           : [],
       ),
-    ])})
+    ]),
+  ];
+  const owners = await reads.select(
+    recordKey,
+    ownerScopeKeys.map((scopeKey) =>
+      scopeOwnerKey({ kind: "purchaseEvent", key: scopeKey }),
+    ),
+    sql`
+    ${recordKey.scopeKind} = 'purchaseEvent'
+    AND ${recordKey.scopeKey} = ANY(${textArrayParam(ownerScopeKeys)})
   `,
   );
   const referencedPurchaseIds = [

@@ -732,7 +732,13 @@ export function createReads(
       .where(where);
     return guardProjectedRows(table, resolved, rows);
   };
-  /** Rows, and every key fingerprinted as `keyPrints` reads it. */
+  /**
+   * Rows, and every key fingerprinted as `keyPrints` reads it from this
+   * statement alone. A predicate's prints depend on its `where`, so they are
+   * not shared through `observe`: a batchmate reading the same key under its
+   * own predicate would otherwise hand this scope its rows, and a scope
+   * computed alone would hash different inputs than in its batch.
+   */
   const revised = async (
     table: PgTable,
     where: SQL,
@@ -741,11 +747,7 @@ export function createReads(
   ) => {
     const source = `table:${getTableName(table)}${projection === "id" ? ":id" : ""}`;
     const rows = await selectRows(table, where, projection);
-    return {
-      rows,
-      prints: observe(keys, keyPrints(table, rows, keys).prints, source),
-      source,
-    };
+    return { rows, prints: keyPrints(table, rows, keys).prints, source };
   };
   const recordAll = (
     scopes: readonly string[],
