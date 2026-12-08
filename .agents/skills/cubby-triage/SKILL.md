@@ -51,11 +51,18 @@ Follow [docs/guide/work-queue.md](../../../docs/guide/work-queue.md) and [docs/g
    - **Agent-resolvable gaps and missing order paperwork.** Delegate execution to [record-work](../record-work/SKILL.md) or [purchase-import](../purchase-import/SKILL.md).
    - **Member-only Needs you choices.** Group duplicates, settlement conflicts, and identity ambiguity by cause and count so the member can settle batches with standing answers.
 
-## 5. Triage summary
+## 5. GitHub Inbox empty
 
-End with one concise report containing four sections:
+1. Read Cubby Project `Inbox` items (`gh project item-list 2 --owner nickysemenza --limit 500 --format json`) and propose one action each: `Next`, `Later`, or close.
+2. Enforce caps (`Now <= 5`, `Next <= 15`) and verify every open issue has one kind label (`bug`, `maintenance`, `ops`, `feature`) and `area:*`.
+3. Flag `Later` issues untouched 60+ days to close as not planned.
+
+## 6. Triage summary
+
+End with one concise report containing five sections:
 
 1. **Live health.** Deployed commit, quiet-hours status, UI sweep result, and Neon or integrity flags.
 2. **Sentry root-cause groups.** Table of cause, issue count, events, release, GitHub link, and disposition.
 3. **Work and Needs-You burn-down.** Counts for stuck items, agent-resolvable gaps, retailer shortlist, and member-only Needs you causes.
-4. **Ranked next actions.** Ordered list from highest to lowest payoff, naming the owning fix or follow-up skill.
+4. **GitHub Inbox.** One-line disposition per `Inbox` issue and expired `Later` items.
+5. **Ranked next actions.** Ordered list from highest to lowest payoff, naming the owning fix or follow-up skill.
