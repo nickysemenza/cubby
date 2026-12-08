@@ -392,6 +392,7 @@ package final class AppModel {
         let credential = CubbyCredential.bearer("preview.token")
         if signedIn { try? store.save(credential, for: CubbyBaseURL.host(of: baseURL)) }
         let model = AppModel(store: store, baseURL: baseURL)
+        model.nativeWorkspaces.forgetBrowserIdentity = {}
         let configuration = URLSessionConfiguration.ephemeral
         configuration.protocolClasses = [protocolClass]
         model.client = CubbyClient(
