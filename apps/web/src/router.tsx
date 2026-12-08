@@ -6,6 +6,7 @@ import { setupRouterSsrQueryIntegration } from "@tanstack/react-router-ssr-query
 
 import { installEntityMetadataTransport } from "~/entity/metadata-transport";
 import { RoutePending } from "~/entity/navigation/route-pending";
+import { installSsrQueryDeduplication } from "~/integrations/tanstack-query/ssr-dehydrate-intern";
 import { SENTRY_RELEASE_META } from "~/lib/build-metadata";
 import {
   installStaleAssetRecovery,
@@ -142,6 +143,7 @@ export const getRouter = () => {
     queryClient: rqContext.queryClient,
   });
   installEntityMetadataTransport(router);
+  installSsrQueryDeduplication(router);
 
   return router;
 };

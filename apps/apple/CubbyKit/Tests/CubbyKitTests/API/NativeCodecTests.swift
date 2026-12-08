@@ -66,7 +66,7 @@ struct NativeCodecTests {
         let fields = JSONValue.object(
             Dictionary(
                 uniqueKeysWithValues: [
-                    "type", "product", "aiDescription", "images", "valuationLabel", "valuation",
+                    "tags", "type", "product", "aiDescription", "images", "valuationLabel", "valuation",
                     "dataQuality", "dataGaps", "displayImages",
                 ].map { ($0, missing) }))
         func node(_ id: String, _ name: String, parent: JSONValue? = nil) -> [String: JSONValue] {

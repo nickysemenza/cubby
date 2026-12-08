@@ -33,12 +33,7 @@ import { wakeNextScheduledSweep } from "~/server/domains/run/repo/run-step";
 import { reopenRunStep } from "~/server/domains/run/repo/run-step";
 import { runControlRefusal } from "~/server/domains/run/run-control-rules";
 import { createAppError } from "~/server/errors/app-error";
-import {
-  retryRunAsks,
-  cancelRunAsks,
-  lockWrites,
-  changed,
-} from "~/server/kernel/api";
+import { cancelRunAsks, lockWrites, changed } from "~/server/kernel/api";
 import { PASS_MEMBER_KEY } from "~/server/kernel/pass-timing";
 import { retryDoCall } from "~/server/lib/do-retry";
 import {
@@ -235,30 +230,29 @@ export async function controlWorkflowRun(
     return;
   }
   if (input.action === "retry") {
-    const stoppedSteps =
-      row.failureCode === "user_cancelled"
-        ? await database
-            .select({ key: runStep.key })
-            .from(runStep)
-            .where(
-              and(
-                eq(runStep.runId, row.id),
-                eq(runStep.state, runStepState.enum.failed),
-                eq(runStep.pausedReason, MEMBER_CANCELLED_AI_WORK),
-              ),
-            )
-        : [];
-    // The relaunch below revives again inside its transaction and wakes there.
-    await retryRunAsks(db, row.id, { wake: false });
-    if (row.failureCode === "user_cancelled") {
-      // Re-admitted items still need their interrupted evaluate step to wait for them.
-      for (const step of stoppedSteps)
-        await reopenRunStep(db, row.id, step.key);
-    }
-    await launchWorkflowRun(db, {
-      runId: row.id,
-      purpose,
-      memberRequested: true,
+    // Relaunch, Ask revival (inside `launchWorkflowRun`), and step reopening
+    // commit in one transaction so a failed relaunch never leaves orphaned live Asks.
+    await withTransactionDatabase(db, async (tx) => {
+      await launchWorkflowRun(tx, {
+        runId: row.id,
+        purpose,
+        memberRequested: true,
+      });
+      if (row.failureCode === "user_cancelled") {
+        const stoppedSteps = await getDb(tx)
+          .select({ key: runStep.key })
+          .from(runStep)
+          .where(
+            and(
+              eq(runStep.runId, row.id),
+              eq(runStep.state, runStepState.enum.failed),
+              eq(runStep.pausedReason, MEMBER_CANCELLED_AI_WORK),
+            ),
+          );
+        // Re-admitted items still need their interrupted evaluate step to wait for them.
+        for (const step of stoppedSteps)
+          await reopenRunStep(tx, row.id, step.key);
+      }
     });
     return;
   }

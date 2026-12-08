@@ -2,12 +2,13 @@ import type { RunId } from "@cubby/schemas/identifiers";
 import {
   extractedPurchaseLine,
   importExtractionOutcome,
+  importSourceKind,
   preparedProductCandidate,
   type ExtractedPurchaseLine,
   type SourceOrderReconciliationResolution,
 } from "@cubby/schemas/purchase-import";
 import { cents } from "@cubby/shared";
-import { and, eq } from "drizzle-orm";
+import { and, asc, eq } from "drizzle-orm";
 import { z } from "zod";
 
 import type { DrizzleTransaction } from "~/server/db";
@@ -194,32 +195,44 @@ async function newProductRepairLine(
   return line;
 }
 
+/**
+ * Freeze the reviewed line against the accepted original's preparation. Each
+ * equivalent preparation keeps its own fingerprint, so a review frozen
+ * against any of them stays valid when a later equivalent one appears.
+ */
 export async function freezePreparedNewProductLine(
   tx: DrizzleTransaction,
   line: ExtractedPurchaseLine,
   vendorId: typeof sourceOrderObservation.$inferSelect.vendorId,
   binding: ReviewedLine,
-  order: typeof importPreparedOrder.$inferSelect,
-  lines: readonly (typeof importPreparedLine.$inferSelect)[],
+  preparations: readonly AcceptedPreparation[],
 ) {
-  const stored = lines.find((row) => row.position === binding.lineIndex);
-  if (
-    !stored ||
-    (await reconciliationFingerprint(
-      extractedPurchaseLine.parse(stored.line),
-    )) !== (await reconciliationFingerprint(line))
-  )
-    throw createAppError(
-      "PURCHASE_IMPORT_REVIEW_STALE",
-      "Accepted original prepared line is missing or changed.",
+  const accepted = await reconciliationFingerprint(line);
+  const fingerprints: string[] = [];
+  for (const { order, lines } of preparations) {
+    const stored = lines.find((row) => row.position === binding.lineIndex);
+    if (
+      !stored ||
+      (await reconciliationFingerprint(
+        extractedPurchaseLine.parse(stored.line),
+      )) !== accepted
+    )
+      throw createAppError(
+        "PURCHASE_IMPORT_REVIEW_STALE",
+        "Accepted original prepared line is missing or changed.",
+      );
+    fingerprints.push(
+      await reconciliationFingerprint({
+        order,
+        line: {
+          ...stored,
+          candidates: z
+            .array(preparedProductCandidate)
+            .parse(stored.candidates),
+        },
+      }),
     );
-  const preparedFingerprint = await reconciliationFingerprint({
-    order,
-    line: {
-      ...stored,
-      candidates: z.array(preparedProductCandidate).parse(stored.candidates),
-    },
-  });
+  }
   const distinctFrom = [];
   for (const distinct of binding.newProduct?.distinctFrom ?? [])
     distinctFrom.push({
@@ -227,15 +240,19 @@ export async function freezePreparedNewProductLine(
       productId: await resolveOrThrow(tx, "product", distinct.productId),
     });
   await assertNewLineProductIdentity(tx, line, vendorId, distinctFrom);
-  if (
-    binding.newProduct?.preparedFingerprint &&
-    binding.newProduct.preparedFingerprint !== preparedFingerprint
-  )
+  const reviewed = binding.newProduct?.preparedFingerprint;
+  if (reviewed && !fingerprints.includes(reviewed))
     throw createAppError(
       "PURCHASE_IMPORT_REVIEW_STALE",
       "Accepted original preparation changed after review; prepare it again.",
     );
-  return preparedFingerprint;
+  const [first] = fingerprints;
+  if (!first)
+    throw createAppError(
+      "PURCHASE_IMPORT_REVIEW_STALE",
+      "Accepted original preparation is missing, changed or ambiguous.",
+    );
+  return reviewed ?? first;
 }
 
 /** A fresh owned preparation may review the same immutable original. Never
@@ -264,7 +281,7 @@ export async function reviewPreparedNewProducts(
       );
   if (!source)
     throw new Error("Accepted original preparation ownership is unknown.");
-  const { order, lines } = await readAcceptedPreparation(
+  const preparations = await readAcceptedPreparation(
     tx,
     state.observation,
     source,
@@ -280,8 +297,7 @@ export async function reviewPreparedNewProducts(
         await newProductRepairLine(tx, state, binding),
         state.target.vendorId,
         binding,
-        order,
-        lines,
+        preparations,
       ),
     );
   }
@@ -301,7 +317,40 @@ export async function reviewPreparedNewProducts(
   };
 }
 
-/** Read the immutable original preparation under its member and source ownership. */
+type AcceptedPreparation = {
+  order: typeof importPreparedOrder.$inferSelect;
+  lines: (typeof importPreparedLine.$inferSelect)[];
+};
+
+/**
+ * What a preparation contributes to Product binding: its retained images,
+ * lines, identifiers and candidates. Row identity, run, target, line ids and
+ * an already authenticated evidence checksum differ between repeated
+ * identical preparations.
+ */
+const preparationSnapshot = ({ order, lines }: AcceptedPreparation) =>
+  reconciliationFingerprint({
+    primaryDocumentImageId: order.primaryDocumentImageId,
+    screenshotImageId: order.screenshotImageId,
+    lines: lines
+      .toSorted((a, b) => a.position - b.position)
+      .map(({ position, line, identifiers, candidates }) => ({
+        position,
+        line,
+        identifiers,
+        candidates,
+      })),
+  });
+
+/**
+ * Read the immutable original preparation under its member and source
+ * ownership. Mail evidence (a message or one of its attachments) is the
+ * message itself, so its evidence checksum must equal the source checksum.
+ * Other sources may prepare from separate evidence; that preparation proves
+ * the original only with the same retained document and screenshot, and only
+ * when the original retained at least one of them. Repeated identical preparations are one original:
+ * every match must be an equivalent snapshot, earliest first.
+ */
 export async function readAcceptedPreparation(
   tx: DrizzleTransaction,
   observation: typeof sourceOrderObservation.$inferSelect,
@@ -311,10 +360,18 @@ export async function readAcceptedPreparation(
   >,
   vendorId: typeof sourceOrderObservation.$inferSelect.vendorId,
   selection?: { run: string; stableOrderId: string },
-) {
+): Promise<AcceptedPreparation[]> {
   const selectedRunId = selection
     ? await resolveOrThrow(tx, "run", selection.run)
     : null;
+  const isMail =
+    source.kind === importSourceKind.enum.mail_message ||
+    source.kind === importSourceKind.enum.mail_attachment;
+  // Equal null image IDs prove nothing: only a retained document or
+  // screenshot can stand in for the original's evidence checksum.
+  const hasRetainedImages =
+    observation.primaryDocumentImageId !== null ||
+    observation.screenshotImageId !== null;
   const readOrders = (runId: RunId | null) =>
     tx
       .select({ order: importPreparedOrder })
@@ -340,11 +397,20 @@ export async function readAcceptedPreparation(
             : undefined,
           eq(importPreparedOrder.sourceExternalKey, source.externalKey),
           eq(importPreparedOrder.sourceChecksum, observation.checksum),
-          eq(importPreparedOrder.evidenceChecksum, observation.checksum),
+          isMail
+            ? eq(importPreparedOrder.evidenceChecksum, observation.checksum)
+            : undefined,
         ),
       )
+      .orderBy(asc(importPreparedOrder.createdAt), asc(importPreparedOrder.id))
       .limit(51)
       .for("share", { of: importPreparedOrder });
+  const authentic = (order: typeof importPreparedOrder.$inferSelect) =>
+    order.evidenceChecksum === observation.checksum ||
+    (!isMail &&
+      hasRetainedImages &&
+      order.primaryDocumentImageId === observation.primaryDocumentImageId &&
+      order.screenshotImageId === observation.screenshotImageId);
   const fingerprint = (
     outcome: typeof observation.extraction,
     orderTime: boolean,
@@ -375,6 +441,7 @@ export async function readAcceptedPreparation(
       matches = [];
       for (const { order } of orders)
         if (
+          authentic(order) &&
           (await fingerprint(
             importExtractionOutcome.parse(order.extraction),
             orderTime,
@@ -384,27 +451,35 @@ export async function readAcceptedPreparation(
       if (matches.length) break search;
     }
   }
-  const [order] = matches;
-  if (
-    orders.length > 50 ||
-    matches.length !== 1 ||
-    !order ||
-    !order.vendorId ||
-    !(await sourceObservationIdentityMatches(
-      tx,
-      "vendor",
-      order.vendorId,
-      vendorId,
-    ))
-  )
-    throw createAppError(
+  const refuse = () =>
+    createAppError(
       "PURCHASE_IMPORT_REVIEW_STALE",
       "Accepted original preparation is missing, changed or ambiguous.",
     );
-  const lines = await tx
-    .select()
-    .from(importPreparedLine)
-    .where(eq(importPreparedLine.preparedOrderId, order.id))
-    .for("share");
-  return { order, lines };
+  if (orders.length > 50 || !matches.length) throw refuse();
+  const preparations: AcceptedPreparation[] = [];
+  let snapshot: string | undefined;
+  for (const order of matches) {
+    if (
+      !order.vendorId ||
+      !(await sourceObservationIdentityMatches(
+        tx,
+        "vendor",
+        order.vendorId,
+        vendorId,
+      ))
+    )
+      throw refuse();
+    const lines = await tx
+      .select()
+      .from(importPreparedLine)
+      .where(eq(importPreparedLine.preparedOrderId, order.id))
+      .for("share");
+    const preparation = { order, lines };
+    const current = await preparationSnapshot(preparation);
+    if (snapshot !== undefined && snapshot !== current) throw refuse();
+    snapshot = current;
+    preparations.push(preparation);
+  }
+  return preparations;
 }

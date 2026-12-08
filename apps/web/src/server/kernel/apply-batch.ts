@@ -92,6 +92,7 @@ import {
 import {
   bindingEventKey,
   bindingFactKey,
+  bindingScopeKey,
   canonicalJson,
   columnKey,
   ownerKey,
@@ -659,6 +660,7 @@ export async function applyBatch(
           ]) {
             noteChanged(bindingEventKey(binding.eventKey), [owner]);
             noteChanged(bindingFactKey(binding.fact), [owner]);
+            noteChanged(bindingScopeKey(plan.computed.scope), [owner]);
           }
         }
       }),

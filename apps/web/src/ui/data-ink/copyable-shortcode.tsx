@@ -4,6 +4,7 @@ import { cn } from "cn";
 
 import { copyShortcodes } from "~/lib/clipboard";
 import { useCopiedFlag } from "~/lib/hooks/use-copied-flag";
+import { useHydrated } from "~/lib/hooks/use-hydrated";
 
 /**
  * A shortcode, click-to-copy.
@@ -17,11 +18,16 @@ import { useCopiedFlag } from "~/lib/hooks/use-copied-flag";
 export function CopyableShortcode({
   code,
   className,
+  hoverIcon = false,
 }: {
   code: string;
   className?: string;
+  /** Keep the clipboard icon hidden until hover and omit its SVG during SSR. */
+  hoverIcon?: boolean;
 }) {
   const [copied, setCopied] = useCopiedFlag();
+  const hydrated = useHydrated();
+  const showIcon = !hoverIcon || hydrated || copied;
 
   return (
     <button
@@ -29,6 +35,7 @@ export function CopyableShortcode({
       title="Copy shortcode"
       className={cn(
         "inline-flex items-center gap-1 font-mono transition-colors hover:text-primary",
+        hoverIcon && "[&_svg]:hidden hover:[&_svg]:inline",
         className,
       )}
       onClick={async () => {
@@ -37,11 +44,12 @@ export function CopyableShortcode({
       }}
     >
       {code}
-      {copied ? (
-        <CheckIcon className="size-3" />
-      ) : (
-        <ClipboardIcon className="size-3 opacity-60" />
-      )}
+      {showIcon &&
+        (copied ? (
+          <CheckIcon className="size-3" />
+        ) : (
+          <ClipboardIcon className="size-3 opacity-60" />
+        ))}
     </button>
   );
 }

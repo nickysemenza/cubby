@@ -177,7 +177,7 @@ describe("Analytics Engine telemetry", () => {
         "11111111-1111-4111-8111-111111111111",
         "IMAGE_PRECONDITION_FAILED",
       ],
-      doubles: [1, 48, 1024, 4],
+      doubles: [1, 48, 1024, 4, 0],
     });
   });
 

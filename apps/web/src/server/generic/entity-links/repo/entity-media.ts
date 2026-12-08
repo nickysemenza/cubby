@@ -7,6 +7,7 @@ import type {
   SetImageSubjectsInput,
   SetShipmentItemsInput,
 } from "@cubby/schemas/entity-media";
+import { parseEntityId } from "@cubby/schemas/identifiers";
 import {
   imageUrlSummary,
   type ImageUrlSummary,
@@ -21,6 +22,7 @@ import {
   entityImagePreference,
   imageSubject,
   ledgerParty,
+  product,
   shipmentItem,
   user,
 } from "~/server/db/schema";
@@ -141,13 +143,44 @@ async function resolvePublicEntityId(
   return id;
 }
 
+/**
+ * Resolve a record for a gallery-curation write. A Product's row lock is the
+ * one automatic cover publication takes (`publishProductCoverLookup`), so an
+ * explicit cover or hide choice and a late catalog cover serialize instead of
+ * both passing the gallery fingerprint check.
+ */
+async function lockCuratedEntityId(
+  tx: DrizzleTransaction,
+  ref: EntityRef,
+): Promise<string> {
+  const entityId = await resolvePublicEntityId(tx, ref);
+  if (ref.entityKind !== "product") return entityId;
+  const [locked] = await unwrapDb(tx)
+    .select({ id: product.id })
+    .from(product)
+    .where(
+      and(
+        eq(product.id, parseEntityId("product", entityId)),
+        notDeleted(product),
+      ),
+    )
+    .for("update");
+  if (!locked) {
+    throw createAppError(
+      "REFERENCED_RECORD_MISSING",
+      `Record ${ref.entityKind} ${ref.entityId} was not found`,
+    );
+  }
+  return entityId;
+}
+
 /** Set root-local cover preference: auto, pinned to an eligible candidate, or explicit none. */
 export async function setEntityCoverPreference(
   db: Database | DrizzleTransaction,
   input: SetCoverPreferenceInput,
 ): Promise<{ ok: true }> {
   await withTransactionOn(db, async (tx) => {
-    const entityId = await resolvePublicEntityId(tx, input.entity);
+    const entityId = await lockCuratedEntityId(tx, input.entity);
     if (input.mode === "auto") {
       await unwrapDb(tx)
         .delete(entityImagePreference)
@@ -219,7 +252,7 @@ export async function setEntityImageHidden(
   input: SetImageHiddenInput,
 ): Promise<{ ok: true }> {
   await withTransactionOn(db, async (tx) => {
-    const entityId = await resolvePublicEntityId(tx, input.entity);
+    const entityId = await lockCuratedEntityId(tx, input.entity);
     const imageId = await resolveOrThrow(tx, "image", input.imageId);
     if (input.hidden) {
       await unwrapDb(tx)

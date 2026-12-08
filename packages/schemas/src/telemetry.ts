@@ -44,6 +44,11 @@ export const mcpToolCallEventSchema = z.strictObject({
   userId: z.string().min(1),
   clientId: z.string().min(1).nullable(),
   entity: entitySchema.optional(),
+  /**
+   * A further entity of a mixed-entity call: counted in the entity breakdown,
+   * never as another call. The call's own row carries its metrics.
+   */
+  attributionOnly: z.literal(true).optional(),
   runId: z.uuid().optional(),
   action: z.string().min(1).optional(),
   errorKind: mcpToolErrorKind.optional(),

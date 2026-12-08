@@ -24,6 +24,7 @@ import {
   DEFAULT_EMBEDDING_MODEL,
   getEmbeddingModelConfig,
 } from "@cubby/shared/ai/models";
+import { retryWithBackoff } from "@cubby/shared/retry";
 import { sha256Hex } from "@cubby/shared/sha256";
 import { type SQL, sql } from "drizzle-orm";
 import { z } from "zod";
@@ -54,6 +55,7 @@ import { loadEntityReadBinding } from "~/server/entity-kernel/read-binding";
 import { resolveEntityDisplayImages } from "~/server/entity-kernel/repo/entity-display-image";
 import { loadRecordEmojiReferences } from "~/server/entity-kernel/repo/entity-emoji";
 import { loadKernelScaffoldLookup } from "~/server/entity-kernel/scaffold-loader";
+import { isPgDeadlock } from "~/server/errors/db-errors";
 import { recordChange } from "~/server/generic/changes/repo/change";
 import {
   publicFieldEnvelopeRows,
@@ -809,11 +811,19 @@ async function markSearchDocumentsMissing(
   if (!refs.length) return;
   const changed = await unwrapDb(db).execute(
     sql`
+    WITH locked AS MATERIALIZED (
+      SELECT d.id
+      FROM "SearchDocument" d
+      JOIN jsonb_to_recordset(${JSON.stringify(refs)}::jsonb)
+        AS wanted("entityKind" text, "entityId" uuid)
+        ON d."entityKind" = wanted."entityKind" AND d."entityId" = wanted."entityId"
+      WHERE ${notDeleted("d")}
+      ORDER BY d."entityKind", d."entityId" ASC
+      FOR NO KEY UPDATE OF d
+    )
     UPDATE "SearchDocument" d SET "deletedAt" = now(), "updatedAt" = now()
-    FROM jsonb_to_recordset(${JSON.stringify(refs)}::jsonb)
-      AS wanted("entityKind" text, "entityId" uuid)
-    WHERE d."entityKind" = wanted."entityKind" AND d."entityId" = wanted."entityId"
-      AND ${notDeleted("d")}
+    FROM locked
+    WHERE d.id = locked.id
     RETURNING d."entityId"`,
     "objects",
   );
@@ -1143,9 +1153,17 @@ export async function refreshSearchDocuments(
   refs: ReadonlyArray<{ entityKind: SearchableEntity; entityId: string }>,
 ): Promise<SearchDocumentRefreshResult[]> {
   if (refs.length === 0) return [];
-  return withTransactionOn(db, async (tx) => {
-    const prepared = await prepareSearchDocuments(tx, refs);
-    return publishPreparedSearchDocuments(tx, prepared);
+  const run = () =>
+    withTransactionOn(db, async (tx) => {
+      const prepared = await prepareSearchDocuments(tx, refs);
+      return publishPreparedSearchDocuments(tx, prepared);
+    });
+  if (isTransaction(unwrapDb(db))) return run();
+  return retryWithBackoff(run, {
+    delayFor: (result, attempt) =>
+      !result.ok && isPgDeadlock(result.error) && attempt < 3
+        ? 25 + attempt * 50
+        : null,
   });
 }
 

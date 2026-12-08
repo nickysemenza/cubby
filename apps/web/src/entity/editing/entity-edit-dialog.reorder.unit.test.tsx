@@ -39,8 +39,8 @@ const record = mock(locationOut, {
     id: "LOC-4K7M",
     name: "Garage shelf",
     aliases: [],
-    tags: [],
     fields: {
+      tags: fieldValueFixture(locationOut.shape.fields.shape.tags, []),
       type: fieldValueFixture(locationOut.shape.fields.shape.type, "room"),
       images: fieldValueFixture(locationOut.shape.fields.shape.images, images),
     },

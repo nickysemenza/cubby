@@ -637,15 +637,18 @@ class PurchaseImportRunAgentHost
         withScopeWorkClass(
           !!claim.drainAdmitted && !!quietHoursEnd(),
           async () => {
-            if (await this.fenced()) return refused;
-            const { fenceDispatch } = await this.loadAgentServices();
-            await fenceDispatch(
+            if (this.retiring) return refused;
+            const { checkCoordinatorAndFenceDispatch } =
+              await this.loadAgentServices();
+            const { retired } = await checkCoordinatorAndFenceDispatch(
               this.env,
               this.ctx,
               this.runId(),
               claim.token,
               claim.generation,
             );
+            if (!retired) this.liveUntil = Date.now() + NOT_RETIRED_TTL_MS;
+            if (retired || this.retiring) return refused;
             await this.ctx.storage.put("cubby_admitted", claim.token);
             this.claimToken = claim.token;
             this.claimGeneration = claim.generation;

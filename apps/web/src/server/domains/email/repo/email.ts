@@ -6,7 +6,11 @@ import {
 } from "@cubby/schemas/email";
 import { emailLinkEvidenceKind } from "@cubby/schemas/email-fields";
 import { emailRawOut as rawEmailOut } from "@cubby/schemas/entity-contracts/email";
-import { parseEntityId, userId } from "@cubby/schemas/identifiers";
+import {
+  parseEntityId,
+  type PurchaseId,
+  userId,
+} from "@cubby/schemas/identifiers";
 import {
   mailboxClassification,
   mailboxClassificationStage,
@@ -21,6 +25,7 @@ import {
   isNotNull,
   isNull,
   ne,
+  type SQL,
   sql,
 } from "drizzle-orm";
 
@@ -32,12 +37,11 @@ import { senderAddress, distinctSenderDomain } from "~/lib/vendor/domains";
 import type { Database, DrizzleTransaction } from "~/server/db";
 import { unwrapDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
-import { columnArrayParam } from "~/server/db/helpers/query";
 import { requestedRows } from "~/server/db/helpers/requested";
 import {
   expense,
-  product,
   ledgerParty,
+  purchase,
   email as emailTable,
   shipmentSourceCapture,
   vendorAccount,
@@ -62,7 +66,6 @@ import {
   emailLinkedSql,
   emailPendingRelevanceSql,
   historyHeldEmailSql,
-  emailPurchaseAssociationsSql,
   emailReviewConflictSql,
 } from "~/server/domains/email/repo/email-sql";
 import {
@@ -79,7 +82,11 @@ import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolv
 
 type EmailRow = typeof emailTable.$inferSelect;
 
-/** Member-owned navigation derives from evidence; thread context never binds a Purchase. */
+/**
+ * Member-owned navigation derives from evidence; thread context never binds a
+ * Purchase. The Purchases' lines and other mail are declared derived
+ * relations (`email.expenses`, `email.products`, `email.samePurchaseEmails`).
+ */
 export async function readEmailAssociations(
   db: Database | DrizzleTransaction,
   code: string,
@@ -103,35 +110,6 @@ export async function readEmailAssociations(
     db,
     parseEntityId("email", selected.email.id),
   );
-  const purchaseIds = purchases
-    .filter((row) => !row.purchaseDeleted)
-    .map((row) => row.id);
-  const expenses = purchaseIds.length
-    ? await client
-        .select({
-          id: expense.id,
-          shortcode: expense.shortcode,
-          name: expense.name,
-          productId: expense.productId,
-        })
-        .from(expense)
-        .where(
-          and(inArray(expense.purchaseId, purchaseIds), notDeleted(expense)),
-        )
-    : [];
-  const productIds = expenses.flatMap((row) =>
-    row.productId ? [row.productId] : [],
-  );
-  const products = productIds.length
-    ? await client
-        .select({
-          id: product.id,
-          shortcode: product.shortcode,
-          name: product.name,
-        })
-        .from(product)
-        .where(and(inArray(product.id, productIds), notDeleted(product)))
-    : [];
   const emailFields = {
     shortcode: emailTable.shortcode,
     subject: emailTable.subject,
@@ -142,22 +120,6 @@ export async function readEmailAssociations(
     notDeleted(emailTable),
     ne(emailTable.id, selected.email.id),
   );
-  const samePurchaseEmails = purchaseIds.length
-    ? await client
-        .select(emailFields)
-        .from(emailTable)
-        .innerJoin(ledgerParty, owned)
-        .where(
-          and(
-            otherOwnedEmails,
-            sql`EXISTS (
-      SELECT 1 FROM (${emailPurchaseAssociationsSql()}) association
-      WHERE association."purchaseId" = ANY(${columnArrayParam(purchaseIds)})
-    )`,
-          ),
-        )
-        .orderBy(desc(emailTable.receivedAt), emailTable.id)
-    : [];
   const threadEmails = selected.email.threadId
     ? await client
         .select(emailFields)
@@ -180,9 +142,6 @@ export async function readEmailAssociations(
       parseEntityId("email", selected.email.id),
     ),
     purchases,
-    expenses,
-    products,
-    samePurchaseEmails,
     threadEmails,
   };
 }
@@ -245,7 +204,7 @@ export async function hasAcceptedEmailAssociation(
 const emailScope = listPrepare(async (db, filters) => {
   const parsed = emailScopeFilters.parse(filters);
   return {
-    scope: await resolveEmailScope(db, parsed),
+    ...(await resolveEmailScope(db, parsed)),
     fixedLinkState: oneOrManyValues(parsed.linkState)?.length === 1,
   };
 });
@@ -253,6 +212,9 @@ const emailScopeFilters = emailFiltersSchema.pick({
   purchaseId: true,
   vendorId: true,
   vendorAccountId: true,
+  productId: true,
+  expenseId: true,
+  samePurchaseEmailId: true,
   linkState: true,
 });
 
@@ -262,37 +224,132 @@ const inScope = emailScope.predicate(({ scope }) =>
   scope ? emailInScopeSql(scope) : undefined,
 );
 
+/** Each in-scope Email beside the Product, Expense or Email that scoped it. */
+const scopeSubjectsRows = emailScope.rows(({ scope, subject }) =>
+  scope?.kind === "purchases" && subject
+    ? sql`SELECT "Email".id AS "owner",
+        ${subject.entity === "product" ? subject.id : null}::uuid AS "product",
+        ${subject.entity === "expense" ? subject.id : null}::uuid AS "expense",
+        ${subject.entity === "email" ? subject.id : null}::uuid AS "email"
+      FROM "Email" WHERE ${notDeleted("Email")} AND ${emailInScopeSql(scope)}`
+    : sql`SELECT NULL::uuid AS "owner", NULL::uuid AS "product", NULL::uuid AS "expense", NULL::uuid AS "email" WHERE false`,
+);
+
+type EmailScopeFilters = Pick<
+  EmailFilters,
+  | "purchaseId"
+  | "vendorId"
+  | "vendorAccountId"
+  | "productId"
+  | "expenseId"
+  | "samePurchaseEmailId"
+>;
+
+/** The live Purchases on a Product's or Expense's live lines. */
+const linePurchaseIds = async (
+  db: Database | DrizzleTransaction,
+  line: SQL,
+): Promise<PurchaseId[]> => {
+  const rows = await unwrapDb(db)
+    .selectDistinct({ id: purchase.id })
+    .from(expense)
+    .innerJoin(
+      purchase,
+      and(eq(purchase.id, expense.purchaseId), notDeleted(purchase)),
+    )
+    .where(and(line, notDeleted(expense)));
+  return rows.map((row) => parseEntityId("purchase", row.id));
+};
+
 /**
  * The record an Emails section is scoped to, resolved from the list's
- * `purchaseId`/`vendorId`/`vendorAccountId` filter. A declared exception to
- * any-of: `linkState` is relative to one scope record, so exactly one value
- * across the three is accepted (a scalar reads as a one-element list).
+ * Purchase, Vendor, Vendor account, Product, Expense or same-Purchase Email
+ * filter. A declared exception to any-of: `linkState` is relative to one
+ * scope record, so exactly one value across them is accepted (a scalar reads
+ * as a one-element list).
  */
 async function resolveEmailScope(
   db: Database | DrizzleTransaction,
-  filters: Pick<EmailFilters, "purchaseId" | "vendorId" | "vendorAccountId">,
-): Promise<EmailPurchaseScope | null> {
+  filters: EmailScopeFilters,
+): Promise<{
+  scope: EmailPurchaseScope | null;
+  subject: { entity: "product" | "expense" | "email"; id: string } | null;
+}> {
+  const scope = (value: EmailPurchaseScope) => ({
+    scope: value,
+    subject: null,
+  });
   const purchaseIds = oneOrManyValues(filters.purchaseId) ?? [];
   const vendorIds = oneOrManyValues(filters.vendorId) ?? [];
   const vendorAccountIds = oneOrManyValues(filters.vendorAccountId) ?? [];
-  if (purchaseIds.length + vendorIds.length + vendorAccountIds.length > 1)
+  const productIds = oneOrManyValues(filters.productId) ?? [];
+  const expenseIds = oneOrManyValues(filters.expenseId) ?? [];
+  const emailIds = oneOrManyValues(filters.samePurchaseEmailId) ?? [];
+  if (
+    purchaseIds.length +
+      vendorIds.length +
+      vendorAccountIds.length +
+      productIds.length +
+      expenseIds.length +
+      emailIds.length >
+    1
+  )
     throw new Error(
-      "Scope an Email list by one value of purchaseId, vendorId or vendorAccountId.",
+      "Scope an Email list by one value of purchaseId, vendorId, vendorAccountId, productId, expenseId or samePurchaseEmailId.",
     );
   const [purchaseId] = purchaseIds;
   if (purchaseId)
-    return {
+    return scope({
       kind: "purchase",
       purchaseId: await resolveOrThrow(db, "purchase", purchaseId),
-    };
+    });
   const [vendorId] = vendorIds;
   if (vendorId)
-    return {
+    return scope({
       kind: "vendor",
       vendorId: await resolveOrThrow(db, "vendor", vendorId),
+    });
+  const [productId] = productIds;
+  if (productId) {
+    const id = await resolveOrThrow(db, "product", productId);
+    return {
+      scope: {
+        kind: "purchases",
+        purchaseIds: await linePurchaseIds(db, eq(expense.productId, id)),
+        excludeEmailId: null,
+      },
+      subject: { entity: "product", id },
     };
+  }
+  const [expenseId] = expenseIds;
+  if (expenseId) {
+    const id = await resolveOrThrow(db, "expense", expenseId);
+    return {
+      scope: {
+        kind: "purchases",
+        purchaseIds: await linePurchaseIds(db, eq(expense.id, id)),
+        excludeEmailId: null,
+      },
+      subject: { entity: "expense", id },
+    };
+  }
+  const [emailId] = emailIds;
+  if (emailId) {
+    const id = await resolveOrThrow(db, "email", emailId);
+    const purchases = await readEmailPurchaseAssociations(db, id);
+    return {
+      scope: {
+        kind: "purchases",
+        purchaseIds: purchases
+          .filter((row) => !row.purchaseDeleted)
+          .map((row) => parseEntityId("purchase", row.id)),
+        excludeEmailId: id,
+      },
+      subject: { entity: "email", id },
+    };
+  }
   const [vendorAccountId] = vendorAccountIds;
-  if (!vendorAccountId) return null;
+  if (!vendorAccountId) return { scope: null, subject: null };
   const accountId = await resolveOrThrow(db, "vendorAccount", vendorAccountId);
   const [account] = await unwrapDb(db)
     .select({
@@ -303,7 +360,7 @@ async function resolveEmailScope(
     .where(eq(vendorAccount.id, accountId))
     .limit(1);
   if (!account) throw new Error(`${vendorAccountId} does not exist.`);
-  return { kind: "vendorAccount", ...account };
+  return scope({ kind: "vendorAccount", ...account });
 }
 
 const emailRead: ListReadOptions<EmailRow> = {
@@ -556,6 +613,7 @@ export const emailScaffold = listScaffold("email", emailTable, {
     );
   },
   rows: {
+    scopeSubjects: scopeSubjectsRows,
     coverageCandidates: coverageScope.rows(
       (candidates) => sql`
       WITH membership AS (

@@ -3,6 +3,8 @@ import { z } from "zod";
 import { emailLinkState } from "./email-fields";
 import {
   emailShortcode,
+  expenseShortcode,
+  productShortcode,
   purchaseShortcode,
   vendorAccountShortcode,
   vendorShortcode,
@@ -21,8 +23,9 @@ const oneScopeValue = <T extends z.ZodTypeAny>(code: T) =>
  * The derived Emails-section scopes (ADR 0011): Emails related to a Purchase
  * by accepted import evidence, reviewed decisions or a live suggestion; a
  * Vendor's also include its sender-proof mail; an account's are its Vendor's
- * owned by the account's member. `linkState` narrows by the scope-relative
- * state the list shows.
+ * owned by the account's member. A Product's, Expense's or Email's are its
+ * Purchases' Emails (#2264). `linkState` narrows by the scope-relative state
+ * the list shows.
  */
 export const mailCoverageStage = z.enum([
   "known",
@@ -40,6 +43,9 @@ export const emailFilterFields = {
   purchaseId: oneScopeValue(purchaseShortcode).optional(),
   vendorId: oneScopeValue(vendorShortcode).optional(),
   vendorAccountId: oneScopeValue(vendorAccountShortcode).optional(),
+  productId: oneScopeValue(productShortcode).optional(),
+  expenseId: oneScopeValue(expenseShortcode).optional(),
+  samePurchaseEmailId: oneScopeValue(emailShortcode).optional(),
   linkState: oneOrMany(emailLinkState).optional(),
 };
 export const emailFiltersSchema = z.object(emailFilterFields);

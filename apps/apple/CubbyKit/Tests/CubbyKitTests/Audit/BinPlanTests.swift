@@ -100,7 +100,7 @@ struct BinPlanTests {
                 assignment: nil, controls: F.readonly("computed"), result: ["kind": "missing"])
             var fields = Dictionary(
                 uniqueKeysWithValues: [
-                    "product", "aiDescription", "images", "valuationLabel", "valuation",
+                    "tags", "product", "aiDescription", "images", "valuationLabel", "valuation",
                     "dataQuality", "dataGaps", "displayImages",
                 ].map { ($0, missing) })
             let type = JSONValue.string(node.parent == nil ? "house" : "box")
@@ -108,7 +108,7 @@ struct BinPlanTests {
                 assignment: F.value(type), controls: F.editable(),
                 result: F.live(F.decision(type, provenance: F.own)))
             return [
-                "id": .string(node.code), "name": .string(node.name), "aliases": [], "tags": [],
+                "id": .string(node.code), "name": .string(node.name), "aliases": [],
                 "notes": .null, "lastBulkInventory": .null,
                 "createdAt": "2026-01-01T00:00:00.000Z", "updatedAt": "2026-01-01T00:00:00.000Z",
                 "childCount": 0, "directItemCount": 0, "totalItemCount": 0,

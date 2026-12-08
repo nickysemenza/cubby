@@ -1,4 +1,5 @@
 import { entityReportOut } from "@cubby/schemas/entity-report";
+import { parseShortcodeFor } from "@cubby/schemas/identifiers";
 import { testUserId } from "@cubby/schemas/testing";
 import { sha256Hex } from "@cubby/shared/sha256";
 import { eq } from "drizzle-orm";
@@ -20,8 +21,11 @@ import {
   purchase as purchaseTable,
   run,
 } from "~/server/db/schema";
+import { emailScaffold } from "~/server/domains/email/repo/email";
 import { emailReviewReport } from "~/server/domains/email/repo/report-email";
+import { expenseScaffold } from "~/server/domains/expense/repo/lookup";
 import { updatePurchaseEventWhere } from "~/server/domains/financial-transaction/repo/purchase-event-mutations";
+import { productScaffold } from "~/server/domains/product/repo/crud";
 import { queueSearchClassification } from "~/server/domains/purchase-import/repo/gmail/reclassify-state";
 import {
   retainAcceptedSourceFixture,
@@ -287,20 +291,71 @@ describe("Email review report", () => {
     expect(rows(blocks, "Purchase links")).toContainEqual(
       expect.objectContaining({ entity: "purchase", id: purchase.shortcode }),
     );
-    expect(rows(blocks, "Purchase Expenses")).toContainEqual(
-      expect.objectContaining({ entity: "expense", id: expense.shortcode }),
-    );
-    expect(rows(blocks, "Purchase Products")).toContainEqual(
-      expect.objectContaining({ entity: "product", id: item.id }),
-    );
-    expect(
-      rows(blocks, "Emails for the same Purchases").map((row) => row.id),
-    ).toEqual(
+    // The Purchases' lines and other mail are derived relations (#2264):
+    // `email.expenses`, `email.products`, `email.samePurchaseEmails`.
+    const page = { sorts: [], pagination: { pageIndex: 0, pageSize: 50 } };
+    const relations = async (code: string) => {
+      const emailId = parseShortcodeFor("email", code);
+      const [expenses, products, emails] = await Promise.all([
+        expenseScaffold.read(ctx.db, {
+          filters: { emailId: [emailId] },
+          ...page,
+        }),
+        productScaffold.read(ctx.db, {
+          filters: { emailId: [emailId] },
+          ...page,
+        }),
+        emailScaffold.read(ctx.db, {
+          filters: { samePurchaseEmailId: emailId },
+          ...page,
+        }),
+      ]);
+      return {
+        expenses: expenses.data.map((row) => row.id),
+        products: products.data.map((row) => row.id),
+        emails: emails.data.map((row) => row.id),
+      };
+    };
+    const selectedRelations = await relations(selected.email.shortcode);
+    expect(selectedRelations.expenses).toEqual([expense.shortcode]);
+    expect(selectedRelations.products).toEqual([item.id]);
+    expect(selectedRelations.emails).toEqual(
       expect.arrayContaining([
         attachment.email.shortcode,
         lifecycle.email.shortcode,
       ]),
     );
+    // The same membership and link state as the Purchase's own Emails
+    // section, without the Email itself.
+    const purchaseEmails = await emailScaffold.read(ctx.db, {
+      filters: {
+        purchaseId: parseShortcodeFor("purchase", purchase.shortcode),
+      },
+      ...page,
+    });
+    expect([...selectedRelations.emails].sort()).toEqual(
+      purchaseEmails.data
+        .map((row) => row.id)
+        .filter((id) => id !== selected.email.shortcode)
+        .sort(),
+    );
+    // A Product's and an Expense's Emails are their Purchases' Emails.
+    const productEmails = await emailScaffold.read(ctx.db, {
+      filters: { productId: parseShortcodeFor("product", item.id) },
+      ...page,
+    });
+    const expenseEmails = await emailScaffold.read(ctx.db, {
+      filters: { expenseId: parseShortcodeFor("expense", expense.shortcode) },
+      ...page,
+    });
+    for (const scoped of [productEmails, expenseEmails])
+      expect(scoped.data.map((row) => row.id)).toEqual(
+        expect.arrayContaining([
+          selected.email.shortcode,
+          attachment.email.shortcode,
+          lifecycle.email.shortcode,
+        ]),
+      );
     expect(rows(blocks, "Gmail thread context").map((row) => row.id)).toEqual(
       expect.arrayContaining([
         dismissed.email.shortcode,
@@ -332,8 +387,9 @@ describe("Email review report", () => {
     ).toContain(purchase.shortcode);
     const dismissedBlocks = await report(dismissed.email.shortcode);
     // A dismissal is a reviewed pair, never a link to the Purchase's money.
-    expect(rows(dismissedBlocks, "Purchase Expenses")).toEqual([]);
-    expect(rows(dismissedBlocks, "Purchase Products")).toEqual([]);
+    const dismissedRelations = await relations(dismissed.email.shortcode);
+    expect(dismissedRelations.expenses).toEqual([]);
+    expect(dismissedRelations.products).toEqual([]);
     expect(rows(dismissedBlocks, "Purchase links")).toEqual([
       expect.objectContaining({
         entity: "purchase",

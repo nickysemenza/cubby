@@ -509,8 +509,15 @@ type EntityInspectorOptionValue =
       recovery: string;
     }>;
 
-type EntityInspectorOption = Readonly<
-  Record<string, EntityInspectorOptionValue>
+/** A filter option, with the patch its preset value expands to. */
+type EntityFilterOptionMetadata = Readonly<
+  Record<
+    string,
+    | EntityInspectorOptionValue
+    | Readonly<
+        Record<string, string | number | boolean | readonly string[] | null>
+      >
+  >
 >;
 
 type EntityFilterDescriptorMetadata = {
@@ -520,7 +527,7 @@ type EntityFilterDescriptorMetadata = {
   kind: string;
   placeholder: string;
 
-  options: readonly EntityInspectorOption[] | null;
+  options: readonly EntityFilterOptionMetadata[] | null;
   optionsRef: EntityPortSourceRef | null;
   optionsKey: string | null;
   optionSource?: NonNullable<

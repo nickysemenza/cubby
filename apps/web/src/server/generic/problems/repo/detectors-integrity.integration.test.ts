@@ -14,10 +14,12 @@ import { getDb } from "~/server/db/helpers/core";
 import { insertAndReturn } from "~/server/db/helpers/crud";
 import {
   entityAttachment,
+  entityExternalId,
   entityLink,
   imageDerivative,
 } from "~/server/db/schema";
 import { findOrCreateVendor } from "~/server/domains/vendor/repo/vendor";
+import { ensureExternalSources } from "~/server/generic/entity-links/repo/entity-external-ids";
 import { linkValues } from "~/server/generic/entity-links/repo/entity-links";
 
 import {
@@ -72,35 +74,51 @@ const attachTo = async (db: Database, targetId: string, entity: Entity) =>
     purpose: entity === "product" ? "item" : null,
   });
 
+type Source = {
+  id: string;
+  /** The owning entity's shortcode, when the edge names one. */
+  sourceHandle?: string;
+  identifier?: { source: string; kind: string; externalId: string };
+};
+
 type EdgeCase = {
   edgeKey: string;
   target: Entity;
-  makeTarget: (db: Database) => Promise<{ id: string }>;
-  makeSource: (db: Database, targetId: string) => Promise<{ id: string }>;
+  makeTarget: (db: Database) => Promise<{ id: string; shortcode: string }>;
+  makeSource: (db: Database, targetId: string) => Promise<Source>;
 };
+
+const selfSource = ({ id, shortcode }: { id: string; shortcode: string }) => ({
+  id,
+  sourceHandle: shortcode,
+});
 
 const EDGE_CASES: EdgeCase[] = [
   {
     edgeKey: "Task.projectId",
     target: "project",
     makeTarget: mkProject,
-    makeSource: (db, targetId) =>
-      insertWithShortcode(db, "task", {
-        name: uniq("Task"),
-        trade: "other",
-        projectId: parseEntityId("project", targetId),
-      }),
+    makeSource: async (db, targetId) =>
+      selfSource(
+        await insertWithShortcode(db, "task", {
+          name: uniq("Task"),
+          trade: "other",
+          projectId: parseEntityId("project", targetId),
+        }),
+      ),
   },
   {
     edgeKey: "Location.parentId",
     target: "location",
     makeTarget: mkLocation,
-    makeSource: (db, targetId) =>
-      insertWithShortcode(db, "location", {
-        name: uniq("Location"),
-        type: "box",
-        parentId: parseEntityId("location", targetId),
-      }),
+    makeSource: async (db, targetId) =>
+      selfSource(
+        await insertWithShortcode(db, "location", {
+          name: uniq("Location"),
+          type: "box",
+          parentId: parseEntityId("location", targetId),
+        }),
+      ),
   },
   {
     // A link from a deleted Project must not also report other link kinds
@@ -130,6 +148,44 @@ const EDGE_CASES: EdgeCase[] = [
     target: "location",
     makeTarget: mkLocation,
     makeSource: (db, targetId) => attachTo(db, targetId, "location"),
+  },
+  {
+    // A child row names its owner: the attachment's entity, not the image.
+    edgeKey: "EntityAttachment.imageId",
+    target: "image",
+    makeTarget: mkImage,
+    makeSource: async (db, targetId) => {
+      const owner = await mkProduct(db);
+      const row = await insertAndReturn(db, entityAttachment, {
+        entityId: owner.id,
+        entityKind: "product",
+        imageId: parseEntityId("image", targetId),
+        purpose: "item",
+      });
+      return { id: row.id, sourceHandle: owner.shortcode };
+    },
+  },
+  {
+    // An outside identifier reports the identifier itself as evidence.
+    edgeKey: "EntityExternalId.entityId",
+    target: "product",
+    makeTarget: mkProduct,
+    makeSource: async (db, targetId) => {
+      const identifier = {
+        source: "liveness-test",
+        kind: "asin",
+        externalId: uniq("B0LIVE"),
+      };
+      await ensureExternalSources(db, [identifier.source]);
+      const row = await insertAndReturn(db, entityExternalId, {
+        ...identifier,
+        kind: "asin",
+        entityId: targetId,
+        entityKind: "product",
+        isPrimary: true,
+      });
+      return { id: row.id, identifier };
+    },
   },
   {
     edgeKey: "ImageDerivative.imageId",
@@ -185,8 +241,11 @@ async function seedViolations(db: Database, deleteSources: boolean) {
       role: audited.role,
       targetEntity: edgeCase.target,
       targetId: target.id,
+      targetHandle: target.shortcode,
       sourceTable: audited.sourceTable,
       sourceId: source.id,
+      sourceHandle: source.sourceHandle ?? null,
+      identifier: source.identifier ?? null,
       sourceSoftDeletable: audited.sourceSoftDeletable,
     });
   }

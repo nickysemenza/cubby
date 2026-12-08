@@ -39,6 +39,8 @@ export const TELEMETRY_DATASET = "cubby_telemetry";
  *    - `double2`: durationMs
  *    - `double3`: resultBytes
  *    - `double4`: sqlStatements
+ *    - `double5`: attributionOnly (`1` for a further entity of a mixed-entity
+ *      call, which call counts exclude; `0` for the call's own row)
  *
  * 2. `index1 = "db_op"` — per-invocation operational / Hyperdrive summary:
  *    - `blob1`:    route (`"POST /api/mcp"`, `"GET /products/:id"`, `"queue:cubby-background"`)
@@ -110,6 +112,7 @@ export function recordMcpToolCall(
         finiteNonNegative(event.durationMs),
         finiteNonNegative(event.resultBytes),
         finiteNonNegative(event.sqlStatements),
+        event.attributionOnly ? 1 : 0,
       ],
     });
   } catch (error) {

@@ -11,7 +11,9 @@ import {
 import { createDatabaseClientConstructor } from "./db/db-pg-client";
 import {
   acquireTracedConnection,
+  attachPoolErrorListener,
   type RequestDbRole,
+  shouldEvictClient,
   tracePool,
 } from "./db/db-pg-tracing";
 import { DatabaseRuntimeResolver } from "./db/db-runtime-resolver";
@@ -43,6 +45,7 @@ const runtimeForPool = (
     close: () => pool.end(),
     withConnection: async (fn) => {
       const connection = await acquireTracedConnection(tracedPool, false);
+      let failed: unknown;
       try {
         return await fn(
           drizzleNodePostgres({
@@ -50,8 +53,15 @@ const runtimeForPool = (
             paramsInErrors: true,
           }),
         );
+      } catch (error) {
+        failed = error;
+        throw error;
       } finally {
-        connection.release();
+        if (failed !== undefined && shouldEvictClient(failed)) {
+          connection.release(true);
+        } else {
+          connection.release();
+        }
       }
     },
   };
@@ -65,18 +75,17 @@ const createPoolRuntime = (
   idleTimeoutMillis?: number,
   connectionTimeoutMillis?: number,
   originStatementTimeoutMs?: number,
-): DatabaseRuntime =>
-  runtimeForPool(
-    new pg.Pool({
-      connectionString,
-      max,
-      ...(connectionTimeoutMillis !== undefined && { connectionTimeoutMillis }),
-      ...(idleTimeoutMillis !== undefined && { idleTimeoutMillis }),
-      Client: createDatabaseClientConstructor(role, nextClientOrdinal),
-    }),
-    role,
-    originStatementTimeoutMs,
-  );
+): DatabaseRuntime => {
+  const pool = new pg.Pool({
+    connectionString,
+    max,
+    ...(connectionTimeoutMillis !== undefined && { connectionTimeoutMillis }),
+    ...(idleTimeoutMillis !== undefined && { idleTimeoutMillis }),
+    Client: createDatabaseClientConstructor(role, nextClientOrdinal),
+  });
+  attachPoolErrorListener(pool, role);
+  return runtimeForPool(pool, role, originStatementTimeoutMs);
+};
 
 declare const __CF_WORKERS__: boolean | undefined;
 const isCloudflareWorkerBuild = (

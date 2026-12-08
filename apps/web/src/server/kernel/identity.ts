@@ -31,6 +31,7 @@ import { rowIndexChanges, rowIndexKeys } from "./index-keys";
 import {
   bindingEventKey,
   bindingFactKey,
+  bindingScopeKey,
   decisionKey,
   ownerKey,
   recordOwnerKeys,
@@ -400,13 +401,20 @@ export async function mergeRecords(
         stage = excluded.stage, "mergedIntoKey" = excluded."mergedIntoKey",
         gaps = '[]'::jsonb, "nextActor" = NULL, "firstGap" = NULL,
         "reconciliationBasis" = NULL`);
-    const moved = await q.execute<{ factKind: string; factId: string }>(sql`
+    const moved = await q.execute<{
+      factKind: string;
+      factId: string;
+      scopeKind: string;
+      scopeKey: string;
+    }>(sql`
       UPDATE "EvidenceBinding" SET "eventKey" = ${survivor!.key}
       WHERE "eventKey" = ${owner.key}
-      RETURNING "factKind", "factId"`);
+      RETURNING "factKind", "factId", "scopeKind", "scopeKey"`);
     keys.push(bindingEventKey(owner.key), bindingEventKey(survivor!.key));
-    for (const fact of moved.rows)
+    for (const fact of moved.rows) {
       keys.push(bindingFactKey({ kind: fact.factKind, id: fact.factId }));
+      keys.push(bindingScopeKey({ kind: fact.scopeKind, key: fact.scopeKey }));
+    }
   }
   const consumers = workItemConsumers(registry);
   await syncWorkItemsForScopes(

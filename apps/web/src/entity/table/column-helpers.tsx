@@ -200,7 +200,8 @@ function IdentityLines({
               node: (
                 <CopyableShortcode
                   code={code}
-                  className="text-2xs tracking-tight text-muted-foreground [&_svg]:hidden hover:[&_svg]:inline"
+                  hoverIcon
+                  className="text-2xs tracking-tight text-muted-foreground"
                 />
               ),
             },

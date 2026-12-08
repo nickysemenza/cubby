@@ -1,0 +1,428 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "1f12b7b0-7002-4b97-aa62-1512c608082c",
+  "prevIds": [
+    "98ab309a-b2d8-4c0a-ad34-1911af6f366c"
+  ],
+  "footprints": [
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "ProductCoverLookup"
+      ],
+      "writes": [
+        "s|tbl|public.ProductCoverLookup",
+        "n|tbl|public.ProductCoverLookup",
+        "e|tbl|public.ProductCoverLookup",
+        "n|rel|public.ProductCoverLookup",
+        "n|type|public.ProductCoverLookup",
+        "n|rel|public.ProductCoverLookup_pkey"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "ProductCoverLookup",
+        "ProductCoverLookup_due_idx"
+      ],
+      "writes": [
+        "s|idx|public.ProductCoverLookup_due_idx",
+        "n|idx|public.ProductCoverLookup_due_idx",
+        "e|idx|public.ProductCoverLookup_due_idx",
+        "n|rel|public.ProductCoverLookup_due_idx"
+      ],
+      "reads": [
+        "n|tbl|public.ProductCoverLookup",
+        "n|sch|public",
+        "n|col|public.ProductCoverLookup.nextAttemptAt"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "ProductCoverLookup"
+      ],
+      "writes": [
+        "s|fk|public.ProductCoverLookup.ProductCoverLookup_productId_Entity_id_fk",
+        "n|fk|public.ProductCoverLookup.ProductCoverLookup_productId_Entity_id_fk",
+        "e|fk|public.ProductCoverLookup.ProductCoverLookup_productId_Entity_id_fk",
+        "n|con|public.ProductCoverLookup.ProductCoverLookup_productId_Entity_id_fk"
+      ],
+      "reads": [
+        "n|tbl|public.ProductCoverLookup",
+        "n|sch|public",
+        "n|tbl|public.Entity",
+        "n|sch|public",
+        "n|col|public.ProductCoverLookup.productId",
+        "n|col|public.Entity.id",
+        "e|uniqueness|public.Entity.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "ProductCoverLookup"
+      ],
+      "writes": [
+        "s|fk|public.ProductCoverLookup.ProductCoverLookup_imageId_Entity_id_fk",
+        "n|fk|public.ProductCoverLookup.ProductCoverLookup_imageId_Entity_id_fk",
+        "e|fk|public.ProductCoverLookup.ProductCoverLookup_imageId_Entity_id_fk",
+        "n|con|public.ProductCoverLookup.ProductCoverLookup_imageId_Entity_id_fk"
+      ],
+      "reads": [
+        "n|tbl|public.ProductCoverLookup",
+        "n|sch|public",
+        "n|tbl|public.Entity",
+        "n|sch|public",
+        "n|col|public.ProductCoverLookup.imageId",
+        "n|col|public.Entity.id",
+        "e|uniqueness|public.Entity.id"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "ProductCoverLookup",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "ProductCoverLookup",
+        "name": "productId",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "ProductCoverLookup",
+        "name": "requestId",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "gen_random_uuid()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "ProductCoverLookup",
+        "name": "gtin",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "ProductCoverLookup",
+        "name": "lookupCode",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "ProductCoverLookup",
+        "name": "galleryFingerprint",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "ProductCoverLookup",
+        "name": "status",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "'pending'",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "ProductCoverLookup",
+        "name": "attempts",
+        "type": "integer",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "0",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "ProductCoverLookup",
+        "name": "nextAttemptAt",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "ProductCoverLookup",
+        "name": "lastError",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "ProductCoverLookup",
+        "name": "sourceUrl",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "ProductCoverLookup",
+        "name": "imageId",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "ProductCoverLookup",
+        "name": "requestedAt",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "ProductCoverLookup",
+        "name": "completedAt",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "ProductCoverLookup",
+        "name": "updatedAt",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "ProductCoverLookup",
+        "name": "ProductCoverLookup_due_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "nextAttemptAt",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": "\"status\" = 'pending'",
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "ProductCoverLookup",
+        "name": "ProductCoverLookup_productId_Entity_id_fk",
+        "nameExplicit": true,
+        "columns": [
+          "productId"
+        ],
+        "schemaTo": "public",
+        "tableTo": "Entity",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "ProductCoverLookup",
+        "name": "ProductCoverLookup_imageId_Entity_id_fk",
+        "nameExplicit": true,
+        "columns": [
+          "imageId"
+        ],
+        "schemaTo": "public",
+        "tableTo": "Entity",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "SET NULL",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "ProductCoverLookup",
+        "name": "ProductCoverLookup_pkey",
+        "columns": [
+          "productId"
+        ],
+        "nameExplicit": false,
+        "entityType": "pks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "ProductCoverLookup",
+        "name": "ProductCoverLookup_status_check",
+        "value": "\"status\" IN ('pending', 'attached', 'no_image', 'failed', 'cancelled')",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "ProductCoverLookup",
+        "name": "ProductCoverLookup_attempts_check",
+        "value": "\"attempts\" >= 0",
+        "entityType": "checks"
+      }
+    }
+  ]
+}

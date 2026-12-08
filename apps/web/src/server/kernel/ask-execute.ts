@@ -603,12 +603,27 @@ export async function withAsk<I, O>(
         row.id,
         kind.claimLimit,
         kind.runOwner,
+        { allowUndeclaredWait: kind.hosted },
       );
-      if (!held)
+      if (!held) {
+        const waiting = new Date(row.availableAt) > new Date();
+        const message = waiting
+          ? `The ${kind.feature} call waits until ${row.availableAt}${row.waitCause ? ` for ${row.waitCause}` : " before its next try"}; no call was placed.`
+          : `Another request holds this ask${kind.claimLimit ? " or its claim partition is full" : ""}; no duplicate call was placed.`;
+        // Preserve a declared wait's exact deadline instead of inflating it to a full claim lease.
+        if (waiting && row.waitCause && !row.claimDeadline) {
+          throw new WorkDeferredError(
+            message,
+            new Date(row.availableAt),
+            kind.hosted
+              ? "provider_capacity"
+              : row.waitCause === "rate_limit"
+                ? "rate_limit"
+                : "provider_capacity",
+          );
+        }
         throw inFlight(
-          new Date(row.availableAt) > new Date()
-            ? `The ${kind.feature} call waits until ${row.availableAt}${row.waitCause ? ` for ${row.waitCause}` : " before its next try"}; no call was placed.`
-            : `Another request holds this ask${kind.claimLimit ? " or its claim partition is full" : ""}; no duplicate call was placed.`,
+          message,
           kind.hosted
             ? Math.max(
                 row.claimDeadline
@@ -618,6 +633,7 @@ export async function withAsk<I, O>(
               )
             : 0,
         );
+      }
       // Another caller's failed try may have retired the waiters this call
       // restored before its claim; holding the claim now, restore them again so
       // an outcome of this send reaches its Run and Pass.

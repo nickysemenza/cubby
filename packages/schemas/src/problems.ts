@@ -465,6 +465,15 @@ export const rawProblemDetectors = {
       entity: z.string().min(1),
       naturalKey: z.string().min(1),
       entityId: z.string().uuid(),
+      /** The target's shortcode; null when the row no longer exists. */
+      entityHandle: z
+        .union([
+          purchaseShortcode,
+          expenseShortcode,
+          financialTransactionShortcode,
+          vendorShortcode,
+        ])
+        .nullable(),
       description: z.string().min(1),
     }),
   ),

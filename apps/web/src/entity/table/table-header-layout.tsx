@@ -28,6 +28,7 @@ import { type ReactNode, useCallback, useMemo, useRef } from "react";
 
 import { EntityIcon } from "~/entity/entities";
 import { FieldProvenance } from "~/entity/fields/field-provenance";
+import { useHydrated } from "~/lib/hooks/use-hydrated";
 import {
   pinnedColumnPosition,
   isLockedColumn,
@@ -394,6 +395,120 @@ function HeaderHoverChrome({
   );
 }
 
+function HeaderTitle<TData extends RowData>({
+  header,
+  table,
+  styles,
+  headerLabel,
+  numeric,
+  sortDirection,
+}: {
+  header: Header<typeof cubbyTableFeatures, TData, unknown>;
+  table: Table<TData>;
+  styles: HeaderStyles;
+  headerLabel: string;
+  numeric: boolean;
+  sortDirection: false | "asc" | "desc";
+}) {
+  return (
+    <span
+      className={cn(
+        "flex min-w-0 flex-1 items-center gap-1",
+        // Numeric labels end flush with their right-aligned values; the sort
+        // arrow leads instead of pushing the label off that edge.
+        numeric && "flex-row-reverse",
+      )}
+    >
+      <HeaderLabel label={headerLabel}>
+        {header.column.id === "select" ? (
+          <table.Subscribe source={table.atoms.rowSelection!}>
+            {() => headerContent(header)}
+          </table.Subscribe>
+        ) : (
+          headerContent(header)
+        )}
+      </HeaderLabel>
+      {header.column.getIsFiltered() && (
+        <FunnelSimpleIcon
+          data-header-filtered=""
+          className="size-3 shrink-0 text-info"
+          aria-label="Filtered"
+        />
+      )}
+      {sortIcon(sortDirection, styles)}
+      {sortDirection && table.state.sorting.length > 1 && (
+        <span className="text-3xs text-muted-foreground tabular-nums">
+          {header.column.getSortIndex() + 1}
+        </span>
+      )}
+    </span>
+  );
+}
+
+/**
+ * First-paint header cell emitted during SSR and the initial hydration pass
+ * while the document is inert. Renders identical visible geometry, labels,
+ * active filter marks and sort arrows, deferring invisible hover-only controls
+ * (reorder grip, provenance/sort rail, column menu, resize handle, DnD hooks)
+ * until hydration completes.
+ */
+function StaticHeader<TData extends RowData>({
+  header,
+  table,
+  styles,
+}: {
+  header: Header<typeof cubbyTableFeatures, TData, unknown>;
+  table: Table<TData>;
+  styles: HeaderStyles;
+}) {
+  const sortDirection = header.column.getIsSorted();
+  const numeric = header.column.columnDef.meta?.numeric ?? false;
+  const { pinned, boundary, inset } = pinnedColumnPosition(
+    table,
+    header.column,
+  );
+  const headerLabel = sortableHeaderLabel(header);
+
+  return (
+    <TableHead
+      data-column-id={header.column.id}
+      colSpan={header.colSpan}
+      aria-sort={ariaSort(sortDirection)}
+      data-sorted={sortDirection || undefined}
+      data-pinned={pinned || undefined}
+      className={cn(
+        "group/th relative",
+        styles.header,
+        numeric && "text-right",
+        header.column.columnDef.meta?.className,
+        "font-sans",
+        sortDirection && "bg-muted/50",
+        pinned && "sticky z-40 bg-card",
+        boundary,
+      )}
+      style={inset}
+    >
+      <div className="flex min-w-0 items-center">
+        <span
+          className={cn(
+            "inline-flex h-(--control-height-xs) min-w-0 flex-1 items-center gap-1",
+            numeric ? "justify-end" : "justify-start",
+          )}
+        >
+          <HeaderTitle
+            header={header}
+            table={table}
+            styles={styles}
+            headerLabel={headerLabel}
+            numeric={numeric}
+            sortDirection={sortDirection}
+          />
+        </span>
+      </div>
+    </TableHead>
+  );
+}
+
 function SortableHeader<TData extends RowData>({
   header,
   table,
@@ -428,37 +543,14 @@ function SortableHeader<TData extends RowData>({
   // and the source icon overlay the header's free edge while it is hovered or
   // focused, so the column is as narrow as its label or values.
   const title = (
-    <span
-      className={cn(
-        "flex min-w-0 flex-1 items-center gap-1",
-        // Numeric labels end flush with their right-aligned values; the sort
-        // arrow leads instead of pushing the label off that edge.
-        numeric && "flex-row-reverse",
-      )}
-    >
-      <HeaderLabel label={headerLabel}>
-        {header.column.id === "select" ? (
-          <table.Subscribe source={table.atoms.rowSelection!}>
-            {() => headerContent(header)}
-          </table.Subscribe>
-        ) : (
-          headerContent(header)
-        )}
-      </HeaderLabel>
-      {header.column.getIsFiltered() && (
-        <FunnelSimpleIcon
-          data-header-filtered=""
-          className="size-3 shrink-0 text-info"
-          aria-label="Filtered"
-        />
-      )}
-      {sortIcon(sortDirection, styles)}
-      {sortDirection && table.state.sorting.length > 1 && (
-        <span className="text-3xs text-muted-foreground tabular-nums">
-          {header.column.getSortIndex() + 1}
-        </span>
-      )}
-    </span>
+    <HeaderTitle
+      header={header}
+      table={table}
+      styles={styles}
+      headerLabel={headerLabel}
+      numeric={numeric}
+      sortDirection={sortDirection}
+    />
   );
   const hoverChrome = (
     <HeaderHoverChrome
@@ -600,6 +692,7 @@ function TableHeaderLayout<TData extends RowData>({
   styles: HeaderStyles;
   isDebugEnabled: boolean;
 }) {
+  const hydrated = useHydrated();
   const dndProps = useColumnLayoutDndProps("column position");
   // Header drags stay inside their pin region; the customizer moves columns
   // between regions. Declared groups stay whole: with no band painted, a drag
@@ -636,6 +729,54 @@ function TableHeaderLayout<TData extends RowData>({
     [visibleColumns, unpaintedColumns],
   );
 
+  const headerRows = Array.from({ length: depth }, (_, index) => {
+    const leading = [
+      ...(start[index]?.headers ?? []),
+      ...(center[index]?.headers ?? []),
+    ];
+    const trailing = end[index]?.headers ?? [];
+    const renderHeader = (header: (typeof leading)[number]) =>
+      hydrated ? (
+        <SortableHeader
+          key={header.id}
+          header={header}
+          table={table}
+          styles={styles}
+        />
+      ) : (
+        <StaticHeader
+          key={header.id}
+          header={header}
+          table={table}
+          styles={styles}
+        />
+      );
+    return (
+      <TableRow
+        // Column changes must not remount an open filter menu.
+        key={`header-level-${index}`}
+        className="border-b border-border/50"
+      >
+        {leading.filter((header) => painted(header.column)).map(renderHeader)}
+        {/* The spacer sits before the end-pinned columns so row actions
+            stay at the table's right edge instead of floating mid-row
+            ahead of an empty gutter. */}
+        <TableHead
+          data-spacer
+          aria-hidden
+          scope={undefined}
+          className={cn(styles.header, "px-0")}
+        />
+        {trailing.filter((header) => painted(header.column)).map(renderHeader)}
+        {isDebugEnabled && (
+          <TableHead className={styles.header}>Debug</TableHead>
+        )}
+      </TableRow>
+    );
+  });
+
+  if (!hydrated) return <>{headerRows}</>;
+
   return (
     <DndContext
       {...dndProps}
@@ -643,47 +784,7 @@ function TableHeaderLayout<TData extends RowData>({
       onDragEnd={onDragEnd}
     >
       <SortableContext items={items} strategy={horizontalListSortingStrategy}>
-        {Array.from({ length: depth }, (_, index) => {
-          const leading = [
-            ...(start[index]?.headers ?? []),
-            ...(center[index]?.headers ?? []),
-          ];
-          const trailing = end[index]?.headers ?? [];
-          const renderHeader = (header: (typeof leading)[number]) => (
-            <SortableHeader
-              key={header.id}
-              header={header}
-              table={table}
-              styles={styles}
-            />
-          );
-          return (
-            <TableRow
-              // Column changes must not remount an open filter menu.
-              key={`header-level-${index}`}
-              className="border-b border-border/50"
-            >
-              {leading
-                .filter((header) => painted(header.column))
-                .map(renderHeader)}
-              {/* The spacer sits before the end-pinned columns so row actions
-                  stay at the table's right edge instead of floating mid-row
-                  ahead of an empty gutter. */}
-              <TableHead
-                data-spacer
-                aria-hidden
-                scope={undefined}
-                className={cn(styles.header, "px-0")}
-              />
-              {trailing
-                .filter((header) => painted(header.column))
-                .map(renderHeader)}
-              {isDebugEnabled && (
-                <TableHead className={styles.header}>Debug</TableHead>
-              )}
-            </TableRow>
-          );
-        })}
+        {headerRows}
       </SortableContext>
     </DndContext>
   );

@@ -98,7 +98,8 @@ const requiredRunExecutionSchema = z.object({
 const emptyInputSchema = z.object({});
 
 export type ToolArguments = AgentToolArguments;
-export type ToolEntityExtractor = (params: ToolArguments) => string | undefined;
+/** Every distinct entity a call acted on, in input order. */
+export type ToolEntityExtractor = (params: ToolArguments) => readonly string[];
 type ToolExtra = Parameters<ToolCallback<typeof emptyInputSchema>>[1];
 type JsonObject = Extract<JSONType, { [key: string]: JSONType }>;
 
@@ -433,7 +434,8 @@ type CompiledAction = {
    * is a batch that governs each item's delegated write itself.
    */
   composite: boolean;
-  telemetryEntity: (input: ActionValue) => string | undefined;
+  /** Every distinct entity the call acted on, in input order; a batch names each item's. */
+  telemetryEntities: (input: ActionValue) => readonly string[];
   /** Refuses parsed input the schema cannot, as invalid input. */
   check?: (input: ActionValue) => void;
   /**
@@ -467,10 +469,18 @@ const entityOf = z.object({ entity: z.string() });
 const batchItems = z.object({ items: z.array(z.unknown()) });
 const commandItems = z.object({ commands: z.array(z.unknown()) });
 
-/** The first item of a batch input, whose entity names the call for telemetry. */
-const firstItem = (input: ActionValue) =>
-  batchItems.safeParse(input).data?.items[0] ??
-  commandItems.safeParse(input).data?.commands[0];
+/** A batch input's items, so telemetry can attribute each one. */
+const batchItemsOf = (input: ActionValue): readonly unknown[] | undefined =>
+  batchItems.safeParse(input).data?.items ??
+  commandItems.safeParse(input).data?.commands;
+
+const distinctEntities = (
+  entities: Iterable<string | undefined>,
+): readonly string[] => [
+  ...new Set(
+    [...entities].filter((entity): entity is string => entity !== undefined),
+  ),
+];
 
 /** Strip a kernel verb's fixed `action` literal from the schema published inside `input`. */
 function omitKernelVerbAction(schema: z.ZodType): z.ZodType {
@@ -599,10 +609,17 @@ function compileAction(
         check: (input: ActionValue) =>
           paged.check(z.looseObject({}).parse(input)),
       }),
-      telemetryEntity: (input) =>
-        spec.telemetryEntity?.(input) ??
-        entityOf.safeParse(input).data?.entity ??
-        entityOf.safeParse(firstItem(input)).data?.entity,
+      telemetryEntities: (input) => {
+        const own =
+          spec.telemetryEntity?.(input) ??
+          entityOf.safeParse(input).data?.entity;
+        if (own) return [own];
+        return distinctEntities(
+          (batchItemsOf(input) ?? []).map(
+            (item) => entityOf.safeParse(item).data?.entity,
+          ),
+        );
+      },
       invoke: (input, call, name, execution) => {
         if (!paged) return runKernel(input, call, name, execution);
         const parsed = z.looseObject({}).parse(input);
@@ -669,12 +686,14 @@ function compileAction(
       output: batchOutputSchema(memberOutput),
       parsesOutput: false,
       composite: true,
-      telemetryEntity: (value) => {
-        const item = firstItem(value);
-        return (
-          spec.telemetryEntity?.(item) ?? entityOf.safeParse(item).data?.entity
-        );
-      },
+      telemetryEntities: (value) =>
+        distinctEntities(
+          (batchItemsOf(value) ?? []).map(
+            (item) =>
+              spec.telemetryEntity?.(item) ??
+              entityOf.safeParse(item).data?.entity,
+          ),
+        ),
       invoke: (value, call, name, execution, raw) => {
         const parsed = parsedBatch.parse(value);
         const rawItems = batchItems.parse(raw).items;
@@ -729,8 +748,10 @@ function compileAction(
       check: (input: ActionValue) =>
         paged.check(z.looseObject({}).parse(input)),
     }),
-    telemetryEntity: (input) =>
-      spec.telemetryEntity?.(input) ?? entityOf.safeParse(input).data?.entity,
+    telemetryEntities: (input) =>
+      distinctEntities([
+        spec.telemetryEntity?.(input) ?? entityOf.safeParse(input).data?.entity,
+      ]),
     invoke: (input, call, _name, _execution, raw) =>
       paged
         ? paged.read(z.looseObject({}).parse(input), raw, (member) =>
@@ -1155,9 +1176,9 @@ function registerCompiledTool(
   remember(toolActionNames, server, tool.name, new Set(tool.actionNames));
   remember(toolEntityExtractors, server, tool.name, (params) => {
     const call = toolCall(tool, params);
-    if (call.kind !== "action") return undefined;
+    if (call.kind !== "action") return [];
     const { action } = call;
-    return action.telemetryEntity(
+    return action.telemetryEntities(
       action.input.parse(
         action.prepareInput(actionArguments(action, call.args(), undefined)),
       ),
@@ -1215,7 +1236,7 @@ function registerCompiledTool(
         );
         const input = action.input.parse(raw);
         action.check?.(input);
-        entity = action.telemetryEntity(input);
+        entity = action.telemetryEntities(input)[0];
         stage = "context";
         if (delegation) {
           assertPiControl(action.name, raw);

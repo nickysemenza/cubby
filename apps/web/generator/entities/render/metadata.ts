@@ -236,15 +236,9 @@ export const renderEntityMetadataArtifacts = (
           countable: entity.descriptor.countable === true,
           kernelActions,
           filterUrlKeys: entity.filterUrlKeys,
-          // Presets are runtime behavior (`entity-filter-bindings.gen.ts`), not
-          // inspector metadata.
-          filterDescriptors: entity.filterDescriptors.map((descriptor) => ({
-            ...descriptor,
-            options:
-              descriptor.options?.map(
-                ({ expand: _expand, ...option }) => option,
-              ) ?? null,
-          })),
+          // Option presets stay: Problems compile their server filters from
+          // these descriptors (`problem-filter-semantics.ts`).
+          filterDescriptors: entity.filterDescriptors,
           mcpOperations,
           mcpOwner,
           lifecycle: {

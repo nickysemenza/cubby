@@ -171,6 +171,25 @@ export const renderRelationArtifacts = (
     },
     {
       relativePath:
+        "apps/web/src/entity/generated/relation-mutation-targets.gen.ts",
+      source: tsModule({
+        consts: [
+          {
+            // Zero-import client-safe table so cache-tags.ts (in the root
+            // entry's static closure) never pulls lazy entity schemas.
+            name: "generatedRelationMutationTargets",
+            value: Object.fromEntries(
+              relationMutations.map(({ entity, relation, target }) => [
+                `${entity}:${relation}`,
+                target,
+              ]),
+            ),
+          },
+        ],
+      }),
+    },
+    {
+      relativePath:
         "apps/web/src/server/generated/entity-relation-contracts.gen.ts",
       source: tsModule({
         imports: [

@@ -93,6 +93,7 @@ it("delegates daytime cron ticks to HouseholdMachineryDO.watchdogTick and dedupl
     "purchase.mailbox-discovery",
     "purchase.recorded-order-history",
     "oauth.prune",
+    "product.cover-lookup",
   ]) {
     const entry = await machinery.getScheduledPass(name);
     expect(entry).not.toBeNull();

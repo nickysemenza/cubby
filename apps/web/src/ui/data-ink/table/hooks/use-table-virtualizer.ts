@@ -320,14 +320,20 @@ export function useTableVirtualizer({
       }
       lastRangeStartRef.current = range.startIndex;
       const direction = scrollDirectionRef.current;
-      const before =
-        direction === "forward"
+      // SSR and the hydrating pass cannot scroll yet (the document is inert)
+      // and off-screen runway rows are clipped by the 60vh pane. Emit only the
+      // visible first-screen rows until hydration completes, then attach the
+      // full scroll runway.
+      const before = !hydrated
+        ? 0
+        : direction === "forward"
           ? trailingOverscan
           : direction === "backward"
             ? forwardOverscan
             : idleOverscan;
-      const after =
-        direction === "forward"
+      const after = !hydrated
+        ? 0
+        : direction === "forward"
           ? forwardOverscan
           : direction === "backward"
             ? trailingOverscan
@@ -346,6 +352,7 @@ export function useTableVirtualizer({
     [
       forwardOverscan,
       headerIndexes,
+      hydrated,
       idleOverscan,
       retainedIndex,
       trailingOverscan,
@@ -377,7 +384,7 @@ export function useTableVirtualizer({
       if (kind === "detail") return ROW_DETAIL_ESTIMATE;
       return rowHeight;
     },
-    overscan: idleOverscan,
+    overscan: hydrated ? idleOverscan : 0,
     rangeExtractor,
   });
 

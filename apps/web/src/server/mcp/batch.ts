@@ -290,7 +290,8 @@ export async function runMcpBatch<TItemInput extends z.ZodType, TItemOutput>(
             {
               operation: config.name,
               authenticated: true,
-              entity: config.telemetryEntity?.(input.items),
+              // The failed item's own entity, not the batch's first.
+              entity: config.telemetryEntity?.([item]),
               batchIndex: index,
             },
             stage,

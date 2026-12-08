@@ -334,16 +334,24 @@ export async function settleFailure(
         target.table !== "ScopeDirty"
           ? sql`"wakeVersion" <> ${wakeVersion}`
           : sql`false`;
-      const settled = await settle(sql`
+      const fenced = target.table === "ScopeDirty";
+      const { rows } = await q.execute<{ settled: number; released: boolean }>(
+        sql`
         UPDATE ${tableOf(target)} SET "claimToken" = NULL, "claimDeadline" = NULL,
           "availableAt" = CASE WHEN ${released} THEN now() ELSE greatest(${next}::timestamp,
             ${target.table === "ScopeDirty" ? scopeRetry.at(sql`attempts`, sql`'-infinity'::timestamp`) : sql`'-infinity'::timestamp`},
             ${cause === "provider_capacity" ? sql`now() + ${contentionBackoff(tableOf(target))}` : sql`'-infinity'::timestamp`}) END,
           "waitCause" = CASE WHEN ${released} THEN NULL ELSE ${cause} END,
           "lastError" = ${raw}, "updatedAt" = now()
-        WHERE ${owned}`);
+        WHERE ${owned}
+        RETURNING 1 AS settled, (${released}) AS released`,
+      );
+      const settled: WorkFailure =
+        fenced && !rows.length ? { kind: "interrupted" } : failure;
+      const wasReleased = rows[0]?.released === true;
       if (
         settled.kind !== "interrupted" &&
+        !wasReleased &&
         (cause === "funding" ||
           cause === "configuration" ||
           cause === "rendition")
@@ -738,6 +746,7 @@ export async function claimAsk(
   id: string,
   limit?: ClaimLimit,
   runOwner?: AskRunOwner,
+  options: { allowUndeclaredWait?: boolean } = {},
 ): Promise<{
   token: string;
   attempts: number;
@@ -748,6 +757,13 @@ export async function claimAsk(
   const eligible = runOwner
     ? hasEligibleAskRun(sql`"Ask"`, sql`${runOwner}`)
     : sql`true`;
+  // An in-line host owns its retry pacing ladder and may claim inside a wait
+  // that carries no declared cause (never overriding declared waits or infinity).
+  const claimable = options.allowUndeclaredWait
+    ? sql`state = ${ASK.queued} AND "cancelledAt" IS NULL AND attempts < "maxAttempts"
+        AND ("availableAt" <= now() OR ("waitCause" IS NULL AND isfinite("availableAt")))
+        AND ${claimWork.free.sql(sql`"Ask"`)}`
+    : askWork.claimable.sql(sql`"Ask"`);
   const row = await withPartition<{
     attempts: number;
     deadline: string;
@@ -764,7 +780,7 @@ export async function claimAsk(
       }>(sql`
       UPDATE "Ask" SET "admittedAt" = coalesce("admittedAt", now()), "claimToken" = ${token}::uuid, "claimPartition" = ${limit?.partition ?? null},
         "claimDeadline" = now() + ${leaseInterval(CLAIM_LEASE_MS)}
-      WHERE id = ${id}::uuid AND ${askWork.claimable.sql(sql`"Ask"`)}
+      WHERE id = ${id}::uuid AND ${claimable}
         AND ${eligible}
         AND NOT ${settledWithoutAnswerSql(sql`"Ask"`)}
       RETURNING attempts, "wakeVersion", ${isoText(sql`"claimDeadline"`)} AS deadline`);
@@ -794,12 +810,14 @@ export async function claimExternalAskRow(
   token: string;
   input: unknown;
   deadline: Date;
+  wakeVersion: number;
 } | null> {
   const token = crypto.randomUUID();
   const row = await withPartition<{
     id: string;
     input: unknown;
     deadline: string;
+    wakeVersion: number;
   } | null>(
     db,
     kind.claimLimit,
@@ -809,6 +827,7 @@ export async function claimExternalAskRow(
         id: string;
         input: unknown;
         deadline: string;
+        wakeVersion: number;
       }>(sql`
         UPDATE "Ask" SET "admittedAt"=coalesce("admittedAt",now()), state=${ASK.queued}, "sentAt"=NULL,
           "claimToken"=${token}::uuid,
@@ -818,7 +837,7 @@ export async function claimExternalAskRow(
           AND NOT ${settledWithoutAnswerSql(sql`"Ask"`)}
           AND "availableAt"<=clock_timestamp() AND attempts < "maxAttempts"
           AND state=${ASK.queued} AND ("claimDeadline" IS NULL OR "claimDeadline"<=clock_timestamp())
-        RETURNING id, input, ${isoText(sql`"claimDeadline"`)} AS deadline`);
+        RETURNING id, input, "wakeVersion", ${isoText(sql`"claimDeadline"`)} AS deadline`);
       return result.rows[0] ?? null;
     },
     async (q) => {

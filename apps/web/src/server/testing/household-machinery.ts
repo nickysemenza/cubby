@@ -200,6 +200,7 @@ export class HouseholdMachineryFake implements HouseholdMachineryRpc {
   };
 
   private nextHistoryId = 1;
+  private readonly fundingWokenPasses = new Set<string>();
 
   /** The `HOUSEHOLD_MACHINERY` binding for `setCfEnv`. */
   get namespace(): Env["HOUSEHOLD_MACHINERY"] {
@@ -418,6 +419,7 @@ export class HouseholdMachineryFake implements HouseholdMachineryRpc {
     const state: ScheduledPassState =
       freshDueAtMs <= now && waitCause === null ? "due" : "waiting";
 
+    this.fundingWokenPasses.delete(mapKey);
     this.passes.set(mapKey, {
       name: input.name,
       key,
@@ -647,6 +649,9 @@ export class HouseholdMachineryFake implements HouseholdMachineryRpc {
     updated.restartFloorMs = input.restartFloorMs ?? updated.restartFloorMs;
     updated.ephemeral = Boolean(input.ephemeral || updated.ephemeral);
     updated.updatedAt = new Date(now).toISOString();
+    if (updated.claimToken === null) {
+      this.fundingWokenPasses.delete(mapKey);
+    }
     this.passes.set(mapKey, updated);
 
     return {
@@ -683,6 +688,7 @@ export class HouseholdMachineryFake implements HouseholdMachineryRpc {
 
     return due.map((row) => {
       const token = crypto.randomUUID();
+      this.fundingWokenPasses.delete(passKey(row.name, row.key));
       row.state = "running";
       row.claimToken = token;
       row.claimDeadline = new Date(now + PASS_CLAIM_LEASE_MS).toISOString();
@@ -732,6 +738,7 @@ export class HouseholdMachineryFake implements HouseholdMachineryRpc {
     now: number,
     durationHistory: ScheduledPassEntry["durationHistory"],
   ): SettlePassResult {
+    const fundingWoken = this.fundingWokenPasses.delete(mapKey);
     const hasRestart = row.restartPending;
     const shouldRestart = hasRestart && (input.done || row.name === DRAIN_PASS);
 
@@ -827,6 +834,17 @@ export class HouseholdMachineryFake implements HouseholdMachineryRpc {
       return { accepted: true, state: nextState, nextDueAt: toIso(due) };
     }
 
+    if (input.waitCause === "funding" && fundingWoken) {
+      return this.settleFundingReleasedPass(
+        mapKey,
+        row,
+        input,
+        now,
+        durationHistory,
+        hasRestart,
+      );
+    }
+
     const morning = quietHoursEndAt(now);
     const yieldedToDaylight =
       morning !== null &&
@@ -888,6 +906,39 @@ export class HouseholdMachineryFake implements HouseholdMachineryRpc {
     };
   }
 
+  private settleFundingReleasedPass(
+    mapKey: string,
+    row: ScheduledPassEntry,
+    input: SettlePassInput,
+    now: number,
+    durationHistory: ScheduledPassEntry["durationHistory"],
+    hasRestart: boolean,
+  ): SettlePassResult {
+    const gated =
+      row.routine && row.admittedAt === null && quietHoursEndAt(now) !== null;
+    const nextState: ScheduledPassState = gated ? "waiting" : "due";
+    this.passes.set(mapKey, {
+      ...row,
+      state: nextState,
+      cursor: input.cursor,
+      nextDueAt: toIso(now),
+      waitCause: gated ? "quiet_hours" : null,
+      yieldedToDaylight: false,
+      claimToken: null,
+      claimDeadline: null,
+      attempts: input.nextDueAtMs === null ? row.attempts : 0,
+      transientFailures: 0,
+      lastError: input.error ?? null,
+      durationHistory,
+      restartCursor:
+        hasRestart && input.restartCursorOverride !== undefined
+          ? input.restartCursorOverride
+          : row.restartCursor,
+      updatedAt: new Date(now).toISOString(),
+    });
+    return { accepted: true, state: nextState, nextDueAt: toIso(now) };
+  }
+
   private settlePassError(
     mapKey: string,
     row: ScheduledPassEntry,
@@ -899,11 +950,32 @@ export class HouseholdMachineryFake implements HouseholdMachineryRpc {
     if (failureKind === "interrupted") {
       return { accepted: false, state: row.state, nextDueAt: row.nextDueAt };
     }
+    const fundingWoken = this.fundingWokenPasses.delete(mapKey);
 
     if (failureKind === "deferred" || failureKind === "paused") {
       const cause: KernelWaitCause | null =
         input.waitCause ??
         (failureKind === "paused" ? "provider_capacity" : null);
+      if (cause === "funding" && fundingWoken) {
+        const gated =
+          row.routine &&
+          row.admittedAt === null &&
+          quietHoursEndAt(now) !== null;
+        const nextState: ScheduledPassState = gated ? "waiting" : "due";
+        this.passes.set(mapKey, {
+          ...row,
+          state: nextState,
+          nextDueAt: toIso(now),
+          waitCause: gated ? "quiet_hours" : null,
+          yieldedToDaylight: false,
+          claimToken: null,
+          claimDeadline: null,
+          lastError: input.error ?? null,
+          durationHistory,
+          updatedAt: new Date(now).toISOString(),
+        });
+        return { accepted: true, state: nextState, nextDueAt: toIso(now) };
+      }
       const morning =
         cause && STALLED_QUIET_HOURS_WAIT_CAUSES.has(cause)
           ? quietHoursEndAt(now)
@@ -1034,6 +1106,7 @@ export class HouseholdMachineryFake implements HouseholdMachineryRpc {
 
   async cancelPass(name: string, key: string): Promise<void> {
     const mapKey = passKey(name, key);
+    this.fundingWokenPasses.delete(mapKey);
     const row = this.passes.get(mapKey);
     if (!row) return;
     if (row.ephemeral) {
@@ -1216,6 +1289,20 @@ export class HouseholdMachineryFake implements HouseholdMachineryRpc {
       passesWoken++;
     }
 
+    if (causeSet.has("funding")) {
+      for (const [mapKey, row] of this.passes.entries()) {
+        if (row.state !== "running" || row.claimToken === null) continue;
+        if (
+          input.evidence &&
+          !row.lastError?.includes(input.evidence) &&
+          !JSON.stringify(row.cursor ?? null).includes(input.evidence)
+        ) {
+          continue;
+        }
+        this.fundingWokenPasses.add(mapKey);
+      }
+    }
+
     let runsWoken = 0;
     for (const run of this.runs.values()) {
       if (
@@ -1242,8 +1329,10 @@ export class HouseholdMachineryFake implements HouseholdMachineryRpc {
     key: string,
     now = Date.now(),
   ): Promise<{ retried: boolean }> {
-    const row = this.passes.get(passKey(name, key));
+    const mapKey = passKey(name, key);
+    const row = this.passes.get(mapKey);
     if (!row) return { retried: false };
+    this.fundingWokenPasses.delete(mapKey);
     row.state = "due";
     row.routine = false;
     row.admittedAt = new Date(now).toISOString();
@@ -1425,6 +1514,7 @@ export class HouseholdMachineryFake implements HouseholdMachineryRpc {
           "shop.discovery",
           "purchase.recorded-order-history",
           "oauth.prune",
+          "product.cover-lookup",
         ];
         for (const name of slotNames) {
           await this.schedulePass({

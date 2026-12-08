@@ -9,6 +9,7 @@ import {
   askState,
   type KernelWaitCause,
 } from "@cubby/schemas/kernel/machinery";
+import { retryWithBackoff } from "@cubby/shared/retry";
 import { and, count, eq, inArray, isNull, or, sql } from "drizzle-orm";
 import { z } from "zod";
 
@@ -36,10 +37,16 @@ import { getDeviceParticipation } from "~/server/domains/device/repo/device-part
 import { imageExecutionEvidence } from "~/server/domains/image-processing/module";
 import { appendExecutionReceipt } from "~/server/domains/image-processing/repo/execution-receipt-write";
 import { latestImageExecutionReceipt } from "~/server/domains/image-processing/repo/execution-receipts";
+import { findPgError, isHouseholdGateRefusal } from "~/server/errors/db-errors";
 import { releaseExternalAsk } from "~/server/kernel/api";
+import { HouseholdWriteBusyError, isPgDeadlock } from "~/server/kernel/gate";
+import { wakeAfterCommit } from "~/server/kernel/wake";
 import { noteHouseholdMachineryParkedCause } from "~/server/machinery/client";
 
-import { ringDeviceWorkAt } from "./image-processing-ring";
+import {
+  ringDeviceWorkAt,
+  ringImageProcessingCompanionsAfterCommit,
+} from "./image-processing-ring";
 
 export async function recordImageProcessingEvent(
   db: Database | DrizzleTransaction,
@@ -387,10 +394,25 @@ export async function readImageSubmissionJobIds(
   ).map((row) => row.id);
 }
 
+const DEFER_GATE_RETRY_DELAYS_MS = [100, 250, 500, 1_000] as const;
+
+function isTransientDeferGateError(error: unknown): boolean {
+  return (
+    error instanceof HouseholdWriteBusyError ||
+    isHouseholdGateRefusal(error) ||
+    findPgError(error)?.code === "55P03" ||
+    isPgDeadlock(error)
+  );
+}
+
 /**
  * A typed wait (AI funding, provider capacity, a device preparing input)
  * never spends the failure budget: the lease is released with its stored wait
  * reason and the attempt is kept as released history.
+ *
+ * Uses the canonical lock order (Ask first, then ImageProcessingJob) to match
+ * completion and funding resets. When a funding reset bumped `Ask.wakeVersion`
+ * after the claim/refusal, both Ask and ImageProcessingJob release immediately.
  */
 export async function deferImageProcessingJob(
   db: Database,
@@ -402,6 +424,8 @@ export async function deferImageProcessingJob(
     waitReason: ExecutionWaitReason;
     waitCause?: KernelWaitCause;
     spendAttempt?: boolean;
+    /** Ask.wakeVersion captured before the refusal so a racing funding reset releases immediately. */
+    wakeVersion?: number;
   },
 ): Promise<boolean> {
   const parked =
@@ -411,88 +435,150 @@ export async function deferImageProcessingJob(
     : input.waitReason === "ai_funding_window"
       ? "funding"
       : input.waitReason;
-  const deferred = await withTransaction(db, async (tx) => {
-    const rows = await tx
-      .update(imageProcessingJob)
-      .set({
-        ...(input.spendAttempt && {
-          failures: sql`${imageProcessingJob.failures} + 1`,
-        }),
-        lastError: input.reason,
-        leaseUntil: null,
-        runAt: input.until,
-        waitReason: input.waitReason,
-      })
-      .where(
-        and(
-          or(
-            eq(imageProcessingJob.id, input.jobId),
-            eq(imageProcessingJob.askId, input.jobId),
+  const run = () =>
+    withTransaction(db, async (tx) => {
+      // Canonical lock order: Ask first, then ImageProcessingJob.
+      const found = await tx.execute<{
+        id: string;
+        executor: string;
+        wakeVersion: number;
+      }>(sql`
+        SELECT a.id, a.executor, a."wakeVersion"
+        FROM "Ask" a
+        WHERE (a.id = ${input.jobId}::uuid
+          OR a.id = (SELECT j."askId" FROM "ImageProcessingJob" j WHERE j.id = ${input.jobId}::uuid))
+          AND a."claimToken" = ${input.attemptId}::uuid
+          AND a.state IN (${askState.enum.queued}, ${askState.enum.sent}, ${askState.enum.unknown})
+          AND a."cancelledAt" IS NULL
+        ORDER BY a.id
+        FOR UPDATE OF a`);
+      const held = found.rows[0];
+      if (!held || !held.executor) return { deferred: false, released: false };
+      const [row] = await tx
+        .select({
+          id: imageProcessingJob.id,
+          lane: imageProcessingJob.lane,
+        })
+        .from(imageProcessingJob)
+        .where(
+          and(
+            or(
+              eq(imageProcessingJob.id, input.jobId),
+              eq(imageProcessingJob.askId, held.id),
+            ),
+            eq(imageProcessingJob.attemptId, input.attemptId),
+            eq(imageProcessingJob.state, "pending"),
+            sql`${imageProcessingJob.leaseUntil} > clock_timestamp()`,
           ),
-          eq(imageProcessingJob.attemptId, input.attemptId),
-          eq(imageProcessingJob.state, "pending"),
-          sql`${imageProcessingJob.leaseUntil} > clock_timestamp()`,
-        ),
+        )
+        .for("update");
+      if (!row) return { deferred: false, released: false };
+      const fundingReleased =
+        waitCause === "funding" &&
+        input.wakeVersion !== undefined &&
+        held.wakeVersion !== input.wakeVersion;
+      const runnerOwned = row.lane === "cloud";
+      if (
+        !(await releaseExternalAsk(
+          databaseForTransaction(tx),
+          { id: held.id, token: input.attemptId, executor: held.executor },
+          fundingReleased
+            ? {
+                reason: input.reason,
+                runnerOwned,
+                spendAttempt: false,
+              }
+            : {
+                availableAt: input.until,
+                reason: input.reason,
+                waitCause,
+                runnerOwned,
+                spendAttempt: input.spendAttempt,
+              },
+        ))
       )
-      .returning({ id: imageProcessingJob.id, lane: imageProcessingJob.lane });
-    const [row] = rows;
-    if (!row) return false;
-    const found = await tx.execute<{ id: string; executor: string }>(
-      sql`SELECT id,executor FROM "Ask" WHERE id=${input.jobId}::uuid AND "claimToken"=${input.attemptId}::uuid`,
-    );
-    const held = found.rows[0];
-    if (
-      !held ||
-      !(await releaseExternalAsk(
-        databaseForTransaction(tx),
-        { id: held.id, token: input.attemptId, executor: held.executor },
-        {
-          availableAt: input.until,
-          reason: input.reason,
-          waitCause,
-          runnerOwned: true,
-          spendAttempt: input.spendAttempt,
-        },
-      ))
-    )
-      return false;
-    // Parked device work waits out the deferral; the ring covers its end.
-    if (parked)
-      await tx.execute(
-        sql`UPDATE "Ask" SET "availableAt"='infinity'::timestamp WHERE id=${held.id}::uuid`,
+        return { deferred: false, released: false };
+      await tx
+        .update(imageProcessingJob)
+        .set({
+          ...(!fundingReleased &&
+            input.spendAttempt && {
+              failures: sql`${imageProcessingJob.failures} + 1`,
+            }),
+          lastError: input.reason,
+          leaseUntil: null,
+          runAt: fundingReleased ? sql`now()` : input.until,
+          waitReason: fundingReleased ? null : input.waitReason,
+        })
+        .where(eq(imageProcessingJob.id, row.id));
+      // Parked device work waits out the deferral; the ring covers its end.
+      if (!fundingReleased && parked)
+        await tx.execute(
+          sql`UPDATE "Ask" SET "availableAt"='infinity'::timestamp WHERE id=${held.id}::uuid`,
+        );
+      if (fundingReleased) {
+        if (row.lane === "device")
+          await ringImageProcessingCompanionsAfterCommit(tx);
+        else await wakeAfterCommit(databaseForTransaction(tx));
+      } else if (!parked && row.lane === "device") {
+        await ringDeviceWorkAt(tx, input.until);
+      }
+      const currentReceipt = latestImageExecutionReceipt(
+        row.id,
+        input.attemptId,
       );
-    if (!parked && row.lane === "device")
-      await ringDeviceWorkAt(tx, input.until);
-    const currentReceipt = latestImageExecutionReceipt(row.id, input.attemptId);
-    const [receipt] = await tx
-      .select({ id: currentReceipt.id })
-      .from(currentReceipt);
-    if (receipt)
-      await appendExecutionReceipt(tx, {
-        id: input.attemptId,
-        jobId: input.jobId,
-        patch: {
-          state: input.spendAttempt ? "failed" : "released",
-          completedAt: new Date().toISOString(),
-          error: input.reason,
+      const [receipt] = await tx
+        .select({ id: currentReceipt.id })
+        .from(currentReceipt);
+      if (receipt)
+        await appendExecutionReceipt(tx, {
+          id: input.attemptId,
+          jobId: row.id,
+          patch: {
+            state:
+              !fundingReleased && input.spendAttempt ? "failed" : "released",
+            completedAt: new Date().toISOString(),
+            error: input.reason,
+          },
+        });
+      await recordImageProcessingEvent(tx, {
+        jobId: row.id,
+        eventKey: `${input.attemptId}:deferred`,
+        event: fundingReleased ? "dispatch.released" : "dispatch.deferred",
+        level: "info",
+        source: "server",
+        details: fundingReleased
+          ? {
+              waitReason: input.waitReason,
+              releasedByFundingReset: true,
+            }
+          : { waitReason: input.waitReason, until: input.until },
+      });
+      return { deferred: true, released: fundingReleased };
+    });
+  const outcome = isTransaction(getDb(db))
+    ? await run()
+    : await retryWithBackoff(run, {
+        delayFor: (result, retryIndex) => {
+          if (result.ok || !isTransientDeferGateError(result.error)) {
+            return null;
+          }
+          const base = DEFER_GATE_RETRY_DELAYS_MS[retryIndex];
+          return base === undefined
+            ? null
+            : Math.round(base * (0.8 + Math.random() * 0.4));
         },
       });
-    await recordImageProcessingEvent(tx, {
-      jobId: input.jobId,
-      eventKey: `${input.attemptId}:deferred`,
-      event: "dispatch.deferred",
-      level: "info",
-      source: "server",
-      details: { waitReason: input.waitReason, until: input.until },
-    });
-    return true;
-  });
-  if (deferred && (parked || waitCause === "funding")) {
+  if (
+    outcome.deferred &&
+    !outcome.released &&
+    (parked || waitCause === "funding")
+  ) {
     await noteHouseholdMachineryParkedCause(
       waitCause === "funding" ? "funding" : "probe",
     );
   }
-  return deferred;
+  return outcome.deferred;
 }
 
 /**
@@ -517,12 +603,32 @@ export async function countFundingWaitingImageJobs(db: Database) {
   return row?.n ?? 0;
 }
 
-export async function wakeFundingWaitingImageJobs(db: Database) {
+export async function wakeFundingWaitingImageJobs(
+  db: Database,
+  now = new Date(),
+) {
   return withTransaction(db, async (tx) => {
     const queued = sql`state = ${askState.enum.queued} AND "claimToken" IS NULL AND "cancelledAt" IS NULL`;
-    const woken = await tx
-      .update(imageProcessingJob)
-      .set({ runAt: sql`now()` })
+    const available = sql`least(${now.toISOString()}::timestamp, now())`;
+    // Canonical lock order: Ask first (ordered by id), then ImageProcessingJob (ordered by id).
+    await tx.execute(sql`
+      SELECT a.id FROM "Ask" a
+      WHERE a.id IN (
+        SELECT j."askId" FROM "ImageProcessingJob" j
+        WHERE j.state = ${imageProcessingJobState.enum.pending}
+          AND j."waitReason" = ${executionWaitReason.enum.ai_funding_window}
+          AND j."askId" IS NOT NULL
+      )
+        AND a."cancelledAt" IS NULL
+      ORDER BY a.id
+      FOR UPDATE OF a`);
+    const eligibleJobs = await tx
+      .select({
+        id: imageProcessingJob.id,
+        askId: imageProcessingJob.askId,
+        lane: imageProcessingJob.lane,
+      })
+      .from(imageProcessingJob)
       .where(
         and(
           fundingWaitingImageJobs(),
@@ -538,18 +644,33 @@ export async function wakeFundingWaitingImageJobs(db: Database) {
           ),
         ),
       )
-      .returning({
-        askId: imageProcessingJob.askId,
-        lane: imageProcessingJob.lane,
-      });
-    const cloudIds = woken.flatMap(({ askId, lane }) =>
-      lane === "cloud" && askId ? [askId] : [],
-    );
-    if (cloudIds.length) {
+      .orderBy(imageProcessingJob.id)
+      .for("update");
+    if (!eligibleJobs.length) return 0;
+    const jobIds = eligibleJobs.map((row) => row.id);
+    await tx
+      .update(imageProcessingJob)
+      .set({
+        runAt: sql`least(${imageProcessingJob.runAt}, ${available})`,
+        waitReason: null,
+      })
+      .where(inArray(imageProcessingJob.id, jobIds));
+    // Release external Asks for BOTH cloud and device lanes so device pulls
+    // pass the Ask availability check and are not stuck on the old deadline.
+    const askIds = eligibleJobs.flatMap(({ askId }) => (askId ? [askId] : []));
+    if (askIds.length) {
       await tx.execute(sql`
-        UPDATE "Ask" SET "availableAt" = least("availableAt", now()), "waitCause" = NULL
-        WHERE id = ANY(${columnArrayParam(cloudIds)}) AND ${queued}`);
+        UPDATE "Ask" SET "availableAt" = least("availableAt", ${available}),
+          "waitCause" = NULL, "wakeVersion" = "wakeVersion" + 1,
+          "updatedAt" = ${now.toISOString()}::timestamp
+        WHERE id = ANY(${columnArrayParam(askIds)}) AND ${queued}`);
     }
-    return woken.length;
+    if (eligibleJobs.some(({ lane }) => lane === "device")) {
+      await ringImageProcessingCompanionsAfterCommit(tx);
+    }
+    if (eligibleJobs.some(({ lane }) => lane === "cloud")) {
+      await wakeAfterCommit(databaseForTransaction(tx));
+    }
+    return eligibleJobs.length;
   });
 }
