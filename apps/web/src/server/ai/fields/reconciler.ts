@@ -365,6 +365,7 @@ async function loadReplaced(
   const fields = plan.fields.map((field) => field.key);
   if (!fields.length) return new Map();
   const ids = items.map(({ id }) => id);
+  const idOf = new Map(items.map(({ key, id }) => [key, id]));
   const rows = await reads.selectEach(
     auditLog,
     new Map(items.map(({ key, id }) => [key, [rowKey(plan.tableName, id)]])),
@@ -373,6 +374,7 @@ async function loadReplaced(
         fields.map((field) => sql`${field}`),
         sql`, `,
       )}]::text[]`}`,
+    (scope, row) => idOf.get(scope) === row.entityId,
   );
   const byRecord = new Map<string, Map<string, string[]>>();
   for (const row of rows) {
@@ -777,34 +779,29 @@ async function load(
           ? [{ ...item, name: String(row.name) }]
           : [];
       });
-      // Capture each keyed revision before one shared, narrow peer read.
-      await Promise.all(
-        identityItems.map((item) =>
-          reads
-            .for(item.key)
-            .prepare(
-              [{ index: productIdentityNames, values: [item.name] }],
-              async () => {},
-            ),
-        ),
-      );
-      const identityPeers = identityItems.length
-        ? await group.prepare([], (db) =>
-            repositoryQueries(db)
-              .select({
-                id: product.id,
-                shortcode: product.shortcode,
-                name: product.name,
-                brandId: product.brandId,
-              })
-              .from(product)
-              .where(
-                productIdentityNames.where([
-                  ...new Set(identityItems.map((item) => item.name)),
+      // One shared, narrow peer read; each scope fingerprints the membership
+      // of its own name, so a peer's rename changes that scope's input.
+      const identityPeers = (
+        identityItems.length
+          ? await reads.selectEach(
+              product,
+              new Map(
+                identityItems.map((item) => [
+                  item.key,
+                  [indexKey(productIdentityNames.name, item.name)],
                 ]),
               ),
-          )
-        : [];
+              productIdentityNames.where([
+                ...new Set(identityItems.map((item) => item.name)),
+              ]),
+            )
+          : []
+      ).map(({ id, shortcode, name, brandId }) => ({
+        id,
+        shortcode,
+        name,
+        brandId,
+      }));
       const precedentsByField = await loadFieldPrecedents(
         reads,
         plan,

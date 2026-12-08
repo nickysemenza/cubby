@@ -150,7 +150,7 @@ import {
   QueuedHouseholdGateBusyError,
 } from "./gate";
 import { createKernel, type Kernel } from "./kernel";
-import { answerKey, scopeOwnerKey } from "./keys";
+import { answerKey, decisionKey, scopeOwnerKey } from "./keys";
 import { runClaimedPages } from "./pass";
 import { machineryActorSql, machineryStageSql } from "./projection";
 import { visitIntent } from "./publication-intent";
@@ -165,6 +165,7 @@ import {
   fixtureExpense,
   fixtureAllocation,
   fixtureReceipt,
+  fixtureNoteSubject,
   fixtureReadSnapshot,
   PURCHASE_SCOPE,
   PURCHASE_TABLE,
@@ -5090,6 +5091,89 @@ describe("evidence-facts kernel", () => {
       { merchant: "Synthetic shop 1", amountMinor: 1251 },
       { merchant: "Synthetic shop 2", amountMinor: 1252 },
     ]);
+  });
+
+  it("fingerprints each selectEach scope by its own Decision and RecordKey rows, so a batch-swept Drift approves alone", async () => {
+    const orders = ["ORD-EACH-A", "ORD-EACH-B"];
+    const { kernel: first } = kernelWith({ batchKernelReads: true });
+    await first.append(
+      ctx.db,
+      orders.flatMap((order, index) => [
+        charge(order, 1250 + index),
+        receipt(order, `Synthetic shop ${index}`),
+      ]),
+    );
+    await settle(first);
+    const q = repositoryQueries(ctx.db);
+    await q.insert(decision).values(
+      orders.map((order) => ({
+        channel: "assignment" as const,
+        subject: fixtureNoteSubject(order),
+        slot: "note",
+        kind: "set" as const,
+        value: `synthetic note for ${order}`,
+        actorKind: "system" as const,
+      })),
+    );
+    const { kernel } = kernelWith({
+      purchaseVersion: 2,
+      batchKernelReads: true,
+    });
+    const reconciler = kernel.registry.reconcilers.get(PURCHASE_SCOPE)!;
+    const scopes = orders.map((key) => ({ kind: PURCHASE_SCOPE, key }));
+    const mode = { locked: false, hideBaseline: false };
+    const [batched] = await computeBatch(
+      q,
+      kernel.registry,
+      reconciler,
+      scopes,
+      mode,
+    );
+    const [alone] = await computeBatch(
+      q,
+      kernel.registry,
+      reconciler,
+      [scopes[0]!],
+      mode,
+    );
+    for (const key of [
+      decisionKey(fixtureNoteSubject(orders[0]!)),
+      scopeOwnerKey(scopes[0]!),
+    ]) {
+      expect(alone!.keys.get(key)).toBeDefined();
+      expect(batched!.keys.get(key)).toBe(alone!.keys.get(key));
+    }
+    expect(batched!.inputsHash).toBe(alone!.inputsHash);
+
+    // One sweep batch holds both proposals; approving one alone recomputes
+    // only its scope and finds its inputs unchanged.
+    await kernel.reconcileNow(ctx.db, scopes, { sweep: true });
+    const stored = await q.select().from(drift).orderBy(drift.scopeKey);
+    expect(stored.map((row) => row.scopeKey)).toEqual([...orders].sort());
+    const held = stored.find((row) => row.scopeKey === orders[0])!;
+    expect(held.inputsHash).toBe(alone!.inputsHash);
+    const [preview] = await kernel.previewDrift(
+      ctx.db,
+      scopes[0]!,
+      held.proposalHash,
+      null,
+      false,
+    );
+    expect(
+      await kernel.approveReviewedDrift(
+        ctx.db,
+        ctx.actor,
+        [preview!.review],
+        false,
+      ),
+    ).toMatchObject({
+      counts: { applied: 1, stale: 0 },
+      outcomes: [{ status: "applied" }],
+    });
+    expect(
+      (await purchases(ctx.db)).find((row) => row.orderRef === orders[0])
+        ?.merchant,
+    ).toBe("SYNTHETIC SHOP 0");
   });
 
   it("lets Cubby approve a money-conserving rewrite and holds one whose money reads back changed", async () => {
