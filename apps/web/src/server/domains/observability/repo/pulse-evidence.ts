@@ -7,6 +7,7 @@ import { nutrientKey } from "@cubby/schemas/nutrition";
 import { householdPulseData } from "@cubby/schemas/observability";
 import type { ActiveRunSummary } from "@cubby/schemas/provider-gate";
 import { runPurpose, runStatus } from "@cubby/schemas/run-fields";
+import { ENDED_RUN_STATUSES } from "@cubby/schemas/run-work-progress";
 import {
   shipmentEventKind,
   shipmentTimeBasis,
@@ -102,18 +103,33 @@ export async function pulseFacts(
   ]);
 
   const retryingPasses = machinery.passes.filter(passWork.retrying).length;
-  const retryingRuns = machinery.runs.filter(
-    (entry) =>
-      entry.finishedAt === null &&
-      entry.status === "waiting" &&
-      !entry.yieldedToDaylight &&
-      entry.waitingCause !== kernelWaitCause.enum.quiet_hours &&
-      (entry.retryAt !== null ||
-        entry.waitingCause === kernelWaitCause.enum.provider_capacity ||
-        entry.waitingCause === kernelWaitCause.enum.rate_limit ||
-        entry.waitingCause === kernelWaitCause.enum.rate_limited ||
-        entry.waitingCause === kernelWaitCause.enum.gate_contention),
-  ).length;
+  const retryingRunIds = machinery.runs
+    .filter(
+      (entry) =>
+        entry.finishedAt === null &&
+        entry.status === "waiting" &&
+        !entry.yieldedToDaylight &&
+        entry.waitingCause !== kernelWaitCause.enum.quiet_hours &&
+        (entry.retryAt !== null ||
+          entry.waitingCause === kernelWaitCause.enum.provider_capacity ||
+          entry.waitingCause === kernelWaitCause.enum.rate_limit ||
+          entry.waitingCause === kernelWaitCause.enum.rate_limited ||
+          entry.waitingCause === kernelWaitCause.enum.gate_contention),
+    )
+    .map((entry) => entry.runId);
+  // A summary the Run's actor never settled outlives the Run it describes.
+  const retryingRuns = retryingRunIds.length
+    ? (
+        await reportRow(
+          db,
+          z.object({ count: z.int() }),
+          sql`SELECT count(*)::int AS count FROM "Run" r
+            WHERE r.id = ANY(${textArrayParam(retryingRunIds)}::uuid[])
+              AND ${notDeleted("r")} AND r."retiredAt" IS NULL
+              AND NOT (r.status = ANY(${textArrayParam(ENDED_RUN_STATUSES)}))`,
+        )
+      ).count
+    : 0;
 
   return {
     ...row,
