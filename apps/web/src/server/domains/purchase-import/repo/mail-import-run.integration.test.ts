@@ -322,6 +322,73 @@ describe("mail research admission", () => {
         .sort(),
     ).toEqual([mail.emailId, next.emailId].sort());
   });
+  it("decides an offered import recovery on a completed Email an ended Run never judged", async () => {
+    const { party, mail } = await source();
+    await getDb(ctx.db).insert(account).values({
+      id: crypto.randomUUID(),
+      accountId: mail.mailboxId,
+      providerId: "google",
+      userId: ctx.actor.userId,
+      updatedAt: new Date(),
+    });
+    await setMailImport(ctx.db, { mailboxId: mail.mailboxId, enabled: true });
+    const [holder] = await startMailImport(ctx.db, {
+      ledgerPartyId: party.id,
+      userId: ctx.actor.userId,
+      messageIds: [mail.id],
+    });
+    const holderId = parseEntityId("run", holder!.runId);
+    await getDb(ctx.db)
+      .update(run)
+      .set({ status: "needs_review", endedAt: new Date() })
+      .where(eq(run.id, holderId));
+    const [held] = await getDb(ctx.db)
+      .update(emailTable)
+      .set({ status: "completed" })
+      .where(eq(emailTable.id, mail.emailId))
+      .returning({ shortcode: emailTable.shortcode, runId: emailTable.runId });
+    expect(held?.runId).toBe(holderId);
+    await reconcileNow(ctx.db, [{ kind: "emailState", key: mail.emailId }]);
+    const request = {
+      principal: systemPrincipal({
+        ...buildKernelContext(ctx.db, ctx.actor.userId),
+        actorContext: ctx.actor,
+      }),
+      headers: new Headers(),
+      signal: new AbortController().signal,
+    };
+    const read = await machineryHandlers.operations.read({
+      data: { entity: "email", id: held!.shortcode },
+      request,
+    });
+    if (!read.ok) throw new Error(read.error.message);
+    const gap = read.data.machinery?.gaps.items.find(
+      (item) =>
+        item.cause ===
+        "emailState.recover-mail-import-ended-without-email-outcome",
+    );
+    const readmit = gap?.actions.find(({ field }) =>
+      field?.startsWith("importRecovery:"),
+    );
+    if (!gap || !readmit) throw new Error("Expected the offered recovery");
+    const { label: _label, ...decision } = readmit;
+    const result = await machineryHandlers.operations.decide({
+      data: {
+        entity: "email",
+        id: held!.shortcode,
+        decisions: [decision],
+        basis: { input: gap.input, since: gap.since, actions: gap.actions },
+      },
+      request,
+    });
+    if (!result.ok) throw new Error(result.error.message);
+    await reconcileNow(ctx.db, [{ kind: "emailState", key: mail.emailId }]);
+    const [released] = await getDb(ctx.db)
+      .select({ runId: emailTable.runId, status: emailTable.status })
+      .from(emailTable)
+      .where(eq(emailTable.id, mail.emailId));
+    expect(released).toEqual({ runId: null, status: "pending" });
+  });
   // Any ended holder readmits only on a new evidence revision: readmitting
   // from failed or retired holders without one re-spent coordinators.
   it.each([

@@ -3,6 +3,7 @@ import { z } from "zod";
 
 import type { Database } from "~/server/db/database";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
+import { retireObsoleteShipmentPacketGaps } from "~/server/domains/shipment/repo/packet-gaps";
 
 import { MAX_SCOPE_ATTEMPTS } from "./claim";
 import { passPageLimit } from "./context";
@@ -72,7 +73,8 @@ export async function reviveParkedScopes(
  * batch of scopes a failure parked under an older reconciler version
  * (`reviveParkedScopes`), and also retires a bounded
  * batch of `fields` keys, then settles a bounded batch of other scopes' keys,
- * left active on removed records.
+ * left active on removed records, then retires a bounded batch of
+ * `shipmentPacket` work publications whose question no longer stands.
  */
 export const recheckCausePass = definePass({
   name: "kernel.recheck-cause",
@@ -94,7 +96,8 @@ export const recheckCausePass = definePass({
       const swept =
         revived >= limit ||
         (await retireDeadFieldKeys(tx, registry, { limit })) >= limit ||
-        (await settleDeadRecordKeys(tx, registry, { limit })) >= limit;
+        (await settleDeadRecordKeys(tx, registry, { limit })) >= limit ||
+        (await retireObsoleteShipmentPacketGaps(tx, { limit })) >= limit;
       if (!revisions.length) return { cursor: null, done: !swept };
       const { rows } = await q.execute<{ kind: string; key: string }>(sql`
         WITH revision AS (

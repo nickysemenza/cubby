@@ -2154,8 +2154,12 @@ export function reconcileOrderPurchase(
         !reviewedProduct &&
         (choice?.kind === "new" || (!choice && line.binding?.createProduct))
       ) {
+        // Only a visit that reaches this line asks; a held baseline must not
+        // carry the question once an earlier branch answers for the order
+        // (such as kept recorded lines after a re-extracted capture).
         c.gap.agent("the reviewed Product identity for this accepted item", {
           cause: "purchaseEvent.order.reviewed-product-identity-accepted-item",
+          roster: "candidates",
         });
         return keep(c);
       }

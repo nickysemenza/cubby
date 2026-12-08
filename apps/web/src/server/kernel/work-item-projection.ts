@@ -112,7 +112,6 @@ export const workItemConsumers = (registry?: {
     string,
     { entity: string; scopes?: readonly string[] }
   >;
-  reconcilers: ReadonlyMap<string, unknown>;
 }): WorkItemConsumer[] => {
   if (!registry) return [...PRODUCTION_WORK_CONSUMERS];
   const consumers: WorkItemConsumer[] = [
@@ -123,8 +122,6 @@ export const workItemConsumers = (registry?: {
       kind,
     })),
   );
-  if (registry.reconcilers.has("emailState"))
-    consumers.push({ entity: entitySchema.enum.email, kind: "emailState" });
   consumers.push({
     entity: entitySchema.enum.run,
     kind: PREPARED_IMPORT_SCOPE,

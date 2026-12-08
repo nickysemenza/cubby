@@ -558,13 +558,14 @@ function importRecoveryFor(
   const holder = input.runs.find((held) => held.id === row.runId);
   // Only an ended Run's open hold can return to discovery, including an Email
   // it still holds as `pending` (re-observed, or never taken up before the
-  // Run ended).
+  // Run ended) or `completed` with no outcome to show for it.
   if (
     !holder ||
     !runStatusEnded(holder.status) ||
     (row.status !== "unsettled" &&
       row.status !== "researching" &&
-      row.status !== "pending")
+      row.status !== "pending" &&
+      row.status !== "completed")
   )
     return null;
   const chosen = importRecoveryChoice.safeParse(
@@ -1535,7 +1536,8 @@ export const emailState = defineReconciler<Input>({
   version: 10,
   causes: {
     "emailState.import-research": 3,
-    "emailState.recover-mail-import-ended-without-email-outcome": 3,
+    "emailState.investigate-unrelated-classification-email-accepted-p": 2,
+    "emailState.recover-mail-import-ended-without-email-outcome": 4,
     "emailState.unresolved-mail-import": 3,
   },
   after: ["purchaseEvent", "shipment"],
@@ -2371,9 +2373,17 @@ export const emailState = defineReconciler<Input>({
         !fact.changed && (fact.kind === "accepted" || fact.kind === "linked"),
     );
     const reported = predictions[0];
+    // A classification Decision recorded after the conflicting prediction
+    // already answered it, unless that Decision itself says unrelated.
+    const answeredLater =
+      member?.kind === "set" &&
+      reported !== undefined &&
+      member.at.getTime() > reported.createdAt.getTime() &&
+      projected.classification !== "unrelated";
     if (
       currentPurchaseEvidence &&
-      reported?.conflict?.kind === "accepted_unrelated"
+      reported?.conflict?.kind === "accepted_unrelated" &&
+      !answeredLater
     )
       c.gap.agent(
         "Investigate an unrelated classification on an Email with accepted Purchase evidence",
