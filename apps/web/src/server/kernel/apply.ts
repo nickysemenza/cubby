@@ -57,6 +57,7 @@ import {
   type Proposals,
 } from "./apply-writes";
 import {
+  applyBackgroundStatementTimeout,
   LOCKED_RUN_AFTER_CONFLICTS,
   rawError,
   renewScopeClaims,
@@ -112,6 +113,7 @@ async function redirectMergedScopes(
   try {
     await repositoryTransactionDatabase(db, async (tx) => {
       const q = repositoryQueries(tx);
+      await applyBackgroundStatementTimeout(q);
       await markDirty(q, registry, {
         keys: [],
         discovers: rows.rows.map((row) => ({

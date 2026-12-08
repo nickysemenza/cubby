@@ -152,6 +152,7 @@ export const compileEntityTable = (
       using: index.using ?? "btree",
       on,
       where: index.where === undefined ? null : checkSql(index.where, where),
+      ...(index.fastupdate === false ? { fastupdate: false as const } : {}),
     };
   });
 

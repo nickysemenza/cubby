@@ -47,14 +47,18 @@ export const productBrandAliases = defineReadIndex(product, {
       });
       if (!edits.length) return [];
 
-      // Pre-filter candidate Products in SQL so alias edits do not stream the
-      // full Product table across the wire, then verify candidates with exact
-      // JS trimming and UTF-16 slicing (including non-BMP surrogate edge cases).
+      // Pre-filter candidate Products through `Product_brand_basis_trgm_idx`
+      // (`<%`, default pg_trgm.word_similarity_threshold = 0.6) so alias edits
+      // avoid scanning every live Product, then run the exact normalized
+      // word_similarity + surrogate check on candidates before JS verification.
       const allAliases = [
         ...new Set(
-          edits.flatMap(({ aliases }) => aliases.map((a) => a.toLowerCase())),
+          edits
+            .flatMap(({ aliases }) => aliases.map((a) => a.toLowerCase()))
+            .filter((alias) => alias.trim().length > 0),
         ),
       ];
+      if (!allAliases.length) return [];
       const q = repositoryQueries(db);
       const { rows } = await q.execute<{
         id: string;
@@ -62,25 +66,26 @@ export const productBrandAliases = defineReadIndex(product, {
         model: string | null;
         notes: string | null;
       }>(sql`
-        SELECT ${product.id}, ${product.name}, ${product.model}, ${product.notes}
-        FROM ${product}
-        WHERE ${notDeleted(product)}
-          AND (
-            EXISTS (
-              SELECT 1 FROM unnest(${textArrayParam(allAliases)}) AS alias
-              WHERE word_similarity(
-                alias,
-                lower(concat_ws(E'\n',
-                  ${sqlNormalizedBasisField(product.name)},
-                  ${sqlNormalizedBasisField(product.model)},
-                  ${sqlNormalizedBasisField(product.notes)}
-                ))
-              ) >= ${VENDOR_NAMED_SIMILARITY}
-            )
-            OR ${sqlMaySplitSurrogate(product.name)}
-            OR ${sqlMaySplitSurrogate(product.model)}
-            OR ${sqlMaySplitSurrogate(product.notes)}
-          )`);
+        SELECT DISTINCT ${product.id}, ${product.name}, ${product.model}, ${product.notes}
+        FROM unnest(${textArrayParam(allAliases)}) AS alias
+        JOIN ${product}
+          ON ${notDeleted(product)}
+          AND alias <% lower(
+            coalesce(${product.name}, '') || ' ' ||
+            coalesce(${product.model}, '') || ' ' ||
+            coalesce(${product.notes}, '')
+          )
+        WHERE word_similarity(
+            alias,
+            lower(concat_ws(E'\n',
+              ${sqlNormalizedBasisField(product.name)},
+              ${sqlNormalizedBasisField(product.model)},
+              ${sqlNormalizedBasisField(product.notes)}
+            ))
+          ) >= ${VENDOR_NAMED_SIMILARITY}
+          OR ${sqlMaySplitSurrogate(product.name)}
+          OR ${sqlMaySplitSurrogate(product.model)}
+          OR ${sqlMaySplitSurrogate(product.notes)}`);
       if (!rows.length) return [];
       const subjects = rows.map(({ id, name, model, notes }) => ({
         id,

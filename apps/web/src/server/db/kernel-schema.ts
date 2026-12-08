@@ -193,6 +193,16 @@ export const decision = pgTable(
       .where(
         sql`${table.channel} = ${sqlEnumConstant(decisionChannel, decisionChannel.enum.assignment)} AND ${table.subject} LIKE 'email:%' AND ${table.field} LIKE 'link:%'`,
       ),
+    // ImportReviewHistory reads latest assignment decisions per slot without scanning all of Decision.
+    index("Decision_importReview_slot_idx")
+      .on(table.slot, table.at.desc(), table.id.desc())
+      .where(
+        sql`${table.channel} = ${sqlEnumConstant(decisionChannel, decisionChannel.enum.assignment)} AND ${table.kind} = ${sqlEnumConstant(decisionKind, decisionKind.enum.set)} AND ${table.field} = 'importReview'`,
+      ),
+    // Retained-order identity memory lookups probe importReview decisions by ledgerPartyId.
+    index("Decision_importReview_party_idx")
+      .on(sql`(${table.value} #>> '{review,ledgerPartyId}')`)
+      .where(sql`${table.field} = 'importReview'`),
     check(
       "Decision_retired_link_shape_check",
       sql`${table.subject} NOT LIKE 'connection/%'
@@ -237,6 +247,10 @@ export const answer = pgTable(
   },
   (table) => [
     index("Answer_feature_idx").on(table.feature, table.createdAt),
+    // Run work and ask summaries probe Answer by runId without full sequential scans.
+    index("Answer_runId_askId_idx")
+      .on(table.runId, table.askId)
+      .where(sql`${table.runId} IS NOT NULL AND ${table.askId} IS NOT NULL`),
     enumCheck("Answer_producer_check", table.producer, askProducer),
     check(
       "Answer_raw_size_check",

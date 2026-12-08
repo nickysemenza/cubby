@@ -31,6 +31,7 @@ import {
   rawError,
   scopeClaimOrder,
   stopUnregisteredWork,
+  withBackgroundStatementTimeout,
   type ClaimedScope,
 } from "./claim";
 import {
@@ -139,17 +140,19 @@ async function runScopeBatch(
     orderFairTurn(SCOPE_CLASS_BUCKETS, state.scopeClasses)[0]?.item ===
       "routine";
   let chargedKind: string | undefined;
-  const claimed = await claimScopeBatch(
-    repositoryQueries(db),
-    orderedKinds,
-    SCOPE_BATCH,
-    undefined,
-    {
-      preferRoutine,
-      onLapse: (kind) => {
-        chargedKind = kind;
+  const claimed = await withBackgroundStatementTimeout(db, (tx) =>
+    claimScopeBatch(
+      repositoryQueries(tx),
+      orderedKinds,
+      SCOPE_BATCH,
+      undefined,
+      {
+        preferRoutine,
+        onLapse: (kind) => {
+          chargedKind = kind;
+        },
       },
-    },
+    ),
   );
   const kind = claimed[0]?.kind ?? chargedKind;
   if (!kind)

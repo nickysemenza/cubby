@@ -45,11 +45,10 @@ import { repositoryQueries as unwrapDb } from "~/server/db/repository-access.bou
 import {
   emailAutomaticBindingsSql,
   emailLinkDecisionsForEmailsSql,
-  emailLinkDecisionsForOrderMailSql,
 } from "~/server/domains/email/repo/email-decision-sql";
 import { emailAcceptedEvidenceSql } from "~/server/domains/email/repo/email-sql";
 import { normalizeOrderKey } from "~/server/domains/purchase-money/policy/order-identity";
-import { acceptedOrders } from "~/server/domains/purchase-money/repo/accepted-order-read";
+import { acceptedOrdersBoundToSql } from "~/server/domains/purchase-money/repo/accepted-order-read";
 import { purchaseOwnerMatchesPartySql } from "~/server/domains/purchase-money/repo/fulfillment-owner-sql";
 import { matchingOrderIdSql } from "~/server/domains/purchase-money/repo/order-identity-sql";
 import type { PageStoredMeta } from "~/server/generic/derived/repo/read-context";
@@ -268,77 +267,103 @@ export async function readExactOrderLinkCandidates(
         : null;
   if (!scoped) return [];
   const order = "emailIds" in scope ? scope.order : undefined;
-  // Both reads below name an event of the row's original: an Email scope's
-  // decisions sit on its own subjects and events; a Purchase scope reads the
-  // original's links per row, since an event's link to any Purchase counts.
-  const decisions =
-    "emailIds" in scope
-      ? emailLinkDecisionsForEmailsSql(uuidArrayParam(scope.emailIds))
-      : emailLinkDecisionsForOrderMailSql(sql`original."id"`);
+  // Hoist candidate events, matched purchases, decisions, and accepted orders
+  // into single materialized CTEs so each projection runs once per call and
+  // probes only the surviving candidate ids.
   const result = await unwrapDb(db).execute(
     sql`
-    SELECT "Email"."id" AS "emailId", original."id" AS "originalId", event."id" AS "eventId",
-      (array_agg(p."id"))[1] AS "purchaseId", original."rawChecksum" AS "checksum",
-      party."userId" AS "ownerUserId"
-    FROM "Email"
-    INNER JOIN "LedgerParty" party ON party."id" = "Email"."ledgerPartyId"
-      AND party."kind" = ${ledgerPartyKind.enum.member} AND party."userId" IS NOT NULL AND ${notDeleted("party")}
-    INNER JOIN "OrderMail" original ON original."id" = "Email"."orderMailId"
-      AND original."ledgerPartyId" = "Email"."ledgerPartyId"
-      AND original."rawChecksum" = "Email"."checksum"
-    INNER JOIN "OrderMailEvent" event ON event."orderMailId" = original."id"
-      AND event."supersededAt" IS NULL AND event."orderId" IS NOT NULL
-    INNER JOIN LATERAL (${exactOrderPurchasesSql()}) p ON ${notDeleted(livePurchase)}
-    LEFT JOIN "VendorAccount" account ON account."id" = p."vendorAccountId" AND ${notDeleted(liveAccount)}
-    -- A member's dismissal or distinct choice for this Email and Purchase wins.
-    LEFT JOIN LATERAL (
-      SELECT 1 AS "found" FROM ${decisions} decided
-      WHERE decided."emailId" = "Email"."id" AND decided."purchaseId" = p."id"
-        AND decided."decision" IN (${KIND.dismissed}, ${KIND.distinct})
-        AND decided.authority = ${feedbackAuthority.enum.member} AND decided.active
-      LIMIT 1
-    ) dismissed ON true
-    WHERE ${notDeleted("Email")} AND ${scoped}
-      ${
-        order
-          ? sql`AND p."vendorId" = ${order.vendorId}::uuid
-        AND ${matchingOrderIdSql(sql`event."orderId"`, sql`${order.orderId}::text`)}`
-          : sql``
-      }
-      AND ${purchaseOwnerMatchesPartySql({
-        purchaserOverrideId: sql`p."purchaserOverrideId"`,
-        accountPartyId: sql`account."ledgerPartyId"`,
-        partyId: sql`"Email"."ledgerPartyId"`,
-        mode: "requireKnownOwner",
-      })}
-      AND NOT EXISTS (
-        SELECT 1 FROM (${exactOrderPurchasesSql()}) rival
-        WHERE rival.id <> p.id AND ${notDeleted("rival")}
+    WITH candidate_events AS MATERIALIZED (
+      SELECT "Email"."id" AS "emailId", "Email"."ledgerPartyId",
+        original."id" AS "originalId", original."vendorId" AS "originalVendorId",
+        original."rawChecksum" AS "checksum",
+        event."id" AS "eventId", event."orderId" AS "eventOrderId",
+        party."userId" AS "ownerUserId"
+      FROM "Email"
+      INNER JOIN "LedgerParty" party ON party."id" = "Email"."ledgerPartyId"
+        AND party."kind" = ${ledgerPartyKind.enum.member} AND party."userId" IS NOT NULL AND ${notDeleted("party")}
+      INNER JOIN "OrderMail" original ON original."id" = "Email"."orderMailId"
+        AND original."ledgerPartyId" = "Email"."ledgerPartyId"
+        AND original."rawChecksum" = "Email"."checksum"
+      INNER JOIN "OrderMailEvent" event ON event."orderMailId" = original."id"
+        AND event."supersededAt" IS NULL AND event."orderId" IS NOT NULL
+      WHERE ${notDeleted("Email")} AND ${scoped}
+        ${
+          order
+            ? sql`AND ${matchingOrderIdSql(sql`event."orderId"`, sql`${order.orderId}::text`)}`
+            : sql``
+        }
+    ),
+    matched_purchases AS MATERIALIZED (
+      SELECT c."emailId", c."ledgerPartyId", c."originalId", c."checksum",
+        c."eventId", c."eventOrderId", c."ownerUserId",
+        p."id" AS "purchaseId", p."vendorId" AS "purchaseVendorId",
+        p."vendorAccountId", p."purchaserOverrideId",
+        count(*) OVER (PARTITION BY c."emailId", c."eventId") AS "matchCount"
+      FROM candidate_events c
+      INNER JOIN "Purchase" p
+        ON ${notDeleted(livePurchase)}
+        AND p."orderId" = c."eventOrderId"
+        AND ${matchingOrderIdSql(sql`p."orderId"`, sql`c."eventOrderId"`)}
+        AND (c."originalVendorId" IS NULL OR p."vendorId" = c."originalVendorId")
+    ),
+    unique_candidates AS MATERIALIZED (
+      SELECT m."emailId", m."originalId", m."checksum", m."eventId",
+        m."eventOrderId", m."ownerUserId", m."purchaseId"
+      FROM matched_purchases m
+      LEFT JOIN "VendorAccount" account
+        ON account."id" = m."vendorAccountId" AND ${notDeleted(liveAccount)}
+      WHERE m."matchCount" = 1
+        ${order ? sql`AND m."purchaseVendorId" = ${order.vendorId}::uuid` : sql``}
+        AND ${purchaseOwnerMatchesPartySql({
+          purchaserOverrideId: sql`m."purchaserOverrideId"`,
+          accountPartyId: sql`account."ledgerPartyId"`,
+          partyId: sql`m."ledgerPartyId"`,
+          mode: "requireKnownOwner",
+        })}
+    ),
+    scoped_decisions AS MATERIALIZED (
+      SELECT decided."emailId", decided."eventId", decided."purchaseId",
+        decided."decision", decided.authority
+      FROM ${emailLinkDecisionsForEmailsSql(
+        sql`ARRAY(SELECT DISTINCT u."emailId" FROM unique_candidates u)`,
+      )} decided
+      WHERE decided.active
+    ),
+    candidate_accepted_orders AS MATERIALIZED (
+      SELECT bound_order."boundPurchaseId" AS "purchaseId",
+        bound_order.extraction#>>'{candidate,orderId}' AS "orderId"
+      FROM ${acceptedOrdersBoundToSql(
+        (purchaseId) =>
+          sql`${purchaseId} IN (SELECT DISTINCT u."purchaseId" FROM unique_candidates u)`,
+      )} bound_order
+    )
+    SELECT u."emailId", u."originalId", u."eventId", u."purchaseId",
+      u."checksum", u."ownerUserId"
+    FROM unique_candidates u
+    INNER JOIN "Email" ON "Email"."id" = u."emailId"
+    WHERE NOT EXISTS (
+        SELECT 1 FROM scoped_decisions decided
+        WHERE decided."emailId" = u."emailId" AND decided."purchaseId" = u."purchaseId"
+          AND decided."decision" IN (${KIND.dismissed}, ${KIND.distinct})
+          AND decided.authority = ${feedbackAuthority.enum.member}
       )
       AND EXISTS (
-        SELECT 1 FROM ${acceptedOrders}
-        WHERE "accepted_orders"."purchaseId" = p."id"
-          AND ${matchingOrderIdSql(sql`"accepted_orders"."extraction"#>>'{candidate,orderId}'`, sql`event."orderId"`)}
+        SELECT 1 FROM candidate_accepted_orders ao
+        WHERE ao."purchaseId" = u."purchaseId"
+          AND ${matchingOrderIdSql(sql`ao."orderId"`, sql`u."eventOrderId"`)}
       )
       AND NOT EXISTS (
-        SELECT 1 FROM ${decisions} decided
-        WHERE decided."eventId" = event."id" AND decided.active
+        SELECT 1 FROM scoped_decisions decided
+        WHERE decided."eventId" = u."eventId"
           ${
             acceptance === "same-event"
               ? sql`AND (decided.authority=${feedbackAuthority.enum.member}
-            OR decided."purchaseId"<>p.id)`
+            OR decided."purchaseId"<>u."purchaseId")`
               : sql``
           }
       )
       AND NOT EXISTS (${emailAcceptedEvidenceSql()})
-    GROUP BY "Email"."id", original."id", event."id", party."userId"
-    HAVING count(*) = 1 AND count(dismissed."found") = 0
-      AND bool_and(${purchaseOwnerMatchesPartySql({
-        purchaserOverrideId: sql`p."purchaserOverrideId"`,
-        accountPartyId: sql`account."ledgerPartyId"`,
-        partyId: sql`"Email"."ledgerPartyId"`,
-      })})
-    ORDER BY "Email"."id", event."id"
+    ORDER BY u."emailId", u."eventId"
   `,
     "objects",
   );

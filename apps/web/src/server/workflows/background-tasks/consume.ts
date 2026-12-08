@@ -7,6 +7,7 @@ import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { ringDueDeviceWork } from "~/server/domains/image-processing/repo/image-processing-ring";
 import { dispatchBackgroundAlerts } from "~/server/generic/push/repo/delivery";
 import { runDispatchedPass, runProductionKernel } from "~/server/kernel/api";
+import { withBackgroundStatementTimeout } from "~/server/kernel/claim";
 import { kernelSliceDeadline, withWorkContext } from "~/server/kernel/context";
 import { productionKernel } from "~/server/kernel/kernel";
 import { workAdmissionQuietHoursEnd } from "~/server/kernel/quiet-hours";
@@ -143,12 +144,18 @@ export async function handleBackgroundQueueBatch(
     if (shouldDrainScopes) {
       const iso = (at: SQL) =>
         sql`to_char((${at}), 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`;
-      const kernel = await repositoryQueries(db).execute<{
-        immediate: string | null;
-        routine: string | null;
-      }>(
-        sql`SELECT ${iso(await kernelNextSql(registry, { only: "immediate" }))} AS immediate,
-          ${iso(await kernelNextSql(registry, { only: "routine" }))} AS routine`,
+      const [immediateSql, routineSql] = await Promise.all([
+        kernelNextSql(registry, { only: "immediate" }),
+        kernelNextSql(registry, { only: "routine" }),
+      ]);
+      const kernel = await withBackgroundStatementTimeout(db, (tx) =>
+        repositoryQueries(tx).execute<{
+          immediate: string | null;
+          routine: string | null;
+        }>(
+          sql`SELECT ${iso(immediateSql)} AS immediate,
+            ${iso(routineSql)} AS routine`,
+        ),
       );
       immediate = earliestOf([
         fromIso(kernel.rows[0]?.immediate),

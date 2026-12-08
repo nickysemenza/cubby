@@ -1,0 +1,211 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "98ab309a-b2d8-4c0a-ad34-1911af6f366c",
+  "prevIds": [
+    "f986c04a-c6a4-4bd1-bae4-3fe2597a026c"
+  ],
+  "footprints": [
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "Product",
+        "Product_brand_basis_trgm_idx"
+      ],
+      "writes": [
+        "s|idx|public.Product_brand_basis_trgm_idx",
+        "n|idx|public.Product_brand_basis_trgm_idx",
+        "e|idx|public.Product_brand_basis_trgm_idx",
+        "n|rel|public.Product_brand_basis_trgm_idx"
+      ],
+      "reads": [
+        "n|tbl|public.Product",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "Answer",
+        "Answer_runId_askId_idx"
+      ],
+      "writes": [
+        "s|idx|public.Answer_runId_askId_idx",
+        "n|idx|public.Answer_runId_askId_idx",
+        "e|idx|public.Answer_runId_askId_idx",
+        "n|rel|public.Answer_runId_askId_idx"
+      ],
+      "reads": [
+        "n|tbl|public.Answer",
+        "n|sch|public",
+        "n|col|public.Answer.runId",
+        "n|col|public.Answer.askId"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "Decision",
+        "Decision_importReview_slot_idx"
+      ],
+      "writes": [
+        "s|idx|public.Decision_importReview_slot_idx",
+        "n|idx|public.Decision_importReview_slot_idx",
+        "e|idx|public.Decision_importReview_slot_idx",
+        "n|rel|public.Decision_importReview_slot_idx"
+      ],
+      "reads": [
+        "n|tbl|public.Decision",
+        "n|sch|public",
+        "n|col|public.Decision.slot",
+        "n|col|public.Decision.at",
+        "n|col|public.Decision.id"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "Decision",
+        "Decision_importReview_party_idx"
+      ],
+      "writes": [
+        "s|idx|public.Decision_importReview_party_idx",
+        "n|idx|public.Decision_importReview_party_idx",
+        "e|idx|public.Decision_importReview_party_idx",
+        "n|rel|public.Decision_importReview_party_idx"
+      ],
+      "reads": [
+        "n|tbl|public.Decision",
+        "n|sch|public"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "Product",
+        "name": "Product_brand_basis_trgm_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "(lower(coalesce(\"name\", '') || ' ' || coalesce(\"model\", '') || ' ' || coalesce(\"notes\", ''))) gin_trgm_ops",
+            "isExpression": true,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": "\"deletedAt\" IS NULL",
+        "with": "fastupdate=off",
+        "method": "gin",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "Answer",
+        "name": "Answer_runId_askId_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "runId",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "askId",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": "\"runId\" IS NOT NULL AND \"askId\" IS NOT NULL",
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "Decision",
+        "name": "Decision_importReview_slot_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "slot",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "at",
+            "isExpression": false,
+            "asc": false,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "id",
+            "isExpression": false,
+            "asc": false,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": "\"channel\" = 'assignment' AND \"kind\" = 'set' AND \"field\" = 'importReview'",
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "Decision",
+        "name": "Decision_importReview_party_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "(\"value\" #>> '{review,ledgerPartyId}')",
+            "isExpression": true,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": "\"field\" = 'importReview'",
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    }
+  ]
+}

@@ -33,7 +33,10 @@ import {
   type SnapshotCursor,
 } from "~/server/generic/derived/repo/snapshot-state";
 import { SHORTCODE_TABLE } from "~/server/generic/shortcode/repo/shortcode-tables";
-import { ClaimLapsedError } from "~/server/kernel/claim";
+import {
+  ClaimLapsedError,
+  withBackgroundStatementTimeout,
+} from "~/server/kernel/claim";
 import {
   checkpointMachineryPassRpc,
   getScheduledMachineryPassRpc,
@@ -115,9 +118,10 @@ export async function enumerateSnapshotPage(
   limit: number,
   unpublishedSince?: string,
 ): Promise<string[]> {
-  const result = await getDb(db).execute<{
-    id: string;
-  }>(sql`SELECT source.id FROM ${sql.identifier(declaration.table)} source
+  const result = await withBackgroundStatementTimeout(db, (tx) =>
+    getDb(tx).execute<{
+      id: string;
+    }>(sql`SELECT source.id FROM ${sql.identifier(declaration.table)} source
     JOIN "Entity" identity ON identity.id = source.id AND identity.kind = ${declaration.entity}
     WHERE ${notDeleted("identity")} ${afterId ? sql`AND source.id > ${afterId}::uuid` : sql``}
     ${
@@ -126,18 +130,26 @@ export async function enumerateSnapshotPage(
           AND identity."mergedIntoId" IS NULL AND ${workInputUnpublished(declaration)}`
         : sql``
     }
-    ORDER BY source.id LIMIT ${limit}`);
+    ORDER BY source.id LIMIT ${limit}`),
+  );
   return result.rows.map((row) => row.id);
 }
 
 type ResearchRevision = { id: string; revision: string };
 
-/** Give edited or unsnapshotted quality-scored records one bounded page. */
+/** Give recently edited or unsnapshotted quality-scored records one bounded page. */
 export async function enumerateEditedResearch(
   db: Database,
   declarations: readonly EntityStoredDerivedDeclaration[],
   limit: number,
+  since?: string | null,
 ) {
+  // Bound the priority interrupt to recent edits so it never hash-joins every
+  // historical Entity and QualitySnapshot row across all tables every 20 pages;
+  // older stale rows are covered by the regular keyset sweep.
+  const cutoff = since
+    ? sql`greatest((${since}::timestamptz AT TIME ZONE 'UTC') - interval '24 hours', (now() AT TIME ZONE 'UTC') - interval '72 hours')`
+    : sql`(now() AT TIME ZONE 'UTC') - interval '24 hours'`;
   const candidates = declarations.flatMap((declaration) => {
     const entityTable = Object.entries(SHORTCODE_TABLE).find(
       ([key]) => key === declaration.entity,
@@ -153,18 +165,19 @@ export async function enumerateEditedResearch(
       FROM ${sql.identifier(declaration.table)} p
       JOIN "Entity" identity ON identity.id = p.id AND identity.kind = ${declaration.entity}
       LEFT JOIN "QualitySnapshot" q ON q."entityId" = p.id AND q.kind = ${declaration.entity}
-      WHERE ${notDeleted("identity")} AND identity."mergedIntoId" IS NULL
+      WHERE p."updatedAt" >= ${cutoff}
+        AND ${notDeleted("identity")} AND identity."mergedIntoId" IS NULL
         AND (q."computedAt" IS NULL OR p."updatedAt" > q."computedAt")
       ORDER BY p."updatedAt", p.id
       LIMIT ${limit})`,
     ];
   });
   if (!candidates.length) return null;
-  const { rows } = await getDb(db).execute<
-    ResearchRevision & { target: string }
-  >(sql`
-    SELECT * FROM (${sql.join(candidates, sql` UNION ALL `)}) edited
-    ORDER BY revision, id LIMIT ${limit}`);
+  const { rows } = await withBackgroundStatementTimeout(db, (tx) =>
+    getDb(tx).execute<ResearchRevision & { target: string }>(sql`
+      SELECT * FROM (${sql.join(candidates, sql` UNION ALL `)}) edited
+      ORDER BY revision, id LIMIT ${limit}`),
+  );
   const target = rows[0]?.target;
   const declaration = declarations.find((entry) => entry.target === target);
   return declaration

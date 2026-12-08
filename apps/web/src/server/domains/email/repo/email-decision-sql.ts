@@ -222,7 +222,7 @@ export const emailLinkDecisionsReadForDecision = (decisionId: SQL) =>
  * Every link whose event belongs to one original, from any Email subject, and
  * every link of the original's Emails; correlated per row.
  */
-export const emailLinkDecisionsForOrderMailSql = (orderMailId: SQL) =>
+const emailLinkDecisionsForOrderMailSql = (orderMailId: SQL) =>
   emailLinkDecisionProjection({ orderMailId });
 export const emailLinkDecisionsReadForOrderMail = (orderMailId: SQL) =>
   decisionsRead(emailLinkDecisionsForOrderMailSql(orderMailId));

@@ -3004,6 +3004,7 @@ const buildMetadataSchemas = () => {
         .min(1),
       unique: z.literal(true).optional(),
       using: z.literal("gin").optional(),
+      fastupdate: z.literal(false).optional(),
       where: nonEmptyString().optional(),
     }),
   ]);

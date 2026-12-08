@@ -76,7 +76,7 @@ export async function rebuildSnapshotPage(
     normal.rebuildPhase === "quality" &&
     cursor.pages > 0 &&
     cursor.pages % 20 === 0
-      ? await enumerateEditedResearch(db, declarations, 25)
+      ? await enumerateEditedResearch(db, declarations, 25, attempted.startedAt)
       : null;
   const declaration = research?.declaration ?? (missingWorkInputs || normal);
   const compute = computes[declaration.compute];
