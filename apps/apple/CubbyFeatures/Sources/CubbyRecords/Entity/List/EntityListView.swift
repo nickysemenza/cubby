@@ -1500,7 +1500,10 @@ package struct EntityListView: View {
                     }
                 } primaryAction: { records in
                     guard let id = records.first, EntityTreeNode.isRecordID(id) else { return }
-                    // ⌘-double-click (or ⌘Return) opens the record in its own window.
+                    // Double-click and Return land here, and only while the table has focus; the
+                    // inspector's Open Dossier button takes no Return shortcut so it never steals
+                    // Return from search or an inline editor. ⌘-double-click (or ⌘Return) opens
+                    // the record in its own window.
                     if NSEvent.modifierFlags.contains(.command) {
                         openWindow(id: RecordSelection.windowID, value: RecordSelection(key: key, id: id))
                     } else if !usesBrowseSelection {

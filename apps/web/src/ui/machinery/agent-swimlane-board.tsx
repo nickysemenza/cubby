@@ -1,7 +1,8 @@
 import { cn } from "cn";
-import { type ReactNode, useState } from "react";
+import { type ReactNode, useEffect, useRef, useState } from "react";
 
 import { formatCount } from "~/lib/number-format";
+import { RunningPulse } from "~/ui/machinery/running-pulse";
 
 export type SwimlaneStatus = "running" | "needs" | "failed" | "queued" | "done";
 
@@ -74,24 +75,34 @@ const VISIBLE_NODES = 5;
 function StatusGlyph({
   status,
   onSignal = false,
+  pulse = true,
 }: {
   status: SwimlaneStatus;
   onSignal?: boolean;
+  /** Ping the running dot; the legend's key holds still. */
+  pulse?: boolean;
 }) {
   return (
     <span
       aria-hidden="true"
       className={cn(
-        "relative inline-flex w-3 shrink-0 justify-center font-mono text-xs leading-none",
+        "relative inline-flex w-3 shrink-0 items-center justify-center font-mono text-xs leading-none",
         onSignal ? "text-signal-ink" : GLYPH_TONE[status],
       )}
     >
-      {status === "running" ? (
-        <span className="absolute inset-0 m-auto size-2 animate-ping rounded-full bg-running opacity-50 motion-reduce:animate-none" />
-      ) : null}
-      {GLYPH[status]}
+      {status === "running" ? <RunningPulse animate={pulse} /> : GLYPH[status]}
     </span>
   );
+}
+
+/** Focus the detail's first heading (or the detail itself) once it renders. */
+function focusDetail(container: HTMLElement) {
+  const heading = container.querySelector<HTMLElement>(
+    "h1, h2, h3, h4, h5, h6",
+  );
+  const target = heading ?? container;
+  if (!target.hasAttribute("tabindex")) target.setAttribute("tabindex", "-1");
+  target.focus();
 }
 
 export function SwimlaneLegend() {
@@ -103,7 +114,7 @@ export function SwimlaneLegend() {
       {(["running", "needs", "failed", "queued", "done"] as const).map(
         (status) => (
           <li key={status} className="inline-flex items-center gap-1">
-            <StatusGlyph status={status} />
+            <StatusGlyph status={status} pulse={false} />
             {STATUS_LABEL[status]}
           </li>
         ),
@@ -133,6 +144,18 @@ export function AgentSwimlaneBoard({
   empty: ReactNode;
 }) {
   const [openLanes, setOpenLanes] = useState<ReadonlySet<string>>(new Set());
+  const detailRef = useRef<HTMLDivElement>(null);
+  // Set only by a chip click, so a selection restored from the URL or a
+  // background refetch never steals focus.
+  const focusPending = useRef(false);
+  const selectedKey = selected
+    ? `${selected.lane}\u0000${selected.node}`
+    : null;
+  useEffect(() => {
+    if (!focusPending.current || selectedKey === null) return;
+    focusPending.current = false;
+    if (detailRef.current) focusDetail(detailRef.current);
+  }, [selectedKey]);
   const ordered = [...lanes]
     .filter((lane) => lane.nodes.length > 0)
     .sort((a, b) => laneRank(a) - laneRank(b));
@@ -177,13 +200,14 @@ export function AgentSwimlaneBoard({
                     <button
                       type="button"
                       aria-pressed={isSelected}
-                      onClick={() =>
+                      onClick={() => {
+                        focusPending.current = !isSelected;
                         onSelect(
                           isSelected
                             ? null
                             : { lane: lane.key, node: node.key },
-                        )
-                      }
+                        );
+                      }}
                       className={cn(
                         "inline-flex h-7 max-w-64 min-w-0 items-center gap-1.5 rounded-full border px-2.5 text-xs focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none max-md:h-9",
                         node.proposal
@@ -197,8 +221,17 @@ export function AgentSwimlaneBoard({
                         onSignal={node.status === "needs" && !node.proposal}
                       />
                       <span className="sr-only">
+                        {node.proposal ? "Cubby proposes, " : null}
                         {STATUS_LABEL[node.status]}:
                       </span>
+                      {node.proposal ? (
+                        <span
+                          aria-hidden="true"
+                          className="shrink-0 font-semibold text-link"
+                        >
+                          ✦
+                        </span>
+                      ) : null}
                       <span className="min-w-0 truncate">{node.label}</span>
                       {node.count && node.count > 1 ? (
                         <span className="shrink-0 font-mono font-semibold tabular-nums">
@@ -247,7 +280,13 @@ export function AgentSwimlaneBoard({
         })}
       </ul>
       {selectedLane && selectedNode ? (
-        <div aria-live="polite">{renderDetail(selectedLane, selectedNode)}</div>
+        <div
+          ref={detailRef}
+          data-slot="swimlane-detail"
+          className="min-w-0 outline-none"
+        >
+          {renderDetail(selectedLane, selectedNode)}
+        </div>
       ) : null}
     </div>
   );

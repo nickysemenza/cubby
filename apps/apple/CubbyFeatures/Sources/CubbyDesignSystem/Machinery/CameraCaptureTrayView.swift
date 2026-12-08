@@ -89,8 +89,18 @@ package struct CameraCaptureTrayView: View {
             }
         }
         .padding(CubbyTokens.Space.md)
-        .sunroomSurface(.tray)
+        // The tray sits in the camera's Liquid Glass panel: a translucent wash lets the glass show
+        // through, and concentric corners follow the panel's curve at this inset.
+        .background(CubbyTokens.tray.opacity(0.35), in: Self.shape)
+        .overlay {
+            Self.shape
+                .stroke(CubbyTokens.hairline, lineWidth: CubbyTokens.hairlineWidth)
+                .padding(CubbyTokens.hairlineWidth / 2)
+        }
     }
+
+    private static let shape = ConcentricRectangle(
+        corners: .concentric(minimum: .fixed(CubbyTokens.Radius.sheet)), isUniform: true)
 
     private var tagChips: some View {
         ScrollView(.horizontal) {

@@ -1,7 +1,6 @@
 import { CheckIcon } from "@phosphor-icons/react/dist/csr/Check";
 import { XIcon } from "@phosphor-icons/react/dist/csr/X";
 import { cn } from "cn";
-import { Fragment } from "react";
 
 /**
  * A stateful record's lifecycle as one horizontal stepper: steps before the
@@ -26,6 +25,8 @@ export function LifecycleStepper({
   finished?: boolean;
 }) {
   return (
+    // `relative` keeps each step's sr-only text inside this scroll box, so it
+    // cannot widen the page past a 390px viewport.
     <ol
       aria-label={label}
       data-lifecycle-stepper=""
@@ -34,44 +35,50 @@ export function LifecycleStepper({
       {steps.map((step, index) => {
         const done = index < current || (finished && index === current);
         const here = index === current && !done;
+        const stuck = here && failed;
         return (
-          <Fragment key={step.id}>
+          // One <li> per step, so the list count is exactly `steps.length`;
+          // the connector into a step is drawn inside that step's item.
+          <li
+            key={step.id}
+            aria-current={index === current ? "step" : undefined}
+            className={cn(
+              "flex items-center text-xs font-medium whitespace-nowrap",
+              index > 0 ? "flex-1" : "shrink-0",
+              done && "text-positive",
+              here && "font-semibold text-foreground-strong",
+              stuck && "text-destructive",
+              !done && !here && "text-muted-foreground",
+            )}
+          >
             {index > 0 ? (
-              <li
-                aria-hidden
+              <span
+                aria-hidden="true"
                 className={cn(
                   "mx-2.5 h-px min-w-6 flex-1",
-                  index <= current ? "bg-positive" : "bg-hairline-strong",
+                  index <= current && !stuck
+                    ? "bg-positive"
+                    : "bg-hairline-strong",
                 )}
               />
             ) : null}
-            <li
-              aria-current={index === current ? "step" : undefined}
-              className={cn(
-                "flex shrink-0 items-center gap-1.5 text-xs font-medium whitespace-nowrap",
-                done && "text-positive",
-                here && "font-semibold text-foreground-strong",
-                here && failed && "text-destructive",
-                !done && !here && "text-muted-foreground",
-              )}
-            >
+            <span className="inline-flex shrink-0 items-center gap-1.5">
               <span
-                aria-hidden
+                aria-hidden="true"
                 className={cn(
                   "inline-flex size-5 items-center justify-center rounded-full border-[1.5px] font-mono text-2xs font-bold",
                   done && "border-positive bg-positive-surface text-positive",
                   here &&
                     !failed &&
                     "border-primary bg-primary text-primary-foreground",
-                  here &&
-                    failed &&
+                  stuck &&
                     "border-destructive bg-destructive-surface text-destructive",
                   !done && !here && "border-hairline-strong",
                 )}
               >
                 {done ? (
                   <CheckIcon weight="bold" className="size-3" />
-                ) : here && failed ? (
+                ) : stuck ? (
                   <XIcon weight="bold" className="size-3" />
                 ) : (
                   index + 1
@@ -79,8 +86,9 @@ export function LifecycleStepper({
               </span>
               {step.label}
               {done ? <span className="sr-only"> (done)</span> : null}
-            </li>
-          </Fragment>
+              {stuck ? <span className="sr-only"> (failed)</span> : null}
+            </span>
+          </li>
         );
       })}
     </ol>

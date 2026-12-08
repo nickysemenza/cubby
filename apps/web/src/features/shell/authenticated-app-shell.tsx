@@ -309,7 +309,7 @@ function WorkspaceSidebar({
         // `relative`: the nav's sr-only counts are absolutely positioned; without
         // a positioned scroller they escape its clip and stretch the document
         // past the shell, so scrolling a button into view drags the shell up.
-        className="relative min-h-0 flex-1 overflow-y-auto px-1.5 py-1.5"
+        className="relative min-h-0 flex-1 overflow-y-auto overscroll-contain px-1.5 py-1.5"
         aria-label="Cubby"
       >
         {topNavItems.map((item) => (

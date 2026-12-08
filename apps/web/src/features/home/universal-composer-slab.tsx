@@ -1,7 +1,7 @@
 import { MagnifyingGlassIcon } from "@phosphor-icons/react/dist/csr/MagnifyingGlass";
 import { useNavigate } from "@tanstack/react-router";
 import { cn } from "cn";
-import { type ReactNode, useEffect, useId, useRef, useState } from "react";
+import { type ReactNode, useId, useRef, useState } from "react";
 
 import {
   mealCaptureRequest,
@@ -9,6 +9,7 @@ import {
 } from "~/entity/editing/editor-requests";
 import { EntityEditDialog } from "~/entity/editing/entity-edit-dialog";
 import { useOpenSearch } from "~/features/shell/shell-commands";
+import { useScopedHotkeys } from "~/lib/hooks/use-scoped-hotkeys";
 import { Button } from "~/ui/primitives/button";
 import { Kbd } from "~/ui/primitives/kbd";
 
@@ -58,14 +59,6 @@ function parseCommand(text: string): { command: Command | null; rest: string } {
     : { command: null, rest: trimmed };
 }
 
-function isTypingTarget(target: EventTarget | null) {
-  return (
-    target instanceof HTMLElement &&
-    (target.isContentEditable ||
-      ["INPUT", "TEXTAREA", "SELECT"].includes(target.tagName))
-  );
-}
-
 /**
  * Today's docked `/command` slab. Every command dispatches into a flow Cubby
  * already has — a seeded meal or task capture dialog, Inventory filtered for a
@@ -83,22 +76,11 @@ export function UniversalComposerSlab({ today }: { today: string }) {
     name: string;
   } | null>(null);
 
-  useEffect(() => {
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (
-        event.key !== "/" ||
-        event.metaKey ||
-        event.ctrlKey ||
-        event.altKey ||
-        isTypingTarget(event.target)
-      )
-        return;
-      event.preventDefault();
-      inputRef.current?.focus();
-    };
-    document.addEventListener("keydown", onKeyDown);
-    return () => document.removeEventListener("keydown", onKeyDown);
-  }, []);
+  useScopedHotkeys((event) => {
+    if (event.key !== "/") return false;
+    inputRef.current?.focus();
+    return true;
+  });
 
   const run = (command: Command | null, rest: string) => {
     switch (command) {
@@ -163,7 +145,7 @@ export function UniversalComposerSlab({ today }: { today: string }) {
           autoComplete="off"
           spellCheck={false}
           placeholder="Log a meal, recount the pantry, drop a receipt, or search… type /"
-          className="h-10 min-w-0 flex-1 bg-transparent text-sm text-foreground outline-none placeholder:text-muted-foreground"
+          className="h-10 min-w-0 flex-1 bg-transparent text-sm text-foreground outline-none placeholder:text-muted-foreground max-sm:text-lg"
         />
         <Button type="submit" size="sm" disabled={!text.trim() && !openSearch}>
           Run <span aria-hidden="true">↵</span>

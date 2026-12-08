@@ -46,7 +46,7 @@
 .record-card {
   min-width: 0;
   border: 1px solid var(--border);
-  border-radius: 0.75rem;
+  border-radius: var(--brand-radius-sheet);
   background: var(--card);
   padding: var(--record-card-pad);
 }
@@ -87,7 +87,7 @@
   min-width: 0;
   flex-direction: column;
   border: 1px solid var(--border);
-  border-radius: 0.75rem;
+  border-radius: var(--brand-radius-sheet);
   background: var(--card);
 }
 .record-bands {
@@ -172,7 +172,6 @@
   font-size: var(--text-2xs);
   font-weight: 600;
   font-variant-numeric: tabular-nums;
-  opacity: 0.75;
 }
 .record-tabs-slot + .record-band {
   border-top: 0;
@@ -431,7 +430,7 @@
     overscroll-behavior: contain;
     border-top: 0;
     border-inline-start: 1px solid var(--border);
-    border-start-end-radius: 0.75rem;
+    border-start-end-radius: var(--brand-radius-sheet);
   }
 }
 /* A pane wide enough to read two bands side by side pairs the small ones. */
@@ -454,7 +453,7 @@
 .record-band-group {
   min-width: 0;
   border: 1px solid var(--border);
-  border-radius: 0.75rem;
+  border-radius: var(--brand-radius-sheet);
   background: var(--card);
   scroll-margin-top: calc(var(--app-chrome-top) + 1rem);
 }

@@ -19,7 +19,11 @@ package struct CubbyButtonStyle: ButtonStyle {
     package func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .font(.subheadline.weight(.semibold))
-            .lineLimit(1)
+            // Two lines and a slight squeeze before truncation, so accessibility text sizes keep
+            // the whole label in narrow, full-width rows.
+            .lineLimit(1...2)
+            .minimumScaleFactor(0.85)
+            .multilineTextAlignment(.center)
             .foregroundStyle(ink)
             .padding(.horizontal, CubbyTokens.Space.md)
             .padding(.vertical, CubbyTokens.Space.xs + 2)
@@ -33,6 +37,7 @@ package struct CubbyButtonStyle: ButtonStyle {
             .contentShape(Capsule())
             .opacity(isEnabled ? (configuration.isPressed ? 0.75 : 1) : 0.45)
             .scaleEffect(configuration.isPressed ? 0.98 : 1)
+            .animation(.snappy(duration: 0.12), value: configuration.isPressed)
     }
 
     private var fill: Color {

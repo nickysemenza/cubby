@@ -40,7 +40,7 @@ export function NestedSheet({
         side="right"
         showCloseButton={false}
         data-nested-sheet=""
-        className="shadow-overlay !top-3 !right-3 !bottom-3 !h-auto !w-[44vw] !max-w-[calc(100vw-1.5rem)] min-w-[min(22.5rem,calc(100vw-1.5rem))] overflow-hidden rounded-tray border border-hairline-strong p-0 max-md:!inset-0 max-md:!w-screen max-md:!max-w-none max-md:rounded-none [&_[data-side-panel-resize]]:!hidden"
+        className="!top-3 !right-3 !bottom-3 !h-auto !w-[44vw] !max-w-[calc(100vw-1.5rem)] min-w-[min(22.5rem,calc(100vw-1.5rem))] overflow-hidden rounded-tray border border-hairline-strong p-0 shadow-overlay max-md:!inset-0 max-md:!w-screen max-md:!max-w-none max-md:rounded-none [&_[data-side-panel-resize]]:!hidden"
       >
         <SheetTitle className="sr-only">{title}</SheetTitle>
         <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain">

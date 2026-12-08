@@ -33,6 +33,10 @@ const alertVariants = cva(
   }
 )
 
+/**
+ * Only `destructive` interrupts a screen reader (`role="alert"`); every other
+ * tone is a static notice. Pass `role="status"` for a polite live update.
+ */
 function Alert({
   className,
   variant,
@@ -41,7 +45,7 @@ function Alert({
   return (
     <div
       data-slot="alert"
-      role="alert"
+      role={variant === "destructive" ? "alert" : undefined}
       className={cn(alertVariants({ variant }), className)}
       {...props}
     />

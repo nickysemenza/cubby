@@ -3,8 +3,8 @@ import { Picker } from "~/ui/forms/picker";
 import { setTableDensity, useRowDensity } from "./density";
 
 const DENSITY_OPTIONS = [
-  { value: "comfortable", label: "46px Data-Ink" },
-  { value: "dense", label: "30px Dense" },
+  { value: "comfortable", label: "Comfortable" },
+  { value: "dense", label: "Compact" },
 ] as const;
 
 /**
@@ -18,7 +18,7 @@ export function TableDensityToggle() {
     <Picker
       mode="segmented"
       label="Row density"
-      className="hidden shrink-0 font-mono text-2xs md:pointer-fine:flex"
+      className="hidden shrink-0 text-2xs md:pointer-fine:flex"
       options={DENSITY_OPTIONS}
       value={density}
       onValueChange={(next) => {

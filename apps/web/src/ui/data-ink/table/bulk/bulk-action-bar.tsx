@@ -129,7 +129,7 @@ export function BulkActionBar<TData extends RowData>({
           ? "Actions load complete records and check the whole selection before running."
           : undefined
       }
-      className="shadow-overlay fixed bottom-[calc(var(--app-chrome-bottom,0px)+1.25rem)] left-1/2 z-50 max-w-[calc(100vw-2rem)] -translate-x-1/2 flex-nowrap rounded-full bg-foreground py-1.5 pr-1.5 pl-4 whitespace-nowrap text-background transition-[opacity,translate] duration-(--brand-motion-standard) ease-cozy starting:translate-y-4 starting:opacity-0"
+      className="fixed bottom-[calc(var(--app-chrome-bottom,0px)+1.25rem)] left-1/2 z-50 max-w-[calc(100vw-2rem)] -translate-x-1/2 flex-nowrap rounded-full bg-foreground py-1.5 pr-1.5 pl-4 whitespace-nowrap text-background shadow-overlay transition-[opacity,translate] duration-(--brand-motion-standard) ease-cozy starting:translate-y-4 starting:opacity-0"
     >
       <span className="shrink-0 font-mono text-xs font-bold tabular-nums">
         {selectedCount} selected

@@ -27,11 +27,18 @@ struct TodayNeedsYouRows: View {
                                 .font(.subheadline.weight(.medium))
                                 .foregroundStyle(CubbyTokens.foreground)
                             if let entity = EntityKey(rawValue: group.entity) {
-                                Text(
-                                    isProposal
-                                        ? "✦ \(EntityCatalog[entity].plural) · proposal"
-                                        : EntityCatalog[entity].plural
-                                )
+                                HStack(spacing: 3) {
+                                    if isProposal {
+                                        Image(systemName: "sparkle")
+                                            .imageScale(.small)
+                                            .accessibilityHidden(true)
+                                    }
+                                    Text(
+                                        isProposal
+                                            ? "\(EntityCatalog[entity].plural) · proposal"
+                                            : EntityCatalog[entity].plural
+                                    )
+                                }
                                 .font(.caption)
                                 .foregroundStyle(CubbyTokens.graphiteSecondary)
                             }

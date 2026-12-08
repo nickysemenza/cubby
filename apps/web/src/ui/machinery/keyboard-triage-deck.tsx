@@ -1,6 +1,7 @@
 import { cn } from "cn";
-import { type ReactNode, useEffect, useState } from "react";
+import { type ReactNode, useRef, useState } from "react";
 
+import { useScopedHotkeys } from "~/lib/hooks/use-scoped-hotkeys";
 import { formatCount } from "~/lib/number-format";
 import { IridescentProposalFrame } from "~/ui/machinery/iridescent-proposal-frame";
 import { Button } from "~/ui/primitives/button";
@@ -21,20 +22,14 @@ export type TriageDeckItem = {
   review: ReactNode;
 };
 
-function isTypingTarget(target: EventTarget | null) {
-  return (
-    target instanceof HTMLElement &&
-    (target.isContentEditable ||
-      ["INPUT", "TEXTAREA", "SELECT"].includes(target.tagName))
-  );
-}
-
 /**
  * The J/K/A/S triage deck: `J` next, `K` previous, `A` answers the current
  * card through the feature's real mutation, `S` skips it for this session
  * only. Nothing applies on a timer — every answer is a member's keypress or
  * click, and server-side auto-apply stays where it is. Keys are instant and
- * ignored while typing in a field or with a modifier held.
+ * ignored while typing in a field, with a modifier held or under a dialog.
+ * J/K work from anywhere on the page and bring focus to the card; `A` and
+ * `S` change the queue, so they fire only while focus is in the deck.
  */
 export function KeyboardTriageDeck({
   items,
@@ -67,33 +62,36 @@ export function KeyboardTriageDeck({
     onApprove(current.key);
   };
 
-  // Re-bound after every render so the keys always act on the current card.
-  useEffect(() => {
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (
-        event.metaKey ||
-        event.ctrlKey ||
-        event.altKey ||
-        isTypingTarget(event.target) ||
-        // Another open surface (a dialog or menu) owns the keyboard.
-        (document.activeElement instanceof HTMLElement &&
-          document.activeElement.closest("[role=dialog],[role=menu]"))
-      )
-        return;
+  const deckRef = useRef<HTMLElement>(null);
+  useScopedHotkeys(
+    (event) => {
       const key = event.key.toLowerCase();
-      if (key === "j") move(1);
-      else if (key === "k") move(-1);
-      else if (key === "s") skip();
+      if (key !== "j" && key !== "k") return false;
+      move(key === "j" ? 1 : -1);
+      // Bring the deck into reach so A and S answer the card in view.
+      const deck = deckRef.current;
+      if (deck && !deck.contains(document.activeElement))
+        deck
+          .querySelector<HTMLElement>("[data-triage-card]")
+          ?.focus({ preventScroll: true });
+      return true;
+    },
+    { ownerRef: deckRef },
+  );
+  useScopedHotkeys(
+    (event) => {
+      const key = event.key.toLowerCase();
+      if (key === "s") skip();
       else if (key === "a") approve();
-      else return;
-      event.preventDefault();
-    };
-    document.addEventListener("keydown", onKeyDown);
-    return () => document.removeEventListener("keydown", onKeyDown);
-  });
+      else return false;
+      return true;
+    },
+    { scopeRef: deckRef },
+  );
 
   return (
     <section
+      ref={deckRef}
       aria-label="Triage deck"
       aria-keyshortcuts="J K A S"
       className="flex min-w-0 flex-col gap-2.5"
@@ -111,15 +109,14 @@ export function KeyboardTriageDeck({
       </p>
       {current ? (
         <IridescentProposalFrame
+          data-triage-card=""
+          tabIndex={-1}
           active={current.proposal}
+          showLabel
+          className="focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
           innerClassName="flex min-w-0 flex-col gap-2 p-3.5"
           aria-label="Current card"
         >
-          {current.proposal ? (
-            <span className="w-fit rounded-full bg-link-surface px-1.5 text-2xs leading-4 font-semibold text-link">
-              ✦ Cubby proposes
-            </span>
-          ) : null}
           <h4 className="text-[0.9375rem] leading-snug font-semibold tracking-[-0.01em] text-foreground-strong">
             {current.title}
           </h4>

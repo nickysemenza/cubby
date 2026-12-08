@@ -126,7 +126,7 @@ function NeedsYouRows() {
           to="/work"
           className="px-1 text-xs text-muted-foreground hover:text-foreground hover:underline"
         >
-          {formatCount(later)} more {later === 1 ? "group" : "groups"} in Work
+          {formatCount(later)} more waiting in Work
         </Link>
       ) : null}
     </NeedsYouTray>
@@ -158,7 +158,7 @@ function NeedsYouRow({
         <div className="flex min-w-0 flex-wrap items-center gap-1.5">
           {proposal ? (
             <span className="rounded-full bg-link-surface px-1.5 text-2xs leading-4 font-semibold text-link">
-              ✦ Cubby proposes
+              <span aria-hidden="true">✦ </span>Cubby proposes
             </span>
           ) : null}
           <strong className="min-w-0 text-sm font-semibold text-foreground-strong">
