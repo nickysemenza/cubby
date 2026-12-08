@@ -296,6 +296,15 @@ export const { definition, readSchemas } = defineEntityModel({
           fields: ["purchaseId"],
         },
         {
+          kind: "relation",
+          id: "emails",
+          title: "Emails",
+          relation: "emails",
+          filter: { descriptor: "expenseId" },
+          columns: ["receivedAt", "sender", "linkState"],
+          sort: { field: "linkState", direction: "asc" },
+        },
+        {
           kind: "slot",
           id: "settlement",
           title: "Settlement",
@@ -1226,6 +1235,11 @@ Rules:
       },
       // The expense's computed allocation shares, one per project, spending
       // category, trade and cost type it splits into.
+      // The Emails associated with each line's Purchase (#2264).
+      emailPurchaseLines: {
+        label: "Email Purchase lines",
+        repository: { email: { reference: "email" } },
+      },
       allocationShares: {
         label: "Allocation shares",
         repository: {
@@ -1259,6 +1273,7 @@ Rules:
       },
       tradeFilter: { via: "allocationShares.trade" },
       costTypeFilter: { via: "allocationShares.costType" },
+      emailId: { via: "emailPurchaseLines.email" },
     },
     sort: {
       fields: [
@@ -1441,6 +1456,14 @@ Rules:
       export: "expenseFilterFields",
     },
     descriptors: [
+      {
+        columnId: "emailId",
+        label: "Email",
+        kind: "idMulti",
+        placeholder: "Lines of an Email's Purchases...",
+        brandRef: { entity: "email" },
+        deriveSchema: true,
+      },
       {
         columnId: "economicRole",
         kind: "multiselect",
@@ -2334,6 +2357,17 @@ export default defineEntity(
       r.declare(
         r.field("purchaseId").named("purchase", "Purchase"),
         "purchase.expenses",
+      ),
+      // The Emails behind this line's Purchase (#2264).
+      r.declare(
+        r
+          .derived("email", "many", "expenseId", [
+            "ImportSourceOrder",
+            "Decision",
+            "OrderMailEvent",
+          ])
+          .named("emails", "Emails"),
+        "email.expenses",
       ),
       r.declare(
         r.field("projectId").named("project", "Project"),

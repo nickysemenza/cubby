@@ -131,6 +131,17 @@ export const renderRelationArtifacts = (
               tsReference(name),
             ),
           },
+          {
+            // Client-safe: a relation write's cache ripple reads both ends
+            // from here instead of a hand-written table (#2275).
+            name: "generatedRelationMutationTargets",
+            value: Object.fromEntries(
+              relationMutations.map(({ entity, relation, target }) => [
+                `${entity}:${relation}`,
+                target,
+              ]),
+            ),
+          },
         ],
         bindings: [
           {

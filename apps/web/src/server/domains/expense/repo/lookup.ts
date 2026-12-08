@@ -16,6 +16,7 @@ import { relationalSql } from "~/server/db/helpers/relational-sql";
 import { relations } from "~/server/db/helpers/relations";
 import { getRelationalDb } from "~/server/db/relational";
 import { expense, project, purchase, vendor } from "~/server/db/schema";
+import { emailExpenseLinesRows } from "~/server/domains/email/repo/email-purchase-lines";
 import {
   expenseDerivedCostRead,
   expenseDerivedReadSql,
@@ -192,6 +193,7 @@ export const expenseScaffold = listScaffold("expense", expense, {
   readSchema: expenseRepositoryReadSchema,
   derived: rowDerived,
   rows: {
+    emailPurchaseLines: emailExpenseLinesRows,
     allocationShares: allocationShares.rows(
       ({ bound, projects, categories, productCategories, trades }) =>
         sql`SELECT share."expenseId" AS "owner", share."projectId" AS "project",

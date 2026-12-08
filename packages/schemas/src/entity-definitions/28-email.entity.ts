@@ -70,7 +70,7 @@ const STATUS_PRESENTATION = {
 
 // `linkState` and link order are relative to one scope record.
 const EMAIL_SCOPE_REASON =
-  "Link state is relative to one Purchase, Vendor or Vendor account.";
+  "Link state is relative to one Purchase, Vendor, Vendor account, Product, Expense or Email's Purchases.";
 
 const relevanceOptions = mailboxClassification.options.map((value) => ({
   value,
@@ -391,6 +391,29 @@ export const { definition, readSchemas } = defineEntityModel({
           ],
         },
         { kind: "slot", id: "review", title: "Review and import" },
+        {
+          kind: "relation",
+          id: "expenses",
+          title: "Purchase Expenses",
+          relation: "expenses",
+          filter: { descriptor: "emailId" },
+        },
+        {
+          kind: "relation",
+          id: "products",
+          title: "Purchase Products",
+          relation: "products",
+          filter: { descriptor: "emailId" },
+        },
+        {
+          kind: "relation",
+          id: "same-purchase-emails",
+          title: "Emails for the same Purchases",
+          relation: "samePurchaseEmails",
+          filter: { descriptor: "samePurchaseEmailId" },
+          columns: ["receivedAt", "sender", "linkState"],
+          sort: { field: "linkState", direction: "asc" },
+        },
       ],
     },
     list: {
@@ -632,6 +655,9 @@ export const { definition, readSchemas } = defineEntityModel({
             purchase: "purchaseId",
             vendor: "vendorId",
             vendorAccount: "vendorAccountId",
+            product: "productId",
+            expense: "expenseId",
+            email: "samePurchaseEmailId",
           },
           description:
             "The strongest eligible Purchase pair in the requested list scope determines this state. All eligible pairs are folded before narrowing the scope so replacement warnings remain visible.",
@@ -676,6 +702,9 @@ export const { definition, readSchemas } = defineEntityModel({
             purchase: "purchaseId",
             vendor: "vendorId",
             vendorAccount: "vendorAccountId",
+            product: "productId",
+            expense: "expenseId",
+            email: "samePurchaseEmailId",
           },
           description:
             "Published relationship facts are folded with current Purchase and account-owner eligibility, then narrowed to the requested list scope. Replacement warnings retain evidence from the complete eligible set.",
@@ -849,6 +878,16 @@ export const { definition, readSchemas } = defineEntityModel({
         label: "Mail coverage",
         repository: { vendor: { reference: "vendor" }, stage: "text" },
       },
+      // The Emails of the Purchases behind the requested Product, Expense or
+      // Email, beside that record: one scope record per list (#2264).
+      scopeSubjects: {
+        label: "Purchase scope subjects",
+        repository: {
+          product: { reference: "product" },
+          expense: { reference: "expense" },
+          email: { reference: "email" },
+        },
+      },
     },
     derived: {
       coverageVendorId: { via: "coverageCandidates.vendor" },
@@ -878,6 +917,20 @@ export const { definition, readSchemas } = defineEntityModel({
       vendorAccountId: {
         predicate: "idMulti",
         reason: EMAIL_SCOPE_REASON,
+        requiresResult: "relationshipFacts",
+      },
+      // Scoped to the Purchases behind a Product's or Expense's lines, or
+      // behind another Email (#2264).
+      productId: {
+        via: "scopeSubjects.product",
+        requiresResult: "relationshipFacts",
+      },
+      expenseId: {
+        via: "scopeSubjects.expense",
+        requiresResult: "relationshipFacts",
+      },
+      samePurchaseEmailId: {
+        via: "scopeSubjects.email",
         requiresResult: "relationshipFacts",
       },
     },
@@ -1204,6 +1257,30 @@ export const { definition, readSchemas } = defineEntityModel({
         singleValue: { reason: EMAIL_SCOPE_REASON, group: "emailScope" },
       },
       {
+        columnId: "productId",
+        label: "Product",
+        kind: "idMulti",
+        placeholder: "Emails for Product...",
+        brandRef: { entity: "product" },
+        singleValue: { reason: EMAIL_SCOPE_REASON, group: "emailScope" },
+      },
+      {
+        columnId: "expenseId",
+        label: "Expense",
+        kind: "idMulti",
+        placeholder: "Emails for Expense...",
+        brandRef: { entity: "expense" },
+        singleValue: { reason: EMAIL_SCOPE_REASON, group: "emailScope" },
+      },
+      {
+        columnId: "samePurchaseEmailId",
+        label: "Same Purchases as",
+        kind: "idMulti",
+        placeholder: "Emails for the same Purchases as...",
+        brandRef: { entity: "email" },
+        singleValue: { reason: EMAIL_SCOPE_REASON, group: "emailScope" },
+      },
+      {
         columnId: "importOutcome",
         label: "Import",
         kind: "multiselect",
@@ -1422,6 +1499,39 @@ export default defineEntity(
       r.declare(
         r.field("runId").named("run", "Current import Run"),
         "run.emails",
+      ),
+      // Lines and mail of the Purchases this Email is associated with (#2264).
+      r.declare(
+        r
+          .derived("expense", "many", "emailId", [
+            "ImportSourceOrder",
+            "Decision",
+            "OrderMailEvent",
+            "Expense",
+          ])
+          .named("expenses", "Purchase Expenses"),
+        "expense.emails",
+      ),
+      r.declare(
+        r
+          .derived("product", "many", "emailId", [
+            "ImportSourceOrder",
+            "Decision",
+            "OrderMailEvent",
+            "Expense",
+          ])
+          .named("products", "Purchase Products"),
+        "product.emails",
+      ),
+      r.declare(
+        r
+          .derived("email", "many", "samePurchaseEmailId", [
+            "ImportSourceOrder",
+            "Decision",
+            "OrderMailEvent",
+          ])
+          .named("samePurchaseEmails", "Emails for the same Purchases"),
+        "email.email.samePurchaseEmails",
       ),
     ],
   }),

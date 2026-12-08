@@ -301,7 +301,7 @@
     "./entity-definitions/problems/queries/derived": "./src/entity-definitions/problems/queries/derived.ts",
     "./entity-definitions/problems/queries/product-coverage": "./src/entity-definitions/problems/queries/product-coverage.ts",
     "./entity-definitions/list-filters": "./src/entity-definitions/list-filters.ts",
-    "./entity-definitions/problems/filter-fields": "./src/entity-definitions/problems/filter-fields.ts",
+    "./entity-definitions/filter-descriptor-spec": "./src/entity-definitions/filter-descriptor-spec.ts",
     "./entity-definitions/problems/problem-actions": "./src/entity-definitions/problems/problem-actions.ts",
     "./statement-decision": "./src/statement-decision.ts"
   },

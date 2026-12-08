@@ -1,4 +1,5 @@
 import type { Entity } from "@cubby/schemas/entity";
+import { filterSpecFromDescriptor } from "@cubby/schemas/entity-definitions/filter-descriptor-spec";
 import type { GeneratedListFieldPresentation } from "@cubby/schemas/entity-projection-types";
 import { filterFieldLabel } from "@cubby/schemas/filter-sentinel-fields";
 import { parseShortcodeFor } from "@cubby/schemas/identifiers";
@@ -28,7 +29,6 @@ import * as behavior from "./filter-behavior";
 import {
   editableFilterSpecs,
   type FilterSpecCore,
-  type FilterPatch,
   isMultiFilterKind,
   nullableSentinelOptions,
 } from "./filters";
@@ -81,35 +81,28 @@ export const getEntityFilters = (
   if (existing) return existing;
   const filters = metadata.filterDescriptors.map(
     (descriptor: FilterDescriptor): FilterSpec => {
-      const presets = new Map<string, FilterPatch>(
-        (descriptor.options ?? []).flatMap((option) =>
-          !("expand" in option) ? [] : [[option.value, option.expand] as const],
-        ),
-      );
-      const wire = descriptor.wire;
       const brand = descriptor.brand;
-      const dateRange =
-        descriptor.kind === "range" &&
-        wire.kind === "range" &&
-        (descriptor.range === null
-          ? wire.from.endsWith("From") && wire.to.endsWith("To")
-          : descriptor.range.kind === "date");
       const spec: FilterSpec = {
+        ...filterSpecFromDescriptor(descriptor, {
+          ...(brand === null
+            ? {}
+            : {
+                brand: (value: string) =>
+                  parseShortcodeFor(brand.entity, value),
+              }),
+          ...(descriptor.expandRule === null
+            ? {}
+            : { rule: expandRules[descriptor.expandRule] }),
+        }),
         presentation: listFieldPresentation(
           queryClient,
           entity,
           descriptor.columnId,
         ),
-        columnId: descriptor.columnId,
-        kind: descriptor.kind,
         placeholder: descriptor.placeholder,
         ...(descriptor.optionSource
           ? { optionSource: descriptor.optionSource }
           : {}),
-        ...(descriptor.field === null ? {} : { field: descriptor.field }),
-        ...(descriptor.urlKey === descriptor.columnId
-          ? {}
-          : { urlKey: descriptor.urlKey }),
         ...(descriptor.options === null
           ? {}
           : {
@@ -143,63 +136,7 @@ export const getEntityFilters = (
               ...("optionsKind" in brand && brand.optionsKind
                 ? { referenceOptionsKind: brand.optionsKind }
                 : {}),
-              brand: (value: string) => parseShortcodeFor(brand.entity, value),
             }),
-        ...(descriptor.expandRule === null
-          ? {}
-          : { expand: expandRules[descriptor.expandRule] }),
-        ...(presets.size
-          ? { expand: (value: string) => presets.get(value) ?? {} }
-          : {}),
-        ...(descriptor.kind === "range" &&
-        wire.kind === "param" &&
-        descriptor.expandRule === null &&
-        !presets.size
-          ? { expand: (value: string) => ({ [wire.name]: value }) }
-          : {}),
-        ...(descriptor.kind === "range" && wire.kind === "range"
-          ? {
-              range: {
-                from: wire.from,
-                to: wire.to,
-                ...(dateRange && "presence" in wire && wire.presence
-                  ? { presence: wire.presence }
-                  : {}),
-                ...(dateRange
-                  ? {}
-                  : {
-                      number: {
-                        ...(descriptor.range?.nonnegative
-                          ? { nonnegative: true }
-                          : {}),
-                        ...(descriptor.range?.int ? { int: true } : {}),
-                        ...(descriptor.range?.describe
-                          ? { describe: descriptor.range.describe }
-                          : {}),
-                      },
-                    }),
-              },
-            }
-          : {}),
-        ...(descriptor.nullable === null
-          ? {}
-          : { nullable: descriptor.nullable }),
-        ...(descriptor.match === null ? {} : { match: descriptor.match }),
-        ...(descriptor.exclude === null ? {} : { exclude: descriptor.exclude }),
-        ...(descriptor.subtree === null ? {} : { subtree: descriptor.subtree }),
-        ...("subtreeDefault" in descriptor &&
-        descriptor.subtreeDefault === false
-          ? { subtreeDefault: false }
-          : {}),
-        ...(descriptor.currentMember ? { currentMember: true } : {}),
-        ...(descriptor.singleValue === null ? {} : { singleValue: true }),
-        ...(descriptor.exclusiveGroup === null
-          ? {}
-          : { exclusiveGroup: descriptor.exclusiveGroup }),
-        ...(descriptor.aliasOf === null ? {} : { aliasOf: descriptor.aliasOf }),
-        ...(descriptor.sentinels === null
-          ? {}
-          : { sentinels: descriptor.sentinels }),
       };
       return { ...spec, group: filterGroup(spec, metadata.summary) };
     },

@@ -1,56 +1,122 @@
 /**
  * Server/compiler entrypoint for Problem filter semantics.
  *
- * Declarations live in `filter-search-fields.ts`, the dependency-light
- * semantic registry. Compilation stays here so eager route validation does
- * not pull the richer filter runtime (including ts-pattern) into the
- * application shell.
+ * Problem filters compile from the same declared filter descriptors the
+ * browser list reads (`filterSpecFromDescriptor`), branded to internal UUIDs
+ * because Problems read repositories outside the entity kernel (#2433).
  */
 import { scoredEntities } from "@cubby/schemas/data-quality";
 import { entitySchema, type Entity } from "@cubby/schemas/entity";
+import { filterSpecFromDescriptor } from "@cubby/schemas/entity-definitions/filter-descriptor-spec";
 import {
   buildFiltersFromManifest,
   type FilterPatch,
   type FilterSpecCore,
   filterUrlKey,
 } from "@cubby/schemas/entity-definitions/list-filters";
-import { problemFilterSemantics } from "@cubby/schemas/entity-definitions/problems/filter-fields";
+import type { FilterAssembly } from "@cubby/schemas/entity-definitions/problems/problem-query";
 import { generatedEntityListFields } from "@cubby/schemas/entity-list-fields";
+import {
+  entityInspectorMetadata,
+  type EntityInspectorMetadata,
+  entityMembership,
+  shortcodeEntities,
+} from "@cubby/schemas/entity-manifest";
+import { parseEntityId } from "@cubby/schemas/identifiers";
 import { parseRangeBounds, resolveRelativeDate } from "@cubby/shared";
 
+import {
+  resolveExpenseCount,
+  resolveVendorPurchases,
+} from "~/entity/filter-behavior";
 import { householdLocalDate } from "~/lib/household-date";
 
 const entityFilterUrlKeys = (entity: Entity): readonly string[] =>
   generatedEntityListFields[entity].filterUrlKeys;
-import type { FilterAssembly } from "@cubby/schemas/entity-definitions/problems/problem-query";
 
-/** Every scored entity with a list surface exposes the generated quality-gap filter. */
-export const problemFilterSpecs: Record<string, readonly FilterSpecCore[]> =
-  Object.fromEntries(
-    entitySchema.options.map((entity) => {
-      const declared =
-        Object.entries(problemFilterSemantics).find(
-          ([key]) => key === entity,
-        )?.[1] ?? [];
-      const hasQuality =
-        scoredEntities.some((key) => key === entity) &&
-        entityFilterUrlKeys(entity).includes("dataGaps");
-      const quality: FilterSpecCore = {
-        columnId: "dataGaps",
-        field: "dataGap",
-        kind: "multiselect",
-      };
-      return [
-        entity,
-        hasQuality
-          ? [
-              ...declared.filter((spec) => spec.columnId !== "dataGaps"),
-              quality,
-            ]
-          : declared,
-      ] satisfies [Entity, readonly FilterSpecCore[]];
-    }),
-  );
+type FilterDescriptor = EntityInspectorMetadata["filterDescriptors"][number];
+
+/** Named expand rules a Problem compiles: they read no clock. */
+const clockFreeExpandRules: Readonly<
+  Record<string, (value: string) => FilterPatch>
+> = { resolveExpenseCount, resolveVendorPurchases };
+
+/**
+ * Declared exception (#2433): these named rules expand a date preset against
+ * the VIEWER's clock (`30d`, `ytd`, `week`), so a Problem compiled on the
+ * server would drift from its own list link and from the household's day.
+ * A Problem spells a date bound as a relative token (`..@today-1d`) instead,
+ * which `compileProblemFilters` resolves on the household's day; presence
+ * (`has`/`none`) still compiles through the range's declared presence key.
+ */
+const clockRelativeExpandRules: ReadonlySet<string> = new Set([
+  "resolveDateRange",
+  "resolveLatestPurchaseDate",
+  "resolveVerifiedDate",
+  "resolveProductPurchaseDateFilter",
+  "resolveProductTaskFilter",
+  "resolveTaskDueFilter",
+  "resolvePostedDate",
+  "resolveCreatedDate",
+  "resolveUpdatedDate",
+]);
+
+const isShortcodeEntity = entityMembership(shortcodeEntities).has;
+
+const problemRule = (
+  descriptor: FilterDescriptor,
+): ((value: string) => FilterPatch) | undefined => {
+  const ref = descriptor.expandRef;
+  if (ref === null || clockRelativeExpandRules.has(ref.export)) return;
+  const rule = clockFreeExpandRules[ref.export];
+  if (!rule)
+    throw new Error(
+      `${descriptor.columnId} expands through ${ref.export}, which Problems neither compile nor declare as clock-relative`,
+    );
+  return rule;
+};
+
+const problemSpec = (descriptor: FilterDescriptor): FilterSpecCore => {
+  const target = descriptor.brandRef?.entity;
+  if (target !== undefined && !isShortcodeEntity(target))
+    throw new Error(`${descriptor.columnId} brands unknown entity ${target}`);
+  const rule = problemRule(descriptor);
+  return filterSpecFromDescriptor(descriptor, {
+    ...(target === undefined
+      ? {}
+      : { brand: (value: string) => parseEntityId(target, value) }),
+    ...(rule ? { rule } : {}),
+  });
+};
+
+const quality: FilterSpecCore = {
+  columnId: "dataGaps",
+  field: "dataGap",
+  kind: "multiselect",
+};
+
+/**
+ * Every declared filter of each entity, compiled for Problems. Every scored
+ * entity with a list surface exposes the generated quality-gap filter.
+ */
+export const problemFilterSpecs: Readonly<
+  Record<string, readonly FilterSpecCore[]>
+> = Object.fromEntries(
+  entitySchema.options.map((entity) => {
+    const descriptors: readonly FilterDescriptor[] =
+      entityInspectorMetadata[entity].filterDescriptors;
+    const declared = descriptors.map(problemSpec);
+    const hasQuality =
+      scoredEntities.some((key) => key === entity) &&
+      entityFilterUrlKeys(entity).includes("dataGaps");
+    return [
+      entity,
+      hasQuality
+        ? [...declared.filter((spec) => spec.columnId !== "dataGaps"), quality]
+        : declared,
+    ] satisfies [Entity, readonly FilterSpecCore[]];
+  }),
+);
 
 /**
  * The first declared range filter whose preset expands to an empty patch, or
@@ -101,7 +167,7 @@ export function problemFilterPatch(
   const unknown = assembly.find(({ id }) => !byColumn.has(id));
   if (unknown) {
     throw new Error(
-      `No server-safe Problem filter semantic for ${entity}.${unknown.id}`,
+      `${entity} declares no filter ${unknown.id} for a Problem to compile`,
     );
   }
   const urlKeys = new Set(entityFilterUrlKeys(entity));

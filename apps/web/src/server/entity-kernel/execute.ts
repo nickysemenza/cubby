@@ -248,13 +248,6 @@ export const resolveEntity = async (
   });
 };
 
-const executeRelationMutation = async (
-  ctx: EntityKernelContext,
-  command: Extract<EntityMutationCommand, { action: "attach" | "detach" }>,
-) => {
-  return executeGeneratedRelationMutation(ctx, command);
-};
-
 /**
  * The one application-level entity interface.
  *
@@ -340,7 +333,7 @@ export async function executeEntity(
 
     case "attach":
     case "detach": {
-      return executeRelationMutation(ctx, command);
+      return executeGeneratedRelationMutation(ctx, command);
     }
   }
 }

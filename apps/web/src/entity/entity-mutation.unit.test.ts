@@ -1,6 +1,10 @@
 import { describe, expect, it } from "vitest";
 
-import { entityRipple, ripple } from "~/integrations/tanstack-query/cache-tags";
+import {
+  entityRipple,
+  exactRippleTags,
+  ripple,
+} from "~/integrations/tanstack-query/cache-tags";
 import { entityMutation } from "~/integrations/tanstack-query/generated/domains/entityMutation.gen";
 
 const hasTag = (tags: readonly (readonly string[])[], tag: readonly string[]) =>
@@ -69,7 +73,27 @@ describe("entityMutation.mutate invalidates", () => {
         id: "PUR-4K7M",
         items: [{ id: "PRD-4K7M" }],
       }),
-    ).toEqual(ripple.purchaseProduct);
+    ).toEqual(
+      exactRippleTags(
+        [["purchase"], ["product"], ["relatedData"]],
+        [["entity", "filterOptions"]],
+      ),
+    );
+    // A self-relation names its one end once.
+    expect(
+      entityMutation.mutate.invalidates({
+        action: "detach",
+        entity: "product",
+        relation: "components",
+        id: "PRD-4K7M",
+        items: [{ id: "PRD-4K7N" }],
+      }),
+    ).toEqual(
+      exactRippleTags(
+        [["product"], ["relatedData"]],
+        [["entity", "filterOptions"]],
+      ),
+    );
     expect(
       entityMutation.mutate.invalidates({
         action: "merge",

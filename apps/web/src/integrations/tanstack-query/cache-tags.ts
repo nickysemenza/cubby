@@ -3,6 +3,7 @@ import { imagePolicyCatalog } from "@cubby/schemas/image-policy";
 import { hasFdcLink } from "@cubby/schemas/product-fields";
 
 import type { RippleKey } from "~/contracts/cache-policy";
+import { generatedRelationMutationTargets } from "~/entity/generated/entity-relation-lists.gen";
 import type { EntityBrowserMutationInput } from "~/server/entity-kernel/contracts";
 
 import type { OperationCacheTag } from "./operation-meta";
@@ -158,6 +159,24 @@ const purchaseRipple = rippleTags(
 );
 
 /**
+ * A declared relation write (#2275) moves both ends' views and the shared
+ * relationship surface. Relation edges carry no money or quantity of their
+ * own (a kit keeps its own Expense), so spend, inventory and calendar state
+ * stay put.
+ */
+const relationMutationRipple = (
+  entity: string,
+  relation: string,
+): InvalidationTagSet => {
+  const target = Object.entries(generatedRelationMutationTargets).find(
+    ([key]) => key === `${entity}:${relation}`,
+  )?.[1];
+  if (target === undefined)
+    throw new Error(`${entity}.${relation} declares no relation mutation`);
+  return rippleTags([[entity], [target], ["relatedData"]]);
+};
+
+/**
  * Per-entity invalidation fan-out. The bare entity name is what an ordinary
  * create/update/delete of that entity invalidates; the compound entries name
  * the writes that move MORE than the entity's own rows and would otherwise
@@ -237,13 +256,11 @@ export const ripple = {
     ["search"],
     ["dashboard"],
   ]),
-  /** A `productComponent` link is a Product→Product link, visible from both
-   * ends (a kit's own component list, and the transpose kit-membership
-   * list). It carries no money of its own — the kit keeps its own Expense —
-   * so there's no spend, inventory, or calendar state to invalidate. */
-  productComponent: rippleTags([["product"], ["relatedData"]]),
 
   inventory: inventoryRipple,
+  /** The declared relation writes a dedicated operation also performs. */
+  projectResource: relationMutationRipple("project", "resources"),
+  purchaseProduct: relationMutationRipple("purchase", "products"),
 
   location: rippleTags([["location"], ["dashboard"]]),
   /**
@@ -347,9 +364,6 @@ export const ripple = {
     ["calendar"],
     ["dashboard"],
   ]),
-  /** A reusable-resource edge is visible from both ends, but it does not
-   * change project spend, inventory quantity, or calendar state. */
-  projectResource: rippleTags([["project"], ["product"], ["relatedData"]]),
 
   task: rippleTags([
     FIELD_SUGGESTIONS,
@@ -446,15 +460,6 @@ export const ripple = {
     ["vendor"],
     ["shipment.timeline"],
     ["dashboard"],
-  ]),
-  /** A purchase-product link is visible from both ends, but it carries no
-   * money or quantity — no spend, inventory, or calendar state. */
-  purchaseProduct: rippleTags([["purchase"], ["product"], ["relatedData"]]),
-  /** Paying accounts feed the settlement conflict checks on the purchase. */
-  purchasePaymentAccount: rippleTags([
-    ["purchase"],
-    ["financialAccount"],
-    ["relatedData"],
   ]),
 
   /** Finance entries are settlement evidence only, but changing one refreshes
@@ -616,23 +621,6 @@ export const entityRipple = (entity: string): InvalidationTagSet => {
   return built;
 };
 
-type RelationCommand = Extract<
-  EntityBrowserMutationInput,
-  { action: "attach" | "detach" }
->;
-
-/** A relation write moves both ends' views and the shared relationship surface. */
-type RelationKey<C> = C extends { entity: string; relation: string }
-  ? `${C["entity"]}:${C["relation"]}`
-  : never;
-
-const RELATION_RIPPLE = {
-  "product:components": ripple.productComponent,
-  "project:resources": ripple.projectResource,
-  "purchase:paymentAccounts": ripple.purchasePaymentAccount,
-  "purchase:products": ripple.purchaseProduct,
-} satisfies Record<RelationKey<RelationCommand>, InvalidationTagSet>;
-
 /**
  * A product create/update whose payload names an ingredient link (and,
  * optionally, an explicit USDA food link) moves more than a plain product
@@ -671,11 +659,7 @@ export const entityMutationRipple = (
   input: EntityBrowserMutationInput,
 ): InvalidationTagSet => {
   if (input.action === "attach" || input.action === "detach")
-    return RELATION_RIPPLE[
-      // SAFETY: the command schema only admits declared entity/relation
-      // pairs; TS cannot correlate the two fields across the union.
-      `${input.entity}:${input.relation}` as RelationKey<RelationCommand>
-    ];
+    return relationMutationRipple(input.entity, input.relation);
   // A product merge re-parents inventory, expenses and project uses and
   // recomputes dependent recipe costs, none of which a product write does.
   if (input.action === "merge") {
