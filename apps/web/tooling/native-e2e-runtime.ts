@@ -43,13 +43,13 @@ export function createNativeE2ERun(
   }
 
   const interruption = new AbortController();
-  let activeChild: ReturnType<typeof spawn> | undefined;
+  const activeChildren = new Set<ReturnType<typeof spawn>>();
   for (const signal of ["SIGINT", "SIGTERM"] as const) {
     process.on(signal, () => {
       // A second signal can break a hung cleanup.
       if (interruption.signal.aborted) process.exit(signalStatus(signal));
       interruption.abort(new Error(`${lane} interrupted by ${signal}`));
-      activeChild?.kill("SIGTERM");
+      for (const child of activeChildren) child.kill("SIGTERM");
     });
   }
 
@@ -78,7 +78,7 @@ export function createNativeE2ERun(
       env,
       stdio: ["ignore", "pipe", "pipe"],
       onSpawn: (child) => {
-        activeChild = child;
+        activeChildren.add(child);
         child.stdout?.on("data", (chunk: Buffer) => {
           appendFileSync(path.join(artifacts, "runner.log"), chunk);
           if (stdoutFile) appendFileSync(stdoutFile, chunk);
@@ -89,8 +89,8 @@ export function createNativeE2ERun(
           process.stderr.write(chunk);
         });
       },
-      onClose: () => {
-        activeChild = undefined;
+      onClose: (child) => {
+        activeChildren.delete(child);
       },
     });
     if (!allowInterrupted) interruption.signal.throwIfAborted();

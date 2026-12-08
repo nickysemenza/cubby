@@ -111,11 +111,20 @@ const moduleSpecifier = (path: string): string =>
     .replaceAll("\\", "/")
     .replace(/\.[cm]?[jt]sx?$/u, "")}`;
 
+const sourceCache = new Map<string, string>();
+const readSource = (path: string): string => {
+  const cached = sourceCache.get(path);
+  if (cached !== undefined) return cached;
+  const source = readFileSync(path, "utf8");
+  sourceCache.set(path, source);
+  return source;
+};
+
 const programCache = new Map<string, Program>();
 const parseFile = (path: string): Program => {
   const cached = programCache.get(path);
   if (cached) return cached;
-  const program = parseSync(path, readFileSync(path, "utf8"), {
+  const program = parseSync(path, readSource(path), {
     lang: path.endsWith("x") ? "tsx" : "ts",
   }).program;
   programCache.set(path, program);
@@ -212,6 +221,11 @@ const OPERATION_OVERRIDES_MODULE = join(
  * side effects.
  */
 const assertClientSafeImports = (path: string): void => {
+  if (
+    path !== OPERATION_OVERRIDES_MODULE &&
+    !readSource(path).includes("defineOperationDomain")
+  )
+    return;
   const program = parseFile(path);
   const declaresDomain =
     path === OPERATION_OVERRIDES_MODULE ||
@@ -419,6 +433,12 @@ export const collectOperationHandlers = (): Promise<CollectedHandlers> => {
       subscriptions: new Map(),
     };
     for (const path of sourceFiles(SERVER_ROOT)) {
+      const source = readSource(path);
+      if (
+        !source.includes("implementOperationDomain") &&
+        !source.includes("implementSubscriptionDomain")
+      )
+        continue;
       const program = parseFile(path);
       const bindings = importBindings(program.body);
       for (const statement of program.body) {

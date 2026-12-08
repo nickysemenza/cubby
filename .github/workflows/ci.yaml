@@ -128,7 +128,8 @@ jobs:
       - id: setup
         uses: ./.github/actions/setup-node-with-deps
         with:
-          wasm: restore
+          wasm: toolchain
+          postinstall-generate: "false"
       # Independent failures stay red but do not hide the remaining diagnostics.
       - name: Generated contracts
         if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
@@ -171,14 +172,18 @@ jobs:
             '1f4e0ef7f6554a6ed33dd7ac144fb2e1bbed98598e7af973042fc5cd43951c9a' \
             "$lychee_archive" | sha256sum --check --strict
           tar -xzf "$lychee_archive" -C "$lychee_dir"
-          "$lychee_dir/lychee-x86_64-unknown-linux-gnu/lychee" \
+          # Enumerate tracked/non-ignored Markdown files (plus the generated
+          # guide) instead of globbing `./**/*.md` across `node_modules`.
+          {
+            git ls-files -z -co --exclude-standard -- '*.md' '*.mdx'
+            if [[ -f docs/guide/how-values-are-determined.md ]]; then
+              printf '%s\0' docs/guide/how-values-are-determined.md
+            fi
+          } | xargs -0 "$lychee_dir/lychee-x86_64-unknown-linux-gnu/lychee" \
             --offline \
             --include-fragments \
             --no-progress \
-            --exclude-path '(^|/)node_modules/' \
-            --root-dir "$GITHUB_WORKSPACE" \
-            './**/*.md' \
-            './**/*.mdx'
+            --root-dir "$GITHUB_WORKSPACE"
 
   # Each GitHub test shard owns fresh database services.
   lanes:
@@ -257,7 +262,8 @@ jobs:
       - id: setup
         uses: ./.github/actions/setup-node-with-deps
         with:
-          wasm: restore
+          wasm: toolchain
+          postinstall-generate: "false"
       # Browser shards and Vitest shard 1 (`capability`) use Chromium.
       - name: Setup Chromium
         if: ${{ matrix.browser || matrix.vitest == '1' }}
@@ -506,7 +512,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - uses: ./.github/actions/setup-node-with-deps
         with:
-          wasm: restore
+          wasm: toolchain
+          postinstall-generate: "false"
       - name: Restore or build web app
         run: pnpm exec nx run @cubby/web:build-cf --outputStyle=stream
       - uses: ./.github/actions/setup-playwright

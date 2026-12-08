@@ -1124,36 +1124,43 @@ async function main(): Promise<void> {
     return errors;
   };
   try {
-    let phaseStarted = performance.now();
-    const opened = await startRuntime({
-      memberName: "Simulator Test User",
-      phase: (next) => {
-        if (phase !== "setup")
-          phases.push({
-            name: phase,
-            durationMs: Math.round(performance.now() - phaseStarted),
-          });
-        phase = next;
-        phaseStarted = performance.now();
-      },
-    });
-    runtime = opened.runtime;
-    const { url, objectStorageUrl, userId } = opened.prepared;
-    const { productId, purchaseId } = await seedNativeScenario(
-      userId,
-      objectStorageUrl,
-    );
-    console.log(
-      `[${lane}] Workerd at ${url.origin}${productId ? `; seeded product ${productId}` : ""}`,
-    );
+    const startBackend = async () => {
+      let backendPhase: "setup" | "web-build" | "database" | "worker-startup" =
+        "setup";
+      let phaseStarted = performance.now();
+      const opened = await startRuntime({
+        memberName: "Simulator Test User",
+        phase: (next) => {
+          if (backendPhase !== "setup")
+            phases.push({
+              name: backendPhase,
+              durationMs: Math.round(performance.now() - phaseStarted),
+            });
+          backendPhase = next;
+          if (headless) phase = next;
+          phaseStarted = performance.now();
+        },
+      });
+      runtime = opened.runtime;
+      const { url, objectStorageUrl, userId } = opened.prepared;
+      const { productId, purchaseId } = await seedNativeScenario(
+        userId,
+        objectStorageUrl,
+      );
+      console.log(
+        `[${lane}] Workerd at ${url.origin}${productId ? `; seeded product ${productId}` : ""}`,
+      );
+      phases.push({
+        name: "worker-startup",
+        durationMs: Math.round(performance.now() - phaseStarted),
+      });
+      return { url, objectStorageUrl, userId, productId, purchaseId };
+    };
 
-    phases.push({
-      name: "worker-startup",
-      durationMs: Math.round(performance.now() - phaseStarted),
-    });
-    phase = "native-scenario";
-    const scenarioStarted = performance.now();
     if (headless) {
+      const { url, objectStorageUrl, userId, productId } = await startBackend();
+      phase = "native-scenario";
+      const scenarioStarted = performance.now();
       if (photo) {
         await runHeadlessPhotoScenario(url, objectStorageUrl);
         if (purchase) {
@@ -1171,9 +1178,14 @@ async function main(): Promise<void> {
           );
         }
       } else await runHeadlessProductScenario(url, productId);
+      phases.push({
+        name: "native-scenario",
+        durationMs: Math.round(performance.now() - scenarioStarted),
+      });
     } else {
-      // Every worktree drives the same simulators; build and Worker startup
-      // above still run concurrently.
+      // Every worktree drives the same simulators; build the app first so Swift
+      // compilation keeps full CPU, then overlap backend startup with simulator
+      // boot, app install, and XCTest driver preparation.
       releaseDevice = await holdLock(NATIVE_DEVICE_LOCK);
       let device = await simulator();
       if (inputJourney && !process.env.CUBBY_E2E_AGENT_DEVICE) {
@@ -1228,20 +1240,25 @@ async function main(): Promise<void> {
           ]!
         : `cubby-sim-${simName}`;
       let driverPrepared = false;
-      const install = async () => {
+      const buildNativeApp = async () => {
         const buildStarted = performance.now();
-        await run("pnpm", ["apple", "gen"]);
+        // CI's setup-apple already ran generate and restored CubbyFFI, and
+        // `apple:simulator-build` runs `xcodegen --use-cache`.
+        if (process.env.GITHUB_ACTIONS !== "true")
+          await run("pnpm", ["apple", "gen"]);
         nativeBuildSourceVersion = nativeSourceFingerprint({
           includeApp: true,
         });
-        // The cached Nx target restores the app when its inputs are unchanged.
         await run("pnpm", ["exec", "nx", "run", "apple:simulator-build"]);
         nativeBuildBinary = path.join(appPath, "Cubby");
         phases.push({
           name: "native-build",
           durationMs: Math.round(performance.now() - buildStarted),
         });
-        // Simulator startup competes with Swift compilation on hosted runners.
+      };
+      const bootAndPrepareSimulator = async () => {
+        // Simulator startup runs after Swift compilation finishes so it never
+        // competes with Xcode's compiler workers on hosted runners.
         const bootStarted = performance.now();
         if (device.state !== "Booted")
           await run("xcrun", ["simctl", "boot", device.udid]);
@@ -1288,28 +1305,6 @@ async function main(): Promise<void> {
           name: "native-install",
           durationMs: Math.round(performance.now() - installStarted),
         });
-      };
-      const launch = async () => {
-        const launchStarted = performance.now();
-        try {
-          await run("xcrun", [
-            "simctl",
-            "launch",
-            "--terminate-running-process",
-            device.udid,
-            "com.nickysemenza.cubby",
-            "--cubby-e2e-server",
-            url.origin,
-          ]);
-        } finally {
-          phases.push({
-            name: "native-launch",
-            durationMs: Math.round(performance.now() - launchStarted),
-          });
-        }
-      };
-      try {
-        await install();
         const driverStarted = performance.now();
         if (inputJourney)
           inputDriverSessionArgs = sharedInputDriver
@@ -1339,6 +1334,48 @@ async function main(): Promise<void> {
           });
         }
         driverPrepared = true;
+      };
+      phase = "native-scenario";
+      const scenarioStarted = performance.now();
+      try {
+        await buildNativeApp();
+        const [backendResult, simulatorResult] = await Promise.allSettled([
+          startBackend(),
+          bootAndPrepareSimulator(),
+        ]);
+        const prepErrors: unknown[] = [];
+        if (simulatorResult.status === "rejected")
+          prepErrors.push(simulatorResult.reason);
+        if (backendResult.status === "rejected")
+          prepErrors.push(backendResult.reason);
+        if (prepErrors.length === 1) throw prepErrors[0];
+        if (prepErrors.length > 1)
+          throw new AggregateError(
+            prepErrors,
+            `${lane} failed during parallel backend and simulator preparation`,
+          );
+        if (backendResult.status !== "fulfilled")
+          throw new Error(`${lane} backend startup did not complete`);
+        const { url, userId, productId, purchaseId } = backendResult.value;
+        const launch = async () => {
+          const launchStarted = performance.now();
+          try {
+            await run("xcrun", [
+              "simctl",
+              "launch",
+              "--terminate-running-process",
+              device.udid,
+              "com.nickysemenza.cubby",
+              "--cubby-e2e-server",
+              url.origin,
+            ]);
+          } finally {
+            phases.push({
+              name: "native-launch",
+              durationMs: Math.round(performance.now() - launchStarted),
+            });
+          }
+        };
         if (inputJourney) {
           const pool = createPostgresPool({ connectionString: databaseURL });
           try {
@@ -1419,11 +1456,11 @@ async function main(): Promise<void> {
         }
         throw error;
       }
+      phases.push({
+        name: "native-scenario",
+        durationMs: Math.round(performance.now() - scenarioStarted),
+      });
     }
-    phases.push({
-      name: "native-scenario",
-      durationMs: Math.round(performance.now() - scenarioStarted),
-    });
     signal.throwIfAborted();
     phase = "completed";
   } catch (error) {

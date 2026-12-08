@@ -16,8 +16,6 @@ import { pathToFileURL } from "node:url";
 
 import { walkFiles } from "cubby/tooling/tree-digest";
 
-const CLIENT_DIR = getWorkerAssetsDir(process.cwd());
-const WORKER_DIR = getWorkerBundleDir(process.cwd());
 const SERVER_ONLY_MARKERS = ["drizzle-orm", "HYPERDRIVE"];
 
 async function serverCodeLeaks(files: readonly string[]): Promise<string[]> {
@@ -97,20 +95,30 @@ export function assertNoSourcemapsInClient(clientDirectory: string): void {
   );
 }
 
+export async function checkClientBundle(
+  cwd: string,
+  previewBuild: boolean,
+): Promise<void> {
+  const clientDir = getWorkerAssetsDir(cwd);
+  const workerDir = getWorkerBundleDir(cwd);
+  await Promise.all([
+    assertNoServerCodeInClient(clientDir),
+    assertWasmSplit(clientDir, workerDir),
+    Promise.resolve().then(() => assertNoSourcemapsInClient(clientDir)),
+    assertNoDevRoutes(clientDir),
+    ...(previewBuild ? [] : [assertNoDevRoutes(workerDir)]),
+  ]);
+  console.log(
+    "[check-client-bundle] no server-only code, misplaced wasm, or dev routes in production output",
+  );
+}
+
 const invokedPath = process.argv[1]
   ? pathToFileURL(path.resolve(process.argv[1])).href
   : undefined;
 if (invokedPath === import.meta.url) {
-  await assertNoServerCodeInClient(CLIENT_DIR);
-  await assertWasmSplit(CLIENT_DIR, WORKER_DIR);
-  assertNoSourcemapsInClient(CLIENT_DIR);
-  // Dev-only links (sign-in's dev login, the footer's Local Explorer) are gated
-  // on import.meta.env.DEV, which every `vite build`, local preview included,
-  // replaces with false.
-  await assertNoDevRoutes(CLIENT_DIR);
-  if (process.env.CUBBY_DEV_PREVIEW_BUILD !== "true")
-    await assertNoDevRoutes(WORKER_DIR);
-  console.log(
-    "[check-client-bundle] no server-only code, misplaced wasm, or dev routes in production output",
+  await checkClientBundle(
+    process.cwd(),
+    process.env.CUBBY_DEV_PREVIEW_BUILD === "true",
   );
 }

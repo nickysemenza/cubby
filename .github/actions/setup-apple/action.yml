@@ -169,11 +169,17 @@ runs:
     - name: Install XcodeGen
       if: inputs.xcodegen == 'true'
       shell: bash
+      env:
+        HOMEBREW_NO_AUTO_UPDATE: "1"
+        HOMEBREW_NO_INSTALL_CLEANUP: "1"
       run: brew install xcodegen
 
     - name: Install sentry-cli
       if: inputs.sentry-cli == 'true'
       shell: bash
+      env:
+        HOMEBREW_NO_AUTO_UPDATE: "1"
+        HOMEBREW_NO_INSTALL_CLEANUP: "1"
       run: brew install --cask sentry-cli
 
     # App package versions float within their declared ranges. Xcode's normal

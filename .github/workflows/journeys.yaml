@@ -48,7 +48,7 @@ jobs:
         id: apple
         with:
           ffi-targets: sim
-          wasm: restore
+          wasm: toolchain
           build-cache: "true"
       - uses: ./.github/actions/setup-apple-test-runner-cache
         id: test-runner

@@ -250,40 +250,52 @@ export const removeExtraArtifacts = async (
   const directories = new Set(
     artifacts.map(({ relativePath }) => dirname(relativePath)),
   );
-  for await (const path of glob("apps/web/src/**/*.gen.ts", { cwd: root })) {
-    directories.add(dirname(path));
-  }
-  for await (const path of glob("apps/apple/CubbyKit/Sources/**/*.gen.swift", {
-    cwd: root,
-  })) {
-    directories.add(dirname(path));
-  }
-  const removed: string[] = [];
-  for (const directory of directories) {
-    const absoluteDirectory = resolve(root, directory);
-    try {
-      const entries = await readdir(absoluteDirectory, { withFileTypes: true });
-      for (const entry of entries) {
-        const relativePath = `${directory}/${entry.name}`;
-        if (
-          entry.isFile() &&
-          !expected.has(relativePath) &&
-          (await carriesGeneratedHeader(resolve(root, relativePath)))
-        ) {
-          await rm(resolve(root, relativePath));
-          removed.push(relativePath);
+  const collectGlobDirs = async (pattern: string): Promise<string[]> => {
+    const dirs: string[] = [];
+    for await (const path of glob(pattern, { cwd: root }))
+      dirs.push(dirname(path));
+    return dirs;
+  };
+  const [webDirs, swiftDirs] = await Promise.all([
+    collectGlobDirs("apps/web/src/**/*.gen.ts"),
+    collectGlobDirs("apps/apple/CubbyKit/Sources/**/*.gen.swift"),
+  ]);
+  for (const dir of [...webDirs, ...swiftDirs]) directories.add(dir);
+  const removed = (
+    await Promise.all(
+      [...directories].map(async (directory) => {
+        const absoluteDirectory = resolve(root, directory);
+        const dirRemoved: string[] = [];
+        try {
+          const entries = await readdir(absoluteDirectory, {
+            withFileTypes: true,
+          });
+          await Promise.all(
+            entries.map(async (entry) => {
+              const relativePath = `${directory}/${entry.name}`;
+              if (
+                entry.isFile() &&
+                !expected.has(relativePath) &&
+                (await carriesGeneratedHeader(resolve(root, relativePath)))
+              ) {
+                await rm(resolve(root, relativePath));
+                dirRemoved.push(relativePath);
+              }
+            }),
+          );
+        } catch (error) {
+          if (
+            !(error instanceof Error) ||
+            !("code" in error) ||
+            error.code !== "ENOENT"
+          ) {
+            throw error;
+          }
         }
-      }
-    } catch (error) {
-      if (
-        !(error instanceof Error) ||
-        !("code" in error) ||
-        error.code !== "ENOENT"
-      ) {
-        throw error;
-      }
-    }
-  }
+        return dirRemoved;
+      }),
+    )
+  ).flat();
   return removed.sort();
 };
 
@@ -300,22 +312,36 @@ export const writeArtifacts = async (
   root: string,
   artifacts: readonly EntityArtifacts[],
 ) => {
-  const changed: string[] = [];
-  for (const artifact of artifacts) {
-    const artifactPath = resolve(root, artifact.relativePath);
-    try {
-      if ((await readFile(artifactPath, "utf8")) === artifact.source) continue;
-    } catch (error) {
-      if (
-        !(error instanceof Error) ||
-        !("code" in error) ||
-        error.code !== "ENOENT"
-      )
-        throw error;
-    }
-    await mkdir(dirname(artifactPath), { recursive: true });
-    await writeFile(artifactPath, artifact.source);
-    changed.push(artifact.relativePath);
+  const dirs = new Set<string>();
+  const changedFlags = Array.from({ length: artifacts.length }, () => false);
+  const concurrency = 32;
+  for (let offset = 0; offset < artifacts.length; offset += concurrency) {
+    const batch = artifacts.slice(offset, offset + concurrency);
+    await Promise.all(
+      batch.map(async (artifact, batchIndex) => {
+        const artifactPath = resolve(root, artifact.relativePath);
+        try {
+          if ((await readFile(artifactPath, "utf8")) === artifact.source)
+            return;
+        } catch (error) {
+          if (
+            !(error instanceof Error) ||
+            !("code" in error) ||
+            error.code !== "ENOENT"
+          )
+            throw error;
+        }
+        const dir = dirname(artifactPath);
+        if (!dirs.has(dir)) {
+          await mkdir(dir, { recursive: true });
+          dirs.add(dir);
+        }
+        await writeFile(artifactPath, artifact.source);
+        changedFlags[offset + batchIndex] = true;
+      }),
+    );
   }
-  return changed;
+  return artifacts
+    .filter((_, index) => changedFlags[index])
+    .map(({ relativePath }) => relativePath);
 };
