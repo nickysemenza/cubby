@@ -345,6 +345,33 @@ function reclassifiedUnrelatedSince(
   );
 }
 
+/**
+ * The outcome of an Email a Mail import Run holds without having judged its
+ * current checksum: `importing` while that Run is active; once it ended, what
+ * stays settled without it (bound to a Purchase, another Run's linked or
+ * unrelated judgment of this checksum, or an applied reclassification to
+ * `unrelated` made since the holder was created), else `failed` unless a
+ * member chose the outcome. Null when no Run holds it this way.
+ */
+function heldOutcome(
+  holder: Input["runs"][number] | undefined,
+  operation: ReturnType<typeof latestMailOutcome>,
+  prediction: Input["predictions"][number] | undefined,
+  { linked, decided, reclassifiedUnrelated }: Record<string, boolean>,
+) {
+  if (!holder || operation?.operation.runId === holder.id) return null;
+  if (!holder.retiredAt && !runStatusEnded(holder.status)) return "importing";
+  if (linked) return "linked";
+  if (decided) return null;
+  const kind = operation?.value.kind;
+  if (kind === "linked" || kind === "unrelated") return kind;
+  return reclassifiedUnrelated &&
+    prediction &&
+    prediction.createdAt >= holder.createdAt
+    ? "unrelated"
+    : "failed";
+}
+
 function outcomeFor(
   input: Input,
   row: NonNullable<Input["row"]>,
@@ -364,8 +391,6 @@ function outcomeFor(
     (run) =>
       run.id === row.runId && !run.deletedAt && run.purpose === "mail_import",
   );
-  const held = holder && operation?.operation.runId !== holder.id;
-  const active = holder && !holder.retiredAt && !runStatusEnded(holder.status);
   const reclassifiedUnrelated =
     !selectedOutcome?.success &&
     reclassifiedUnrelatedSince(classification, prediction, operation);
@@ -373,22 +398,23 @@ function outcomeFor(
     ? "imported"
     : classification === "unrelated" && choices.has("classification")
       ? "unrelated"
-      : held && active
-        ? "importing"
-        : linked
+      : (heldOutcome(holder, operation, prediction, {
+          linked,
+          decided: !!selectedOutcome?.success,
+          reclassifiedUnrelated,
+        }) ??
+        (linked
           ? "linked"
-          : held && !selectedOutcome?.success
-            ? "failed"
-            : judgment?.kind === "unresolved"
-              ? reclassifiedUnrelated
+          : judgment?.kind === "unresolved"
+            ? reclassifiedUnrelated
+              ? "unrelated"
+              : MAIL_IMPORT_GAP_OUTCOME[
+                  MAIL_IMPORT_GAP_EXECUTOR[judgment.category]
+                ]
+            : (judgment?.kind ??
+              (classification === "unrelated"
                 ? "unrelated"
-                : MAIL_IMPORT_GAP_OUTCOME[
-                    MAIL_IMPORT_GAP_EXECUTOR[judgment.category]
-                  ]
-              : (judgment?.kind ??
-                (classification === "unrelated"
-                  ? "unrelated"
-                  : "not_imported"));
+                : "not_imported"))));
   const unresolved =
     judgment?.kind === "unresolved" &&
     !accepted &&
@@ -530,11 +556,15 @@ function importRecoveryFor(
 ): ImportRecovery | null {
   if (outcome.outcome !== "failed") return null;
   const holder = input.runs.find((held) => held.id === row.runId);
-  // Only an ended Run's open hold can return to discovery.
+  // Only an ended Run's open hold can return to discovery, including an Email
+  // it still holds as `pending` (re-observed, or never taken up before the
+  // Run ended).
   if (
     !holder ||
     !runStatusEnded(holder.status) ||
-    (row.status !== "unsettled" && row.status !== "researching")
+    (row.status !== "unsettled" &&
+      row.status !== "researching" &&
+      row.status !== "pending")
   )
     return null;
   const chosen = importRecoveryChoice.safeParse(
@@ -1505,7 +1535,7 @@ export const emailState = defineReconciler<Input>({
   version: 10,
   causes: {
     "emailState.import-research": 3,
-    "emailState.recover-mail-import-ended-without-email-outcome": 2,
+    "emailState.recover-mail-import-ended-without-email-outcome": 3,
     "emailState.unresolved-mail-import": 3,
   },
   after: ["purchaseEvent", "shipment"],

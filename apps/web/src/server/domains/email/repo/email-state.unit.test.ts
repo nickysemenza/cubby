@@ -16,6 +16,7 @@ const partyId = "00000000-0000-4000-8000-000000000002";
 const runId = "00000000-0000-4000-8000-000000000003";
 const purchaseId = "00000000-0000-4000-8000-000000000004";
 const vendorId = "00000000-0000-4000-8000-000000000005";
+const holderRunId = "00000000-0000-4000-8000-000000000006";
 const checksum = "c".repeat(64);
 const minutes = (count: number) => new Date(Date.UTC(2026, 0, 1, 0, count));
 
@@ -26,7 +27,23 @@ const unresolved = {
   waitingOn: null,
 } as const;
 
-function targetOutcome(completedAt: Date) {
+const linkedJudgment = {
+  kind: "linked",
+  event: "order_confirmation",
+  purchases: [{ orderId: "SYNTH-1", vendor: "Synthetic Vendor" }],
+} as const;
+const unrelatedJudgment = {
+  kind: "unrelated",
+  reason: "Synthetic marketing message.",
+} as const;
+
+function targetOutcome(
+  completedAt: Date,
+  judgment:
+    | typeof unresolved
+    | typeof linkedJudgment
+    | typeof unrelatedJudgment = unresolved,
+) {
   return {
     id: `operation-${completedAt.getTime()}`,
     kind: "target_outcome" as const,
@@ -34,7 +51,7 @@ function targetOutcome(completedAt: Date) {
     completedAt,
     result: {
       target: { entityId: emailId },
-      mailOutcome: { checksum, judgment: unresolved },
+      mailOutcome: { checksum, judgment },
     },
   };
 }
@@ -53,14 +70,26 @@ function unrelatedPrediction(createdAt: Date) {
   };
 }
 
+type Holder = {
+  status: Input["runs"][number]["status"];
+  failureCode?: Input["runs"][number]["failureCode"];
+  createdAt?: Date;
+  retiredAt?: Date | null;
+};
+
 function emailInput({
   predictions = [],
   operations = [],
   linked = false,
+  status = "researching",
+  holder,
 }: {
   predictions?: ReturnType<typeof unrelatedPrediction>[];
   operations?: ReturnType<typeof targetOutcome>[];
   linked?: boolean;
+  status?: NonNullable<Input["row"]>["status"];
+  /** The Mail import Run that holds the Email (`Email.runId`), if any. */
+  holder?: Holder;
 }): Input {
   return fromPartial<Input>({
     key: emailId,
@@ -72,8 +101,9 @@ function emailInput({
       classificationStage: "model",
       classificationReason: "Synthetic order.",
       classificationVersion: "synthetic-v1",
-      status: "researching",
-      runId: null,
+      status,
+      runId: holder ? holderRunId : null,
+      importAttempts: null,
       orderMailId: null,
       createdAt: minutes(0),
       deletedAt: null,
@@ -111,23 +141,43 @@ function emailInput({
         shortcode: "RUN-SYNT",
         purpose: "mail_import",
         status: "completed",
+        createdAt: minutes(0),
         deletedAt: null,
         retiredAt: null,
       }),
+      ...(holder
+        ? [
+            fromPartial<Input["runs"][number]>({
+              id: holderRunId,
+              shortcode: "RUN-HXDW",
+              purpose: "mail_import",
+              status: holder.status,
+              failureCode: holder.failureCode ?? null,
+              dispatchError: null,
+              createdAt: holder.createdAt ?? minutes(0),
+              endedAt: minutes(5),
+              deletedAt: null,
+              retiredAt: holder.retiredAt ?? null,
+            }),
+          ]
+        : []),
     ],
   });
 }
 
 function reconcile(input: Input, choices: Record<string, Choice> = {}) {
   const causes: string[] = [];
+  const gaps: { cause: string; actions?: unknown[] }[] = [];
   const patches: { values: Record<string, unknown> }[] = [];
   const gap = (...args: readonly unknown[]) => {
-    causes.push((args.at(-1) as { cause: string }).cause);
+    const options = args.at(-1) as { cause: string; actions?: unknown[] };
+    causes.push(options.cause);
+    gaps.push(options);
   };
   const pure = fromPartial<Pure>({
     assignments: () => new Map(Object.entries(choices)),
     reference: (_entity: string, ref: string) =>
-      ref === runId ? "RUN-SYNT" : ref,
+      ref === runId ? "RUN-SYNT" : ref === holderRunId ? "RUN-HXDW" : ref,
     existingBindings: () => [],
     bind: () => {},
     decision: () => null,
@@ -148,7 +198,7 @@ function reconcile(input: Input, choices: Record<string, Choice> = {}) {
     ?.values.relationshipFacts as {
     outcome: { outcome: string; category: string | null; reason: unknown };
   };
-  return { outcome: facts.outcome, causes };
+  return { outcome: facts.outcome, causes, gaps };
 }
 
 const importGaps = [
@@ -220,5 +270,91 @@ describe("emailState outcome after a model reclassification", () => {
     );
     expect(outcome).toMatchObject({ outcome: "linked", category: null });
     expect(causes.filter((cause) => importGaps.includes(cause))).toEqual([]);
+  });
+});
+
+const RECOVER = "emailState.recover-mail-import-ended-without-email-outcome";
+const READMIT = "emailState.next-mail-admission-after-recovery";
+
+describe("emailState outcome while an ended Mail import holds the Email", () => {
+  it.each([
+    ["linked", linkedJudgment],
+    ["unrelated", unrelatedJudgment],
+  ] as const)(
+    "keeps another Run's settled %s judgment over an ended holder that never judged it",
+    (kind, judgment) => {
+      const { outcome, causes } = reconcile(
+        emailInput({
+          status: "completed",
+          holder: { status: "completed" },
+          operations: [targetOutcome(minutes(10), judgment)],
+        }),
+      );
+      expect(outcome).toMatchObject({ outcome: kind, category: null });
+      expect(causes).not.toContain(RECOVER);
+    },
+  );
+
+  it("still reads importing while the holder is active", () => {
+    const { outcome, causes } = reconcile(
+      emailInput({
+        status: "researching",
+        holder: { status: "running" },
+        operations: [targetOutcome(minutes(10), linkedJudgment)],
+      }),
+    );
+    expect(outcome).toMatchObject({ outcome: "importing", runId: "RUN-HXDW" });
+    expect(causes).not.toContain(RECOVER);
+  });
+
+  it("settles an ended holder's Email as unrelated after an applied reclassification", () => {
+    const { outcome, causes } = reconcile(
+      emailInput({
+        status: "completed",
+        holder: { status: "failed", createdAt: minutes(1) },
+        predictions: [unrelatedPrediction(minutes(7))],
+      }),
+    );
+    expect(outcome).toMatchObject({ outcome: "unrelated", category: null });
+    expect(causes).not.toContain(RECOVER);
+  });
+
+  it("still fails an ended holder admitted after the unrelated reclassification", () => {
+    const { outcome } = reconcile(
+      emailInput({
+        status: "unsettled",
+        holder: { status: "failed", createdAt: minutes(3) },
+        predictions: [unrelatedPrediction(minutes(2))],
+      }),
+    );
+    expect(outcome).toMatchObject({ outcome: "failed" });
+  });
+
+  it("offers recovery for a genuine ended-run failure", () => {
+    const { outcome, gaps } = reconcile(
+      emailInput({ status: "unsettled", holder: { status: "completed" } }),
+    );
+    expect(outcome).toMatchObject({ outcome: "failed", runId: "RUN-HXDW" });
+    expect(gaps.find((gap) => gap.cause === RECOVER)?.actions).toHaveLength(2);
+  });
+
+  it("offers recovery for a pending Email a dispatch-failed holder never judged", () => {
+    const { outcome, gaps } = reconcile(
+      emailInput({ status: "pending", holder: { status: "dispatch_failed" } }),
+    );
+    expect(outcome).toMatchObject({ outcome: "failed" });
+    expect(gaps.find((gap) => gap.cause === RECOVER)?.actions).toHaveLength(2);
+  });
+
+  it("readmits a pending Email a transiently failed holder never judged", () => {
+    const { outcome, causes } = reconcile(
+      emailInput({
+        status: "pending",
+        holder: { status: "failed", failureCode: "agent_transient" },
+      }),
+    );
+    expect(outcome).toMatchObject({ outcome: "failed" });
+    expect(causes).toContain(READMIT);
+    expect(causes).not.toContain(RECOVER);
   });
 });
