@@ -2,10 +2,10 @@ import type { BackgroundWork } from "@cubby/schemas/kernel/background-work";
 import { useState } from "react";
 
 import { formatCount } from "~/lib/number-format";
-import { RankedBarBreakdown } from "~/ui/charts/kit";
-import { Picker } from "~/ui/combobox/picker";
-import { Section } from "~/ui/layout/section";
+import { RankedBarBreakdown } from "~/ui/data-ink/kit";
+import { Picker } from "~/ui/forms/picker";
 import { Button } from "~/ui/primitives/button";
+import { Section } from "~/ui/surfaces/section";
 
 const DIMENSIONS = ["reason", "work"] as const;
 const DIMENSION_LABELS = { reason: "Reason", work: "Work" };

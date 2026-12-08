@@ -7,9 +7,9 @@ import type { DetailRecordOf } from "~/entity/entity-detail/detail-record";
 import { useEntityMetadata } from "~/entity/metadata";
 import { ExpenseItemDetailReview } from "~/features/finance/spending-classification-review";
 import { formatCurrency } from "~/lib/number-format";
-import { Disclosure } from "~/ui/layout/disclosure";
-import { Stack } from "~/ui/layout/stack";
-import { Description } from "~/ui/text/description";
+import { Description } from "~/ui/primitives/description";
+import { Disclosure } from "~/ui/surfaces/disclosure";
+import { Stack } from "~/ui/surfaces/stack";
 
 /** Allocated projects retain their per-share amounts; proposals use the shared queue. */
 export function ExpenseProjectField({ expense }: { expense: ExpenseOut }) {

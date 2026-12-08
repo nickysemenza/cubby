@@ -1,12 +1,12 @@
 /* oxlint-disable jsx-a11y/no-noninteractive-tabindex -- The read-only tooltip explanation must be reachable by keyboard. */
 import { cn } from "cn";
 
+import { NONE_VALUE_TONE } from "~/ui/primitives/none-value";
 import {
   Tooltip,
   TooltipContent,
   TooltipTrigger,
 } from "~/ui/primitives/tooltip";
-import { NONE_VALUE_TONE } from "~/ui/text/none-value";
 
 /**
  * An inapplicable value is a named state: it reads "N/A" in the empty mark's

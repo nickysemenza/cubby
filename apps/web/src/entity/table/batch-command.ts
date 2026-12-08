@@ -5,7 +5,7 @@ import {
 import { useMemo } from "react";
 
 import type { ActionVerbId } from "~/entity/actions/action-verbs";
-import type { BulkActionResult } from "~/ui/data-table/bulk-actions.types";
+import type { BulkActionResult } from "~/ui/data-ink/table/bulk-actions.types";
 
 /** Reads a batch's unfinished members: the `batch` scope under the active phase. */
 export type BatchMemberReader<TRow> = (

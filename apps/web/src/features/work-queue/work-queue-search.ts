@@ -6,7 +6,7 @@ import {
 import { z } from "zod";
 
 import { urlStringParam } from "~/lib/search-params";
-import { relationListSearch } from "~/ui/data-table/relation-list-search";
+import { relationListSearch } from "~/ui/data-ink/table/relation-list-search";
 
 /** Pipelines' panes: the pulse and schedule, fair-share scheduler, open background work, and the live queue. */
 const pipelinesPane = z.enum(["overview", "scheduler", "background", "queue"]);

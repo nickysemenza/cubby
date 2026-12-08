@@ -98,7 +98,9 @@ test("reviews a field suggestion for a named record", async ({
   await expect(badge).toBeVisible();
   await badge.click();
   await expect(
-    page.getByText("Category", { exact: true }).first(),
+    page
+      .getByRole("list", { name: "Pending suggestions" })
+      .getByText("Product · Category"),
   ).toBeVisible();
   await gotoAuthenticatedPage(page, `/work/handled?record=product:${item.id}`);
   await expect(page).toHaveURL(/\/work\/handled\?record=product/);

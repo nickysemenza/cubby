@@ -7,9 +7,8 @@ import type { z } from "zod";
 
 import type { generatedEntityRelationListOutputSchema } from "~/entity/generated/entity-relation-lists.gen";
 import { entityGraph } from "~/integrations/tanstack-query/generated/domains/entityGraph.gen";
-import { Badge } from "~/ui/reui/badge";
-
-import { CellFrame } from "../../ui/data-table/cell-frame";
+import { CellFrame } from "~/ui/data-ink/table/cell-frame";
+import { Badge } from "~/ui/primitives/badge";
 type MovementEvidence = Pick<
   ProductPurchaseOut,
   "movementKinds" | "hasPlanned" | "source"

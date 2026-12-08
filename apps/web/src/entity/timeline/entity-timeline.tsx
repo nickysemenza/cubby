@@ -31,34 +31,31 @@ import { ShortcodeProse } from "~/entity/prose/shortcode-prose";
 import { entityTimeline } from "~/integrations/tanstack-query/generated/domains/entityTimeline.gen";
 import { formatCalendarDay } from "~/lib/date-format";
 import { formatDateSpan } from "~/lib/date-span";
+import { useHydrated } from "~/lib/hooks/use-hydrated";
 import { formatCount, formatCurrency } from "~/lib/number-format";
 import { parsePlainDate } from "~/lib/plain-date";
-import { Picker } from "~/ui/combobox/picker";
-import type { PickerOption } from "~/ui/combobox/picker-option";
-import { useSectionEmpty } from "~/ui/data-table/detail-section-state";
-import { DatePickerInput } from "~/ui/dates/date-picker-input";
-import { DateRangeShortcuts } from "~/ui/dates/date-range-shortcuts";
-import { useHydrated } from "~/ui/hooks/use-hydrated";
-import { Panel } from "~/ui/layout/panel";
-import { Row } from "~/ui/layout/row";
-import { Stack } from "~/ui/layout/stack";
-import { PrevNextButtons } from "~/ui/navigation/prev-next-buttons";
-import { Button } from "~/ui/primitives/button";
-import { LazyTooltip } from "~/ui/primitives/tooltip";
-import { KeyNumbers } from "~/ui/records/key-numbers";
+import { DateDisplay } from "~/ui/data-ink/date-display";
+import { DatePickerInput } from "~/ui/data-ink/date-picker-input";
+import { DateRangeShortcuts } from "~/ui/data-ink/date-range-shortcuts";
+import { useSectionEmpty } from "~/ui/data-ink/table/detail-section-state";
+import { Visualization, visualizationState } from "~/ui/data-ink/visualization";
+import { KeyNumbers } from "~/ui/domain/key-numbers";
 import {
   RecordDot,
   RecordHeading,
   RecordList,
   RecordRow,
-} from "~/ui/records/record-list";
-import { Description } from "~/ui/text/description";
-import { EnumPill } from "~/ui/text/enum-pill";
-import { DateDisplay } from "~/ui/values/date-display";
-import {
-  Visualization,
-  visualizationState,
-} from "~/ui/visualizations/visualization";
+} from "~/ui/domain/record-list";
+import { Picker } from "~/ui/forms/picker";
+import type { PickerOption } from "~/ui/forms/picker-option";
+import { Button } from "~/ui/primitives/button";
+import { Description } from "~/ui/primitives/description";
+import { EnumPill } from "~/ui/primitives/enum-pill";
+import { LazyTooltip } from "~/ui/primitives/tooltip";
+import { Panel } from "~/ui/surfaces/panel";
+import { PrevNextButtons } from "~/ui/surfaces/prev-next-buttons";
+import { Row } from "~/ui/surfaces/row";
+import { Stack } from "~/ui/surfaces/stack";
 
 type EntityTimelineMode = "events" | "lifecycles";
 

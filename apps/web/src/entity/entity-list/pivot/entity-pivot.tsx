@@ -8,26 +8,23 @@ import { type KeyboardEvent, useMemo, useRef, useState } from "react";
 import type { GroupSummaryModel } from "~/entity/entity-list/group-drill-down";
 import { GroupValueLabel } from "~/entity/entity-list/group-value-label";
 import { ListMetricValue } from "~/entity/entity-list/list-evidence-summary";
+import { useIsMobile } from "~/lib/hooks/use-mobile";
 import {
   formatCount,
   formatCurrency,
   formatPercent,
 } from "~/lib/number-format";
-import { Picker } from "~/ui/combobox/picker";
-import { useIsMobile } from "~/ui/hooks/use-mobile";
-import { CrossTabTable } from "~/ui/matrix/cross-tab-table";
-import type { CrossTabColumn } from "~/ui/matrix/group-columns";
-import { HEAT_CLASSES, heatBucket } from "~/ui/matrix/heat-scale";
+import { CrossTabTable } from "~/ui/data-ink/cross-tab-table";
+import type { CrossTabColumn } from "~/ui/data-ink/group-columns";
+import { HEAT_CLASSES, heatBucket } from "~/ui/data-ink/heat-scale";
 import {
   cellMono,
   EMPTY_MARK,
   emptyCell,
   totalCell,
-} from "~/ui/matrix/matrix-chrome";
-import {
-  Visualization,
-  visualizationState,
-} from "~/ui/visualizations/visualization";
+} from "~/ui/data-ink/matrix-chrome";
+import { Visualization, visualizationState } from "~/ui/data-ink/visualization";
+import { Picker } from "~/ui/forms/picker";
 
 import {
   buildPivot,

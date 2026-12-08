@@ -68,14 +68,14 @@ package struct PhotoSourceButtons: View {
     @State private var preparationTask: Task<Void, Never>?
 
     package var body: some View {
-        VStack(alignment: .leading, spacing: FieldGuideTokens.Space.sm) {
-            LazyVGrid(columns: fieldGuideTwoColumns, spacing: FieldGuideTokens.Space.md) { controls }
+        VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
+            LazyVGrid(columns: cubbyTwoColumns, spacing: CubbyTokens.Space.md) { controls }
                 .disabled(preparing)
             if preparing { ProgressView("Preparing photos…", value: preparationProgress, total: 1) }
             if let pickError {
                 Text(pickError)
-                    .font(.fieldGuideLabel)
-                    .foregroundStyle(FieldGuideTokens.destructive)
+                    .font(.cubbyLabel)
+                    .foregroundStyle(CubbyTokens.destructive)
                     .fixedSize(horizontal: false, vertical: true)
                 Button("Retry failed photos") {
                     #if os(iOS)

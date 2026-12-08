@@ -18,10 +18,14 @@ import {
   viewsForEntity,
 } from "~/entity/model/view-manifest";
 import { useViewCounts } from "~/entity/table/list-query-context";
+import {
+  useOverflowFade,
+  OVERFLOW_FADE_X,
+} from "~/lib/hooks/use-overflow-fade";
+import { useSlidingIndicator } from "~/lib/hooks/use-sliding-indicator";
 import { formatCount } from "~/lib/number-format";
-import { useOverflowFade, OVERFLOW_FADE_X } from "~/ui/hooks/use-overflow-fade";
-import { useSlidingIndicator } from "~/ui/hooks/use-sliding-indicator";
-import { Stack } from "~/ui/layout/stack";
+import { applyColumnLayout } from "~/ui/data-ink/table/column-layout";
+import type { CubbyTable as Table } from "~/ui/data-ink/table/table-features";
 import { Button } from "~/ui/primitives/button";
 import {
   DropdownMenu,
@@ -31,9 +35,7 @@ import {
   DropdownMenuLabel,
   DropdownMenuTrigger,
 } from "~/ui/primitives/dropdown-menu";
-
-import { applyColumnLayout } from "../../ui/data-table/column-layout";
-import type { CubbyTable as Table } from "../../ui/data-table/table-features";
+import { Stack } from "~/ui/surfaces/stack";
 
 interface DataTableViewsProps<TData extends RowData> {
   table: Table<TData>;

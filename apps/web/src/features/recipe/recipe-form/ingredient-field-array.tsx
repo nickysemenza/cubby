@@ -10,11 +10,9 @@ import { Controller, type UseFormReturn, useFieldArray } from "react-hook-form";
 import { PickerField } from "~/entity/forms/picker-field";
 import { Picker } from "~/entity/picker/picker";
 import { useEntityListSource } from "~/entity/picker/with-search-hook";
-import type { ComboboxItem } from "~/ui/combobox/combobox-types";
+import type { ComboboxItem } from "~/ui/forms/combobox-types";
 import { QuantityInput } from "~/ui/forms/quantity-input";
 import { RemoveButton } from "~/ui/forms/remove-button";
-import { Row } from "~/ui/layout/row";
-import { MoreMenuTrigger } from "~/ui/navigation/more-menu-trigger";
 import { Button } from "~/ui/primitives/button";
 import {
   DropdownMenu,
@@ -23,6 +21,8 @@ import {
   DropdownMenuSeparator,
 } from "~/ui/primitives/dropdown-menu";
 import { Input } from "~/ui/primitives/input";
+import { MoreMenuTrigger } from "~/ui/surfaces/more-menu-trigger";
+import { Row } from "~/ui/surfaces/row";
 
 import { IngredientReparse } from "./ingredient-reparse";
 import { normalizeAmounts } from "./recipe-form-utils";

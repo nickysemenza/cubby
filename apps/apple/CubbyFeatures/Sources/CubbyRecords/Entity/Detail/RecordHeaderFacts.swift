@@ -19,7 +19,7 @@ struct RecordHeaderFacts: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: FieldGuideTokens.Space.sm) {
+        VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
             if let progress = descriptor.recordProgress(in: row.raw) {
                 ProgressMeter(
                     value: progress, note: progressNote,
@@ -29,14 +29,14 @@ struct RecordHeaderFacts: View {
                 LabeledContent {
                     lineValue(line.field, text: line.text)
                 } label: {
-                    Text(line.label).font(.fieldGuideLabel).foregroundStyle(.secondary)
+                    Text(line.label).font(.cubbyLabel).foregroundStyle(.secondary)
                 }
                 .labeledContentStyle(HeaderLineStyle())
             }
             if let aiSummary {
                 VStack(alignment: .leading, spacing: 2) {
                     Label("AI-written summary", systemImage: "sparkles")
-                        .font(.fieldGuideLabel).foregroundStyle(.secondary)
+                        .font(.cubbyLabel).foregroundStyle(.secondary)
                     Text(aiSummary).font(.subheadline).textSelection(.enabled)
                         .fixedSize(horizontal: false, vertical: true)
                 }
@@ -115,7 +115,7 @@ struct RecordHeaderFacts: View {
 private struct HeaderLineStyle: LabeledContentStyle {
     func makeBody(configuration: Configuration) -> some View {
         ViewThatFits(in: .horizontal) {
-            HStack(alignment: .firstTextBaseline, spacing: FieldGuideTokens.Space.sm) {
+            HStack(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.sm) {
                 configuration.label.frame(width: 72, alignment: .leading)
                 configuration.content.font(.subheadline).frame(maxWidth: .infinity, alignment: .leading)
             }

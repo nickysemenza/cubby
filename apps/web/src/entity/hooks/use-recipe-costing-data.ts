@@ -20,7 +20,7 @@ import {
   collectSubRecipeIds,
   recipeLinkSignature,
 } from "~/lib/recipe-graph";
-import { showErrorToast } from "~/ui/feedback/error-details";
+import { showErrorToast } from "~/ui/primitives/error-details";
 
 type RecipeCostingData = {
   ingMap: Record<string, RecipeCostingIngredient>;

@@ -18,7 +18,8 @@ package final class Navigator {
     package var phoneTab: PhoneTab {
         get {
             switch section {
-            case .today, .activity: .work
+            case .today: .today
+            case .activity: .work
             case .capture: .capture
             case .photos, .browse, .graph: .library
             case .search, .dev: .find
@@ -275,42 +276,25 @@ package final class Navigator {
         case .serverRun(let id):
             section = .activity
             selectedActivity = .serverRun(id)
-            #if os(iOS)
-                paths[.today] = [.activityList]
-            #else
-                paths[.activity] = []
-            #endif
+            paths[.activity] = []
         case .localActivity(let id):
             section = .activity
             selectedActivity = .localActivity(id)
-            #if os(iOS)
-                paths[.today] = [.activityList]
-            #else
-                paths[.activity] = []
-            #endif
+            paths[.activity] = []
         case .photos:
             open(.photos)
         case nil, .activity:
             section = .activity
             selectedActivity = nil
-            #if os(iOS)
-                paths[.today] = [.activityList]
-            #else
-                paths[.activity] = []
-            #endif
+            paths[.activity] = []
         }
     }
 
     /// A photo Run's review leads its Run detail, so this opens the Run under Activity.
     package func openPhotoReview(runID: String) {
         selectedActivity = nil
-        #if os(iOS)
-            section = .activity
-            paths[.today] = [.activityList, .entityDetail(.run, id: runID)]
-        #else
-            section = .activity
-            paths[.activity] = [.entityDetail(.run, id: runID)]
-        #endif
+        section = .activity
+        paths[.activity] = [.entityDetail(.run, id: runID)]
     }
 
     /// Opens Camera at its root. `mode` nil keeps the last mode. Count opens the recount for

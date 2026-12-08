@@ -12,13 +12,10 @@ import {
   type ProductCategoryVocabularyRow,
   useProductCategories,
 } from "~/entity/hooks/use-product-categories";
+import type { ComboboxItem, PickerEntity } from "~/ui/forms/combobox-types";
+import { isReferencePickerEntity } from "~/ui/forms/reference-picker-entities";
+import { treePickerItems } from "~/ui/forms/tree-items";
 
-import type {
-  ComboboxItem,
-  PickerEntity,
-} from "../../ui/combobox/combobox-types";
-import { isReferencePickerEntity } from "../../ui/combobox/reference-picker-entities";
-import { treePickerItems } from "../../ui/combobox/tree-items";
 import {
   useEntityListSource,
   type EntitySearchEntity,

@@ -5,8 +5,8 @@ import { useMemo, useState } from "react";
 import { sourceNutritionEstimate, trimAmount } from "~/lib/nutrition-format";
 import { safeConvertAmount } from "~/lib/recipe-costing";
 import { usdaNutrientBasis } from "~/lib/unit-mapping-utils";
-import { Picker } from "~/ui/combobox/picker";
-import { Stack } from "~/ui/layout/stack";
+import { Picker } from "~/ui/forms/picker";
+import { Stack } from "~/ui/surfaces/stack";
 
 import { NutritionLabel } from "./nutrition-label";
 

@@ -6,7 +6,7 @@ import type {
 
 import { entityLabel } from "~/entity/entities";
 import { Button } from "~/ui/primitives/button";
-import { Description } from "~/ui/text/description";
+import { Description } from "~/ui/primitives/description";
 
 import { graphRefKey } from "./entity-graph-state";
 import { GraphRecordFacts, GraphRecordLink } from "./graph-record-content";

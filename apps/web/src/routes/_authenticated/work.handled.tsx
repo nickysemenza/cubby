@@ -4,7 +4,7 @@ import { RoutePending } from "~/entity/navigation/route-pending";
 import { HandledPage } from "~/features/activity/handled-page";
 import { handledSearchSchema } from "~/features/activity/handled-search";
 import { pageTitle } from "~/lib/page-title";
-import { RouteErrorComponent } from "~/ui/feedback/route-error";
+import { RouteErrorComponent } from "~/ui/primitives/route-error";
 
 export const Route = createFileRoute("/_authenticated/work/handled")({
   // `record` (`<kind>:<CODE>`), `family`, `runId` and `sweep` scope pending

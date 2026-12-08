@@ -5,10 +5,10 @@ import {
 
 import { SpendingCategoryLabel } from "~/entity/presentation/spending-category-label";
 import { formatCurrency } from "~/lib/number-format";
-import { Row } from "~/ui/layout/row";
-import { Stack } from "~/ui/layout/stack";
-import { ChipCluster } from "~/ui/records/chip-cluster";
-import { Description } from "~/ui/text/description";
+import { ChipCluster } from "~/ui/domain/chip-cluster";
+import { Description } from "~/ui/primitives/description";
+import { Row } from "~/ui/surfaces/row";
+import { Stack } from "~/ui/surfaces/stack";
 
 const compactSummaryLabels = {
   ...spendingCategorySummaryLabels,

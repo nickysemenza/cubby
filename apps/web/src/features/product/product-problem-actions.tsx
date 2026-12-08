@@ -6,8 +6,8 @@ import { useActionMutation } from "~/entity/hooks/use-action-mutation";
 import { EntityMergeDialog } from "~/entity/merge/entity-merge-dialog";
 import type { WorkActionProps } from "~/entity/work-queue/work-actions";
 import { ProblemItemsAction } from "~/features/work-queue/problem-items-action";
-import { Stack } from "~/ui/layout/stack";
 import { Button } from "~/ui/primitives/button";
+import { Stack } from "~/ui/surfaces/stack";
 
 const deleteProduct = entityMutationOptionsFactory("product", "delete");
 

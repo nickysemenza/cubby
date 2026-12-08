@@ -3,13 +3,13 @@ import { entityRoster } from "@cubby/schemas/entity-roster";
 import { entityLabel } from "~/entity/entities";
 import { detailEntities } from "~/entity/model/detail-contracts";
 import { listEntities } from "~/entity/model/list-contracts";
-import type { PickerEntity } from "~/ui/combobox/combobox-types";
+import type { PickerEntity } from "~/ui/forms/combobox-types";
 import {
   Picker as ValuePicker,
   type ChoicePickerProps as ValuePickerProps,
   type PickerRecordSource,
   type RecordPickerProps as ValueRecordPickerProps,
-} from "~/ui/combobox/picker";
+} from "~/ui/forms/picker";
 
 import { useSelectedPickerItems } from "./selected-items";
 

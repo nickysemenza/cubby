@@ -15,8 +15,8 @@ struct EntityQualityFact: View {
             EntityRowPresentation.needsData(
                 in: EntityRow(id: id, title: "", subtitle: nil, imageURL: nil, raw: raw))
         {
-            HStack(spacing: FieldGuideTokens.Space.xs) {
-                Circle().fill(FieldGuideTokens.warning).frame(width: 6, height: 6)
+            HStack(spacing: CubbyTokens.Space.xs) {
+                Circle().fill(CubbyTokens.warning).frame(width: 6, height: 6)
                 Text("Needs data")
             }
             .font(.caption.weight(.medium))
@@ -171,26 +171,26 @@ package struct EntityRowView: View {
     package var body: some View {
         let layout = layout
         let presentation = layout.presentation
-        RecordListRow(
+        CompactEntityRow(
             title: layout.title, imageURL: showsLeadingImage ? presentation.imageURL : nil,
             symbol: EntityCatalog[key].recordSymbol(in: row),
             emoji: showsLeadingImage ? EntityCatalog[key].recordEmoji(in: row) : nil,
             titleIdentifier: "entity.row.title.\(key.rawValue).\(row.id)",
             showsFallbackImage: showsLeadingImage && showsFallbackImage
         ) {
-            // RecordListRow owns line 2's clamp (one line, unbounded at accessibility sizes); a
+            // CompactEntityRow owns line 2's clamp (one line, unbounded at accessibility sizes); a
             // nested limit here would still truncate context there. Accessibility sizes stack
             // the status mark over the facts instead of sharing one cramped line.
             let lineLayout =
                 textSize.isAccessibilitySize
                 ? AnyLayout(VStackLayout(alignment: .leading, spacing: 2))
-                : AnyLayout(HStackLayout(spacing: FieldGuideTokens.Space.xs))
+                : AnyLayout(HStackLayout(spacing: CubbyTokens.Space.xs))
             lineLayout {
                 if let marker = currentMarker { CurrentDeviceBadge(label: marker) }
                 FieldValueStatus(raw: row.raw)
                 if let status = layout.status { statusMark(status) }
                 if layout.needsData {
-                    Circle().fill(FieldGuideTokens.warning).frame(width: 6, height: 6)
+                    Circle().fill(CubbyTokens.warning).frame(width: 6, height: 6)
                 }
                 let facts = lineFacts(layout)
                 if !facts.isEmpty {
@@ -218,8 +218,8 @@ package struct EntityRowView: View {
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             } else if layout.state != nil || layout.progress != nil {
-                WrappingFactsLayout(spacing: FieldGuideTokens.Space.sm) {
-                    if let state = layout.state { StateBadge(state: state) }
+                WrappingFactsLayout(spacing: CubbyTokens.Space.sm) {
+                    if let state = layout.state { StatusPill(state: state) }
                     if let progress = layout.progress {
                         ProgressMeter(value: progress, variant: .row, paused: layout.state?.role == .paused)
                     }
@@ -262,13 +262,13 @@ package struct EntityRowView: View {
 
     /// The status word with its declared glyph; color is never its only channel.
     private func statusMark(_ status: EntityRowPresentation.Status) -> some View {
-        let tint = FieldGuideTokens.optionColor(status.option?.color) ?? FieldGuideTokens.graphiteSecondary
+        let tint = CubbyTokens.optionColor(status.option?.color) ?? CubbyTokens.graphiteSecondary
         return HStack(spacing: 2) {
             Image(systemName: status.option?.glyph?.sfSymbol ?? "circle.fill")
                 .imageScale(.small)
                 .foregroundStyle(tint)
             Text(status.text)
-                .foregroundStyle(tint.mix(with: FieldGuideTokens.graphite, by: 0.35, in: .device))
+                .foregroundStyle(tint.mix(with: CubbyTokens.foreground, by: 0.35, in: .device))
         }
         .fixedSize()
     }

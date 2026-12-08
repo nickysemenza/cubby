@@ -277,9 +277,9 @@ package struct PhotoDestinationSheet: View {
                             Button {
                                 path.append(.sourceType(type.source))
                             } label: {
-                                HStack(spacing: FieldGuideTokens.Space.md) {
+                                HStack(spacing: CubbyTokens.Space.md) {
                                     Image(systemName: entitySymbol(for: type.source))
-                                        .fieldGuideIconSlot(width: 24)
+                                        .cubbyIconSlot(width: 24)
                                     VStack(alignment: .leading, spacing: 2) {
                                         Text(type.title)
                                         Text(type.outcomeDescription)
@@ -296,9 +296,9 @@ package struct PhotoDestinationSheet: View {
                             manifest.markSelectedUnattached()
                             path.removeAll()
                         } label: {
-                            HStack(spacing: FieldGuideTokens.Space.md) {
+                            HStack(spacing: CubbyTokens.Space.md) {
                                 Image(systemName: "photo.badge.arrow.down")
-                                    .fieldGuideIconSlot(width: 24)
+                                    .cubbyIconSlot(width: 24)
                                 VStack(alignment: .leading, spacing: 2) {
                                     Text("Upload without attaching")
                                     Text("Saves to Images so you can attach it later")
@@ -414,7 +414,7 @@ package struct PhotoDestinationSheet: View {
                 Section { PhotoAnalysisDisclosure(manifest: manifest) }
             }
         }
-        .fieldGuideSectionStyle()
+        .cubbySectionStyle()
         .disabled(manifest.isCommitting || manifest.commitRequiresReview)
     }
 
@@ -451,7 +451,7 @@ package struct PhotoDestinationSheet: View {
                     .accessibilityIdentifier("photos.analysis.cancel")
             }
             .font(.subheadline)
-            .padding(.horizontal, FieldGuideTokens.Space.md)
+            .padding(.horizontal, CubbyTokens.Space.md)
             .padding(.vertical, 8)
             .frame(maxWidth: .infinity, alignment: .leading)
             .accessibilityElement(children: .combine)
@@ -463,7 +463,7 @@ package struct PhotoDestinationSheet: View {
             InlineLoadFailure(message: message) {
                 manifest.startAnalysis(client: appModel.client, matches: appModel.photoMatches)
             }
-            .padding(.horizontal, FieldGuideTokens.Space.md)
+            .padding(.horizontal, CubbyTokens.Space.md)
             .padding(.vertical, 8)
             .frame(maxWidth: .infinity, alignment: .leading)
         }
@@ -552,7 +552,7 @@ package struct PhotoDestinationSheet: View {
                 if let error = manifest.errorMessage {
                     Label(error, systemImage: "exclamationmark.triangle")
                         .font(.caption)
-                        .foregroundStyle(FieldGuideTokens.destructive)
+                        .foregroundStyle(CubbyTokens.destructive)
                 }
                 if !manifest.canCommit, !manifest.isCommitting,
                     let reason = manifest.commitDisabledReason
@@ -562,7 +562,7 @@ package struct PhotoDestinationSheet: View {
                         .foregroundStyle(.secondary)
                 }
             }
-            .padding(.horizontal, FieldGuideTokens.Space.md)
+            .padding(.horizontal, CubbyTokens.Space.md)
             .padding(.vertical, 6)
         }
     }

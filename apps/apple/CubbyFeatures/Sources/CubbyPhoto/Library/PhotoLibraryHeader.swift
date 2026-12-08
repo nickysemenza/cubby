@@ -155,7 +155,7 @@ struct PhotoLibraryHeader: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: FieldGuideTokens.Space.sm) {
+        VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
             filterRow
             PhotoLibraryStagePanel(
                 status: status, stages: stages,
@@ -164,8 +164,8 @@ struct PhotoLibraryHeader: View {
                 Text(footnoteText).font(.caption2).foregroundStyle(.secondary).lineLimit(2)
             }
         }
-        .padding(.horizontal, FieldGuideTokens.Space.md)
-        .padding(.vertical, FieldGuideTokens.Space.sm)
+        .padding(.horizontal, CubbyTokens.Space.md)
+        .padding(.vertical, CubbyTokens.Space.sm)
     }
 
     @ViewBuilder private var filterRow: some View {
@@ -180,13 +180,13 @@ struct PhotoLibraryHeader: View {
             // or stacks" for free: once the wide row no longer fits at a larger Dynamic Type size,
             // SwiftUI falls back automatically, with no size-class branch to maintain by hand.
             ViewThatFits(in: .horizontal) {
-                HStack(spacing: FieldGuideTokens.Space.sm) {
+                HStack(spacing: CubbyTokens.Space.sm) {
                     filterPicker.fixedSize()
                     viewOptionsMenu
                     HStack(spacing: 6) { chips }
                     Spacer(minLength: 0)
                 }
-                VStack(alignment: .leading, spacing: FieldGuideTokens.Space.xs) {
+                VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
                     HStack {
                         filterPicker
                         viewOptionsMenu
@@ -296,7 +296,7 @@ private struct PhotoBadgeKey: View {
                 )
                 .font(.caption).foregroundStyle(.secondary)
             }
-            .padding(FieldGuideTokens.Space.md)
+            .padding(CubbyTokens.Space.md)
             .frame(maxWidth: .infinity, alignment: .leading)
         }
         .frame(idealWidth: 330, idealHeight: 340)
@@ -337,7 +337,7 @@ private struct PhotoLibraryStagePanel: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: FieldGuideTokens.Space.xs) {
+        VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
             summaryRow
             ForEach(visibleStages) { stage in stageRow(stage) }
         }
@@ -380,7 +380,7 @@ private struct PhotoLibraryStagePanel: View {
                 .frame(width: barWidth)
                 .animation(reduceMotion ? nil : .default, value: value)
         case .warning:
-            Image(systemName: "exclamationmark.triangle").foregroundStyle(FieldGuideTokens.destructive)
+            Image(systemName: "exclamationmark.triangle").foregroundStyle(CubbyTokens.destructive)
         }
     }
 
@@ -427,7 +427,7 @@ private struct PhotoLibraryStagePanel: View {
         case .off:
             Image(systemName: "minus.circle").foregroundStyle(.secondary)
         case .failed:
-            Image(systemName: "exclamationmark.triangle").foregroundStyle(FieldGuideTokens.destructive)
+            Image(systemName: "exclamationmark.triangle").foregroundStyle(CubbyTokens.destructive)
         }
     }
 
@@ -436,7 +436,7 @@ private struct PhotoLibraryStagePanel: View {
         case .off(let reason):
             Text(reason).font(.caption2)
         case .failed(let message):
-            Text(message).font(.caption2).foregroundStyle(FieldGuideTokens.destructive)
+            Text(message).font(.caption2).foregroundStyle(CubbyTokens.destructive)
                 .fixedSize(horizontal: false, vertical: true)
         default:
             if let caption = stage.caption(eta: etaText(for: stage)) {
@@ -475,7 +475,7 @@ struct CategoryChip: View {
 
     private var tint: Color {
         let index = PhotoImportCatalog.categories.firstIndex { $0.key == category.key } ?? 0
-        return FieldGuideTokens.categoryRamp[index % FieldGuideTokens.categoryRamp.count]
+        return CubbyTokens.categoryRamp[index % CubbyTokens.categoryRamp.count]
     }
 
     var body: some View {

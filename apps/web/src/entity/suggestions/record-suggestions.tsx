@@ -9,9 +9,9 @@ import { renderSuggestedListFieldValue } from "~/entity/display/field-value-rend
 import { useEntityMetadata } from "~/entity/metadata";
 import { suggestion as suggestionApi } from "~/integrations/tanstack-query/generated/domains/suggestion.gen";
 import { suggestions } from "~/integrations/tanstack-query/generated/domains/suggestions.gen";
-import { ErrorDisplay } from "~/ui/feedback/error-display";
-import { useHydrated } from "~/ui/hooks/use-hydrated";
+import { useHydrated } from "~/lib/hooks/use-hydrated";
 import { Button } from "~/ui/primitives/button";
+import { ErrorDisplay } from "~/ui/primitives/error-display";
 
 import { acceptItem, wrongItem } from "./queue/suggestion-review";
 import { useRenderedText } from "./use-rendered-text";

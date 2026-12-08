@@ -7,7 +7,10 @@ import { cn } from "cn";
 import { useRef } from "react";
 
 import { EntityIcon, entities } from "~/entity/entities";
-import { useOverflowFade, OVERFLOW_FADE_X } from "~/ui/hooks/use-overflow-fade";
+import {
+  useOverflowFade,
+  OVERFLOW_FADE_X,
+} from "~/lib/hooks/use-overflow-fade";
 import {
   DropdownMenu,
   DropdownMenuContent,

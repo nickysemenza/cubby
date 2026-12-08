@@ -54,11 +54,11 @@ struct EntityBatchRow: View {
         let summary = ListBatchSummary(batch: batch, descriptor: descriptor)
         let kind = descriptor.presentation.listTree?.batchBy.flatMap(descriptor.field)?.optionRoster?
             .first { $0.value == batch.value }
-        HStack(alignment: .top, spacing: FieldGuideTokens.Space.xs) {
+        HStack(alignment: .top, spacing: CubbyTokens.Space.xs) {
             TreeDisclosure(
                 depth: depth, expandable: true, expanded: expanded, title: summary.title, toggle: toggle)
             Button(action: toggle) {
-                RecordListRow(
+                CompactEntityRow(
                     title: summary.title, symbol: kind?.glyph?.sfSymbol ?? "square.stack.3d.up",
                     showsFallbackImage: true
                 ) {
@@ -66,8 +66,8 @@ struct EntityBatchRow: View {
                 } rail: {
                     if let latest = batch.latestActivity { DateDisplay(date: latest) }
                 } supplement: {
-                    WrappingFactsLayout(spacing: FieldGuideTokens.Space.sm) {
-                        if let lead = summary.lead { StateBadge(state: lead, trailing: .some(nil)) }
+                    WrappingFactsLayout(spacing: CubbyTokens.Space.sm) {
+                        if let lead = summary.lead { StatusPill(state: lead, trailing: .some(nil)) }
                         ProgressMeter(value: summary.progress, variant: .row)
                     }
                 }

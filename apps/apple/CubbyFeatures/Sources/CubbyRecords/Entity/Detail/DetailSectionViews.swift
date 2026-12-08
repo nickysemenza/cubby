@@ -61,7 +61,7 @@ struct EntityHeroView<Actions: View>: View {
     var body: some View {
         Group {
             if let photo = heroPhoto, media == .banner {
-                VStack(alignment: .leading, spacing: FieldGuideTokens.Space.md) {
+                VStack(alignment: .leading, spacing: CubbyTokens.Space.md) {
                     photoButton(photo, fullWidth: true)
                         .modifier(ImageChainEntry(enabled: explainsImage, isPresented: $showingImageChain))
                     summary
@@ -71,8 +71,8 @@ struct EntityHeroView<Actions: View>: View {
                 // At accessibility sizes the tile sits above the title rather than squeezing it.
                 let layout =
                     dynamicTypeSize.isAccessibilitySize
-                    ? AnyLayout(VStackLayout(alignment: .leading, spacing: FieldGuideTokens.Space.md))
-                    : AnyLayout(HStackLayout(alignment: .center, spacing: FieldGuideTokens.Space.md))
+                    ? AnyLayout(VStackLayout(alignment: .leading, spacing: CubbyTokens.Space.md))
+                    : AnyLayout(HStackLayout(alignment: .center, spacing: CubbyTokens.Space.md))
                 layout {
                     if let photo = heroPhoto {
                         photoButton(photo, fullWidth: false)
@@ -143,8 +143,8 @@ struct EntityHeroView<Actions: View>: View {
                         .frame(width: imageSize, height: imageSize)
                 }
             }
-            .background(FieldGuideTokens.inset)
-            .clipShape(RoundedRectangle(cornerRadius: FieldGuideTokens.radiusControl))
+            .background(CubbyTokens.inset)
+            .clipShape(RoundedRectangle(cornerRadius: CubbyTokens.radiusControl))
             .clipped()
             .overlay(alignment: .topLeading) {
                 // The 56pt thumb is too small for a corner pill; its "Borrowed · …" caption says it.
@@ -153,8 +153,8 @@ struct EntityHeroView<Actions: View>: View {
                 }
             }
             .overlay {
-                RoundedRectangle(cornerRadius: FieldGuideTokens.radiusControl).strokeBorder(
-                    FieldGuideTokens.hairline, lineWidth: FieldGuideTokens.hairlineWidth)
+                RoundedRectangle(cornerRadius: CubbyTokens.radiusControl).strokeBorder(
+                    CubbyTokens.hairline, lineWidth: CubbyTokens.hairlineWidth)
             }
         }
         .buttonStyle(.plain)
@@ -178,10 +178,10 @@ struct EntityHeroView<Actions: View>: View {
             let state = descriptor.recordState(in: row.raw)
             let currentMarker = app.currentMarkerLabel(for: descriptor.key, row: row)
             if kind != nil || state != nil || currentMarker != nil {
-                WrappingFactsLayout(spacing: FieldGuideTokens.Space.sm) {
+                WrappingFactsLayout(spacing: CubbyTokens.Space.sm) {
                     if let currentMarker { CurrentDeviceBadge(label: currentMarker) }
-                    if let kind { KindTag(option: kind) }
-                    if displayedMachinery.read == nil, let state { StateBadge(state: state, size: .header) }
+                    if let kind { StatusPill(kind: kind) }
+                    if displayedMachinery.read == nil, let state { StatusPill(state: state, size: .header) }
                 }
                 .padding(.vertical, 2)
             }
@@ -206,12 +206,12 @@ struct EntityHeroView<Actions: View>: View {
                     .padding(.vertical, 3)
                     // A rounded rect, not a capsule, so a wrapped second line keeps its corners.
                     .background(
-                        RoundedRectangle(cornerRadius: FieldGuideTokens.radiusControl).fill(
-                            FieldGuideTokens.inset)
+                        RoundedRectangle(cornerRadius: CubbyTokens.radiusControl).fill(
+                            CubbyTokens.inset)
                     )
                     .overlay(
-                        RoundedRectangle(cornerRadius: FieldGuideTokens.radiusControl).strokeBorder(
-                            FieldGuideTokens.hairline, lineWidth: FieldGuideTokens.hairlineWidth))
+                        RoundedRectangle(cornerRadius: CubbyTokens.radiusControl).strokeBorder(
+                            CubbyTokens.hairline, lineWidth: CubbyTokens.hairlineWidth))
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("Why this cover image")
@@ -447,8 +447,8 @@ struct FieldsSectionView: View {
                         .navigationLinkIndicatorVisibility(.hidden)
                         .listRowInsets(
                             EdgeInsets(
-                                top: 0, leading: FieldGuideTokens.Space.md,
-                                bottom: 0, trailing: FieldGuideTokens.Space.md))
+                                top: 0, leading: CubbyTokens.Space.md,
+                                bottom: 0, trailing: CubbyTokens.Space.md))
                 } else {
                     fieldRowWithResolutionActions(field)
                 }
@@ -491,7 +491,7 @@ struct FieldsSectionView: View {
     @ViewBuilder
     private func dossierField(_ field: FieldDescriptor) -> some View {
         fieldRowWithResolutionActions(field)
-            .frame(minHeight: isInteractive(field) ? FieldGuideTokens.touchTarget : 34)
+            .frame(minHeight: isInteractive(field) ? CubbyTokens.touchTarget : 34)
             .fixedSize(horizontal: false, vertical: true)
     }
 
@@ -500,15 +500,15 @@ struct FieldsSectionView: View {
         if let session = inlineSession, session.field.key == field.key {
             InlineFieldEditor(session: session) { finishEditing(session) }
         } else {
-            VStack(alignment: .leading, spacing: FieldGuideTokens.Space.xs) {
-                HStack(spacing: FieldGuideTokens.Space.xs) {
+            VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
+                HStack(spacing: CubbyTokens.Space.xs) {
                     fieldRow(field)
                     FieldValueStatus(raw: row.raw, field: field)
                 }
                 FieldProvenanceCaption(raw: row.raw, field: field)
                 suggestionMarker(field)
             }
-            .frame(minHeight: isInteractive(field) ? FieldGuideTokens.touchTarget : listRowMinimumHeight)
+            .frame(minHeight: isInteractive(field) ? CubbyTokens.touchTarget : listRowMinimumHeight)
             .modifier(inlineEntry(field))
             .modifier(
                 FieldExplanationPresenter(
@@ -680,10 +680,10 @@ struct FieldsSectionView: View {
             ForEach(Array(identifiers.enumerated()), id: \.offset) { _, identifier in
                 if let url = identifier.url {
                     Link(identifier.text, destination: url)
-                        .font(.fieldGuideBody).fixedSize(horizontal: false, vertical: true)
-                        .frame(minHeight: FieldGuideTokens.touchTarget)
+                        .font(.cubbyBody).fixedSize(horizontal: false, vertical: true)
+                        .frame(minHeight: CubbyTokens.touchTarget)
                 } else {
-                    Text(identifier.text).font(.fieldGuideBody).textSelection(.enabled)
+                    Text(identifier.text).font(.cubbyBody).textSelection(.enabled)
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }
@@ -725,15 +725,15 @@ struct FieldsSectionView: View {
             proseRow(field, value: value)
         } else if let value = displayText(field) {
             LabeledContent {
-                VStack(alignment: .trailing, spacing: FieldGuideTokens.Space.xs) {
-                    HStack(alignment: .firstTextBaseline, spacing: FieldGuideTokens.Space.xs) {
+                VStack(alignment: .trailing, spacing: CubbyTokens.Space.xs) {
+                    HStack(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.xs) {
                         if let url = externalURL(field, value: value) {
                             Link(value, destination: url)
                                 .foregroundStyle(.tint)
                                 .multilineTextAlignment(.trailing)
                         } else if let option = EntityFieldValue.option(
                             in: row.raw, field: field, surface: "detail"),
-                            let chip = StatusChip(text: value, option: option)
+                            let chip = StatusPill(text: value, option: option)
                         {
                             chip.textSelection(.enabled)
                         } else if let date = EntityFieldValue.dateValue(
@@ -747,7 +747,7 @@ struct FieldsSectionView: View {
                             Text(value)
                                 .font(
                                     field.kind == .identifier
-                                        ? .fieldGuideCode
+                                        ? .cubbyCode
                                         : field.controlKind == .textarea ? .body : .subheadline
                                 )
                                 .textSelection(.enabled)
@@ -774,11 +774,11 @@ struct FieldsSectionView: View {
     }
 
     private func proseRow(_ field: FieldDescriptor, value: String) -> some View {
-        VStack(alignment: .leading, spacing: FieldGuideTokens.Space.xs) {
+        VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
             FieldExplanationLabel(field: field, subject: EntityRef(entity: descriptor.key, id: row.id))
             Text(value)
                 .font(.body)
-                .foregroundStyle(FieldGuideTokens.graphite)
+                .foregroundStyle(CubbyTokens.foreground)
                 .textSelection(.enabled)
                 .multilineTextAlignment(.leading)
                 .fixedSize(horizontal: false, vertical: true)
@@ -899,7 +899,7 @@ struct ExplanationEvidenceValue: View {
             return AnyView(Text(value.replacingOccurrences(of: "_", with: " ")).textSelection(.enabled))
         case .array(let values):
             return AnyView(
-                VStack(alignment: .leading, spacing: FieldGuideTokens.Space.sm) {
+                VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
                     ForEach(Array(values.enumerated()), id: \.offset) { _, item in
                         ExplanationEvidenceValue(value: item)
                     }
@@ -908,7 +908,7 @@ struct ExplanationEvidenceValue: View {
             let identifier = values["id"]?.stringValue
             let entity = identifier.flatMap { EntityCatalog.descriptor(forShortcode: $0) }
             return AnyView(
-                VStack(alignment: .leading, spacing: FieldGuideTokens.Space.xs) {
+                VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
                     if let identifier, let entity {
                         RecordReferenceLink(
                             ref: RecordReference(
@@ -1060,19 +1060,19 @@ struct RelationSectionView: View {
 
     @ViewBuilder
     private func financialBadges(_ evidence: RelationFinancialEvidence, rowID: String) -> some View {
-        VStack(alignment: .leading, spacing: FieldGuideTokens.Space.xs) {
+        VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
             ForEach(evidence.movementKinds, id: \.self) { kind in
-                StatusChip(text: "Movement · \(kind.capitalized)")
+                StatusPill(text: "Movement · \(kind.capitalized)")
                     .accessibilityIdentifier(
                         "relation.evidence.\(model.target.key.rawValue).\(rowID).movement.\(kind)")
             }
             if evidence.hasPlanned {
-                StatusChip(text: "Planned", tone: .warning)
+                StatusPill(text: "Planned", tone: .warning)
                     .accessibilityIdentifier(
                         "relation.evidence.\(model.target.key.rawValue).\(rowID).planned")
             }
             if evidence.hasLink {
-                StatusChip(text: "Linked")
+                StatusPill(text: "Linked")
                     .accessibilityIdentifier("relation.evidence.\(model.target.key.rawValue).\(rowID).linked")
             }
         }
@@ -1083,7 +1083,7 @@ struct RelationSectionView: View {
         Text(model.spec.empty ?? "\(model.title) · 0")
             .font(.subheadline)
             .foregroundStyle(.secondary)
-            .frame(maxWidth: .infinity, minHeight: FieldGuideTokens.touchTarget, alignment: .leading)
+            .frame(maxWidth: .infinity, minHeight: CubbyTokens.touchTarget, alignment: .leading)
             .accessibilityIdentifier("relation.empty.\(model.id)")
     }
 
@@ -1103,7 +1103,7 @@ struct RelationSectionView: View {
             let contextFields = model.suppliedContextFields
             ForEach(grouped ? Array(list.rows.prefix(Self.previewRows)) : list.rows) { row in
                 let hasCommand = ActionPlacement(entity: model.target, row: row).rowCommand != nil
-                VStack(alignment: .leading, spacing: FieldGuideTokens.Space.xs) {
+                VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
                     // The related record's row command (a subtask's Done) sits outside its link.
                     HStack(spacing: 0) {
                         RelationRowCommand(entity: model.target.key, row: row) {
@@ -1133,7 +1133,7 @@ struct RelationSectionView: View {
             if list.hasMore || (grouped && list.rows.count > Self.previewRows) {
                 NavigationLink(value: Route.entityList(model.target.key, filters: list.filters)) {
                     Text(list.meta?.totalCount.map { "Open all · \(ValueFormat.count($0))" } ?? "Open all")
-                        .frame(minHeight: FieldGuideTokens.touchTarget)
+                        .frame(minHeight: CubbyTokens.touchTarget)
                 }
                 .accessibilityIdentifier("relation.openAll.\(model.id)")
             }
@@ -1190,7 +1190,7 @@ struct EntityJournalSectionView: View {
         case .loaded:
             let contextFields = model.suppliedContextFields
             ForEach(list.rows) { row in
-                VStack(alignment: .leading, spacing: FieldGuideTokens.Space.xs) {
+                VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
                     EntityJournalEntryRow(
                         descriptor: model.target, row: row, columns: model.spec.columns,
                         contextFields: contextFields)
@@ -1207,7 +1207,7 @@ struct EntityJournalSectionView: View {
                         await model.loadConnectionEvidence()
                     }
                 }
-                .frame(minHeight: FieldGuideTokens.touchTarget, alignment: .leading)
+                .frame(minHeight: CubbyTokens.touchTarget, alignment: .leading)
                 .disabled(list.activity != .idle)
             }
         }
@@ -1277,7 +1277,7 @@ struct EntityJournalEntryRow: View {
 
     var body: some View {
         let photos = ownPhotos
-        VStack(alignment: .leading, spacing: FieldGuideTokens.Space.sm) {
+        VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
             NavigationLink(value: Route.entityDetail(descriptor.key, id: row.id)) {
                 EntityRowView(
                     key: descriptor.key,
@@ -1289,14 +1289,14 @@ struct EntityJournalEntryRow: View {
             .navigationLinkIndicatorVisibility(.hidden)
 
             if let note = row.raw["notes"]?.stringValue, !note.isEmpty {
-                Text(note).font(.fieldGuideBody).fixedSize(horizontal: false, vertical: true)
+                Text(note).font(.cubbyBody).fixedSize(horizontal: false, vertical: true)
             }
             if let amount = row.raw["harvestAmount"]?.stringValue, !amount.isEmpty {
-                Text("Harvest: \(amount)").font(.fieldGuideLabel)
+                Text("Harvest: \(amount)").font(.cubbyLabel)
             }
             if !photos.isEmpty {
                 ScrollView(.horizontal) {
-                    HStack(alignment: .top, spacing: FieldGuideTokens.Space.sm) {
+                    HStack(alignment: .top, spacing: CubbyTokens.Space.sm) {
                         ForEach(photos) { photo in
                             Button {
                                 selectedPhoto = Selection(id: photo.id)
@@ -1325,7 +1325,7 @@ struct EntityJournalEntryRow: View {
                 }
             }
         }
-        .padding(.vertical, FieldGuideTokens.Space.xs)
+        .padding(.vertical, CubbyTokens.Space.xs)
     }
 
     @ViewBuilder
@@ -1347,17 +1347,17 @@ struct RawRecordDisclosure: View {
     let raw: JSONValue
 
     var body: some View {
-        Panel(padding: FieldGuideTokens.Space.md) {
-            VStack(alignment: .leading, spacing: FieldGuideTokens.Space.sm) {
-                Eyebrow("Raw record")
+        SheetCard(padding: CubbyTokens.Space.md) {
+            VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
+                Text("Raw record").cubbyEyebrow()
                 Text(prettyJSON)
-                    .font(.fieldGuideCode)
-                    .foregroundStyle(FieldGuideTokens.graphiteSecondary)
+                    .font(.cubbyCode)
+                    .foregroundStyle(CubbyTokens.graphiteSecondary)
                     .textSelection(.enabled)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.top, FieldGuideTokens.Space.sm)
+                    .padding(.top, CubbyTokens.Space.sm)
             }
-            .tint(FieldGuideTokens.graphiteSecondary)
+            .tint(CubbyTokens.graphiteSecondary)
         }
     }
 
@@ -1378,8 +1378,8 @@ struct DetailDisplayRows: View {
     let rows: [DetailDisplayRow]
 
     var body: some View {
-        VStack(alignment: .leading, spacing: FieldGuideTokens.Space.sm) {
-            Text(label).font(.fieldGuideLabel)
+        VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
+            Text(label).font(.cubbyLabel)
             ForEach(Array(rows.enumerated()), id: \.offset) { _, item in
                 if let entity = item.entity, let id = item.id {
                     NavigationLink(value: Route.entityDetail(entity, id: id)) { content(item) }
@@ -1395,12 +1395,12 @@ struct DetailDisplayRows: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text(item.title)
                 if let subtitle = item.subtitle, !subtitle.isEmpty {
-                    Text(subtitle).font(.fieldGuideLabel).foregroundStyle(.secondary)
+                    Text(subtitle).font(.cubbyLabel).foregroundStyle(.secondary)
                 }
             }
             if let trailing = item.trailing, !trailing.isEmpty {
-                Spacer(minLength: FieldGuideTokens.Space.sm)
-                Text(trailing).font(.fieldGuideLabel).foregroundStyle(.secondary)
+                Spacer(minLength: CubbyTokens.Space.sm)
+                Text(trailing).font(.cubbyLabel).foregroundStyle(.secondary)
                     .multilineTextAlignment(.trailing)
             }
         }
@@ -1419,13 +1419,13 @@ private struct ResolvedListRows: View {
 
     var body: some View {
         LabeledContent {
-            VStack(alignment: .trailing, spacing: FieldGuideTokens.Space.xs) {
+            VStack(alignment: .trailing, spacing: CubbyTokens.Space.xs) {
                 if items.isEmpty, let emptyLabel = field.emptyLabel {
                     Text(emptyLabel).foregroundStyle(.secondary)
                 }
                 ForEach(Array(items.enumerated()), id: \.offset) { _, item in
                     if let reference = item.reference {
-                        HStack(spacing: FieldGuideTokens.Space.xs) {
+                        HStack(spacing: CubbyTokens.Space.xs) {
                             RecordReferenceLink(
                                 ref: RecordReference(
                                     entity: reference.entity, id: reference.id, title: item.label),
@@ -1443,10 +1443,10 @@ private struct ResolvedListRows: View {
     }
 
     private func label(_ item: EntityFieldValue.ResolvedItem) -> some View {
-        HStack(spacing: FieldGuideTokens.Space.xs) {
+        HStack(spacing: CubbyTokens.Space.xs) {
             Text(item.label).multilineTextAlignment(.trailing).fixedSize(horizontal: false, vertical: true)
                 .foregroundStyle(
-                    item.inherited ? FieldGuideTokens.graphiteSecondary : FieldGuideTokens.graphite)
+                    item.inherited ? CubbyTokens.graphiteSecondary : CubbyTokens.foreground)
             if item.inherited { InheritedMarker() }
         }
         .accessibilityElement(children: .combine)
@@ -1479,7 +1479,7 @@ private struct RecordReferenceList: View {
     var body: some View {
         if let target {
             LabeledContent {
-                VStack(alignment: .trailing, spacing: FieldGuideTokens.Space.xs) {
+                VStack(alignment: .trailing, spacing: CubbyTokens.Space.xs) {
                     let limit = expanded ? items.count : field.referencePreviewLimit ?? items.count
                     let shown = Array(items.prefix(limit))
                     ForEach(Array(shown.enumerated()), id: \.offset) { _, item in
@@ -1496,14 +1496,14 @@ private struct RecordReferenceList: View {
                     if let limit = field.referencePreviewLimit, items.count > limit {
                         Button(expanded ? "Show less" : "+\(items.count - limit) more") { expanded.toggle() }
                             .buttonStyle(.plain)
-                            .frame(minHeight: FieldGuideTokens.touchTarget)
+                            .frame(minHeight: CubbyTokens.touchTarget)
                     }
                     if !filters.isEmpty {
                         NavigationLink(value: Route.entityList(target, filters: filters)) {
                             Text("View all").foregroundStyle(.tint)
                         }
                         .buttonStyle(.plain)
-                        .frame(minHeight: FieldGuideTokens.touchTarget)
+                        .frame(minHeight: CubbyTokens.touchTarget)
                     }
                 }
             } label: {

@@ -12,18 +12,18 @@ struct AIReviewSheet: View {
     var body: some View {
         NavigationStack {
             ScrollView {
-                VStack(alignment: .leading, spacing: FieldGuideTokens.Space.md) {
+                VStack(alignment: .leading, spacing: CubbyTokens.Space.md) {
                     Label("Saved to this record", systemImage: "checkmark.circle.fill")
                         .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(FieldGuideTokens.positive)
+                        .foregroundStyle(CubbyTokens.positive)
                         .accessibilityIdentifier("aiReview.saved")
                     section("Saved result", review.proposed)
                     if let previous = review.previous, !previous.isEmpty {
                         section("Previous", previous, secondary: true)
                     }
-                    VStack(alignment: .leading, spacing: FieldGuideTokens.Space.xs) {
+                    VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
                         Label("\(review.confidence.capitalized) confidence", systemImage: "sparkles")
-                            .font(.fieldGuideLabel)
+                            .font(.cubbyLabel)
                         Text(review.reasoning)
                         Text(provenance)
                         DateDisplay(date: review.analyzedAt)
@@ -31,7 +31,7 @@ struct AIReviewSheet: View {
                     .font(.caption).foregroundStyle(.secondary)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(FieldGuideTokens.Space.md)
+                .padding(CubbyTokens.Space.md)
             }
             .navigationTitle(review.label)
             #if os(iOS)
@@ -46,8 +46,8 @@ struct AIReviewSheet: View {
     }
 
     private func section(_ title: String, _ text: String, secondary: Bool = false) -> some View {
-        VStack(alignment: .leading, spacing: FieldGuideTokens.Space.xs) {
-            Text(title).font(.fieldGuideLabel).foregroundStyle(.secondary)
+        VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
+            Text(title).font(.cubbyLabel).foregroundStyle(.secondary)
             Text(text).foregroundStyle(secondary ? Color.secondary : Color.primary)
                 .textSelection(.enabled)
         }

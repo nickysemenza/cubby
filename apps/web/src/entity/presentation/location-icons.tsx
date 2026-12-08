@@ -1,6 +1,6 @@
 import { type LocationType, locationType } from "@cubby/schemas/location";
 
-import { Row } from "~/ui/layout/row";
+import { Row } from "~/ui/surfaces/row";
 
 import { getLocationGlyph, getLocationTypeColor } from "./location-type-theme";
 

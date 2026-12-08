@@ -22,18 +22,18 @@ import {
   isBrowserRoutedEntity,
 } from "~/entity/entities";
 import { entityGraph } from "~/integrations/tanstack-query/generated/domains/entityGraph.gen";
-import { ErrorDisplay } from "~/ui/feedback/error-display";
-import { useIsMobile } from "~/ui/hooks/use-mobile";
-import { Panel } from "~/ui/layout/panel";
-import { PrevNextButtons } from "~/ui/navigation/prev-next-buttons";
+import { useIsMobile } from "~/lib/hooks/use-mobile";
 import { browserOnlyLazy } from "~/ui/primitives/browser-only-lazy";
 import { Button } from "~/ui/primitives/button";
+import { ErrorDisplay } from "~/ui/primitives/error-display";
 import {
   Sheet,
   SheetContent,
   SheetHeader,
   SheetTitle,
 } from "~/ui/primitives/sheet";
+import { Panel } from "~/ui/surfaces/panel";
+import { PrevNextButtons } from "~/ui/surfaces/prev-next-buttons";
 
 import { graphBranchKey, graphRefKey } from "./entity-graph-state";
 import type {

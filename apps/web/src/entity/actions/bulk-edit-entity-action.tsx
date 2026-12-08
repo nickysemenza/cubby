@@ -34,12 +34,12 @@ import { fieldSuggestionBasisFromRecord } from "~/entity/suggestions/field-sugge
 import { FieldSuggestionProvider } from "~/entity/suggestions/field-suggestion-provider";
 import { suggestTargetsFor } from "~/entity/suggestions/suggestion-targets";
 import type { entityBulkUpdateResultSchema } from "~/server/entity-kernel/contracts";
-import { BulkActionDialog } from "~/ui/dialogs/bulk-action-dialog";
-import { showErrorToast } from "~/ui/feedback/error-details";
+import { RecordPillHost } from "~/ui/domain/record-pill";
 import { AliasesField } from "~/ui/forms/aliases-field";
-import { Row } from "~/ui/layout/row";
 import { Button } from "~/ui/primitives/button";
-import { RecordPillHost } from "~/ui/records/record-pill";
+import { showErrorToast } from "~/ui/primitives/error-details";
+import { BulkActionDialog } from "~/ui/surfaces/bulk-action-dialog";
+import { Row } from "~/ui/surfaces/row";
 
 import { useActionMutation } from "../hooks/use-action-mutation";
 import { VerbMenuItem } from "./action-verb-ui";

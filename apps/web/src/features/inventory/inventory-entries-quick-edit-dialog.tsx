@@ -13,12 +13,12 @@ import {
 } from "~/entity/picker/with-search-hook";
 import { EditableAmountCell } from "~/entity/table/editable-cell";
 import { EditableEntityCell } from "~/entity/table/editable-entity-cell";
-import { FieldRecordValue } from "~/ui/derived/record-value";
-import { EmptyState } from "~/ui/feedback/empty-state";
-import { Row } from "~/ui/layout/row";
-import { Stack } from "~/ui/layout/stack";
-import { Overlay } from "~/ui/overlays/overlay";
-import { NoneValue } from "~/ui/text/none-value";
+import { FieldRecordValue } from "~/ui/machinery/record-value";
+import { EmptyState } from "~/ui/primitives/empty-state";
+import { NoneValue } from "~/ui/primitives/none-value";
+import { Overlay } from "~/ui/surfaces/overlay";
+import { Row } from "~/ui/surfaces/row";
+import { Stack } from "~/ui/surfaces/stack";
 
 /**
  * The location search provider for every entry row's `EditableEntityCell` —

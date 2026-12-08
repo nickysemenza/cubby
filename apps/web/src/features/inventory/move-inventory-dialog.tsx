@@ -18,8 +18,8 @@ import {
   refuseSourceLocations,
 } from "~/features/location/location-move-dialog";
 import { inventory } from "~/integrations/tanstack-query/generated/domains/inventory.gen";
-import type { ComboboxItem } from "~/ui/combobox/combobox-types";
-import { BulkActionDialog } from "~/ui/dialogs/bulk-action-dialog";
+import type { ComboboxItem } from "~/ui/forms/combobox-types";
+import { BulkActionDialog } from "~/ui/surfaces/bulk-action-dialog";
 
 import { useInventoryInvalidation } from "./hooks/use-inventory-mutation";
 

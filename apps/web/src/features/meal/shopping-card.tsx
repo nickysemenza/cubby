@@ -1,9 +1,9 @@
 import { cn } from "cn";
 
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
-import { Row } from "~/ui/layout/row";
-import { Stack } from "~/ui/layout/stack";
 import { Checkbox } from "~/ui/primitives/checkbox";
+import { Row } from "~/ui/surfaces/row";
+import { Stack } from "~/ui/surfaces/stack";
 
 import { formatAmount, needText, shortClass, shortText } from "./meal-format";
 import type { ShoppingRow } from "./shopping-model";
@@ -24,7 +24,7 @@ export function ShoppingCard({
       gap="sm"
       className={cn(
         "w-full border border-[var(--border)] p-3 text-left sm:p-4",
-        isChecked && "bg-muted/30",
+        isChecked && "bg-well/30",
       )}
     >
       {item.membership === "buy" && (

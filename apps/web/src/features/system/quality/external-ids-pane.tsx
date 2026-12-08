@@ -1,13 +1,13 @@
 import { useMemo, useState } from "react";
 
 import { formatCount } from "~/lib/number-format";
-import { StaticTable } from "~/ui/data-table/static-table";
-import { countedProgress, ProgressMeter } from "~/ui/feedback/progress-meter";
+import { StaticTable } from "~/ui/data-ink/table/static-table";
+import { FilterChipGroup } from "~/ui/domain/filter-chips";
+import { KindTag } from "~/ui/domain/kind-tag";
 import { SearchField } from "~/ui/forms/search-field";
-import { Section } from "~/ui/layout/section";
-import { Stack } from "~/ui/layout/stack";
-import { FilterChipGroup } from "~/ui/records/filter-chips";
-import { KindTag } from "~/ui/records/kind-tag";
+import { countedProgress, ProgressMeter } from "~/ui/primitives/progress-meter";
+import { Section } from "~/ui/surfaces/section";
+import { Stack } from "~/ui/surfaces/stack";
 
 import {
   CodeLink,

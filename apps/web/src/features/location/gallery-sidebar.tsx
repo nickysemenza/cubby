@@ -4,7 +4,7 @@ import { cn } from "cn";
 import { useEffect, useRef } from "react";
 
 import { Button } from "~/ui/primitives/button";
-import { Description } from "~/ui/text/description";
+import { Description } from "~/ui/primitives/description";
 
 import { LocationOutline } from "./location-outline";
 

@@ -97,6 +97,9 @@ package final class AppModel {
     /// `localExecutionLabel`).
     package let backgroundActivity = BackgroundActivityCenter()
     package var photoImportFlows: [PhotoImportRunFlow] = []
+    /// The latest Needs You total, written by Today and read by the iPhone Work tab badge and the
+    /// Mac sidebar, so every shell shows the same live count without fetching it twice.
+    package var needsYouCount = 0
     // BackgroundActivityCenter holds sources weakly; this adapter lives as long as the model.
     @ObservationIgnored private var companionActivitySource: CompanionActivitySource?
     @ObservationIgnored private var companionImageWorker: CompanionImageWorker?

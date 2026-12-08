@@ -3,8 +3,6 @@ import { CaretDownIcon } from "@phosphor-icons/react/dist/csr/CaretDown";
 import { CaretRightIcon } from "@phosphor-icons/react/dist/csr/CaretRight";
 import { useState, type ReactNode } from "react";
 
-import { MoreMenuTrigger } from "~/ui/navigation/more-menu-trigger";
-import { Overlay } from "~/ui/overlays/overlay";
 import { Button } from "~/ui/primitives/button";
 import {
   DropdownMenu,
@@ -13,6 +11,8 @@ import {
   DropdownMenuItem,
 } from "~/ui/primitives/dropdown-menu";
 import { Textarea } from "~/ui/primitives/textarea";
+import { MoreMenuTrigger } from "~/ui/surfaces/more-menu-trigger";
+import { Overlay } from "~/ui/surfaces/overlay";
 
 import { useRenderedText } from "../use-rendered-text";
 import {

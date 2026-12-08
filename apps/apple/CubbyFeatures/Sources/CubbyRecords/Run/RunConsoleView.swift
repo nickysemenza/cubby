@@ -121,8 +121,8 @@ package struct RunConsoleView: View {
                     .init(id: $0.id, title: $0.title ?? $0.id, group: "Run")
                 })
         )
-        .fieldGuideDetailDensity()
-        .fieldGuideScreen()
+        .cubbyDetailDensity()
+        .cubbyScreen()
         .accessibilityIdentifier("run.console")
         .navigationTitle(descriptor.singular)
         .toolbar { ToolbarItem { RunEvidenceLink(runID: runID) } }

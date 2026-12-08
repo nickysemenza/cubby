@@ -22,7 +22,7 @@ import { isGeneratedBrowserCrudEntity } from "~/entity/entity-contracts";
 import { fieldResolutionFor } from "~/entity/fields/field-resolution";
 import { useEntityFieldSave } from "~/entity/hooks/use-update-mutation";
 import { entityMetadata, useEntityMetadata } from "~/entity/metadata";
-import { isReferencePickerEntity } from "~/ui/combobox/reference-picker-entities";
+import { isReferencePickerEntity } from "~/ui/forms/reference-picker-entities";
 import { Button } from "~/ui/primitives/button";
 
 import { readPathValue } from "../read-path";

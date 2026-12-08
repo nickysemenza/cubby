@@ -11,14 +11,14 @@ import {
   timingResponseSchema,
   type TimingResponse,
 } from "~/lib/perf/timing.contract";
-import { Row } from "~/ui/layout/row";
-import { Section } from "~/ui/layout/section";
-import { Stack } from "~/ui/layout/stack";
+import { DateDisplay } from "~/ui/data-ink/date-display";
 import { Button } from "~/ui/primitives/button";
+import { Description } from "~/ui/primitives/description";
 import { Spinner } from "~/ui/primitives/spinner";
-import { Description } from "~/ui/text/description";
-import { StatusText } from "~/ui/text/status-text";
-import { DateDisplay } from "~/ui/values/date-display";
+import { StatusText } from "~/ui/primitives/status-text";
+import { Row } from "~/ui/surfaces/row";
+import { Section } from "~/ui/surfaces/section";
+import { Stack } from "~/ui/surfaces/stack";
 
 /** On-request infrastructure probes: core latency and the Calendar Durable Object. */
 export function DeveloperDiagnostics() {

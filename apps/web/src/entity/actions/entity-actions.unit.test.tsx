@@ -14,8 +14,8 @@ import { RelationScopeContext } from "~/entity/entity-detail/relation-scope";
 import { EntityPaletteActionsHost } from "~/features/command-menu/entity-palette-actions";
 import { installFeatures } from "~/features/registry";
 import { createBrowserTestHarness } from "~/lib/test/browser-harness";
+import type { CubbyRow as Row } from "~/ui/data-ink/table/table-features";
 
-import type { CubbyRow as Row } from "../../ui/data-table/table-features";
 import type { ActionVerbId } from "./action-verbs";
 import { useDismissEmailForPurchaseAction } from "./email-entity-actions";
 import {

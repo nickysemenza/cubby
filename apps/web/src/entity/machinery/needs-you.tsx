@@ -20,21 +20,21 @@ import {
 import { Picker } from "~/entity/picker/picker";
 import { machinery } from "~/integrations/tanstack-query/generated/domains/machinery.gen";
 import { formatCount } from "~/lib/number-format";
+import { DateDisplay } from "~/ui/data-ink/date-display";
 import {
   StaticTable,
   type StaticTableColumn,
-} from "~/ui/data-table/static-table";
-import { EmptyState } from "~/ui/feedback/empty-state";
-import { ErrorDisplay } from "~/ui/feedback/error-display";
-import { QuerySection } from "~/ui/feedback/query-section";
-import { Disclosure } from "~/ui/layout/disclosure";
-import { Row } from "~/ui/layout/row";
-import { Section } from "~/ui/layout/section";
-import { Stack } from "~/ui/layout/stack";
+} from "~/ui/data-ink/table/static-table";
 import { Button } from "~/ui/primitives/button";
 import { Checkbox } from "~/ui/primitives/checkbox";
+import { EmptyState } from "~/ui/primitives/empty-state";
+import { ErrorDisplay } from "~/ui/primitives/error-display";
+import { QuerySection } from "~/ui/primitives/query-section";
 import { Skeleton } from "~/ui/primitives/skeleton";
-import { DateDisplay } from "~/ui/values/date-display";
+import { Disclosure } from "~/ui/surfaces/disclosure";
+import { Row } from "~/ui/surfaces/row";
+import { Section } from "~/ui/surfaces/section";
+import { Stack } from "~/ui/surfaces/stack";
 
 const PAGE_SIZE = 50;
 

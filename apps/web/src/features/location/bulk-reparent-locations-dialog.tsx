@@ -14,10 +14,10 @@ import { z } from "zod";
 import { PickerField } from "~/entity/forms/picker-field";
 import { referenceEntitySearch } from "~/entity/picker/reference-entity-search";
 import { entityMutation } from "~/integrations/tanstack-query/generated/domains/entityMutation.gen";
-import { BulkActionDialog } from "~/ui/dialogs/bulk-action-dialog";
 import { requiredLocationCode } from "~/ui/forms/form-fields";
-import { Stack } from "~/ui/layout/stack";
-import { StatusText } from "~/ui/text/status-text";
+import { StatusText } from "~/ui/primitives/status-text";
+import { BulkActionDialog } from "~/ui/surfaces/bulk-action-dialog";
+import { Stack } from "~/ui/surfaces/stack";
 
 const formSchema = z.object({
   targetParent: requiredLocationCode,

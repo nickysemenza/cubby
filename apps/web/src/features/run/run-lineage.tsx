@@ -7,7 +7,7 @@ import type { RunDetail } from "~/contracts/run.contract";
 import { runHref } from "~/entity/routing/purchase-import-links";
 import { FieldEnumValue } from "~/features/fields/field-enum-value";
 import { run as runOperations } from "~/integrations/tanstack-query/generated/domains/run.gen";
-import { Row } from "~/ui/layout/row";
+import { Row } from "~/ui/surfaces/row";
 
 import { runHasAgent, useAgentReviewSync } from "./agent-observation";
 import {

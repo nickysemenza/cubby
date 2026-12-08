@@ -12,16 +12,16 @@ import { useEntityMetadata } from "~/entity/metadata";
 import { runDetail } from "~/integrations/tanstack-query/generated/domains/runDetail.gen";
 import { formatCount } from "~/lib/number-format";
 import { runPlanBlocks } from "~/lib/run-plan";
-import { Picker } from "~/ui/combobox/picker";
 import {
   useSectionCount,
   useSectionEmpty,
-} from "~/ui/data-table/detail-section-state";
-import { ErrorDisplay } from "~/ui/feedback/error-display";
+} from "~/ui/data-ink/table/detail-section-state";
+import { type KeyNumber, KeyNumbers } from "~/ui/domain/key-numbers";
+import { RecordList } from "~/ui/domain/record-list";
+import { Picker } from "~/ui/forms/picker";
 import { Button } from "~/ui/primitives/button";
+import { ErrorDisplay } from "~/ui/primitives/error-display";
 import { Skeleton } from "~/ui/primitives/skeleton";
-import { type KeyNumber, KeyNumbers } from "~/ui/records/key-numbers";
-import { RecordList } from "~/ui/records/record-list";
 
 import { DecisionLedger } from "./decision-ledger";
 import { decisionFacetCounts, presenterFor } from "./decision-presenters";

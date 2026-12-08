@@ -2,14 +2,14 @@ import { Link, Outlet, useLocation } from "@tanstack/react-router";
 import { groupBy } from "es-toolkit";
 import { useEffect, useState } from "react";
 
-import { Disclosure } from "~/ui/layout/disclosure";
+import { Disclosure } from "~/ui/surfaces/disclosure";
 import {
   DisclosureBody,
   DisclosureRoot,
   DisclosureTrigger,
-} from "~/ui/layout/disclosure";
-import { Panel } from "~/ui/layout/panel";
-import { Stack } from "~/ui/layout/stack";
+} from "~/ui/surfaces/disclosure";
+import { Panel } from "~/ui/surfaces/panel";
+import { Stack } from "~/ui/surfaces/stack";
 
 import { docSections } from "./docs-registry";
 

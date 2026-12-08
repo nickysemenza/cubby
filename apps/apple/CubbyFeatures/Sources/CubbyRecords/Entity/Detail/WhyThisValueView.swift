@@ -36,7 +36,7 @@ package struct FieldValueStatus: View {
         if !unsupported.isEmpty {
             Image(systemName: "questionmark.diamond")
                 .font(.caption)
-                .foregroundStyle(FieldGuideTokens.warning)
+                .foregroundStyle(CubbyTokens.warning)
                 .help("Unsupported field state: \(unsupported.joined(separator: ", "))")
                 .accessibilityLabel("Unsupported field state: \(unsupported.joined(separator: ", "))")
         }
@@ -175,7 +175,7 @@ struct WhyThisValueView: View {
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: FieldGuideTokens.Space.sm) {
+            VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
                 header
                 if machinery.read == nil, machinery.error != nil {
                     MachineryPanel(
@@ -194,7 +194,7 @@ struct WhyThisValueView: View {
                         .accessibilityLabel("Loading explanation")
                 }
             }
-            .padding(FieldGuideTokens.Space.md)
+            .padding(CubbyTokens.Space.md)
             .frame(idealWidth: 340, alignment: .leading)
         }
         #if os(macOS)
@@ -229,7 +229,7 @@ struct WhyThisValueView: View {
             Spacer()
             Button(action: onClose) {
                 Image(systemName: "xmark")
-                    .frame(minWidth: FieldGuideTokens.touchTarget, minHeight: FieldGuideTokens.touchTarget)
+                    .frame(minWidth: CubbyTokens.touchTarget, minHeight: CubbyTokens.touchTarget)
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
@@ -332,11 +332,11 @@ struct WhyThisValueView: View {
                 .font(.caption).foregroundStyle(.secondary)
             }
         } else if showsChoice {
-            Text("Unsupported field state").font(.headline).foregroundStyle(FieldGuideTokens.warning)
+            Text("Unsupported field state").font(.headline).foregroundStyle(CubbyTokens.warning)
             ExplanationEvidenceValue(value: (try? JSONValue(encoding: explanation.envelope)) ?? .null)
         }
         if let interpretation = explanation.interpretation {
-            VStack(alignment: .leading, spacing: FieldGuideTokens.Space.xs) {
+            VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
                 if !hasEvidence(explanation) {
                     Text(interpretation.result).font(.callout.weight(.semibold))
                 }
@@ -406,7 +406,7 @@ struct WhyThisValueView: View {
         if explanation.truncated {
             Text("Evidence is bounded; the displayed sources are not an exhaustive list.")
                 .font(.caption)
-                .foregroundStyle(FieldGuideTokens.graphiteSecondary)
+                .foregroundStyle(CubbyTokens.graphiteSecondary)
         }
         ForEach(Array(explanation.actions.enumerated()), id: \.offset) { _, action in
             if action.kind == .editSource {
@@ -430,24 +430,24 @@ struct WhyThisValueView: View {
 
     private func effectiveResult(_ envelope: FieldEnvelope) -> some View {
         let state = envelope.state(field: field)
-        return VStack(alignment: .leading, spacing: FieldGuideTokens.Space.xs) {
+        return VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
             sectionLabel("Effective result")
-            HStack(alignment: .firstTextBaseline, spacing: FieldGuideTokens.Space.sm) {
+            HStack(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.sm) {
                 resultText(envelope.result)
-                    .font(.fieldGuideData.weight(.semibold))
+                    .font(.cubbyData.weight(.semibold))
                     .accessibilityIdentifier("field.explanation.effective-value")
-                Spacer(minLength: FieldGuideTokens.Space.sm)
+                Spacer(minLength: CubbyTokens.Space.sm)
                 Label(state.label, systemImage: state.systemImage)
                     .font(.caption.weight(.medium))
                     .foregroundStyle(
                         state.tone == .redundant || state.tone == .unsupported
-                            ? FieldGuideTokens.warning : FieldGuideTokens.graphiteSecondary
+                            ? CubbyTokens.warning : CubbyTokens.graphiteSecondary
                     )
                     .accessibilityIdentifier("field.explanation.state")
             }
             if !envelope.unsupportedKinds.isEmpty {
                 Text("Unsupported field state: \(envelope.unsupportedKinds.joined(separator: ", "))")
-                    .font(.caption).foregroundStyle(FieldGuideTokens.warning)
+                    .font(.caption).foregroundStyle(CubbyTokens.warning)
             }
         }
     }
@@ -459,7 +459,7 @@ struct WhyThisValueView: View {
         let actions =
             allowsActions && subject.entity.nativeActions.contains(.update)
             ? envelope.actions(field: field) : []
-        VStack(alignment: .leading, spacing: FieldGuideTokens.Space.xs) {
+        VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
             sectionLabel("Your choice")
             Text(assignmentText(envelope)).font(.callout)
                 .accessibilityIdentifier("field.explanation.assignment")
@@ -467,14 +467,14 @@ struct WhyThisValueView: View {
             case .readonly(let reason):
                 Text(readonlyText(reason)).font(.caption).foregroundStyle(.secondary)
             case .unsupported(let kind):
-                Text("Unsupported controls: \(kind)").font(.caption).foregroundStyle(FieldGuideTokens.warning)
+                Text("Unsupported controls: \(kind)").font(.caption).foregroundStyle(CubbyTokens.warning)
             case .editable:
                 if envelope.resetIsAvailable { resetPreview(envelope) }
             }
             if allowsActions, subject.entity.nativeActions.contains(.update), envelope.currentIsUnderstood,
                 case .editable = envelope.controls
             {
-                HStack(spacing: FieldGuideTokens.Space.md) {
+                HStack(spacing: CubbyTokens.Space.md) {
                     Button("Set value…") { editor = EditorRequest(action: nil) }
                         .accessibilityIdentifier("field.explanation.action.set")
                     ForEach(actions) { action in
@@ -487,7 +487,7 @@ struct WhyThisValueView: View {
                 }
                 .buttonStyle(.borderless)
                 .font(.callout)
-                .frame(minHeight: FieldGuideTokens.touchTarget)
+                .frame(minHeight: CubbyTokens.touchTarget)
             }
         }
     }
@@ -495,13 +495,13 @@ struct WhyThisValueView: View {
     /// Let Cubby decide shows only the server's ready preview; otherwise the value is still updating.
     /// The removed override's value is never presented as the inherited fallback.
     private func resetPreview(_ envelope: FieldEnvelope) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: FieldGuideTokens.Space.xs) {
+        HStack(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.xs) {
             Text("With inherited values:").foregroundStyle(.secondary)
             Group {
                 if let preview = envelope.resetPreview {
                     resultText(preview)
                 } else if case .editable(_, _, .available(.unsupported(let kind))) = envelope.controls {
-                    Text("Unsupported preview: \(kind)").foregroundStyle(FieldGuideTokens.warning)
+                    Text("Unsupported preview: \(kind)").foregroundStyle(CubbyTokens.warning)
                 } else {
                     Text(FieldEnvelope.missingLabel).foregroundStyle(.secondary)
                 }
@@ -589,7 +589,7 @@ struct WhyThisValueView: View {
     @ViewBuilder
     private func sourceContent(_ source: FieldExplanationSource) -> some View {
         let value = try? JSONValue(encoding: source.value)
-        VStack(alignment: .leading, spacing: FieldGuideTokens.Space.xs) {
+        VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
             if let reference = source.entity {
                 ForEach(source.fields ?? [], id: \.self) { key in
                     if let sourceField = EntityCatalog[reference.entityKind].field(key) {
@@ -646,11 +646,11 @@ struct WhyThisValueView: View {
         if let steps, steps.contains(where: { !$0.observed.isEmpty }) {
             DisclosureGroup("Inputs and source settings") {
                 ForEach(Array(steps.enumerated()), id: \.offset) { _, step in
-                    VStack(alignment: .leading, spacing: FieldGuideTokens.Space.xs) {
+                    VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
                         Text(step.source).font(.caption.weight(.semibold))
                         ForEach(Array(step.observed.enumerated()), id: \.offset) { _, observation in
                             VStack(alignment: .leading, spacing: 2) {
-                                HStack(spacing: FieldGuideTokens.Space.xs) {
+                                HStack(spacing: CubbyTokens.Space.xs) {
                                     Text(observation.label).font(.caption).foregroundStyle(.secondary)
                                     if let reference = observation.entity {
                                         RecordReferenceLink(
@@ -678,7 +678,7 @@ struct WhyThisValueView: View {
             coverage(evidence, noun: "evaluation rows")
             inputs(steps)
         } label: {
-            VStack(alignment: .leading, spacing: FieldGuideTokens.Space.xs) {
+            VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
                 Text(block.title ?? "Contributor").font(.callout.weight(.medium))
                 if let trailing = block.rows.first?.trailing {
                     Text(trailing).font(.caption).foregroundStyle(.secondary)
@@ -703,7 +703,7 @@ struct WhyThisValueView: View {
         sectionLabel("Quality checks")
         Text(breakdown.summary).font(.callout.monospacedDigit())
         ForEach(breakdown.checks, id: \.check) { check in
-            VStack(alignment: .leading, spacing: FieldGuideTokens.Space.xs) {
+            VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
                 Text(check.label).font(.callout.weight(.semibold))
                 Text("\(check.stateLabel) · \(check.weightLabel)")
                     .font(.caption).foregroundStyle(.secondary)
@@ -725,7 +725,7 @@ struct WhyThisValueView: View {
         -> some View
     {
         DisclosureGroup {
-            VStack(alignment: .leading, spacing: FieldGuideTokens.Space.xs) {
+            VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
                 Text(explanation.rule.description).font(.callout)
                     .fixedSize(horizontal: false, vertical: true)
                 Text("Rule: \(explanation.rule.id) · r\(explanation.rule.revision)")
@@ -735,7 +735,7 @@ struct WhyThisValueView: View {
                 {
                     Text("Result code: \(code)").font(.caption.monospaced()).textSelection(.enabled)
                 }
-                HStack(spacing: FieldGuideTokens.Space.xs) {
+                HStack(spacing: CubbyTokens.Space.xs) {
                     Text("Evaluated:")
                     DateDisplay(date: explanation.evaluatedAt)
                 }
@@ -758,10 +758,10 @@ struct WhyThisValueView: View {
     /// The result's own age: a cached
     /// result's recorded provenance is never restated as a current observation.
     private func freshness(_ envelope: FieldEnvelope) -> some View {
-        VStack(alignment: .leading, spacing: FieldGuideTokens.Space.xs) {
+        VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
             switch envelope.result {
             case .cached(_, let computedAt, let freshness):
-                HStack(spacing: FieldGuideTokens.Space.xs) {
+                HStack(spacing: CubbyTokens.Space.xs) {
                     switch freshness {
                     case .fresh: Text("Cached result ·")
                     case .stale: Text(FieldEnvelopePresentation.staleLabel)
@@ -805,7 +805,7 @@ struct WhyThisValueView: View {
 
     private func sectionLabel(_ text: String) -> some View {
         Text(text.uppercased()).font(.caption2.weight(.semibold)).tracking(0.6)
-            .foregroundStyle(FieldGuideTokens.graphiteSecondary)
+            .foregroundStyle(CubbyTokens.graphiteSecondary)
             .accessibilityAddTraits(.isHeader)
     }
 
@@ -862,7 +862,7 @@ private struct DataExceptionControl: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: FieldGuideTokens.Space.xs) {
+        VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
             if let recorded {
                 Text(recorded.2 ? "Exception needs review" : "Recorded exception")
                     .font(.caption.weight(.medium))
@@ -1005,15 +1005,15 @@ struct DisplayImageChainView: View {
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: FieldGuideTokens.Space.sm) {
+            VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
                 HStack {
                     Text("Display image sources").font(.headline)
                     Spacer()
                     Button(action: onClose) {
                         Image(systemName: "xmark")
                             .frame(
-                                minWidth: FieldGuideTokens.touchTarget,
-                                minHeight: FieldGuideTokens.touchTarget
+                                minWidth: CubbyTokens.touchTarget,
+                                minHeight: CubbyTokens.touchTarget
                             )
                             .contentShape(Rectangle())
                     }
@@ -1029,7 +1029,7 @@ struct DisplayImageChainView: View {
                     ProgressView().controlSize(.small).accessibilityLabel("Loading image sources")
                 }
             }
-            .padding(FieldGuideTokens.Space.md)
+            .padding(CubbyTokens.Space.md)
             .frame(idealWidth: 360, alignment: .leading)
         }
         #if os(macOS)

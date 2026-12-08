@@ -10,8 +10,9 @@ import {
   type ParseDrift,
 } from "~/lib/parse-drift";
 import { wasm } from "~/lib/wasm";
-import { StaticTable } from "~/ui/data-table/static-table";
+import { StaticTable } from "~/ui/data-ink/table/static-table";
 import { Button } from "~/ui/primitives/button";
+import { formatAmounts } from "~/ui/primitives/format-amount";
 import {
   Tooltip,
   TooltipContent,
@@ -22,7 +23,6 @@ import {
   entityDisplayImageKey,
   useEntityDisplayImages,
 } from "../../entity/entity-media/entity-display-images";
-import { formatAmounts } from "../../ui/text/format-amount";
 import { DriftIndicator } from "./parse-drift-indicator";
 
 export type UsageRow = RecipeUsage & {

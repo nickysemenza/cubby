@@ -17,8 +17,8 @@ import { ensureDetailRecord } from "~/entity/routing/detail-loader";
 import { detailPage, notFoundPage } from "~/entity/routing/detail-page";
 import EditRecipeForm from "~/features/recipe/edit-recipe";
 import { shortcodeHead } from "~/lib/page-title";
-import { RouteErrorComponent } from "~/ui/feedback/route-error";
 import { Button } from "~/ui/primitives/button";
+import { RouteErrorComponent } from "~/ui/primitives/route-error";
 
 /**
  * Hand-written because the workflow slot's state (`view`, `scale`,

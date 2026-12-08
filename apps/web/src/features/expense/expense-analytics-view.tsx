@@ -17,18 +17,15 @@ import {
   soleValue,
 } from "~/entity/filters";
 import { useEntityMetadata } from "~/entity/metadata";
+import { useHydrated } from "~/lib/hooks/use-hydrated";
 import {
   type IndexedSection,
   IndexedSections,
-} from "~/ui/data-table/indexed-sections";
-import { useHydrated } from "~/ui/hooks/use-hydrated";
-import { Section } from "~/ui/layout/section";
-import { Stack } from "~/ui/layout/stack";
+} from "~/ui/data-ink/table/indexed-sections";
+import { Visualization, visualizationState } from "~/ui/data-ink/visualization";
 import { Skeleton } from "~/ui/primitives/skeleton";
-import {
-  Visualization,
-  visualizationState,
-} from "~/ui/visualizations/visualization";
+import { Section } from "~/ui/surfaces/section";
+import { Stack } from "~/ui/surfaces/stack";
 
 import { CostTypeDonut } from "./charts/cost-type-donut";
 import { CumulativeSpend } from "./charts/cumulative-spend";

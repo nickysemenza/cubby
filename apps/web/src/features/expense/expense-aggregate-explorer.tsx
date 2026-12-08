@@ -27,22 +27,22 @@ import {
   formatCurrency,
   formatPercent,
 } from "~/lib/number-format";
-import { Picker } from "~/ui/combobox/picker";
-import type { PickerOption } from "~/ui/combobox/picker-option";
-import { useTableColumnLayout } from "~/ui/data-table/column-layout";
+import { CrossTabTable } from "~/ui/data-ink/cross-tab-table";
+import { useTableColumnLayout } from "~/ui/data-ink/table/column-layout";
 import {
   createCubbyColumnCollection,
   createCubbyColumnHelper,
   type CubbyColumnDef,
   useCubbyTable,
-} from "~/ui/data-table/table-features";
-import { EmptyState } from "~/ui/feedback/empty-state";
-import { Row } from "~/ui/layout/row";
-import { Stack } from "~/ui/layout/stack";
-import { CrossTabTable } from "~/ui/matrix/cross-tab-table";
+} from "~/ui/data-ink/table/table-features";
+import { Picker } from "~/ui/forms/picker";
+import type { PickerOption } from "~/ui/forms/picker-option";
 import { Button } from "~/ui/primitives/button";
+import { Description } from "~/ui/primitives/description";
+import { EmptyState } from "~/ui/primitives/empty-state";
 import { Switch } from "~/ui/primitives/switch";
-import { Description } from "~/ui/text/description";
+import { Row } from "~/ui/surfaces/row";
+import { Stack } from "~/ui/surfaces/stack";
 
 import {
   canSwapExpenseAnalyzeAxes,

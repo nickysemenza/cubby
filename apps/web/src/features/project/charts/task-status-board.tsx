@@ -12,9 +12,9 @@ import { useMemo } from "react";
 import { RecordMark } from "~/entity/components/record-mark";
 import { entities, entityDetailParams } from "~/entity/entities";
 import type { DetailRecordOf } from "~/entity/entity-detail/detail-record";
-import { NoneValue } from "~/ui/text/none-value";
-import { getStatusChartColor } from "~/ui/values/status-colors";
-import { Visualization } from "~/ui/visualizations/visualization";
+import { getStatusChartColor } from "~/ui/data-ink/status-colors";
+import { Visualization } from "~/ui/data-ink/visualization";
+import { NoneValue } from "~/ui/primitives/none-value";
 
 /** `breakdown` -> per-status count lookup, in column order. */
 function counts(row: ProjectTaskStatusBreakdown, status: TaskStatus): number {

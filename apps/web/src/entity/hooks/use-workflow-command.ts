@@ -6,7 +6,7 @@ import { useActionMutation } from "~/entity/hooks/use-action-mutation";
 import { readPathValue } from "~/entity/read-path";
 import { runHref } from "~/entity/routing/purchase-import-links";
 import { loadWorkflowCommandOptions } from "~/integrations/tanstack-query/workflow-commands";
-import { showErrorToast } from "~/ui/feedback/error-details";
+import { showErrorToast } from "~/ui/primitives/error-details";
 
 /** One catalog-backed executor; mutation scope serializes actual operation effects. */
 export function useWorkflowCommand({

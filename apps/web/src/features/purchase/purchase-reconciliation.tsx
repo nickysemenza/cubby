@@ -9,8 +9,8 @@ import { type FC } from "react";
 import type { DetailRecordOf } from "~/entity/entity-detail/detail-record";
 import { FieldEnumValue } from "~/features/fields/field-enum-value";
 import { formatCurrency } from "~/lib/number-format";
+import { useDenseCell } from "~/ui/data-ink/stacked-value";
 import { LazyTooltip } from "~/ui/primitives/tooltip";
-import { useDenseCell } from "~/ui/values/stacked-value";
 
 /**
  * `statedTotal` vs `SUM(expense.cost)`, as a **soft** cue.

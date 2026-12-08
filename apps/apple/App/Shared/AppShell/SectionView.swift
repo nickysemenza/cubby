@@ -44,10 +44,11 @@ struct SectionView: View {
         var body: some View {
             Group {
                 switch tab {
-                case .work: TodayView()
-                case .capture: CameraView()
+                case .today: TodayView()
                 case .library: BrowseRootView(title: "Library")
                 case .find: SearchView()
+                case .work: ActivityView()
+                case .capture: CameraView()
                 case .settings: SettingsView(isSidebarRoot: true)
                 }
             }

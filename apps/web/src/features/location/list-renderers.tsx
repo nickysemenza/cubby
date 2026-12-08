@@ -2,7 +2,7 @@ import { fieldValueOf } from "@cubby/schemas/field-envelope";
 
 import { createSingleEntityInlineLinkColumn } from "~/entity/table/column-helpers";
 import { InventoryValuationSummary } from "~/features/location/inventory-valuation-summary";
-import { createCubbyColumnCollection } from "~/ui/data-table/table-features";
+import { createCubbyColumnCollection } from "~/ui/data-ink/table/table-features";
 
 import type { ListRenderer } from "../../entity/display/list-renderer-types";
 

@@ -18,12 +18,12 @@ import { type RefObject, useState } from "react";
 import { EntityIcon, entityLabel } from "~/entity/entities";
 import { EntityGraphPicker } from "~/entity/relationships/entity-graph-picker";
 import { formatCount, formatCurrency } from "~/lib/number-format";
+import { Badge } from "~/ui/primitives/badge";
 import { Button } from "~/ui/primitives/button";
 import { Input } from "~/ui/primitives/input";
 import { Kbd } from "~/ui/primitives/kbd";
 import { Separator } from "~/ui/primitives/separator";
 import { LazyTooltip } from "~/ui/primitives/tooltip";
-import { Badge } from "~/ui/reui/badge";
 
 import type { GraphSubgraphRollup } from "./graph-flow-types";
 

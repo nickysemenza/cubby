@@ -1,12 +1,12 @@
 import type { SourcesOverview } from "@cubby/schemas/observability";
 
 import { formatCount } from "~/lib/number-format";
-import { StaticTable } from "~/ui/data-table/static-table";
-import { countedProgress, ProgressMeter } from "~/ui/feedback/progress-meter";
-import { Grid } from "~/ui/layout/grid";
-import { Section } from "~/ui/layout/section";
-import { Stack } from "~/ui/layout/stack";
-import { Facts } from "~/ui/records/facts";
+import { StaticTable } from "~/ui/data-ink/table/static-table";
+import { Facts } from "~/ui/domain/facts";
+import { countedProgress, ProgressMeter } from "~/ui/primitives/progress-meter";
+import { Grid } from "~/ui/surfaces/grid";
+import { Section } from "~/ui/surfaces/section";
+import { Stack } from "~/ui/surfaces/stack";
 
 type Data = NonNullable<SourcesOverview["data"]>;
 type Bank = Data["bankBalanceSheet"];

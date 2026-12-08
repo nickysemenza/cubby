@@ -16,17 +16,14 @@ import {
   useCategoryHierarchy,
 } from "~/features/product-category/use-category-hierarchy";
 import { nivoChartTheme, nivoMotion } from "~/lib/nivo-theme";
-import { ChartTooltip } from "~/ui/charts/chart-tooltip";
+import { ChartTooltip } from "~/ui/data-ink/chart-tooltip";
 import {
   ResponsiveSunburst,
   ResponsiveTree,
-} from "~/ui/charts/nivo-responsive";
-import { Disclosure } from "~/ui/layout/disclosure";
-import { Grid } from "~/ui/layout/grid";
-import {
-  Visualization,
-  visualizationState,
-} from "~/ui/visualizations/visualization";
+} from "~/ui/data-ink/nivo-responsive";
+import { Visualization, visualizationState } from "~/ui/data-ink/visualization";
+import { Disclosure } from "~/ui/surfaces/disclosure";
+import { Grid } from "~/ui/surfaces/grid";
 
 export type HierarchyEntity = "location" | "productCategory";
 

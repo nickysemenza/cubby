@@ -13,21 +13,21 @@ import { SuggestionEvidence } from "~/entity/suggestions/queue/suggestion-eviden
 import { SuggestionReviewProvider } from "~/entity/suggestions/queue/suggestion-review-context";
 import RTable from "~/entity/table/table";
 import { suggestions } from "~/integrations/tanstack-query/generated/domains/suggestions.gen";
+import { useHydratedLoading } from "~/lib/hooks/use-hydrated";
 import { formatCount } from "~/lib/number-format";
-import { Picker } from "~/ui/combobox/picker";
 import {
   createCubbyColumnCollection,
   createCubbyColumnHelper,
-} from "~/ui/data-table/table-features";
-import { attachCubbyColumnMeta } from "~/ui/data-table/table-meta";
-import { useLocalTable } from "~/ui/data-table/use-local-table";
-import { EmptyState } from "~/ui/feedback/empty-state";
-import { InlineLoadFailure } from "~/ui/feedback/load-failure";
-import { LoadingLine } from "~/ui/feedback/loading-line";
-import { useHydratedLoading } from "~/ui/hooks/use-hydrated";
-import { SidePanel, useTableRowStep } from "~/ui/overlays/side-panel";
+} from "~/ui/data-ink/table/table-features";
+import { attachCubbyColumnMeta } from "~/ui/data-ink/table/table-meta";
+import { useLocalTable } from "~/ui/data-ink/table/use-local-table";
+import { Picker } from "~/ui/forms/picker";
 import { Button } from "~/ui/primitives/button";
-import { Description } from "~/ui/text/description";
+import { Description } from "~/ui/primitives/description";
+import { EmptyState } from "~/ui/primitives/empty-state";
+import { InlineLoadFailure } from "~/ui/primitives/load-failure";
+import { LoadingLine } from "~/ui/primitives/loading-line";
+import { SidePanel, useTableRowStep } from "~/ui/surfaces/side-panel";
 
 import type { DecisionPresenter } from "./decision-presenters";
 import { StatusPill } from "./work-status";

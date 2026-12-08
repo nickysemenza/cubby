@@ -44,16 +44,16 @@ import {
 } from "~/ui/forms/foreign-amount-field";
 import { draftNumber, NumberInput, numberDraft } from "~/ui/forms/number-input";
 import { RemoveButton } from "~/ui/forms/remove-button";
-import { Row } from "~/ui/layout/row";
-import { Stack } from "~/ui/layout/stack";
-import { Overlay } from "~/ui/overlays/overlay";
 import { Button } from "~/ui/primitives/button";
 import { Checkbox } from "~/ui/primitives/checkbox";
+import { Description } from "~/ui/primitives/description";
+import { Eyebrow } from "~/ui/primitives/eyebrow";
 import { Input } from "~/ui/primitives/input";
-import { Description } from "~/ui/text/description";
-import { Eyebrow } from "~/ui/text/eyebrow";
-import { NoneValue } from "~/ui/text/none-value";
-import { StatusText } from "~/ui/text/status-text";
+import { NoneValue } from "~/ui/primitives/none-value";
+import { StatusText } from "~/ui/primitives/status-text";
+import { Overlay } from "~/ui/surfaces/overlay";
+import { Row } from "~/ui/surfaces/row";
+import { Stack } from "~/ui/surfaces/stack";
 
 import { useActionMutation } from "../../entity/hooks/use-action-mutation";
 

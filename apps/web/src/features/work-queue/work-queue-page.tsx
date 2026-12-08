@@ -66,33 +66,33 @@ import {
 } from "~/features/work-queue/work-input-status";
 import { workQueue } from "~/integrations/tanstack-query/generated/domains/workQueue.gen";
 import { copyShortcodes } from "~/lib/clipboard";
+import { useHydratedLoading } from "~/lib/hooks/use-hydrated";
 import { formatCount } from "~/lib/number-format";
-import {
-  deferredFilterOptionSource,
-  deferredRosterControls,
-  type RuntimeFilterOptionSource,
-} from "~/ui/combobox/filter-option-types";
-import { Picker } from "~/ui/combobox/picker";
-import type { BulkActionsConfig } from "~/ui/data-table/bulk-actions.types";
-import { BulkActionBar } from "~/ui/data-table/bulk/bulk-action-bar";
-import { tableMoneyTotals } from "~/ui/data-table/bulk/table-money";
-import type { FilterBarField } from "~/ui/data-table/filter-bar-core";
+import type { BulkActionsConfig } from "~/ui/data-ink/table/bulk-actions.types";
+import { BulkActionBar } from "~/ui/data-ink/table/bulk/bulk-action-bar";
+import { tableMoneyTotals } from "~/ui/data-ink/table/bulk/table-money";
+import type { FilterBarField } from "~/ui/data-ink/table/filter-bar-core";
 import {
   buildSelectColumn,
   reconcileRowSelection,
-} from "~/ui/data-table/row-selection";
+} from "~/ui/data-ink/table/row-selection";
 import {
   createCubbyColumnCollection,
   createCubbyColumnHelper,
   type CubbyRow,
-} from "~/ui/data-table/table-features";
-import { attachCubbyColumnMeta } from "~/ui/data-table/table-meta";
-import { useBulkActions } from "~/ui/data-table/use-bulk-actions";
-import { useTableConfig } from "~/ui/data-table/use-table-config";
-import { EmptyState } from "~/ui/feedback/empty-state";
-import { useHydratedLoading } from "~/ui/hooks/use-hydrated";
-import { Panel } from "~/ui/layout/panel";
+} from "~/ui/data-ink/table/table-features";
+import { attachCubbyColumnMeta } from "~/ui/data-ink/table/table-meta";
+import { useBulkActions } from "~/ui/data-ink/table/use-bulk-actions";
+import { useTableConfig } from "~/ui/data-ink/table/use-table-config";
+import {
+  deferredFilterOptionSource,
+  deferredRosterControls,
+  type RuntimeFilterOptionSource,
+} from "~/ui/forms/filter-option-types";
+import { Picker } from "~/ui/forms/picker";
 import { Button } from "~/ui/primitives/button";
+import { EmptyState } from "~/ui/primitives/empty-state";
+import { Panel } from "~/ui/surfaces/panel";
 
 import type { WorkQueueSearch } from "./work-queue-search";
 import { WorkQueueSummary } from "./work-queue-summary";

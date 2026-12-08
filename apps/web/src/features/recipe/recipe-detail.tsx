@@ -27,6 +27,8 @@ import { entityMutation } from "~/integrations/tanstack-query/generated/domains/
 import { recipe as recipeOperations } from "~/integrations/tanstack-query/generated/domains/recipe.gen";
 import { recipeAvailability } from "~/integrations/tanstack-query/generated/domains/recipeAvailability.gen";
 import { invalidateOperationTags } from "~/integrations/tanstack-query/operation-cache";
+import { useDebug } from "~/lib/hooks/use-debug";
+import { useWakeLock } from "~/lib/hooks/use-wake-lock";
 import { scaleNutrition } from "~/lib/nutrition-estimates";
 import { formatEstimate } from "~/lib/nutrition-format";
 import { PerfProfiler } from "~/lib/perf/perf-profiler";
@@ -42,17 +44,15 @@ import {
   pruneDefaultDecisions,
 } from "~/lib/recipe-decisions";
 import { deriveRecipeTotalsGaps } from "~/lib/recipe-totals-gaps";
-import { Picker } from "~/ui/combobox/picker";
-import type { PickerOption } from "~/ui/combobox/picker-option";
-import { LoadingLine } from "~/ui/feedback/loading-line";
-import { useDebug } from "~/ui/hooks/use-debug";
-import { useWakeLock } from "~/ui/hooks/use-wake-lock";
-import { Row } from "~/ui/layout/row";
-import { Section } from "~/ui/layout/section";
-import { Stack } from "~/ui/layout/stack";
+import NutritionBars from "~/ui/data-ink/nutrition-bars";
+import { Picker } from "~/ui/forms/picker";
+import type { PickerOption } from "~/ui/forms/picker-option";
+import { Badge } from "~/ui/primitives/badge";
 import { Button } from "~/ui/primitives/button";
-import { Badge } from "~/ui/reui/badge";
-import NutritionBars from "~/ui/visualizations/nutrition-bars";
+import { LoadingLine } from "~/ui/primitives/loading-line";
+import { Row } from "~/ui/surfaces/row";
+import { Section } from "~/ui/surfaces/section";
+import { Stack } from "~/ui/surfaces/stack";
 
 import EntityImageList from "../../entity/components/entity-image-list";
 import { useRecipeCostingData } from "../../entity/hooks/use-recipe-costing-data";

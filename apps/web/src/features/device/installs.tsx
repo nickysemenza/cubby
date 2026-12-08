@@ -15,10 +15,10 @@ import { ripple } from "~/integrations/tanstack-query/cache-tags";
 import { device } from "~/integrations/tanstack-query/generated/domains/device.gen";
 import { invalidateOperationTags } from "~/integrations/tanstack-query/operation-cache";
 import { formatInstant, formatRelative } from "~/lib/date-format";
-import { Stack } from "~/ui/layout/stack";
+import { RecordDot, RecordList, RecordRow } from "~/ui/domain/record-list";
 import { Button } from "~/ui/primitives/button";
 import { Switch } from "~/ui/primitives/switch";
-import { RecordDot, RecordList, RecordRow } from "~/ui/records/record-list";
+import { Stack } from "~/ui/surfaces/stack";
 
 const BUNDLE_LABEL: Record<DeviceInstallBundle, string> = {
   release: "Release",

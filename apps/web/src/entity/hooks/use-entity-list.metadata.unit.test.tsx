@@ -13,16 +13,16 @@ import { createEditorBrowserTestHarness as createBrowserTestHarness } from "#web
 import { preloadEntityActions } from "~/entity/actions/entity-actions";
 import { createTextColumn } from "~/entity/table/column-helpers";
 import { installFeatures } from "~/features/registry";
-import type { RuntimeFilterOptions } from "~/ui/combobox/filter-option-types";
-import { FilterBar } from "~/ui/data-table/filter-bar";
+import { FilterBar } from "~/ui/data-ink/table/filter-bar";
 import {
   barFieldFromConfig,
   type Filter,
-} from "~/ui/data-table/filter-bar-core";
+} from "~/ui/data-ink/table/filter-bar-core";
 import {
   createCubbyColumnCollection,
   createCubbyColumnHelper,
-} from "~/ui/data-table/table-features";
+} from "~/ui/data-ink/table/table-features";
+import type { RuntimeFilterOptions } from "~/ui/forms/filter-option-types";
 
 import { useEntityList } from "./use-entity-list";
 

@@ -6,22 +6,22 @@ import { useMemo } from "react";
 
 import { formatMinutesSeconds } from "~/lib/format-duration";
 import { formatAiCostSubtotal } from "~/lib/number-format";
-import { StaticTable } from "~/ui/data-table/static-table";
-import { Disclosure } from "~/ui/layout/disclosure";
-import { Panel } from "~/ui/layout/panel";
-import { Row } from "~/ui/layout/row";
-import { Stack } from "~/ui/layout/stack";
-import { Button } from "~/ui/primitives/button";
-import type { Fact } from "~/ui/records/facts";
+import { AiCost } from "~/ui/data-ink/ai-cost";
+import { StaticTable } from "~/ui/data-ink/table/static-table";
+import type { Fact } from "~/ui/domain/facts";
 import {
   type RecordColumn,
   RecordDetail,
   RecordDot,
   RecordList,
   RecordRow,
-} from "~/ui/records/record-list";
-import { Description } from "~/ui/text/description";
-import { AiCost } from "~/ui/values/ai-cost";
+} from "~/ui/domain/record-list";
+import { Button } from "~/ui/primitives/button";
+import { Description } from "~/ui/primitives/description";
+import { Disclosure } from "~/ui/surfaces/disclosure";
+import { Panel } from "~/ui/surfaces/panel";
+import { Row } from "~/ui/surfaces/row";
+import { Stack } from "~/ui/surfaces/stack";
 
 import {
   type ChunkRow,
@@ -188,7 +188,7 @@ function ChunkRecord({ chunk }: { chunk: ChunkRow }) {
             ) : null}
             {diagnostics.length > 0 ? (
               <RecordDetail summary="Flag details">
-                <pre className="max-h-60 overflow-auto bg-muted/30 p-2 font-mono text-2xs break-words whitespace-pre-wrap">
+                <pre className="max-h-60 overflow-auto bg-well/30 p-2 font-mono text-2xs break-words whitespace-pre-wrap">
                   {JSON.stringify(diagnostics, null, 2)}
                 </pre>
               </RecordDetail>

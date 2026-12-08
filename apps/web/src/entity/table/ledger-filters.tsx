@@ -12,22 +12,21 @@ import {
   useViewCounts,
   withFacets,
 } from "~/entity/table/list-query-context";
-import { mobileColumnLabel } from "~/ui/data-table/table-meta";
-import { Popover, PopoverContent } from "~/ui/primitives/popover";
-
 import {
   FilterBar,
   type FilterResultCount,
   FiltersPanel,
-} from "../../ui/data-table/filter-bar";
+} from "~/ui/data-ink/table/filter-bar";
 import {
   barFieldFromConfig,
   type FilterBarField,
   filterStateToBarFilters,
-} from "../../ui/data-table/filter-bar-core";
-import type { CubbyTable as Table } from "../../ui/data-table/table-features";
-import { useColumnFilterEditRequests } from "../../ui/data-table/table-meta";
-import { useFilterBarDraft } from "../../ui/data-table/use-filter-bar-draft";
+} from "~/ui/data-ink/table/filter-bar-core";
+import type { CubbyTable as Table } from "~/ui/data-ink/table/table-features";
+import { mobileColumnLabel } from "~/ui/data-ink/table/table-meta";
+import { useColumnFilterEditRequests } from "~/ui/data-ink/table/table-meta";
+import { useFilterBarDraft } from "~/ui/data-ink/table/use-filter-bar-draft";
+import { Popover, PopoverContent } from "~/ui/primitives/popover";
 
 function isColumnLabel(value: unknown): value is string {
   return typeof value === "string";

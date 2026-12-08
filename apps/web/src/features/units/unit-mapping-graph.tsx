@@ -6,9 +6,9 @@ import {
   NetworkChart,
   type NetworkChartNode,
   type NetworkChartLink,
-} from "~/ui/charts/network-chart";
-import { Disclosure } from "~/ui/layout/disclosure";
-import { Row } from "~/ui/layout/row";
+} from "~/ui/data-ink/network-chart";
+import { Disclosure } from "~/ui/surfaces/disclosure";
+import { Row } from "~/ui/surfaces/row";
 
 const KIND_COLOR = {
   weight: "var(--chart-1)",

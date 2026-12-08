@@ -1,7 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 
 import { ai } from "~/integrations/tanstack-query/generated/domains/ai.gen";
-import { ErrorDisplay } from "~/ui/feedback/error-display";
+import { ErrorDisplay } from "~/ui/primitives/error-display";
 import {
   Table,
   TableHeader,

@@ -20,7 +20,7 @@ struct LocationDetectionView: View {
             case .ready:
                 Section {
                     if model.rows.isEmpty {
-                        Text("No items found in this photo.").font(.fieldGuideBody)
+                        Text("No items found in this photo.").font(.cubbyBody)
                     }
                     ForEach(model.rows) { row in
                         DetectedItemRow(row: row) { Task { await model.approve(row.id) } }
@@ -32,7 +32,7 @@ struct LocationDetectionView: View {
                 }
             }
         }
-        .fieldGuideScreen()
+        .cubbyScreen()
         .navigationTitle("Items in photo")
         #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
@@ -51,26 +51,26 @@ private struct DetectedItemRow: View {
     private var title: String { item.matchedProduct?.name ?? item.name }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: FieldGuideTokens.Space.sm) {
+        VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
             HStack(alignment: .firstTextBaseline) {
                 Text(title)
-                    .font(.fieldGuideBody)
-                    .foregroundStyle(FieldGuideTokens.graphite)
-                Spacer(minLength: FieldGuideTokens.Space.sm)
+                    .font(.cubbyBody)
+                    .foregroundStyle(CubbyTokens.foreground)
+                Spacer(minLength: CubbyTokens.Space.sm)
                 action
             }
             Text(detail)
-                .font(.fieldGuideLabel)
-                .foregroundStyle(FieldGuideTokens.graphiteSecondary)
+                .font(.cubbyLabel)
+                .foregroundStyle(CubbyTokens.graphiteSecondary)
             if !item.evidence.isEmpty {
                 Text(item.evidence)
-                    .font(.fieldGuideLabel)
-                    .foregroundStyle(FieldGuideTokens.graphiteSecondary)
+                    .font(.cubbyLabel)
+                    .foregroundStyle(CubbyTokens.graphiteSecondary)
             }
             if case .failed(let message) = row.state {
                 Text(message)
-                    .font(.fieldGuideLabel)
-                    .foregroundStyle(FieldGuideTokens.destructive)
+                    .font(.cubbyLabel)
+                    .foregroundStyle(CubbyTokens.destructive)
                     .fixedSize(horizontal: false, vertical: true)
             }
         }
@@ -93,8 +93,8 @@ private struct DetectedItemRow: View {
             LoadingIndicator(label: "Adding").controlSize(.small)
         case .approved(let created):
             Label(created ? "Added, new product" : "Added", systemImage: "checkmark.circle")
-                .font(.fieldGuideLabel)
-                .foregroundStyle(FieldGuideTokens.interaction)
+                .font(.cubbyLabel)
+                .foregroundStyle(CubbyTokens.interaction)
         }
     }
 }

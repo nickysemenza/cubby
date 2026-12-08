@@ -345,7 +345,7 @@ struct NavigationTests {
 
             navigator.adaptSettingsToCompactNavigation()
 
-            #expect(navigator.phoneTab == .work)
+            #expect(navigator.phoneTab == .today)
             #expect(navigator.paths[.today] == [.activityList, .settings, .dev])
             #expect(navigator.paths[.browse] == [.photosLibrary])
             navigator.adaptSettingsToCompactNavigation()
@@ -354,7 +354,7 @@ struct NavigationTests {
 
         @Test func phoneTabsKeepIndependentNavigationPaths() {
             let navigator = Navigator()
-            let work = navigator.path(for: PhoneTab.work)
+            let work = navigator.path(for: PhoneTab.today)
             let library = navigator.path(for: PhoneTab.library)
             work.wrappedValue = [.activityList]
             library.wrappedValue = [.photosLibrary]
@@ -368,9 +368,11 @@ struct NavigationTests {
         @Test func legacyLinksLandInVisiblePhoneDestinations() {
             let navigator = Navigator()
 
-            #expect(PhoneTab.work.title == "Today")
-            #expect(PhoneTab.work.symbol == "sun.horizon")
+            #expect(PhoneTab.primary == [.today, .library, .find, .work])
+            #expect(PhoneTab.today.title == "Today")
+            #expect(PhoneTab.today.symbol == "sun.horizon")
             #expect(PhoneTab.find.title == "Search")
+            #expect(PhoneTab.work.title == "Work")
 
             navigator.open(.photos)
             #expect(navigator.phoneTab == .library)
@@ -378,15 +380,16 @@ struct NavigationTests {
 
             navigator.open(.activity(run: "RUN-4K7M"))
             #expect(navigator.phoneTab == .work)
-            #expect(navigator.path(for: PhoneTab.work).wrappedValue == [.activityList])
+            #expect(navigator.path(for: PhoneTab.work).wrappedValue == [])
             #expect(navigator.selectedActivity == .serverRun("RUN-4K7M"))
 
             navigator.openPhotoReview(runID: "RUN-4K7M")
             #expect(navigator.selectedActivity == nil)
             #expect(
-                navigator.path(for: PhoneTab.work).wrappedValue == [
-                    .activityList, .entityDetail(.run, id: "RUN-4K7M"),
-                ])
+                navigator.path(for: PhoneTab.work).wrappedValue == [.entityDetail(.run, id: "RUN-4K7M")])
+
+            navigator.openCamera(mode: .photo)
+            #expect(navigator.phoneTab == .capture)
         }
     #endif
 

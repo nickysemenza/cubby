@@ -139,7 +139,7 @@ const renderDetailRoute = (entity: RoutedEntity): string => {
     'import { ensureEntityMetadata } from "~/entity/metadata";',
     'import { ensureDetailRecord } from "~/entity/routing/detail-loader";',
     'import { detailPage, notFoundPage } from "~/entity/routing/detail-page";',
-    'import { RouteErrorComponent } from "~/ui/feedback/route-error";',
+    'import { RouteErrorComponent } from "~/ui/primitives/route-error";',
     'import { DetailPagePending } from "~/entity/navigation/route-pending";',
     'import { entityDetailFor } from "~/entity/entity-detail";',
     'import { shortcodeHead } from "~/lib/page-title";',

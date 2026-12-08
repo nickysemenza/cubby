@@ -77,7 +77,7 @@ struct RecordReferenceLabel: View {
     var chrome: Chrome = .inline
 
     var body: some View {
-        let face = HStack(spacing: FieldGuideTokens.Space.xs) {
+        let face = HStack(spacing: CubbyTokens.Space.xs) {
             if chrome != .inline { RecordMark(ref: ref) }
             title
         }
@@ -100,9 +100,9 @@ struct RecordReferenceLabel: View {
 
     private var tint: Color {
         switch ref.state {
-        case .live, .merged: FieldGuideTokens.interaction
-        case .current: FieldGuideTokens.graphite
-        case .deleted: FieldGuideTokens.graphiteSecondary
+        case .live, .merged: CubbyTokens.interaction
+        case .current: CubbyTokens.foreground
+        case .deleted: CubbyTokens.graphiteSecondary
         }
     }
 }

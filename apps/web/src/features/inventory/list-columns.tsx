@@ -37,20 +37,20 @@ import {
 import type {
   InventoryEntryBase,
   InventoryRelatedEntity,
-} from "~/ui/data-table/inventory-column-helpers";
+} from "~/ui/data-ink/table/inventory-column-helpers";
 import {
   createCubbyColumnCollection,
   createCubbyColumnHelper,
   type CubbyColumnCollection,
   type CubbyColumnHelper as ColumnHelper,
-} from "~/ui/data-table/table-features";
+} from "~/ui/data-ink/table/table-features";
 import {
   attachCubbyColumnMeta,
   type FilterConfig,
   type ColumnExplanation,
-} from "~/ui/data-table/table-meta";
-import { Stack } from "~/ui/layout/stack";
-import { NoneValue } from "~/ui/text/none-value";
+} from "~/ui/data-ink/table/table-meta";
+import { NoneValue } from "~/ui/primitives/none-value";
+import { Stack } from "~/ui/surfaces/stack";
 
 import {
   defineListOverride,

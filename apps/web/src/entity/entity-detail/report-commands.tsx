@@ -23,13 +23,13 @@ import { Picker } from "~/entity/picker/picker";
 import { requireReferenceEntitySearch } from "~/entity/picker/reference-entity-search";
 import { readPathValue } from "~/entity/read-path";
 import { workflowCommandMetadata } from "~/integrations/tanstack-query/workflow-commands";
-import type { ComboboxItem } from "~/ui/combobox/combobox-types";
-import { isReferencePickerEntity } from "~/ui/combobox/reference-picker-entities";
+import type { ComboboxItem } from "~/ui/forms/combobox-types";
 import { NumberInput } from "~/ui/forms/number-input";
-import { Row } from "~/ui/layout/row";
-import { Overlay } from "~/ui/overlays/overlay";
+import { isReferencePickerEntity } from "~/ui/forms/reference-picker-entities";
 import { Button } from "~/ui/primitives/button";
 import { Input } from "~/ui/primitives/input";
+import { Overlay } from "~/ui/surfaces/overlay";
+import { Row } from "~/ui/surfaces/row";
 
 /** Runs ordinary commands with the catalog's validation, cache ripple and result effects. */
 export function useReportCommands() {

@@ -82,7 +82,7 @@ package struct ImageEntityDetailView: View {
                 .init(id: "diagnostics", title: "Diagnostics", group: "Image"),
             ])
         )
-        .fieldGuideDetailDensity()
+        .cubbyDetailDensity()
         .navigationTitle(detail?.filename ?? "Image")
         #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
@@ -375,7 +375,7 @@ private struct ImageAnalysisHistoryRow: View {
                 if let revision = analysis.resultSchemaRevision {
                     LabeledContent("Result schema", value: String(revision))
                 }
-                Text(analysis.reason).foregroundStyle(FieldGuideTokens.destructive)
+                Text(analysis.reason).foregroundStyle(CubbyTokens.destructive)
                 Text(analysis.rawResultJson)
                     .font(.caption.monospaced())
                     .textSelection(.enabled)
@@ -486,7 +486,7 @@ private struct ProvenanceRows: View {
             LabeledContent("Device", value: captureDeviceLabel)
         }
         LabeledContent("Source") {
-            HStack(spacing: FieldGuideTokens.Space.xs) {
+            HStack(spacing: CubbyTokens.Space.xs) {
                 ProvenanceBadge(text: Self.sourceLabel(detail.source.rawValue))
                 ProvenanceBadge(text: Self.attributionLabel(detail.captureAttribution))
             }
@@ -528,14 +528,14 @@ private struct ProvenanceBadge: View {
 
     var body: some View {
         Text(text)
-            .font(.fieldGuideLabel)
-            .padding(.horizontal, FieldGuideTokens.Space.sm)
+            .font(.cubbyLabel)
+            .padding(.horizontal, CubbyTokens.Space.sm)
             .padding(.vertical, 2)
             .background(
-                RoundedRectangle(cornerRadius: FieldGuideTokens.radiusChip)
-                    .fill(FieldGuideTokens.inset)
+                RoundedRectangle(cornerRadius: CubbyTokens.radiusChip)
+                    .fill(CubbyTokens.inset)
             )
-            .foregroundStyle(FieldGuideTokens.graphiteSecondary)
+            .foregroundStyle(CubbyTokens.graphiteSecondary)
     }
 }
 
@@ -557,11 +557,11 @@ private struct ProvenanceMapRow: View {
             }
             .allowsHitTesting(false)
             .frame(height: 110)
-            .clipShape(RoundedRectangle(cornerRadius: FieldGuideTokens.radiusPanel))
+            .clipShape(RoundedRectangle(cornerRadius: CubbyTokens.radiusPanel))
             .contentShape(.rect)
         }
         .buttonStyle(.plain)
-        .padding(.horizontal, FieldGuideTokens.Space.md)
+        .padding(.horizontal, CubbyTokens.Space.md)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("Capture location")
         .accessibilityHint("Opens in Maps")

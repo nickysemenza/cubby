@@ -18,13 +18,18 @@ import { viewsForEntity } from "~/entity/model/view-manifest";
 import { usePageWorkbenchTarget } from "~/entity/page/page";
 import { defaultSortFor } from "~/entity/sortable-fields";
 import { copyTextWithToast } from "~/lib/clipboard";
+import { useHydrated } from "~/lib/hooks/use-hydrated";
+import { isTableLayoutCustomized } from "~/ui/data-ink/table/column-layout";
 import {
   ColumnEntityMark,
   ListFieldTypeMark,
-} from "~/ui/data-table/column-presentation";
-import { useHydrated } from "~/ui/hooks/use-hydrated";
-import { Row } from "~/ui/layout/row";
-import { Toolbar } from "~/ui/layout/toolbar";
+} from "~/ui/data-ink/table/column-presentation";
+import {
+  ColumnVisibilityList,
+  DataTableViewOptions,
+} from "~/ui/data-ink/table/data-table-view-options";
+import type { CubbyTable as Table } from "~/ui/data-ink/table/table-features";
+import { sortableFields } from "~/ui/data-ink/table/table-meta";
 import { Button } from "~/ui/primitives/button";
 import {
   DropdownMenu,
@@ -38,14 +43,9 @@ import {
   DropdownMenuSubmenuTrigger,
   DropdownMenuTrigger,
 } from "~/ui/primitives/dropdown-menu";
+import { Row } from "~/ui/surfaces/row";
+import { Toolbar } from "~/ui/surfaces/toolbar";
 
-import { isTableLayoutCustomized } from "../../ui/data-table/column-layout";
-import {
-  ColumnVisibilityList,
-  DataTableViewOptions,
-} from "../../ui/data-table/data-table-view-options";
-import type { CubbyTable as Table } from "../../ui/data-table/table-features";
-import { sortableFields } from "../../ui/data-table/table-meta";
 import { SavedViewTabs, TableSavedViewsMenuItems } from "./data-table-views";
 import {
   DisplayMenu,

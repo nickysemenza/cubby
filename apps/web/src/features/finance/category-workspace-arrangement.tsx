@@ -1,4 +1,4 @@
-import { Picker } from "~/ui/combobox/picker";
+import { Picker } from "~/ui/forms/picker";
 
 const ARRANGEMENTS = [
   { value: "tree", label: "Tree" },

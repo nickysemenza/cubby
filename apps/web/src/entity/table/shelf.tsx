@@ -5,19 +5,19 @@ import { cn } from "cn";
 import { Fragment, type ReactNode } from "react";
 
 import { RecordEmoji } from "~/entity/components/record-emoji";
-import { ErrorDisplay } from "~/ui/feedback/error-display";
-import { LoadingLine } from "~/ui/feedback/loading-line";
-import { Panel } from "~/ui/layout/panel";
-import { Image } from "~/ui/media/image";
-import { TileOverlay } from "~/ui/media/tile-overlay";
-import { Button } from "~/ui/primitives/button";
-import { Skeleton } from "~/ui/primitives/skeleton";
-
-import { SectionHeader } from "../../ui/data-table/section-header";
+import { SectionHeader } from "~/ui/data-ink/table/section-header";
 import {
   type GroupConfig,
   groupSections,
-} from "../../ui/data-table/use-grouped-list";
+} from "~/ui/data-ink/table/use-grouped-list";
+import { Image } from "~/ui/domain/image";
+import { TileOverlay } from "~/ui/domain/tile-overlay";
+import { Button } from "~/ui/primitives/button";
+import { ErrorDisplay } from "~/ui/primitives/error-display";
+import { LoadingLine } from "~/ui/primitives/loading-line";
+import { Skeleton } from "~/ui/primitives/skeleton";
+import { Panel } from "~/ui/surfaces/panel";
+
 import type { InfiniteScrollControls } from "../hooks/use-infinite-table-list";
 import { useInfiniteScrollSentinel } from "./use-infinite-scroll-sentinel";
 
@@ -47,7 +47,7 @@ function ShelfIdentityFallback({
 }) {
   return (
     <div
-      className="relative flex h-full w-full flex-col items-center justify-center gap-1.5 bg-[var(--brand-paper-alt)] text-muted-foreground"
+      className="relative flex h-full w-full flex-col items-center justify-center gap-1.5 bg-well text-muted-foreground"
       aria-hidden
     >
       <RecordEmoji

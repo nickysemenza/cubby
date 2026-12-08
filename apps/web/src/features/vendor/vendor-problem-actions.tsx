@@ -9,9 +9,9 @@ import { useActionMutation } from "~/entity/hooks/use-action-mutation";
 import type { WorkActionProps } from "~/entity/work-queue/work-actions";
 import { ProblemItemsAction } from "~/features/work-queue/problem-items-action";
 import { vendor } from "~/integrations/tanstack-query/generated/domains/vendor.gen";
-import { Stack } from "~/ui/layout/stack";
+import { RecordPillHost } from "~/ui/domain/record-pill";
 import { Button } from "~/ui/primitives/button";
-import { RecordPillHost } from "~/ui/records/record-pill";
+import { Stack } from "~/ui/surfaces/stack";
 
 /** `1 purchase` / `4 purchases` — a vendor's weight in the merge decision. */
 const purchases = (n: number) => countLabel(n, "purchase");

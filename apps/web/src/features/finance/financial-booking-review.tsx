@@ -24,15 +24,15 @@ import { WithVendorShortcodeSearch } from "~/entity/picker/with-vendor-search";
 import { useTradeOptions } from "~/entity/presentation/trade-options";
 import { financialTransaction } from "~/integrations/tanstack-query/generated/domains/financialTransaction.gen";
 import { formatCurrency } from "~/lib/number-format";
-import type { ComboboxItem } from "~/ui/combobox/combobox-types";
-import type { PickerOption } from "~/ui/combobox/picker-option";
-import { FieldValueMark } from "~/ui/derived/value-mark";
-import { ErrorDisplay } from "~/ui/feedback/error-display";
-import { Row } from "~/ui/layout/row";
-import { Stack } from "~/ui/layout/stack";
+import { Facts } from "~/ui/domain/facts";
+import type { ComboboxItem } from "~/ui/forms/combobox-types";
+import type { PickerOption } from "~/ui/forms/picker-option";
+import { FieldValueMark } from "~/ui/machinery/value-mark";
 import { Button } from "~/ui/primitives/button";
-import { Facts } from "~/ui/records/facts";
-import { Description } from "~/ui/text/description";
+import { Description } from "~/ui/primitives/description";
+import { ErrorDisplay } from "~/ui/primitives/error-display";
+import { Row } from "~/ui/surfaces/row";
+import { Stack } from "~/ui/surfaces/stack";
 
 const CREDIT_PURPOSE_OPTIONS: readonly PickerOption[] = [
   { value: "vendor", label: "Vendor refund or proceeds" },

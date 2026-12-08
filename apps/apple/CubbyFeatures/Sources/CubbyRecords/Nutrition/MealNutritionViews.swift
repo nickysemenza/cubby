@@ -33,7 +33,7 @@ struct MealNutritionPeopleView: View {
             ForEach(Array(summary.people.enumerated()), id: \.element.id) { index, person in
                 Section {
                     MacroGrid(totals: person.totals.macros, prominent: true)
-                        .padding(.vertical, FieldGuideTokens.Space.xs)
+                        .padding(.vertical, CubbyTokens.Space.xs)
                     personFoods(person)
                 } header: {
                     RecordReferenceLink(
@@ -45,8 +45,8 @@ struct MealNutritionPeopleView: View {
                 }
             }
         } else {
-            VStack(alignment: .leading, spacing: FieldGuideTokens.Space.md) {
-                LazyVGrid(columns: peopleColumns, alignment: .leading, spacing: FieldGuideTokens.Space.md) {
+            VStack(alignment: .leading, spacing: CubbyTokens.Space.md) {
+                LazyVGrid(columns: peopleColumns, alignment: .leading, spacing: CubbyTokens.Space.md) {
                     ForEach(summary.people) { person in
                         personPanel(person)
                     }
@@ -86,25 +86,25 @@ struct MealNutritionPeopleView: View {
 
     private func personPanel(_ person: MealNutritionPerson) -> some View {
         GroupBox {
-            VStack(alignment: .leading, spacing: FieldGuideTokens.Space.md) {
+            VStack(alignment: .leading, spacing: CubbyTokens.Space.md) {
                 MacroGrid(totals: person.totals.macros, prominent: true)
                 personFoods(person)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
         } label: {
             RecordReferenceLink(ref: RecordReference(entity: .ledgerParty, id: person.id, title: person.name))
-                .font(.fieldGuideTitle)
+                .font(.cubbyTitle)
         }
     }
 
     private func foodRow(_ food: MealNutritionFood) -> some View {
-        VStack(alignment: .leading, spacing: FieldGuideTokens.Space.sm) {
-            HStack(alignment: .firstTextBaseline, spacing: FieldGuideTokens.Space.sm) {
+        VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
+            HStack(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.sm) {
                 foodLink(food)
-                    .font(.fieldGuideTitle)
-                Spacer(minLength: FieldGuideTokens.Space.sm)
+                    .font(.cubbyTitle)
+                Spacer(minLength: CubbyTokens.Space.sm)
                 Text(food.amountDescription)
-                    .font(.fieldGuideLabel.monospacedDigit())
+                    .font(.cubbyLabel.monospacedDigit())
                     .foregroundStyle(.secondary)
             }
             if let amount = food.amount, amount.unit != "g", let weight = food.weight {
@@ -119,7 +119,7 @@ struct MealNutritionPeopleView: View {
                     .font(.caption).textSelection(.enabled)
             }
         }
-        .padding(.vertical, FieldGuideTokens.Space.xs)
+        .padding(.vertical, CubbyTokens.Space.xs)
     }
 
     @ViewBuilder private func foodLink(_ food: MealNutritionFood) -> some View {
@@ -142,14 +142,14 @@ struct MealNutritionPeopleView: View {
     }
 
     private func mealHeading(_ meal: NutritionMeal, for person: MealNutritionPerson) -> some View {
-        VStack(alignment: .leading, spacing: FieldGuideTokens.Space.sm) {
+        VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
             mealLink(meal)
-                .font(.fieldGuideTitle)
+                .font(.cubbyTitle)
             if let subtotal = person.meals.first(where: { $0.meal.id == meal.id }) {
                 MacroGrid(totals: subtotal.totals.macros)
             }
         }
-        .padding(.top, FieldGuideTokens.Space.xs)
+        .padding(.top, CubbyTokens.Space.xs)
     }
 }
 
@@ -168,11 +168,11 @@ package struct MealNutritionCompactView: View {
                 .foregroundStyle(.secondary)
         } else {
             ForEach(summary.people) { person in
-                VStack(alignment: .leading, spacing: FieldGuideTokens.Space.sm) {
-                    Text(person.name).font(.fieldGuideTitle)
+                VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
+                    Text(person.name).font(.cubbyTitle)
                     MacroGrid(totals: person.totals.macros)
                 }
-                .padding(.vertical, FieldGuideTokens.Space.xs)
+                .padding(.vertical, CubbyTokens.Space.xs)
             }
         }
     }
@@ -188,13 +188,13 @@ private struct MacroGrid: View {
     /// partial-estimate "+" onto a second line.
     var body: some View {
         if dynamicTypeSize.isAccessibilitySize {
-            VStack(alignment: .leading, spacing: FieldGuideTokens.Space.sm) { cells }
+            VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) { cells }
         } else {
             ViewThatFits(in: .horizontal) {
-                HStack(alignment: .top, spacing: FieldGuideTokens.Space.md) { cells }
+                HStack(alignment: .top, spacing: CubbyTokens.Space.md) { cells }
                 Grid(
-                    alignment: .leading, horizontalSpacing: FieldGuideTokens.Space.md,
-                    verticalSpacing: FieldGuideTokens.Space.sm
+                    alignment: .leading, horizontalSpacing: CubbyTokens.Space.md,
+                    verticalSpacing: CubbyTokens.Space.sm
                 ) {
                     GridRow {
                         macro("Calories", amount: totals.calories, unit: "kcal", calories: true)
@@ -205,7 +205,7 @@ private struct MacroGrid: View {
                         macro("Fat", amount: totals.fat, unit: "g")
                     }
                 }
-                VStack(alignment: .leading, spacing: FieldGuideTokens.Space.sm) { cells }
+                VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) { cells }
             }
         }
     }

@@ -15,7 +15,7 @@ import {
   type DetailEntity,
 } from "~/entity/model/detail-contracts";
 import { setInspectedRecord } from "~/entity/preview/inspected-record";
-import { QuerySection } from "~/ui/feedback/query-section";
+import { QuerySection } from "~/ui/primitives/query-section";
 
 import { EntityPreviewContent } from "../components/entity-preview-content";
 import {

@@ -6,11 +6,8 @@ import { useMemo } from "react";
 import { entityLabel } from "~/entity/entities";
 import { entityDetailFor } from "~/entity/entity-detail";
 import { entityMetadataQueryOptions } from "~/entity/metadata";
+import type { ComboboxItem, PickerEntity } from "~/ui/forms/combobox-types";
 
-import type {
-  ComboboxItem,
-  PickerEntity,
-} from "../../ui/combobox/combobox-types";
 import { buildPickerDetailItem } from "./combobox-builders";
 
 /**

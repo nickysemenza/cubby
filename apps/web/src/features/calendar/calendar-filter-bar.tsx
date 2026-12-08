@@ -97,7 +97,7 @@ export function CalendarFilterBar({
                   "inline-flex h-6 items-center gap-1 rounded-sm border px-2 text-xs font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-primary",
                   active
                     ? "border-primary/50 bg-primary/10 text-foreground"
-                    : "border-border bg-background text-muted-foreground hover:bg-muted hover:text-foreground",
+                    : "border-border bg-sheet text-muted-foreground hover:bg-well hover:text-foreground",
                 )}
               >
                 <Icon className="size-3 shrink-0" aria-hidden />

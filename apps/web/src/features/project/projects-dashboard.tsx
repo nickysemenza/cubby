@@ -34,22 +34,22 @@ import { entityReport } from "~/integrations/tanstack-query/generated/domains/en
 import { image } from "~/integrations/tanstack-query/generated/domains/image.gen";
 import { project } from "~/integrations/tanstack-query/generated/domains/project.gen";
 import { formatCurrency } from "~/lib/number-format";
-import type { CubbyRow } from "~/ui/data-table/table-features";
-import { FieldValueMark } from "~/ui/derived/value-mark";
-import { EmptyState } from "~/ui/feedback/empty-state";
-import { ErrorDisplay } from "~/ui/feedback/error-display";
-import { DashboardSectionLoading } from "~/ui/feedback/loading-skeletons";
-import { Grid } from "~/ui/layout/grid";
-import { Panel } from "~/ui/layout/panel";
-import { Row } from "~/ui/layout/row";
-import { Section } from "~/ui/layout/section";
-import { Stack } from "~/ui/layout/stack";
-import { Image } from "~/ui/media/image";
+import { DateDisplay } from "~/ui/data-ink/date-display";
+import type { CubbyRow } from "~/ui/data-ink/table/table-features";
+import { Image } from "~/ui/domain/image";
+import { type KeyNumber, KeyNumbers } from "~/ui/domain/key-numbers";
+import { FieldValueMark } from "~/ui/machinery/value-mark";
+import { Badge } from "~/ui/primitives/badge";
 import { Checkbox } from "~/ui/primitives/checkbox";
+import { EmptyState } from "~/ui/primitives/empty-state";
+import { ErrorDisplay } from "~/ui/primitives/error-display";
+import { DashboardSectionLoading } from "~/ui/primitives/loading-skeletons";
 import { Skeleton } from "~/ui/primitives/skeleton";
-import { type KeyNumber, KeyNumbers } from "~/ui/records/key-numbers";
-import { Badge } from "~/ui/reui/badge";
-import { DateDisplay } from "~/ui/values/date-display";
+import { Grid } from "~/ui/surfaces/grid";
+import { Panel } from "~/ui/surfaces/panel";
+import { Row } from "~/ui/surfaces/row";
+import { Section } from "~/ui/surfaces/section";
+import { Stack } from "~/ui/surfaces/stack";
 
 import { TaskStatusBoard } from "./charts/task-status-board";
 import {
@@ -562,7 +562,7 @@ function ProjectCard({
       }
       data-current={current || undefined}
       className={cn(
-        "relative transition-colors hover:bg-muted/50",
+        "relative transition-colors hover:bg-well/50",
         current && "border-primary/50 bg-primary/[0.035]",
         selected && "ring-1 ring-primary/30",
       )}

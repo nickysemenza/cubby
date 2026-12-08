@@ -5,8 +5,8 @@ import { suggestApplyPolicy } from "@cubby/schemas/field-suggestion-policy";
 import { useMutation } from "@tanstack/react-query";
 
 import { suggestion } from "~/integrations/tanstack-query/generated/domains/suggestion.gen";
-import { ErrorDisplay } from "~/ui/feedback/error-display";
 import { Button } from "~/ui/primitives/button";
+import { ErrorDisplay } from "~/ui/primitives/error-display";
 
 /** Audited Cubby values are confirmed or vetoed through the assignment policy. */
 export function CubbyFieldActions({

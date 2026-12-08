@@ -7,10 +7,10 @@ import {
   type WorkActionProps,
 } from "~/entity/work-queue/work-actions";
 import { problems } from "~/integrations/tanstack-query/generated/domains/problems.gen";
-import { ErrorDisplay } from "~/ui/feedback/error-display";
-import { Stack } from "~/ui/layout/stack";
-import { Overlay } from "~/ui/overlays/overlay";
-import { Description } from "~/ui/text/description";
+import { Description } from "~/ui/primitives/description";
+import { ErrorDisplay } from "~/ui/primitives/error-display";
+import { Overlay } from "~/ui/surfaces/overlay";
+import { Stack } from "~/ui/surfaces/stack";
 
 /**
  * A Problem's guided flow over its detector items. A diagnostic's queue row

@@ -19,7 +19,7 @@ struct EntityProvenanceSection: View {
             DisclosureGroup(isExpanded: $isExpanded) {
                 if let model {
                     EntityProvenanceView(descriptor: descriptor, model: model)
-                        .padding(.top, FieldGuideTokens.Space.xs)
+                        .padding(.top, CubbyTokens.Space.xs)
                 } else {
                     LoadingIndicator(label: "Loading provenance")
                 }
@@ -67,7 +67,7 @@ struct EntityProvenanceView: View {
     @State private var showingImageChain = false
 
     var body: some View {
-        VStack(alignment: .leading, spacing: FieldGuideTokens.Space.md) {
+        VStack(alignment: .leading, spacing: CubbyTokens.Space.md) {
             if model.isLoading && model.graph == nil {
                 LoadingIndicator(label: "Loading provenance graph")
             } else if let error = model.errorMessage, model.graph == nil {
@@ -143,7 +143,7 @@ struct EntityProvenanceView: View {
 
     @ViewBuilder
     private func layerPeelControls(graph: EntityProvenanceGraphOutput) -> some View {
-        VStack(alignment: .leading, spacing: FieldGuideTokens.Space.xs) {
+        VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
             HStack {
                 Text("Layer-Peel X-Ray")
                     .font(.subheadline.weight(.semibold))
@@ -159,7 +159,7 @@ struct EntityProvenanceView: View {
                 .font(.caption)
                 .foregroundStyle(.secondary)
             ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: FieldGuideTokens.Space.xs) {
+                HStack(spacing: CubbyTokens.Space.xs) {
                     ForEach(graph.layers, id: \.key) { chip in
                         let peeled = model.peeledLayers.contains(chip.key)
                         Button {
@@ -206,9 +206,9 @@ struct EntityProvenanceView: View {
             Text("No facts match the selected ring filter.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
-                .padding(.vertical, FieldGuideTokens.Space.sm)
+                .padding(.vertical, CubbyTokens.Space.sm)
         } else {
-            VStack(alignment: .leading, spacing: FieldGuideTokens.Space.xs) {
+            VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
                 ForEach(rows, id: \.id) { fact in
                     ProvenanceFactRowView(
                         fact: fact,
@@ -239,7 +239,7 @@ private struct ConcentricRingsHeroCard: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: FieldGuideTokens.Space.sm) {
+        VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
             HStack {
                 Text("Influence rings")
                     .font(.subheadline.weight(.semibold))
@@ -252,7 +252,7 @@ private struct ConcentricRingsHeroCard: View {
                 }
             }
 
-            HStack(alignment: .center, spacing: FieldGuideTokens.Space.md) {
+            HStack(alignment: .center, spacing: CubbyTokens.Space.md) {
                 ringsGraphic
                     .frame(width: 136, height: 136)
 
@@ -310,7 +310,7 @@ private struct ConcentricRingsHeroCard: View {
                 .foregroundStyle(.secondary)
             }
         }
-        .padding(FieldGuideTokens.Space.sm)
+        .padding(CubbyTokens.Space.sm)
         .background(
             RoundedRectangle(cornerRadius: 12)
                 .fill(Color.secondary.opacity(0.05))

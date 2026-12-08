@@ -11,16 +11,16 @@ import {
 import { observability } from "~/integrations/tanstack-query/generated/domains/observability.gen";
 import { purchaseImport } from "~/integrations/tanstack-query/generated/domains/purchaseImport.gen";
 import { formatCompactRelative, formatInstant } from "~/lib/date-format";
+import { useDisplayNow } from "~/lib/hooks/use-display-now";
 import { formatCount } from "~/lib/number-format";
-import { ErrorDisplay } from "~/ui/feedback/error-display";
-import { useDisplayNow } from "~/ui/hooks/use-display-now";
-import { Row } from "~/ui/layout/row";
-import { Stack } from "~/ui/layout/stack";
+import type { Fact } from "~/ui/domain/facts";
 import { Button } from "~/ui/primitives/button";
+import { Description } from "~/ui/primitives/description";
+import { ErrorDisplay } from "~/ui/primitives/error-display";
+import { StatusText } from "~/ui/primitives/status-text";
 import { Switch } from "~/ui/primitives/switch";
-import type { Fact } from "~/ui/records/facts";
-import { Description } from "~/ui/text/description";
-import { StatusText } from "~/ui/text/status-text";
+import { Row } from "~/ui/surfaces/row";
+import { Stack } from "~/ui/surfaces/stack";
 
 /**
  * Only Emails the import routed to the member (`needs_member`) wait on them;

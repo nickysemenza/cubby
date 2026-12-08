@@ -2,10 +2,9 @@ import type { RowData } from "@tanstack/react-table";
 import { memo, type ReactNode, useMemo, useRef } from "react";
 
 import { formatCount } from "~/lib/number-format";
-import { CurrencyValue } from "~/ui/values/currency-value";
-
-import { tableMoneyTotals } from "../../ui/data-table/bulk/table-money";
-import type { CubbyTable as ITable } from "../../ui/data-table/table-features";
+import { CurrencyValue } from "~/ui/data-ink/currency-value";
+import { tableMoneyTotals } from "~/ui/data-ink/table/bulk/table-money";
+import type { CubbyTable as ITable } from "~/ui/data-ink/table/table-features";
 
 /** "48 products", or "20+ products" while the server has not counted them. */
 function recordCount({
@@ -24,9 +23,11 @@ function recordCount({
 }
 
 /**
- * The table's one line of totals: always present on a page list, one row tall,
- * and outside the scroll pane so it never scrolls away. Money columns the page
- * does not already total sum their loaded rows and say so.
+ * The Sunroom computed summary footer: always present on a page list, one row
+ * tall, on the well surface outside the scroll pane so it never scrolls away.
+ * Figures are mono and strong; their labels are muted. Money columns the page
+ * does not already total sum their loaded rows and say so, and a partly loaded
+ * list says how many of the counted records are on screen.
  */
 function TableFooterBarImpl<TItem extends RowData>({
   table,
@@ -81,25 +82,38 @@ function TableFooterBarImpl<TItem extends RowData>({
   });
   const shownCount = useRef<string | null>(null);
   if (!loading && !failed) shownCount.current = count;
+  const known = totals?.totalCount;
+  const partlyLoaded =
+    !loading && !failed && known !== undefined && loadedRows < known;
   return (
     <div
       data-table-footer=""
-      className="flex min-h-(--table-row-height) shrink-0 items-center gap-x-3 overflow-hidden border-t border-[var(--border)] bg-background px-2 text-xs whitespace-nowrap text-muted-foreground tabular-nums"
+      className="flex min-h-(--table-row-height) shrink-0 items-center gap-x-3.5 overflow-hidden border-t border-border bg-well px-3 text-xs whitespace-nowrap text-muted-foreground tabular-nums"
     >
       <div
         data-table-pending={pending || loading || failed ? "" : undefined}
-        className="flex min-w-0 items-center gap-x-3"
+        className="flex min-w-0 items-center gap-x-3.5"
       >
-        <output className="font-medium text-foreground">
+        <output className="font-mono font-semibold text-foreground-strong">
           {shownCount.current ?? "…"}
         </output>
+        {partlyLoaded ? (
+          <span data-table-loaded="">
+            <span className="font-mono text-foreground">
+              {formatCount(loadedRows)}
+            </span>{" "}
+            loaded
+          </span>
+        ) : null}
         {money.map((total) => (
           <span key={total.columnId} className="inline-flex items-center gap-1">
-            <CurrencyValue
-              value={total.value}
-              interactive={false}
-              tone={false}
-            />
+            <strong className="font-mono font-semibold text-foreground-strong">
+              <CurrencyValue
+                value={total.value}
+                interactive={false}
+                tone={false}
+              />
+            </strong>
             {total.label}
             {total.partial ? " (loaded)" : ""}
           </span>

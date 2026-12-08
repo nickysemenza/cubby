@@ -7,13 +7,13 @@ import { SparkleIcon } from "@phosphor-icons/react/dist/csr/Sparkle";
 import { cn } from "cn";
 import { type KeyboardEvent, type ReactNode, useEffect, useRef } from "react";
 
-import { Row } from "~/ui/layout/row";
-import { Stack } from "~/ui/layout/stack";
+import { DateDisplay } from "~/ui/data-ink/date-display";
+import { badgeToneTextClass, statusTone } from "~/ui/data-ink/status-tone";
 import { Button } from "~/ui/primitives/button";
-import { Description } from "~/ui/text/description";
-import { KeyHint } from "~/ui/text/key-hint";
-import { DateDisplay } from "~/ui/values/date-display";
-import { badgeToneTextClass, statusTone } from "~/ui/values/status-tone";
+import { Description } from "~/ui/primitives/description";
+import { KeyHint } from "~/ui/primitives/key-hint";
+import { Row } from "~/ui/surfaces/row";
+import { Stack } from "~/ui/surfaces/stack";
 
 /** Confidence → text color, from the shared status tone so every AI-suggestion
  * surface agrees. */

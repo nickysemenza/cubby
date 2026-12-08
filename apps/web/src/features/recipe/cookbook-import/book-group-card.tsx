@@ -16,18 +16,18 @@ import { useSecondClock } from "~/features/run/run-health-model";
 import { recipe } from "~/integrations/tanstack-query/generated/domains/recipe.gen";
 import { flattenRecipes } from "~/lib/cookbook-graph";
 import { cookbookRecipeSignature } from "~/lib/recipe-signature";
-import { formatCountedProgressNote } from "~/ui/feedback/progress-eta";
-import { ProgressMeter, countedProgress } from "~/ui/feedback/progress-meter";
+import { Image } from "~/ui/domain/image";
 import { RemoveButton } from "~/ui/forms/remove-button";
-import { Disclosure } from "~/ui/layout/disclosure";
-import { Panel } from "~/ui/layout/panel";
-import { Row } from "~/ui/layout/row";
-import { Stack } from "~/ui/layout/stack";
-import { Image } from "~/ui/media/image";
 import { Button } from "~/ui/primitives/button";
 import { Checkbox } from "~/ui/primitives/checkbox";
+import { Description } from "~/ui/primitives/description";
 import { Input } from "~/ui/primitives/input";
-import { Description } from "~/ui/text/description";
+import { formatCountedProgressNote } from "~/ui/primitives/progress-eta";
+import { ProgressMeter, countedProgress } from "~/ui/primitives/progress-meter";
+import { Disclosure } from "~/ui/surfaces/disclosure";
+import { Panel } from "~/ui/surfaces/panel";
+import { Row } from "~/ui/surfaces/row";
+import { Stack } from "~/ui/surfaces/stack";
 
 import type { SubRecipeLink } from "../parsed-ingredient-table";
 import {

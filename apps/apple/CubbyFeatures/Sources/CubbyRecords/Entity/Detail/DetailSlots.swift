@@ -161,7 +161,7 @@ enum DetailSlotRegistry {
             OpenOnWebButton(target: target) {
                 HStack {
                     Label(label, systemImage: "safari")
-                    Spacer(minLength: FieldGuideTokens.Space.sm)
+                    Spacer(minLength: CubbyTokens.Space.sm)
                     Image(systemName: "arrow.up.right").foregroundStyle(.secondary).accessibilityHidden(true)
                 }
                 .contentShape(Rectangle())
@@ -217,7 +217,7 @@ private struct ProductJourneySummaryView: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: FieldGuideTokens.Space.xs) {
+        VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
             Text(
                 isService
                     ? "Actual Expenses record charge history; bill amounts may vary."
@@ -255,7 +255,7 @@ private struct ProductJourneySummaryView: View {
         }
         .font(.caption)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.top, FieldGuideTokens.Space.xs)
+        .padding(.top, CubbyTokens.Space.xs)
     }
 }
 
@@ -267,7 +267,7 @@ private struct RunPausedHandoff: View {
     let runID: String
 
     var body: some View {
-        VStack(alignment: .leading, spacing: FieldGuideTokens.Space.xs) {
+        VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
             Label("Run paused", systemImage: "pause.circle")
                 .font(.subheadline.weight(.medium))
             OpenOnWebButton(

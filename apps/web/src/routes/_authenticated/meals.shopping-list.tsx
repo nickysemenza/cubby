@@ -17,8 +17,8 @@ import {
 import { ShoppingListPage } from "~/features/meal/shopping-list-page";
 import { shoppingListRead } from "~/features/meal/use-shopping-list";
 import { pageTitle } from "~/lib/page-title";
-import { Picker } from "~/ui/combobox/picker";
-import type { PickerOption } from "~/ui/combobox/picker-option";
+import { Picker } from "~/ui/forms/picker";
+import type { PickerOption } from "~/ui/forms/picker-option";
 
 const VIEW_OPTIONS: readonly (PickerOption & { value: ShoppingListView })[] = [
   { value: "list", label: "List", icon: <ListIcon className="size-4" /> },

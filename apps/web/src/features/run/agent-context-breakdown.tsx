@@ -10,8 +10,8 @@ import { formatCompactCount, formatCount } from "~/lib/number-format";
 import {
   StaticTable,
   type StaticTableColumn,
-} from "~/ui/data-table/static-table";
-import { Disclosure } from "~/ui/layout/disclosure";
+} from "~/ui/data-ink/table/static-table";
+import { Disclosure } from "~/ui/surfaces/disclosure";
 
 import {
   contextCallsFromMessages,

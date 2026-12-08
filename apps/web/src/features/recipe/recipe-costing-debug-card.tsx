@@ -9,11 +9,11 @@ import { formatEstimate, formatKcal } from "~/lib/nutrition-format";
 import {
   StaticTable,
   type StaticTableColumn,
-} from "~/ui/data-table/static-table";
-import { Row } from "~/ui/layout/row";
-import { Section } from "~/ui/layout/section";
-import { Badge } from "~/ui/reui/badge";
-import { StatusText } from "~/ui/text/status-text";
+} from "~/ui/data-ink/table/static-table";
+import { Badge } from "~/ui/primitives/badge";
+import { StatusText } from "~/ui/primitives/status-text";
+import { Row } from "~/ui/surfaces/row";
+import { Section } from "~/ui/surfaces/section";
 
 import { CopyJsonButton } from "./copy-debug-button";
 

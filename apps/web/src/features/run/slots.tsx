@@ -4,7 +4,7 @@ import { Link } from "@tanstack/react-router";
 import type { DetailRecordOf } from "~/entity/entity-detail/detail-record";
 import type { DetailSlotComponent } from "~/entity/entity-detail/detail-slots";
 import { EntityReportSlot } from "~/entity/entity-detail/report-slot";
-import { Stack } from "~/ui/layout/stack";
+import { Stack } from "~/ui/surfaces/stack";
 
 import { RunActivity } from "./run-activity";
 

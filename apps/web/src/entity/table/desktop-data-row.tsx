@@ -30,35 +30,20 @@ import { isInspectableFieldProvenance } from "~/entity/fields/field-provenance";
 import { fieldResolutionFor } from "~/entity/fields/field-resolution";
 import { ProposalCount } from "~/entity/suggestions/proposal-counts";
 import {
-  semanticChangeValue,
-  ValueChangeScope,
-} from "~/ui/derived/value-change";
-import {
-  DENSE_STALE_BADGE_NODE,
-  DENSE_WAITING_VALUE_NODE,
-} from "~/ui/derived/value-mark";
-import { Button } from "~/ui/primitives/button";
-import {
-  TableCell,
-  TableRow,
-  tableDataCellClassName,
-} from "~/ui/primitives/table";
-import {
   DEFAULT_DENSE_CELL,
   DenseCellContext,
-} from "~/ui/values/stacked-value";
-
+} from "~/ui/data-ink/stacked-value";
 import {
   DesktopCellRail,
   type DesktopFrameCell,
-} from "../../ui/data-table/cell-frame";
+} from "~/ui/data-ink/table/cell-frame";
 import {
   type CachedColumnRenderMeta,
   type ColumnRenderCache,
   columnRenderMeta,
-} from "../../ui/data-table/column-render-cache";
-import { DebugDialog } from "../../ui/data-table/debug-dialog";
-import { rowLineClasses, RowLinesContext } from "../../ui/data-table/density";
+} from "~/ui/data-ink/table/column-render-cache";
+import { DebugDialog } from "~/ui/data-ink/table/debug-dialog";
+import { rowLineClasses, RowLinesContext } from "~/ui/data-ink/table/density";
 import {
   CellKeyProvider,
   railPopupOpen,
@@ -70,10 +55,25 @@ import {
   tableCellKey,
   useCoarsePointer,
   useRowActivity,
-} from "../../ui/data-table/row-activity";
-import type { CubbyRow as Row } from "../../ui/data-table/table-features";
-import type { ColumnExplanation } from "../../ui/data-table/table-meta";
-import type { CenterColumnWindow } from "../../ui/data-table/virtual-body";
+} from "~/ui/data-ink/table/row-activity";
+import type { CubbyRow as Row } from "~/ui/data-ink/table/table-features";
+import type { ColumnExplanation } from "~/ui/data-ink/table/table-meta";
+import type { CenterColumnWindow } from "~/ui/data-ink/table/virtual-body";
+import {
+  semanticChangeValue,
+  ValueChangeScope,
+} from "~/ui/machinery/value-change";
+import {
+  DENSE_STALE_BADGE_NODE,
+  DENSE_WAITING_VALUE_NODE,
+} from "~/ui/machinery/value-mark";
+import { Button } from "~/ui/primitives/button";
+import {
+  TableCell,
+  TableRow,
+  tableDataCellClassName,
+} from "~/ui/primitives/table";
+
 import { columnExplanationResolver } from "./column-explanation";
 import { RelationFieldWorkbench } from "./relation-field-workbench";
 
@@ -489,6 +489,8 @@ interface DesktopDataRowProps<TItem extends RowData> {
   isExpanded: boolean;
   isDebugEnabled: boolean;
   onRowClick?: (row: Row<TItem>) => void;
+  /** Double-click: open the row past its peek. */
+  onRowOpen?: (row: Row<TItem>) => void;
   onRowHover?: (row: Row<TItem>) => void;
   onRowHoverEnd?: (row: Row<TItem>) => void;
   rowClassName: string;
@@ -535,6 +537,7 @@ function DesktopDataRowInner<TItem extends RowData>({
   isCurrent,
   isDebugEnabled,
   onRowClick,
+  onRowOpen,
   onRowHover,
   onRowHoverEnd,
   rowClassName,
@@ -681,6 +684,19 @@ function DesktopDataRowInner<TItem extends RowData>({
         onRowClick && "cursor-pointer",
       )}
       onClick={handleRowClick}
+      onDoubleClick={
+        onRowOpen
+          ? (event: MouseEvent<HTMLTableRowElement>) => {
+              if (isInteractiveEventTarget(event.target)) return;
+              if (
+                !(event.target instanceof Node) ||
+                !event.currentTarget.contains(event.target)
+              )
+                return;
+              onRowOpen(row);
+            }
+          : undefined
+      }
       onClickCapture={(event) => {
         if (
           !onRowClick ||
@@ -794,6 +810,7 @@ function rowPropsAreEqual<TItem extends RowData>(
     previous.isCurrent === next.isCurrent &&
     previous.isDebugEnabled === next.isDebugEnabled &&
     previous.onRowClick === next.onRowClick &&
+    previous.onRowOpen === next.onRowOpen &&
     previous.onRowHover === next.onRowHover &&
     previous.onRowHoverEnd === next.onRowHoverEnd &&
     previous.rowClassName === next.rowClassName &&

@@ -28,16 +28,16 @@ import { ledgerParty } from "~/integrations/tanstack-query/generated/domains/led
 import { authClient } from "~/lib/auth-client";
 import { hasGmailReadonlyScope } from "~/lib/google-auth";
 import { GMAIL_READONLY_SCOPE } from "~/lib/google-auth-constants";
-import type { ComboboxItem } from "~/ui/combobox/combobox-types";
-import { IndexedSections } from "~/ui/data-table/indexed-sections";
-import { showErrorToast } from "~/ui/feedback/error-details";
-import { QuerySection } from "~/ui/feedback/query-section";
-import { Row } from "~/ui/layout/row";
-import { Stack } from "~/ui/layout/stack";
+import { IndexedSections } from "~/ui/data-ink/table/indexed-sections";
+import { RecordList } from "~/ui/domain/record-list";
+import type { ComboboxItem } from "~/ui/forms/combobox-types";
 import { Button } from "~/ui/primitives/button";
-import { RecordList } from "~/ui/records/record-list";
-import { Description } from "~/ui/text/description";
-import { StatusText } from "~/ui/text/status-text";
+import { Description } from "~/ui/primitives/description";
+import { showErrorToast } from "~/ui/primitives/error-details";
+import { QuerySection } from "~/ui/primitives/query-section";
+import { StatusText } from "~/ui/primitives/status-text";
+import { Row } from "~/ui/surfaces/row";
+import { Stack } from "~/ui/surfaces/stack";
 
 export function SettingsPage({
   purchaseAgent,

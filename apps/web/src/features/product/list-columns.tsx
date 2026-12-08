@@ -52,15 +52,15 @@ import {
 import { product as productOperations } from "~/integrations/tanstack-query/generated/domains/product.gen";
 import { isOperationQueryKey } from "~/integrations/tanstack-query/operation-catalog";
 import { formatCurrency } from "~/lib/number-format";
-import type { PickerOption } from "~/ui/combobox/picker-option";
-import { booleanCellOptions } from "~/ui/combobox/select-options";
-import { treePickerItems } from "~/ui/combobox/tree-items";
 import {
   createCubbyColumnCollection,
   createCubbyColumnHelper,
   type CubbyColumnCollection,
-} from "~/ui/data-table/table-features";
-import { NoneValue } from "~/ui/text/none-value";
+} from "~/ui/data-ink/table/table-features";
+import type { PickerOption } from "~/ui/forms/picker-option";
+import { booleanCellOptions } from "~/ui/forms/select-options";
+import { treePickerItems } from "~/ui/forms/tree-items";
+import { NoneValue } from "~/ui/primitives/none-value";
 
 import {
   defineListOverride,

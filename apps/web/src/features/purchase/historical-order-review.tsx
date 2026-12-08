@@ -10,11 +10,11 @@ import {
 } from "~/entity/work-queue/work-actions";
 import { purchaseImport } from "~/integrations/tanstack-query/generated/domains/purchaseImport.gen";
 import { formatCurrency } from "~/lib/number-format";
-import { ErrorDisplay } from "~/ui/feedback/error-display";
-import { Row } from "~/ui/layout/row";
-import { Overlay } from "~/ui/overlays/overlay";
+import { RecordPillHost } from "~/ui/domain/record-pill";
 import { Button } from "~/ui/primitives/button";
-import { RecordPillHost } from "~/ui/records/record-pill";
+import { ErrorDisplay } from "~/ui/primitives/error-display";
+import { Overlay } from "~/ui/surfaces/overlay";
+import { Row } from "~/ui/surfaces/row";
 
 type ExpenseId = Extract<
   SourceOrderReconciliationResolution,

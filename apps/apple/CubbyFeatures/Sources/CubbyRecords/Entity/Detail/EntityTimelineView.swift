@@ -25,7 +25,7 @@ struct EntityTimelineView: View {
             Section {
                 ForEach(timeline.stats, id: \.key) { stat in
                     LabeledContent(stat.label) {
-                        Text(stat.value).font(.fieldGuideData)
+                        Text(stat.value).font(.cubbyData)
                     }
                 }
             }
@@ -116,18 +116,18 @@ private struct TimelineEventRow: View {
     }
 
     var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: FieldGuideTokens.Space.sm) {
-            StatusChip(text: displayKind)
+        HStack(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.sm) {
+            StatusPill(text: displayKind)
             VStack(alignment: .leading, spacing: 2) {
-                Text(event.label).font(.fieldGuideBody)
+                Text(event.label).font(.cubbyBody)
                 if case .value(.some(let detail)) = event.detail, detail != displayKind {
                     Text(detail).font(.caption).foregroundStyle(.secondary)
                 }
             }
-            Spacer(minLength: FieldGuideTokens.Space.sm)
+            Spacer(minLength: CubbyTokens.Space.sm)
             amount
         }
-        .frame(minHeight: FieldGuideTokens.touchTarget)
+        .frame(minHeight: CubbyTokens.touchTarget)
     }
 
     /// `amount` is signed USD by contract (an Expense cost; negative is money recovered), never an
@@ -141,12 +141,12 @@ private struct TimelineEventRow: View {
             Text("Amount unknown").font(.caption).foregroundStyle(.secondary)
         case .value(.some(let value)) where value < 0:
             Text("\(ValueFormat.currency(-value)) recovered")
-                .font(.fieldGuideData)
-                .foregroundStyle(FieldGuideTokens.positive)
+                .font(.cubbyData)
+                .foregroundStyle(CubbyTokens.positive)
         case .value(.some(let value)):
             Text(ValueFormat.currency(value))
-                .font(.fieldGuideData)
-                .foregroundStyle(FieldGuideTokens.graphiteSecondary)
+                .font(.cubbyData)
+                .foregroundStyle(CubbyTokens.graphiteSecondary)
         }
     }
 }
@@ -157,10 +157,10 @@ private struct LifecycleRowView: View {
     let extent: ClosedRange<Date>
 
     var body: some View {
-        VStack(alignment: .leading, spacing: FieldGuideTokens.Space.xs) {
-            HStack(spacing: FieldGuideTokens.Space.sm) {
+        VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
+            HStack(spacing: CubbyTokens.Space.sm) {
                 Thumb(url: row.imageUrl.valueIfPresent.flatMap { $0 }.flatMap(URL.init(string:)), size: 28)
-                Text(row.name).font(.fieldGuideLabel).lineLimit(1)
+                Text(row.name).font(.cubbyLabel).lineLimit(1)
                 Spacer()
                 Text(span).font(.caption).foregroundStyle(.secondary).monospacedDigit()
             }
@@ -168,7 +168,7 @@ private struct LifecycleRowView: View {
                 let track = Path(
                     roundedRect: CGRect(x: 0, y: size.height / 2 - 1, width: size.width, height: 2),
                     cornerRadius: 1)
-                context.fill(track, with: .color(FieldGuideTokens.hairline))
+                context.fill(track, with: .color(CubbyTokens.hairline))
                 for interval in row.intervals {
                     guard let start = interval.start.date() else { continue }
                     let end = interval.end.valueIfPresent??.date() ?? .now
@@ -178,10 +178,10 @@ private struct LifecycleRowView: View {
                         roundedRect: CGRect(x: x0, y: size.height / 2 - 5, width: x1 - x0, height: 10),
                         cornerRadius: 5)
                     if interval.confident {
-                        context.fill(bar, with: .color(FieldGuideTokens.interaction))
+                        context.fill(bar, with: .color(CubbyTokens.interaction))
                     } else {
                         context.stroke(
-                            bar, with: .color(FieldGuideTokens.interaction),
+                            bar, with: .color(CubbyTokens.interaction),
                             style: StrokeStyle(lineWidth: 1.5, dash: [4, 3]))
                     }
                 }
@@ -189,13 +189,13 @@ private struct LifecycleRowView: View {
                     guard let day = marker.date.date() else { continue }
                     let x = position(day, in: size.width)
                     let dot = Path(ellipseIn: CGRect(x: x - 4, y: size.height / 2 - 4, width: 8, height: 8))
-                    context.fill(dot, with: .color(FieldGuideTokens.graphite))
+                    context.fill(dot, with: .color(CubbyTokens.foreground))
                 }
             }
             .frame(height: 20)
             .accessibilityLabel("\(row.name): \(accessibilitySummary)")
         }
-        .padding(.vertical, FieldGuideTokens.Space.xs)
+        .padding(.vertical, CubbyTokens.Space.xs)
     }
 
     private func position(_ date: Date, in width: CGFloat) -> CGFloat {

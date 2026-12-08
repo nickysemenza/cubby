@@ -15,12 +15,12 @@ import {
 } from "~/features/garden/garden-schedule";
 import { usePlantingScheduleLabel } from "~/features/garden/planting-schedule-label";
 import { ScheduleGrid } from "~/features/schedule/schedule-grid";
-import { ErrorDisplay } from "~/ui/feedback/error-display";
-import { Row } from "~/ui/layout/row";
-import { Stack } from "~/ui/layout/stack";
-import { PrevNextButtons } from "~/ui/navigation/prev-next-buttons";
 import { Button } from "~/ui/primitives/button";
-import { Description } from "~/ui/text/description";
+import { Description } from "~/ui/primitives/description";
+import { ErrorDisplay } from "~/ui/primitives/error-display";
+import { PrevNextButtons } from "~/ui/surfaces/prev-next-buttons";
+import { Row } from "~/ui/surfaces/row";
+import { Stack } from "~/ui/surfaces/stack";
 
 function searchYear(value: ListSlotProps["search"]["year"]): number {
   const parsed = Number(value);

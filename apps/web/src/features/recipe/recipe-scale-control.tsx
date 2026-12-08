@@ -3,23 +3,23 @@ import { Link } from "@tanstack/react-router";
 import { useId, useMemo, useState } from "react";
 
 import type { DetailRecordOf } from "~/entity/entity-detail/detail-record";
+import { useHydrated } from "~/lib/hooks/use-hydrated";
 import type { CalculateTotalsResult } from "~/lib/recipe-costing";
 import { roundTo } from "~/lib/round-to";
-import { Picker } from "~/ui/combobox/picker";
-import type { PickerOption } from "~/ui/combobox/picker-option";
 import { NumberInput } from "~/ui/forms/number-input";
+import { Picker } from "~/ui/forms/picker";
+import type { PickerOption } from "~/ui/forms/picker-option";
 import { RemoveButton } from "~/ui/forms/remove-button";
-import { useHydrated } from "~/ui/hooks/use-hydrated";
-import { Row } from "~/ui/layout/row";
-import { Stack } from "~/ui/layout/stack";
 import { Button } from "~/ui/primitives/button";
+import { Description } from "~/ui/primitives/description";
 import { Label } from "~/ui/primitives/label";
 import {
   Popover,
   PopoverContent,
   PopoverTrigger,
 } from "~/ui/primitives/popover";
-import { Description } from "~/ui/text/description";
+import { Row } from "~/ui/surfaces/row";
+import { Stack } from "~/ui/surfaces/stack";
 
 import { getIngredientName } from "../../entity/presentation/recipe-utils";
 import { resolveScaleFactor, type ScaleAnchor } from "./recipe-scaling";

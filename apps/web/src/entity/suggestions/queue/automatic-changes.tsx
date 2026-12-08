@@ -8,9 +8,9 @@ import { useState } from "react";
 import { AuditLogList } from "~/entity/audit-log/audit-log-list";
 import { suggestion } from "~/integrations/tanstack-query/generated/domains/suggestion.gen";
 import { suggestions } from "~/integrations/tanstack-query/generated/domains/suggestions.gen";
-import { Picker } from "~/ui/combobox/picker";
-import { ErrorDisplay } from "~/ui/feedback/error-display";
+import { Picker } from "~/ui/forms/picker";
 import { Button } from "~/ui/primitives/button";
+import { ErrorDisplay } from "~/ui/primitives/error-display";
 
 import { RecordLink } from "./suggestion-values";
 

@@ -8,17 +8,17 @@ import { useState } from "react";
 import { z } from "zod";
 
 import { copyTextWithToast } from "~/lib/clipboard";
-import { StaticTable } from "~/ui/data-table/static-table";
+import { useHydrated } from "~/lib/hooks/use-hydrated";
+import { StaticTable } from "~/ui/data-ink/table/static-table";
+import { Button } from "~/ui/primitives/button";
+import { Description } from "~/ui/primitives/description";
 import {
   ActionFailureNotice,
   InlineLoadFailure,
-} from "~/ui/feedback/load-failure";
-import { useHydrated } from "~/ui/hooks/use-hydrated";
-import { Row } from "~/ui/layout/row";
-import { Stack } from "~/ui/layout/stack";
-import { Button } from "~/ui/primitives/button";
-import { Description } from "~/ui/text/description";
-import { StatusText } from "~/ui/text/status-text";
+} from "~/ui/primitives/load-failure";
+import { StatusText } from "~/ui/primitives/status-text";
+import { Row } from "~/ui/surfaces/row";
+import { Stack } from "~/ui/surfaces/stack";
 
 const STATUS_KEY = ["chatgpt", "status"];
 const DISCONNECTED = z.object({ disconnected: z.boolean() });
@@ -216,7 +216,7 @@ export function ChatGptPlanSettings() {
               </code>
               .
             </p>
-            <code className="rounded-md bg-muted p-3 text-xs break-all">
+            <code className="rounded-well bg-well p-3 text-xs break-all">
               {command}
             </code>
             <Row gap="sm" wrap>

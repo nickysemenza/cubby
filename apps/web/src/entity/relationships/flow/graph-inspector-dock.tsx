@@ -39,17 +39,17 @@ import {
 import { PhysicalConnectionsPanel } from "~/entity/relationships/physical-connections";
 import type { GraphExplorerOperations } from "~/entity/relationships/use-graph-explorer";
 import { formatCount, formatCurrency } from "~/lib/number-format";
-import { ErrorDisplay } from "~/ui/feedback/error-display";
-import { Disclosure } from "~/ui/layout/disclosure";
-import { Row } from "~/ui/layout/row";
-import { Stack } from "~/ui/layout/stack";
+import { Badge } from "~/ui/primitives/badge";
 import { Button } from "~/ui/primitives/button";
+import { Description } from "~/ui/primitives/description";
+import { ErrorDisplay } from "~/ui/primitives/error-display";
 import { Input } from "~/ui/primitives/input";
 import { Separator } from "~/ui/primitives/separator";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "~/ui/primitives/tabs";
 import { LazyTooltip } from "~/ui/primitives/tooltip";
-import { Badge } from "~/ui/reui/badge";
-import { Description } from "~/ui/text/description";
+import { Disclosure } from "~/ui/surfaces/disclosure";
+import { Row } from "~/ui/surfaces/row";
+import { Stack } from "~/ui/surfaces/stack";
 
 import type { GraphNodeViewModel } from "./graph-flow-types";
 import type { GraphSubgraphAnswer } from "./graph-lenses";

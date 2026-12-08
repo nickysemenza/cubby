@@ -5,11 +5,11 @@ import { useState } from "react";
 
 import { entityDetailLink, isShortcodeRoutedEntity } from "~/entity/entities";
 import { suggestions } from "~/integrations/tanstack-query/generated/domains/suggestions.gen";
-import { useSectionEmpty } from "~/ui/data-table/detail-section-state";
-import { ErrorDisplay } from "~/ui/feedback/error-display";
-import { useHydratedLoading } from "~/ui/hooks/use-hydrated";
-import { Stack } from "~/ui/layout/stack";
-import { RecordList, RecordRow } from "~/ui/records/record-list";
+import { useHydratedLoading } from "~/lib/hooks/use-hydrated";
+import { useSectionEmpty } from "~/ui/data-ink/table/detail-section-state";
+import { RecordList, RecordRow } from "~/ui/domain/record-list";
+import { ErrorDisplay } from "~/ui/primitives/error-display";
+import { Stack } from "~/ui/surfaces/stack";
 
 import {
   recordSuggestionPage,

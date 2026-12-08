@@ -6,7 +6,7 @@ import { z } from "zod";
 import { entityListFor } from "~/entity/entity-list-query";
 import { readRecordField } from "~/entity/entity-references";
 import { listEntities, type ListEntity } from "~/entity/model/list-contracts";
-import type { RecordPillFact } from "~/ui/records/record-pill";
+import type { RecordPillFact } from "~/ui/domain/record-pill";
 
 import { recordFact, recordQualifier } from "../record-pill-identity";
 

@@ -21,9 +21,9 @@ import { PickerField } from "~/entity/forms/picker-field";
 import { useEntityMetadata } from "~/entity/metadata";
 import { referenceEntitySearch } from "~/entity/picker/reference-entity-search";
 import { financialTransaction } from "~/integrations/tanstack-query/generated/domains/financialTransaction.gen";
-import { Row } from "~/ui/layout/row";
-import { Stack } from "~/ui/layout/stack";
 import { Button } from "~/ui/primitives/button";
+import { Row } from "~/ui/surfaces/row";
+import { Stack } from "~/ui/surfaces/stack";
 
 const AccountSearch = referenceEntitySearch("financialAccount");
 const PurchaseSearch = referenceEntitySearch("purchase");

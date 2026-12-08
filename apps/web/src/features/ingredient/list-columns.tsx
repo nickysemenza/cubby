@@ -23,16 +23,16 @@ import {
   createCubbyColumnCollection,
   createCubbyColumnHelper,
   type CubbyColumnCollection,
-} from "~/ui/data-table/table-features";
-import { attachCubbyColumnMeta } from "~/ui/data-table/table-meta";
-import { Row } from "~/ui/layout/row";
+} from "~/ui/data-ink/table/table-features";
+import { attachCubbyColumnMeta } from "~/ui/data-ink/table/table-meta";
+import { ChipCluster } from "~/ui/domain/chip-cluster";
+import { NoneValue } from "~/ui/primitives/none-value";
 import {
   Tooltip,
   TooltipContent,
   TooltipTrigger,
 } from "~/ui/primitives/tooltip";
-import { ChipCluster } from "~/ui/records/chip-cluster";
-import { NoneValue } from "~/ui/text/none-value";
+import { Row } from "~/ui/surfaces/row";
 
 import { useStableIds } from "../../entity/list-columns/stable-ids";
 import { defineListOverride } from "../../entity/list-columns/types";

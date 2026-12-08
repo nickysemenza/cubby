@@ -13,10 +13,10 @@ struct IngredientNutritionProductSlot: View {
         if let chosen = row.raw["nutritionProduct"], let display = chosen["display"],
             let title = display["title"]?.stringValue
         {
-            VStack(alignment: .leading, spacing: FieldGuideTokens.Space.sm) {
+            VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
                 if let productID = chosen["productId"]?.stringValue {
                     NavigationLink(value: Route.entityDetail(.product, id: productID)) {
-                        Text(Self.caption(chosen)).frame(minHeight: FieldGuideTokens.touchTarget)
+                        Text(Self.caption(chosen)).frame(minHeight: CubbyTokens.touchTarget)
                     }
                 }
                 Text(title).font(.headline)
@@ -71,7 +71,7 @@ struct CookbookContentsSlot: View {
     @State private var error: String?
 
     var body: some View {
-        VStack(alignment: .leading, spacing: FieldGuideTokens.Space.sm) {
+        VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
             if let usage {
                 CookbookContentsList(usage: usage)
             } else if let error {
@@ -131,7 +131,7 @@ struct CookbookContentsList: View {
             ForEach(usage.rows.prefix(visibleCount), id: \.ingredientId) { row in
                 NavigationLink(value: Route.entityDetail(.ingredient, id: row.ingredientId)) {
                     LabeledContent(row.name, value: usageLabel(row))
-                        .frame(minHeight: FieldGuideTokens.touchTarget)
+                        .frame(minHeight: CubbyTokens.touchTarget)
                 }
             }
             if usage.rows.count > visibleCount {
@@ -161,13 +161,13 @@ struct CookbookImportProgressSlot: View {
         let imported = row.raw.recordValue("recipeCount")?.doubleValue
         let source = row.raw.recordValue("sourceRecipeCount")?.doubleValue
         let retired = row.raw.recordValue("needsReextract")?.boolValue
-        VStack(alignment: .leading, spacing: FieldGuideTokens.Space.sm) {
+        VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
             if retired == true {
                 Label(
                     "Extracted with a retired format. Re-extract from the EPUB on web to restore the source, its run report, and sub-recipe links.",
                     systemImage: "exclamationmark.triangle"
                 )
-                .font(.caption).foregroundStyle(FieldGuideTokens.warning)
+                .font(.caption).foregroundStyle(CubbyTokens.warning)
             }
             if let imported, let source {
                 if source > 0 {

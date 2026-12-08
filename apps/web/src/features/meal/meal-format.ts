@@ -11,7 +11,7 @@ import { formatCalendarDay } from "~/lib/date-format";
 import {
   tryFormatAmount,
   tryFormatAmountShopper,
-} from "~/ui/text/format-amount";
+} from "~/ui/primitives/format-amount";
 
 import type { ShoppingRow } from "./shopping-model";
 

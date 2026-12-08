@@ -20,13 +20,13 @@ struct EntityFilterChipBar: View {
         let chips = EntityFilterDraft.chips(in: descriptor, state: filters, recordName: names.name)
         if !chips.isEmpty {
             // Edit stays pinned outside the scroll, so it is reachable however many chips there are.
-            HStack(spacing: FieldGuideTokens.Space.xs) {
+            HStack(spacing: CubbyTokens.Space.xs) {
                 ScrollView(.horizontal) {
-                    HStack(spacing: FieldGuideTokens.Space.xs) {
+                    HStack(spacing: CubbyTokens.Space.xs) {
                         ForEach(chips) { chip in chipButton(chip) }
                     }
-                    .padding(.leading, FieldGuideTokens.Space.md)
-                    .padding(.trailing, onEdit == nil ? FieldGuideTokens.Space.md : 0)
+                    .padding(.leading, CubbyTokens.Space.md)
+                    .padding(.trailing, onEdit == nil ? CubbyTokens.Space.md : 0)
                 }
                 .scrollIndicators(.hidden)
                 if let onEdit {
@@ -34,8 +34,8 @@ struct EntityFilterChipBar: View {
                         .font(.footnote)
                         .buttonStyle(.borderless)
                         .fixedSize()
-                        .frame(minHeight: FieldGuideTokens.hitTarget)
-                        .padding(.trailing, FieldGuideTokens.Space.md)
+                        .frame(minHeight: CubbyTokens.hitTarget)
+                        .padding(.trailing, CubbyTokens.Space.md)
                         .accessibilityLabel("Edit filters")
                         .accessibilityIdentifier("browse.\(descriptor.key.rawValue).chip.edit")
                 }
@@ -56,7 +56,7 @@ struct EntityFilterChipBar: View {
             draft.remove(chip, in: descriptor)
             apply(draft.state)
         } label: {
-            HStack(spacing: FieldGuideTokens.Space.xs) {
+            HStack(spacing: CubbyTokens.Space.xs) {
                 Text(shortLabel(chip))
                     .lineLimit(1)
                     .truncationMode(.tail)
@@ -68,14 +68,14 @@ struct EntityFilterChipBar: View {
             .font(.footnote)
             .frame(maxWidth: Self.chipMaxWidth)
             .fixedSize(horizontal: true, vertical: false)
-            .padding(.horizontal, FieldGuideTokens.Space.sm)
-            .padding(.vertical, FieldGuideTokens.Space.xs)
-            .background(Capsule().fill(FieldGuideTokens.inset))
-            .overlay(Capsule().strokeBorder(FieldGuideTokens.hairline))
+            .padding(.horizontal, CubbyTokens.Space.sm)
+            .padding(.vertical, CubbyTokens.Space.xs)
+            .background(Capsule().fill(CubbyTokens.inset))
+            .overlay(Capsule().strokeBorder(CubbyTokens.hairline))
             #if os(iOS)
-                .frame(minHeight: FieldGuideTokens.touchTarget)
+                .frame(minHeight: CubbyTokens.touchTarget)
             #else
-                .padding(.vertical, FieldGuideTokens.Space.xs)
+                .padding(.vertical, CubbyTokens.Space.xs)
             #endif
             .contentShape(Rectangle())
         }

@@ -9,10 +9,13 @@ import {
   nivoBarChrome,
   nivoChartTheme,
   nivoCurrencyAxis,
+  type SunroomPattern,
+  sunroomHatchDefs,
 } from "~/lib/nivo-theme";
 import { formatCurrency } from "~/lib/number-format";
-import { ChartTooltip } from "~/ui/charts/chart-tooltip";
-import { ResponsiveBar } from "~/ui/charts/nivo-responsive";
+import { ChartTooltip } from "~/ui/data-ink/chart-tooltip";
+import { NivoChartCard } from "~/ui/data-ink/nivo-chart-card";
+import { ResponsiveBar } from "~/ui/data-ink/nivo-responsive";
 
 /** A clicked segment's source: a baseline bucket's Ledger rows or a project. */
 export type CashFlowSegmentTarget =
@@ -25,6 +28,8 @@ type Segment = {
   /** The bucket's record identity, for its mark; null for a plain series. */
   mark: { entity: ShortcodeEntity; id: string; emoji: string | null } | null;
   color: string;
+  /** Committed spend is hatched and scenarios dotted: neither has happened. */
+  pattern?: SunroomPattern;
   target: CashFlowSegmentTarget | null;
 };
 
@@ -73,6 +78,7 @@ export const cashFlowSegments = (data: CashFlowProjectionOut): Segment[] => [
     label: "Committed",
     mark: null,
     color: COMMITTED_COLOR,
+    pattern: "hatch",
     target: null,
   },
   {
@@ -80,6 +86,7 @@ export const cashFlowSegments = (data: CashFlowProjectionOut): Segment[] => [
     label: "Scenario outflow",
     mark: null,
     color: SCENARIO_OUT_COLOR,
+    pattern: "dots",
     target: null,
   },
   {
@@ -87,6 +94,7 @@ export const cashFlowSegments = (data: CashFlowProjectionOut): Segment[] => [
     label: "Scenario inflow",
     mark: null,
     color: SCENARIO_IN_COLOR,
+    pattern: "dots",
     target: null,
   },
 ];
@@ -177,10 +185,31 @@ export function CashFlowChart({
       stack(row, -1),
       row.net,
     ]);
+    const totals = segments.flatMap((segment) => {
+      const value = rows.reduce(
+        (sum, row) => sum + Number(row[segment.key] ?? 0),
+        0,
+      );
+      return value === 0 ? [] : [{ segment, value }];
+    });
     return {
       segments,
       byKey,
       rows,
+      totals,
+      patterned: sunroomHatchDefs(
+        segments.flatMap((segment) =>
+          segment.pattern
+            ? [
+                {
+                  key: segment.key,
+                  color: segment.color,
+                  pattern: segment.pattern,
+                },
+              ]
+            : [],
+        ),
+      ),
       netLine: netLineLayer(rows),
       valueScale: {
         type: "linear" as const,
@@ -193,72 +222,103 @@ export function CashFlowChart({
 
   const stride = Math.ceil(view.rows.length / 12);
   return (
-    <div className="h-[340px]">
-      <ResponsiveBar<MonthDatum>
-        data={view.rows}
-        keys={view.segments.map((segment) => segment.key)}
-        indexBy="label"
-        margin={{ top: 12, right: 16, bottom: 36, left: 64 }}
-        padding={0.35}
-        valueScale={view.valueScale}
-        colors={({ id }) =>
-          view.byKey.get(String(id))?.color ?? "var(--chart-neutral)"
-        }
-        {...nivoBarChrome}
-        axisBottom={{
-          tickSize: 0,
-          tickPadding: 8,
-          tickValues: view.rows
-            .map((row) => row.label)
-            .filter((_, index) => index % stride === 0),
-        }}
-        axisLeft={nivoCurrencyAxis}
-        enableLabel={false}
-        enableGridX={false}
-        enableGridY
-        markers={[
-          {
-            axis: "y",
-            value: 0,
-            lineStyle: { stroke: "var(--foreground)", strokeWidth: 1 },
-          },
-        ]}
-        layers={["grid", "axes", "bars", "markers", view.netLine]}
-        onClick={(datum) => {
-          const target = view.byKey.get(String(datum.id))?.target;
-          if (target) onOpen(target);
-        }}
-        tooltip={({ id, value, indexValue, data: row }) => {
-          const segment = view.byKey.get(String(id));
-          return (
-            <ChartTooltip>
-              <div className="mb-1 font-medium">{indexValue}</div>
-              <div className="flex items-center gap-2">
-                <span
-                  className="size-2.5 rounded-full"
-                  style={{ backgroundColor: segment?.color }}
-                />
-                <RecordBucketLabel
-                  entity={segment?.mark?.entity ?? null}
-                  id={segment?.mark?.id ?? ""}
-                  emoji={segment?.mark?.emoji}
-                  size={12}
-                >
-                  {segment?.label ?? id}
-                </RecordBucketLabel>
-                <strong className="ml-auto tabular-nums">
-                  {formatCurrency(Math.abs(value ?? 0))}
-                </strong>
-              </div>
-              <div className="mt-1 text-xs text-muted-foreground tabular-nums">
-                Net {formatCurrency(row.net)}
-                {segment?.target ? " · Click to open" : ""}
-              </div>
-            </ChartTooltip>
-          );
-        }}
-        theme={nivoChartTheme}
-      />
-    </div>
+    <NivoChartCard
+      rows={view.totals.map(({ segment, value }) => ({
+        key: segment.key,
+        label: (
+          <RecordBucketLabel
+            entity={segment.mark?.entity ?? null}
+            id={segment.mark?.id ?? ""}
+            emoji={segment.mark?.emoji}
+            size={12}
+          >
+            {segment.label}
+          </RecordBucketLabel>
+        ),
+        value,
+        color: segment.color,
+        pattern: segment.pattern,
+        detail:
+          segment.key === "scenarioInflow"
+            ? "Inflow, drawn below the axis"
+            : undefined,
+        onSelect: segment.target
+          ? () => {
+              if (segment.target) onOpen(segment.target);
+            }
+          : undefined,
+      }))}
+      rowsLabel="Projected cash flow by series across the horizon"
+      totalLabel="Outflow net of scenario inflow"
+    >
+      <div className="h-[340px]">
+        <ResponsiveBar<MonthDatum>
+          data={view.rows}
+          keys={view.segments.map((segment) => segment.key)}
+          indexBy="label"
+          margin={{ top: 12, right: 16, bottom: 36, left: 64 }}
+          padding={0.35}
+          valueScale={view.valueScale}
+          colors={({ id }) =>
+            view.byKey.get(String(id))?.color ?? "var(--chart-neutral)"
+          }
+          {...view.patterned}
+          {...nivoBarChrome}
+          axisBottom={{
+            tickSize: 0,
+            tickPadding: 8,
+            tickValues: view.rows
+              .map((row) => row.label)
+              .filter((_, index) => index % stride === 0),
+          }}
+          axisLeft={nivoCurrencyAxis}
+          enableLabel={false}
+          enableGridX={false}
+          enableGridY
+          markers={[
+            {
+              axis: "y",
+              value: 0,
+              lineStyle: { stroke: "var(--foreground)", strokeWidth: 1 },
+            },
+          ]}
+          layers={["grid", "axes", "bars", "markers", view.netLine]}
+          onClick={(datum) => {
+            const target = view.byKey.get(String(datum.id))?.target;
+            if (target) onOpen(target);
+          }}
+          tooltip={({ id, value, indexValue, data: row }) => {
+            const segment = view.byKey.get(String(id));
+            return (
+              <ChartTooltip>
+                <div className="mb-1 font-medium">{indexValue}</div>
+                <div className="flex items-center gap-2">
+                  <span
+                    className="size-2.5 rounded-full"
+                    style={{ backgroundColor: segment?.color }}
+                  />
+                  <RecordBucketLabel
+                    entity={segment?.mark?.entity ?? null}
+                    id={segment?.mark?.id ?? ""}
+                    emoji={segment?.mark?.emoji}
+                    size={12}
+                  >
+                    {segment?.label ?? id}
+                  </RecordBucketLabel>
+                  <strong className="ml-auto tabular-nums">
+                    {formatCurrency(Math.abs(value ?? 0))}
+                  </strong>
+                </div>
+                <div className="mt-1 text-xs text-muted-foreground tabular-nums">
+                  Net {formatCurrency(row.net)}
+                  {segment?.target ? " · Click to open" : ""}
+                </div>
+              </ChartTooltip>
+            );
+          }}
+          theme={nivoChartTheme}
+        />
+      </div>
+    </NivoChartCard>
   );
 }

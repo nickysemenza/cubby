@@ -87,7 +87,7 @@ struct DetailActivitySection: View {
         if hasMore {
             Button(isLoadingMore ? "Loading…" : "Show older") { onLoadMore() }
                 .disabled(isLoadingMore)
-                .frame(minHeight: FieldGuideTokens.touchTarget, alignment: .leading)
+                .frame(minHeight: CubbyTokens.touchTarget, alignment: .leading)
         }
     }
 
@@ -116,7 +116,7 @@ struct DetailActivitySection: View {
         let entity = EntityCatalog[event.entity]
         let title = isRecord ? event.title : changeVerb(event.title)
         let subtitle = isRecord ? event.subtitle : changedFieldLabels(event)
-        return RecordListRow(
+        return CompactEntityRow(
             title: title,
             imageURL: isRecord ? event.imageURL : nil,
             symbol: entity.sfSymbol,
@@ -130,7 +130,7 @@ struct DetailActivitySection: View {
         } rail: {
             if let cents = event.amountCents {
                 Text(ValueFormat.currency(Double(cents) / 100))
-                    .font(.fieldGuideData)
+                    .font(.cubbyData)
             } else if !event.allDay {
                 Text(DatePresentation.timestamp(event.date).absolute)
                     .monospacedDigit()
@@ -172,7 +172,7 @@ private struct CubbyChangesRow<Row: View>: View {
             )
             .font(.subheadline)
             .foregroundStyle(.secondary)
-            .frame(minHeight: FieldGuideTokens.touchTarget)
+            .frame(minHeight: CubbyTokens.touchTarget)
         }
         .accessibilityIdentifier("detail.activity.cubby")
     }

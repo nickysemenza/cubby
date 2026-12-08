@@ -28,10 +28,23 @@ import { recordOpeningState } from "~/entity/navigation/record-opening-state";
 import {
   matchesMediaQuery,
   subscribeMediaQuery,
-} from "~/ui/hooks/use-media-query";
-import { SidePanel } from "~/ui/overlays/side-panel";
+} from "~/lib/hooks/use-media-query";
 import { Button } from "~/ui/primitives/button";
 import { Sheet, SheetContent, SheetTitle } from "~/ui/primitives/sheet";
+import { NestedSheet } from "~/ui/surfaces/nested-sheet";
+import { SidePanel } from "~/ui/surfaces/side-panel";
+
+type PeekComponent = typeof import("../entity-detail/entity-peek").EntityPeek;
+type PeekCodeState =
+  | { kind: "loading" }
+  | { kind: "ready"; Component: PeekComponent }
+  | { kind: "failed"; error: unknown };
+let resolvedPeek: PeekComponent | undefined;
+const loadPeek = () =>
+  import("../entity-detail/entity-peek").then((module) => {
+    resolvedPeek = module.EntityPeek;
+    return module;
+  });
 
 type Inspector =
   typeof import("../entity-detail/entity-workbench-inspector").EntityWorkbenchInspector;
@@ -150,7 +163,24 @@ export interface UseEntityPreviewOptions {
   browserOperations?: EntityPreviewBrowserOperations;
   /** Viewport seam; production reads matchMedia, tests use a memory store. */
   presentationPort?: PreviewPresentationPort;
+  /**
+   * The Sunroom detail continuum in place of the docked panel, from tablet
+   * up: a click or Space peeks (Level 1), Enter or a double-click expands to
+   * the Nested Sheet (Level 2), ⌘Enter opens the dossier route (Level 3).
+   * Phones keep the canonical detail route (or `mobileBehavior: "sheet"`).
+   */
+  continuum?: boolean;
 }
+
+/** Which continuum level shows the open record. */
+type ContinuumLevel = "peek" | "sheet";
+
+const isTypingTarget = (target: EventTarget | null) =>
+  target instanceof HTMLElement &&
+  (target.isContentEditable ||
+    target.closest(
+      "input, textarea, select, button, a, [contenteditable=''], [contenteditable=true], [role=combobox], [role=listbox], [role=menu], [role=dialog], [role=alertdialog]",
+    ) !== null);
 
 // Module-level so its identity never changes across renders — a component
 // defined inside the hook body would get a fresh identity on every host
@@ -190,6 +220,33 @@ function renderDefaultInspector({
   onClose,
 }: EntityPreviewRendererProps) {
   return <DeferredInspector preview={preview} onClose={onClose} />;
+}
+
+function DeferredPeek(props: Parameters<PeekComponent>[0]) {
+  const [state, setState] = useState<PeekCodeState>(() =>
+    resolvedPeek
+      ? { kind: "ready", Component: resolvedPeek }
+      : { kind: "loading" },
+  );
+  useEffect(() => {
+    if (state.kind !== "loading") return;
+    let mounted = true;
+    void loadPeek().then(
+      ({ EntityPeek: Component }) => {
+        if (mounted) setState({ kind: "ready", Component });
+      },
+      (error: unknown) => {
+        if (mounted) setState({ kind: "failed", error });
+      },
+    );
+    return () => {
+      mounted = false;
+    };
+  }, [state.kind]);
+  if (state.kind === "failed") throw state.error;
+  if (state.kind === "loading") return null;
+  const EntityPeek = state.Component;
+  return <EntityPeek {...props} />;
 }
 
 function DeferredInspector({ preview, onClose }: EntityPreviewRendererProps) {
@@ -254,6 +311,7 @@ export function useEntityPreview(
 ) {
   const [preview, setPreview] = useState<PreviewState | null>(null);
   const [isInspectorOpen, setInspectorOpen] = useState(false);
+  const [level, setLevel] = useState<ContinuumLevel>("peek");
   const presentationPort =
     options?.presentationPort ?? browserPreviewPresentation;
   const presentation = useSyncExternalStore(
@@ -265,6 +323,11 @@ export function useEntityPreview(
   const responsiveInspector = options?.responsiveInspector ?? false;
   const mobileBehavior = options?.mobileBehavior ?? "navigate";
   const renderInspector = options?.renderInspector ?? renderDefaultInspector;
+  const continuum =
+    (options?.continuum ?? false) &&
+    options?.renderInspector === undefined &&
+    responsiveInspector &&
+    presentation === "dock";
   const queryClient = useQueryClient();
   const navigate = useNavigate();
   const router = useRouter();
@@ -297,10 +360,21 @@ export function useEntityPreview(
   const intentRef = useRef<PreviewIntent | null>(null);
   const openPreviewRef = useRef<PreviewState | null>(null);
   openPreviewRef.current = isInspectorOpen ? preview : null;
+  // A click or J/K on another row re-targets the open level; a closed
+  // continuum always reopens at the peek.
+  const openAt = useCallback((next?: ContinuumLevel) => {
+    setLevel((current) => next ?? (openPreviewRef.current ? current : "peek"));
+    setInspectorOpen(true);
+  }, []);
 
   // Hover warms every preview's data; clicks call this only for the default inspector.
   const prefetchPreview = useCallback(
     (target: PreviewState) => {
+      if (continuum) {
+        void loadPeek().catch(() => {
+          // SILENT: speculative preload; opening owns the import error surface.
+        });
+      }
       if (
         renderInspector === renderDefaultInspector &&
         (!responsiveInspector ||
@@ -315,6 +389,7 @@ export function useEntityPreview(
     },
     [
       browserOperations,
+      continuum,
       mobileBehavior,
       presentation,
       renderInspector,
@@ -402,9 +477,21 @@ export function useEntityPreview(
       // Start the record beside its lazy code, rather than after it mounts.
       if (renderInspector === renderDefaultInspector) prefetchPreview(resolved);
       setPreview(resolved);
-      setInspectorOpen(true);
+      openAt();
     },
-    [prefetchPreview, renderInspector, resolveRow, stopIntent],
+    [openAt, prefetchPreview, renderInspector, resolveRow, stopIntent],
+  );
+
+  /** Double-click: the row straight into the Nested Sheet. */
+  const onRowOpen = useCallback(
+    <T extends EntityPreviewRowData>(row: { id?: string; original: T }) => {
+      const resolved = resolveRow(row);
+      if (!resolved || !isBrowserRoutedEntity(resolved.entityKind)) return;
+      if (renderInspector === renderDefaultInspector) prefetchPreview(resolved);
+      setPreview(resolved);
+      openAt("sheet");
+    },
+    [openAt, prefetchPreview, renderInspector, resolveRow],
   );
 
   /**
@@ -434,11 +521,12 @@ export function useEntityPreview(
 
       if (renderInspector === renderDefaultInspector) prefetchPreview(resolved);
       setPreview(resolved);
-      setInspectorOpen(true);
+      openAt();
     },
     [
       browserOperations,
       mobileBehavior,
+      openAt,
       presentation,
       prefetchPreview,
       renderInspector,
@@ -502,11 +590,52 @@ export function useEntityPreview(
 
   // Closing the presentation must not discard the selected record: the row
   // remains current and the table toolbar can reopen it without another click.
-  const closePreview = useCallback(() => setInspectorOpen(false), []);
+  const closePreview = useCallback(() => {
+    setInspectorOpen(false);
+    setLevel("peek");
+  }, []);
   const toggleInspector = useCallback(
     () => setInspectorOpen((open) => !open),
     [],
   );
+  const expandPreview = useCallback(() => openAt("sheet"), [openAt]);
+  const openDossier = useCallback(() => {
+    const open = openPreviewRef.current;
+    if (!open) return;
+    setInspectorOpen(false);
+    setLevel("peek");
+    void browserOperations.navigateToDetail(
+      open.entityKind,
+      open.id,
+      open.name,
+    );
+  }, [browserOperations]);
+
+  // Space peeks the current row, or puts an open peek away. Keys typed into
+  // a field, a control or a dialog stay theirs.
+  const continuumKeyState = useRef({ preview, isInspectorOpen, level });
+  continuumKeyState.current = { preview, isInspectorOpen, level };
+  useEffect(() => {
+    if (!continuum) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (
+        event.key !== " " ||
+        event.defaultPrevented ||
+        event.metaKey ||
+        event.ctrlKey ||
+        event.altKey ||
+        isTypingTarget(event.target)
+      )
+        return;
+      const state = continuumKeyState.current;
+      if (!state.preview) return;
+      event.preventDefault();
+      if (state.isInspectorOpen && state.level === "peek") closePreview();
+      else if (!state.isInspectorOpen) openAt("peek");
+    };
+    document.addEventListener("keydown", onKeyDown);
+    return () => document.removeEventListener("keydown", onKeyDown);
+  }, [closePreview, continuum, openAt]);
 
   const inspector = useMemo(
     () =>
@@ -544,9 +673,42 @@ export function useEntityPreview(
   );
 
   const dockedInspector =
-    responsiveInspector && presentation === "dock" && isInspectorOpen
+    !continuum &&
+    responsiveInspector &&
+    presentation === "dock" &&
+    isInspectorOpen
       ? inspector
       : null;
+
+  // Levels 1 and 2 float over the list and reserve no width. The host mounts
+  // this inside its table so J/K step the table's own row model.
+  const canOpenFull = preview
+    ? isBrowserRoutedEntity(preview.entityKind)
+    : false;
+  const rowOverlay =
+    continuum && preview ? (
+      <>
+        {isInspectorOpen && level === "peek" ? (
+          <DeferredPeek
+            key={`${preview.entityKind}:${preview.id}`}
+            entity={preview.entityKind}
+            id={preview.id}
+            seedName={preview.name}
+            onClose={closePreview}
+            onExpand={expandPreview}
+            onOpenFull={canOpenFull ? openDossier : undefined}
+          />
+        ) : null}
+        <NestedSheet
+          open={isInspectorOpen && level === "sheet"}
+          title={`${entityLabel(preview.entityKind)} ${preview.id}`}
+          onClose={closePreview}
+          onOpenFull={canOpenFull ? openDossier : undefined}
+        >
+          {inspector}
+        </NestedSheet>
+      </>
+    ) : null;
 
   const inspectorToggle = useMemo(
     () =>
@@ -574,6 +736,8 @@ export function useEntityPreview(
 
   return {
     onRowClick,
+    onRowOpen: continuum ? onRowOpen : undefined,
+    rowOverlay,
     inspectRow,
     onRowHover,
     onRowHoverEnd,

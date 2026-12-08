@@ -7,9 +7,9 @@ import { toast } from "sonner";
 import type { EntityActionDefinition } from "~/entity/actions/entity-action-definition";
 import type { EditableEntity, EntityEditResult } from "~/entity/editing/types";
 import { useEntityCommands } from "~/entity/editing/use-entity-commands";
-import type { BulkAction } from "~/ui/data-table/bulk-actions.types";
-import { showErrorToast } from "~/ui/feedback/error-details";
+import type { BulkAction } from "~/ui/data-ink/table/bulk-actions.types";
 import { DropdownMenuSeparator } from "~/ui/primitives/dropdown-menu";
+import { showErrorToast } from "~/ui/primitives/error-details";
 
 import { VerbMenuItem, verbBulkAction } from "../actions/action-verb-ui";
 import { DeleteEntityDialog } from "../actions/delete-entity-action";

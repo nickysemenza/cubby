@@ -2,7 +2,7 @@ import type { CookbookShortcode } from "@cubby/schemas/identifiers";
 import { useId } from "react";
 
 import { EntityReferencePicker } from "~/entity/picker/entity-reference-picker";
-import { Row } from "~/ui/layout/row";
+import { Row } from "~/ui/surfaces/row";
 
 interface CookbookSelectProps {
   value: CookbookShortcode | undefined;

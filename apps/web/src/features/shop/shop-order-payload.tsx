@@ -11,12 +11,12 @@ import {
   formatCount,
   formatCurrency,
 } from "~/lib/number-format";
-import { InlineLoadFailure } from "~/ui/feedback/load-failure";
-import { Disclosure } from "~/ui/layout/disclosure";
-import { Row } from "~/ui/layout/row";
-import { Stack } from "~/ui/layout/stack";
 import { Button } from "~/ui/primitives/button";
-import { StatusText } from "~/ui/text/status-text";
+import { InlineLoadFailure } from "~/ui/primitives/load-failure";
+import { StatusText } from "~/ui/primitives/status-text";
+import { Disclosure } from "~/ui/surfaces/disclosure";
+import { Row } from "~/ui/surfaces/row";
+import { Stack } from "~/ui/surfaces/stack";
 
 const totalEntry = z.object({ type: z.string(), amount: z.number() });
 const lineItemRefSchema = z.object({

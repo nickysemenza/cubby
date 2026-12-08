@@ -1,4 +1,4 @@
-import { Badge } from "~/ui/reui/badge";
+import { Badge } from "~/ui/primitives/badge";
 
 export function SubtaskProgress({
   done,

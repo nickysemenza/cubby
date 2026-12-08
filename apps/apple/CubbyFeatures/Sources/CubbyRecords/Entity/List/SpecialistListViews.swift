@@ -185,11 +185,11 @@ struct MealCalendarListView: View {
             fetch: { filters in try await Self.meals(client: client, month: month, filters: filters) }
         ) { data, _ in
             ScrollView {
-                VStack(alignment: .leading, spacing: FieldGuideTokens.Space.md) {
+                VStack(alignment: .leading, spacing: CubbyTokens.Space.md) {
                     monthGrid(data)
-                    Panel {
+                    SheetCard {
                         Text("\(selectedDay) \(month.formatted(Self.monthName))")
-                            .font(.fieldGuideTitle)
+                            .font(.cubbyTitle)
                         let meals = data.meals(on: dayKey(selectedDay))
                         if meals.isEmpty {
                             Text("No meals planned").foregroundStyle(.secondary)
@@ -198,7 +198,7 @@ struct MealCalendarListView: View {
                             let item = meals[index]
                             if let id = item["id"]?.stringValue {
                                 NavigationLink(value: Route.entityDetail(.meal, id: id)) {
-                                    RecordListRow(
+                                    CompactEntityRow(
                                         title: item["title"]?.stringValue ?? "Meal",
                                         symbol: EntityCatalog[.meal].sfSymbol
                                     ) {
@@ -210,7 +210,7 @@ struct MealCalendarListView: View {
                         }
                     }
                 }
-                .padding(FieldGuideTokens.Space.md)
+                .padding(CubbyTokens.Space.md)
             }
         }
         // Today when the shown month holds it, else the first.
@@ -248,17 +248,17 @@ struct MealCalendarListView: View {
         let count = calendar.range(of: .day, in: .month, for: month)?.count ?? 30
         let leading = (calendar.component(.weekday, from: month) - calendar.firstWeekday + 7) % 7
         let columns = Array(repeating: GridItem(.flexible()), count: 7)
-        return Panel {
+        return SheetCard {
             HStack {
                 Button("Previous month", systemImage: "chevron.left") { shift(-1) }
                     .labelStyle(.iconOnly)
                 Spacer()
-                Text(month.formatted(Self.monthName.year())).font(.fieldGuideTitle)
+                Text(month.formatted(Self.monthName.year())).font(.cubbyTitle)
                 Spacer()
                 Button("Next month", systemImage: "chevron.right") { shift(1) }
                     .labelStyle(.iconOnly)
             }
-            LazyVGrid(columns: columns, spacing: FieldGuideTokens.Space.sm) {
+            LazyVGrid(columns: columns, spacing: CubbyTokens.Space.sm) {
                 ForEach(0..<7, id: \.self) { offset in
                     Text(calendar.shortStandaloneWeekdaySymbols[(calendar.firstWeekday - 1 + offset) % 7])
                         .font(.caption2).foregroundStyle(.secondary)
@@ -279,7 +279,7 @@ struct MealCalendarListView: View {
                             }
                             .frame(maxWidth: .infinity, minHeight: 44)
                             .background(
-                                day == selectedDay ? FieldGuideTokens.interaction.opacity(0.15) : .clear
+                                day == selectedDay ? CubbyTokens.interaction.opacity(0.15) : .clear
                             )
                             .clipShape(RoundedRectangle(cornerRadius: 8))
                         }
@@ -350,12 +350,12 @@ struct LocationGalleryListView: View {
                 ) { line in
                     let node = line.node
                     NavigationLink(value: Route.entityDetail(.location, id: node.id.rawValue)) {
-                        RecordListRow(
+                        CompactEntityRow(
                             title: node.name,
                             imageURL: node.coverImageURL,
                             symbol: EntityCatalog[.location].sfSymbol
                         ) {
-                            HStack(spacing: FieldGuideTokens.Space.xs) {
+                            HStack(spacing: CubbyTokens.Space.xs) {
                                 // The fact reads only `dataQuality`; encoding the whole node would re-encode its
                                 // subtree and inventory once per row.
                                 EntityQualityFact(

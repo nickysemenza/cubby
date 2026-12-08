@@ -26,8 +26,8 @@ struct PhotoImportRunSheet: View {
                     .safeAreaBar(edge: .bottom) {
                         if case .choosingRun = flow.step {
                             startNewRunButton
-                            .padding(.horizontal, FieldGuideTokens.Space.md)
-                            .padding(.vertical, FieldGuideTokens.Space.sm)
+                            .padding(.horizontal, CubbyTokens.Space.md)
+                            .padding(.vertical, CubbyTokens.Space.sm)
                         }
                     }
                 #endif
@@ -78,22 +78,22 @@ struct PhotoImportRunSheet: View {
         List {
             Section("Photos need attention") {
                 if let error = flow.prepareError {
-                    Text(error).foregroundStyle(FieldGuideTokens.destructive).textSelection(.enabled)
+                    Text(error).foregroundStyle(CubbyTokens.destructive).textSelection(.enabled)
                     Button("Retry recovery") { flow.retryRecovery() }
                 }
                 ForEach(flow.failedPreparationItems) { item in
-                    VStack(alignment: .leading, spacing: FieldGuideTokens.Space.xs) {
+                    VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
                         Text(item.importFilename)
                         if let error = flow.preparationErrors[item.id] {
-                            Text(error).foregroundStyle(FieldGuideTokens.destructive).textSelection(.enabled)
+                            Text(error).foregroundStyle(CubbyTokens.destructive).textSelection(.enabled)
                         }
                         Button("Retry this photo") { flow.retryPreparation(item.id) }
                     }
                 }
                 ForEach(flow.unavailablePreparationItems) { item in
-                    VStack(alignment: .leading, spacing: FieldGuideTokens.Space.xs) {
+                    VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
                         Text(item.entry.filename ?? "Unavailable photo")
-                        Text(item.error).foregroundStyle(FieldGuideTokens.destructive).textSelection(.enabled)
+                        Text(item.error).foregroundStyle(CubbyTokens.destructive).textSelection(.enabled)
                         Button("Retry recovery") { flow.retryRecovery() }
                     }
                 }
@@ -138,7 +138,7 @@ struct PhotoImportRunSheet: View {
             if let error = flow.prepareError {
                 Section {
                     Label(error, systemImage: "exclamationmark.triangle")
-                        .foregroundStyle(FieldGuideTokens.destructive)
+                        .foregroundStyle(CubbyTokens.destructive)
                 }
             }
             Section {
@@ -197,7 +197,7 @@ struct PhotoImportRunSheet: View {
                     .accessibilityIdentifier("photos.run.notificationSystemSettings")
                 }
                 if let error = flow.notificationError {
-                    Text(error).foregroundStyle(FieldGuideTokens.destructive)
+                    Text(error).foregroundStyle(CubbyTokens.destructive)
                 }
                 DisclosureGroup("Add a note") {
                     TextField("Notes for this batch", text: $flow.notes, axis: .vertical)
@@ -234,13 +234,13 @@ struct PhotoImportRunSheet: View {
     }
 
     private func preparingView(_ completed: Int, _ total: Int) -> some View {
-        VStack(spacing: FieldGuideTokens.Space.md) {
+        VStack(spacing: CubbyTokens.Space.md) {
             ProgressView(value: Double(completed), total: Double(max(total, 1)))
             Text(flow.preparingWaitingReason ?? "Preparing \(completed) of \(total)…")
-                .font(.fieldGuideBody)
-                .foregroundStyle(FieldGuideTokens.graphiteSecondary)
+                .font(.cubbyBody)
+                .foregroundStyle(CubbyTokens.graphiteSecondary)
         }
-        .padding(FieldGuideTokens.Space.md)
+        .padding(CubbyTokens.Space.md)
     }
 
     @ToolbarContentBuilder private var toolbar: some ToolbarContent {
@@ -291,16 +291,16 @@ private struct RunningView: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: FieldGuideTokens.Space.md) {
+        VStack(alignment: .leading, spacing: CubbyTokens.Space.md) {
             Text(stageTitle)
                 .font(.headline)
             ProgressView(
                 value: Double(session.progress.transferred), total: Double(max(session.progress.total, 1))
             )
             Text("Transferred \(session.progress.transferred) of \(session.progress.total)")
-                .font(.fieldGuideBody)
+                .font(.cubbyBody)
             Text("Imported \(session.progress.uploaded) of \(session.progress.total)")
-                .font(.fieldGuideLabel)
+                .font(.cubbyLabel)
             if let reason = session.progress.waitingReason {
                 Label(reason, systemImage: "hourglass")
             }
@@ -320,18 +320,18 @@ private struct RunningView: View {
                 value: Double(session.progress.analyzed), total: Double(max(session.progress.total, 1))
             )
             Text("Analyzed \(session.progress.analyzed) of \(session.progress.total)")
-                .font(.fieldGuideLabel)
-                .foregroundStyle(FieldGuideTokens.graphiteSecondary)
+                .font(.cubbyLabel)
+                .foregroundStyle(CubbyTokens.graphiteSecondary)
             if session.progress.excluded > 0 {
                 Text("Skipped \(session.progress.excluded) photos")
-                    .font(.fieldGuideLabel)
+                    .font(.cubbyLabel)
             }
             if !session.progress.failedIDs.isEmpty {
                 Label(
                     "\(session.progress.failedIDs.count) photo\(session.progress.failedIDs.count == 1 ? "" : "s") need a retry",
                     systemImage: "exclamationmark.triangle"
                 )
-                .foregroundStyle(FieldGuideTokens.destructive)
+                .foregroundStyle(CubbyTokens.destructive)
             }
             if !session.failedUploadPhotos.isEmpty {
                 ForEach(session.failedUploadPhotos, id: \.id) { photo in
@@ -346,18 +346,18 @@ private struct RunningView: View {
                     .disabled(session.hasActiveWork || !session.canRetry)
             }
             if !session.failedAnalysisPhotos.isEmpty {
-                VStack(alignment: .leading, spacing: FieldGuideTokens.Space.xs) {
+                VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
                     ForEach(session.failedAnalysisPhotos, id: \.id) { photo in
                         Label(photo.file.filename, systemImage: "photo")
-                            .font(.fieldGuideLabel)
-                            .foregroundStyle(FieldGuideTokens.graphiteSecondary)
+                            .font(.cubbyLabel)
+                            .foregroundStyle(CubbyTokens.graphiteSecondary)
                     }
                 }
                 .accessibilityIdentifier("photos.run.failedAnalysis")
             }
             statusAction
         }
-        .padding(FieldGuideTokens.Space.md)
+        .padding(CubbyTokens.Space.md)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     }
 
@@ -380,15 +380,15 @@ private struct RunningView: View {
         case .complete:
             if let runID = session.runID {
                 Label("\(session.progress.uploaded) photos imported", systemImage: "checkmark.circle.fill")
-                    .foregroundStyle(FieldGuideTokens.positive)
+                    .foregroundStyle(CubbyTokens.positive)
                 if session.progress.analysisPending > 0,
                     session.progress.failedIDs.isEmpty
                 {
                     Label("Photo details are still processing on this device.", systemImage: "sparkles")
-                        .foregroundStyle(FieldGuideTokens.graphiteSecondary)
+                        .foregroundStyle(CubbyTokens.graphiteSecondary)
                 }
                 Text("The agent will propose item groups for your review before products are created.")
-                    .font(.fieldGuideBody)
+                    .font(.cubbyBody)
                 NavigationLink {
                     runDestination(runID)
                 } label: {
@@ -411,7 +411,7 @@ private struct RunningView: View {
             Text("This device will continue automatically when the app reopens.")
         case .failed(let message):
             Label(message, systemImage: "exclamationmark.triangle")
-                .foregroundStyle(FieldGuideTokens.destructive)
+                .foregroundStyle(CubbyTokens.destructive)
             Button("Retry failed photos") { onRetryUpload() }
                 .buttonStyle(.borderedProminent)
                 .accessibilityIdentifier("photos.run.retryUpload")

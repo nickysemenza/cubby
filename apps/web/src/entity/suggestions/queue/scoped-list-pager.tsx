@@ -1,5 +1,5 @@
-import { Row } from "~/ui/layout/row";
 import { Button } from "~/ui/primitives/button";
+import { Row } from "~/ui/surfaces/row";
 
 export function ScopedListPager({
   offset,

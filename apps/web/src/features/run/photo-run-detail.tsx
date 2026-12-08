@@ -15,18 +15,18 @@ import { ShortcodeProse } from "~/entity/prose/shortcode-prose";
 import { photoImport } from "~/integrations/tanstack-query/generated/domains/photoImport.gen";
 import { copyText } from "~/lib/clipboard";
 import { settleConcurrently } from "~/lib/concurrency-limiter";
+import { Button } from "~/ui/primitives/button";
 import {
   ActionFailureNotice,
   InlineLoadFailure,
-} from "~/ui/feedback/load-failure";
-import { LoadingLine } from "~/ui/feedback/loading-line";
-import { ProgressMeter, countedProgress } from "~/ui/feedback/progress-meter";
-import { Disclosure } from "~/ui/layout/disclosure";
-import { Row } from "~/ui/layout/row";
-import { Section } from "~/ui/layout/section";
-import { Stack } from "~/ui/layout/stack";
-import { Button } from "~/ui/primitives/button";
-import { StatusText } from "~/ui/text/status-text";
+} from "~/ui/primitives/load-failure";
+import { LoadingLine } from "~/ui/primitives/loading-line";
+import { ProgressMeter, countedProgress } from "~/ui/primitives/progress-meter";
+import { StatusText } from "~/ui/primitives/status-text";
+import { Disclosure } from "~/ui/surfaces/disclosure";
+import { Row } from "~/ui/surfaces/row";
+import { Section } from "~/ui/surfaces/section";
+import { Stack } from "~/ui/surfaces/stack";
 
 import { runHasAgent } from "./agent-observation";
 import { PhotoGroupReview, usePhotoRunReview } from "./photo-group-review";

@@ -11,18 +11,18 @@ import {
 } from "~/entity/actions/entity-operation-impact-preview";
 import type { MergeDisplayRow, MergeableConfig } from "~/entity/types";
 import { product } from "~/integrations/tanstack-query/generated/domains/product.gen";
-import { StaticTable } from "~/ui/data-table/static-table";
-import { EmptyState } from "~/ui/feedback/empty-state";
-import { Panel } from "~/ui/layout/panel";
-import { Row } from "~/ui/layout/row";
-import { Stack } from "~/ui/layout/stack";
-import { Overlay } from "~/ui/overlays/overlay";
+import { StaticTable } from "~/ui/data-ink/table/static-table";
+import { ActionChip } from "~/ui/primitives/action-chip";
+import { Alert } from "~/ui/primitives/alert";
+import { Badge } from "~/ui/primitives/badge";
 import { Button } from "~/ui/primitives/button";
 import { Checkbox } from "~/ui/primitives/checkbox";
-import { Alert } from "~/ui/reui/alert";
-import { Badge } from "~/ui/reui/badge";
-import { ActionChip } from "~/ui/text/action-chip";
-import { Description } from "~/ui/text/description";
+import { Description } from "~/ui/primitives/description";
+import { EmptyState } from "~/ui/primitives/empty-state";
+import { Overlay } from "~/ui/surfaces/overlay";
+import { Panel } from "~/ui/surfaces/panel";
+import { Row } from "~/ui/surfaces/row";
+import { Stack } from "~/ui/surfaces/stack";
 
 import { mergeConfigFor } from "./entity-merge-config";
 

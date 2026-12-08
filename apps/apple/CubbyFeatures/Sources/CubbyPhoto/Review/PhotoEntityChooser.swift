@@ -89,7 +89,7 @@ struct PhotoEntityChooser: View {
                         .frame(minHeight: 44)
                 }
                 .buttonStyle(.borderless)
-                .padding(.horizontal, FieldGuideTokens.Space.md)
+                .padding(.horizontal, CubbyTokens.Space.md)
                 .accessibilityIdentifier("photos.manifest.suggested-source")
             }
             newRecordRow
@@ -384,8 +384,8 @@ struct PhotoEntityChooser: View {
                 onCreateNew(affordance)
             } label: {
                 // Sits above every load/search/empty state, so it stays outside the List.
-                HStack(spacing: FieldGuideTokens.Space.md) {
-                    Image(systemName: "plus.circle").fieldGuideIconSlot(width: 24)
+                HStack(spacing: CubbyTokens.Space.md) {
+                    Image(systemName: "plus.circle").cubbyIconSlot(width: 24)
                     VStack(alignment: .leading, spacing: 2) {
                         Text(title)
                         if let disabledReason {
@@ -393,12 +393,12 @@ struct PhotoEntityChooser: View {
                         }
                     }
                 }
-                .frame(maxWidth: .infinity, minHeight: FieldGuideTokens.touchTarget, alignment: .leading)
+                .frame(maxWidth: .infinity, minHeight: CubbyTokens.touchTarget, alignment: .leading)
                 .contentShape(.rect)
             }
             .disabled(!enabled)
-            .padding(.horizontal, FieldGuideTokens.Space.xl)
-            .padding(.vertical, FieldGuideTokens.Space.xs)
+            .padding(.horizontal, CubbyTokens.Space.xl)
+            .padding(.vertical, CubbyTokens.Space.xs)
             .accessibilityIdentifier("photos.destination.new.\(key.rawValue)")
             Divider()
         }

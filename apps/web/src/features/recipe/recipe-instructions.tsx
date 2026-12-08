@@ -2,9 +2,9 @@ import { cn } from "cn";
 import { useMemo, useState } from "react";
 
 import type { DetailRecordOf } from "~/entity/entity-detail/detail-record";
-import { Row } from "~/ui/layout/row";
-import { Stack } from "~/ui/layout/stack";
-import { Description } from "~/ui/text/description";
+import { Description } from "~/ui/primitives/description";
+import { Row } from "~/ui/surfaces/row";
+import { Stack } from "~/ui/surfaces/stack";
 
 import { RecipePartHeading } from "./recipe-part-heading";
 import { formatRichText, parseRichTextSafe } from "./richtext";

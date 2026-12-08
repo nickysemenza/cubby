@@ -1,7 +1,7 @@
 import { getShortcodeUrl } from "@cubby/shared";
 
-import { StaticTable } from "~/ui/data-table/static-table";
-import { Description } from "~/ui/text/description";
+import { StaticTable } from "~/ui/data-ink/table/static-table";
+import { Description } from "~/ui/primitives/description";
 
 import type { LabelItem } from "./sheet-layouts";
 

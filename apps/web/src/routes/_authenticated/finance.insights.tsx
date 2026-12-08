@@ -9,7 +9,7 @@ import { HouseholdInsights } from "~/features/finance/household-insights";
 import { ingredientNetworkRead } from "~/features/recipe/ingredient-network";
 import { recipe } from "~/integrations/tanstack-query/generated/domains/recipe.gen";
 import { pageTitle } from "~/lib/page-title";
-import { Stack } from "~/ui/layout/stack";
+import { Stack } from "~/ui/surfaces/stack";
 
 export const Route = createFileRoute("/_authenticated/finance/insights")({
   // Starts the anomaly and recipe reads; each panel streams as its read lands.

@@ -10,8 +10,8 @@ import {
 } from "~/integrations/tanstack-query/cache-tags";
 import { invalidateOperationTags } from "~/integrations/tanstack-query/operation-cache";
 import type { BulkProgressEvent } from "~/lib/bulk-progress";
-import { ProgressMeter, countedProgress } from "~/ui/feedback/progress-meter";
-import { Stack } from "~/ui/layout/stack";
+import { ProgressMeter, countedProgress } from "~/ui/primitives/progress-meter";
+import { Stack } from "~/ui/surfaces/stack";
 
 import { PendingButton } from "./pending-button";
 

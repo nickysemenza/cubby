@@ -17,18 +17,18 @@ import { useImageState } from "~/entity/entity-media/use-image-state";
 import { PickerField } from "~/entity/forms/picker-field";
 import { useEntityListSource } from "~/entity/picker/with-search-hook";
 import { recipe as recipeOperations } from "~/integrations/tanstack-query/generated/domains/recipe.gen";
-import { ConfirmDialog } from "~/ui/dialogs/confirm-dialog";
-import { showErrorToast } from "~/ui/feedback/error-details";
 import { FormFieldGroup } from "~/ui/forms/form-field-group";
 import {
   FormWrapper,
   getSubmitButtonText,
   UnifiedTextField,
 } from "~/ui/forms/form-utils";
-import { Row } from "~/ui/layout/row";
-import { Section } from "~/ui/layout/section";
-import { Stack } from "~/ui/layout/stack";
 import { Button } from "~/ui/primitives/button";
+import { showErrorToast } from "~/ui/primitives/error-details";
+import { ConfirmDialog } from "~/ui/surfaces/confirm-dialog";
+import { Row } from "~/ui/surfaces/row";
+import { Section } from "~/ui/surfaces/section";
+import { Stack } from "~/ui/surfaces/stack";
 
 import { parseRichTextSafe } from "../richtext";
 import {
@@ -735,7 +735,7 @@ export const RecipeForm: FC<RecipeFormProps> = (props) => {
             {sectionFields.map((sectionField, sectionIndex) => (
               <Section
                 key={sectionField.id}
-                className="border border-[var(--border)] bg-card p-4"
+                className="border border-[var(--border)] bg-sheet p-4"
                 title={`Section ${sectionIndex + 1}${sectionField.name ? `: ${sectionField.name}` : ""}`}
                 headingAs="h4"
                 compact
@@ -803,7 +803,7 @@ export const RecipeForm: FC<RecipeFormProps> = (props) => {
 
         {/* Live page preview — the cookbook spread builds as you type */}
         <aside className="hidden xl:sticky xl:top-20 xl:block">
-          <div className="max-h-[75vh] overflow-y-auto border border-[var(--border)] bg-card p-4">
+          <div className="max-h-[75vh] overflow-y-auto border border-[var(--border)] bg-sheet p-4">
             <p className="mb-2 eyebrow">Live preview</p>
             <RecipeLivePreview control={form.control} />
           </div>

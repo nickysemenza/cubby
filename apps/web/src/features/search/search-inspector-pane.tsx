@@ -27,7 +27,7 @@ import {
   useProductFamilyDetails,
 } from "~/features/search/product-family";
 import { copyText } from "~/lib/clipboard";
-import { useMachineryLens } from "~/ui/hooks/use-machinery-lens";
+import { useMachineryLens } from "~/lib/hooks/use-machinery-lens";
 import { Button } from "~/ui/primitives/button";
 import { Kbd } from "~/ui/primitives/kbd";
 import { Skeleton } from "~/ui/primitives/skeleton";

@@ -35,9 +35,9 @@ import {
 import type { EntityColor } from "~/entity/types";
 import { formatCompactRelative } from "~/lib/date-format";
 import { formatCurrency } from "~/lib/number-format";
-import { Image } from "~/ui/media/image";
+import { MeterBar } from "~/ui/data-ink/meter-bar";
+import { Image } from "~/ui/domain/image";
 import { Spinner } from "~/ui/primitives/spinner";
-import { MeterBar } from "~/ui/values/meter-bar";
 
 import { useFlowZoomTier } from "./flow-studio-shell";
 import {

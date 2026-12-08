@@ -3,14 +3,14 @@ import { Link } from "@tanstack/react-router";
 import { cn } from "cn";
 import type { ReactNode } from "react";
 
+import { useDisplayNow } from "~/lib/hooks/use-display-now";
 import { formatCount } from "~/lib/number-format";
-import { StaticTable } from "~/ui/data-table/static-table";
-import { countedProgress, ProgressMeter } from "~/ui/feedback/progress-meter";
-import { useDisplayNow } from "~/ui/hooks/use-display-now";
+import { StaticTable } from "~/ui/data-ink/table/static-table";
+import { Facts } from "~/ui/domain/facts";
+import { StateBadge } from "~/ui/domain/state-badge";
 import { Button } from "~/ui/primitives/button";
 import { Kbd } from "~/ui/primitives/kbd";
-import { Facts } from "~/ui/records/facts";
-import { StateBadge } from "~/ui/records/state-badge";
+import { countedProgress, ProgressMeter } from "~/ui/primitives/progress-meter";
 
 import { ScheduledJobsTable } from "../scheduled-jobs";
 import { funnelPillText } from "./noc-edge";

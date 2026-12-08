@@ -1,7 +1,7 @@
 import type { Entity } from "@cubby/schemas/entity";
 
 import { EntityIcon } from "~/entity/entity-identity";
-import { MediaCover, type MediaCoverProps } from "~/ui/media/media-cover";
+import { MediaCover, type MediaCoverProps } from "~/ui/domain/media-cover";
 
 interface EntityCoverProps extends Omit<MediaCoverProps, "entityKind"> {
   entity?: Entity;

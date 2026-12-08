@@ -14,11 +14,9 @@ import { safeConvertAmount } from "~/lib/recipe-costing";
 import type { Result } from "~/lib/result-types";
 import { wasm } from "~/lib/wasm";
 import { FormWrapper } from "~/ui/forms/form-utils";
-import { Row } from "~/ui/layout/row";
-import { Stack } from "~/ui/layout/stack";
-import { Overlay } from "~/ui/overlays/overlay";
 import { Button } from "~/ui/primitives/button";
 import { Checkbox } from "~/ui/primitives/checkbox";
+import { Description } from "~/ui/primitives/description";
 import { DialogTrigger } from "~/ui/primitives/dialog";
 import { Label } from "~/ui/primitives/label";
 import {
@@ -26,7 +24,9 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from "~/ui/primitives/tooltip";
-import { Description } from "~/ui/text/description";
+import { Overlay } from "~/ui/surfaces/overlay";
+import { Row } from "~/ui/surfaces/row";
+import { Stack } from "~/ui/surfaces/stack";
 
 import { ConversionCapabilitiesSummary } from "./conversion-capabilities-summary";
 import { kindIconFor } from "./kind-icons";

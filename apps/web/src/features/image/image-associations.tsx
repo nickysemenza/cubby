@@ -5,8 +5,8 @@ import {
   entityDisplayImageKey,
   useEntityDisplayImages,
 } from "~/entity/entity-media/entity-display-images";
-import { Stack } from "~/ui/layout/stack";
-import { NoneValue } from "~/ui/text/none-value";
+import { NoneValue } from "~/ui/primitives/none-value";
+import { Stack } from "~/ui/surfaces/stack";
 
 const roleLabel = {
   attachment: "Attachment",

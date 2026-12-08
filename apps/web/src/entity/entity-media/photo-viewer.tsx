@@ -23,7 +23,8 @@ import {
 } from "~/entity/fields/explanation/image-chain";
 import { useActionMutation } from "~/entity/hooks/use-action-mutation";
 import { entityMedia } from "~/integrations/tanstack-query/generated/domains/entityMedia.gen";
-import { Image } from "~/ui/media/image";
+import { Image } from "~/ui/domain/image";
+import { Badge } from "~/ui/primitives/badge";
 import { Button, buttonVariants } from "~/ui/primitives/button";
 import {
   Dialog,
@@ -32,7 +33,6 @@ import {
   DialogHeader,
   DialogTitle,
 } from "~/ui/primitives/dialog";
-import { Badge } from "~/ui/reui/badge";
 
 import type { PhotoGridImage } from "./photo-grid";
 

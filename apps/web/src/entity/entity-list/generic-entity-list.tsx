@@ -70,17 +70,17 @@ import { TableEmptyState } from "~/entity/table/entity-empty-states";
 import { ListQueryProvider } from "~/entity/table/list-query-context";
 import { ListWorkbench } from "~/entity/table/list-workbench";
 import type { ListQueryOptionsFn } from "~/entity/table/use-paginated-table-core";
+import { useHydrated } from "~/lib/hooks/use-hydrated";
+import { useIsMobile } from "~/lib/hooks/use-mobile";
 import { formatCount } from "~/lib/number-format";
-import { DataTablePagination } from "~/ui/data-table/data-table-pagination";
+import { DataTablePagination } from "~/ui/data-ink/table/data-table-pagination";
 import {
   createCubbyColumnCollection,
   createCubbyColumnHelper,
-} from "~/ui/data-table/table-features";
-import { useHydrated } from "~/ui/hooks/use-hydrated";
-import { useIsMobile } from "~/ui/hooks/use-mobile";
-import { Stack } from "~/ui/layout/stack";
+} from "~/ui/data-ink/table/table-features";
 import { Button } from "~/ui/primitives/button";
 import { Skeleton } from "~/ui/primitives/skeleton";
+import { Stack } from "~/ui/surfaces/stack";
 
 import { EntityShelf } from "./entity-shelf";
 import { useGroupAddRows } from "./group-add-row";
@@ -93,7 +93,6 @@ import {
   pivotShare,
 } from "./list-grouping";
 import { listNested, nestSearchValue } from "./list-nesting";
-import { listRowLines } from "./list-rows";
 export { listGroupBy } from "./list-grouping";
 import { ListDisplaySections } from "./list-display-sections";
 import {
@@ -140,7 +139,16 @@ const EntityTimeline = lazy(() =>
 const NO_OVERRIDE: AnyEntityListOverride = { use: () => ({}) };
 const ignoreStatusTarget = () => {};
 const EMBEDDED_CONTEXT = { search: {}, navigate: () => {} };
-const DEFAULT_PREVIEW = { responsiveInspector: true } as const;
+/** Top-level lists inspect through the Peek → Nested Sheet → Dossier continuum. */
+const DEFAULT_PREVIEW = { responsiveInspector: true, continuum: true } as const;
+/**
+ * A module's own preview choices (a custom inspector, a phone sheet) still
+ * present through the continuum.
+ */
+function useListPreviewOptions(listOptions: { preview?: object } | undefined) {
+  const preview = listOptions?.preview;
+  return useMemo(() => ({ ...DEFAULT_PREVIEW, ...preview }), [preview]);
+}
 const useNoWorkbenchProps = (
   _list: UseEntityListReturn<BaseListRow>,
 ): ListOverrideWorkbenchProps<BaseListRow> => ({});
@@ -591,6 +599,7 @@ function ServerListBody({
     if (parts.list?.nameEditable || !identityEditable) return parts.list;
     return { ...parts.list, nameEditable: identityEditable };
   }, [identityEditable, parts.list]);
+  const previewOptions = useListPreviewOptions(listOptions);
   const queryOptions = useMemo((): ListQueryOptionsFn<object, BaseListRow> => {
     if (operations?.list) return operations.list;
     if (!isListEntity(entity)) throw new Error(`${entity} has no list read`);
@@ -618,8 +627,8 @@ function ServerListBody({
     readProjection,
     columns,
     deletable: true,
-    preview: DEFAULT_PREVIEW,
     ...listOptions,
+    preview: previewOptions,
     initialColumnVisibility,
     filterOptions,
     // SAFETY: the flat and tree overloads only differ in whether `tree` is
@@ -653,12 +662,14 @@ function ServerListBody({
   const workbenchProps = useWorkbenchProps(list);
   const {
     onRowClick,
+    onRowOpen,
     onRowHover,
     onRowHoverEnd,
     inspectRow,
     PreviewSheet,
     preview,
     dockedInspector,
+    rowOverlay,
     inspectorToggle,
   } = list.inspection;
   // Bulk actions only exist in List. Do not leave a hidden selection behind
@@ -715,7 +726,7 @@ function ServerListBody({
     <div
       data-list-footer=""
       className={cn(
-        "sticky bottom-0 z-10 flex min-h-(--table-row-height) flex-wrap items-center gap-x-3 border-t border-[var(--border)] bg-background px-2 text-xs text-muted-foreground tabular-nums md:px-4",
+        "sticky bottom-0 z-10 flex min-h-(--table-row-height) flex-wrap items-center gap-x-3 border-t border-border bg-well px-2 text-xs text-muted-foreground tabular-nums md:px-4",
         phone && !hydrated && "md:hidden",
       )}
     >
@@ -756,12 +767,13 @@ function ServerListBody({
               model={workbench}
               ariaLabel={`${entities[entity].pluralLabel} table`}
               onRowClick={onRowClick}
+              onRowOpen={onRowOpen}
               onRowHover={onRowHover}
               onRowHoverEnd={onRowHoverEnd}
               currentRowId={preview?.rowKey ?? preview?.id}
               desktopInspector={dockedInspector}
+              rowOverlay={rowOverlay}
               inspectorToggle={inspectorToggle}
-              rowLines={listRowLines(queryClient, entity, context.search)}
               {...workbenchProps}
               contextualStatus={null}
               footerContent={
@@ -911,7 +923,12 @@ function ServerListBody({
       {sweep.dialog}
       {groupAdd.dialog}
       <PreviewSheet />
-      {renderedView !== "table" && list.workbench.deleteDialog}
+      {renderedView !== "table" ? (
+        <>
+          {rowOverlay}
+          {list.workbench.deleteDialog}
+        </>
+      ) : null}
       {parts.below?.(list)}
     </>
   );
@@ -1002,8 +1019,17 @@ function ListFooterContent({
         />
       </div>
       {(showingUnresolved || unresolved > 0) && (
-        <div className="flex shrink-0 items-center gap-1">
-          <output>
+        // The honest footnote: only the server's own unresolved count, never
+        // an invented archived or merged tally.
+        <div
+          data-list-footnote=""
+          className="flex shrink-0 items-center gap-1.5 border-l border-border pl-3"
+        >
+          <output
+            className={
+              showingUnresolved ? undefined : "font-medium text-warning"
+            }
+          >
             {showingUnresolved
               ? "Showing unresolved"
               : `${formatCount(unresolved)} unresolved`}

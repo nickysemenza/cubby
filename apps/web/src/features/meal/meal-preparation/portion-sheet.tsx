@@ -16,15 +16,15 @@ import { formatDateSpan } from "~/lib/date-span";
 import { calculateFoodAmount } from "~/lib/meal-food-nutrition";
 import { draftNumber, NumberInput, numberDraft } from "~/ui/forms/number-input";
 import { RemoveButton } from "~/ui/forms/remove-button";
-import { Disclosure } from "~/ui/layout/disclosure";
-import { Panel } from "~/ui/layout/panel";
-import { Row } from "~/ui/layout/row";
-import { Stack } from "~/ui/layout/stack";
-import { Overlay } from "~/ui/overlays/overlay";
+import { Badge } from "~/ui/primitives/badge";
 import { Button } from "~/ui/primitives/button";
+import { Description } from "~/ui/primitives/description";
 import { Label } from "~/ui/primitives/label";
-import { Badge } from "~/ui/reui/badge";
-import { Description } from "~/ui/text/description";
+import { Disclosure } from "~/ui/surfaces/disclosure";
+import { Overlay } from "~/ui/surfaces/overlay";
+import { Panel } from "~/ui/surfaces/panel";
+import { Row } from "~/ui/surfaces/row";
+import { Stack } from "~/ui/surfaces/stack";
 
 import { FoodAmountEditor, formatFoodAmount } from "../food-amount-editor";
 import { MealNutritionEstimates } from "../meal-nutrition";
@@ -577,7 +577,7 @@ function PortionDraftRow({
     [targetMeals, queryClient],
   );
   return (
-    <div className="space-y-2 border border-[var(--border)] bg-card p-3">
+    <div className="space-y-2 border border-[var(--border)] bg-sheet p-3">
       <Row align="center" justify="between" gap="sm">
         <span className="text-xs font-medium text-muted-foreground">
           Person {index + 1}

@@ -1,7 +1,7 @@
 import { machineryCountLine } from "@cubby/schemas/field-envelope-presentation";
 
 import { useMachinery } from "~/entity/machinery/record-machinery";
-import { useMachineryLens } from "~/ui/hooks/use-machinery-lens";
+import { useMachineryLens } from "~/lib/hooks/use-machinery-lens";
 
 import type { DetailRecordOf, GenericDetailEntity } from "./detail-record";
 import { QualityTally, useQualityTally } from "./record-quality";

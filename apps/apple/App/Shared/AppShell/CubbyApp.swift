@@ -89,14 +89,14 @@ struct CubbyApp: App {
                 selection in
                 ConnectionsWorkspaceWindow(selection: selection.wrappedValue ?? .init())
                     .environment(model)
-                    .tint(FieldGuideTokens.interaction)
+                    .tint(CubbyTokens.interaction)
             }
             .defaultSize(width: 1400, height: 900)
             // The app menu's Settings… item and ⌘, open this window.
             Settings {
                 SettingsWindow()
                     .environment(model)
-                    .tint(FieldGuideTokens.interaction)
+                    .tint(CubbyTokens.interaction)
             }
         #else
             WindowGroup { appContent }
@@ -108,7 +108,7 @@ struct CubbyApp: App {
         RootView()
             .modifier(RecipeCookingPresentation())
             .environment(model)
-            .tint(FieldGuideTokens.interaction)
+            .tint(CubbyTokens.interaction)
             .task {
                 await model.restoreSession()
                 #if DEBUG

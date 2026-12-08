@@ -19,8 +19,8 @@ import {
   ListPageHeader,
   RecordTitleBar,
 } from "~/entity/page/entity-page-header";
-import { ListLoadingSkeleton } from "~/ui/feedback/loading-skeletons";
-import { type PageLayout, PageWrapper } from "~/ui/layout/page-wrapper";
+import { ListLoadingSkeleton } from "~/ui/primitives/loading-skeletons";
+import { type PageLayout, PageWrapper } from "~/ui/surfaces/page-wrapper";
 
 // Lets a list component (which owns the query) report its loaded record
 // count up to the enclosing <Page> (which owns the header) without threading

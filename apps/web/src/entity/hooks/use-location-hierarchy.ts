@@ -7,7 +7,7 @@ import { useMemo } from "react";
 
 import type { PricingStatus } from "~/entity/presentation/calculate-inventory-valuation";
 import { location } from "~/integrations/tanstack-query/generated/domains/location.gen";
-import { useHydratedLoading } from "~/ui/hooks/use-hydrated";
+import { useHydratedLoading } from "~/lib/hooks/use-hydrated";
 
 // Persisted location.valuation stores pricing as bare counts; the viz nodes use
 // the richer PricingStatus shape (with item-name lists for tooltips). The names

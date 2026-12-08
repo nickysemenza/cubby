@@ -1,6 +1,6 @@
 import { PreviewCard as PreviewCardPrimitive } from "@base-ui/react/preview-card"
 import { cn } from "cn"
-import { CellSurfaceProvider } from "~/ui/data-table/cell-surface"
+import { CellSurfaceProvider } from "~/ui/data-ink/table/cell-surface"
 
 function HoverCard({ ...props }: PreviewCardPrimitive.Root.Props) {
   return <PreviewCardPrimitive.Root data-slot="hover-card" {...props} />

@@ -13,8 +13,8 @@ import {
 import type { z } from "zod";
 
 import { CategoryLabelById } from "~/entity/presentation/category-label";
-import { showErrorToast } from "~/ui/feedback/error-details";
-import { Description } from "~/ui/text/description";
+import { Description } from "~/ui/primitives/description";
+import { showErrorToast } from "~/ui/primitives/error-details";
 
 import { formatProbability } from "./field-suggestion";
 import { SuggestionBody } from "./suggestion-body";

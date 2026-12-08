@@ -36,21 +36,21 @@ struct DevView: View {
             Section("Rust ingredient parser (UniFFI)") {
                 TextField("Ingredient line", text: $line)
                     .keyboardDismissBar()
-                    .font(.fieldGuideCode)
+                    .font(.cubbyCode)
                     .autocorrectionDisabled()
                 value("Name", parsed.name)
-                value("Amounts", amountsLabel, font: .fieldGuideData)
+                value("Amounts", amountsLabel, font: .cubbyData)
                 if let modifier = parsed.modifier { value("Modifier", modifier) }
                 value("Optional", parsed.optional ? "Yes" : "No")
                 value(
-                    "Unit aliases", IngredientParser.sizeUnitAliases.count.formatted(), font: .fieldGuideData)
+                    "Unit aliases", IngredientParser.sizeUnitAliases.count.formatted(), font: .cubbyData)
             }
 
             Section("API") {
                 Button {
                     Task { await check() }
                 } label: {
-                    HStack(spacing: FieldGuideTokens.Space.sm) {
+                    HStack(spacing: CubbyTokens.Space.sm) {
                         if checking { LoadingIndicator(label: "Fetching product").controlSize(.small) }
                         Text(checking ? "Checking…" : "Fetch first product")
                     }
@@ -66,8 +66,8 @@ struct DevView: View {
                 #else
                     NavigationLink("Settings") { SettingsView() }
                 #endif
-                value("CubbyKit", CubbyKitInfo.version, font: .fieldGuideCode)
-                value("Host", model.host, font: .fieldGuideCode)
+                value("CubbyKit", CubbyKitInfo.version, font: .cubbyCode)
+                value("Host", model.host, font: .cubbyCode)
             }
 
             Section {
@@ -82,8 +82,8 @@ struct DevView: View {
 
             Section("Sentry") {
                 value("Enabled", SentrySDK.isEnabled ? "Yes" : "No")
-                value("Environment", Diagnostics.environment(for: model.baseURL), font: .fieldGuideCode)
-                value("Release", Diagnostics.release, font: .fieldGuideCode)
+                value("Environment", Diagnostics.environment(for: model.baseURL), font: .cubbyCode)
+                value("Release", Diagnostics.release, font: .cubbyCode)
                 Button("Send test event") {
                     guard !Diagnostics.isTestHost() else { return }
                     testError = nil
@@ -144,7 +144,7 @@ struct DevView: View {
     }
 
     /// Raw values stay selectable so a diagnostic can be copied out of the form.
-    private func value(_ label: String, _ text: String, font: Font = .fieldGuideBody) -> some View {
+    private func value(_ label: String, _ text: String, font: Font = .cubbyBody) -> some View {
         LabeledContent(label) {
             Text(text).font(font).textSelection(.enabled)
         }
@@ -152,7 +152,7 @@ struct DevView: View {
 
     private func diagnostic(_ text: String) -> some View {
         Text(text)
-            .font(.fieldGuideCode)
+            .font(.cubbyCode)
             .foregroundStyle(.secondary)
             .textSelection(.enabled)
             .fixedSize(horizontal: false, vertical: true)

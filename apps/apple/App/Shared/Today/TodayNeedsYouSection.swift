@@ -10,18 +10,42 @@ struct TodayNeedsYouRows: View {
     var body: some View {
         if let digest = model.digest {
             ForEach(digest.groups ?? [], id: \.key) { group in
+                // One grouped action card per cluster. A decision gap is an unconfirmed machinery
+                // proposal, the only thing that wears the iridescent border.
+                let isProposal = group.gapKind == .decision
                 Button {
                     destination = ReviewDestination(cluster: group.key)
                 } label: {
-                    LabeledContent {
-                        Text(group.count.formatted()).monospacedDigit()
-                    } label: {
-                        // Several clusters share a gap ("Needs a photo"); the entity tells them apart.
-                        Text(Self.sentenceCase(group.firstGap))
+                    HStack(spacing: CubbyTokens.Space.sm) {
                         if let entity = EntityKey(rawValue: group.entity) {
-                            Text(EntityCatalog[entity].plural)
+                            DomainMark(entity, style: .symbol, size: 15, hued: true)
+                                .cubbyIconSlot()
                         }
+                        VStack(alignment: .leading, spacing: 1) {
+                            // Several clusters share a gap ("Needs a photo"); the entity tells them apart.
+                            Text(Self.sentenceCase(group.firstGap))
+                                .font(.subheadline.weight(.medium))
+                                .foregroundStyle(CubbyTokens.foreground)
+                            if let entity = EntityKey(rawValue: group.entity) {
+                                Text(
+                                    isProposal
+                                        ? "✦ \(EntityCatalog[entity].plural) · proposal"
+                                        : EntityCatalog[entity].plural
+                                )
+                                .font(.caption)
+                                .foregroundStyle(CubbyTokens.graphiteSecondary)
+                            }
+                        }
+                        Spacer(minLength: CubbyTokens.Space.sm)
+                        LiveCountBadge(count: group.count, attention: true)
+                        Text(isProposal ? "Review" : "Open")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(CubbyTokens.interaction)
                     }
+                    .padding(.vertical, CubbyTokens.Space.xs)
+                    .padding(.horizontal, isProposal ? CubbyTokens.Space.xs : 0)
+                    .frame(minHeight: CubbyTokens.touchTarget)
+                    .iridescentProposal(isProposal, cornerRadius: CubbyTokens.Radius.well)
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
@@ -34,7 +58,7 @@ struct TodayNeedsYouRows: View {
                 destination = ReviewDestination(cluster: nil)
             }
             .buttonStyle(.plain)
-            .foregroundStyle(FieldGuideTokens.interaction)
+            .foregroundStyle(CubbyTokens.interaction)
             // Every control that sets `destination` exists only while the digest does, and the
             // digest is never cleared once loaded, so this row is a stable presenter. A separate
             // zero-height presenter drew a phantom 44pt List cell.

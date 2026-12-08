@@ -52,7 +52,7 @@ struct CompanionWorkerStatusRow: View {
             HStack(spacing: 8) {
                 Label(activity.statusTitle, systemImage: activity.statusSymbol)
                     .font(.headline)
-                    .foregroundStyle(activity.statusNeedsAttention ? FieldGuideTokens.warning : .primary)
+                    .foregroundStyle(activity.statusNeedsAttention ? CubbyTokens.warning : .primary)
                 if activity.phase == .connecting || activity.phase == .pulling {
                     ProgressView().controlSize(.small)
                 }

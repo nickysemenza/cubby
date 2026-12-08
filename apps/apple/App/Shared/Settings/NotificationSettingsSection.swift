@@ -41,10 +41,10 @@ struct NotificationSettingsSection: View {
             .accessibilityIdentifier("settings.backgroundResults")
             if requestingPermission { LoadingIndicator(label: "Enabling notifications") }
             if let registrationError = PhotoImportNotificationCoordinator.shared.registrationError {
-                Text(registrationError).foregroundStyle(FieldGuideTokens.destructive)
+                Text(registrationError).foregroundStyle(CubbyTokens.destructive)
             }
             if let permissionError {
-                Text(permissionError).foregroundStyle(FieldGuideTokens.destructive)
+                Text(permissionError).foregroundStyle(CubbyTokens.destructive)
             }
             #if os(iOS)
                 LabeledContent(

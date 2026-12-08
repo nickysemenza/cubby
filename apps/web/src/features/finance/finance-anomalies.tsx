@@ -6,13 +6,13 @@ import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { observability } from "~/integrations/tanstack-query/generated/domains/observability.gen";
 import { formatCalendarDay } from "~/lib/date-format";
 import { formatCount, formatPercent } from "~/lib/number-format";
-import { EmptyState } from "~/ui/feedback/empty-state";
-import { ErrorDisplay } from "~/ui/feedback/error-display";
-import { Section } from "~/ui/layout/section";
-import { Stack } from "~/ui/layout/stack";
+import { CurrencyValue } from "~/ui/data-ink/currency-value";
+import { RecordList, RecordRow } from "~/ui/domain/record-list";
 import { Button } from "~/ui/primitives/button";
-import { RecordList, RecordRow } from "~/ui/records/record-list";
-import { CurrencyValue } from "~/ui/values/currency-value";
+import { EmptyState } from "~/ui/primitives/empty-state";
+import { ErrorDisplay } from "~/ui/primitives/error-display";
+import { Section } from "~/ui/surfaces/section";
+import { Stack } from "~/ui/surfaces/stack";
 
 export const financeAnomaliesQueryOptions = () =>
   observability.financeAnomalies.queryOptions({});

@@ -9,14 +9,14 @@ import { useMemo, useState } from "react";
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import RTable from "~/entity/table/table";
 import { formatCalendarDay } from "~/lib/date-format";
-import { StaticTable } from "~/ui/data-table/static-table";
+import { useHydrated } from "~/lib/hooks/use-hydrated";
+import { StaticTable } from "~/ui/data-ink/table/static-table";
 import {
   createCubbyColumnCollection,
   createCubbyColumnHelper,
-} from "~/ui/data-table/table-features";
-import { attachCubbyColumnMeta } from "~/ui/data-table/table-meta";
-import { useLocalTable } from "~/ui/data-table/use-local-table";
-import { useHydrated } from "~/ui/hooks/use-hydrated";
+} from "~/ui/data-ink/table/table-features";
+import { attachCubbyColumnMeta } from "~/ui/data-ink/table/table-meta";
+import { useLocalTable } from "~/ui/data-ink/table/use-local-table";
 import { Checkbox } from "~/ui/primitives/checkbox";
 
 import {
@@ -133,7 +133,7 @@ function MealBreakdown({
                         ),
                       );
                     }}
-                    className="ml-1 inline-flex items-center rounded-sm border border-border bg-background px-1.5 py-0.5 text-2xs font-medium text-muted-foreground transition-colors hover:border-positive/40 hover:bg-positive/10 hover:text-positive disabled:opacity-50"
+                    className="ml-1 inline-flex items-center rounded-sm border border-border bg-sheet px-1.5 py-0.5 text-2xs font-medium text-muted-foreground transition-colors hover:border-positive/40 hover:bg-positive/10 hover:text-positive disabled:opacity-50"
                   >
                     Already made
                   </button>

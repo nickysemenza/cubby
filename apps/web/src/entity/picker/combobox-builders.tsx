@@ -60,7 +60,7 @@ import type {
   PickerChip,
   PickerThumb,
   PickerEntity,
-} from "~/ui/combobox/combobox-types";
+} from "~/ui/forms/combobox-types";
 
 export type ProductPickerIntent = "reference" | "stock";
 

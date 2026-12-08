@@ -1,11 +1,8 @@
 import type { EntityReportOut } from "@cubby/schemas/entity-report";
 
 import { ReportBlocks } from "~/entity/entity-detail/report-slot";
-import { IndexedSections } from "~/ui/data-table/indexed-sections";
-import {
-  Visualization,
-  visualizationState,
-} from "~/ui/visualizations/visualization";
+import { IndexedSections } from "~/ui/data-ink/table/indexed-sections";
+import { Visualization, visualizationState } from "~/ui/data-ink/visualization";
 
 export type ProjectPortfolioAnalyticsViewProps = {
   data: EntityReportOut | undefined;

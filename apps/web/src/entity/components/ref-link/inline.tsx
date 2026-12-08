@@ -21,7 +21,7 @@ import { z } from "zod";
 import { usdaRouteId } from "~/entity/entity-query";
 import { formatCalendarDay } from "~/lib/date-format";
 import { purchaseLabel, purchaseLabelUsedVendor } from "~/lib/purchase-label";
-import type { RecordPillFact } from "~/ui/records/record-pill";
+import type { RecordPillFact } from "~/ui/domain/record-pill";
 
 import { recordFact, recordQualifier } from "../record-pill-identity";
 import { ChipRefLink } from "./leaf";

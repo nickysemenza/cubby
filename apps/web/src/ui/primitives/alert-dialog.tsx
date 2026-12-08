@@ -3,7 +3,7 @@ import * as React from "react";
 import { AlertDialog as AlertDialogPrimitive } from "@base-ui/react/alert-dialog";
 
 import { cn } from "cn";
-import { popoverElevationClassName } from "~/ui/overlays/popover-elevation";
+import { popoverElevationClassName } from "~/ui/surfaces/popover-elevation";
 import { Button } from "~/ui/primitives/button";
 
 function AlertDialog({ ...props }: AlertDialogPrimitive.Root.Props) {

@@ -24,11 +24,11 @@ import {
 import { machinery as machineryApi } from "~/integrations/tanstack-query/generated/domains/machinery.gen";
 import { run as runApi } from "~/integrations/tanstack-query/generated/domains/run.gen";
 import { formatCount } from "~/lib/number-format";
-import { MachineryPanel } from "~/ui/derived/machinery-panel";
-import { ErrorDisplay } from "~/ui/feedback/error-display";
-import { Overlay } from "~/ui/overlays/overlay";
+import { StateBadge } from "~/ui/domain/state-badge";
+import { MachineryPanel } from "~/ui/machinery/machinery-panel";
 import { Button } from "~/ui/primitives/button";
-import { StateBadge } from "~/ui/records/state-badge";
+import { ErrorDisplay } from "~/ui/primitives/error-display";
+import { Overlay } from "~/ui/surfaces/overlay";
 
 type MachineryRef = { entity: Entity; id: string; field?: string };
 

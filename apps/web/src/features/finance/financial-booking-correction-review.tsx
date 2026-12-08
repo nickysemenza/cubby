@@ -12,13 +12,13 @@ import { EntityReferencePicker } from "~/entity/picker/entity-reference-picker";
 import { SpendingCategoryLabel } from "~/entity/presentation/spending-category-label";
 import { financialTransaction } from "~/integrations/tanstack-query/generated/domains/financialTransaction.gen";
 import { formatCurrency } from "~/lib/number-format";
-import type { ComboboxItem } from "~/ui/combobox/combobox-types";
-import { Picker } from "~/ui/combobox/picker";
-import type { PickerOption } from "~/ui/combobox/picker-option";
-import { ErrorDisplay } from "~/ui/feedback/error-display";
-import { Row } from "~/ui/layout/row";
-import { Stack } from "~/ui/layout/stack";
+import type { ComboboxItem } from "~/ui/forms/combobox-types";
+import { Picker } from "~/ui/forms/picker";
+import type { PickerOption } from "~/ui/forms/picker-option";
 import { Button } from "~/ui/primitives/button";
+import { ErrorDisplay } from "~/ui/primitives/error-display";
+import { Row } from "~/ui/surfaces/row";
+import { Stack } from "~/ui/surfaces/stack";
 
 const CONVERT_TO_TRANSFER_OPTION: PickerOption = {
   value: "convert_to_transfer",

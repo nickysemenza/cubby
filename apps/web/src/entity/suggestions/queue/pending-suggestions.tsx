@@ -3,7 +3,7 @@ import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 
 import { suggestions } from "~/integrations/tanstack-query/generated/domains/suggestions.gen";
-import { ErrorDisplay } from "~/ui/feedback/error-display";
+import { ErrorDisplay } from "~/ui/primitives/error-display";
 
 import { ProposalRows } from "./record-proposals";
 import { ScopedListPager } from "./scoped-list-pager";

@@ -2,10 +2,10 @@ import { fieldValueOf } from "@cubby/schemas/field-envelope";
 import { Link } from "@tanstack/react-router";
 
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
-import { createCubbyColumnCollection } from "~/ui/data-table/table-features";
-import { ChipCluster } from "~/ui/records/chip-cluster";
-import { Badge } from "~/ui/reui/badge";
-import { NoneValue } from "~/ui/text/none-value";
+import { createCubbyColumnCollection } from "~/ui/data-ink/table/table-features";
+import { ChipCluster } from "~/ui/domain/chip-cluster";
+import { Badge } from "~/ui/primitives/badge";
+import { NoneValue } from "~/ui/primitives/none-value";
 
 import type { ListRenderer } from "../list-renderer-types";
 

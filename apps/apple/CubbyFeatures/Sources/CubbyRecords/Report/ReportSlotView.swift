@@ -142,14 +142,14 @@ private struct ReportSlotContent: View {
                         .disabled(model.isLoading)
                 }
                 if let error = model.actionError {
-                    Text(error).font(.caption).foregroundStyle(FieldGuideTokens.destructive)
+                    Text(error).font(.caption).foregroundStyle(CubbyTokens.destructive)
                         .textSelection(.enabled)
                 }
                 if let progress = model.actionProgress {
                     Text(progress).font(.caption).foregroundStyle(.secondary)
                 }
                 if let notice = model.actionNotice {
-                    Text(notice).font(.caption).foregroundStyle(FieldGuideTokens.positive)
+                    Text(notice).font(.caption).foregroundStyle(CubbyTokens.positive)
                 }
                 if let runID = model.openedRunID {
                     NavigationLink(value: Route.entityDetail(.run, id: runID)) {
@@ -157,7 +157,7 @@ private struct ReportSlotContent: View {
                     }
                 }
             } else if let message = model.failure {
-                VStack(alignment: .leading, spacing: FieldGuideTokens.Space.sm) {
+                VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
                     InlineLoadFailure(message: message) { await model.refresh() }
                 }
             } else {
@@ -226,7 +226,7 @@ private struct CompactReportBlocksView: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: FieldGuideTokens.Space.sm) {
+        VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
             ForEach(expanded ? Array(report.blocks.indices) : collapsedIndices, id: \.self) { index in
                 let block = report.blocks[index]
                 switch block {
@@ -247,13 +247,13 @@ private struct CompactReportBlocksView: View {
                     }
                     if let source = records.connectionSource, let key = records.connectionViewKey {
                         NavigationLink("Open all", value: Route.connectedRecords(source, viewKey: key))
-                            .frame(minHeight: FieldGuideTokens.touchTarget)
+                            .frame(minHeight: CubbyTokens.touchTarget)
                     }
                     if let link = records.listLink {
                         NavigationLink(
                             "View records", value: Route.entityList(link.entity, filters: link.filterState)
                         )
-                        .frame(minHeight: FieldGuideTokens.touchTarget)
+                        .frame(minHeight: CubbyTokens.touchTarget)
                     }
                     if let footer = records.footer { Text(footer).font(.caption).foregroundStyle(.secondary) }
                 case .chart(let chart):
@@ -289,13 +289,13 @@ private struct CompactReportBlocksView: View {
             }
             if hasMore {
                 Button(expanded ? "Show less" : "Show more") { expanded.toggle() }
-                    .frame(minHeight: FieldGuideTokens.touchTarget)
+                    .frame(minHeight: CubbyTokens.touchTarget)
             }
         }
     }
 
     private func tableRow(_ row: ReportPresentation.Table.Row, columns: [String]) -> some View {
-        VStack(alignment: .leading, spacing: FieldGuideTokens.Space.xs) {
+        VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
             ForEach(Array(row.cells.enumerated()), id: \.offset) { index, value in
                 LabeledContent(index < columns.count ? columns[index] : "Value", value: value)
             }
@@ -317,7 +317,7 @@ package struct ReportBlocksView: View {
     }
 
     package var body: some View {
-        VStack(alignment: .leading, spacing: FieldGuideTokens.Space.md) {
+        VStack(alignment: .leading, spacing: CubbyTokens.Space.md) {
             if report.blocks.isEmpty {
                 Text("Empty").font(.caption).foregroundStyle(.secondary)
                 Text("No items").foregroundStyle(.secondary)
@@ -326,7 +326,7 @@ package struct ReportBlocksView: View {
             ForEach(Array(report.blocks.enumerated()), id: \.offset) { _, block in
                 switch block {
                 case .progress(let progress):
-                    VStack(alignment: .leading, spacing: FieldGuideTokens.Space.xs) {
+                    VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
                         Text(progress.label).font(.subheadline.weight(.medium))
                         Text(progress.summary).font(.caption).monospacedDigit()
                         if let total = progress.total {
@@ -363,10 +363,10 @@ package struct ReportBlocksView: View {
 package extension ReportPresentation.Tone {
     var color: Color {
         switch self {
-        case .positive: FieldGuideTokens.positive
-        case .warning: FieldGuideTokens.warning
-        case .destructive: FieldGuideTokens.destructive
-        case .muted: FieldGuideTokens.graphiteSecondary
+        case .positive: CubbyTokens.positive
+        case .warning: CubbyTokens.warning
+        case .destructive: CubbyTokens.destructive
+        case .muted: CubbyTokens.graphiteSecondary
         }
     }
 }
@@ -383,13 +383,13 @@ private struct ReportStatsView: View {
     let figures: [ReportPresentation.Figure]
 
     var body: some View {
-        VStack(alignment: .leading, spacing: FieldGuideTokens.Space.xs) {
-            if let title { Eyebrow(title) }
+        VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
+            if let title { Text(title).cubbyEyebrow() }
             ForEach(figures) { figure in
                 LabeledContent(figure.label) {
                     Text(figure.text)
-                        .font(.fieldGuideData)
-                        .foregroundStyle(figure.tone?.color ?? FieldGuideTokens.graphite)
+                        .font(.cubbyData)
+                        .foregroundStyle(figure.tone?.color ?? CubbyTokens.foreground)
                 }
             }
         }
@@ -402,8 +402,8 @@ private struct ReportChartView: View {
     let chart: ReportPresentation.Chart
 
     var body: some View {
-        VStack(alignment: .leading, spacing: FieldGuideTokens.Space.xs) {
-            if let title = chart.title { Eyebrow(title) }
+        VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
+            if let title = chart.title { Text(title).cubbyEyebrow() }
             switch chart.mark {
             case .stack: stack
             case .line: line
@@ -420,7 +420,7 @@ private struct ReportChartView: View {
         Chart {
             ForEach(chart.bars) { bar in
                 BarMark(x: .value("Amount", bar.value))
-                    .foregroundStyle(bar.tone?.color ?? FieldGuideTokens.interaction)
+                    .foregroundStyle(bar.tone?.color ?? CubbyTokens.interaction)
                     .accessibilityLabel(bar.label)
                     .accessibilityValue(bar.text)
             }
@@ -444,16 +444,16 @@ private struct ReportChartView: View {
                 .accessibilityLabel(bar.label)
                 .accessibilityValue(bar.text)
         }
-        .foregroundStyle(FieldGuideTokens.interaction)
+        .foregroundStyle(CubbyTokens.interaction)
         .chartXAxis { AxisMarks(values: .automatic(desiredCount: 4)) }
         .frame(height: 160)
     }
 
     private var bars: some View {
-        VStack(alignment: .leading, spacing: FieldGuideTokens.Space.xs) {
+        VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
             Chart(chart.bars) { bar in
                 BarMark(x: .value("Amount", bar.value), y: .value("Label", bar.label))
-                    .foregroundStyle(bar.tone?.color ?? FieldGuideTokens.interaction)
+                    .foregroundStyle(bar.tone?.color ?? CubbyTokens.interaction)
                     .accessibilityLabel(bar.label)
                     .accessibilityValue(bar.text)
             }
@@ -463,7 +463,7 @@ private struct ReportChartView: View {
             ForEach(chart.bars.filter { $0.ref != nil }) { bar in
                 if let route = routeTarget(bar.ref) {
                     NavigationLink(value: route) {
-                        LabeledContent(bar.label) { Text(bar.text).font(.fieldGuideData) }
+                        LabeledContent(bar.label) { Text(bar.text).font(.cubbyData) }
                     }
                 }
             }
@@ -477,10 +477,10 @@ private struct ReportTableView: View {
     let table: ReportPresentation.Table
 
     var body: some View {
-        VStack(alignment: .leading, spacing: FieldGuideTokens.Space.xs) {
+        VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
             if let title = table.title {
                 HStack {
-                    Eyebrow(title)
+                    Text(title).cubbyEyebrow()
                     if table.rows.isEmpty { Text("Empty").font(.caption).foregroundStyle(.secondary) }
                 }
             }
@@ -516,7 +516,7 @@ private struct ReportTableView: View {
     private func cells(_ row: ReportPresentation.Table.Row) -> some View {
         LabeledContent {
             Text(row.cells.dropFirst().joined(separator: " · "))
-                .font(.fieldGuideData)
+                .font(.cubbyData)
                 .multilineTextAlignment(.trailing)
         } label: {
             Text(row.cells.first ?? "")

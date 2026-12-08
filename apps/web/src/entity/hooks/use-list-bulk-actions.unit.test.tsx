@@ -22,8 +22,8 @@ import {
 import { createEditorBrowserTestHarness as createBrowserTestHarness } from "#web/tests/editor-metadata.fixtures.ts";
 import { preloadEntityActions } from "~/entity/actions/entity-actions";
 import { installFeatures } from "~/features/registry";
-import type { BulkAction } from "~/ui/data-table/bulk-actions.types";
-import type { CubbyRow as Row } from "~/ui/data-table/table-features";
+import type { BulkAction } from "~/ui/data-ink/table/bulk-actions.types";
+import type { CubbyRow as Row } from "~/ui/data-ink/table/table-features";
 
 import {
   EntityActionClipboardProvider,

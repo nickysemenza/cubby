@@ -6,7 +6,7 @@ import {
 } from "@cubby/schemas/image-summary";
 import { createElement } from "react";
 
-import type { PickerOption } from "~/ui/combobox/picker-option";
+import type { PickerOption } from "~/ui/forms/picker-option";
 
 import { EntityIdentityMark } from "./components/entity-identity-mark";
 

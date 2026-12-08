@@ -8,13 +8,13 @@ import { useEffect, useId, useMemo, useState } from "react";
 import { formatCount } from "~/lib/number-format";
 import { formatEstimate } from "~/lib/nutrition-format";
 import { wasm } from "~/lib/wasm";
-import { Picker } from "~/ui/combobox/picker";
-import { Row } from "~/ui/layout/row";
-import { Stack } from "~/ui/layout/stack";
+import { Picker } from "~/ui/forms/picker";
+import { Description } from "~/ui/primitives/description";
+import { tryFormatAmount } from "~/ui/primitives/format-amount";
 import { Input } from "~/ui/primitives/input";
 import { Label } from "~/ui/primitives/label";
-import { Description } from "~/ui/text/description";
-import { tryFormatAmount } from "~/ui/text/format-amount";
+import { Row } from "~/ui/surfaces/row";
+import { Stack } from "~/ui/surfaces/stack";
 
 export type FoodAmountSourceKind =
   | "product"

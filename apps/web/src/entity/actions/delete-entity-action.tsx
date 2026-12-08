@@ -11,7 +11,7 @@ import {
   generatedBrowserCrudEntities,
   type GeneratedBrowserCrudEntity,
 } from "~/entity/generated/entity-routes.gen";
-import { BulkActionDialog } from "~/ui/dialogs/bulk-action-dialog";
+import { BulkActionDialog } from "~/ui/surfaces/bulk-action-dialog";
 
 import { defineEntityAction } from "./entity-action-definition";
 import type { EntityActionHandles } from "./entity-actions";

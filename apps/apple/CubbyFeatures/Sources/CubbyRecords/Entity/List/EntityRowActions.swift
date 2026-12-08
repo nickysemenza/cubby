@@ -101,9 +101,9 @@ struct PlacedActionItem: View {
     private var isWrite: Bool { if case .plan = action.kind { true } else { false } }
 
     private var tint: Color {
-        if action.isDestructive { return FieldGuideTokens.destructive }
+        if action.isDestructive { return CubbyTokens.destructive }
         if case .more = action.kind { return Color.gray }
-        return FieldGuideTokens.interaction
+        return CubbyTokens.interaction
     }
 }
 
@@ -144,13 +144,13 @@ struct RowCommandGlyph: View {
                 Image(systemName: "checkmark.circle.fill").foregroundStyle(.secondary)
             } else {
                 Image(systemName: action.symbol)
-                    .foregroundStyle(action.enabled ? FieldGuideTokens.interaction : Color.secondary)
+                    .foregroundStyle(action.enabled ? CubbyTokens.interaction : Color.secondary)
                     .opacity(action.enabled ? 1 : 0.4)
             }
         }
         #if os(iOS)
             .font(.title3)
-            .frame(width: FieldGuideTokens.touchTarget, height: FieldGuideTokens.touchTarget)
+            .frame(width: CubbyTokens.touchTarget, height: CubbyTokens.touchTarget)
         #else
             .font(.body)
             .frame(width: 28, height: 28)

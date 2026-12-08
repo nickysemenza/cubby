@@ -114,14 +114,15 @@
     {
       // Exact-path specialized compositions; reasons live in apps/web/DESIGN.md.
       "files": [
-        "apps/web/src/ui/overlays/overlay.tsx",
+        "apps/web/src/ui/surfaces/overlay.tsx",
+        "apps/web/src/ui/surfaces/nested-sheet.tsx",
         "apps/web/src/ui/primitives/dialog.tsx",
         "apps/web/src/ui/primitives/sheet.tsx",
         "apps/web/src/ui/primitives/command.tsx",
         "apps/web/src/entity/entity-media/photo-viewer.tsx",
         "apps/web/src/entity/relationships/graph-explorer.tsx",
         "apps/web/src/entity/hooks/use-entity-preview.tsx",
-        "apps/web/src/ui/overlays/side-panel.tsx"
+        "apps/web/src/ui/surfaces/side-panel.tsx"
       ],
       "rules": { "cubby/no-ordinary-dialog-bypass": "off" }
     },
@@ -267,7 +268,7 @@
       }
     },
     {
-      "files": ["apps/web/src/ui/feedback/error-details.tsx"],
+      "files": ["apps/web/src/ui/primitives/error-details.tsx"],
       "rules": {
         "cubby/no-error-toast-in-handler": "off"
       }
@@ -467,8 +468,7 @@
         "**/*.spec.ts",
         "**/*.spec.tsx",
         "**/*.live-eval.ts",
-        "apps/web/src/ui/primitives/**",
-        "apps/web/src/ui/reui/**"
+        "apps/web/src/ui/primitives/**"
       ],
       "rules": {
         "cubby/no-raw-table": "error",
@@ -491,7 +491,7 @@
     },
     {
       "files": [
-        "apps/web/src/ui/records/facts.tsx",
+        "apps/web/src/ui/domain/facts.tsx",
         "apps/web/src/entity/entity-detail/record-signals.tsx",
         "apps/web/src/entity/entity-detail/report-slot.tsx",
         "apps/web/src/entity/entity-detail/detail-activity.tsx",
@@ -501,7 +501,7 @@
       "rules": { "cubby/no-raw-details": "off" }
     },
     {
-      "files": ["apps/web/src/ui/combobox/picker.tsx"],
+      "files": ["apps/web/src/ui/forms/picker.tsx"],
       "rules": {
         "cubby/no-raw-value-control": "off"
       }
@@ -520,14 +520,14 @@
     {
       "files": [
         "apps/web/src/features/ai/ai-usage-page.tsx",
-        "apps/web/src/ui/charts/kit.tsx",
+        "apps/web/src/ui/data-ink/kit.tsx",
         "apps/web/src/features/developer/mcp-usage-dashboard.tsx",
         "apps/web/src/features/labels/label-summary.tsx",
         "apps/web/src/features/nutrition/nutrient-density-stats.tsx",
         "apps/web/src/features/performance/index.tsx",
         "apps/web/src/features/recipe/cookbook-import/run-report-panel.tsx",
         "apps/web/src/entity/presentation/nutrients-summary.tsx",
-        "apps/web/src/ui/visualizations/recipe-cost-treemap.tsx",
+        "apps/web/src/ui/data-ink/recipe-cost-treemap.tsx",
         "apps/web/src/app/cookbooks/cookbook-run-report.tsx",
         "apps/web/src/features/purchase/financial-settlement.tsx",
         "apps/web/src/features/purchase/purchase-import-run-detail.tsx",
@@ -556,7 +556,7 @@
         "apps/web/src/features/docs/components/guide-doc.tsx",
         "apps/web/src/features/project/charts/task-status-board.tsx",
         "apps/web/src/entity/prose/markdown.tsx",
-        "apps/web/src/ui/matrix/cross-tab-table.tsx"
+        "apps/web/src/ui/data-ink/cross-tab-table.tsx"
       ],
       "rules": {
         "cubby/no-raw-table": "off"
@@ -575,7 +575,7 @@
     },
     {
       // These sources were globally ignored; retain their other lint exclusions.
-      "files": ["apps/web/src/ui/primitives/**", "apps/web/src/ui/reui/**"],
+      "files": ["apps/web/src/ui/primitives/**"],
       "rules": {
         "anti-slop/require-safety-comment-for-type-assertion": "off",
         "cubby/no-swallowed-catch": "off",
@@ -600,8 +600,7 @@
         "**/*.spec.ts",
         "**/*.spec.tsx",
         "**/*.live-eval.ts",
-        "apps/web/src/ui/primitives/**",
-        "apps/web/src/ui/reui/**"
+        "apps/web/src/ui/primitives/**"
       ],
       "rules": {
         "cubby/no-dark-variant": "error",
@@ -637,8 +636,7 @@
         "**/*.spec.tsx",
         "**/*.live-eval.ts",
         "apps/web/src/ui/primitives/**",
-        "apps/web/src/ui/reui/**",
-        "apps/web/src/ui/values/currency-value.tsx"
+        "apps/web/src/ui/data-ink/currency-value.tsx"
       ],
       "rules": {
         "cubby/no-undefined-money-class": "error"
@@ -651,7 +649,7 @@
         "**/*.test.tsx",
         "**/*.spec.ts",
         "**/*.spec.tsx",
-        "apps/web/src/ui/data-table/column-layout.ts"
+        "apps/web/src/ui/data-ink/table/column-layout.ts"
       ],
       "rules": {
         "cubby/no-direct-column-layout": "error"
@@ -684,7 +682,7 @@
           {
             "patterns": [
               {
-                "regex": "(^|/)ui/layout/page-wrapper(\\.tsx)?$",
+                "regex": "(^|/)ui/surfaces/page-wrapper(\\.tsx)?$",
                 "message": "Use Page from ~/entity/page/page instead of importing PageWrapper directly."
               }
             ]

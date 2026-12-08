@@ -9,14 +9,14 @@ import { Page } from "~/entity/page/page";
 import { workQueue } from "~/integrations/tanstack-query/generated/domains/workQueue.gen";
 import { formatCount } from "~/lib/number-format";
 import { pageTitle } from "~/lib/page-title";
-import { ConfirmDialog } from "~/ui/dialogs/confirm-dialog";
-import { ErrorDisplay } from "~/ui/feedback/error-display";
-import { QuerySection } from "~/ui/feedback/query-section";
+import { DateDisplay } from "~/ui/data-ink/date-display";
+import { RecordList, RecordRow } from "~/ui/domain/record-list";
 import { SearchField } from "~/ui/forms/search-field";
-import { Row } from "~/ui/layout/row";
 import { Button } from "~/ui/primitives/button";
-import { RecordList, RecordRow } from "~/ui/records/record-list";
-import { DateDisplay } from "~/ui/values/date-display";
+import { ErrorDisplay } from "~/ui/primitives/error-display";
+import { QuerySection } from "~/ui/primitives/query-section";
+import { ConfirmDialog } from "~/ui/surfaces/confirm-dialog";
+import { Row } from "~/ui/surfaces/row";
 
 export const Route = createFileRoute("/_authenticated/work/standing-rules")({
   loader: ({ context }) => {

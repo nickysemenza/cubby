@@ -9,7 +9,7 @@ import { buildFiltersFromManifest } from "~/entity/filters";
 import type { ListEntity } from "~/entity/model/list-contracts";
 import { viewsForEntity } from "~/entity/model/view-manifest";
 import { entityList } from "~/integrations/tanstack-query/generated/domains/entityList.gen";
-import type { FilterBarField } from "~/ui/data-table/filter-bar-core";
+import type { FilterBarField } from "~/ui/data-ink/table/filter-bar-core";
 
 /**
  * The page list's server query, published by `GenericEntityList` to its

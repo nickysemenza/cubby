@@ -10,8 +10,8 @@ import { useCallback, useMemo } from "react";
 import { z } from "zod";
 
 import { meal } from "~/integrations/tanstack-query/generated/domains/meal.gen";
-import { showErrorToast } from "~/ui/feedback/error-details";
-import { useLocalStorage } from "~/ui/hooks/use-local-storage";
+import { useLocalStorage } from "~/lib/hooks/use-local-storage";
+import { showErrorToast } from "~/ui/primitives/error-details";
 
 import { getDefaultShoppingRange } from "./meal-search";
 import {

@@ -12,8 +12,8 @@ import { getRecipeIngredientName } from "~/lib/recipe-graph";
 import { formatRecipeTime } from "~/lib/recipe-time";
 import { roundTo } from "~/lib/round-to";
 import { wasm } from "~/lib/wasm";
+import { tryFormatAmount } from "~/ui/primitives/format-amount";
 
-import { tryFormatAmount } from "../../ui/text/format-amount";
 import { formatYield } from "./recipe-yield";
 
 /** Format a gram weight as a display amount, e.g. 184.2 → "184 g". The single

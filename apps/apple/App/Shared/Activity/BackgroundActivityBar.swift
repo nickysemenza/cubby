@@ -71,10 +71,10 @@ struct BackgroundActivityBar: View {
     @ViewBuilder private var progressIndicator: some View {
         if let aggregateProgress {
             ProgressView(value: aggregateProgress)
-                .fieldGuideIconSlot(width: 28)
+                .cubbyIconSlot(width: 28)
                 .animation(reduceMotion ? nil : .default, value: aggregateProgress)
         } else {
-            ProgressView().fieldGuideIconSlot(width: 28)
+            ProgressView().cubbyIconSlot(width: 28)
         }
     }
 

@@ -16,11 +16,11 @@ import {
 } from "~/features/system/execution-metrics";
 import { ai } from "~/integrations/tanstack-query/generated/domains/ai.gen";
 import { aiFunding } from "~/integrations/tanstack-query/generated/domains/aiFunding.gen";
+import { useTabParam } from "~/lib/hooks/use-tab-param";
 import { pageTitle } from "~/lib/page-title";
-import { useTabParam } from "~/ui/hooks/use-tab-param";
-import { Section } from "~/ui/layout/section";
-import { Stack } from "~/ui/layout/stack";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "~/ui/primitives/tabs";
+import { Section } from "~/ui/surfaces/section";
+import { Stack } from "~/ui/surfaces/stack";
 
 const viewSchema = z.enum([
   "execution",

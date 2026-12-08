@@ -11,17 +11,17 @@ import { useEntityListSource } from "~/entity/picker/with-search-hook";
 import { project } from "~/integrations/tanstack-query/generated/domains/project.gen";
 import { householdLocalDate } from "~/lib/household-date";
 import { effectiveTaskDueDate } from "~/lib/task-dates";
-import { Picker } from "~/ui/combobox/picker";
-import type { PickerOption } from "~/ui/combobox/picker-option";
-import { ErrorDisplay } from "~/ui/feedback/error-display";
-import { Row } from "~/ui/layout/row";
-import { Stack } from "~/ui/layout/stack";
-
 import type {
   GraphData,
   GraphFilters,
-} from "../../ui/visualizations/dependency-graph-model";
-import { DependencyGraphViewer } from "../../ui/visualizations/dependency-graph-viewer";
+} from "~/ui/data-ink/dependency-graph-model";
+import { DependencyGraphViewer } from "~/ui/data-ink/dependency-graph-viewer";
+import { Picker } from "~/ui/forms/picker";
+import type { PickerOption } from "~/ui/forms/picker-option";
+import { ErrorDisplay } from "~/ui/primitives/error-display";
+import { Row } from "~/ui/surfaces/row";
+import { Stack } from "~/ui/surfaces/stack";
+
 import { EntityGraphControls } from "./entity-graph-controls";
 
 export function WorkDependencyGraph({

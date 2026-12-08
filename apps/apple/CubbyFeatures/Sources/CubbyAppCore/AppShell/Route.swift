@@ -27,39 +27,43 @@ package enum Route: Hashable, Codable {
 /// Stable iOS destinations. Their paths live on root sections so a deep link into a workflow
 /// selects a visible tab without replacing another tab's navigation history.
 package enum PhoneTab: String, CaseIterable, Identifiable {
-    case work, capture, library, find, settings
+    case today, library, find, work, capture, settings
 
     package var id: String { rawValue }
 
     package var title: String {
         switch self {
-        case .work: "Today"
-        case .capture: "Camera"
+        case .today: "Today"
         case .library: "Library"
         case .find: "Search"
+        case .work: "Work"
+        case .capture: "Capture"
         case .settings: "Settings"
         }
     }
 
     package var symbol: String {
         switch self {
-        case .work: "sun.horizon"
-        case .capture: "camera.viewfinder"
-        case .library: "books.vertical"
+        case .today: "sun.horizon"
+        case .library: "square.grid.2x2"
         case .find: "magnifyingglass"
+        case .work: "bolt"
+        case .capture: "camera"
         case .settings: "gearshape"
         }
     }
 
-    /// Settings is a sidebar destination; compact iPhone navigation keeps four primary tabs.
-    package static var primary: [PhoneTab] { allCases.filter { $0 != .settings } }
+    /// The four Liquid Glass tabs on iPhone. Capture is the floating button beside them, and
+    /// Settings is a sidebar destination.
+    package static var primary: [PhoneTab] { [.today, .library, .find, .work] }
 
     package var rootSection: AppSection {
         switch self {
-        case .work: .today
-        case .capture: .capture
+        case .today: .today
         case .library: .browse
         case .find: .search
+        case .work: .activity
+        case .capture: .capture
         case .settings: .settings
         }
     }
@@ -115,7 +119,7 @@ package enum AppSection: String, CaseIterable, Identifiable, Codable {
     /// (⌘0) and Settings (⌘,) have their own commands, so neither takes a number.
     package static var tabs: [AppSection] {
         #if os(iOS)
-            [.today, .capture, .browse, .search]
+            [.today, .browse, .search, .activity]
         #else
             [.today, .activity, .capture, .photos, .search, .graph]
         #endif

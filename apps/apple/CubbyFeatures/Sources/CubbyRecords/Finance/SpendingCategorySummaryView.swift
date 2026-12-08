@@ -25,7 +25,7 @@ extension SpendingCategorySummary {
 
 package extension SpendingCategorySummaryView {
     var body: some View {
-        VStack(alignment: .leading, spacing: FieldGuideTokens.Space.sm) {
+        VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
             Text(summary.classificationLabel).font(.headline)
             if summary.state != .notApplicable {
                 Text(

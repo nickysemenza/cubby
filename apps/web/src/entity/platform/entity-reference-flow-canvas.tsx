@@ -54,11 +54,11 @@ import {
   placeGraphMap,
 } from "~/entity/relationships/graph-map-layout";
 import type { EntityColor } from "~/entity/types";
-import { useColorScheme } from "~/ui/hooks/use-appearance";
-import { domainForEntity } from "~/ui/navigation/domain-wayfinding";
+import { useColorScheme } from "~/lib/hooks/use-appearance";
 import { Button } from "~/ui/primitives/button";
 import { Separator } from "~/ui/primitives/separator";
 import { LazyTooltip } from "~/ui/primitives/tooltip";
+import { domainForEntity } from "~/ui/surfaces/domain-wayfinding";
 
 import type { EntityGraphLens } from "./entity-reference-graph";
 

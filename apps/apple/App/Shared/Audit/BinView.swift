@@ -4,7 +4,7 @@ import SwiftUI
 
 /// The working screen of a walk, inside Camera's Count mode: one bin's expected rows, a typed-code
 /// field beside the shared camera for finding what turns up, and the staged decisions overflow (strays, adoptions, a stale snapshot) that
-/// need a look before "Done" can commit. A `List` root — not the `Panel`-over-`ScrollView` stack
+/// need a look before "Done" can commit. A `List` root — not the `SheetCard`-over-`ScrollView` stack
 /// the rest of the app uses — because the expected rows need real swipe actions.
 struct BinView: View {
     let session: RecountSession
@@ -16,7 +16,7 @@ struct BinView: View {
         List {
             if let bin = session.currentBin {
                 BinPassHeader(progress: session.progress, breadcrumb: breadcrumbText(for: bin))
-                    .listRowBackground(FieldGuideTokens.canvas)
+                    .listRowBackground(CubbyTokens.canvas)
                     .listRowSeparator(.hidden)
             }
             manualEntryRow
@@ -28,7 +28,7 @@ struct BinView: View {
             footerRows
         }
         .recordListStyle()
-        .fieldGuideScreen()
+        .cubbyScreen()
         .refreshControl { await session.reload() }
         .sheet(isPresented: $showingStrays) {
             BinStraysSheet(session: session)
@@ -53,7 +53,7 @@ struct BinView: View {
             prompt: "Barcode, ISBN, or PRD-/LOC- label", text: $manualEntry, actionTitle: "Submit",
             submit: submitManualEntry
         )
-        .listRowBackground(FieldGuideTokens.canvas)
+        .listRowBackground(CubbyTokens.canvas)
         .listRowSeparator(.hidden)
     }
 
@@ -66,8 +66,8 @@ struct BinView: View {
     @ViewBuilder
     private var chipsRows: some View {
         if !session.chips.isEmpty {
-            Eyebrow("Recent")
-                .listRowBackground(FieldGuideTokens.canvas)
+            Text("Recent").cubbyEyebrow()
+                .listRowBackground(CubbyTokens.canvas)
                 .listRowSeparator(.hidden)
             ForEach(session.chips) { chip in
                 ScanChipRow(chip: chip)
@@ -77,14 +77,14 @@ struct BinView: View {
 
     @ViewBuilder
     private var rowsSection: some View {
-        Eyebrow("Expected in this bin")
-            .listRowBackground(FieldGuideTokens.canvas)
+        Text("Expected in this bin").cubbyEyebrow()
+            .listRowBackground(CubbyTokens.canvas)
             .listRowSeparator(.hidden)
         if session.rows.isEmpty {
             Text("Nothing expected here.")
-                .font(.fieldGuideBody)
-                .foregroundStyle(FieldGuideTokens.graphiteSecondary)
-                .listRowBackground(FieldGuideTokens.canvas)
+                .font(.cubbyBody)
+                .foregroundStyle(CubbyTokens.graphiteSecondary)
+                .listRowBackground(CubbyTokens.canvas)
                 .listRowSeparator(.hidden)
         } else {
             ForEach(session.rows) { state in
@@ -104,14 +104,14 @@ struct BinView: View {
             } label: {
                 HStack {
                     Text(straysSummary)
-                        .font(.fieldGuideBody)
-                        .foregroundStyle(FieldGuideTokens.graphite)
-                    Spacer(minLength: FieldGuideTokens.Space.sm)
+                        .font(.cubbyBody)
+                        .foregroundStyle(CubbyTokens.foreground)
+                    Spacer(minLength: CubbyTokens.Space.sm)
                     Image(systemName: "chevron.right")
                         .font(.caption.weight(.semibold))
-                        .foregroundStyle(FieldGuideTokens.graphiteSecondary)
+                        .foregroundStyle(CubbyTokens.graphiteSecondary)
                 }
-                .frame(minHeight: FieldGuideTokens.touchTarget)
+                .frame(minHeight: CubbyTokens.touchTarget)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
@@ -134,19 +134,19 @@ struct BinView: View {
             Text(
                 "This bin changed since you loaded it. Your decisions were kept — check the rows and press Done again."
             )
-            .font(.fieldGuideBody)
-            .foregroundStyle(FieldGuideTokens.warning)
-            .listRowBackground(FieldGuideTokens.canvas)
+            .font(.cubbyBody)
+            .foregroundStyle(CubbyTokens.warning)
+            .listRowBackground(CubbyTokens.canvas)
             .listRowSeparator(.hidden)
         case .needsReload:
-            VStack(alignment: .leading, spacing: FieldGuideTokens.Space.sm) {
+            VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
                 Text("This bin changed twice in a row. Reload to try again.")
-                    .font(.fieldGuideBody)
-                    .foregroundStyle(FieldGuideTokens.destructive)
+                    .font(.cubbyBody)
+                    .foregroundStyle(CubbyTokens.destructive)
                 Button("Reload") { Task { await session.reload() } }
                     .buttonStyle(.bordered)
             }
-            .listRowBackground(FieldGuideTokens.canvas)
+            .listRowBackground(CubbyTokens.canvas)
             .listRowSeparator(.hidden)
         case nil:
             EmptyView()
@@ -157,9 +157,9 @@ struct BinView: View {
     private var errorRow: some View {
         if let lastError = session.lastError {
             Text(lastError)
-                .font(.fieldGuideLabel)
-                .foregroundStyle(FieldGuideTokens.destructive)
-                .listRowBackground(FieldGuideTokens.canvas)
+                .font(.cubbyLabel)
+                .foregroundStyle(CubbyTokens.destructive)
+                .listRowBackground(CubbyTokens.canvas)
                 .listRowSeparator(.hidden)
         }
     }
@@ -168,9 +168,9 @@ struct BinView: View {
     private var footerRows: some View {
         if let pendingSummary {
             Text(pendingSummary)
-                .font(.fieldGuideLabel)
-                .foregroundStyle(FieldGuideTokens.graphiteSecondary)
-                .listRowBackground(FieldGuideTokens.canvas)
+                .font(.cubbyLabel)
+                .foregroundStyle(CubbyTokens.graphiteSecondary)
+                .listRowBackground(CubbyTokens.canvas)
                 .listRowSeparator(.hidden)
         }
         Button {
@@ -179,10 +179,10 @@ struct BinView: View {
             Text(commitTitle).frame(maxWidth: .infinity)
         }
         .buttonStyle(.borderedProminent)
-        .tint(FieldGuideTokens.interaction)
-        .frame(height: FieldGuideTokens.touchTarget)
+        .tint(CubbyTokens.interaction)
+        .frame(height: CubbyTokens.touchTarget)
         .disabled(session.busy || session.stale == .needsReload)
-        .listRowBackground(FieldGuideTokens.canvas)
+        .listRowBackground(CubbyTokens.canvas)
         .listRowSeparator(.hidden)
 
         Button {
@@ -192,9 +192,9 @@ struct BinView: View {
         }
         .buttonStyle(.bordered)
         .accessibilityHint("Leaves this bin unchanged and discards its pending decisions")
-        .frame(height: FieldGuideTokens.touchTarget)
+        .frame(height: CubbyTokens.touchTarget)
         .disabled(session.busy)
-        .listRowBackground(FieldGuideTokens.canvas)
+        .listRowBackground(CubbyTokens.canvas)
         .listRowSeparator(.hidden)
     }
 
@@ -238,16 +238,16 @@ private struct BinPassHeader: View {
     let breadcrumb: String
 
     var body: some View {
-        VStack(alignment: .leading, spacing: FieldGuideTokens.Space.sm) {
-            Eyebrow("Bin \(progress.binIndex) of \(progress.binTotal)")
+        VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
+            Text("Bin \(progress.binIndex) of \(progress.binTotal)").cubbyEyebrow()
             Text(progress.binName)
-                .font(.fieldGuideHeadline)
-                .foregroundStyle(FieldGuideTokens.graphite)
+                .font(.cubbyHeadline)
+                .foregroundStyle(CubbyTokens.foreground)
                 .lineLimit(1)
             if !breadcrumb.isEmpty {
                 Text(breadcrumb)
-                    .font(.fieldGuideLabel)
-                    .foregroundStyle(FieldGuideTokens.graphiteSecondary)
+                    .font(.cubbyLabel)
+                    .foregroundStyle(CubbyTokens.graphiteSecondary)
                     .lineLimit(1)
             }
             ProgressMeter(fraction: fraction)

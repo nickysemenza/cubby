@@ -2,10 +2,10 @@ import type { KernelStage } from "@cubby/schemas/kernel/stage";
 import { Link } from "@tanstack/react-router";
 import type { ReactNode } from "react";
 
-import { Row } from "~/ui/layout/row";
-import { Stack } from "~/ui/layout/stack";
-import { type Fact, Facts } from "~/ui/records/facts";
-import { StateBadge } from "~/ui/records/state-badge";
+import { type Fact, Facts } from "~/ui/domain/facts";
+import { StateBadge } from "~/ui/domain/state-badge";
+import { Row } from "~/ui/surfaces/row";
+import { Stack } from "~/ui/surfaces/stack";
 
 export type SourceSyncState = {
   label: string;
@@ -32,7 +32,7 @@ export function SourceSyncStrip({
   return (
     <Stack
       gap="sm"
-      className="rounded-lg border border-border/70 bg-muted/30 p-3"
+      className="rounded-sheet border border-border/70 bg-well/30 p-3"
     >
       <Row align="center" justify="between" gap="sm" wrap>
         <StateBadge

@@ -78,7 +78,7 @@ struct RecordRowView: View {
     var body: some View {
         let links = RecordRowLinks(row)
         let leading = leadingCommand
-        VStack(alignment: .leading, spacing: FieldGuideTokens.Space.xs) {
+        VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
             HStack(alignment: .center, spacing: 0) {
                 if let leading, let model {
                     LeadingReportCommand(
@@ -155,7 +155,7 @@ struct RecordRowView: View {
     }
 
     private func content(linked: Bool) -> some View {
-        RecordListRow(
+        CompactEntityRow(
             title: row.title,
             imageURL: row.imageURL,
             symbol: row.entity.map { EntityCatalog[$0].sfSymbol } ?? "square.dashed",
@@ -166,8 +166,8 @@ struct RecordRowView: View {
             // One server status leads line two, as a list row's status mark does; several keep
             // their own wrapping line below.
             if row.badges.count == 1, let badge = row.badges.first {
-                HStack(spacing: FieldGuideTokens.Space.xs) {
-                    StatusChip(text: badge.label, tone: badge.tone?.chipTone ?? .neutral)
+                HStack(spacing: CubbyTokens.Space.xs) {
+                    StatusPill(text: badge.label, tone: badge.tone?.chipTone ?? .neutral)
                     if let first = row.lines.first { lineView(first, linked: linked) }
                 }
                 ForEach(Array(row.lines.dropFirst().enumerated()), id: \.offset) { _, line in
@@ -230,7 +230,7 @@ struct RecordRowView: View {
             ChipCluster(
                 items: Array(row.badges.enumerated()), id: \.offset, label: \.element.label
             ) { entry in
-                StatusChip(text: entry.element.label, tone: entry.element.tone?.chipTone ?? .neutral)
+                StatusPill(text: entry.element.label, tone: entry.element.tone?.chipTone ?? .neutral)
             }
         }
         if !informational, let label = row.detailLabel, let text = row.detailText {
@@ -242,9 +242,9 @@ struct RecordRowView: View {
         }
         if let label = row.externalLinkLabel, let url = row.externalLinkURL {
             if linked {
-                Text(label).font(.fieldGuideLabel)
+                Text(label).font(.cubbyLabel)
             } else {
-                Link(label, destination: url).font(.fieldGuideLabel).frame(minHeight: 44)
+                Link(label, destination: url).font(.cubbyLabel).frame(minHeight: 44)
                     .buttonStyle(.borderless)
             }
             if let hint = row.externalLinkHint {
@@ -261,7 +261,7 @@ private struct OverdueTone: ViewModifier {
     func body(content: Content) -> some View {
         if isOverdue {
             content
-                .foregroundStyle(FieldGuideTokens.destructive)
+                .foregroundStyle(CubbyTokens.destructive)
                 .accessibilityValue("Overdue")
         } else {
             content
@@ -285,7 +285,7 @@ private struct LeadingReportCommand: View {
                 .font(.title3)
                 // A List row or toolbar can hand down `.fill`; an open task's circle stays empty.
                 .symbolVariant(.none)
-                .foregroundStyle(model.busyActionID == nil ? FieldGuideTokens.interaction : Color.secondary)
+                .foregroundStyle(model.busyActionID == nil ? CubbyTokens.interaction : Color.secondary)
                 .frame(width: target, height: target)
                 .contentShape(Rectangle())
         }
@@ -300,7 +300,7 @@ private struct LeadingReportCommand: View {
 
     private var target: CGFloat {
         #if os(iOS)
-            FieldGuideTokens.touchTarget
+            CubbyTokens.touchTarget
         #else
             24
         #endif
@@ -413,12 +413,12 @@ struct ReportCommandFormSheet: View {
                                     let target = EntityKey(rawValue: entity)
                                 {
                                     StoredRecordSelection(id: id, entity: target)
-                                        .foregroundStyle(FieldGuideTokens.graphite)
+                                        .foregroundStyle(CubbyTokens.foreground)
                                 } else {
                                     Text("Choose…").foregroundStyle(.secondary)
                                 }
                             }
-                            .frame(minHeight: FieldGuideTokens.touchTarget)
+                            .frame(minHeight: CubbyTokens.touchTarget)
                             .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
@@ -452,7 +452,7 @@ struct ReportCommandFormSheet: View {
                         .font(.caption).foregroundStyle(.secondary)
                 }
                 if let error = model.actionError {
-                    Text(error).font(.caption).foregroundStyle(FieldGuideTokens.destructive)
+                    Text(error).font(.caption).foregroundStyle(CubbyTokens.destructive)
                 }
             }
             .navigationTitle(draft.command.label)
@@ -500,7 +500,7 @@ struct ReportCommandFormSheet: View {
 }
 
 extension ReportPresentation.Tone {
-    fileprivate var chipTone: StatusChip.Tone {
+    fileprivate var chipTone: StatusPill.Tone {
         switch self {
         case .positive: .positive
         case .warning: .warning
@@ -555,7 +555,7 @@ struct RecordsBlockView: View {
     private var captureFilmstrip: some View {
         let start = min(captureOffset, max(0, ((records.rows.count - 1) / 8) * 8))
         let selected = records.rows.first { $0.key == selectedCapture } ?? records.rows.first
-        return VStack(alignment: .leading, spacing: FieldGuideTokens.Space.sm) {
+        return VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
             ScrollView(.horizontal) {
                 HStack {
                     ForEach(Array(records.rows.dropFirst(start).prefix(8))) { row in
@@ -605,11 +605,11 @@ struct RecordsBlockView: View {
     private var content: some View {
         VStack(
             alignment: .leading,
-            spacing: records.timeline ? FieldGuideTokens.Space.sm : FieldGuideTokens.Space.xs
+            spacing: records.timeline ? CubbyTokens.Space.sm : CubbyTokens.Space.xs
         ) {
             if let title = records.title {
                 HStack {
-                    Eyebrow(title).foregroundStyle(records.rows.isEmpty ? .secondary : .primary)
+                    Text(title).cubbyEyebrow().foregroundStyle(records.rows.isEmpty ? .secondary : .primary)
                     if records.rows.isEmpty { Text("Empty").font(.caption).foregroundStyle(.secondary) }
                 }
             }
@@ -623,7 +623,7 @@ struct RecordsBlockView: View {
             if records.filmstrip { captureFilmstrip }
             ForEach(records.filmstrip ? [] : records.rows) { row in
                 if records.timeline {
-                    HStack(alignment: .top, spacing: FieldGuideTokens.Space.sm) {
+                    HStack(alignment: .top, spacing: CubbyTokens.Space.sm) {
                         TimelineRail(
                             state: row.stateKind, isFirst: row.id == records.rows.first?.id,
                             isLast: row.id == records.rows.last?.id)
@@ -670,7 +670,7 @@ struct RecordsBlockView: View {
     }
 
     private func recordRow(_ row: ReportPresentation.RecordRow) -> some View {
-        VStack(alignment: .leading, spacing: FieldGuideTokens.Space.xs) {
+        VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
             RecordRowView(row: row, large: records.largeThumbnails, model: model)
             if let choice = row.choice {
                 ReportChoiceView(
@@ -686,7 +686,7 @@ struct RecordsBlockView: View {
         _ id: CollectionActionID, _ plan: HeroActionPlan, itemID: String?
     ) -> some View {
         if let host, let reason = HeroActionRunner.unmet(plan, in: host.row.raw) {
-            Label(reason, systemImage: "info.circle").font(.fieldGuideLabel).foregroundStyle(.secondary)
+            Label(reason, systemImage: "info.circle").font(.cubbyLabel).foregroundStyle(.secondary)
         } else {
             Button(plan.label, systemImage: plan.symbol) { start(plan, itemID: itemID) }
                 // Several tappable things share one list row: each must take only its own tap.
@@ -699,7 +699,7 @@ struct RecordsBlockView: View {
     @ViewBuilder private var verbs: some View {
         ForEach(records.verbs.filter { NativePresentationCoverage.sectionAction($0.verb) == .implemented }) {
             verb in
-            VStack(alignment: .leading, spacing: FieldGuideTokens.Space.xs) {
+            VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
                 verbButton(verb)
                     .buttonStyle(.borderless)
                 if let reason = verb.disabledReason {
@@ -797,11 +797,11 @@ struct TimelineRail: View {
 
     private var color: Color {
         switch state {
-        case "done": FieldGuideTokens.positive
-        case "warning": FieldGuideTokens.warning
-        case "failed": FieldGuideTokens.destructive
-        case "running": FieldGuideTokens.interaction
-        default: FieldGuideTokens.graphiteSecondary
+        case "done": CubbyTokens.positive
+        case "warning": CubbyTokens.warning
+        case "failed": CubbyTokens.destructive
+        case "running": CubbyTokens.interaction
+        default: CubbyTokens.graphiteSecondary
         }
     }
 
@@ -809,18 +809,18 @@ struct TimelineRail: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            Rectangle().fill(isFirst ? Color.clear : FieldGuideTokens.hairline)
+            Rectangle().fill(isFirst ? Color.clear : CubbyTokens.hairline)
                 .frame(width: 1.5, height: 14)
             ZStack {
-                Circle().fill(filled ? color : FieldGuideTokens.surface)
+                Circle().fill(filled ? color : CubbyTokens.surface)
                 Circle().strokeBorder(color, lineWidth: 1.5)
             }
             .frame(width: 10, height: 10)
             // Runs through the block's row spacing so the rail reads as one line.
-            Rectangle().fill(isLast ? Color.clear : FieldGuideTokens.hairline)
+            Rectangle().fill(isLast ? Color.clear : CubbyTokens.hairline)
                 .frame(width: 1.5)
                 .frame(maxHeight: .infinity)
-                .padding(.bottom, isLast ? 0 : -FieldGuideTokens.Space.sm)
+                .padding(.bottom, isLast ? 0 : -CubbyTokens.Space.sm)
         }
         .frame(width: 12)
         .accessibilityHidden(true)

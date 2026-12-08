@@ -1,7 +1,7 @@
 import type { Entity } from "@cubby/schemas/entity";
 import { CheckIcon } from "@phosphor-icons/react/dist/csr/Check";
 
-import "../../ui/data-table/table.css";
+import "~/ui/data-ink/table/table.css";
 import { ListIcon } from "@phosphor-icons/react/dist/csr/List";
 import { ListDashesIcon } from "@phosphor-icons/react/dist/csr/ListDashes";
 import type { RowData } from "@tanstack/react-table";
@@ -20,21 +20,50 @@ import {
 import { entities, EntityIcon, isBrowserRoutedEntity } from "~/entity/entities";
 import { usePageIdentity, usePageWorkbenchTarget } from "~/entity/page/page";
 import type { QueryTiming } from "~/lib/query-timing";
-import { ColumnMarkContext } from "~/ui/data-table/column-presentation";
+import { CurrencyValue } from "~/ui/data-ink/currency-value";
+import type { BulkActionPreview } from "~/ui/data-ink/table/bulk-actions.types";
+import {
+  additiveForRecord,
+  tableMoneyTotals,
+} from "~/ui/data-ink/table/bulk/table-money";
+import { isNarrowTable } from "~/ui/data-ink/table/column-kind-widths";
+import {
+  pinnedColumnPosition,
+  columnWidthValue,
+  pinnedColumnWidthVariables,
+  spacerWidthValue,
+} from "~/ui/data-ink/table/column-layout";
+import { ColumnMarkContext } from "~/ui/data-ink/table/column-presentation";
+import { DataTablePagination } from "~/ui/data-ink/table/data-table-pagination";
+import { useRowDensity } from "~/ui/data-ink/table/density";
+import { TableDensityToggle } from "~/ui/data-ink/table/density-toggle";
 import {
   StaticTable,
   type StaticTableColumn,
-} from "~/ui/data-table/static-table";
-import { ValueChangeScope } from "~/ui/derived/value-change";
-import { ErrorDisplay } from "~/ui/feedback/error-display";
-import { QueryRefreshStatus } from "~/ui/feedback/query-refresh-status";
-import { Stack } from "~/ui/layout/stack";
+} from "~/ui/data-ink/table/static-table";
+import { collectTableEntityMediaRefs } from "~/ui/data-ink/table/table-entity-media";
+import type {
+  CubbyTable as ITable,
+  CubbyRow as Row,
+} from "~/ui/data-ink/table/table-features";
+import { isUnpaged } from "~/ui/data-ink/table/table-features";
+import { useDataTableController } from "~/ui/data-ink/table/use-data-table-controller";
+import type { GroupConfig } from "~/ui/data-ink/table/use-grouped-list";
+import {
+  VirtualTableBody,
+  type VirtualTableBodyHandle,
+  type VirtualRecordRow,
+} from "~/ui/data-ink/table/virtual-body";
+import { TreeStatusRow } from "~/ui/data-ink/tree-status-row";
+import { ValueChangeScope } from "~/ui/machinery/value-change";
 import { Button } from "~/ui/primitives/button";
 import {
   DropdownMenuGroup,
   DropdownMenuItem,
   DropdownMenuLabel,
 } from "~/ui/primitives/dropdown-menu";
+import { ErrorDisplay } from "~/ui/primitives/error-display";
+import { QueryRefreshStatus } from "~/ui/primitives/query-refresh-status";
 import {
   Table,
   TableCell,
@@ -42,40 +71,9 @@ import {
   TableHeader,
   TableRow,
 } from "~/ui/primitives/table";
-import { TreeStatusRow } from "~/ui/tree/tree-status-row";
-import { CurrencyValue } from "~/ui/values/currency-value";
+import { SidePanelLayout, TableRowStepContext } from "~/ui/surfaces/side-panel";
+import { Stack } from "~/ui/surfaces/stack";
 
-import type { BulkActionPreview } from "../../ui/data-table/bulk-actions.types";
-import {
-  additiveForRecord,
-  tableMoneyTotals,
-} from "../../ui/data-table/bulk/table-money";
-import { isNarrowTable } from "../../ui/data-table/column-kind-widths";
-import {
-  pinnedColumnPosition,
-  columnWidthValue,
-  pinnedColumnWidthVariables,
-  spacerWidthValue,
-} from "../../ui/data-table/column-layout";
-import { DataTablePagination } from "../../ui/data-table/data-table-pagination";
-import type { RowLines } from "../../ui/data-table/density";
-import { collectTableEntityMediaRefs } from "../../ui/data-table/table-entity-media";
-import type {
-  CubbyTable as ITable,
-  CubbyRow as Row,
-} from "../../ui/data-table/table-features";
-import { isUnpaged } from "../../ui/data-table/table-features";
-import { useDataTableController } from "../../ui/data-table/use-data-table-controller";
-import type { GroupConfig } from "../../ui/data-table/use-grouped-list";
-import {
-  VirtualTableBody,
-  type VirtualTableBodyHandle,
-  type VirtualRecordRow,
-} from "../../ui/data-table/virtual-body";
-import {
-  SidePanelLayout,
-  TableRowStepContext,
-} from "../../ui/overlays/side-panel";
 import {
   type EntityActionsEntry,
   EntityActionsProvider,
@@ -168,6 +166,8 @@ export interface RTableProps<TItem extends RowData> {
   withoutImages?: string;
   /** Callback when a row is clicked. */
   onRowClick?: (row: Row<TItem>) => void;
+  /** Double-click: open the row past its peek (the Nested Sheet). */
+  onRowOpen?: (row: Row<TItem>) => void;
   /**
    * Record presently shown in the desktop inspector. This intentionally stays
    * separate from TanStack's row selection, which drives bulk actions.
@@ -207,11 +207,6 @@ export interface RTableProps<TItem extends RowData> {
   nestToggle?: NestToggle;
   /** A server tree's batch-row commands, each sent to every active member. */
   batchCommands?: readonly BatchCommand[];
-  /**
-   * Single rows, or the title over the entity's declared secondary line.
-   * Embedded tables are always single.
-   */
-  rowLines?: RowLines;
   /**
    * Extra per-row classes (desktop). Must be a pure function of `row.original`
    * so memoized rows stay stable — e.g. tint estimated rows. Returns undefined
@@ -264,6 +259,11 @@ export interface RTableProps<TItem extends RowData> {
    * it; embedded relationship ledgers retain their existing standalone shape.
    */
   desktopInspector?: ReactNode;
+  /**
+   * A floating row surface (Peek popover, Nested Sheet) that reserves no
+   * width and steps this table's current row with J/K.
+   */
+  rowOverlay?: ReactNode;
   /** Server-side facet counts for the table's filter controls. */
   filterOptionHints?: Readonly<
     Record<string, Readonly<Record<string, string>>>
@@ -401,6 +401,7 @@ function DesktopTableToolbar<TItem extends RowData>({
   // move into the page-mode `Actions ▾` menu; embedded keeps them inline too.
   const inlineExtras = (
     <div className="flex flex-wrap items-center gap-2">
+      {embedded ? null : <TableDensityToggle />}
       {embedded && inspectorToggle}
       {additionalToolbarContent}
       {embedded && nestToggle && <NestedListToggle toggle={nestToggle} />}
@@ -771,6 +772,7 @@ function renderEntityTableRow<TItem extends RowData>(
     batchCommands,
     currentRowId,
     onRowClick,
+    onRowOpen,
     onRowHover,
     onRowHoverEnd,
     getRowClassName,
@@ -828,6 +830,7 @@ function renderEntityTableRow<TItem extends RowData>(
       isExpanded={row.getIsExpanded()}
       isDebugEnabled={isDebugEnabled}
       onRowClick={onRowClick}
+      onRowOpen={onRowOpen}
       onRowHover={onRowHover}
       onRowHoverEnd={onRowHoverEnd}
       rowClassName={cn(styles.row, getRowClassName?.(row))}
@@ -894,6 +897,7 @@ function DesktopTableView<TItem extends RowData>({
     tableContainerWidth,
   } = controller;
   const declaresTotals = useListQuery(entity)?.declaresTotals ?? false;
+  const { density } = useRowDensity({ embedded });
 
   const paneStyle = desktopPaneStyle({
     embedded,
@@ -926,6 +930,8 @@ function DesktopTableView<TItem extends RowData>({
       <div
         ref={paneWrapperRef}
         data-slot="table-pane"
+        // Swaps styles.css's 46px row/32px head for the 30px/28px pair.
+        data-table-density={density === "dense" ? "dense" : undefined}
         className={cn(
           // Inline-size containment: however wide its columns, the table
           // scrolls inside this pane and never widens a parent track.
@@ -1102,13 +1108,13 @@ function RTableInner<TItem extends RowData>(props: RTableProps<TItem>) {
     groupConfig,
     rowDetail,
     nestToggle,
-    rowLines = "single",
     verticalAlign = "middle",
     embedded = false,
     showColumnMenu = false,
     toolbarMode = "auto",
     emptyState,
     desktopInspector,
+    rowOverlay,
     inspector,
     filterOptionHints,
     footerContent,
@@ -1120,7 +1126,6 @@ function RTableInner<TItem extends RowData>(props: RTableProps<TItem>) {
     groupConfig,
     detailRowIds: rowDetail?.openIds,
     verticalAlign,
-    rowLines,
   });
   const pageIdentity = usePageIdentity();
   const workbenchTarget = usePageWorkbenchTarget();
@@ -1263,6 +1268,11 @@ function RTableInner<TItem extends RowData>(props: RTableProps<TItem>) {
             rowContextMenu={rowContextMenu}
           />
         </Stack>
+        {rowOverlay ? (
+          <TableRowStepContext.Provider value={stepRow}>
+            {rowOverlay}
+          </TableRowStepContext.Provider>
+        ) : null}
       </TableInspectorLayout>
     </EntityDisplayImagesProvider>
   );

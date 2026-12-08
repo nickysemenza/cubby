@@ -9,18 +9,18 @@ import {
   RUN_TARGET_STATE_LABEL,
   RUN_TARGET_STATE_STAGE,
 } from "~/features/run/run-target-state";
-import { StaticTable } from "~/ui/data-table/static-table";
-import { Panel } from "~/ui/layout/panel";
-import { Section } from "~/ui/layout/section";
-import { Stack } from "~/ui/layout/stack";
-import { Image } from "~/ui/media/image";
+import { StaticTable } from "~/ui/data-ink/table/static-table";
+import { Image } from "~/ui/domain/image";
+import { StateBadge } from "~/ui/domain/state-badge";
+import { Badge } from "~/ui/primitives/badge";
 import {
   Tooltip,
   TooltipContent,
   TooltipTrigger,
 } from "~/ui/primitives/tooltip";
-import { StateBadge } from "~/ui/records/state-badge";
-import { Badge } from "~/ui/reui/badge";
+import { Panel } from "~/ui/surfaces/panel";
+import { Section } from "~/ui/surfaces/section";
+import { Stack } from "~/ui/surfaces/stack";
 
 /** A run photo as a `PhotoGrid` tile; a photo deleted since has no tile. */
 export const photoTile = (image: PhotoRunImage | undefined) =>

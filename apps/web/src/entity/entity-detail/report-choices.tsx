@@ -15,17 +15,17 @@ import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { entities } from "~/entity/entities";
 import { Picker } from "~/entity/picker/picker";
 import { requireReferenceEntitySearch } from "~/entity/picker/reference-entity-search";
-import type { ComboboxItem } from "~/ui/combobox/combobox-types";
-import type { PickerOption } from "~/ui/combobox/picker-option";
-import { isReferencePickerEntity } from "~/ui/combobox/reference-picker-entities";
-import { Row } from "~/ui/layout/row";
-import { Stack } from "~/ui/layout/stack";
-import { Overlay } from "~/ui/overlays/overlay";
+import type { ComboboxItem } from "~/ui/forms/combobox-types";
+import type { PickerOption } from "~/ui/forms/picker-option";
+import { isReferencePickerEntity } from "~/ui/forms/reference-picker-entities";
+import { Badge } from "~/ui/primitives/badge";
 import { Button } from "~/ui/primitives/button";
 import { Input } from "~/ui/primitives/input";
+import { StatusText } from "~/ui/primitives/status-text";
 import { Textarea } from "~/ui/primitives/textarea";
-import { Badge } from "~/ui/reui/badge";
-import { StatusText } from "~/ui/text/status-text";
+import { Overlay } from "~/ui/surfaces/overlay";
+import { Row } from "~/ui/surfaces/row";
+import { Stack } from "~/ui/surfaces/stack";
 
 /**
  * The answers to a records block's choices. The operation id is the commit's idempotency key: it

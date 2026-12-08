@@ -7,9 +7,8 @@ import { ripple } from "~/integrations/tanstack-query/cache-tags";
 import { product } from "~/integrations/tanstack-query/generated/domains/product.gen";
 import { invalidateOperationTags } from "~/integrations/tanstack-query/operation-cache";
 import { toastMutationWarnings } from "~/lib/recompute-summary";
-import { showErrorToast } from "~/ui/feedback/error-details";
-
-import type { ComboboxItem } from "../../ui/combobox/combobox-types";
+import type { ComboboxItem } from "~/ui/forms/combobox-types";
+import { showErrorToast } from "~/ui/primitives/error-details";
 
 /** Only a barcode runs the lookup. A name still opens the ordinary create dialog. */
 export async function createFromProductTerm(

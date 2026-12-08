@@ -16,7 +16,7 @@ import {
   createCubbyColumnCollection,
   createCubbyColumnHelper,
   type CubbyColumnCollection,
-} from "~/ui/data-table/table-features";
+} from "~/ui/data-ink/table/table-features";
 
 import { defineListOverride } from "../../entity/list-columns/types";
 import { createInventoryEntriesColumn } from "../inventory/list-columns";

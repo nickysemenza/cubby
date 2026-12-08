@@ -6,16 +6,16 @@ import { Fragment } from "react";
 import { EntityAuditLink } from "~/entity/components/entity-ref-link";
 import { EntityDisplayImagesProvider } from "~/entity/entity-media/entity-display-images";
 import { formatInstant } from "~/lib/date-format";
+import { useHydrated } from "~/lib/hooks/use-hydrated";
 import { householdDateTime, householdLocalDate } from "~/lib/household-date";
 import { formatCurrency } from "~/lib/number-format";
-import { useHydrated } from "~/ui/hooks/use-hydrated";
+import { DateDisplay } from "~/ui/data-ink/date-display";
 import {
   RecordHeading,
   RecordList,
   RecordMore,
   RecordRow,
-} from "~/ui/records/record-list";
-import { DateDisplay } from "~/ui/values/date-display";
+} from "~/ui/domain/record-list";
 
 import { AuditLogList } from "../audit-log/audit-log-list";
 import { useDetailActivity } from "./use-detail-data";

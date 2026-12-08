@@ -112,9 +112,9 @@ struct EntitySelectionBar: View {
     var body: some View {
         let actions = ActionPlacement.selectionBar(entity: descriptor, rows: rows)
         #if os(macOS)
-            HStack(spacing: FieldGuideTokens.Space.sm) {
+            HStack(spacing: CubbyTokens.Space.sm) {
                 count
-                Spacer(minLength: FieldGuideTokens.Space.md)
+                Spacer(minLength: CubbyTokens.Space.md)
                 ForEach(actions) { action in
                     actionButton(action) {
                         Label(action.label, systemImage: action.symbol)
@@ -123,13 +123,13 @@ struct EntitySelectionBar: View {
                     .controlSize(.small)
                 }
             }
-            .padding(.horizontal, FieldGuideTokens.Space.md)
-            .padding(.vertical, FieldGuideTokens.Space.xs)
+            .padding(.horizontal, CubbyTokens.Space.md)
+            .padding(.vertical, CubbyTokens.Space.xs)
             .frame(maxWidth: .infinity)
             .background(.bar)
             .overlay(alignment: .top) { Divider() }
         #else
-            VStack(spacing: FieldGuideTokens.Space.xs) {
+            VStack(spacing: CubbyTokens.Space.xs) {
                 count
                 HStack(spacing: 0) {
                     ForEach(actions) { action in
@@ -138,15 +138,15 @@ struct EntitySelectionBar: View {
                                 Image(systemName: action.symbol).font(.body)
                                 Text(action.label).font(.caption2)
                             }
-                            .frame(maxWidth: .infinity, minHeight: FieldGuideTokens.touchTarget)
+                            .frame(maxWidth: .infinity, minHeight: CubbyTokens.touchTarget)
                             .contentShape(Rectangle())
                         }
                         .buttonStyle(.borderless)
                     }
                 }
             }
-            .padding(.horizontal, FieldGuideTokens.Space.md)
-            .padding(.vertical, FieldGuideTokens.Space.sm)
+            .padding(.horizontal, CubbyTokens.Space.md)
+            .padding(.vertical, CubbyTokens.Space.sm)
             .frame(maxWidth: .infinity)
             .background(.bar)
             .overlay(alignment: .top) { Divider() }
@@ -176,8 +176,8 @@ struct EntitySelectionBar: View {
             !action.enabled
                 ? AnyShapeStyle(.tertiary)
                 : action.isDestructive
-                    ? AnyShapeStyle(FieldGuideTokens.destructive)
-                    : AnyShapeStyle(FieldGuideTokens.interaction)
+                    ? AnyShapeStyle(CubbyTokens.destructive)
+                    : AnyShapeStyle(CubbyTokens.interaction)
         )
         .disabled(controller.busy)
         .accessibilityLabel(action.label)

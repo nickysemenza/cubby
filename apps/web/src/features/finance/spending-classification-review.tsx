@@ -27,13 +27,13 @@ import { referenceEntitySearch } from "~/entity/picker/reference-entity-search";
 import { SpendingCategoryLabel } from "~/entity/presentation/spending-category-label";
 import { spendingClassification } from "~/integrations/tanstack-query/generated/domains/spendingClassification.gen";
 import { formatCurrency } from "~/lib/number-format";
-import type { ComboboxItem } from "~/ui/combobox/combobox-types";
-import { Picker } from "~/ui/combobox/picker";
-import type { PickerOption } from "~/ui/combobox/picker-option";
-import { StaticTable } from "~/ui/data-table/static-table";
-import { ErrorDisplay } from "~/ui/feedback/error-display";
+import { StaticTable } from "~/ui/data-ink/table/static-table";
+import type { ComboboxItem } from "~/ui/forms/combobox-types";
+import { Picker } from "~/ui/forms/picker";
+import type { PickerOption } from "~/ui/forms/picker-option";
 import { Button } from "~/ui/primitives/button";
-import { Description } from "~/ui/text/description";
+import { Description } from "~/ui/primitives/description";
+import { ErrorDisplay } from "~/ui/primitives/error-display";
 
 const MAPPING_MODE_OPTIONS: readonly PickerOption[] = [
   { value: "inherit", label: "Use ancestor mapping" },

@@ -1,8 +1,8 @@
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { formatCompactRelative, formatInstant } from "~/lib/date-format";
-import { useDisplayNow } from "~/ui/hooks/use-display-now";
-import { Disclosure } from "~/ui/layout/disclosure";
-import { type Fact, Facts } from "~/ui/records/facts";
+import { useDisplayNow } from "~/lib/hooks/use-display-now";
+import { type Fact, Facts } from "~/ui/domain/facts";
+import { Disclosure } from "~/ui/surfaces/disclosure";
 
 import { HomeCard } from "./home-list";
 import { useHouseholdPulse } from "./household-pulse";

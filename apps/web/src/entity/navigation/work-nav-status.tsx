@@ -1,9 +1,15 @@
 import { WarningIcon } from "@phosphor-icons/react/dist/csr/Warning";
 import { useQuery } from "@tanstack/react-query";
 
+import { machinery } from "~/integrations/tanstack-query/generated/domains/machinery.gen";
 import { workQueue } from "~/integrations/tanstack-query/generated/domains/workQueue.gen";
+import { useHydrated } from "~/lib/hooks/use-hydrated";
 import { formatCount } from "~/lib/number-format";
-import { useHydrated } from "~/ui/hooks/use-hydrated";
+import {
+  type DispatchStatus,
+  DispatchWidget,
+} from "~/ui/machinery/dispatch-widget";
+import { BackgroundRefreshStatus } from "~/ui/primitives/background-refresh-status";
 
 import {
   BadgeCount,
@@ -28,12 +34,68 @@ function useWorkNavStatus() {
     refetchInterval: false,
   });
   // The count is the last good publication; Home and Work say how old.
-  if (!hydrated) return { needsYou: undefined, stuck: false, behind: false };
+  if (!hydrated)
+    return { needsYou: undefined, stuck: false, stuckCount: 0, behind: false };
   return {
     needsYou: status.data?.needsYouCount,
     stuck: Boolean(status.data?.stuckCount),
+    stuckCount: status.data?.stuckCount ?? 0,
     behind: status.isError || (status.data !== undefined && statusBehind),
   };
+}
+
+/** Re-read live work only while something is running; idle, it never polls. */
+const RUNNING_REFRESH_MS = 20_000;
+
+/**
+ * The sidebar Dispatch card's signals: running and queued background work
+ * from `machinery.backgroundWork` (the same read System → Pipelines shows) and
+ * the Needs-you and stuck counts from `workQueue.status`. While work is
+ * running the read refreshes, since the database is awake anyway; once the
+ * household is idle it stops, so the shell never keeps a scale-to-zero
+ * database awake.
+ */
+function useDispatchStatus(): DispatchStatus {
+  const hydrated = useHydrated();
+  const nav = useWorkNavStatus();
+  const work = useQuery({
+    ...machinery.backgroundWork.queryOptions({}),
+    refetchInterval: (query) =>
+      query.state.data?.groups.some((group) => group.state === "active")
+        ? RUNNING_REFRESH_MS
+        : false,
+    refetchIntervalInBackground: false,
+  });
+  const groups = hydrated ? work.data?.groups : undefined;
+  let running: number | undefined;
+  let queued: number | undefined;
+  if (groups) {
+    running = 0;
+    queued = 0;
+    for (const group of groups) {
+      if (group.state === "active") running += group.count;
+      else queued += group.count;
+    }
+  }
+  return {
+    running,
+    queued,
+    needsYou: nav.needsYou,
+    stuck: nav.stuckCount,
+    behind: nav.behind || (hydrated && work.isError),
+  };
+}
+
+/** The sidebar's pinned live-work card, or its rail mark when collapsed. */
+export function ShellDispatch({ variant }: { variant: "card" | "rail" }) {
+  const status = useDispatchStatus();
+  return (
+    <DispatchWidget
+      variant={variant}
+      status={status}
+      refreshStatus={<BackgroundRefreshStatus compact />}
+    />
+  );
 }
 
 /** The Needs-you row's trailing signal: the needs-you count, and a glyph while it may be stale. */
@@ -52,11 +114,20 @@ export function WorkBadgeLink(link: BadgeLinkProps) {
         {needsYou !== undefined &&
           (needsYou > 0 || (behind && !link.railLabel)) &&
           (link.railLabel ? (
-            <span className="size-1.5 rounded-full bg-foreground-strong">
+            <span className="size-2 rounded-full bg-signal ring-2 ring-sidebar">
               <span className="sr-only">{formatCount(needsYou)} need you</span>
             </span>
           ) : (
-            <BadgeCount count={needsYou} noun="need you" />
+            // Attention is citron: the live Needs-you count, never a domain hue.
+            <span
+              className={
+                needsYou > 0
+                  ? "rounded-full bg-signal px-1.5 leading-4 font-semibold text-signal-ink"
+                  : undefined
+              }
+            >
+              <BadgeCount count={needsYou} noun="need you" />
+            </span>
           ))}
       </span>
     ) : null;

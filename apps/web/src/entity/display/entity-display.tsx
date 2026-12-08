@@ -39,29 +39,29 @@ import {
 } from "~/entity/table/editable-cell";
 import { EditableEntityCell } from "~/entity/table/editable-entity-cell";
 import { formatInstant } from "~/lib/date-format";
-import { isReferencePickerEntity } from "~/ui/combobox/reference-picker-entities";
+import { DateDisplay } from "~/ui/data-ink/date-display";
+import { NumberValue } from "~/ui/data-ink/scalar-value";
 import {
   createCubbyColumnCollection,
   type CubbyColumnCollection,
   type CubbyColumnHelper,
   type CubbyColumnDef,
-} from "~/ui/data-table/table-features";
-import { attachCubbyColumnMeta } from "~/ui/data-table/table-meta";
-import { CellMagnitudeBar } from "~/ui/data-table/visuals/cell-visual";
-import { FieldRecordValue } from "~/ui/derived/record-value";
-import { Button } from "~/ui/primitives/button";
-import { Checkbox } from "~/ui/primitives/checkbox";
+} from "~/ui/data-ink/table/table-features";
+import { attachCubbyColumnMeta } from "~/ui/data-ink/table/table-meta";
+import { CellMagnitudeBar } from "~/ui/data-ink/table/visuals/cell-visual";
 import {
   AddFactValue,
   type Fact,
   Facts,
   NotRecordedValue,
   useFactsAdd,
-} from "~/ui/records/facts";
-import { ExternalLinkText } from "~/ui/text/external-link";
-import { NoneValue } from "~/ui/text/none-value";
-import { DateDisplay } from "~/ui/values/date-display";
-import { NumberValue } from "~/ui/values/scalar-value";
+} from "~/ui/domain/facts";
+import { isReferencePickerEntity } from "~/ui/forms/reference-picker-entities";
+import { FieldRecordValue } from "~/ui/machinery/record-value";
+import { Button } from "~/ui/primitives/button";
+import { Checkbox } from "~/ui/primitives/checkbox";
+import { ExternalLinkText } from "~/ui/primitives/external-link";
+import { NoneValue } from "~/ui/primitives/none-value";
 
 import { columnHeaderFor } from "../column-header";
 import { recordFieldClearing } from "../editing/field-clearing";

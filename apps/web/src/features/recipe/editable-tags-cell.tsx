@@ -3,14 +3,14 @@
 import type React from "react";
 import { useCallback, useState } from "react";
 
+import { CellEditTrigger } from "~/ui/data-ink/table/cell-edit-trigger";
+import { CellEditorOverlay } from "~/ui/data-ink/table/cell-editor-overlay";
 import { InlineEditActions } from "~/ui/forms/inline-edit-actions";
 
 import {
   useCellEditState,
   useEditorCommit,
 } from "../../entity/table/editable-cell";
-import { CellEditTrigger } from "../../ui/data-table/cell-edit-trigger";
-import { CellEditorOverlay } from "../../ui/data-table/cell-editor-overlay";
 import { TagInput } from "./recipe-form/tag-input";
 
 const tagsEqual = (a: string[] | null, b: string[] | null): boolean =>

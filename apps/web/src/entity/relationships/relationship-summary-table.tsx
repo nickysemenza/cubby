@@ -20,17 +20,17 @@ import { VendorMark } from "~/entity/components/vendor-cell";
 import { ImageThumbnail } from "~/entity/table/image-thumbnail";
 import { relatedData } from "~/integrations/tanstack-query/generated/domains/relatedData.gen";
 import { formatCurrency } from "~/lib/number-format";
-import { Stack } from "~/ui/layout/stack";
-import { Input } from "~/ui/primitives/input";
-import { Description } from "~/ui/text/description";
-
-import { useTableColumnLayout } from "../../ui/data-table/column-layout";
+import { useTableColumnLayout } from "~/ui/data-ink/table/column-layout";
 import {
   createCubbyColumnCollection,
   createCubbyColumnHelper,
   type CubbyColumnDef,
   useCubbyTable,
-} from "../../ui/data-table/table-features";
+} from "~/ui/data-ink/table/table-features";
+import { Description } from "~/ui/primitives/description";
+import { Input } from "~/ui/primitives/input";
+import { Stack } from "~/ui/surfaces/stack";
+
 import type { InfiniteScrollControls } from "../hooks/use-infinite-table-list";
 import { createCurrencyColumn } from "../table/column-helpers";
 import RTable from "../table/table";

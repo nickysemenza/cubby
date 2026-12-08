@@ -1,11 +1,10 @@
 import type { FC, ReactNode } from "react";
 
 import { usePageDetailContext } from "~/entity/page/page";
-import { useDebug } from "~/ui/hooks/use-debug";
-
-import type { IndexedSection } from "../../ui/data-table/indexed-sections";
-import { RecordWorkspace } from "../../ui/data-table/record-workspace";
-import JsonRenderer from "../../ui/text/json-renderer";
+import { useDebug } from "~/lib/hooks/use-debug";
+import type { IndexedSection } from "~/ui/data-ink/table/indexed-sections";
+import { RecordWorkspace } from "~/ui/data-ink/table/record-workspace";
+import JsonRenderer from "~/ui/primitives/json-renderer";
 
 interface DetailSectionsProps {
   /** The record's fact bands, in declared order. */
@@ -23,6 +22,10 @@ interface DetailSectionsProps {
   strip?: ReactNode;
   /** The record's cover, title and state on the sticky line. */
   compact?: ReactNode;
+  /** The stateful record's lifecycle, under its identity on its own page. */
+  lifecycle?: ReactNode;
+  /** The record's timeline: the dossier's Activity tab on its own page. */
+  activity?: ReactNode;
   /**
    * False beside a list or inside another record's page: the sheet never
    * takes on the enclosing page's identity or keys.
@@ -44,6 +47,8 @@ export const DetailSections: FC<DetailSectionsProps> = ({
   machinery,
   strip,
   compact,
+  lifecycle,
+  activity,
   page = true,
 }) => {
   const { isDebugEnabled } = useDebug();
@@ -63,6 +68,9 @@ export const DetailSections: FC<DetailSectionsProps> = ({
       machinery={machinery}
       strip={strip}
       keys={pageDetail !== undefined}
+      tabs={pageDetail !== undefined}
+      lifecycle={pageDetail ? lifecycle : undefined}
+      activity={activity}
       footer={
         isDebugEnabled ? (
           <>

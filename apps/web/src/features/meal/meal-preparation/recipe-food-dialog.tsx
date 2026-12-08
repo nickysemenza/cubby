@@ -7,9 +7,9 @@ import { useEffect, useEffectEvent, useRef } from "react";
 import { toast } from "sonner";
 
 import { meal as mealOperations } from "~/integrations/tanstack-query/generated/domains/meal.gen";
-import { showErrorToast } from "~/ui/feedback/error-details";
-import { LoadingLine } from "~/ui/feedback/loading-line";
-import { Overlay } from "~/ui/overlays/overlay";
+import { showErrorToast } from "~/ui/primitives/error-details";
+import { LoadingLine } from "~/ui/primitives/loading-line";
+import { Overlay } from "~/ui/surfaces/overlay";
 
 import { useInvalidateMeals } from "../use-meal-mutations";
 import { PortionSheet } from "./portion-sheet";

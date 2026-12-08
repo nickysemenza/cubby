@@ -8,12 +8,12 @@ import { useMemo } from "react";
 import { householdLocalDate, shiftPlainDate } from "~/lib/household-date";
 import { nivoBarChrome, nivoChartTheme } from "~/lib/nivo-theme";
 import { formatAiCost } from "~/lib/number-format";
-import { ChartTooltip } from "~/ui/charts/chart-tooltip";
-import { ResponsiveBar } from "~/ui/charts/nivo-responsive";
-import { Picker } from "~/ui/combobox/picker";
-import { Row } from "~/ui/layout/row";
+import { ChartTooltip } from "~/ui/data-ink/chart-tooltip";
+import { ResponsiveBar } from "~/ui/data-ink/nivo-responsive";
+import { Visualization } from "~/ui/data-ink/visualization";
+import { Picker } from "~/ui/forms/picker";
 import { Skeleton } from "~/ui/primitives/skeleton";
-import { Visualization } from "~/ui/visualizations/visualization";
+import { Row } from "~/ui/surfaces/row";
 
 export const usageChartDimensions = {
   feature: "Feature",

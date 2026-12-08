@@ -14,9 +14,9 @@ import { CopyRecipeParseButton } from "~/features/recipe/copy-corpus-button";
 import RecipeDetail, {
   type RecipeViewMode,
 } from "~/features/recipe/recipe-detail";
-import { Row } from "~/ui/layout/row";
-import { Stack } from "~/ui/layout/stack";
 import { Button } from "~/ui/primitives/button";
+import { Row } from "~/ui/surfaces/row";
+import { Stack } from "~/ui/surfaces/stack";
 
 const EMPTY_DECISIONS: RecipeDecisions = {};
 

@@ -10,23 +10,20 @@ import { Picker } from "~/entity/picker/picker";
 import { useSelectedPickerItems } from "~/entity/picker/selected-items";
 import type { FieldSuggestionSource } from "~/entity/suggestions/field-suggestion";
 import { useFieldGuess } from "~/entity/suggestions/field-suggestion-apply";
-import { Button } from "~/ui/primitives/button";
-import { DenseCellContext } from "~/ui/values/stacked-value";
-
-import type {
-  ComboboxItem,
-  PickerEntity,
-} from "../../ui/combobox/combobox-types";
+import { DenseCellContext } from "~/ui/data-ink/stacked-value";
 import {
   cellEditPencilIcon,
   renderCellEditDisplay,
   renderCellEditTrigger,
   useCellEditTriggerPresentation,
-} from "../../ui/data-table/cell-edit-trigger";
+} from "~/ui/data-ink/table/cell-edit-trigger";
 import {
   CELL_RAIL_BUTTON_CLASS,
   renderCellFrame,
-} from "../../ui/data-table/cell-frame";
+} from "~/ui/data-ink/table/cell-frame";
+import type { ComboboxItem, PickerEntity } from "~/ui/forms/combobox-types";
+import { Button } from "~/ui/primitives/button";
+
 import type { SearchProviderProps } from "../picker/with-search-hook";
 import { ActiveCellEditor, useEditorCommit } from "./editable-cell";
 

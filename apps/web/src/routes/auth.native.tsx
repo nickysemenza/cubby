@@ -12,9 +12,9 @@ import {
   nativeAuthCallbackURLs,
 } from "~/lib/native-auth";
 import { pageTitle } from "~/lib/page-title";
-import { Panel } from "~/ui/layout/panel";
 import { Button } from "~/ui/primitives/button";
-import { Description } from "~/ui/text/description";
+import { Description } from "~/ui/primitives/description";
+import { Panel } from "~/ui/surfaces/panel";
 
 export const Route = createFileRoute("/auth/native")({
   validateSearch: nativeAuthSearch,

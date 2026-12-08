@@ -8,22 +8,22 @@ import { generatedBrowserCrudEntities } from "~/entity/generated/entity-routes.g
 import type {
   BulkAction,
   BulkActionsConfig,
-} from "~/ui/data-table/bulk-actions.types";
-import { resolveBulkActionAvailability } from "~/ui/data-table/bulk-actions.types";
+} from "~/ui/data-ink/table/bulk-actions.types";
+import { resolveBulkActionAvailability } from "~/ui/data-ink/table/bulk-actions.types";
 import {
   BulkActionBar,
   type BulkActionBarProps,
-} from "~/ui/data-table/bulk/bulk-action-bar";
-import { tableMoneyTotals } from "~/ui/data-table/bulk/table-money";
+} from "~/ui/data-ink/table/bulk/bulk-action-bar";
+import { tableMoneyTotals } from "~/ui/data-ink/table/bulk/table-money";
 import type {
   CubbyRow as Row,
   CubbyTable as Table,
-} from "~/ui/data-table/table-features";
+} from "~/ui/data-ink/table/table-features";
 import {
   type UseBulkActionsReturn,
   useBulkActions,
-} from "~/ui/data-table/use-bulk-actions";
-import { showErrorToast } from "~/ui/feedback/error-details";
+} from "~/ui/data-ink/table/use-bulk-actions";
+import { showErrorToast } from "~/ui/primitives/error-details";
 
 import { verbBulkAction } from "../actions/action-verb-ui";
 import {

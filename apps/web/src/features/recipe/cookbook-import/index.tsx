@@ -37,22 +37,22 @@ import {
   flattenRecipes,
   topoOrder,
 } from "~/lib/cookbook-graph";
+import { useNavigationGuard } from "~/lib/hooks/use-navigation-guard";
 import {
   PresignedUploadError,
   putPresignedObject,
 } from "~/lib/presigned-upload";
 import { wasm } from "~/lib/wasm";
-import { ConfirmDialog } from "~/ui/dialogs/confirm-dialog";
-import { showErrorToast } from "~/ui/feedback/error-details";
+import { Description } from "~/ui/primitives/description";
+import { showErrorToast } from "~/ui/primitives/error-details";
 import {
   advanceCountedProgress,
   startCountedProgress,
-} from "~/ui/feedback/progress-eta";
-import { useNavigationGuard } from "~/ui/hooks/use-navigation-guard";
-import { Panel } from "~/ui/layout/panel";
-import { Row } from "~/ui/layout/row";
-import { Stack } from "~/ui/layout/stack";
-import { Description } from "~/ui/text/description";
+} from "~/ui/primitives/progress-eta";
+import { ConfirmDialog } from "~/ui/surfaces/confirm-dialog";
+import { Panel } from "~/ui/surfaces/panel";
+import { Row } from "~/ui/surfaces/row";
+import { Stack } from "~/ui/surfaces/stack";
 
 import { BookGroupCard } from "./book-group-card";
 import type { CookbookBundleWorker } from "./bundle-worker";
@@ -1946,8 +1946,8 @@ export function CookbookImport({
   return (
     <Stack>
       <Description className="max-w-prose">
-        Drag <code className="rounded bg-muted px-1 py-1 text-xs">.epub</code>{" "}
-        or <code className="rounded bg-muted px-1 py-1 text-xs">.pdf</code>{" "}
+        Drag <code className="rounded bg-well px-1 py-1 text-xs">.epub</code> or{" "}
+        <code className="rounded bg-well px-1 py-1 text-xs">.pdf</code>{" "}
         cookbooks here to extract, or choose a .cookbook bundle that is already
         extracted. Review the recipes, then import.
       </Description>

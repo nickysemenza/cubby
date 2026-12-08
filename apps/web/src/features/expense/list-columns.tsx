@@ -17,8 +17,8 @@ import { formatCurrency } from "~/lib/number-format";
 import {
   createCubbyColumnCollection,
   createCubbyColumnHelper,
-} from "~/ui/data-table/table-features";
-import { KeyNumbers } from "~/ui/records/key-numbers";
+} from "~/ui/data-ink/table/table-features";
+import { KeyNumbers } from "~/ui/domain/key-numbers";
 
 import { defineListOverride } from "../../entity/list-columns/types";
 

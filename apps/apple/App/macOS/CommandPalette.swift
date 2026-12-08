@@ -32,7 +32,7 @@ struct CommandPalette: View {
             TextField("Go to or search", text: $query)
                 .textFieldStyle(.plain)
                 .font(.title3)
-                .padding(FieldGuideTokens.Space.md)
+                .padding(CubbyTokens.Space.md)
                 .focused($fieldFocused)
                 .onKeyPress(.downArrow) { move(1) }
                 .onKeyPress(.upArrow) { move(-1) }
@@ -111,9 +111,9 @@ struct CommandPalette: View {
         // The field keeps keyboard focus, so the List draws its selection unemphasized (nearly
         // invisible); the row Return opens is marked here instead.
         .listRowBackground(
-            RoundedRectangle(cornerRadius: FieldGuideTokens.radiusControl)
-                .fill(item.id == selectedItem?.id ? FieldGuideTokens.interaction.opacity(0.18) : .clear)
-                .padding(.horizontal, FieldGuideTokens.Space.xs)
+            RoundedRectangle(cornerRadius: CubbyTokens.radiusControl)
+                .fill(item.id == selectedItem?.id ? CubbyTokens.interaction.opacity(0.18) : .clear)
+                .padding(.horizontal, CubbyTokens.Space.xs)
         )
         .accessibilityAddTraits(item.id == selectedItem?.id ? .isSelected : [])
     }

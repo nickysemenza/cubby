@@ -3,8 +3,8 @@ import { MACRO_KEYS } from "@cubby/usda";
 import { CheckIcon } from "@phosphor-icons/react/dist/csr/Check";
 
 import { BASE_KINDS } from "~/lib/conversion-coverage";
-import { Row } from "~/ui/layout/row";
-import { Badge } from "~/ui/reui/badge";
+import { Badge } from "~/ui/primitives/badge";
+import { Row } from "~/ui/surfaces/row";
 
 import { macroCoverage } from "./macro-coverage";
 

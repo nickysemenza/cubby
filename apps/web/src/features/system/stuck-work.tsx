@@ -12,19 +12,19 @@ import { workQueue } from "~/integrations/tanstack-query/generated/domains/workQ
 import { copyTextWithToast } from "~/lib/clipboard";
 import { formatRelative } from "~/lib/date-format";
 import { formatCount } from "~/lib/number-format";
-import { EmptyState } from "~/ui/feedback/empty-state";
-import { showErrorToast } from "~/ui/feedback/error-details";
-import { ErrorDisplay } from "~/ui/feedback/error-display";
-import { QuerySection } from "~/ui/feedback/query-section";
-import { Disclosure } from "~/ui/layout/disclosure";
-import { Panel } from "~/ui/layout/panel";
-import { Row } from "~/ui/layout/row";
-import { Section } from "~/ui/layout/section";
-import { Stack } from "~/ui/layout/stack";
+import { DateDisplay } from "~/ui/data-ink/date-display";
+import { RecordPillHost } from "~/ui/domain/record-pill";
 import { Button } from "~/ui/primitives/button";
+import { EmptyState } from "~/ui/primitives/empty-state";
+import { showErrorToast } from "~/ui/primitives/error-details";
+import { ErrorDisplay } from "~/ui/primitives/error-display";
+import { QuerySection } from "~/ui/primitives/query-section";
 import { Skeleton } from "~/ui/primitives/skeleton";
-import { RecordPillHost } from "~/ui/records/record-pill";
-import { DateDisplay } from "~/ui/values/date-display";
+import { Disclosure } from "~/ui/surfaces/disclosure";
+import { Panel } from "~/ui/surfaces/panel";
+import { Row } from "~/ui/surfaces/row";
+import { Section } from "~/ui/surfaces/section";
+import { Stack } from "~/ui/surfaces/stack";
 
 const STATUS_INPUT = {};
 const statusQueryOptions = () => ({

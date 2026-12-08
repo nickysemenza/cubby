@@ -133,9 +133,9 @@ struct RunPhotoProgressSection: View {
         let described = images.filter { $0.describe == .ready || $0.describe == .skipped }.count
         let cutouts = images.filter { $0.cutout == .ready || $0.cutout == .skipped }.count
         let deviceDone = images.filter(\.localAnalysisReady).count
-        return VStack(alignment: .leading, spacing: FieldGuideTokens.Space.sm) {
+        return VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
             ViewThatFits(in: .horizontal) {
-                HStack(spacing: FieldGuideTokens.Space.xl) {
+                HStack(spacing: CubbyTokens.Space.xl) {
                     processingCount("Device · optional", done: deviceDone, total: images.count)
                     processingCount("Description", done: described, total: images.count)
                     processingCount("Lift · optional", done: cutouts, total: images.count)
@@ -160,7 +160,7 @@ struct RunPhotoProgressSection: View {
     }
 
     private func processingCount(_ title: String, done: Int, total: Int) -> some View {
-        VStack(alignment: .leading, spacing: FieldGuideTokens.Space.xs) {
+        VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
             Text(title).font(.caption2).foregroundStyle(.secondary)
             Text("\(done)/\(total)").font(.subheadline.weight(.semibold)).monospacedDigit()
         }

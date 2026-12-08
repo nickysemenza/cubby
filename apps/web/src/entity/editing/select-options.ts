@@ -2,8 +2,8 @@ import type { KernelStage } from "@cubby/schemas/kernel/stage";
 import type { EnumIcon, EnumRole } from "@cubby/shared/enum-palette";
 import { createElement, type ReactNode } from "react";
 
-import { expenseLineAutoOption } from "~/ui/combobox/select-options";
-import { OptionGlyph } from "~/ui/media/option-glyph";
+import { OptionGlyph } from "~/ui/domain/option-glyph";
+import { expenseLineAutoOption } from "~/ui/forms/select-options";
 
 /** One picker option: a value/label pair plus an optional leading icon or swatch color. */
 export type EntitySelectOption = Readonly<{

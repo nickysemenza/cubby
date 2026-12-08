@@ -6,16 +6,16 @@ import { useMemo } from "react";
 import type { ReadonlyDeep } from "type-fest";
 
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
-import { StaticTable } from "~/ui/data-table/static-table";
-import { Row } from "~/ui/layout/row";
+import { StaticTable } from "~/ui/data-ink/table/static-table";
+import { badgeVariants } from "~/ui/primitives/badge";
 import { Button } from "~/ui/primitives/button";
-import { badgeVariants } from "~/ui/reui/badge";
+import { formatAmounts } from "~/ui/primitives/format-amount";
+import { Row } from "~/ui/surfaces/row";
 
 import {
   entityDisplayImageKey,
   useEntityDisplayImages,
 } from "../../entity/entity-media/entity-display-images";
-import { formatAmounts } from "../../ui/text/format-amount";
 import { CopyCorpusButton } from "./copy-corpus-button";
 import {
   alternateIngredientNames,

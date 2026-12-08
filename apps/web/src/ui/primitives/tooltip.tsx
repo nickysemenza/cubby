@@ -14,7 +14,7 @@ import {
 } from "react";
 
 import { cn } from "cn";
-import { popoverElevationClassName } from "~/ui/overlays/popover-elevation";
+import { popoverElevationClassName } from "~/ui/surfaces/popover-elevation";
 
 type TooltipLazyContextValue = {
   lazy: boolean;

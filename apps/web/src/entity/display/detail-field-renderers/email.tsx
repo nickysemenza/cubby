@@ -8,7 +8,7 @@ import { minorToMoney } from "@cubby/shared";
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { fieldEnumOptions } from "~/entity/display/enum-field-display";
 import { renderOptionCell } from "~/entity/display/enum-field-display";
-import { NoneValue } from "~/ui/text/none-value";
+import { NoneValue } from "~/ui/primitives/none-value";
 
 import type { EntityDetailFieldRenderers } from "./index";
 

@@ -30,11 +30,11 @@ import { nutrientCount } from "~/lib/usda-food-stats";
 import {
   createCubbyColumnCollection,
   createCubbyColumnHelper,
-} from "~/ui/data-table/table-features";
-import { Row } from "~/ui/layout/row";
-import { Stack } from "~/ui/layout/stack";
-import { Description } from "~/ui/text/description";
-import { NoneValue } from "~/ui/text/none-value";
+} from "~/ui/data-ink/table/table-features";
+import { Description } from "~/ui/primitives/description";
+import { NoneValue } from "~/ui/primitives/none-value";
+import { Row } from "~/ui/surfaces/row";
+import { Stack } from "~/ui/surfaces/stack";
 
 import { CoreNutrientCoverage } from "../../entity/presentation/core-nutrient-coverage";
 import { createEntityInlineLinkColumn } from "../../entity/table/column-helpers";

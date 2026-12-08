@@ -1,9 +1,9 @@
 import { useId } from "react";
 
-import { FileDropField } from "~/ui/file-upload/file-drop-field";
-import { Row } from "~/ui/layout/row";
+import { FileDropField } from "~/ui/forms/file-drop-field";
 import { Input } from "~/ui/primitives/input";
 import { Label } from "~/ui/primitives/label";
+import { Row } from "~/ui/surfaces/row";
 
 /**
  * The drag-and-drop / file-picker surface for {@link CookbookImport}: accepts

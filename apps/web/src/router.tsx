@@ -14,8 +14,8 @@ import { installNavigationTracker } from "~/lib/perf/navigation-tracker";
 import { sentryEnvironment } from "~/lib/sentry-environment";
 import { SENTRY_IGNORED_ERRORS } from "~/lib/sentry-noise";
 import { scrubSentryEvent } from "~/lib/sentry-scrub";
-import { RouteErrorComponent } from "~/ui/feedback/route-error";
-import { RouteNotFound } from "~/ui/feedback/route-not-found";
+import { RouteErrorComponent } from "~/ui/primitives/route-error";
+import { RouteNotFound } from "~/ui/primitives/route-not-found";
 
 import * as TanstackQuery from "./integrations/tanstack-query/root-provider";
 import { routeTree } from "./routeTree.gen";

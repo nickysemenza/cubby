@@ -11,8 +11,8 @@ import { useState } from "react";
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { ImageChainPopover } from "~/entity/fields/explanation/image-chain";
 import { WhyValue } from "~/entity/fields/explanation/why-value";
-import { SourceStack } from "~/ui/derived/source-stack";
-import { Badge } from "~/ui/reui/badge";
+import { SourceStack } from "~/ui/machinery/source-stack";
+import { Badge } from "~/ui/primitives/badge";
 
 import {
   factMatchesTier,

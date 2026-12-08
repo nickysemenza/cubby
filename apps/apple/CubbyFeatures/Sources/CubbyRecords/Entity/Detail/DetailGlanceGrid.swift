@@ -46,13 +46,13 @@ struct DetailGlanceGrid: View {
         let cells = cells
         Group {
             if dynamicTypeSize.isAccessibilitySize {
-                VStack(alignment: .leading, spacing: FieldGuideTokens.Space.md) {
+                VStack(alignment: .leading, spacing: CubbyTokens.Space.md) {
                     ForEach(cells) { cell($0) }
                 }
             } else {
                 Grid(
-                    alignment: .topLeading, horizontalSpacing: FieldGuideTokens.Space.md,
-                    verticalSpacing: FieldGuideTokens.Space.md
+                    alignment: .topLeading, horizontalSpacing: CubbyTokens.Space.md,
+                    verticalSpacing: CubbyTokens.Space.md
                 ) {
                     ForEach(rows(cells), id: \.first?.id) { pair in
                         if pair.count == 2 {
@@ -181,7 +181,7 @@ struct GlanceFigure: View {
             .foregroundStyle(
                 muted
                     ? AnyShapeStyle(.secondary)
-                    : linked ? AnyShapeStyle(FieldGuideTokens.interaction) : AnyShapeStyle(.primary)
+                    : linked ? AnyShapeStyle(CubbyTokens.interaction) : AnyShapeStyle(.primary)
             )
             .lineLimit(2)
             .minimumScaleFactor(0.8)
@@ -223,7 +223,7 @@ private struct GlanceFieldCell: View {
                     VStack(alignment: .leading, spacing: 2) {
                         GlanceFigure(figure: reference.label, linked: true)
                     }
-                    .frame(minHeight: FieldGuideTokens.touchTarget, alignment: .topLeading)
+                    .frame(minHeight: CubbyTokens.touchTarget, alignment: .topLeading)
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
@@ -312,7 +312,7 @@ private struct GlanceRecordsCell: View {
     private func link<Label: View>(_ route: Route, @ViewBuilder label: () -> Label) -> some View {
         NavigationLink(value: route) {
             VStack(alignment: .leading, spacing: 2) { label() }
-                .frame(minHeight: FieldGuideTokens.touchTarget, alignment: .topLeading)
+                .frame(minHeight: CubbyTokens.touchTarget, alignment: .topLeading)
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -403,7 +403,7 @@ private struct MonthlySpendSpark: View {
             )
             .foregroundStyle(
                 point.cents < 0
-                    ? FieldGuideTokens.graphiteSecondary.opacity(0.55) : FieldGuideTokens.interaction)
+                    ? CubbyTokens.graphiteSecondary.opacity(0.55) : CubbyTokens.interaction)
         }
         .chartXAxis(.hidden)
         .chartYAxis(.hidden)

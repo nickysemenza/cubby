@@ -4,12 +4,12 @@ import { createContext, Fragment, useContext, useMemo, useRef } from "react";
 
 import { useEntityMetadata } from "~/entity/metadata";
 import { copyIdentifiers, copyShortcodes } from "~/lib/clipboard";
-
 import type {
   BulkAction,
   BulkActionAvailability,
   BulkActionResult,
-} from "../../ui/data-table/bulk-actions.types";
+} from "~/ui/data-ink/table/bulk-actions.types";
+
 import { verbActionId, verbBulkAction } from "./action-verb-ui";
 import type { ActionVerbId } from "./action-verbs";
 import type {

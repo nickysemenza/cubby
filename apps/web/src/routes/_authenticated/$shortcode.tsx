@@ -26,9 +26,9 @@ import {
 import { DetailPagePending } from "~/entity/navigation/route-pending";
 import { Page } from "~/entity/page/page";
 import { shortcodeHead } from "~/lib/page-title";
-import { EmptyState } from "~/ui/feedback/empty-state";
-import { RouteErrorComponent } from "~/ui/feedback/route-error";
 import { Button } from "~/ui/primitives/button";
+import { EmptyState } from "~/ui/primitives/empty-state";
+import { RouteErrorComponent } from "~/ui/primitives/route-error";
 
 export const Route = createFileRoute("/_authenticated/$shortcode")({
   loader: ({ params, location }) => {

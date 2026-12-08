@@ -33,19 +33,19 @@ struct LedgerAttributionsControl: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: FieldGuideTokens.Space.md) {
+        VStack(alignment: .leading, spacing: CubbyTokens.Space.md) {
             VStack(alignment: .leading, spacing: 2) {
                 Text(field.label)
-                    .font(.fieldGuideLabel.weight(.semibold))
-                    .foregroundStyle(FieldGuideTokens.graphite)
+                    .font(.cubbyLabel.weight(.semibold))
+                    .foregroundStyle(CubbyTokens.foreground)
                 Text(rolePrompt)
                     .font(.caption)
-                    .foregroundStyle(FieldGuideTokens.graphiteSecondary)
+                    .foregroundStyle(CubbyTokens.graphiteSecondary)
                 // Weights only mean something once there are two shares to compare.
                 if attributions.count > 1 {
                     Text("Weights are relative shares. Equal weights split the expense equally.")
                         .font(.caption)
-                        .foregroundStyle(FieldGuideTokens.graphiteSecondary)
+                        .foregroundStyle(CubbyTokens.graphiteSecondary)
                 }
             }
 
@@ -67,7 +67,7 @@ struct LedgerAttributionsControl: View {
             if let attributionError {
                 Label(attributionError, systemImage: "exclamationmark.circle")
                     .font(.caption)
-                    .foregroundStyle(FieldGuideTokens.destructive)
+                    .foregroundStyle(CubbyTokens.destructive)
             }
         }
         .task(id: partyIDs) {
@@ -85,13 +85,13 @@ struct LedgerAttributionsControl: View {
     }
 
     private func attributionRow(_ index: Int) -> some View {
-        VStack(alignment: .leading, spacing: FieldGuideTokens.Space.sm) {
+        VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
             HStack {
                 Button {
                     pickerTarget = PartyPickerTarget(index: index)
                 } label: {
                     LabeledContent(roleLabel) { partyIdentity(at: index) }
-                        .frame(minHeight: FieldGuideTokens.touchTarget)
+                        .frame(minHeight: CubbyTokens.touchTarget)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
@@ -99,7 +99,7 @@ struct LedgerAttributionsControl: View {
                     remove(at: index)
                 }
                 .labelStyle(.iconOnly)
-                .foregroundStyle(FieldGuideTokens.destructive)
+                .foregroundStyle(CubbyTokens.destructive)
                 .buttonStyle(.borderless)
                 .accessibilityLabel("Remove \(partyLabel(at: index))")
             }
@@ -113,7 +113,7 @@ struct LedgerAttributionsControl: View {
 
             // One visible Weight label; the field and stepper name their party for VoiceOver.
             LabeledContent("Weight") {
-                HStack(spacing: FieldGuideTokens.Space.sm) {
+                HStack(spacing: CubbyTokens.Space.sm) {
                     TextField("Weight", value: weightBinding(at: index), format: .number)
                         .multilineTextAlignment(.trailing)
                         .labelsHidden()
@@ -130,7 +130,7 @@ struct LedgerAttributionsControl: View {
                 }
             }
         }
-        .padding(.vertical, FieldGuideTokens.Space.xs)
+        .padding(.vertical, CubbyTokens.Space.xs)
         .accessibilityIdentifier("editor.expense.\(field.key).row.\(index)")
     }
 

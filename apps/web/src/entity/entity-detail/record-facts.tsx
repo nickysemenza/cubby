@@ -4,8 +4,8 @@ import type { EntityFieldModel } from "@cubby/schemas/entity-fields";
 import type { QueryClient } from "@tanstack/react-query";
 
 import { entityMetadata } from "~/entity/metadata";
-import type { IndexedSection } from "~/ui/data-table/indexed-sections";
-import { FactsDensityProvider } from "~/ui/records/facts";
+import type { IndexedSection } from "~/ui/data-ink/table/indexed-sections";
+import { FactsDensityProvider } from "~/ui/domain/facts";
 
 import type { DetailRecordOf, GenericDetailEntity } from "./detail-record";
 import { railFieldKeys } from "./detail-summary";

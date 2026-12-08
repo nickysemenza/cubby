@@ -4,7 +4,7 @@ import type { ReactNode } from "react";
 
 import { fieldEnumOptions } from "~/entity/display/enum-field-display";
 import { useEntityMetadata } from "~/entity/metadata";
-import { EnumPill } from "~/ui/text/enum-pill";
+import { EnumPill } from "~/ui/primitives/enum-pill";
 
 /**
  * One stored enum value of a declared field, drawn as its option pill: the

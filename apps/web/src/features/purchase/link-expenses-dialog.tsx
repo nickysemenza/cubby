@@ -34,22 +34,22 @@ import {
 import { FieldEnumValue } from "~/features/fields/field-enum-value";
 import { purchase as purchaseOperations } from "~/integrations/tanstack-query/generated/domains/purchase.gen";
 import { purchaseLabel } from "~/lib/purchase-label";
-import { Picker } from "~/ui/combobox/picker";
-import { buildSelectColumn } from "~/ui/data-table/row-selection";
+import { buildSelectColumn } from "~/ui/data-ink/table/row-selection";
 import {
   createCubbyColumnCollection,
   createCubbyColumnHelper,
-} from "~/ui/data-table/table-features";
-import { FieldRecordValue } from "~/ui/derived/record-value";
-import { EmptyState } from "~/ui/feedback/empty-state";
-import { Row } from "~/ui/layout/row";
-import { Stack } from "~/ui/layout/stack";
-import { Overlay } from "~/ui/overlays/overlay";
+} from "~/ui/data-ink/table/table-features";
+import { Picker } from "~/ui/forms/picker";
+import { FieldRecordValue } from "~/ui/machinery/record-value";
+import { ActionGlyph } from "~/ui/primitives/action-chip";
+import { Description } from "~/ui/primitives/description";
+import { EmptyState } from "~/ui/primitives/empty-state";
 import { Input } from "~/ui/primitives/input";
-import { ActionGlyph } from "~/ui/text/action-chip";
-import { Description } from "~/ui/text/description";
-import { NoneValue } from "~/ui/text/none-value";
-import { StatusText } from "~/ui/text/status-text";
+import { NoneValue } from "~/ui/primitives/none-value";
+import { StatusText } from "~/ui/primitives/status-text";
+import { Overlay } from "~/ui/surfaces/overlay";
+import { Row } from "~/ui/surfaces/row";
+import { Stack } from "~/ui/surfaces/stack";
 
 /** The table shows every candidate the server returns (it caps the list at 100). */
 const CANDIDATE_PAGE_SIZE = 100;

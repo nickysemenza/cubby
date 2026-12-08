@@ -8,7 +8,7 @@ import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { compileEntityListInput, entityListFor } from "~/entity/entity-list";
 import { useEntityMetadata } from "~/entity/metadata";
 import { entityReport } from "~/integrations/tanstack-query/generated/domains/entityReport.gen";
-import { ErrorDisplay } from "~/ui/feedback/error-display";
+import { ErrorDisplay } from "~/ui/primitives/error-display";
 
 const POLL_MS = 3000;
 

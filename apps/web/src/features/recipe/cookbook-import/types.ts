@@ -6,7 +6,7 @@ import type {
 import type { RunShortcode } from "@cubby/schemas/identifiers";
 import type { CookbookBundleManifest } from "@cubby/schemas/import-recipe";
 
-import type { CountedProgressState } from "~/ui/feedback/progress-eta";
+import type { CountedProgressState } from "~/ui/primitives/progress-eta";
 
 /** Result of importing a single recipe into the DB. */
 export type ImportResult =

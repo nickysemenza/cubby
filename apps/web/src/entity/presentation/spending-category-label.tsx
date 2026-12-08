@@ -5,8 +5,8 @@ import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { recordEmojiOf } from "~/entity/components/record-emoji";
 import type { EntityListParams } from "~/entity/entity-list";
 import { useServerTree } from "~/entity/hooks/use-server-tree";
-import { defaultPagination } from "~/ui/data-table/table-utils";
-import { NoneValue } from "~/ui/text/none-value";
+import { defaultPagination } from "~/ui/data-ink/table/table-utils";
+import { NoneValue } from "~/ui/primitives/none-value";
 
 import { categoryLeafParts } from "./category-text";
 

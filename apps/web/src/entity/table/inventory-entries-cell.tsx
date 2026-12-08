@@ -6,23 +6,23 @@ import { useMemo, type ReactNode } from "react";
 
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { ListRefLink } from "~/entity/components/ref-link/list";
-import { FieldRecordValue } from "~/ui/derived/record-value";
-import { Stack } from "~/ui/layout/stack";
-import { Button } from "~/ui/primitives/button";
-import { NoneValue } from "~/ui/text/none-value";
-import { useDenseCell } from "~/ui/values/stacked-value";
-
+import { useDenseCell } from "~/ui/data-ink/stacked-value";
 import {
   cellEditGroup,
   cellEditPencil,
   useCellSurface,
-} from "../../ui/data-table/cell-surface";
+} from "~/ui/data-ink/table/cell-surface";
 import {
   type InventoryEntryBase,
   type InventoryRelatedEntity,
-} from "../../ui/data-table/inventory-column-helpers";
-import { ChipCluster } from "../../ui/records/chip-cluster";
-import { tryFormatAmount } from "../../ui/text/format-amount";
+} from "~/ui/data-ink/table/inventory-column-helpers";
+import { ChipCluster } from "~/ui/domain/chip-cluster";
+import { FieldRecordValue } from "~/ui/machinery/record-value";
+import { Button } from "~/ui/primitives/button";
+import { tryFormatAmount } from "~/ui/primitives/format-amount";
+import { NoneValue } from "~/ui/primitives/none-value";
+import { Stack } from "~/ui/surfaces/stack";
+
 import {
   entityDisplayImageKey,
   useEntityDisplayImageMap,

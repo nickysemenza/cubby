@@ -4,10 +4,10 @@ import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { nivoChartTheme, nivoMotion } from "~/lib/nivo-theme";
 import { formatCurrency, formatPercent } from "~/lib/number-format";
 import type { IngredientDataItem } from "~/lib/recipe-costing";
-import { ChartTooltip } from "~/ui/charts/chart-tooltip";
-import { ResponsiveTreeMap } from "~/ui/charts/nivo-responsive";
-import { Disclosure } from "~/ui/layout/disclosure";
-import { Visualization } from "~/ui/visualizations/visualization";
+import { ChartTooltip } from "~/ui/data-ink/chart-tooltip";
+import { ResponsiveTreeMap } from "~/ui/data-ink/nivo-responsive";
+import { Visualization } from "~/ui/data-ink/visualization";
+import { Disclosure } from "~/ui/surfaces/disclosure";
 
 interface TreemapNode {
   name: string;

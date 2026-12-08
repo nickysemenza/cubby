@@ -22,12 +22,15 @@ import {
   type RelatedPreviewStore,
 } from "~/entity/table/related-preview-cell";
 import { relatedData } from "~/integrations/tanstack-query/generated/domains/relatedData.gen";
-import type { RuntimeFilterOptions } from "~/ui/combobox/filter-option-types";
 import type {
   CubbyColumnDef as ColumnDef,
   CubbyColumnHelper as ColumnHelper,
-} from "~/ui/data-table/table-features";
-import type { FilterConfig, CubbyColumnMeta } from "~/ui/data-table/table-meta";
+} from "~/ui/data-ink/table/table-features";
+import type {
+  FilterConfig,
+  CubbyColumnMeta,
+} from "~/ui/data-ink/table/table-meta";
+import type { RuntimeFilterOptions } from "~/ui/forms/filter-option-types";
 
 interface RelatedPreviewColumnMeta {
   headerEntity: NonNullable<CubbyColumnMeta["headerEntity"]>;

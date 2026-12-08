@@ -39,7 +39,7 @@ import SwiftUI
         var body: some View {
             NavigationStack {
                 content
-                    .fieldGuideScreen()
+                    .cubbyScreen()
                     .navigationTitle("Scan a code")
                     .toolbar {
                         ToolbarItem(placement: .cancellationAction) {
@@ -51,7 +51,7 @@ import SwiftUI
 
         private var content: some View {
             ScrollView {
-                VStack(alignment: .leading, spacing: FieldGuideTokens.Space.md) {
+                VStack(alignment: .leading, spacing: CubbyTokens.Space.md) {
                     scannerSlot
                     manualEntryField
                     if resolving {
@@ -59,18 +59,18 @@ import SwiftUI
                     } else if let outcome {
                         outcomePanel(outcome)
                     } else if let errorMessage {
-                        Panel {
+                        SheetCard {
                             Text(errorMessage)
-                                .font(.fieldGuideBody)
-                                .foregroundStyle(FieldGuideTokens.destructive)
+                                .font(.cubbyBody)
+                                .foregroundStyle(CubbyTokens.destructive)
                         }
                     }
                 }
-                .padding(FieldGuideTokens.Space.md)
-                .frame(maxWidth: FieldGuideTokens.readingWidth, alignment: .leading)
+                .padding(CubbyTokens.Space.md)
+                .frame(maxWidth: CubbyTokens.readingWidth, alignment: .leading)
                 .frame(maxWidth: .infinity)
             }
-            .fieldGuideScreen()
+            .cubbyScreen()
         }
 
         /// A device without a camera gets one quiet line, not a large empty viewfinder above the
@@ -91,52 +91,52 @@ import SwiftUI
         }
 
         private var viewfinder: some View {
-            RoundedRectangle(cornerRadius: FieldGuideTokens.radiusPanel)
-                .fill(FieldGuideTokens.inset)
+            RoundedRectangle(cornerRadius: CubbyTokens.radiusPanel)
+                .fill(CubbyTokens.inset)
                 .aspectRatio(4.0 / 3.0, contentMode: .fit)
                 .frame(maxWidth: .infinity, maxHeight: 260)
                 .overlay { ScannerSlot { raw in handleRead(raw) } }
-                .clipShape(RoundedRectangle(cornerRadius: FieldGuideTokens.radiusPanel))
+                .clipShape(RoundedRectangle(cornerRadius: CubbyTokens.radiusPanel))
                 .overlay(
-                    RoundedRectangle(cornerRadius: FieldGuideTokens.radiusPanel)
-                        .strokeBorder(FieldGuideTokens.hairline, lineWidth: FieldGuideTokens.hairlineWidth)
+                    RoundedRectangle(cornerRadius: CubbyTokens.radiusPanel)
+                        .strokeBorder(CubbyTokens.hairline, lineWidth: CubbyTokens.hairlineWidth)
                 )
         }
 
         private var manualEntryField: some View {
-            VStack(alignment: .leading, spacing: FieldGuideTokens.Space.sm) {
-                Eyebrow("Barcode, ISBN, or label")
+            VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
+                Text("Barcode, ISBN, or label").cubbyEyebrow()
                 // Accessibility sizes put Look up under the field so neither is squeezed.
                 let layout =
                     dynamicTypeSize.isAccessibilitySize
-                    ? AnyLayout(VStackLayout(alignment: .leading, spacing: FieldGuideTokens.Space.sm))
-                    : AnyLayout(HStackLayout(spacing: FieldGuideTokens.Space.sm))
+                    ? AnyLayout(VStackLayout(alignment: .leading, spacing: CubbyTokens.Space.sm))
+                    : AnyLayout(HStackLayout(spacing: CubbyTokens.Space.sm))
                 layout {
                     TextField("Barcode, ISBN, or label", text: $manualEntry)
                         .keyboardDismissBar()
-                        .font(.fieldGuideCode)
+                        .font(.cubbyCode)
                         .textFieldStyle(.plain)
                         .autocorrectionDisabled()
                         .keyboardType(.asciiCapable)
                         .textInputAutocapitalization(.characters)
                         .onSubmit { handleRead(manualEntry) }
-                        .padding(.horizontal, FieldGuideTokens.Space.md)
-                        .frame(minHeight: FieldGuideTokens.touchTarget)
+                        .padding(.horizontal, CubbyTokens.Space.md)
+                        .frame(minHeight: CubbyTokens.touchTarget)
                         .background(
-                            RoundedRectangle(cornerRadius: FieldGuideTokens.radiusControl)
-                                .fill(FieldGuideTokens.surface)
+                            RoundedRectangle(cornerRadius: CubbyTokens.radiusControl)
+                                .fill(CubbyTokens.surface)
                         )
                         .overlay(
-                            RoundedRectangle(cornerRadius: FieldGuideTokens.radiusControl)
+                            RoundedRectangle(cornerRadius: CubbyTokens.radiusControl)
                                 .strokeBorder(
-                                    FieldGuideTokens.hairline, lineWidth: FieldGuideTokens.hairlineWidth)
+                                    CubbyTokens.hairline, lineWidth: CubbyTokens.hairlineWidth)
                         )
                     Button("Look up") { handleRead(manualEntry) }
-                        .font(.fieldGuideTitle)
+                        .font(.cubbyTitle)
                         .buttonStyle(.borderedProminent)
-                        .buttonBorderShape(.roundedRectangle(radius: FieldGuideTokens.radiusControl))
-                        .tint(FieldGuideTokens.interaction)
-                        .frame(height: FieldGuideTokens.touchTarget)
+                        .buttonBorderShape(.roundedRectangle(radius: CubbyTokens.radiusControl))
+                        .tint(CubbyTokens.interaction)
+                        .frame(height: CubbyTokens.touchTarget)
                         .disabled(manualEntry.trimmingCharacters(in: .whitespaces).isEmpty)
                 }
             }

@@ -19,14 +19,14 @@ import {
   type TableStateReturn,
   useTableState,
 } from "~/entity/table/use-table-state";
-import type { RuntimeFilterOptions } from "~/ui/combobox/filter-option-types";
-import type { BulkActionsConfig } from "~/ui/data-table/bulk-actions.types";
-import { useRevealTableColumnsOnce } from "~/ui/data-table/column-layout";
+import type { BulkActionsConfig } from "~/ui/data-ink/table/bulk-actions.types";
+import { useRevealTableColumnsOnce } from "~/ui/data-ink/table/column-layout";
 import {
   createCubbyColumnCollection,
   type CubbyColumnCollection,
   createCubbyColumnHelper,
-} from "~/ui/data-table/table-features";
+} from "~/ui/data-ink/table/table-features";
+import type { RuntimeFilterOptions } from "~/ui/forms/filter-option-types";
 
 import type { EntityActionSubject } from "../actions/entity-actions";
 import type { DeletableConfig } from "./use-deletable-config";

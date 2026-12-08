@@ -11,10 +11,10 @@ import {
 import { EntityPrimitiveFields } from "~/entity/editing/entity-primitive-fields";
 import { FormFieldGroup } from "~/ui/forms/form-field-group";
 import { NullableNumericField, SideBySideFields } from "~/ui/forms/form-utils";
-import { Row } from "~/ui/layout/row";
-import { Stack } from "~/ui/layout/stack";
+import { Badge } from "~/ui/primitives/badge";
 import { Input } from "~/ui/primitives/input";
-import { Badge } from "~/ui/reui/badge";
+import { Row } from "~/ui/surfaces/row";
+import { Stack } from "~/ui/surfaces/stack";
 
 import type { RecipeFormValues } from "./types";
 

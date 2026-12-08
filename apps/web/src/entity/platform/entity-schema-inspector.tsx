@@ -10,15 +10,15 @@ import {
   browserEntityDefinition,
   isBrowserRoutedEntity,
 } from "~/entity/entities";
-import { StaticTable } from "~/ui/data-table/static-table";
-import { EmptyState } from "~/ui/feedback/empty-state";
-import { QuerySection } from "~/ui/feedback/query-section";
-import { domainWayfinding } from "~/ui/navigation/domain-wayfinding";
-import { SidePanel, useTableRowStep } from "~/ui/overlays/side-panel";
+import { StaticTable } from "~/ui/data-ink/table/static-table";
+import { Facts as SharedFacts } from "~/ui/domain/facts";
+import { Badge } from "~/ui/primitives/badge";
 import { buttonVariants } from "~/ui/primitives/button";
-import { Facts as SharedFacts } from "~/ui/records/facts";
-import { Badge } from "~/ui/reui/badge";
-import { Description } from "~/ui/text/description";
+import { Description } from "~/ui/primitives/description";
+import { EmptyState } from "~/ui/primitives/empty-state";
+import { QuerySection } from "~/ui/primitives/query-section";
+import { domainWayfinding } from "~/ui/surfaces/domain-wayfinding";
+import { SidePanel, useTableRowStep } from "~/ui/surfaces/side-panel";
 
 import {
   DETAIL_STATUS_LABEL,

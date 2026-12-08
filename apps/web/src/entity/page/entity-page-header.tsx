@@ -28,15 +28,15 @@ import { readPathValue } from "~/entity/read-path";
 import { householdLocalDate } from "~/lib/household-date";
 import { formatCount } from "~/lib/number-format";
 import { useHouseholdToday } from "~/lib/use-household-today";
-import { PageHeader } from "~/ui/layout/page-header";
+import { CopyableShortcode } from "~/ui/data-ink/copyable-shortcode";
+import { DateDisplay } from "~/ui/data-ink/date-display";
 import {
   domainForEntity,
   domainWayfinding,
   type WayfindingDomain,
-} from "~/ui/navigation/domain-wayfinding";
-import { PrevNextButtons } from "~/ui/navigation/prev-next-buttons";
-import { CopyableShortcode } from "~/ui/values/copyable-shortcode";
-import { DateDisplay } from "~/ui/values/date-display";
+} from "~/ui/surfaces/domain-wayfinding";
+import { PageHeader } from "~/ui/surfaces/page-header";
+import { PrevNextButtons } from "~/ui/surfaces/prev-next-buttons";
 
 /** Whether a date or instant falls after the household's `today`. */
 function isAfterToday(value: unknown, today: string): boolean {

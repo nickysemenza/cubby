@@ -27,9 +27,9 @@ struct DeviceInstallsDetailSlot: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: FieldGuideTokens.Space.sm) {
+        VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
             if !installs.isEmpty {
-                HStack(spacing: FieldGuideTokens.Space.sm) {
+                HStack(spacing: CubbyTokens.Space.sm) {
                     if anyActive {
                         Button("Pause all") {
                             Task { await setAllPaused(true) }
@@ -54,16 +54,16 @@ struct DeviceInstallsDetailSlot: View {
             if let actionError {
                 Text(actionError)
                     .font(.caption)
-                    .foregroundStyle(FieldGuideTokens.destructive)
+                    .foregroundStyle(CubbyTokens.destructive)
             }
 
             if loading && installs.isEmpty {
                 LoadingIndicator(label: "Loading installs")
             } else if let loadError, installs.isEmpty {
-                VStack(alignment: .leading, spacing: FieldGuideTokens.Space.xs) {
+                VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
                     Text(loadError)
                         .font(.caption)
-                        .foregroundStyle(FieldGuideTokens.destructive)
+                        .foregroundStyle(CubbyTokens.destructive)
                     Button("Try again") {
                         Task { await load() }
                     }
@@ -74,7 +74,7 @@ struct DeviceInstallsDetailSlot: View {
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
             } else {
-                VStack(alignment: .leading, spacing: FieldGuideTokens.Space.sm) {
+                VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
                     ForEach(installs, id: \.id) { install in
                         installRow(install)
                         if install.id != installs.last?.id {
@@ -104,9 +104,9 @@ struct DeviceInstallsDetailSlot: View {
         let isCurrent = model.currentMarkerLabel(for: .deviceInstall, row: install) != nil
         let details = metadataLine(for: install)
 
-        HStack(alignment: .center, spacing: FieldGuideTokens.Space.sm) {
+        HStack(alignment: .center, spacing: CubbyTokens.Space.sm) {
             VStack(alignment: .leading, spacing: 3) {
-                HStack(spacing: FieldGuideTokens.Space.xs) {
+                HStack(spacing: CubbyTokens.Space.xs) {
                     RecordReferenceLink(ref: ref, style: .inline)
                     if isCurrent {
                         CurrentDeviceBadge(label: "This app")

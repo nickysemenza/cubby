@@ -8,14 +8,11 @@ import { useMemo } from "react";
 
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { recipe } from "~/integrations/tanstack-query/generated/domains/recipe.gen";
-import { NetworkChart } from "~/ui/charts/network-chart";
-import { QuerySection } from "~/ui/feedback/query-section";
-import { Disclosure } from "~/ui/layout/disclosure";
+import { NetworkChart } from "~/ui/data-ink/network-chart";
+import { Visualization, visualizationState } from "~/ui/data-ink/visualization";
+import { QuerySection } from "~/ui/primitives/query-section";
 import { Skeleton } from "~/ui/primitives/skeleton";
-import {
-  Visualization,
-  visualizationState,
-} from "~/ui/visualizations/visualization";
+import { Disclosure } from "~/ui/surfaces/disclosure";
 
 export const ingredientNetworkRead =
   recipe.getIngredientCooccurrence.queryOptions({ minEdgeWeight: 2 });

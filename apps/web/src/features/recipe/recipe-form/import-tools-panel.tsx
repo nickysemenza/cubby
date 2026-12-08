@@ -11,16 +11,16 @@ import { useId } from "react";
 import { type Control, Controller } from "react-hook-form";
 
 import { roundTo } from "~/lib/round-to";
-import { FileDropField } from "~/ui/file-upload/file-drop-field";
+import { FileDropField } from "~/ui/forms/file-drop-field";
 import { FormFieldGroup } from "~/ui/forms/form-field-group";
-import { Row } from "~/ui/layout/row";
-import { Stack } from "~/ui/layout/stack";
 import { Button } from "~/ui/primitives/button";
+import { Description } from "~/ui/primitives/description";
 import { FieldLabel } from "~/ui/primitives/field";
 import { Input } from "~/ui/primitives/input";
 import { Spinner } from "~/ui/primitives/spinner";
 import { Textarea } from "~/ui/primitives/textarea";
-import { Description } from "~/ui/text/description";
+import { Row } from "~/ui/surfaces/row";
+import { Stack } from "~/ui/surfaces/stack";
 
 import { formatRichText } from "../richtext";
 import {
@@ -89,7 +89,7 @@ function ImportToolToolbar({
             variant="outline"
             size="sm"
             aria-expanded={openTool === tool.id}
-            className={cn(openTool === tool.id && "bg-muted")}
+            className={cn(openTool === tool.id && "bg-well")}
             onClick={() => onToggleTool(tool.id)}
           >
             <tool.icon className="mr-2 size-3.5" />
@@ -122,7 +122,7 @@ function ScrapeImportPanel({
   return (
     <div
       className={cn(
-        "border border-[var(--border)] bg-card p-4",
+        "border border-[var(--border)] bg-sheet p-4",
         !open && "hidden",
       )}
     >
@@ -192,7 +192,7 @@ function PhotoImportPanel({
     <Stack
       gap="sm"
       className={cn(
-        "border border-[var(--border)] bg-card p-4",
+        "border border-[var(--border)] bg-sheet p-4",
         !open && "hidden",
       )}
     >
@@ -212,7 +212,7 @@ function PhotoImportPanel({
           {images.map((image) => (
             <div
               key={image.id}
-              className="relative overflow-hidden rounded border border-[var(--border)] bg-muted/30"
+              className="relative overflow-hidden rounded border border-[var(--border)] bg-well/30"
             >
               <img
                 src={image.dataUrl}
@@ -289,7 +289,7 @@ function PdfImportPanel({
     <Stack
       gap="sm"
       className={cn(
-        "border border-[var(--border)] bg-card p-4",
+        "border border-[var(--border)] bg-sheet p-4",
         !open && "hidden",
       )}
     >
@@ -308,7 +308,7 @@ function PdfImportPanel({
           align="center"
           justify="between"
           gap="sm"
-          className="rounded border border-[var(--border)] bg-muted/30 px-3 py-2 text-sm"
+          className="rounded border border-[var(--border)] bg-well/30 px-3 py-2 text-sm"
         >
           <Row align="center" gap="sm" className="min-w-0">
             <FilePdfIcon className="size-4 shrink-0 text-muted-foreground" />
@@ -466,7 +466,7 @@ export function ImportToolsPanel({
       <Stack
         gap="sm"
         className={cn(
-          "border border-[var(--border)] bg-card p-4",
+          "border border-[var(--border)] bg-sheet p-4",
           openTool !== "text" && "hidden",
         )}
       >
@@ -543,7 +543,7 @@ export function ImportToolsPanel({
               </FormFieldGroup>
               <div>
                 <FieldLabel>Parsed Ingredients</FieldLabel>
-                <div className="mt-2 min-h-[120px] rounded border border-[var(--border)] bg-muted/30 p-2">
+                <div className="mt-2 min-h-[120px] rounded border border-[var(--border)] bg-well/30 p-2">
                   <IngredientPreviewTable ingredientLines={ingredientLines} />
                 </div>
               </div>
@@ -563,7 +563,7 @@ export function ImportToolsPanel({
               </FormFieldGroup>
               <div>
                 <FieldLabel>Instructions Preview</FieldLabel>
-                <div className="mt-2 min-h-[120px] rounded border border-[var(--border)] bg-muted/30 p-2">
+                <div className="mt-2 min-h-[120px] rounded border border-[var(--border)] bg-well/30 p-2">
                   {richInstructions.length > 0 ? (
                     <Stack
                       as="ol"
@@ -657,7 +657,7 @@ export function ImportToolsPanel({
       <Stack
         gap="sm"
         className={cn(
-          "border border-[var(--border)] bg-card p-4",
+          "border border-[var(--border)] bg-sheet p-4",
           openTool !== "html" && "hidden",
         )}
       >
@@ -684,7 +684,7 @@ export function ImportToolsPanel({
               align="center"
               justify="between"
               gap="sm"
-              className="rounded border border-[var(--border)] bg-muted/30 px-3 py-2.5 text-sm"
+              className="rounded border border-[var(--border)] bg-well/30 px-3 py-2.5 text-sm"
             >
               <Row align="center" gap="sm" className="min-w-0">
                 {parseHtmlPending || isResolving ? (

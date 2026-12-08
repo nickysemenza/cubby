@@ -19,7 +19,7 @@ import {
 import { generatedBrowserCrudEntities } from "~/entity/generated/entity-routes.gen";
 import { ingredient } from "~/integrations/tanstack-query/generated/domains/ingredient.gen";
 import { savedWithBackgroundWork } from "~/lib/recompute-summary";
-import { Overlay } from "~/ui/overlays/overlay";
+import { Overlay } from "~/ui/surfaces/overlay";
 
 import { useActionMutation } from "../hooks/use-action-mutation";
 import { EntityMergeDialog } from "../merge/entity-merge-dialog";

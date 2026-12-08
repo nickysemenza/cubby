@@ -4,15 +4,15 @@ import { useMemo, useState } from "react";
 import { formatCalendarDay } from "~/lib/date-format";
 import { formatCount } from "~/lib/number-format";
 import { roundTo } from "~/lib/round-to";
-import { StaticTable } from "~/ui/data-table/static-table";
-import { ProgressMeter } from "~/ui/feedback/progress-meter";
+import { MeterBar } from "~/ui/data-ink/meter-bar";
+import { StaticTable } from "~/ui/data-ink/table/static-table";
+import { Facts } from "~/ui/domain/facts";
 import { SearchField } from "~/ui/forms/search-field";
-import { Section } from "~/ui/layout/section";
-import { Stack } from "~/ui/layout/stack";
 import { Button } from "~/ui/primitives/button";
-import { Facts } from "~/ui/records/facts";
-import { StatusText } from "~/ui/text/status-text";
-import { MeterBar } from "~/ui/values/meter-bar";
+import { ProgressMeter } from "~/ui/primitives/progress-meter";
+import { StatusText } from "~/ui/primitives/status-text";
+import { Section } from "~/ui/surfaces/section";
+import { Stack } from "~/ui/surfaces/stack";
 
 import {
   CodeLink,

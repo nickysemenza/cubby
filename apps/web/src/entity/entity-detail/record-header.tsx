@@ -17,7 +17,7 @@ import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { renderDetailFieldValue } from "~/entity/display/entity-display";
 import { isBrowserRoutedEntity } from "~/entity/entities";
 import { entityMetadata } from "~/entity/metadata";
-import { NotRecordedValue } from "~/ui/records/facts";
+import { NotRecordedValue } from "~/ui/domain/facts";
 
 import { readPathValue } from "../read-path";
 import type { DetailRecordOf, GenericDetailEntity } from "./detail-record";

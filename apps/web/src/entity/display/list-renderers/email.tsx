@@ -3,10 +3,10 @@ import { fieldValueOf } from "@cubby/schemas/field-envelope";
 import { cn } from "cn";
 
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
-import { createCubbyColumnCollection } from "~/ui/data-table/table-features";
-import { FieldValueMark } from "~/ui/derived/value-mark";
-import { ChipCluster } from "~/ui/records/chip-cluster";
-import { NoneValue } from "~/ui/text/none-value";
+import { createCubbyColumnCollection } from "~/ui/data-ink/table/table-features";
+import { ChipCluster } from "~/ui/domain/chip-cluster";
+import { FieldValueMark } from "~/ui/machinery/value-mark";
+import { NoneValue } from "~/ui/primitives/none-value";
 
 import type { ListRenderer } from "../list-renderer-types";
 

@@ -176,7 +176,7 @@ private struct StructuredSchemaView: View {
         ForEach(errors, id: \.self) { message in
             Text(message)
                 .font(.caption)
-                .foregroundStyle(FieldGuideTokens.destructive)
+                .foregroundStyle(CubbyTokens.destructive)
                 .accessibilityLabel("\(title) error: \(message)")
         }
     }
@@ -200,7 +200,7 @@ private struct StructuredSchemaView: View {
             Button("Remove \(addNoun)", systemImage: "minus.circle") {
                 context.set(path, .null)
             }
-            .foregroundStyle(FieldGuideTokens.destructive)
+            .foregroundStyle(CubbyTokens.destructive)
             .accessibilityIdentifier(context.identifier(path + ["remove"]))
         }
     }
@@ -297,7 +297,7 @@ private struct StructuredSchemaView: View {
     @ViewBuilder
     private func amountRow(upper: Bool) -> some View {
         if !title.isEmpty {
-            Text(title).font(.fieldGuideLabel.weight(.semibold))
+            Text(title).font(.cubbyLabel.weight(.semibold))
         }
         LabeledContent("Amount") {
             TextField(
@@ -365,7 +365,7 @@ private struct StructuredSchemaView: View {
     @ViewBuilder
     private func fieldRows(_ fields: [ValueSchema.Field]) -> some View {
         if !title.isEmpty {
-            Text(title).font(.fieldGuideLabel).foregroundStyle(.secondary)
+            Text(title).font(.cubbyLabel).foregroundStyle(.secondary)
         }
         ForEach(fields.filter(\.schema.isEdited), id: \.key) { child in
             StructuredSchemaView(
@@ -381,7 +381,7 @@ private struct StructuredSchemaView: View {
     private func arrayRows(_ item: ValueSchema) -> some View {
         let items = value.arrayValue ?? []
         let rowTitle = title.replacingOccurrences(of: " *", with: "")
-        Text(title).font(.fieldGuideLabel).foregroundStyle(.secondary)
+        Text(title).font(.cubbyLabel).foregroundStyle(.secondary)
         ForEach(items.indices, id: \.self) { index in
             let itemTitle = "\(rowTitle) \(index + 1)"
             let remove = removeButton(
@@ -394,7 +394,7 @@ private struct StructuredSchemaView: View {
             if item.isComposite {
                 // One item needs no numbered heading under the collection's own title.
                 if items.count > 1 {
-                    Text(itemTitle).font(.fieldGuideLabel.weight(.semibold))
+                    Text(itemTitle).font(.cubbyLabel.weight(.semibold))
                 }
                 StructuredSchemaView(context: context, schema: item, title: "", path: path + [String(index)])
                 remove.labelStyle(.titleAndIcon)
@@ -416,9 +416,9 @@ private struct StructuredSchemaView: View {
         -> some View
     {
         Button(label, systemImage: "minus.circle.fill", action: action)
-            .foregroundStyle(FieldGuideTokens.destructive)
+            .foregroundStyle(CubbyTokens.destructive)
             .buttonStyle(.borderless)
-            .frame(minHeight: FieldGuideTokens.touchTarget)
+            .frame(minHeight: CubbyTokens.touchTarget)
             .accessibilityIdentifier(context.identifier(identifier))
     }
 
@@ -427,7 +427,7 @@ private struct StructuredSchemaView: View {
         let entries = value.objectValue ?? [:]
         let present = keys.filter { entries[$0.value] != nil }
         let absent = keys.filter { entries[$0.value] == nil }
-        Text(title).font(.fieldGuideLabel).foregroundStyle(.secondary)
+        Text(title).font(.cubbyLabel).foregroundStyle(.secondary)
         ForEach(present, id: \.value) { option in
             let remove = removeButton(
                 label: "Remove \(option.label)", identifier: path + [option.value, "remove"]

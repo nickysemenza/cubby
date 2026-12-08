@@ -25,23 +25,23 @@ import { filterUrlKey } from "~/entity/filters";
 import { entityMetadata } from "~/entity/metadata";
 import { ShortcodeProse } from "~/entity/prose/shortcode-prose";
 import { formatCurrency } from "~/lib/number-format";
-import type { PickerOption } from "~/ui/combobox/picker-option";
-import { NotRecordedValue } from "~/ui/records/facts";
-import { UnknownPersonValue } from "~/ui/records/person-avatar";
-import { RecordList, RecordRow } from "~/ui/records/record-list";
-import { ExternalLinkText } from "~/ui/text/external-link";
-import { tryFormatAmount } from "~/ui/text/format-amount";
-import { NoneValue } from "~/ui/text/none-value";
-import { DateDisplay } from "~/ui/values/date-display";
+import { DateDisplay } from "~/ui/data-ink/date-display";
 import {
   NumberValue,
   renderScalarValue,
   type ScalarDisplayValue,
-} from "~/ui/values/scalar-value";
+} from "~/ui/data-ink/scalar-value";
 import {
   readSourceMoneyMeta,
   SourceMoneySubtext,
-} from "~/ui/values/source-money-subtext";
+} from "~/ui/data-ink/source-money-subtext";
+import { NotRecordedValue } from "~/ui/domain/facts";
+import { UnknownPersonValue } from "~/ui/domain/person-avatar";
+import { RecordList, RecordRow } from "~/ui/domain/record-list";
+import type { PickerOption } from "~/ui/forms/picker-option";
+import { ExternalLinkText } from "~/ui/primitives/external-link";
+import { tryFormatAmount } from "~/ui/primitives/format-amount";
+import { NoneValue } from "~/ui/primitives/none-value";
 
 import {
   entities,

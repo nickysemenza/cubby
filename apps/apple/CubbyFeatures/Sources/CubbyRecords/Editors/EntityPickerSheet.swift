@@ -103,7 +103,7 @@ package struct EntityPickerSheet: View {
                                     .accessibilityLabel(
                                         "Remove \(resolution.title(pick.id, descriptor: descriptor))")
                                 }
-                                .frame(minHeight: FieldGuideTokens.touchTarget)
+                                .frame(minHeight: CubbyTokens.touchTarget)
                             }
                         }
                     }
@@ -136,7 +136,7 @@ package struct EntityPickerSheet: View {
                 }
                 .simultaneousGesture(DragGesture(minimumDistance: 2).onChanged { _ in revealPending = false })
                 .recordListStyle()
-                .fieldGuideScreen()
+                .cubbyScreen()
                 .searchable(text: $term, prompt: "Search \(descriptor.plural)")
                 .searchFocused($searchFocused)
                 .onChange(of: searchFocused) { _, value in if value { revealPending = false } }
@@ -200,7 +200,7 @@ package struct EntityPickerSheet: View {
 
     private var selectionActionTarget: CGFloat {
         #if os(iOS)
-            FieldGuideTokens.touchTarget
+            CubbyTokens.touchTarget
         #else
             24
         #endif
@@ -306,14 +306,14 @@ package struct EntityPickerSheet: View {
         return Button {
             choose(row)
         } label: {
-            RecordListRow(
+            CompactEntityRow(
                 title: row.title == row.id
                     || row.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                     ? "Unnamed \(descriptor.singular)" : row.title,
                 imageURL: row.imageURL, symbol: descriptor.recordSymbol(in: row),
                 emoji: descriptor.recordEmoji(in: row), titleLineLimit: 2
             ) {
-                HStack(spacing: FieldGuideTokens.Space.xs) {
+                HStack(spacing: CubbyTokens.Space.xs) {
                     if let status {
                         HStack(spacing: 2) {
                             Image(systemName: status.option?.glyph?.sfSymbol ?? "circle.fill")
@@ -321,7 +321,7 @@ package struct EntityPickerSheet: View {
                             Text(status.text)
                         }
                         .foregroundStyle(
-                            FieldGuideTokens.optionColor(status.option?.color) ?? .secondary
+                            CubbyTokens.optionColor(status.option?.color) ?? .secondary
                         )
                         .fixedSize()
                     }
@@ -333,7 +333,7 @@ package struct EntityPickerSheet: View {
                 if isSelected {
                     Image(systemName: "checkmark")
                         .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(FieldGuideTokens.interaction)
+                        .foregroundStyle(CubbyTokens.interaction)
                 }
             }
         }

@@ -5,13 +5,13 @@ import { IngredientUsagePanel } from "~/features/ingredient/ingredient-usage-pan
 import { HierarchySunburst } from "~/features/product-category/hierarchy-view";
 import { CookbookSelect } from "~/features/recipe/cookbook-select";
 import IngredientNetwork from "~/features/recipe/ingredient-network";
-import { QuerySection } from "~/ui/feedback/query-section";
-import { Grid } from "~/ui/layout/grid";
-import { Row } from "~/ui/layout/row";
-import { Section } from "~/ui/layout/section";
-import { Stack } from "~/ui/layout/stack";
+import { Visualization } from "~/ui/data-ink/visualization";
+import { QuerySection } from "~/ui/primitives/query-section";
 import { Skeleton } from "~/ui/primitives/skeleton";
-import { Visualization } from "~/ui/visualizations/visualization";
+import { Grid } from "~/ui/surfaces/grid";
+import { Row } from "~/ui/surfaces/row";
+import { Section } from "~/ui/surfaces/section";
+import { Stack } from "~/ui/surfaces/stack";
 
 /** Exploration-only visualizations of what the household holds and cooks. */
 export function HouseholdInsights() {

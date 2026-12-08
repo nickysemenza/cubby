@@ -11,15 +11,15 @@ import { toast } from "sonner";
 import { entityDetailFor } from "~/entity/entity-detail";
 import { EntityReferencePicker } from "~/entity/picker/entity-reference-picker";
 import { typeSupportsQrCode } from "~/entity/presentation/location-type-theme";
-import type { ComboboxItem } from "~/ui/combobox/combobox-types";
-import { Row } from "~/ui/layout/row";
-import { Stack } from "~/ui/layout/stack";
+import type { ComboboxItem } from "~/ui/forms/combobox-types";
 import { Button } from "~/ui/primitives/button";
 import {
   Popover,
   PopoverContent,
   PopoverTrigger,
 } from "~/ui/primitives/popover";
+import { Row } from "~/ui/surfaces/row";
+import { Stack } from "~/ui/surfaces/stack";
 
 /**
  * Adds a location's label, or every QR-eligible child's, to the sheet. The

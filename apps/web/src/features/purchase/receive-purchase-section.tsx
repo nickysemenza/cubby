@@ -7,12 +7,12 @@ import type { ListRowOf } from "~/entity/display/list-renderer-types";
 import type { DetailSlotComponent } from "~/entity/entity-detail/detail-slots";
 import { entityListFor } from "~/entity/entity-list";
 import { ReceiveExpenseDialog } from "~/features/expense/receive-expense-dialog";
-import { useSectionEmpty } from "~/ui/data-table/detail-section-state";
-import { InlineLoadFailure } from "~/ui/feedback/load-failure";
-import { Row } from "~/ui/layout/row";
-import { Stack } from "~/ui/layout/stack";
-import { Description } from "~/ui/text/description";
-import { StatusText } from "~/ui/text/status-text";
+import { useSectionEmpty } from "~/ui/data-ink/table/detail-section-state";
+import { Description } from "~/ui/primitives/description";
+import { InlineLoadFailure } from "~/ui/primitives/load-failure";
+import { StatusText } from "~/ui/primitives/status-text";
+import { Row } from "~/ui/surfaces/row";
+import { Stack } from "~/ui/surfaces/stack";
 
 const PAGE_SIZE = 100;
 

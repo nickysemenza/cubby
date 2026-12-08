@@ -1,7 +1,7 @@
 import { cn } from "cn";
 
 import { CORE_NUTRIENTS } from "~/lib/usda-food-stats";
-import { Row } from "~/ui/layout/row";
+import { Row } from "~/ui/surfaces/row";
 
 /**
  * A compact lit/dim coverage row for the core nutrients (Cal · P · C · Na),

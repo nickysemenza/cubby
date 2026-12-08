@@ -25,12 +25,12 @@ import {
   formatEstimate,
 } from "~/lib/nutrition-format";
 import { hasNutritionAffectingDecisions } from "~/lib/recipe-decisions";
-import { Disclosure } from "~/ui/layout/disclosure";
-import { Row } from "~/ui/layout/row";
-import { Stack } from "~/ui/layout/stack";
+import { Badge } from "~/ui/primitives/badge";
 import { Button } from "~/ui/primitives/button";
-import { Badge } from "~/ui/reui/badge";
-import { Description } from "~/ui/text/description";
+import { Description } from "~/ui/primitives/description";
+import { Disclosure } from "~/ui/surfaces/disclosure";
+import { Row } from "~/ui/surfaces/row";
+import { Stack } from "~/ui/surfaces/stack";
 
 import { AddFoodDialog } from "./add-food-dialog";
 import { FoodAmountReadout } from "./food-amount-editor";
@@ -158,7 +158,7 @@ function NutritionPeople({
                 bare
               />
             </h3>
-            <div className="border-y bg-muted/30 px-3 py-4">
+            <div className="border-y bg-well/30 px-3 py-4">
               <Macros totals={person.totals} prominent={!compact} />
             </div>
             {!compact && (

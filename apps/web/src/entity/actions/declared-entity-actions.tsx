@@ -20,7 +20,7 @@ import {
 import { entityMutationOptionsFactory } from "~/entity/entity-contracts";
 import { featureRegistry } from "~/entity/feature-registry";
 import { run as runOperations } from "~/integrations/tanstack-query/generated/domains/run.gen";
-import { showErrorToast } from "~/ui/feedback/error-details";
+import { showErrorToast } from "~/ui/primitives/error-details";
 
 import { useUpdateMutation } from "../hooks/use-update-mutation";
 import { PRODUCT_DISCARD_READ_FIELDS } from "./action-read-fields";

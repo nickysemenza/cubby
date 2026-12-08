@@ -2,13 +2,13 @@ import { GearSixIcon } from "@phosphor-icons/react/dist/csr/GearSix";
 import { SlidersHorizontalIcon } from "@phosphor-icons/react/dist/csr/SlidersHorizontal";
 import { createContext, useState, type ReactNode } from "react";
 
-import { Overlay } from "~/ui/overlays/overlay";
 import { Button } from "~/ui/primitives/button";
 import {
   Popover,
   PopoverContent,
   PopoverTrigger,
 } from "~/ui/primitives/popover";
+import { Overlay } from "~/ui/surfaces/overlay";
 
 /** A labelled row of the Display popover: the control keeps its own menu. */
 export function DisplayRow({

@@ -7,15 +7,15 @@ import { ai } from "~/integrations/tanstack-query/generated/domains/ai.gen";
 import { aiFunding } from "~/integrations/tanstack-query/generated/domains/aiFunding.gen";
 import { formatDuration } from "~/lib/format-duration";
 import { formatCount } from "~/lib/number-format";
-import { StaticTable } from "~/ui/data-table/static-table";
-import { ErrorDisplay } from "~/ui/feedback/error-display";
-import { Row } from "~/ui/layout/row";
-import { Section } from "~/ui/layout/section";
-import { Stack } from "~/ui/layout/stack";
+import { MeterBar } from "~/ui/data-ink/meter-bar";
+import { StaticTable } from "~/ui/data-ink/table/static-table";
+import { Facts } from "~/ui/domain/facts";
 import { Button } from "~/ui/primitives/button";
+import { ErrorDisplay } from "~/ui/primitives/error-display";
 import { Skeleton } from "~/ui/primitives/skeleton";
-import { Facts } from "~/ui/records/facts";
-import { MeterBar } from "~/ui/values/meter-bar";
+import { Row } from "~/ui/surfaces/row";
+import { Section } from "~/ui/surfaces/section";
+import { Stack } from "~/ui/surfaces/stack";
 
 export const executionMetricsQueryOptions = () =>
   ai.executionMetrics.queryOptions(undefined);

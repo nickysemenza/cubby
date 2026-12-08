@@ -7,7 +7,7 @@ import { scheduledJobsQueryOptions } from "~/features/system/scheduled-jobs";
 import { prefetchStuckWork } from "~/features/system/stuck-work";
 import { workQueueSearch } from "~/features/work-queue/work-queue-search";
 import { pageTitle } from "~/lib/page-title";
-import { RouteErrorComponent } from "~/ui/feedback/route-error";
+import { RouteErrorComponent } from "~/ui/primitives/route-error";
 
 export const Route = createFileRoute("/_authenticated/system/pipelines")({
   validateSearch: workQueueSearch,

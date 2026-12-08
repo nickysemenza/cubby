@@ -12,17 +12,17 @@ import {
 } from "~/entity/entity-detail/report-commands";
 import { cursorQueryOptions } from "~/integrations/tanstack-query/cursor-query-options";
 import { entityReport } from "~/integrations/tanstack-query/generated/domains/entityReport.gen";
-import { EmptyState } from "~/ui/feedback/empty-state";
-import { ErrorDisplay } from "~/ui/feedback/error-display";
-import { QuerySection } from "~/ui/feedback/query-section";
-import { Section } from "~/ui/layout/section";
-import { DateDisplay } from "~/ui/values/date-display";
-import { DenseCellContext } from "~/ui/values/stacked-value";
+import { DateDisplay } from "~/ui/data-ink/date-display";
+import { DenseCellContext } from "~/ui/data-ink/stacked-value";
+import { EmptyState } from "~/ui/primitives/empty-state";
+import { ErrorDisplay } from "~/ui/primitives/error-display";
+import { QuerySection } from "~/ui/primitives/query-section";
+import { Section } from "~/ui/surfaces/section";
 
 import { HomeList, HomeRowsLoading } from "./home-list";
 
 /** Home's preloaded task briefing: the generic `task.briefing` collection report. */
-export const taskBriefingReportInput = {
+const taskBriefingReportInput = {
   slot: "task.briefing",
   scope: { kind: "list", entity: "task", filters: {} },
 } as const;
@@ -34,7 +34,7 @@ type ReportRecordRow = Extract<
 >["rows"][number];
 
 /** The briefing's counts by label and its ranked next rows, read from the report blocks. */
-export function useTaskBriefing() {
+function useTaskBriefing() {
   const query = useInfiniteQuery(
     cursorQueryOptions(entityReport.get, taskBriefingReportInput),
   );

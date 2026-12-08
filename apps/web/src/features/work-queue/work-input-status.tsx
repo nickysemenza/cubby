@@ -1,7 +1,7 @@
 import type { WorkCauseQueueOutput } from "@cubby/schemas/work-queue";
 import { countLabel } from "@cubby/shared/pluralize";
 
-import { Disclosure } from "~/ui/layout/disclosure";
+import { Disclosure } from "~/ui/surfaces/disclosure";
 
 type WorkInputMeta = WorkCauseQueueOutput["coverage"];
 

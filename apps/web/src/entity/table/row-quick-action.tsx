@@ -6,10 +6,10 @@ import { useContext, useState } from "react";
 import { verbDef } from "~/entity/actions/action-verbs";
 import { useEntityRowQuickAction } from "~/entity/actions/entity-action-runtime";
 import { readRecordState } from "~/entity/display/list-renderers/generic-state";
-import { SectionIndexRegistryContext } from "~/ui/data-table/detail-section-state";
-import { useRowActive } from "~/ui/data-table/row-activity";
-import { showErrorToast } from "~/ui/feedback/error-details";
+import { SectionIndexRegistryContext } from "~/ui/data-ink/table/detail-section-state";
+import { useRowActive } from "~/ui/data-ink/table/row-activity";
 import { Button } from "~/ui/primitives/button";
+import { showErrorToast } from "~/ui/primitives/error-details";
 
 /**
  * The row's quick command beside its menu: the first declared

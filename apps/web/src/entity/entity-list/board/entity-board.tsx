@@ -37,30 +37,30 @@ import {
 } from "~/entity/model/list-contracts";
 import { usePageWorkbenchTarget } from "~/entity/page/page";
 import { useTableState } from "~/entity/table/use-table-state";
+import { useHydratedLoading } from "~/lib/hooks/use-hydrated";
 import { formatCount } from "~/lib/number-format";
-import { Picker } from "~/ui/combobox/picker";
-import { FilterBar } from "~/ui/data-table/filter-bar";
+import { DenseCellContext } from "~/ui/data-ink/stacked-value";
+import { FilterBar } from "~/ui/data-ink/table/filter-bar";
 import {
   filterStateToBarFilters,
   type FilterBarField,
-} from "~/ui/data-table/filter-bar-core";
-import { useFilterBarDraft } from "~/ui/data-table/use-filter-bar-draft";
-import { useCubbyDndSensors } from "~/ui/dnd/sensors";
-import { showErrorToast } from "~/ui/feedback/error-details";
-import { ErrorDisplay } from "~/ui/feedback/error-display";
-import { ListLoadingSkeleton } from "~/ui/feedback/loading-skeletons";
-import { useHydratedLoading } from "~/ui/hooks/use-hydrated";
-import { Panel } from "~/ui/layout/panel";
-import { LazyMoreMenu } from "~/ui/navigation/more-menu-trigger";
+} from "~/ui/data-ink/table/filter-bar-core";
+import { useFilterBarDraft } from "~/ui/data-ink/table/use-filter-bar-draft";
+import { Picker } from "~/ui/forms/picker";
+import { useCubbyDndSensors } from "~/ui/forms/sensors";
 import { Button } from "~/ui/primitives/button";
+import { Description } from "~/ui/primitives/description";
 import {
   DropdownMenuGroup,
   DropdownMenuItem,
   DropdownMenuLabel,
   DropdownMenuSeparator,
 } from "~/ui/primitives/dropdown-menu";
-import { Description } from "~/ui/text/description";
-import { DenseCellContext } from "~/ui/values/stacked-value";
+import { showErrorToast } from "~/ui/primitives/error-details";
+import { ErrorDisplay } from "~/ui/primitives/error-display";
+import { ListLoadingSkeleton } from "~/ui/primitives/loading-skeletons";
+import { LazyMoreMenu } from "~/ui/surfaces/more-menu-trigger";
+import { Panel } from "~/ui/surfaces/panel";
 
 import { GroupLabelsProvider, GroupValueLabel } from "../group-value-label";
 import { listGroupBy } from "../list-grouping";
@@ -471,7 +471,7 @@ function BoardGroup({
     <section
       ref={drop.setNodeRef}
       aria-label={group.label}
-      className="w-60 shrink-0 rounded-[var(--brand-web-radius-panel)] bg-muted/50 p-1"
+      className="w-60 shrink-0 rounded-[var(--brand-radius-panel)] bg-muted/50 p-1"
     >
       <h2 className="flex h-(--table-row-height) items-center justify-between gap-2 px-1 text-xs font-medium">
         <GroupValueLabel depth={0} value={group.key} label={group.label} />

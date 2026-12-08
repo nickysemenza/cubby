@@ -115,7 +115,7 @@ private struct PhotoAnalysisLogRow: View {
         case .progress: .secondary
         case .decision: .green
         case .abstention, .fallback: .orange
-        case .error: FieldGuideTokens.destructive
+        case .error: CubbyTokens.destructive
         }
     }
 }

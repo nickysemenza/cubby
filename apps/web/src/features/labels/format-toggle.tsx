@@ -1,5 +1,5 @@
-import { Picker } from "~/ui/combobox/picker";
-import type { PickerOption } from "~/ui/combobox/picker-option";
+import { Picker } from "~/ui/forms/picker";
+import type { PickerOption } from "~/ui/forms/picker-option";
 
 type LabelFormat = "pls134" | "pls763" | "ptouch";
 

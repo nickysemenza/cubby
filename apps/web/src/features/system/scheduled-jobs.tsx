@@ -14,15 +14,15 @@ import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { machinery } from "~/integrations/tanstack-query/generated/domains/machinery.gen";
 import { formatCompactRelative, formatInstant } from "~/lib/date-format";
 import { formatDuration } from "~/lib/format-duration";
-import { StaticTable } from "~/ui/data-table/static-table";
-import { ErrorDisplay } from "~/ui/feedback/error-display";
-import { useDisplayNow } from "~/ui/hooks/use-display-now";
-import { Section } from "~/ui/layout/section";
-import { Stack } from "~/ui/layout/stack";
+import { useDisplayNow } from "~/lib/hooks/use-display-now";
+import { StaticTable } from "~/ui/data-ink/table/static-table";
+import { Facts } from "~/ui/domain/facts";
+import { RecordPillHost } from "~/ui/domain/record-pill";
+import { StateBadge } from "~/ui/domain/state-badge";
+import { ErrorDisplay } from "~/ui/primitives/error-display";
 import { Skeleton } from "~/ui/primitives/skeleton";
-import { Facts } from "~/ui/records/facts";
-import { RecordPillHost } from "~/ui/records/record-pill";
-import { StateBadge } from "~/ui/records/state-badge";
+import { Section } from "~/ui/surfaces/section";
+import { Stack } from "~/ui/surfaces/stack";
 
 export const scheduledJobsQueryOptions = () =>
   machinery.scheduledJobs.queryOptions({});

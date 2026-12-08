@@ -16,8 +16,8 @@ struct CountModePanel: View {
             }
             .pickerStyle(.segmented)
             .labelsHidden()
-            .padding(.horizontal, FieldGuideTokens.Space.md)
-            .padding(.vertical, FieldGuideTokens.Space.sm)
+            .padding(.horizontal, CubbyTokens.Space.md)
+            .padding(.vertical, CubbyTokens.Space.sm)
             .accessibilityIdentifier("camera.count.write")
             switch camera.countWrite {
             case .sweep: SweepPanel(camera: camera, pickLocation: pickLocation)
@@ -38,13 +38,13 @@ private struct SweepPanel: View {
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: FieldGuideTokens.Space.md) {
+            VStack(alignment: .leading, spacing: CubbyTokens.Space.md) {
                 if capture.location == nil {
                     Button(
                         "Choose a location to sweep", systemImage: "mappin.and.ellipse", action: pickLocation
                     )
                     .buttonStyle(.bordered)
-                    .tint(FieldGuideTokens.interaction)
+                    .tint(CubbyTokens.interaction)
                 } else if LiveCamera.isSupported {
                     startButton
                 }
@@ -56,11 +56,11 @@ private struct SweepPanel: View {
                 chips
                 missingReview
             }
-            .padding(.horizontal, FieldGuideTokens.Space.md)
-            .padding(.bottom, FieldGuideTokens.Space.md)
+            .padding(.horizontal, CubbyTokens.Space.md)
+            .padding(.bottom, CubbyTokens.Space.md)
             .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .fieldGuideScreen()
+        .cubbyScreen()
         .sheet(isPresented: $showingStrays) { StraysView(session: capture.session) }
     }
 
@@ -73,32 +73,32 @@ private struct SweepPanel: View {
                 camera.sweeping ? "Pause sweep" : "Start sweep",
                 systemImage: camera.sweeping ? "pause.fill" : "barcode.viewfinder"
             )
-            .font(.fieldGuideTitle)
-            .frame(maxWidth: .infinity, minHeight: FieldGuideTokens.touchTarget - 14)
+            .font(.cubbyTitle)
+            .frame(maxWidth: .infinity, minHeight: CubbyTokens.touchTarget - 14)
         }
         .buttonStyle(.borderedProminent)
-        .tint(FieldGuideTokens.interaction)
+        .tint(CubbyTokens.interaction)
         .accessibilityIdentifier("camera.sweep.toggle")
     }
 
     private var tally: some View {
-        HStack(spacing: FieldGuideTokens.Space.sm) {
+        HStack(spacing: CubbyTokens.Space.sm) {
             Text("\(capture.session.tally.added) added")
-            Text("·").foregroundStyle(FieldGuideTokens.hairline)
+            Text("·").foregroundStyle(CubbyTokens.hairline)
             Text("\(capture.session.tally.confirmed) confirmed")
-            Text("·").foregroundStyle(FieldGuideTokens.hairline)
+            Text("·").foregroundStyle(CubbyTokens.hairline)
             Text("\(capture.session.pendingCount) pending")
-            Spacer(minLength: FieldGuideTokens.Space.sm)
+            Spacer(minLength: CubbyTokens.Space.sm)
             if !capture.session.strays.isEmpty {
                 Button("\(capture.session.strays.count) elsewhere", systemImage: "tray.full") {
                     showingStrays = true
                 }
                 .buttonStyle(.borderless)
-                .foregroundStyle(FieldGuideTokens.warning)
+                .foregroundStyle(CubbyTokens.warning)
             }
         }
-        .font(.fieldGuideData)
-        .foregroundStyle(FieldGuideTokens.graphite)
+        .font(.cubbyData)
+        .foregroundStyle(CubbyTokens.foreground)
     }
 
     @ViewBuilder
@@ -106,14 +106,14 @@ private struct SweepPanel: View {
         if capture.session.chips.isEmpty {
             if capture.session.location != nil {
                 Text("Each read lands here with what Cubby did about it.")
-                    .font(.fieldGuideLabel)
-                    .foregroundStyle(FieldGuideTokens.graphiteSecondary)
+                    .font(.cubbyLabel)
+                    .foregroundStyle(CubbyTokens.graphiteSecondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
         } else {
-            Panel(padding: 0, spacing: 0) {
+            SheetCard(padding: 0, spacing: 0) {
                 ForEach(Array(capture.session.chips.enumerated()), id: \.element.id) { index, chip in
-                    if index > 0 { PanelDivider(inset: FieldGuideTokens.Space.md + iconSlotWidth) }
+                    if index > 0 { SheetCardDivider(inset: CubbyTokens.Space.md + iconSlotWidth) }
                     ScanChipRow(chip: chip)
                 }
             }
@@ -123,24 +123,24 @@ private struct SweepPanel: View {
     @ViewBuilder
     private var missingReview: some View {
         if capture.location != nil {
-            VStack(alignment: .leading, spacing: FieldGuideTokens.Space.sm) {
+            VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
                 Button("I got everything") { Task { await capture.checkMissing() } }
                     .disabled(capture.checkingMissing)
                 if let error = capture.missingError {
-                    Text(error).foregroundStyle(FieldGuideTokens.destructive)
+                    Text(error).foregroundStyle(CubbyTokens.destructive)
                 }
                 if let missing = capture.missingBins {
-                    Panel {
-                        Eyebrow("Bins not seen")
+                    SheetCard {
+                        Text("Bins not seen").cubbyEyebrow()
                         Text(
                             missing.isEmpty
                                 ? "Every movable bin was accounted for. Items are checked in a recount."
                                 : "These bins are still recorded here. Review each one; unscanned items are not marked missing."
                         )
-                        .font(.fieldGuideBody)
+                        .font(.cubbyBody)
                         ForEach(missing, id: \.id) { bin in
                             VStack(alignment: .leading) {
-                                Text(bin.name).font(.fieldGuideTitle)
+                                Text(bin.name).font(.cubbyTitle)
                                 HStack {
                                     Button("Move to Unknown") {
                                         Task { await capture.sendMissingToUnknown(bin.id) }
@@ -204,7 +204,7 @@ private struct RecountPanel: View {
 
     private var start: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: FieldGuideTokens.Space.md) {
+            VStack(alignment: .leading, spacing: CubbyTokens.Space.md) {
                 if let error = session.duplicatesError {
                     Label(
                         "Duplicate products are not marked: \(error)", systemImage: "exclamationmark.triangle"
@@ -216,11 +216,11 @@ private struct RecountPanel: View {
                         Task { await camera.startRecount() }
                     } label: {
                         Label("Recount \(location.name)", systemImage: "checklist")
-                            .font(.fieldGuideTitle)
-                            .frame(maxWidth: .infinity, minHeight: FieldGuideTokens.touchTarget - 14)
+                            .font(.cubbyTitle)
+                            .frame(maxWidth: .infinity, minHeight: CubbyTokens.touchTarget - 14)
                     }
                     .buttonStyle(.borderedProminent)
-                    .tint(FieldGuideTokens.interaction)
+                    .tint(CubbyTokens.interaction)
                     .accessibilityIdentifier("camera.recount.start")
                 } else {
                     Button(
@@ -228,17 +228,17 @@ private struct RecountPanel: View {
                         action: pickLocation
                     )
                     .buttonStyle(.bordered)
-                    .tint(FieldGuideTokens.interaction)
+                    .tint(CubbyTokens.interaction)
                 }
                 Text(
                     "Walks every stocked bin under the location. Decisions are staged per bin; nothing is saved until you finish that bin."
                 )
-                .font(.fieldGuideLabel)
-                .foregroundStyle(FieldGuideTokens.graphiteSecondary)
+                .font(.cubbyLabel)
+                .foregroundStyle(CubbyTokens.graphiteSecondary)
                 .fixedSize(horizontal: false, vertical: true)
             }
-            .padding(.horizontal, FieldGuideTokens.Space.md)
-            .padding(.bottom, FieldGuideTokens.Space.md)
+            .padding(.horizontal, CubbyTokens.Space.md)
+            .padding(.bottom, CubbyTokens.Space.md)
             .frame(maxWidth: .infinity, alignment: .leading)
         }
     }
@@ -251,31 +251,31 @@ struct ScanChipRow: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        HStack(alignment: .top, spacing: FieldGuideTokens.Space.md) {
+        HStack(alignment: .top, spacing: CubbyTokens.Space.md) {
             Image(systemName: symbol)
                 .font(.subheadline)
                 .foregroundStyle(tint)
-                .fieldGuideIconSlot()
+                .cubbyIconSlot()
                 // Motion is a secondary cue only: the label and chip already spell the outcome out.
                 .symbolEffect(.pulse, isActive: !reduceMotion && isPending)
                 .symbolEffect(.bounce, options: .nonRepeating, isActive: !reduceMotion && isSettled)
             VStack(alignment: .leading, spacing: 2) {
                 Text(chip.label)
-                    .font(.fieldGuideBody)
-                    .foregroundStyle(FieldGuideTokens.graphite)
+                    .font(.cubbyBody)
+                    .foregroundStyle(CubbyTokens.foreground)
                     .lineLimit(2)
                 if case .failed(let message) = chip.status {
                     Text(message)
-                        .font(.fieldGuideLabel)
-                        .foregroundStyle(FieldGuideTokens.destructive)
+                        .font(.cubbyLabel)
+                        .foregroundStyle(CubbyTokens.destructive)
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }
-            Spacer(minLength: FieldGuideTokens.Space.sm)
-            StatusChip(text: statusLabel, tone: chipTone)
+            Spacer(minLength: CubbyTokens.Space.sm)
+            StatusPill(text: statusLabel, tone: chipTone)
         }
-        .padding(.horizontal, FieldGuideTokens.Space.md)
-        .padding(.vertical, FieldGuideTokens.Space.md)
+        .padding(.horizontal, CubbyTokens.Space.md)
+        .padding(.vertical, CubbyTokens.Space.md)
     }
 
     private var isPending: Bool {
@@ -311,7 +311,7 @@ struct ScanChipRow: View {
         }
     }
 
-    private var chipTone: StatusChip.Tone {
+    private var chipTone: StatusPill.Tone {
         switch chip.status {
         case .pending: .neutral
         case .added: .positive
@@ -323,11 +323,11 @@ struct ScanChipRow: View {
 
     private var tint: Color {
         switch chip.status {
-        case .pending: FieldGuideTokens.graphiteSecondary
-        case .added: FieldGuideTokens.positive
-        case .confirmed: FieldGuideTokens.graphiteSecondary
-        case .queued: FieldGuideTokens.warning
-        case .failed: FieldGuideTokens.destructive
+        case .pending: CubbyTokens.graphiteSecondary
+        case .added: CubbyTokens.positive
+        case .confirmed: CubbyTokens.graphiteSecondary
+        case .queued: CubbyTokens.warning
+        case .failed: CubbyTokens.destructive
         }
     }
 }

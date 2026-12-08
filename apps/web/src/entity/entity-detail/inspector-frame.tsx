@@ -10,14 +10,14 @@ import {
   isBrowserRoutedEntity,
 } from "~/entity/entities";
 import { recordOpeningState } from "~/entity/navigation/record-opening-state";
-import { PrevNextButtons } from "~/ui/navigation/prev-next-buttons";
+import { Button } from "~/ui/primitives/button";
+import { PrevNextButtons } from "~/ui/surfaces/prev-next-buttons";
 import {
   SidePanel,
   SidePanelIconTile,
   SidePanelSection,
   useTableRowStep,
-} from "~/ui/overlays/side-panel";
-import { Button } from "~/ui/primitives/button";
+} from "~/ui/surfaces/side-panel";
 
 export type InspectorTab = "overview" | "relations" | "activity";
 

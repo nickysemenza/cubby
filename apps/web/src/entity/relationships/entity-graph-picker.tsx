@@ -9,7 +9,7 @@ import {
   pickerLexicalQueryOptions,
   pickerQueryState,
 } from "~/entity/picker/entity-search-hooks";
-import { Picker } from "~/ui/combobox/picker";
+import { Picker } from "~/ui/forms/picker";
 
 /** Uses the canonical lexical search rather than downloading entity lists. */
 export function EntityGraphPicker({

@@ -3,8 +3,8 @@ import type { RelatednessOut } from "@cubby/schemas/relatedness";
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { useEntityDisplayImage } from "~/entity/entity-media/entity-display-images";
 import { formatCount } from "~/lib/number-format";
-import { RecordRow } from "~/ui/records/record-list";
-import { RecordPillHost } from "~/ui/records/record-pill";
+import { RecordRow } from "~/ui/domain/record-list";
+import { RecordPillHost } from "~/ui/domain/record-pill";
 
 export function RelatedRecordRow({
   item,

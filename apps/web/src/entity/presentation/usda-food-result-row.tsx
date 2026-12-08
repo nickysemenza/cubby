@@ -6,7 +6,7 @@ import { isUnknownBrandName } from "~/lib/brand-name-utils";
 import { servingBasisUnit } from "~/lib/unit-mapping-utils";
 import { UsdaDataTypeDot } from "~/lib/usda-data-type";
 import { nutrientCount } from "~/lib/usda-food-stats";
-import { Row } from "~/ui/layout/row";
+import { Row } from "~/ui/surfaces/row";
 
 import { CoreNutrientCoverage } from "./core-nutrient-coverage";
 import { KEY_NUTRIENTS, NutrientsSummary } from "./nutrients-summary";

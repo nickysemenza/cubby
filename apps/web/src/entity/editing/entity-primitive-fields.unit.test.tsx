@@ -14,7 +14,7 @@ import type { EntitySuggestionsOperations } from "~/entity/suggestions/field-sug
 import { FieldSuggestionProvider } from "~/entity/suggestions/field-suggestion-provider";
 import { installFeatures } from "~/features/registry";
 import { ai } from "~/integrations/tanstack-query/generated/domains/ai.gen";
-import { isReferencePickerEntity } from "~/ui/combobox/reference-picker-entities";
+import { isReferencePickerEntity } from "~/ui/forms/reference-picker-entities";
 
 import {
   EntityIntentFields,

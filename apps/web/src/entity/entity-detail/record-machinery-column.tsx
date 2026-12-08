@@ -26,12 +26,18 @@ import { entityMetadata } from "~/entity/metadata";
 import { cursorQueryOptions } from "~/integrations/tanstack-query/cursor-query-options";
 import { auditLog } from "~/integrations/tanstack-query/generated/domains/auditLog.gen";
 import { formatInstant, formatRelative } from "~/lib/date-format";
-import { useDisplayNow } from "~/ui/hooks/use-display-now";
-import { useHydrated } from "~/ui/hooks/use-hydrated";
-import { Unfolded } from "~/ui/layout/disclosure";
-import { type Fact, Facts, FactsDensityProvider } from "~/ui/records/facts";
-import { StateBadge } from "~/ui/records/state-badge";
-import { DateDisplay } from "~/ui/values/date-display";
+import { useDisplayNow } from "~/lib/hooks/use-display-now";
+import { useHydrated } from "~/lib/hooks/use-hydrated";
+import { DateDisplay } from "~/ui/data-ink/date-display";
+import { type Fact, Facts, FactsDensityProvider } from "~/ui/domain/facts";
+import { StateBadge } from "~/ui/domain/state-badge";
+import { Unfolded } from "~/ui/surfaces/disclosure";
+import {
+  SunroomSheet,
+  Tray,
+  TrayHeader,
+  TrayTitle,
+} from "~/ui/surfaces/sunroom";
 
 import { DetailActivity } from "./detail-activity";
 import type { DetailRecordOf, GenericDetailEntity } from "./detail-record";
@@ -42,6 +48,7 @@ import {
   RecordQualityChecks,
   useQualityTally,
 } from "./record-quality";
+import { RecordConnectedPills } from "./record-relations";
 import { declaredNeedsOf } from "./record-signals";
 import { RecordTraceStrip } from "./record-trace-strip";
 
@@ -244,21 +251,29 @@ function RecordProvenance<E extends GenericDetailEntity>({
   );
 }
 
+/** One rail card; hidden while every part inside it has nothing to say. */
+const CARD =
+  "grid min-w-0 divide-y divide-hairline-soft px-3 empty:hidden [&>*]:py-2.5";
+
 /**
- * The machinery column: the Machinery lens's markers when on, the record's
- * state and what it waits on, its inputs, asks, decisions and cost, every
- * quality check, its provenance, its evidence-to-catalog trace, its full
- * activity, then the machinery panel's inputs and decisions, top to bottom
- * with nothing folded.
+ * The validation & action rail: one tray of cards. Its state and what it
+ * waits on, inputs, asks, decisions and cost; data quality (the scored
+ * bar, every gap and exception); its connected records as pills; its
+ * provenance and evidence-to-catalog trace; its full activity unless the
+ * page gives Activity its own tab; then the machinery panel's inputs and
+ * decisions — nothing folded.
  * Pinned beside the bands on a wide pane, where it scrolls on its own; after
  * the facts on a narrow one.
  */
 export function RecordMachineryColumn<E extends GenericDetailEntity>({
   entity,
   record,
+  activity = true,
 }: {
   entity: E;
   record: DetailRecordOf<E>;
+  /** False when the page draws the record's Activity as its own tab. */
+  activity?: boolean;
 }) {
   const queryClient = useQueryClient();
   const activityHeading = useId();
@@ -268,41 +283,60 @@ export function RecordMachineryColumn<E extends GenericDetailEntity>({
   ).summary.detail;
   // Change history plus declared dated relations, merged into one timeline.
   const timeline =
-    entityMetadata(queryClient, entity).descriptor.auditable ||
-    detail.activityRelations.length > 0;
+    activity &&
+    (entityMetadata(queryClient, entity).descriptor.auditable ||
+      detail.activityRelations.length > 0);
   return (
     <Unfolded>
-      <div
+      <Tray
         data-machinery-column
-        className="grid min-w-0 divide-y divide-hairline-soft [&>*]:py-2.5 [&>*:first-child]:pt-0 [&>*:last-child]:pb-0"
+        aria-label="Validation and actions"
+        className="-mx-1 p-2"
       >
-        <RecordLensMarkers entity={entity} record={record} />
-        <RecordMachinery
-          entity={entity}
-          id={record.id}
-          fallback={<DeclaredState entity={entity} record={record} />}
-          panel={false}
-        />
-        <RecordQualityChecks />
-        <RecordProvenance entity={entity} record={record} />
-        <RecordTraceStrip entity={entity} id={record.id} />
+        <TrayHeader>
+          <TrayTitle className="text-xs">Validation &amp; actions</TrayTitle>
+        </TrayHeader>
+        <SunroomSheet className={CARD}>
+          <RecordLensMarkers entity={entity} record={record} />
+          <RecordMachinery
+            entity={entity}
+            id={record.id}
+            fallback={<DeclaredState entity={entity} record={record} />}
+            panel={false}
+          />
+        </SunroomSheet>
+        <SunroomSheet className={CARD}>
+          <RecordQualityChecks />
+        </SunroomSheet>
+        <SunroomSheet className={CARD}>
+          <RecordConnectedPills entity={entity} recordId={record.id} />
+        </SunroomSheet>
+        <SunroomSheet className={CARD}>
+          <RecordProvenance entity={entity} record={record} />
+          <RecordTraceStrip entity={entity} id={record.id} />
+        </SunroomSheet>
         {timeline ? (
-          // A reserved band anchor: links, native handoffs and the Changed row
-          // open `#activity`, and the workspace's hash focus lands here.
-          <section
-            id="activity"
-            tabIndex={-1}
-            aria-labelledby={activityHeading}
-            className="grid min-w-0 gap-1.5 outline-none"
-          >
-            <h3 id={activityHeading} className={heading}>
-              Activity
-            </h3>
-            <DetailActivity entity={entity} id={record.id} />
-          </section>
+          <SunroomSheet className={CARD}>
+            {/* A reserved band anchor: links, native handoffs and the Changed
+                row open `#activity`, and the workspace's hash focus lands
+                here. */}
+            <section
+              id="activity"
+              tabIndex={-1}
+              aria-labelledby={activityHeading}
+              className="grid min-w-0 gap-1.5 outline-none"
+            >
+              <h3 id={activityHeading} className={heading}>
+                Activity
+              </h3>
+              <DetailActivity entity={entity} id={record.id} />
+            </section>
+          </SunroomSheet>
         ) : null}
-        <RecordMachineryPanel entity={entity} id={record.id} />
-      </div>
+        <SunroomSheet className={CARD}>
+          <RecordMachineryPanel entity={entity} id={record.id} />
+        </SunroomSheet>
+      </Tray>
     </Unfolded>
   );
 }

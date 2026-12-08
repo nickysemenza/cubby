@@ -20,11 +20,11 @@ import { entityMetadata, useEntityMetadata } from "~/entity/metadata";
 import { ConnectionPaths } from "~/entity/relationships/connection-paths";
 import { entityGraph } from "~/integrations/tanstack-query/generated/domains/entityGraph.gen";
 import { entityReport } from "~/integrations/tanstack-query/generated/domains/entityReport.gen";
-import { ErrorDisplay } from "~/ui/feedback/error-display";
-import { QuerySection } from "~/ui/feedback/query-section";
+import { DateDisplay } from "~/ui/data-ink/date-display";
+import { RecordList, RecordRow } from "~/ui/domain/record-list";
+import { ErrorDisplay } from "~/ui/primitives/error-display";
+import { QuerySection } from "~/ui/primitives/query-section";
 import { Skeleton } from "~/ui/primitives/skeleton";
-import { RecordList, RecordRow } from "~/ui/records/record-list";
-import { DateDisplay } from "~/ui/values/date-display";
 
 import { readPathValue } from "../read-path";
 import type { DetailRecordOf, GenericDetailEntity } from "./detail-record";

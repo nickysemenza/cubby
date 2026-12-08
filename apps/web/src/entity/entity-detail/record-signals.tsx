@@ -31,19 +31,20 @@ import {
 import { entityGraph } from "~/integrations/tanstack-query/generated/domains/entityGraph.gen";
 import { entityReport } from "~/integrations/tanstack-query/generated/domains/entityReport.gen";
 import { suggestions } from "~/integrations/tanstack-query/generated/domains/suggestions.gen";
+import { useHydrated } from "~/lib/hooks/use-hydrated";
 import { formatCount, formatCurrency } from "~/lib/number-format";
-import { SparkBars } from "~/ui/charts/spark-bars";
-import { ErrorDisplay } from "~/ui/feedback/error-display";
-import { useHydrated } from "~/ui/hooks/use-hydrated";
-import { Panel } from "~/ui/layout/panel";
+import { SparkBars } from "~/ui/data-ink/spark-bars";
+import { type KeyNumber, KeyNumbers } from "~/ui/domain/key-numbers";
+import { StateMark, StageGlyph, StateBadge } from "~/ui/domain/state-badge";
+import { IridescentProposalFrame } from "~/ui/machinery/iridescent-proposal-frame";
+import { ErrorDisplay } from "~/ui/primitives/error-display";
 import {
   Popover,
   PopoverContent,
   PopoverTrigger,
 } from "~/ui/primitives/popover";
 import { Skeleton } from "~/ui/primitives/skeleton";
-import { type KeyNumber, KeyNumbers } from "~/ui/records/key-numbers";
-import { StateMark, StageGlyph, StateBadge } from "~/ui/records/state-badge";
+import { Panel } from "~/ui/surfaces/panel";
 
 import { readPathValue } from "../read-path";
 import type { DetailRecordOf, GenericDetailEntity } from "./detail-record";
@@ -703,9 +704,13 @@ export function RecordNeedsBar<E extends GenericDetailEntity>({
           tabIndex={-1}
           className="mt-2 scroll-mt-[calc(var(--app-chrome-top)+3rem)] border-t border-hairline-soft pt-2 outline-none"
         >
-          <Suspense fallback={<Skeleton className="h-10 w-full" />}>
-            <RecordProposals key={record.id} id={record.id} />
-          </Suspense>
+          {/* Pending Suggestions are unconfirmed machinery proposals: the
+              iridescent hairline marks them until each is decided. */}
+          <IridescentProposalFrame innerClassName="p-2">
+            <Suspense fallback={<Skeleton className="h-10 w-full" />}>
+              <RecordProposals key={record.id} id={record.id} />
+            </Suspense>
+          </IridescentProposalFrame>
         </div>
       ) : null}
     </Panel>

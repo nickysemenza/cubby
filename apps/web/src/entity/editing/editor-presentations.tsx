@@ -27,10 +27,10 @@ import { featureRegistry } from "~/entity/feature-registry";
 import { entityMetadata } from "~/entity/metadata";
 import type { FinancialTransactionFormValues } from "~/features/finance/financial-transaction-form";
 import { formatDateSpan } from "~/lib/date-span";
-import { Row } from "~/ui/layout/row";
-import { Stack } from "~/ui/layout/stack";
-import type { Overlay } from "~/ui/overlays/overlay";
-import { Description } from "~/ui/text/description";
+import { Description } from "~/ui/primitives/description";
+import type { Overlay } from "~/ui/surfaces/overlay";
+import { Row } from "~/ui/surfaces/row";
+import { Stack } from "~/ui/surfaces/stack";
 
 import {
   EntityIntentFields,

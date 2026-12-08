@@ -23,18 +23,18 @@ import {
 import { oauth } from "~/integrations/tanstack-query/generated/domains/oauth.gen";
 import { authClient } from "~/lib/auth-client";
 import { copyTextWithToast } from "~/lib/clipboard";
-import { useSectionCount } from "~/ui/data-table/detail-section-state";
-import { ConfirmDialog } from "~/ui/dialogs/confirm-dialog";
-import { QuerySection } from "~/ui/feedback/query-section";
+import { DateDisplay } from "~/ui/data-ink/date-display";
+import { useSectionCount } from "~/ui/data-ink/table/detail-section-state";
+import { RecordList, RecordRow } from "~/ui/domain/record-list";
 import { FormFieldGroup } from "~/ui/forms/form-field-group";
-import { Row } from "~/ui/layout/row";
-import { Stack } from "~/ui/layout/stack";
-import { Overlay } from "~/ui/overlays/overlay";
+import { Badge } from "~/ui/primitives/badge";
 import { Button } from "~/ui/primitives/button";
 import { Input } from "~/ui/primitives/input";
-import { RecordList, RecordRow } from "~/ui/records/record-list";
-import { Badge } from "~/ui/reui/badge";
-import { DateDisplay } from "~/ui/values/date-display";
+import { QuerySection } from "~/ui/primitives/query-section";
+import { ConfirmDialog } from "~/ui/surfaces/confirm-dialog";
+import { Overlay } from "~/ui/surfaces/overlay";
+import { Row } from "~/ui/surfaces/row";
+import { Stack } from "~/ui/surfaces/stack";
 
 import {
   compactIpAddress,

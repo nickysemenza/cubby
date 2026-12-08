@@ -4,14 +4,14 @@ import { hubTabForPath } from "~/entity/navigation/hubs";
 import { completeNavLeaves, findActiveTo } from "~/entity/navigation/nav-items";
 import { readRecordOpening } from "~/entity/navigation/record-opening-state";
 import { RecordTitle } from "~/entity/page/record-title";
+import { useDocumentTitle } from "~/lib/hooks/use-document-title";
+import { MediaCover } from "~/ui/domain/media-cover";
 import {
   DashboardSectionLoading,
   DetailSpecPlateLoading,
-} from "~/ui/feedback/loading-skeletons";
-import { useDocumentTitle } from "~/ui/hooks/use-document-title";
-import { PageWrapper } from "~/ui/layout/page-wrapper";
-import { Panel } from "~/ui/layout/panel";
-import { MediaCover } from "~/ui/media/media-cover";
+} from "~/ui/primitives/loading-skeletons";
+import { PageWrapper } from "~/ui/surfaces/page-wrapper";
+import { Panel } from "~/ui/surfaces/panel";
 
 /** Router-wide default pending component (see `defaultPendingComponent`).
  * Shown during a route transition when the destination isn't ready yet — most

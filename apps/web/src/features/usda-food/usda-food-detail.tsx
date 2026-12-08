@@ -12,10 +12,10 @@ import {
   servingBasisUnit,
   unitMappingsFromFood,
 } from "~/lib/unit-mapping-utils";
-import type { IndexedSection } from "~/ui/data-table/indexed-sections";
-import { StaticTable } from "~/ui/data-table/static-table";
-import { domainWayfinding } from "~/ui/navigation/domain-wayfinding";
-import { type Fact, Facts } from "~/ui/records/facts";
+import type { IndexedSection } from "~/ui/data-ink/table/indexed-sections";
+import { StaticTable } from "~/ui/data-ink/table/static-table";
+import { type Fact, Facts } from "~/ui/domain/facts";
+import { domainWayfinding } from "~/ui/surfaces/domain-wayfinding";
 
 import { EntityActionButtons } from "../../entity/actions/entity-actions";
 import { DetailSections } from "../../entity/table/detail-page";

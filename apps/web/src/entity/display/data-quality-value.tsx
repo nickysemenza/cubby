@@ -15,9 +15,9 @@ import { z } from "zod";
 
 import { WhyValue } from "~/entity/fields/explanation/why-value";
 import { dataQualityStatusLabel } from "~/lib/data-quality-options";
-import { FieldValueMark } from "~/ui/derived/value-mark";
+import { useDenseCell } from "~/ui/data-ink/stacked-value";
+import { FieldValueMark } from "~/ui/machinery/value-mark";
 import { LazyTooltip } from "~/ui/primitives/tooltip";
-import { useDenseCell } from "~/ui/values/stacked-value";
 
 /**
  * Quality reads as a compact icon in dense cells and cards (with a gap count

@@ -1,7 +1,7 @@
 import type { ListGroupBy, ListNesting } from "@cubby/schemas/pagination";
 import type { QueryClient } from "@tanstack/react-query";
 
-import { defaultPagination } from "~/ui/data-table/table-utils";
+import { defaultPagination } from "~/ui/data-ink/table/table-utils";
 
 import { entityListFor, type EntityListParams } from "./entity-list-query";
 import { listGroupBy } from "./entity-list/list-grouping";

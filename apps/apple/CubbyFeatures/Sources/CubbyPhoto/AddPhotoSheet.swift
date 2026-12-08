@@ -29,11 +29,11 @@ package struct AddPhotoSheet: View {
     package var body: some View {
         NavigationStack(path: $path) {
             ScrollView {
-                VStack(alignment: .leading, spacing: FieldGuideTokens.Space.xl) {
+                VStack(alignment: .leading, spacing: CubbyTokens.Space.xl) {
                     switch capture.phase {
                     case .picking:
-                        VStack(alignment: .leading, spacing: FieldGuideTokens.Space.sm) {
-                            Eyebrow("Photo")
+                        VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
+                            Text("Photo").cubbyEyebrow()
                             PhotoSourceButtons(maxSelectionCount: 1, reviewsUploads: false) { selections in
                                 if let selection = selections.first {
                                     capture.receive(selection)
@@ -41,8 +41,8 @@ package struct AddPhotoSheet: View {
                             }
                         }
                     case .preparing:
-                        Panel {
-                            HStack(spacing: FieldGuideTokens.Space.md) {
+                        SheetCard {
+                            HStack(spacing: CubbyTokens.Space.md) {
                                 if let progress = capture.preparationProgress {
                                     ProgressView(value: progress, total: 1)
                                         .frame(width: 64)
@@ -50,56 +50,56 @@ package struct AddPhotoSheet: View {
                                     LoadingIndicator(label: "Preparing photo").controlSize(.small)
                                 }
                                 Text("Preparing the full-quality photo…")
-                                    .font(.fieldGuideBody)
-                                    .foregroundStyle(FieldGuideTokens.graphiteSecondary)
+                                    .font(.cubbyBody)
+                                    .foregroundStyle(CubbyTokens.graphiteSecondary)
                             }
                         }
                     case .lifting:
-                        Panel {
-                            HStack(spacing: FieldGuideTokens.Space.md) {
+                        SheetCard {
+                            HStack(spacing: CubbyTokens.Space.md) {
                                 LoadingIndicator(label: "Lifting subject").controlSize(.small)
                                 Text("Lifting the subject…")
-                                    .font(.fieldGuideBody)
-                                    .foregroundStyle(FieldGuideTokens.graphiteSecondary)
+                                    .font(.cubbyBody)
+                                    .foregroundStyle(CubbyTokens.graphiteSecondary)
                             }
                         }
                     case .ready, .uploading, .failed:
                         preview
                         options
                         if case .uploading(let step) = capture.phase {
-                            Panel {
-                                HStack(spacing: FieldGuideTokens.Space.md) {
+                            SheetCard {
+                                HStack(spacing: CubbyTokens.Space.md) {
                                     LoadingIndicator(label: Self.label(for: step)).controlSize(.small)
                                     Text(Self.label(for: step))
-                                        .font(.fieldGuideBody)
-                                        .foregroundStyle(FieldGuideTokens.graphiteSecondary)
+                                        .font(.cubbyBody)
+                                        .foregroundStyle(CubbyTokens.graphiteSecondary)
                                 }
                             }
                         }
                         if preparingUpload {
-                            Panel {
-                                HStack(spacing: FieldGuideTokens.Space.md) {
+                            SheetCard {
+                                HStack(spacing: CubbyTokens.Space.md) {
                                     LoadingIndicator(label: "Checking final photo").controlSize(.small)
                                     Text("Checking the final photo…")
-                                        .font(.fieldGuideBody)
-                                        .foregroundStyle(FieldGuideTokens.graphiteSecondary)
+                                        .font(.cubbyBody)
+                                        .foregroundStyle(CubbyTokens.graphiteSecondary)
                                 }
                             }
                         }
                         if case .failed(let message) = capture.phase {
                             Text(message)
-                                .font(.fieldGuideLabel)
-                                .foregroundStyle(FieldGuideTokens.destructive)
+                                .font(.cubbyLabel)
+                                .foregroundStyle(CubbyTokens.destructive)
                                 .fixedSize(horizontal: false, vertical: true)
                         }
                     case .done(let imageID):
-                        Panel {
-                            HStack(spacing: FieldGuideTokens.Space.md) {
+                        SheetCard {
+                            HStack(spacing: CubbyTokens.Space.md) {
                                 Image(systemName: "checkmark.circle")
-                                    .foregroundStyle(FieldGuideTokens.interaction)
+                                    .foregroundStyle(CubbyTokens.interaction)
                                 Text("Added to \(capture.entityTitle)")
-                                    .font(.fieldGuideTitle)
-                                    .foregroundStyle(FieldGuideTokens.graphite)
+                                    .font(.cubbyTitle)
+                                    .foregroundStyle(CubbyTokens.foreground)
                             }
                         }
                         if capture.entity == .location {
@@ -114,11 +114,11 @@ package struct AddPhotoSheet: View {
                         }
                     }
                 }
-                .padding(FieldGuideTokens.Space.md)
-                .frame(maxWidth: FieldGuideTokens.readingWidth, alignment: .leading)
+                .padding(CubbyTokens.Space.md)
+                .frame(maxWidth: CubbyTokens.readingWidth, alignment: .leading)
                 .frame(maxWidth: .infinity)
             }
-            .fieldGuideScreen()
+            .cubbyScreen()
             .navigationTitle("Add photo")
             #if os(iOS)
                 .navigationBarTitleDisplayMode(.inline)
@@ -194,10 +194,11 @@ package struct AddPhotoSheet: View {
 
     @ViewBuilder
     private var preview: some View {
-        VStack(alignment: .leading, spacing: FieldGuideTokens.Space.sm) {
-            Eyebrow(
+        VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
+            Text(
                 capture.lifted?.foundSubject == true
-                    ? (capture.useLifted ? "Lifted subject" : "Original") : "Photo")
+                    ? (capture.useLifted ? "Lifted subject" : "Original") : "Photo"
+            ).cubbyEyebrow()
             if let image = capture.chosen {
                 Button {
                     previewing = true
@@ -210,46 +211,46 @@ package struct AddPhotoSheet: View {
                     )
                     .frame(maxWidth: .infinity, maxHeight: 320)
                     .background(checkerboard)
-                    .clipShape(RoundedRectangle(cornerRadius: FieldGuideTokens.radiusPanel))
+                    .clipShape(RoundedRectangle(cornerRadius: CubbyTokens.radiusPanel))
                     .overlay(
-                        RoundedRectangle(cornerRadius: FieldGuideTokens.radiusPanel)
+                        RoundedRectangle(cornerRadius: CubbyTokens.radiusPanel)
                             .strokeBorder(
-                                FieldGuideTokens.hairline, lineWidth: FieldGuideTokens.hairlineWidth)
+                                CubbyTokens.hairline, lineWidth: CubbyTokens.hairlineWidth)
                     )
                 }.buttonStyle(.plain).accessibilityLabel("Preview selected photo")
                     .accessibilityIdentifier("photo.add.preview")
             }
             if capture.lifted?.foundSubject == false {
                 Text("No subject found; the photo goes up as it is.")
-                    .font(.fieldGuideLabel)
-                    .foregroundStyle(FieldGuideTokens.graphiteSecondary)
+                    .font(.cubbyLabel)
+                    .foregroundStyle(CubbyTokens.graphiteSecondary)
             }
         }
     }
 
     private var checkerboard: some View {
         // A visible ground for a transparent lift; white otherwise.
-        FieldGuideTokens.inset
+        CubbyTokens.inset
     }
 
     @ViewBuilder
     private var options: some View {
-        VStack(alignment: .leading, spacing: FieldGuideTokens.Space.sm) {
-            Eyebrow("Options")
-            Panel(padding: 0, spacing: 0) {
+        VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
+            Text("Options").cubbyEyebrow()
+            SheetCard(padding: 0, spacing: 0) {
                 if capture.lifted == nil {
                     Button {
                         capture.prepareLift()
                     } label: {
                         Label("Lift the subject", systemImage: "person.crop.rectangle")
-                            .font(.fieldGuideBody)
+                            .font(.cubbyBody)
                             .frame(maxWidth: .infinity, alignment: .leading)
-                            .padding(FieldGuideTokens.Space.md)
+                            .padding(CubbyTokens.Space.md)
                     }
                     .buttonStyle(.plain)
                     .disabled(!capture.canLift)
                     .accessibilityIdentifier("photo.add.liftSubject")
-                    PanelDivider()
+                    SheetCardDivider()
                 }
                 if capture.lifted?.foundSubject == true {
                     Picker("Preview", selection: $capture.useLifted) {
@@ -257,27 +258,27 @@ package struct AddPhotoSheet: View {
                         Text("Original").tag(false)
                     }
                     .pickerStyle(.segmented)
-                    .padding(FieldGuideTokens.Space.md)
-                    PanelDivider()
+                    .padding(CubbyTokens.Space.md)
+                    SheetCardDivider()
                     Text("Cubby uploads the original and saves your display preference with it.")
-                        .font(.fieldGuideLabel)
-                        .foregroundStyle(FieldGuideTokens.graphiteSecondary)
-                        .padding(FieldGuideTokens.Space.md)
-                    PanelDivider()
+                        .font(.cubbyLabel)
+                        .foregroundStyle(CubbyTokens.graphiteSecondary)
+                        .padding(CubbyTokens.Space.md)
+                    SheetCardDivider()
                 }
                 if capture.canMakeCover {
                     Toggle("Make it the cover", isOn: $capture.makeCover)
-                        .font(.fieldGuideBody)
-                        .padding(FieldGuideTokens.Space.md)
-                    PanelDivider()
+                        .font(.cubbyBody)
+                        .padding(CubbyTokens.Space.md)
+                    SheetCardDivider()
                 }
                 Button {
                     capture.retake()
                 } label: {
                     Label("Choose another", systemImage: "arrow.uturn.backward")
-                        .font(.fieldGuideBody)
+                        .font(.cubbyBody)
                         .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(FieldGuideTokens.Space.md)
+                        .padding(CubbyTokens.Space.md)
                 }
                 .buttonStyle(.plain)
                 .accessibilityIdentifier("photo.add.chooseAnother")

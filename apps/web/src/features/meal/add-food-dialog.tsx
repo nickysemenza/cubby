@@ -27,13 +27,13 @@ import {
   getAllUnitMappingsFromProduct,
   getIngredientMappings,
 } from "~/lib/unit-mapping-utils";
-import type { ComboboxItem } from "~/ui/combobox/combobox-types";
-import { Row } from "~/ui/layout/row";
-import { Stack } from "~/ui/layout/stack";
-import { Overlay } from "~/ui/overlays/overlay";
+import type { ComboboxItem } from "~/ui/forms/combobox-types";
 import { Button } from "~/ui/primitives/button";
+import { Description } from "~/ui/primitives/description";
 import { Input } from "~/ui/primitives/input";
-import { Description } from "~/ui/text/description";
+import { Overlay } from "~/ui/surfaces/overlay";
+import { Row } from "~/ui/surfaces/row";
+import { Stack } from "~/ui/surfaces/stack";
 
 import { FoodAmountEditor } from "./food-amount-editor";
 

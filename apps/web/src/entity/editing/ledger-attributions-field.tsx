@@ -16,7 +16,7 @@ import { useEntityListSource } from "~/entity/picker/with-search-hook";
 import { expense } from "~/integrations/tanstack-query/generated/domains/expense.gen";
 import { NumberInput } from "~/ui/forms/number-input";
 import { Button } from "~/ui/primitives/button";
-import { Description } from "~/ui/text/description";
+import { Description } from "~/ui/primitives/description";
 
 type LedgerAttributionRow = ReturnType<typeof ledgerAttributions.parse>[number];
 

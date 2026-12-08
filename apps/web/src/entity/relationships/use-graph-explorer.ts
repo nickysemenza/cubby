@@ -7,7 +7,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { entityGraph } from "~/integrations/tanstack-query/generated/domains/entityGraph.gen";
-import { useHydratedLoading } from "~/ui/hooks/use-hydrated";
+import { useHydratedLoading } from "~/lib/hooks/use-hydrated";
 
 import {
   graphBranchKey,

@@ -41,10 +41,10 @@ package struct HostedWorkspaceView: View {
                 if let error = host.error {
                     LoadFailureView(title: "Couldn’t load \(scopedTitle)", message: error) { start() }
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
-                        .background(FieldGuideTokens.canvas)
+                        .background(CubbyTokens.canvas)
                 } else if !host.ready {
                     LoadingIndicator.screen(label: "Loading \(scopedTitle)")
-                        .background(FieldGuideTokens.canvas)
+                        .background(CubbyTokens.canvas)
                 }
             }
         }

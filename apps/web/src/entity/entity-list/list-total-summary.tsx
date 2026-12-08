@@ -2,7 +2,7 @@ import type { EntitySummary } from "@cubby/schemas/entity-summary";
 import type { ListGroupMetric } from "@cubby/schemas/pagination";
 
 import { ListMetricValue } from "~/entity/entity-list/list-evidence-summary";
-import { KeyNumbers } from "~/ui/records/key-numbers";
+import { KeyNumbers } from "~/ui/domain/key-numbers";
 
 type ListTotalDescriptor = Pick<
   EntitySummary["list"]["totals"][number],
@@ -48,7 +48,7 @@ export function ListTotalSummary({
   }));
   if (values.length === 0) return null;
   return (
-    <div className="flex min-w-0 flex-wrap items-baseline gap-x-2 text-xs [&_dl]:flex-wrap [&_dl]:text-xs">
+    <div className="flex min-w-0 flex-wrap items-baseline gap-x-2 text-xs [&_dd]:font-mono [&_dd]:font-semibold [&_dd]:text-foreground-strong [&_dl]:flex-wrap [&_dl]:text-xs">
       {scopeLabel && (
         <span className="text-muted-foreground">{scopeLabel}</span>
       )}

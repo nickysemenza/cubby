@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 
 import { seedEditorTestMetadata } from "#web/tests/editor-metadata.fixtures.ts";
-import * as errorDetails from "~/ui/feedback/error-details";
+import * as errorDetails from "~/ui/primitives/error-details";
 
 import { entityRipple, ripple } from "./cache-tags";
 import { matchesTags } from "./operation-cache";

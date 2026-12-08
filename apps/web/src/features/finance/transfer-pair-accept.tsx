@@ -3,7 +3,7 @@ import {
   WorkActionDialogTrigger,
   type WorkActionProps,
 } from "~/entity/work-queue/work-actions";
-import { Overlay } from "~/ui/overlays/overlay";
+import { Overlay } from "~/ui/surfaces/overlay";
 
 /** Transfer review uses the same stored Suggestions as the record and queue. */
 export function TransferPairAction({ action, target }: WorkActionProps) {

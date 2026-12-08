@@ -12,11 +12,11 @@ import {
 } from "~/entity/suggestions/field-suggestion";
 import { suggestTargetsFor } from "~/entity/suggestions/suggestion-targets";
 import type { PickerOption } from "~/entity/table/editable-cell";
-import { NoneValue } from "~/ui/text/none-value";
 import {
   renderScalarValue,
   type ScalarDisplayValue,
-} from "~/ui/values/scalar-value";
+} from "~/ui/data-ink/scalar-value";
+import { NoneValue } from "~/ui/primitives/none-value";
 
 import {
   presentEntitySelectOptions,

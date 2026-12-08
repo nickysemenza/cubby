@@ -8,15 +8,15 @@ import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { Page } from "~/entity/page/page";
 import { machinery } from "~/integrations/tanstack-query/generated/domains/machinery.gen";
 import { formatInstant } from "~/lib/date-format";
+import { useDisplayNow } from "~/lib/hooks/use-display-now";
 import {
   StaticTable,
   type StaticTableColumn,
-} from "~/ui/data-table/static-table";
-import { ErrorDisplay } from "~/ui/feedback/error-display";
-import { useDisplayNow } from "~/ui/hooks/use-display-now";
-import { Disclosure } from "~/ui/layout/disclosure";
-import { Section } from "~/ui/layout/section";
+} from "~/ui/data-ink/table/static-table";
 import { Button } from "~/ui/primitives/button";
+import { ErrorDisplay } from "~/ui/primitives/error-display";
+import { Disclosure } from "~/ui/surfaces/disclosure";
+import { Section } from "~/ui/surfaces/section";
 
 import {
   BackgroundWorkSummary,

@@ -10,7 +10,7 @@ import { entityDetailFor } from "~/entity/entity-detail";
 import { removeCachedListItems } from "~/entity/hooks/optimistic-list";
 import { ensureEntityMetadata } from "~/entity/metadata";
 import { mutationReceiptSchema } from "~/entity/mutation-receipt";
-import { showErrorToast } from "~/ui/feedback/error-details";
+import { showErrorToast } from "~/ui/primitives/error-details";
 
 const envelope = z
   .object({ receipt: z.unknown().optional(), result: z.unknown().optional() })

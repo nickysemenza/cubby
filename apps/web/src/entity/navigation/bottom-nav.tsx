@@ -5,10 +5,10 @@ import { Link, useLocation } from "@tanstack/react-router";
 import { cn } from "cn";
 import * as React from "react";
 
+import { useVirtualKeyboard } from "~/lib/hooks/use-virtual-keyboard";
 import { useNavAuthed } from "~/lib/use-nav-authed";
-import { BackgroundRefreshStatus } from "~/ui/feedback/background-refresh-status";
-import { useVirtualKeyboard } from "~/ui/hooks/use-virtual-keyboard";
-import { Row } from "~/ui/layout/row";
+import { BackgroundRefreshStatus } from "~/ui/primitives/background-refresh-status";
+import { Row } from "~/ui/surfaces/row";
 
 import { resolveMobileRoute } from "./mobile-route-descriptor";
 import {

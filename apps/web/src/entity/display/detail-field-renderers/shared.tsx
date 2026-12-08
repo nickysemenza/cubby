@@ -15,9 +15,9 @@ import type {
 import { recordStateOf } from "~/entity/entity-detail/record-header";
 import { entityMetadata } from "~/entity/metadata";
 import { readPathValue } from "~/entity/read-path";
-import { ProgressMeter } from "~/ui/feedback/progress-meter";
-import { StateBadge } from "~/ui/records/state-badge";
-import { NoneValue } from "~/ui/text/none-value";
+import { StateBadge } from "~/ui/domain/state-badge";
+import { NoneValue } from "~/ui/primitives/none-value";
+import { ProgressMeter } from "~/ui/primitives/progress-meter";
 
 import type { DetailFieldRenderer } from "../entity-display";
 

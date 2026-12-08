@@ -24,17 +24,28 @@ import {
 
 import type { FieldSuggestionSource } from "~/entity/suggestions/field-suggestion";
 import { useFieldGuess } from "~/entity/suggestions/field-suggestion-apply";
-import { Picker } from "~/ui/combobox/picker";
-import type { PickerOption } from "~/ui/combobox/picker-option";
+import { focusOnMount } from "~/lib/hooks/focus-on-mount";
+import { DatePickerInput } from "~/ui/data-ink/date-picker-input";
+import { DateSpanInput } from "~/ui/data-ink/date-span-input";
+import {
+  type EditTriggerMode,
+  renderCellEditDisplay,
+  useCellEditTriggerPresentation,
+} from "~/ui/data-ink/table/cell-edit-trigger";
 import {
   CellEditorFailureContext,
   CellEditorPendingContext,
-} from "~/ui/data-table/cell-editor-overlay";
-import { DateSpanInput } from "~/ui/dates/date-span-input";
+} from "~/ui/data-ink/table/cell-editor-overlay";
+import { CellEditorOverlay } from "~/ui/data-ink/table/cell-editor-overlay";
 import { InlineEditActions } from "~/ui/forms/inline-edit-actions";
 import { NumberInput } from "~/ui/forms/number-input";
-import { focusOnMount } from "~/ui/hooks/focus-on-mount";
+import { Picker } from "~/ui/forms/picker";
+import type { PickerOption } from "~/ui/forms/picker-option";
 import { Button } from "~/ui/primitives/button";
+import {
+  showAmountAndPrice,
+  tryFormatAmount,
+} from "~/ui/primitives/format-amount";
 import { Input } from "~/ui/primitives/input";
 import { Textarea } from "~/ui/primitives/textarea";
 import {
@@ -42,18 +53,6 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from "~/ui/primitives/tooltip";
-
-import {
-  type EditTriggerMode,
-  renderCellEditDisplay,
-  useCellEditTriggerPresentation,
-} from "../../ui/data-table/cell-edit-trigger";
-import { CellEditorOverlay } from "../../ui/data-table/cell-editor-overlay";
-import { DatePickerInput } from "../../ui/dates/date-picker-input";
-import {
-  showAmountAndPrice,
-  tryFormatAmount,
-} from "../../ui/text/format-amount";
 
 export type { PickerOption };
 

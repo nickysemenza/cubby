@@ -68,7 +68,7 @@ package struct DailyNutritionView: View {
                 .keyboardShortcut(.leftArrow, modifiers: .command)
             Button("Choose date", systemImage: "calendar") { choosingDate = true }
                 .popover(isPresented: $choosingDate) {
-                    VStack(alignment: .leading, spacing: FieldGuideTokens.Space.md) {
+                    VStack(alignment: .leading, spacing: CubbyTokens.Space.md) {
                         DatePicker("Date", selection: selectedDate, displayedComponents: .date)
                             .datePickerStyle(.graphical)
                             .labelsHidden()
@@ -79,7 +79,7 @@ package struct DailyNutritionView: View {
                         }
                         .disabled(isToday)
                     }
-                    .padding(FieldGuideTokens.Space.md)
+                    .padding(CubbyTokens.Space.md)
                     .frame(minWidth: 300)
                     .presentationCompactAdaptation(.popover)
                     .restorePresentationColorScheme()

@@ -15,11 +15,11 @@ import { Link } from "@tanstack/react-router";
 
 import { AttentionInputStatus } from "~/features/project/attention-input-status";
 import { formatCurrency } from "~/lib/number-format";
-import { Disclosure } from "~/ui/layout/disclosure";
-import { Panel } from "~/ui/layout/panel";
-import { Row } from "~/ui/layout/row";
-import { Stack } from "~/ui/layout/stack";
-import { DateDisplay } from "~/ui/values/date-display";
+import { DateDisplay } from "~/ui/data-ink/date-display";
+import { Disclosure } from "~/ui/surfaces/disclosure";
+import { Panel } from "~/ui/surfaces/panel";
+import { Row } from "~/ui/surfaces/row";
+import { Stack } from "~/ui/surfaces/stack";
 
 import { attentionEvidence } from "./attention-presentation";
 

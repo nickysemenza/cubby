@@ -3,11 +3,11 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 
 import { observability } from "~/integrations/tanstack-query/generated/domains/observability.gen";
-import { EmptyState } from "~/ui/feedback/empty-state";
-import { showErrorToast } from "~/ui/feedback/error-details";
-import { ErrorDisplay } from "~/ui/feedback/error-display";
-import { Stack } from "~/ui/layout/stack";
+import { EmptyState } from "~/ui/primitives/empty-state";
+import { showErrorToast } from "~/ui/primitives/error-details";
+import { ErrorDisplay } from "~/ui/primitives/error-display";
 import { Skeleton } from "~/ui/primitives/skeleton";
+import { Stack } from "~/ui/surfaces/stack";
 
 import { FreshnessStrip, wakeTime } from "../freshness-strip";
 import { CoverageCalendar } from "./coverage-calendar";

@@ -42,7 +42,7 @@ package struct PhotosRootView: View {
                     runBatch = PhotoImportRunBatch(items: flow.selectedPhotos, flow: flow)
                 }
                 .buttonStyle(.bordered)
-                .padding(FieldGuideTokens.Space.sm)
+                .padding(CubbyTokens.Space.sm)
             }
         }
     }
@@ -167,25 +167,25 @@ private struct PhotoLibraryBrowser: View {
         private var selectionBar: some View {
             let layout =
                 dynamicTypeSize.isAccessibilitySize
-                ? AnyLayout(VStackLayout(alignment: .leading, spacing: FieldGuideTokens.Space.sm))
-                : AnyLayout(HStackLayout(spacing: FieldGuideTokens.Space.md))
+                ? AnyLayout(VStackLayout(alignment: .leading, spacing: CubbyTokens.Space.sm))
+                : AnyLayout(HStackLayout(spacing: CubbyTokens.Space.md))
             return layout {
                 Text("\(ids.count) selected")
-                    .font(.fieldGuideLabel)
-                    .foregroundStyle(FieldGuideTokens.graphiteSecondary)
+                    .font(.cubbyLabel)
+                    .foregroundStyle(CubbyTokens.graphiteSecondary)
                 if loadingSelection {
                     ProgressView(value: library.selectionProgress)
                         .frame(minWidth: 70, maxWidth: .infinity)
                         .accessibilityLabel("Downloading selected photos")
                     cancelSelectionButton
                 } else {
-                    if !dynamicTypeSize.isAccessibilitySize { Spacer(minLength: FieldGuideTokens.Space.sm) }
+                    if !dynamicTypeSize.isAccessibilitySize { Spacer(minLength: CubbyTokens.Space.sm) }
                     confirmSelectionButton
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.horizontal, FieldGuideTokens.Space.md)
-            .padding(.vertical, FieldGuideTokens.Space.sm)
+            .padding(.horizontal, CubbyTokens.Space.md)
+            .padding(.vertical, CubbyTokens.Space.sm)
         }
     #endif
 
@@ -291,7 +291,7 @@ private struct PhotoLibraryBrowser: View {
             }
         }
         .navigationTitle("Photos")
-        .fieldGuideScreen()
+        .cubbyScreen()
         #if os(iOS)
             // The system bar supplies the scroll-edge treatment, so the bar carries no material.
             .safeAreaBar(edge: .bottom) {
@@ -410,7 +410,7 @@ private struct PhotoLibraryBrowser: View {
 
     private var permissionFallback: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: FieldGuideTokens.Space.md) {
+            VStack(alignment: .leading, spacing: CubbyTokens.Space.md) {
                 Image(systemName: "photo.on.rectangle.angled").font(.title2)
                     .foregroundStyle(.secondary).accessibilityHidden(true)
                 // Benefit first; the button only starts the system's own permission prompt.
@@ -442,7 +442,7 @@ private struct PhotoLibraryBrowser: View {
                     .foregroundStyle(.secondary)
                 PhotoSourceButtons(
                     maxSelectionCount: maxSelectionCount, reviewsUploads: false, onSelection: onSelection)
-            }.padding(FieldGuideTokens.Space.md).frame(maxWidth: 560)
+            }.padding(CubbyTokens.Space.md).frame(maxWidth: 560)
         }
     }
 
@@ -583,7 +583,7 @@ private struct DeviceParticipationPrompt: View {
     @Environment(AppModel.self) private var appModel
 
     var body: some View {
-        Panel(spacing: FieldGuideTokens.Space.sm) {
+        SheetCard(spacing: CubbyTokens.Space.sm) {
             Text("Help process photos on this device?").font(.headline)
             Text(
                 "This device can match your library against Cubby, analyse photos in the background, and run companion image jobs. Change this anytime in Settings."
@@ -591,7 +591,7 @@ private struct DeviceParticipationPrompt: View {
             .font(.subheadline)
             .foregroundStyle(.secondary)
             .fixedSize(horizontal: false, vertical: true)
-            HStack(spacing: FieldGuideTokens.Space.sm) {
+            HStack(spacing: CubbyTokens.Space.sm) {
                 Button("Turn on") { appModel.setParticipation(automaticWork: true) }
                     .buttonStyle(.borderedProminent)
                     .accessibilityIdentifier("photos.participation.optIn")
@@ -600,8 +600,8 @@ private struct DeviceParticipationPrompt: View {
                     .accessibilityIdentifier("photos.participation.optOut")
             }
         }
-        .padding(.horizontal, FieldGuideTokens.Space.md)
-        .padding(.bottom, FieldGuideTokens.Space.sm)
+        .padding(.horizontal, CubbyTokens.Space.md)
+        .padding(.bottom, CubbyTokens.Space.sm)
     }
 }
 
@@ -760,7 +760,7 @@ private struct PhotoLibraryCell: View {
     }
     var body: some View {
         Button(action: onTap) {
-            Rectangle().fill(FieldGuideTokens.inset).aspectRatio(1, contentMode: .fit)
+            Rectangle().fill(CubbyTokens.inset).aspectRatio(1, contentMode: .fit)
                 .overlay {
                     if let image {
                         Image(decorative: image, scale: 1).resizable().scaledToFill()
@@ -803,7 +803,7 @@ private struct PhotoLibraryCell: View {
                 .foregroundStyle(.white)
                 .frame(width: 32, height: 32)
                 .glassEffect(.clear.interactive(), in: .circle)
-                .frame(width: FieldGuideTokens.touchTarget, height: FieldGuideTokens.touchTarget)
+                .frame(width: CubbyTokens.touchTarget, height: CubbyTokens.touchTarget)
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -876,7 +876,7 @@ private struct PhotoLibraryPreview: View {
         if let image {
             Image(decorative: image, scale: 1).resizable().scaledToFit().frame(maxHeight: 400)
         } else if let error {
-            Text(error).foregroundStyle(FieldGuideTokens.destructive)
+            Text(error).foregroundStyle(CubbyTokens.destructive)
         } else {
             LoadingIndicator(label: "Loading photo")
         }

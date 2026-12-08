@@ -9,9 +9,9 @@ import {
   EntityRefLink,
   SelectableEntityChip,
 } from "~/entity/components/entity-ref-link";
-import { Row } from "~/ui/layout/row";
-import { Stack } from "~/ui/layout/stack";
 import { Checkbox } from "~/ui/primitives/checkbox";
+import { Row } from "~/ui/surfaces/row";
+import { Stack } from "~/ui/surfaces/stack";
 
 import { formatAmount } from "./meal-format";
 import {
@@ -165,7 +165,7 @@ function DecisionNodeRow({
       justify="between"
       gap="sm"
       wrap
-      className="rounded-sm bg-muted/40 px-2 py-1.5 text-xs"
+      className="rounded-sm bg-well/40 px-2 py-1.5 text-xs"
     >
       <Row align="center" gap="xs" wrap className="min-w-0">
         {node.optional && (
@@ -252,7 +252,7 @@ function DecisionNodeRow({
               "inline-flex cursor-pointer items-center gap-1 rounded-sm border px-2 py-0.5 text-2xs font-medium transition-colors disabled:pointer-events-none disabled:opacity-50",
               isOnHand
                 ? "border-positive/50 bg-positive/15 text-positive"
-                : "border-border bg-background text-muted-foreground hover:border-positive/40 hover:bg-positive/10 hover:text-positive",
+                : "border-border bg-sheet text-muted-foreground hover:border-positive/40 hover:bg-positive/10 hover:text-positive",
             )}
           >
             {isOnHand && <CheckIcon className="size-3" />}

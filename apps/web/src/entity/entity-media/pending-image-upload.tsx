@@ -14,13 +14,13 @@ import { z } from "zod";
 
 import { imageUpload } from "~/integrations/tanstack-query/generated/domains/imageUpload.gen";
 import { putPresignedObject } from "~/lib/presigned-upload";
-import { Picker } from "~/ui/combobox/picker";
-import type { PickerOption } from "~/ui/combobox/picker-option";
-import { showErrorToast } from "~/ui/feedback/error-details";
-import { FileDropField } from "~/ui/file-upload/file-drop-field";
+import { TileOverlay } from "~/ui/domain/tile-overlay";
+import { FileDropField } from "~/ui/forms/file-drop-field";
+import { Picker } from "~/ui/forms/picker";
+import type { PickerOption } from "~/ui/forms/picker-option";
 import { RemoveButton } from "~/ui/forms/remove-button";
-import { TileOverlay } from "~/ui/media/tile-overlay";
 import { Button } from "~/ui/primitives/button";
+import { showErrorToast } from "~/ui/primitives/error-details";
 import { Input } from "~/ui/primitives/input";
 import { Label } from "~/ui/primitives/label";
 

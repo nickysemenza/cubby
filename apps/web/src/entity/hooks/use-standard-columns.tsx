@@ -43,18 +43,18 @@ import {
   type RowLinkResolver,
 } from "~/entity/table/column-helpers";
 import { formatInstant } from "~/lib/date-format";
-import type { RuntimeFilterOptions } from "~/ui/combobox/filter-option-types";
-import { buildSelectColumn } from "~/ui/data-table/row-selection";
+import { buildSelectColumn } from "~/ui/data-ink/table/row-selection";
 import {
   createCubbyColumnCollection,
   type CubbyColumnCollection,
   type CubbyColumnDef,
   type CubbyColumnHelper as ColumnHelper,
-} from "~/ui/data-table/table-features";
-import { type FilterConfig } from "~/ui/data-table/table-meta";
+} from "~/ui/data-ink/table/table-features";
+import { type FilterConfig } from "~/ui/data-ink/table/table-meta";
+import { KindTag } from "~/ui/domain/kind-tag";
+import { STAGE_PRESENTATION, StageGlyph } from "~/ui/domain/state-badge";
+import type { RuntimeFilterOptions } from "~/ui/forms/filter-option-types";
 import { LazyTooltip } from "~/ui/primitives/tooltip";
-import { KindTag } from "~/ui/records/kind-tag";
-import { STAGE_PRESENTATION, StageGlyph } from "~/ui/records/state-badge";
 
 /** Filter definition for use in useEntityList options */
 interface FilterDef {

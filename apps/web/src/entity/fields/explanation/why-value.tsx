@@ -27,29 +27,33 @@ import { entityRipple } from "~/integrations/tanstack-query/cache-tags";
 import { fieldExplanation } from "~/integrations/tanstack-query/generated/domains/fieldExplanation.gen";
 import { invalidateOperationTags } from "~/integrations/tanstack-query/operation-cache";
 import { dataQualityStatusLabel } from "~/lib/data-quality-options";
-import { CELL_RAIL_BUTTON_CLASS } from "~/ui/data-table/cell-frame";
-import { SourceStack } from "~/ui/derived/source-stack";
-import { ErrorDisplay } from "~/ui/feedback/error-display";
+import { DateDisplay } from "~/ui/data-ink/date-display";
+import { CELL_RAIL_BUTTON_CLASS } from "~/ui/data-ink/table/cell-frame";
+import { Facts } from "~/ui/domain/facts";
+import { Ledger, LedgerCell, LedgerRow } from "~/ui/domain/ledger";
 import {
-  Disclosure,
-  DisclosureBody,
-  DisclosureRoot,
-  DisclosureTrigger,
-} from "~/ui/layout/disclosure";
-import { Stack } from "~/ui/layout/stack";
+  ProvenanceGlyph,
+  provenanceKindOf,
+} from "~/ui/machinery/provenance-glyph";
+import { SourceStack } from "~/ui/machinery/source-stack";
+import { Badge } from "~/ui/primitives/badge";
 import { Button } from "~/ui/primitives/button";
+import { Description } from "~/ui/primitives/description";
+import { ErrorDisplay } from "~/ui/primitives/error-display";
+import JsonRenderer from "~/ui/primitives/json-renderer";
 import {
   Popover,
   PopoverContent,
   PopoverTitle,
   PopoverTrigger,
 } from "~/ui/primitives/popover";
-import { Facts } from "~/ui/records/facts";
-import { Ledger, LedgerCell, LedgerRow } from "~/ui/records/ledger";
-import { Badge } from "~/ui/reui/badge";
-import { Description } from "~/ui/text/description";
-import JsonRenderer from "~/ui/text/json-renderer";
-import { DateDisplay } from "~/ui/values/date-display";
+import {
+  Disclosure,
+  DisclosureBody,
+  DisclosureRoot,
+  DisclosureTrigger,
+} from "~/ui/surfaces/disclosure";
+import { Stack } from "~/ui/surfaces/stack";
 
 import { FieldChain } from "./decision-chain";
 import {
@@ -405,26 +409,44 @@ export function WhyValue({
   resolution,
 }: WhyValueProps) {
   const [open, setOpen] = useState(false);
+  // Off the list, a value with a known decision opens from its inline
+  // provenance glyph (↳ / ✦ / ◆ / ⚠) rather than an info icon.
+  const glyph = surface === "list" ? null : provenanceKindOf(resolution);
+  const triggerLabel = `How ${label.toLowerCase()} is determined`;
   return (
     <Popover open={open} onOpenChange={setOpen}>
-      <PopoverTrigger
-        render={
-          <Button
-            size="icon-xs"
-            variant="ghost"
-            mobileSize="touch"
-            className={
-              surface === "list"
-                ? CELL_RAIL_BUTTON_CLASS
-                : "relative z-[1] text-muted-foreground"
-            }
-            aria-label={`How ${label.toLowerCase()} is determined`}
-          />
-        }
-      >
-        <InfoIcon className={surface === "list" ? "size-3" : "size-3.5"} />
-      </PopoverTrigger>
-      <PopoverContent className="max-h-[min(42rem,85dvh,var(--available-height))] w-[min(25rem,calc(100vw-1rem))] overflow-y-auto overscroll-contain p-0">
+      {glyph ? (
+        <PopoverTrigger
+          render={
+            <button
+              type="button"
+              aria-label={triggerLabel}
+              className="relative z-[1] inline-flex rounded-chip outline-none hover:brightness-95 focus-visible:ring-2 focus-visible:ring-ring"
+            />
+          }
+        >
+          <ProvenanceGlyph kind={glyph} />
+        </PopoverTrigger>
+      ) : (
+        <PopoverTrigger
+          render={
+            <Button
+              size="icon-xs"
+              variant="ghost"
+              mobileSize="touch"
+              className={
+                surface === "list"
+                  ? CELL_RAIL_BUTTON_CLASS
+                  : "relative z-[1] text-muted-foreground"
+              }
+              aria-label={triggerLabel}
+            />
+          }
+        >
+          <InfoIcon className={surface === "list" ? "size-3" : "size-3.5"} />
+        </PopoverTrigger>
+      )}
+      <PopoverContent className="max-h-[min(42rem,85dvh,var(--available-height))] w-[min(25rem,calc(100vw-1rem))] overflow-y-auto overscroll-contain rounded-sheet p-0">
         {open &&
         field === "dataQuality" &&
         !z.enum(scoredEntities).safeParse(entity).success ? (
@@ -524,11 +546,13 @@ export function WhyValueContents({
           (published) => published.check === check.check,
         ),
     ) ?? [];
+  const glyph = provenanceKindOf(result.data?.envelope ?? resolution);
   // Long rule identifiers must wrap inside the viewport-bounded popover.
   return (
     <div className="grid grid-cols-[minmax(0,1fr)] gap-3 p-3">
-      <PopoverTitle className="text-sm font-semibold">
-        Why this value · {label}
+      <PopoverTitle className="flex min-w-0 items-center gap-2 text-sm font-semibold">
+        <span className="min-w-0 flex-1">Provenance & What-If · {label}</span>
+        {glyph ? <ProvenanceGlyph kind={glyph} /> : null}
       </PopoverTitle>
       {/* One chain at every load state: the row's envelope fills the deciding
           level before the explanation arrives; suggestion review stays

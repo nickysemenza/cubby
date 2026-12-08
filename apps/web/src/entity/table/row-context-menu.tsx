@@ -1,16 +1,15 @@
 import type { RowData } from "@tanstack/react-table";
 import { type MouseEvent, useMemo, useState } from "react";
 
+import { useCoarsePointer } from "~/ui/data-ink/table/row-activity";
+import type {
+  CubbyRow as Row,
+  CubbyTable as ITable,
+} from "~/ui/data-ink/table/table-features";
 import {
   DropdownMenu,
   DropdownMenuContent,
 } from "~/ui/primitives/dropdown-menu";
-
-import { useCoarsePointer } from "../../ui/data-table/row-activity";
-import type {
-  CubbyRow as Row,
-  CubbyTable as ITable,
-} from "../../ui/data-table/table-features";
 
 /**
  * Native editing and selection menus win over the row's, and Shift asks for the

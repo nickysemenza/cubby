@@ -16,7 +16,7 @@ import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { renderSuggestedListFieldValue } from "~/entity/display/entity-display";
 import { entityMetadata, useEntityMetadata } from "~/entity/metadata";
 import { formatCurrency } from "~/lib/number-format";
-import { NoneValue } from "~/ui/text/none-value";
+import { NoneValue } from "~/ui/primitives/none-value";
 
 /** Older saved projections retain their original provider observation. */
 

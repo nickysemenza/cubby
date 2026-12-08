@@ -4,8 +4,8 @@ import type { ReactNode } from "react";
 
 import { RecordsBlockView } from "~/entity/entity-detail/records-block";
 import { useEntityMetadata } from "~/entity/metadata";
-import { SourceStack } from "~/ui/derived/source-stack";
-import { Disclosure } from "~/ui/layout/disclosure";
+import { SourceStack } from "~/ui/machinery/source-stack";
+import { Disclosure } from "~/ui/surfaces/disclosure";
 
 import {
   ExplanationEntityLink,

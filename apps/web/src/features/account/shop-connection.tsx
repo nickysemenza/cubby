@@ -14,18 +14,18 @@ import {
 import { observability } from "~/integrations/tanstack-query/generated/domains/observability.gen";
 import { shop } from "~/integrations/tanstack-query/generated/domains/shop.gen";
 import { formatCompactRelative, formatInstant } from "~/lib/date-format";
+import { useDisplayNow } from "~/lib/hooks/use-display-now";
 import { formatCount } from "~/lib/number-format";
+import type { Fact } from "~/ui/domain/facts";
+import { RecordPillHost } from "~/ui/domain/record-pill";
+import { Button } from "~/ui/primitives/button";
 import {
   ActionFailureNotice,
   InlineLoadFailure,
-} from "~/ui/feedback/load-failure";
-import { useDisplayNow } from "~/ui/hooks/use-display-now";
-import { Row } from "~/ui/layout/row";
-import { Stack } from "~/ui/layout/stack";
-import { Button } from "~/ui/primitives/button";
-import type { Fact } from "~/ui/records/facts";
-import { RecordPillHost } from "~/ui/records/record-pill";
-import { StatusText } from "~/ui/text/status-text";
+} from "~/ui/primitives/load-failure";
+import { StatusText } from "~/ui/primitives/status-text";
+import { Row } from "~/ui/surfaces/row";
+import { Stack } from "~/ui/surfaces/stack";
 
 export function ShopConnection() {
   const client = useQueryClient();

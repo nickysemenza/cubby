@@ -5,8 +5,8 @@ import { ShoppingBagIcon } from "@phosphor-icons/react/dist/csr/ShoppingBag";
 import { sumBy } from "es-toolkit";
 import { useMemo } from "react";
 
-import { CategoryDonut } from "~/ui/charts/kit";
-import { getCostTypeColor } from "~/ui/values/status-colors";
+import { CategoryDonut } from "~/ui/data-ink/kit";
+import { getCostTypeColor } from "~/ui/data-ink/status-colors";
 
 /**
  * Cost-type breakdown donut sourced from `expense.analytics`'s `byCostType`

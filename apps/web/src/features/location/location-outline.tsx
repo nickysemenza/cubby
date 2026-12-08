@@ -8,10 +8,10 @@ import { useMemo, type ReactNode } from "react";
 
 import { EntityIcon } from "~/entity/entities";
 import { LocationIcon } from "~/entity/presentation/location-icons";
-import { FieldRecordValue } from "~/ui/derived/record-value";
-import { tryFormatAmount } from "~/ui/text/format-amount";
-import { NoneValue } from "~/ui/text/none-value";
-import { TreeOutline, type OutlineNode } from "~/ui/tree/tree-outline";
+import { TreeOutline, type OutlineNode } from "~/ui/data-ink/tree-outline";
+import { FieldRecordValue } from "~/ui/machinery/record-value";
+import { tryFormatAmount } from "~/ui/primitives/format-amount";
+import { NoneValue } from "~/ui/primitives/none-value";
 
 import { LocationVisual } from "./location-visual";
 

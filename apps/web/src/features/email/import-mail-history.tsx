@@ -6,11 +6,11 @@ import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import type { DetailRecordOf } from "~/entity/entity-detail/detail-record";
 import { useActionMutation } from "~/entity/hooks/use-action-mutation";
 import { purchaseImport } from "~/integrations/tanstack-query/generated/domains/purchaseImport.gen";
-import { Picker } from "~/ui/combobox/picker";
-import { ErrorDisplay } from "~/ui/feedback/error-display";
-import { Overlay } from "~/ui/overlays/overlay";
+import { Picker } from "~/ui/forms/picker";
 import { Button } from "~/ui/primitives/button";
-import { StatusText } from "~/ui/text/status-text";
+import { ErrorDisplay } from "~/ui/primitives/error-display";
+import { StatusText } from "~/ui/primitives/status-text";
+import { Overlay } from "~/ui/surfaces/overlay";
 
 type Scope = Pick<ControlledMailImportInput, "vendorId" | "vendorAccountId">;
 

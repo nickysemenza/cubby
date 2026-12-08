@@ -28,12 +28,13 @@ import {
 import { compactFieldText } from "~/entity/fields/field-text";
 import { useEntityMetadata } from "~/entity/metadata";
 import { authClient } from "~/lib/auth-client";
+import { DateDisplay } from "~/ui/data-ink/date-display";
 import {
   DecisionLevels,
   type DecisionLevel,
-} from "~/ui/derived/decision-levels";
+} from "~/ui/machinery/decision-levels";
+import { IridescentProposalFrame } from "~/ui/machinery/iridescent-proposal-frame";
 import { Button } from "~/ui/primitives/button";
-import { DateDisplay } from "~/ui/values/date-display";
 
 import {
   ExplanationEntityLink,
@@ -350,7 +351,13 @@ export function FieldChain({
           {
             level: "pending" as const,
             title: "Cubby's suggestion",
-            children: pending,
+            // Unconfirmed: the one place a chain row wears the iridescent
+            // proposal border; it drops once the suggestion is decided.
+            children: (
+              <IridescentProposalFrame innerClassName="p-2">
+                {pending}
+              </IridescentProposalFrame>
+            ),
           },
         ]
       : []),

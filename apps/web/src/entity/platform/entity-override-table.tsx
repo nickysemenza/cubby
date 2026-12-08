@@ -7,10 +7,10 @@ import RTable from "~/entity/table/table";
 import {
   createCubbyColumnCollection,
   createCubbyColumnHelper,
-} from "~/ui/data-table/table-features";
-import { attachCubbyColumnMeta } from "~/ui/data-table/table-meta";
-import { useLocalTable } from "~/ui/data-table/use-local-table";
-import { QuerySection } from "~/ui/feedback/query-section";
+} from "~/ui/data-ink/table/table-features";
+import { attachCubbyColumnMeta } from "~/ui/data-ink/table/table-meta";
+import { useLocalTable } from "~/ui/data-ink/table/use-local-table";
+import { QuerySection } from "~/ui/primitives/query-section";
 
 import type { OverrideRow } from "./entity-schema-model";
 import { schemaOverridesQueryOptions } from "./schema-presentation";

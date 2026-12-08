@@ -18,7 +18,17 @@ import { search } from "~/integrations/tanstack-query/generated/domains/search.g
 import { householdLocalDate } from "~/lib/household-date";
 import { CommandGroup, CommandItem } from "~/ui/primitives/command";
 
-import { QUICK_ADD_EXAMPLES, type QuickAddDraft } from "./quick-add";
+import {
+  QUICK_ADD_EXAMPLES,
+  type QuickAddDraft,
+  type SlashCommand,
+} from "./quick-add";
+
+/** Drafts that open an entity editor; the rest steer the palette itself. */
+type EditorDraft = Exclude<
+  QuickAddDraft,
+  { verb: "where" } | { verb: "recount" } | { verb: "receipt" }
+>;
 
 const RESOLVE_DEBOUNCE_MS = 150;
 
@@ -77,7 +87,7 @@ const capitalize = (text: string) =>
  * member confirms the write there.
  */
 function quickAddRequest(
-  draft: Exclude<QuickAddDraft, { verb: "where" }>,
+  draft: EditorDraft,
   resolution: { product: Resolution; location: Resolution },
 ): EntityEditDialogRequest {
   const product = productShortcode.safeParse(resolution.product?.id);
@@ -136,7 +146,7 @@ function ResolvedValue({
 }
 
 function draftRows(
-  draft: Exclude<QuickAddDraft, { verb: "where" }>,
+  draft: EditorDraft,
   resolution: { product: Resolution; location: Resolution },
 ): { label: string; value: ReactNode }[] {
   switch (draft.verb) {
@@ -229,12 +239,43 @@ export function QuickAddDraftGroup({
   draft,
   onOpenEditor,
   onFindWhere,
+  onDropReceipt,
 }: {
   draft: QuickAddDraft;
   onOpenEditor: (request: EntityEditDialogRequest) => void;
   onFindWhere: (term: string) => void;
+  onDropReceipt: () => void;
 }) {
   const resolution = useQuickAddResolution(draft);
+  if (draft.verb === "receipt")
+    return (
+      <CommandGroup heading="Receipt">
+        <CommandItem value="quick-add receipt" onSelect={onDropReceipt}>
+          <EntityIcon entity="purchase" className="size-4" />
+          <span>Drop a receipt photo</span>
+          <span className="ml-auto text-xs text-muted-foreground">
+            Opens the photo inbox · import itemizes it
+          </span>
+        </CommandItem>
+      </CommandGroup>
+    );
+  if (draft.verb === "recount")
+    return (
+      <CommandGroup heading="Recount">
+        <CommandItem
+          value={`quick-add recount ${draft.term}`}
+          onSelect={() => onFindWhere(draft.term)}
+        >
+          <EntityIcon entity="inventory" className="size-4" />
+          <span>
+            Recount <b className="font-medium">{draft.term}</b>
+          </span>
+          <span className="ml-auto text-xs text-muted-foreground">
+            Searches Inventory · Space peeks to recount
+          </span>
+        </CommandItem>
+      </CommandGroup>
+    );
   if (draft.verb === "where")
     return (
       <CommandGroup heading="Where">
@@ -282,6 +323,46 @@ export function QuickAddDraftGroup({
   );
 }
 
+/**
+ * Slash-command discovery: `/` lists every composer command and a partial
+ * `/re` narrows them. Selecting one fills the command so the member types its
+ * argument next.
+ */
+export function SlashCommandGroup({
+  commands,
+  onFill,
+}: {
+  commands: readonly SlashCommand[];
+  onFill: (text: string) => void;
+}) {
+  if (commands.length === 0) return null;
+  return (
+    <CommandGroup heading="Commands">
+      {commands.map((entry) => (
+        <CommandItem
+          key={entry.command}
+          value={`slash ${entry.command}`}
+          onSelect={() =>
+            onFill(
+              entry.command === "receipt" ? "/receipt" : `/${entry.command} `,
+            )
+          }
+        >
+          <span className="font-mono text-sm text-foreground-strong">
+            /{entry.command}
+          </span>
+          <span className="text-sm text-foreground-secondary">
+            {entry.label}
+          </span>
+          <span className="ml-auto font-mono text-xs text-muted-foreground">
+            {entry.example}
+          </span>
+        </CommandItem>
+      ))}
+    </CommandGroup>
+  );
+}
+
 /** The empty palette's verb examples; selecting one fills the input. */
 export function QuickAddExamples({
   onFill,
@@ -289,7 +370,7 @@ export function QuickAddExamples({
   onFill: (text: string) => void;
 }) {
   return (
-    <CommandGroup heading="Quick add · always shows a draft first">
+    <CommandGroup heading="Quick add · type / for commands">
       {QUICK_ADD_EXAMPLES.map((example) => (
         <CommandItem
           key={example.verb}

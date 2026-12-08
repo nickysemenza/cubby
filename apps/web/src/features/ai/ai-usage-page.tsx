@@ -33,27 +33,27 @@ import {
   formatAiCost as formatUsageCost,
   formatAiCostSubtotal,
 } from "~/lib/number-format";
-import { Picker } from "~/ui/combobox/picker";
-import type { PickerOption } from "~/ui/combobox/picker-option";
-import { useTableColumnLayout } from "~/ui/data-table/column-layout";
+import { AiCost } from "~/ui/data-ink/ai-cost";
+import { DateDisplay } from "~/ui/data-ink/date-display";
+import { useTableColumnLayout } from "~/ui/data-ink/table/column-layout";
 import {
   type CubbyColumnCollection,
   createCubbyColumnCollection,
   createCubbyColumnHelper,
   useCubbyTable,
-} from "~/ui/data-table/table-features";
-import { ErrorDisplay } from "~/ui/feedback/error-display";
-import { QuerySection } from "~/ui/feedback/query-section";
-import { Grid } from "~/ui/layout/grid";
-import { Row } from "~/ui/layout/row";
-import { Stack } from "~/ui/layout/stack";
+} from "~/ui/data-ink/table/table-features";
+import { RecordList } from "~/ui/domain/record-list";
+import { Picker } from "~/ui/forms/picker";
+import type { PickerOption } from "~/ui/forms/picker-option";
+import { Badge } from "~/ui/primitives/badge";
 import { Button } from "~/ui/primitives/button";
+import { ErrorDisplay } from "~/ui/primitives/error-display";
 import { Input } from "~/ui/primitives/input";
+import { QuerySection } from "~/ui/primitives/query-section";
 import { Skeleton } from "~/ui/primitives/skeleton";
-import { RecordList } from "~/ui/records/record-list";
-import { Badge } from "~/ui/reui/badge";
-import { AiCost } from "~/ui/values/ai-cost";
-import { DateDisplay } from "~/ui/values/date-display";
+import { Grid } from "~/ui/surfaces/grid";
+import { Row } from "~/ui/surfaces/row";
+import { Stack } from "~/ui/surfaces/stack";
 
 const supportedEntityKinds = [
   "product",

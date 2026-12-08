@@ -14,15 +14,15 @@ import {
 } from "~/entity/suggestions/ai-proposal-card";
 import { ai } from "~/integrations/tanstack-query/generated/domains/ai.gen";
 import { usdaFood } from "~/integrations/tanstack-query/generated/domains/usdaFood.gen";
-import { parseUsdaFoodRef } from "~/ui/combobox/parse-usda-food-ref";
-import { showErrorToast } from "~/ui/feedback/error-details";
+import type { ComboboxItem } from "~/ui/forms/combobox-types";
 import { FormFieldGroup } from "~/ui/forms/form-field-group";
-import { Row } from "~/ui/layout/row";
+import { parseUsdaFoodRef } from "~/ui/forms/parse-usda-food-ref";
+import { Picker } from "~/ui/forms/picker";
 import { Button } from "~/ui/primitives/button";
-import { Description } from "~/ui/text/description";
+import { Description } from "~/ui/primitives/description";
+import { showErrorToast } from "~/ui/primitives/error-details";
+import { Row } from "~/ui/surfaces/row";
 
-import type { ComboboxItem } from "../../ui/combobox/combobox-types";
-import { Picker } from "../../ui/combobox/picker";
 import { UsdaFoodResultRow } from "../presentation/usda-food-result-row";
 import { pickerQueryState } from "./entity-search-hooks";
 

@@ -5,8 +5,8 @@ import { WarningIcon } from "@phosphor-icons/react/dist/csr/Warning";
 
 import { ShortcodeProse } from "~/entity/prose/shortcode-prose";
 import { formatCurrency } from "~/lib/number-format";
-import { StaticTable } from "~/ui/data-table/static-table";
-import { Row } from "~/ui/layout/row";
+import { StaticTable } from "~/ui/data-ink/table/static-table";
+import { Row } from "~/ui/surfaces/row";
 
 /** The gap list shared by the household ledger and the project contribution panel. */
 export function ContributionGapsTable({

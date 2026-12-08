@@ -20,7 +20,7 @@ import {
   PlainDateField,
   UnifiedTextField,
 } from "~/ui/forms/form-utils";
-import { Overlay } from "~/ui/overlays/overlay";
+import { Overlay } from "~/ui/surfaces/overlay";
 
 const quickAddSchema = z.object({
   name: z.string().min(1, "Name is required"),

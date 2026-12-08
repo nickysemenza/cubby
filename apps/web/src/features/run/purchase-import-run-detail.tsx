@@ -41,29 +41,29 @@ import { ripple } from "~/integrations/tanstack-query/cache-tags";
 import { run as runOperations } from "~/integrations/tanstack-query/generated/domains/run.gen";
 import { invalidateOperationTags } from "~/integrations/tanstack-query/operation-cache";
 import { formatDuration } from "~/lib/format-duration";
-import { useSectionEmpty } from "~/ui/data-table/detail-section-state";
-import {
-  ActionFailureNotice,
-  InlineLoadFailure,
-  LoadFailureView,
-} from "~/ui/feedback/load-failure";
-import { LoadingLine } from "~/ui/feedback/loading-line";
-import { Disclosure } from "~/ui/layout/disclosure";
-import { Panel } from "~/ui/layout/panel";
-import { Row } from "~/ui/layout/row";
-import { Section } from "~/ui/layout/section";
-import { Stack } from "~/ui/layout/stack";
-import { Button } from "~/ui/primitives/button";
-import { Facts, FactsDensityProvider } from "~/ui/records/facts";
+import { useSectionEmpty } from "~/ui/data-ink/table/detail-section-state";
+import { Facts, FactsDensityProvider } from "~/ui/domain/facts";
 import {
   RecordDetail,
   RecordDot,
   RecordList,
   RecordRow,
-} from "~/ui/records/record-list";
-import { Badge } from "~/ui/reui/badge";
-import { Description } from "~/ui/text/description";
-import { StatusText } from "~/ui/text/status-text";
+} from "~/ui/domain/record-list";
+import { Badge } from "~/ui/primitives/badge";
+import { Button } from "~/ui/primitives/button";
+import { Description } from "~/ui/primitives/description";
+import {
+  ActionFailureNotice,
+  InlineLoadFailure,
+  LoadFailureView,
+} from "~/ui/primitives/load-failure";
+import { LoadingLine } from "~/ui/primitives/loading-line";
+import { StatusText } from "~/ui/primitives/status-text";
+import { Disclosure } from "~/ui/surfaces/disclosure";
+import { Panel } from "~/ui/surfaces/panel";
+import { Row } from "~/ui/surfaces/row";
+import { Section } from "~/ui/surfaces/section";
+import { Stack } from "~/ui/surfaces/stack";
 
 import {
   AgentContextPerCall,

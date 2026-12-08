@@ -9,15 +9,15 @@ import type { EntityInspectorHealth } from "~/entity/entity-inspector-health";
 import RTable from "~/entity/table/table";
 import { entityInspectorHealth } from "~/integrations/tanstack-query/generated/domains/entityInspectorHealth.gen";
 import { authClient } from "~/lib/auth-client";
-import { StaticTable } from "~/ui/data-table/static-table";
+import { StaticTable } from "~/ui/data-ink/table/static-table";
 import {
   createCubbyColumnCollection,
   createCubbyColumnHelper,
-} from "~/ui/data-table/table-features";
-import { attachCubbyColumnMeta } from "~/ui/data-table/table-meta";
-import { useLocalTable } from "~/ui/data-table/use-local-table";
-import { QuerySection } from "~/ui/feedback/query-section";
-import { domainWayfinding } from "~/ui/navigation/domain-wayfinding";
+} from "~/ui/data-ink/table/table-features";
+import { attachCubbyColumnMeta } from "~/ui/data-ink/table/table-meta";
+import { useLocalTable } from "~/ui/data-ink/table/use-local-table";
+import { Badge } from "~/ui/primitives/badge";
+import { QuerySection } from "~/ui/primitives/query-section";
 import {
   Table,
   TableBody,
@@ -27,7 +27,7 @@ import {
   TableRow,
 } from "~/ui/primitives/table";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "~/ui/primitives/tabs";
-import { Badge } from "~/ui/reui/badge";
+import { domainWayfinding } from "~/ui/surfaces/domain-wayfinding";
 
 import { EntityOverrideTable } from "./entity-override-table";
 import { EntityReferenceGraph } from "./entity-reference-graph";

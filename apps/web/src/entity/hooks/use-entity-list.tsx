@@ -79,24 +79,24 @@ import {
   type TableStateReturn,
 } from "~/entity/table/use-table-state";
 import { entityList } from "~/integrations/tanstack-query/generated/domains/entityList.gen";
+import { useDocumentTitle } from "~/lib/hooks/use-document-title";
 import { formatCount } from "~/lib/number-format";
-import type { RuntimeFilterOptions } from "~/ui/combobox/filter-option-types";
+import { CurrencyValue } from "~/ui/data-ink/currency-value";
 import {
   bulkActionPreview,
   type BulkActionsConfig,
-} from "~/ui/data-table/bulk-actions.types";
-import { reconcileRowSelection } from "~/ui/data-table/row-selection";
-import { SectionPhaseMark } from "~/ui/data-table/section-header";
+} from "~/ui/data-ink/table/bulk-actions.types";
+import { reconcileRowSelection } from "~/ui/data-ink/table/row-selection";
+import { SectionPhaseMark } from "~/ui/data-ink/table/section-header";
 import type {
   CubbyColumnCollection,
   CubbyRow,
-} from "~/ui/data-table/table-features";
-import type { GroupConfig } from "~/ui/data-table/use-grouped-list";
-import { useTableConfig } from "~/ui/data-table/use-table-config";
-import { showErrorToast } from "~/ui/feedback/error-details";
-import { useDocumentTitle } from "~/ui/hooks/use-document-title";
-import { NoneValue } from "~/ui/text/none-value";
-import { CurrencyValue } from "~/ui/values/currency-value";
+} from "~/ui/data-ink/table/table-features";
+import type { GroupConfig } from "~/ui/data-ink/table/use-grouped-list";
+import { useTableConfig } from "~/ui/data-ink/table/use-table-config";
+import type { RuntimeFilterOptions } from "~/ui/forms/filter-option-types";
+import { showErrorToast } from "~/ui/primitives/error-details";
+import { NoneValue } from "~/ui/primitives/none-value";
 
 import { type EntityActionSubject } from "../actions/entity-actions";
 import {

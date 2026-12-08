@@ -5,7 +5,7 @@ import type { DetailRecordOf } from "~/entity/entity-detail/detail-record";
 import { entityListFor, type EntityListParams } from "~/entity/entity-list";
 import { flattenUniquePageItems } from "~/entity/hooks/infinite-page-utils";
 import { useLoadAllPages } from "~/entity/hooks/use-all-entity-records";
-import { useHydratedLoading } from "~/ui/hooks/use-hydrated";
+import { useHydratedLoading } from "~/lib/hooks/use-hydrated";
 
 // The vocabulary is labels, hierarchy and the record mark only. The full
 // default projection returned every envelope and image (~3.8 MB for ~190

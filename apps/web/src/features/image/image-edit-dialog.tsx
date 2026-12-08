@@ -3,11 +3,11 @@ import { useState } from "react";
 import type { DetailRecordOf } from "~/entity/entity-detail/detail-record";
 import { useImageUpdateMutation } from "~/entity/hooks/use-update-mutation";
 import { image as imageOperations } from "~/integrations/tanstack-query/generated/domains/image.gen";
-import { Picker } from "~/ui/combobox/picker";
-import type { PickerOption } from "~/ui/combobox/picker-option";
-import { Overlay } from "~/ui/overlays/overlay";
+import { Picker } from "~/ui/forms/picker";
+import type { PickerOption } from "~/ui/forms/picker-option";
 import { Input } from "~/ui/primitives/input";
 import { Label } from "~/ui/primitives/label";
+import { Overlay } from "~/ui/surfaces/overlay";
 
 const SOURCE_OPTIONS: readonly PickerOption[] = [
   { value: "own", label: "Our photo" },

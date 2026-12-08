@@ -9,7 +9,8 @@ import {
   TOTALS_MISSING_MEASURES as MISSING_CHIPS,
   type RecipeTotalsGap,
 } from "~/lib/recipe-totals-gaps";
-import { Row } from "~/ui/layout/row";
+import { RecordList, RecordRow } from "~/ui/domain/record-list";
+import { Badge } from "~/ui/primitives/badge";
 import { buttonVariants } from "~/ui/primitives/button";
 import {
   Popover,
@@ -18,8 +19,7 @@ import {
   PopoverTitle,
   PopoverTrigger,
 } from "~/ui/primitives/popover";
-import { RecordList, RecordRow } from "~/ui/records/record-list";
-import { Badge } from "~/ui/reui/badge";
+import { Row } from "~/ui/surfaces/row";
 
 /**
  * The deep-link target that fixes a gap: an ingredient row routes to the

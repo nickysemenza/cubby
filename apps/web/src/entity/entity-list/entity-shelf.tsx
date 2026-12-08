@@ -19,13 +19,13 @@ import { rowDisplayCover } from "~/entity/model/row-display-cover";
 import { readPathValue } from "~/entity/read-path";
 import { EntityEmptyState } from "~/entity/table/entity-empty-states";
 import { ShelfCard, ShelfGrid } from "~/entity/table/shelf";
-import { Picker } from "~/ui/combobox/picker";
-import type { GroupConfig } from "~/ui/data-table/use-grouped-list";
+import type { GroupConfig } from "~/ui/data-ink/table/use-grouped-list";
 import {
   Image,
   IMAGE_PREVIEW_POPUP_CLASS,
   ImagePreviewCard,
-} from "~/ui/media/image";
+} from "~/ui/domain/image";
+import { Picker } from "~/ui/forms/picker";
 import { LazyTooltip } from "~/ui/primitives/tooltip";
 
 import { recordCardMetadata, recordHoverPreviewMeta } from "./record-caption";

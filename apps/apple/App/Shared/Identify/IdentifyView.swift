@@ -16,7 +16,7 @@ struct IdentifyModePanel: View {
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: FieldGuideTokens.Space.md) {
+            VStack(alignment: .leading, spacing: CubbyTokens.Space.md) {
                 status
                 if !usesCamera {
                     PhotoSourceButtons { image in
@@ -33,12 +33,12 @@ struct IdentifyModePanel: View {
                         camera.usingLibrary.toggle()
                     }
                     .buttonStyle(.borderless)
-                    .tint(FieldGuideTokens.interaction)
+                    .tint(CubbyTokens.interaction)
                 }
                 if let error = camera.photoError {
                     Text(error)
-                        .font(.fieldGuideLabel)
-                        .foregroundStyle(FieldGuideTokens.destructive)
+                        .font(.cubbyLabel)
+                        .foregroundStyle(CubbyTokens.destructive)
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 IdentifyResultsSection(
@@ -47,11 +47,11 @@ struct IdentifyModePanel: View {
                     failure: failureMessage
                 )
             }
-            .padding(.horizontal, FieldGuideTokens.Space.md)
-            .padding(.bottom, FieldGuideTokens.Space.md)
+            .padding(.horizontal, CubbyTokens.Space.md)
+            .padding(.bottom, CubbyTokens.Space.md)
             .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .fieldGuideScreen()
+        .cubbyScreen()
         .task { await identify.prepare() }
     }
 
@@ -64,12 +64,12 @@ struct IdentifyModePanel: View {
     }
 
     private var status: some View {
-        HStack(spacing: FieldGuideTokens.Space.md) {
+        HStack(spacing: CubbyTokens.Space.md) {
             statusText
             if case .indexing = identify.phase {
                 LoadingIndicator(label: "Indexing photos").controlSize(.small)
             }
-            Spacer(minLength: FieldGuideTokens.Space.sm)
+            Spacer(minLength: CubbyTokens.Space.sm)
             Button("Rebuild index") { Task { await identify.rebuild() } }
                 .buttonStyle(.borderless)
                 .disabled(identify.isIndexing)
@@ -81,20 +81,20 @@ struct IdentifyModePanel: View {
         switch identify.phase {
         case .idle:
             Text("Starting…")
-                .font(.fieldGuideBody)
-                .foregroundStyle(FieldGuideTokens.graphiteSecondary)
+                .font(.cubbyBody)
+                .foregroundStyle(CubbyTokens.graphiteSecondary)
         case .indexing(let done, let total):
             Text(total == 0 ? "Loading product covers…" : "Indexing \(done) of \(total)")
-                .font(.fieldGuideData)
-                .foregroundStyle(FieldGuideTokens.graphite)
+                .font(.cubbyData)
+                .foregroundStyle(CubbyTokens.foreground)
         case .ready(let count):
             Text("\(count) covers indexed")
-                .font(.fieldGuideData)
-                .foregroundStyle(FieldGuideTokens.graphite)
+                .font(.cubbyData)
+                .foregroundStyle(CubbyTokens.foreground)
         case .failed:
             Text("Index unavailable")
-                .font(.fieldGuideBody)
-                .foregroundStyle(FieldGuideTokens.destructive)
+                .font(.cubbyBody)
+                .foregroundStyle(CubbyTokens.destructive)
         }
     }
 }
@@ -110,52 +110,52 @@ struct IdentifyResultsSection: View {
     var failure: String?
 
     var body: some View {
-        VStack(alignment: .leading, spacing: FieldGuideTokens.Space.xl) {
+        VStack(alignment: .leading, spacing: CubbyTokens.Space.xl) {
             if let probe {
-                VStack(alignment: .leading, spacing: FieldGuideTokens.Space.sm) {
-                    Eyebrow("Probe")
+                VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
+                    Text("Probe").cubbyEyebrow()
                     Image(decorative: probe, scale: 1)
                         .resizable()
                         .scaledToFill()
                         .frame(width: 88, height: 88)
-                        .clipShape(RoundedRectangle(cornerRadius: FieldGuideTokens.radiusPanel))
+                        .clipShape(RoundedRectangle(cornerRadius: CubbyTokens.radiusPanel))
                         .overlay(
-                            RoundedRectangle(cornerRadius: FieldGuideTokens.radiusPanel)
+                            RoundedRectangle(cornerRadius: CubbyTokens.radiusPanel)
                                 .strokeBorder(
-                                    FieldGuideTokens.hairline,
-                                    lineWidth: FieldGuideTokens.hairlineWidth
+                                    CubbyTokens.hairline,
+                                    lineWidth: CubbyTokens.hairlineWidth
                                 )
                         )
                 }
             }
-            VStack(alignment: .leading, spacing: FieldGuideTokens.Space.sm) {
-                Eyebrow("Matches")
+            VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
+                Text("Matches").cubbyEyebrow()
                 if let failure {
-                    Panel {
+                    SheetCard {
                         Text("Couldn't identify this photo")
-                            .font(.fieldGuideTitle)
-                            .foregroundStyle(FieldGuideTokens.graphite)
+                            .font(.cubbyTitle)
+                            .foregroundStyle(CubbyTokens.foreground)
                         DiagnosticMessage(message: failure)
-                            .font(.fieldGuideBody)
-                            .foregroundStyle(FieldGuideTokens.destructive)
+                            .font(.cubbyBody)
+                            .foregroundStyle(CubbyTokens.destructive)
                     }
                 } else if matches.isEmpty {
-                    Panel {
+                    SheetCard {
                         Text("No matches yet")
-                            .font(.fieldGuideTitle)
-                            .foregroundStyle(FieldGuideTokens.graphite)
+                            .font(.cubbyTitle)
+                            .foregroundStyle(CubbyTokens.foreground)
                         Text(
                             "Take or choose a photo to rank it against your own product covers. Lower distance is closer."
                         )
-                        .font(.fieldGuideBody)
-                        .foregroundStyle(FieldGuideTokens.graphiteSecondary)
+                        .font(.cubbyBody)
+                        .foregroundStyle(CubbyTokens.graphiteSecondary)
                         .fixedSize(horizontal: false, vertical: true)
                     }
                 } else {
-                    Panel(padding: 0, spacing: 0) {
+                    SheetCard(padding: 0, spacing: 0) {
                         ForEach(Array(matches.enumerated()), id: \.element.id) { position, match in
                             if position > 0 {
-                                PanelDivider(inset: FieldGuideTokens.Space.md + RecordRowMetrics.thumbnail)
+                                SheetCardDivider(inset: CubbyTokens.Space.md + RecordRowMetrics.thumbnail)
                             }
                             NavigationLink(value: Route.entityDetail(.product, id: match.productID.rawValue))
                             {
@@ -175,7 +175,7 @@ private struct CandidateRow: View {
     let best: Bool
 
     var body: some View {
-        RecordListRow(title: match.name, imageURL: match.imageURL, symbol: "shippingbox") {
+        CompactEntityRow(title: match.name, imageURL: match.imageURL, symbol: "shippingbox") {
             if best { Text("Best match") }
         } rail: {
             Text("Distance \(String(format: "%.3f", match.distance))")
@@ -183,6 +183,6 @@ private struct CandidateRow: View {
         } supplement: {
             EmptyView()
         }
-        .padding(.horizontal, FieldGuideTokens.Space.md)
+        .padding(.horizontal, CubbyTokens.Space.md)
     }
 }

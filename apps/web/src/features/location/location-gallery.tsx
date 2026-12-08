@@ -18,18 +18,15 @@ import {
 } from "~/entity/entity-media/entity-display-images";
 import { useLocationTree } from "~/entity/hooks/use-location-tree";
 import { LocationBreadcrumb } from "~/entity/presentation/location-breadcrumb";
+import { useHydrated } from "~/lib/hooks/use-hydrated";
+import { useIsMobile } from "~/lib/hooks/use-mobile";
 import { formatCurrency } from "~/lib/number-format";
-import { FieldRecordValue } from "~/ui/derived/record-value";
-import { useHydrated } from "~/ui/hooks/use-hydrated";
-import { useIsMobile } from "~/ui/hooks/use-mobile";
-import { Image } from "~/ui/media/image";
+import { Visualization, visualizationState } from "~/ui/data-ink/visualization";
+import { Image } from "~/ui/domain/image";
+import { FieldRecordValue } from "~/ui/machinery/record-value";
 import { Button } from "~/ui/primitives/button";
-import { tryFormatAmount } from "~/ui/text/format-amount";
-import { NoneValue } from "~/ui/text/none-value";
-import {
-  Visualization,
-  visualizationState,
-} from "~/ui/visualizations/visualization";
+import { tryFormatAmount } from "~/ui/primitives/format-amount";
+import { NoneValue } from "~/ui/primitives/none-value";
 
 import { GalleryHeader, type EmptyFilter } from "./gallery-header";
 import { GallerySidebar } from "./gallery-sidebar";

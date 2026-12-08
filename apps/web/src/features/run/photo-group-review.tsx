@@ -71,20 +71,14 @@ import { ripple } from "~/integrations/tanstack-query/cache-tags";
 import { photoImport } from "~/integrations/tanstack-query/generated/domains/photoImport.gen";
 import { invalidateOperationTags } from "~/integrations/tanstack-query/operation-cache";
 import { createRequestBatcher } from "~/integrations/tanstack-query/request-batcher";
-import { Picker as SuggestPicker } from "~/ui/combobox/picker";
-import { EmptyState } from "~/ui/feedback/empty-state";
-import { showErrorToast } from "~/ui/feedback/error-details";
-import { InlineLoadFailure } from "~/ui/feedback/load-failure";
-import { LoadingLine } from "~/ui/feedback/loading-line";
-import { useIsMobile } from "~/ui/hooks/use-mobile";
-import { Disclosure } from "~/ui/layout/disclosure";
-import { Panel } from "~/ui/layout/panel";
-import { Row } from "~/ui/layout/row";
-import { Section } from "~/ui/layout/section";
-import { Stack } from "~/ui/layout/stack";
-import { MoreMenuTrigger } from "~/ui/navigation/more-menu-trigger";
+import { useIsMobile } from "~/lib/hooks/use-mobile";
+import { Facts } from "~/ui/domain/facts";
+import { RecordList, RecordRow } from "~/ui/domain/record-list";
+import { Picker as SuggestPicker } from "~/ui/forms/picker";
+import { Badge } from "~/ui/primitives/badge";
 import { Button } from "~/ui/primitives/button";
 import { Checkbox } from "~/ui/primitives/checkbox";
+import { Description } from "~/ui/primitives/description";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -94,14 +88,20 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "~/ui/primitives/dropdown-menu";
+import { EmptyState } from "~/ui/primitives/empty-state";
+import { showErrorToast } from "~/ui/primitives/error-details";
+import { InlineTextDiff } from "~/ui/primitives/inline-text-diff";
 import { Input } from "~/ui/primitives/input";
 import { Kbd } from "~/ui/primitives/kbd";
-import { Facts } from "~/ui/records/facts";
-import { RecordList, RecordRow } from "~/ui/records/record-list";
-import { Badge } from "~/ui/reui/badge";
-import { Description } from "~/ui/text/description";
-import { InlineTextDiff } from "~/ui/text/inline-text-diff";
-import { StatusText } from "~/ui/text/status-text";
+import { InlineLoadFailure } from "~/ui/primitives/load-failure";
+import { LoadingLine } from "~/ui/primitives/loading-line";
+import { StatusText } from "~/ui/primitives/status-text";
+import { Disclosure } from "~/ui/surfaces/disclosure";
+import { MoreMenuTrigger } from "~/ui/surfaces/more-menu-trigger";
+import { Panel } from "~/ui/surfaces/panel";
+import { Row } from "~/ui/surfaces/row";
+import { Section } from "~/ui/surfaces/section";
+import { Stack } from "~/ui/surfaces/stack";
 
 import {
   photoReviewPollInterval,

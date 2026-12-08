@@ -3,8 +3,8 @@ import { type QueryClient, useQueryClient } from "@tanstack/react-query";
 import { useMemo } from "react";
 
 import { entityMetadata, useEntityMetadata } from "~/entity/metadata";
-import type { PickerOption } from "~/ui/combobox/picker-option";
-import { OptionGlyph } from "~/ui/media/option-glyph";
+import { OptionGlyph } from "~/ui/domain/option-glyph";
+import type { PickerOption } from "~/ui/forms/picker-option";
 
 /** Trade glyphs and choices share the canonical declaration's scoped roster. */
 function tradeRoster(queryClient: QueryClient) {

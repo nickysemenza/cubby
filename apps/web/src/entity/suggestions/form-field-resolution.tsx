@@ -29,15 +29,15 @@ import { WhyValue } from "~/entity/fields/explanation/why-value";
 import { resolutionActionClassName } from "~/entity/fields/field-resolution";
 import { useEntityMetadata } from "~/entity/metadata";
 import { fieldExplanation } from "~/integrations/tanstack-query/generated/domains/fieldExplanation.gen";
-import { SourceStack } from "~/ui/derived/source-stack";
+import { SourceStack } from "~/ui/machinery/source-stack";
 import { Button } from "~/ui/primitives/button";
+import { Description } from "~/ui/primitives/description";
 import {
   Popover,
   PopoverContent,
   PopoverTitle,
   PopoverTrigger,
 } from "~/ui/primitives/popover";
-import { Description } from "~/ui/text/description";
 
 import { useFieldSuggestionContext } from "./field-suggestion-provider";
 

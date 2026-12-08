@@ -14,8 +14,8 @@ import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { machinery as machineryOperations } from "~/integrations/tanstack-query/generated/domains/machinery.gen";
 import { formatDuration } from "~/lib/format-duration";
 import { formatCount } from "~/lib/number-format";
-import { ProgressMeter } from "~/ui/feedback/progress-meter";
-import { Disclosure } from "~/ui/layout/disclosure";
+import { ProgressMeter } from "~/ui/primitives/progress-meter";
+import { Disclosure } from "~/ui/surfaces/disclosure";
 
 import { clockTime, isHoldCause, waitCauseLabel } from "./run-health-model";
 import { runHealthPollInterval } from "./run-polling";

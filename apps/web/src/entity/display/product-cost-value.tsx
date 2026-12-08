@@ -3,13 +3,13 @@ import { fieldValueOf } from "@cubby/schemas/field-envelope";
 import { countLabel } from "@cubby/shared/pluralize";
 
 import { formatCurrency } from "~/lib/number-format";
+import { useDenseCell } from "~/ui/data-ink/stacked-value";
 import {
   DENSE_WAITING_VALUE_NODE,
   WAITING_VALUE_NODE,
-} from "~/ui/derived/value-mark";
+} from "~/ui/machinery/value-mark";
+import { NoneValue } from "~/ui/primitives/none-value";
 import { LazyTooltip } from "~/ui/primitives/tooltip";
-import { NoneValue } from "~/ui/text/none-value";
-import { useDenseCell } from "~/ui/values/stacked-value";
 
 /** Cost renders only its canonical snapshot; its shared explanation owns source details. */
 export function ProductCostValue({
