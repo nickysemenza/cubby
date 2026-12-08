@@ -19,6 +19,12 @@ const WORKER_REQUEST_CONNECTIONS = {
  */
 const BACKGROUND_CONNECTIONS = 2;
 
+/**
+ * Bound background pool connection acquisition so a stalled Hyperdrive origin
+ * fails fast (and surfaces a retryable checkout error) instead of hanging.
+ */
+const BACKGROUND_CONNECTION_TIMEOUT_MS = 10_000;
+
 export interface RequestDbConnections {
   mcp?: boolean;
   strong: string;
@@ -98,7 +104,11 @@ export class DatabaseRuntimeResolver {
         role,
         () => (scope.clientOrdinal = (scope.clientOrdinal ?? 0) + 1),
         scope.connections.poolIdleTimeoutMs,
-        scope.connections.mcp ? 3_000 : undefined,
+        scope.kind === "background"
+          ? BACKGROUND_CONNECTION_TIMEOUT_MS
+          : scope.connections.mcp
+            ? 3_000
+            : undefined,
         scope.kind === "background"
           ? undefined
           : role === "bounded-stale"

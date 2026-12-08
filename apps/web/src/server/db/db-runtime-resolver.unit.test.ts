@@ -69,11 +69,33 @@ describe("DatabaseRuntimeResolver", () => {
     },
   );
 
-  it("shares one two-socket pool between both roles in a background invocation", () => {
-    const { calls, resolver } = resolverFor({
+  it("shares one two-socket pool with a 10s connect timeout between both roles in a background invocation", () => {
+    const connectTimeouts: Array<number | undefined> = [];
+    const calls: Array<{
+      connectionString: string;
+      maxConnections: number;
+      role: RequestDbRole;
+    }> = [];
+    const scope: RequestDatabaseRuntimeScope = {
       kind: "background",
       connections,
       runtimes: {},
+    };
+    const resolver = new DatabaseRuntimeResolver({
+      requestScope: () => scope,
+      moduleRuntime: () => undefined,
+      createRuntime: (
+        connectionString,
+        maxConnections,
+        role,
+        _ordinal,
+        _idle,
+        connectionTimeoutMs,
+      ) => {
+        calls.push({ connectionString, maxConnections, role });
+        connectTimeouts.push(connectionTimeoutMs);
+        return databaseRuntime();
+      },
     });
     const stale = resolver.resolve("bounded-stale");
     expect(resolver.resolve("strong")).toBe(stale);
@@ -84,6 +106,7 @@ describe("DatabaseRuntimeResolver", () => {
         role: "strong",
       },
     ]);
+    expect(connectTimeouts).toEqual([10_000]);
   });
 
   it.each(["http", "background"] as const)(

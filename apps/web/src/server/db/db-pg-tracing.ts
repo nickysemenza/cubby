@@ -4,7 +4,13 @@ import pg from "pg";
 import { databaseStatementForTrace } from "~/server/db/db-query-telemetry";
 import { interactiveStatementTimeoutMs } from "~/server/db/interactive-read-budget";
 import { createAppError } from "~/server/errors/app-error";
-import { observeDatabaseWriteStatement } from "~/server/errors/db-errors";
+import {
+  findPgError,
+  isStatementTimeout,
+  isTransactionTimeout,
+  isTransientConnectionError,
+  observeDatabaseWriteStatement,
+} from "~/server/errors/db-errors";
 
 import {
   databaseTraceCaller,
@@ -42,6 +48,111 @@ export type RequestDbRole = "strong" | "bounded-stale";
 const DB_SYSTEM = "postgresql";
 const DB_NAMESPACE = "cubby";
 const RESULT_SIZE_SAMPLE_RATE = 0.01;
+
+const EVICT_PG_CODES = new Set(["57P02", "57P03", "57P04", "58000"]);
+const EVICT_SOCKET_CODES = new Set([
+  "ECONNRESET",
+  "ECONNREFUSED",
+  "EPIPE",
+  "ETIMEDOUT",
+  "EHOSTUNREACH",
+  "ENETUNREACH",
+  "ENOTCONN",
+  "ERR_SOCKET_CLOSED",
+]);
+const EVICT_CONNECTION_MESSAGE =
+  /Connection terminated|Connection ended|Connection closed|Client has encountered a connection error|Client was closed|Socket is closed|socket closed|socket hang up|stream closed|stream destroyed|origin database was lost/iu;
+
+function hasBrokenTransportCause(error: unknown, depth = 0): boolean {
+  if (depth >= 8 || !error || typeof error !== "object") return false;
+  try {
+    if (
+      "code" in error &&
+      typeof error.code === "string" &&
+      EVICT_SOCKET_CODES.has(error.code)
+    ) {
+      return true;
+    }
+    if (
+      "message" in error &&
+      typeof error.message === "string" &&
+      EVICT_CONNECTION_MESSAGE.test(error.message)
+    ) {
+      return true;
+    }
+    return (
+      "cause" in error &&
+      error.cause !== undefined &&
+      hasBrokenTransportCause(error.cause, depth + 1)
+    );
+  } catch {
+    // Driver error properties can be accessors; eviction checks must not throw.
+    return false;
+  }
+}
+
+/**
+ * True when a query failure leaves a checked-out pg client or its Hyperdrive
+ * socket poisoned, aborted, or unsafe to return to the idle pool.
+ */
+export function shouldEvictClient(error: unknown): boolean {
+  if (
+    isTransientConnectionError(error) ||
+    isTransactionTimeout(error) ||
+    isStatementTimeout(error)
+  ) {
+    return true;
+  }
+  const pgCode = findPgError(error)?.code;
+  if (pgCode && EVICT_PG_CODES.has(pgCode)) return true;
+  return hasBrokenTransportCause(error);
+}
+
+const poolErrorListeners = new WeakSet<pg.Pool>();
+const evictedReleaseFns = new WeakSet<pg.PoolClient["release"]>();
+
+const poolErrorFields = (
+  error: Error,
+  role: RequestDbRole,
+  client?: pg.PoolClient,
+) => ({
+  role,
+  clientOrdinal: client ? databaseClientOrdinal(client) : undefined,
+  errorName: error.name,
+  errorMessage: error.message,
+  errorCode:
+    findPgError(error)?.code ??
+    ("code" in error && typeof error.code === "string"
+      ? error.code
+      : undefined),
+});
+
+/**
+ * Attach an idempotent `pool.on("error")` listener so unexpected idle-client
+ * socket disconnects log a warning instead of crashing the isolate.
+ */
+export const attachPoolErrorListener = (
+  pool: pg.Pool,
+  role: RequestDbRole,
+): void => {
+  if (typeof pool.on !== "function" || poolErrorListeners.has(pool)) return;
+  poolErrorListeners.add(pool);
+  pool.on("error", (error: Error, client?: pg.PoolClient) => {
+    log.warn(
+      "Idle database client error",
+      poolErrorFields(error, role, client),
+    );
+  });
+};
+
+const evictClientOnRelease = (client: pg.PoolClient): void => {
+  const release = client.release;
+  if (typeof release !== "function" || evictedReleaseFns.has(release)) return;
+  const evictRelease: pg.PoolClient["release"] = () =>
+    release.call(client, true);
+  evictedReleaseFns.add(evictRelease);
+  client.release = evictRelease;
+};
 
 /** Estimate bytes for decoded rows without cloning the full result into one string. */
 function sampledJsonBytes(rows: readonly unknown[]): number | undefined {
@@ -254,6 +365,7 @@ export const observePgPoolAndClientQueries = <T extends pg.Pool>(
 };
 
 const traceQuery = (
+  client: pg.PoolClient,
   run: QueryBridge,
   getTransaction: () => boolean,
   role: RequestDbRole,
@@ -308,7 +420,16 @@ const traceQuery = (
             );
           }
           return response;
+        } catch (error) {
+          if (shouldEvictClient(error)) {
+            evictClientOnRelease(client);
+            span.setAttribute("db.pool.evicted", true);
+          }
+          throw error;
         } finally {
+          if (evictedReleaseFns.has(client.release)) {
+            span.setAttribute("db.pool.evicted", true);
+          }
           finishQuery();
         }
       });
@@ -434,8 +555,7 @@ const budgetClientQuery = (
         const timeout = new Promise<never>((_resolve, reject) => {
           timer = setTimeout(() => {
             timedOut = true;
-            const release = client.release;
-            client.release = () => release.call(client, true);
+            evictClientOnRelease(client);
             reject(statementTimeoutError());
           }, timeoutMs);
         });
@@ -464,8 +584,7 @@ const budgetClientQuery = (
           await query("ROLLBACK");
         } catch {
           // SILENT: discard the unusable lease and return the original error.
-          const release = client.release;
-          client.release = () => release.call(client, true);
+          evictClientOnRelease(client);
         }
         throw error;
       }
@@ -498,12 +617,31 @@ const traceClient = <T extends pg.PoolClient>(
   originStatementTimeoutMs: number,
 ): T => {
   if (tracedClients.has(client)) return client;
+  if (typeof client.on === "function") {
+    client.on("error", (error: Error) => {
+      evictClientOnRelease(client);
+      if (
+        typeof client.listenerCount !== "function" ||
+        client.listenerCount("error") <= 1
+      ) {
+        log.warn(
+          "Checked-out database client error",
+          poolErrorFields(error, role, client),
+        );
+      }
+    });
+  }
   const rawQuery = queryBridge(client.query.bind(client));
   // Serialize outside the span so it times execution, not the wait.
   client.query = serializeQueries(
     budgetClientQuery(
       client,
-      traceQuery(rawQuery, () => transactionState.get(client) ?? false, role),
+      traceQuery(
+        client,
+        rawQuery,
+        () => transactionState.get(client) ?? false,
+        role,
+      ),
       originStatementTimeoutMs,
     ),
     role,
@@ -517,6 +655,7 @@ export const tracePool = (
   role: RequestDbRole,
   originStatementTimeoutMs = 0,
 ): pg.Pool => {
+  attachPoolErrorListener(pool, role);
   const rawQuery = queryBridge(pool.query.bind(pool));
   const rawConnect = connectBridge(pool.connect.bind(pool));
 
@@ -582,10 +721,18 @@ export const tracePool = (
     if (isCallbackQuery(args)) return rawQuery(...args);
     if (isStreamQuery(args)) return rawQuery(...args);
     return acquire(false).then(async (client) => {
+      let failed: unknown;
       try {
         return await queryBridge(client.query.bind(client))(...args);
+      } catch (error) {
+        failed = error;
+        throw error;
       } finally {
-        client.release();
+        if (failed !== undefined && shouldEvictClient(failed)) {
+          client.release(true);
+        } else {
+          client.release();
+        }
       }
     });
   };
