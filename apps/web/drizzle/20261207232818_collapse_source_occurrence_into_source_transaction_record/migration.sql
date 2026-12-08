@@ -184,6 +184,36 @@ WHERE a."recordKey" = 'sourceOccurrence:' || m."occurrenceId"::text;--> statemen
 ALTER TABLE "SourceTransactionRecord" ALTER COLUMN "eventId" SET NOT NULL;--> statement-breakpoint
 ALTER TABLE "SourceTransactionRecord" DROP CONSTRAINT "SourceTransactionRecord_occurrenceId_SourceOccurrence_id_fk";--> statement-breakpoint
 ALTER TABLE "FinancialEvidenceAlias" DROP CONSTRAINT "FinancialEvidenceAlias_occurrenceId_SourceOccurrence_id_fk";--> statement-breakpoint
+CREATE TEMP TABLE "_occ_event_map" (
+  "occurrenceId" uuid PRIMARY KEY,
+  "anchorId" uuid NOT NULL
+) ON COMMIT DROP;--> statement-breakpoint
+INSERT INTO "_occ_event_map" ("occurrenceId", "anchorId")
+WITH RECURSIVE chain ("occurrenceId", "stepId", depth) AS (
+  SELECT o.id, o.id, 0 FROM "SourceOccurrence" o
+  UNION ALL
+  SELECT c."occurrenceId", o."supersededByOccurrenceId", c.depth + 1
+  FROM chain c
+  JOIN "SourceOccurrence" o ON o.id = c."stepId"
+  WHERE o."supersededByOccurrenceId" IS NOT NULL AND c.depth < 20
+)
+SELECT DISTINCT ON (c."occurrenceId") c."occurrenceId", m."anchorId"
+FROM chain c
+JOIN "_occ_anchor_map" m ON m."occurrenceId" = c."stepId"
+ORDER BY c."occurrenceId", c.depth;--> statement-breakpoint
+UPDATE "AuditLog" a
+SET "entityKind" = 'sourceTransactionRecord', "entityId" = m."anchorId"
+FROM "_occ_event_map" m
+WHERE a."entityKind" = 'sourceOccurrence'
+  AND a."entityId" = m."occurrenceId";--> statement-breakpoint
+DELETE FROM "AuditLog" WHERE "entityKind" = 'sourceOccurrence';--> statement-breakpoint
+UPDATE "AiUsage" u
+SET "entityKind" = 'sourceTransactionRecord', "entityId" = m."anchorId"
+FROM "_occ_event_map" m
+WHERE u."entityKind" = 'sourceOccurrence'
+  AND u."entityId" = m."occurrenceId";--> statement-breakpoint
+DELETE FROM "SearchDocument" WHERE "entityKind" = 'sourceOccurrence';--> statement-breakpoint
+DELETE FROM "DataException" WHERE "entityKind" = 'sourceOccurrence';--> statement-breakpoint
 DROP TABLE "SourceOccurrence";--> statement-breakpoint
 DELETE FROM "Entity" WHERE kind = 'sourceOccurrence';--> statement-breakpoint
 ALTER TABLE "SourceTransactionRecord" DROP CONSTRAINT "SourceTransactionRecord_id_occurrence_key";--> statement-breakpoint
