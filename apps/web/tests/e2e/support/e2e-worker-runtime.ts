@@ -4,13 +4,13 @@ import {
   harnessExplorerUrl,
   sanitizeWorkerdLogs,
   type WorkerdLog,
-} from "#web/tooling/e2e-workerd-logs.ts";
-import { scenarioControls } from "#web/tooling/purchase-agent-workerd-harness.ts";
-import { WORKERD_PROFILES } from "#web/tooling/workerd-harness.ts";
+} from "#web/tooling/e2e/e2e-workerd-logs.ts";
+import { scenarioControls } from "#web/tooling/e2e/purchase-agent-workerd-harness.ts";
+import { WORKERD_PROFILES } from "#web/tooling/workerd/workerd-harness.ts";
 import {
   openWorkerdRuntime,
   type WorkerdRuntimeOptions,
-} from "#web/tooling/workerd-runtime.ts";
+} from "#web/tooling/workerd/workerd-runtime.ts";
 import { createE2EDatabase } from "./e2e-database";
 
 type E2EStorageState = Awaited<ReturnType<APIRequestContext["storageState"]>>;

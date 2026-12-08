@@ -11,9 +11,9 @@ import {
 import { and, eq, sql } from "drizzle-orm";
 import type { PgTable } from "drizzle-orm/pg-core";
 import { createRepoEntity } from "tooling/factories/repo";
-import { insertSettlementTransaction } from "tooling/settlement-fixtures";
-import { expectStatementBudget } from "tooling/statement-budget";
-import { withTestDb } from "tooling/test-setup";
+import { insertSettlementTransaction } from "tooling/test/settlement-fixtures";
+import { expectStatementBudget } from "tooling/test/statement-budget";
+import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vitest";
 import { z } from "zod";
 

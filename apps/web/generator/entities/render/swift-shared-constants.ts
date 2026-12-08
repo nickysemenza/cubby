@@ -30,7 +30,7 @@ import {
 import {
   readAppOrigin,
   readR2PublicUrl,
-} from "#web/tooling/cloudflare-public-config.ts";
+} from "#web/tooling/workerd/cloudflare-public-config.ts";
 import { generatedHeader } from "../../artifacts.ts";
 import type { EntityArtifacts } from "../declarations.ts";
 

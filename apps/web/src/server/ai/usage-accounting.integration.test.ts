@@ -17,7 +17,7 @@ import {
 } from "@earendil-works/pi-ai";
 import { fromPartial } from "@total-typescript/shoehorn";
 import { eq } from "drizzle-orm";
-import { withTestDb } from "tooling/test-setup";
+import { withTestDb } from "tooling/test/test-setup";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { AiBudgetExhaustedError } from "~/server/ai/budget";

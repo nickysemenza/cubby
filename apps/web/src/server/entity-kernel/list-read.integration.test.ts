@@ -2,8 +2,8 @@ import { vendorOut } from "@cubby/schemas/entities/vendor";
 import { fieldValueOf } from "@cubby/schemas/field-envelope";
 import { parseShortcodeFor } from "@cubby/schemas/identifiers";
 import { type LedgerPartyShortcode } from "@cubby/schemas/identifiers";
-import { expectStatementBudget } from "tooling/statement-budget";
-import { TEST_ACTOR, withTestDb } from "tooling/test-setup";
+import { expectStatementBudget } from "tooling/test/statement-budget";
+import { TEST_ACTOR, withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vitest";
 
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";

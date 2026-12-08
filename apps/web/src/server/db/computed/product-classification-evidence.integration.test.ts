@@ -1,8 +1,8 @@
 import { parseEntityId } from "@cubby/schemas/identifiers";
 import { eq, sql } from "drizzle-orm";
 import type { PgTable } from "drizzle-orm/pg-core";
-import { taxonomyId } from "tooling/product-category-fixtures";
-import { withTestDb } from "tooling/test-setup";
+import { taxonomyId } from "tooling/test/product-category-fixtures";
+import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vitest";
 
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";

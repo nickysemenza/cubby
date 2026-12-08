@@ -4,8 +4,8 @@ import type {
 } from "@cubby/schemas/identifiers";
 import { moneyToMinor } from "@cubby/shared";
 import { sql } from "drizzle-orm";
-import { insertSettlementTransaction } from "tooling/settlement-fixtures";
-import { withTestDb } from "tooling/test-setup";
+import { insertSettlementTransaction } from "tooling/test/settlement-fixtures";
+import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vitest";
 
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";

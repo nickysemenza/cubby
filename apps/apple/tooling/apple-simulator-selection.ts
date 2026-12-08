@@ -1,4 +1,4 @@
-import type { SimulatorInventory } from "../../web/tooling/simulator-inventory-schema.ts";
+import type { SimulatorInventory } from "../../web/tooling/native/simulator-inventory-schema.ts";
 
 export const iosSimulatorDeviceType =
   "com.apple.CoreSimulator.SimDeviceType.iPhone-17";

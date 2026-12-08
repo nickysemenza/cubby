@@ -4,12 +4,12 @@ import { withDerivedRefresh } from "./derived-refresh";
 import { disableBrowserSentry } from "./browser-bootstrap";
 import { getFixtureDb } from "../fixtures/core";
 
-import { retryStaleKeepAlive } from "#web/tooling/stale-keep-alive.ts";
+import { retryStaleKeepAlive } from "#web/tooling/e2e/stale-keep-alive.ts";
 import {
   WORKERD_EXPLORER_ANNOTATION,
   WORKERD_LOGS_ATTACHMENT,
-} from "#web/tooling/e2e-workerd-logs.ts";
-import type { WorkerdProfile } from "#web/tooling/workerd-harness.ts";
+} from "#web/tooling/e2e/e2e-workerd-logs.ts";
+import type { WorkerdProfile } from "#web/tooling/workerd/workerd-harness.ts";
 import {
   createE2EWorkerRuntime,
   type E2EWorkerRuntime,

@@ -1,5 +1,5 @@
 import { and, eq, inArray } from "drizzle-orm";
-import { TEST_HOME_ID, withTestDb } from "tooling/test-setup";
+import { TEST_HOME_ID, withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vitest";
 
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";

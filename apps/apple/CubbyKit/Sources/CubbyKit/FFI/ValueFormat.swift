@@ -1,7 +1,7 @@
 import CubbyFFI
 
 /// The value formats web and native print identically, from the Rust the web calls as WASM
-/// (`recipebridge/src/display_format.rs`; pinned by `golden-vectors/display-format.json`). Swift
+/// (`crates/recipebridge/src/display_format.rs`; pinned by `golden-vectors/display-format.json`). Swift
 /// never formats a currency, bare number, amount, or nutrition estimate itself.
 public enum ValueFormat {
     public enum CompactUnit: Sendable {

@@ -3,7 +3,10 @@ import { readMigrationFiles } from "drizzle-orm/migrator";
 import { existsSync, realpathSync } from "node:fs";
 import path from "node:path";
 
-import { readSourceIdentity, sourceReleaseVars } from "../source-identity.ts";
+import {
+  readSourceIdentity,
+  sourceReleaseVars,
+} from "../workerd/source-identity.ts";
 
 export interface DevProfile {
   schemaVersion: 1;

@@ -21,7 +21,7 @@ import {
   SHORTCODE_PREFIX,
 } from "@cubby/shared";
 import { eq, sql } from "drizzle-orm";
-import { raceUniqueInsert, withTestDb } from "tooling/test-setup";
+import { raceUniqueInsert, withTestDb } from "tooling/test/test-setup";
 import { describe, expect, expectTypeOf, it, vi } from "vitest";
 
 import { databaseForTransaction, getDb } from "~/server/db/helpers/core";

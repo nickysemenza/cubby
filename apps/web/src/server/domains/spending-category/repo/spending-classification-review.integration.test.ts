@@ -3,9 +3,9 @@ import { fromAny } from "@total-typescript/shoehorn";
 import { sql } from "drizzle-orm";
 import { createEntity } from "tooling/factories/create";
 import { createRepoIdentity } from "tooling/factories/repo";
-import { taxonomyShortcode } from "tooling/product-category-fixtures";
 import { buildKernelContext } from "tooling/scenarios/context";
-import { withTestDb } from "tooling/test-setup";
+import { taxonomyShortcode } from "tooling/test/product-category-fixtures";
+import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vitest";
 
 import { setFieldsFixture } from "~/server/ai/fields/fields.fixtures";

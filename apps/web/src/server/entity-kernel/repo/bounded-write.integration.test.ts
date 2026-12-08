@@ -2,7 +2,7 @@ import { taskCreateInput } from "@cubby/schemas/entities/task";
 import { testUserId } from "@cubby/schemas/testing";
 import { createRepoEntity } from "tooling/factories/repo";
 import { buildKernelContext } from "tooling/scenarios/context";
-import { TEST_USER_ID, withTestDb } from "tooling/test-setup";
+import { TEST_USER_ID, withTestDb } from "tooling/test/test-setup";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import { mock } from "~/lib/test/mock-schema";

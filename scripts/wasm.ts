@@ -56,13 +56,13 @@ export function prepareWasm(mode: string | undefined, runTarget: () => void) {
   if (mode === "--fingerprint") console.log(fingerprint());
   else if (mode === "--build") {
     for (const [output, source, flags] of [
-      ["worker", "recipebridge", ["--", "--features", "wasm"]],
+      ["worker", "crates/recipebridge", ["--", "--features", "wasm"]],
       [
         "browser",
-        "recipebridge",
+        "crates/recipebridge",
         ["--", "--no-default-features", "--features", "wasm"],
       ],
-      ["cookbook", "cookbook-wasm", []],
+      ["cookbook", "crates/cookbook-wasm", []],
     ] as const) {
       execFileSync(
         "wasm-pack",

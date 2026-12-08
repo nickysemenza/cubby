@@ -1,7 +1,7 @@
 import { defineConfig, devices } from "@playwright/test";
 
-import type { WorkerdProfile } from "./tooling/workerd-harness";
-import { prepareE2EProcessEnvironment } from "./tooling/e2e-process-env";
+import type { WorkerdProfile } from "./tooling/workerd/workerd-harness";
+import { prepareE2EProcessEnvironment } from "./tooling/e2e/e2e-process-env";
 
 prepareE2EProcessEnvironment();
 

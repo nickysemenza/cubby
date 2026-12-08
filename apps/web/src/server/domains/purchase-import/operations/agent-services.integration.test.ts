@@ -2,7 +2,7 @@ import { cubbyPiProviders, piTokenUsage } from "@cubby/shared/ai/pi-providers";
 import { createModels } from "@earendil-works/pi-ai";
 import { fromPartial } from "@total-typescript/shoehorn";
 import { eq } from "drizzle-orm";
-import { withTestDb } from "tooling/test-setup";
+import { withTestDb } from "tooling/test/test-setup";
 import {
   afterAll,
   afterEach,

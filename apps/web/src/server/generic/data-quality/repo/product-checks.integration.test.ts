@@ -2,7 +2,7 @@ import { entitySummary } from "@cubby/schemas/entity-summary";
 import { productFiltersSchema } from "@cubby/schemas/product";
 import { workQueueInput } from "@cubby/schemas/work-queue";
 import { sql } from "drizzle-orm";
-import { withTestDb } from "tooling/test-setup";
+import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vitest";
 
 import { repositoryQueries } from "~/server/db/repository-access.boundary";

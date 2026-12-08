@@ -9,7 +9,7 @@ import {
   evalCostUsd,
   meteredStructuredPorts,
 } from "tooling/ai/eval-support";
-import { localSecret } from "tooling/local-secret";
+import { localSecret } from "tooling/local-providers/local-secret";
 import { expect, it } from "vitest";
 
 import { hasMailForwardingEvidence } from "~/server/domains/purchase-import/policy/mail-owner";

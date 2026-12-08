@@ -1,7 +1,7 @@
 import { kernelStage, type KernelGap } from "@cubby/schemas/kernel/stage";
 import { sql } from "drizzle-orm";
 import { createRepoIdentity } from "tooling/factories/repo";
-import { withTestDb } from "tooling/test-setup";
+import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vitest";
 
 import { getDb, withTransaction } from "~/server/db/helpers/core";

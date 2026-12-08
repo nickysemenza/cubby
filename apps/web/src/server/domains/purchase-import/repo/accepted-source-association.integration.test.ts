@@ -7,7 +7,7 @@ import { importSourceKind } from "@cubby/schemas/purchase-import";
 import { nullableMinorToMoney } from "@cubby/shared";
 import { eq, sql } from "drizzle-orm";
 import type { PgTable } from "drizzle-orm/pg-core";
-import { withTestDb } from "tooling/test-setup";
+import { withTestDb } from "tooling/test/test-setup";
 import { beforeAll, describe, expect, it } from "vitest";
 
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";

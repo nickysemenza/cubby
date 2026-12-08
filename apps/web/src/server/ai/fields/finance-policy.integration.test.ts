@@ -1,7 +1,7 @@
 import type { FieldSuggestionsInput } from "@cubby/schemas/ai";
 import { spendingCategoryShortcode } from "@cubby/schemas/identifiers";
 import { eq } from "drizzle-orm";
-import { withTestDb } from "tooling/test-setup";
+import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it, vi } from "vitest";
 
 import type { DecisionPort } from "~/server/ai/decision-model";

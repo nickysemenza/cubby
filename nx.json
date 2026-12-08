@@ -51,7 +51,7 @@
       "{workspaceRoot}/**/*",
       "!{workspaceRoot}/apps/apple/*.{json,ts,tsx,js,jsx}",
       "!{workspaceRoot}/apps/apple/{App,CubbyKit,Generated,docs,e2e}/**/*.{json,ts,tsx,js,jsx}",
-      "!{workspaceRoot}/cubby-ffi/**",
+      "!{workspaceRoot}/crates/cubby-ffi/**",
       "!{workspaceRoot}/**/*.md",
       "!{workspaceRoot}/.claude/**"
     ],
@@ -84,9 +84,9 @@
     // configuration that runs them. rust-toolchain.toml names a floating
     // channel, so the compiler version is keyed too.
     "rustGate": [
-      "{workspaceRoot}/recipebridge/**/*",
-      "{workspaceRoot}/cookbook-wasm/**/*",
-      "{workspaceRoot}/cubby-ffi/**/*",
+      "{workspaceRoot}/crates/recipebridge/**/*",
+      "{workspaceRoot}/crates/cookbook-wasm/**/*",
+      "{workspaceRoot}/crates/cubby-ffi/**/*",
       "{workspaceRoot}/Cargo.{toml,lock}",
       "{workspaceRoot}/rust-toolchain.toml",
       // Cargo, rustfmt, and Clippy read configuration from ancestor directories.

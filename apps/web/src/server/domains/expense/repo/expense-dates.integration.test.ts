@@ -1,7 +1,7 @@
 import { expenseCreateInput } from "@cubby/schemas/project";
 import { wholeCentToMinor } from "@cubby/shared";
 import { eq } from "drizzle-orm";
-import { withTestDb } from "tooling/test-setup";
+import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vitest";
 
 import { UNKNOWN_OWNERSHIP } from "~/lib/tool-timeline";

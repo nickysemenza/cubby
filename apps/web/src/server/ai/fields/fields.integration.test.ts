@@ -13,8 +13,8 @@ import { FIELDS_SCOPE } from "@cubby/schemas/kernel/capability";
 import { fromAny, fromPartial } from "@total-typescript/shoehorn";
 import { and, asc, eq, getTableName, inArray, sql } from "drizzle-orm";
 import { createRepoEntity } from "tooling/factories/repo";
-import { seedFieldSuggestion } from "tooling/shared-suggestion-fixtures";
-import { withTestDb } from "tooling/test-setup";
+import { seedFieldSuggestion } from "tooling/test/shared-suggestion-fixtures";
+import { withTestDb } from "tooling/test/test-setup";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 

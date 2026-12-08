@@ -130,7 +130,7 @@ export function registerProductionBlobStorage(
   registeredProductionStorage = storage;
 }
 
-/** Test-only hook installed by `tooling/test-setup.ts` when `MEDIA_BUCKET` is absent. */
+/** Test-only hook installed by `tooling/test/test-setup.ts` when `MEDIA_BUCKET` is absent. */
 export function setTestBlobStorage(storage: ObjectBlobStorage | null): void {
   testBlobStorage = storage;
 }

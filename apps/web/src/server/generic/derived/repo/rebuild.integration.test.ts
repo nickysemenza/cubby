@@ -1,7 +1,7 @@
 import { entitySchema } from "@cubby/schemas/entity";
 import { fromPartial } from "@total-typescript/shoehorn";
 import { sql } from "drizzle-orm";
-import { withTestDb } from "tooling/test-setup";
+import { withTestDb } from "tooling/test/test-setup";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import { setCfEnv } from "~/server/cf-env";

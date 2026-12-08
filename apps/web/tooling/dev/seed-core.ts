@@ -1,6 +1,6 @@
 import { backgroundTaskMessageSchema } from "@cubby/schemas/queue-messages";
 import { getBackgroundQueue } from "../../src/server/cf-env";
-import { createPostgresPool } from "../postgres-pool";
+import { createPostgresPool } from "../db/postgres-pool";
 import { buildScenarioDatabase } from "../scenarios/context";
 import { createSystemUserFixture } from "../../src/server/testing/repo.fixtures";
 import { Buffer } from "node:buffer";

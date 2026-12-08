@@ -10,7 +10,7 @@ import { FILTER_NONE } from "@cubby/schemas/filter-sentinel-fields";
 import type { ProductShortcode, PurchaseId } from "@cubby/schemas/identifiers";
 import { and, eq } from "drizzle-orm";
 import { createRepoEntity } from "tooling/factories/repo";
-import { withTestDb } from "tooling/test-setup";
+import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vitest";
 
 import { getDb } from "~/server/db/helpers/core";

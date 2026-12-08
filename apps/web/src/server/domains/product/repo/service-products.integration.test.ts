@@ -1,7 +1,7 @@
 import { eq, sql } from "drizzle-orm";
 import { createRepoEntity } from "tooling/factories/repo";
-import { taxonomyShortcode } from "tooling/product-category-fixtures";
-import { withTestDb } from "tooling/test-setup";
+import { taxonomyShortcode } from "tooling/test/product-category-fixtures";
+import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vitest";
 
 import { productRepositoryReadSchema } from "~/entity/generated/entity-schema-bindings.product.gen";

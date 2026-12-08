@@ -2,7 +2,7 @@ import { entitySchema } from "@cubby/schemas/entity";
 import { imageId } from "@cubby/schemas/identifiers";
 import { generateShortcode, parseShortcodeFor } from "@cubby/shared";
 import { eq, sql } from "drizzle-orm";
-import { withTestDb } from "tooling/test-setup";
+import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vitest";
 
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";

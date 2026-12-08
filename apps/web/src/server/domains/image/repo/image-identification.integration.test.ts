@@ -6,7 +6,7 @@ import {
 } from "@cubby/schemas/image-identification";
 import { rawImageDetail } from "@cubby/schemas/image-raw-read";
 import { eq, sql } from "drizzle-orm";
-import { withTestDb } from "tooling/test-setup";
+import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vitest";
 
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";

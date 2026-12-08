@@ -24,8 +24,8 @@ import {
   mcpRead,
   type ScriptStep,
   type ScriptValue,
-} from "../../tooling/purchase-agent-script";
-import type { ScenarioControls } from "../../tooling/purchase-agent-workerd-harness";
+} from "../../tooling/e2e/purchase-agent-script";
+import type { ScenarioControls } from "../../tooling/e2e/purchase-agent-workerd-harness";
 import {
   createEvidenceHarnessContext,
   fixtureUserId,

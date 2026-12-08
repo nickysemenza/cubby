@@ -10,7 +10,7 @@ import type { CreatableEntity, EntityOverrides } from "tooling/factories/build";
 import { createEntity } from "tooling/factories/create";
 import { fakerFromSeed, hashSeed } from "tooling/factories/faker";
 import { buildKernelContext } from "tooling/scenarios/context";
-import { TEST_USER_ID, withTestDb } from "tooling/test-setup";
+import { TEST_USER_ID, withTestDb } from "tooling/test/test-setup";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import {

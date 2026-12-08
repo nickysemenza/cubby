@@ -3,8 +3,8 @@ import { parseShortcodeFor } from "@cubby/schemas/identifiers";
 import { eq, sql } from "drizzle-orm";
 import { buildEntity } from "tooling/factories/build";
 import { createRepoIdentity } from "tooling/factories/repo";
-import { taxonomyShortcode } from "tooling/product-category-fixtures";
-import { TEST_ACTOR, withTestDb } from "tooling/test-setup";
+import { taxonomyShortcode } from "tooling/test/product-category-fixtures";
+import { TEST_ACTOR, withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vitest";
 
 import { TEXT_WHITESPACE, hasText, trimText } from "~/lib/text-whitespace";

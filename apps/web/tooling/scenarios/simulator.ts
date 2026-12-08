@@ -3,7 +3,7 @@ import { testUserId } from "@cubby/schemas/testing";
 import type { Pool } from "pg";
 
 import { seedBaseWorld } from "../factories/base-world";
-import { taxonomyShortcode } from "../product-category-fixtures";
+import { taxonomyShortcode } from "../test/product-category-fixtures";
 import { createEntity } from "../factories/create";
 import { buildKernelContext, buildScenarioDatabase } from "./context";
 import { insertWithShortcode } from "~/server/generic/shortcode/repo/shortcode-utils";

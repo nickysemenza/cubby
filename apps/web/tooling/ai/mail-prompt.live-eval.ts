@@ -12,7 +12,7 @@ import {
   evalCostUsd,
   meteredStructuredPorts,
 } from "tooling/ai/eval-support";
-import { localSecret } from "tooling/local-secret";
+import { localSecret } from "tooling/local-providers/local-secret";
 import { describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 

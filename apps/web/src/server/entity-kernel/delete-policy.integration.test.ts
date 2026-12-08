@@ -63,12 +63,12 @@ import {
   type PgColumn,
   type PgTable,
 } from "drizzle-orm/pg-core";
-import { withTestDb } from "tooling/test-setup";
+import { withTestDb } from "tooling/test/test-setup";
 import {
   seedEntity,
   TEST_HOME_SHORTCODE,
   TEST_ACTOR,
-} from "tooling/test-setup";
+} from "tooling/test/test-setup";
 import { describe, expect, it } from "vitest";
 import { z } from "zod";
 

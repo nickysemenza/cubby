@@ -1522,7 +1522,7 @@ export const noRawPgPoolRule = defineRule({
     },
     messages: {
       rawPool:
-        "Use the shared PostgreSQL pool/lease helpers (`tooling/postgres-pool.ts`, `tooling/test-database-lease.ts`, or `server/db.ts`) instead of `new Pool(...)`.",
+        "Use the shared PostgreSQL pool/lease helpers (`tooling/db/postgres-pool.ts`, `tooling/test/test-database-lease.ts`, or `server/db.ts`) instead of `new Pool(...)`.",
     },
   },
   createOnce(context) {

@@ -6,9 +6,9 @@ import {
 import { moneyToMinor } from "@cubby/shared";
 import { eq } from "drizzle-orm";
 import type { PgTable } from "drizzle-orm/pg-core";
-import { taxonomyShortcode } from "tooling/product-category-fixtures";
-import { expectStatementBudget } from "tooling/statement-budget";
-import { withTestDb } from "tooling/test-setup";
+import { taxonomyShortcode } from "tooling/test/product-category-fixtures";
+import { expectStatementBudget } from "tooling/test/statement-budget";
+import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 

@@ -14,12 +14,12 @@ import { piTokenUsage } from "@cubby/shared/ai/pi-providers";
 import { z } from "zod";
 import type { StructuredRunPorts } from "~/server/ai/run-feature";
 
-import { localSecret } from "../local-secret";
-import { type ModelSwap, modelSwapSchema } from "../responses-model-swap";
+import { localSecret } from "../local-providers/local-secret";
+import { type ModelSwap, modelSwapSchema } from "./responses-model-swap";
 
 /**
  * Shared plumbing for opt-in model evals: the candidate list, the
- * `tooling/agent-eval-model.ts` proxy that forwards the agent's model calls to
+ * `tooling/ai/agent-eval-model.ts` proxy that forwards the agent's model calls to
  * Cubby's AI Gateway or required subscription as each candidate, and usage
  * and separately billed cost accounting.
  */
@@ -172,7 +172,7 @@ export async function evalSubscriptionOutputTokens(
 
 export const subscriptionEvalModelWorker = (origin: string) => ({
   fixedModel: true as const,
-  main: "tooling/agent-eval-model.ts",
+  main: "tooling/ai/agent-eval-model.ts",
   vars: {
     ACCOUNT_ID: CF_ACCOUNT_ID,
     AI_GATEWAY_API_KEY: "",
@@ -200,7 +200,7 @@ function gatewayApiKey() {
 /** The harness model worker that bills each candidate through the Gateway. */
 export const liveEvalModelWorker = () => ({
   fixedModel: true as const,
-  main: "tooling/agent-eval-model.ts",
+  main: "tooling/ai/agent-eval-model.ts",
   vars: {
     ACCOUNT_ID: CF_ACCOUNT_ID,
     // A paid eval is never production traffic.

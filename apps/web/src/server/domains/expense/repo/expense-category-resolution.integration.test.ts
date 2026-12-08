@@ -4,7 +4,7 @@ import {
   vendorSpendingProfile,
 } from "@cubby/schemas/spending-classification";
 import { sql } from "drizzle-orm";
-import { withTestDb } from "tooling/test-setup";
+import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vitest";
 import { z } from "zod";
 

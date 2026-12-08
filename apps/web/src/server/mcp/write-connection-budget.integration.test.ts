@@ -1,6 +1,6 @@
 import { needsYouPage } from "@cubby/schemas/kernel/work";
 import { eq, sql } from "drizzle-orm";
-import { withTestDb } from "tooling/test-setup";
+import { withTestDb } from "tooling/test/test-setup";
 import { beforeEach, afterEach, describe, expect, it } from "vitest";
 import { z } from "zod";
 

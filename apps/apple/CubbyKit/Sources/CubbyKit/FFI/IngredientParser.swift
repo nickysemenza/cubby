@@ -50,7 +50,7 @@ extension IngredientParser.Amount {
 }
 
 /// The scan-code arithmetic the device still does offline, from the same Rust the server runs
-/// (`recipebridge/src/isbn.rs`): only identity, never classification — the server decides what a
+/// (`crates/recipebridge/src/isbn.rs`): only identity, never classification — the server decides what a
 /// raw scan means.
 public enum ScanCodes {
     /// The GTIN-14 a barcode or ISBN is stored as (`0` + ISBN-13 for a book), or `nil` when the

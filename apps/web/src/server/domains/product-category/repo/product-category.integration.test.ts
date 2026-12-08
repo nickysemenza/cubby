@@ -2,9 +2,9 @@ import type { ProductCategoryShortcode } from "@cubby/schemas/identifiers";
 import { rawProductCategoryOut } from "@cubby/schemas/product-category-raw-read";
 import { testShortcode } from "@cubby/schemas/testing";
 import { eq, inArray, sql } from "drizzle-orm";
-import { taxonomyShortcode } from "tooling/product-category-fixtures";
-import { expectStatementBudget } from "tooling/statement-budget";
-import { withTestDb } from "tooling/test-setup";
+import { taxonomyShortcode } from "tooling/test/product-category-fixtures";
+import { expectStatementBudget } from "tooling/test/statement-budget";
+import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vitest";
 
 import { createProductCategoryOptionsReader } from "~/server/ai/fields/registry";

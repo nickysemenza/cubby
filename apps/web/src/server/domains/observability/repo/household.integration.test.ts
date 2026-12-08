@@ -2,7 +2,7 @@ import { userId } from "@cubby/schemas/identifiers";
 import { recordSourceTransactionRecordsInput } from "@cubby/schemas/source-transaction-record";
 import { fromPartial } from "@total-typescript/shoehorn";
 import { createRepoEntity } from "tooling/factories/repo";
-import { withTestDb } from "tooling/test-setup";
+import { withTestDb } from "tooling/test/test-setup";
 import { afterEach, expect, it, vi } from "vitest";
 
 import { insertFieldsFixture } from "~/server/ai/fields/fields.fixtures";

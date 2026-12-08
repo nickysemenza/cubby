@@ -16,7 +16,7 @@ import {
 import wasm from "vite-plugin-wasm";
 import { resolveDevProfile } from "./tooling/dev-services/dev-profile.ts";
 import { devLifecycle } from "./tooling/dev/lifecycle.ts";
-import { readR2PublicUrl } from "./tooling/cloudflare-public-config.ts";
+import { readR2PublicUrl } from "./tooling/workerd/cloudflare-public-config.ts";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(__dirname, "../..");
@@ -636,7 +636,7 @@ export default defineConfig(async ({ command }): Promise<UserConfig> => {
       viteReact(),
       // Sentry bundle-size tree-shaking only. Debug ID injection, source-path
       // rewriting, client map archiving, and post-deploy uploads run in
-      // tooling/build-cf.ts and tooling/upload-sentry-sourcemaps.ts so PR CI's
+      // tooling/workerd/build-cf.ts and tooling/workerd/upload-sentry-sourcemaps.ts so PR CI's
       // Nx-cached build output deploys directly without rebuilding on main.
       ...(command === "build"
         ? [
