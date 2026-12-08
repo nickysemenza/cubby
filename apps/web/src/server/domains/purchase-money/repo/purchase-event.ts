@@ -2148,6 +2148,7 @@ export function createPurchaseEvent({
             exactPayments,
             ownedPurchases,
             bindings,
+            ownBindings,
             eventBindings,
             storedBindings,
           ] = await Promise.all([
@@ -2169,6 +2170,10 @@ export function createPurchaseEvent({
                 id: row.id,
               })),
             }),
+            // Load every binding this scope owns (including statementObservation
+            // bindings keyed on Purchase ids) so retained() sees withdrawn,
+            // revised, and superseded evidence during waits.
+            scoped.bindings({ own: true, accepted: true }),
             // These three binding views share a single fenced read for the batch.
             scoped.bindings({ events: orderEvents }),
             scoped.bindings({
@@ -2290,7 +2295,7 @@ export function createPurchaseEvent({
               ),
               manuals: ownManuals,
             } satisfies Omit<PurchaseEventBankInput, "accounts" | "parties">,
-            { eventBindings, storedBindings, reviewPurchaseIds },
+            { eventBindings, storedBindings, ownBindings, reviewPurchaseIds },
           ] as const;
         }),
       );
@@ -2384,7 +2389,11 @@ export function createPurchaseEvent({
       return new Map(
         await Promise.all(
           inputs.map(
-            async ([key, input, { reviewPurchaseIds, ...orderBindings }]) => {
+            async ([
+              key,
+              input,
+              { ownBindings, reviewPurchaseIds, ...orderBindings },
+            ]) => {
               const scoped = reads.for(key);
               const ids = transactionIds.get(key)!;
               const links = owners.filter(
@@ -2590,7 +2599,7 @@ export function createPurchaseEvent({
                   statementOwners,
                   statementRecords: await boundStatementRecords(
                     scoped,
-                    input.bindings,
+                    ownBindings,
                   ),
                 },
               ] as const;
