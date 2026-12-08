@@ -231,8 +231,8 @@ function renderDesktopCell<TItem extends RowData>(
   let body: ReactNode;
   if (column.isStructuralColumn) {
     // Selection and action controls carry no field value, explanation or
-    // proposals; the block wrapper keeps their inline alignment.
-    body = <span className="relative block min-w-0 truncate">{rendered}</span>;
+    // proposals; avoid `truncate` so wide hover quick actions never clip.
+    body = <span className="relative block">{rendered}</span>;
   } else {
     const content =
       inspectableProvenance && parsed ? (
@@ -320,7 +320,13 @@ function renderDesktopCell<TItem extends RowData>(
       className={tdClassName}
       style={column.inset}
     >
-      <div className={cellContentClass}>
+      <div
+        className={
+          column.entityColumnRole === "action"
+            ? cn(cellContentClass, "overflow-visible [contain:none]")
+            : cellContentClass
+        }
+      >
         {/* The row provides `rowDenseCell`; only a column with its own
             density metadata provides a cell context. Keep the wrapper shape
             constant across hover/focus so active editors never remount. */}

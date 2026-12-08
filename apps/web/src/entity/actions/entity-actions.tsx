@@ -313,6 +313,7 @@ function EntityActionButtonsContent({
         <PanelActionButtons
           visible={rest}
           record={record}
+          hasLeadAction={quick.length > 0}
           additionalActions={additionalActions}
         />
       ) : (
@@ -369,10 +370,12 @@ function splitRecordActions(visible: readonly VisibleAction[]) {
 function PanelActionButtons({
   visible,
   record,
+  hasLeadAction,
   additionalActions,
 }: {
   visible: readonly VisibleAction[];
   record: EntityActionRow;
+  hasLeadAction: boolean;
   additionalActions?: ReactNode;
 }) {
   const [open, setOpen] = useState(false);
@@ -382,7 +385,7 @@ function PanelActionButtons({
       {primary && (
         <VerbButton
           verb={primary.action.verb}
-          variant="default"
+          variant={hasLeadAction ? "outline" : "default"}
           onClick={() => primary.action.run(record)}
         />
       )}

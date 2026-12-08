@@ -374,6 +374,13 @@ export function useStandardColumns<TData extends BaseListRow>({
                   : [
                       {
                         key: field.key,
+                        // Compact scalar figures (prices, counts, dates) stay
+                        // intact while longer text/category paths truncate.
+                        fixed:
+                          field.kind === "number" ||
+                          field.kind === "date" ||
+                          field.kind === "boolean" ||
+                          field.display.format === "currency",
                         // A structured line (the Run's Why) reads as its
                         // declared label, not its JSON.
                         node:

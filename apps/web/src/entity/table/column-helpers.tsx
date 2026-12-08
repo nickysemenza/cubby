@@ -181,13 +181,13 @@ function IdentityLines({
 }: {
   children: ReactNode;
   kindTag: ReactNode;
-  secondLine: readonly { key: string; node: ReactNode }[];
+  secondLine: readonly { key: string; node: ReactNode; fixed?: boolean }[];
   code?: string;
 }) {
   const lines = useContext(RowLinesContext);
   if (lines === "double") {
     const declared = [
-      ...(kindTag ? [{ key: "kind", node: kindTag }] : []),
+      ...(kindTag ? [{ key: "kind", node: kindTag, fixed: true }] : []),
       ...secondLine,
     ];
     const parts =
@@ -196,6 +196,7 @@ function IdentityLines({
         : [
             {
               key: "code",
+              fixed: true,
               node: (
                 <CopyableShortcode
                   code={code}
@@ -213,8 +214,18 @@ function IdentityLines({
           <span className="flex min-w-0 items-center gap-1 overflow-hidden text-xs whitespace-nowrap text-muted-foreground">
             {parts.map((part, index) => (
               <Fragment key={part.key}>
-                {index > 0 ? <span aria-hidden>·</span> : null}
-                <span className="min-w-0 shrink truncate">{part.node}</span>
+                {index > 0 ? (
+                  <span aria-hidden className="shrink-0">
+                    ·
+                  </span>
+                ) : null}
+                <span
+                  className={
+                    part.fixed ? "shrink-0" : "min-w-0 shrink truncate"
+                  }
+                >
+                  {part.node}
+                </span>
               </Fragment>
             ))}
           </span>
@@ -256,7 +267,9 @@ export function createNameColumn<T extends BaseRow>(
     /** The declared kind tag, after the title on a full-width pane. */
     kindTag?: (row: T) => ReactNode;
     /** The declared second line's values by field; drawn under the title in two-line rows. */
-    secondLine?: (row: T) => readonly { key: string; node: ReactNode }[];
+    secondLine?: (
+      row: T,
+    ) => readonly { key: string; node: ReactNode; fixed?: boolean }[];
     expandable?: boolean;
     emptyLabel?: (row: T) => string;
     rowLink?: RowLinkResolver<T>;

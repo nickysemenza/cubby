@@ -130,6 +130,19 @@ export function DomainDot({
   );
 }
 
+/** First letter or digit of up to two words: ".COM Domain" → "CD", "Job #3" → "J3". */
+function monogramLetters(label: string): string {
+  const letters = label
+    .trim()
+    .split(/[\s-]+/u)
+    .map((part) => part.match(/[\p{L}\p{N}]/u)?.[0] ?? "")
+    .filter(Boolean)
+    .slice(0, 2)
+    .join("")
+    .toUpperCase();
+  return letters || "·";
+}
+
 export function MonogramTile({
   label,
   domain,
@@ -141,14 +154,7 @@ export function MonogramTile({
   size?: "xs" | "sm" | "md";
   className?: string;
 }) {
-  const letters = label
-    .trim()
-    .split(/\s+/u)
-    .filter(Boolean)
-    .slice(0, 2)
-    .map((part) => part[0]?.toUpperCase() ?? "")
-    .join("")
-    .slice(0, 2);
+  const letters = monogramLetters(label);
   return (
     <span
       aria-hidden="true"
@@ -164,7 +170,7 @@ export function MonogramTile({
         className,
       )}
     >
-      {letters || "?"}
+      {letters}
     </span>
   );
 }

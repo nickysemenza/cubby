@@ -114,6 +114,7 @@ export function KeyNumbers({
   const glanceColumns = {
     "--glance-columns": `repeat(${Math.max(items.length, 1)}, minmax(0, 1fr))`,
   } as CSSProperties;
+  const hasMoney = items.some((item) => item.money);
   return (
     <section
       aria-label={label}
@@ -132,7 +133,9 @@ export function KeyNumbers({
           "-mt-px -ml-px grid",
           glance
             ? "grid-cols-2 @min-[26rem]/numbers:grid-cols-3 @min-[52rem]/numbers:grid-cols-(--glance-columns)"
-            : "grid-cols-[repeat(auto-fit,minmax(8.5rem,1fr))]",
+            : hasMoney
+              ? "grid-cols-[repeat(auto-fit,minmax(10.5rem,1fr))]"
+              : "grid-cols-[repeat(auto-fit,minmax(8.5rem,1fr))]",
         )}
         style={glance ? glanceColumns : undefined}
       >
@@ -173,6 +176,7 @@ function StripNumber({ item, glance }: { item: KeyNumber; glance: boolean }) {
   return (
     <div
       className={cn(
+        "@container/cell",
         CELL_CLASS,
         (item.onSelect || item.interactive) && "relative hover:bg-well",
       )}
@@ -183,9 +187,11 @@ function StripNumber({ item, glance }: { item: KeyNumber; glance: boolean }) {
       <dd
         className={cn(
           // Sunroom hero figures: SF Mono tabular numerals at regular weight;
-          // size, not boldness, carries the hierarchy.
-          "min-w-0 font-mono font-normal tracking-[-0.02em] break-words text-foreground-strong tabular-nums [&_*]:text-inherit",
-          glance ? "text-xl/7" : "text-[1.75rem]/9",
+          // size, not boldness, carries the hierarchy. Fluid cqi sizing keeps
+          // 6-7 figure currency amounts on one line inside dense strips.
+          "min-w-0 font-mono font-normal tracking-[-0.02em] text-foreground-strong tabular-nums [&_*]:text-inherit",
+          item.money ? "whitespace-nowrap" : "break-words",
+          glance ? "text-xl/7" : "text-[clamp(1.125rem,10.5cqi,1.75rem)]/9",
           item.tone && TONE_TEXT[item.tone],
           item.active && "text-link",
         )}

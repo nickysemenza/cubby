@@ -500,7 +500,13 @@ function LiveWork() {
             </>
           ) : null}
           {hydrated && needs.data ? (
-            <span className="rounded-full bg-signal px-1.5 font-semibold text-signal-ink">
+            <span
+              className={
+                needs.data.count > 0
+                  ? "rounded-full bg-signal px-1.5 font-semibold text-signal-ink"
+                  : undefined
+              }
+            >
               {formatCount(needs.data.count)} need you
             </span>
           ) : null}
