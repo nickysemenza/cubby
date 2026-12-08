@@ -3,7 +3,11 @@ import { memoryAdapter } from "better-auth/adapters/memory";
 import { bearer } from "better-auth/plugins";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { authenticateHttpSession } from "./http-session-cache";
+import {
+  authenticateHttpSession,
+  recordSessionLookupCause,
+  SessionLookupError,
+} from "./http-session-cache";
 
 const authSecret = "test-secret-that-is-long-enough-for-better-auth";
 
@@ -15,7 +19,11 @@ function cookieHeader(headers: Headers): string {
     .join("; ");
 }
 
-function createAuthHarness() {
+type MemoryAdapter = ReturnType<ReturnType<typeof memoryAdapter>>;
+
+function createAuthHarness(
+  onAdapter: (adapter: MemoryAdapter) => void = () => {},
+) {
   const database: Parameters<typeof memoryAdapter>[0] = {
     user: [],
     session: [],
@@ -30,6 +38,7 @@ function createAuthHarness() {
     secret: authSecret,
     database: (options: Parameters<typeof adapterFactory>[0]) => {
       const adapter = adapterFactory(options);
+      onAdapter(adapter);
       const findOne = vi.spyOn(adapter, "findOne");
       readCounters.push(() => findOne.mock.calls.length);
       resetReadCounters.push(() => findOne.mockClear());
@@ -41,6 +50,12 @@ function createAuthHarness() {
       cookieCache: { enabled: true, maxAge: 300, refreshCache: false },
     },
     plugins: [bearer({ requireSignature: true })],
+    // The production logger (`auth.ts`) forwards errors the same way.
+    logger: {
+      log: (level, message, ...args) => {
+        if (level === "error") recordSessionLookupCause(message, args);
+      },
+    },
   });
   return {
     auth,
@@ -196,6 +211,55 @@ describe("HTTP Better Auth session cache", () => {
         authorization: "Bearer forged-token.invalid-signature",
         cookie: cookieHeader(signedIn.headers),
       }),
+      getSession: harness.auth.api.getSession,
+    });
+
+    expect(session.response).toBeNull();
+  });
+
+  it("rethrows a store failure behind Better Auth's opaque lookup error as its cause", async () => {
+    let failReads = false;
+    const storeError = Object.assign(
+      new Error("Connection terminated unexpectedly"),
+      { code: "ECONNRESET" },
+    );
+    const harness = createAuthHarness((adapter) => {
+      const findOne = adapter.findOne.bind(adapter);
+      vi.spyOn(adapter, "findOne").mockImplementation(async (query) => {
+        if (failReads) throw storeError;
+        return findOne(query);
+      });
+    });
+    const signedIn = await signIn(harness.auth);
+    failReads = true;
+
+    const failure = await authenticateHttpSession({
+      headers: new Headers({ cookie: cookieHeader(signedIn.headers) }),
+      getSession: harness.auth.api.getSession,
+      fresh: true,
+    }).catch((error: unknown) => error);
+
+    expect(failure).toBeInstanceOf(SessionLookupError);
+    expect((failure as SessionLookupError).cause).toBe(storeError);
+  });
+
+  it("answers a session deleted during its refresh as unauthenticated", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2026-01-01T00:00:00.000Z"));
+    let sessionGone = false;
+    const harness = createAuthHarness((adapter) => {
+      const update = adapter.update.bind(adapter);
+      vi.spyOn(adapter, "update").mockImplementation(async (query) =>
+        sessionGone && query.model === "session" ? null : update(query),
+      );
+    });
+    const signedIn = await signIn(harness.auth);
+    sessionGone = true;
+    // Past the cookie cache and the one-day refresh age, within expiry.
+    vi.setSystemTime(new Date("2026-01-02T00:00:01.000Z"));
+
+    const session = await authenticateHttpSession({
+      headers: new Headers({ cookie: cookieHeader(signedIn.headers) }),
       getSession: harness.auth.api.getSession,
     });
 

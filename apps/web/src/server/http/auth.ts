@@ -19,6 +19,7 @@ import { drizzle } from "~/server/db";
 import * as schema from "~/server/db/auth.schema";
 import { forgetDoorbellSessions } from "~/server/http/doorbell-session-cache";
 import { localGoogleProviderPlugin } from "~/server/http/e2e-google-provider";
+import { recordSessionLookupCause } from "~/server/http/http-session-cache";
 import {
   getAuthConfiguration,
   sameAuthConfiguration,
@@ -113,6 +114,7 @@ function createAuth(env: AuthConfiguration) {
             "No database instance available. On CF Workers, wrap the handler with withRequestDb()."
         )
           return;
+        if (level === "error") recordSessionLookupCause(message, args);
         const write =
           level === "error"
             ? betterAuthLog.error

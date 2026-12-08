@@ -1,3 +1,7 @@
+import { AsyncLocalStorage } from "node:async_hooks";
+
+import { isAPIError } from "better-auth/api";
+
 import { memoizeInRequest } from "~/server/http/request-memo";
 
 /** Better Auth owns cookie signatures, expiry, and authoritative session lookup. */
@@ -19,6 +23,48 @@ export type HttpSessionReader = (
   options: SessionReadOptions,
 ) => Promise<HttpSessionResult>;
 
+const FAILED_TO_GET_SESSION = "FAILED_TO_GET_SESSION";
+const lookupCauses = new AsyncLocalStorage<{ cause?: unknown }>();
+
+/**
+ * Better Auth's `getSession` replaces any adapter failure with an opaque
+ * `INTERNAL_SERVER_ERROR` "Failed to get session" and hands the original error
+ * only to its logger, which calls this inside the lookup's async scope.
+ */
+export function recordSessionLookupCause(message: string, args: unknown[]) {
+  const slot = lookupCauses.getStore();
+  if (slot && message === "INTERNAL_SERVER_ERROR" && slot.cause === undefined)
+    slot.cause = args[0];
+}
+
+/** A session lookup that could not reach the store; its cause is the store error. */
+export class SessionLookupError extends Error {
+  override name = "SessionLookupError";
+}
+
+/**
+ * The session row vanished while Better Auth refreshed it (a concurrent sign-out
+ * or revocation): an invalid credential, answered as unauthenticated. Any other
+ * failure rethrows with the store error as `cause`, so transient database
+ * failures classify like every other read instead of an opaque 500.
+ */
+async function readSession<Result>(
+  read: () => Promise<Result>,
+): Promise<Result | { response: null; headers: Headers }> {
+  const slot: { cause?: unknown } = {};
+  try {
+    return await lookupCauses.run(slot, read);
+  } catch (error) {
+    if (!isAPIError(error) || error.body?.code !== FAILED_TO_GET_SESSION)
+      throw error;
+    if (error.status === "UNAUTHORIZED")
+      return { response: null, headers: new Headers() };
+    throw new SessionLookupError("Session lookup failed", {
+      cause: slot.cause ?? error,
+    });
+  }
+}
+
 /**
  * One session lookup per credential and read mode within an inbound request:
  * the SSR route guard and each in-process operation present the same cookie,
@@ -34,7 +80,7 @@ export const requestScopedSession =
         options.headers.get("cookie"),
         options.query ?? null,
       ]),
-      () => getSession(options),
+      () => readSession(() => getSession(options)),
     );
 
 const sessionTokenCookie =
