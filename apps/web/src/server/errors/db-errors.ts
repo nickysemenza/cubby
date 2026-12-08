@@ -375,8 +375,7 @@ export function isIntegrityViolation(error: UnparsedDatabaseError): boolean {
  * The deferred constraint trigger that admits one live Purchase per Vendor and
  * normalized printed order ID unless a Member ruled the pair distinct.
  */
-export const PURCHASE_ORDER_IDENTITY_CONSTRAINT =
-  "Purchase_vendor_order_identity";
+const PURCHASE_ORDER_IDENTITY_CONSTRAINT = "Purchase_vendor_order_identity";
 
 /** True when Postgres cancelled the statement (`statement_timeout`). */
 export function isStatementTimeout(error: UnparsedDatabaseError): boolean {
