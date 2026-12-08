@@ -1,6 +1,6 @@
 import { aiRefreshProgress } from "@cubby/schemas/ai-evaluation";
 import { userId } from "@cubby/schemas/identifiers";
-import { kernelWaitCause } from "@cubby/schemas/kernel/machinery";
+import { askState, kernelWaitCause } from "@cubby/schemas/kernel/machinery";
 import {
   mailboxDiscoveryInput,
   mailboxDiscoveryProgress,
@@ -766,5 +766,76 @@ describe("Run admission and lifecycle", () => {
     expect(
       await getDb(ctx.db).select().from(run).where(eq(run.clientKey, key)),
     ).toEqual([]);
+  });
+
+  it("does not revive cancelled or exhausted Asks when controlWorkflowRun retry fails to relaunch", async () => {
+    await insertFieldsFixture(ctx.db, "ledgerParty", {
+      name: "Synthetic retry refusal member",
+      kind: "member",
+      userId: ctx.actor.userId,
+    });
+    const id = await ensureRun(ctx.db, ctx.actor, {
+      purpose: "mail_discovery",
+      trigger: "manual",
+      status: "running",
+      input: {
+        emailAuditVersion: 1,
+        mailboxId: "synthetic-retry-refusal-mailbox",
+        scopedQueries: [],
+        executionPolicy: "import",
+      },
+    });
+    await getDb(ctx.db)
+      .update(run)
+      .set({
+        status: "failed",
+        failureCode: "user_cancelled",
+        progress: mailboxDiscoveryProgress.parse({
+          attempt: 1,
+          phase: "failed",
+          discoveryScope: { kind: "mailbox", mode: "broad" },
+        }),
+      })
+      .where(eq(run.id, id));
+    const [owner] = await getDb(ctx.db)
+      .select()
+      .from(run)
+      .where(eq(run.id, id));
+    expect(owner).toBeDefined();
+    // Seed a cancelled Ask + AskScope belonging to this failed Run.
+    const askId = crypto.randomUUID();
+    await getDb(ctx.db).execute(sql`
+      INSERT INTO "Ask" (id, "inputHash", feature, producer, "promptVersion", input, state, attempts, "maxAttempts", "cancelledAt")
+      VALUES (${askId}::uuid, ${crypto.randomUUID()}, 'synthetic.retry', ${"model"}, '1', '{}'::jsonb, ${askState.enum.queued}, 3, 3, now())`);
+    await getDb(ctx.db).execute(sql`
+      INSERT INTO "AskScope" ("askId", "scopeKind", "scopeKey", "runId", "cancelledAt")
+      VALUES (${askId}::uuid, ${"run"}, ${id}, ${id}::uuid, now())`);
+
+    // Disabling historical mail import causes `launchWorkflowRun` to refuse with RUN_CONTROL_REFUSED.
+    await setHistoricalMailImport(ctx.db, false);
+    await expect(
+      controlWorkflowRun(
+        ctx.db,
+        ctx.actor,
+        { runPublicId: owner!.shortcode, action: "retry" },
+        "mail_discovery",
+      ),
+    ).rejects.toMatchObject({ reason: "RUN_CONTROL_REFUSED" });
+
+    const [askRow] = (
+      await getDb(ctx.db).execute<{
+        attempts: number;
+        cancelledAt: Date | null;
+      }>(
+        sql`SELECT attempts, "cancelledAt" FROM "Ask" WHERE id = ${askId}::uuid`,
+      )
+    ).rows;
+    expect(askRow?.attempts).toBe(3);
+    expect(askRow?.cancelledAt).not.toBeNull();
+    const [scopeRow] = (
+      await getDb(ctx.db).execute<{ cancelledAt: Date | null }>(sql`
+        SELECT "cancelledAt" FROM "AskScope" WHERE "askId" = ${askId}::uuid`)
+    ).rows;
+    expect(scopeRow?.cancelledAt).not.toBeNull();
   });
 });

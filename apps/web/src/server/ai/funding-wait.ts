@@ -103,7 +103,7 @@ const fundingWaiters: readonly FundingWait[] = [
   {
     name: "images",
     count: async (db) => countFundingWaitingImageJobs(db),
-    wake: async (db) => wakeFundingWaitingImageJobs(db),
+    wake: async (db, now) => wakeFundingWaitingImageJobs(db, now),
   },
 ];
 

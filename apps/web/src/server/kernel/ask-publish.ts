@@ -819,7 +819,18 @@ export async function commitAnswer(
           : sql``
       }
       FOR UPDATE`);
-    if (!held.rows.length) return null;
+    if (!held.rows.length) {
+      // If another claim or expiry already published the immutable Answer for
+      // this non-cancelled Ask, adopt the committed Answer without mutating Ask.
+      const existing = await q.execute<{ answered: boolean }>(sql`
+        SELECT (state = ${ASK.answered} AND "cancelledAt" IS NULL) AS answered
+        FROM "Ask" WHERE id = ${ask.id}::uuid`);
+      if (existing.rows[0]?.answered) {
+        const committed = await readAnswerOutput(q, ask.inputHash);
+        if (committed !== undefined) return { output: committed };
+      }
+      return null;
+    }
     const output = kernelJson.parse(produced.output);
     const request = answerRequestColumns(kind.feature, held.rows[0]?.input);
     const inserted = await q
@@ -890,7 +901,6 @@ export async function publishAnswer(
   mode: WriteMode,
 ): Promise<Json> {
   const deadline = Date.now() + HOSTED_PUBLISH_BUDGET_MS;
-  let retry = false;
   for (let delay = 250; ; delay = Math.min(delay * 2, 4_000)) {
     try {
       const published = await commitAnswer(
@@ -901,8 +911,8 @@ export async function publishAnswer(
         produced,
         runId,
         kind.hosted ? "background" : mode,
-        retry ? ask.token : undefined,
-        retry,
+        ask.token,
+        true,
       );
       if (published) return published.output;
       throw new ClaimLapsedError();
@@ -928,7 +938,6 @@ export async function publishAnswer(
         ) AS owned`)
         .catch(() => ({ rows: [] }));
       if (!rows[0]?.owned) throw error;
-      retry = true;
       await new Promise((resolve) => setTimeout(resolve, delay));
       if (Date.now() >= deadline) throw error;
     }

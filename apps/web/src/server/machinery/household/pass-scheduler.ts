@@ -162,6 +162,7 @@ export class HouseholdPassScheduler {
       yieldedToDaylight: 0,
       claimToken: null,
       claimDeadlineMs: null,
+      fundingWoken: 0,
       attempts: 0,
       maxAttempts,
       transientFailures: 0,
@@ -227,6 +228,7 @@ export class HouseholdPassScheduler {
         yieldedToDaylight: 0,
         claimToken: null,
         claimDeadlineMs: null,
+        fundingWoken: 0,
         attempts: 0,
         maxAttempts: input.maxAttempts ?? DEFAULT_MAX_ATTEMPTS,
         transientFailures: 0,
@@ -487,6 +489,7 @@ export class HouseholdPassScheduler {
         yieldedToDaylight: nextYielded ? 1 : 0,
         claimToken: nextClaimToken,
         claimDeadlineMs: nextClaimDeadlineMs,
+        fundingWoken: draft.isRunning ? existing.fundingWoken : 0,
         attempts: nextAttempts,
         maxAttempts: input.maxAttempts ?? DEFAULT_MAX_ATTEMPTS,
         transientFailures: nextTransientFailures,
@@ -551,6 +554,7 @@ export class HouseholdPassScheduler {
           admittedAtMs: null,
           claimToken: null,
           claimDeadlineMs: null,
+          fundingWoken: 0,
           attempts: 0,
           transientFailures: 0,
           lastDoneAtMs: now,
@@ -608,6 +612,7 @@ export class HouseholdPassScheduler {
           admittedAtMs,
           claimToken: null,
           claimDeadlineMs: null,
+          fundingWoken: 0,
           attempts: 0,
           transientFailures: 0,
           lastDoneAtMs: input.done ? now : row.lastDoneAtMs,
@@ -626,6 +631,16 @@ export class HouseholdPassScheduler {
         );
       await this.deps.rearmAlarm(now);
       return { accepted: true, state: nextState, nextDueAt: toIso(due) };
+    }
+
+    if (input.waitCause === "funding" && row.fundingWoken !== 0) {
+      return this.settleFundingReleasedPass(
+        row,
+        input,
+        now,
+        durationHistoryJson,
+        hasRestart,
+      );
     }
 
     const morning = quietHoursEndAt(now);
@@ -685,6 +700,7 @@ export class HouseholdPassScheduler {
         yieldedToDaylight: yieldedToDaylight ? 1 : row.yieldedToDaylight,
         claimToken: null,
         claimDeadlineMs: null,
+        fundingWoken: 0,
         attempts: input.nextDueAtMs === null ? row.attempts : 0,
         transientFailures: 0,
         lastError: input.error ?? null,
@@ -706,6 +722,50 @@ export class HouseholdPassScheduler {
     };
   }
 
+  private async settleFundingReleasedPass(
+    row: typeof scheduledPasses.$inferSelect,
+    input: SettlePassInput,
+    now: number,
+    durationHistoryJson: string,
+    hasRestart: boolean,
+  ): Promise<SettlePassResult> {
+    const gated =
+      row.routine !== 0 &&
+      row.admittedAtMs === null &&
+      quietHoursEndAt(now) !== null;
+    const nextState: ScheduledPassState = gated ? "waiting" : "due";
+    const nextRestartCursorJson =
+      hasRestart && input.restartCursorOverride !== undefined
+        ? JSON.stringify(input.restartCursorOverride)
+        : row.restartCursorJson;
+    await this.deps.db
+      .update(scheduledPasses)
+      .set({
+        state: nextState,
+        cursorJson: JSON.stringify(input.cursor),
+        nextDueAtMs: now,
+        waitCause: gated ? "quiet_hours" : null,
+        yieldedToDaylight: 0,
+        claimToken: null,
+        claimDeadlineMs: null,
+        fundingWoken: 0,
+        attempts: input.nextDueAtMs === null ? row.attempts : 0,
+        transientFailures: 0,
+        lastError: input.error ?? null,
+        durationHistoryJson,
+        restartCursorJson: nextRestartCursorJson,
+        updatedAtMs: now,
+      })
+      .where(
+        and(
+          eq(scheduledPasses.name, input.name),
+          eq(scheduledPasses.key, input.key),
+        ),
+      );
+    await this.deps.rearmAlarm(now);
+    return { accepted: true, state: nextState, nextDueAt: toIso(now) };
+  }
+
   private async settlePassError(
     row: typeof scheduledPasses.$inferSelect,
     input: SettlePassInput,
@@ -725,6 +785,35 @@ export class HouseholdPassScheduler {
       const cause: KernelWaitCause | null =
         input.waitCause ??
         (failureKind === "paused" ? "provider_capacity" : null);
+      if (cause === "funding" && row.fundingWoken !== 0) {
+        const gated =
+          row.routine !== 0 &&
+          row.admittedAtMs === null &&
+          quietHoursEndAt(now) !== null;
+        const nextState: ScheduledPassState = gated ? "waiting" : "due";
+        await this.deps.db
+          .update(scheduledPasses)
+          .set({
+            state: nextState,
+            nextDueAtMs: now,
+            waitCause: gated ? "quiet_hours" : null,
+            yieldedToDaylight: 0,
+            claimToken: null,
+            claimDeadlineMs: null,
+            fundingWoken: 0,
+            lastError: input.error ?? null,
+            durationHistoryJson,
+            updatedAtMs: now,
+          })
+          .where(
+            and(
+              eq(scheduledPasses.name, input.name),
+              eq(scheduledPasses.key, input.key),
+            ),
+          );
+        await this.deps.rearmAlarm(now);
+        return { accepted: true, state: nextState, nextDueAt: toIso(now) };
+      }
       const morning =
         cause && STALLED_QUIET_HOURS_WAIT_CAUSES.has(cause)
           ? quietHoursEndAt(now)
@@ -748,6 +837,7 @@ export class HouseholdPassScheduler {
           routine: morning !== null ? 1 : row.routine,
           claimToken: null,
           claimDeadlineMs: null,
+          fundingWoken: 0,
           lastError: input.error ?? null,
           durationHistoryJson,
           updatedAtMs: now,
@@ -781,6 +871,7 @@ export class HouseholdPassScheduler {
           attempts: retrying ? row.maxAttempts + 1 : row.attempts,
           claimToken: null,
           claimDeadlineMs: null,
+          fundingWoken: 0,
           lastError: null,
           durationHistoryJson,
           updatedAtMs: now,
@@ -831,6 +922,7 @@ export class HouseholdPassScheduler {
         waitCause: null,
         claimToken: null,
         claimDeadlineMs: null,
+        fundingWoken: 0,
         attempts: nextAttempts,
         transientFailures: nextTransient,
         lastError: input.error ?? null,
@@ -989,6 +1081,7 @@ export class HouseholdPassScheduler {
           admittedAtMs: null,
           claimToken: null,
           claimDeadlineMs: null,
+          fundingWoken: 0,
           restartPending: 0,
           restartCursorJson: null,
           updatedAtMs: now,
@@ -1069,6 +1162,7 @@ export class HouseholdPassScheduler {
               yieldedToDaylight: 0,
               claimToken: null,
               claimDeadlineMs: null,
+              fundingWoken: 0,
               attempts: 0,
               maxAttempts: DEFAULT_MAX_ATTEMPTS,
               transientFailures: 0,
@@ -1107,6 +1201,7 @@ export class HouseholdPassScheduler {
                 yieldedToDaylight: 0,
                 claimToken: null,
                 claimDeadlineMs: null,
+                fundingWoken: 0,
                 attempts: 0,
                 maxAttempts: DEFAULT_MAX_ATTEMPTS,
                 transientFailures: 0,
@@ -1156,6 +1251,7 @@ export class HouseholdPassScheduler {
           nextDueAtMs,
           waitCause: nextWaitCause,
           yieldedToDaylight: 0,
+          fundingWoken: 0,
           updatedAtMs: now,
         })
         .where(
@@ -1210,6 +1306,7 @@ export class HouseholdPassScheduler {
           nextDueAtMs: now,
           waitCause: gated ? "quiet_hours" : null,
           yieldedToDaylight: 0,
+          fundingWoken: 0,
           updatedAtMs: now,
         })
         .where(
@@ -1219,6 +1316,45 @@ export class HouseholdPassScheduler {
           ),
         );
       passesWoken++;
+    }
+
+    // 1b. Mark currently running passes so a funding reset that landed between
+    //     refusal and settlePass releases their funding wait immediately.
+    if (causes.includes("funding")) {
+      const runningPasses = await this.deps.db
+        .select({
+          name: scheduledPasses.name,
+          key: scheduledPasses.key,
+          lastError: scheduledPasses.lastError,
+          cursorJson: scheduledPasses.cursorJson,
+        })
+        .from(scheduledPasses)
+        .where(
+          and(
+            eq(scheduledPasses.state, "running"),
+            isNotNull(scheduledPasses.claimToken),
+          ),
+        );
+      for (const row of runningPasses) {
+        if (
+          input.evidence &&
+          !row.lastError?.includes(input.evidence) &&
+          !row.cursorJson?.includes(input.evidence)
+        ) {
+          continue;
+        }
+        await this.deps.db
+          .update(scheduledPasses)
+          .set({ fundingWoken: 1, updatedAtMs: now })
+          .where(
+            and(
+              eq(scheduledPasses.name, row.name),
+              eq(scheduledPasses.key, row.key),
+              eq(scheduledPasses.state, "running"),
+              isNotNull(scheduledPasses.claimToken),
+            ),
+          );
+      }
     }
 
     // 2. Wake matching active RunDO actors
@@ -1273,6 +1409,7 @@ export class HouseholdPassScheduler {
         yieldedToDaylight: 0,
         claimToken: null,
         claimDeadlineMs: null,
+        fundingWoken: 0,
         attempts: 0,
         transientFailures: 0,
         lastError: null,
@@ -1398,6 +1535,7 @@ export class HouseholdPassScheduler {
           nextDueAtMs: exhausted ? null : now + backoffMs(nextAttempts),
           claimToken: null,
           claimDeadlineMs: null,
+          fundingWoken: 0,
           attempts: nextAttempts,
           transientFailures: 0,
           lastError: "ClaimLapsedError: claim lease expired",
@@ -1538,6 +1676,7 @@ export class HouseholdPassScheduler {
           state: "running",
           claimToken: token,
           claimDeadlineMs: deadlineMs,
+          fundingWoken: 0,
           lastStartedAtMs: now,
           admittedAtMs: row.admittedAtMs ?? now,
           waitCause: null,
@@ -1573,6 +1712,7 @@ export class HouseholdPassScheduler {
           state: "due",
           claimToken: null,
           claimDeadlineMs: null,
+          fundingWoken: 0,
           updatedAtMs: now,
         })
         .where(

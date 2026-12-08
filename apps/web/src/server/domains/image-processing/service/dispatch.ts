@@ -6,7 +6,10 @@ import {
   IMAGE_DESCRIPTION_RESULT_SCHEMA_REVISION,
   imageProcessingCommand,
 } from "@cubby/schemas/image-processing";
-import { classifyFundingRefusal } from "@cubby/shared/ai/funding-refusal";
+import {
+  classifyFundingRefusal,
+  paidFundingRefusal,
+} from "@cubby/shared/ai/funding-refusal";
 import type { InferenceFunding } from "@cubby/shared/ai/gateway-request";
 import { providerFor } from "@cubby/shared/ai/models";
 
@@ -27,6 +30,8 @@ import {
   claimImageProcessingJob,
   completeImageProcessingJob,
   failCurrentImageAsk,
+  recordCloudImageProviderRequest,
+  withImageProcessingTransaction,
 } from "~/server/domains/image-processing/repo/image-processing";
 import {
   assignImageProcessingExecutor,
@@ -51,6 +56,7 @@ type RunnerClaim = {
   token: string;
   deadline: Date;
   attempts?: number;
+  wakeVersion?: number;
 };
 type CloudImageDispatchOptions = {
   describe?: Parameters<typeof completeCloudImageDescription>[2];
@@ -117,6 +123,7 @@ export async function dispatchImageProcessingWakeup(
   const requester = async () => readImageWorkRequester(db, claimed.runId);
   let funding: InferenceFunding | null = null;
   let meteredSent = false;
+  let anyProviderCallReturned = false;
   const fence = {
     check: () => assertImageLeaseHeld(db, claimed),
     fence: (client: Database) => assertImageLeaseHeld(client, claimed),
@@ -125,20 +132,45 @@ export async function dispatchImageProcessingWakeup(
       if (owner.cancelled) throw new WorkSupersededError();
       const workersAi = meta?.provider === "workers-ai";
       if (!workersAi && meteredSent) throw new WorkSupersededError();
-      if (claimed.kind === "describe_image" && workersAi) {
-        await assertImageLeaseHeld(db, claimed);
-        return;
-      }
-      await markExternalAskSent(
+      // Record the per-attempt-token request marker atomically with the send
+      // fence before any provider call leaves, keyed directly by receiptId so
+      // a token change on the job can never lose the marker.
+      // When `markExternalAskSent` settles an unavailable pinned route to
+      // `unknown` and throws `AskUnknownError`, let that transaction commit
+      // without writing a provider-request marker, then rethrow.
+      const unavailableRoute = await withImageProcessingTransaction(
         db,
-        { id: claimed.id, token: claimed.attemptId },
-        claimed.kind === "identify_image"
-          ? "workers_ai"
-          : funding === "paid"
-            ? null
-            : funding,
+        async (tx): Promise<AskUnknownError | null> => {
+          if (claimed.kind === "describe_image" && workersAi) {
+            await assertImageLeaseHeld(tx, claimed);
+          } else {
+            try {
+              await markExternalAskSent(
+                tx,
+                { id: claimed.id, token: claimed.attemptId },
+                claimed.kind === "identify_image"
+                  ? "workers_ai"
+                  : funding === "paid"
+                    ? null
+                    : funding,
+              );
+            } catch (error) {
+              if (error instanceof AskUnknownError) return error;
+              throw error;
+            }
+          }
+          await recordCloudImageProviderRequest(tx, {
+            receiptId: claimed.receiptId,
+            attemptId: claimed.attemptId,
+            provider: meta?.provider,
+          });
+          return null;
+        },
       );
-      meteredSent = claimed.kind === "describe_image";
+      if (unavailableRoute) throw unavailableRoute;
+      if (claimed.kind === "describe_image" && !workersAi) {
+        meteredSent = true;
+      }
     },
   };
   return withExecutionFence(fence, async () => {
@@ -179,6 +211,9 @@ export async function dispatchImageProcessingWakeup(
           ...attempt,
           imageId: claimed.imageId,
           runId: owner.activeRunId,
+          onProviderResult: () => {
+            anyProviderCallReturned = true;
+          },
         }))
           ? "completed"
           : "skipped";
@@ -194,6 +229,9 @@ export async function dispatchImageProcessingWakeup(
           runId: owner.activeRunId,
           funding,
           rendition,
+          onProviderResult: () => {
+            anyProviderCallReturned = true;
+          },
         },
         options.describe,
       ))
@@ -207,18 +245,47 @@ export async function dispatchImageProcessingWakeup(
         )
       )
         return "deferred";
+      const fundingWait = findErrorCause(
+        error,
+        (cause): cause is WorkDeferredError =>
+          cause instanceof WorkDeferredError &&
+          cause.reason === executionWaitReason.enum.ai_funding_window,
+      );
       const refusal =
-        funding &&
-        funding !== "paid" &&
-        describeErrorCauses(error).causes.some(({ status, message }) =>
-          classifyFundingRefusal({
-            status,
-            text: message,
-            funding: funding ?? "openai_credit",
-          }),
-        );
-      // A definite funding refusal can switch rungs. An uncertain metered send waits for expiry and pricing.
-      if (meteredSent && !refusal) return "failed";
+        !anyProviderCallReturned &&
+        (fundingWait !== undefined ||
+          describeErrorCauses(error).causes.some(({ status, message }) =>
+            Boolean(
+              status === 402 ||
+              paidFundingRefusal(message) ||
+              (funding &&
+                funding !== "paid" &&
+                classifyFundingRefusal({
+                  status,
+                  text: message,
+                  funding,
+                })) ||
+              classifyFundingRefusal({
+                status,
+                text: message,
+                funding: "openai_credit",
+              }) ||
+              classifyFundingRefusal({
+                status,
+                text: message,
+                funding: "subscriber_credit",
+              }),
+            ),
+          ));
+      // Never release an attempt whose provider call returned (including a
+      // partly successful identification or adoption failure after a paid
+      // result), nor a metered describe send without a definite funding refusal.
+      if (
+        meteredSent
+          ? anyProviderCallReturned || !refusal
+          : anyProviderCallReturned
+      )
+        return "failed";
       if (
         error instanceof WorkSupersededError ||
         (await requester()).cancelled
@@ -243,20 +310,26 @@ export async function dispatchImageProcessingWakeup(
       );
       const rateLimitDelay = aiGatewayRateLimitDelayMs(error);
       if (paused || deferred || refusal || rateLimitDelay !== null) {
+        const until =
+          fundingWait?.until ??
+          deferred?.until ??
+          (refusal
+            ? funding && funding !== "paid"
+              ? new Date(Date.now() + 1_000)
+              : fundingResumeAt()
+            : new Date(Date.now() + (rateLimitDelay ?? 0)));
         await deferImageProcessingJob(db, {
           ...attempt,
+          wakeVersion: claimed.askWakeVersion,
           reason: diagnostic,
-          until:
-            deferred?.until ??
-            new Date(Date.now() + (refusal ? 1_000 : (rateLimitDelay ?? 0))),
+          until,
           waitReason:
-            deferred?.reason ??
+            fundingWait?.reason ??
             (refusal
               ? "ai_funding_window"
-              : paused
-                ? "provider_capacity"
-                : "rate_limit"),
-          waitCause: deferred?.probe,
+              : (deferred?.reason ??
+                (paused ? "provider_capacity" : "rate_limit"))),
+          waitCause: refusal ? undefined : deferred?.probe,
         });
         return "deferred";
       }
@@ -268,6 +341,7 @@ export async function dispatchImageProcessingWakeup(
       if (retryable && retryDelay !== undefined && options.runnerClaim) {
         await deferImageProcessingJob(db, {
           ...attempt,
+          wakeVersion: claimed.askWakeVersion,
           reason: diagnostic,
           spendAttempt: true,
           until: new Date(Date.now() + retryDelay),

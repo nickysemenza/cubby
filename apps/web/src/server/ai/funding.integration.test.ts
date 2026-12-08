@@ -1,13 +1,29 @@
-import { eq } from "drizzle-orm";
+import { parseEntityId } from "@cubby/schemas/identifiers";
+import { fromPartial } from "@total-typescript/shoehorn";
+import { eq, sql } from "drizzle-orm";
 import { withTestDb } from "tooling/test-setup";
 import { describe, expect, it, vi } from "vitest";
 
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
 import { getDb } from "~/server/db/helpers/core";
 import { ask } from "~/server/db/kernel-schema";
-import { aiUsage, run } from "~/server/db/schema";
+import { aiUsage, imageProcessingJob, run } from "~/server/db/schema";
+import { imageProcessAsk } from "~/server/domains/image-processing/module";
+import * as companionDoorbellModule from "~/server/domains/image-processing/repo/companion-doorbell";
+import { claimImageProcessingJob } from "~/server/domains/image-processing/repo/image-processing";
+import { deferImageProcessingJob } from "~/server/domains/image-processing/repo/image-processing-history";
+import {
+  associateImagesWithProduct,
+  createUploadedImageRecord,
+} from "~/server/domains/image/repo/image";
 import { ensureRun } from "~/server/domains/run/repo/ensure-run";
+import { claimAsks, settleFailure } from "~/server/kernel/claim";
+import { WorkDeferredError } from "~/server/kernel/work-errors";
 import { captureBackgroundQueue } from "~/server/testing/background-queue";
+import {
+  createProductIdentityFixture,
+  makeProductInput,
+} from "~/server/testing/repo.fixtures";
 
 import { readAiBudget } from "./budget";
 import * as funding from "./funding";
@@ -223,6 +239,357 @@ describe("AI funding availability", () => {
         .where(eq(run.id, predecessor));
       expect(superseded?.status).toBe("paused_auth");
     } finally {
+      queue.restore();
+    }
+  });
+
+  it("updates cloud and device image Asks and rings parked devices on funding reset (#4181 #8)", async () => {
+    const ring = vi.fn(async () => 1);
+    const doorbellSpy = vi
+      .spyOn(companionDoorbellModule, "companionDoorbell")
+      .mockReturnValue(fromPartial({ ring }));
+    try {
+      const uploaded = await createUploadedImageRecord(ctx.db, {
+        key: `tests/${crypto.randomUUID()}.jpg`,
+        filename: "funding-reset.jpg",
+        contentType: "image/jpeg",
+        size: 512,
+        sha256: "c".repeat(64),
+      });
+      const product = await createProductIdentityFixture(
+        ctx.db,
+        makeProductInput({ name: "Synthetic funding reset image" }),
+        ctx.actor,
+      );
+      await associateImagesWithProduct(ctx.db, product.entityId, [
+        uploaded.shortcode,
+      ]);
+      const imageId = parseEntityId("image", uploaded.id);
+      const jobs = await getDb(ctx.db)
+        .select()
+        .from(imageProcessingJob)
+        .where(eq(imageProcessingJob.imageId, imageId));
+      const cloudJob = jobs.find((j) => j.kind === "describe_image")!;
+      const deviceJob = jobs.find((j) => j.kind === "subject_lift")!;
+
+      const future = new Date(Date.now() + 6 * 60 * 60_000);
+      // Park cloud job via deferImageProcessingJob
+      const cloudClaims = await claimAsks(ctx.db, [imageProcessAsk], 2);
+      const cloudRunnerClaim = cloudClaims.find(
+        (c) => c.id === cloudJob.askId,
+      )!;
+      const cloudClaimed = await claimImageProcessingJob(ctx.db, {
+        kinds: ["describe_image"],
+        jobId: parseEntityId("imageJob", cloudJob.id),
+        leaseMs: 60_000,
+        runnerClaim: cloudRunnerClaim,
+      });
+      expect(cloudClaimed).not.toBeNull();
+      expect(
+        await deferImageProcessingJob(ctx.db, {
+          jobId: cloudClaimed!.id,
+          attemptId: cloudClaimed!.attemptId,
+          until: future,
+          reason: "Synthetic cloud funding wait",
+          waitReason: "ai_funding_window",
+          wakeVersion: cloudClaimed!.askWakeVersion,
+        }),
+      ).toBe(true);
+
+      // Park device job via deferImageProcessingJob
+      const deviceClaimed = await claimImageProcessingJob(ctx.db, {
+        kinds: ["subject_lift"],
+        jobId: parseEntityId("imageJob", deviceJob.id),
+        leaseMs: 60_000,
+        processorRevisions: [deviceJob.processorRevision],
+      });
+      expect(deviceClaimed).not.toBeNull();
+      expect(
+        await deferImageProcessingJob(ctx.db, {
+          jobId: deviceClaimed!.id,
+          attemptId: deviceClaimed!.attemptId,
+          until: future,
+          reason: "Synthetic device funding wait",
+          waitReason: "ai_funding_window",
+          wakeVersion: deviceClaimed!.askWakeVersion,
+        }),
+      ).toBe(true);
+      ring.mockClear();
+
+      const now = new Date();
+      expect(await resumeFundingPausedRuns(ctx.db, now)).toBeGreaterThanOrEqual(
+        2,
+      );
+      expect(ring).toHaveBeenCalled();
+
+      for (const [jobId, askId] of [
+        [cloudJob.id, cloudClaimed!.id],
+        [deviceJob.id, deviceClaimed!.id],
+      ] as const) {
+        const [jobRow] = await getDb(ctx.db)
+          .select()
+          .from(imageProcessingJob)
+          .where(eq(imageProcessingJob.id, jobId));
+        expect(jobRow?.waitReason).toBeNull();
+        expect(jobRow!.runAt.getTime()).toBeLessThanOrEqual(
+          now.getTime() + 1_000,
+        );
+        const [askRow] = await getDb(ctx.db)
+          .select()
+          .from(ask)
+          .where(eq(ask.id, askId));
+        expect(askRow?.waitCause).toBeNull();
+        expect(askRow!.availableAt.getTime()).toBeLessThanOrEqual(
+          now.getTime() + 1_000,
+        );
+      }
+    } finally {
+      doorbellSpy.mockRestore();
+    }
+  });
+
+  it("releases funding waits immediately when a funding reset lands between refusal and wait recording across image, evaluation, and embedding Pass paths (#4025)", async () => {
+    const queue = captureBackgroundQueue();
+    const ring = vi.fn(async () => 1);
+    const doorbellSpy = vi
+      .spyOn(companionDoorbellModule, "companionDoorbell")
+      .mockReturnValue(fromPartial({ ring }));
+    try {
+      const future = new Date(Date.now() + 6 * 60 * 60_000);
+
+      // 1. Image paths (cloud + device): claim -> funding reset -> deferImageProcessingJob releases immediately.
+      const uploaded = await createUploadedImageRecord(ctx.db, {
+        key: `tests/${crypto.randomUUID()}.jpg`,
+        filename: "funding-race.jpg",
+        contentType: "image/jpeg",
+        size: 512,
+        sha256: "d".repeat(64),
+      });
+      const product = await createProductIdentityFixture(
+        ctx.db,
+        makeProductInput({ name: "Synthetic funding race image" }),
+        ctx.actor,
+      );
+      await associateImagesWithProduct(ctx.db, product.entityId, [
+        uploaded.shortcode,
+      ]);
+      const imageId = parseEntityId("image", uploaded.id);
+      const jobs = await getDb(ctx.db)
+        .select()
+        .from(imageProcessingJob)
+        .where(eq(imageProcessingJob.imageId, imageId));
+      const cloudJob = jobs.find((j) => j.kind === "describe_image")!;
+      const deviceJob = jobs.find((j) => j.kind === "subject_lift")!;
+
+      const cloudClaims = await claimAsks(ctx.db, [imageProcessAsk], 2);
+      const cloudClaimed = await claimImageProcessingJob(ctx.db, {
+        kinds: ["describe_image"],
+        jobId: parseEntityId("imageJob", cloudJob.id),
+        leaseMs: 60_000,
+        runnerClaim: cloudClaims.find((c) => c.id === cloudJob.askId)!,
+      });
+      const deviceClaimed = await claimImageProcessingJob(ctx.db, {
+        kinds: ["subject_lift"],
+        jobId: parseEntityId("imageJob", deviceJob.id),
+        leaseMs: 60_000,
+        processorRevisions: [deviceJob.processorRevision],
+      });
+      expect(cloudClaimed).not.toBeNull();
+      expect(deviceClaimed).not.toBeNull();
+
+      // 2. Evaluation Ask path: claim -> funding reset -> settleFailure releases immediately.
+      const evalToken = crypto.randomUUID();
+      const [racedEvalAsk, unracedEvalAsk] = await getDb(ctx.db)
+        .insert(ask)
+        .values([
+          {
+            inputHash: crypto.randomUUID(),
+            feature: "synthetic.eval.raced",
+            producer: "model",
+            promptVersion: "1",
+            input: {},
+            state: "queued",
+            claimToken: evalToken,
+            claimDeadline: new Date(Date.now() + 60_000),
+            wakeVersion: 0,
+          },
+          {
+            inputHash: crypto.randomUUID(),
+            feature: "synthetic.eval.unraced",
+            producer: "model",
+            promptVersion: "1",
+            input: {},
+            state: "queued",
+            claimToken: crypto.randomUUID(),
+            claimDeadline: new Date(Date.now() + 60_000),
+            wakeVersion: 0,
+          },
+        ])
+        .returning();
+
+      // 3. Embedding Pass path: running `embedding.sync` -> funding reset -> settlePass releases immediately.
+      await queue.machinery.schedulePass({
+        name: "embedding.sync",
+        key: "default",
+        routine: false,
+      });
+      const claimedPass = queue.machinery
+        .claimDuePasses()
+        .find((p) => p.name === "embedding.sync");
+      expect(claimedPass?.name).toBe("embedding.sync");
+
+      // Interleave: funding reset lands AFTER refusal and BEFORE wait recording!
+      ring.mockClear();
+      await resumeFundingPausedRuns(ctx.db, new Date());
+
+      // Now record waits on all three paths with the pre-reset wakeVersion / claim token.
+      expect(
+        await deferImageProcessingJob(ctx.db, {
+          jobId: cloudClaimed!.id,
+          attemptId: cloudClaimed!.attemptId,
+          until: future,
+          reason: "Synthetic cloud funding refusal",
+          waitReason: "ai_funding_window",
+          wakeVersion: cloudClaimed!.askWakeVersion,
+        }),
+      ).toBe(true);
+      expect(
+        await deferImageProcessingJob(ctx.db, {
+          jobId: deviceClaimed!.id,
+          attemptId: deviceClaimed!.attemptId,
+          until: future,
+          reason: "Synthetic device funding refusal",
+          waitReason: "ai_funding_window",
+          wakeVersion: deviceClaimed!.askWakeVersion,
+        }),
+      ).toBe(true);
+      expect(ring).toHaveBeenCalled();
+
+      for (const [jobId, askId] of [
+        [cloudJob.id, cloudClaimed!.id],
+        [deviceJob.id, deviceClaimed!.id],
+      ] as const) {
+        const [jobRow] = await getDb(ctx.db)
+          .select()
+          .from(imageProcessingJob)
+          .where(eq(imageProcessingJob.id, jobId));
+        expect(jobRow?.waitReason).toBeNull();
+        expect(jobRow!.runAt.getTime()).toBeLessThan(future.getTime() - 60_000);
+        const [askRow] = await getDb(ctx.db)
+          .select()
+          .from(ask)
+          .where(eq(ask.id, askId));
+        expect(askRow?.waitCause).toBeNull();
+        expect(askRow!.availableAt.getTime()).toBeLessThan(
+          future.getTime() - 60_000,
+        );
+      }
+
+      // Evaluation Ask raced path releases immediately.
+      await settleFailure(
+        getDb(ctx.db),
+        { table: "Ask", id: racedEvalAsk!.id },
+        evalToken,
+        0,
+        new WorkDeferredError(
+          "Synthetic eval funding refusal",
+          future,
+          "ai_funding_window",
+        ),
+        0,
+      );
+      const [settledRacedEval] = await getDb(ctx.db)
+        .select()
+        .from(ask)
+        .where(eq(ask.id, racedEvalAsk!.id));
+      expect(settledRacedEval?.waitCause).toBeNull();
+      expect(settledRacedEval!.availableAt.getTime()).toBeLessThan(
+        future.getTime() - 60_000,
+      );
+
+      // Unraced evaluation Ask (matching current wakeVersion after reset) still parks at `future`.
+      const [currentUnraced] = (
+        await getDb(ctx.db).execute<{
+          claimToken: string;
+          wakeVersion: number;
+        }>(
+          sql`SELECT "claimToken", "wakeVersion" FROM "Ask" WHERE id = ${unracedEvalAsk!.id}::uuid`,
+        )
+      ).rows;
+      await settleFailure(
+        getDb(ctx.db),
+        { table: "Ask", id: unracedEvalAsk!.id },
+        currentUnraced!.claimToken,
+        0,
+        new WorkDeferredError(
+          "Synthetic unraced eval funding refusal",
+          future,
+          "ai_funding_window",
+        ),
+        currentUnraced!.wakeVersion,
+      );
+      const [settledUnracedEval] = await getDb(ctx.db)
+        .select()
+        .from(ask)
+        .where(eq(ask.id, unracedEvalAsk!.id));
+      expect(settledUnracedEval?.waitCause).toBe("funding");
+      expect(settledUnracedEval!.availableAt.getTime()).toBeGreaterThan(
+        future.getTime() - 5_000,
+      );
+
+      // Embedding Pass raced path releases immediately to `due` with `waitCause: null`.
+      const racedPassSettled = await queue.machinery.settlePass({
+        name: "embedding.sync",
+        key: "default",
+        token: claimedPass!.token,
+        outcome: "error",
+        done: false,
+        cursor: null,
+        failureKind: "deferred",
+        waitCause: "funding",
+        nextDueAtMs: future.getTime(),
+        error: "Synthetic embedding funding refusal",
+      });
+      expect(racedPassSettled).toMatchObject({
+        accepted: true,
+        state: "due",
+      });
+      expect(
+        await queue.machinery.getScheduledPass("embedding.sync", "default"),
+      ).toMatchObject({
+        state: "due",
+        waitCause: null,
+      });
+
+      // Unraced embedding Pass parks normally at `future` with `waitCause: "funding"`.
+      const unracedPassClaim = queue.machinery
+        .claimDuePasses()
+        .find((p) => p.name === "embedding.sync");
+      expect(unracedPassClaim?.name).toBe("embedding.sync");
+      const unracedPassSettled = await queue.machinery.settlePass({
+        name: "embedding.sync",
+        key: "default",
+        token: unracedPassClaim!.token,
+        outcome: "error",
+        done: false,
+        cursor: null,
+        failureKind: "deferred",
+        waitCause: "funding",
+        nextDueAtMs: future.getTime(),
+        error: "Synthetic unraced embedding funding refusal",
+      });
+      expect(unracedPassSettled).toMatchObject({
+        accepted: true,
+        state: "waiting",
+      });
+      expect(
+        await queue.machinery.getScheduledPass("embedding.sync", "default"),
+      ).toMatchObject({
+        state: "waiting",
+        waitCause: "funding",
+      });
+    } finally {
+      doorbellSpy.mockRestore();
       queue.restore();
     }
   });

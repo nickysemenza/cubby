@@ -18,13 +18,16 @@ export async function completeCloudImageIdentification(
     attemptId: string;
     imageId: ImageId;
     runId: RunId | null;
+    onProviderResult?: () => void;
   },
 ): Promise<boolean> {
-  const { result, fingerprint } = await identifyOriginalImage(db, {
+  const { result, cached, fingerprint } = await identifyOriginalImage(db, {
     imageId: input.imageId,
     attemptId: input.attemptId,
     runId: input.runId ?? undefined,
+    onProviderResult: input.onProviderResult,
   });
+  if (!cached) input.onProviderResult?.();
   const provider = providerFor(IMAGE_IDENTIFICATION_MODEL);
   const completion = await completeImageProcessingJob(db, {
     result: {

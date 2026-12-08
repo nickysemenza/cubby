@@ -1683,4 +1683,123 @@ describe("HouseholdMachineryDurableObject in workerd", () => {
       }
     });
   });
+
+  it("releases a running pass's funding wait immediately when wakeWaitingByCause(funding) lands before settlePass (#4025)", async () => {
+    const machinery = env.HOUSEHOLD_MACHINERY.getByName(
+      `household-funding-pass-race-${crypto.randomUUID()}`,
+    );
+
+    await runInDurableObject(machinery, async (instance) => {
+      const sendBatch = vi.fn().mockResolvedValue(undefined);
+      Object.defineProperty(instance, "env", {
+        value: {
+          ...env,
+          BACKGROUND_QUEUE: { sendBatch },
+        },
+        configurable: true,
+      });
+
+      const clock = vi.spyOn(Date, "now").mockReturnValue(DAYTIME_MORNING_MS);
+      try {
+        await instance.schedulePass({
+          name: "embedding.sync",
+          key: "default",
+          routine: false,
+          priority: 10,
+          now: DAYTIME_MORNING_MS,
+        });
+        await instance.alarm();
+        const firstBatch = backgroundTaskMessageSchema.parse(
+          sendBatch.mock.calls.at(-1)?.[0]?.[0]?.body,
+        );
+        const claimed = firstBatch.dispatchPasses?.find(
+          (p) => p.name === "embedding.sync",
+        );
+        expect(claimed).toBeDefined();
+
+        // Funding reset lands while embedding.sync is still running.
+        await instance.wakeWaitingByCause({
+          causes: ["funding"],
+          now: DAYTIME_MORNING_MS + 1_000,
+        });
+
+        const sixHoursLater = DAYTIME_MORNING_MS + 6 * 60 * 60_000;
+        const racedSettle = await instance.settlePass({
+          name: "embedding.sync",
+          key: "default",
+          token: claimed!.token,
+          outcome: "error",
+          done: false,
+          cursor: null,
+          failureKind: "deferred",
+          waitCause: "funding",
+          nextDueAtMs: sixHoursLater,
+          error: "Synthetic funding refusal",
+          now: DAYTIME_MORNING_MS + 2_000,
+        });
+        expect(racedSettle).toMatchObject({
+          accepted: true,
+          state: "due",
+          nextDueAt: new Date(DAYTIME_MORNING_MS + 2_000).toISOString(),
+        });
+        expect(
+          await instance.getScheduledPass("embedding.sync", "default"),
+        ).toMatchObject({
+          state: "due",
+          waitCause: null,
+        });
+
+        // Re-claim without an intervening funding reset -> parks normally for 6 hours.
+        for (const other of firstBatch.dispatchPasses ?? []) {
+          if (other.name === "embedding.sync") continue;
+          await instance.settlePass({
+            name: other.name,
+            key: other.key,
+            token: other.token,
+            outcome: "ok",
+            done: true,
+            cursor: null,
+            now: DAYTIME_MORNING_MS + 2_000,
+          });
+        }
+        sendBatch.mockClear();
+        clock.mockReturnValue(DAYTIME_MORNING_MS + 3_000);
+        await instance.alarm();
+        const secondBatch = backgroundTaskMessageSchema.parse(
+          sendBatch.mock.calls.at(-1)?.[0]?.[0]?.body,
+        );
+        const reclaimed = secondBatch.dispatchPasses?.find(
+          (p) => p.name === "embedding.sync",
+        );
+        expect(reclaimed).toBeDefined();
+
+        const unracedSettle = await instance.settlePass({
+          name: "embedding.sync",
+          key: "default",
+          token: reclaimed!.token,
+          outcome: "error",
+          done: false,
+          cursor: null,
+          failureKind: "deferred",
+          waitCause: "funding",
+          nextDueAtMs: sixHoursLater,
+          error: "Synthetic unraced funding refusal",
+          now: DAYTIME_MORNING_MS + 4_000,
+        });
+        expect(unracedSettle).toMatchObject({
+          accepted: true,
+          state: "waiting",
+          nextDueAt: new Date(sixHoursLater).toISOString(),
+        });
+        expect(
+          await instance.getScheduledPass("embedding.sync", "default"),
+        ).toMatchObject({
+          state: "waiting",
+          waitCause: "funding",
+        });
+      } finally {
+        clock.mockRestore();
+      }
+    });
+  });
 });

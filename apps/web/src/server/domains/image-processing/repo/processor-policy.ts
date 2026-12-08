@@ -109,6 +109,28 @@ export function isCurrentPreferredImageDescription(
 
 export const IMAGE_DEVICE_ASK_FEATURE = "image.device";
 export const IMAGE_CLOUD_ASK_FEATURE = "image.cloud";
+export const IMAGE_PROCESS_ASK_FEATURE = "image.process";
+
+/**
+ * Cloud image Ask features eligible for provably-unsent claim release (#4275).
+ * Device image features (`image.device`, `image.process.lift`) are explicitly
+ * excluded; the companion AVIF normalization path no longer invokes the cloud helper.
+ */
+export const CLOUD_IMAGE_UNSENT_RELEASE_FEATURES = [
+  IMAGE_PROCESS_ASK_FEATURE,
+  IMAGE_CLOUD_ASK_FEATURE,
+] as const;
+
+/** Positive per-attempt-token evidence written durably with a cloud image claim. */
+export const CLOUD_IMAGE_ATTEMPT_STARTED_EVENT = "cloud.attempt.started";
+/** Positive per-attempt-token evidence written before any provider call leaves. */
+export const CLOUD_IMAGE_PROVIDER_REQUESTED_EVENT = "cloud.provider.requested";
+
+export const cloudImageAttemptStartedKey = (attemptId: string) =>
+  `${attemptId}:cloud-attempt-started`;
+
+export const cloudImageProviderRequestedKey = (attemptId: string) =>
+  `${attemptId}:cloud-provider-requested`;
 
 // Cloud eligibility no longer gates Apple subject lifting; prior skipped work can be rescheduled.
 export const IMAGE_SUBJECT_LIFT_PROCESSOR_REVISION = 2;

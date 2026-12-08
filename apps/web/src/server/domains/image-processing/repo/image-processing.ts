@@ -101,6 +101,10 @@ import {
   imageRepresentationsFromRows,
 } from "~/server/domains/image-processing/repo/image-representations";
 import {
+  CLOUD_IMAGE_ATTEMPT_STARTED_EVENT,
+  CLOUD_IMAGE_PROVIDER_REQUESTED_EVENT,
+  cloudImageAttemptStartedKey,
+  cloudImageProviderRequestedKey,
   isCurrentPreferredImageDescription,
   parseImageDescriptionInputFingerprint,
   imageProcessingLane,
@@ -113,6 +117,7 @@ import {
 import { readConfirmedDescription } from "~/server/domains/image/repo/image-description-read";
 import { MAIL_UPLOAD_REASONS } from "~/server/domains/mail/repo/mail-attachment-uploads";
 import { advancePhotoRunsForImageWithRepair } from "~/server/domains/photo-import/repo/run/photo-run-advance";
+import { findPgError, isHouseholdGateRefusal } from "~/server/errors/db-errors";
 import { recordChange } from "~/server/generic/changes/repo/change";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
 import { findOrCreateWithShortcode } from "~/server/generic/shortcode/repo/shortcode-utils";
@@ -127,7 +132,7 @@ import { claimExternalAsk, activateExternalAsk } from "~/server/kernel/ask";
 import { withdrawUnknownAsks } from "~/server/kernel/ask-retry-publication";
 import { fenceClaim, livePartitionClaims } from "~/server/kernel/claim";
 import { evidenceRow } from "~/server/kernel/declare";
-import { HouseholdWriteBusyError } from "~/server/kernel/gate";
+import { HouseholdWriteBusyError, isPgDeadlock } from "~/server/kernel/gate";
 import { loadProductionKernel } from "~/server/kernel/production-loader";
 import { UNREGISTERED_ASK_KIND } from "~/server/kernel/vocab";
 import { WorkSupersededError } from "~/server/kernel/work-errors";
@@ -235,11 +240,15 @@ type JobIdentity = {
 
 export type ClaimedImageProcessingJob = {
   id: ImageJobId;
+  /** Immutable ImageProcessingJob.id (preserved even when a new Ask generation is filed). */
+  receiptId: ImageJobId;
   imageId: ImageId;
   kind: ImageProcessingJobKind;
   sourceContentHash: string;
   processorRevision: number;
   attemptId: string;
+  /** Ask.wakeVersion captured with the claim so a racing funding reset is observed on deferral. */
+  askWakeVersion: number;
   derivativeId: string | null;
   originalKey: string;
   originalContentType: string;
@@ -249,6 +258,107 @@ export type ClaimedImageProcessingJob = {
   /** Database-authoritative end of this attempt's presigned capabilities. */
   leaseExpiresAt: Date;
 };
+
+/**
+ * Durably record that a cloud image attempt is about to issue a provider request.
+ * Keyed directly by the immutable `receiptId` (ImageProcessingJob.id) and
+ * `attemptId` so a token replacement on the job can never make the write affect 0 rows.
+ */
+export async function recordCloudImageProviderRequest(
+  db: Database | DrizzleTransaction,
+  input: {
+    receiptId: ImageJobId;
+    attemptId: string;
+    provider?: string;
+  },
+): Promise<void> {
+  const q = unwrapDb(db);
+  const key = cloudImageProviderRequestedKey(input.attemptId);
+  const { rows } = await q.execute<{ id: string }>(sql`
+    INSERT INTO "ImageProcessingEvent" ("jobId", "eventKey", event, level, source, details)
+    VALUES (
+      ${input.receiptId}::uuid,
+      ${key},
+      ${CLOUD_IMAGE_PROVIDER_REQUESTED_EVENT},
+      ${"info"},
+      ${"cloud"},
+      ${JSON.stringify({ attemptId: input.attemptId, provider: input.provider ?? null })}::jsonb
+    )
+    ON CONFLICT ("jobId", "eventKey") DO UPDATE
+      SET "occurredAt" = "ImageProcessingEvent"."occurredAt"
+    RETURNING id`);
+  if (!rows.length) {
+    throw new Error("Cloud image provider request marker was not persisted");
+  }
+}
+
+async function isPreviousCloudAttemptUnsent(
+  tx: DrizzleTransaction,
+  candidate: {
+    id: ImageJobId;
+    lane: string;
+    leaseUntil: Date | null;
+    attemptId: string | null;
+  },
+  nextAttemptId: string,
+): Promise<boolean> {
+  if (
+    candidate.lane !== "cloud" ||
+    !candidate.leaseUntil ||
+    !candidate.attemptId ||
+    candidate.attemptId === nextAttemptId
+  ) {
+    return false;
+  }
+  const unsentCheck = await tx.execute<{ unsent: boolean }>(sql`
+    SELECT (
+      EXISTS (
+        SELECT 1 FROM "ImageProcessingEvent" e
+        WHERE e."jobId" = ${candidate.id}::uuid
+          AND e.event = ${CLOUD_IMAGE_ATTEMPT_STARTED_EVENT}
+          AND e."eventKey" = ${cloudImageAttemptStartedKey(candidate.attemptId)}
+      )
+      AND NOT EXISTS (
+        SELECT 1 FROM "ImageProcessingEvent" e
+        WHERE e."jobId" = ${candidate.id}::uuid
+          AND e.event = ${CLOUD_IMAGE_PROVIDER_REQUESTED_EVENT}
+          AND e."eventKey" = ${cloudImageProviderRequestedKey(candidate.attemptId)}
+      )
+      AND NOT EXISTS (
+        SELECT 1 FROM "AiUsage" u
+        WHERE u."jobKind" = 'image_processing_attempt'
+          AND u."jobId" = ${candidate.attemptId}
+      )
+    ) AS unsent`);
+  return unsentCheck.rows[0]?.unsent === true;
+}
+
+async function recordCloudImageAttemptStarted(
+  tx: DrizzleTransaction,
+  input: {
+    receiptId: ImageJobId;
+    attemptId: string;
+    askId: string;
+    kind: string;
+  },
+): Promise<void> {
+  const started = await tx.execute<{ id: string }>(sql`
+    INSERT INTO "ImageProcessingEvent" ("jobId", "eventKey", event, level, source, details)
+    VALUES (
+      ${input.receiptId}::uuid,
+      ${cloudImageAttemptStartedKey(input.attemptId)},
+      ${CLOUD_IMAGE_ATTEMPT_STARTED_EVENT},
+      ${"info"},
+      ${"cloud"},
+      ${JSON.stringify({ attemptId: input.attemptId, askId: input.askId, kind: input.kind })}::jsonb
+    )
+    ON CONFLICT ("jobId", "eventKey") DO UPDATE
+      SET "occurredAt" = "ImageProcessingEvent"."occurredAt"
+    RETURNING id`);
+  if (!started.rows.length) {
+    throw new Error("Cloud image attempt start marker was not persisted");
+  }
+}
 
 /**
  * One image-processing transaction for a service-owned sequence of repo
@@ -660,7 +770,12 @@ export async function claimImageProcessingJob(
     /** The cloud drain claims the one row it selected. */
     jobId?: ImageJobId;
     expectedAskId?: string;
-    runnerClaim?: { id: string; token: string; deadline: Date };
+    runnerClaim?: {
+      id: string;
+      token: string;
+      deadline: Date;
+      wakeVersion?: number;
+    };
     /**
      * A lease recovery reclaims only this lapsed attempt: once any executor
      * reclaimed or settled the row, its attempt changed and nothing is claimed.
@@ -905,6 +1020,16 @@ export async function claimImageProcessingJob(
       }
       const attemptId = claim.token;
       const leaseExpiresAt = claim.deadline;
+      let askWakeVersion =
+        "wakeVersion" in claim && typeof claim.wakeVersion === "number"
+          ? claim.wakeVersion
+          : undefined;
+      if (askWakeVersion === undefined) {
+        const wakeRows = await tx.execute<{ wakeVersion: number }>(
+          sql`SELECT "wakeVersion" FROM "Ask" WHERE id = ${claim.id}::uuid`,
+        );
+        askWakeVersion = wakeRows.rows[0]?.wakeVersion ?? 0;
+      }
       if (devicePull && previousLease && previousAttemptId) {
         const previous = latestImageExecutionReceipt(
           candidate.id,
@@ -925,6 +1050,12 @@ export async function claimImageProcessingJob(
             },
           });
       }
+      // A cloud attempt that provably never left the provider does not spend a failure on reclaim.
+      const previousCloudUnsent = await isPreviousCloudAttemptUnsent(
+        tx,
+        candidate,
+        attemptId,
+      );
       // A device lease can lapse while every device idles; the ring covers it.
       if (candidate.lane === "device" && !input.deviceBatch)
         await ringDeviceWorkAt(tx, leaseExpiresAt);
@@ -970,11 +1101,21 @@ export async function claimImageProcessingJob(
           leaseUntil: leaseExpiresAt,
           waitReason: null,
           ...(derivativeId !== candidate.derivativeId ? { derivativeId } : {}),
-          ...(previousLease
+          ...(previousLease && !previousCloudUnsent
             ? { failures: sql`${imageProcessingJob.failures} + 1` }
             : {}),
         })
         .where(eq(imageProcessingJob.id, candidate.id));
+      // Write positive per-attempt-token start evidence in the same transaction
+      // as the cloud claim so a failed marker write rolls back the claim too.
+      if (candidate.lane === "cloud") {
+        await recordCloudImageAttemptStarted(tx, {
+          receiptId: candidate.id,
+          attemptId,
+          askId: claim.id,
+          kind: candidate.kind,
+        });
+      }
       // Every claim changes the displayed job status (Pending → Leased), and
       // open image screens rely on this ring instead of polling.
       await recordChange(tx, {
@@ -988,6 +1129,7 @@ export async function claimImageProcessingJob(
       });
       return {
         id: parseEntityId("imageJob", claim.id),
+        receiptId: parseEntityId("imageJob", candidate.id),
         imageId: parseEntityId("image", candidate.imageId),
         kind: candidate.kind,
         sourceContentHash: candidate.sourceContentHash,
@@ -998,6 +1140,7 @@ export async function claimImageProcessingJob(
         derivativeId,
         derivativeKey,
         attemptId,
+        askWakeVersion,
         leaseExpiresAt,
       };
     },
@@ -1142,6 +1285,18 @@ export async function releaseImageProcessingLease(
   },
 ): Promise<boolean> {
   return withTransaction(db, async (tx) => {
+    // Canonical lock order: Ask first, then ImageProcessingJob (matches settlement and deferral).
+    const claimRows = await tx.execute<{ id: string; executor: string }>(sql`
+      SELECT a.id, a.executor FROM "Ask" a
+      WHERE (a.id = ${input.jobId}::uuid
+        OR a.id = (SELECT j."askId" FROM "ImageProcessingJob" j WHERE j.id = ${input.jobId}::uuid))
+        AND a."claimToken" = ${input.attemptId}::uuid
+        AND a."cancelledAt" IS NULL
+      ORDER BY a.id
+      FOR UPDATE OF a`);
+    const current = claimRows.rows[0];
+    const executor = current?.executor;
+    if (!current || !executor) return false;
     const [job] = await tx
       .select({
         id: imageProcessingJob.id,
@@ -1154,16 +1309,10 @@ export async function releaseImageProcessingLease(
       .where(imageJobAttempt(input))
       .for("update");
     if (!job) return false;
-    const claimRows = await tx.execute<{ executor: string }>(
-      sql`SELECT executor FROM "Ask" WHERE id=${input.jobId}::uuid AND "claimToken"=${input.attemptId}::uuid`,
-    );
-    const current = claimRows.rows[0];
-    const executor = current?.executor;
     if (
-      !executor ||
       !(await releaseExternalAsk(
         databaseForTransaction(tx),
-        { id: input.jobId, token: input.attemptId, executor },
+        { id: current.id, token: input.attemptId, executor },
         {
           availableAt: input.delayMs
             ? new Date(Date.now() + input.delayMs)
@@ -1174,7 +1323,7 @@ export async function releaseImageProcessingLease(
     )
       return false;
     if (job.lane === "device")
-      await cancelExternalAsk(databaseForTransaction(tx), input.jobId);
+      await cancelExternalAsk(databaseForTransaction(tx), current.id);
     if (job.derivativeId) {
       const [output] = await tx
         .select({ key: imageDerivative.key })
@@ -1308,55 +1457,68 @@ export async function failCurrentImageAsk(
     | "source_obsolete",
   token?: string,
 ): Promise<void> {
-  await withTransactionDatabase(db, async (tx) => {
-    const q = getDb(tx);
-    const { rows } = await q.execute<{ id: string }>(sql`
+  const run = () =>
+    withTransactionDatabase(db, async (tx) => {
+      const q = getDb(tx);
+      const { rows } = await q.execute<{ id: string }>(sql`
       UPDATE "Ask" SET "cancelledAt" = coalesce("cancelledAt", now()),
         "claimToken" = NULL, "claimDeadline" = NULL
       WHERE id = ${askId}::uuid
         AND state = ${askState.enum.queued}
         ${token ? sql`AND "claimToken" = ${token}::uuid` : sql``}
       RETURNING id`);
-    if (!rows.length) return;
-    const jobs = await q
-      .update(imageProcessingJob)
-      .set({
-        state: "failed",
-        completedAt: new Date(),
-        leaseUntil: null,
-        waitReason: null,
-        lastError: reason,
-        ...(reason === "provider_outcome_unknown" && {
-          result: sql`jsonb_build_object('kind', ${imageProcessingJob.kind},
+      if (!rows.length) return;
+      const jobs = await q
+        .update(imageProcessingJob)
+        .set({
+          state: "failed",
+          completedAt: new Date(),
+          leaseUntil: null,
+          waitReason: null,
+          lastError: reason,
+          ...(reason === "provider_outcome_unknown" && {
+            result: sql`jsonb_build_object('kind', ${imageProcessingJob.kind},
             'status', ${"failed"}::text, 'reason', ${reason}::text, 'retryable', false)`,
-        }),
-      })
-      .where(
-        and(
-          eq(imageProcessingJob.askId, askId),
-          eq(imageProcessingJob.state, "pending"),
-        ),
-      )
-      .returning({
-        id: imageProcessingJob.id,
-        imageId: imageProcessingJob.imageId,
-        derivativeId: imageProcessingJob.derivativeId,
-        sourceContentHash: imageProcessingJob.sourceContentHash,
-        processorRevision: imageProcessingJob.processorRevision,
-      });
-    for (const job of jobs) {
-      await failPendingImageDerivative(q, job, reason);
-      await recordChange(tx, {
-        kind: "projection",
-        categories: ["image", "imageJob"],
-        ringFromBackground: true,
-        changes: await imageProcessingRecordChanges(
-          tx,
-          [job.id],
-          [job.imageId],
-        ),
-      });
-    }
+          }),
+        })
+        .where(
+          and(
+            eq(imageProcessingJob.askId, askId),
+            eq(imageProcessingJob.state, "pending"),
+          ),
+        )
+        .returning({
+          id: imageProcessingJob.id,
+          imageId: imageProcessingJob.imageId,
+          derivativeId: imageProcessingJob.derivativeId,
+          sourceContentHash: imageProcessingJob.sourceContentHash,
+          processorRevision: imageProcessingJob.processorRevision,
+        });
+      for (const job of jobs) {
+        await failPendingImageDerivative(q, job, reason);
+        await recordChange(tx, {
+          kind: "projection",
+          categories: ["image", "imageJob"],
+          ringFromBackground: true,
+          changes: await imageProcessingRecordChanges(
+            tx,
+            [job.id],
+            [job.imageId],
+          ),
+        });
+      }
+    });
+  if (isTransaction(getDb(db))) return run();
+  await retryWithBackoff(run, {
+    delayFor: (result, retryIndex) => {
+      if (result.ok || !isTransientImageGateError(result.error)) {
+        return null;
+      }
+      const base = IMAGE_COMPLETION_GATE_RETRY_DELAYS_MS[retryIndex];
+      return base === undefined
+        ? null
+        : Math.round(base * (0.8 + Math.random() * 0.4));
+    },
   });
 }
 
@@ -2479,7 +2641,16 @@ export async function renewAssignedImageProcessingLease(
   });
 }
 
-const IMAGE_COMPLETION_GATE_RETRY_DELAYS_MS = [100, 250, 500] as const;
+const IMAGE_COMPLETION_GATE_RETRY_DELAYS_MS = [100, 250, 500, 1_000] as const;
+
+function isTransientImageGateError(error: unknown): boolean {
+  return (
+    error instanceof HouseholdWriteBusyError ||
+    isHouseholdGateRefusal(error) ||
+    findPgError(error)?.code === "55P03" ||
+    isPgDeadlock(error)
+  );
+}
 
 /** The device/cloud result crosses one kernel settlement boundary before becoming Image evidence. */
 export async function completeImageProcessingJob(
@@ -2614,7 +2785,7 @@ export async function completeImageProcessingJob(
   if (isTransaction(getDb(db))) return attempt();
   return retryWithBackoff(attempt, {
     delayFor: (result, retryIndex) => {
-      if (result.ok || !(result.error instanceof HouseholdWriteBusyError)) {
+      if (result.ok || !isTransientImageGateError(result.error)) {
         return null;
       }
       const base = IMAGE_COMPLETION_GATE_RETRY_DELAYS_MS[retryIndex];

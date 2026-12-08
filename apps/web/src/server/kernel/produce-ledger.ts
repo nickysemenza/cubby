@@ -43,6 +43,10 @@ export function refusedBeforeSending<E extends UnparsedError>(
   return error;
 }
 
+/** The unsent refusal already recorded in the active produce ledger, if any. */
+export const declaredRefusal = (): UnparsedError | undefined =>
+  ledgers.getStore()?.refusal;
+
 /**
  * The provider answered with a client error that proves it produced no
  * billable completion: it refused the request as malformed, unauthorized,

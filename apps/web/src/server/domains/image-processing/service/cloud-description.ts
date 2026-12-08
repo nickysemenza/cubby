@@ -22,6 +22,7 @@ export async function completeCloudImageDescription(
       Parameters<typeof describeOriginalImage>[1]["funding"]
     >;
     rendition: Parameters<typeof describeOriginalImage>[1]["rendition"];
+    onProviderResult?: () => void;
   },
   describe: typeof describeOriginalImage = describeOriginalImage,
 ) {
@@ -30,13 +31,15 @@ export async function completeCloudImageDescription(
   // rather than a fresh background run. No user rides along with a job
   // that has none, so it books under the system actor like every other
   // background AI call.
-  const { result, fingerprint, model } = await describe(db, {
+  const { result, cached, fingerprint, model } = await describe(db, {
     imageId: input.imageId,
     attemptId: input.attemptId,
     runId: input.runId ?? undefined,
     funding: input.funding,
     rendition: input.rendition,
+    onProviderResult: input.onProviderResult,
   });
+  if (!cached) input.onProviderResult?.();
   const completion = await completeImageProcessingJob(db, {
     result: {
       jobId: input.jobId,
