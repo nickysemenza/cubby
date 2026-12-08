@@ -5,6 +5,8 @@ import { cva } from "class-variance-authority";
 import { cn } from "cn";
 import * as React from "react";
 
+import { useHydrated } from "~/lib/hooks/use-hydrated";
+
 import {
   cellEditGroup,
   cellEditPencil,
@@ -107,6 +109,7 @@ const coarsePencilIcon = (
 
 export function useCellEditTriggerPresentation() {
   return {
+    hydrated: useHydrated(),
     rowActive: useRowActive(),
     surface: useCellSurface(),
   };
@@ -201,7 +204,7 @@ export function renderCellEditDisplay(
     return renderCellEditTrigger({ ref, onStartEdit, children }, presentation);
   }
 
-  const { surface } = presentation;
+  const { hydrated, surface } = presentation;
   return (
     <span className={cellEditGroup({ surface })}>
       <span
@@ -213,19 +216,20 @@ export function renderCellEditDisplay(
       >
         {children}
       </span>
-      {renderCellEditTrigger(
-        {
-          ref,
-          onStartEdit,
-          hidePencilIcon: true,
-          "aria-label": pencilLabel ?? "Edit value",
-          className: cellEditPencil({ surface }),
-          children: highlightCoarsePencil
-            ? coarsePencilIcon
-            : cellEditPencilIcon,
-        },
-        presentation,
-      )}
+      {(hydrated || surface !== "table") &&
+        renderCellEditTrigger(
+          {
+            ref,
+            onStartEdit,
+            hidePencilIcon: true,
+            "aria-label": pencilLabel ?? "Edit value",
+            className: cellEditPencil({ surface }),
+            children: highlightCoarsePencil
+              ? coarsePencilIcon
+              : cellEditPencilIcon,
+          },
+          presentation,
+        )}
     </span>
   );
 }
