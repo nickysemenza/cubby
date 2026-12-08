@@ -10,6 +10,8 @@ import type {
   StructuredCallResponse,
 } from "@cubby/recipebridge/cookbook";
 
+import { normalizeCookbookExtraction } from "~/lib/recipe-normalization";
+
 import {
   cloneProgress,
   copyToTransferableUint8Array,
@@ -209,7 +211,7 @@ async function handleCommand(command: CookbookWorkerCommand) {
             decide,
             onProgress,
           );
-          const plain = toPlainJson(extraction);
+          const plain = normalizeCookbookExtraction(toPlainJson(extraction));
           post({ id: command.id, ok: true, result: plain });
         } finally {
           rejectPendingRpcs(

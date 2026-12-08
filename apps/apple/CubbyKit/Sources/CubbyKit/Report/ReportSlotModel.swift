@@ -47,7 +47,7 @@ extension CubbyClient: ReportServing {
         -> CookbookChunkResult
     {
         let out: RecipeReprocessCookbookOnceOutput = try await reprocessCookbook(input)
-        return CookbookChunkResult(done: out.reprocessed, failureText: nil, next: out.nextOffset)
+        return CookbookChunkResult(done: out.reprocessed, failureText: nil, next: out.nextStart)
     }
 
     public func importCookbookRecipes(_ input: CookbookImportChunkInput) async throws
@@ -332,15 +332,15 @@ public final class ReportSlotModel: PolledReadOwner {
         case .reprocessCookbook(let book):
             // One bounded window per call; the first error ends the loop, and what landed is
             // already finalized by the server.
-            var offset = 0
+            var start = 0
             var total = 0
             while true {
                 let result = try await service.reprocessCookbook(
-                    .init(cookbookId: book.cookbookId, offset: offset))
+                    .init(cookbookId: book.cookbookId, start: start))
                 total += result.done
                 progress("Reprocessed \(total) recipes…")
                 guard let next = result.next else { break }
-                offset = next
+                start = next
             }
             return .done("Reprocessed \(total) recipes")
         case .importCookbookRecipes(let book):

@@ -431,6 +431,94 @@ describe("resolveIngredientLinesBatch", () => {
     expect(findOrCreateIngredient).toHaveBeenCalledWith("yellow onion", []);
   });
 
+  it("never passes pipe-delimited table metadata to appendAlias or findOrCreateIngredient", async () => {
+    const ryeId = ingId("30");
+    const ryeCode = ingCode("rye-flour");
+    const appendAlias = vi.fn(async () => true);
+    const findOrCreateIngredient = vi.fn(async (name: string) => ({
+      id: ingId("98"),
+      shortcode: ingCode(`new-${name}`),
+    }));
+    const ports = basePorts({
+      findLexicalIngredients: vi.fn(
+        async () =>
+          new Map<string, IngredientMergeCandidate[]>([
+            [
+              "rye flour",
+              [
+                {
+                  id: ryeId,
+                  shortcode: ryeCode,
+                  name: "rye flour",
+                  aliases: [],
+                  productCount: 1,
+                },
+              ],
+            ],
+          ]),
+      ),
+      runDecisionChoices: vi.fn(async (args: readonly DecisionChoiceArgs[]) =>
+        args.map((arg) =>
+          arg.subject.includes("rye flour")
+            ? makeDecision(0, 0.97)
+            : makeDecision(null, 0),
+        ),
+      ),
+      appendAlias,
+      findOrCreateIngredient,
+    });
+
+    // Stale stored snapshots that still carry the extracted table columns.
+    const staleLine = (raw: string, name: string, canonical: string) => {
+      const parsed = wasm.parse_ingredient("1 cup water");
+      return {
+        raw,
+        parsed: {
+          ...parsed,
+          raw,
+          items: [{ name, canonical_name: canonical }],
+        },
+      };
+    };
+    const lines = [
+      staleLine(
+        "Whole-grain Kamut flour | BAKER’S %: 60%",
+        "Whole-grain Kamut flour | BAKER’S %: 60%",
+        "whole-grain kamut flour | baker’s %: 60%",
+      ),
+      staleLine("Dark rye | rye flour", "Dark rye | rye flour", "rye flour"),
+      staleLine("Salt | pepper", "Salt | pepper", "salt"),
+    ];
+
+    const resolved = await resolveIngredientLinesBatch(lines, {
+      db: fakeDb,
+      enableAi: true,
+      ports,
+    });
+
+    expect(resolved[0]).toMatchObject({
+      kind: "ingredient",
+      matchStage: "created",
+      createdName: "whole-grain kamut flour",
+    });
+    expect(resolved[1]).toMatchObject({
+      kind: "ingredient",
+      ingredientId: ryeCode,
+      matchStage: "ai_merge",
+    });
+    expect(appendAlias).not.toHaveBeenCalled();
+    expect(findOrCreateIngredient).toHaveBeenCalledWith(
+      "whole-grain kamut flour",
+      [],
+    );
+    expect(findOrCreateIngredient).toHaveBeenCalledWith("salt", []);
+    for (const [name, aliases] of findOrCreateIngredient.mock
+      .calls as unknown as Array<[string, string[]]>) {
+      expect(name).not.toMatch(/\||baker/iu);
+      for (const alias of aliases) expect(alias).not.toMatch(/\||baker/iu);
+    }
+  });
+
   it("resolves alternate options for items_relation === 'alternate' in the same batch", async () => {
     const buttermilkCode = ingCode("buttermilk");
     const yogurtCode = ingCode("plain-yogurt");

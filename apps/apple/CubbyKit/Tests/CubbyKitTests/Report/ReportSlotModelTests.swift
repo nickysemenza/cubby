@@ -106,8 +106,8 @@ private final class FakeReports: ReportServing {
     func reprocessCookbook(_ input: CookbookReprocessChunkInput) async throws -> CookbookChunkResult {
         calls.withLock { $0.reprocessed.append(input) }
         // Two windows of two, then a short last one.
-        return input.offset < 4
-            ? CookbookChunkResult(done: 2, failureText: nil, next: input.offset + 2)
+        return input.start < 4
+            ? CookbookChunkResult(done: 2, failureText: nil, next: input.start + 2)
             : CookbookChunkResult(done: 1, failureText: nil, next: nil)
     }
     func importCookbookRecipes(_ input: CookbookImportChunkInput) async throws -> CookbookChunkResult {
@@ -361,7 +361,7 @@ struct ReportSlotModelTests {
         #expect(await model.run(reprocess, confirmed: false) == nil)
         #expect(service.calls.withLock { $0.reprocessed.isEmpty })
         #expect(await model.run(reprocess, confirmed: true) == .done("Reprocessed 5 recipes"))
-        #expect(service.calls.withLock { $0.reprocessed.map(\.offset) } == [0, 2, 4])
+        #expect(service.calls.withLock { $0.reprocessed.map(\.start) } == [0, 2, 4])
     }
 
     @Test("Adding source recipes goes a server-sized chunk at a time and stops at the first failure")

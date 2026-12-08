@@ -143,6 +143,85 @@ describe("hybrid-ingredient-parser", () => {
     expect(parsed[4]?.effective_amounts).toEqual([{ unit: "tsp", value: 2 }]);
   });
 
+  it("parses Tartine glued fractions and baker's-% rows from cleaned text in Pass A", async () => {
+    const parsed = await parseIngredientLinesHybrid([
+      "212 g/11/2 cups Kamut flour",
+      "21/4 t baking powder",
+      "37 g/2 T plus 11/2 t Same-Day Poolish (page 58)",
+      "WATER (850 g) | BAKER’S %: 85%",
+      "Whole-grain Kamut flour | BAKER’S %: 60%",
+      "LEAVEN (500 g) | 50%",
+    ]);
+
+    expect(parsed.map((line) => line.raw)).toEqual([
+      "212 g/1 1/2 cups Kamut flour",
+      "2 1/4 t baking powder",
+      "37 g/2 T plus 1 1/2 t Same-Day Poolish (page 58)",
+      "WATER (850 g)",
+      "Whole-grain Kamut flour",
+      "LEAVEN (500 g)",
+    ]);
+    expect(parsed.map((line) => line.items[0]?.name)).toEqual([
+      "Kamut flour",
+      "baking powder",
+      "Same-Day Poolish",
+      "WATER",
+      "Whole-grain Kamut flour",
+      "LEAVEN",
+    ]);
+    expect(parsed[0]?.effective_amounts).toEqual([
+      { unit: "g", value: 212 },
+      { unit: "cup", value: 1.5 },
+    ]);
+    expect(parsed[1]?.effective_amounts).toEqual([
+      { unit: "tsp", value: 2.25 },
+    ]);
+    expect(parsed[2]?.effective_amounts).toEqual([
+      { unit: "g", value: 37 },
+      { unit: "tsp", value: 7.5 },
+    ]);
+    expect(parsed[3]?.effective_amounts).toEqual([{ unit: "g", value: 850 }]);
+  });
+
+  it("sends cleaned text to Pass B and strips % columns from repaired names", async () => {
+    const sentRaw: string[] = [];
+    const runBatchRepair = vi.fn(
+      async (request: AiChatRequest): Promise<IngredientBatchParseOutput> => {
+        const payload = JSON.parse(String(request.messages[0]?.content)) as {
+          lines: Array<{ index: number; raw: string }>;
+        };
+        sentRaw.push(...payload.lines.map((entry) => entry.raw));
+        return {
+          lines: payload.lines.map((entry) => ({
+            index: entry.index,
+            items: [
+              {
+                name: "Kamut flour | BAKER’S %: 60%",
+                canonical_name: "kamut flour | 60%",
+              },
+            ],
+            items_relation: "single",
+            equivalents: [],
+            usage: "normal",
+          })),
+        };
+      },
+    );
+
+    const parsed = await parseIngredientLinesHybrid(
+      ["Whole-grain Kamut flour | BAKER’S %: 60%"],
+      { ai: mockAiCtx(true), runBatchRepair },
+    );
+
+    expect(runBatchRepair).toHaveBeenCalledTimes(1);
+    expect(sentRaw).toEqual(["Whole-grain Kamut flour"]);
+    expect(parsed[0]?.raw).toBe("Whole-grain Kamut flour");
+    expect(parsed[0]?.items[0]).toMatchObject({
+      name: "Kamut flour",
+      canonical_name: "kamut flour",
+    });
+  });
+
   it("gracefully falls back to Pass A when Pass B fails", async () => {
     const runBatchRepair = vi.fn(async () => {
       throw new Error("Gateway temporarily unavailable");

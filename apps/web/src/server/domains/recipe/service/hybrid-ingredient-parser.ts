@@ -9,6 +9,10 @@ import { getErrorMessage } from "@cubby/shared";
 import { createLogger } from "@cubby/worker-tracing";
 import type { ReadonlyDeep } from "type-fest";
 
+import {
+  normalizeIngredientLine,
+  stripBakersPercentColumns,
+} from "~/lib/recipe-normalization";
 import type { AiChatRequest } from "~/server/ai/policy/feature-identity";
 import { INGREDIENT_BATCH_PARSE_FEATURE } from "~/server/ai/policy/features";
 import {
@@ -344,10 +348,13 @@ function mergeRepairedLine(
 ): WIngredient {
   const items: IngredientItem[] = repaired.items
     .map((item) => {
-      const name = item.name.trim();
+      // Defense in depth: a model echoing a table row must not mint
+      // `Water | BAKER’S %: 85%` as an ingredient name.
+      const name = stripBakersPercentColumns(item.name.trim()).trim();
       if (!name) return null;
       const canonical = (
-        item.canonical_name?.trim() || canonicalizeName(name)
+        stripBakersPercentColumns(item.canonical_name?.trim() ?? "").trim() ||
+        canonicalizeName(name)
       ).trim();
       const prep = item.prep?.map((p) => p.trim()).filter(Boolean);
       const entry: IngredientItem = {
@@ -493,7 +500,9 @@ export async function parseIngredientLinesHybrid(
     options?.canonicalizeName ??
     ((input: string) => wasm.canonicalize_ingredient_name(input));
 
-  const passA = parseLines([...rawLines]);
+  // Both passes read the cleaned text (baker's-% columns stripped, EPUB-glued
+  // fractions re-split), and `result.raw` carries it.
+  const passA = parseLines(rawLines.map(normalizeIngredientLine));
   const results = passA.map(cloneWIngredient);
 
   const ai = options?.ai;
