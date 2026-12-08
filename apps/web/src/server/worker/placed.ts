@@ -1,9 +1,13 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
 
+import { createLogger } from "@cubby/worker-tracing";
 import * as Sentry from "@sentry/cloudflare";
 import { z } from "zod";
 
 import { annotateActiveSpan } from "~/server/observability/tracing";
+
+const forwardLog = createLogger("placed-forward");
+const MAX_CORRELATION_MESSAGE_IDS = 50;
 
 /**
  * Placement applies to the default fetch handler, not queue or scheduled events:
@@ -27,11 +31,18 @@ const forwardKey = (env: Env) =>
     .update("cubby.background-forward.2")
     .digest("hex");
 
+const placedQueueMessageSchema = z.object({
+  id: z.string().optional(),
+  attempts: z.number().int().nonnegative().optional(),
+  body: z.unknown(),
+});
+export type PlacedQueueMessage = z.infer<typeof placedQueueMessageSchema>;
+
 export const placedEventSchema = z.discriminatedUnion("event", [
   z.object({
     event: z.literal("queue"),
     queue: z.string(),
-    bodies: z.array(z.unknown()),
+    messages: z.array(placedQueueMessageSchema),
   }),
   z.object({
     event: z.literal("scheduled"),
@@ -41,6 +52,44 @@ export const placedEventSchema = z.discriminatedUnion("event", [
 ]);
 export type PlacedEvent = z.infer<typeof placedEventSchema>;
 
+const placedQueueOutcomeSchema = z.discriminatedUnion("action", [
+  z.object({
+    action: z.literal("ack"),
+    id: z.string().optional(),
+    settled: z.enum(["explicit", "implicit"]),
+  }),
+  z.object({
+    action: z.literal("retry"),
+    id: z.string().optional(),
+    delaySeconds: z.number().optional(),
+    settled: z.enum(["explicit", "implicit"]),
+  }),
+]);
+export type PlacedQueueOutcome = z.infer<typeof placedQueueOutcomeSchema>;
+
+export const placedQueueReceiptSchema = z.object({
+  forwardId: z.string().nullable(),
+  outcomes: z.array(placedQueueOutcomeSchema),
+});
+
+/** Payload-free correlation fields for joining caller and placed callee logs/errors. */
+export function placedEventCorrelation(event: PlacedEvent) {
+  if (event.event === "queue") {
+    const messageIds = event.messages
+      .flatMap((message) => (message.id ? [message.id] : []))
+      .slice(0, MAX_CORRELATION_MESSAGE_IDS);
+    return {
+      queue: event.queue,
+      message_count: event.messages.length,
+      ...(messageIds.length > 0 ? { message_ids: messageIds } : {}),
+    };
+  }
+  return {
+    cron: event.cron,
+    scheduled_time: event.scheduledTime,
+  };
+}
+
 export function isPlacedRequest(request: Request, env: Env) {
   const key = request.headers.get(KEY_HEADER);
   if (request.method !== "POST" || !key || !env.BETTER_AUTH_SECRET)
@@ -48,6 +97,62 @@ export function isPlacedRequest(request: Request, env: Env) {
   const actual = new TextEncoder().encode(key);
   const expected = new TextEncoder().encode(forwardKey(env));
   return actual.length === expected.length && timingSafeEqual(actual, expected);
+}
+
+/**
+ * Records an authoritative caller-side unknown outcome without resending or
+ * attaching message payloads or upstream response bodies.
+ */
+export function captureForwardUnknownOutcome(
+  error: unknown,
+  input: {
+    event: PlacedEvent;
+    forwardId: string;
+    phase: "fetch" | "response" | "receipt";
+    startedAt: number;
+    response?: Response;
+  },
+) {
+  const correlation = placedEventCorrelation(input.event);
+  const durationMs = Math.round(performance.now() - input.startedAt);
+  const placement =
+    input.response?.headers.get(PLACEMENT_HEADER) ??
+    input.response?.headers.get("cf-placement");
+  const cfRay = input.response?.headers.get("cf-ray");
+  forwardLog.warn("placed_background_forward_failed", {
+    event: input.event.event,
+    forwardId: input.forwardId,
+    phase: input.phase,
+    status: input.response?.status,
+    durationMs,
+    placement,
+    cfRay,
+    executionOutcome: "unknown",
+    ...correlation,
+  });
+  // Capture on this invocation's event, not a sampled span. Never record the
+  // envelope or upstream body: an HTTP failure does not prove work was unsent.
+  Sentry.captureException(error, {
+    mechanism: {
+      handled: false,
+      type: `auto.faas.cloudflare.${input.event.event}`,
+    },
+    captureContext: {
+      contexts: {
+        background_forward: {
+          event: input.event.event,
+          forward_id: input.forwardId,
+          phase: input.phase,
+          status: input.response?.status,
+          duration_ms: durationMs,
+          placement,
+          cf_ray: cfRay,
+          execution_outcome: "unknown",
+          ...correlation,
+        },
+      },
+    },
+  });
 }
 
 /**
@@ -99,39 +204,24 @@ export async function forwardToPlaced(env: Env, event: PlacedEvent) {
     });
     if (!response.ok)
       throw new Error(`Background forwarding failed: ${response.status}`);
-    return response;
+    return { response, forwardId, startedAt };
   } catch (error) {
-    // Capture on this invocation's event, not a sampled span. Never record the
-    // envelope or upstream body: an HTTP failure does not prove work was unsent.
-    Sentry.captureException(error, {
-      mechanism: {
-        handled: false,
-        type: `auto.faas.cloudflare.${event.event}`,
-      },
-      captureContext: {
-        contexts: {
-          background_forward: {
-            event: event.event,
-            forward_id: forwardId,
-            phase: response ? "response" : "fetch",
-            status: response?.status,
-            duration_ms: Math.round(performance.now() - startedAt),
-            placement:
-              response?.headers.get(PLACEMENT_HEADER) ??
-              response?.headers.get("cf-placement"),
-            cf_ray: response?.headers.get("cf-ray"),
-            execution_outcome: "unknown",
-          },
-        },
-      },
+    captureForwardUnknownOutcome(error, {
+      event,
+      forwardId,
+      phase: response ? "response" : "fetch",
+      startedAt,
+      response,
     });
     throw error;
   }
 }
 
-/** Reports where the placed callee ran back to its caller. */
+/** Reports where the placed callee ran and its forward correlation ID back to its caller. */
 export function withPlacement(request: Request, response: Response) {
   const placement = request.headers.get("cf-placement");
   if (placement) response.headers.set(PLACEMENT_HEADER, placement);
+  const forwardId = request.headers.get(FORWARD_ID_HEADER);
+  if (forwardId) response.headers.set(FORWARD_ID_HEADER, forwardId);
   return response;
 }

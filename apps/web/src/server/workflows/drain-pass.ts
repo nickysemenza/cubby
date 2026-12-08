@@ -18,7 +18,10 @@ import { ClaimLapsedError, drainWorkState } from "~/server/kernel/claim";
 import { touchDrainWork, withExplicitDrain } from "~/server/kernel/context";
 import { definePass } from "~/server/kernel/define";
 import { productionKernel } from "~/server/kernel/kernel";
-import { KERNEL_SLICE_MS } from "~/server/kernel/runner";
+import {
+  KERNEL_BACKGROUND_MAX_ROUNDS,
+  KERNEL_SLICE_MS,
+} from "~/server/kernel/runner";
 import { retryDoCall } from "~/server/lib/do-retry";
 import { call, leased, runEffect } from "~/server/lib/effect-runtime";
 import {
@@ -80,6 +83,7 @@ export const drainPass = definePass({
             if (!(await claim.renew())) throw new ClaimLapsedError();
             const result = await runProductionKernel(db, {
               budgetMs: KERNEL_SLICE_MS,
+              maxRounds: KERNEL_BACKGROUND_MAX_ROUNDS,
             });
             if (quietHoursEnd() && hasRunActorBinding()) {
               await admitQuietHoursHostedRuns(db);

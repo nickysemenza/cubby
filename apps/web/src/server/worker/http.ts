@@ -53,6 +53,7 @@ import {
   FORWARD_ID_HEADER,
   isPlacedRequest,
   PLACED_PATH,
+  placedEventCorrelation,
   placedEventSchema,
   withPlacement,
 } from "~/server/worker/placed";
@@ -312,16 +313,33 @@ async function finishResponse(
 async function runPlacedEvent(request: Request, env: Env) {
   const event = placedEventSchema.parse(await request.json());
   const forwardId = request.headers.get(FORWARD_ID_HEADER) ?? undefined;
+  const correlation = placedEventCorrelation(event);
   const startedAt = performance.now();
+  // Emit a payload-free correlation log before executing so hard isolate kills
+  // (exceededCpu / exceededMemory) can still be joined to the caller's forwardId
+  // in 100%-sampled Worker logs even when 1%-sampled traces are absent.
+  log.info("placed_background_start", {
+    event: event.event,
+    ...(forwardId ? { forwardId } : {}),
+    ...correlation,
+  });
   try {
     // Keep getExecutionCtx() undefined (matching direct queue/cron invocations)
     // so afterResponse() awaits successor wakes before recovery tokens ack.
-    return withPlacement(
+    const response = withPlacement(
       request,
       event.event === "queue"
-        ? await runPlacedQueue(event.queue, event.bodies, env, forwardId)
+        ? await runPlacedQueue(event.queue, event.messages, env, forwardId)
         : await runPlacedScheduled(event, env, forwardId),
     );
+    log.info("placed_background_complete", {
+      event: event.event,
+      ...(forwardId ? { forwardId } : {}),
+      durationMs: Math.round(performance.now() - startedAt),
+      status: response.status,
+      ...correlation,
+    });
+    return response;
   } catch (error) {
     // Preserve the callee's original stack before the caller sees only a
     // transport failure; partial execution remains possible.
@@ -334,6 +352,7 @@ async function runPlacedEvent(request: Request, env: Env) {
             ...(forwardId ? { forward_id: forwardId } : {}),
             duration_ms: Math.round(performance.now() - startedAt),
             execution_outcome: "unknown",
+            ...correlation,
           },
         },
       },

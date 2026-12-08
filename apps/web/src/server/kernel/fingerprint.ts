@@ -7,30 +7,12 @@
  */
 import { sha256Text } from "~/server/lib/sha256-text";
 
-import { canonicalJson } from "./keys";
+import { serializeCanonical } from "./keys";
 
 export type Fingerprint = string;
 
 /** The fingerprint of a key whose read returned nothing. */
 export const ABSENT: Fingerprint = "absent";
-
-function plain(value: unknown): unknown {
-  if (value === null || value === undefined) return null;
-  if (value instanceof Date) return value;
-  if (value instanceof Map)
-    return [...value].map(([key, entry]) => [plain(key), plain(entry)]);
-  if (value instanceof Set) return [...value].map(plain);
-  if (Array.isArray(value)) return value.map(plain);
-  if (ArrayBuffer.isView(value))
-    return [
-      ...new Uint8Array(value.buffer, value.byteOffset, value.byteLength),
-    ];
-  if (typeof value === "object")
-    return Object.fromEntries(
-      Object.entries(value).map(([key, entry]) => [key, plain(entry)]),
-    );
-  return value;
-}
 
 /**
  * A stable fingerprint of any read value. A value the kernel cannot hash
@@ -38,7 +20,7 @@ function plain(value: unknown): unknown {
  */
 export function fingerprint(value: unknown): Fingerprint {
   try {
-    return sha256Text(canonicalJson(plain(value)));
+    return sha256Text(serializeCanonical(value, true));
   } catch {
     return `unhashable:${crypto.randomUUID()}`;
   }

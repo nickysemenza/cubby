@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { getAppOrigin, getAuthBindings, withCfEnv } from "~/server/cf-env";
 
 import { handleHttpRequest } from "./http";
-import { forwardToPlaced } from "./placed";
+import { FORWARD_ID_HEADER, forwardToPlaced } from "./placed";
 import { handleQueueInvocation } from "./queue";
 import { handleScheduledInvocation } from "./scheduled";
 
@@ -174,7 +174,7 @@ describe("Worker event composition", () => {
       forwardToPlaced(env, {
         event: "queue",
         queue: "future-queue",
-        bodies: [],
+        messages: [],
       }),
     ).rejects.toThrow("Unexpected queue: future-queue");
     await sentryClient?.flush(1000);
@@ -184,6 +184,8 @@ describe("Worker event composition", () => {
       forward_id: expect.any(String),
       duration_ms: expect.any(Number),
       execution_outcome: "unknown",
+      queue: "future-queue",
+      message_count: 0,
     });
     expect(sent[0]?.exception?.values?.[0]).toMatchObject({
       value: "Unexpected queue: future-queue",
@@ -191,7 +193,7 @@ describe("Worker event composition", () => {
     });
   });
 
-  it("applies placed outcomes and preserves unknown transport failures without resending", async () => {
+  it("applies correlated placed receipts and preserves unknown transport or receipt failures without resending", async () => {
     vi.useFakeTimers({
       toFake: ["Date"],
       now: new Date("2026-01-01T20:00:00Z"),
@@ -201,8 +203,36 @@ describe("Worker event composition", () => {
     const retry = vi.fn();
     const fetch = vi
       .fn()
-      .mockResolvedValueOnce(
-        Response.json([{ action: "retry", delaySeconds: 30 }]),
+      .mockImplementationOnce(
+        (_input: RequestInfo | URL, init?: RequestInit) => {
+          const headers = new Headers(init?.headers);
+          const forwardId = headers.get(FORWARD_ID_HEADER);
+          const payload = JSON.parse(String(init?.body)) as {
+            messages: Array<{ id?: string; attempts?: number }>;
+          };
+          expect(payload.messages[0]).toMatchObject({
+            id: "msg-synthetic-1",
+            attempts: 2,
+          });
+          return Promise.resolve(
+            Response.json(
+              {
+                forwardId,
+                outcomes: [
+                  {
+                    action: "retry",
+                    id: "msg-synthetic-1",
+                    delaySeconds: 30,
+                    settled: "explicit",
+                  },
+                ],
+              },
+              {
+                headers: forwardId ? { [FORWARD_ID_HEADER]: forwardId } : {},
+              },
+            ),
+          );
+        },
       )
       .mockResolvedValueOnce(
         new Response("synthetic private upstream body", {
@@ -213,7 +243,46 @@ describe("Worker event composition", () => {
           },
         }),
       )
-      .mockRejectedValueOnce(new Error("synthetic transport failure"));
+      .mockRejectedValueOnce(new Error("synthetic transport failure"))
+      .mockResolvedValueOnce(
+        Response.json(
+          {
+            forwardId: "mismatched-forward-id",
+            outcomes: [
+              {
+                action: "ack",
+                id: "msg-synthetic-1",
+                settled: "explicit",
+              },
+            ],
+          },
+          {
+            headers: { "x-cubby-placement": "remote" },
+          },
+        ),
+      )
+      .mockImplementationOnce(
+        (_input: RequestInfo | URL, init?: RequestInit) => {
+          const forwardId = new Headers(init?.headers).get(FORWARD_ID_HEADER);
+          return Promise.resolve(
+            Response.json(
+              {
+                forwardId,
+                outcomes: [
+                  {
+                    action: "ack",
+                    id: "msg-wrong-id",
+                    settled: "explicit",
+                  },
+                ],
+              },
+              {
+                headers: forwardId ? { [FORWARD_ID_HEADER]: forwardId } : {},
+              },
+            ),
+          );
+        },
+      );
     const env = fromPartial<Env>({
       CF_VERSION_METADATA: version,
       BETTER_AUTH_SECRET: "synthetic-secret",
@@ -223,6 +292,8 @@ describe("Worker event composition", () => {
       queue: "cubby-background",
       messages: [
         {
+          id: "msg-synthetic-1",
+          attempts: 2,
           body: {
             version: BACKGROUND_TASK_MESSAGE_VERSION,
             queueType: "background",
@@ -248,6 +319,9 @@ describe("Worker event composition", () => {
       placement: "remote",
       cf_ray: "1234567890abcdef-SJC",
       execution_outcome: "unknown",
+      queue: "cubby-background",
+      message_count: 1,
+      message_ids: ["msg-synthetic-1"],
     });
     expect(sent[0]?.exception?.values?.[0]?.mechanism).toMatchObject({
       handled: false,
@@ -267,8 +341,33 @@ describe("Worker event composition", () => {
       phase: "fetch",
       duration_ms: expect.any(Number),
       execution_outcome: "unknown",
+      queue: "cubby-background",
+      message_count: 1,
+      message_ids: ["msg-synthetic-1"],
     });
-    expect(fetch).toHaveBeenCalledTimes(3);
+    await expect(handleQueueInvocation(batch, env, context)).rejects.toThrow(
+      "Background forwarding returned a mismatched receipt forwardId",
+    );
+    await expect(handleQueueInvocation(batch, env, context)).rejects.toThrow(
+      "Background forwarding returned a mismatched message receipt id",
+    );
+    await sentryClient?.flush(1000);
+    expect(sent).toHaveLength(4);
+    expect(sent[2]?.contexts?.background_forward).toMatchObject({
+      phase: "receipt",
+      execution_outcome: "unknown",
+      queue: "cubby-background",
+      message_count: 1,
+      message_ids: ["msg-synthetic-1"],
+    });
+    expect(sent[3]?.contexts?.background_forward).toMatchObject({
+      phase: "receipt",
+      execution_outcome: "unknown",
+      queue: "cubby-background",
+      message_count: 1,
+      message_ids: ["msg-synthetic-1"],
+    });
+    expect(fetch).toHaveBeenCalledTimes(5);
     expect(ack).not.toHaveBeenCalled();
     expect(retry).toHaveBeenCalledTimes(1);
   });
@@ -285,8 +384,24 @@ describe("Worker event composition", () => {
     const permitRetry = vi.fn();
     const fetch = vi
       .fn()
-      .mockResolvedValueOnce(
-        Response.json([{ action: "ack" }, { action: "ack" }]),
+      .mockImplementationOnce(
+        (_input: RequestInfo | URL, init?: RequestInit) => {
+          const forwardId = new Headers(init?.headers).get(FORWARD_ID_HEADER);
+          return Promise.resolve(
+            Response.json(
+              {
+                forwardId,
+                outcomes: [
+                  { action: "ack", id: "r2-1", settled: "explicit" },
+                  { action: "ack", id: "permit-1", settled: "implicit" },
+                ],
+              },
+              {
+                headers: forwardId ? { [FORWARD_ID_HEADER]: forwardId } : {},
+              },
+            ),
+          );
+        },
       );
     const env = fromPartial<Env>({
       CF_VERSION_METADATA: version,
@@ -298,6 +413,7 @@ describe("Worker event composition", () => {
         queue: "cubby-background",
         messages: [
           {
+            id: "r2-1",
             body: {
               account: "synthetic-account",
               action: "PutObject",
@@ -309,6 +425,7 @@ describe("Worker event composition", () => {
             retry: r2Retry,
           },
           {
+            id: "permit-1",
             body: {
               version: BACKGROUND_TASK_MESSAGE_VERSION,
               queueType: "background",
@@ -327,6 +444,62 @@ describe("Worker event composition", () => {
     expect(permitAck).toHaveBeenCalledTimes(1);
     expect(r2Retry).not.toHaveBeenCalled();
     expect(permitRetry).not.toHaveBeenCalled();
+  });
+
+  it("correlates caller and placed callee receipts end-to-end with echoed forward ID and per-message IDs", async () => {
+    // 08:00 UTC is midnight Pacific (quiet hours), so a routine permit settles cleanly without DB.
+    vi.useFakeTimers({
+      toFake: ["Date"],
+      now: new Date("2026-01-01T08:00:00Z"),
+    });
+    const observedHeaders: {
+      requestId: string | null;
+      responseId: string | null;
+    } = {
+      requestId: null,
+      responseId: null,
+    };
+    const env = fromPartial<Env>({
+      BETTER_AUTH_SECRET: "synthetic-secret",
+      CF_VERSION_METADATA: version,
+      BACKGROUND_WORKER: {
+        fetch: async (input: RequestInfo | URL, init?: RequestInit) => {
+          const request = new Request(input, init);
+          observedHeaders.requestId = request.headers.get(FORWARD_ID_HEADER);
+          const response = await handleHttpRequest(request, env, context);
+          observedHeaders.responseId = response.headers.get(FORWARD_ID_HEADER);
+          return response;
+        },
+      },
+    });
+    const forwarded = await forwardToPlaced(env, {
+      event: "queue",
+      queue: "cubby-background",
+      messages: [
+        {
+          id: "msg-roundtrip-1",
+          attempts: 1,
+          body: {
+            version: BACKGROUND_TASK_MESSAGE_VERSION,
+            queueType: "background",
+            routine: true,
+          },
+        },
+      ],
+    });
+    expect(forwarded).not.toBeNull();
+    expect(observedHeaders.requestId).toBe(forwarded!.forwardId);
+    expect(observedHeaders.responseId).toBe(forwarded!.forwardId);
+    expect(await forwarded!.response.json()).toEqual({
+      forwardId: forwarded!.forwardId,
+      outcomes: [
+        {
+          action: "ack",
+          id: "msg-roundtrip-1",
+          settled: "explicit",
+        },
+      ],
+    });
   });
 
   it("rejects unexpected schedules before resolving a database", async () => {
