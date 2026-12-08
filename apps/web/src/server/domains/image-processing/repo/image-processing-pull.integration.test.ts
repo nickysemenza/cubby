@@ -5,7 +5,7 @@ import {
 } from "@cubby/schemas/identifiers";
 import { IMAGE_PROCESSING_PROTOCOL_VERSION } from "@cubby/schemas/image-processing";
 import { eq, sql } from "drizzle-orm";
-import { TEST_ACTOR, withTestDb } from "tooling/test-setup";
+import { TEST_ACTOR, withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it, vi } from "vitest";
 
 import { getDb } from "~/server/db/helpers/core";

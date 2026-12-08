@@ -1,6 +1,6 @@
 import { sql } from "drizzle-orm";
 import pg from "pg";
-import { withTestDb } from "tooling/test-setup";
+import { withTestDb } from "tooling/test/test-setup";
 import { expect, it } from "vitest";
 import { z } from "zod";
 

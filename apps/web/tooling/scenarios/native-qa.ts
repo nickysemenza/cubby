@@ -9,7 +9,7 @@ import { refreshSearchDocuments } from "~/server/generic/search/repo/search-docu
 
 import { seedBaseWorld } from "../factories/base-world";
 import { createEntity } from "../factories/create";
-import { taxonomyShortcode } from "../product-category-fixtures";
+import { taxonomyShortcode } from "../test/product-category-fixtures";
 import { buildKernelContext, buildScenarioDatabase } from "./context";
 
 /**

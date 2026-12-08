@@ -37,7 +37,7 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
-CUBBY_FFI_MANIFEST="$ROOT/cubby-ffi/Cargo.toml" # workspace member
+CUBBY_FFI_MANIFEST="$ROOT/crates/cubby-ffi/Cargo.toml" # workspace member
 APPLE_ROOT="$ROOT/apps/apple"
 CUBBYKIT_ROOT="$APPLE_ROOT/CubbyKit"
 XCFRAMEWORK_OUT="$CUBBYKIT_ROOT/Frameworks/CubbyFFI.xcframework"
@@ -159,10 +159,10 @@ echo "==> cubby-ffi: generating Swift bindings from the host build"
 # uniffi-bindgen's `generate --library` mode shells out to `cargo metadata`
 # using the process's current directory (a `--manifest-path` on the outer
 # `cargo run` only controls which binary cargo builds/runs, not the cwd the
-# resulting process inherits) — so this step alone runs from cubby-ffi/,
+# resulting process inherits) — so this step alone runs from crates/cubby-ffi/,
 # scoped to a subshell so it doesn't change this script's own directory.
 (
-  cd "$ROOT/cubby-ffi"
+  cd "$ROOT/crates/cubby-ffi"
   cargo run --profile "$PROFILE" "${HOST_TARGET_ARGS[@]}" --features cli --bin uniffi-bindgen -- \
     generate --library "$HOST_DYLIB" --language swift --out-dir "$BINDINGS_DIR"
 )

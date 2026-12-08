@@ -157,7 +157,7 @@ Look for: hook-dependency bugs (stale closures, missing deps that cause real sta
     prompt: `${COMMON}
 LANE: Architecture & layering.
 Read AGENTS.md and docs/agents/domain-rules.md "Data, layers, and deletion" carefully — they define the rules.
-Scope: apps/web/src (server + features), recipebridge/src, packages/schemas.
+Scope: apps/web/src (server + features), crates/recipebridge/src, packages/schemas.
 Look for: TS code reimplementing logic that recipebridge WASM owns (costing, availability, unit conversion, ingredient parsing/formatting — grep for suspicious unit-math or amount-formatting in TS and verify it is not just thin marshalling); *.service.ts files that are empty pass-throughs (violating the service-boundary rule) or routers doing orchestration a service should own; repo-layer code leaking above the boundary (getDb outside repo folders and server/db); duplicated domain logic between the MCP server (server/mcp) and operation handlers that has already drifted or will; packages/* importing app-level code (dependency direction violations). For each finding state which documented rule it violates.`,
   },
   {
@@ -168,7 +168,7 @@ Look for: TS code reimplementing logic that recipebridge WASM owns (costing, ava
     codexEffort: "high",
     prompt: `${COMMON}
 LANE: Rust crate quality (recipebridge).
-Scope: recipebridge/src (~3.3k lines), recipebridge/tests, recipebridge/Cargo.toml.
+Scope: crates/recipebridge/src (~3.3k lines), crates/recipebridge/tests, crates/recipebridge/Cargo.toml.
 Rules from memory/AGENTS.md: no unwrap/expect/panic in prod code (CI-enforced clippy gate, tests exempt); tracing on the WASM hot path must be level=trace + skip_all (workerd CPU-leak incident); edition 2024.
 Look for: unwrap/expect/panic/indexing that could panic in prod paths; #[tracing::instrument] on per-call functions at INFO/DEBUG or without skip_all; f64 accumulation bugs in costing math; unbounded recursion without cycle guards (sub-recipe graphs — there is a cycle-taint memo, check it is used everywhere recursion happens); serde/tsify boundary mismatches where a W* type diverges from the TS zod schema consuming it; allocation-heavy hot loops. The root owns mechanical commands; report only code evidence.`,
   },
@@ -215,7 +215,7 @@ Look for: dependencies listed but never imported (spot-check with grep, do not t
     codexEffort: "high",
     prompt: `${COMMON}
 LANE: Test health & coverage gaps.
-Scope: all *.test.ts / *.spec.ts / e2e files in apps/web, recipebridge/tests, vitest/playwright configs.
+Scope: all *.test.ts / *.spec.ts / e2e files in apps/web, crates/recipebridge/tests, vitest/playwright configs.
 Look for: high-risk modules with zero test coverage (domain repo transactional mutations, the merge/recompute paths, MCP tool handlers, auth guard); tests that assert nothing meaningful (no assertions, or asserting mocks against mocks); disabled/skipped tests (.skip, .todo) hiding regressions; e2e tests not using the shared e2e-helpers.ts (documented convention); test fixtures drifting from current zod schemas; unit tests importing ~/ aliased .tsx into the node project (documented failure mode). Name the top 5 UNTESTED risk areas concretely (file + what could silently break) rather than generic 'add more tests'.`,
   },
   {

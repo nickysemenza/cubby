@@ -13,11 +13,11 @@ import {
   writeE2ERunBundle,
   type E2ERunBundleInput,
   type E2ERunIdentity,
-} from "#web/tooling/e2e-run-bundle.ts";
+} from "#web/tooling/e2e/e2e-run-bundle.ts";
 import {
   WORKERD_EXPLORER_ANNOTATION,
   WORKERD_LOGS_ATTACHMENT,
-} from "#web/tooling/e2e-workerd-logs.ts";
+} from "#web/tooling/e2e/e2e-workerd-logs.ts";
 
 import { discoverHmrSession } from "./hmr-session";
 

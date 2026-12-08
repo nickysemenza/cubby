@@ -3,7 +3,7 @@ import { importExtractionOutcome } from "@cubby/schemas/purchase-import";
 import { testUserId } from "@cubby/schemas/testing";
 import { moneyToMinor } from "@cubby/shared";
 import { createRepoEntity } from "tooling/factories/repo";
-import { withTestDb } from "tooling/test-setup";
+import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vitest";
 
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";

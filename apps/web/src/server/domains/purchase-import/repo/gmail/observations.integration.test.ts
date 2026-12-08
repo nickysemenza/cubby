@@ -7,8 +7,8 @@ import { and, eq } from "drizzle-orm";
 import {
   listEmailReviewsByKind,
   seedEmailClassificationFeedback,
-} from "tooling/shared-suggestion-fixtures";
-import { withTestDb } from "tooling/test-setup";
+} from "tooling/test/shared-suggestion-fixtures";
+import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vitest";
 
 import { withAiInputs } from "~/server/ai/evaluation-inputs";

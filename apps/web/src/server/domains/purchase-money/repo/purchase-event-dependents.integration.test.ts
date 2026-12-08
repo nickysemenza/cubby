@@ -1,5 +1,5 @@
 import { importExtractionOutcome } from "@cubby/schemas/purchase-import";
-import { withTestDb } from "tooling/test-setup";
+import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vitest";
 
 import { insertFieldsFixture as insert } from "~/server/ai/fields/fields.fixtures";

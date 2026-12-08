@@ -6,7 +6,7 @@ import {
 } from "@cubby/schemas/kernel/stage";
 import { fromPartial } from "@total-typescript/shoehorn";
 import { and, eq, inArray, sql } from "drizzle-orm";
-import { withTestDb } from "tooling/test-setup";
+import { withTestDb } from "tooling/test/test-setup";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 /**
  * The kernel's dangerous rules (ADR 0029): order-independent convergence,

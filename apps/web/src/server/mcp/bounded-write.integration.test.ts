@@ -2,7 +2,7 @@ import { expenseLineKindSchema } from "@cubby/schemas/expense-line-kind";
 import { costTypeSchema, tradeSchema } from "@cubby/schemas/project";
 import { testUserId } from "@cubby/schemas/testing";
 import { inArray } from "drizzle-orm";
-import { TEST_USER_ID, withTestDb } from "tooling/test-setup";
+import { TEST_USER_ID, withTestDb } from "tooling/test/test-setup";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import { getDb } from "~/server/db/helpers/core";

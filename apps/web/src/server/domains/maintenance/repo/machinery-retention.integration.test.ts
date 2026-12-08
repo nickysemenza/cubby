@@ -2,7 +2,7 @@ import { kernelStage } from "@cubby/schemas/kernel/stage";
 import { mailboxDiscoveryProgress } from "@cubby/schemas/mailbox-research";
 import { generateShortcode } from "@cubby/shared";
 import { sql } from "drizzle-orm";
-import { withTestDb } from "tooling/test-setup";
+import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vitest";
 
 import {

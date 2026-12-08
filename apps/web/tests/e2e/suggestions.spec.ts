@@ -1,5 +1,5 @@
 import { applyFieldAnswerFixture } from "~/server/ai/fields/fields.fixtures";
-import { seedFieldSuggestion } from "tooling/shared-suggestion-fixtures";
+import { seedFieldSuggestion } from "tooling/test/shared-suggestion-fixtures";
 
 import { fieldInputFingerprint } from "~/server/generic/suggestions/repo/field-input-fence";
 

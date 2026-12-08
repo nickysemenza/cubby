@@ -1,7 +1,7 @@
 import { kernelWaitCause } from "@cubby/schemas/kernel/machinery";
 import { fromPartial } from "@total-typescript/shoehorn";
 import { sql } from "drizzle-orm";
-import { withTestDb } from "tooling/test-setup";
+import { withTestDb } from "tooling/test/test-setup";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { receivedGatewayResponse } from "~/server/ai/gateway-egress-client";

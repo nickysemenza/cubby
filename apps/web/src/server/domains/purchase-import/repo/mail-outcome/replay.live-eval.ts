@@ -16,16 +16,16 @@ import { supportedChatModelSchema } from "@cubby/shared/ai/models";
 import { sha256Hex } from "@cubby/shared/sha256";
 import { and, count, desc, eq, inArray, or } from "drizzle-orm";
 import { liveReplayBudget } from "tooling/ai/live-replay-budget";
-import { localSecret } from "tooling/local-secret";
 import {
   call,
   from,
   mcp,
   mcpRead,
   type ScriptStep,
-} from "tooling/purchase-agent-script";
-import { withTestDb } from "tooling/test-setup";
-import { withWorkerdRuntime } from "tooling/workerd-runtime";
+} from "tooling/e2e/purchase-agent-script";
+import { localSecret } from "tooling/local-providers/local-secret";
+import { withTestDb } from "tooling/test/test-setup";
+import { withWorkerdRuntime } from "tooling/workerd/workerd-runtime";
 import { afterAll, describe, expect, it } from "vitest";
 import { z } from "zod";
 

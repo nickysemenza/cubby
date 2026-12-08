@@ -1,6 +1,6 @@
 import { type ImageJobId, parseEntityId } from "@cubby/schemas/identifiers";
 import { eq, sql } from "drizzle-orm";
-import { TEST_ACTOR, withTestDb } from "tooling/test-setup";
+import { TEST_ACTOR, withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vitest";
 
 import * as storage from "~/server/clients/s3";

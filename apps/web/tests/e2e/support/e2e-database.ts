@@ -1,9 +1,9 @@
-import { createPostgresPool } from "#web/tooling/postgres-pool.ts";
+import { createPostgresPool } from "#web/tooling/db/postgres-pool.ts";
 import { seedBaseWorld } from "#web/tooling/factories/base-world.ts";
 import {
   type DatabaseLease,
   leaseDatabase,
-} from "#web/tooling/test-database-lease.ts";
+} from "#web/tooling/test/test-database-lease.ts";
 import { drizzle as drizzleNodePostgres } from "drizzle-orm/node-postgres";
 
 /**

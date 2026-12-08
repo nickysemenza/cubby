@@ -1,7 +1,7 @@
 import type { Pool } from "pg";
 import { z } from "zod";
 
-import { createPostgresPool } from "../postgres-pool";
+import { createPostgresPool } from "../db/postgres-pool";
 import {
   assertDevDatabaseUrl,
   DEV_USER_EMAIL,

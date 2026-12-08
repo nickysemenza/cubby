@@ -6,8 +6,8 @@ import type { VendorSpendingProfile } from "@cubby/schemas/spending-classificati
 import { moneyToMinor } from "@cubby/shared";
 import { sql } from "drizzle-orm";
 import { createRepoEntity } from "tooling/factories/repo";
-import { taxonomyId } from "tooling/product-category-fixtures";
-import { withTestDb } from "tooling/test-setup";
+import { taxonomyId } from "tooling/test/product-category-fixtures";
+import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vitest";
 
 import { setFieldsFixture } from "~/server/ai/fields/fields.fixtures";

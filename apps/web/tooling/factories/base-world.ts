@@ -8,7 +8,7 @@ import {
   productCategory,
   user,
 } from "../../src/server/db/schema";
-import { taxonomyRootFixtures } from "../product-category-fixtures";
+import { taxonomyRootFixtures } from "../test/product-category-fixtures";
 
 /**
  * The rows every Cubby database starts with: the reserved system user that

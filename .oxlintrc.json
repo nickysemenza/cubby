@@ -43,7 +43,7 @@
     "!apps/apple/tooling/**",
     "!apps/apple/scripts/",
     "!apps/apple/scripts/*.test.ts",
-    "cubby-ffi/**"
+    "crates/cubby-ffi/**"
   ],
   "rules": {
     "complexity": [
@@ -274,7 +274,7 @@
       }
     },
     {
-      "files": ["apps/web/tooling/test-setup.ts"],
+      "files": ["apps/web/tooling/test/test-setup.ts"],
       "rules": {
         "no-restricted-imports": [
           "error",
@@ -282,17 +282,17 @@
             "patterns": [
               {
                 "group": [
-                  "../src/server/**",
-                  "!../src/server/db/database",
-                  "!../src/server/db/database-runtime",
-                  "!../src/server/db/drizzle-schema",
-                  "!../src/server/db/db-pg-tracing"
+                  "../../src/server/**",
+                  "!../../src/server/db/database",
+                  "!../../src/server/db/database-runtime",
+                  "!../../src/server/db/drizzle-schema",
+                  "!../../src/server/db/db-pg-tracing"
                 ],
                 "allowTypeImports": true,
                 "message": "test-setup.ts doubles as vitest's globalSetup, which runs before test.env applies, and most of ~/server pulls in env.ts validation that would fail there. Only db/database, db/database-runtime, db/drizzle-schema, and db/db-pg-tracing are safe to import eagerly; import anything else lazily with import() inside the function that needs it."
               },
               {
-                "group": ["../src/env", "~/env", "~/server/**"],
+                "group": ["../../src/env", "~/env", "~/server/**"],
                 "allowTypeImports": true,
                 "message": "test-setup.ts doubles as vitest's globalSetup, which runs before test.env applies; an eager env/server import fails env.ts validation before it can pass. Import lazily with import() inside the function that needs it."
               }
@@ -753,7 +753,7 @@
         "**/*.test.tsx",
         "**/*.spec.ts",
         "**/*.spec.tsx",
-        "apps/web/tooling/postgres-pool.ts",
+        "apps/web/tooling/db/postgres-pool.ts",
         "apps/web/src/server/db.ts",
         "apps/web/src/server/db/database.ts"
       ],

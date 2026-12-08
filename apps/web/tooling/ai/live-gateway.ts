@@ -12,7 +12,7 @@ import {
 } from "@cubby/shared/ai/gateway-request";
 import { z } from "zod";
 import { isModelPricingRead } from "./model-pricing-transport";
-import { modelSwapSchema, swapResponsesModel } from "../responses-model-swap";
+import { modelSwapSchema, swapResponsesModel } from "./responses-model-swap";
 
 /**
  * The live-evaluation model peer. The purchase agent and web Worker address

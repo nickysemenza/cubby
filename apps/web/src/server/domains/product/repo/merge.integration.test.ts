@@ -3,8 +3,8 @@ import type { ProductId } from "@cubby/schemas/identifiers";
 import { parseEntityId } from "@cubby/schemas/identifiers";
 import { and, asc, eq, inArray } from "drizzle-orm";
 import type { PgTable } from "drizzle-orm/pg-core";
-import { taxonomyId } from "tooling/product-category-fixtures";
-import { TEST_ACTOR, withTestDb } from "tooling/test-setup";
+import { taxonomyId } from "tooling/test/product-category-fixtures";
+import { TEST_ACTOR, withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vitest";
 
 import { getDb } from "~/server/db/helpers/core";

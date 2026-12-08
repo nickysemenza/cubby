@@ -1,7 +1,7 @@
 import { generateShortcode } from "@cubby/shared";
 import { eq, sql } from "drizzle-orm";
-import { seedEmailLinkDecision } from "tooling/shared-suggestion-fixtures";
-import { withTestDb } from "tooling/test-setup";
+import { seedEmailLinkDecision } from "tooling/test/shared-suggestion-fixtures";
+import { withTestDb } from "tooling/test/test-setup";
 import { expect, it } from "vitest";
 
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";

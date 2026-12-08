@@ -17,8 +17,8 @@ import {
 } from "@cubby/shared";
 import { sha256Hex } from "@cubby/shared/sha256";
 import { and, eq, inArray, isNull, sql } from "drizzle-orm";
-import { seedEmailLinkDecision } from "tooling/shared-suggestion-fixtures";
-import { withTestDb } from "tooling/test-setup";
+import { seedEmailLinkDecision } from "tooling/test/shared-suggestion-fixtures";
+import { withTestDb } from "tooling/test/test-setup";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { DecisionPort } from "~/server/ai/decision-model";

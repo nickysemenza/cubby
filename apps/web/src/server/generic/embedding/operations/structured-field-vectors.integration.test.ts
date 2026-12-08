@@ -1,8 +1,8 @@
 import { structuredValueSchemas } from "@cubby/schemas/structured-value-schemas";
 import { testUserId } from "@cubby/schemas/testing";
 import { buildEntity } from "tooling/factories/build";
-import { stabilize, wireJson } from "tooling/stabilize-vector";
-import { withTestDb } from "tooling/test-setup";
+import { stabilize, wireJson } from "tooling/test/stabilize-vector";
+import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vitest";
 import { z } from "zod";
 

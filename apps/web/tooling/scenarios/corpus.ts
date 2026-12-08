@@ -47,14 +47,14 @@ import {
 } from "../factories/build";
 import { createEntity } from "../factories/create";
 import { DEV_FAKER_SEED, fakerFromSeed } from "../factories/faker";
-import { syntheticBundle } from "../cookbook-bundle-fixture";
+import { syntheticBundle } from "../test/cookbook-bundle-fixture";
 import { assertDevDatabaseUrl, LOCAL_FIXTURE_VERSION } from "../dev/state";
 import {
   assertSimulatorAdminUrl,
   assertSimulatorDatabaseName,
-} from "../sim-db-guard";
-import { testServiceConfig } from "../test-service-config";
-import { taxonomyShortcode } from "../product-category-fixtures";
+} from "../native/sim-db-guard";
+import { testServiceConfig } from "../test/test-service-config";
+import { taxonomyShortcode } from "../test/product-category-fixtures";
 import {
   buildKernelContext,
   buildScenarioDatabase,

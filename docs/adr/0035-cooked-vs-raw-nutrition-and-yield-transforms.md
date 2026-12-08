@@ -9,7 +9,7 @@ Cubby derives recipe nutrition by summing linked product nutrition (`Ingredient 
 Real meal logging exposed four concrete problems with this model:
 
 1. Meal portion scaling (`gramsForRecipeYield` and `food_calculation.rs`) inspected only primary `recipe.yield`, ignoring weight entries in `recipe.yield.equivalents` (e.g. `"Makes 2 cups (480 g)"`).
-2. Sub-recipe costing (`sub_recipe_pairs` in `recipebridge/src/costing/engine.rs`) emitted a bidirectional `1 batch ↔ totals.weight g` edge whenever a sub-recipe lacked a declared weight yield, causing gram-denominated parent lines to divide silently by raw (or water-omitted dry) ingredient weight instead of matching `needs.rs`'s `Unscalable` refusal.
+2. Sub-recipe costing (`sub_recipe_pairs` in `crates/recipebridge/src/costing/engine.rs`) emitted a bidirectional `1 batch ↔ totals.weight g` edge whenever a sub-recipe lacked a declared weight yield, causing gram-denominated parent lines to divide silently by raw (or water-omitted dry) ingredient weight instead of matching `needs.rs`'s `Unscalable` refusal.
 3. Unmeasured/measured `frying_medium` and `dredging` rows drew their `BasisFraction` from the entire recipe's own-full weight rather than the enclosing section, inflating fry-oil absorption when unrelated sauces or broths sat in sibling sections.
 4. Standalone cooked ingredients (`cooked short-grain rice`, `cooked bacon`) were created as unlinked `Ingredient` rows with no cost or pantry continuity to raw purchased products, and raw-vs-cooked USDA mismatches were silent.
 

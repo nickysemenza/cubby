@@ -7,7 +7,7 @@ import { testShortcode } from "@cubby/schemas/testing";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, render as testingRender } from "@testing-library/react";
 import type { ReactNode } from "react";
-import { categoryReadFixture } from "tooling/product-category-fixtures";
+import { categoryReadFixture } from "tooling/test/product-category-fixtures";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import { metadataQueryClient } from "#web/tests/entity-metadata.ts";

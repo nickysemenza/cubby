@@ -2,7 +2,7 @@ import type { PgTable } from "drizzle-orm/pg-core";
 import { relationalSql } from "~/server/db/helpers/relational-sql";
 import { relationalSchema } from "~/server/db/schema";
 import { createDatabase } from "~/server/db/database-runtime";
-import { createPostgresPool } from "#web/tooling/postgres-pool.ts";
+import { createPostgresPool } from "#web/tooling/db/postgres-pool.ts";
 import "../support/build-constants";
 import { buildActorContext } from "@cubby/schemas/context";
 import { testUserId } from "@cubby/schemas/testing";

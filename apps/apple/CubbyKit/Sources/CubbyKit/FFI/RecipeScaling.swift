@@ -1,7 +1,7 @@
 import CubbyFFI
 import Foundation
 
-/// Recipe scaling arithmetic from the Rust the web runs as WASM (`recipebridge/src/scaling.rs` and
+/// Recipe scaling arithmetic from the Rust the web runs as WASM (`crates/recipebridge/src/scaling.rs` and
 /// `scale_amount`). Swift never multiplies an amount: which units scale (not a pan size, oven
 /// temperature or rest time), how an anchor resolves to a factor, and how a scaled count rounds
 /// are Rust's call.

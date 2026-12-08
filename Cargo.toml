@@ -3,7 +3,7 @@
 # workspace; every profile lives here.
 [workspace]
 resolver = "3"
-members = ["recipebridge", "cookbook-wasm", "cubby-ffi"]
+members = ["crates/recipebridge", "crates/cookbook-wasm", "crates/cubby-ffi"]
 
 # Edition 2024 matches the ingredient-parser workspace. No `rust-version`
 # floor: rust-toolchain.toml tracks stable, and declaring an MSRV would make

@@ -1,7 +1,7 @@
 import { type RecipeCreateInput } from "@cubby/schemas/entities/recipe";
 import { asc, eq } from "drizzle-orm";
 import type { PgTable } from "drizzle-orm/pg-core";
-import { raceUniqueInsert, withTestDb } from "tooling/test-setup";
+import { raceUniqueInsert, withTestDb } from "tooling/test/test-setup";
 import { beforeEach, describe, expect, it } from "vitest";
 
 import { getDb } from "~/server/db/helpers/core";

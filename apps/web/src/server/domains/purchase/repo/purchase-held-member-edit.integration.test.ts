@@ -8,7 +8,7 @@ import { recordSourceTransactionRecordsInput } from "@cubby/schemas/source-trans
 import { statementDecisionInput } from "@cubby/schemas/statement-decision";
 import { and, eq, sql } from "drizzle-orm";
 import { createRepoEntity } from "tooling/factories/repo";
-import { withTestDb } from "tooling/test-setup";
+import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it, vi } from "vitest";
 
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";

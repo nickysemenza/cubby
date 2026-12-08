@@ -10,7 +10,7 @@ import {
   seedEntity,
   TEST_HOME_SHORTCODE,
   TEST_USER_ID,
-} from "tooling/test-setup";
+} from "tooling/test/test-setup";
 
 import { mock } from "~/lib/test/mock-schema";
 import type { Database } from "~/server/db";

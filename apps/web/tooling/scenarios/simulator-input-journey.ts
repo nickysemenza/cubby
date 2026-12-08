@@ -12,7 +12,7 @@ import { getRelationalDb } from "~/server/db/relational";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { listPhotoRunImages } from "~/server/domains/photo-import/repo/run/proposals";
 import { listImageSightings } from "~/server/domains/image/repo/image";
-import { listDescribeImageJobs } from "../convergence-harness";
+import { listDescribeImageJobs } from "../test/convergence-harness";
 import { buildScenarioDatabase } from "./context";
 
 type Run = (

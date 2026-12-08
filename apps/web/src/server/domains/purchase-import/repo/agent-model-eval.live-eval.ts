@@ -13,8 +13,8 @@ import {
   liveEvalModelWorker,
   meanEvalCostUsd,
 } from "tooling/ai/eval-support";
-import { withTestDb } from "tooling/test-setup";
-import { withWorkerdRuntime } from "tooling/workerd-runtime";
+import { withTestDb } from "tooling/test/test-setup";
+import { withWorkerdRuntime } from "tooling/workerd/workerd-runtime";
 import { describe, expect, it } from "vitest";
 
 import { formatCurrency } from "~/lib/number-format";

@@ -3,8 +3,8 @@ import type { ProjectFilters, TaskFilters } from "@cubby/schemas/project";
 import { rawTaskOut } from "@cubby/schemas/work-raw-read";
 import { eq, sql } from "drizzle-orm";
 import { createRepoEntity } from "tooling/factories/repo";
-import { taxonomyId } from "tooling/product-category-fixtures";
-import { withTestDb } from "tooling/test-setup";
+import { taxonomyId } from "tooling/test/product-category-fixtures";
+import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vitest";
 import { z } from "zod";
 

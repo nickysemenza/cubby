@@ -5,7 +5,7 @@ import {
   TEST_ACTOR,
   TEST_HOME_SHORTCODE,
   withTestDb,
-} from "tooling/test-setup";
+} from "tooling/test/test-setup";
 import { describe, expect, it } from "vitest";
 
 import { getDb } from "~/server/db/helpers/core";

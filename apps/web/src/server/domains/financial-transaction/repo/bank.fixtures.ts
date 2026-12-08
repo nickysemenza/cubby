@@ -1,7 +1,7 @@
 import { financialTransactionCreateInput } from "@cubby/schemas/financial-transaction";
 import { minorToMoney } from "@cubby/shared";
 import { eq, or, sql, type SQL } from "drizzle-orm";
-import { TEST_ACTOR } from "tooling/test-setup";
+import { TEST_ACTOR } from "tooling/test/test-setup";
 
 import type { Database } from "~/server/db/database";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";

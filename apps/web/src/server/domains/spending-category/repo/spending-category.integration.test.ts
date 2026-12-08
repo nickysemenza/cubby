@@ -5,8 +5,8 @@ import {
 } from "@cubby/schemas/identifiers";
 import { moneyToMinor } from "@cubby/shared";
 import { and, eq, inArray, sql } from "drizzle-orm";
-import { TEST_ACTOR } from "tooling/test-setup";
-import { withTestDb } from "tooling/test-setup";
+import { TEST_ACTOR } from "tooling/test/test-setup";
+import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vitest";
 import { z } from "zod";
 

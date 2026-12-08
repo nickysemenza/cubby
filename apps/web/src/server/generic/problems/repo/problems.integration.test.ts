@@ -6,8 +6,8 @@ import { parseEntityId, parseShortcodeFor } from "@cubby/schemas/identifiers";
 import { type ExpenseCreateInput } from "@cubby/schemas/project";
 import { eq, sql } from "drizzle-orm";
 import { createRepoEntity } from "tooling/factories/repo";
-import { insertSettlementTransaction } from "tooling/settlement-fixtures";
-import { withTestDb } from "tooling/test-setup";
+import { insertSettlementTransaction } from "tooling/test/settlement-fixtures";
+import { withTestDb } from "tooling/test/test-setup";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";

@@ -1,5 +1,5 @@
 import { sql } from "drizzle-orm";
-import { withTestDb } from "tooling/test-setup";
+import { withTestDb } from "tooling/test/test-setup";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { withDatabaseOperationMetrics } from "~/server/db/db-observability";

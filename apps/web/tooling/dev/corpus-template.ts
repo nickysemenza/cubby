@@ -21,10 +21,10 @@ import {
   databaseIdentifier,
   templateClient,
   templateConnectionUrl,
-} from "../schema-template";
-import { hashSchemaTemplateInputs } from "../schema-template-inputs";
+} from "../db/schema-template";
+import { hashSchemaTemplateInputs } from "../db/schema-template-inputs";
 import { seedUpcLookupFixture } from "./upc-fixture";
-import { createPostgresPool } from "../postgres-pool";
+import { createPostgresPool } from "../db/postgres-pool";
 import {
   assertDevDatabaseUrl,
   DEV_USER_EMAIL,
@@ -64,8 +64,8 @@ export function corpusTemplateHash(
         [
           "../../packages/*/src/**/*.{ts,tsx,js,mjs,cjs,json,wasm}",
           "../../packages/*/package.json",
-          "../../recipebridge/**/*.rs",
-          "../../recipebridge/**/Cargo.toml",
+          "../../crates/recipebridge/**/*.rs",
+          "../../crates/recipebridge/**/Cargo.toml",
           "../../packages/wasm/**/*.{js,ts,wasm}",
           "../../Cargo.toml",
           "../../rust-toolchain.toml",
