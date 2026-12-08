@@ -31,7 +31,7 @@ import {
 } from "~/server/domains/product/repo/cover-lookup";
 import { createUpcLookupService } from "~/server/domains/product/service/upc-lookup";
 import { rethrowPassPageControl } from "~/server/kernel/api";
-import { passPageLimit } from "~/server/kernel/context";
+import { kernelSliceExpired, passPageLimit } from "~/server/kernel/context";
 import { definePass } from "~/server/kernel/declare";
 import { WorkSupersededError } from "~/server/kernel/work-errors";
 
@@ -63,7 +63,7 @@ type Fenced = <T>(work: (tx: Database) => Promise<T>) => Promise<T>;
 export interface ProductCoverLookupPage {
   claimed: number;
   failures: Error[];
-  /** A full page was claimed; more may be due now. */
+  /** The page stopped before finding nothing due; more may be due now. */
   more: boolean;
   /** The earliest pending retry when nothing else is due. */
   nextAt: Date | null;
@@ -102,7 +102,12 @@ async function lookupAndPublish(
   }
 }
 
-/** Claim and settle one page of due requests. */
+/**
+ * Claim and settle due requests one at a time, up to `limit`. Each claim
+ * spends an attempt and pushes the row out, so a page claims the next row only
+ * once it can work it: past the kernel slice deadline it stops with `more`
+ * and leaves every unclaimed row due and unspent.
+ */
 export async function runProductCoverLookupPage(
   db: Database,
   ports: ProductCoverLookupPorts,
@@ -113,12 +118,18 @@ export async function runProductCoverLookupPage(
     rethrowControl?: (error: unknown) => void;
   },
 ): Promise<ProductCoverLookupPage> {
-  const claims = await fenced((tx) =>
-    claimDueProductCoverLookups(tx, options.limit),
-  );
   const failures: Error[] = [];
-  for (const claim of claims) {
+  let claimed = 0;
+  let drained = false;
+  while (claimed < options.limit) {
+    if (claimed > 0 && kernelSliceExpired()) break;
     await options.beforeItem?.();
+    const [claim] = await fenced((tx) => claimDueProductCoverLookups(tx, 1));
+    if (!claim) {
+      drained = true;
+      break;
+    }
+    claimed += 1;
     try {
       await lookupAndPublish(db, ports, fenced, claim);
     } catch (error) {
@@ -137,9 +148,9 @@ export async function runProductCoverLookupPage(
       );
     }
   }
-  const more = claims.length >= options.limit;
+  const more = !drained;
   return {
-    claimed: claims.length,
+    claimed,
     failures,
     more,
     nextAt: more ? null : await nextProductCoverLookupAt(db),
@@ -148,6 +159,9 @@ export async function runProductCoverLookupPage(
 
 export const productCoverLookupPass = definePass({
   name: PRODUCT_COVER_LOOKUP_PASS,
+  // A create's wake while a page runs must queue another page: the running
+  // page may already have found nothing due before that request committed.
+  activeStart: "restart-now",
   gateLane: "catalog",
   async run(db, _cursor, claim) {
     const page = await runProductCoverLookupPage(

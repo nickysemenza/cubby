@@ -2157,12 +2157,17 @@ export const associateImagesWithProduct = async (
   imageIds: ImageShortcode[],
 ): Promise<void> => {
   const resolvedImageIds = await resolveAllPresent(db, "image", imageIds);
-  await associatePendingImages(
-    getDb(db),
-    galleryBinding("product"),
-    productId,
-    resolvedImageIds,
-  );
+  // The Product lock serializes this explicit gallery write with automatic
+  // cover publication, which re-checks the gallery under the same lock.
+  await withTransaction(db, async (tx) => {
+    await lockAttachableEntity(tx, parseEntityRef("product", productId));
+    await associatePendingImages(
+      tx,
+      galleryBinding("product"),
+      productId,
+      resolvedImageIds,
+    );
+  });
   await scheduleAutomaticSubjectLiftIfEligible(db, resolvedImageIds);
 };
 
@@ -2846,7 +2851,9 @@ export const createOrReuseAttachedImage = async (
 /**
  * Add a shared, already-stored Image to a Product's gallery under the
  * caller's transaction, with the same lock, audit and change capture as an
- * upload. The Image keeps its other owners; nothing here can reap it.
+ * upload. The Image keeps its other owners; nothing here can reap it. Like
+ * {@link attachExistingImageToEntity}, only a live uploaded image qualifies,
+ * and the association never promotes another owner's PENDING row.
  */
 export const attachExistingImageToProduct = async (
   db: Database,
@@ -2857,6 +2864,21 @@ export const attachExistingImageToProduct = async (
   await withTransaction(db, async (tx) => {
     const entity = parseEntityRef("product", productId);
     await lockAttachableEntity(tx, entity);
+    const [source] = await tx
+      .select({ status: image.status, contentType: image.contentType })
+      .from(image)
+      .where(and(eq(image.id, imageId), notDeleted(image)))
+      .for("update");
+    if (
+      !source ||
+      source.status !== "UPLOADED" ||
+      !source.contentType.startsWith("image/")
+    ) {
+      throw createAppError(
+        "IMAGE_ATTACH_FAILED",
+        `Image ${imageId} is not a live uploaded image`,
+      );
+    }
     const binding = galleryBinding("product");
     await associatePendingImages(
       tx,
@@ -2864,6 +2886,7 @@ export const attachExistingImageToProduct = async (
       productId,
       [imageId],
       await nextImageSortOrder(tx, binding, productId),
+      { activate: false },
     );
     await touchAttachableEntity(tx, entity, new Date());
     await logAuditEntry(tx, actor, {

@@ -22,6 +22,8 @@ import {
 } from "~/server/db/schema";
 import {
   associateImagesWithProduct,
+  attachExistingImageToProduct,
+  createPendingImageRecord,
   createUploadedImageRecord,
   detachImagesFromEntity,
 } from "~/server/domains/image/repo/image";
@@ -41,9 +43,11 @@ import { createProductWriteActions } from "~/server/domains/product/repo/write/p
 import { RecipeCostingService } from "~/server/domains/recipe/repo/recipe-costing";
 import type { UsdaFoodBatchPort } from "~/server/domains/usda-food/repo/usda-helpers";
 import { resolveLiveShortcode } from "~/server/generic/shortcode/repo/shortcode-resolver";
+import { kernelSliceDeadline } from "~/server/kernel/context";
 import { makeProductInput } from "~/server/testing/repo.fixtures";
 
 import {
+  productCoverLookupPass,
   type ProductCoverLookupPorts,
   runProductCoverLookupPage,
 } from "./cover-lookup";
@@ -243,6 +247,72 @@ describe("product.cover-lookup", () => {
 
     expect(await runPage(seams)).toMatchObject({ claimed: 0 });
     expect(seams.lookups).toEqual(["036000291452"]);
+  });
+
+  it("restarts a running Pass when a create wakes it", () => {
+    expect(productCoverLookupPass.activeStart).toBe("restart-now");
+  });
+
+  it("claims one request at a time and leaves the rest unspent past the slice deadline", async () => {
+    const products = [
+      await scanCreate("012000161155"),
+      await scanCreate("012000161162"),
+    ];
+    const seams = new CatalogSeams();
+
+    // An already-expired slice still works the first request, then stops.
+    const page = await kernelSliceDeadline.run(Date.now() - 1, () =>
+      runPage(seams),
+    );
+    expect(page).toMatchObject({
+      claimed: 1,
+      failures: [],
+      more: true,
+      nextAt: null,
+    });
+    const rows = await Promise.all(products.map(request));
+    expect(rows.map((row) => row?.status).toSorted()).toEqual([
+      "attached",
+      "pending",
+    ]);
+    const untouched = rows.find((row) => row?.status === "pending");
+    expect(untouched).toMatchObject({ attempts: 0, lastError: null });
+    expect(untouched!.nextAttemptAt!.getTime()).toBeLessThanOrEqual(Date.now());
+
+    expect(await runPage(seams)).toMatchObject({ claimed: 1, more: false });
+    expect(seams.lookups).toHaveLength(2);
+  });
+
+  it("refuses to share a PENDING or non-image Image into a Product gallery", async () => {
+    const productId = await scanCreate("016000275270");
+    const pending = await createPendingImageRecord(ctx.db, {
+      key: `images/${crypto.randomUUID()}.png`,
+      filename: "someone-elses-upload.png",
+      contentType: "image/png",
+      size: ONE_PIXEL_PNG.byteLength,
+    });
+    const document = await createUploadedImageRecord(ctx.db, {
+      key: `images/${crypto.randomUUID()}.pdf`,
+      filename: "manual.pdf",
+      contentType: "application/pdf",
+      size: 128,
+    });
+
+    for (const row of [pending, document])
+      await expect(
+        attachExistingImageToProduct(
+          ctx.db,
+          productId,
+          parseEntityId("image", row.id),
+          ctx.actor,
+        ),
+      ).rejects.toThrow("is not a live uploaded image");
+    expect(await gallery(productId)).toEqual([]);
+    const [stillPending] = await getDb(ctx.db)
+      .select({ status: image.status })
+      .from(image)
+      .where(eq(image.id, pending.id));
+    expect(stillPending).toEqual({ status: "PENDING" });
   });
 
   it("reuses an Image our bucket already holds instead of copying it", async () => {
