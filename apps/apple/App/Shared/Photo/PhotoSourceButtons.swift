@@ -169,12 +169,13 @@ struct PhotoSourceButtons: View {
             .accessibilityIdentifier("photo.source.browseLibrary")
         }
         #if os(iOS) || os(macOS)
+            let pickerTitle = libraryPickerTitle
             PhotosPicker(
                 selection: $photoItems, maxSelectionCount: maxSelectionCount, selectionBehavior: .ordered,
                 matching: .images, preferredItemEncoding: .current
             ) {
                 ActionTile(
-                    title: libraryPickerTitle,
+                    title: pickerTitle,
                     symbol: "photo.on.rectangle", detail: "From your library")
             }
             .buttonStyle(.plain)

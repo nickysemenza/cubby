@@ -433,7 +433,7 @@ final class ImageDiagnosticsCompareModel {
                 revision: deviceAnalysis.featurePrint.revision,
                 data: deviceAnalysis.featurePrint.data.base64EncodedString()),
             provenance: .init(
-                source: .init(rawValue: deviceAnalysis.provenance.source.rawValue) ?? .files,
+                source: .init(rawValue: deviceAnalysis.provenance.source.rawValue),
                 localIdentifier: deviceAnalysis.provenance.localIdentifier,
                 filename: deviceAnalysis.provenance.filename))
         do {

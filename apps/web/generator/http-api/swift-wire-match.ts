@@ -48,10 +48,9 @@ export function swiftWireMatcher(
       else if (schema.type === "null") addGuard("value == .null");
       else if (schema.type === "boolean") addGuard("value.boolValue != nil");
       else if (schema.type === "number" || schema.type === "integer") {
-        lines.push(
-          "        guard let number = value.doubleValue else { return false }",
-        );
-        if (schema.type === "integer") addGuard("number.rounded() == number");
+        const checks: string[] = [];
+        if (schema.type === "integer")
+          checks.push("number.rounded() == number");
         for (const [key, comparison] of [
           ["minimum", ">="],
           ["maximum", "<="],
@@ -60,30 +59,44 @@ export function swiftWireMatcher(
         ] as const) {
           const bound = schema[key];
           if (typeof bound === "number")
-            addGuard(`number ${comparison} ${bound}`);
+            checks.push(`number ${comparison} ${bound}`);
+        }
+        if (checks.length === 0) {
+          addGuard("value.doubleValue != nil");
+        } else {
+          lines.push(
+            "        guard let number = value.doubleValue else { return false }",
+          );
+          for (const check of checks) addGuard(check);
         }
       } else if (schema.type === "string") {
         addGuard(
           `NativeWireMatch.string(value, format: ${schema.format ? quoted(schema.format) : "nil"}, pattern: ${schema.pattern ? quoted(schema.pattern) : "nil"}, minimum: ${schema.minLength ?? "nil"}, maximum: ${schema.maxLength ?? "nil"})`,
         );
       } else if (schema.type === "array") {
-        lines.push(
-          "        guard let array = value.arrayValue else { return false }",
-        );
+        const checks: string[] = [];
         if (schema.minItems !== undefined)
-          addGuard(`array.count >= ${schema.minItems}`);
+          checks.push(`array.count >= ${schema.minItems}`);
         if (schema.maxItems !== undefined)
-          addGuard(`array.count <= ${schema.maxItems}`);
+          checks.push(`array.count <= ${schema.maxItems}`);
         for (const [index, child] of (schema.prefixItems ?? []).entries())
-          addGuard(
+          checks.push(
             `array.count <= ${index} || ${call(child, `array[${index}]`)}`,
           );
         if (schema.items === false)
-          addGuard(`array.count <= ${schema.prefixItems?.length ?? 0}`);
+          checks.push(`array.count <= ${schema.prefixItems?.length ?? 0}`);
         else if (schema.items !== undefined && !Array.isArray(schema.items))
-          addGuard(
+          checks.push(
             `array.dropFirst(${schema.prefixItems?.length ?? 0}).allSatisfy { ${call(schema.items, "$0")} }`,
           );
+        if (checks.length === 0) {
+          addGuard("value.arrayValue != nil");
+        } else {
+          lines.push(
+            "        guard let array = value.arrayValue else { return false }",
+          );
+          for (const check of checks) addGuard(check);
+        }
       } else if (schema.type === "object" || schema.properties) {
         addGuard("value.objectValue != nil");
         const required = new Set(schema.required ?? []);

@@ -17,7 +17,7 @@ struct PHAssetLibraryFacts: LibraryAssetFacts {
     var localIdentifier: String { asset.localIdentifier }
 
     var originalFilename: String? {
-        PHAssetResource.assetResources(for: asset).first?.originalFilename
+        PHAssetResource.assetResources(for: asset).first?.filename
     }
 
     var creationDate: Date? { asset.creationDate }

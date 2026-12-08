@@ -162,6 +162,43 @@ describe("native model generation guards", () => {
     expect(source).toContain("Expected exactly 2 tuple elements");
   });
 
+  it("collapses structurally identical models into aliases of the handwritten name", () => {
+    const pair: z.core.JSONSchema.JSONSchema = {
+      type: "object",
+      properties: {
+        kind: { enum: ["a", "b"] },
+        child: { type: "object", properties: { label: { type: "string" } } },
+      },
+      required: ["kind"],
+    };
+    const models = renderSwiftModels(
+      {
+        operations: [],
+        records: ["output/First", "output/Second", "output/Third"],
+        models: {
+          "output/First": pair,
+          "output/Second": pair,
+          "output/Third": pair,
+        },
+      },
+      new Set(["Third"]),
+    );
+    const source = models.artifacts
+      .map((artifact) => artifact.source)
+      .join("\n");
+    // `Third` is named in handwritten Swift, so it stays the nominal type.
+    expect(source).toContain("public struct Third:");
+    expect(source).toContain("public typealias First = Third");
+    expect(source).toContain("public typealias Second = Third");
+    expect(source).toContain("public typealias SecondChild = FirstChild");
+    expect(source).toContain("public typealias ThirdKind = FirstKind");
+    expect(source).toContain("public enum FirstKind: OpenEnum");
+    expect(source).toContain('forKey: "kind"');
+    expect(source).not.toContain("CodingKeys");
+    expect(models.canonical("Second")).toBe("Third");
+    expect(models.canonical("Third")).toBe("Third");
+  });
+
   it("generates tuple rest values as trailing array elements", () => {
     const source = render(z.tuple([z.string()]).rest(z.number()))
       .artifacts.map((artifact) => artifact.source)

@@ -156,13 +156,16 @@ archive_platform() {
     -destination "$destination" \
     -archivePath "$archive" \
     -derivedDataPath "$derived_data" \
+    -clonedSourcePackagesDirPath "apps/apple/SourcePackages" \
+    -onlyUsePackageVersionsFromResolvedFile \
     -skipPackagePluginValidation \
     CUBBY_PROVISIONING_PROFILE_SPECIFIER="$profile_uuid" \
     CURRENT_PROJECT_VERSION="$RELEASE_BUILD_NUMBER" \
     COMPILER_INDEX_STORE_ENABLE=NO \
     COMPILATION_CACHE_CAS_PATH="$derived_data/CompilationCache.noindex" \
     COMPILATION_CACHE_ENABLE_CACHING=YES \
-    COMPILATION_CACHE_ENABLE_DIAGNOSTIC_REMARKS=YES \
+    SWIFT_ENABLE_PREFIX_MAPPING=YES \
+    CLANG_ENABLE_PREFIX_MAPPING=YES \
     "$@"
 }
 

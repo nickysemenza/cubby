@@ -218,7 +218,6 @@ public final class EntityRelationshipsModel {
         phase = .idle
     }
 
-    @discardableResult
     private func load(
         source: EntityRef,
         graphRoot: EntityRef,

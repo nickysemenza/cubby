@@ -2,10 +2,6 @@ import CubbyAPISupport
 import CubbyKit
 import SwiftUI
 
-extension ReceivingModel: Identifiable {
-    public nonisolated var id: ObjectIdentifier { ObjectIdentifier(self) }
-}
-
 /// "Receive into Inventory" for one Expense line that names a Product. The presenter owns the
 /// model, so each presentation starts from fresh stock (see apps/apple/AGENTS.md on sheet state).
 struct ReceiveExpenseButton: View {

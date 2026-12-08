@@ -56,7 +56,7 @@ nonisolated struct PhotoSelectionItem: Identifiable, Sendable {
         switch source {
         case .file(let file): file.filename
         case .library(let asset):
-            PHAssetResource.assetResources(for: asset).first?.originalFilename ?? "Photo"
+            PHAssetResource.assetResources(for: asset).first?.filename ?? "Photo"
         }
     }
 

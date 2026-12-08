@@ -149,7 +149,7 @@
             var match: PHAsset?
             assets.enumerateObjects { asset, _, stop in
                 let ownsFixture = PHAssetResource.assetResources(for: asset).contains {
-                    $0.originalFilename == filename
+                    $0.filename == filename
                 }
                 if ownsFixture {
                     match = asset

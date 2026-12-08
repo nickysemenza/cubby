@@ -125,8 +125,9 @@ export async function renderDirectNativeArtifacts(
   const identifiable = [...models.types].flatMap(([ref, name]) => {
     if (!ref.startsWith("native://output/") || ref.includes("#")) return [];
     const schema = contract.models[ref.slice("native://".length)];
+    // Deduplicated aliases share one conformance with their canonical model.
     return schema?.properties?.id && models.names.includes(name)
-      ? [`extension ${name}: Identifiable {}`]
+      ? [`extension ${models.canonical(name)}: Identifiable {}`]
       : [];
   });
   return [

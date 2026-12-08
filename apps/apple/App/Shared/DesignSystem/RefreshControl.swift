@@ -5,7 +5,7 @@ import SwiftUI
 /// and the window's one toolbar Refresh reload list, detail and any other joined view together,
 /// instead of one toolbar button per column whose ⌘R depended on keyboard focus.
 private struct RefreshControl: ViewModifier {
-    let action: @Sendable () async -> Void
+    let action: () async -> Void
 
     @State private var refreshing = false
     #if os(macOS)
@@ -58,7 +58,7 @@ private struct RefreshControl: ViewModifier {
 
 extension View {
     /// Refresh gesture on iOS; on Mac, membership in the window's View › Refresh (⌘R).
-    func refreshControl(_ action: @escaping @Sendable () async -> Void) -> some View {
+    func refreshControl(_ action: @escaping () async -> Void) -> some View {
         modifier(RefreshControl(action: action))
     }
 }

@@ -15,6 +15,8 @@ export interface SwiftModels {
   artifacts: EntityArtifacts[];
   types: ReadonlyMap<string, string>;
   names: readonly string[];
+  /** The declaration a deduplicated alias names; any other name is its own. */
+  canonical: (name: string) => string;
   /** The same models, limited to these roots and every model they name. */
   prune: (roots: Iterable<string>) => SwiftModels;
 }
@@ -29,6 +31,112 @@ const caseName = (value: string) => {
 };
 const identifier = (value: string) =>
   `\`${value.replace(/[^A-Za-z0-9_]/gu, "_")}\``;
+
+// One model file per domain until it outgrows this, so the Swift driver can
+// spread a large domain across several frontend jobs.
+const MAX_MODEL_FILE_LINES = 2000;
+const chunkSources = (sources: readonly string[]): string[][] => {
+  const sizes = sources.map((source) => source.split("\n").length + 1);
+  const total = sizes.reduce((sum, size) => sum + size, 0);
+  const count = Math.ceil(total / MAX_MODEL_FILE_LINES);
+  const target = total / count;
+  const chunks: string[][] = [];
+  let lines = 0;
+  for (const [index, source] of sources.entries()) {
+    // A declaration joins the chunk holding most of it, so chunks stay even.
+    if (
+      chunks.length === 0 ||
+      (chunks.length < count && lines + sizes[index]! / 2 > target)
+    ) {
+      chunks.push([]);
+      lines = 0;
+    }
+    chunks.at(-1)!.push(source);
+    lines += sizes[index]!;
+  }
+  return chunks;
+};
+
+// String literals and backticked names are data, never type references.
+const SWIFT_TOKEN = /"(?:[^"\\]|\\.)*"|`[^`]*`|[A-Za-z_][A-Za-z0-9_]*/gu;
+const TYPEALIAS = /^public typealias [A-Za-z_][A-Za-z0-9_]* = (.+)$/su;
+
+/**
+ * Collapses declarations whose source differs only in their own name, and in
+ * names already collapsed, into one declaration plus `public typealias`es, and
+ * returns each alias's canonical name. Names in `pinned` (handwritten Swift)
+ * stay nominal types: an extension or overload there may tell them apart.
+ */
+function deduplicateDeclarations(
+  declarations: Map<string, string>,
+  dependencies: Map<string, Set<string>>,
+  pinned: ReadonlySet<string>,
+): ReadonlyMap<string, string> {
+  const aliases = new Map<string, string>();
+  for (const [name, source] of declarations) {
+    const target = TYPEALIAS.exec(source)?.[1];
+    if (target !== undefined) aliases.set(name, target);
+  }
+  const merged = new Map<string, string>();
+  const canonicalOf = (name: string): string => {
+    let current = name;
+    for (let next = merged.get(current); next; next = merged.get(current))
+      current = next;
+    return current;
+  };
+  // An existing alias stands for its target, so two declarations that spell
+  // the same type through different aliases still match.
+  const shape = (text: string, self: string, depth = 0): string => {
+    if (depth > 32) throw new Error(`${self}: typealias chain too deep`);
+    return text.replace(SWIFT_TOKEN, (token) => {
+      if (token.startsWith('"') || token.startsWith("`")) return token;
+      const alias = aliases.get(token);
+      if (alias !== undefined) return `(${shape(alias, self, depth + 1)})`;
+      if (!declarations.has(token)) return token;
+      const target = canonicalOf(token);
+      return target === self ? "Self" : target;
+    });
+  };
+  const candidates = [...declarations.keys()]
+    .filter((name) => !aliases.has(name))
+    .sort((left, right) => left.localeCompare(right));
+  // Children collapse before the parents that name them, one level per pass.
+  for (let changed = true; changed;) {
+    changed = false;
+    const shapes = new Map<string, string[]>();
+    for (const name of candidates) {
+      if (merged.has(name)) continue;
+      const key = shape(declarations.get(name)!, name);
+      shapes.set(key, [...(shapes.get(key) ?? []), name]);
+    }
+    for (const names of shapes.values()) {
+      const primary = names.find((name) => pinned.has(name)) ?? names[0]!;
+      for (const name of names) {
+        if (name === primary || pinned.has(name)) continue;
+        merged.set(name, primary);
+        changed = true;
+      }
+    }
+  }
+  const canonical = new Map<string, string>();
+  for (const name of merged.keys()) {
+    const target = canonicalOf(name);
+    canonical.set(name, target);
+    declarations.set(name, `public typealias ${name} = ${target}`);
+    dependencies.set(name, new Set([target]));
+  }
+  // A kept declaration that now names an alias of itself would gain a stored
+  // cycle that `@NativeIndirect` never saw.
+  for (const name of candidates) {
+    if (merged.has(name)) continue;
+    for (const [token] of declarations.get(name)!.matchAll(SWIFT_TOKEN))
+      if (canonical.get(token) === name)
+        throw new Error(
+          `${name}: deduplication made ${token} self-referential`,
+        );
+  }
+  return canonical;
+}
 
 /** A constrained Swift model emitter: unsupported wire shapes fail generation. */
 export function renderSwiftModels(
@@ -250,9 +358,10 @@ export function renderSwiftModels(
     const cases = values
       .map((value) => `    case ${identifier(enumCase(value))}`)
       .join("\n");
+    // `OpenEnum` (CubbyAPISupport) supplies the codec and `init(rawValue:)`.
     declarations.set(
       name,
-      `public enum ${name}: Codable, Hashable, Sendable, CaseIterable, RawRepresentable {\n${cases}\n    case unrecognized(${rawType})\n    public static var allCases: [Self] { [${values.map((value) => `.${identifier(enumCase(value))}`).join(", ")}] }\n\n    public init(from decoder: any Decoder) throws {\n        let value = try decoder.singleValueContainer().decode(${rawType}.self)\n        switch value {\n${values.map((value) => `        case ${raw(value)}: self = .${identifier(enumCase(value))}`).join("\n")}\n        default: self = .unrecognized(value)\n        }\n    }\n    public var rawValue: ${rawType} {\n        switch self {\n${values.map((value) => `        case .${identifier(enumCase(value))}: ${raw(value)}`).join("\n")}\n        case .unrecognized(let value): value\n        }\n    }\n    public init(rawValue: ${rawType}) {\n        switch rawValue {\n${values.map((value) => `        case ${raw(value)}: self = .${identifier(enumCase(value))}`).join("\n")}\n        default: self = .unrecognized(rawValue)\n        }\n    }\n    public func encode(to encoder: any Encoder) throws {\n        var container = encoder.singleValueContainer()\n        try container.encode(rawValue)\n    }\n}`,
+      `public enum ${name}: OpenEnum {\n${cases}\n    case unrecognized(${rawType})\n    public static let allCases: [Self] = [${values.map((value) => `.${identifier(enumCase(value))}`).join(", ")}]\n    public var rawValue: ${rawType} {\n        switch self {\n${values.map((value) => `        case .${identifier(enumCase(value))}: ${raw(value)}`).join("\n")}\n        case .unrecognized(let value): value\n        }\n    }\n}`,
     );
     return name;
   };
@@ -479,15 +588,15 @@ export function renderSwiftModels(
       });
       declarations.set(
         name,
-        `public struct ${name}: Codable, Hashable, Sendable {\n${fields.map(({ key, type, recursive }) => `    ${recursive ? "@NativeIndirect " : ""}public var ${identifier(key)}: ${type}`).join("\n")}\n    public init(${fields.map(({ key, type, optional, allowsNull }) => `${identifier(key)}: ${type}${optional ? (allowsNull ? " = .absent" : " = nil") : ""}`).join(", ")}) {\n${fields.map(({ key, recursive }) => `        self.${identifier(recursive ? `_${key}` : key)} = ${recursive ? `.init(wrappedValue: ${identifier(key)})` : identifier(key)}`).join("\n")}\n    }\n    private enum CodingKeys: String, CodingKey { ${fields.map(({ key }) => `case ${identifier(key)} = ${literal(key)}`).join("; ")} }\n    public init(from decoder: any Decoder) throws {\n        let container = try decoder.container(keyedBy: CodingKeys.self)\n${fields
+        `public struct ${name}: Codable, Hashable, Sendable {\n${fields.map(({ key, type, recursive }) => `    ${recursive ? "@NativeIndirect " : ""}public var ${identifier(key)}: ${type}`).join("\n")}\n    public init(${fields.map(({ key, type, optional, allowsNull }) => `${identifier(key)}: ${type}${optional ? (allowsNull ? " = .absent" : " = nil") : ""}`).join(", ")}) {\n${fields.map(({ key, recursive }) => `        self.${identifier(recursive ? `_${key}` : key)} = ${recursive ? `.init(wrappedValue: ${identifier(key)})` : identifier(key)}`).join("\n")}\n    }\n    public init(from decoder: any Decoder) throws {\n        let container = try decoder.container(keyedBy: WireKey.self)\n${fields
           .map(({ key, wireType, optional, allowsNull, recursive }) => {
-            const decode = `try container.decode(${wireType}.self, forKey: .${identifier(key)})`;
-            const expression = `${optional ? `container.contains(.${identifier(key)}) ? ${allowsNull ? `.value(${decode})` : decode} : ${allowsNull ? ".absent" : "nil"}` : decode}`;
+            const decode = `try container.decode(${wireType}.self, forKey: ${literal(key)})`;
+            const expression = `${optional ? `container.contains(${literal(key)}) ? ${allowsNull ? `.value(${decode})` : decode} : ${allowsNull ? ".absent" : "nil"}` : decode}`;
             return `        self.${identifier(recursive ? `_${key}` : key)} = ${recursive ? `.init(wrappedValue: ${expression})` : expression}`;
           })
           .join(
             "\n",
-          )}\n    }\n    public func encode(to encoder: any Encoder) throws {\n        var container = encoder.container(keyedBy: CodingKeys.self)\n${fields.map(({ key, optional, allowsNull }) => (optional ? (allowsNull ? `        if case .value(let value) = self.${identifier(key)} { try container.encode(value, forKey: .${identifier(key)}) }` : `        if let value = self.${identifier(key)} { try container.encode(value, forKey: .${identifier(key)}) }`) : `        try container.encode(self.${identifier(key)}, forKey: .${identifier(key)})`)).join("\n")}\n    }\n}`,
+          )}\n    }\n    public func encode(to encoder: any Encoder) throws {\n        var container = encoder.container(keyedBy: WireKey.self)\n${fields.map(({ key, optional, allowsNull }) => (optional ? (allowsNull ? `        if case .value(let value) = self.${identifier(key)} { try container.encode(value, forKey: ${literal(key)}) }` : `        if let value = self.${identifier(key)} { try container.encode(value, forKey: ${literal(key)}) }`) : `        try container.encode(self.${identifier(key)}, forKey: ${literal(key)})`)).join("\n")}\n    }\n}`,
       );
       return name;
     }
@@ -526,6 +635,11 @@ export function renderSwiftModels(
       if (key) refType(`native://${key}`);
   }
   for (const key of contract.records) refType(`native://${key}`);
+  const canonical = deduplicateDeclarations(
+    declarations,
+    dependencies,
+    callerNames,
+  );
   const domains = new Map<string, Set<string>>();
   const mark = (name: string, domain: string) => {
     const used = domains.get(name) ?? new Set<string>();
@@ -553,17 +667,13 @@ export function renderSwiftModels(
   }
   const emitModels = (kept: ReadonlySet<string>): SwiftModels => {
     const artifacts = [...groups].flatMap(([domain, entries]) => {
-      const sources = entries
-        .filter(([name]) => kept.has(name))
-        .map(([, source]) => source);
-      return sources.length === 0
-        ? []
-        : [
-            {
-              relativePath: `apps/apple/CubbyKit/Sources/CubbyAPI/Models/${domain}.gen.swift`,
-              source: `${generatedHeader}// swift-format-ignore-file\nimport Foundation\nimport CubbyAPISupport\n\n${sources.join("\n\n")}\n`,
-            },
-          ];
+      const chunks = chunkSources(
+        entries.filter(([name]) => kept.has(name)).map(([, source]) => source),
+      );
+      return chunks.map((sources, index) => ({
+        relativePath: `apps/apple/CubbyKit/Sources/CubbyAPI/Models/${domain}${chunks.length === 1 ? "" : `-${String(index + 1).padStart(2, "0")}`}.gen.swift`,
+        source: `${generatedHeader}// swift-format-ignore-file\nimport Foundation\nimport CubbyAPISupport\n\n${sources.join("\n\n")}\n`,
+      }));
     });
     artifacts.push({
       relativePath:
@@ -578,6 +688,7 @@ export function renderSwiftModels(
       artifacts,
       types: references,
       names: [...kept].sort(),
+      canonical: (name) => canonical.get(name) ?? name,
       // Declaration text is the authority: anything a kept model names must exist.
       prune: (roots) => {
         const reached = new Set<string>();

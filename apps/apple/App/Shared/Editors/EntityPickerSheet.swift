@@ -416,7 +416,7 @@ struct EntityPickerSheet: View {
                                 totalCount: (page - 1) * 25 + rows.count + (rows.count == 25 ? 1 : 0),
                                 hasNextPage: rows.count == 25))
                     } catch {
-                        await MainActor.run { Diagnostics.report(error, context: "picker.search") }
+                        await MainActor.run { _ = Diagnostics.report(error, context: "picker.search") }
                         throw error
                     }
                 }

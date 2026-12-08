@@ -373,7 +373,7 @@ extension LibraryMetadataSync {
                 let mappings = PHPhotoLibrary.shared().cloudIdentifierMappings(
                     forLocalIdentifiers: [localIdentifier])
                 guard case .success(let cloudID) = mappings[localIdentifier] else { return nil }
-                return cloudID.stringValue
+                return cloudID.archivalStringValue
             },
             deviceShortcodeProvider: deviceShortcodeProvider,
             sendPage: { [weak client] inputs in
