@@ -1389,12 +1389,14 @@ async function loadPurchaseProblemScopes(
             ]),
           ),
           duplicateSpendCandidatesSql(expenses),
+          (scope, row) => scope === `${expensePrefix}${row.expenseId}`,
         )
       : [],
     purchaseKeys.length
       ? reads.prepareEach<DuplicatePurchaseRow>(
           purchaseKeyMap,
           duplicatePurchaseCandidatesSql(purchases),
+          (scope, row) => scope === `${purchasePrefix}${row.purchaseEntityId}`,
         )
       : [],
   ]);
@@ -1784,6 +1786,13 @@ export function createPurchaseEvent({
                 ]),
               ),
               idOrShortcodeIn(entityIdentity, allReferences),
+              (scope, row) => {
+                const refs = referencesOf.get(scope)!;
+                return (
+                  refs.includes(row.id) ||
+                  (row.shortcode !== null && refs.includes(row.shortcode))
+                );
+              },
             )
           : [],
         // The reconcile asks the same questions; it reuses these answers.
