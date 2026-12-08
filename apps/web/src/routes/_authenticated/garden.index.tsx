@@ -1,14 +1,9 @@
 import { gardenCropKey } from "@cubby/schemas/garden-guide";
 import { locationShortcode } from "@cubby/schemas/identifiers";
-import {
-  createFileRoute,
-  stripSearchParams,
-  useNavigate,
-} from "@tanstack/react-router";
+import { createFileRoute, stripSearchParams } from "@tanstack/react-router";
 import { z } from "zod";
 
-import { Page } from "~/entity/page/page";
-import { GardenWorkbench } from "~/features/garden/garden-workbench";
+import { GardenWorkbenchPage } from "~/features/garden/pages/garden-workbench-page";
 import { pageTitle } from "~/lib/page-title";
 
 const searchSchema = z.object({
@@ -31,43 +26,3 @@ export const Route = createFileRoute("/_authenticated/garden/")({
   head: () => ({ meta: [{ title: pageTitle("Garden workbench") }] }),
   component: GardenWorkbenchPage,
 });
-
-function GardenWorkbenchPage() {
-  const search = Route.useSearch();
-  const navigate = useNavigate({ from: Route.fullPath });
-  const year = search.year ?? new Date().getUTCFullYear();
-  return (
-    <Page variant="list" title="Garden workbench" layout="full">
-      <GardenWorkbench
-        mode={search.mode ?? "timing"}
-        year={year}
-        crop={search.crop}
-        location={search.location}
-        onModeChange={(mode) =>
-          void navigate({
-            search: (previous) => ({ ...previous, mode }),
-            replace: true,
-          })
-        }
-        onYearChange={(nextYear) =>
-          void navigate({
-            search: (previous) => ({ ...previous, year: nextYear }),
-            replace: true,
-          })
-        }
-        onCropChange={(crop) =>
-          void navigate({
-            search: (previous) => ({ ...previous, crop }),
-            replace: true,
-          })
-        }
-        onLocationChange={(location) =>
-          void navigate({
-            search: (previous) => ({ ...previous, location }),
-            replace: true,
-          })
-        }
-      />
-    </Page>
-  );
-}

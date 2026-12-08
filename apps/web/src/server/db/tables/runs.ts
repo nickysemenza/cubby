@@ -63,7 +63,8 @@ import {
   productCategory,
   run,
   vendor,
-} from "../generated/entity-table-definitions.gen";
+} from "~/server/generated/entity-table-definitions.gen";
+
 import { sqlEnumConstant, sqlEnumList } from "../sql-enum";
 
 const photoRunImageOutcome = z.enum(["attached", "skipped"]);

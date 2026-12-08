@@ -20,7 +20,7 @@ import { formatCalendarDay } from "~/lib/date-format";
 import { useHydrated } from "~/lib/hooks/use-hydrated";
 import { householdLocalDate } from "~/lib/household-date";
 import { DateDisplay } from "~/ui/data-ink/date-display";
-import { getStatusBadgeProps } from "~/ui/data-ink/status-colors";
+import { getStatusBadgeProps } from "~/ui/data-ink/status-tone";
 import { EmptyState } from "~/ui/primitives/empty-state";
 import { ErrorDisplay } from "~/ui/primitives/error-display";
 import { QuerySection } from "~/ui/primitives/query-section";

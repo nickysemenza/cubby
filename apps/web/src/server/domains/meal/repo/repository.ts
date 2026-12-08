@@ -1,9 +1,9 @@
 import { mealSchemaBindings } from "~/entity/generated/entity-schema-bindings.meal.gen";
-import { DECLARED_EDGE_DELETE_POLICIES } from "~/server/db/generated/declared-edges.gen";
 import {
   asActor,
   defineRepository,
 } from "~/server/entity-kernel/repo/repository";
+import { DECLARED_EDGE_DELETE_POLICIES } from "~/server/generated/declared-edges.gen";
 import { bindShortcodeResolver } from "~/server/generic/shortcode/repo/shortcode-resolver";
 
 import {

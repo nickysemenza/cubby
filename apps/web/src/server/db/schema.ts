@@ -1,10 +1,10 @@
 import {
   generatedRelations,
   relationTables,
-} from "./generated/entity-tables.gen";
+} from "~/server/generated/entity-tables.gen";
 // Canonical definitions are shared; relational query assembly stays here.
 export * from "~/server/db/retained-tables";
-export * from "./generated/entity-tables.gen";
+export * from "~/server/generated/entity-tables.gen";
 
 import {
   defineRelations,

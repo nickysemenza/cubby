@@ -24,7 +24,7 @@ export function policyRemoval<E extends "financialTransaction" | "vendor">(
 ): RemovePort {
   return async (tx, ids) => {
     const { DECLARED_EDGE_DELETE_HOOKS, DECLARED_EDGE_DELETE_POLICIES } =
-      await import("~/server/db/generated/declared-edges.gen");
+      await import("~/server/generated/declared-edges.gen");
     const { deleteByPolicy } =
       await import("~/server/generic/removal/repo/dispositions");
     await deleteByPolicy(tx, {

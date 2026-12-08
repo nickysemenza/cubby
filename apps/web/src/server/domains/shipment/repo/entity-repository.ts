@@ -16,7 +16,6 @@ import {
   shipmentSchemaBindings,
 } from "~/entity/generated/entity-schema-bindings.shipment.gen";
 import type { Database, DrizzleTransaction } from "~/server/db";
-import { DECLARED_EDGE_DELETE_POLICIES } from "~/server/db/generated/declared-edges.gen";
 import { unwrapDb, withTransactionDatabase } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { buildPartialUpdateValues } from "~/server/db/helpers/transform";
@@ -37,6 +36,7 @@ import {
   type MutationReceipt,
 } from "~/server/entity-kernel/repo/repository";
 import { createAppError } from "~/server/errors/app-error";
+import { DECLARED_EDGE_DELETE_POLICIES } from "~/server/generated/declared-edges.gen";
 import { listScaffold } from "~/server/generic/list/repo/list";
 import { policyDelete } from "~/server/generic/removal/repo/dispositions";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";

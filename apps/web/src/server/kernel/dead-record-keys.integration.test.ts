@@ -4,10 +4,6 @@ import { withTestDb } from "tooling/test-setup";
 import { describe, expect, it } from "vitest";
 
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
-import {
-  DECLARED_EDGE_DELETE_HOOKS,
-  DECLARED_EDGE_DELETE_POLICIES,
-} from "~/server/db/generated/declared-edges.gen";
 import { getDb, withTransactionDatabase } from "~/server/db/helpers/core";
 import { recordKey } from "~/server/db/kernel-schema";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
@@ -16,6 +12,10 @@ import {
   deleteVendors,
   mergeVendors,
 } from "~/server/domains/vendor/repo/vendor";
+import {
+  DECLARED_EDGE_DELETE_HOOKS,
+  DECLARED_EDGE_DELETE_POLICIES,
+} from "~/server/generated/declared-edges.gen";
 import { findRecordKeyLivenessViolations } from "~/server/generic/problems/repo/detectors-integrity";
 import { deleteByPolicy } from "~/server/generic/removal/repo/dispositions";
 

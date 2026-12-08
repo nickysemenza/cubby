@@ -36,13 +36,14 @@ import {
 } from "drizzle-orm/pg-core";
 import { z } from "zod";
 
-import { entityIdentity } from "../entity-identity-schema";
 import {
   device,
   image,
   imageProcessingJob,
   ledgerParty,
-} from "../generated/entity-table-definitions.gen";
+} from "~/server/generated/entity-table-definitions.gen";
+
+import { entityIdentity } from "../entity-identity-schema";
 import { sqlEnumConstant, sqlEnumList } from "../sql-enum";
 
 const entityImageCoverMode = z.enum(["auto", "pinned", "none"]);

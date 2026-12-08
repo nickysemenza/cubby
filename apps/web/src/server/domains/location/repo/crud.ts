@@ -38,8 +38,6 @@ import type { Database, DrizzleTransaction } from "~/server/db";
 import { stockOnly } from "~/server/db/computed/inventory-placement";
 import { locationAiDescriptionSql } from "~/server/db/computed/location-ai-description";
 import { declaredStoredSourceSql } from "~/server/db/derived-source-sql";
-import { DECLARED_EDGE_DELETE_POLICIES } from "~/server/db/generated/declared-edges.gen";
-import { DECLARED_EDGE_DELETE_HOOKS } from "~/server/db/generated/declared-edges.gen";
 import {
   databaseForTransaction,
   getDb,
@@ -96,6 +94,8 @@ import {
   isUniqueViolation,
   type UnparsedDatabaseError,
 } from "~/server/errors/db-errors";
+import { DECLARED_EDGE_DELETE_POLICIES } from "~/server/generated/declared-edges.gen";
+import { DECLARED_EDGE_DELETE_HOOKS } from "~/server/generated/declared-edges.gen";
 import {
   computeChanges,
   logAuditEntry,

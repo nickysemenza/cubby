@@ -20,7 +20,7 @@ import { createTextColumn } from "~/entity/table/column-helpers";
 import { EditableEntityCell } from "~/entity/table/editable-entity-cell";
 import { purchaseLabel } from "~/lib/purchase-label";
 import { persistedVendorId } from "~/lib/vendor-logo";
-import { getStatusBadgeProps } from "~/ui/data-ink/status-colors";
+import { getStatusBadgeProps } from "~/ui/data-ink/status-tone";
 import {
   type CubbyColumnHelper as ColumnHelper,
   type CubbyFilterFn as FilterFn,

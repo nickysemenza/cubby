@@ -38,12 +38,12 @@ export const renderEntityDatabaseArtifacts = (
     renderEntityEdgesArtifact(entities),
     {
       relativePath:
-        "apps/web/src/server/db/generated/entity-table-definitions.gen.ts",
+        "apps/web/src/server/generated/entity-table-definitions.gen.ts",
       source: definitions,
     },
     {
       relativePath:
-        "apps/web/src/server/db/generated/identity-storage-tables.gen.ts",
+        "apps/web/src/server/generated/identity-storage-tables.gen.ts",
       source: renderIdentityStorageTablesArtifact(entities),
     },
     {
@@ -51,7 +51,7 @@ export const renderEntityDatabaseArtifacts = (
       source: tsModule({
         imports: [
           {
-            from: "~/server/db/generated/entity-table-definitions.gen",
+            from: "~/server/generated/entity-table-definitions.gen",
             names: shortcodeTableImportNames,
           },
         ],

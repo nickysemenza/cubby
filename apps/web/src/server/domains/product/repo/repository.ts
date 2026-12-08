@@ -11,8 +11,6 @@ import { z } from "zod";
 
 import { productSchemaBindings } from "~/entity/generated/entity-schema-bindings.product.gen";
 import type { Database } from "~/server/db";
-import { DECLARED_EDGE_MERGE_POLICIES } from "~/server/db/generated/declared-edges.gen";
-import { DECLARED_EDGE_DELETE_POLICIES } from "~/server/db/generated/declared-edges.gen";
 import {
   createProductWithSideEffects,
   updateProductWithSideEffects,
@@ -24,6 +22,8 @@ import {
   createProductReceiptActions,
 } from "~/server/domains/product/repo/write/product-writes";
 import { defineRepository } from "~/server/entity-kernel/repo/repository";
+import { DECLARED_EDGE_MERGE_POLICIES } from "~/server/generated/declared-edges.gen";
+import { DECLARED_EDGE_DELETE_POLICIES } from "~/server/generated/declared-edges.gen";
 import { recordChange } from "~/server/generic/changes/repo/change";
 import {
   bindShortcodeResolver,

@@ -27,7 +27,7 @@ const schemaFragments = [
   "packages/schemas/src/entity-attachment.ts",
   "apps/web/src/server/db/schema-primitives.ts",
   ...globSync("apps/web/src/server/db/*tables.ts", { cwd: repoRoot }),
-  ...globSync("apps/web/src/server/db/generated/*table*.gen.ts", {
+  ...globSync("apps/web/src/server/generated/*table*.gen.ts", {
     cwd: repoRoot,
   }),
 ];

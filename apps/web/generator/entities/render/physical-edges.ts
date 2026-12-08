@@ -5,10 +5,10 @@ import type { CompiledEntity, EntityArtifacts } from "../declarations.ts";
 export const renderEntityEdgesArtifact = (
   _entities: readonly CompiledEntity[],
 ): EntityArtifacts => ({
-  relativePath: "apps/web/src/server/db/generated/entity-edges.gen.ts",
+  relativePath: "apps/web/src/server/generated/entity-edges.gen.ts",
   source: tsModule({
     imports: [
-      { from: "../entity-edge-types", names: ["mergeEntityEdges"] },
+      { from: "~/server/db/entity-edge-types", names: ["mergeEntityEdges"] },
       {
         from: "./declared-edges.gen",
         names: ["DECLARED_EDGE_ORDINARY", "ENTITY_EDGE_OVERRIDES"],

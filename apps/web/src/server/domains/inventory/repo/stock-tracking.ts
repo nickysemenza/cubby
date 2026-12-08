@@ -5,12 +5,12 @@ import { sql, type SQL, type SQLWrapper } from "drizzle-orm";
 
 import { effectiveFieldSql } from "~/server/db/computed/effective-field";
 import { type CategoryStockTracking } from "~/server/db/computed/product-category-sql";
-import { inventoryEntry } from "~/server/db/generated/entity-table-definitions.gen";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { related } from "~/server/db/helpers/related";
 import { product } from "~/server/db/retained-tables";
 import { sqlEnumConstant } from "~/server/db/sql-enum";
 import { effectiveExpenseSpendingCategorySql } from "~/server/domains/expense/repo/expense-category-resolution";
+import { inventoryEntry } from "~/server/generated/entity-table-definitions.gen";
 
 /**
  * ADR 0013: a record's own stock-tracking decision wins; otherwise the

@@ -1,9 +1,9 @@
 import { parseEntityId } from "@cubby/schemas/identifiers";
 import { and, asc, inArray } from "drizzle-orm";
 
-import { product } from "~/server/db/generated/identity-storage-tables.gen";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import type { RepositoryQueryTransaction } from "~/server/db/repository-access.boundary";
+import { product } from "~/server/generated/identity-storage-tables.gen";
 import { lockExternalIdentifierParents } from "~/server/generic/entity-links/repo/entity-external-ids";
 
 /** Product merge and replacement both lock the payload before the identity parent. */

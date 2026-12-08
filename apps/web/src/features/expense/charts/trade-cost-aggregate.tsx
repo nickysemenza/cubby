@@ -29,7 +29,7 @@ import {
   totalCell,
 } from "~/ui/data-ink/matrix-chrome";
 import { NivoChartCard } from "~/ui/data-ink/nivo-chart-card";
-import { getCostTypeColor } from "~/ui/data-ink/status-colors";
+import { getCostTypeColor } from "~/ui/data-ink/status-tone";
 import { Visualization } from "~/ui/data-ink/visualization";
 
 import { pivotTradeCostContributions } from "./trade-cost-pivot";

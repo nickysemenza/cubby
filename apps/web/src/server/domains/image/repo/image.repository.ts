@@ -1,6 +1,6 @@
 import { imageSchemaBindings } from "~/entity/generated/entity-schema-bindings.image.gen";
-import { DECLARED_EDGE_DELETE_POLICIES } from "~/server/db/generated/declared-edges.gen";
 import { defineRepository } from "~/server/entity-kernel/repo/repository";
+import { DECLARED_EDGE_DELETE_POLICIES } from "~/server/generated/declared-edges.gen";
 import { bindShortcodeResolver } from "~/server/generic/shortcode/repo/shortcode-resolver";
 
 import { deleteImages, imageScaffold, updateImage } from "./image";

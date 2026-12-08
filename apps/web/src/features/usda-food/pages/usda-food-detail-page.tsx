@@ -1,0 +1,36 @@
+import { useSuspenseQuery } from "@tanstack/react-query";
+import { getRouteApi, notFound } from "@tanstack/react-router";
+
+import { Page } from "~/entity/page/page";
+import { USDAFoodDetail } from "~/features/usda-food/usda-food-detail";
+import { usdaFood } from "~/integrations/tanstack-query/generated/domains/usdaFood.gen";
+import { EmptyState } from "~/ui/primitives/empty-state";
+
+const route = getRouteApi("/_authenticated/usda/$id");
+
+export function USDAFoodNotFoundPage() {
+  return (
+    <Page variant="list" title="USDA food not found" entity="usda-food">
+      <EmptyState
+        size="page"
+        description="This USDA food record is not available in Cubby."
+      >
+        USDA food not found
+      </EmptyState>
+    </Page>
+  );
+}
+
+export function USDAFoodDetailPage() {
+  const { id } = route.useParams();
+  const numericId = parseInt(id, 10);
+
+  const { data: food } = useSuspenseQuery(
+    usdaFood.detail.queryOptions({ id: numericId }),
+  );
+
+  // Loader throws notFound() for null — guaranteed non-null at runtime
+  if (!food) throw notFound();
+
+  return <USDAFoodDetail id={numericId} food={food} />;
+}

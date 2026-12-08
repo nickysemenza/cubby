@@ -11,7 +11,7 @@ import {
   uuid,
 } from "drizzle-orm/pg-core";
 
-import { device } from "../generated/entity-table-definitions.gen";
+import { device } from "~/server/generated/entity-table-definitions.gen";
 
 /**
  * Hardware machine identifiers bound to a physical `Device`. Stored as a child
