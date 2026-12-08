@@ -163,12 +163,11 @@ function wrapList(value: string) {
 
 function components(hex: string) {
   if (!/^#[0-9A-Fa-f]{6}$/.test(hex)) throw new Error(`Invalid color ${hex}`);
-  return Object.fromEntries(
-    ["red", "green", "blue"].map((key, index) => [
-      key,
-      parseInt(hex.slice(index * 2 + 1, index * 2 + 3), 16) / 255,
-    ]),
-  );
+  return {
+    red: parseInt(hex.slice(1, 3), 16) / 255,
+    green: parseInt(hex.slice(3, 5), 16) / 255,
+    blue: parseInt(hex.slice(5, 7), 16) / 255,
+  };
 }
 
 export function renderColorAsset(role: ColorRole) {
