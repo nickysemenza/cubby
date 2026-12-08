@@ -252,6 +252,10 @@ function kernelDependentRules(reconciler: Reconciler): DependentRule[] {
           WHERE bound."scopeKind" = ${sqlText(scope)}
             AND bound."factKind" || ':' || bound."factId" = ANY(${textArrayParam(values)})`,
       },
+      {
+        family: `binding:scope:${scope}:`,
+        scopes: (values) => knownScopeKeys(scope, values),
+      },
     );
   return rules;
 }
@@ -282,6 +286,7 @@ export function declaredKeyFamilies(reconciler: Reconciler): string[] {
     if (source.type === "bindings") {
       families.add("binding:event:");
       families.add("binding:fact:");
+      families.add(`binding:scope:${scope}:`);
       continue;
     }
     if (source.type === "evidence") {
