@@ -123,7 +123,7 @@ export function createBankEvent(
     version: 17,
     causes: {
       "kernel.held-baseline": 3,
-      "bankEvent.whether-statement-charge-existing-transaction-same-dis": 3,
+      "bankEvent.whether-statement-charge-existing-transaction-same-dis": 4,
       "bankEvent.statement-transaction-kind-votes-counterparty-require": 3,
     },
     discover: discoverBankProblems,

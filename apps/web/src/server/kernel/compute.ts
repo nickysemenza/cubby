@@ -433,7 +433,7 @@ async function computeBatchInPhase(
     );
     // Accepted decisions, answers and identities are otherwise loaded only
     // once the reconciler asks for them; fingerprint them now to compare.
-    const kernelPrints = await readKernelPrints(
+    const { prints: kernelPrints, decidedAt } = await readKernelPrints(
       q,
       visited.flatMap((scope) =>
         acceptedPrints(history.get(scope.key)!).map(([key]) => key),
@@ -443,7 +443,25 @@ async function computeBatchInPhase(
     for (const scope of visited) {
       const prior = history.get(scope.key)!;
       const read = ledger.of(scope.key);
-      const current = (key: Key) => read.get(key) ?? kernelPrints.get(key);
+      const acceptedAt = Date.parse(prior.reconciledAt ?? "");
+      const acceptedPrint = new Map(acceptedPrints(prior));
+      // A Decision key the load also reads (a filtered `selectEach`) carries
+      // both reads once `reconcile` loads the whole subject. An accepted print
+      // equal to the load's alone means `reconcile` never loaded the subject,
+      // unless the subject was decided since: a print recorded before the
+      // kernel kept its own source hid that read behind the load's.
+      const loadOnly = (key: Key) =>
+        read.has(key) &&
+        acceptedPrint.get(key) === read.get(key) &&
+        !((decidedAt.get(key) ?? Number.NEGATIVE_INFINITY) >= acceptedAt);
+      const current = (key: Key) => {
+        const kernel = kernelPrints.get(key);
+        if (kernel === undefined || !key.startsWith("decision:"))
+          return read.get(key) ?? kernel;
+        return loadOnly(key)
+          ? read.get(key)
+          : ledger.printWith(scope.key, key, KERNEL_DECISIONS, kernel);
+      };
       const acceptedOutput = hasAcceptedOutput(
         owned.get(scope.key),
         prior.bindings,
@@ -467,14 +485,16 @@ async function computeBatchInPhase(
         const kept = acceptedPrints(prior).flatMap(([key]) =>
           kernelPrints.has(key) ? [key] : [],
         );
-        const decisionKeys = kept.filter((key) => key.startsWith("decision:"));
+        const decisionKeys = kept.filter(
+          (key) => key.startsWith("decision:") && !loadOnly(key),
+        );
         const otherKeys = kept.filter((key) => !key.startsWith("decision:"));
         if (decisionKeys.length)
           ledger.record(
             scope.key,
             kernelPrints,
             decisionKeys,
-            "table:Decision",
+            KERNEL_DECISIONS,
           );
         if (otherKeys.length) ledger.record(scope.key, kernelPrints, otherKeys);
       }
@@ -573,16 +593,29 @@ async function computeBatchInPhase(
           !mode.visit?.writes?.has(scope.key) ||
           prior?.basis?.facts === undefined
             ? null
-            : (prior.basis.revisions ?? []).some(
-                ([key, print]) =>
-                  keys.includes(key) &&
-                  printChanged(
-                    print,
-                    ledger.of(scope.key).get(key) ??
-                      loadedPrints.get(key) ??
-                      `unread:${key}`,
-                  ),
-              ),
+            : (prior.basis.revisions ?? []).some(([key, print]) => {
+                if (!keys.includes(key)) return false;
+                const own =
+                  ledger.of(scope.key).get(key) ??
+                  loadedPrints.get(key) ??
+                  `unread:${key}`;
+                const kernel = key.startsWith("decision:")
+                  ? loadedPrints.get(key)
+                  : undefined;
+                return (
+                  printChanged(print, own) &&
+                  (kernel === undefined ||
+                    printChanged(
+                      print,
+                      ledger.printWith(
+                        scope.key,
+                        key,
+                        KERNEL_DECISIONS,
+                        kernel,
+                      ),
+                    ))
+                );
+              }),
         storedAnswersOnly:
           mode.visit?.storedAnswersOnly?.has(scope.key) ?? false,
         answerText: (envelope) =>
@@ -699,7 +732,7 @@ async function computeBatchInPhase(
         scope.key,
         loadedPrints,
         [...tracked.subjects].map(decisionKey),
-        "table:Decision",
+        KERNEL_DECISIONS,
       );
       ledger.record(scope.key, loadedPrints, [
         ...identityKeys,
@@ -908,6 +941,14 @@ async function readAnswersAndAsks(
   );
 }
 
+/**
+ * The ledger source of the kernel's own read of a whole Decision subject. A
+ * load's `selectEach` of Decision reads the same key under `table:Decision`,
+ * often through a narrower predicate, so each keeps its own print rather than
+ * the first read hiding the other.
+ */
+const KERNEL_DECISIONS = "kernel:Decision";
+
 const decisionPrint = (rows: readonly { id: string }[]): Fingerprint =>
   rows.length ? fingerprint(rows.map((row) => row.id).sort()) : ABSENT;
 
@@ -941,8 +982,13 @@ function identityPrint(
 async function readKernelPrints(
   q: Q,
   keys: readonly Key[],
-): Promise<Map<Key, Fingerprint>> {
+): Promise<{
+  prints: Map<Key, Fingerprint>;
+  /** Each read Decision key's newest decision time, in epoch milliseconds. */
+  decidedAt: Map<Key, number>;
+}> {
   const prints = new Map<Key, Fingerprint>();
+  const decidedAt = new Map<Key, number>();
   const subjects = new Set<string>();
   const hashes = new Set<string>();
   const refs = new Map<string, Key>();
@@ -974,12 +1020,19 @@ async function readKernelPrints(
           )
       : [],
   ]);
-  for (const subject of subjects)
-    prints.set(decisionKey(subject), decisionPrint(decided.get(subject) ?? []));
+  for (const subject of subjects) {
+    const rows = decided.get(subject) ?? [];
+    prints.set(decisionKey(subject), decisionPrint(rows));
+    if (rows.length)
+      decidedAt.set(
+        decisionKey(subject),
+        Math.max(...rows.map((row) => Date.parse(row.at))),
+      );
+  }
   for (const hash of hashes)
     prints.set(answerKey(hash), answerPrint(answered.get(hash)));
   for (const [ref, key] of refs) prints.set(key, identityPrint(ref, entities));
-  return prints;
+  return { prints, decidedAt };
 }
 
 async function loadAnswers(
@@ -1115,7 +1168,7 @@ async function loadDecisions(
   }
   for (const [subject, scopes] of wanted)
     for (const scope of scopes)
-      ledger.record(scope, prints, [decisionKey(subject)], "table:Decision");
+      ledger.record(scope, prints, [decisionKey(subject)], KERNEL_DECISIONS);
 }
 
 async function loadOwned(
