@@ -3968,6 +3968,9 @@ export function createPurchaseEvent({
     causes: {
       "kernel.disagreement": 2,
       "kernel.held-baseline": 3,
+      // Retired pre-rename cause of the reviewed-product-identity gap; a
+      // revision rechecks the held baselines still carrying it.
+      "purchaseEvent.decision": 2,
       "purchaseEvent.order.how-new-source-corresponds-recorded-item-spe": 2,
       "purchaseEvent.order.reviewed-product-identity-accepted-item": 2,
       "purchaseEvent.order.which-recorded-item-order-line": 2,
