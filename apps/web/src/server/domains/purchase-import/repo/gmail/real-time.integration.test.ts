@@ -234,7 +234,7 @@ describe("exact owned transient Gmail original", () => {
     );
     await expect(
       readEmailOriginalTransient(ctx.db, input, ctx.actor),
-    ).rejects.toThrow(raw);
+    ).rejects.toMatchObject({ code: "EMAIL_NOT_FOUND" });
     expect(await evidence()).toEqual(before);
     expect(
       await getDb(ctx.db).select().from(emailRetrievalFailure),
