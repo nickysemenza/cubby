@@ -1,4 +1,5 @@
 import type { ActivityExecutor } from "@cubby/schemas/activity";
+import { mailImportQuestion } from "@cubby/schemas/email-fields";
 import type { EntityId } from "@cubby/schemas/identifiers";
 import type {
   DeviceInstallId,
@@ -194,6 +195,13 @@ export const runOperation = pgTable(
       )
       .where(
         sql`${table.kind} = 'target_outcome' AND (${table.result}->'mailOutcome') IS NOT NULL`,
+      ),
+    // The few mail outcomes that asked who bought an order: the Emails a
+    // standing purchaser change can reach (emailState's dependent rule).
+    index("RunOperation_mail_purchaser_outcome_idx")
+      .on(sql`(${table.result} #>> '{target,entityId}')`)
+      .where(
+        sql`${table.kind} = 'target_outcome' AND (${table.result} #> '{mailOutcome,purchaserGroup}' IS NOT NULL OR ${table.result} #>> '{mailOutcome,judgment,question}' = ${sqlEnumConstant(mailImportQuestion, "purchaser")})`,
       ),
     index("RunOperation_completed_target_idx")
       .on(

@@ -20,7 +20,11 @@ import {
   textArrayParam,
   columnArrayParam,
 } from "~/server/db/helpers/array-param";
-import { evidenceBinding } from "~/server/db/kernel-schema";
+import {
+  decision,
+  evidenceBinding,
+  recordKey,
+} from "~/server/db/kernel-schema";
 import type { RepositoryQueryClient } from "~/server/db/repository-access.boundary";
 import { sha256Text } from "~/server/lib/sha256-text";
 
@@ -48,6 +52,9 @@ import {
   canonicalJson,
   bindingEventKey,
   bindingFactKey,
+  decisionKey,
+  ownerKey,
+  scopeOwnerKey,
   rowKey,
   indexKey,
   columnKey,
@@ -62,40 +69,86 @@ export class KernelContractError extends Error {
 type TableProjection = "id" | Record<string, PgColumn>;
 
 /**
- * Fingerprints of a batch query's rows for each scope's keys. Rows naming
- * their scope in a `key` column fingerprint per scope when no key is shared;
- * otherwise every key reads the whole result.
+ * Each scope's fingerprints of a batch query's rows: a scope's keys read only
+ * the rows attributed to it, by `belongs` or else by a `key` column naming the
+ * scope, so a batchmate's rows never reach its fingerprint.
  */
-function scopedPrints(
+function scopedPrints<T>(
   keys: ReadonlyMap<string, readonly Key[]>,
-  rows: readonly unknown[],
-): Map<Key, Fingerprint> {
-  const owners = new Map<Key, string[]>();
-  for (const [scope, own] of keys)
-    for (const key of new Set(own))
-      owners.set(key, [...(owners.get(key) ?? []), scope]);
-  const byScope = new Map<string, unknown[]>();
-  const partitioned = rows.every((row) => {
-    const scope =
-      row && typeof row === "object" && "key" in row ? row.key : undefined;
-    if (typeof scope !== "string" || !keys.has(scope)) return false;
-    byScope.set(scope, [...(byScope.get(scope) ?? []), row]);
-    return true;
-  });
-  const whole = fingerprint(rows.map((row) => canonicalJson(row)).sort());
+  rows: readonly T[],
+  belongs?: (scope: string, row: T) => boolean,
+): Map<string, Map<Key, Fingerprint>> {
+  const keyOf = (row: T) =>
+    row &&
+    typeof row === "object" &&
+    "key" in row &&
+    typeof row.key === "string"
+      ? row.key
+      : undefined;
+  const owns =
+    belongs ??
+    (rows.every((row) => keys.has(keyOf(row) ?? ""))
+      ? (scope: string, row: T) => keyOf(row) === scope
+      : undefined);
+  if (!owns)
+    throw new KernelContractError(
+      "prepareEach rows need a `key` column naming their scope, or the rows each scope reads",
+    );
   return new Map(
-    [...owners].map(([key, scopes]) => [
-      key,
-      partitioned && scopes.length === 1
-        ? fingerprint(
-            (byScope.get(scopes[0]!) ?? [])
-              .map((row) => canonicalJson(row))
-              .sort(),
-          )
-        : whole,
-    ]),
+    [...keys].map(([scope, own]) => {
+      const print = fingerprint(
+        rows
+          .filter((row) => owns(scope, row))
+          .map((row) => canonicalJson(row))
+          .sort(),
+      );
+      return [scope, new Map(own.map((key) => [key, print]))];
+    }),
   );
 }
+
+/**
+ * The kernel key families a row of a kernel table belongs to by its own
+ * columns, matching the keys a write of that row raises: a Decision row its
+ * subject's (and, when read, other subject's) decision keys; a RecordKey row
+ * its scope's owned key and its record's owner and record keys.
+ */
+const KEY_FAMILIES: readonly {
+  table: string;
+  prefix: string;
+  columns: readonly string[];
+  keys: (row: ColumnValues) => Key[];
+}[] = [
+  {
+    table: getTableName(decision),
+    prefix: "decision:",
+    columns: ["subject"],
+    keys: (row) =>
+      [row.subject, "other" in row ? row.other : null].flatMap((subject) =>
+        typeof subject === "string" ? [decisionKey(subject)] : [],
+      ),
+  },
+  {
+    table: getTableName(recordKey),
+    prefix: "owned:",
+    columns: ["scopeKind", "scopeKey"],
+    keys: (row) => [
+      scopeOwnerKey({ kind: String(row.scopeKind), key: String(row.scopeKey) }),
+    ],
+  },
+  {
+    table: getTableName(recordKey),
+    prefix: "owner:",
+    columns: ["entity", "entityId"],
+    keys: (row) => [ownerKey(String(row.entity), String(row.entityId))],
+  },
+  {
+    table: getTableName(recordKey),
+    prefix: "record:",
+    columns: ["entity", "entityId"],
+    keys: (row) => [`record:${String(row.entity)}:${String(row.entityId)}`],
+  },
+];
 
 /**
  * Rows in identity order, so one result always fingerprints alike. A table
@@ -318,18 +371,30 @@ export class KeyLedger {
     const ledger = this.scopes.get(scopeKey);
     if (!ledger) return new Map();
     return new Map(
-      [...ledger].map(([key, bySource]) => {
-        if (bySource.size === 1) return [key, bySource.values().next().value!];
-        return [
-          key,
-          fingerprint(
-            [...bySource].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)),
-          ),
-        ];
-      }),
+      [...ledger].map(([key, bySource]) => [key, sourcesPrint(bySource)]),
     );
   }
+
+  /** The fingerprint `key` would read once `source` also records `print`. */
+  printWith(
+    scopeKey: string,
+    key: Key,
+    source: string,
+    print: Fingerprint,
+  ): Fingerprint {
+    const bySource = new Map(this.scopes.get(scopeKey)?.get(key));
+    if (!bySource.has(source)) bySource.set(source, print);
+    return sourcesPrint(bySource);
+  }
 }
+
+/** One source reads as its own print; several as their sorted pairs. */
+const sourcesPrint = (bySource: ReadonlyMap<string, Fingerprint>) =>
+  bySource.size === 1
+    ? bySource.values().next().value!
+    : fingerprint(
+        [...bySource].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)),
+      );
 
 /** The reads one scope makes; every read records its keys for that scope. */
 export { acceptedContentKey };
@@ -403,20 +468,31 @@ export type AnswerLoader = (
  * and `for(scopeKeys)` for those scopes only.
  */
 export interface Reads extends ScopeReads {
-  /** Read a batch query and fence each scope's own keys in the same statement. */
+  /**
+   * Read a batch query and fence each scope's own keys in the same statement.
+   * Each scope's keys fingerprint only its own rows: those `belongs` gives
+   * it, or else those whose `key` column names it.
+   */
   prepareEach<T>(
     keys: ReadonlyMap<string, readonly Key[]>,
     query: SQL,
+    belongs?: (scope: string, row: T) => boolean,
   ): Promise<T[]>;
   for(scopeKey: string | readonly string[]): ScopeReads;
   /**
    * One predicate statement for the batch; each scope records only its own
-   * keys, so a batchmate's input never wakes it.
+   * keys, so a batchmate's input never wakes it, and each key fingerprints
+   * only its own rows, so a batchmate's rows never change a scope's inputs.
+   * Row, declared index and kernel family keys (`decision:` on Decision;
+   * `owned:`, `owner:`, `record:` on RecordKey) partition by row. Any other
+   * key fingerprints the rows `belongs` gives its scope, and is refused
+   * without it.
    */
   selectEach<T extends PgTable>(
     table: T,
     keys: ReadonlyMap<string, readonly Key[]>,
     where: SQL,
+    belongs?: (scope: string, row: InferSelectModel<T>) => boolean,
   ): Promise<InferSelectModel<T>[]>;
 }
 
@@ -535,33 +611,51 @@ export function createReads(
         }),
     );
   };
+  /** A table's single identity column, undefined for a composite key. */
+  const identityName = (table: PgTable) => {
+    const columns = getTableColumns(table);
+    const primary = Object.entries(columns).filter(
+      ([, column]) => column.primary,
+    );
+    return "id" in columns
+      ? "id"
+      : primary.length === 1
+        ? primary[0]![0]
+        : undefined;
+  };
   /**
    * Each key's fingerprint within one predicate result: a row key by its row,
-   * a declared index key by its membership, any other key by the whole result.
+   * a declared index key by its membership, a kernel family key (`decision:`,
+   * `owned:`, `owner:`, `record:`) of its own table by the rows it names when
+   * `partition` is set, any other key by the whole result. `residual` lists
+   * the keys read by the whole result.
    */
   const keyPrints = (
     table: PgTable,
     rows: readonly ColumnValues[],
     keys: readonly Key[],
-  ): Map<Key, Fingerprint> => {
+    partition = false,
+  ): { prints: Map<Key, Fingerprint>; residual: Key[] } => {
     const name = getTableName(table);
-    const columns = getTableColumns(table);
-    const primary = Object.entries(columns).filter(
-      ([, column]) => column.primary,
-    );
-    const identity =
-      "id" in columns
-        ? "id"
-        : primary.length === 1
-          ? primary[0]![0]
-          : undefined;
+    const identity = identityName(table);
     const rowPrefix = `row:${name}:`;
     const indexes = reconciler.reads.flatMap((ref) =>
       ref.type === "table" && ref.name === name ? (ref.indexes ?? []) : [],
     );
+    const families = partition
+      ? KEY_FAMILIES.filter(
+          (family) =>
+            family.table === name &&
+            rows.every((row) =>
+              family.columns.every((column) => column in row),
+            ),
+        )
+      : [];
     let whole: Fingerprint | undefined;
     let byId: Map<string, ColumnValues> | undefined;
+    const byFamily = new Map<string, Map<Key, ColumnValues[]>>();
     const prints = new Map<Key, Fingerprint>();
+    const residual: Key[] = [];
     for (const key of keys) {
       if (key.startsWith(rowPrefix)) {
         byId ??= new Map(
@@ -594,10 +688,32 @@ export function createReads(
         );
         continue;
       }
+      const family = families.find((candidate) =>
+        key.startsWith(candidate.prefix),
+      );
+      if (family) {
+        let members = byFamily.get(family.prefix);
+        if (!members) {
+          members = new Map();
+          for (const row of rows)
+            for (const named of new Set(family.keys(row))) {
+              const keyed = members.get(named) ?? [];
+              keyed.push(row);
+              members.set(named, keyed);
+            }
+          byFamily.set(family.prefix, members);
+        }
+        prints.set(
+          key,
+          fingerprint(sortedRows(members.get(key) ?? [], identity)),
+        );
+        continue;
+      }
+      residual.push(key);
       whole ??= fingerprint(sortedRows(rows, identity));
       prints.set(key, whole);
     }
-    return prints;
+    return { prints, residual };
   };
   /** The rows of `table` matching `where`, under the declared projection. */
   const selectRows = async (
@@ -616,7 +732,7 @@ export function createReads(
       .where(where);
     return guardProjectedRows(table, resolved, rows);
   };
-  /** Rows, and every key fingerprinted by the whole result. */
+  /** Rows, and every key fingerprinted as `keyPrints` reads it. */
   const revised = async (
     table: PgTable,
     where: SQL,
@@ -627,7 +743,7 @@ export function createReads(
     const rows = await selectRows(table, where, projection);
     return {
       rows,
-      prints: observe(keys, keyPrints(table, rows, keys), source),
+      prints: observe(keys, keyPrints(table, rows, keys).prints, source),
       source,
     };
   };
@@ -1147,35 +1263,54 @@ export function createReads(
     async prepareEach<T>(
       keys: ReadonlyMap<string, readonly Key[]>,
       query: SQL,
+      belongs?: (scope: string, row: T) => boolean,
     ) {
-      const all = [...new Set([...keys.values()].flat())];
       const { rows } = await q.execute<{ row: T | null }>(sql`
         SELECT to_jsonb(candidate) AS row FROM (${query}) candidate`);
-      const prints = observe(
-        all,
-        scopedPrints(
-          keys,
-          rows.map(({ row }) => row),
-        ),
-        "prepareEach",
-      );
+      const found = rows.flatMap(({ row }) => (row === null ? [] : [row]));
+      const prints = scopedPrints(keys, found, belongs);
       for (const [scope, own] of keys) {
-        ledger.record(scope, prints, own, "prepareEach");
+        ledger.record(scope, prints.get(scope)!, own, "prepareEach");
         ledger.recordLocal([scope], own);
       }
-      return rows.flatMap(({ row }) => (row === null ? [] : [row]));
+      return found;
     },
     async selectEach<T extends PgTable>(
       table: T,
       keys: ReadonlyMap<string, readonly Key[]>,
       where: SQL,
+      belongs?: (scope: string, row: InferSelectModel<T>) => boolean,
     ) {
-      requireTable(table);
+      const name = requireTable(table);
       const all = [...new Set([...keys.values()].flat())];
       if (!all.length) return [];
-      const { rows, prints, source } = await revised(table, where, all);
+      const source = `table:${name}`;
+      const rows = await selectRows(table, where);
+      const { prints, residual } = keyPrints(table, rows, all, true);
+      const scopeRead = new Set(residual);
+      if (scopeRead.size && !belongs)
+        throw new KernelContractError(
+          `selectEach of ${name} cannot partition ${residual[0]} by row; pass the rows each scope reads`,
+        );
+      const shared = observe(
+        all.filter((key) => !scopeRead.has(key)),
+        prints,
+        source,
+      );
+      const identity = identityName(table);
       for (const [scope, own] of keys) {
-        ledger.record(scope, prints, own, source);
+        const scoped = new Map(shared);
+        if (own.some((key) => scopeRead.has(key))) {
+          const print = fingerprint(
+            sortedRows(
+              // SAFETY: rows come from `select().from(table)` of this same table.
+              rows.filter((row) => belongs!(scope, row as InferSelectModel<T>)),
+              identity,
+            ),
+          );
+          for (const key of own) if (scopeRead.has(key)) scoped.set(key, print);
+        }
+        ledger.record(scope, scoped, own, source);
         ledger.recordLocal([scope], own);
       }
       // SAFETY: rows come from `select().from(table)` of this same table.

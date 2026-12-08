@@ -1147,6 +1147,16 @@ export const paymentMatching: Pick<
             : [],
         ),
       );
+      const legacyOf = new Map(
+        open.map((closure, index) => [
+          closure.key,
+          new Set(
+            legacy[index]!.map(({ claim, purchase }) =>
+              orderClaimPurchaseKey(claim, purchase),
+            ),
+          ),
+        ]),
+      );
       const legacyLinks = requestedRows(
         legacy.flat(),
         { claim: "uuid", purchase: "uuid" },
@@ -1178,6 +1188,12 @@ export const paymentMatching: Pick<
             WHERE ${sourceOrderObservation.sourceClaimId} = ${legacyLinks.col("claim")}
               AND ${sourceOrderObservation.purchaseId} = ${legacyLinks.col("purchase")}
           )`,
+          (scope, row) =>
+            row.sourceClaimId !== null &&
+            row.purchaseId !== null &&
+            legacyOf
+              .get(scope)!
+              .has(orderClaimPurchaseKey(row.sourceClaimId, row.purchaseId)),
         ),
       ]);
       const linked = await Promise.all(

@@ -4,6 +4,7 @@ import Synchronization
 import Testing
 
 @testable import Cubby
+@testable import CubbyAppCore
 
 /// A `SessionTokenStore` that parks reads on a gate, so a server switch can be interleaved
 /// deterministically inside `approveCliAuth`'s credential read. Parking uses the shared `Gate`

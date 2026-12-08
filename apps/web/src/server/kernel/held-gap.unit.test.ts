@@ -1,7 +1,11 @@
 import { describe, expect, it } from "vitest";
 
 import { writes } from "./define";
-import { heldBaselineGap, heldBaselineHold } from "./held-gap";
+import {
+  heldBaselineCarries,
+  heldBaselineGap,
+  heldBaselineHold,
+} from "./held-gap";
 import { fixtureAllocation, fixturePurchase } from "./testing/kernel.fixtures";
 
 const purchase = writes(
@@ -176,5 +180,49 @@ describe("held baseline review", () => {
         [purchase, allocation],
       ),
     ).toBe("settlement_conflict");
+  });
+});
+
+describe("held baseline gap carry", () => {
+  const stored = {
+    input: "the reviewed Product identity for this accepted item",
+    cause: "purchaseEvent.order.reviewed-product-identity-accepted-item",
+    roster: "stable" as const,
+    causeRev: 1,
+  };
+  const causes = { [stored.cause]: 1 };
+
+  it("keeps a stable gap the fresh visit did not emit", () => {
+    expect(heldBaselineCarries(stored, { acceptedOutput: true, causes })).toBe(
+      true,
+    );
+  });
+
+  it("drops a gap from an older revision of its cause", () => {
+    for (const gap of [stored, { ...stored, causeRev: undefined }])
+      expect(
+        heldBaselineCarries(gap, {
+          acceptedOutput: true,
+          causes: { [stored.cause]: 2 },
+        }),
+      ).toBe(false);
+  });
+
+  it("never carries a stored candidate roster", () => {
+    expect(
+      heldBaselineCarries(
+        { ...stored, roster: "candidates" },
+        { acceptedOutput: true, causes },
+      ),
+    ).toBe(false);
+  });
+
+  it("carries a gap whose cause declares no revision", () => {
+    expect(
+      heldBaselineCarries(
+        { ...stored, causeRev: undefined },
+        { acceptedOutput: false, causes: {} },
+      ),
+    ).toBe(true);
   });
 });

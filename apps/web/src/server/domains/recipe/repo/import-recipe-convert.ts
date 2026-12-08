@@ -41,12 +41,7 @@ import {
   normalizeImportTimes,
   normalizeImportYield,
 } from "~/lib/import-recipe-normalizer";
-import {
-  isCookbookTableHeaderLine,
-  isPipeTableMetadata,
-  normalizeIngredientLine,
-  stripBakersPercentColumns,
-} from "~/lib/recipe-normalization";
+import { isPipeTableMetadata } from "~/lib/recipe-normalization";
 import { wasm } from "~/lib/wasm";
 import type { Database, DrizzleTransaction } from "~/server/db";
 import { withTransaction } from "~/server/db/helpers/core";
@@ -69,9 +64,13 @@ import {
   upsertRecipe,
 } from "./crud";
 
-/** An item name with any trailing baker's-% table columns removed. */
+/** An item name with parser-recognized extraction artifacts removed. */
 const cleanItemName = (name: string): string =>
-  stripBakersPercentColumns(name.trim()).trim();
+  wasm.normalize_ingredient_line(name);
+
+/** A parsed line with no items is a table header row, never an ingredient. */
+const hasItems = (line: { readonly parsed: ParsedLineLike }): boolean =>
+  line.parsed.items.length > 0;
 
 const parsedAmountToInput = (parsed: WAmount): Amount => {
   const amount: Amount = { value: parsed.value, unit: parsed.unit };
@@ -890,8 +889,8 @@ const importRecipeToRecipeInput = async (
   const cleanedSections = normalized.sections.map((section) => ({
     section,
     lines: section.ingredients.flatMap((raw, i) => {
-      if (isCookbookTableHeaderLine(raw)) return [];
-      const cleanedRaw = normalizeIngredientLine(raw);
+      if (wasm.is_table_header_line(raw)) return [];
+      const cleanedRaw = wasm.normalize_ingredient_line(raw);
       const stored =
         cleanedRaw === raw ? section.parsedIngredients?.[i] : undefined;
       return [{ raw: cleanedRaw, stored }];
@@ -910,10 +909,12 @@ const importRecipeToRecipeInput = async (
   let missingCursor = 0;
   const sectionParsed = cleanedSections.map(({ section, lines }) => ({
     section,
-    lines: lines.map((line) => ({
-      raw: line.raw,
-      parsed: line.stored ?? batchParsedMissing[missingCursor++]!,
-    })),
+    lines: lines
+      .map((line) => ({
+        raw: line.raw,
+        parsed: line.stored ?? batchParsedMissing[missingCursor++]!,
+      }))
+      .filter(hasItems),
   }));
 
   const flatLines: ResolvableIngredientLine[] = sectionParsed.flatMap(
@@ -974,8 +975,8 @@ export type CookbookRecipeConvertOptions = {
  * `parseLines` (e.g. `parseIngredientLinesHybrid`) or `reparseIngredients: true`
  * is provided, every `line.raw` across all sections is freshly parsed in one
  * batch; otherwise the stored v2 `line.parsed` snapshot is reused unless
- * {@link normalizeIngredientLine} changed the text it read. Baker's-% table
- * header rows are dropped before either path. Cross-recipe
+ * `wasm.normalize_ingredient_line` changed the text it read. Table header rows
+ * (and any line the parser reads as having no items) are dropped on both paths. Cross-recipe
  * references (`line.refs[]`, by item id) are preserved in both modes.
  */
 export const cookbookRecipeToRecipeInput = async (
@@ -1001,8 +1002,11 @@ export const cookbookRecipeToRecipeInput = async (
   const cleanedSections = item.sections.map((section) => ({
     section,
     lines: section.ingredients
-      .filter((line) => !isCookbookTableHeaderLine(line.raw))
-      .map((line) => ({ line, cleanedRaw: normalizeIngredientLine(line.raw) })),
+      .filter((line) => !wasm.is_table_header_line(line.raw))
+      .map((line) => ({
+        line,
+        cleanedRaw: wasm.normalize_ingredient_line(line.raw),
+      })),
   }));
 
   const shouldReparse = Boolean(
@@ -1034,13 +1038,15 @@ export const cookbookRecipeToRecipeInput = async (
   let reparseCursor = 0;
   const sectionPrepared = cleanedSections.map(({ section, lines }) => ({
     section,
-    lines: lines.map((entry) => ({
-      raw: entry.cleanedRaw,
-      parsed: isStale(entry)
-        ? reparsed[reparseCursor++]!
-        : cookbookParsedToWIngredient(entry.line),
-      cookbookRefs: entry.line.refs,
-    })),
+    lines: lines
+      .map((entry) => ({
+        raw: entry.cleanedRaw,
+        parsed: isStale(entry)
+          ? reparsed[reparseCursor++]!
+          : cookbookParsedToWIngredient(entry.line),
+        cookbookRefs: entry.line.refs,
+      }))
+      .filter(hasItems),
   }));
 
   const flatLines: ResolvableIngredientLine[] = sectionPrepared.flatMap(

@@ -2624,6 +2624,73 @@ describe("statement spending review and re-import", () => {
     return occurrence!;
   };
 
+  it("routes a provider Vendor change only to statements on or matching its accounts", async () => {
+    const setup = await fixture("synthetic-provider-booked");
+    const issuer = await insertWithShortcode(ctx.db, "vendor", {
+      name: "Synthetic Issuer",
+    });
+    await getDb(ctx.db)
+      .update(financialAccount)
+      .set({ providerVendorId: issuer.id })
+      .where(eq(financialAccount.shortcode, setup.account.output.id));
+    expect((await applyKernelCharge(setup)).status).toBe("applied");
+    const [booked] = await getDb(ctx.db)
+      .select()
+      .from(sourceTransactionRecord)
+      .where(
+        and(
+          isNotNull(sourceTransactionRecord.identityKind),
+          eq(
+            sourceTransactionRecord.providerIdentity,
+            "synthetic-provider-booked",
+          ),
+        ),
+      );
+    // An unbooked statement naming the account's card ending, and one on an
+    // account no provider issues.
+    const pending = await statementRow("synthetic-provider-pending", {
+      accountDescriptor: "Synthetic Issuer Visa 4242",
+      amount: 31.5,
+    });
+    const unrelated = await statementRow("synthetic-provider-unrelated", {
+      accountDescriptor: "Synthetic unrelated checking",
+      amount: 64.25,
+    });
+    const keys = [booked!.id, pending.id, unrelated.id];
+    await reconcileNow(
+      ctx.db,
+      keys.map((key) => ({ kind: "bankEvent", key })),
+    );
+    const seqs = () => Promise.all(keys.map(bankEventSeq));
+    const settled = await seqs();
+
+    // A merchant Vendor no account names as its provider reaches no statement.
+    const [orchard] = await getDb(ctx.db)
+      .select()
+      .from(vendorTable)
+      .where(eq(vendorTable.name, "Synthetic Orchard"));
+    await changed(ctx.db, {
+      table: vendorTable,
+      ids: [orchard!.id],
+      columns: ["aliases"],
+    });
+    expect(await seqs()).toEqual(settled);
+
+    await getDb(ctx.db)
+      .update(vendorTable)
+      .set({ aliases: ["Synthetic Issuer Card Services"] })
+      .where(eq(vendorTable.id, issuer.id));
+    await changed(ctx.db, {
+      table: vendorTable,
+      ids: [issuer.id],
+      columns: ["aliases"],
+    });
+    const [bookedSeq, pendingSeq, unrelatedSeq] = await seqs();
+    expect(bookedSeq).toBeGreaterThan(settled[0]!);
+    expect(pendingSeq).toBeGreaterThan(settled[1]!);
+    expect(unrelatedSeq).toBe(settled[2]);
+  });
+
   it("stops at a descriptor another provider account claims instead of a card match", async () => {
     const owner = await insertWithShortcode(ctx.db, "ledgerParty", {
       name: "Synthetic card member",

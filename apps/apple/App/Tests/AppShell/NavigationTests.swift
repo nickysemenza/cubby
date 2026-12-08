@@ -3,6 +3,9 @@ import SwiftUI
 import Testing
 
 @testable import Cubby
+@testable import CubbyAppCore
+@testable import CubbyDesignSystem
+@testable import CubbyRecords
 
 @MainActor
 @Suite("Navigation")
@@ -54,13 +57,20 @@ struct NavigationTests {
         #expect(destinations.first { $0.route == "/graph" }?.nativeDestination == .section(.graph))
     }
 
-    @Test func nonBrowsableEntityHasNoNativeSidebarOrLibraryList() throws {
-        let destination = try #require(
-            SidebarManifest.sections.flatMap(\.destinations).first { $0.entity == .imageJob })
-        #expect(EntityKey.imageJob.nativeActions.contains(.list))
-        #expect(!EntityCatalog.browsable.contains { $0.key == .imageJob })
-        #expect(destination.nativeDestination == nil)
-        #expect(destination.webTarget == .route(path: destination.route))
+    /// A sidebar entity opens natively only when the app can browse and list it; any other entity
+    /// entry falls back to its web route.
+    @Test func sidebarEntityOpensNativelyOnlyWhenBrowsable() {
+        for destination in SidebarManifest.sections.flatMap(\.destinations) {
+            guard let entity = destination.entity else { continue }
+            let native =
+                EntityCatalog.browsable.contains { $0.key == entity } && entity.nativeActions.contains(.list)
+            if native {
+                #expect(destination.nativeDestination == .entity(entity))
+            } else {
+                #expect(destination.nativeDestination == nil)
+                #expect(destination.webTarget == .route(path: destination.route))
+            }
+        }
     }
 
     @Test func sidebarEntitySelectionOwnsBrowseDestination() {

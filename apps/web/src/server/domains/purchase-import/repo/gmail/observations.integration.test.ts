@@ -31,8 +31,8 @@ import { listEmailDecisions } from "~/server/domains/purchase-import/repo/email-
 import { productionMailTriage } from "~/server/domains/purchase-import/service/gmail/triage-model";
 import { orderEvidence } from "~/server/domains/purchase-money/repo/order-evidence";
 import { ensureRun } from "~/server/domains/run/repo/ensure-run";
-import { append } from "~/server/kernel/api";
-import { evidenceRow } from "~/server/kernel/declare";
+import { append, decide, reconcileNow } from "~/server/kernel/api";
+import { evidenceRow, recordSubject } from "~/server/kernel/declare";
 
 import { ingestGmailMessages } from "../../service/gmail/ingest";
 import { importedPurchaseFixture } from "../../service/import-run.fixtures";
@@ -495,9 +495,13 @@ describe("immutable Email observations", () => {
       { emailId: email.id, httpStatus: 404, error: raw, runId: null },
     ]);
   });
-  it.each([false, true])(
-    "records an accepted-unrelated conflict and preserves accepted bytes (Run: %s)",
-    async (withRun) => {
+  it.each([
+    [false, "prediction"],
+    [true, "prediction"],
+    [false, "decision"],
+  ] as const)(
+    "records an accepted-unrelated conflict and preserves accepted bytes (Run: %s, resolved by %s)",
+    async (withRun, resolvedBy) => {
       const fixture = await importedPurchaseFixture(ctx.db, ctx.actor);
       if (!fixture.association)
         throw new Error("Synthetic association missing");
@@ -626,16 +630,32 @@ describe("immutable Email observations", () => {
           "Investigate an unrelated classification on an Email with accepted Purchase evidence",
       });
       expect(await unresolved()).toContainEqual(conflictGap);
-      const resolved = await recordEmailClassificationObservation(ctx.db, {
-        emailId: message.id,
-        runId,
-        checksum: message.checksum,
-        classification: "related",
-        stage: "resolution",
-        reason: "Synthetic accepted Purchase remains related",
-        classificationVersion: "synthetic-resolution-v2",
-      });
-      await recordEmailClassificationApplication(ctx.db, resolved.id);
+      if (resolvedBy === "prediction") {
+        const resolved = await recordEmailClassificationObservation(ctx.db, {
+          emailId: message.id,
+          runId,
+          checksum: message.checksum,
+          classification: "related",
+          stage: "resolution",
+          reason: "Synthetic accepted Purchase remains related",
+          classificationVersion: "synthetic-resolution-v2",
+        });
+        await recordEmailClassificationApplication(ctx.db, resolved.id);
+      } else {
+        // A later classification Decision answers the older conflicting
+        // prediction, which stays the newest prediction for this checksum.
+        await decide(ctx.db, ctx.actor, [
+          {
+            channel: "assignment",
+            kind: "set",
+            subject: recordSubject("email", message.id),
+            field: "classification",
+            value: "related",
+            scopes: [{ kind: "emailState", key: message.id }],
+          },
+        ]);
+        await reconcileNow(ctx.db, [{ kind: "emailState", key: message.id }]);
+      }
       expect(await unresolved()).not.toContainEqual(conflictGap);
       expect(
         await readRetainedMail(ctx.db, { ledgerPartyIds: [fixture.party.id] }),

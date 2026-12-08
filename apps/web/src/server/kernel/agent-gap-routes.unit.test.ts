@@ -11,11 +11,11 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 
 import { lineRecordActions } from "~/server/domains/purchase-money/repo/order-purchase-event";
+import { evaluateCarrierCorrection } from "~/server/domains/shipment/repo/evidence-intake";
 import {
-  evaluateCarrierCorrection,
   SHIPMENT_CAPTURE_AMBIGUITY_CAUSE,
   SHIPMENT_CARRIER_CONFLICT_CAUSE,
-} from "~/server/domains/shipment/repo/evidence-intake";
+} from "~/server/domains/shipment/repo/packet-gaps";
 
 const SERVER = join(import.meta.dirname, "..");
 

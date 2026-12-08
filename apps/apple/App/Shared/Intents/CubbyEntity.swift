@@ -1,4 +1,5 @@
 import AppIntents
+import CubbyAppCore
 import CubbyKit
 import Foundation
 
@@ -89,5 +90,18 @@ nonisolated struct CubbyKindQuery: EntityQuery {
 
     func suggestedEntities() async throws -> [CubbyKind] {
         EntityCatalog.intentExposed.map { CubbyKind(id: $0.key.rawValue) }
+    }
+}
+
+nonisolated extension IntentContext {
+    /// Fetches one entity by shortcode through the generic resource route.
+    static func entity(id: String, client: CubbyClient) async throws -> CubbyEntity {
+        guard let descriptor = EntityCatalog.descriptor(forShortcode: id), descriptor.isIntentExposed else {
+            throw Failure.notFound("item called \(id)")
+        }
+        guard let row = try await client.row(descriptor, id: id) else {
+            throw Failure.notFound("item called \(id)")
+        }
+        return CubbyEntity(row: row, kind: descriptor.key)
     }
 }

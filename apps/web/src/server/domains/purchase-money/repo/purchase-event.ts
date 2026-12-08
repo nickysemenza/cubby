@@ -513,8 +513,8 @@ function statementHeadProof(
     : "missing";
 }
 
-const orderPurchaser = (
-  input: ChargeRoutingInput,
+export const orderPurchaser = (
+  input: Pick<ChargeRoutingInput, "vendorAccounts">,
   row: Pick<
     ChargeRoutingInput["purchases"][number],
     "vendorAccountId" | "vendorId" | "purchaserOverrideId"
@@ -527,6 +527,25 @@ const orderPurchaser = (
       account.vendorId === row.vendorId &&
       !account.deletedAt,
   )?.ledgerPartyId;
+
+/**
+ * Every party {@link orderPurchaser} can name for these Purchases: a charge
+ * can take a recorded Purchase's purchaser, so its booking must load them.
+ */
+export const recordedPurchaserIds = (
+  purchases: readonly Pick<
+    ChargeRoutingInput["purchases"][number],
+    "purchaserOverrideId"
+  >[],
+  vendorAccounts: ChargeRoutingInput["vendorAccounts"],
+) => [
+  ...purchases.flatMap((row) =>
+    row.purchaserOverrideId ? [row.purchaserOverrideId] : [],
+  ),
+  ...vendorAccounts.flatMap((row) =>
+    row.ledgerPartyId ? [row.ledgerPartyId] : [],
+  ),
+];
 
 type KeyedProofPreview =
   | { fact: "posted statement" }
@@ -1370,12 +1389,14 @@ async function loadPurchaseProblemScopes(
             ]),
           ),
           duplicateSpendCandidatesSql(expenses),
+          (scope, row) => scope === `${expensePrefix}${row.expenseId}`,
         )
       : [],
     purchaseKeys.length
       ? reads.prepareEach<DuplicatePurchaseRow>(
           purchaseKeyMap,
           duplicatePurchaseCandidatesSql(purchases),
+          (scope, row) => scope === `${purchasePrefix}${row.purchaseEntityId}`,
         )
       : [],
   ]);
@@ -1765,6 +1786,13 @@ export function createPurchaseEvent({
                 ]),
               ),
               idOrShortcodeIn(entityIdentity, allReferences),
+              (scope, row) => {
+                const refs = referencesOf.get(scope)!;
+                return (
+                  refs.includes(row.id) ||
+                  (row.shortcode !== null && refs.includes(row.shortcode))
+                );
+              },
             )
           : [],
         // The reconcile asks the same questions; it reuses these answers.
@@ -2337,6 +2365,9 @@ export function createPurchaseEvent({
                 ...input.attributions.flatMap((row) =>
                   row.ledgerPartyId ? [row.ledgerPartyId] : [],
                 ),
+                ...recordedPurchaserIds(input.purchases, [
+                  ...vendorAccounts.values(),
+                ]),
               ]);
               const account = accounts.find(
                 (row) => row.id === charge?.accountId,
@@ -2972,6 +3003,11 @@ export function createPurchaseEvent({
           ? raw.row
           : null;
       const sources = input.occurrences.filter((row) => !row.deletedAt);
+      const purchaserParty = purchaserChoice
+        ? (input.parties.find(
+            (row) => row.id === purchaserChoice && !row.deletedAt,
+          ) ?? null)
+        : null;
       const blocker = spendingBlocker({
         facts: {
           source: {
@@ -2991,11 +3027,7 @@ export function createPurchaseEvent({
               : [{ source: "manual", externalId: transaction.shortcode }],
           },
           account: { ...account, ledgerParty: accountParty },
-          purchaser: purchaserChoice
-            ? (input.parties.find(
-                (row) => row.id === purchaserChoice && !row.deletedAt,
-              ) ?? null)
-            : null,
+          purchaser: purchaserParty,
         },
         advice: reviewedName
           ? {
@@ -3699,12 +3731,8 @@ export function createPurchaseEvent({
         purchaseId: existingTarget
           ? parseShortcodeFor("purchase", existingTarget.shortcode)
           : null,
-        purchaserId: purchaserChoice
-          ? parseShortcodeFor(
-              "ledgerParty",
-              input.parties.find((row) => row.id === purchaserChoice)!
-                .shortcode,
-            )
+        purchaserId: purchaserParty
+          ? parseShortcodeFor("ledgerParty", purchaserParty.shortcode)
           : null,
         vendorId: parseShortcodeFor("vendor", vendorRow.shortcode),
         categoryOverride:
@@ -3936,12 +3964,15 @@ export function createPurchaseEvent({
   >({
     scope: purchaseEvent.scope,
     lane: purchaseEvent.lane,
-    version: 25,
+    version: 27,
     causes: {
-      "kernel.disagreement": 1,
+      "kernel.disagreement": 2,
       "kernel.held-baseline": 3,
+      // Retired pre-rename cause of the reviewed-product-identity gap; a
+      // revision rechecks the held baselines still carrying it.
+      "purchaseEvent.decision": 2,
       "purchaseEvent.order.how-new-source-corresponds-recorded-item-spe": 2,
-      "purchaseEvent.order.reviewed-product-identity-accepted-item": 1,
+      "purchaseEvent.order.reviewed-product-identity-accepted-item": 2,
       "purchaseEvent.order.which-recorded-item-order-line": 2,
     },
     discover: discoverPurchaseProblems,

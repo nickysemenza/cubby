@@ -35,6 +35,7 @@ import { groupBy } from "es-toolkit";
 import { z } from "zod";
 
 import { prepareFieldQuestions } from "~/server/ai/fields/produce";
+import { liveReferenceValue } from "~/server/ai/fields/reference-value";
 import { productBrandAliases } from "~/server/ai/fields/repo/product-brand-aliases";
 import type { ModelInput } from "~/server/ai/model-asks";
 import {
@@ -106,7 +107,7 @@ import {
  * reading something: scopes keep the old dependency and Answer until they
  * rerun, and only a scope on older rules defers the changed question.
  */
-const FIELDS_VERSION = 6;
+const FIELDS_VERSION = 7;
 
 type Row = FieldsRow;
 
@@ -364,6 +365,7 @@ async function loadReplaced(
   const fields = plan.fields.map((field) => field.key);
   if (!fields.length) return new Map();
   const ids = items.map(({ id }) => id);
+  const idOf = new Map(items.map(({ key, id }) => [key, id]));
   const rows = await reads.selectEach(
     auditLog,
     new Map(items.map(({ key, id }) => [key, [rowKey(plan.tableName, id)]])),
@@ -372,6 +374,7 @@ async function loadReplaced(
         fields.map((field) => sql`${field}`),
         sql`, `,
       )}]::text[]`}`,
+    (scope, row) => idOf.get(scope) === row.entityId,
   );
   const byRecord = new Map<string, Map<string, string[]>>();
   for (const row of rows) {
@@ -776,34 +779,29 @@ async function load(
           ? [{ ...item, name: String(row.name) }]
           : [];
       });
-      // Capture each keyed revision before one shared, narrow peer read.
-      await Promise.all(
-        identityItems.map((item) =>
-          reads
-            .for(item.key)
-            .prepare(
-              [{ index: productIdentityNames, values: [item.name] }],
-              async () => {},
-            ),
-        ),
-      );
-      const identityPeers = identityItems.length
-        ? await group.prepare([], (db) =>
-            repositoryQueries(db)
-              .select({
-                id: product.id,
-                shortcode: product.shortcode,
-                name: product.name,
-                brandId: product.brandId,
-              })
-              .from(product)
-              .where(
-                productIdentityNames.where([
-                  ...new Set(identityItems.map((item) => item.name)),
+      // One shared, narrow peer read; each scope fingerprints the membership
+      // of its own name, so a peer's rename changes that scope's input.
+      const identityPeers = (
+        identityItems.length
+          ? await reads.selectEach(
+              product,
+              new Map(
+                identityItems.map((item) => [
+                  item.key,
+                  [indexKey(productIdentityNames.name, item.name)],
                 ]),
               ),
-          )
-        : [];
+              productIdentityNames.where([
+                ...new Set(identityItems.map((item) => item.name)),
+              ]),
+            )
+          : []
+      ).map(({ id, shortcode, name, brandId }) => ({
+        id,
+        shortcode,
+        name,
+        brandId,
+      }));
       const precedentsByField = await loadFieldPrecedents(
         reads,
         plan,
@@ -1424,9 +1422,19 @@ export function fieldsReconciler(
               proposal,
             });
         if (verdict.kind === "write" && target) {
-          if (authored && valueKey(verdict.value) === valueKey(current))
-            continue;
-          const collision = fieldIdentityConflict(input, field, verdict.value);
+          // A reference names its live record: follow merges, and never write
+          // a record that no longer exists (the column's foreign key refuses it).
+          const value = field.reference
+            ? liveReferenceValue(
+                verdict.value,
+                field.reference,
+                (entity, ref) => c.reference(entity, ref),
+                field.undecided,
+              )
+            : verdict.value;
+          if (value === undefined) continue;
+          if (authored && valueKey(value) === valueKey(current)) continue;
+          const collision = fieldIdentityConflict(input, field, value);
           if (collision) {
             c.gap.agent("Proposed brand matches another Product.", {
               cause: "fields.proposed-brand-matches-another-product",
@@ -1440,11 +1448,11 @@ export function fieldsReconciler(
             currentUndecided &&
             !assignment &&
             proposal?.runnerUp === null &&
-            valueKey(proposal.value) === valueKey(verdict.value);
+            valueKey(proposal.value) === valueKey(value);
           c.patch(
             target,
             input.id,
-            { [field.key]: verdict.value },
+            { [field.key]: value },
             supportedFill
               ? { provenance: { [field.key]: "supported-field-fill" } }
               : undefined,

@@ -1,4 +1,8 @@
-import { mailImportGapCategory, mailImportWaitingOn } from "./email-fields";
+import {
+  mailImportGapCategory,
+  mailImportQuestion,
+  mailImportWaitingOn,
+} from "./email-fields";
 import {
   suggestionChildHandle,
   suggestionSuppression,
@@ -66,7 +70,7 @@ export const mailImportOutcome = z.discriminatedUnion("kind", [
     /** The source a `source_held` gap waits on; its settlement re-admits this Email. */
     waitingOn: mailImportWaitingOn.nullable().default(null),
     /** Typed member questions survive retries without relying on free-text reasons. */
-    question: z.enum(["purchaser", "purchase_link"]).optional(),
+    question: mailImportQuestion.optional(),
   }),
 ]);
 export const suggestionProducer = z.object({

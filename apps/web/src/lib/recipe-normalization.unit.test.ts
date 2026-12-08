@@ -1,13 +1,9 @@
 import { describe, expect, it } from "vitest";
 
 import {
-  isCookbookTableHeaderLine,
   isPipeTableMetadata,
-  normalizeIngredientLine,
   normalizeRecipeName,
   normalizeTitle,
-  stripBakersPercentColumns,
-  unglueEpubMixedFractions,
 } from "./recipe-normalization";
 
 describe("normalizeRecipeName", () => {
@@ -96,59 +92,6 @@ describe("normalizeTitle", () => {
   });
 });
 
-describe("isCookbookTableHeaderLine", () => {
-  it.each([
-    "BAKER’S % | WEIGHT",
-    "FLOUR | BAKER’S % | WEIGHT",
-    "ADDITIONS | BAKER’S % | WEIGHT",
-    "INGREDIENT | BAKER'S % | WEIGHT",
-    "Ingredient | Weight (g) | Baker’s %",
-  ])("drops %j", (line) => {
-    expect(isCookbookTableHeaderLine(line)).toBe(true);
-  });
-
-  it.each([
-    "WATER (850 g) | BAKER’S %: 85%",
-    "Whole-grain Kamut flour | BAKER’S %: 60%",
-    "FLOUR",
-    "BAKER’S %",
-    "1 cup flour",
-    "WATER | 85%",
-    "Rye flour | WEIGHT",
-  ])("keeps %j", (line) => {
-    expect(isCookbookTableHeaderLine(line)).toBe(false);
-  });
-});
-
-describe("stripBakersPercentColumns", () => {
-  it.each([
-    ["WATER (850 g) | BAKER’S %: 85%", "WATER (850 g)"],
-    ["FINE SEA SALT (25 g) | BAKER’S %: 2.5%", "FINE SEA SALT (25 g)"],
-    ["LEAVEN (500 g) | 50%", "LEAVEN (500 g)"],
-    ["Yeast (2 g) | 0.2%", "Yeast (2 g)"],
-    [
-      "Overnight poolish (see page 58) (250 g) | 25%",
-      "Overnight poolish (see page 58) (250 g)",
-    ],
-    ["Whole-grain Kamut flour | BAKER’S %: 60%", "Whole-grain Kamut flour"],
-    ["GRANULATED SUGAR | 10%", "GRANULATED SUGAR"],
-    ["Buttermilk | BAKER’S %: 36%", "Buttermilk"],
-    ["Crème fraîche | BAKER’S %: 7%", "Crème fraîche"],
-    ["Rye flour | BAKER'S %: 20% | 20%", "Rye flour"],
-  ])("%j → %j", (input, expected) => {
-    expect(stripBakersPercentColumns(input)).toBe(expected);
-  });
-
-  it.each([
-    "454 g/22/3 cups chopped bittersweet chocolate (70%), preferably Valrhona",
-    "2% milk",
-    "Flour (500 g | 4 cups)",
-    "1 cup flour",
-  ])("leaves %j alone", (input) => {
-    expect(stripBakersPercentColumns(input)).toBe(input);
-  });
-});
-
 describe("isPipeTableMetadata", () => {
   it.each([
     ["WATER (850 g) | BAKER’S %: 85%", true],
@@ -160,65 +103,5 @@ describe("isPipeTableMetadata", () => {
     ["2% milk", false],
   ])("%j → %j", (input, expected) => {
     expect(isPipeTableMetadata(input)).toBe(expected);
-  });
-});
-
-describe("unglueEpubMixedFractions", () => {
-  it.each([
-    ["212 g/11/2 cups Kamut flour", "212 g/1 1/2 cups Kamut flour"],
-    [
-      "272 g/21/3 cups whole-grain barley flour",
-      "272 g/2 1/3 cups whole-grain barley flour",
-    ],
-    [
-      "255 g/22/3 cups walnuts, toasted and finely chopped",
-      "255 g/2 2/3 cups walnuts, toasted and finely chopped",
-    ],
-    ["300 ml/11/3 cups water", "300 ml/1 1/3 cups water"],
-    [
-      "680 g/43/4 cups whole-grain Kamut flour",
-      "680 g/4 3/4 cups whole-grain Kamut flour",
-    ],
-    ["21/4 t baking powder", "2 1/4 t baking powder"],
-    ["11/4 t baking powder", "1 1/4 t baking powder"],
-    ["13/4 t fine sea salt", "1 3/4 t fine sea salt"],
-    ["11/2 t minced fresh thyme leaves", "1 1/2 t minced fresh thyme leaves"],
-    [
-      "37 g/2 T plus 11/2 t Same-Day Poolish (page 58)",
-      "37 g/2 T plus 1 1/2 t Same-Day Poolish (page 58)",
-    ],
-    [
-      "226 g/13/4 cups plus 2 T raw pistachios",
-      "226 g/1 3/4 cups plus 2 T raw pistachios",
-    ],
-    [
-      "454 g/22/3 cups chopped bittersweet chocolate (70%), preferably Valrhona",
-      "454 g/2 2/3 cups chopped bittersweet chocolate (70%), preferably Valrhona",
-    ],
-    ["11/2-inch piece ginger", "1 1/2-inch piece ginger"],
-  ])("%j → %j", (input, expected) => {
-    expect(unglueEpubMixedFractions(input)).toBe(expected);
-  });
-
-  it.each([
-    "1 pound 90/10 ground beef",
-    "3 to 6 pounds fresh large shrimp in the shells (preferably 16/20 per pound)",
-    "50/50 Sablé Cookies",
-    "1/2 cup sugar",
-    "1 1/2 cups flour",
-    "10/2",
-    "12/4",
-    "12/3/2026",
-    "Serve on 11/2",
-  ])("leaves %j alone", (input) => {
-    expect(unglueEpubMixedFractions(input)).toBe(input);
-  });
-});
-
-describe("normalizeIngredientLine", () => {
-  it("strips the % column, unglues the fraction, and collapses spaces", () => {
-    expect(
-      normalizeIngredientLine("  Whole-grain   flour  (212 g/11/2 cups) | 60%"),
-    ).toBe("Whole-grain flour (212 g/1 1/2 cups)");
   });
 });

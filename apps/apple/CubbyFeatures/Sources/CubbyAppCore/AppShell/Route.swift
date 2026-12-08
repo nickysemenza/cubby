@@ -1,0 +1,133 @@
+import CubbyKit
+import SwiftUI
+
+/// The typed navigation spine shared by the iOS tab stacks and the macOS split view.
+package enum Route: Hashable, Codable {
+    case activityList
+    case auditHistory
+    case photosLibrary
+    case graph(EntityRef?)
+    case nutrition(day: String)
+    /// A device-local `BackgroundActivity`'s own detail, resolved by id against whatever is
+    /// currently reporting activities (see `BackgroundActivityCenter`). "Finished" once the id is
+    /// gone rather than a distinct terminal state.
+    case localActivity(String)
+    /// A generic list, optionally opened with filters already applied (keyed by wire name), or
+    /// with one of the entity's declared saved views (filters, sort and list view) applied.
+    case entityList(EntityKey, filters: EntityFilterState = EntityFilterState(), savedView: String? = nil)
+    case entityDetail(EntityKey, id: String)
+    /// One curated connected view's complete list for a record (the detail page shows three rows).
+    case connectedRecords(EntityRef, viewKey: String)
+    case locationPhotoPass(scope: LocationCode?)
+    /// Dev is a pushed screen on iOS (see `AppSection.tabs`), reached via `Navigator.openDev()`.
+    case dev
+    case settings
+}
+
+/// Stable iOS destinations. Their paths live on root sections so a deep link into a workflow
+/// selects a visible tab without replacing another tab's navigation history.
+package enum PhoneTab: String, CaseIterable, Identifiable {
+    case today, library, find, work, capture, settings
+
+    package var id: String { rawValue }
+
+    package var title: String {
+        switch self {
+        case .today: "Today"
+        case .library: "Library"
+        case .find: "Search"
+        case .work: "Work"
+        case .capture: "Capture"
+        case .settings: "Settings"
+        }
+    }
+
+    package var symbol: String {
+        switch self {
+        case .today: "sun.horizon"
+        case .library: "square.grid.2x2"
+        case .find: "magnifyingglass"
+        case .work: "bolt"
+        case .capture: "camera"
+        case .settings: "gearshape"
+        }
+    }
+
+    /// The four Liquid Glass tabs on iPhone. Capture is the floating button beside them, and
+    /// Settings is a sidebar destination.
+    package static var primary: [PhoneTab] { [.today, .library, .find, .work] }
+
+    package var rootSection: AppSection {
+        switch self {
+        case .today: .today
+        case .library: .browse
+        case .find: .search
+        case .work: .activity
+        case .capture: .capture
+        case .settings: .settings
+        }
+    }
+}
+
+/// Top-level sections. iOS maps them into `PhoneTab`. On Mac, `browse` has no sidebar row of its
+/// own: it holds the entity lists that the sidebar's manifest rows open.
+package enum AppSection: String, CaseIterable, Identifiable, Codable {
+    case today, activity, capture, photos, browse, search, graph, dev, settings
+
+    package var id: String { rawValue }
+
+    package var title: String {
+        switch self {
+        case .today: "Today"
+        case .activity: "Work"
+        case .capture:
+            // Mac has no camera: the same surface runs on typed codes and chosen photos.
+            #if os(macOS)
+                "Scan & count"
+            #else
+                "Camera"
+            #endif
+        case .photos: "Photos"
+        case .browse: "Browse"
+        case .search: "Search"
+        case .dev: "Dev"
+        case .settings: "Settings"
+        case .graph: "Graph"
+        }
+    }
+
+    package var symbol: String {
+        switch self {
+        case .today: "sun.horizon"
+        case .activity: "clock.arrow.trianglehead.counterclockwise.rotate.90"
+        case .capture:
+            #if os(macOS)
+                "barcode.viewfinder"
+            #else
+                "camera.viewfinder"
+            #endif
+        case .photos: "photo.on.rectangle.angled"
+        case .browse: "square.grid.2x2"
+        case .search: "magnifyingglass"
+        case .dev: "wrench.and.screwdriver"
+        case .settings: "gearshape"
+        case .graph: "point.3.connected.trianglepath.dotted"
+        }
+    }
+
+    /// Numbered top-level destinations: the phone tabs, or the Mac Go menu in sidebar order. Dev
+    /// (⌘0) and Settings (⌘,) have their own commands, so neither takes a number.
+    package static var tabs: [AppSection] {
+        #if os(iOS)
+            [.today, .browse, .search, .activity]
+        #else
+            [.today, .activity, .capture, .photos, .search, .graph]
+        #endif
+    }
+}
+
+package extension EnvironmentValues {
+    /// Written by the shells (iOS tabs, macOS sidebar) so a shortcut on one screen can move the
+    /// top-level selection. Nil where there is no shell, which is what `#Preview` sees.
+    @Entry var sectionSelection: Binding<AppSection>?
+}

@@ -1,5 +1,9 @@
 import CoreSpotlight
+import CubbyAppCore
+import CubbyDesignSystem
 import CubbyKit
+import CubbyPhoto
+import CubbyRecords
 import Nuke
 import SwiftUI
 
@@ -18,12 +22,13 @@ struct CubbyApp: App {
     #endif
 
     init() {
+        Self.installHooks()
         EntityCatalog.warm()
         #if DEBUG
-            let e2eURL = Self.e2eServerURL
-            let serverURL = e2eURL ?? Self.devServerURL
+            let e2eURL = DebugLaunch.e2eServerURL
+            let serverURL = e2eURL ?? DebugLaunch.devServerURL
             #if os(macOS)
-                if Self.isMacImportFixture, let bundleID = Bundle.main.bundleIdentifier {
+                if DebugLaunch.isMacImportFixture, let bundleID = Bundle.main.bundleIdentifier {
                     // Stable signing retains OS permissions; fixture preferences still start fresh.
                     UserDefaults.standard.removePersistentDomain(forName: bundleID)
                 }
@@ -42,7 +47,7 @@ struct CubbyApp: App {
             let model =
                 serverURL.map {
                     #if os(macOS)
-                        if Self.isMacImportFixture {
+                        if DebugLaunch.isMacImportFixture {
                             return AppModel(store: InMemorySessionTokenStore(), baseURL: $0)
                         }
                     #endif
@@ -107,11 +112,11 @@ struct CubbyApp: App {
             .task {
                 await model.restoreSession()
                 #if DEBUG
-                    if Self.e2eServerURL != nil {
+                    if DebugLaunch.e2eServerURL != nil {
                         // This uses the normal AuthFlow and credential store against the
                         // disposable loopback workerd server selected at launch.
                         await model.signIn(email: "sim@cubby.localhost", password: "cubby-sim-local-only")
-                    } else if Self.devServerURL != nil {
+                    } else if DebugLaunch.devServerURL != nil {
                         await model.signInForDevelopment()
                     }
                 #endif
@@ -158,51 +163,17 @@ struct CubbyApp: App {
             }
     }
 
-    #if DEBUG
-        private static var e2eServerURL: URL? {
-            serverURL(argument: "--cubby-e2e-server")
+    /// The screens and services `CubbyRecords` and `CubbyAppCore` reach without importing the
+    /// modules above them (`AppHooks`).
+    private static func installHooks() {
+        AppHooks.routeDestination = { AnyView(AppRouteDestinationView(route: $0)) }
+        AppHooks.addPhotoSheet = { capture, onDone in AnyView(AddPhotoSheet(capture: capture, onDone: onDone))
         }
-
-        #if os(macOS)
-            static var isMacImportFixture: Bool {
-                Bundle.main.bundleIdentifier == AppleAppIdentity.e2eBundleIdentifier
-                    && e2eServerURL != nil
-            }
+        AppHooks.photoSourceButtons = { maxSelectionCount, onSelection in
+            AnyView(PhotoSourceButtons(maxSelectionCount: maxSelectionCount, onSelection: onSelection))
+        }
+        #if os(iOS)
+            AppHooks.cookActivity = CookLiveActivity.shared
         #endif
-
-        private static var devServerURL: URL? {
-            let key = "cubby.devServerURL"
-            if let url = serverURL(argument: "--cubby-dev-server") {
-                AppModel.persistBaseURL(url)
-                UserDefaults.standard.set(url.absoluteString, forKey: key)
-                return url
-            }
-            // Settings remains authoritative when the user switches servers.
-            guard let saved = UserDefaults.standard.string(forKey: key),
-                let url = localServerURL(saved), url == AppModel.persistedBaseURL
-            else { return nil }
-            return url
-        }
-
-        private static func serverURL(argument: String) -> URL? {
-            let arguments = ProcessInfo.processInfo.arguments
-            guard let index = arguments.firstIndex(of: argument),
-                arguments.indices.contains(index + 1)
-            else { return nil }
-            return localServerURL(arguments[index + 1])
-        }
-
-        private static func localServerURL(_ value: String) -> URL? {
-            guard let url = URL(string: value),
-                url.scheme == "http",
-                ["localhost", "127.0.0.1"].contains(url.host ?? ""),
-                url.port != nil,
-                url.user == nil, url.password == nil,
-                url.path.isEmpty || url.path == "/",
-                url.query == nil,
-                url.fragment == nil
-            else { return nil }
-            return url
-        }
-    #endif
+    }
 }

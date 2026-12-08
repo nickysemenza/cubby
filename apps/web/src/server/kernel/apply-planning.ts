@@ -86,7 +86,7 @@ import {
   type GateLane,
   type WriteMode,
 } from "./gate";
-import { DRIFT_GAP_INPUTS, isDriftGap } from "./held-gap";
+import { DRIFT_GAP_INPUTS, heldBaselineCarries, isDriftGap } from "./held-gap";
 import { canonicalJson, scopeId } from "./keys";
 import {
   approvedPlan,
@@ -817,17 +817,14 @@ export async function planScope(
     item.computed.owned,
     item.computed.storedBindings,
   );
+  const causes = item.computed.reconciler.causes ?? {};
   for (const gap of state?.gaps ?? []) {
     const linked =
       gap.inputHash !== null && state?.links.includes(gap.inputHash);
     if (
       linked ||
       (heldBaseline &&
-        !isDriftGap(gap) &&
-        // Fresh candidates replace the stored roster; on an unbooked scope,
-        // fresh standing choices replace the stored ones.
-        gap.roster !== "candidates" &&
-        (acceptedOutput || gap.roster !== "standing") &&
+        heldBaselineCarries(gap, { acceptedOutput, causes }) &&
         !gaps.has(gap.inputHash ?? gap.input))
     )
       gaps.set(gap.inputHash ?? gap.input, gap);
@@ -1005,7 +1002,10 @@ export async function recordScopeFailure(
     })
     .onConflictDoUpdate({
       target: [scopeState.scopeKind, scopeState.scopeKey],
+      // The failed visit ran these rules, so a version bump revives it once.
       set: {
+        version: reconciler.version,
+        rules: reconciler.rules,
         errorClass: failure.kind,
         error: rawError(error),
         ...(revivalFailed && { stage: "stuck" as const }),

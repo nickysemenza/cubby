@@ -18,6 +18,7 @@ import { z } from "zod";
 
 import type { Database } from "~/server/db/database";
 import { notDeleted } from "~/server/db/helpers/predicates";
+import { inKernelApply } from "~/server/db/kernel-apply-context";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { createAppError } from "~/server/errors/app-error";
 
@@ -26,6 +27,7 @@ import { memberAskRetryGaps } from "./ask-retry-publication";
 import { MAX_SCOPE_ATTEMPTS, cancelClaimable } from "./claim";
 import { computeBatch } from "./compute";
 import { retireDeadFieldKeys } from "./dead-field-keys";
+import { settleDeadRecordKeys } from "./dead-record-keys";
 import type { DecisionWriters } from "./decide";
 import type {
   AskKind,
@@ -490,6 +492,22 @@ export async function retireRemovedFieldKeys(
   if (!ids.length) return;
   const { registry } = await productionKernel();
   await retireDeadFieldKeys(tx, registry, { entity, ids });
+}
+
+/**
+ * Settle every other scope's active keys on records a member removal or merge
+ * just removed, inside its transaction under the household write gate: a
+ * merged record's keys follow its survivor, a deleted record's are rejected.
+ * The kernel's own apply settles the keys of what it removes or merges.
+ */
+export async function settleRemovedRecordKeys(
+  tx: Database,
+  entity: string,
+  ids: readonly string[],
+): Promise<void> {
+  if (!ids.length || inKernelApply()) return;
+  const { registry } = await productionKernel();
+  await settleDeadRecordKeys(tx, registry, { entity, ids });
 }
 
 /** Repoint a reconciler-owned foreign key inside a merge/removal policy transaction. */

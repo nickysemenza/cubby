@@ -18,10 +18,7 @@ import { getErrorMessage } from "@cubby/shared";
 import { type SupportedDecisionModel } from "@cubby/shared/ai/models";
 import { createLogger } from "@cubby/worker-tracing";
 
-import {
-  isPipeTableMetadata,
-  stripBakersPercentColumns,
-} from "~/lib/recipe-normalization";
+import { isPipeTableMetadata } from "~/lib/recipe-normalization";
 import { wasm } from "~/lib/wasm";
 import {
   type DecisionChoiceArgs,
@@ -278,9 +275,9 @@ export type ResolvableItemLike = {
   readonly form?: string | null;
 };
 
-/** An item name with any trailing baker's-% table columns removed. */
+/** An item name with parser-recognized extraction artifacts removed. */
 const cleanItemName = (name: string): string =>
-  stripBakersPercentColumns(name.trim()).trim();
+  wasm.normalize_ingredient_line(name);
 
 /**
  * Derive the clean canonical creation name for an ingredient item:

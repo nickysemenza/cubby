@@ -267,7 +267,7 @@ checksum = "a6ef517f0926dd24a1582492c791b6a4818a4d94e789a334894aa15b0d12f55c"
 [[package]]
 name = "cookbook"
 version = "0.1.0"
-source = "git+https://github.com/nickysemenza/ingredient-parser?rev=cf0315fb910b72c5069fa6ee5cfc2a8edd738ab9#cf0315fb910b72c5069fa6ee5cfc2a8edd738ab9"
+source = "git+https://github.com/nickysemenza/ingredient-parser?rev=a74bc32e5a7a831f3704c66769bd369479815bdc#a74bc32e5a7a831f3704c66769bd369479815bdc"
 dependencies = [
  "ego-tree",
  "futures",
@@ -834,7 +834,7 @@ dependencies = [
 [[package]]
 name = "ingredient"
 version = "0.4.0"
-source = "git+https://github.com/nickysemenza/ingredient-parser?rev=cf0315fb910b72c5069fa6ee5cfc2a8edd738ab9#cf0315fb910b72c5069fa6ee5cfc2a8edd738ab9"
+source = "git+https://github.com/nickysemenza/ingredient-parser?rev=a74bc32e5a7a831f3704c66769bd369479815bdc#a74bc32e5a7a831f3704c66769bd369479815bdc"
 dependencies = [
  "nom 8.0.0",
  "nom-language",
@@ -1295,7 +1295,7 @@ checksum = "f8dcc9c7d52a811697d2151c701e0d08956f92b0e24136cf4cf27b57a6a0d9bf"
 [[package]]
 name = "recipe-parsing"
 version = "0.1.0"
-source = "git+https://github.com/nickysemenza/ingredient-parser?rev=cf0315fb910b72c5069fa6ee5cfc2a8edd738ab9#cf0315fb910b72c5069fa6ee5cfc2a8edd738ab9"
+source = "git+https://github.com/nickysemenza/ingredient-parser?rev=a74bc32e5a7a831f3704c66769bd369479815bdc#a74bc32e5a7a831f3704c66769bd369479815bdc"
 dependencies = [
  "ingredient",
  "recipe-types",
@@ -1305,7 +1305,7 @@ dependencies = [
 [[package]]
 name = "recipe-scraper"
 version = "0.1.0"
-source = "git+https://github.com/nickysemenza/ingredient-parser?rev=cf0315fb910b72c5069fa6ee5cfc2a8edd738ab9#cf0315fb910b72c5069fa6ee5cfc2a8edd738ab9"
+source = "git+https://github.com/nickysemenza/ingredient-parser?rev=a74bc32e5a7a831f3704c66769bd369479815bdc#a74bc32e5a7a831f3704c66769bd369479815bdc"
 dependencies = [
  "html-escape",
  "recipe-parsing",
@@ -1321,7 +1321,7 @@ dependencies = [
 [[package]]
 name = "recipe-types"
 version = "0.1.0"
-source = "git+https://github.com/nickysemenza/ingredient-parser?rev=cf0315fb910b72c5069fa6ee5cfc2a8edd738ab9#cf0315fb910b72c5069fa6ee5cfc2a8edd738ab9"
+source = "git+https://github.com/nickysemenza/ingredient-parser?rev=a74bc32e5a7a831f3704c66769bd369479815bdc#a74bc32e5a7a831f3704c66769bd369479815bdc"
 dependencies = [
  "serde",
  "tsify-next",

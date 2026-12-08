@@ -13,6 +13,7 @@ import { z } from "zod";
 import type { Database } from "~/server/db/database";
 import { textArrayParam } from "~/server/db/helpers/array-param";
 import { uuidArrayParam } from "~/server/db/helpers/query";
+import { decision, recordKey } from "~/server/db/kernel-schema";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { vendor } from "~/server/db/schema";
 import {
@@ -30,6 +31,7 @@ import {
   type Dependents,
   type DriftPolicy,
 } from "~/server/kernel/declare";
+import { decisionKey, scopeOwnerKey } from "~/server/kernel/keys";
 
 const fixture = pgSchema("kernel_fixture");
 
@@ -143,6 +145,7 @@ export const PURCHASE_TABLE = "FixturePurchase";
 const purchaseDependents = (predicateReceipts: boolean): Dependents => ({
   rules: [
     { family: "order:", scopes: valuesAsScopeKeys },
+    { family: "decision:fixture.note:", scopes: valuesAsScopeKeys },
     rowRule(
       "row:FixtureCharge:",
       (ids) => sql`
@@ -271,7 +274,22 @@ export type FixtureHooks = {
   removeAll?: () => boolean;
   askPolicyRevision?: string;
   onReconcile?: (scope: string, key: string) => void;
+  /**
+   * The purchase load reads each order's `fixture.note:<order>` Decisions and
+   * its own RecordKey rows in one batch statement per table.
+   */
+  batchKernelReads?: boolean;
+  /**
+   * The purchase load reads only the `accept` slot of each order's
+   * `fixture.note:<order>` Decisions, and its reconcile takes the merchant
+   * from the subject's `note` slot through the kernel's Decision loader.
+   */
+  filteredNote?: boolean;
 };
+
+/** The Decision subject `batchKernelReads` reads for one order. */
+export const fixtureNoteSubject = (orderRef: string) =>
+  `fixture.note:${orderRef}`;
 
 const newestFirst = <T extends { createdAt: Date }>(rows: readonly T[]) =>
   [...rows].sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime());
@@ -401,6 +419,19 @@ export function fixtureModule(hooks: FixtureHooks = {}) {
       source.evidence(receiptEvidence),
       source.bindings,
       source.table(fixtureCharge, ["orderRef", "amountMinor"]),
+      ...(hooks.batchKernelReads
+        ? [
+            source.table(decision, ["subject", "slot", "value"]),
+            source.table(recordKey, [
+              "scopeKind",
+              "scopeKey",
+              "entity",
+              "entityId",
+            ]),
+          ]
+        : hooks.filteredNote
+          ? [source.table(decision, ["subject", "slot", "value"])]
+          : []),
       ...(hooks.predicateReceipts
         ? [
             source.table(fixtureReceipt, [
@@ -450,6 +481,34 @@ export function fixtureModule(hooks: FixtureHooks = {}) {
     dependents: purchaseDependents(!!hooks.predicateReceipts),
     async load(reads, keys) {
       await hooks.onLoad?.(PURCHASE_SCOPE, keys);
+      if (hooks.batchKernelReads)
+        await Promise.all([
+          reads.selectEach(
+            decision,
+            new Map(
+              keys.map((key) => [key, [decisionKey(fixtureNoteSubject(key))]]),
+            ),
+            sql`${decision.subject} = ANY(${textArrayParam(keys.map(fixtureNoteSubject))})`,
+          ),
+          reads.selectEach(
+            recordKey,
+            new Map(
+              keys.map((key) => [
+                key,
+                [scopeOwnerKey({ kind: PURCHASE_SCOPE, key })],
+              ]),
+            ),
+            sql`${recordKey.scopeKind} = ${PURCHASE_SCOPE} AND ${recordKey.scopeKey} = ANY(${textArrayParam(keys)})`,
+          ),
+        ]);
+      if (hooks.filteredNote)
+        await reads.selectEach(
+          decision,
+          new Map(
+            keys.map((key) => [key, [decisionKey(fixtureNoteSubject(key))]]),
+          ),
+          sql`${decision.subject} = ANY(${textArrayParam(keys.map(fixtureNoteSubject))}) AND ${decision.slot} = ${"accept"}`,
+        );
       const entries = await Promise.all(
         keys.map(async (key) => {
           const scoped = reads.for(key);
@@ -532,11 +591,16 @@ export function fixtureModule(hooks: FixtureHooks = {}) {
           null)
         : null;
       const observed = receipt?.merchant ?? null;
-      const merchant = assigned
-        ? assigned.kind === "set"
-          ? String(assigned.value)
-          : null
-        : receiptMerchant(observed, version);
+      const note = hooks.filteredNote
+        ? c.decision("assignment", fixtureNoteSubject(input.orderRef), "note")
+        : null;
+      const merchant = note
+        ? String(note.value)
+        : assigned
+          ? assigned.kind === "set"
+            ? String(assigned.value)
+            : null
+          : receiptMerchant(observed, version);
       const purchaseId = c.record(
         purchaseWrites,
         "event",

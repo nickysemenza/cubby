@@ -324,7 +324,10 @@ function main() {
     check,
   );
   sync(
-    join(root, "apps/apple/App/Shared/DesignSystem/Tokens/CubbyMetrics.swift"),
+    join(
+      root,
+      "apps/apple/CubbyFeatures/Sources/CubbyDesignSystem/Tokens/CubbyMetrics.swift",
+    ),
     renderMetricsSwift(values, iridescentProposalBorder.swiftStops),
     check,
   );

@@ -1,3 +1,5 @@
+@testable import CubbyPhoto
+
 #if os(iOS)
     import Foundation
     import Testing

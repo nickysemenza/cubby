@@ -279,6 +279,28 @@ export const DRIFT_GAP_INPUTS = [
 export const isDriftGap = (gap: Pick<KernelGap, "input">) =>
   DRIFT_GAP_INPUTS.some((input) => input === gap.input);
 
+/**
+ * Whether a held baseline keeps a stored gap its fresh visit did not emit.
+ * Fresh candidates replace the stored roster; on an unbooked scope, fresh
+ * standing choices replace the stored ones. A bumped cause revision ships its
+ * producer's fix, so a gap from an older revision stands only when the fixed
+ * producer emits it again, and a recheck of that cause converges.
+ */
+export function heldBaselineCarries(
+  gap: Pick<KernelGap, "input" | "roster" | "cause" | "causeRev">,
+  options: {
+    acceptedOutput: boolean;
+    causes: Readonly<Record<string, number>>;
+  },
+) {
+  return (
+    !isDriftGap(gap) &&
+    gap.roster !== "candidates" &&
+    (options.acceptedOutput || gap.roster !== "standing") &&
+    (options.causes[gap.cause] ?? 0) <= (gap.causeRev ?? 0)
+  );
+}
+
 /** A rewrite Cubby approves itself in the next routine window. */
 export const cubbyDriftCheckGap = (): KernelGap => ({
   kind: "evidence",

@@ -4,6 +4,7 @@ import {
   type EmailLinkProposer,
   MAIL_IMPORT_GAP_EXECUTOR,
   MAIL_IMPORT_GAP_OUTCOME,
+  mailImportQuestion,
 } from "@cubby/schemas/email-fields";
 import {
   emailRelationshipResult,
@@ -327,6 +328,50 @@ function currentMailOutcomeDecision(
     : null;
 }
 
+/**
+ * An applied model reclassification to `unrelated` at or after the recorded
+ * `target_outcome` supersedes it; a later recorded outcome still wins.
+ */
+function reclassifiedUnrelatedSince(
+  classification: NonNullable<Input["row"]>["classification"],
+  prediction: Input["predictions"][number] | undefined,
+  operation: ReturnType<typeof latestMailOutcome>,
+) {
+  const recordedAt = operation?.operation.completedAt;
+  return (
+    classification === "unrelated" &&
+    prediction?.classification === "unrelated" &&
+    (!recordedAt || prediction.createdAt >= recordedAt)
+  );
+}
+
+/**
+ * The outcome of an Email a Mail import Run holds without having judged its
+ * current checksum: `importing` while that Run is active; once it ended, what
+ * stays settled without it (bound to a Purchase, another Run's linked or
+ * unrelated judgment of this checksum, or an applied reclassification to
+ * `unrelated` made since the holder was created), else `failed` unless a
+ * member chose the outcome. Null when no Run holds it this way.
+ */
+function heldOutcome(
+  holder: Input["runs"][number] | undefined,
+  operation: ReturnType<typeof latestMailOutcome>,
+  prediction: Input["predictions"][number] | undefined,
+  { linked, decided, reclassifiedUnrelated }: Record<string, boolean>,
+) {
+  if (!holder || operation?.operation.runId === holder.id) return null;
+  if (!holder.retiredAt && !runStatusEnded(holder.status)) return "importing";
+  if (linked) return "linked";
+  if (decided) return null;
+  const kind = operation?.value.kind;
+  if (kind === "linked" || kind === "unrelated") return kind;
+  return reclassifiedUnrelated &&
+    prediction &&
+    prediction.createdAt >= holder.createdAt
+    ? "unrelated"
+    : "failed";
+}
+
 function outcomeFor(
   input: Input,
   row: NonNullable<Input["row"]>,
@@ -335,6 +380,7 @@ function outcomeFor(
   classification: NonNullable<Input["row"]>["classification"],
   accepted: boolean,
   linked: boolean,
+  prediction: Input["predictions"][number] | undefined,
 ) {
   const operation = latestMailOutcome(input.operations, row);
   const selectedOutcome = currentMailOutcomeDecision(row, choices, operation);
@@ -345,28 +391,37 @@ function outcomeFor(
     (run) =>
       run.id === row.runId && !run.deletedAt && run.purpose === "mail_import",
   );
-  const held = holder && operation?.operation.runId !== holder.id;
-  const active = holder && !holder.retiredAt && !runStatusEnded(holder.status);
+  const reclassifiedUnrelated =
+    !selectedOutcome?.success &&
+    reclassifiedUnrelatedSince(classification, prediction, operation);
   const outcomeKind = accepted
     ? "imported"
     : classification === "unrelated" && choices.has("classification")
       ? "unrelated"
-      : held && active
-        ? "importing"
-        : linked
+      : (heldOutcome(holder, operation, prediction, {
+          linked,
+          decided: !!selectedOutcome?.success,
+          reclassifiedUnrelated,
+        }) ??
+        (linked
           ? "linked"
-          : held && !selectedOutcome?.success
-            ? "failed"
-            : judgment?.kind === "unresolved"
-              ? MAIL_IMPORT_GAP_OUTCOME[
+          : judgment?.kind === "unresolved"
+            ? reclassifiedUnrelated
+              ? "unrelated"
+              : MAIL_IMPORT_GAP_OUTCOME[
                   MAIL_IMPORT_GAP_EXECUTOR[judgment.category]
                 ]
-              : (judgment?.kind ??
-                (classification === "unrelated"
-                  ? "unrelated"
-                  : "not_imported"));
+            : (judgment?.kind ??
+              (classification === "unrelated"
+                ? "unrelated"
+                : "not_imported"))));
   const unresolved =
-    judgment?.kind === "unresolved" && !accepted && !linked ? judgment : null;
+    judgment?.kind === "unresolved" &&
+    !accepted &&
+    !linked &&
+    outcomeKind !== "unrelated"
+      ? judgment
+      : null;
   const waitingOn = resolveWaitingTarget(unresolved?.waitingOn ?? null, c);
   const missingTarget =
     outcomeKind === "waiting" &&
@@ -501,11 +556,16 @@ function importRecoveryFor(
 ): ImportRecovery | null {
   if (outcome.outcome !== "failed") return null;
   const holder = input.runs.find((held) => held.id === row.runId);
-  // Only an ended Run's open hold can return to discovery.
+  // Only an ended Run's open hold can return to discovery, including an Email
+  // it still holds as `pending` (re-observed, or never taken up before the
+  // Run ended) or `completed` with no outcome to show for it.
   if (
     !holder ||
     !runStatusEnded(holder.status) ||
-    (row.status !== "unsettled" && row.status !== "researching")
+    (row.status !== "unsettled" &&
+      row.status !== "researching" &&
+      row.status !== "pending" &&
+      row.status !== "completed")
   )
     return null;
   const chosen = importRecoveryChoice.safeParse(
@@ -1407,12 +1467,32 @@ const emailStateDependents: Dependents = {
         JOIN "OrderMail" original ON original.id = mail."orderMailId"
           AND original."vendorId"::text = split_part(substr(grouped.subject, length('emailLinkGroup:') + 1), '/', 2)`,
     },
-    // A standing purchaser for a party and Vendor: the party's mailbox.
+    // A standing purchaser for a party and Vendor reaches only the party's
+    // Emails with a purchaser outcome: its recorded group names the pair (the
+    // outcome-group lookup and the import question reason), or, with no
+    // recorded group, the question proves the pair from an original whose
+    // Vendor is unset or that Vendor (`purchaserQuestionActions`). The
+    // outcome filter matches `RunOperation_mail_purchaser_outcome_idx`.
     {
       family: `index:${standingPurchasers.name}:`,
       scopes: (values) => sql`
-        SELECT mail.id::text AS key FROM "Email" mail
-        WHERE mail."ledgerPartyId"::text = ANY(${textArrayParam(values.map((value) => value.split(":")[0]!))})`,
+        SELECT DISTINCT mail.id::text AS key
+        FROM unnest(${textArrayParam(values)}) AS changed(value)
+        CROSS JOIN "RunOperation" op
+        JOIN "Email" mail ON mail.id = CASE
+          WHEN pg_input_is_valid(op.result #>> '{target,entityId}', 'uuid')
+          THEN (op.result #>> '{target,entityId}')::uuid END
+        WHERE op.kind = 'target_outcome'
+          AND (op.result #> '{mailOutcome,purchaserGroup}' IS NOT NULL
+            OR op.result #>> '{mailOutcome,judgment,question}' = ${sqlEnumConstant(mailImportQuestion, "purchaser")})
+          AND mail."ledgerPartyId"::text = split_part(changed.value, ':', 1)
+          AND (
+            op.result #>> '{mailOutcome,purchaserGroup,vendorId}' = split_part(changed.value, ':', 2)
+            OR (op.result #> '{mailOutcome,purchaserGroup}' IS NULL AND EXISTS (
+              SELECT 1 FROM "OrderMail" original
+              WHERE original.id = mail."orderMailId"
+                AND (original."vendorId" IS NULL
+                  OR original."vendorId"::text = split_part(changed.value, ':', 2)))))`,
     },
     // A purchaser question reads the household's members and the Vendors a
     // sender names; members change rarely, so every pending question wakes.
@@ -1453,11 +1533,12 @@ export const emailState = defineReconciler<Input>({
   scope: "emailState",
   lane: "money",
   writeGate: "mail",
-  version: 9,
+  version: 10,
   causes: {
-    "emailState.import-research": 2,
-    "emailState.recover-mail-import-ended-without-email-outcome": 2,
-    "emailState.unresolved-mail-import": 2,
+    "emailState.import-research": 3,
+    "emailState.investigate-unrelated-classification-email-accepted-p": 2,
+    "emailState.recover-mail-import-ended-without-email-outcome": 4,
+    "emailState.unresolved-mail-import": 3,
   },
   after: ["purchaseEvent", "shipment"],
   reads: [
@@ -2277,6 +2358,7 @@ export const emailState = defineReconciler<Input>({
       projected.classification,
       facts.some((value) => value.kind === "accepted"),
       links.some((value) => value.state === "linked"),
+      prediction,
     );
     const recovery = importRecoveryFor(input, row, computedOutcome, c);
     const outcome =
@@ -2291,9 +2373,17 @@ export const emailState = defineReconciler<Input>({
         !fact.changed && (fact.kind === "accepted" || fact.kind === "linked"),
     );
     const reported = predictions[0];
+    // A classification Decision recorded after the conflicting prediction
+    // already answered it, unless that Decision itself says unrelated.
+    const answeredLater =
+      member?.kind === "set" &&
+      reported !== undefined &&
+      member.at.getTime() > reported.createdAt.getTime() &&
+      projected.classification !== "unrelated";
     if (
       currentPurchaseEvidence &&
-      reported?.conflict?.kind === "accepted_unrelated"
+      reported?.conflict?.kind === "accepted_unrelated" &&
+      !answeredLater
     )
       c.gap.agent(
         "Investigate an unrelated classification on an Email with accepted Purchase evidence",

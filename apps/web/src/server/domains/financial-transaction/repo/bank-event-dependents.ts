@@ -6,7 +6,6 @@ import { uuidArrayParam } from "~/server/db/helpers/query";
 import { paymentNoticePrefix } from "~/server/domains/financial-transaction/policy/bank-payment-notice";
 import { POSTING_WINDOW_DAYS } from "~/server/domains/financial-transaction/policy/settlement-window";
 import {
-  allScopes,
   everyScopeRule,
   knownScopeKeys,
   noScopes,
@@ -129,6 +128,96 @@ const scopesOfAccounts = (accounts: SQL) => sql`
       AND d.slot = ${"accountId"}
   ) matched`;
 
+/**
+ * The statement `observation` belongs to no booked or merged bankEvent: only
+ * such a statement still resolves its account by alias or card digits.
+ */
+// includes-merged-record-key -- dependent invalidation treats any booked or merged bankEvent as already booked
+const unbooked = sql`NOT EXISTS (
+  SELECT 1 FROM "RecordKey" owner
+  WHERE owner."scopeKind" = 'bankEvent'
+    AND owner."scopeKey" = observation."eventId"::text
+    AND owner.entity = ${"financialTransaction"}
+)`;
+
+/** The text rows of `values`. */
+const textRows = (values: readonly string[]) =>
+  sql`SELECT unnest(${textArrayParam(values)})`;
+
+/** A statement descriptor's alias key: trimmed, whitespace-collapsed, lowercase. */
+const descriptorKey = (text: SQL) =>
+  sql`lower(regexp_replace(trim(coalesce(${text}, '')), '\\s+', ' ', 'g'))`;
+
+/** Unbooked statements whose `source \x1f providerAccountId` is one of the text rows `keys` selects. */
+const unbookedWithExternalAlias = (keys: SQL) => sql`
+  SELECT observation."eventId"::text AS key
+  FROM "SourceTransactionRecord" observation
+  JOIN "TransactionImport" batch ON batch.id = observation."batchId"
+  WHERE (batch.source || chr(31) || coalesce(observation."providerAccountId", '')) IN (${keys})
+    AND ${unbooked}`;
+
+/** Unbooked statements whose `source \x1f descriptor key` is one of the text rows `keys` selects. */
+const unbookedWithDescriptorAlias = (keys: SQL) => sql`
+  SELECT observation."eventId"::text AS key
+  FROM "SourceTransactionRecord" observation
+  JOIN "TransactionImport" batch ON batch.id = observation."batchId"
+  WHERE (batch.source || chr(31) || ${descriptorKey(sql`observation."accountDescriptor"`)}) IN (${keys})
+    AND ${unbooked}`;
+
+/** Unbooked statements whose descriptor mentions one of the text rows `lastFours` selects. */
+const unbookedMentioningLast4 = (lastFours: SQL) => sql`
+  SELECT observation."eventId"::text AS key
+  FROM "SourceTransactionRecord" observation
+  WHERE EXISTS (
+    SELECT 1 FROM (${lastFours}) AS d(last4)
+    WHERE position(d.last4 IN coalesce(observation."accountDescriptor", '')) > 0
+  )
+    AND ${unbooked}`;
+
+/** The live accounts the provider Vendors `ids` issue. */
+const providedAccounts = (ids: readonly string[]) => sql`
+  SELECT provided.id, provided.shortcode, provided.name, provided."sourceAliases", provided."cardNumbers"
+  FROM "FinancialAccount" provided
+  WHERE provided."providerVendorId" = ANY(${uuidArrayParam(ids)})
+    AND ${notDeleted("provided")}`;
+
+/**
+ * Scopes reading the provider Vendors `ids`. `accountInputs` reads a provider
+ * only beside the account core of a live account it issues, so a provider
+ * reaches the scopes that account's core reaches. An unbooked statement also
+ * reads it as the issuer a last-four match must see named in its descriptor,
+ * and a loan's provider names prove its alias-matched payments, so unbooked
+ * statements naming an alias or card ending of those accounts are reached too
+ * (as their alias and card index changes reach them).
+ */
+const scopesOfProviders = (ids: readonly string[]) => {
+  const accounts = providedAccounts(ids);
+  const aliases = sql`(${accounts}) account CROSS JOIN jsonb_array_elements(account."sourceAliases") alias`;
+  return sql`
+    ${scopesOfAccounts(accounts)}
+    UNION
+    ${unbookedWithExternalAlias(sql`
+      SELECT (alias->>'source') || chr(31) || (alias->>'externalAccountId') FROM ${aliases}
+      WHERE coalesce(alias->>'externalAccountId', '') <> ''`)}
+    UNION
+    ${unbookedWithDescriptorAlias(sql`
+      SELECT (alias->>'source') || chr(31) || ${descriptorKey(sql`alias->>'alias'`)} FROM ${aliases}
+      WHERE trim(coalesce(alias->>'alias', '')) <> ''`)}
+    UNION
+    ${unbookedMentioningLast4(sql`
+      SELECT card->>'last4' FROM (${accounts}) account
+      CROSS JOIN jsonb_array_elements(account."cardNumbers") card
+      WHERE card->>'last4' ~ '^[0-9]{4}$'
+      UNION
+      SELECT substring(named.label FROM '(?:^|[^0-9])([0-9]{4})[^0-9]*$') FROM (${accounts}) account
+      CROSS JOIN LATERAL (
+        SELECT account.name AS label
+        UNION ALL
+        SELECT alias->>'alias' FROM jsonb_array_elements(account."sourceAliases") alias
+      ) named
+      WHERE named.label ~ '(^|[^0-9])[0-9]{4}[^0-9]*$'`)}`;
+};
+
 /** The payment-notice scopes of the Emails `ids`. */
 const noticesOfEmails = (ids: readonly string[]) =>
   knownScopeKeys(
@@ -143,8 +232,8 @@ const noticesOfEmails = (ids: readonly string[]) =>
  * transactions and peer observations within the posting window. A
  * payment-notice scope `work:payment-notice:<Email id>` reads its Email, its
  * admission decision and the movements near the admitted payment. Problem
- * scopes are found by `discover`. Accounts, their parties and providers are
- * reference data read across every scope.
+ * scopes are found by `discover`. An account, its party and its provider
+ * reach the scopes that reference or match that account.
  */
 export const bankEventDependents = (
   notices: BankPaymentNotices,
@@ -253,23 +342,19 @@ export const bankEventDependents = (
       ),
     ),
     // Issuers a notice's sender names.
-    ...[
-      "row:Vendor:",
-      ...notices.vendorIndexes.map((index) => `index:${index.name}:`),
-    ].map((family): DependentRule => ({
-      family,
-      scopes: (values) =>
-        family === "row:Vendor:"
-          ? sql`
-              ${noticeScopes}
-              UNION
-              SELECT every.key FROM (${allScopes("bankEvent")}) every
-              WHERE EXISTS (
-                SELECT 1 FROM "FinancialAccount" provided
-                WHERE provided."providerVendorId" = ANY(${uuidArrayParam(uuidValues(values))})
-                  AND ${notDeleted("provided")})`
-          : noticeScopes,
+    ...notices.vendorIndexes.map((index): DependentRule => ({
+      family: `index:${index.name}:`,
+      scopes: () => noticeScopes,
     })),
+    // A provider Vendor: the issuer a notice's sender names, and the issuer
+    // of the accounts a statement scope reads.
+    rowRule(
+      "row:Vendor:",
+      (ids) => sql`
+        ${scopesOfProviders(ids)}
+        UNION
+        ${noticeScopes}`,
+    ),
     // Statement account aliases route only unaccepted statements matching the changed alias.
     {
       family: `index:${accountAliases.name}:`,
@@ -291,31 +376,9 @@ export const bankEventDependents = (
         }
         const parts: SQL[] = [];
         if (externals.length)
-          // includes-merged-record-key -- dependent invalidation treats any booked or merged bankEvent as already booked
-          parts.push(sql`
-            SELECT observation."eventId"::text AS key
-            FROM "SourceTransactionRecord" observation
-            JOIN "TransactionImport" batch ON batch.id = observation."batchId"
-            WHERE (batch.source || chr(31) || coalesce(observation."providerAccountId", '')) = ANY(${textArrayParam(externals)})
-              AND NOT EXISTS (
-                SELECT 1 FROM "RecordKey" owner
-                WHERE owner."scopeKind" = 'bankEvent'
-                  AND owner."scopeKey" = observation."eventId"::text
-                  AND owner.entity = ${"financialTransaction"}
-              )`);
+          parts.push(unbookedWithExternalAlias(textRows(externals)));
         if (descriptors.length)
-          // includes-merged-record-key -- dependent invalidation treats any booked or merged bankEvent as already booked
-          parts.push(sql`
-            SELECT observation."eventId"::text AS key
-            FROM "SourceTransactionRecord" observation
-            JOIN "TransactionImport" batch ON batch.id = observation."batchId"
-            WHERE (batch.source || chr(31) || lower(regexp_replace(trim(coalesce(observation."accountDescriptor", '')), '\\s+', ' ', 'g'))) = ANY(${textArrayParam(descriptors)})
-              AND NOT EXISTS (
-                SELECT 1 FROM "RecordKey" owner
-                WHERE owner."scopeKind" = 'bankEvent'
-                  AND owner."scopeKey" = observation."eventId"::text
-                  AND owner.entity = ${"financialTransaction"}
-              )`);
+          parts.push(unbookedWithDescriptorAlias(textRows(descriptors)));
         return parts.length ? sql.join(parts, sql` UNION `) : noScopes;
       },
     },
@@ -324,21 +387,9 @@ export const bankEventDependents = (
       family: `index:${statementCards.name}:`,
       scopes: (values) => {
         const lastFours = values.filter((v) => /^\d{4}$/u.test(v));
-        if (!lastFours.length) return noScopes;
-        // includes-merged-record-key -- dependent invalidation treats any booked or merged bankEvent as already booked
-        return sql`
-          SELECT observation."eventId"::text AS key
-          FROM "SourceTransactionRecord" observation
-          WHERE EXISTS (
-            SELECT 1 FROM unnest(${textArrayParam(lastFours)}) AS d(last4)
-            WHERE position(d.last4 IN coalesce(observation."accountDescriptor", '')) > 0
-          )
-            AND NOT EXISTS (
-              SELECT 1 FROM "RecordKey" owner
-              WHERE owner."scopeKind" = 'bankEvent'
-                AND owner."scopeKey" = observation."eventId"::text
-                AND owner.entity = ${"financialTransaction"}
-            )`;
+        return lastFours.length
+          ? unbookedMentioningLast4(textRows(lastFours))
+          : noScopes;
       },
     },
     // Account core reaches scopes referencing that account via an owned or

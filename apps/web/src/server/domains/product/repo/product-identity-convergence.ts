@@ -14,6 +14,14 @@ import {
   PRODUCT_NON_IDENTITY_QUALIFIERS,
   productIdentityWords,
 } from "./product-identity-overlap";
+import {
+  compareNetQuantities,
+  compareVariantQualifiers,
+  extractNetQuantities,
+  extractVariantQualifiers,
+  isNetQuantityText,
+  type NetQuantities,
+} from "./product-identity-variant-guards";
 
 /** High-confidence visual ANN similarity threshold for automatic convergence when brand/category align. */
 export const CONVERGENCE_VISUAL_AUTO_THRESHOLD = 0.88;
@@ -82,6 +90,10 @@ type NormalizedProductIdentity = {
   sizeSystem: string | null;
   sizeSource: "structured" | "text" | null;
   fit: string | null;
+  /** Structured fit, size system, or a non-quantity size mark the Product as apparel-like. */
+  hasApparelSignals: boolean;
+  netQuantities: NetQuantities;
+  variantQualifiers: Set<string>;
   externalIds: Set<string>;
 };
 
@@ -103,6 +115,10 @@ export type ProductConvergenceEvaluation = {
   distinctiveOverlapMin: number;
   colorRelation: VariantRelation;
   sizeRelation: VariantRelation;
+  /** Declared net weight / volume / pack count from titles and structured size. */
+  quantityRelation: VariantRelation;
+  /** Flavor / scent / formulation qualifiers; always `unknown` for apparel-like pairs. */
+  flavorRelation: VariantRelation;
   hasVariantConflict: boolean;
   visualSimilarity: number | null;
   reasons: string[];
@@ -494,6 +510,13 @@ export function compareNormalizedSize(
   b: { size: string | null; sizeSystem: string | null },
 ): VariantRelation {
   if (!a.size || !b.size) return "unknown";
+  // Consumable sizes (`16 oz` vs `1 lb`) compare by normalized quantity, not spelling.
+  if (isNetQuantityText(a.size) && isNetQuantityText(b.size)) {
+    return compareNetQuantities(
+      extractNetQuantities([a.size]),
+      extractNetQuantities([b.size]),
+    );
+  }
   if (a.size === b.size) {
     // Same value: if both specify different non-alpha numeric systems (e.g. US 8 vs UK 8), they disagree.
     if (
@@ -538,7 +561,9 @@ function extractModelCodeTokens(value: string): Set<string> {
     if (
       collapsed.length >= 3 &&
       /\d/.test(collapsed) &&
-      /[a-z]/.test(collapsed)
+      /[a-z]/.test(collapsed) &&
+      // `12oz` / `24pk` are package quantities, not style or model codes.
+      !isNetQuantityText(part)
     ) {
       tokens.add(collapsed);
     }
@@ -625,6 +650,20 @@ function normalizeProductIdentity(
   }
 
   const fit = input.fit?.trim().toLowerCase() || null;
+  const structuredSizeIsQuantity = isNetQuantityText(input.size);
+  const hasApparelSignals =
+    fit !== null ||
+    normalizeSizeSystem(input.sizeSystem) !== null ||
+    (sizeSource === "structured" && !structuredSizeIsQuantity);
+  const netQuantities = extractNetQuantities([
+    ...names,
+    structuredSizeIsQuantity ? input.size : null,
+  ]);
+  const variantQualifiers = extractVariantQualifiers(
+    names.map((name) =>
+      stripBrandFromText(stripBrandFromText(name, brandName), sellerVendorName),
+    ),
+  );
   const variantExclusionTokens = new Set<string>([
     ...colorResult.tokens,
     ...(sizeResult.size ? productIdentityWords(sizeResult.size) : []),
@@ -666,6 +705,9 @@ function normalizeProductIdentity(
     sizeSystem: sizeResult.sizeSystem,
     sizeSource,
     fit,
+    hasApparelSignals,
+    netQuantities,
+    variantQualifiers,
     externalIds,
   };
 }
@@ -757,7 +799,8 @@ function evaluateBrandRelation(
 function evaluateVariantRelation(
   a: NormalizedProductIdentity,
   b: NormalizedProductIdentity,
-  external?: ProductVariantComparison | null,
+  external: ProductVariantComparison | null | undefined,
+  exactIdentifierMatch: boolean,
 ) {
   const deterministicColor = compareNormalizedColor(
     { color: a.color, tokens: a.colorTokens },
@@ -775,11 +818,31 @@ function evaluateVariantRelation(
     deterministicSize !== "unknown"
       ? deterministicSize
       : (external?.size.relation ?? "unknown");
+  const quantityRelation = compareNetQuantities(
+    a.netQuantities,
+    b.netQuantities,
+  );
+  // Flavor vocabulary overlaps apparel colorways (`lavender`, `mint`), so the
+  // qualifier guard only speaks for consumable-like pairs.
+  const flavorRelation: VariantRelation =
+    a.hasApparelSignals || b.hasApparelSignals
+      ? "unknown"
+      : compareVariantQualifiers(a.variantQualifiers, b.variantQualifiers);
+  // Title-derived quantity/flavor readings yield to a shared exact identifier
+  // (GTIN/ASIN already encode pack size and flavor); every other signal —
+  // title similarity, model tokens, visual similarity — is blocked.
+  const textVariantConflict =
+    !exactIdentifierMatch &&
+    (quantityRelation === "different" || flavorRelation === "different");
   return {
     colorRelation,
     sizeRelation,
+    quantityRelation,
+    flavorRelation,
     hasVariantConflict:
-      colorRelation === "different" || sizeRelation === "different",
+      colorRelation === "different" ||
+      sizeRelation === "different" ||
+      textVariantConflict,
   };
 }
 
@@ -799,6 +862,8 @@ type ConvergenceSignals = {
   colorRelation: VariantRelation;
   hasSharedColorToken: boolean;
   sizeRelation: VariantRelation;
+  quantityRelation: VariantRelation;
+  flavorRelation: VariantRelation;
   hasVariantConflict: boolean;
   visualSimilarity: number | null;
   highVisualMatch: boolean;
@@ -823,7 +888,9 @@ function scoreConvergenceSignals(signals: ConvergenceSignals): number {
     (signals.colorRelation === "same" ? 20 : 0) +
     (signals.sizeRelation === "same" ? 20 : 0) -
     (signals.colorRelation === "different" ? 140 : 0) -
-    (signals.sizeRelation === "different" ? 140 : 0);
+    (signals.sizeRelation === "different" ? 140 : 0) -
+    (signals.quantityRelation === "different" ? 140 : 0) -
+    (signals.flavorRelation === "different" ? 140 : 0);
   const visualPoints =
     signals.visualSimilarity !== null && signals.visualSimilarity > 0
       ? signals.visualSimilarity * 65
@@ -913,6 +980,13 @@ function buildConvergenceReasons(
     reasons.push(`color conflict (${a.color ?? "?"} vs ${b.color ?? "?"})`);
   if (signals.sizeRelation === "different")
     reasons.push(`size conflict (${a.size ?? "?"} vs ${b.size ?? "?"})`);
+  if (signals.quantityRelation === "different")
+    reasons.push("net quantity / pack size conflict");
+  if (signals.flavorRelation === "different") {
+    reasons.push(
+      `flavor/variant conflict (${[...a.variantQualifiers].sort().join(", ")} vs ${[...b.variantQualifiers].sort().join(", ")})`,
+    );
+  }
   if (signals.visualSimilarity !== null && signals.reviewVisualMatch) {
     reasons.push(
       `visual similarity ${Math.round(signals.visualSimilarity * 100)}%`,
@@ -958,8 +1032,18 @@ export function evaluateProductIdentityConvergence(
     a.categoryId !== b.categoryId;
   const categoryCompatible = !categoryConflict;
 
-  const { colorRelation, sizeRelation, hasVariantConflict } =
-    evaluateVariantRelation(a, b, options.externalVariantComparison);
+  const {
+    colorRelation,
+    sizeRelation,
+    quantityRelation,
+    flavorRelation,
+    hasVariantConflict,
+  } = evaluateVariantRelation(
+    a,
+    b,
+    options.externalVariantComparison,
+    exactIdentifierMatch,
+  );
 
   const sharedBrandTokens = brandConflict
     ? new Set<string>()
@@ -1027,6 +1111,8 @@ export function evaluateProductIdentityConvergence(
     colorRelation,
     hasSharedColorToken,
     sizeRelation,
+    quantityRelation,
+    flavorRelation,
     hasVariantConflict,
     visualSimilarity,
     highVisualMatch:
@@ -1061,6 +1147,8 @@ export function evaluateProductIdentityConvergence(
     distinctiveOverlapMin,
     colorRelation,
     sizeRelation,
+    quantityRelation,
+    flavorRelation,
     hasVariantConflict,
     visualSimilarity,
     reasons: buildConvergenceReasons(signals, a, b),

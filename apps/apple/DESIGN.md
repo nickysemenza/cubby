@@ -4,14 +4,14 @@ The native app wears **Sunroom Hybrid (Botanica)**, the same visual world as web
 
 ## Design system: six layers
 
-`App/Shared/DesignSystem/` mirrors web's six `ui/` layers. Add new shared UI to the layer that owns its job; never re-create a flat root file.
+`CubbyFeatures/Sources/CubbyDesignSystem/` mirrors web's six `ui/` layers. Add new shared UI to the layer that owns its job; never re-create a flat root file. It is the package's bottom module, so it imports only CubbyKit and Nuke, and it declares anything another module, the app or its tests read as `package`. A shared view that needs `AppModel` or record navigation lives in the lowest module that has them instead: `OpenOnWebButton` in CubbyAppCore, `EntityRefPill` and `NativePresentationCoverage` in CubbyRecords, `CubbyCommands` in the app target.
 
 1. **Tokens/**: `CubbyMetrics.swift` (generated; never hand-edit) and `CubbyTokens.swift`: the surface ladder (`canvas`, `tray`, `surface`, `well`/`inset`, `hairline`, `hairlineStrong`), ink (`foreground`, `foregroundSecondary`, `graphiteSecondary`), interaction (`interaction` link blue, `linkSurface`, `cta` = `AccentColor`, `onAccent`, `onInteraction`), attention (`signal`, `signalInk`), urgency (`urgency`, `urgencySurface`), condition (`positive`, `warning`, `warningInk`, `destructive`, `info`, each with a surface), `Work.*`, `Space` (4/8/12/16/20/24 as `xs`…`xxl`), `Radius` (tray 18, sheet 13, well 9, control 9, chip 7), the `Font.cubby*` Dynamic Type styles, `AppDomain`, and `cubbySectionStyle()` / `cubbyDetailDensity()`.
-2. **Primitives/**: `CubbyButton` / `CubbyButtonStyle` (primary pine-or-citron CTA with `onAccent` ink, secondary, quiet, destructive), `StatusPill` (condition, record state, and kind voices in one type), `ActionChip`, `ChipCluster`, `ChoiceStrip`, `EntityRefPill`, and `Text.cubbyEyebrow()`.
+2. **Primitives/**: `CubbyButton` / `CubbyButtonStyle` (primary pine-or-citron CTA with `onAccent` ink, secondary, quiet, destructive), `StatusPill` (condition, record state, and kind voices in one type), `ActionChip`, `ChipCluster`, `ChoiceStrip`, `NativeCountBadge`, and `Text.cubbyEyebrow()`.
 3. **Surfaces/**: `TrayContainer`, `SheetCard` (+ `SheetCardDivider`), `WellInset`, `.sunroomSurface(_:)`, `.sunroomRow()`, `LiveCountBadge`, `DawnDuskHeader`, and `ScreenStyle.swift`, which alone may set `\.colorScheme` (`darkChromeOverMedia()`, `restorePresentationColorScheme()`).
 4. **DataInk/**: `CompactEntityRow` (+ `RecordRowMetrics`, `RecordRailColumns`), `ProgressMeter`, `StockBurnBar`, `KPICapsuleStrip`, `MonogramTile`, `DateDisplay`, `Thumb`, `WrappingFactsLayout`.
 5. **Machinery/**: `IridescentProposalModifier`, `ProvenanceChip` + `WhatIfSheet`, `DataQualityInspectorRail`, `LifecycleStepperView`, `CameraCaptureTrayView`, `StackedPhotoReviewDeckView`. These are presentation only; their callers own loading and writes.
-6. **Domain/**: `DomainMark`, `CurrentDeviceBadge`, `WebHandoff`, `OpenOnWebButton`, `RefreshControl`, `ScanFeedback`, `ErrorReportSheet`, `DraftDismissal`, `CubbyCommands`, `ImageCaches`, `NativePresentationCoverage`.
+6. **Domain/**: `DomainMark`, `CurrentDeviceBadge`, `WebHandoff`, `RefreshControl`, `ScanFeedback`, `ErrorReportSheet`, `DraftDismissal`, `ImageCaches`.
 
 ## Appearance
 

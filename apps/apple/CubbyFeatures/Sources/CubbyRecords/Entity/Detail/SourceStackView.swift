@@ -1,0 +1,222 @@
+import CubbyDesignSystem
+import CubbyKit
+import SwiftUI
+
+/// One ordered evidence chain (web `SourceStack`): a rail with one node per level, the deciding
+/// level filled and emphasized, a blocked level outlined in the destructive color and captioned
+/// Blocked. Each level's title opens its source record when it names one; the caller supplies the
+/// level's field content. Reference chains, resolution evidence and display-image chains all draw
+/// through this view.
+struct SourceStackView<Content: View>: View {
+    let label: String
+    let levels: [SourceStackLevel]
+    var showsTitles = true
+    @ViewBuilder let content: (SourceStackLevel) -> Content
+
+    private static var railWidth: CGFloat { 12 }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            ForEach(Array(levels.enumerated()), id: \.element.id) { position, level in
+                // The text owns the row height; the rail is a background sized to that measured row
+                // so its flexible connector can never stretch the row (it once filled the viewport).
+                VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
+                    if showsTitles {
+                        title(level)
+                    } else {
+                        statusCaption(level.status)
+                    }
+                    content(level)
+                }
+                .padding(.vertical, CubbyTokens.Space.xs)
+                .padding(.leading, Self.railWidth + CubbyTokens.Space.sm)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(alignment: .topLeading) {
+                    rail(level.status, first: position == 0, last: position == levels.count - 1)
+                }
+                .accessibilityElement(children: .contain)
+                .accessibilityLabel(
+                    showsTitles ? "\(level.title), \(level.status.label)" : level.status.label)
+            }
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel(label)
+    }
+
+    @ViewBuilder
+    private func title(_ level: SourceStackLevel) -> some View {
+        let emphasis: Font = level.status == .deciding ? .callout.weight(.semibold) : .callout
+        HStack(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.xs) {
+            if let target = level.target {
+                RecordReferenceLink(
+                    ref: RecordReference(entity: target.entity, id: target.id, title: level.title)
+                )
+                .font(emphasis)
+            } else {
+                Text(level.title).font(emphasis)
+                    .foregroundStyle(level.status == .deciding ? .primary : .secondary)
+            }
+            statusCaption(level.status)
+        }
+        .fixedSize(horizontal: false, vertical: true)
+    }
+
+    /// Blocked and unsupported levels say so in words; the rail outline alone is not enough.
+    @ViewBuilder
+    private func statusCaption(_ status: SourceStackLevel.Status) -> some View {
+        switch status {
+        case .blocked:
+            Text(status.label).font(.caption).foregroundStyle(CubbyTokens.destructive)
+        case .unsupported:
+            Text(status.label).font(.caption).foregroundStyle(CubbyTokens.warning)
+        case .deciding, .skipped:
+            EmptyView()
+        }
+    }
+
+    private func rail(_ status: SourceStackLevel.Status, first: Bool, last: Bool) -> some View {
+        ZStack(alignment: .top) {
+            VStack(spacing: 0) {
+                Rectangle().fill(first ? .clear : CubbyTokens.hairline).frame(width: 1, height: 10)
+                Rectangle().fill(last ? .clear : CubbyTokens.hairline).frame(width: 1)
+            }
+            Circle()
+                .fill(status == .deciding ? CubbyTokens.foreground : Color.clear)
+                .overlay {
+                    Circle().strokeBorder(
+                        status == .blocked
+                            ? CubbyTokens.destructive : CubbyTokens.graphiteSecondary,
+                        lineWidth: 1)
+                }
+                .frame(width: 8, height: 8)
+                .padding(.top, 6)
+        }
+        .frame(width: Self.railWidth)
+        .frame(maxHeight: .infinity, alignment: .top)
+        .accessibilityHidden(true)
+    }
+}
+
+/// A display-image level's images, tappable into the shared lightbox with quiet metadata.
+struct SourceStackImageStrip: View {
+    struct Item: Identifiable, Hashable {
+        let id: String
+        let url: URL?
+        let originalURL: URL?
+        let transparentURL: URL?
+        let chosen: Bool
+        let isBorrowed: Bool
+        let ownerEntity: EntityKey?
+        let ownerID: String?
+        let ownerLabel: String?
+        let observedAt: String?
+        let captureDeviceLabel: String?
+
+        init(
+            id: String,
+            url: URL?,
+            originalURL: URL? = nil,
+            transparentURL: URL? = nil,
+            chosen: Bool,
+            isBorrowed: Bool = false,
+            ownerEntity: EntityKey? = nil,
+            ownerID: String? = nil,
+            ownerLabel: String? = nil,
+            observedAt: String? = nil,
+            captureDeviceLabel: String? = nil
+        ) {
+            self.id = id
+            self.url = url
+            self.originalURL = originalURL
+            self.transparentURL = transparentURL
+            self.chosen = chosen
+            self.isBorrowed = isBorrowed
+            self.ownerEntity = ownerEntity
+            self.ownerID = ownerID
+            self.ownerLabel = ownerLabel
+            self.observedAt = observedAt
+            self.captureDeviceLabel = captureDeviceLabel
+        }
+    }
+
+    let label: String
+    let images: [Item]
+    var subject: EntityRef? = nil
+    @State private var selectedImageID: Selection?
+    private struct Selection: Identifiable { let id: String }
+
+    private var attachments: [PhotoAttachment] {
+        images.compactMap { image in
+            guard let url = image.originalURL ?? image.url else { return nil }
+            return PhotoAttachment(
+                id: image.id,
+                filename: image.ownerLabel ?? label,
+                source: .remote(url),
+                imageID: image.id,
+                originalURL: image.originalURL ?? image.url,
+                transparentURL: image.transparentURL,
+                isCover: image.chosen,
+                isBorrowed: image.isBorrowed,
+                ownerEntity: image.ownerEntity,
+                ownerID: image.ownerID,
+                ownerLabel: image.ownerLabel,
+                capturedAt: image.observedAt,
+                cameraLabel: image.captureDeviceLabel,
+                subjectEntity: subject?.entity,
+                subjectID: subject?.id)
+        }
+    }
+
+    var body: some View {
+        if images.isEmpty {
+            Text("No images").font(.caption).foregroundStyle(.secondary)
+        } else {
+            ScrollView(.horizontal) {
+                HStack(alignment: .top, spacing: CubbyTokens.Space.sm) {
+                    ForEach(images) { image in
+                        let displayURL = image.originalURL ?? image.url
+                        let primaryLine = [
+                            image.ownerLabel ?? (image.isBorrowed ? "Borrowed" : "Own"),
+                            PhotoAttachment.shortDate(from: image.observedAt),
+                        ].compactMap { $0 }.joined(separator: " · ")
+                        let secondaryLine = [
+                            "Original",
+                            image.captureDeviceLabel,
+                        ].compactMap { $0?.isEmpty == false ? $0 : nil }.joined(separator: " · ")
+                        Button {
+                            selectedImageID = Selection(id: image.id)
+                        } label: {
+                            VStack(alignment: .leading, spacing: 4) {
+                                Thumb(url: displayURL, width: 88, height: 80, contentMode: .fill)
+                                    .overlay(alignment: .topLeading) {
+                                        if image.chosen {
+                                            PhotoCornerPill(text: "Cover", prominent: true).padding(4)
+                                        } else if image.isBorrowed {
+                                            PhotoCornerPill(text: "Borrowed").padding(4)
+                                        }
+                                    }
+                                    .overlay {
+                                        if image.chosen {
+                                            RoundedRectangle(cornerRadius: CubbyTokens.radiusControl)
+                                                .strokeBorder(CubbyTokens.info, lineWidth: 2)
+                                        }
+                                    }
+                                PhotoMetadataFooter(primary: primaryLine, secondary: secondaryLine)
+                            }
+                            .frame(width: 88, alignment: .leading)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityElement(children: .ignore)
+                        .accessibilityLabel(image.chosen ? "Chosen cover" : "\(label) image")
+                        .accessibilityHint("Opens photo preview")
+                    }
+                }
+                .padding(2)
+            }
+            .scrollIndicators(.hidden)
+            .photoPreviewPresentation(item: $selectedImageID) { selection in
+                PhotoPreview(photos: attachments, selectedID: selection.id)
+            }
+        }
+    }
+}

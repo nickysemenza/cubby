@@ -5,6 +5,8 @@ import Synchronization
 import Testing
 
 @testable import Cubby
+@testable import CubbyAppCore
+@testable import CubbyPhoto
 
 @MainActor
 @Suite("Photo import flow", .serialized)
@@ -238,7 +240,7 @@ struct PhotoImportFlowTests {
             id: "PLT-0001", title: "Roma", subtitle: nil, imageURL: nil, raw: ["id": "PLT-0001"])
 
         #expect(manifest.scopedCaptureDate == captured)
-        let body = PhotoRelatedCreateEditor.createPrefill(
+        let body = PhotoCreateForm.createPrefill(
             option: option, source: source, captureDate: manifest.scopedCaptureDate)
         #expect(body["observedOn"] == .string(PlainDate(captured).rawValue))
     }
@@ -291,11 +293,11 @@ struct PhotoImportFlowTests {
         let source = EntityRow(
             id: "PLT-0002", title: "Cherokee", subtitle: nil, imageURL: nil, raw: ["id": "PLT-0002"])
 
-        let body = PhotoRelatedCreateEditor.createPrefill(option: option, source: source, captureDate: nil)
+        let body = PhotoCreateForm.createPrefill(option: option, source: source, captureDate: nil)
 
         #expect(body["observedOn"] == nil)
         #expect(
-            !PhotoRelatedCreateEditor.hasOnlyOptionalFields(
+            !PhotoCreateForm.hasOnlyOptionalFields(
                 option: option, source: source, captureDate: nil))
 
         manifest.stageCreate(option: option, source: source, body: ["observedOn": "2026-09-10"])

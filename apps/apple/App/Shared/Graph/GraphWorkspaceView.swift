@@ -1,4 +1,6 @@
+import CubbyAppCore
 import CubbyKit
+import CubbyRecords
 import SwiftUI
 
 struct GraphWorkspaceView: View {

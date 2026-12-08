@@ -298,6 +298,64 @@ function keepsHistoricalAggregate(
 }
 
 type OrderHead = Input["orders"][number];
+
+/**
+ * Bind each capture this order scope would otherwise book itself to the scope
+ * that owns its recorded Purchase: an unbound, payment-less capture with no
+ * reviewed target whose Purchase (or that Purchase's merge survivor) is live
+ * under another scope. Payment routing binds paid captures the same way. The
+ * scope keeps re-declaring its own proven binding; any other binding wins.
+ */
+export function routeRecordedOrderCaptures(
+  input: Pick<Input, "key" | "orderBindings">,
+  c: Pure,
+  heads: readonly OrderHead[],
+  boundScope: (id: string) => string | undefined,
+) {
+  const routed = new Map<string, string>();
+  if (!input.key.startsWith("order:")) return routed;
+  for (const row of heads) {
+    const owner = row.purchaseOwner;
+    const event = orderEventKey(row.observation);
+    if (
+      row.cancelled ||
+      !owner ||
+      owner.scope === input.key ||
+      event !== input.key ||
+      row.observation.extraction.candidate?.payments.length ||
+      c.decision("assignment", event, "purchaseId")?.kind === "set" ||
+      c.decision("assignment", `purchaseEvent:${event}`, "purchaseId")?.kind ===
+        "set" ||
+      c.reference("purchase", owner.id) !== owner.id
+    )
+      continue;
+    const ownBinding = (binding: Input["orderBindings"][number]) =>
+      binding.basis === "proven" &&
+      binding.scope.kind === "purchaseEvent" &&
+      binding.scope.key === input.key &&
+      binding.eventKey === owner.scope;
+    const bindings = input.orderBindings.filter(
+      (binding) =>
+        binding.fact.kind === "orderObservation" &&
+        binding.fact.id === row.observation.id,
+    );
+    const bound = boundScope(row.observation.id);
+    if (
+      bindings.some((binding) => !ownBinding(binding)) ||
+      (bound && bound !== owner.scope)
+    )
+      continue;
+    c.bind(
+      { kind: "orderObservation", id: row.observation.id },
+      owner.scope,
+      "proven",
+    );
+    c.emit({ kind: "purchaseEvent", key: owner.scope }, { when: "changed" });
+    routed.set(row.observation.id, owner.scope);
+  }
+  return routed;
+}
+
 type Belongs = ReturnType<typeof createOrderPaymentMatcher>;
 
 const NON_MONEY_CANCELLATION_FIELDS = new Set([
@@ -763,7 +821,14 @@ export function reconcileOrderPurchase(
       .filter(({ fact }) => fact.kind === "orderObservation")
       .map((binding) => [binding.fact.id, binding]),
   );
-  const sourceScope = (id: string) => orderBindingScope(acceptedOrders.get(id));
+  // An unbound capture whose recorded Purchase another scope owns is already
+  // booked there; this scope binds it to that booking rather than minting a
+  // second Purchase for the same Vendor and printed order ID.
+  const routed = routeRecordedOrderCaptures(input, c, sourceHeads, (id) =>
+    orderBindingScope(acceptedOrders.get(id)),
+  );
+  const sourceScope = (id: string) =>
+    routed.get(id) ?? orderBindingScope(acceptedOrders.get(id));
   if (
     resolveOrderOccurrence(input, c, sourceHeads, sourceScope, () =>
       c
@@ -2089,8 +2154,12 @@ export function reconcileOrderPurchase(
         !reviewedProduct &&
         (choice?.kind === "new" || (!choice && line.binding?.createProduct))
       ) {
+        // Only a visit that reaches this line asks; a held baseline must not
+        // carry the question once an earlier branch answers for the order
+        // (such as kept recorded lines after a re-extracted capture).
         c.gap.agent("the reviewed Product identity for this accepted item", {
           cause: "purchaseEvent.order.reviewed-product-identity-accepted-item",
+          roster: "candidates",
         });
         return keep(c);
       }
@@ -2587,9 +2656,21 @@ export function reconcileOrderPurchase(
         row.purchaseId === purchaseId &&
         row.transactionId === transactionId,
     );
-    const key =
-      (saved ? ownKeyFor(c, allocationRecords, saved.id) : null) ??
-      `allocation:${transactionId}`;
+    const ownedKey = saved && ownKeyFor(c, allocationRecords, saved.id);
+    // The charge's own scope may have booked it to this Purchase before the
+    // order's payment matched it. That scope keeps its records while an
+    // order claims the charge, so its row already settles the pair: a second
+    // row for the same charge and Purchase would only collide with it.
+    if (saved && !ownedKey) {
+      if (saved.amountMinor !== amountMinor) {
+        c.disagree(
+          "another booking settles the matched charge at a different amount",
+        );
+        return keep(c);
+      }
+      continue;
+    }
+    const key = ownedKey ?? `allocation:${transactionId}`;
     write(allocationRecords, key, {
       transactionId,
       purchaseId,

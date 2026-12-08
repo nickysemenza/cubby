@@ -1969,17 +1969,14 @@ const preservePurchaseItemAttribution = async (
       continue;
     }
 
-    if (row.effectiveTrade === null) {
-      throw createAppError(
-        "CONSTRAINT_VIOLATION",
-        `Principal expense ${row.shortcode} has no effective trade to preserve.`,
-      );
-    }
-
+    // A legacy principal recorded before trades were required has no trade
+    // to preserve: it takes the destination's, and validation still refuses
+    // a destination that supplies none. Its project is preserved as usual.
+    const untraded = row.effectiveTrade === null;
     const projectProbe = await validateExpenseInheritance(tx, {
       ...row,
       purchaseId: to,
-      trade: row.effectiveTrade,
+      trade: row.effectiveTrade ?? row.trade,
     });
     let projectId = row.projectId;
     if (projectProbe.effectiveProjectId !== row.effectiveProjectId) {
@@ -1993,23 +1990,24 @@ const preservePurchaseItemAttribution = async (
     }
 
     let trade = row.trade;
-    try {
-      const tradeProbe = await validateExpenseInheritance(tx, {
-        ...row,
-        projectId,
-        purchaseId: to,
-      });
-      if (tradeProbe.effectiveTrade !== row.effectiveTrade) {
+    if (!untraded)
+      try {
+        const tradeProbe = await validateExpenseInheritance(tx, {
+          ...row,
+          projectId,
+          purchaseId: to,
+        });
+        if (tradeProbe.effectiveTrade !== row.effectiveTrade) {
+          trade = row.effectiveTrade;
+        }
+      } catch {
+        // SILENT: this probe is exploratory — it only decides whether to pin
+        // `trade` explicit. The authoritative check runs right below on
+        // whatever `trade` ends up being and throws CONSTRAINT_VIOLATION if
+        // the final effective values still don't match the original, so a
+        // probe failure can't let a real mismatch through silently.
         trade = row.effectiveTrade;
       }
-    } catch {
-      // SILENT: this probe is exploratory — it only decides whether to pin
-      // `trade` explicit. The authoritative check runs right below on
-      // whatever `trade` ends up being and throws CONSTRAINT_VIOLATION if
-      // the final effective values still don't match the original, so a
-      // probe failure can't let a real mismatch through silently.
-      trade = row.effectiveTrade;
-    }
 
     const next = await validateExpenseInheritance(tx, {
       ...row,
@@ -2023,7 +2021,7 @@ const preservePurchaseItemAttribution = async (
         `Cannot preserve the unassigned project of ${row.shortcode} under the destination purchase default.`,
       );
     }
-    if (next.effectiveTrade !== row.effectiveTrade) {
+    if (!untraded && next.effectiveTrade !== row.effectiveTrade) {
       throw createAppError(
         "CONSTRAINT_VIOLATION",
         `Cannot preserve the effective trade of ${row.shortcode} under the destination purchase defaults.`,

@@ -219,6 +219,34 @@ function scopesOfOrderKeys(seeds: SQL): SQL {
     )}`;
 }
 
+/**
+ * Scopes reading charges by the payment amounts of `seeds` (a `SELECT` of
+ * `payment:amount:` keys): the known order and payment scopes those amounts
+ * reach, and the scopes binding the reached observations. Only a payment
+ * closure looks a charge up by amount (`transactionAmounts`) and then reads
+ * its row, allocations and decisions; an order scope reads a charge its
+ * observations are bound to.
+ *
+ * A charge's own write changes no order evidence and no Purchase, so unlike
+ * {@link scopesOfOrderKeys} this wakes neither the other charges of those
+ * amounts across history nor the scopes reading the reached Purchases (their
+ * candidate charges and their Vendors' unbooked charges): those read the
+ * charge only through its peers, allocations and decisions, which the rules
+ * over transactions resolve directly.
+ */
+function scopesOfPaymentAmounts(seeds: SQL): SQL {
+  return sql`
+    WITH reached AS MATERIALIZED (${reach(seeds)})
+    ${union(
+      known(sql`SELECT key FROM reached`),
+      bindersOf(
+        sql`SELECT observed.id FROM "SourceOrderObservation" observed
+          WHERE observed."factKeys" && ARRAY(SELECT key FROM reached)`,
+        orderEvidence.kind,
+      ),
+    )}`;
+}
+
 /** A coarse merchant key: lower-case ASCII letters and digits only. */
 const coarse = (text: SQL) =>
   sql`regexp_replace(lower(coalesce(${text}, '')), '[^a-z0-9]', '', 'g')`;
@@ -373,7 +401,7 @@ function scopesOfPurchases(
  * Scopes reading one of the FinancialTransactions `transactions` (a `SELECT`
  * of uuid): its charge scope, peer charges of its absolute amount near its
  * day, the scopes reading the Purchases it settles, decisions on it, and the
- * order evidence of its payment amount.
+ * payment closures reaching its amount.
  */
 function scopesOfTransactions(
   transactions: SQL,
@@ -394,7 +422,7 @@ function scopesOfTransactions(
     scopesOfSubjects(
       sql`SELECT 'financialTransaction:' || id::text FROM moved`,
     ),
-    scopesOfOrderKeys(sql`
+    scopesOfPaymentAmounts(sql`
       SELECT ${PAYMENT_AMOUNT_SQL} || amount::text FROM moved
       UNION SELECT ${PAYMENT_AMOUNT_SQL} || (-amount)::text FROM moved`),
   ];
@@ -722,8 +750,9 @@ export const purchaseEventDependents: Dependents = {
         chargesOfAmounts(amounts),
       ),
     ),
+    // Only payment closures look charges up by amount.
     amountRule(`index:${transactionAmounts.name}:`, (amounts) =>
-      scopesOfOrderKeys(sql`
+      scopesOfPaymentAmounts(sql`
         SELECT ${PAYMENT_AMOUNT_SQL} || amount::text FROM ${select(amounts)} AS moved(amount)
         UNION SELECT ${PAYMENT_AMOUNT_SQL} || (-amount)::text FROM ${select(amounts)} AS moved(amount)`),
     ),

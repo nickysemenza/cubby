@@ -59,7 +59,15 @@ export type BankInput = {
     transactionId: string | null;
     deferredToProviderId: string | null;
   }[];
-  history: { id: string; kind: string | null }[];
+  /**
+   * Past manual rows at this merchant. `direction` follows the row's amount
+   * (Cubby convention: positive is money out); null when it has none.
+   */
+  history: {
+    id: string;
+    kind: string | null;
+    direction: "outflow" | "inflow" | null;
+  }[];
   accepted: typeof financialTransaction.$inferSelect | null;
   dateKind: (typeof transactionImport.$inferSelect)["dateKind"];
   /** Another bank event attaches, or another live occurrence accepts, this scope's transaction. */
@@ -74,20 +82,25 @@ async function loadStrictV1Pairs(
   reads: Reads,
   unbookedReady: { key: string; input: BankInput }[],
 ) {
-  const nonProviderPeerIds = unbookedReady.flatMap(({ input }) =>
-    input.peers
-      .filter(
-        (p) =>
-          isNonProviderKind(p.owner.identityKind) &&
-          p.owner.reviewState === "ready" &&
-          p.owner.disposition === "open",
-      )
-      .map((p) => p.owner.id),
+  // Each scope checks itself and its ready non-provider peers; a pair is
+  // that scope's input when it names one of them.
+  const checkIdsOf = new Map(
+    unbookedReady.map(({ key, input }) => [
+      key,
+      new Set([
+        key,
+        ...input.peers
+          .filter(
+            (p) =>
+              isNonProviderKind(p.owner.identityKind) &&
+              p.owner.reviewState === "ready" &&
+              p.owner.disposition === "open",
+          )
+          .map((p) => p.owner.id),
+      ]),
+    ]),
   );
-  const v1CheckIds = uniq([
-    ...unbookedReady.map(({ key }) => key),
-    ...nonProviderPeerIds,
-  ]);
+  const v1CheckIds = uniq([...checkIdsOf.values()].flatMap((ids) => [...ids]));
   const strictPairs = await reads.prepareEach<{
     legacyId: string;
     legacyAcceptedTransactionId: string | null;
@@ -172,6 +185,10 @@ async function loadStrictV1Pairs(
       )
       SELECT DISTINCT "legacyId", "legacyAcceptedTransactionId", "providerId", "providerAcceptedTransactionId"
       FROM strict_pairs`,
+    (scope, row) => {
+      const ids = checkIdsOf.get(scope)!;
+      return ids.has(row.legacyId) || ids.has(row.providerId);
+    },
   );
   const pairsByLegacy = groupBy(strictPairs, (row) => row.legacyId);
   const pairsByProvider = groupBy(strictPairs, (row) => row.providerId);
@@ -521,6 +538,7 @@ export async function loadBankPeersAndTargets(
         JOIN "FinancialTransaction" ft
           ON ft.id = b."historicalTransactionId"
          AND ${notDeleted("ft")}`,
+      (scope, row) => row.occurrenceId === scope,
     );
     const targetsByOccurrence = groupBy(
       historicalRows,

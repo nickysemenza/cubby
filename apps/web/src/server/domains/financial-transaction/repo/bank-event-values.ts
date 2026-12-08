@@ -391,8 +391,19 @@ export function createDeriveBankValues({
           );
         return id ? [{ ...row, id }] : [];
       });
+      // A merchant's purchases and refunds are opposite signs of one trade,
+      // so only same-direction history votes on this row's kind; a row
+      // without a recorded direction still votes. Counterparty history below
+      // reads both directions: a retailer is a business either way.
+      const direction = amount > 0n ? "outflow" : amount < 0n ? "inflow" : null;
       const history = resolvedHistory
         .filter((row) => row.id !== input.occurrence?.acceptedTransactionId)
+        .filter(
+          (row) =>
+            direction === null ||
+            row.direction === null ||
+            row.direction === direction,
+        )
         .map(
           (row) =>
             c.decision(

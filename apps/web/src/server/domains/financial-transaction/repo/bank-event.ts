@@ -120,11 +120,11 @@ export function createBankEvent(
   const bankEvent = defineReconciler<BankInput | BankProblem>({
     scope: "bankEvent",
     lane: "money",
-    version: 16,
+    version: 17,
     causes: {
       "kernel.held-baseline": 3,
-      "bankEvent.whether-statement-charge-existing-transaction-same-dis": 3,
-      "bankEvent.statement-transaction-kind-votes-counterparty-require": 2,
+      "bankEvent.whether-statement-charge-existing-transaction-same-dis": 4,
+      "bankEvent.statement-transaction-kind-votes-counterparty-require": 3,
     },
     discover: discoverBankProblems,
     dependents: bankEventDependents(notices),
@@ -467,7 +467,18 @@ export function createBankEvent(
                 typeof saved === "object" &&
                 !Array.isArray(saved) &&
                 typeof saved.kind === "string"
-                ? [{ id: row.id, kind: saved.kind }]
+                ? [
+                    {
+                      id: row.id,
+                      kind: saved.kind,
+                      direction:
+                        typeof saved.amount !== "number" || saved.amount === 0
+                          ? null
+                          : saved.amount > 0
+                            ? ("outflow" as const)
+                            : ("inflow" as const),
+                    },
+                  ]
                 : [];
             });
           const accepted = await scoped.lookup(

@@ -252,6 +252,8 @@ export const searchDocument = pgTable(
   (table) => [
     // A rebuildable projection of one live identity (ADR 0006).
     entityRefFk("SearchDocument_entity_fk", table),
+    // Full (non-partial) so the FK's RI trigger can use it on Entity deletes.
+    index("SearchDocument_entity_fk_idx").on(table.entityId, table.entityKind),
     uniqueIndex("SearchDocument_live_entity_key")
       .on(table.entityKind, table.entityId)
       .where(sql`${table.deletedAt} IS NULL`),
@@ -465,6 +467,9 @@ export const entityLink = pgTable(
     index("EntityLink_to_kind_idx")
       .on(table.toEntityId, table.kind)
       .where(sql`${table.deletedAt} IS NULL`),
+    // Full (non-partial) FK indexes so RI triggers can use them on Entity deletes.
+    index("EntityLink_from_fk_idx").on(table.fromEntityId, table.fromKind),
+    index("EntityLink_to_fk_idx").on(table.toEntityId, table.toKind),
   ],
 );
 
@@ -912,7 +917,10 @@ export const imageEvidence = pgTable(
     value: jsonb("value").notNull(),
     ...baseTimestamps(),
   },
-  (table) => [entityRefFk("ImageEvidence_entity_fk", table)],
+  (table) => [
+    entityRefFk("ImageEvidence_entity_fk", table),
+    index("ImageEvidence_entity_fk_idx").on(table.entityId, table.entityKind),
+  ],
 );
 
 /** A diagnostic observation and its decisions. The presentation is computed on read. */

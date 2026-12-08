@@ -25,7 +25,6 @@ import { and, count, eq, inArray, isNotNull, isNull, sql } from "drizzle-orm";
 import type { ReadonlyDeep } from "type-fest";
 
 import { computeParseDrift, hasDrift } from "~/lib/parse-drift";
-import { normalizeIngredientLine } from "~/lib/recipe-normalization";
 import { wasm } from "~/lib/wasm";
 import { type Database } from "~/server/db/database";
 import { updateAndReturn } from "~/server/db/helpers/crud";
@@ -147,9 +146,7 @@ export const findStaleIngredientParses = async (
       recipeEntityId: RecipeId;
       parsed: ReadonlyDeep<WIngredient>;
     })[] = [];
-    const rawLines = rows.map((row) =>
-      normalizeIngredientLine(row.rawLine ?? ""),
-    );
+    const rawLines = rows.map((row) => row.rawLine ?? "");
     const parsedLines =
       rawLines.length > 0
         ? options.parseLines
@@ -288,9 +285,7 @@ export const applyReparsedStaleLines = async (
       Boolean(row.rawLine),
     );
     if (withRaw.length > 0) {
-      const rawLines = withRaw.map((row) =>
-        normalizeIngredientLine(row.rawLine),
-      );
+      const rawLines = withRaw.map((row) => row.rawLine);
       const reparsed = options.parseLines
         ? await options.parseLines(rawLines)
         : wasm.parse_ingredient_lines(rawLines);

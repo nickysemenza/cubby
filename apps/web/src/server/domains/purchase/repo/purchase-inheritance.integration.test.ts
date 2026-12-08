@@ -3,6 +3,7 @@ import { parseShortcodeFor } from "@cubby/schemas/identifiers";
 import { expenseChargeContextOut } from "@cubby/schemas/project";
 import { purchaseUpdateData } from "@cubby/schemas/purchase";
 import { nullableWholeCentToMinor } from "@cubby/shared";
+import { eq } from "drizzle-orm";
 import { buildKernelContext } from "tooling/scenarios/context";
 import { withTestDb } from "tooling/test-setup";
 import { describe, expect, it } from "vitest";
@@ -10,11 +11,15 @@ import { describe, expect, it } from "vitest";
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
 import { relationalSql } from "~/server/db/helpers/relational-sql";
 import { getRelationalDb } from "~/server/db/relational";
+import { purchase } from "~/server/db/schema";
 import { expenseHandlers } from "~/server/domains/expense/operations/expense.server";
 import { readExpense, updateExpense } from "~/server/domains/expense/repo/crud";
 import { resolveDraftExpenseFields } from "~/server/domains/expense/repo/expense-inheritance";
 import { expenseScaffold } from "~/server/domains/expense/repo/lookup";
-import { createPurchaseEventRecord } from "~/server/domains/financial-transaction/repo/purchase-event-mutations";
+import {
+  createPurchaseEventRecord,
+  updatePurchaseEventWhere,
+} from "~/server/domains/financial-transaction/repo/purchase-event-mutations";
 import { purchaseHandlers } from "~/server/domains/purchase/operations/purchase.server";
 import { entityKernelContextSchema } from "~/server/entity-kernel/adapter";
 import { explainField } from "~/server/generic/field-explanation/operations/field-explanation.server";
@@ -608,6 +613,53 @@ describe("purchase inheritance lifecycle", () => {
         },
       }),
     ).toMatchObject({ defaultProjectId: second.id });
+  });
+
+  it("lets a legacy untraded principal take the keeper's trade through a merge", async () => {
+    const vendor = await insertWithShortcode(ctx.db, "vendor", {
+      name: "Untraded fixture vendor",
+    });
+    const source = await createPurchaseEventRecord(ctx.db, "purchase", {
+      vendorId: vendor.id,
+      date: fixtureDate,
+      defaultTrade: "plumbing",
+    });
+    const keeper = await createPurchaseEventRecord(ctx.db, "purchase", {
+      vendorId: vendor.id,
+      date: fixtureDate,
+      defaultTrade: "other",
+    });
+    const item = await createPurchaseEventRecord(ctx.db, "expense", {
+      name: "Untraded fixture item",
+      date: fixtureDate,
+      cost: 1000n,
+      costType: "materials",
+      lineKind: "principal",
+      trade: null,
+      purchaseId: source.id,
+    });
+    // A principal recorded before trades were required resolves no trade.
+    await updatePurchaseEventWhere(
+      ctx.db,
+      "purchase",
+      { defaultTrade: null },
+      eq(purchase.id, source.id),
+    );
+    await mergePurchases(
+      ctx.db,
+      {
+        keepId: parseShortcodeFor("purchase", keeper.shortcode),
+        mergeIds: [parseShortcodeFor("purchase", source.shortcode)],
+      },
+      ctx.actor,
+    );
+    expect(
+      await readExpense(ctx.db, parseShortcodeFor("expense", item.shortcode)),
+    ).toMatchObject({
+      projectId: null,
+      trade: "other",
+      purchaseId: keeper.shortcode,
+    });
   });
 
   it("refuses a merge that cannot preserve an unassigned principal", async () => {

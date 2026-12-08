@@ -1,4 +1,7 @@
+import CubbyAppCore
+import CubbyDesignSystem
 import CubbyKit
+import CubbyRecords
 import SwiftUI
 
 /// Work shows this device's work, Runs in progress and Runs needing
@@ -309,17 +312,5 @@ struct LocalActivityDetailView: View {
         #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
         #endif
-    }
-}
-
-func imageSkipReasonText(_ reason: String) -> String {
-    switch reason {
-    case "no_subject": "Apple found no foreground subject."
-    case "unsupported_format": "This image format is unsupported for the operation."
-    case "not_suitable":
-        "The image was already transparent, or a previous eligibility policy skipped subject lift."
-    case "Image is attached only as label evidence":
-        "The previous label-only policy skipped subject lift. Queue missing processing to retry."
-    default: reason
     }
 }

@@ -1,11 +1,11 @@
-// The queue identity is shared by both app platforms and the iOS widget extension.
-nonisolated enum DeviceWorkIdentity {
-    static let imageQueueActivityID = "companion-image-queue"
-}
-
 #if os(iOS)
     import ActivityKit
     import Foundation
+
+    // The widget extension compiles `DeviceWorkIdentity` from CubbyKit's source; the app imports it.
+    #if !CUBBY_CONTROL_EXTENSION
+        import CubbyKit
+    #endif
 
     nonisolated struct DeviceWorkAttributes: ActivityAttributes {
 
