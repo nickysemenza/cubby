@@ -762,7 +762,7 @@ describe("semantic search background tasks", () => {
       .where(eq(image.id, brokenPhoto.id));
     expect(failedRowAfterSecond?.attempts).toBe(1);
 
-    const visualHits = await findVisualProductMatches(
+    const { matches: visualHits, unavailable } = await findVisualProductMatches(
       ctx.db,
       { imageId: subjectPhoto.id, topK: 10 },
       {
@@ -771,9 +771,31 @@ describe("semantic search background tasks", () => {
         embedImages: port.embedImages,
       },
     );
+    expect(unavailable).toBeNull();
     expect(visualHits).toHaveLength(1);
     expect(visualHits[0]?.productId).toBe(owner.entityId);
     expect(visualHits[0]?.imageId).toBe(photo.id);
+
+    // #2096: a rejected stored-vector query is a diagnostic, not "no match".
+    const failed = await findVisualProductMatches(
+      ctx.db,
+      { imageId: subjectPhoto.id, topK: 10 },
+      {
+        configured: () => true,
+        vectorStore: {
+          ...productionVectorStore,
+          queryById: async () => {
+            throw new Error("INVALID_ARGUMENT: synthetic vector query refusal");
+          },
+        },
+        embedImages: port.embedImages,
+      },
+    );
+    expect(failed.matches).toEqual([]);
+    expect(failed.unavailable).toMatchObject({
+      status: "unavailable",
+      detail: expect.stringContaining("INVALID_ARGUMENT"),
+    });
 
     // Soft-delete the photo and confirm tombstone cleanup removes photo:<id>.
     await getDb(ctx.db)

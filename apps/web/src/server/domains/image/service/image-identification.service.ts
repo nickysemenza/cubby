@@ -212,7 +212,7 @@ export async function identifyOriginalImage(
   // Multimodal visual retrieval first: finds nearest catalog Products across
   // all categories and collapses the category-choice + text-shortlist stages
   // straight into visual side-by-side verification.
-  const visualMatches = await findVisualProductMatches(db, {
+  const { matches: visualMatches } = await findVisualProductMatches(db, {
     imageId: input.imageId,
     excludeSourceHashes: [source.sha256],
     media: {

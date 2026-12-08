@@ -25,6 +25,7 @@ import {
 } from "~/server/db/retained-tables";
 import { ORDER_SOURCE_DESCRIPTORS } from "~/server/domains/purchase-money/policy/order-source-descriptors";
 import {
+  carrierFamilyName,
   normalizeTrackingNumber,
   trackingIdentityNumber,
   USPS_NUMBER,
@@ -35,9 +36,7 @@ import { wasm } from "~/server/wasm";
 const intermediaryName =
   /^(?:mail boxes etc|mbe|shippo|shipstation|aftership)(?:\b|[.,])/i;
 
-/** Existing names and aliases own identity; service wording never creates another Vendor. */
-export async function resolveCarrierName(db: Database, name: string | null) {
-  if (!name?.trim() || intermediaryName.test(name.trim())) return null;
+async function vendorNamed(db: Database, name: string) {
   const rows = await getDb(db)
     .select({
       id: vendor.id,
@@ -46,8 +45,25 @@ export async function resolveCarrierName(db: Database, name: string | null) {
       aliases: vendor.aliases,
     })
     .from(vendor)
-    .where(and(notDeleted(vendor), vendorNamedSql(name.trim())));
-  const row = rows.length === 1 ? rows[0] : undefined;
+    .where(and(notDeleted(vendor), vendorNamedSql(name)));
+  return rows.length === 1 ? rows[0] : undefined;
+}
+
+/**
+ * Existing names and aliases own identity; service wording never creates another
+ * Vendor. A literal that is no known name resolves through its carrier family
+ * ("FEDEX SMARTPOST" → the Vendor named or aliased "FedEx"), so importers reuse
+ * the canonical carrier. The literal stays on the evidence as service detail.
+ */
+export async function resolveCarrierName(db: Database, name: string | null) {
+  const literal = name?.trim();
+  if (!literal || intermediaryName.test(literal)) return null;
+  const family = carrierFamilyName(literal);
+  const row =
+    (await vendorNamed(db, literal)) ??
+    (family && family.toLowerCase() !== literal.toLowerCase()
+      ? await vendorNamed(db, family)
+      : undefined);
   return row
     ? { ...row, code: parseShortcodeFor("vendor", row.shortcode) }
     : null;

@@ -495,7 +495,7 @@ export const photoImportHandlers = implementOperationDomain(
       return page;
     },
     productCandidates: async (context, input) => {
-      const visualMatches = input.imageIds?.length
+      const visual = input.imageIds?.length
         ? await findVisualProductMatchesForShortcodes(
             context.db,
             input.imageIds,
@@ -507,12 +507,16 @@ export const photoImportHandlers = implementOperationDomain(
             context.db,
             await findPhotoProductCandidates(
               context.db,
-              { ...input, visualMatches },
+              { ...input, visualMatches: visual?.matches },
               context.actorContext,
               decideProductVariantComparisons,
             ),
           )
         ).map((row) => photoProductCandidate.parse(row)),
+        // A failed visual lookup is a diagnostic, not evidence of no match.
+        ...(visual?.unavailable
+          ? { visualUnavailable: visual.unavailable }
+          : {}),
       };
     },
     proposals: (context, input) =>

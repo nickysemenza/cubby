@@ -164,7 +164,7 @@ export async function photoRunCandidates(
         proposal,
         rejections,
       );
-      const candidates = await photoProductCandidates(
+      const { candidates, visualUnavailable } = await photoProductCandidates(
         db,
         proposal,
         images,
@@ -198,6 +198,7 @@ export async function photoRunCandidates(
         candidates,
         rejectedCandidates,
         selectedComparison,
+        ...(visualUnavailable ? { visualUnavailable } : {}),
       };
     } catch (error) {
       return {

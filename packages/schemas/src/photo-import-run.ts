@@ -27,6 +27,7 @@ import {
   purchaseShortcode,
   vendorShortcode,
 } from "./identifier-fields";
+import { optionalAiUnavailableSchema } from "./ai";
 import { decisionStep } from "./decision-step";
 import { userId } from "./identifiers";
 import { runStatus } from "./run-fields";
@@ -758,6 +759,8 @@ export const photoCandidateGroupResult = z.object({
   groupKey: z.string(),
   status: z.enum(["ready", "failed"]),
   error: z.string().nullable(),
+  /** The visual photo lookup failed; candidates are name-only, not "no visual match". */
+  visualUnavailable: optionalAiUnavailableSchema.optional(),
   selectedComparison: z
     .object({
       id: productShortcode,
@@ -778,6 +781,8 @@ export const photoProductCandidatesResponse = z.object({
   rejectedCandidates: z.array(photoRejectedCandidate).optional(),
   status: z.enum(["ready", "failed"]).optional(),
   error: z.string().nullable().optional(),
+  /** The visual photo lookup failed; candidates are name-only, not "no visual match". */
+  visualUnavailable: optionalAiUnavailableSchema.optional(),
 });
 export const photoProductCandidateSearchInput = z.object({
   brandId: vendorShortcode.nullable().optional(),

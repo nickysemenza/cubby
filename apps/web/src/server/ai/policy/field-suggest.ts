@@ -42,6 +42,13 @@ export interface ReferenceSuggestDecision {
   rules: string;
   maxCandidates: number;
   subject(basis: ResolvedBasis): string;
+  /**
+   * The roster is a household vocabulary that often lacks the right record, so
+   * a closed-set pick drifts to a related neighbour. A low-confidence pick
+   * abstains, and replacing a saved value needs high confidence; the pick
+   * stays a ranked alternative for the picker.
+   */
+  abstainOnNearMiss?: true;
 }
 
 export interface TextRosterSuggestDecision {
@@ -180,8 +187,9 @@ const FIELD_SUGGEST_DECISION_OVERRIDES = {
     kind: "reference",
     entity: "ingredient",
     rules:
-      "You link a stocked product to the generic cooking ingredient it is a package of (for example a branded 2 lb bag of jasmine rice → jasmine rice). Choose the ONE listed ingredient a recipe line would name for this product. Choose none for non-food products (tools, supplies, clothing, household goods) and when no listed ingredient is the same food; never pick a merely related food or invent one.",
+      "You link a stocked product to the generic cooking ingredient it is a package of (for example a branded 2 lb bag of jasmine rice → jasmine rice). Choose the ONE listed ingredient a recipe line would name for this product. Choose none for non-food products (tools, supplies, clothing, household goods) and when no listed ingredient is the same food; never pick a merely related food or invent one. The list is a partial household vocabulary and often lacks the right ingredient: a flavoured, infused or seasoned product is not its plain base (garlic oil is not olive oil), a paste, sauce or condiment is not its raw ingredient (chili paste is not chili flakes), and a named regional or varietal kind is not a different kind (sherry vinegar is not rice vinegar). When the product names a distinguishing flavour, form or variety that no listed ingredient carries, choose none.",
     maxCandidates: INGREDIENT_ROSTER_CAP,
+    abstainOnNearMiss: true,
     subject: (basis) => renderSubject("product", basis),
   } satisfies ReferenceSuggestDecision,
   "product.growsPlantId": {
@@ -190,6 +198,7 @@ const FIELD_SUGGEST_DECISION_OVERRIDES = {
     rules:
       "You link a seed packet, plant start, bulb, tuber, or cutting to the ONE listed Plant it grows. A Plant is a cultivar, or a species when it names no cultivar. Choose the same cultivar when the product names one; choose a species-level Plant only when the product names no cultivar. Choose none for anything that is not grown (tools, soil, food, supplies), when the listed Plant is a different cultivar, or when no listed Plant is the same crop; never pick a merely related plant.",
     maxCandidates: INGREDIENT_ROSTER_CAP,
+    abstainOnNearMiss: true,
     subject: (basis) => renderSubject("product", basis),
   } satisfies ReferenceSuggestDecision,
   "product.tags": {
