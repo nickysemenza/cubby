@@ -3,6 +3,7 @@ import { fromPartial } from "@total-typescript/shoehorn";
 import { describe, expect, it } from "vitest";
 
 import { statementAsks } from "~/server/domains/financial-transaction/service/statement-asks";
+import { independentBankEvents } from "~/server/domains/transaction-import/repo/statement-evidence";
 import type { Pure, ScopeRef } from "~/server/kernel/declare";
 
 import { createBankEvent, type BankPaymentNotices } from "./bank-event";
@@ -67,6 +68,7 @@ function charge(
       | "providerAmount"
       | "accountDescriptor"
       | "batchId"
+      | "providerStatus"
     >
   > & { identityKind?: Occurrence["identityKind"] } = {},
 ): Charge {
@@ -133,6 +135,7 @@ function bankInput(
     peers?: readonly (Charge & { transactionId?: string })[];
     candidates?: readonly Candidate[];
     sameSourceTargets?: readonly string[];
+    independentSourceTargets?: readonly string[];
   } = {},
 ): BankInput {
   return {
@@ -152,7 +155,7 @@ function bankInput(
       ),
     ),
     sameSourceTargets: new Set(options.sameSourceTargets),
-    independentSourceTargets: new Set(),
+    independentSourceTargets: new Set(options.independentSourceTargets),
     statementTargets: new Set(),
     historicalTargets: new Set(),
     legacyProviderPeers: [],
@@ -688,6 +691,131 @@ describe("bankEvent renamed-account re-exports of one unbooked charge", () => {
         renamedAccountCopyGroup(self, [copy("a", "Card B")])!,
       ).occurrenceId,
     ).toBe("a");
+  });
+});
+
+describe("bankEvent rows of one export under one account", () => {
+  const NBSP = String.fromCharCode(0xa0);
+  const side = ({ occurrence, observation }: Charge) => ({
+    event: occurrence,
+    head: observation,
+  });
+  /** A same-source sibling already booked to its own transaction. */
+  const bookedSibling = (self: Charge, sibling: Charge) => {
+    const booked = transaction();
+    return {
+      booked,
+      input: bankInput(self, {
+        peers: [{ ...sibling, transactionId: booked.id }],
+        candidates: [booked],
+        sameSourceTargets: [booked.id],
+        independentSourceTargets: independentBankEvents(
+          side(self),
+          side(sibling),
+        )
+          ? [booked.id]
+          : [],
+      }),
+    };
+  };
+
+  it.each([
+    { name: "two legacy rows", kinds: ["legacy", "legacy"] },
+    { name: "a legacy and a positioned row", kinds: ["legacy", "positioned"] },
+  ] as const)(
+    "books $name of one batch and account separately",
+    ({ kinds: [selfKind, siblingKind] }) => {
+      const self = charge("mint", {
+        identityKind: selfKind,
+        statementDate: "2026-03-14",
+      });
+      const sibling = charge("mint", {
+        identityKind: siblingKind,
+        batchId: self.observation.batchId,
+        statementDate: "2026-03-16",
+      });
+
+      expect(independentBankEvents(side(self), side(sibling))).toBe(true);
+      const result = reconcile(bookedSibling(self, sibling).input);
+
+      expect(result.gaps).toEqual([]);
+      expect(result.attachments).toEqual([]);
+      expect(result.records).toHaveLength(1);
+    },
+  );
+
+  it("still attaches a same-batch renamed-account re-export", () => {
+    const self = charge("mint", {
+      identityKind: "legacy",
+      accountDescriptor: `Synthetic${NBSP}Rewards Card`,
+    });
+    const sibling = charge("mint", {
+      identityKind: "legacy",
+      accountDescriptor: "Synthetic Rewards Card",
+      batchId: self.observation.batchId,
+    });
+
+    expect(independentBankEvents(side(self), side(sibling))).toBe(false);
+    const { booked, input } = bookedSibling(self, sibling);
+    const result = reconcile(input);
+
+    expect(result.records).toEqual([]);
+    expect(result.attachments).toEqual([
+      { naturalKey: `accepted:${booked.id}`, id: booked.id },
+    ]);
+  });
+
+  it.each([
+    {
+      name: "a pending row",
+      rows: () => {
+        const self = charge("mint", { identityKind: "legacy" });
+        return [
+          self,
+          charge("mint", {
+            identityKind: "legacy",
+            batchId: self.observation.batchId,
+            providerStatus: "pending",
+          }),
+        ] as const;
+      },
+    },
+    {
+      name: "another batch's row days apart",
+      rows: () =>
+        [
+          charge("mint", { identityKind: "legacy" }),
+          charge("mint", {
+            identityKind: "legacy",
+            statementDate: "2026-03-18",
+          }),
+        ] as const,
+    },
+    {
+      name: "rows with no account name",
+      rows: () => {
+        const self = charge("mint", {
+          identityKind: "legacy",
+          accountDescriptor: " ",
+        });
+        return [
+          self,
+          charge("mint", {
+            identityKind: "legacy",
+            batchId: self.observation.batchId,
+            accountDescriptor: " ",
+          }),
+        ] as const;
+      },
+    },
+  ])("keeps $name as a possible duplicate", ({ rows }) => {
+    const [self, sibling] = rows();
+
+    expect(independentBankEvents(side(self), side(sibling))).toBe(false);
+    const result = reconcile(bookedSibling(self, sibling).input);
+
+    expect(result.records).toEqual([]);
+    expect(result.gaps).toMatchObject([{ holdKind: "duplicate" }]);
   });
 });
 
