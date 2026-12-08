@@ -1005,7 +1005,10 @@ export async function recordScopeFailure(
     })
     .onConflictDoUpdate({
       target: [scopeState.scopeKind, scopeState.scopeKey],
+      // The failed visit ran these rules, so a version bump revives it once.
       set: {
+        version: reconciler.version,
+        rules: reconciler.rules,
         errorClass: failure.kind,
         error: rawError(error),
         ...(revivalFailed && { stage: "stuck" as const }),

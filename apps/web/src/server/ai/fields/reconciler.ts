@@ -107,7 +107,7 @@ import {
  * reading something: scopes keep the old dependency and Answer until they
  * rerun, and only a scope on older rules defers the changed question.
  */
-const FIELDS_VERSION = 6;
+const FIELDS_VERSION = 7;
 
 type Row = FieldsRow;
 
