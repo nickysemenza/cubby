@@ -35,6 +35,7 @@ import {
   seedBankTransaction,
   updateSeedBankTransaction,
 } from "~/server/domains/financial-transaction/repo/bank.fixtures";
+import { allocationRecords } from "~/server/domains/financial-transaction/repo/purchase-event-records";
 import {
   appendOrderEvidence,
   orderEventKey,
@@ -43,6 +44,7 @@ import { orderProofDependencies } from "~/server/domains/purchase-money/repo/pay
 import { provenOrderSettlement } from "~/server/domains/purchase-money/repo/proven-order-settlement";
 import { recordSourceTransactionRecords } from "~/server/domains/transaction-import/repo/source-transaction-record";
 import { decide, reconcileNow } from "~/server/kernel/api";
+import { recordEntity } from "~/server/kernel/compute";
 import { recordSubject } from "~/server/kernel/declare";
 
 import { startImportRunFixture } from "../service/import-run.fixtures";
@@ -536,6 +538,93 @@ describe("settlement from retained order evidence", () => {
       expect(await proofOwner()).toEqual([{ event: owner!.scopeKey }]);
     },
   );
+
+  it("leaves a charge scope's allocation in place when the order later matches that charge", async () => {
+    const setup = await world();
+    const database = getDb(ctx.db);
+    const run = await startImportRunFixture(ctx.db, setup.run);
+    const observation = await syntheticOrder(
+      setup,
+      run,
+      "SYNTHETIC-PRE-SETTLED",
+      27,
+      "f",
+    );
+    const orderScope = {
+      kind: "purchaseEvent",
+      key: orderEventKey(observation),
+    };
+    const matching = { kind: "purchaseEvent", key: paymentAmountKey(2700n) };
+    await reconcileNow(ctx.db, [matching]);
+    await reconcileNow(ctx.db, [orderScope]);
+    const [order] = await database
+      .select()
+      .from(purchase)
+      .where(notDeleted(purchase));
+    if (!order) throw new Error("Synthetic order Purchase missing");
+    await database
+      .update(sourceOrderObservation)
+      .set({ purchaseId: order.id })
+      .where(eq(sourceOrderObservation.id, observation.id));
+    const bank = await charge(setup.card.id, {
+      amount: 27,
+      postedDate: "2026-09-02",
+      merchant: setup.vendor.name,
+    });
+    const chargeScope = { kind: "purchaseEvent", key: bank.id };
+    // The charge's own scope booked it to the order's Purchase before the
+    // order's payment matched it, as its keyed proof does.
+    const [booked] = await withKernelApply(null, async () =>
+      database
+        .insert(financialTransactionAllocation)
+        .values({
+          transactionId: bank.id,
+          purchaseId: order.id,
+          amountMinor: 2700n,
+          confirmsMerchant: true,
+        })
+        .returning(),
+    );
+    await database.insert(recordKey).values({
+      scopeKind: chargeScope.kind,
+      scopeKey: chargeScope.key,
+      entity: recordEntity(allocationRecords),
+      naturalKey: "allocation",
+      entityId: booked!.id,
+      minted: true,
+    });
+    await reconcileNow(ctx.db, [matching]);
+    expect(
+      await database
+        .select({ event: evidenceBinding.eventKey })
+        .from(evidenceBinding)
+        .where(eq(evidenceBinding.factKind, "retainedPayment")),
+    ).toEqual([{ event: `bank:${bank.id}` }]);
+    const [orderFirst] = await reconcileNow(ctx.db, [orderScope]);
+    expect(orderFirst?.status).toBe("applied");
+    const [chargeNext] = await reconcileNow(ctx.db, [chargeScope]);
+    expect(chargeNext?.status).toBe("applied");
+    const together = await reconcileNow(ctx.db, [orderScope, chargeScope]);
+    expect(together.map((row) => row.status)).toEqual(["applied", "applied"]);
+    expect(
+      await database
+        .select({ id: financialTransactionAllocation.id })
+        .from(financialTransactionAllocation)
+        .where(notDeleted(financialTransactionAllocation)),
+    ).toEqual([{ id: booked!.id }]);
+    expect(
+      await database
+        .select({ scopeKey: recordKey.scopeKey })
+        .from(recordKey)
+        .where(eq(recordKey.entityId, booked!.id)),
+    ).toEqual([{ scopeKey: chargeScope.key }]);
+    expect(
+      await database
+        .select({ key: scopeDirty.scopeKey })
+        .from(scopeDirty)
+        .where(eq(scopeDirty.scopeKey, orderScope.key)),
+    ).toHaveLength(0);
+  });
 
   it("keeps a reviewed Email link on its own order when a sibling is captured", async () => {
     const setup = await world();

@@ -2656,9 +2656,21 @@ export function reconcileOrderPurchase(
         row.purchaseId === purchaseId &&
         row.transactionId === transactionId,
     );
-    const key =
-      (saved ? ownKeyFor(c, allocationRecords, saved.id) : null) ??
-      `allocation:${transactionId}`;
+    const ownedKey = saved && ownKeyFor(c, allocationRecords, saved.id);
+    // The charge's own scope may have booked it to this Purchase before the
+    // order's payment matched it. That scope keeps its records while an
+    // order claims the charge, so its row already settles the pair: a second
+    // row for the same charge and Purchase would only collide with it.
+    if (saved && !ownedKey) {
+      if (saved.amountMinor !== amountMinor) {
+        c.disagree(
+          "another booking settles the matched charge at a different amount",
+        );
+        return keep(c);
+      }
+      continue;
+    }
+    const key = ownedKey ?? `allocation:${transactionId}`;
     write(allocationRecords, key, {
       transactionId,
       purchaseId,
