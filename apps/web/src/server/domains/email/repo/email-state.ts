@@ -2203,6 +2203,19 @@ export const emailState = defineReconciler<Input>({
     const reasons = await reads.prepare([], (db) =>
       readEmailImportQuestionReasons(db, { ids: keys }),
     );
+    const linkQuestionShortcodes = [
+      ...new Set(
+        reasons.flatMap(({ shortcode, reason }) =>
+          reason === PURCHASE_LINK_QUESTION_REASON ? [shortcode] : [],
+        ),
+      ),
+    ];
+    const purchaseLinkActionsByShortcode =
+      linkQuestionShortcodes.length > 0
+        ? await reads.prepare([], (db) =>
+            purchaseLinkQuestionActions(db, linkQuestionShortcodes),
+          )
+        : new Map();
     const importQuestions = new Map(
       await Promise.all(
         reasons.map(async ({ id, shortcode, reason }) => {
@@ -2210,13 +2223,7 @@ export const emailState = defineReconciler<Input>({
             reason === EMAIL_IMPORT_RESEARCH
               ? []
               : reason === PURCHASE_LINK_QUESTION_REASON
-                ? ((
-                    await reads
-                      .for(id)
-                      .prepare([], (db) =>
-                        purchaseLinkQuestionActions(db, [shortcode]),
-                      )
-                  ).get(shortcode) ?? [])
+                ? (purchaseLinkActionsByShortcode.get(shortcode) ?? [])
                 : await scopedPurchaserQuestionActions(
                     reads.for(id),
                     shortcode,
@@ -2320,6 +2327,11 @@ export const emailState = defineReconciler<Input>({
     }
     c.patch(emailStateRecords, row.id, projected, { provenance });
     const { facts, linkOptions } = publishOrderLinks(input, row, c);
+    const accountOwnerById = new Map<string, string>();
+    for (const account of input.accounts) {
+      if (!account.deletedAt)
+        accountOwnerById.set(account.id, account.ledgerPartyId);
+    }
     const gates = new Map(
       input.purchases.flatMap((value) =>
         !value.deletedAt && value.vendorId
@@ -2331,12 +2343,9 @@ export const emailState = defineReconciler<Input>({
                   vendorId: value.vendorId,
                   ownerId:
                     value.purchaserOverrideId ??
-                    input.accounts.find(
-                      (account) =>
-                        account.id === value.vendorAccountId &&
-                        !account.deletedAt,
-                    )?.ledgerPartyId ??
-                    null,
+                    (value.vendorAccountId
+                      ? (accountOwnerById.get(value.vendorAccountId) ?? null)
+                      : null),
                 },
               ] as const,
             ]

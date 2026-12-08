@@ -62,7 +62,9 @@ import { withPassPageTransaction } from "./pass";
 import type { KernelRegistry } from "./registry";
 import { wakeAfterCommit, wakeAtDeadline, wakeClaimRecovery } from "./wake";
 
-export const KERNEL_SLICE_MS = 20_000;
+export const KERNEL_SLICE_MS = 12_000;
+/** Caps cumulative batches per placed invocation so V8 heap and CPU stay well inside Worker limits. */
+export const KERNEL_BACKGROUND_MAX_ROUNDS = 8;
 const SCOPE_BATCH = 32;
 const ASK_BATCH = 4;
 const RETRY_READ_STATEMENT_MS = 5_000;
@@ -201,6 +203,7 @@ async function runScopeBatch(
  * `exhausted` means the budget ended it, not an empty round.
  */
 export type KernelRun = { ran: number; exhausted: boolean };
+export type KernelRunOptions = { budgetMs: number; maxRounds?: number };
 
 const AUTOMATIC_RETRY_BATCH = 10;
 
@@ -264,17 +267,18 @@ async function attemptAskRetries<T>(db: Database, work: () => Promise<T>) {
   }
 }
 
-/** Run kernel work until a round finds nothing to claim or the budget is spent. */
+/** Run kernel work until a round finds nothing to claim or the budget/round cap is spent. */
 export async function runKernel(
   db: Database,
   registry: KernelRegistry,
-  options: { budgetMs: number },
+  options: KernelRunOptions,
 ): Promise<KernelRun> {
   const enclosing = kernelSliceDeadline.getStore();
   const deadline = Math.min(
     Date.now() + options.budgetMs,
     enclosing ?? Infinity,
   );
+  const maxRounds = options.maxRounds ?? Number.POSITIVE_INFINITY;
   return kernelSliceDeadline.run(deadline, () =>
     collectAskRetryPublications((pending) =>
       withWorkContext(async () => {
@@ -293,7 +297,7 @@ export async function runKernel(
         let driftsEmpty = false;
         const fairState = getKernelFairState(registry);
         let roundIndex = 0;
-        while (Date.now() < deadline) {
+        while (Date.now() < deadline && roundIndex < maxRounds) {
           // Run queued Asks before scopes so interactive image/AI work starts
           // immediately even when a bulk scope backlog fills the slice budget.
           // Round 0 always gives scopes and drifts a turn before breaking on deadline.

@@ -13,7 +13,7 @@ import { sha256Hex } from "@cubby/shared/sha256";
 
 import { sha256Text } from "~/server/lib/sha256-text";
 
-import type { FactRef, Json, Key, ScopeRef } from "./define";
+import type { FactRef, Key, ScopeRef } from "./define";
 
 /** An in-memory identity for a scope within a batch. */
 export const scopeId = (scope: ScopeRef) => `${scope.kind}\u0000${scope.key}`;
@@ -130,25 +130,102 @@ export const VETO_SEPARATOR = "\u001f";
 
 /** JSON with object keys sorted, so equal values hash equally. */
 export function canonicalJson(value: unknown): string {
-  return JSON.stringify(canonicalize(value));
+  return serializeCanonical(value, false);
 }
 
-function canonicalize(value: unknown): Json {
-  if (value === null || value === undefined) return null;
-  if (value instanceof Date) return value.toISOString();
-  if (Array.isArray(value)) return value.map(canonicalize);
-  if (typeof value === "object") {
-    const entries = Object.entries(value)
-      .filter(([, entry]) => entry !== undefined)
-      .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
-    return Object.fromEntries(
-      entries.map(([key, entry]) => [key, canonicalize(entry)]),
-    );
+const ARRAY_INDEX_KEY = /^(?:0|[1-9]\d*)$/;
+const isArrayIndexKey = (key: string) =>
+  ARRAY_INDEX_KEY.test(key) && Number(key) < 0xffff_ffff;
+
+/**
+ * Matches JS `Object.fromEntries` property enumeration order (array indices
+ * `< 2^32 - 1` first in numeric order, then string keys lexicographically) so
+ * single-pass serialization stays byte-for-byte identical to `JSON.stringify`
+ * over a rebuilt sorted object.
+ */
+const compareCanonicalKeys = (a: string, b: string) => {
+  const ai = isArrayIndexKey(a);
+  const bi = isArrayIndexKey(b);
+  if (ai && bi) return Number(a) - Number(b);
+  if (ai !== bi) return ai ? -1 : 1;
+  return a < b ? -1 : a > b ? 1 : 0;
+};
+
+/**
+ * Single-pass canonical JSON serializer without intermediate object clones.
+ * When `normalizeCollections` is true (used by `fingerprint`), `Map`, `Set`,
+ * typed arrays, and object `undefined` values normalize identically to
+ * `canonicalJson(plain(value))`.
+ */
+export function serializeCanonical(
+  value: unknown,
+  normalizeCollections: boolean,
+): string {
+  if (value === null || value === undefined) return "null";
+  if (value instanceof Date) return JSON.stringify(value.toISOString());
+  const type = typeof value;
+  if (type === "string" || type === "boolean") return JSON.stringify(value);
+  if (type === "number") return Number.isFinite(value) ? String(value) : "null";
+  if (type === "bigint") return JSON.stringify(value.toString());
+  if (normalizeCollections) {
+    if (value instanceof Map) {
+      let out = "[";
+      let first = true;
+      for (const [key, entry] of value) {
+        if (!first) out += ",";
+        first = false;
+        out += `[${serializeCanonical(key, true)},${serializeCanonical(entry, true)}]`;
+      }
+      return `${out}]`;
+    }
+    if (value instanceof Set) {
+      let out = "[";
+      let first = true;
+      for (const entry of value) {
+        if (!first) out += ",";
+        first = false;
+        out += serializeCanonical(entry, true);
+      }
+      return `${out}]`;
+    }
+    if (ArrayBuffer.isView(value)) {
+      const bytes = new Uint8Array(
+        value.buffer,
+        value.byteOffset,
+        value.byteLength,
+      );
+      let out = "[";
+      for (let i = 0; i < bytes.length; i++) {
+        if (i > 0) out += ",";
+        out += String(bytes[i]);
+      }
+      return `${out}]`;
+    }
   }
-  if (typeof value === "number" || typeof value === "boolean") return value;
-  if (typeof value === "string") return value;
-  if (typeof value === "bigint") return value.toString();
-  throw new Error(`Kernel cannot hash a ${typeof value} value`);
+  if (Array.isArray(value)) {
+    let out = "[";
+    for (let i = 0; i < value.length; i++) {
+      if (i > 0) out += ",";
+      out += serializeCanonical(value[i], normalizeCollections);
+    }
+    return `${out}]`;
+  }
+  if (type === "object") {
+    const entries = Object.entries(value).sort(([a], [b]) =>
+      compareCanonicalKeys(a, b),
+    );
+    let out = "{";
+    let first = true;
+    for (let i = 0; i < entries.length; i++) {
+      const [key, entry] = entries[i]!;
+      if (!normalizeCollections && entry === undefined) continue;
+      if (!first) out += ",";
+      first = false;
+      out += `${JSON.stringify(key)}:${serializeCanonical(entry, normalizeCollections)}`;
+    }
+    return `${out}}`;
+  }
+  throw new Error(`Kernel cannot hash a ${type} value`);
 }
 
 export const hashCanonical = (value: unknown) =>

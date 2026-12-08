@@ -19,6 +19,7 @@ import { sha256Hex } from "@cubby/shared/sha256";
 import { and, desc, eq, inArray, isNull, sql } from "drizzle-orm";
 import { z } from "zod";
 
+import { mapConcurrently } from "~/lib/concurrency-limiter";
 import type { Database } from "~/server/db";
 import { uuidArrayParam } from "~/server/db/helpers/query";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
@@ -941,20 +942,20 @@ export async function purchaseLinkQuestionActions(
         ),
       ),
   ]);
-  const waits = await Promise.all(
-    emails.map(
-      async (mail) =>
-        [
-          mail.id,
-          mail.checksum
-            ? await currentPurchaseLinkWait(
-                db,
-                parseEntityId("email", mail.id),
-                mail.checksum,
-              )
-            : null,
-        ] as const,
-    ),
+  const waits = await mapConcurrently(
+    emails,
+    2,
+    async (mail) =>
+      [
+        mail.id,
+        mail.checksum
+          ? await currentPurchaseLinkWait(
+              db,
+              parseEntityId("email", mail.id),
+              mail.checksum,
+            )
+          : null,
+      ] as const,
   );
   const waitByEmail = new Map(waits);
   const purchaserAnsweredAfterWait = (mail: (typeof emails)[number]) => {

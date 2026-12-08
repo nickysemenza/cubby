@@ -10,13 +10,15 @@ export interface BackgroundQueueProducer {
 }
 
 interface BackgroundQueueDeliveredMessage {
+  /** Cloudflare Queue message ID when delivered by the runtime; optional in unit tests. */
+  readonly id?: string;
   /**
    * `unknown`, not the message type: what Cloudflare hands back is whatever
    * JSON was on the wire, including messages minted by an older deploy. Typing
    * it forces the consumer through `safeParse`.
    */
   readonly body: unknown;
-  /** Deliveries so far, starting at 1; a placed forward does not carry it. */
+  /** Deliveries so far, starting at 1; preserved across placed forwarding. */
   readonly attempts?: number;
   ack(): void;
   retry(options?: { delaySeconds: number }): void;

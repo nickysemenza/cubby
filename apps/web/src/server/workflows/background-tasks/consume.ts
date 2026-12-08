@@ -11,7 +11,11 @@ import { withBackgroundStatementTimeout } from "~/server/kernel/claim";
 import { kernelSliceDeadline, withWorkContext } from "~/server/kernel/context";
 import { productionKernel } from "~/server/kernel/kernel";
 import { workAdmissionQuietHoursEnd } from "~/server/kernel/quiet-hours";
-import { KERNEL_SLICE_MS, kernelNextSql } from "~/server/kernel/runner";
+import {
+  KERNEL_BACKGROUND_MAX_ROUNDS,
+  KERNEL_SLICE_MS,
+  kernelNextSql,
+} from "~/server/kernel/runner";
 import { markHouseholdMachineryDirtyDrained } from "~/server/machinery/client";
 
 import type { BackgroundQueueBatch } from "../background-queue-types";
@@ -40,6 +44,8 @@ const earliestOf = (times: readonly (Date | null)[]) =>
  * locked. An immediate permit could spin on the lock, so the retry waits.
  */
 const DUE_UNCLAIMED_RETRY_MS = 15_000;
+/** Leave a minimum remainder before starting scope draining after dispatched passes. */
+const MIN_KERNEL_REMAINDER_MS = 1_000;
 
 /** An admitted deadline owns the pending future wake. Independent first starts use daytime permits. */
 export async function handleBackgroundQueueBatch(
@@ -91,20 +97,23 @@ export async function handleBackgroundQueueBatch(
     let routineAdmittedAtDrainStart = false;
     const { registry } = await productionKernel();
     const { result, future } = await collectDeliveryWakes(async () => {
+      // One shared slice deadline governs both dispatched passes and scope
+      // draining so a batch with passes never consumes 2x KERNEL_SLICE_MS in
+      // one placed Worker invocation.
+      const sliceDeadline = Date.now() + KERNEL_SLICE_MS;
       let passesRan = 0;
       if (dispatchPasses.length > 0) {
-        const batchDeadline = Date.now() + KERNEL_SLICE_MS;
         await withWorkContext(async () => {
           for (let i = 0; i < dispatchPasses.length; i++) {
             const target = dispatchPasses[i]!;
             const remainingPasses = dispatchPasses.length - i;
-            const remainingMs = Math.max(0, batchDeadline - Date.now());
+            const remainingMs = Math.max(0, sliceDeadline - Date.now());
             const passShareMs =
               remainingPasses > 1
-                ? Math.max(2_000, Math.floor(remainingMs / remainingPasses))
+                ? Math.floor(remainingMs / remainingPasses)
                 : remainingMs;
             const passDeadline = Math.min(
-              batchDeadline,
+              sliceDeadline,
               Date.now() + passShareMs,
             );
             const ranPass = await kernelSliceDeadline.run(passDeadline, () =>
@@ -119,10 +128,18 @@ export async function handleBackgroundQueueBatch(
         drainStartedAtMs = Date.now();
         routineAdmittedAtDrainStart = workAdmissionQuietHoursEnd() === null;
       }
+      const remainingKernelBudgetMs = Math.max(0, sliceDeadline - Date.now());
       const kernelResult = shouldDrainScopes
-        ? await runProductionKernel(db, {
-            budgetMs: KERNEL_SLICE_MS,
-          })
+        ? dispatchPasses.length > 0 &&
+          remainingKernelBudgetMs < MIN_KERNEL_REMAINDER_MS
+          ? { ran: 0, exhausted: true }
+          : await runProductionKernel(db, {
+              budgetMs:
+                dispatchPasses.length > 0
+                  ? remainingKernelBudgetMs
+                  : KERNEL_SLICE_MS,
+              maxRounds: KERNEL_BACKGROUND_MAX_ROUNDS,
+            })
         : { ran: 0, exhausted: false };
       const ran = passesRan + kernelResult.ran;
       const exhausted = kernelResult.exhausted;
