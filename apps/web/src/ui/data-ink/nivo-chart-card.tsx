@@ -238,22 +238,20 @@ export function NivoChartCard({
         )}
         <div className="flex shrink-0 flex-wrap items-center gap-1.5">
           {controls}
+          {/* A toggle keeps one name; `aria-pressed` carries the state. */}
           <Button
             type="button"
             size="xs"
             variant="outline"
+            aria-label="Show rows"
             aria-pressed={view === "rows"}
             aria-controls={panelId}
             onClick={() => setView(view === "chart" ? "rows" : "chart")}
             className="rounded-full px-2 font-mono aria-pressed:bg-foreground aria-pressed:text-background"
-            title={
-              view === "chart"
-                ? "Show the exact rows behind this chart"
-                : "Show the chart"
-            }
+            title="Show the exact rows behind this chart"
           >
             <span aria-hidden="true">⇄</span>
-            {view === "chart" ? "Rows" : "Chart"}
+            Rows
           </Button>
         </div>
       </div>

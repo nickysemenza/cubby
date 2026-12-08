@@ -251,9 +251,11 @@
   /* Borders & Interactive States */
   --border: var(--brand-hairline);
   --input: var(--brand-hairline-strong);
+  --input-border: var(--brand-input-border);
   --hairline-soft: color-mix(in srgb, var(--brand-hairline) 60%, transparent);
   --hairline-strong: var(--brand-hairline-strong);
   --checkbox-border: var(--brand-hairline-strong);
+  --thumbnail-ring-color: rgb(0 0 0 / 0.1);
 
   /* CTA, Links, Selection, Attention, Urgency */
   --primary: var(--brand-interaction);
@@ -408,6 +410,7 @@
   --phase-site: oklch(0.72 0.065 150);
   --phase-planning: oklch(0.72 0.04 260);
   --logo-plate: #e8e4dc;
+  --thumbnail-ring-color: rgb(255 255 255 / 0.1);
 }
 
 /* Explicit 30px Ultra-Dense table mode scope */
@@ -463,6 +466,7 @@
   --color-hairline-strong: var(--hairline-strong);
   --color-border: var(--border);
   --color-input: var(--input);
+  --color-input-border: var(--input-border);
   --color-checkbox-border: var(--checkbox-border);
   --color-ring: var(--ring);
   --color-row-current: var(--row-current);
@@ -571,6 +575,10 @@
   --radius-2xl: calc(var(--brand-radius-tray) + 4px);
   --radius-3xl: calc(var(--brand-radius-tray) + 8px);
   --radius-4xl: calc(var(--brand-radius-tray) + 12px);
+
+  /* Elevation shadows exposed to Tailwind v4 `shadow-sheet` / `shadow-overlay` utilities. */
+  --shadow-sheet: var(--brand-elevation-sheet);
+  --shadow-overlay: var(--brand-elevation-popover);
 }
 
 @layer components {
@@ -602,6 +610,11 @@
   .iridescent-proposal-inner {
     border-radius: var(--brand-radius-sheet);
     background: var(--card);
+  }
+  @media (forced-colors: active) {
+    .iridescent-proposal-frame {
+      border: 1.5px dashed CanvasText;
+    }
   }
 
   /* Concentric Sunroom surfaces */
@@ -698,7 +711,8 @@
 
   .thumbnail-ring::after {
     content: "";
-    @apply pointer-events-none absolute inset-0 ring-1 ring-foreground/5 transition-shadow ring-inset;
+    box-shadow: inset 0 0 0 1px var(--thumbnail-ring-color);
+    @apply pointer-events-none absolute inset-0 transition-shadow;
   }
   .thumbnail-ring:hover::after {
     @apply ring-2 ring-primary/30;

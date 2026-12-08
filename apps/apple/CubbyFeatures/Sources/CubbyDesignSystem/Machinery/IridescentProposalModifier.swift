@@ -4,7 +4,7 @@ import SwiftUI
 /// `CubbyMetrics.iridescentProposalStops`. It is reserved **exclusively** for unconfirmed AI or
 /// machinery proposals and disappears the moment a member confirms or dismisses one. Never use it
 /// for decoration, selection, or ordinary state. The border slowly turns unless Reduce Motion is
-/// on; VoiceOver hears "Proposal" instead of a colour.
+/// on; VoiceOver hears "Unconfirmed proposal" on each element inside instead of a colour.
 package struct IridescentProposalModifier: ViewModifier {
     package let isActive: Bool
     package var cornerRadius: CGFloat = CubbyTokens.Radius.sheet
@@ -16,32 +16,58 @@ package struct IridescentProposalModifier: ViewModifier {
         self.lineWidth = lineWidth
     }
 
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    private static let statusKey = AccessibilityCustomContentKey(Text("Status"), id: "cubby.proposal.status")
 
     package func body(content: Content) -> some View {
         content
             .overlay {
                 if isActive {
-                    TimelineView(.animation(minimumInterval: 1 / 30, paused: reduceMotion)) { context in
-                        let turn =
-                            reduceMotion
-                            ? 0
-                            : context.date.timeIntervalSinceReferenceDate
-                                .truncatingRemainder(dividingBy: 8) / 8 * 360
-                        RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                            .strokeBorder(
-                                AngularGradient(
-                                    colors: CubbyMetrics.iridescentProposalStops,
-                                    center: .center,
-                                    angle: .degrees(turn)),
-                                lineWidth: lineWidth)
-                    }
-                    .allowsHitTesting(false)
-                    .transition(.opacity)
+                    IridescentBorder(cornerRadius: cornerRadius, lineWidth: lineWidth)
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
+                        .transition(.opacity)
                 }
             }
-            .accessibilityElement(children: .contain)
-            .accessibilityHint(isActive ? Text("Proposal awaiting your confirmation") : Text(""))
+            // Attached to the elements inside rather than wrapping them in a container, so a
+            // proposal's controls stay individually focusable and each one speaks the state. The
+            // `isEnabled:` forms leave an inactive view's own hints untouched.
+            // A nil value adds nothing, and the key is this modifier's own.
+            .accessibilityCustomContent(
+                Self.statusKey, isActive ? Text("Unconfirmed proposal") : nil, importance: .high
+            )
+            .accessibilityHint(Text("Proposal awaiting your confirmation"), isEnabled: isActive)
+    }
+}
+
+/// The turning border. It rotates an oversized gradient under a stroke mask with one repeating
+/// linear animation, so Core Animation turns it and the view's body never re-runs per frame.
+private struct IridescentBorder: View {
+    let cornerRadius: CGFloat
+    let lineWidth: CGFloat
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var turn: Double = 0
+
+    var body: some View {
+        GeometryReader { proxy in
+            // The diagonal covers the frame at every angle of rotation.
+            let side = hypot(proxy.size.width, proxy.size.height)
+            AngularGradient(colors: CubbyMetrics.iridescentProposalStops, center: .center)
+                .frame(width: side, height: side)
+                .rotationEffect(.degrees(turn))
+                .position(x: proxy.size.width / 2, y: proxy.size.height / 2)
+        }
+        .mask {
+            RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                .strokeBorder(lineWidth: lineWidth)
+        }
+        .onChange(of: reduceMotion, initial: true) { _, reduce in
+            if reduce {
+                withTransaction(Transaction(animation: nil)) { turn = 0 }
+            } else {
+                withAnimation(.linear(duration: 8).repeatForever(autoreverses: false)) { turn = 360 }
+            }
+        }
     }
 }
 

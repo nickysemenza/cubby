@@ -1,7 +1,8 @@
 import SwiftUI
 
 /// The Tray step of the concentric ladder: a warm grouped region on the canvas (18pt radius) that
-/// holds sheets. An optional title row names the region and can carry a trailing count or action.
+/// holds sheets. It publishes its corners as the container shape, so sheets and wells inside draw
+/// concentric corners. An optional title row names the region and can carry a trailing count or action.
 package struct TrayContainer<Content: View, Accessory: View>: View {
     private let title: String?
     private let symbol: String?

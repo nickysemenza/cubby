@@ -14,7 +14,7 @@ type ColorScheme = "light" | "dark";
 const darkQuery = "(prefers-color-scheme: dark)";
 
 /** Browser chrome tint per scheme: the web canvas (`--brand-canvas`). */
-const themeColors = { light: "#ffffff", dark: "#0d1117" } as const;
+const themeColors = { light: "#f6f4ee", dark: "#131210" } as const;
 
 // The browser chrome tint follows the resolved scheme. Route `head` meta
 // cannot carry it: TanStack keeps one meta per name, so a light/dark media
@@ -73,8 +73,25 @@ export function useColorScheme(): ColorScheme {
   );
 }
 
+function suppressTransitionsForFrame() {
+  const style = document.createElement("style");
+  style.textContent =
+    "*, *::before, *::after { transition: none !important; animation: none !important; }";
+  document.head.append(style);
+  void document.documentElement.offsetHeight;
+  requestAnimationFrame(() => {
+    requestAnimationFrame(() => {
+      style.remove();
+    });
+  });
+}
+
 function applyAppearance() {
   const scheme = resolveColorScheme();
+  const previous = document.documentElement.dataset.theme;
+  if (previous && previous !== scheme) {
+    suppressTransitionsForFrame();
+  }
   document.documentElement.dataset.theme = scheme;
   let meta = document.head.querySelector<HTMLMetaElement>(
     `meta[${chromeMetaAttribute}]`,

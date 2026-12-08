@@ -80,7 +80,7 @@ function DialogContent({
           popoverElevationClassName,
           !instant &&
             "data-open:zoom-in-[0.98] data-closed:zoom-out-[0.98] duration-(--brand-motion-slow) ease-cozy data-closed:duration-(--brand-motion-exit) data-open:animate-in data-closed:animate-out data-closed:fade-out-0 data-open:fade-in-0",
-          "bg-sheet text-foreground border-border fixed top-1/2 left-1/2 z-50 grid w-full max-w-[calc(100%-2rem)] max-h-[90vh] -translate-x-1/2 -translate-y-1/2 gap-4 overflow-y-auto rounded-sheet border p-5 text-sm/relaxed outline-none",
+          "bg-sheet text-foreground border-border fixed top-1/2 left-1/2 z-50 grid w-full max-w-[calc(100%-2rem)] max-h-[90dvh] -translate-x-1/2 -translate-y-1/2 gap-4 overflow-y-auto overscroll-contain rounded-sheet border p-5 text-sm/relaxed outline-none",
           dialogSizes[size],
           className,
         )}

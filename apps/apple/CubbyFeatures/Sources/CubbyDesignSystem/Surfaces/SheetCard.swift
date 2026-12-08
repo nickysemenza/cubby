@@ -1,7 +1,8 @@
 import SwiftUI
 
 /// The Sheet step of the concentric ladder (Canvas → Tray → Sheet → Well): a white (Warm Dark
-/// `#23211E`) card with a hairline and a 13pt radius, for content that does not fit a List or Form.
+/// `#23211E`) card with a hairline, for content that does not fit a List or Form. It takes a 13pt
+/// radius on the canvas and a concentric one inside a tray.
 package struct SheetCard<Content: View>: View {
     private let padding: CGFloat
     private let spacing: CGFloat
@@ -70,15 +71,61 @@ package enum SunroomSurface {
 package extension View {
     /// Fills and outlines this view as one step of the surface ladder.
     func sunroomSurface(_ step: SunroomSurface) -> some View {
-        let shape = RoundedRectangle(cornerRadius: step.radius, style: .continuous)
-        return
-            self
-            .background(step.fill, in: shape)
-            .overlay(
-                shape.strokeBorder(
-                    step == .well ? Color.clear : CubbyTokens.hairline,
-                    lineWidth: CubbyTokens.hairlineWidth)
-            )
+        modifier(SunroomSurfaceModifier(step: step, fill: step.fill))
+    }
+
+    /// The surface ladder step with a custom fill, such as a translucent tray over glass.
+    func sunroomSurface(_ step: SunroomSurface, fill: some ShapeStyle) -> some View {
+        modifier(SunroomSurfaceModifier(step: step, fill: fill))
+    }
+}
+
+extension EnvironmentValues {
+    /// True inside a surface that publishes its corners as the container shape (a tray), so a
+    /// nested sheet or well derives its radius from the container instead of a fixed token.
+    @Entry var insideSunroomContainer = false
+}
+
+/// A tray publishes its rounded rectangle as the container shape. A sheet or well inside one draws
+/// a `ConcentricRectangle`: its corners follow the tray's radius minus the inset, never below the
+/// step's floor, so a sheet 8pt inside an 18pt tray gets 10pt corners rather than a token 13pt
+/// that bulges past the tray's curve. Outside a tray every step keeps its token radius.
+private struct SunroomSurfaceModifier<Fill: ShapeStyle>: ViewModifier {
+    let step: SunroomSurface
+    let fill: Fill
+    @Environment(\.insideSunroomContainer) private var insideContainer
+
+    func body(content: Content) -> some View {
+        if step != .tray, insideContainer {
+            let floor = step == .sheet ? CubbyTokens.Radius.well : CubbyTokens.Radius.chip
+            let shape = ConcentricRectangle(corners: .concentric(minimum: .fixed(floor)), isUniform: true)
+            content
+                .background(fill, in: shape)
+                .overlay {
+                    if step != .well {
+                        // Half a hairline in, so the stroke sits inside the edge like `strokeBorder`.
+                        shape.stroke(CubbyTokens.hairline, lineWidth: CubbyTokens.hairlineWidth)
+                            .padding(CubbyTokens.hairlineWidth / 2)
+                    }
+                }
+        } else {
+            let shape = RoundedRectangle(cornerRadius: step.radius, style: .continuous)
+            let surface =
+                content
+                .background(fill, in: shape)
+                .overlay(
+                    shape.strokeBorder(
+                        step == .well ? Color.clear : CubbyTokens.hairline,
+                        lineWidth: CubbyTokens.hairlineWidth)
+                )
+            if step == .tray {
+                surface
+                    .containerShape(shape)
+                    .environment(\.insideSunroomContainer, true)
+            } else {
+                surface
+            }
+        }
     }
 }
 

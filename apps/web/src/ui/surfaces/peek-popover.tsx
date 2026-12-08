@@ -1,16 +1,9 @@
 import { XIcon } from "@phosphor-icons/react/dist/csr/X";
 import { type ReactNode, type RefObject, useEffect, useRef } from "react";
 
+import { useScopedHotkeys } from "~/lib/hooks/use-scoped-hotkeys";
 import { Button } from "~/ui/primitives/button";
 import { Kbd } from "~/ui/primitives/kbd";
-
-/** Keys inside a field, a menu or a listbox belong to that control. */
-const isEditableTarget = (target: EventTarget | null) =>
-  target instanceof HTMLElement &&
-  (target.isContentEditable ||
-    target.closest(
-      "input, textarea, select, [contenteditable=''], [contenteditable=true], [role=combobox], [role=listbox], [role=menu]",
-    ) !== null);
 
 interface ContinuumKeys {
   onPrev?: () => void;
@@ -26,52 +19,66 @@ interface ContinuumKeys {
  * The detail continuum's keyboard: J/K step the inspected row without
  * closing, Esc steps back, Enter expands, ⌘Enter opens the dossier. Every
  * 100+/day key acts at once (no transition). A dialog opened on top of the
- * surface owns its own keys; the surface's own sheet does not count.
+ * surface owns its own keys; the surface's own sheet does not. A focused
+ * link or button keeps its own Enter.
  */
 export function useContinuumKeys(
   surface: RefObject<HTMLElement | null>,
   enabled: boolean,
   keys: ContinuumKeys,
 ) {
-  const latest = useRef(keys);
-  latest.current = keys;
-  useEffect(() => {
-    if (!enabled) return;
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.defaultPrevented || event.altKey) return;
-      if (isEditableTarget(event.target)) return;
-      const dialog =
-        event.target instanceof Element
-          ? event.target.closest("[role=dialog], [role=alertdialog]")
-          : null;
-      if (dialog && surface.current && !dialog.contains(surface.current))
-        return;
-      const { onPrev, onNext, onClose, onExpand, onOpenFull } = latest.current;
+  useScopedHotkeys(
+    (event) => {
       const modified = event.metaKey || event.ctrlKey;
       const action =
         event.key === "Enter"
           ? modified
-            ? onOpenFull
-            : event.target instanceof Element &&
-                event.target.closest("button, a, [role=button]")
-              ? undefined
-              : onExpand
+            ? keys.onOpenFull
+            : keys.onExpand
           : modified
             ? undefined
             : event.key === "Escape"
-              ? onClose
+              ? keys.onClose
               : event.key === "j" || event.key === "J"
-                ? onNext
+                ? keys.onNext
                 : event.key === "k" || event.key === "K"
-                  ? onPrev
+                  ? keys.onPrev
                   : undefined;
-      if (!action) return;
-      event.preventDefault();
+      if (!action) return false;
       action();
+      return true;
+    },
+    {
+      enabled,
+      ownerRef: surface,
+      allowModifiers: true,
+      ignoreInteractive: (event) =>
+        event.key === "Enter" && !event.metaKey && !event.ctrlKey,
+    },
+  );
+}
+
+/**
+ * Hands focus back to whatever held it when the surface opened, once the
+ * surface closes, unless the member has already moved focus elsewhere.
+ */
+function useRestoreFocus(surface: RefObject<HTMLElement | null>) {
+  useEffect(() => {
+    const opener =
+      document.activeElement instanceof HTMLElement
+        ? document.activeElement
+        : null;
+    const element = surface.current;
+    return () => {
+      const active = document.activeElement;
+      const stranded =
+        active === null ||
+        active === document.body ||
+        (element !== null && element.contains(active));
+      if (stranded && opener?.isConnected)
+        opener.focus({ preventScroll: true });
     };
-    document.addEventListener("keydown", onKeyDown);
-    return () => document.removeEventListener("keydown", onKeyDown);
-  }, [enabled, surface]);
+  }, [surface]);
 }
 
 /**
@@ -115,6 +122,7 @@ export function PeekPopover({
     onExpand,
     onOpenFull,
   });
+  useRestoreFocus(ref);
   return (
     // A non-modal <dialog open>: the list under it stays live.
     <dialog
@@ -122,7 +130,7 @@ export function PeekPopover({
       ref={ref}
       aria-label={label}
       data-peek-popover=""
-      className="shadow-overlay fixed top-27 right-7 left-auto z-40 m-0 flex max-h-[calc(100dvh-8rem)] w-95 max-w-[calc(100vw-2rem)] flex-col gap-2.5 overflow-hidden rounded-tray border border-hairline-strong bg-card p-3.5 text-sm text-foreground transition-[opacity,translate,scale] duration-(--brand-motion-standard) ease-cozy max-md:hidden starting:translate-y-1.5 starting:scale-[0.985] starting:opacity-0"
+      className="fixed top-27 right-7 left-auto z-40 m-0 flex max-h-[calc(100dvh-8rem)] w-95 max-w-[calc(100vw-2rem)] origin-top-right flex-col gap-2.5 overflow-hidden rounded-tray border border-hairline-strong bg-card p-3.5 text-sm text-foreground shadow-overlay transition-[opacity,translate,scale] duration-(--brand-motion-standard) ease-cozy max-md:hidden starting:translate-y-1.5 starting:scale-[0.985] starting:opacity-0"
     >
       <header className="flex min-w-0 items-center gap-2.5">
         {leading ? <div className="shrink-0">{leading}</div> : null}
@@ -140,6 +148,7 @@ export function PeekPopover({
           variant="ghost"
           size="icon-xs"
           aria-label="Close peek"
+          aria-keyshortcuts="Escape"
           onClick={onClose}
         >
           <XIcon />
@@ -153,12 +162,18 @@ export function PeekPopover({
           variant="outline"
           size="sm"
           className="flex-1"
+          aria-keyshortcuts="Enter"
           onClick={onExpand}
         >
           Expand sheet <Kbd>↵</Kbd>
         </Button>
         {onOpenFull ? (
-          <Button size="sm" className="flex-1" onClick={onOpenFull}>
+          <Button
+            size="sm"
+            className="flex-1"
+            aria-keyshortcuts="Meta+Enter Control+Enter"
+            onClick={onOpenFull}
+          >
             Full dossier{" "}
             <Kbd className="bg-primary-foreground/20 text-primary-foreground">
               ⌘↵

@@ -1,5 +1,6 @@
 import { cn } from "cn";
 import {
+  type KeyboardEvent as ReactKeyboardEvent,
   type ReactNode,
   type RefObject,
   useEffect,
@@ -7,6 +8,7 @@ import {
   useState,
 } from "react";
 
+import { useScopedHotkeys } from "~/lib/hooks/use-scoped-hotkeys";
 import { formatCount } from "~/lib/number-format";
 import { Kbd } from "~/ui/primitives/kbd";
 import {
@@ -35,13 +37,6 @@ const BANDS = "[data-detail-section]";
 const isHosted = () =>
   typeof document !== "undefined" &&
   document.documentElement.hasAttribute("data-hosted-workspace");
-
-const isEditableTarget = (target: EventTarget | null) =>
-  target instanceof HTMLElement &&
-  (target.isContentEditable ||
-    target.closest(
-      "input, textarea, select, [contenteditable=''], [contenteditable=true], [role=combobox], [role=listbox], [role=menu], [role=dialog], [role=alertdialog]",
-    ) !== null);
 
 /** A fine-pointer desktop outside a hosted native workspace: the page has keys. */
 function useFineDesktop() {
@@ -80,11 +75,16 @@ interface Cursor {
   total: number;
 }
 
+/** Enter and the digits belong to a focused link or button, not the page. */
+const isActivationKey = (event: KeyboardEvent) =>
+  event.key === "Enter" || /^[1-9]$/u.test(event.key);
+
 /**
  * The record page's keys: J/K move a row cursor through the bands' rows in
  * reading order, Enter opens the row, E moves focus to the first fact, 1-9
  * reach the Needs you items and [ ] step to the neighbouring record. A key
- * that belongs to a field, a menu or a dialog is left alone.
+ * that belongs to a field, a menu or a dialog is left alone, and a focused
+ * link or button keeps its own Enter.
  */
 function useRecordKeys(
   workspace: RefObject<HTMLElement | null>,
@@ -93,104 +93,97 @@ function useRecordKeys(
   const [cursor, setCursor] = useState<Cursor | null>(null);
   const row = useRef<HTMLElement | null>(null);
   useEffect(() => {
-    const root = workspace.current;
-    if (!enabled || !root) return;
-    const rows = () =>
-      Array.from(root.querySelectorAll<HTMLElement>(BANDS))
-        .flatMap((section) =>
-          Array.from(section.querySelectorAll<HTMLElement>(ROWS)),
-        )
-        .filter((candidate) => candidate.getClientRects().length > 0);
-    const place = (next: HTMLElement | null, all: HTMLElement[]) => {
-      row.current?.removeAttribute("data-row-cursor");
-      row.current = next;
-      if (!next) return setCursor(null);
-      next.setAttribute("data-row-cursor", "");
-      next.scrollIntoView({ block: "nearest" });
-      const section = next.closest<HTMLElement>(BANDS);
-      const peers = all.filter(
-        (candidate) => candidate.closest(BANDS) === section,
-      );
-      setCursor({
-        section: section?.dataset.sectionTitle ?? "",
-        label: (next.querySelector("a")?.textContent ?? next.textContent ?? "")
-          .trim()
-          .slice(0, 80),
-        index: peers.indexOf(next) + 1,
-        total: peers.length,
-      });
-    };
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (
-        event.defaultPrevented ||
-        event.metaKey ||
-        event.ctrlKey ||
-        event.altKey ||
-        isEditableTarget(event.target) ||
-        // A modal on top owns its keys; a docked, non-modal panel does not.
-        document.querySelector('[aria-modal="true"], [role=alertdialog]')
-      )
-        return;
-      const key = event.key.length === 1 ? event.key.toLowerCase() : event.key;
-      const handled = (() => {
-        if (key === "j" || key === "k") {
-          const all = rows();
-          if (all.length === 0) return false;
-          const at = row.current ? all.indexOf(row.current) : -1;
-          const top = all.findIndex(
-            (candidate) => candidate.getBoundingClientRect().top >= 0,
-          );
-          const next =
-            at === -1
-              ? Math.max(top, 0)
-              : Math.min(
-                  Math.max(at + (key === "j" ? 1 : -1), 0),
-                  all.length - 1,
-                );
-          place(all[next] ?? null, all);
-          return true;
-        }
-        if (key === "Escape" && row.current) {
-          place(null, []);
-          return true;
-        }
-        if (key === "Enter" && row.current) {
-          const target =
-            row.current.querySelector<HTMLElement>("a[href], button") ??
-            row.current;
-          target.click();
-          return true;
-        }
-        if (/^[1-9]$/u.test(key)) {
-          const item =
-            root.querySelectorAll<HTMLElement>("[data-needs-item]")[
-              Number(key) - 1
-            ];
-          if (!item) return false;
-          (item.querySelector<HTMLElement>("a, button") ?? item).focus();
-          return true;
-        }
-        if (key === "e") return focusFirstProperty(root);
-        if (key === "[" || key === "]") {
-          const steps = root.querySelectorAll<HTMLButtonElement>(
-            "[data-record-stepper] button",
-          );
-          const step = key === "[" ? steps[0] : steps[steps.length - 1];
-          if (!step || step.disabled) return false;
-          step.click();
-          return true;
-        }
-        return false;
-      })();
-      if (handled) event.preventDefault();
-    };
-    document.addEventListener("keydown", onKeyDown);
+    if (!enabled) return;
     return () => {
-      document.removeEventListener("keydown", onKeyDown);
       row.current?.removeAttribute("data-row-cursor");
       row.current = null;
     };
-  }, [workspace, enabled]);
+  }, [enabled]);
+  useScopedHotkeys(
+    (event) => {
+      const root = workspace.current;
+      if (!root) return false;
+      const rows = () =>
+        Array.from(root.querySelectorAll<HTMLElement>(BANDS))
+          .flatMap((section) =>
+            Array.from(section.querySelectorAll<HTMLElement>(ROWS)),
+          )
+          .filter((candidate) => candidate.getClientRects().length > 0);
+      const place = (next: HTMLElement | null, all: HTMLElement[]) => {
+        row.current?.removeAttribute("data-row-cursor");
+        row.current = next;
+        if (!next) return setCursor(null);
+        next.setAttribute("data-row-cursor", "");
+        next.scrollIntoView({ block: "nearest" });
+        const section = next.closest<HTMLElement>(BANDS);
+        const peers = all.filter(
+          (candidate) => candidate.closest(BANDS) === section,
+        );
+        setCursor({
+          section: section?.dataset.sectionTitle ?? "",
+          label: (
+            next.querySelector("a")?.textContent ??
+            next.textContent ??
+            ""
+          )
+            .trim()
+            .slice(0, 80),
+          index: peers.indexOf(next) + 1,
+          total: peers.length,
+        });
+      };
+      const key = event.key.length === 1 ? event.key.toLowerCase() : event.key;
+      if (key === "j" || key === "k") {
+        const all = rows();
+        if (all.length === 0) return false;
+        const at = row.current ? all.indexOf(row.current) : -1;
+        const top = all.findIndex(
+          (candidate) => candidate.getBoundingClientRect().top >= 0,
+        );
+        const next =
+          at === -1
+            ? Math.max(top, 0)
+            : Math.min(
+                Math.max(at + (key === "j" ? 1 : -1), 0),
+                all.length - 1,
+              );
+        place(all[next] ?? null, all);
+        return true;
+      }
+      if (key === "Escape" && row.current) {
+        place(null, []);
+        return true;
+      }
+      if (key === "Enter" && row.current) {
+        const target =
+          row.current.querySelector<HTMLElement>("a[href], button") ??
+          row.current;
+        target.click();
+        return true;
+      }
+      if (/^[1-9]$/u.test(key)) {
+        const item =
+          root.querySelectorAll<HTMLElement>("[data-needs-item]")[
+            Number(key) - 1
+          ];
+        if (!item) return false;
+        (item.querySelector<HTMLElement>("a, button") ?? item).focus();
+        return true;
+      }
+      if (key === "e") return focusFirstProperty(root);
+      if (key === "[" || key === "]") {
+        const steps = root.querySelectorAll<HTMLButtonElement>(
+          "[data-record-stepper] button",
+        );
+        const step = key === "[" ? steps[0] : steps[steps.length - 1];
+        if (!step || step.disabled) return false;
+        step.click();
+        return true;
+      }
+      return false;
+    },
+    { enabled, ownerRef: workspace, ignoreInteractive: isActivationKey },
+  );
   return cursor;
 }
 
@@ -342,6 +335,39 @@ function DossierTabs({
   active: string;
   onSelect: (id: string) => void;
 }) {
+  // Left/Right step across the tabs, Home/End jump to the ends; each
+  // arrival selects, like any tab strip.
+  const onKeyDown = (event: ReactKeyboardEvent<HTMLButtonElement>) => {
+    if (event.altKey || event.metaKey || event.ctrlKey || event.shiftKey)
+      return;
+    const strip = event.currentTarget.closest("[data-dossier-tabs]");
+    if (!strip) return;
+    const buttons = Array.from(
+      strip.querySelectorAll<HTMLButtonElement>("[data-dossier-tab]"),
+    );
+    const at = buttons.indexOf(event.currentTarget);
+    if (at === -1) return;
+    const rtl = getComputedStyle(strip).direction === "rtl";
+    const forward = rtl ? "ArrowLeft" : "ArrowRight";
+    const back = rtl ? "ArrowRight" : "ArrowLeft";
+    const next =
+      event.key === forward
+        ? (at + 1) % buttons.length
+        : event.key === back
+          ? (at - 1 + buttons.length) % buttons.length
+          : event.key === "Home"
+            ? 0
+            : event.key === "End"
+              ? buttons.length - 1
+              : null;
+    if (next === null) return;
+    event.preventDefault();
+    const button = buttons[next];
+    const id = button?.dataset.dossierTab;
+    if (!button || !id) return;
+    button.focus();
+    onSelect(id);
+  };
   return (
     <nav
       aria-label="Record sections"
@@ -355,6 +381,7 @@ function DossierTabs({
           aria-pressed={tab.id === active}
           data-dossier-tab={tab.id}
           onClick={() => onSelect(tab.id)}
+          onKeyDown={onKeyDown}
           className={cn("record-tab", tab.id === active && "record-tab-active")}
         >
           {tab.label}

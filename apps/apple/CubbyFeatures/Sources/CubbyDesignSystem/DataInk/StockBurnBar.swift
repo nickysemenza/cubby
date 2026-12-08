@@ -18,6 +18,11 @@ package struct StockBurnBar: View {
         self.width = width
     }
 
+    /// The countdown column's width, reserved on every bar so bars line up across rows whether
+    /// or not a row has a countdown, and scaled with the caption text it holds.
+    @ScaledMetric(relativeTo: .caption2) private var daysWidth: CGFloat = 26
+    @ScaledMetric(relativeTo: .caption2) private var barHeight: CGFloat = 5
+
     private var clamped: Double { min(max(fraction, 0), 1) }
     private var isLow: Bool { clamped <= lowThreshold }
 
@@ -26,17 +31,20 @@ package struct StockBurnBar: View {
             Capsule()
                 .fill(CubbyTokens.well)
                 .overlay(alignment: .leading) {
-                    Capsule()
-                        .fill(isLow ? CubbyTokens.urgency : CubbyTokens.positive)
-                        .frame(width: max(3, width * clamped))
+                    // An empty bar draws no fill at all rather than a stub that reads as "a little".
+                    if clamped > 0 {
+                        Capsule()
+                            .fill(isLow ? CubbyTokens.urgency : CubbyTokens.positive)
+                            .frame(width: max(barHeight, width * clamped))
+                    }
                 }
                 .overlay(Capsule().strokeBorder(CubbyTokens.hairline, lineWidth: CubbyTokens.hairlineWidth))
-                .frame(width: width, height: 5)
-            if let daysLeft {
-                Text(daysLeft <= 0 ? "out" : "\(daysLeft)d")
-                    .font(.caption2.weight(.medium).monospacedDigit())
-                    .foregroundStyle(isLow ? CubbyTokens.urgency : CubbyTokens.graphiteSecondary)
-            }
+                .frame(width: width, height: barHeight)
+            Text(daysLeft.map { $0 <= 0 ? "out" : "\($0)d" } ?? "")
+                .font(.caption2.weight(.medium).monospacedDigit())
+                .foregroundStyle(isLow ? CubbyTokens.urgency : CubbyTokens.graphiteSecondary)
+                .lineLimit(1)
+                .frame(minWidth: daysWidth, alignment: .trailing)
         }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(accessibilityText)

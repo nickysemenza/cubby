@@ -60,8 +60,8 @@ function TabsList({
 /**
  * A tab trigger. Pass `count` for Sunroom counted tabs
  * (`Overview · Recipes 12 · Purchases 4`): the figure renders in SF Mono
- * tabular numerals after the label, and `0` dims instead of hiding so the
- * tab row never reflows as counts arrive. Leave `count` undefined for
+ * tabular numerals after the label, and `0` stays drawn (at full contrast)
+ * so the tab row never reflows as counts arrive. Leave `count` undefined for
  * uncounted tabs such as "Overview".
  */
 function TabsTrigger({
@@ -85,10 +85,7 @@ function TabsTrigger({
       {count !== undefined && (
         <span
           data-slot="tabs-count"
-          className={cn(
-            "font-mono text-xs font-normal tabular-nums text-muted-foreground",
-            count === 0 && "opacity-60",
-          )}
+          className="font-mono text-xs font-normal tabular-nums text-muted-foreground"
         >
           {count.toLocaleString()}
         </span>

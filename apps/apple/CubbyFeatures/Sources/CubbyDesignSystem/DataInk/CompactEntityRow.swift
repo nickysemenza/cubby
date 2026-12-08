@@ -17,9 +17,11 @@ package struct CompactEntityRow<Context: View, Rail: View, Supplement: View>: Vi
     package var titleIdentifier: String = ""
     package var titleLineLimit: Int? = RecordRowMetrics.titleLineLimit
     package var showsFallbackImage = true
-    @ViewBuilder package var context: () -> Context
-    @ViewBuilder package var rail: () -> Rail
-    @ViewBuilder package var supplement: () -> Supplement
+    // Slots are built once in `init` and stored as values, so SwiftUI can compare a row with its
+    // previous self and skip unchanged rows when the list's parent updates.
+    private let context: Context
+    private let rail: Rail
+    private let supplement: Supplement
     @Environment(\.dynamicTypeSize) private var textSize
     @ScaledMetric(relativeTo: .subheadline) private var identityWidth: CGFloat = 120
 
@@ -32,9 +34,9 @@ package struct CompactEntityRow<Context: View, Rail: View, Supplement: View>: Vi
         titleIdentifier: String = "",
         titleLineLimit: Int? = RecordRowMetrics.titleLineLimit,
         showsFallbackImage: Bool = true,
-        @ViewBuilder context: @escaping () -> Context,
-        @ViewBuilder rail: @escaping () -> Rail,
-        @ViewBuilder supplement: @escaping () -> Supplement
+        @ViewBuilder context: () -> Context,
+        @ViewBuilder rail: () -> Rail,
+        @ViewBuilder supplement: () -> Supplement
     ) {
         self.title = title
         self.imageURL = imageURL
@@ -44,9 +46,9 @@ package struct CompactEntityRow<Context: View, Rail: View, Supplement: View>: Vi
         self.titleIdentifier = titleIdentifier
         self.titleLineLimit = titleLineLimit
         self.showsFallbackImage = showsFallbackImage
-        self.context = context
-        self.rail = rail
-        self.supplement = supplement
+        self.context = context()
+        self.rail = rail()
+        self.supplement = supplement()
     }
 
     package var body: some View {
@@ -76,7 +78,7 @@ package struct CompactEntityRow<Context: View, Rail: View, Supplement: View>: Vi
                             .accessibilityIdentifier(titleIdentifier)
                             .fixedSize(horizontal: false, vertical: true)
                         if Context.self != EmptyView.self {
-                            context()
+                            context
                                 .font(RecordRowMetrics.contextFont)
                                 .foregroundStyle(.secondary)
                                 .lineLimit(textSize.isAccessibilitySize ? nil : 1)
@@ -87,13 +89,13 @@ package struct CompactEntityRow<Context: View, Rail: View, Supplement: View>: Vi
                     .frame(maxWidth: .infinity, alignment: .leading)
                     // Each rail line is its own layout subview, so `RecordRowColumns` can align
                     // the lines trailing beside the title and leading once stacked under it.
-                    if Rail.self != EmptyView.self { rail() }
+                    if Rail.self != EmptyView.self { rail }
                 }
                 // Only the rail lines take these: the identity column sets its own styles.
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 if Supplement.self != EmptyView.self {
-                    supplement()
+                    supplement
                         .font(.caption)
                 }
             }
@@ -116,8 +118,8 @@ package extension CompactEntityRow where Supplement == EmptyView {
         titleIdentifier: String = "",
         titleLineLimit: Int? = RecordRowMetrics.titleLineLimit,
         showsFallbackImage: Bool = true,
-        @ViewBuilder context: @escaping () -> Context,
-        @ViewBuilder rail: @escaping () -> Rail
+        @ViewBuilder context: () -> Context,
+        @ViewBuilder rail: () -> Rail
     ) {
         self.init(
             title: title, imageURL: imageURL, symbol: symbol, emoji: emoji, thumbnailSize: thumbnailSize,
@@ -137,7 +139,7 @@ package extension CompactEntityRow where Rail == EmptyView, Supplement == EmptyV
         titleIdentifier: String = "",
         titleLineLimit: Int? = RecordRowMetrics.titleLineLimit,
         showsFallbackImage: Bool = true,
-        @ViewBuilder context: @escaping () -> Context
+        @ViewBuilder context: () -> Context
     ) {
         self.init(
             title: title, imageURL: imageURL, symbol: symbol, emoji: emoji, thumbnailSize: thumbnailSize,
@@ -290,6 +292,9 @@ package struct RecordRailColumns: View {
 /// Bound the rail during layout rather than updating state from the resulting geometry. The first
 /// subview is the identity column; every later subview is one rail line, stacked with 1pt
 /// spacing, aligned trailing beside the identity and leading when stacked under it.
+///
+/// The cache keeps each subview's ideal width and the last width's measurements, so
+/// `placeSubviews` reuses what `sizeThatFits` measured instead of measuring every subview again.
 private struct RecordRowColumns: Layout {
     let spacing: CGFloat
     let minimumIdentityWidth: CGFloat
@@ -298,61 +303,93 @@ private struct RecordRowColumns: Layout {
     /// the identity column still keeps `minimumIdentityWidth` or the rail stacks.
     private let railShare: CGFloat = 0.6
 
+    struct Cache {
+        var identityIdeal: CGFloat
+        var railIdeal: CGFloat
+        var measured: Measurement?
+    }
+
+    /// One width's split and the heights it produces.
+    struct Measurement {
+        let width: CGFloat
+        let identityWidth: CGFloat
+        let railWidth: CGFloat
+        let stacked: Bool
+        let identityHeight: CGFloat
+        let railHeights: [CGFloat]
+        let railHeight: CGFloat
+    }
+
     private func railLines(_ subviews: Subviews) -> Subviews.SubSequence { subviews.dropFirst() }
 
-    private func widths(proposal: ProposedViewSize, subviews: Subviews) -> (
-        identity: CGFloat, rail: CGFloat, stacked: Bool
-    ) {
-        let railIdeal = railLines(subviews).map { $0.sizeThatFits(.unspecified).width }.max() ?? 0
-        let ideal = subviews[0].sizeThatFits(.unspecified).width + (railIdeal > 0 ? spacing : 0) + railIdeal
-        let width = max(0, proposal.width.flatMap { $0.isFinite ? $0 : nil } ?? ideal)
-        guard railIdeal > 0 else { return (width, 0, false) }
-        // Move facts below identity only when keeping them beside the title would crush names.
-        let stacked = width - spacing - railIdeal < minimumIdentityWidth
-        let rail = min(railIdeal, stacked ? width : width * railShare)
-        return (stacked ? width : max(0, width - spacing - rail), rail, stacked)
+    func makeCache(subviews: Subviews) -> Cache {
+        Cache(
+            identityIdeal: subviews.first?.sizeThatFits(.unspecified).width ?? 0,
+            railIdeal: railLines(subviews).map { $0.sizeThatFits(.unspecified).width }.max() ?? 0,
+            measured: nil)
     }
 
-    private func railHeight(_ subviews: Subviews, width: CGFloat) -> CGFloat {
-        let lines = railLines(subviews)
-        let heights = lines.map { $0.sizeThatFits(.init(width: width, height: nil)).height }
-        return heights.reduce(0, +) + lineSpacing * CGFloat(max(0, heights.count - 1))
+    func updateCache(_ cache: inout Cache, subviews: Subviews) {
+        cache = makeCache(subviews: subviews)
     }
 
-    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-        let (identityWidth, railWidth, stacked) = widths(proposal: proposal, subviews: subviews)
-        let identity = subviews[0].sizeThatFits(.init(width: identityWidth, height: nil))
-        guard railWidth > 0 else { return CGSize(width: identityWidth, height: identity.height) }
-        let rail = railHeight(subviews, width: railWidth)
+    private func measure(width proposed: CGFloat?, subviews: Subviews, cache: inout Cache) -> Measurement {
+        let railIdeal = cache.railIdeal
+        let ideal = cache.identityIdeal + (railIdeal > 0 ? spacing : 0) + railIdeal
+        let width = max(0, proposed.flatMap { $0.isFinite ? $0 : nil } ?? ideal)
+        if let measured = cache.measured, measured.width == width { return measured }
+
+        let identityWidth: CGFloat
+        let railWidth: CGFloat
+        let stacked: Bool
+        if railIdeal > 0 {
+            // Move facts below identity only when keeping them beside the title would crush names.
+            stacked = width - spacing - railIdeal < minimumIdentityWidth
+            railWidth = min(railIdeal, stacked ? width : width * railShare)
+            identityWidth = stacked ? width : max(0, width - spacing - railWidth)
+        } else {
+            (identityWidth, railWidth, stacked) = (width, 0, false)
+        }
+        let identityHeight = subviews[0].sizeThatFits(.init(width: identityWidth, height: nil)).height
+        let railHeights =
+            railWidth > 0
+            ? railLines(subviews).map { $0.sizeThatFits(.init(width: railWidth, height: nil)).height } : []
+        let measurement = Measurement(
+            width: width, identityWidth: identityWidth, railWidth: railWidth, stacked: stacked,
+            identityHeight: identityHeight, railHeights: railHeights,
+            railHeight: railHeights.reduce(0, +) + lineSpacing * CGFloat(max(0, railHeights.count - 1)))
+        cache.measured = measurement
+        return measurement
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout Cache) -> CGSize {
+        let m = measure(width: proposal.width, subviews: subviews, cache: &cache)
+        guard m.railWidth > 0 else { return CGSize(width: m.identityWidth, height: m.identityHeight) }
         return CGSize(
-            width: stacked ? identityWidth : identityWidth + spacing + railWidth,
-            height: stacked ? identity.height + 2 + rail : max(identity.height, rail))
+            width: m.stacked ? m.identityWidth : m.identityWidth + spacing + m.railWidth,
+            height: m.stacked ? m.identityHeight + 2 + m.railHeight : max(m.identityHeight, m.railHeight))
     }
 
     func placeSubviews(
-        in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()
+        in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout Cache
     ) {
-        let (identityWidth, railWidth, stacked) = widths(
-            proposal: .init(width: bounds.width, height: nil), subviews: subviews)
+        let m = measure(width: bounds.width, subviews: subviews, cache: &cache)
         subviews[0].place(
             at: bounds.origin, anchor: .topLeading,
-            proposal: .init(width: identityWidth, height: nil))
-        guard railWidth > 0 else {
+            proposal: .init(width: m.identityWidth, height: nil))
+        guard m.railWidth > 0 else {
             for line in railLines(subviews) {
                 line.place(at: bounds.origin, anchor: .topLeading, proposal: .zero)
             }
             return
         }
         var y = bounds.minY
-        if stacked {
-            y += subviews[0].sizeThatFits(.init(width: identityWidth, height: nil)).height + 2
-        }
-        let proposal = ProposedViewSize(width: railWidth, height: nil)
-        for line in railLines(subviews) {
-            let height = line.sizeThatFits(proposal).height
+        if m.stacked { y += m.identityHeight + 2 }
+        let proposal = ProposedViewSize(width: m.railWidth, height: nil)
+        for (line, height) in zip(railLines(subviews), m.railHeights) {
             line.place(
-                at: CGPoint(x: stacked ? bounds.minX : bounds.maxX, y: y),
-                anchor: stacked ? .topLeading : .topTrailing, proposal: proposal)
+                at: CGPoint(x: m.stacked ? bounds.minX : bounds.maxX, y: y),
+                anchor: m.stacked ? .topLeading : .topTrailing, proposal: proposal)
             y += height + lineSpacing
         }
     }

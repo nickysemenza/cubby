@@ -9,7 +9,7 @@ import { formatCompactCurrency } from "~/lib/number-format";
 
 const figureText = {
   fill: "var(--muted-foreground)",
-  fontSize: 10.5,
+  fontSize: 11,
   fontFamily: "var(--font-mono)",
 };
 
@@ -54,7 +54,7 @@ export const nivoChartTheme = {
   labels: {
     text: {
       fill: "var(--foreground)",
-      fontSize: 10.5,
+      fontSize: 11,
       fontFamily: "var(--font-mono)",
     },
   },

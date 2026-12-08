@@ -418,14 +418,17 @@ export function WhyValue({
       {glyph ? (
         <PopoverTrigger
           render={
+            // oxlint-disable-next-line jsx-a11y/control-has-associated-label -- Named by its children: the chip's visible word ("Stale", "AI") leads, so speech users can say what they see, then an sr-only tail.
             <button
               type="button"
-              aria-label={triggerLabel}
               className="relative z-[1] inline-flex rounded-chip outline-none hover:brightness-95 focus-visible:ring-2 focus-visible:ring-ring"
             />
           }
         >
           <ProvenanceGlyph kind={glyph} />
+          <span className="sr-only">
+            : how {label.toLowerCase()} is determined
+          </span>
         </PopoverTrigger>
       ) : (
         <PopoverTrigger

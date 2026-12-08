@@ -78,11 +78,11 @@ function CommandInput({
 }) {
   return (
     <div data-slot="command-input-wrapper" className="border-b border-border p-2">
-      <InputGroup className="min-h-11 bg-input/20 sm:min-h-9 dark:bg-input/30">
+      <InputGroup className="min-h-11 bg-well sm:min-h-9">
         <CommandPrimitive.Input
           data-slot="command-input"
           className={cn(
-            "w-full text-base outline-hidden disabled:cursor-not-allowed disabled:opacity-50 sm:text-sm",
+            "w-full text-sm outline-hidden max-sm:text-lg disabled:cursor-not-allowed disabled:opacity-50",
             className,
           )}
           {...props}

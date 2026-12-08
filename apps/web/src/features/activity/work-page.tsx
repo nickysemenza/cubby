@@ -295,9 +295,12 @@ function NeedsDetail({
   const entity = needsYouEntity(item);
   const offer = triageOffer(item);
   const answered = decision.answered.has(item.cluster.key);
+  const proposal = isMachineryProposal(item) && !answered;
   return (
     <IridescentProposalFrame
-      active={isMachineryProposal(item) && !answered}
+      active={proposal}
+      // The border alone never says "proposal"; the pill's words do.
+      showLabel
       innerClassName="flex flex-col gap-2 p-3.5"
     >
       <h4 className="text-sm font-semibold text-foreground-strong">
@@ -485,10 +488,9 @@ function LiveWork() {
           <span aria-hidden="true" className="size-2 rounded-full bg-running" />
           Live work
         </TrayTitle>
-        <p
-          aria-live="polite"
-          className="flex flex-wrap items-center gap-x-3 font-mono text-xs text-muted-foreground tabular-nums"
-        >
+        {/* Not a live region: these counts move on every poll, and a reader
+            should hear them when they look, not each time Cubby works. */}
+        <p className="flex flex-wrap items-center gap-x-3 font-mono text-xs text-muted-foreground tabular-nums">
           {hydrated && work.data ? (
             <>
               <span className={running ? "font-semibold text-running" : ""}>

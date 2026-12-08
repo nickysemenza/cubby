@@ -85,6 +85,9 @@ private struct CameraSurface: View {
     @State private var locationPhoto: PhotoCaptureModel?
     @State private var shutterCount = 0
 
+    /// The glass panel's corner radius; trays inside draw concentric corners against it.
+    private static let panelRadius: CGFloat = 28
+
     var body: some View {
         layout
             .onAppear {
@@ -211,8 +214,10 @@ private struct CameraSurface: View {
                         if showsShutter { shutter }
                         panel
                             .frame(height: panelHeight)
-                            .glassEffect(.regular, in: .rect(cornerRadius: 28))
-                            .clipShape(.rect(cornerRadius: 28))
+                            .glassEffect(.regular, in: .rect(cornerRadius: Self.panelRadius))
+                            .clipShape(.rect(cornerRadius: Self.panelRadius))
+                            // Trays inside draw concentric corners against the panel.
+                            .containerShape(.rect(cornerRadius: Self.panelRadius))
                         CameraModeSwitcher(mode: $camera.mode, overCamera: true)
                     }
                     .padding(.horizontal, CubbyTokens.Space.md)

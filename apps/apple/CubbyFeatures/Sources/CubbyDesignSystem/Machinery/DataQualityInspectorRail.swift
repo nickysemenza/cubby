@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// One actionable gap in the rail's `✦ What needs to happen` tray.
+/// One actionable gap in the rail's `What needs to happen` tray.
 package struct InspectorGap: Identifiable, Hashable {
     package let id: String
     package let label: String
@@ -26,7 +26,7 @@ package struct InspectorFact: Identifiable, Hashable {
 }
 
 /// The validation and action rail beside a selected record: the live quality meter, the
-/// `✦ What needs to happen` gap cards, pending proposals (iridescent, unconfirmed), and a provenance
+/// `What needs to happen` gap cards, pending proposals (iridescent, unconfirmed), and a provenance
 /// summary. It is presentation only: the caller loads the record and supplies every value, so the
 /// same rail fills the Mac `.inspector` and a Dossier column.
 package struct DataQualityInspectorRail<Header: View>: View {
@@ -44,13 +44,13 @@ package struct DataQualityInspectorRail<Header: View>: View {
     package var error: String? = nil
     package var onOpenDossier: (() -> Void)? = nil
     package var onReviewProposals: (() -> Void)? = nil
-    @ViewBuilder package var header: () -> Header
+    private let header: Header
 
     package init(
         score: Double?, statusLabel: String?, gaps: [Gap], pendingProposals: Int = 0,
         provenance: [Fact] = [], isLoading: Bool = false, error: String? = nil,
         onOpenDossier: (() -> Void)? = nil, onReviewProposals: (() -> Void)? = nil,
-        @ViewBuilder header: @escaping () -> Header
+        @ViewBuilder header: () -> Header
     ) {
         self.score = score
         self.statusLabel = statusLabel
@@ -61,13 +61,13 @@ package struct DataQualityInspectorRail<Header: View>: View {
         self.error = error
         self.onOpenDossier = onOpenDossier
         self.onReviewProposals = onReviewProposals
-        self.header = header
+        self.header = header()
     }
 
     package var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: CubbyTokens.Space.md) {
-                header()
+                header
                 qualityCard
                 if pendingProposals > 0 { proposalsCard }
                 gapsTray
@@ -79,8 +79,9 @@ package struct DataQualityInspectorRail<Header: View>: View {
                     ) {
                         onOpenDossier()
                     }
-                    .keyboardShortcut(.return, modifiers: [])
-                    .help("Open the full record (Return)")
+                    // No Return shortcut: Return belongs to the focused search field or inline
+                    // editor, and the table's own primary action already opens the selection.
+                    .help("Open the full record (or double-click the row, or press Return in the table)")
                 }
             }
             .padding(CubbyTokens.Space.md)
@@ -123,7 +124,10 @@ package struct DataQualityInspectorRail<Header: View>: View {
     private var proposalsCard: some View {
         SheetCard(spacing: CubbyTokens.Space.xs) {
             HStack(spacing: CubbyTokens.Space.xs) {
-                Text("✦").accessibilityHidden(true)
+                Image(systemName: "sparkle")
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(CubbyTokens.info)
+                    .accessibilityHidden(true)
                 Text("\(pendingProposals) \(pendingProposals == 1 ? "proposal" : "proposals") to confirm")
                     .font(.subheadline.weight(.semibold))
             }
@@ -136,7 +140,7 @@ package struct DataQualityInspectorRail<Header: View>: View {
     }
 
     private var gapsTray: some View {
-        TrayContainer("✦ What needs to happen") {
+        TrayContainer("What needs to happen", symbol: "sparkle") {
             if gaps.isEmpty {
                 Text(isLoading ? "Checking…" : "Nothing. This record is complete.")
                     .font(.subheadline)

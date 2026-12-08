@@ -29,6 +29,7 @@ import {
   matchesMediaQuery,
   subscribeMediaQuery,
 } from "~/lib/hooks/use-media-query";
+import { useScopedHotkeys } from "~/lib/hooks/use-scoped-hotkeys";
 import { Button } from "~/ui/primitives/button";
 import { Sheet, SheetContent, SheetTitle } from "~/ui/primitives/sheet";
 import { NestedSheet } from "~/ui/surfaces/nested-sheet";
@@ -174,13 +175,6 @@ export interface UseEntityPreviewOptions {
 
 /** Which continuum level shows the open record. */
 type ContinuumLevel = "peek" | "sheet";
-
-const isTypingTarget = (target: EventTarget | null) =>
-  target instanceof HTMLElement &&
-  (target.isContentEditable ||
-    target.closest(
-      "input, textarea, select, button, a, [contenteditable=''], [contenteditable=true], [role=combobox], [role=listbox], [role=menu], [role=dialog], [role=alertdialog]",
-    ) !== null);
 
 // Module-level so its identity never changes across renders — a component
 // defined inside the hook body would get a fresh identity on every host
@@ -613,29 +607,15 @@ export function useEntityPreview(
 
   // Space peeks the current row, or puts an open peek away. Keys typed into
   // a field, a control or a dialog stay theirs.
-  const continuumKeyState = useRef({ preview, isInspectorOpen, level });
-  continuumKeyState.current = { preview, isInspectorOpen, level };
-  useEffect(() => {
-    if (!continuum) return;
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (
-        event.key !== " " ||
-        event.defaultPrevented ||
-        event.metaKey ||
-        event.ctrlKey ||
-        event.altKey ||
-        isTypingTarget(event.target)
-      )
-        return;
-      const state = continuumKeyState.current;
-      if (!state.preview) return;
-      event.preventDefault();
-      if (state.isInspectorOpen && state.level === "peek") closePreview();
-      else if (!state.isInspectorOpen) openAt("peek");
-    };
-    document.addEventListener("keydown", onKeyDown);
-    return () => document.removeEventListener("keydown", onKeyDown);
-  }, [closePreview, continuum, openAt]);
+  useScopedHotkeys(
+    (event) => {
+      if (event.key !== " " || !preview) return false;
+      if (isInspectorOpen && level === "peek") closePreview();
+      else if (!isInspectorOpen) openAt("peek");
+      return true;
+    },
+    { enabled: continuum, ignoreInteractive: true },
+  );
 
   const inspector = useMemo(
     () =>

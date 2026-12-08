@@ -4,6 +4,7 @@ import { cn } from "cn";
 import type { ReactNode } from "react";
 
 import { formatCount } from "~/lib/number-format";
+import { RunningPulse } from "~/ui/machinery/running-pulse";
 
 export type DispatchStatus = {
   /** Background work items running right now; undefined until the read lands. */
@@ -17,23 +18,6 @@ export type DispatchStatus = {
   /** The status read failed or may be out of date. */
   behind: boolean;
 };
-
-/** The ocean-cyan running pulse; still under reduced motion. */
-function RunningPulse({ active }: { active: boolean }) {
-  return (
-    <span aria-hidden="true" className="relative flex size-2 shrink-0">
-      {active ? (
-        <span className="absolute inline-flex size-full animate-ping rounded-full bg-running opacity-60 motion-reduce:animate-none" />
-      ) : null}
-      <span
-        className={cn(
-          "relative inline-flex size-2 rounded-full",
-          active ? "bg-running" : "bg-muted-foreground/40",
-        )}
-      />
-    </span>
-  );
-}
 
 function runningPhrase({ running, queued }: DispatchStatus) {
   if (running === undefined) return "Checking work…";

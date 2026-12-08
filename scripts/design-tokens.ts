@@ -315,8 +315,91 @@ function sync(path: string, content: string, check: boolean) {
   }
 }
 
+function relativeLuminance(hex: string) {
+  const { red, green, blue } = components(hex);
+  const linear = (channel: number) =>
+    channel <= 0.03928 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4;
+  return 0.2126 * linear(red) + 0.7152 * linear(green) + 0.0722 * linear(blue);
+}
+
+function contrastRatio(first: string, second: string) {
+  const l1 = relativeLuminance(first);
+  const l2 = relativeLuminance(second);
+  const [bright, dark] = l1 >= l2 ? [l1, l2] : [l2, l1];
+  return (bright + 0.05) / (dark + 0.05);
+}
+
+function assertContrastFloors(colors: Record<string, ColorRole>) {
+  const pairs: ReadonlyArray<readonly [string, string, number]> = [
+    // Ink ladder across every concentric surface (WCAG 2.2 AA 1.4.3).
+    ["foreground", "canvas", 4.5],
+    ["foreground", "tray", 4.5],
+    ["foreground", "surface", 4.5],
+    ["foreground", "inset", 4.5],
+    ["foreground-secondary", "canvas", 4.5],
+    ["foreground-secondary", "tray", 4.5],
+    ["foreground-secondary", "surface", 4.5],
+    ["foreground-secondary", "inset", 4.5],
+    ["graphite-secondary", "canvas", 4.5],
+    ["graphite-secondary", "tray", 4.5],
+    ["graphite-secondary", "surface", 4.5],
+    ["graphite-secondary", "inset", 4.5],
+    // CTA, signal, and semantic badge/text pairs.
+    ["on-accent", "interaction", 4.5],
+    ["signal-ink", "signal", 4.5],
+    ["work-needs-ink", "signal", 4.5],
+    ["urgency", "urgency-surface", 4.5],
+    ["urgency", "surface", 4.5],
+    ["warning", "warning-surface", 4.5],
+    ["warning", "surface", 4.5],
+    ["warning-ink", "warning-surface", 4.5],
+    ["positive", "positive-surface", 4.5],
+    ["positive", "surface", 4.5],
+    ["destructive", "destructive-surface", 4.5],
+    ["destructive", "surface", 4.5],
+    ["info", "info-surface", 4.5],
+    ["info", "surface", 4.5],
+    ["link", "link-surface", 4.5],
+    ["link", "surface", 4.5],
+    ["action-change", "action-change-surface", 4.5],
+    // Domain inks on tinted domain surfaces.
+    ["domain-plan", "domain-plan-surface", 4.5],
+    ["domain-cook", "domain-cook-surface", 4.5],
+    ["domain-pantry", "domain-pantry-surface", 4.5],
+    ["domain-garden", "domain-garden-surface", 4.5],
+    ["domain-house", "domain-house-surface", 4.5],
+    ["domain-purchases", "domain-purchases-surface", 4.5],
+    ["domain-finance", "domain-finance-surface", 4.5],
+    // Non-text form control border contrast (WCAG 2.2 AA 1.4.11).
+    ["input-border", "surface", 3.0],
+  ];
+  for (const [fg, bg, minimum] of pairs) {
+    const fgRole = colors[fg];
+    const bgRole = colors[bg];
+    if (!fgRole || !bgRole) {
+      throw new Error(`Missing color role for contrast guard: ${fg} / ${bg}`);
+    }
+    for (const scheme of ["light", "dark"] as const) {
+      const ratio = contrastRatio(fgRole[scheme], bgRole[scheme]);
+      if (ratio < minimum) {
+        throw new Error(
+          `Design token contrast failure (${scheme}): ${fg} (${fgRole[scheme]}) on ${bg} (${bgRole[scheme]}) is ${ratio.toFixed(2)}:1 (requires >= ${minimum}:1)`,
+        );
+      }
+    }
+  }
+  if (
+    colors.interaction?.dark.toLowerCase() === colors.signal?.dark.toLowerCase()
+  ) {
+    throw new Error(
+      "Warm Dark interaction CTA must stay distinct from Citron attention signal.",
+    );
+  }
+}
+
 function main() {
   const { colors, values, iridescentProposalBorder } = tokens;
+  assertContrastFloors(colors);
   const check = process.argv.includes("--check");
   sync(
     join(root, "packages/design-tokens/brand.css"),

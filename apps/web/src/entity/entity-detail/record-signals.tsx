@@ -494,7 +494,7 @@ export function RecordGlance<E extends GenericDetailEntity>({
                 </PopoverTrigger>
                 <PopoverContent
                   align="start"
-                  className="max-h-[min(32rem,var(--available-height))] w-[min(26rem,calc(100vw-1rem))] overflow-y-auto"
+                  className="max-h-[min(32rem,var(--available-height))] w-[min(26rem,calc(100vw-1rem))] overflow-y-auto overscroll-contain"
                 >
                   <SummarySlotBody
                     entity={entity}
@@ -706,7 +706,7 @@ export function RecordNeedsBar<E extends GenericDetailEntity>({
         >
           {/* Pending Suggestions are unconfirmed machinery proposals: the
               iridescent hairline marks them until each is decided. */}
-          <IridescentProposalFrame innerClassName="p-2">
+          <IridescentProposalFrame showLabel innerClassName="p-2">
             <Suspense fallback={<Skeleton className="h-10 w-full" />}>
               <RecordProposals key={record.id} id={record.id} />
             </Suspense>

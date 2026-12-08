@@ -15,6 +15,7 @@ package struct LifecycleStepperView: View {
     }
 
     @Environment(\.dynamicTypeSize) private var textSize
+    @ScaledMetric(relativeTo: .caption2) private var markSize: CGFloat = 16
 
     package var body: some View {
         let layout =
@@ -22,12 +23,15 @@ package struct LifecycleStepperView: View {
             ? AnyLayout(VStackLayout(alignment: .leading, spacing: CubbyTokens.Space.xs))
             : AnyLayout(HStackLayout(alignment: .top, spacing: 0))
         layout {
-            ForEach(Array(steps.enumerated()), id: \.offset) { index, step in
+            // Step names are unique within a lifecycle, so each step keeps its identity (and its
+            // animation) when the list changes.
+            ForEach(Array(steps.enumerated()), id: \.element) { index, step in
                 stepView(index: index, title: step)
             }
         }
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(accessibilityText)
+        .accessibilityLabel("Lifecycle")
+        .accessibilityValue(accessibilityValue)
     }
 
     @ViewBuilder private func stepView(index: Int, title: String) -> some View {
@@ -41,11 +45,11 @@ package struct LifecycleStepperView: View {
                     done || isCurrent ? CubbyTokens.cta : CubbyTokens.hairlineStrong,
                     lineWidth: isCurrent ? 2 : 1)
             if done {
-                Image(systemName: "checkmark").font(.system(size: 8, weight: .bold))
+                Image(systemName: "checkmark").font(.system(size: markSize / 2, weight: .bold))
                     .foregroundStyle(CubbyTokens.onAccent)
             }
         }
-        .frame(width: 16, height: 16)
+        .frame(width: markSize, height: markSize)
         if textSize.isAccessibilitySize {
             HStack(spacing: CubbyTokens.Space.sm) {
                 mark
@@ -77,8 +81,8 @@ package struct LifecycleStepperView: View {
             .frame(maxWidth: .infinity)
     }
 
-    private var accessibilityText: String {
-        guard current < steps.count else { return "Lifecycle complete: \(steps.joined(separator: ", "))" }
+    private var accessibilityValue: String {
+        guard current < steps.count else { return "Complete: \(steps.joined(separator: ", "))" }
         return "Step \(current + 1) of \(steps.count), \(steps[current])"
     }
 }

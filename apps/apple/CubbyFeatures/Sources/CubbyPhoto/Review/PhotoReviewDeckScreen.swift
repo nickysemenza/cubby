@@ -34,16 +34,22 @@ package struct PhotoDeckOutcome {
 package struct PhotoReviewDeckScreen: View {
     package let batch: PhotoDeckBatch
     package let onFinish: (PhotoDeckOutcome) -> Void
+    private let cards: [ReviewDeckCard]
 
     package init(batch: PhotoDeckBatch, onFinish: @escaping (PhotoDeckOutcome) -> Void) {
         self.batch = batch
         self.onFinish = onFinish
+        cards = Self.cards(for: batch)
+        _ledger = State(initialValue: ReviewDeckLedger(cards: cards))
     }
 
     @Environment(\.dismiss) private var dismiss
-    @State private var decisions: [String: ReviewDeckDecision] = [:]
+    /// Decisions and their undo history together, so Reset clears both at once.
+    @State private var ledger: ReviewDeckLedger
+    /// The top card is being swiped, so the page stops scrolling under it.
+    @State private var deckDragging = false
 
-    private var cards: [ReviewDeckCard] {
+    private static func cards(for batch: PhotoDeckBatch) -> [ReviewDeckCard] {
         batch.items.map { item in
             let tag = batch.tags[item.id]
             let conflict = item.existingImageID != nil
@@ -58,18 +64,16 @@ package struct PhotoReviewDeckScreen: View {
     }
 
     private var individual: [PhotoSelectionItem] {
-        let flagged = Set(cards.filter { $0.needsReview }.map(\.id))
-        return batch.items.filter { item in
-            let decision = decisions[item.id]
-            return decision == .edit || (flagged.contains(item.id) && decision != .skip)
-        }
+        let ids = Set(ledger.individual)
+        return batch.items.filter { ids.contains($0.id) }
     }
 
     package var body: some View {
+        let individual = individual
         NavigationStack {
             ScrollView {
                 StackedPhotoReviewDeckView(
-                    cards: cards, decisions: $decisions,
+                    cards: cards, ledger: $ledger,
                     onEdit: { _ in },
                     onAcceptClean: { clean in
                         let ids = Set(clean.map(\.id))
@@ -83,6 +87,9 @@ package struct PhotoReviewDeckScreen: View {
                     .accessibilityIdentifier("photoDeck.individual")
                 }
             }
+            .scrollDisabled(deckDragging)
+            .scrollBounceBehavior(.basedOnSize)
+            .onPreferenceChange(ReviewDeckDraggingKey.self) { deckDragging = $0 }
             .background(CubbyTokens.canvas)
             .navigationTitle("Review captures")
             #if os(iOS)
@@ -93,8 +100,8 @@ package struct PhotoReviewDeckScreen: View {
                     Button("Camera") { dismiss() }
                 }
                 ToolbarItem(placement: .primaryAction) {
-                    Button("Reset") { decisions = [:] }
-                        .disabled(decisions.isEmpty)
+                    Button("Reset") { ledger.reset() }
+                        .disabled(ledger.isPristine)
                 }
             }
         }

@@ -1,17 +1,19 @@
 import SwiftUI
 
-/// Where a value came from, as an inline glyph beside the value: `↳ Inherited`, `✦ AI suggested`,
-/// `◆ Direct`, or `⚠ Conflict`. Tapping opens the What-If sheet with the inheritance chain, the
+/// Where a value came from, as an inline symbol beside the value: Inherited
+/// (`arrow.turn.down.right`), AI suggested (`sparkle`), Direct (`diamond.fill`), or Conflict
+/// (`exclamationmark.triangle.fill`). The symbol is decoration; the word carries the meaning. Tapping opens the What-If sheet with the inheritance chain, the
 /// source evidence, and what changing it would cascade to.
 package enum Provenance: Hashable, CaseIterable {
     case inherited, aiSuggested, direct, conflict
 
-    package var glyph: String {
+    /// The SF Symbol drawn before the label.
+    package var symbol: String {
         switch self {
-        case .inherited: "↳"
-        case .aiSuggested: "✦"
-        case .direct: "◆"
-        case .conflict: "⚠"
+        case .inherited: "arrow.turn.down.right"
+        case .aiSuggested: "sparkle"
+        case .direct: "diamond.fill"
+        case .conflict: "exclamationmark.triangle.fill"
         }
     }
 
@@ -94,7 +96,9 @@ package struct ProvenanceChip: View {
             showingWhatIf = true
         } label: {
             HStack(spacing: 3) {
-                Text(explanation.provenance.glyph).accessibilityHidden(true)
+                Image(systemName: explanation.provenance.symbol)
+                    .imageScale(.small)
+                    .accessibilityHidden(true)
                 Text(explanation.provenance.label)
             }
             .font(.caption2.weight(.semibold))
@@ -141,9 +145,14 @@ package struct WhatIfSheet: View {
                         HStack(alignment: .firstTextBaseline) {
                             Text(explanation.field).cubbyEyebrow()
                             Spacer()
-                            Text("\(explanation.provenance.glyph) \(explanation.provenance.label)")
-                                .font(.caption.weight(.semibold))
-                                .foregroundStyle(explanation.provenance.tint)
+                            HStack(spacing: 3) {
+                                Image(systemName: explanation.provenance.symbol)
+                                    .imageScale(.small)
+                                    .accessibilityHidden(true)
+                                Text(explanation.provenance.label)
+                            }
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(explanation.provenance.tint)
                         }
                         Text(explanation.value).font(.cubbyHeadline).monospacedDigit()
                     }
@@ -151,8 +160,10 @@ package struct WhatIfSheet: View {
                         TrayContainer("Inheritance chain", symbol: "arrow.turn.down.right") {
                             ForEach(Array(explanation.chain.enumerated()), id: \.element.id) { index, step in
                                 HStack(alignment: .top, spacing: CubbyTokens.Space.sm) {
-                                    Text(index == 0 ? "◆" : "↳")
+                                    Image(systemName: index == 0 ? "diamond.fill" : "arrow.turn.down.right")
+                                        .font(.footnote.weight(.semibold))
                                         .foregroundStyle(CubbyTokens.graphiteSecondary)
+                                        .frame(width: 16)
                                         .accessibilityHidden(true)
                                     VStack(alignment: .leading, spacing: 2) {
                                         Text(step.title).font(.subheadline.weight(.medium))

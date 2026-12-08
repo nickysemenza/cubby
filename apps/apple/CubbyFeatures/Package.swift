@@ -82,6 +82,13 @@ let package = Package(
             ],
             swiftSettings: appSettings
         ),
+        // Host-only Swift Testing for the design system's pure logic:
+        // `swift test --package-path apps/apple/CubbyFeatures`.
+        .testTarget(
+            name: "CubbyDesignSystemTests",
+            dependencies: ["CubbyDesignSystem"],
+            swiftSettings: appSettings
+        ),
     ],
     swiftLanguageModes: [.v6]
 )

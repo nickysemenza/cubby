@@ -109,7 +109,8 @@ export function EntityPeek({
           entity={entity}
           images={recordCover(record)}
           size={36}
-          alt={title}
+          // Decorative: the record's title is printed right beside it.
+          alt=""
           fallback={<MonogramTile label={title} domain={domain} size="md" />}
         />
       }

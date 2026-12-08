@@ -29,8 +29,11 @@ package struct ReviewDeckCard: Identifiable, Hashable {
     package func hash(into hasher: inout Hasher) { hasher.combine(id) }
 }
 
-package enum ReviewDeckDecision: Hashable {
-    case keep, skip, edit
+package extension ReviewDeckLedger {
+    /// A fresh ledger over these cards, in deck order.
+    init(cards: [ReviewDeckCard]) {
+        self.init(order: cards.map(\.id), flagged: Set(cards.filter(\.needsReview).map(\.id)))
+    }
 }
 
 /// The swipeable 3D card stack: drag the top card right to Keep or left to Skip, or use the
@@ -39,73 +42,70 @@ package enum ReviewDeckDecision: Hashable {
 /// Edit back to the caller; flagged cards are excluded and stay for individual review.
 package struct StackedPhotoReviewDeckView: View {
     package let cards: [ReviewDeckCard]
-    @Binding package var decisions: [String: ReviewDeckDecision]
+    @Binding package var ledger: ReviewDeckLedger
     /// Opens one card for individual routing.
     package let onEdit: (ReviewDeckCard) -> Void
     /// Accepts the clean batch, in deck order.
     package let onAcceptClean: ([ReviewDeckCard]) -> Void
 
     package init(
-        cards: [ReviewDeckCard], decisions: Binding<[String: ReviewDeckDecision]>,
+        cards: [ReviewDeckCard], ledger: Binding<ReviewDeckLedger>,
         onEdit: @escaping (ReviewDeckCard) -> Void, onAcceptClean: @escaping ([ReviewDeckCard]) -> Void
     ) {
         self.cards = cards
-        _decisions = decisions
+        _ledger = ledger
         self.onEdit = onEdit
         self.onAcceptClean = onAcceptClean
     }
 
-    @State private var history: [String] = []
-    @State private var drag: CGSize = .zero
+    /// Which way the last decided card leaves (or an undone card returns). A reference, so the
+    /// removal transition reads the decision made in the same update that removed the card.
+    @State private var exit = DeckExit()
+    @AccessibilityFocusState private var focus: DeckFocus?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-    private static let threshold: CGFloat = 110
-
-    private var remaining: [ReviewDeckCard] { cards.filter { decisions[$0.id] == nil } }
-    private var cleanBatch: [ReviewDeckCard] {
-        cards.filter { card in
-            !card.needsReview && (decisions[card.id] == nil || decisions[card.id] == .keep)
-        }
-    }
-    private var flaggedCount: Int {
-        cards.filter { $0.needsReview && decisions[$0.id] != .skip }.count
-    }
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     package var body: some View {
+        let byID = Dictionary(cards.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        let remaining = ledger.remaining.compactMap { byID[$0] }
         VStack(spacing: CubbyTokens.Space.md) {
-            progress
-            stack
+            progress(remaining: remaining)
+            stack(remaining: remaining)
                 .frame(maxWidth: .infinity)
                 .frame(height: 380)
-            actions
-            hero
+            actions(top: remaining.first)
+            hero(clean: ledger.cleanBatch.compactMap { byID[$0] })
         }
         .padding(CubbyTokens.Space.md)
     }
 
+    private func position(of remaining: [ReviewDeckCard]) -> Int {
+        cards.count - remaining.count + 1
+    }
+
     // MARK: Progress
 
-    private var progress: some View {
+    private func progress(remaining: [ReviewDeckCard]) -> some View {
         VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
             HStack {
                 Text(
                     remaining.isEmpty
                         ? "All \(cards.count) reviewed"
-                        : "\(cards.count - remaining.count + 1) of \(cards.count)"
+                        : "\(position(of: remaining)) of \(cards.count)"
                 )
                 .font(.subheadline.weight(.semibold).monospacedDigit())
                 Spacer()
                 Button("Undo", systemImage: "arrow.uturn.backward", action: undo)
                     .labelStyle(.titleAndIcon)
                     .buttonStyle(.cubbyQuiet)
-                    .disabled(history.isEmpty)
+                    .disabled(!ledger.canUndo)
                     .keyboardShortcut("z", modifiers: .command)
                     .accessibilityIdentifier("photoDeck.undo")
             }
             HStack(spacing: 3) {
-                ForEach(cards) { card in
+                ForEach(ledger.order, id: \.self) { id in
                     Capsule()
-                        .fill(segmentColor(decisions[card.id]))
+                        .fill(segmentColor(ledger[id]))
                         .frame(height: 4)
                 }
             }
@@ -124,31 +124,192 @@ package struct StackedPhotoReviewDeckView: View {
 
     // MARK: Stack
 
-    private var stack: some View {
-        ZStack {
+    private func stack(remaining: [ReviewDeckCard]) -> some View {
+        let total = cards.count
+        let first = position(of: remaining)
+        return ZStack {
             if remaining.isEmpty {
                 ContentUnavailableView(
                     "Deck reviewed", systemImage: "checkmark.circle",
                     description: Text("Accept the clean photos, or undo to change a decision."))
             }
             ForEach(Array(remaining.prefix(3).enumerated().reversed()), id: \.element.id) { depth, card in
-                cardView(card, depth: depth)
+                DeckCard(
+                    card: card, depth: depth, position: first + depth, total: total,
+                    focus: $focus, onDecide: { decide($0, card) }
+                )
+                .transition(DeckTransition(exit: exit, depth: depth, reduceMotion: reduceMotion))
+                .zIndex(Double(3 - depth))
             }
         }
     }
 
-    private func cardView(_ card: ReviewDeckCard, depth: Int) -> some View {
-        let isTop = depth == 0
+    // MARK: Actions
+
+    private func actions(top: ReviewDeckCard?) -> some View {
+        let layout =
+            dynamicTypeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(spacing: CubbyTokens.Space.sm))
+            : AnyLayout(HStackLayout(spacing: CubbyTokens.Space.sm))
+        return layout {
+            deckButton("Skip", symbol: "xmark", role: .secondary, decision: .skip, top: top)
+            deckButton("Edit", symbol: "pencil", role: .quiet, decision: .edit, top: top)
+            deckButton("Keep", symbol: "checkmark", role: .primary, decision: .keep, top: top)
+        }
+        .disabled(top == nil)
+    }
+
+    private func deckButton(
+        _ title: String, symbol: String, role: CubbyButtonStyle.Role, decision: ReviewDeckDecision,
+        top: ReviewDeckCard?
+    ) -> some View {
+        Button {
+            if let top { decide(decision, top) }
+        } label: {
+            Label(title, systemImage: symbol)
+        }
+        .buttonStyle(.cubby(role, fullWidth: true))
+        .accessibilityIdentifier("photoDeck.\(title.lowercased())")
+    }
+
+    private func hero(clean: [ReviewDeckCard]) -> some View {
+        let flaggedCount = ledger.flaggedCount
+        return VStack(spacing: CubbyTokens.Space.xs) {
+            Button {
+                onAcceptClean(clean)
+            } label: {
+                Text(clean.count == 1 ? "Accept 1 clean" : "Accept all \(clean.count) clean")
+                    .font(.headline)
+            }
+            .buttonStyle(.cubby(.primary, fullWidth: true))
+            .disabled(clean.isEmpty)
+            .accessibilityFocused($focus, equals: .acceptClean)
+            .accessibilityIdentifier("photoDeck.acceptClean")
+            if flaggedCount > 0 {
+                Text(
+                    "\(flaggedCount) flagged \(flaggedCount == 1 ? "photo stays" : "photos stay") for individual review"
+                )
+                .font(.caption)
+                .foregroundStyle(CubbyTokens.graphiteSecondary)
+            }
+        }
+    }
+
+    // MARK: Decisions
+
+    private var deckAnimation: Animation {
+        reduceMotion ? .easeOut(duration: 0.12) : .spring(response: 0.32, dampingFraction: 0.82)
+    }
+
+    private func decide(_ decision: ReviewDeckDecision, _ card: ReviewDeckCard) {
+        guard ledger[card.id] == nil else { return }
+        exit.decision = decision
+        withAnimation(deckAnimation) {
+            ledger.record(decision, for: card.id)
+        }
+        if decision == .edit { onEdit(card) }
+        announce(decision.announcement)
+    }
+
+    private func undo() {
+        guard let last = ledger.history.last else { return }
+        exit.decision = ledger[last] ?? .keep
+        withAnimation(deckAnimation) {
+            _ = ledger.undo()
+        }
+        announce("Undid. \(cards.first(where: { $0.id == last })?.title ?? "Photo") is back on top")
+    }
+
+    /// Speaks the outcome, then moves VoiceOver to the new top card (or to Accept once the deck
+    /// is empty) so the next decision starts where the reader already is.
+    private func announce(_ message: String) {
+        let remaining = ledger.remaining
+        let progress =
+            remaining.isEmpty
+            ? "All \(cards.count) reviewed"
+            : "\(cards.count - remaining.count + 1) of \(cards.count)"
+        AccessibilityNotification.Announcement("\(message). \(progress)").post()
+        focus = remaining.first.map(DeckFocus.card) ?? .acceptClean
+    }
+}
+
+private enum DeckFocus: Hashable {
+    case card(String)
+    case acceptClean
+}
+
+private extension ReviewDeckDecision {
+    var announcement: String {
+        switch self {
+        case .keep: "Kept"
+        case .skip: "Skipped"
+        case .edit: "Sent to Edit"
+        }
+    }
+}
+
+/// The last decision, read by the removal transition at the moment the card leaves. Deliberately
+/// not observable: changing it must never re-render the deck.
+@MainActor
+private final class DeckExit {
+    var decision: ReviewDeckDecision = .keep
+}
+
+/// Keep leaves (and an undone Keep returns) off the trailing edge, Skip off the leading edge, and
+/// Edit lifts away in place. Cards entering at the back of the stack only fade in. Reduce Motion
+/// keeps every change to a fade.
+private struct DeckTransition: Transition {
+    let exit: DeckExit
+    let depth: Int
+    let reduceMotion: Bool
+
+    func body(content: Content, phase: TransitionPhase) -> some View {
+        let moving = !phase.isIdentity && !reduceMotion && depth == 0
+        let direction: CGFloat =
+            switch exit.decision {
+            case .keep: 1
+            case .skip: -1
+            case .edit: 0
+            }
+        content
+            .opacity(phase.isIdentity ? 1 : 0)
+            .scaleEffect(moving && direction == 0 ? 0.92 : 1)
+            .offset(x: moving ? direction * 480 : 0)
+            .rotationEffect(.degrees(moving ? Double(direction) * 14 : 0))
+    }
+}
+
+/// One card in the stack. Only the top card takes the drag, and the drag lives in this view's
+/// `@GestureState`, so a drag frame re-renders this card alone and a cancelled or interrupted
+/// gesture snaps back without any bookkeeping.
+private struct DeckCard: View {
+    let card: ReviewDeckCard
+    let depth: Int
+    let position: Int
+    let total: Int
+    let focus: AccessibilityFocusState<DeckFocus?>.Binding
+    let onDecide: (ReviewDeckDecision) -> Void
+
+    @GestureState(resetTransaction: Transaction(animation: .spring(response: 0.35, dampingFraction: 0.75)))
+    private var drag: CGSize = .zero
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private static let threshold: CGFloat = 110
+    private static let flingVelocity: CGFloat = 700
+
+    private var isTop: Bool { depth == 0 }
+
+    var body: some View {
         let offset = isTop ? drag : .zero
         let progress = min(abs(offset.width) / Self.threshold, 1)
-        return VStack(alignment: .leading, spacing: 0) {
+        VStack(alignment: .leading, spacing: 0) {
             Image(decorative: card.preview, scale: 1)
                 .resizable()
                 .scaledToFill()
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .clipped()
                 .overlay(alignment: .top) {
-                    if isTop, offset.width != 0 {
+                    if offset.width != 0 {
                         Text(offset.width > 0 ? "KEEP" : "SKIP")
                             .font(.headline.weight(.heavy))
                             .foregroundStyle(
@@ -159,6 +320,7 @@ package struct StackedPhotoReviewDeckView: View {
                             .background(.regularMaterial, in: Capsule())
                             .opacity(progress)
                             .padding(CubbyTokens.Space.md)
+                            .accessibilityHidden(true)
                     }
                 }
             VStack(alignment: .leading, spacing: 2) {
@@ -188,100 +350,52 @@ package struct StackedPhotoReviewDeckView: View {
         )
         .shadow(color: .black.opacity(isTop ? 0.16 : 0.08), radius: isTop ? 14 : 6, y: isTop ? 8 : 3)
         .scaleEffect(1 - CGFloat(depth) * 0.05)
-        .offset(x: offset.width, y: CGFloat(depth) * 14 + (isTop ? offset.height * 0.2 : 0))
+        .offset(x: offset.width, y: CGFloat(depth) * 14 + offset.height * 0.2)
         .rotationEffect(.degrees(reduceMotion ? 0 : Double(offset.width / 22)))
         .rotation3DEffect(
             .degrees(reduceMotion ? 0 : Double(depth) * -6), axis: (x: 1, y: 0, z: 0),
             anchor: .bottom, perspective: 0.6
         )
-        .zIndex(Double(3 - depth))
         .allowsHitTesting(isTop)
-        .gesture(isTop ? dragGesture(for: card) : nil)
-        .transition(.asymmetric(insertion: .opacity, removal: .opacity.combined(with: .scale(scale: 0.92))))
+        .gesture(dragGesture, isEnabled: isTop)
+        .preference(key: ReviewDeckDraggingKey.self, value: isTop && drag != .zero)
         .accessibilityElement(children: .combine)
         .accessibilityHidden(!isTop)
-        .accessibilityAction(named: "Keep") { decide(.keep, card) }
-        .accessibilityAction(named: "Skip") { decide(.skip, card) }
-        .accessibilityAction(named: "Edit") { decide(.edit, card) }
+        .accessibilityValue("\(position) of \(total)")
+        .accessibilityHint("Swipe right to keep or left to skip, or use the actions")
+        .accessibilityFocused(focus, equals: .card(card.id))
+        .accessibilityAction(named: "Keep") { onDecide(.keep) }
+        .accessibilityAction(named: "Skip") { onDecide(.skip) }
+        .accessibilityAction(named: "Edit") { onDecide(.edit) }
     }
 
-    private func dragGesture(for card: ReviewDeckCard) -> some Gesture {
+    private var dragGesture: some Gesture {
         DragGesture(minimumDistance: 8)
-            .onChanged { drag = $0.translation }
+            .updating($drag) { value, state, _ in
+                // Only a mostly horizontal drag moves the card; a vertical one belongs to scrolling.
+                guard state != .zero || abs(value.translation.width) > abs(value.translation.height) else {
+                    return
+                }
+                state = value.translation
+            }
             .onEnded { value in
-                let projected = value.predictedEndTranslation.width
-                if value.translation.width > Self.threshold || projected > Self.threshold * 2 {
-                    decide(.keep, card)
-                } else if value.translation.width < -Self.threshold || projected < -Self.threshold * 2 {
-                    decide(.skip, card)
-                } else {
-                    withAnimation(.spring(response: 0.35, dampingFraction: 0.75)) { drag = .zero }
+                let distance = value.translation.width
+                let velocity = value.velocity.width
+                guard abs(distance) > abs(value.translation.height) else { return }
+                if distance > Self.threshold || (distance > 0 && velocity > Self.flingVelocity) {
+                    onDecide(.keep)
+                } else if distance < -Self.threshold || (distance < 0 && velocity < -Self.flingVelocity) {
+                    onDecide(.skip)
                 }
             }
     }
+}
 
-    // MARK: Actions
-
-    private var actions: some View {
-        HStack(spacing: CubbyTokens.Space.sm) {
-            deckButton("Skip", symbol: "xmark", role: .secondary, decision: .skip)
-            deckButton("Edit", symbol: "pencil", role: .quiet, decision: .edit)
-            deckButton("Keep", symbol: "checkmark", role: .primary, decision: .keep)
-        }
-        .disabled(remaining.isEmpty)
-    }
-
-    private func deckButton(
-        _ title: String, symbol: String, role: CubbyButtonStyle.Role, decision: ReviewDeckDecision
-    ) -> some View {
-        Button {
-            if let top = remaining.first { decide(decision, top) }
-        } label: {
-            Label(title, systemImage: symbol)
-        }
-        .buttonStyle(.cubby(role, fullWidth: true))
-        .accessibilityIdentifier("photoDeck.\(title.lowercased())")
-    }
-
-    @ViewBuilder private var hero: some View {
-        let clean = cleanBatch
-        VStack(spacing: CubbyTokens.Space.xs) {
-            Button {
-                onAcceptClean(clean)
-            } label: {
-                Text(clean.count == 1 ? "Accept 1 clean" : "Accept all \(clean.count) clean")
-                    .font(.headline)
-            }
-            .buttonStyle(.cubby(.primary, fullWidth: true))
-            .disabled(clean.isEmpty)
-            .accessibilityIdentifier("photoDeck.acceptClean")
-            if flaggedCount > 0 {
-                Text(
-                    "\(flaggedCount) flagged \(flaggedCount == 1 ? "photo stays" : "photos stay") for individual review"
-                )
-                .font(.caption)
-                .foregroundStyle(CubbyTokens.graphiteSecondary)
-            }
-        }
-    }
-
-    private func decide(_ decision: ReviewDeckDecision, _ card: ReviewDeckCard) {
-        // The card leaves through its removal transition; the next card starts centred.
-        drag = .zero
-        withAnimation(
-            reduceMotion ? .easeOut(duration: 0.12) : .spring(response: 0.32, dampingFraction: 0.82)
-        ) {
-            decisions[card.id] = decision
-            history.append(card.id)
-        }
-        if decision == .edit { onEdit(card) }
-    }
-
-    private func undo() {
-        guard let last = history.popLast() else { return }
-        withAnimation(.spring(response: 0.32, dampingFraction: 0.82)) {
-            decisions[last] = nil
-            drag = .zero
-        }
+/// True while the top card is being dragged, so an enclosing `ScrollView` can stop scrolling
+/// vertically under the horizontal swipe.
+package struct ReviewDeckDraggingKey: PreferenceKey {
+    package static let defaultValue = false
+    package static func reduce(value: inout Bool, nextValue: () -> Bool) {
+        value = value || nextValue()
     }
 }
