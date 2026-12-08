@@ -462,3 +462,199 @@ describe("symmetric ProductIdentity convergence", () => {
     expect(result.reviewQueue).toHaveLength(2);
   });
 });
+
+const BRAND_PANTRY = parseEntityId(
+  "vendor",
+  "00000000-0000-4000-8000-000000000103",
+);
+const CAT_PET_FOOD = parseEntityId(
+  "productCategory",
+  "00000000-0000-4000-8000-000000000203",
+);
+const CAT_HOODIES = parseEntityId(
+  "productCategory",
+  "00000000-0000-4000-8000-000000000204",
+);
+
+const pantryItem = (name: string) => ({
+  name,
+  brandId: BRAND_PANTRY,
+  brandName: "Harborline",
+  categoryId: CAT_PET_FOOD,
+});
+
+describe("non-apparel quantity and flavor convergence guards", () => {
+  it("auto-merges reworded consumable titles that agree on quantity and flavor", () => {
+    const evaluation = evaluateProductIdentityConvergence(
+      pantryItem("Harborline Kibble Adult Dry Dog Food, Chicken Recipe 15 lb"),
+      pantryItem("harborline adult dry dog food kibble chicken recipe - 15 LB"),
+    );
+    expect(evaluation.tier).toBe("auto_merge");
+    expect(evaluation.quantityRelation).toBe("same");
+    expect(evaluation.flavorRelation).toBe("same");
+  });
+
+  it.each([
+    [
+      "Kibble Adult Dry Dog Food Chicken Recipe 4.5 lb",
+      "Kibble Adult Dry Dog Food Chicken Recipe 15 lb",
+    ],
+    [
+      "Organic Baby Spring Mix Salad Greens 5 oz",
+      "Organic Baby Spring Mix Salad Greens 10 oz",
+    ],
+    ["Sparkling Mineral Water Lime 500 ml", "Sparkling Mineral Water Lime 1 L"],
+    [
+      "Sparkling Mineral Water Lime 12 Pack",
+      "Sparkling Mineral Water Lime 24 Pack",
+    ],
+  ])("blocks pack-size mismatch %s vs %s", (left, right) => {
+    const evaluation = evaluateProductIdentityConvergence(
+      pantryItem(left),
+      pantryItem(right),
+      { visualSimilarity: 0.95 },
+    );
+    expect(evaluation.quantityRelation).toBe("different");
+    expect(evaluation.hasVariantConflict).toBe(true);
+    expect(evaluation.tier).toBe("distinct_variant");
+  });
+
+  it.each([
+    ["Creamy Peanut Spread Jar 16 oz", "Creamy Peanut Spread Jar 1 lb"],
+    ["Cold Pressed Olive Oil Tin 1000 ml", "Cold Pressed Olive Oil Tin 1 L"],
+    ["Cold Pressed Olive Oil Tin 1 L", "Cold Pressed Olive Oil Tin"],
+  ])("still merges equivalent or omitted quantity %s vs %s", (left, right) => {
+    const evaluation = evaluateProductIdentityConvergence(
+      pantryItem(left),
+      pantryItem(right),
+    );
+    expect(evaluation.quantityRelation).not.toBe("different");
+    expect(evaluation.tier).toBe("auto_merge");
+  });
+
+  it("compares structured consumable sizes by normalized quantity", () => {
+    expect(
+      compareNormalizedSize(
+        normalizeSizeValue("16 oz"),
+        normalizeSizeValue("1 lb"),
+      ),
+    ).toBe("same");
+    expect(
+      compareNormalizedSize(
+        normalizeSizeValue("4.5 lb"),
+        normalizeSizeValue("15 lb"),
+      ),
+    ).toBe("different");
+  });
+
+  it.each([
+    [
+      "Daily Dental Chews Medium Dog Treats Original 36 ct",
+      "Daily Dental Chews Medium Dog Treats Blueberry 36 ct",
+    ],
+    [
+      "Cultured Butter Sticks Unsalted 4 ct",
+      "Cultured Butter Sticks Salted 4 ct",
+    ],
+    [
+      "Grain Free Wet Cat Food Pate Chicken 3 oz",
+      "Grain Free Wet Cat Food Pate Salmon 3 oz",
+    ],
+  ])("blocks flavor mismatch %s vs %s", (left, right) => {
+    const evaluation = evaluateProductIdentityConvergence(
+      pantryItem(left),
+      pantryItem(right),
+      { visualSimilarity: 0.95 },
+    );
+    expect(evaluation.flavorRelation).toBe("different");
+    expect(evaluation.tier).toBe("distinct_variant");
+    expect(
+      decideProductConvergence(pantryItem(left), [
+        {
+          candidate: makeCatalogProduct({
+            ...pantryItem(right),
+            shortcode: "PRD-FLV1",
+          }),
+          visualSimilarity: 0.95,
+        },
+      ]).decision,
+    ).toBe("new");
+  });
+
+  it("lets a shared exact identifier outrank title-derived quantity and flavor readings", () => {
+    const evaluation = evaluateProductIdentityConvergence(
+      pantryItem("Daily Dental Chews Original 36 ct"),
+      pantryItem("Daily Dental Chews Blueberry 30 ct"),
+      { exactIdentifierMatch: true },
+    );
+    expect(evaluation.flavorRelation).toBe("different");
+    expect(evaluation.quantityRelation).toBe("different");
+    expect(evaluation.tier).toBe("auto_merge");
+  });
+
+  it("ignores flavor vocabulary for apparel and keeps visual apparel convergence", () => {
+    const evaluation = evaluateProductIdentityConvergence(
+      {
+        name: "Trailhead Fleece Hoodie Original Fit",
+        brandId: BRAND_RUNNER,
+        brandName: "Trailhead",
+        categoryId: CAT_HOODIES,
+        color: "Mint",
+        size: "M",
+      },
+      {
+        name: "Trailhead Fleece Pullover - Mint",
+        brandId: BRAND_RUNNER,
+        brandName: "Trailhead",
+        categoryId: CAT_HOODIES,
+        color: "Mint",
+        size: "Medium",
+      },
+      { visualSimilarity: 0.84 },
+    );
+    expect(evaluation.flavorRelation).toBe("unknown");
+    expect(evaluation.hasVariantConflict).toBe(false);
+    expect(evaluation.tier).toBe("auto_merge");
+  });
+
+  it("excludes pack-size splits from catalog duplicate scans while pairing equivalent units", () => {
+    const photoSmall = makeCatalogProduct({
+      ...pantryItem("Organic Baby Spring Mix Salad Greens 5 oz"),
+      shortcode: "PRD-GRN1",
+      hasOwnPhoto: true,
+    });
+    const purchaseLarge = makeCatalogProduct({
+      ...pantryItem("Organic Baby Spring Mix Salad Greens 10 oz"),
+      shortcode: "PRD-GRN2",
+      hasPurchase: true,
+    });
+    const photoPound = makeCatalogProduct({
+      ...pantryItem("Creamy Peanut Spread Jar 16 oz"),
+      shortcode: "PRD-PNB1",
+      hasOwnPhoto: true,
+    });
+    const purchasePound = makeCatalogProduct({
+      ...pantryItem("Creamy Peanut Spread Jar 1 lb"),
+      shortcode: "PRD-PNB2",
+      hasPurchase: true,
+    });
+
+    const result = findDuplicatePairsFromCatalog([
+      photoSmall,
+      purchaseLarge,
+      photoPound,
+      purchasePound,
+    ]);
+    const pairs = [...result.autoMerge, ...result.reviewQueue].map(
+      (pair) =>
+        `${pair.photoProduct.shortcode}:${pair.purchaseProduct.shortcode}`,
+    );
+    expect(pairs).not.toContain("PRD-GRN1:PRD-GRN2");
+    expect(
+      result.autoMerge.map(
+        (pair) =>
+          `${pair.photoProduct.shortcode}:${pair.purchaseProduct.shortcode}`,
+      ),
+    ).toContain("PRD-PNB1:PRD-PNB2");
+  });
+});
