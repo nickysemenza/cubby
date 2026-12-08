@@ -9,23 +9,17 @@ import {
   type ScoredEntity,
 } from "@cubby/schemas/data-quality";
 import type { Entity } from "@cubby/schemas/entity";
-import { shortcodeEntities } from "@cubby/schemas/entity-roster";
 import type { ReadableFieldEnvelope } from "@cubby/schemas/field-envelope";
 import type { FieldExplanationOutput } from "@cubby/schemas/field-explanation";
 import { countLabel } from "@cubby/shared/pluralize";
 import { MinusCircleIcon } from "@phosphor-icons/react/dist/csr/MinusCircle";
 import { WarningCircleIcon } from "@phosphor-icons/react/dist/csr/WarningCircle";
-import { useQuery } from "@tanstack/react-query";
-import { Link, useNavigate } from "@tanstack/react-router";
+import { useNavigate } from "@tanstack/react-router";
 import { cn } from "cn";
 import { createContext, useContext, useId, type ReactNode } from "react";
 
 import { WhyValue } from "~/entity/fields/explanation/why-value";
-import { recordSuggestionPage } from "~/entity/suggestions/queue/record-scope";
-import { fieldExplanation } from "~/integrations/tanstack-query/generated/domains/fieldExplanation.gen";
-import { suggestions } from "~/integrations/tanstack-query/generated/domains/suggestions.gen";
 import { dataQualityStatusLabel } from "~/lib/data-quality-options";
-import { useHydrated } from "~/lib/hooks/use-hydrated";
 import { Ledger, LedgerCell, LedgerRow } from "~/ui/domain/ledger";
 
 type Breakdown = NonNullable<FieldExplanationOutput["qualityBreakdown"]>;
@@ -166,48 +160,6 @@ export function QualitySectionChecks({ section }: { section: string }) {
   return <QualityCheckRows checks={checks} />;
 }
 
-/**
- * "N Suggestions would fix this": pending Suggestions on the record that
- * declare an impact on one of its unresolved checks, linked to the
- * Suggestions page scoped to the record.
- */
-function SuggestionsImpactLink({
-  entity,
-  id,
-  failing,
-}: {
-  entity: Entity;
-  id: string;
-  failing: readonly RecordQualityCheck[];
-}) {
-  const kind = shortcodeEntities.find((candidate) => candidate === entity);
-  const checks = new Set(failing.map((check) => check.check));
-  const list = useQuery({
-    ...suggestions.list.queryOptions(recordSuggestionPage(id)),
-    enabled: kind !== undefined && checks.size > 0,
-  });
-  const fixing =
-    list.data?.items.filter((row) =>
-      row.impact.some(
-        (impact) =>
-          impact.kind === "quality_check" &&
-          impact.qualityCheck !== undefined &&
-          checks.has(impact.qualityCheck),
-      ),
-    ).length ?? 0;
-  if (!kind || fixing === 0) return null;
-  return (
-    <Link
-      to="/work/handled"
-      search={{ record: `${kind}:${id}` }}
-      className="text-primary underline-offset-2 hover:underline"
-    >
-      {list.data?.next ? "At least " : ""}
-      {countLabel(fixing, "Suggestion")} would fix this
-    </Link>
-  );
-}
-
 type RecordQualityProps = {
   entity: Entity;
   id: string;
@@ -272,30 +224,6 @@ export function QualityIssueLink({
  */
 export function useQualityAssessment() {
   return useContext(AssessmentContext);
-}
-
-/**
- * How the record is assessed and the Suggestions that would fix its open
- * checks; the heading above carries the counts.
- */
-function QualityStatusLine() {
-  const assessment = useContext(AssessmentContext);
-  if (!assessment) return null;
-  const { entity, id, attention, resolution } = assessment;
-  return (
-    <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground">
-      <WhyValue
-        entity={entity}
-        id={id}
-        field="dataQuality"
-        label="Quality checks"
-        resolution={resolution}
-      />
-      {attention.length > 0 ? (
-        <SuggestionsImpactLink entity={entity} id={id} failing={attention} />
-      ) : null}
-    </div>
-  );
 }
 
 function AssessedRecordQuality({
@@ -418,98 +346,6 @@ export function QualityTally() {
         </span>
       )}
     </span>
-  );
-}
-
-/**
- * The record's score as a bar: the weight its checks satisfy out of the
- * weight they expect, from the same explanation the What-If popover reads.
- * Nothing until that explanation answers — never an estimated score.
- */
-function QualityMeter({ entity, id }: { entity: Entity; id: string }) {
-  const hydrated = useHydrated();
-  const query = useQuery({
-    ...fieldExplanation.explain.queryOptions({
-      entityKind: entity,
-      entityId: id,
-      field: "dataQuality",
-      surface: "detail",
-    }),
-    enabled: hydrated,
-  });
-  const breakdown = query.data?.qualityBreakdown;
-  if (!breakdown || breakdown.expectedWeight <= 0) return null;
-  const percent = Math.round(
-    (100 * Math.min(breakdown.satisfiedWeight, breakdown.expectedWeight)) /
-      breakdown.expectedWeight,
-  );
-  return (
-    <div data-quality-meter className="grid min-w-0 gap-1">
-      <div className="flex items-baseline justify-between gap-2">
-        <span className="text-muted-foreground">Data quality</span>
-        <span className="font-mono text-xs font-semibold text-foreground-strong tabular-nums">
-          {percent}%
-        </span>
-      </div>
-      {/* The percentage above is the accessible reading; the bar draws it. */}
-      <div
-        aria-hidden="true"
-        className="h-1.5 min-w-0 overflow-hidden rounded-full bg-well"
-      >
-        <div
-          className={cn(
-            "h-full rounded-full",
-            percent >= 100
-              ? "bg-positive"
-              : percent >= 60
-                ? "bg-info"
-                : "bg-warning",
-          )}
-          style={{ width: `${percent}%` }}
-        />
-      </div>
-    </div>
-  );
-}
-
-/**
- * Gaps and recorded exceptions beside the link to the full assessment.
- */
-export function RecordQualityChecks() {
-  const assessment = useContext(AssessmentContext);
-  const heading = useId();
-  if (!assessment) return null;
-  const { all, checks, attention, anchor } = assessment;
-  const placed = new Set(checks);
-  const asked = new Set(attention);
-  // Checks without a field, section or Needs you row keep their anchor here.
-  const anchoredHere = (check: RecordQualityCheck) =>
-    !placed.has(check) && !asked.has(check);
-  return (
-    <section
-      aria-labelledby={heading}
-      data-record-quality
-      className="grid min-w-0 gap-1"
-    >
-      <h3 id={heading} className="text-xs font-medium">
-        <QualityTally />
-      </h3>
-      <QualityMeter entity={assessment.entity} id={assessment.id} />
-      {all.length > 0 ? (
-        <ul className="grid min-w-0 gap-0.5">
-          {all.map((check) => (
-            <li
-              key={check.check}
-              id={anchoredHere(check) ? anchor(check) : undefined}
-              className="min-w-0"
-            >
-              <QualityResult check={check} aside />
-            </li>
-          ))}
-        </ul>
-      ) : null}
-      <QualityStatusLine />
-    </section>
   );
 }
 

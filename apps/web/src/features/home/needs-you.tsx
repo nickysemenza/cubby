@@ -1,5 +1,5 @@
 import { countLabel } from "@cubby/shared/pluralize";
-import { useQuery, useSuspenseQuery } from "@tanstack/react-query";
+import { useSuspenseQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import type { ReactNode } from "react";
 
@@ -28,10 +28,6 @@ const TODAY_ROWS = 4;
 
 const needsYouSummaryQueryOptions = () =>
   machinery.needsYou.queryOptions({ summary: true });
-
-export function useNeedsYou() {
-  return useQuery(needsYouSummaryQueryOptions());
-}
 
 function NeedsYouSection({
   count,

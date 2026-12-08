@@ -8,7 +8,7 @@ import { cn } from "cn";
 export type ValuePolarity = "expense" | "cashflow";
 
 /** Fill class for a signed value under a polarity. */
-export function negativeFillClass(polarity: ValuePolarity): string {
+function negativeFillClass(polarity: ValuePolarity): string {
   return polarity === "cashflow" ? "bg-destructive" : "bg-positive";
 }
 

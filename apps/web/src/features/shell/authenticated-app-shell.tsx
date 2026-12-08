@@ -28,7 +28,6 @@ import { QuickActionsMenu } from "~/entity/navigation/quick-actions-menu";
 import { ShellWorkStatus } from "~/entity/navigation/work-nav-status";
 import { preloadCommandMenu } from "~/features/command-menu/command-menu-loader";
 import { MainNav } from "~/features/shell/main-nav";
-import { ShellCommandsProvider } from "~/features/shell/shell-commands";
 import { useDatabaseChanges } from "~/integrations/tanstack-query/use-database-changes";
 import { useHydrated } from "~/lib/hooks/use-hydrated";
 import { useLocalStorage } from "~/lib/hooks/use-local-storage";
@@ -125,46 +124,44 @@ export function AuthenticatedAppShell({
   }, [setCollapsed]);
 
   return (
-    <ShellCommandsProvider openSearch={onSearchClick}>
-      <div
-        data-app-shell="authenticated"
-        data-hydrated={hydrated ? "true" : "false"}
-        data-mobile-keyboard={keyboardOpen ? "open" : "closed"}
-        className={cn(
-          "min-h-dvh bg-canvas [--app-chrome-bottom:calc(3.5rem+1px+env(safe-area-inset-bottom))] [--app-chrome-top:calc(3rem+1px+env(safe-area-inset-top))] md:flex md:[--app-chrome-bottom:0rem] md:[--app-chrome-top:0rem]",
-          keyboardOpen && "[--app-chrome-bottom:0rem]",
-          // Viewport pages subtract the desktop hub row; phones hide it there.
-          onHubTab && "md:[--app-hub-row:calc(2.25rem+1px)]",
-        )}
-      >
-        <WorkspaceSidebar
-          expanded={expanded}
-          onToggle={() => setCollapsed((value) => !value)}
-          onSearchClick={onSearchClick}
-        />
-        <div className="flex min-h-dvh min-w-0 flex-1 flex-col">
-          {/* Today owns the Cubby mark. Working routes use semantic local chrome
+    <div
+      data-app-shell="authenticated"
+      data-hydrated={hydrated ? "true" : "false"}
+      data-mobile-keyboard={keyboardOpen ? "open" : "closed"}
+      className={cn(
+        "min-h-dvh bg-canvas [--app-chrome-bottom:calc(3.5rem+1px+env(safe-area-inset-bottom))] [--app-chrome-top:calc(3rem+1px+env(safe-area-inset-top))] md:flex md:[--app-chrome-bottom:0rem] md:[--app-chrome-top:0rem]",
+        keyboardOpen && "[--app-chrome-bottom:0rem]",
+        // Viewport pages subtract the desktop hub row; phones hide it there.
+        onHubTab && "md:[--app-hub-row:calc(2.25rem+1px)]",
+      )}
+    >
+      <WorkspaceSidebar
+        expanded={expanded}
+        onToggle={() => setCollapsed((value) => !value)}
+        onSearchClick={onSearchClick}
+      />
+      <div className="flex min-h-dvh min-w-0 flex-1 flex-col">
+        {/* Today owns the Cubby mark. Working routes use semantic local chrome
             so a deep link still says where it is and where Back will go. */}
-          <div className="safe-top sticky top-0 z-40 overflow-x-clip border-b border-border bg-sidebar md:hidden print:hidden">
-            <MobileRouteBar pathname={pathname} onSearchClick={onSearchClick} />
-            {navigationProgress}
-          </div>
-          <div className="fixed inset-x-0 top-0 z-40 hidden h-0.5 md:block print:hidden">
-            {navigationProgress}
-          </div>
-          {/* Phone clearance tracks the fixed bar and home-indicator inset. */}
-          <main
-            id={mainContentId}
-            tabIndex={-1}
-            className="min-w-0 flex-1 pb-[calc(var(--app-chrome-bottom)+1rem)] md:pb-0"
-          >
-            <HubRow />
-            {children}
-          </main>
-          <div className="hidden md:block">{footer}</div>
+        <div className="safe-top sticky top-0 z-40 overflow-x-clip border-b border-border bg-sidebar md:hidden print:hidden">
+          <MobileRouteBar pathname={pathname} onSearchClick={onSearchClick} />
+          {navigationProgress}
         </div>
+        <div className="fixed inset-x-0 top-0 z-40 hidden h-0.5 md:block print:hidden">
+          {navigationProgress}
+        </div>
+        {/* Phone clearance tracks the fixed bar and home-indicator inset. */}
+        <main
+          id={mainContentId}
+          tabIndex={-1}
+          className="min-w-0 flex-1 pb-[calc(var(--app-chrome-bottom)+1rem)] md:pb-0"
+        >
+          <HubRow />
+          {children}
+        </main>
+        <div className="hidden md:block">{footer}</div>
       </div>
-    </ShellCommandsProvider>
+    </div>
   );
 }
 
