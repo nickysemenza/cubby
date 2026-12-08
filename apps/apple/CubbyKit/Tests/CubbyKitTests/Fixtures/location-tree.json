@@ -3,7 +3,6 @@
     "id": "LOC-2345",
     "name": "Home",
     "aliases": [],
-    "tags": [],
     "lastBulkInventory": null,
     "createdAt": "2026-01-01T00:00:00.000Z",
     "updatedAt": "2026-01-01T00:00:00.000Z",
@@ -15,7 +14,6 @@
         "id": "LOC-3456",
         "name": "Garage",
         "aliases": [],
-        "tags": [],
         "lastBulkInventory": "2026-09-01T12:00:00.000Z",
         "createdAt": "2026-01-01T00:00:00.000Z",
         "updatedAt": "2026-01-01T00:00:00.000Z",
@@ -27,7 +25,6 @@
             "id": "LOC-4567",
             "name": "Shelf A",
             "aliases": [],
-            "tags": [],
             "lastBulkInventory": "2026-08-01T12:00:00.000Z",
             "createdAt": "2026-01-01T00:00:00.000Z",
             "updatedAt": "2026-01-01T00:00:00.000Z",
@@ -39,7 +36,6 @@
                 "id": "LOC-5678",
                 "name": "Bin 1",
                 "aliases": [],
-                "tags": [],
                 "lastBulkInventory": null,
                 "createdAt": "2026-01-01T00:00:00.000Z",
                 "updatedAt": "2026-01-01T00:00:00.000Z",
@@ -51,7 +47,6 @@
                     "id": "LOC-6789",
                     "name": "Bin 2",
                     "aliases": [],
-                    "tags": [],
                     "lastBulkInventory": null,
                     "createdAt": "2026-01-01T00:00:00.000Z",
                     "updatedAt": "2026-01-01T00:00:00.000Z",
@@ -61,6 +56,18 @@
                     "children": [],
                     "notes": null,
                     "fields": {
+                      "tags": {
+                        "current": {
+                          "assignment": null,
+                          "controls": {
+                            "kind": "readonly",
+                            "reason": "computed"
+                          }
+                        },
+                        "result": {
+                          "kind": "missing"
+                        }
+                      },
                       "type": {
                         "current": {
                           "assignment": {
@@ -240,6 +247,18 @@
                 ],
                 "notes": null,
                 "fields": {
+                  "tags": {
+                    "current": {
+                      "assignment": null,
+                      "controls": {
+                        "kind": "readonly",
+                        "reason": "computed"
+                      }
+                    },
+                    "result": {
+                      "kind": "missing"
+                    }
+                  },
                   "type": {
                     "current": {
                       "assignment": {
@@ -419,6 +438,18 @@
             ],
             "notes": null,
             "fields": {
+              "tags": {
+                "current": {
+                  "assignment": null,
+                  "controls": {
+                    "kind": "readonly",
+                    "reason": "computed"
+                  }
+                },
+                "result": {
+                  "kind": "missing"
+                }
+              },
               "type": {
                 "current": {
                   "assignment": {
@@ -598,6 +629,18 @@
         ],
         "notes": null,
         "fields": {
+          "tags": {
+            "current": {
+              "assignment": null,
+              "controls": {
+                "kind": "readonly",
+                "reason": "computed"
+              }
+            },
+            "result": {
+              "kind": "missing"
+            }
+          },
           "type": {
             "current": {
               "assignment": {
@@ -778,7 +821,6 @@
         "id": "LOC-789A",
         "name": "Kitchen",
         "aliases": [],
-        "tags": [],
         "lastBulkInventory": null,
         "createdAt": "2026-01-01T00:00:00.000Z",
         "updatedAt": "2026-01-01T00:00:00.000Z",
@@ -790,7 +832,6 @@
             "id": "LOC-89AB",
             "name": "Bin 9",
             "aliases": [],
-            "tags": [],
             "lastBulkInventory": null,
             "createdAt": "2026-01-01T00:00:00.000Z",
             "updatedAt": "2026-01-01T00:00:00.000Z",
@@ -800,6 +841,18 @@
             "children": [],
             "notes": null,
             "fields": {
+              "tags": {
+                "current": {
+                  "assignment": null,
+                  "controls": {
+                    "kind": "readonly",
+                    "reason": "computed"
+                  }
+                },
+                "result": {
+                  "kind": "missing"
+                }
+              },
               "type": {
                 "current": {
                   "assignment": {
@@ -979,6 +1032,18 @@
         ],
         "notes": null,
         "fields": {
+          "tags": {
+            "current": {
+              "assignment": null,
+              "controls": {
+                "kind": "readonly",
+                "reason": "computed"
+              }
+            },
+            "result": {
+              "kind": "missing"
+            }
+          },
           "type": {
             "current": {
               "assignment": {
@@ -1158,6 +1223,18 @@
     ],
     "notes": null,
     "fields": {
+      "tags": {
+        "current": {
+          "assignment": null,
+          "controls": {
+            "kind": "readonly",
+            "reason": "computed"
+          }
+        },
+        "result": {
+          "kind": "missing"
+        }
+      },
       "type": {
         "current": {
           "assignment": {
@@ -1338,7 +1415,6 @@
     "id": "LOC-9ABC",
     "name": "Unknown",
     "aliases": [],
-    "tags": [],
     "lastBulkInventory": null,
     "createdAt": "2026-01-01T00:00:00.000Z",
     "updatedAt": "2026-01-01T00:00:00.000Z",
@@ -1348,6 +1424,18 @@
     "children": [],
     "notes": null,
     "fields": {
+      "tags": {
+        "current": {
+          "assignment": null,
+          "controls": {
+            "kind": "readonly",
+            "reason": "computed"
+          }
+        },
+        "result": {
+          "kind": "missing"
+        }
+      },
       "type": {
         "current": {
           "assignment": {
