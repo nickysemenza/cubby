@@ -352,7 +352,6 @@ function isolatedFailuresBranchSql(
           consumer.entity
         FROM (
           SELECT * FROM jsonb_to_recordset(${JSON.stringify(machineryConsumers(registry))}::jsonb) c(entity text, kind text)
-          ${registry.reconcilers.has("emailState") ? sql`UNION SELECT ${entitySchema.enum.email}::text, 'emailState'` : sql``}
         ) consumer
         WHERE consumer.kind = m."scopeKind" AND pg_input_is_valid(m."scopeKey", ${"uuid"})
         UNION ALL

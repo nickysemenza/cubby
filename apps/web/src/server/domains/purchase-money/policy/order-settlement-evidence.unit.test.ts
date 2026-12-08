@@ -151,6 +151,22 @@ describe("unexplainedSettlements for split settlement legs", () => {
     ).toEqual([]);
   });
 
+  it("leaves a legacy-owned friend's reimbursement beside the explained charge", () => {
+    expect(
+      unexplainedSettlements({
+        purchaseId: "purchase-1",
+        allocations: [
+          allocation("charge", "charge-1", 481200n),
+          allocation("legacy-guest", "payout-1", -120300n),
+        ],
+        transactions,
+        explained: new Set(["charge-1"]),
+        ownedHere: (id) => id === "legacy-guest",
+        orderTotalMinor: 481200n,
+      }),
+    ).toEqual([]);
+  });
+
   it("flags sibling charges that do not settle the order total", () => {
     expect(
       unexplainedSettlements({

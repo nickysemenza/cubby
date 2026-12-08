@@ -32,6 +32,17 @@ export const orderKernelModule = defineModule({
   needsYouOffers: [
     { entities: ["purchase"], load: retainedOrderIdentityOffers },
   ],
+  // The Email's own `emailState` scope, keyed by its id, offers its
+  // mail-import recovery and classification work.
+  machinery: [
+    {
+      entity: "email",
+      owning: null,
+      scopes: [emailState.scope],
+      fields: false,
+      quality: false,
+    },
+  ],
 });
 
 registerRetainedProductReconsiderationCommit(

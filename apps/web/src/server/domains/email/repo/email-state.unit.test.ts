@@ -346,6 +346,14 @@ describe("emailState outcome while an ended Mail import holds the Email", () => 
     expect(gaps.find((gap) => gap.cause === RECOVER)?.actions).toHaveLength(2);
   });
 
+  it("offers recovery for a completed Email an ended needs-review holder never judged", () => {
+    const { outcome, gaps } = reconcile(
+      emailInput({ status: "completed", holder: { status: "needs_review" } }),
+    );
+    expect(outcome).toMatchObject({ outcome: "failed", runId: "RUN-HXDW" });
+    expect(gaps.find((gap) => gap.cause === RECOVER)?.actions).toHaveLength(2);
+  });
+
   it("readmits a pending Email a transiently failed holder never judged", () => {
     const { outcome, causes } = reconcile(
       emailInput({

@@ -3966,10 +3966,10 @@ export function createPurchaseEvent({
     lane: purchaseEvent.lane,
     version: 26,
     causes: {
-      "kernel.disagreement": 1,
+      "kernel.disagreement": 2,
       "kernel.held-baseline": 3,
       "purchaseEvent.order.how-new-source-corresponds-recorded-item-spe": 2,
-      "purchaseEvent.order.reviewed-product-identity-accepted-item": 1,
+      "purchaseEvent.order.reviewed-product-identity-accepted-item": 2,
       "purchaseEvent.order.which-recorded-item-order-line": 2,
     },
     discover: discoverPurchaseProblems,

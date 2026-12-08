@@ -630,7 +630,8 @@ export async function releaseRecoveredMailRunEmail(
       "updatedAt" = now()
     FROM "Run" holder
     WHERE mail.id = ${input.emailId}::uuid AND mail."runId" = ${input.runId}::uuid
-      AND mail.status IN (${"unsettled"}, ${"researching"}, ${"pending"}) AND ${notDeleted("mail")}
+      AND mail.status IN (${"unsettled"}, ${"researching"}, ${"pending"}, ${"completed"})
+      AND ${notDeleted("mail")}
       AND holder.id = mail."runId" AND holder.purpose = ${"mail_import"}
       AND holder.status IN (${sql.join(
         ENDED_RUN_STATUSES.map((status) => sql`${status}`),

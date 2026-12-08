@@ -34,9 +34,10 @@ export function refundLegElsewhere(
  * A scope that explains one leg of a split settlement leaves the other legs
  * to the scopes that booked them (a second shipment's charge, a second wire,
  * another passenger's fare, friends' reimbursements) when the Purchase's
- * charges together settle exactly the accepted order total. A leg this scope
- * owns, or a negative leg that is neither a refund nor an income
- * reimbursement, still needs its own evidence.
+ * charges together settle exactly the accepted order total. Order payment
+ * evidence never proves a friend's income reimbursement, so one qualifies
+ * even when this scope owns it (legacy migration seeded such keys). A charge
+ * this scope owns, or any other negative leg, still needs its own evidence.
  */
 export function unexplainedSettlements(input: {
   purchaseId: string;
@@ -70,8 +71,8 @@ export function unexplainedSettlements(input: {
     live.some(explainedHere) &&
     unexplained.every(
       (row) =>
-        !input.ownedHere(row.id) &&
-        (row.amountMinor > 0n || kind(row) === "income"),
+        (row.amountMinor < 0n && kind(row) === "income") ||
+        (!input.ownedHere(row.id) && row.amountMinor > 0n),
     ) &&
     live
       .filter((row) => row.amountMinor > 0n)
