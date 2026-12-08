@@ -23,7 +23,11 @@ import { testWorker } from "./tooling/workers-test.cloudflare.config.ts";
 // Each is a marker or Nx cache hit when its inputs are unchanged. Inside an
 // Nx task `ensure.ts` skips the build but still prunes generated files a cache
 // restore left behind. Vitest evaluates this file more than once per run.
-if (process.env.CUBBY_VITEST_ENSURED === undefined) {
+if (
+  process.env.CUBBY_VITEST_ENSURED === undefined &&
+  (process.env.NX_TASK_TARGET_PROJECT === undefined ||
+    process.env.CI !== "true")
+) {
   for (const target of ["wasm", "generate"])
     try {
       execFileSync(process.execPath, ["../../scripts/ensure.ts", target], {

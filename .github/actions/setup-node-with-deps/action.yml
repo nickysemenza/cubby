@@ -15,6 +15,13 @@ inputs:
       read existing reports or artifacts.
     required: false
     default: "true"
+  postinstall-generate:
+    description: >-
+      "false" skips postinstall codegen while still running dependency build
+      scripts (esbuild, ffmpeg-static), for jobs whose next Nx target depends on
+      `cubby-checks:generate`.
+    required: false
+    default: "true"
   workspace-filter:
     description: "Optional space-separated pnpm workspace filters for a narrower install"
     required: false
@@ -64,10 +71,11 @@ runs:
     - name: Install dependencies
       env:
         WORKSPACE_FILTER: ${{ inputs.workspace-filter }}
-        CUBBY_SKIP_POSTINSTALL_GENERATE: ${{ inputs.generate == 'false' && '1' || '' }}
+        SKIP_INSTALL_SCRIPTS: ${{ inputs.generate == 'false' && '1' || '' }}
+        CUBBY_SKIP_POSTINSTALL_GENERATE: ${{ (inputs.generate == 'false' || inputs.postinstall-generate == 'false') && '1' || '' }}
       run: |
         install_args=(--frozen-lockfile --prefer-offline)
-        if [[ -n "$CUBBY_SKIP_POSTINSTALL_GENERATE" ]]; then
+        if [[ -n "$SKIP_INSTALL_SCRIPTS" ]]; then
           install_args+=(--ignore-scripts)
         fi
         if [[ -n "$WORKSPACE_FILTER" ]]; then

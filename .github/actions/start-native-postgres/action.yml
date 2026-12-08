@@ -5,6 +5,9 @@ runs:
   steps:
     - name: Start native PostgreSQL 17 with pgvector
       shell: bash
+      env:
+        HOMEBREW_NO_AUTO_UPDATE: "1"
+        HOMEBREW_NO_INSTALL_CLEANUP: "1"
       run: |
         set -euo pipefail
         brew install postgresql@17 pgvector

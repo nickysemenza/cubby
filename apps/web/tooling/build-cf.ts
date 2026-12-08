@@ -4,22 +4,20 @@ import {
   readBuildOutput,
   writeWorkerConfig,
 } from "@cloudflare/build-output-utils";
-import { execFileSync } from "node:child_process";
-import {
-  type FSWatcher,
-  mkdirSync,
-  readFileSync,
-  renameSync,
-  rmSync,
-  watch,
-  writeFileSync,
-} from "node:fs";
+import { execFile, execFileSync } from "node:child_process";
+import { type FSWatcher, rmSync, watch } from "node:fs";
+import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
+import { promisify } from "node:util";
 import { z } from "zod";
 import { runOrThrow } from "cubby/tooling/run";
 import { walkFiles } from "cubby/tooling/tree-digest";
+import { checkClientBundle } from "./checks/check-client-bundle.ts";
+import { checkServerClosure } from "./checks/check-server-closure.ts";
 import { resolveSentryCliPath } from "./sentry-cli-path.ts";
+
+const execFileAsync = promisify(execFile);
 
 const webRoot = path.resolve(import.meta.dirname, "..");
 const repoRoot = path.resolve(webRoot, "../..");
@@ -33,10 +31,10 @@ const sourceMapSchema = z
   })
   .loose();
 
-function rewriteMapSources(mapFile: string): void {
+async function rewriteMapSources(mapFile: string): Promise<void> {
   const mapDir = path.dirname(mapFile);
   const parsed = sourceMapSchema.safeParse(
-    JSON.parse(readFileSync(mapFile, "utf8")),
+    JSON.parse(await readFile(mapFile, "utf8")),
   );
   if (!parsed.success || !parsed.data.sources) return;
   let changed = false;
@@ -48,7 +46,17 @@ function rewriteMapSources(mapFile: string): void {
       .split(path.sep)
       .join("/");
   });
-  if (changed) writeFileSync(mapFile, JSON.stringify(parsed.data));
+  if (changed) await writeFile(mapFile, JSON.stringify(parsed.data));
+}
+
+async function runBatched<T>(
+  items: readonly T[],
+  batchSize: number,
+  worker: (item: T) => Promise<void>,
+): Promise<void> {
+  for (let offset = 0; offset < items.length; offset += batchSize) {
+    await Promise.all(items.slice(offset, offset + batchSize).map(worker));
+  }
 }
 
 const injectSummarySchema = z.object({
@@ -56,14 +64,16 @@ const injectSummarySchema = z.object({
   skipped: z.number(),
 });
 
-function injectDebugIds(sentryBin: string, directory: string): number {
-  const stdout = execFileSync(
+async function injectDebugIds(
+  sentryBin: string,
+  directory: string,
+): Promise<number> {
+  const { stdout } = await execFileAsync(
     process.execPath,
     [sentryBin, "sourcemap", "inject", "--json", directory],
     {
       cwd: webRoot,
       encoding: "utf8",
-      stdio: ["ignore", "pipe", "inherit"],
       maxBuffer: 20 * 1024 * 1024,
     },
   );
@@ -71,7 +81,7 @@ function injectDebugIds(sentryBin: string, directory: string): number {
   return parsed.success ? parsed.data.modified : 0;
 }
 
-function prepareSentrySourcemaps(): void {
+async function prepareSentrySourcemaps(): Promise<void> {
   const assetsDir = getWorkerAssetsDir(webRoot);
   const bundleDir = getWorkerBundleDir(webRoot);
   const clientMapsDir = path.join(webRoot, ".cloudflare/sourcemaps/client");
@@ -79,30 +89,50 @@ function prepareSentrySourcemaps(): void {
 
   // Inject deterministic debug IDs offline so PR CI's cached build output is
   // identical to production and needs no rebuild on main deploy.
-  const clientInjected = injectDebugIds(sentryBin, assetsDir);
-  const serverInjected = injectDebugIds(sentryBin, bundleDir);
+  const [clientInjected, serverInjected] = await Promise.all([
+    injectDebugIds(sentryBin, assetsDir),
+    injectDebugIds(sentryBin, bundleDir),
+  ]);
   console.log(
     `[build-cf] injected Sentry debug IDs (${clientInjected} client, ${serverInjected} server)`,
   );
 
   // Rewrite relative map sources repo-relative so one Sentry code mapping
   // resolves both apps/web and workspace package frames.
-  for (const mapFile of walkFiles(bundleDir)) {
-    if (mapFile.endsWith(".map")) rewriteMapSources(mapFile);
-  }
-  mkdirSync(clientMapsDir, { recursive: true });
-  for (const mapFile of walkFiles(assetsDir)) {
-    if (!mapFile.endsWith(".map")) continue;
-    rewriteMapSources(mapFile);
-    const relative = path.relative(assetsDir, mapFile);
-    const destination = path.join(clientMapsDir, relative);
-    mkdirSync(path.dirname(destination), { recursive: true });
-    renameSync(mapFile, destination);
-  }
+  const bundleMaps = walkFiles(bundleDir).filter((file) =>
+    file.endsWith(".map"),
+  );
+  const clientMaps = walkFiles(assetsDir).filter((file) =>
+    file.endsWith(".map"),
+  );
+  await mkdir(clientMapsDir, { recursive: true });
+  const clientMapDirs = new Set(
+    clientMaps.map((mapFile) =>
+      path.dirname(path.join(clientMapsDir, path.relative(assetsDir, mapFile))),
+    ),
+  );
+  await Promise.all(
+    [...clientMapDirs].map((dir) => mkdir(dir, { recursive: true })),
+  );
+  await Promise.all([
+    runBatched(bundleMaps, 64, rewriteMapSources),
+    runBatched(clientMaps, 64, async (mapFile) => {
+      await rewriteMapSources(mapFile);
+      const destination = path.join(
+        clientMapsDir,
+        path.relative(assetsDir, mapFile),
+      );
+      await rename(mapFile, destination);
+    }),
+  ]);
 }
 
 async function buildCloudflare() {
-  run(process.execPath, ["../../scripts/ensure.ts", "wasm"]);
+  if (
+    process.env.NX_TASK_TARGET_PROJECT === undefined ||
+    process.env.CI !== "true"
+  )
+    run(process.execPath, ["../../scripts/ensure.ts", "wasm"]);
   rmSync(path.join(webRoot, ".cloudflare/output"), {
     recursive: true,
     force: true,
@@ -116,7 +146,7 @@ async function buildCloudflare() {
     DEPLOY_TARGET: "cloudflare",
     NODE_ENV: "production",
   });
-  prepareSentrySourcemaps();
+  await prepareSentrySourcemaps();
   // Sentry owns maps. Keep bundle maps for Sentry/diagnostics, but do not
   // upload them again through cf (the combined map exceeds Cloudflare's limit).
   const output = await readBuildOutput(webRoot);
@@ -137,8 +167,11 @@ async function buildCloudflare() {
       },
     });
   }
-  run("pnpm", ["exec", "tsx", "tooling/checks/check-client-bundle.ts"]);
-  run("pnpm", ["exec", "tsx", "tooling/checks/check-server-closure.ts"]);
+  const previewBuild = process.env.CUBBY_DEV_PREVIEW_BUILD === "true";
+  await Promise.all([
+    checkClientBundle(webRoot, previewBuild),
+    Promise.resolve().then(() => checkServerClosure(webRoot, previewBuild)),
+  ]);
 }
 
 /**
