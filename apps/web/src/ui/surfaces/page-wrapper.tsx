@@ -22,7 +22,7 @@ export const PageWrapper = ({
         // Dense tables opt into `full`; immersive tools reserve the viewport
         // between the shell's fixed top and bottom chrome.
         layout === "contained" &&
-          "mx-auto max-w-7xl px-2 pt-3 md:px-4 2xl:max-w-[90rem]",
+          "mx-auto max-w-7xl px-2 pt-2 md:px-3 2xl:max-w-[90rem]",
         layout === "viewport" &&
           "h-[calc(100dvh-var(--app-chrome-top)-var(--app-chrome-bottom)-var(--app-hub-row,0px))] overflow-hidden",
         className,

@@ -11,12 +11,12 @@
   follows the facts.
 */
 :root {
-  --record-card-gap: 0.875rem;
-  --record-card-pad: 1rem;
+  --record-card-gap: 0.625rem;
+  --record-card-pad: 0.75rem;
   --record-sticky-height: 1.75rem;
   --record-band-gutter: 6.5rem;
-  --record-band-pad: 0.625rem;
-  --record-sheet-pad: 1rem;
+  --record-band-pad: 0.4375rem;
+  --record-sheet-pad: 0.75rem;
   --record-machinery-width: 18.75rem;
   --record-ghost-height: 1.75rem;
   --record-machinery-surface: var(--sidebar);
@@ -29,6 +29,12 @@
   background: var(--page-canvas);
   padding: var(--record-card-gap);
   color: var(--foreground);
+}
+@container record (max-width: 47.49rem) {
+  .record-workspace {
+    gap: 0.5rem;
+    padding: 0.5rem 0.625rem;
+  }
 }
 /* A record that owns its page fills the pane; beside a list it is as tall as
    its content. */
@@ -188,10 +194,18 @@
 /* The validation & action rail: what needs to happen leads it, its items
    stacked one per line; absent when nothing waits. */
 .record-rail-needs {
-  margin-bottom: 0.75rem;
+  margin-bottom: 0.5rem;
 }
 .record-rail-needs:has(> .sunroom-sheet:empty) {
   display: none;
+}
+.record-machinery [data-slot="sunroom-tray"] {
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  padding: 0;
+  box-shadow: none;
+  gap: 0.5rem;
 }
 .record-rail-needs .record-needs,
 .record-rail-needs .record-card {
@@ -339,7 +353,7 @@
   min-width: 0;
   border-top: 1px solid var(--border);
   background: var(--record-machinery-surface);
-  padding: 0.75rem var(--record-sheet-pad);
+  padding: 0.625rem var(--record-sheet-pad);
   font-size: var(--text-xs);
   line-height: 1.125rem;
   /* 20px provenance rows. */

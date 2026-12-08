@@ -218,7 +218,9 @@ package extension Font {
 }
 
 package extension View {
-    /// Shared row inset and section spacing for native List and Form content.
+    /// Shared row inset and section spacing for native List and Form content. An iOS grouped
+    /// List already insets its sections from the screen edge, so only the Mac adds a horizontal
+    /// scroll-content margin; stacking one on iOS doubled the gutter on a phone.
     func cubbySectionStyle() -> some View {
         self
             .listRowInsets(
@@ -226,9 +228,10 @@ package extension View {
                     top: 2, leading: CubbyTokens.Space.md,
                     bottom: 2, trailing: CubbyTokens.Space.md)
             )
-            .contentMargins(.horizontal, CubbyTokens.Space.md, for: .scrollContent)
             #if os(iOS)
                 .listSectionSpacing(.compact)
+            #else
+                .contentMargins(.horizontal, CubbyTokens.Space.md, for: .scrollContent)
             #endif
     }
 

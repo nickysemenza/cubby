@@ -46,13 +46,13 @@ struct DetailGlanceGrid: View {
         let cells = cells
         Group {
             if dynamicTypeSize.isAccessibilitySize {
-                VStack(alignment: .leading, spacing: CubbyTokens.Space.md) {
+                VStack(alignment: .leading, spacing: Self.spacing) {
                     ForEach(cells) { cell($0) }
                 }
             } else {
                 Grid(
-                    alignment: .topLeading, horizontalSpacing: CubbyTokens.Space.md,
-                    verticalSpacing: CubbyTokens.Space.md
+                    alignment: .topLeading, horizontalSpacing: Self.spacing,
+                    verticalSpacing: Self.spacing
                 ) {
                     ForEach(rows(cells), id: \.first?.id) { pair in
                         if pair.count == 2 {
@@ -69,6 +69,16 @@ struct DetailGlanceGrid: View {
         }
         .buttonStyle(.borderless)
         .onPreferenceChange(GlanceCellWide.self) { wide = $0 }
+    }
+
+    /// iPhone and iPad tile the cells as recessed wells inside the glance sheet, so the gap between
+    /// them is the 8pt step; the Mac keeps its open 12pt grid.
+    private static var spacing: CGFloat {
+        #if os(iOS)
+            CubbyTokens.Space.sm
+        #else
+            CubbyTokens.Space.md
+        #endif
     }
 
     /// Declared order never changes; only a cell that asked for the full width stands alone.
@@ -96,7 +106,7 @@ struct DetailGlanceGrid: View {
 
     private func cell(_ slot: DetailSummarySlot) -> some View {
         content(slot)
-            .frame(maxWidth: .infinity, alignment: .topLeading)
+            .glanceTile()
             .id("\(descriptor.key.rawValue)|\(row.id)|\(slot.id)")
             .accessibilityIdentifier("detail.summary.\(slot.id)")
     }
@@ -150,6 +160,21 @@ struct GlanceCellWide: PreferenceKey {
     }
 }
 
+extension View {
+    /// One glance cell's frame. On iPhone and iPad each cell is a Well inside the glance sheet,
+    /// filling its grid row so a pair of stats reads as one even band; the Mac keeps open cells.
+    fileprivate func glanceTile() -> some View {
+        #if os(iOS)
+            padding(.horizontal, CubbyTokens.Space.sm + 2)
+                .padding(.vertical, CubbyTokens.Space.sm)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                .sunroomSurface(.well)
+        #else
+            frame(maxWidth: .infinity, alignment: .topLeading)
+        #endif
+    }
+}
+
 /// The glance cell frame: a quiet label over its content.
 struct GlanceCell<Content: View>: View {
     let label: String
@@ -158,8 +183,8 @@ struct GlanceCell<Content: View>: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
             Text(label)
-                .font(.caption)
-                .foregroundStyle(.secondary)
+                .font(.cubbyLabel)
+                .foregroundStyle(CubbyTokens.graphiteSecondary)
                 .lineLimit(1)
             content
         }
@@ -176,7 +201,7 @@ struct GlanceFigure: View {
 
     var body: some View {
         Text(figure)
-            .font(.title3.weight(.semibold))
+            .font(Self.figureFont)
             .monospacedDigit()
             .foregroundStyle(
                 muted
@@ -184,15 +209,25 @@ struct GlanceFigure: View {
                     : linked ? AnyShapeStyle(CubbyTokens.interaction) : AnyShapeStyle(.primary)
             )
             .lineLimit(2)
-            .minimumScaleFactor(0.8)
+            .minimumScaleFactor(0.85)
             .fixedSize(horizontal: false, vertical: true)
         if let context, !context.isEmpty {
             Text(context)
                 .font(.caption)
-                .foregroundStyle(.secondary)
-                .lineLimit(2)
+                .foregroundStyle(CubbyTokens.graphiteSecondary)
+                .lineLimit(Self.contextLines)
         }
     }
+
+    /// A phone cell is half a screen wide: a headline figure keeps a breadcrumb such as
+    /// `Home › Cedar Pantry` on one line where the title3 figure wrapped it.
+    #if os(iOS)
+        private static let figureFont = Font.headline
+        private static let contextLines = 1
+    #else
+        private static let figureFont = Font.title3.weight(.semibold)
+        private static let contextLines = 2
+    #endif
 }
 
 /// A one-field cell: the field's value as the figure. A reference stays a link to its record,

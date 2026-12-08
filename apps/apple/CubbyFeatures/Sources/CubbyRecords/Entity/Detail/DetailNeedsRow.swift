@@ -113,27 +113,35 @@ struct DetailNeedsRow: View {
         }
     }
 
+    /// "Needs you" with its citron live count; pending field Suggestions are unconfirmed
+    /// proposals, so while any wait the row wears the iridescent hairline.
     private var label: some View {
-        HStack(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.sm) {
-            Image(systemName: "circle.fill")
-                .font(.caption2)
-                .foregroundStyle(CubbyTokens.signal)
+        HStack(alignment: .center, spacing: CubbyTokens.Space.sm) {
+            Image(systemName: pending.isEmpty ? "sparkles" : "sparkle")
+                .font(.footnote.weight(.semibold))
+                .foregroundStyle(CubbyTokens.graphiteSecondary)
+                .cubbyIconSlot(relativeTo: .footnote)
                 .accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 2) {
-                Text("Needs you \(Text(ValueFormat.count(count)).foregroundStyle(.secondary))")
+            VStack(alignment: .leading, spacing: 1) {
+                Text("Needs you")
                     .font(.subheadline.weight(.semibold))
-                    .monospacedDigit()
+                    .foregroundStyle(CubbyTokens.foreground)
                 if !summary.isEmpty {
                     Text(summary)
                         .font(.caption)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(CubbyTokens.graphiteSecondary)
                         .lineLimit(2)
                 }
             }
+            Spacer(minLength: CubbyTokens.Space.sm)
+            if count > 0 { LiveCountBadge(count: count, attention: true) }
         }
+        .padding(.vertical, CubbyTokens.Space.xs)
+        .padding(.horizontal, pending.isEmpty ? 0 : CubbyTokens.Space.sm)
         .frame(minHeight: CubbyTokens.touchTarget)
         .accessibilityElement(children: .combine)
         .accessibilityLabel("Needs you, \(count): \(summary)")
+        .iridescentProposal(!pending.isEmpty, cornerRadius: CubbyTokens.Radius.well)
     }
 
     @ViewBuilder private var items: some View {

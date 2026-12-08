@@ -639,37 +639,96 @@ struct EntityDetailContent: View {
             DetailActionBar(
                 entity: descriptor.key, actions: placement.actionBar, busy: actionsBusy, perform: onAction
             )
-            .listRowBackground(Color.clear)
-            .listRowSeparator(.hidden)
+            .detailCanvasRow()
+        }
+    }
+
+    /// The declared state's lifecycle as a stepper, matching web's `RecordLifecycle`: the state
+    /// field's options without stuck or closed ones (the current option always stays), drawn only
+    /// when at least three steps remain. A finished record marks its current step done without
+    /// advancing the active ring onto the next option.
+    private var lifecycle: (steps: [String], current: Int, finished: Bool, failed: Bool)? {
+        guard let spec = presentation.recordState, let field = descriptor.field(spec.field),
+            let roster = field.optionRoster, let state = descriptor.recordState(in: row.raw)
+        else { return nil }
+        let steps = roster.filter {
+            $0.value == state.option.value || ($0.stage != .stuck && $0.closed != true)
+        }
+        guard steps.count >= 3, let index = steps.firstIndex(where: { $0.value == state.option.value })
+        else { return nil }
+        return (steps.map(\.label), index, state.phase == .finished, state.option.stage == .stuck)
+    }
+
+    /// Hero, then the action bar (unless it follows the glance), then the lifecycle stepper.
+    @ViewBuilder private var heroSections: some View {
+        Section {
+            EntityHeroView(
+                descriptor: descriptor, row: row, showsNeeds: false, requestedID: requestedID,
+                machinery: machinery
+            ) { EmptyView() }
+            .detailCanvasRow()
+            if !actionsFollowGlance { actionBar }
+        }
+        if let lifecycle {
+            Section {
+                LifecycleStepperView(
+                    steps: lifecycle.steps, current: lifecycle.current,
+                    finished: lifecycle.finished, failed: lifecycle.failed
+                )
+                .padding(.vertical, CubbyTokens.Space.xs)
+                .accessibilityIdentifier("detail.\(descriptor.key.rawValue).lifecycle")
+            }
+            .sunroomRowOnPhone()
+        }
+    }
+
+    /// The glance, the trailing action bar at accessibility sizes, and the Needs you row.
+    @ViewBuilder private var glanceSections: some View {
+        if !presentation.summarySlots.isEmpty {
+            Section { DetailGlanceGrid(descriptor: descriptor, row: row) }
+                .sunroomRowOnPhone()
+        }
+        if actionsFollowGlance {
+            Section { actionBar }
+        }
+        if DetailNeedsRow.waits(
+            descriptor: descriptor, row: row, suggestions: suggestions, quality: quality)
+        {
+            Section {
+                DetailNeedsRow(
+                    descriptor: descriptor, row: row, suggestions: suggestions, quality: quality)
+            }
+            .sunroomRowOnPhone()
         }
     }
 
     private var record: some View {
+        List {
+            heroSections
+            glanceSections
+            bandSections.sunroomRowOnPhone()
+        }
+        #if os(iOS)
+            .listStyle(.insetGrouped)
+            .contentMargins(.top, 0, for: .scrollContent)
+            .listSectionMargins(.top, 0)
+        #else
+            .listStyle(.inset)
+        #endif
+        .cubbyDetailDensity()
+        .captureButtonClearance()
+        .sunroomListCanvas()
+        .frame(maxWidth: 900)
+        .frame(maxWidth: .infinity, alignment: .top)
+        .accessibilityIdentifier("detail.\(descriptor.key.rawValue)")
+        .modifier(DetailContentsNavigation(entries: contentsEntries(bands)))
+    }
+
+    /// The lead, Properties, open standalone sections, Relations, Evidence, Provenance, Activity
+    /// and the developer's raw record, in reading order.
+    @ViewBuilder private var bandSections: some View {
         let bands = bands
-        return List {
-            Section {
-                EntityHeroView(
-                    descriptor: descriptor, row: row, showsNeeds: false, requestedID: requestedID,
-                    machinery: machinery
-                ) { EmptyView() }
-                .listRowBackground(Color.clear)
-                .listRowSeparator(.hidden)
-                if !actionsFollowGlance { actionBar }
-            }
-            if !presentation.summarySlots.isEmpty {
-                Section { DetailGlanceGrid(descriptor: descriptor, row: row) }
-            }
-            if actionsFollowGlance {
-                Section { actionBar }
-            }
-            if DetailNeedsRow.waits(
-                descriptor: descriptor, row: row, suggestions: suggestions, quality: quality)
-            {
-                Section {
-                    DetailNeedsRow(
-                        descriptor: descriptor, row: row, suggestions: suggestions, quality: quality)
-                }
-            }
+        Group {
             if let lead = bands.lead {
                 leadSection(lead).detailContentsAnchor(lead.id)
             }
@@ -728,18 +787,6 @@ struct EntityDetailContent: View {
                 .detailContentsAnchor("raw-record")
             }
         }
-        #if os(iOS)
-            .listStyle(.insetGrouped)
-            .contentMargins(.top, 0, for: .scrollContent)
-            .listSectionMargins(.top, 0)
-        #else
-            .listStyle(.inset)
-        #endif
-        .cubbyDetailDensity()
-        .frame(maxWidth: 900)
-        .frame(maxWidth: .infinity, alignment: .top)
-        .accessibilityIdentifier("detail.\(descriptor.key.rawValue)")
-        .modifier(DetailContentsNavigation(entries: contentsEntries(bands)))
     }
 
     // MARK: Lead
@@ -1040,4 +1087,20 @@ extension EnvironmentValues {
     /// Bumped by a record detail's pull-to-refresh. Cells that load on their
     /// own task watch it; a mutation still uses `entityMutationRevision`.
     @Entry var detailRefreshToken = 0
+}
+
+extension View {
+    /// A hero or action-bar row drawn straight on the canvas. iPhone and iPad drop the row's
+    /// horizontal inset so the title, status strip and tiles share the edge of the sheets below
+    /// instead of floating a second gutter inside the grouped List's own margin.
+    fileprivate func detailCanvasRow() -> some View {
+        self
+            .listRowBackground(Color.clear)
+            .listRowSeparator(.hidden)
+            #if os(iOS)
+                .listRowInsets(
+                    EdgeInsets(
+                        top: CubbyTokens.Space.xs, leading: 0, bottom: CubbyTokens.Space.xs, trailing: 0))
+            #endif
+    }
 }

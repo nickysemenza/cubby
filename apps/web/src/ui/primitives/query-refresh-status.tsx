@@ -56,7 +56,11 @@ export function QueryRefreshStatus({
       </div>
     );
   return (
-    <output className="block min-h-4 text-xs text-muted-foreground">
+    <output
+      className={
+        updating ? "block min-h-4 text-xs text-muted-foreground" : "sr-only"
+      }
+    >
       {updating ? "Updating…" : null}
     </output>
   );

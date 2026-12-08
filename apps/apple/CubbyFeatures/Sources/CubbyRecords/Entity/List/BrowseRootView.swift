@@ -19,83 +19,15 @@ import SwiftUI
 
         package var body: some View {
             List {
-                ForEach(SidebarManifest.sections) { section in
-                    let destinations = section.destinations.filter {
-                        $0.entity != nil && $0.nativeDestination != nil && matchesQuery($0)
-                    }
-                    if !destinations.isEmpty {
-                        Section {
-                            ForEach(destinations, id: \.route) { destination in
-                                if let key = destination.entity {
-                                    row(for: EntityCatalog[key])
-                                        .listRowInsets(browseRowInsets)
-                                }
-                            }
-                        } header: {
-                            headerTitle(section.label, domain: section.domain.map { AppDomain($0) })
-                        }
-                    }
-                }
-                if !webDestinations.isEmpty {
-                    Section {
-                        ForEach(webDestinations, id: \.route) { destination in
-                            OpenOnWebButton(target: destination.webTarget) {
-                                HStack(spacing: CubbyTokens.Space.md) {
-                                    if let key = destination.entity {
-                                        DomainMark(key, style: .symbol, size: 15, hued: true)
-                                            .cubbyIconSlot()
-                                    }
-                                    Text("Open \(destination.label) on web")
-                                        .font(.cubbyBody)
-                                    Spacer(minLength: CubbyTokens.Space.sm)
-                                    Image(systemName: "arrow.up.right")
-                                        .foregroundStyle(.secondary)
-                                }
-                                .frame(minHeight: CubbyTokens.touchTarget)
-                            }
-                            .accessibilityIdentifier(
-                                "browse.web.\(destination.entity?.rawValue ?? destination.route)"
-                            )
-                            .listRowInsets(browseRowInsets)
-                        }
-                    } header: {
-                        headerTitle("More on web")
-                    }
-                }
-                Section {
-                    // Work and its audit history stay one tap away on iPhone, which has no
-                    // Work tab; Today's Work section shows only what needs attention.
-                    NavigationLink(value: Route.activityList) {
-                        Label("Work", systemImage: AppSection.activity.symbol)
-                            .frame(minHeight: CubbyTokens.touchTarget)
-                    }
-                    .accessibilityIdentifier("library.work")
-                    .listRowInsets(browseRowInsets)
-                    NavigationLink(value: Route.auditHistory) {
-                        Label("Changes", systemImage: "clock")
-                            .frame(minHeight: CubbyTokens.touchTarget)
-                    }
-                    .accessibilityIdentifier("library.changes")
-                    .listRowInsets(browseRowInsets)
-                    NavigationLink(value: Route.photosLibrary) {
-                        Label("All photos", systemImage: "photo.on.rectangle.angled")
-                            .frame(minHeight: CubbyTokens.touchTarget)
-                    }
-                    .accessibilityIdentifier("library.photos")
-                    .listRowInsets(browseRowInsets)
-                    Button {
-                        model.navigator.openGraph()
-                    } label: {
-                        Label("Graph", systemImage: "point.3.connected.trianglepath.dotted")
-                            .frame(minHeight: CubbyTokens.touchTarget)
-                    }
-                    .listRowInsets(browseRowInsets)
-                } header: {
-                    headerTitle("Explore")
-                }
+                catalogSections
+                    // Rows are sheets on the Sunroom canvas, as on Today and record detail.
+                    .sunroomRow()
             }
             .accessibilityIdentifier("browse.catalog")
-            .listStyle(.automatic)
+            .listStyle(.insetGrouped)
+            .listSectionSpacing(.compact)
+            .captureButtonClearance()
+            .sunroomListCanvas()
             .cubbyScreen()
             .navigationTitle(title)
             // "Filter lists", not "Search": the Search tab beside it searches records.
@@ -114,6 +46,84 @@ import SwiftUI
             }
             .refreshControl {
                 await model.browseCounts.load(client: model.client, host: model.host, force: true)
+            }
+        }
+
+        /// The native roots by sidebar section, the web-only roots, then Explore.
+        @ViewBuilder private var catalogSections: some View {
+            ForEach(SidebarManifest.sections) { section in
+                let destinations = section.destinations.filter {
+                    $0.entity != nil && $0.nativeDestination != nil && matchesQuery($0)
+                }
+                if !destinations.isEmpty {
+                    Section {
+                        ForEach(destinations, id: \.route) { destination in
+                            if let key = destination.entity {
+                                row(for: EntityCatalog[key])
+                                    .listRowInsets(browseRowInsets)
+                            }
+                        }
+                    } header: {
+                        headerTitle(section.label, domain: section.domain.map { AppDomain($0) })
+                    }
+                }
+            }
+            if !webDestinations.isEmpty {
+                Section {
+                    ForEach(webDestinations, id: \.route) { destination in
+                        OpenOnWebButton(target: destination.webTarget) {
+                            HStack(spacing: CubbyTokens.Space.md) {
+                                if let key = destination.entity {
+                                    DomainMark(key, style: .symbol, size: 15, hued: true)
+                                        .cubbyIconSlot()
+                                }
+                                Text("Open \(destination.label) on web")
+                                    .font(.cubbyBody)
+                                Spacer(minLength: CubbyTokens.Space.sm)
+                                Image(systemName: "arrow.up.right")
+                                    .foregroundStyle(.secondary)
+                            }
+                            .frame(minHeight: CubbyTokens.touchTarget)
+                        }
+                        .accessibilityIdentifier(
+                            "browse.web.\(destination.entity?.rawValue ?? destination.route)"
+                        )
+                        .listRowInsets(browseRowInsets)
+                    }
+                } header: {
+                    headerTitle("More on web")
+                }
+            }
+            Section {
+                // Work and its audit history stay one tap away on iPhone, which has no
+                // Work tab; Today's Work section shows only what needs attention.
+                NavigationLink(value: Route.activityList) {
+                    Label("Work", systemImage: AppSection.activity.symbol)
+                        .frame(minHeight: CubbyTokens.touchTarget)
+                }
+                .accessibilityIdentifier("library.work")
+                .listRowInsets(browseRowInsets)
+                NavigationLink(value: Route.auditHistory) {
+                    Label("Changes", systemImage: "clock")
+                        .frame(minHeight: CubbyTokens.touchTarget)
+                }
+                .accessibilityIdentifier("library.changes")
+                .listRowInsets(browseRowInsets)
+                NavigationLink(value: Route.photosLibrary) {
+                    Label("All photos", systemImage: "photo.on.rectangle.angled")
+                        .frame(minHeight: CubbyTokens.touchTarget)
+                }
+                .accessibilityIdentifier("library.photos")
+                .listRowInsets(browseRowInsets)
+                Button {
+                    model.navigator.openGraph()
+                } label: {
+                    Label("Graph", systemImage: "point.3.connected.trianglepath.dotted")
+                        .frame(minHeight: CubbyTokens.touchTarget)
+                }
+                .listRowInsets(browseRowInsets)
+            } header: {
+                headerTitle("Explore")
             }
         }
 

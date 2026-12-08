@@ -13,10 +13,7 @@ export function Tray({
   return (
     <section
       data-slot="sunroom-tray"
-      className={cn(
-        "sunroom-tray flex min-w-0 flex-col gap-2.5 p-3",
-        className,
-      )}
+      className={cn("sunroom-tray flex min-w-0 flex-col gap-2 p-2", className)}
       {...props}
     />
   );
