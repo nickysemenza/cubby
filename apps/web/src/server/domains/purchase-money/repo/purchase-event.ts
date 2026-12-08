@@ -1285,6 +1285,15 @@ function discoverPurchaseProblems(keys: readonly string[]) {
             0
           )
         )::bigint = ce.eff_total
+    ),
+    -- Constant containment probes let "ScopeState_gaps_idx" find the few open
+    -- duplicate gaps; probing per affected purchase scanned every purchaseEvent
+    -- ScopeState for each one.
+    open_duplicates AS MATERIALIZED (
+      SELECT state."scopeKey", state.gaps FROM "ScopeState" state
+      WHERE state."scopeKind" = 'purchaseEvent'
+        AND (state.gaps @> ${JSON.stringify([{ cohort: duplicateSpendCohort }])}::jsonb
+          OR state.gaps @> ${JSON.stringify([{ cohort: duplicatePurchaseCohort }])}::jsonb)
     )
     SELECT ${sql.raw(`'${purchasePrefix}'`)} || affected.id::text AS key FROM affected
     LEFT JOIN "Purchase" p ON p.id = affected.id AND ${notDeleted("p")}
@@ -1318,8 +1327,7 @@ function discoverPurchaseProblems(keys: readonly string[]) {
       }
     UNION
     SELECT s."scopeKey" FROM affected
-    JOIN "ScopeState" s ON s."scopeKind" = 'purchaseEvent'
-      AND (
+    JOIN open_duplicates s ON (
         s.gaps @> jsonb_build_array(jsonb_build_object('cohort', ${sql.raw(`'${duplicateSpendCohort}'`)}::text,
           'relatedSubjects', jsonb_build_array('purchase:' || affected.id::text)))
         OR s.gaps @> jsonb_build_array(jsonb_build_object('cohort', ${sql.raw(`'${duplicatePurchaseCohort}'`)}::text,
