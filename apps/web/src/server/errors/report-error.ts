@@ -2,7 +2,11 @@ import { AsyncLocalStorage } from "node:async_hooks";
 
 import * as Sentry from "@sentry/tanstackstart-react";
 
-import { isExpectedAppError } from "./app-error";
+import {
+  RETRY_EXHAUSTED_TAG,
+  reportsWhenExhausted,
+  unreportedReason,
+} from "./unreported-error";
 
 type ErrorReports = {
   events: Map<unknown, Map<string, string | undefined>>;
@@ -22,21 +26,33 @@ export function withErrorReporting<T>(
     : reports.run({ events: new Map(), headers, capture }, run);
 }
 
+type ReportContext = {
+  operation?: string;
+  requestId?: string;
+  stage?: string;
+  batchIndex?: number;
+  /** The retry owner gave up: report a retryable or deferred failure. */
+  retryExhausted?: boolean;
+};
+
 export function reportServerError<TError>(
   error: TError,
-  context: {
-    operation?: string;
-    requestId?: string;
-    stage?: string;
-    batchIndex?: number;
-  } = {},
+  context: ReportContext = {},
 ): string | undefined {
-  if (isExpectedAppError(error)) return undefined;
+  const unreported = unreportedReason(error);
   if (
-    error instanceof Error &&
-    (error.name === "AbortError" || error.name === "CancelledError")
-  )
+    unreported &&
+    !(context.retryExhausted && reportsWhenExhausted(unreported))
+  ) {
+    // A breadcrumb keeps the refusal beside any later error in this scope.
+    Sentry.addBreadcrumb({
+      category: `server.${unreported}`,
+      level: "info",
+      message: error instanceof Error ? error.message : String(error),
+      data: { operation: context.operation, stage: context.stage },
+    });
     return undefined;
+  }
   const store = reports.getStore()?.events;
   const key = `${context.operation ?? ""}:${context.batchIndex ?? ""}`;
   const previous = store?.get(error);
@@ -52,12 +68,7 @@ export function reportServerError<TError>(
 
 function captureError<TError>(
   error: TError,
-  context: {
-    operation?: string;
-    requestId?: string;
-    stage?: string;
-    batchIndex?: number;
-  },
+  context: ReportContext,
 ): string | undefined {
   // Telemetry must never replace the original failure.
   try {
@@ -68,6 +79,7 @@ function captureError<TError>(
           context.requestId ?? reports.getStore()?.headers?.get("cf-ray"),
         operation: context.operation,
         stage: context.stage,
+        ...(context.retryExhausted && { [RETRY_EXHAUSTED_TAG]: "true" }),
       },
       extra: { batchIndex: context.batchIndex },
     });
@@ -84,8 +96,9 @@ function captureError<TError>(
  * Whether the installed Sentry client sends this error. `captureException`
  * returns an id with no client, when disabled, and before `ignoreErrors`
  * drops the event; a reference nobody can search is worse than none.
- * `beforeSend` (`scrubSentryEvent`) never drops, and error sampling is
- * unknowable per event, so a client sampling errors gives no id.
+ * `beforeSend` drops only what `unreportedReason` already kept out above,
+ * and error sampling is unknowable per event, so a client sampling errors
+ * gives no id.
  *
  * This rules out only the deterministic drops. Dedupe of an identical
  * consecutive error and transport rate limiting still drop an event after

@@ -16,6 +16,7 @@ import { isSupersededViewTransitionError } from "~/lib/error-utils";
 import { installJsProfiler } from "~/lib/perf/js-self-profile";
 import { installNavigationTracker } from "~/lib/perf/navigation-tracker";
 import { sentryEnvironment } from "~/lib/sentry-environment";
+import { normalizeSentryFrames } from "~/lib/sentry-frames";
 import { SENTRY_IGNORED_ERRORS } from "~/lib/sentry-noise";
 import { scrubSentryEvent } from "~/lib/sentry-scrub";
 import { RouteErrorComponent } from "~/ui/primitives/route-error";
@@ -118,7 +119,7 @@ export const getRouter = () => {
         ) {
           return null;
         }
-        return scrubSentryEvent(event);
+        return scrubSentryEvent(normalizeSentryFrames(event));
       },
       // Request spans are owned by Cloudflare; Sentry captures errors only.
       tracesSampler: () => 0,

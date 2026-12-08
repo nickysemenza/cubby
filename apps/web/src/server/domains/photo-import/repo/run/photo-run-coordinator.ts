@@ -19,6 +19,7 @@ import {
   loadRunScopeByShortcode,
   scheduleCoordinatorExecution,
 } from "~/server/domains/run/repo/run-control";
+import { createAppError } from "~/server/errors/app-error";
 import { hasRunActorBinding } from "~/server/machinery/client";
 
 /** A current Apple or cloud result can release the description barrier. */
@@ -47,11 +48,17 @@ export async function startPhotoInventoryCoordinator(
   if (started) return started;
   const scope = await loadRunScopeByShortcode(db, publicId);
   if (scope.public.purpose !== "photo_inventory")
-    throw new Error("Import run is not a photo-inventory run");
+    throw createAppError(
+      "RUN_CONTROL_UNSUPPORTED",
+      "Import run is not a photo-inventory run",
+    );
   if (scope.actorUserId !== actorUserId)
     throw new Error("Only the run's initiating member can start its agent");
   if (scope.public.status !== "running")
-    throw new Error(`Import run is ${scope.public.status}`);
+    throw createAppError(
+      "RUN_CONTROL_REFUSED",
+      `Import run is ${scope.public.status}`,
+    );
   if (scope.public.dispatchEventId)
     return {
       id: scope.public.runId,

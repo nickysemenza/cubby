@@ -420,7 +420,11 @@ export const fetchRecipePageOrScrape = async (
     directFailureReason = response;
   } else if (!response.ok) {
     if (!BROWSER_FALLBACK_STATUSES.has(response.status)) {
-      throw new Error(`Recipe source returned ${response.status}`);
+      throw new ExternalFetchError(
+        `Recipe source returned ${response.status}`,
+        "upstream-refused",
+        { status: response.status },
+      );
     }
     directFailureReason = `HTTP ${response.status}`;
   } else {
@@ -512,8 +516,9 @@ export const fetchRecipePageOrScrape = async (
         } catch (markdownError) {
           if (markdownError instanceof ExternalFetchError) throw markdownError;
         }
-        throw new Error(
+        throw new ExternalFetchError(
           `Failed to scrape recipe from ${sanitizeExternalUrl(validatedUrl)}: direct fetch failed (${directFailureReason}); Browser Run fallback failed (${getErrorMessage(browserError)}). Paste the page HTML manually.`,
+          "upstream-refused",
           { cause: browserError },
         );
       }
@@ -530,8 +535,9 @@ export const fetchRecipePageOrScrape = async (
     };
   }
 
-  throw new Error(
+  throw new ExternalFetchError(
     `Failed to scrape recipe from ${sanitizeExternalUrl(validatedUrl)}: ${directFailureReason}. Browser Run fallback is unavailable; paste the page HTML manually.`,
+    "upstream-refused",
   );
 };
 

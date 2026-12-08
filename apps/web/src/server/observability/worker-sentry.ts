@@ -7,8 +7,8 @@ import {
   workerSentryEnabled,
 } from "~/lib/sentry-environment";
 import { SENTRY_IGNORED_ERRORS } from "~/lib/sentry-noise";
-import { scrubSentryEvent } from "~/lib/sentry-scrub";
 import { getSourceRelease } from "~/server/cf-env";
+import { prepareWorkerSentryEvent } from "~/server/observability/sentry-event";
 
 /** Share of Worker requests, queue and cron events traced in Sentry. */
 const WORKER_TRACE_SAMPLE_RATE = 0.05;
@@ -29,9 +29,9 @@ export function workerSentryOptions(env: Env): Sentry.CloudflareOptions {
     // production reporting (NODE_ENV stays "production" there)
     // because they access the production database.
     environment: resolveWorkerSentryEnvironment(env),
-    // Keep the scrubber as defense in depth for manually attached request data,
-    // even though the SDK no longer sends default PII.
-    beforeSend: scrubSentryEvent,
+    // Drops failures another owner handles, groups database failures by root
+    // cause and deploy-hashed frames by chunk name, then scrubs request data.
+    beforeSend: prepareWorkerSentryEvent,
     // Drop known-noise messages before send — free-plan quota hygiene.
     ignoreErrors: SENTRY_IGNORED_ERRORS,
     // Sample 5% of Worker traces. A sampled browser `sentry-trace` header

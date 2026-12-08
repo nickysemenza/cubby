@@ -16,4 +16,12 @@ export const SENTRY_IGNORED_ERRORS: (string | RegExp)[] = [
   // Vectorize rate limit surfaced inside the embedding background task.
   // Fired 1k+ times in 30 days; a dedicated backoff is a separate follow-up.
   /VECTOR_UPSERT_ERROR \(code = 40041\)/,
+  // MCP Streamable HTTP clients that hang up or time out mid-call — the same
+  // client-side disconnect as "The client has disconnected" above.
+  /^SdkError: (?:Connection closed|Request timed out)$/,
+  // workerd resets live Durable Objects when a deploy replaces their code.
+  "Durable Object reset because its code was updated",
+  // workerd's dropped subrequest or Durable Object connection; the caller's
+  // retry or the client's reload owns it.
+  "Network connection lost.",
 ];

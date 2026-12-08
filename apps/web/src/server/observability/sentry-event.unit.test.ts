@@ -1,0 +1,163 @@
+import { ExternalFetchError } from "@cubby/shared/external-fetch";
+import { describe, expect, it } from "vitest";
+
+import { stripChunkHash } from "~/lib/sentry-frames";
+import { createAppError } from "~/server/errors/app-error";
+import {
+  WorkDeferredError,
+  WorkRetryableError,
+  WorkSupersededError,
+} from "~/server/kernel/work-errors";
+
+import { prepareWorkerSentryEvent } from "./sentry-event";
+
+const drizzleError = (cause: object) =>
+  Object.assign(
+    new Error('Failed query: select "id" from "Product"', { cause }),
+    { name: "DrizzleQueryError" },
+  );
+
+interface MockSentryEvent {
+  tags: Record<string, unknown>;
+  fingerprint?: string[];
+  exception: {
+    values: Array<{
+      type: string;
+      value: string;
+      stacktrace: {
+        frames: Array<{ module: string; filename?: string }>;
+      };
+    }>;
+  };
+}
+
+const event = (tags: Record<string, unknown> = {}): MockSentryEvent => ({
+  tags,
+  exception: {
+    values: [
+      {
+        type: "DrizzleQueryError",
+        value: 'Failed query: select "id" from "Product"',
+        stacktrace: {
+          frames: [
+            { module: "gate-DzNbceyu", filename: "/assets/gate-DzNbceyu.js" },
+            { module: "mail-attempts" },
+          ],
+        },
+      },
+    ],
+  },
+});
+
+const send = (error: unknown, tags?: Record<string, unknown>) =>
+  prepareWorkerSentryEvent(event(tags), { originalException: error });
+
+describe("prepareWorkerSentryEvent", () => {
+  it.each([
+    [
+      "write gate",
+      Object.assign(new Error("busy"), { name: "HouseholdWriteBusyError" }),
+    ],
+    ["retryable work", new WorkRetryableError("provider 503")],
+    [
+      "deferred work",
+      new WorkDeferredError(
+        "Another request holds this ask",
+        new Date(),
+        "provider_capacity",
+      ),
+    ],
+    ["lapsed claim", new WorkSupersededError()],
+    [
+      "upstream refusal",
+      new ExternalFetchError("Recipe source returned 402", "upstream-refused", {
+        status: 402,
+      }),
+    ],
+    [
+      "expected refusal",
+      createAppError(
+        "RUN_CONTROL_REFUSED",
+        "Import run is fenced in status completed",
+      ),
+    ],
+    [
+      "gate refusal behind a 503",
+      createAppError(
+        "DATABASE_WRITE_BUSY",
+        "Cubby is applying other changes.",
+        Object.assign(new Error("busy"), {
+          name: "QueuedHouseholdGateBusyError",
+        }),
+      ),
+    ],
+  ])("drops %s", (_, error) => {
+    expect(send(error)).toBeNull();
+  });
+
+  it("reports retryable work once its retries are exhausted", () => {
+    expect(
+      send(new WorkRetryableError("provider 503"), { retry_exhausted: "true" }),
+    ).not.toBeNull();
+    expect(
+      send(new WorkSupersededError(), { retry_exhausted: "true" }),
+    ).toBeNull();
+  });
+
+  it.each([
+    [
+      { code: "55P03", message: "canceling statement due to lock timeout" },
+      "lock_timeout",
+    ],
+    [
+      {
+        code: "57014",
+        message: "canceling statement due to statement timeout",
+      },
+      "statement_timeout",
+    ],
+    [
+      {
+        code: "58000",
+        message: "Timed out while waiting for an open slot in the pool",
+      },
+      "pool_exhausted",
+    ],
+    [{ code: "53200", message: "out of memory" }, "pg_oom"],
+    [{ code: "08006", message: "connection failure" }, "connection_lost"],
+    [{ message: "Connection terminated unexpectedly" }, "connection_lost"],
+    [{ code: "23505", message: "duplicate key" }, "pg_23505"],
+  ])("groups %o as %s by operation", (cause, failure) => {
+    const sent = send(drizzleError(cause), { operation: "product.update" });
+    expect(sent?.fingerprint).toEqual(["db", failure, "product.update"]);
+    expect(sent?.tags["db.failure"]).toBe(failure);
+  });
+
+  it("falls back to default grouping without an operation", () => {
+    const sent = send(drizzleError({ code: "55P03", message: "lock timeout" }));
+    expect(sent?.fingerprint).toEqual(["db", "lock_timeout", "{{ default }}"]);
+  });
+
+  it("leaves other failures on default grouping and strips chunk hashes", () => {
+    const sent = send(new Error("boom"));
+    expect(sent?.fingerprint).toBeUndefined();
+    expect(sent?.exception.values[0]?.stacktrace.frames).toEqual([
+      { module: "gate", filename: "/assets/gate-DzNbceyu.js" },
+      { module: "mail-attempts" },
+    ]);
+  });
+});
+
+describe("stripChunkHash", () => {
+  it.each([
+    ["gate-DzNbceyu", "gate"],
+    ["dashboard.server-DftVauhb", "dashboard.server"],
+    ["core-BxWBqUQG.js", "core.js"],
+    ["chunk-a_b-c1d2", "chunk"],
+    ["mail-attempts", "mail-attempts"],
+    ["list-projection", "list-projection"],
+    ["index", "index"],
+  ])("%s → %s", (name, stripped) => {
+    expect(stripChunkHash(name)).toBe(stripped);
+  });
+});

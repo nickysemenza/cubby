@@ -19,7 +19,7 @@ import { qualityBreakdown } from "@cubby/schemas/field-explanation";
 import { type EntityId } from "@cubby/schemas/identifiers";
 import { MAX_PAGE_SIZE } from "@cubby/schemas/pagination";
 import { sql } from "drizzle-orm";
-import { uniq, uniqBy } from "es-toolkit";
+import { chunk, uniq, uniqBy } from "es-toolkit";
 import { z } from "zod";
 
 import type { Database, DrizzleTransaction } from "~/server/db";
@@ -218,16 +218,26 @@ export const loadDataQualities = async <E extends ScoredEntity>(
   });
 };
 
-export const loadPageDataQualities = <E extends ScoredEntity>(
+/**
+ * Published quality for any number of owners, read one page-sized batch at a
+ * time so each `= ANY(ids)` read stays bounded. A record's Work ledger lists
+ * every row it owns, which can exceed one list page.
+ */
+export const loadPageDataQualities = async <E extends ScoredEntity>(
   db: Database | DrizzleTransaction,
   entity: E,
   ids: readonly EntityId<E>[],
 ) => {
-  if (ids.length > MAX_PAGE_SIZE)
-    throw new Error(
-      `Quality hydration exceeds the ${MAX_PAGE_SIZE}-owner page limit`,
-    );
-  return loadDataQualities(db, entity, ids, "stored");
+  const result = new Map<EntityId<E>, DataQuality>();
+  for (const batch of chunk(uniq(ids), MAX_PAGE_SIZE))
+    for (const [id, quality] of await loadDataQualities(
+      db,
+      entity,
+      batch,
+      "stored",
+    ))
+      result.set(id, quality);
+  return result;
 };
 
 const hydrateQualityRows = async <E extends ScoredEntity>(

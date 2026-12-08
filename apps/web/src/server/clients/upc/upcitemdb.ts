@@ -1,4 +1,5 @@
 import { getErrorMessage } from "@cubby/shared";
+import { ExternalFetchError } from "@cubby/shared/external-fetch";
 import { createLogger } from "@cubby/worker-tracing";
 
 import { extractBestPrice } from "./price";
@@ -44,10 +45,9 @@ export async function lookupUPCitemdb(
     if (!response.ok) {
       // 404 = definitively absent; anything else (429/5xx) = transient.
       if (response.status === 404) return { status: "not_found" };
-      const error = Object.assign(
-        new Error(
-          `UPCitemdb request failed (HTTP ${response.status}): ${await response.text()}`,
-        ),
+      const error = new ExternalFetchError(
+        `UPCitemdb request failed (HTTP ${response.status}): ${await response.text()}`,
+        "upstream-refused",
         { status: response.status },
       );
       log.warn("API error", { error });
