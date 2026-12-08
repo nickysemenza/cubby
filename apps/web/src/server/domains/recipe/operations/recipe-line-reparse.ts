@@ -72,6 +72,7 @@ function normalizeDriftAmounts(
 }
 
 function hasReparseDelta(params: {
+  rawChanged: boolean;
   changedCount: number;
   lineVersion: string | null | undefined;
   freshVersion: string;
@@ -82,7 +83,7 @@ function hasReparseDelta(params: {
   prevRelation: string | null | undefined;
   freshRelation: string;
 }): boolean {
-  if (params.changedCount > 0) return true;
+  if (params.rawChanged || params.changedCount > 0) return true;
   if (params.lineVersion !== params.freshVersion) return true;
   if ((params.prevRelation ?? null) !== params.freshRelation) return true;
   if (JSON.stringify(params.nextOptions) !== JSON.stringify(params.prevOptions))
@@ -208,7 +209,7 @@ export async function reparseRecipeLine(
     (fresh.items_relation === "alternate" && fresh.items.length > 1)
   ) {
     const [resolved] = await resolveIngredientLinesBatch(
-      [{ raw: line.rawLine, parsed: fresh }],
+      [{ raw: fresh.raw, parsed: fresh }],
       { db: context.db, enableAi: false },
     );
     if (resolved) {
@@ -235,6 +236,7 @@ export async function reparseRecipeLine(
   ];
   if (
     !hasReparseDelta({
+      rawChanged: fresh.raw !== line.rawLine,
       changedCount: changed.length,
       lineVersion: line.parserVersion,
       freshVersion: fresh.parser_version,
@@ -253,7 +255,8 @@ export async function reparseRecipeLine(
     id: baseInput.id,
     amounts: nextAmounts ?? baseInput.amounts,
     options: nextOptions,
-    rawLine: line.rawLine,
+    // The parser cleans legacy text (baker's-% columns, glued fractions).
+    rawLine: fresh.raw,
     modifier:
       drift.modifier !== null ? drift.modifier : (fresh.modifier ?? null),
     parserVersion: fresh.parser_version,

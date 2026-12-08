@@ -90,16 +90,16 @@ export function useReportCommands() {
       match(request)
         .with({ kind: "operation" }, (request) => ordinary.mutate(request))
         .with({ kind: "reprocess-cookbook" }, async (r) => {
-          let offset: number | null = 0;
+          let start: number | null = 0;
           let total = 0;
           try {
-            while (offset !== null) {
+            while (start !== null) {
               const done = await reprocess.mutateAsync({
                 cookbookId: r.cookbookId,
-                offset,
+                start,
               });
               total += done.reprocessed;
-              offset = done.nextOffset;
+              start = done.nextStart;
             }
           } catch {
             // SILENT: useActionMutation already displays the error.

@@ -48,6 +48,10 @@ import {
   collectSubRecipeIds,
   type RecipeGraphRecipe,
 } from "~/lib/recipe-graph";
+import {
+  normalizeRecipeName,
+  normalizeTitle,
+} from "~/lib/recipe-normalization";
 import { recipeOutSignature } from "~/lib/recipe-signature";
 import { normalizeSearchText } from "~/lib/search-normalization";
 import type { Database, DrizzleTransaction } from "~/server/db";
@@ -302,16 +306,7 @@ export const getCookbookRecipesForDiff = async (
   });
 };
 
-/**
- * Canonical recipe display name: trims outer whitespace and collapses internal
- * runs of whitespace (newlines, tabs, multiple spaces, NBSP) to a single space
- * so EPUB/PDF line-wrap variations never mint duplicate recipes.
- */
-export const normalizeRecipeName = (title: string): string =>
-  title.trim().replace(/\s+/gu, " ");
-
-export const normalizeTitle = (title: string): string =>
-  normalizeRecipeName(title).toLowerCase();
+export { normalizeRecipeName, normalizeTitle };
 
 /** SQL expression matching {@link normalizeTitle} on a Postgres text column. */
 export const normalizedTitleSql = (column: typeof recipe.name) =>

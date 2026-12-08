@@ -41,6 +41,12 @@ import {
   normalizeImportTimes,
   normalizeImportYield,
 } from "~/lib/import-recipe-normalizer";
+import {
+  isCookbookTableHeaderLine,
+  isPipeTableMetadata,
+  normalizeIngredientLine,
+  stripBakersPercentColumns,
+} from "~/lib/recipe-normalization";
 import { wasm } from "~/lib/wasm";
 import type { Database, DrizzleTransaction } from "~/server/db";
 import { withTransaction } from "~/server/db/helpers/core";
@@ -62,6 +68,10 @@ import {
   upsertCookbookRecipe,
   upsertRecipe,
 } from "./crud";
+
+/** An item name with any trailing baker's-% table columns removed. */
+const cleanItemName = (name: string): string =>
+  stripBakersPercentColumns(name.trim()).trim();
 
 const parsedAmountToInput = (parsed: WAmount): Amount => {
   const amount: Amount = { value: parsed.value, unit: parsed.unit };
@@ -226,8 +236,8 @@ const cookbookParsedToWIngredient = (
     : effectiveAmountsFromQuantity(quantity);
 
   const items: IngredientItem[] = rawParsed.items.map((item) => ({
-    name: item.name,
-    canonical_name: item.canonical_name,
+    name: cleanItemName(item.name),
+    canonical_name: cleanItemName(item.canonical_name),
     ...(item.form != null ? { form: item.form } : {}),
     ...(item.prep && item.prep.length > 0 ? { prep: [...item.prep] } : {}),
     ...(item.edible_state != null ? { edible_state: item.edible_state } : {}),
@@ -341,10 +351,11 @@ const canonicalCreationName = (item: {
   readonly canonical_name: string;
   readonly form?: string | null;
 }): string => {
+  const name = cleanItemName(item.name);
   const base =
-    item.canonical_name.trim() ||
-    wasm.canonicalize_ingredient_name(item.name).trim() ||
-    item.name.trim();
+    cleanItemName(item.canonical_name) ||
+    wasm.canonicalize_ingredient_name(name).trim() ||
+    name;
   const form = item.form?.trim();
   if (!form || !base) return base;
   const baseTokens = new Set(base.toLowerCase().split(/[\s-]+/u));
@@ -511,10 +522,10 @@ const toDeterministicItemInfo = (item: {
   readonly canonical_name: string;
   readonly form?: string | null;
 }): DeterministicItemInfo => {
-  const surfaceName = item.name.trim();
+  const surfaceName = cleanItemName(item.name);
   const creationName = canonicalCreationName(item) || surfaceName;
   const canonicalName =
-    item.canonical_name.trim() ||
+    cleanItemName(item.canonical_name) ||
     wasm.canonicalize_ingredient_name(surfaceName).trim() ||
     surfaceName;
   const lookupKeys = [
@@ -602,7 +613,8 @@ async function resolveDeterministicIngredients(
     if (resolvedIds.has(info.dedupeKey)) continue;
     const aliases =
       info.surfaceName &&
-      info.surfaceName.toLowerCase() !== info.creationName.toLowerCase()
+      info.surfaceName.toLowerCase() !== info.creationName.toLowerCase() &&
+      !isPipeTableMetadata(info.surfaceName)
         ? [info.surfaceName]
         : undefined;
     const created = await findOrCreateIngredient(
@@ -873,32 +885,39 @@ const importRecipeToRecipeInput = async (
 ): Promise<RecipeCreateInput> => {
   const normalized = normalizeImportRecipe(cr);
 
-  const missingRawLines = normalized.sections.flatMap((section) =>
-    section.parsedIngredients ? [] : section.ingredients,
+  // Drop table header rows and clean each line; a stored parse is trusted only
+  // for a line whose text cleaning left untouched.
+  const cleanedSections = normalized.sections.map((section) => ({
+    section,
+    lines: section.ingredients.flatMap((raw, i) => {
+      if (isCookbookTableHeaderLine(raw)) return [];
+      const cleanedRaw = normalizeIngredientLine(raw);
+      const stored =
+        cleanedRaw === raw ? section.parsedIngredients?.[i] : undefined;
+      return [{ raw: cleanedRaw, stored }];
+    }),
+  }));
+
+  const missingRawLines = cleanedSections.flatMap(({ lines }) =>
+    lines.filter((line) => !line.stored).map((line) => line.raw),
   );
-  const batchParsedMissing =
+  const batchParsedMissing: readonly ParsedLineLike[] =
     missingRawLines.length > 0
       ? options.parseLines
         ? await options.parseLines(missingRawLines)
         : wasm.parse_ingredient_lines(missingRawLines)
       : [];
   let missingCursor = 0;
-  const sectionParsed = normalized.sections.map((section) => {
-    const parsedLines: readonly ParsedLineLike[] =
-      section.parsedIngredients ??
-      batchParsedMissing.slice(
-        missingCursor,
-        (missingCursor += section.ingredients.length),
-      );
-    return { section, parsedLines };
-  });
+  const sectionParsed = cleanedSections.map(({ section, lines }) => ({
+    section,
+    lines: lines.map((line) => ({
+      raw: line.raw,
+      parsed: line.stored ?? batchParsedMissing[missingCursor++]!,
+    })),
+  }));
 
   const flatLines: ResolvableIngredientLine[] = sectionParsed.flatMap(
-    ({ section, parsedLines }) =>
-      section.ingredients.map((raw, i) => ({
-        raw,
-        parsed: parsedLines[i]!,
-      })),
+    ({ lines }) => lines,
   );
 
   const build = async (
@@ -915,13 +934,13 @@ const importRecipeToRecipeInput = async (
       yield: ensureRecipeYield(normalized.yield),
       servings: normalized.servings,
       notes: normalized.notes,
-      sections: sectionParsed.map(({ section, parsedLines }) => ({
+      sections: sectionParsed.map(({ section, lines }) => ({
         name: section.name,
         instructions: section.instructions,
-        ingredients: section.ingredients.map((raw, i) =>
+        ingredients: lines.map((line) =>
           buildSectionIngredientInput(
-            raw,
-            parsedLines[i]!,
+            line.raw,
+            line.parsed,
             resolvedFlat[cursor++]!,
           ),
         ),
@@ -954,7 +973,9 @@ export type CookbookRecipeConvertOptions = {
  * A recipe item from the extracted book tree → `RecipeCreateInput`. When
  * `parseLines` (e.g. `parseIngredientLinesHybrid`) or `reparseIngredients: true`
  * is provided, every `line.raw` across all sections is freshly parsed in one
- * batch; otherwise the stored v2 `line.parsed` snapshot is reused. Cross-recipe
+ * batch; otherwise the stored v2 `line.parsed` snapshot is reused unless
+ * {@link normalizeIngredientLine} changed the text it read. Baker's-% table
+ * header rows are dropped before either path. Cross-recipe
  * references (`line.refs[]`, by item id) are preserved in both modes.
  */
 export const cookbookRecipeToRecipeInput = async (
@@ -975,37 +996,55 @@ export const cookbookRecipeToRecipeInput = async (
     );
   const equipment = item.meta.equipment.filter((line) => line.trim() !== "");
 
+  // Drop baker's-% table header rows and clean every line's text before it is
+  // parsed, resolved, or stored.
+  const cleanedSections = item.sections.map((section) => ({
+    section,
+    lines: section.ingredients
+      .filter((line) => !isCookbookTableHeaderLine(line.raw))
+      .map((line) => ({ line, cleanedRaw: normalizeIngredientLine(line.raw) })),
+  }));
+
   const shouldReparse = Boolean(
     options.parseLines || options.reparseIngredients,
   );
-  const allRawLines = shouldReparse
-    ? item.sections.flatMap((section) =>
-        section.ingredients.map((line) => line.raw),
-      )
-    : [];
-  const reparsedAll =
-    shouldReparse && allRawLines.length > 0
+  // Without a full re-parse, a stored `parsed` snapshot is stale whenever the
+  // text it read differs from the cleaned line (an older extraction, or a
+  // browser worker that cleaned `raw` but kept the extractor's parse).
+  const isStale = ({
+    line,
+    cleanedRaw,
+  }: {
+    line: CookbookIngredientLine;
+    cleanedRaw: string;
+  }) =>
+    shouldReparse ||
+    cleanedRaw !== line.raw ||
+    (line.parsed.raw != null && line.parsed.raw !== cleanedRaw);
+  const staleRawLines = cleanedSections.flatMap(({ lines }) =>
+    lines.filter(isStale).map((entry) => entry.cleanedRaw),
+  );
+  const reparsed: readonly ParsedLineLike[] =
+    staleRawLines.length > 0
       ? options.parseLines
-        ? await options.parseLines(allRawLines)
-        : wasm.parse_ingredient_lines(allRawLines)
-      : null;
+        ? await options.parseLines(staleRawLines)
+        : wasm.parse_ingredient_lines(staleRawLines)
+      : [];
 
   let reparseCursor = 0;
-  const sectionPrepared = item.sections.map((section) => {
-    const parsedLines: ParsedLineLike[] = section.ingredients.map((line) => {
-      if (reparsedAll) return reparsedAll[reparseCursor++]!;
-      return cookbookParsedToWIngredient(line);
-    });
-    return { section, parsedLines };
-  });
+  const sectionPrepared = cleanedSections.map(({ section, lines }) => ({
+    section,
+    lines: lines.map((entry) => ({
+      raw: entry.cleanedRaw,
+      parsed: isStale(entry)
+        ? reparsed[reparseCursor++]!
+        : cookbookParsedToWIngredient(entry.line),
+      cookbookRefs: entry.line.refs,
+    })),
+  }));
 
   const flatLines: ResolvableIngredientLine[] = sectionPrepared.flatMap(
-    ({ section, parsedLines }) =>
-      section.ingredients.map((line, i) => ({
-        raw: line.raw,
-        parsed: parsedLines[i]!,
-        cookbookRefs: line.refs,
-      })),
+    ({ lines }) => lines,
   );
 
   const resolvedFlat = options.resolveLines
@@ -1037,15 +1076,15 @@ export const cookbookRecipeToRecipeInput = async (
     servings: parsedYield.servingsFromYield,
     notes: cookbookRecipeNotes(item),
     tags: chapter ? [chapter] : null,
-    sections: sectionPrepared.map(({ section, parsedLines }) => ({
+    sections: sectionPrepared.map(({ section, lines }) => ({
       name: sanitizeSectionName(section.name),
       instructions: section.steps.map((step) => ({
         instruction: step.text,
       })),
-      ingredients: section.ingredients.map((line, i) =>
+      ingredients: lines.map((line) =>
         buildSectionIngredientInput(
           line.raw,
-          parsedLines[i]!,
+          line.parsed,
           resolvedFlat[cursor++]!,
         ),
       ),

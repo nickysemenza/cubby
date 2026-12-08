@@ -18,6 +18,10 @@ import { getErrorMessage } from "@cubby/shared";
 import { type SupportedDecisionModel } from "@cubby/shared/ai/models";
 import { createLogger } from "@cubby/worker-tracing";
 
+import {
+  isPipeTableMetadata,
+  stripBakersPercentColumns,
+} from "~/lib/recipe-normalization";
 import { wasm } from "~/lib/wasm";
 import {
   type DecisionChoiceArgs,
@@ -274,6 +278,10 @@ export type ResolvableItemLike = {
   readonly form?: string | null;
 };
 
+/** An item name with any trailing baker's-% table columns removed. */
+const cleanItemName = (name: string): string =>
+  stripBakersPercentColumns(name.trim()).trim();
+
 /**
  * Derive the clean canonical creation name for an ingredient item:
  * uses `canonical_name` (plus SKU-bearing `form` if absent from `canonical_name`),
@@ -284,11 +292,10 @@ export function buildCanonicalCreationName(
   canonicalize: (input: string) => string = (s) =>
     wasm.canonicalize_ingredient_name(s),
 ): string {
-  const rawCanonical = item.canonical_name.trim();
+  const rawCanonical = cleanItemName(item.canonical_name);
+  const name = cleanItemName(item.name);
   const base =
-    rawCanonical.length > 0
-      ? rawCanonical
-      : canonicalize(item.name).trim() || item.name.trim();
+    rawCanonical.length > 0 ? rawCanonical : canonicalize(name).trim() || name;
   const form = item.form?.trim();
   if (!form || base.length === 0) return base;
 
@@ -306,9 +313,9 @@ const buildItemSpec = (
   item: ResolvableItemLike,
   canonicalize: (input: string) => string,
 ): ItemSpec => {
-  const surfaceName = item.name.trim();
+  const surfaceName = cleanItemName(item.name);
   const canonicalName =
-    item.canonical_name.trim() ||
+    cleanItemName(item.canonical_name) ||
     canonicalize(surfaceName).trim() ||
     surfaceName;
   const creationName = buildCanonicalCreationName(item, canonicalize);
@@ -864,7 +871,11 @@ async function resolveStage2HybridMerge(
       chosen.aliases.some(
         (existing) => existing.trim().toLowerCase() === surfaceLower,
       );
-    if (spec.surfaceName.length > 0 && !alreadyKnown) {
+    if (
+      spec.surfaceName.length > 0 &&
+      !alreadyKnown &&
+      !isPipeTableMetadata(spec.surfaceName)
+    ) {
       aliasesToAppend.push({
         ingredientId: chosen.id,
         alias: spec.surfaceName,
@@ -1050,7 +1061,8 @@ export async function resolveIngredientLinesBatch(
     if (!creationName) continue;
     const extraAliases =
       spec.surfaceName.length > 0 &&
-      spec.surfaceName.toLowerCase() !== creationName.toLowerCase()
+      spec.surfaceName.toLowerCase() !== creationName.toLowerCase() &&
+      !isPipeTableMetadata(spec.surfaceName)
         ? [spec.surfaceName]
         : [];
     const created = await ports.findOrCreateIngredient(

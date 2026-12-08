@@ -193,7 +193,7 @@ const recipeLinePatchOut = z.object({
 const cookbookReprocessOnceOut = z.object({
   reprocessed: z.number().int().nonnegative(),
   /** Where the next call starts; null when this window was the last. */
-  nextOffset: z.number().int().nonnegative().nullable(),
+  nextStart: z.number().int().nonnegative().nullable(),
 });
 const cookbookImportOnceOut = z.object({
   imported: z.number().int().nonnegative(),
@@ -404,8 +404,9 @@ export const recipeContract = defineContract(
      * caps it): the same workflow, finalized per window, answered with where to continue.
      */
     reprocessCookbookOnce: mutation({
-      exposure: "view",
-      note: "The stream-less chunking of reprocessCookbook for the Apple app",
+      exposure: "capability",
+      description:
+        "Reprocess one bounded window of a Cookbook's already-imported recipes in place from its stored `rawJson`: re-parses every ingredient line with the current hybrid parser, re-applies title and line normalization, and re-resolves ingredients and sub-recipes without deleting recipes. Ingredient lines are rewritten from the source, replacing manual line edits. Start at `start: 0` and call again with the returned `nextStart` until it is null.",
       input: cookbookReprocessChunkInput,
       output: cookbookReprocessOnceOut,
       invalidates: ["recipe", "cookbook"],

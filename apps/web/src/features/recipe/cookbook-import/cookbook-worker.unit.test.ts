@@ -8,7 +8,10 @@ import type {
   StructuredCallRequest,
   StructuredCallResponse,
 } from "@cubby/recipebridge/cookbook";
+import { fromPartial } from "@total-typescript/shoehorn";
 import { describe, expect, it, vi } from "vitest";
+
+import { normalizeCookbookExtraction } from "~/lib/recipe-normalization";
 
 import {
   CookbookExtractionWorker,
@@ -514,5 +517,58 @@ describe("CookbookExtractionWorker", () => {
 
     fake.emitMessage({ id: 1, ok: false, error: "cancelled" });
     await expect(extractPromise).rejects.toThrow("cancelled");
+  });
+});
+
+describe("normalizeCookbookExtraction", () => {
+  it("re-cases recipe names, drops % header rows, and cleans raw lines", () => {
+    const line = (raw: string) => ({ raw, line: 0, parsed: { raw } });
+    const extraction = fromPartial<Extraction>({
+      cookbook: {
+        chapters: [
+          {
+            id: "ch01",
+            items: [
+              {
+                kind: "recipe",
+                id: "001.0001",
+                title: "APPLE-WALNUT TEA CAKE",
+                name: "APPLE-WALNUT TEA CAKE",
+                sections: [
+                  {
+                    name: undefined,
+                    steps: [],
+                    ingredients: [
+                      line("FLOUR | BAKER’S % | WEIGHT"),
+                      line("WATER (850 g) | BAKER’S %: 85%"),
+                      line("212 g/11/2 cups Kamut flour"),
+                    ],
+                  },
+                ],
+              },
+              { kind: "essay", id: "001.0100", title: "ON FLOUR" },
+            ],
+          },
+        ],
+      },
+    });
+
+    const normalized = normalizeCookbookExtraction(extraction);
+    const [recipe, essay] = normalized.cookbook.chapters[0]!.items;
+
+    expect(recipe).toMatchObject({
+      kind: "recipe",
+      title: "APPLE-WALNUT TEA CAKE",
+      name: "Apple-Walnut Tea Cake",
+    });
+    if (recipe?.kind !== "recipe") throw new Error("expected a recipe");
+    expect(recipe.sections[0]!.ingredients.map((l) => l.raw)).toEqual([
+      "WATER (850 g)",
+      "212 g/1 1/2 cups Kamut flour",
+    ]);
+    expect(essay).toBe(extraction.cookbook.chapters[0]!.items[1]);
+    expect(extraction.cookbook.chapters[0]!.items[0]).toMatchObject({
+      name: "APPLE-WALNUT TEA CAKE",
+    });
   });
 });

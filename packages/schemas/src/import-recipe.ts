@@ -349,8 +349,8 @@ export const cookbookImportChunkInput = importCookbookStreamInput.extend({
 
 export const cookbookReprocessChunkInput = z.object({
   cookbookId: cookbookShortcode,
-  /** Where the previous call stopped (`nextOffset`); 0 starts over. */
-  offset: z.number().int().nonnegative(),
+  /** Where the previous call stopped (`nextStart`); 0 starts over. */
+  start: z.number().int().nonnegative(),
 });
 
 const recipeImportCompletionEvent = z.object({

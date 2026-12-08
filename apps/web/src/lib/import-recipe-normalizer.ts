@@ -14,6 +14,7 @@ import {
 import type { ReadonlyDeep } from "type-fest";
 import { z } from "zod";
 
+import { normalizeRecipeName } from "~/lib/recipe-normalization";
 import { wasm } from "~/lib/wasm";
 
 type NormalizedImportSection = {
@@ -192,7 +193,7 @@ export const normalizeImportRecipe = (
   const normalizedTags = tags && tags.length > 0 ? tags : null;
 
   return {
-    name: recipe.meta.title.trim().replace(/\s+/gu, " "),
+    name: normalizeRecipeName(recipe.meta.title),
     meta: normalizeImportMeta(recipe),
     yield: parsedYield.yield,
     servings: recipe.servings ?? parsedYield.servingsFromYield,

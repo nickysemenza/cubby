@@ -14,6 +14,10 @@ import {
 import { and, eq, isNull, ne, sql } from "drizzle-orm";
 import { z } from "zod";
 
+import {
+  isPipeTableMetadata,
+  stripBakersPercentColumns,
+} from "~/lib/recipe-normalization";
 import type { Database, DrizzleTransaction } from "~/server/db";
 import { productBrandNameSql } from "~/server/db/computed/product-brand-sql";
 import { unwrapDb } from "~/server/db/helpers/core";
@@ -240,9 +244,13 @@ export const updateIngredient = ingredientCrud.updateWriter(
 
 export const findOrCreateIngredient = async (
   db: Database | DrizzleTransaction,
-  name: string,
-  aliases?: string[],
+  rawName: string,
+  rawAliases?: string[],
 ) => {
+  // Pipe-delimited cookbook table metadata (`Water | BAKER’S %: 85%`) is never
+  // an ingredient name or alias.
+  const name = stripBakersPercentColumns(rawName).trim() || rawName;
+  const aliases = rawAliases?.filter((alias) => !isPipeTableMetadata(alias));
   // Atomic find-or-create. The `Ingredient_name_key` unique index is on
   // lower(name) (partial, WHERE deletedAt IS NULL), so it agrees with the
   // case-insensitive matcher — "Flour" and "flour" collide and dedupe rather
@@ -294,7 +302,7 @@ export const appendIngredientAliasIfSafe = async (
   alias: string,
 ): Promise<boolean> => {
   const trimmed = alias.trim();
-  if (trimmed.length === 0) return false;
+  if (trimmed.length === 0 || isPipeTableMetadata(trimmed)) return false;
   const trimmedLower = trimmed.toLowerCase();
 
   const [target] = await unwrapDb(db)

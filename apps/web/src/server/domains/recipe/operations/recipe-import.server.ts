@@ -809,14 +809,14 @@ export async function reprocessCookbookChunkWorkflow(
     context,
     { cookbookId: input.cookbookId },
     undefined,
-    { offset: input.offset, limit },
+    { offset: input.start, limit },
   ))
     if (event.type === "done") reprocessed = event.result.reprocessed;
   const id = await cookbookShortcodes.one(context.db, input.cookbookId);
   await refinalizeStrandedRecipes(context, id, "recipe.reprocessCookbookOnce");
   return {
     reprocessed,
-    nextOffset: reprocessed === limit ? input.offset + limit : null,
+    nextStart: reprocessed === limit ? input.start + limit : null,
   };
 }
 

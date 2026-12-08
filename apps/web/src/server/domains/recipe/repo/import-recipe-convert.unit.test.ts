@@ -285,4 +285,117 @@ describe("cookbookRecipeToRecipeInput", () => {
       ingredientId: saltCode,
     });
   });
+
+  describe("Tartine table rows, glued fractions, and ALL-CAPS titles", () => {
+    const tartineLines = [
+      "FLOUR | BAKER’S % | WEIGHT",
+      "WATER (850 g) | BAKER’S %: 85%",
+      "212 g/11/2 cups Kamut flour",
+      "1 tsp kosher salt",
+    ];
+
+    const tartineContext = (recipe: CookbookRecipe): CookbookImportContext => ({
+      titleToId: new Map(),
+      extraction: {
+        chapters: [{ title: "Breads", items: [recipe] }],
+      } as unknown as CookbookExtraction,
+      ingredientIdByName: new Map([
+        ["water", testShortcode("ingredient", "water")],
+        ["kamut flour", testShortcode("ingredient", "kamut-flour")],
+        ["kosher salt", testShortcode("ingredient", "kosher-salt")],
+        ["stale flour name", testShortcode("ingredient", "stale-flour")],
+      ]),
+    });
+
+    const tartineRecipe = () => {
+      const recipe = syntheticCookbookRecipe(tartineLines);
+      recipe.name = "APPLE-WALNUT TEA CAKE";
+      recipe.title = recipe.name;
+      return recipe;
+    };
+
+    it("drops header rows and re-parses only the lines cleaning changed", async () => {
+      const recipe = tartineRecipe();
+      const converted = await cookbookRecipeToRecipeInput(
+        recipe,
+        "Breads",
+        {} as Database,
+        tartineContext(recipe),
+      );
+
+      expect(converted.name).toBe("Apple-Walnut Tea Cake");
+      const lines = converted.sections[0]?.ingredients ?? [];
+      expect(lines.map((line) => line.rawLine)).toEqual([
+        "WATER (850 g)",
+        "212 g/1 1/2 cups Kamut flour",
+        "1 tsp kosher salt",
+      ]);
+      expect(lines[0]).toMatchObject({
+        ingredientId: testShortcode("ingredient", "water"),
+        amounts: [{ value: 850, unit: "g" }],
+      });
+      expect(lines[1]).toMatchObject({
+        ingredientId: testShortcode("ingredient", "kamut-flour"),
+        amounts: [
+          { value: 212, unit: "g" },
+          { value: 1.5, unit: "cup" },
+        ],
+      });
+      // An untouched line keeps its stored snapshot.
+      expect(lines[2]).toMatchObject({
+        ingredientId: testShortcode("ingredient", "stale-flour"),
+        parserVersion: "1.9.0",
+      });
+    });
+
+    it("re-parses a worker-cleaned line whose stored parse read the glued text", async () => {
+      const recipe = syntheticCookbookRecipe(["212 g/1 1/2 cups Kamut flour"]);
+      const line = recipe.sections[0]!.ingredients[0]!;
+      line.parsed = { ...line.parsed, raw: "212 g/11/2 cups Kamut flour" };
+
+      const converted = await cookbookRecipeToRecipeInput(
+        recipe,
+        "Breads",
+        {} as Database,
+        tartineContext(recipe),
+      );
+
+      expect(converted.sections[0]?.ingredients?.[0]).toMatchObject({
+        rawLine: "212 g/1 1/2 cups Kamut flour",
+        ingredientId: testShortcode("ingredient", "kamut-flour"),
+        amounts: [
+          { value: 212, unit: "g" },
+          { value: 1.5, unit: "cup" },
+        ],
+      });
+    });
+
+    it("feeds only cleaned lines to the batch parser when reparseIngredients is set", async () => {
+      const recipe = tartineRecipe();
+      const parseLines = vi.fn((rawLines: readonly string[]) =>
+        wasm.parse_ingredient_lines([...rawLines]),
+      );
+      const converted = await cookbookRecipeToRecipeInput(
+        recipe,
+        "Breads",
+        {} as Database,
+        tartineContext(recipe),
+        { reparseIngredients: true, parseLines },
+      );
+
+      expect(parseLines).toHaveBeenCalledWith([
+        "WATER (850 g)",
+        "212 g/1 1/2 cups Kamut flour",
+        "1 tsp kosher salt",
+      ]);
+      expect(converted.name).toBe("Apple-Walnut Tea Cake");
+      expect(
+        converted.sections[0]?.ingredients?.map((line) => line.ingredientId),
+      ).toEqual([
+        testShortcode("ingredient", "water"),
+        testShortcode("ingredient", "kamut-flour"),
+        testShortcode("ingredient", "kosher-salt"),
+      ]);
+    });
+  });
 });
