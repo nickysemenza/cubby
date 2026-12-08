@@ -17,7 +17,21 @@ const drizzleError = (cause: object) =>
     { name: "DrizzleQueryError" },
   );
 
-const event = (tags: Record<string, unknown> = {}) => ({
+interface MockSentryEvent {
+  tags: Record<string, unknown>;
+  fingerprint?: string[];
+  exception: {
+    values: Array<{
+      type: string;
+      value: string;
+      stacktrace: {
+        frames: Array<{ module: string; filename?: string }>;
+      };
+    }>;
+  };
+}
+
+const event = (tags: Record<string, unknown> = {}): MockSentryEvent => ({
   tags,
   exception: {
     values: [
