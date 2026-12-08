@@ -73,7 +73,10 @@ import {
   reportIdentityWrites,
 } from "~/server/generic/removal/repo/kernel-writes";
 import { SHORTCODE_TABLE } from "~/server/generic/shortcode/repo/shortcode-tables";
-import { retireRemovedFieldKeys } from "~/server/kernel/api";
+import {
+  retireRemovedFieldKeys,
+  settleRemovedRecordKeys,
+} from "~/server/kernel/api";
 import type { ColumnValues } from "~/server/kernel/define";
 
 import { assertNoOrdinaryReferences } from "./ordinary-reference-guard";
@@ -187,6 +190,10 @@ export const cascadeRemoval = async <E extends RemovableEntity>(
   // A `fields` scope keeps its keys on every visit; a removed record's key
   // retires here, or it would stay active on a dead row.
   await retireRemovedFieldKeys(databaseForTransaction(tx), entity, ids);
+  // Every other scope's key on a removed record follows a merge survivor or
+  // is rejected, or it would stay active on a dead row the scope never
+  // re-derives.
+  await settleRemovedRecordKeys(databaseForTransaction(tx), entity, ids);
   if (entity === "product" || entity === "vendor")
     await retireResearchDuplicates(databaseForTransaction(tx), entity, ids);
   if (isSearchable(entity)) {

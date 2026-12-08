@@ -5,6 +5,7 @@ import { repositoryQueries } from "~/server/db/repository-access.boundary";
 
 import { passPageLimit } from "./context";
 import { retireDeadFieldKeys } from "./dead-field-keys";
+import { settleDeadRecordKeys } from "./dead-record-keys";
 import { definePass } from "./define";
 import { markDirty } from "./dirty";
 import { productionKernel } from "./kernel";
@@ -19,7 +20,8 @@ const after = z.object({ kind: z.string(), key: z.string() });
  * current revision, so a visited scope leaves the selection. Admission is an
  * ordinary visit, so accepted inputs stand (ADR 0032), and a scope already
  * queued keeps its queued work and reason. Each page also retires a bounded
- * batch of `fields` keys left active on removed records.
+ * batch of `fields` keys, then settles a bounded batch of other scopes' keys,
+ * left active on removed records.
  */
 export const recheckCausePass = definePass({
   name: "kernel.recheck-cause",
@@ -37,7 +39,8 @@ export const recheckCausePass = definePass({
     return claim.fenced(async (tx) => {
       const q = repositoryQueries(tx);
       const swept =
-        (await retireDeadFieldKeys(tx, registry, { limit })) >= limit;
+        (await retireDeadFieldKeys(tx, registry, { limit })) >= limit ||
+        (await settleDeadRecordKeys(tx, registry, { limit })) >= limit;
       if (!revisions.length) return { cursor: null, done: !swept };
       const { rows } = await q.execute<{ kind: string; key: string }>(sql`
         WITH revision AS (
