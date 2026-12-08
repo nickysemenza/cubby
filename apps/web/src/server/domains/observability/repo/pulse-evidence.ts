@@ -30,7 +30,11 @@ import {
   reportRow,
 } from "~/server/domains/observability/repo/query";
 import { readPhotoRunProgress } from "~/server/domains/photo-import/repo/run/lifecycle";
-import { runStalledSql } from "~/server/domains/run/repo/run-rollup";
+import {
+  hostedRunLive,
+  runHasStuckAskSql,
+  runStalledSql,
+} from "~/server/domains/run/repo/run-rollup";
 import { resolveEntityDisplayCovers } from "~/server/entity-kernel/repo/entity-display-image";
 import { isoText } from "~/server/kernel/sql-time";
 import { passWork } from "~/server/kernel/work-state";
@@ -48,6 +52,7 @@ const facts = z.object({
   paidAiWeekCents: z.int(),
   activeRuns: z.int(),
   stalledRuns: z.int(),
+  stalledLiveCandidates: z.array(z.string()),
   retryingCount: z.int(),
   photo: z.string().nullable(),
 });
@@ -86,7 +91,7 @@ export async function pulseFacts(
       db,
       facts,
       sql`WITH runs AS (
-      SELECT ${runStalledSql({ now, population: true })} AS stalled FROM "Run" WHERE ${notDeleted("Run")} AND "retiredAt" IS NULL AND status=${runStatus.enum.running}
+      SELECT id::text AS id,${runStalledSql({ now, population: true })} AS stalled,${runHasStuckAskSql({ population: true })} AS "stuckAsk" FROM "Run" WHERE ${notDeleted("Run")} AND "retiredAt" IS NULL AND status=${runStatus.enum.running}
       AND ("ledgerPartyId" IS NULL OR "ledgerPartyId"=${member}::uuid))
       SELECT (SELECT ${isoText(sql`max("lastPolledAt")`)} FROM "MailboxCursor" WHERE provider=${emailProvider.enum.gmail} AND "ledgerPartyId"=${member}::uuid) AS gmail,
       (SELECT ${isoText(sql`max("createdAt")`)} FROM "Email" e WHERE ${notDeleted("e")} AND provider=${emailProvider.enum.inbound} AND "ledgerPartyId"=${member}::uuid) AS inbound,
@@ -96,6 +101,7 @@ export async function pulseFacts(
        WHERE "createdAt">=${now.toISOString()}::timestamp-interval '7 days' AND "createdAt"<=${now.toISOString()}::timestamp
        AND coalesce("costEvidence"->>'billingReason','') NOT IN (${billing.subscriber_credit},${billing.plan},${billing.included},${billing.cache},${billing.local})) AS "paidAiWeekCents",
       (SELECT count(*)::int FROM runs) AS "activeRuns",(SELECT count(*)::int FROM runs WHERE stalled) AS "stalledRuns",
+      (SELECT coalesce(array_agg(id),'{}') FROM runs WHERE stalled AND NOT "stuckAsk") AS "stalledLiveCandidates",
       0::int AS "retryingCount",
       (SELECT shortcode FROM "Run" r WHERE ${notDeleted("r")} AND purpose=${runPurpose.enum.photo_inventory} AND "retiredAt" IS NULL AND ("ledgerPartyId" IS NULL OR "ledgerPartyId"=${member}::uuid) ORDER BY "updatedAt" DESC,shortcode LIMIT 1) AS photo`,
     ),
@@ -131,8 +137,18 @@ export async function pulseFacts(
       ).count
     : 0;
 
+  // Match readRunRollups: an actor that is explicitly waiting or freshly
+  // running clears a stale Neon heartbeat unless a stuck Ask holds the Run.
+  const liveRuns = new Map(machinery.runs.map((entry) => [entry.runId, entry]));
+  const { stalledLiveCandidates, ...rest } = row;
+  const clearedStalled = stalledLiveCandidates.filter((id) => {
+    const live = liveRuns.get(id);
+    return live !== undefined && hostedRunLive(live, now);
+  }).length;
+
   return {
-    ...row,
+    ...rest,
+    stalledRuns: rest.stalledRuns - clearedStalled,
     retryingCount: retryingPasses + retryingRuns,
   };
 }
