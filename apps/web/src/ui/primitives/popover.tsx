@@ -51,7 +51,13 @@ function PopoverContent({
           data-slot="popover-content"
           className={cn(
             popoverElevationClassName,
-            "bg-sheet text-foreground origin-(--transform-origin) duration-(--brand-motion-standard) ease-cozy data-closed:duration-(--brand-motion-exit) data-open:zoom-in-[0.98] data-closed:zoom-out-[0.98] data-open:animate-in data-closed:animate-out data-closed:fade-out-0 data-open:fade-in-0 data-[side=bottom]:slide-in-from-top-1 data-[side=left]:slide-in-from-right-1 data-[side=right]:slide-in-from-left-1 data-[side=top]:slide-in-from-bottom-1 border-border flex flex-col gap-2 rounded-sheet border p-3 text-sm z-50 w-72 outline-hidden",
+            "bg-sheet text-foreground border-border z-50 flex w-72 flex-col gap-2 rounded-sheet border p-3 text-sm outline-hidden origin-(--transform-origin)",
+            "transition-[opacity,transform,scale,translate] duration-(--brand-motion-standard) ease-cozy data-ending-style:duration-(--brand-motion-exit)",
+            "data-starting-style:opacity-0 data-starting-style:scale-[0.98] data-ending-style:opacity-0 data-ending-style:scale-[0.98]",
+            "data-[side=bottom]:data-starting-style:-translate-y-1 data-[side=bottom]:data-ending-style:-translate-y-1",
+            "data-[side=top]:data-starting-style:translate-y-1 data-[side=top]:data-ending-style:translate-y-1",
+            "data-[side=left]:data-starting-style:translate-x-1 data-[side=left]:data-ending-style:translate-x-1",
+            "data-[side=right]:data-starting-style:-translate-x-1 data-[side=right]:data-ending-style:-translate-x-1",
             className
           )}
           {...props}

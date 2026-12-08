@@ -368,10 +368,25 @@ export function createNameColumn<T extends BaseRow>(
           nameEl
         );
 
+      const visibleColumnIds = new Set(
+        info.table.getVisibleLeafColumns().map((column) => column.id),
+      );
+      const rawSecondLine = options?.secondLine?.(info.row.original) ?? [];
+      const secondLine = rawSecondLine.filter((part) => {
+        if (visibleColumnIds.has(part.key)) return false;
+        // Avoid duplicating product price in the subline while Cost is visible.
+        if (
+          (part.key === "price" || part.key === "cost") &&
+          (visibleColumnIds.has("cost") || visibleColumnIds.has("price"))
+        )
+          return false;
+        return true;
+      });
+
       const withLines = (nameEl: ReactNode) => (
         <IdentityLines
           kindTag={options?.kindTag?.(info.row.original)}
-          secondLine={options?.secondLine?.(info.row.original) ?? []}
+          secondLine={secondLine}
           code={String(info.row.original.id)}
         >
           {nameEl}
@@ -563,7 +578,17 @@ export function createImageColumn<T extends object>(
 
   return columnHelper.accessor((row) => getImages(row), {
     id: options.id ?? "image",
-    header: () => <ImageIcon className="size-3 text-muted-foreground" />,
+    header: () => (
+      <LazyTooltip content="Cover image">
+        <span className="inline-flex items-center justify-center">
+          <ImageIcon
+            aria-hidden="true"
+            className="size-3.5 text-muted-foreground"
+          />
+          <span className="sr-only">Cover image</span>
+        </span>
+      </LazyTooltip>
+    ),
     enableSorting: false,
     enableHiding: false,
     enablePinning: false,
@@ -703,7 +728,7 @@ function RowImageThumbnail({
         label={title}
         domain={domain ?? undefined}
         size="xs"
-        className="[[data-table-density=dense]_&]:size-5 [[data-table-density=dense]_&]:text-[9px]"
+        className="rounded-chip [[data-table-density=dense]_&]:size-5 [[data-table-density=dense]_&]:text-2xs"
       />
     ) : undefined);
   return (
@@ -1114,7 +1139,8 @@ export function createCurrencyColumn<
       meta: {
         numeric: true,
         valueKind: "money",
-        className: cn(options?.className ?? "w-32", "whitespace-nowrap"),
+        widthKind: "money",
+        className: cn(options?.className ?? "w-32", "pe-3 whitespace-nowrap"),
       },
       footer: (info) => {
         // Only a server aggregate can represent the full filtered set.

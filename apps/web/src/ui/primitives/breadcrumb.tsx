@@ -63,8 +63,6 @@ function BreadcrumbPage({ className, ...props }: React.ComponentProps<"span">) {
   return (
     <span
       data-slot="breadcrumb-page"
-      role="link"
-      aria-disabled="true"
       aria-current="page"
       className={cn("font-normal text-foreground", className)}
       {...props}
@@ -99,16 +97,13 @@ function BreadcrumbEllipsis({
   return (
     <span
       data-slot="breadcrumb-ellipsis"
-      role="presentation"
-      aria-hidden="true"
       className={cn(
         "flex size-4 items-center justify-center [&>svg]:size-3.5",
         className
       )}
       {...props}
     >
-      <DotsThreeIcon
-      />
+      <DotsThreeIcon aria-hidden="true" />
       <span className="sr-only">More</span>
     </span>
   )

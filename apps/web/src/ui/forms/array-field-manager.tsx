@@ -1,6 +1,7 @@
 import { PlusIcon } from "@phosphor-icons/react/dist/csr/Plus";
 import { cn } from "cn";
-import type * as React from "react";
+import pluralize from "pluralize";
+import { type ReactNode, useEffect, useRef } from "react";
 import { type Control, type FieldValues, useFieldArray } from "react-hook-form";
 
 import { RemoveButton } from "~/ui/forms/remove-button";
@@ -32,12 +33,15 @@ interface ArrayFieldManagerProps<
     item: T,
     index: number,
     remove: (index: number) => void,
-  ) => React.ReactNode;
+  ) => ReactNode;
   className?: string;
   titleClassName?: string;
   itemClassName?: string;
   showRemoveButton?: boolean;
+  /** Overrides the remove button's whole label stem ("Remove step"). */
   removeButtonLabel?: string;
+  /** Singular noun for one row ("step"), used in the remove label. */
+  itemLabel?: string;
   maxItems?: number;
   /**
    * Tabular mode: one header row of the given column labels above the
@@ -71,7 +75,7 @@ function AddRowButton({
       onClick={onClick}
       disabled={disabled}
     >
-      <PlusIcon className="mr-2 size-3.5" />
+      <PlusIcon aria-hidden className="size-3.5" />
       {addButtonText}
     </Button>
   );
@@ -92,9 +96,17 @@ export const ArrayFieldManager = <
   itemClassName,
   showRemoveButton = true,
   removeButtonLabel,
+  itemLabel,
   maxItems,
   columns,
 }: ArrayFieldManagerProps<T, TFieldValues>) => {
+  const rowsRef = useRef<HTMLDivElement>(null);
+  const addButtonRef = useRef<HTMLDivElement>(null);
+  // Where focus lands after the row list re-renders: the new row, or the row
+  // that slid into a removed row's place.
+  const pendingFocus = useRef<
+    { kind: "added" } | { kind: "removed"; index: number } | null
+  >(null);
   const { fields, append, remove } = useFieldArray({
     control: form.control,
     // SAFETY: each caller supplies the name of an array field in its
@@ -105,14 +117,48 @@ export const ArrayFieldManager = <
 
   const handleAdd = () => {
     if (maxItems && fields.length >= maxItems) return;
+    pendingFocus.current = { kind: "added" };
     // SAFETY: emptyValue is the exact element contract for the caller's named
     // array field, even though the generic field path is intentionally open.
-    append(emptyValue as Parameters<typeof append>[0]);
+    append(emptyValue as Parameters<typeof append>[0], { shouldFocus: false });
   };
 
   const handleRemove = (index: number) => {
+    pendingFocus.current = { kind: "removed", index };
     remove(index);
   };
+
+  useEffect(() => {
+    const pending = pendingFocus.current;
+    if (!pending) return;
+    pendingFocus.current = null;
+    const rowElements = rowsRef.current?.querySelectorAll<HTMLElement>(
+      ":scope > [data-array-row]",
+    );
+    const count = rowElements?.length ?? 0;
+    const focusable =
+      'input:not([type="hidden"]), textarea, select, button, [role="combobox"], [tabindex]:not([tabindex="-1"])';
+    if (pending.kind === "added") {
+      rowElements?.[count - 1]?.querySelector<HTMLElement>(focusable)?.focus();
+      return;
+    }
+    const row =
+      count > 0 ? rowElements?.[Math.min(pending.index, count - 1)] : null;
+    const target =
+      row?.querySelector<HTMLElement>("[data-array-remove]") ??
+      addButtonRef.current?.querySelector<HTMLElement>("button");
+    target?.focus();
+  }, [fields.length]);
+
+  // A real singular ("Categories" → "category"), never a chopped plural; a
+  // title that is not a plural noun falls back to "item".
+  const singular = pluralize.isPlural(title)
+    ? pluralize.singular(title).toLowerCase()
+    : null;
+  const removeLabel = (index: number) =>
+    removeButtonLabel
+      ? `${removeButtonLabel} ${index + 1}`
+      : `Remove ${itemLabel?.toLowerCase() ?? singular ?? "item"} ${index + 1}`;
 
   const renderField = (field: (typeof fields)[number], index: number) => {
     // SAFETY: useFieldArray fields preserve the caller-declared row shape and
@@ -129,19 +175,23 @@ export const ArrayFieldManager = <
 
   // Ledger rows: dashed rules between entries instead of boxed cards.
   const rows = (
-    <div className="divide-y divide-dashed divide-border">
+    <div ref={rowsRef} className="divide-y divide-dashed divide-border">
       {fields.map((field, index) => (
         <div
           key={field.id}
-          className={cn("flex flex-wrap items-end gap-2 py-2", itemClassName)}
+          data-array-row=""
+          className={cn("flex items-start gap-2 py-2", itemClassName)}
         >
-          {renderField(field, index)}
+          {/* The fields take the row; the remove button never wraps under them. */}
+          <div className="flex min-w-0 flex-1 flex-wrap items-end gap-2">
+            {renderField(field, index)}
+          </div>
           {showRemoveButton && (
             <RemoveButton
               type="button"
               size="icon-sm"
-              className="mb-1"
-              aria-label={`${removeButtonLabel ?? `Remove ${title.slice(0, -1).toLowerCase()}`} ${index + 1}`}
+              data-array-remove=""
+              aria-label={removeLabel(index)}
               onClick={() => handleRemove(index)}
             />
           )}
@@ -153,15 +203,17 @@ export const ArrayFieldManager = <
   if (columns) {
     return (
       <Section
-        className="!mt-3"
+        className="mt-3!"
         headingAs="h4"
         title={title}
         actions={
-          <AddRowButton
-            addButtonText={addButtonText}
-            onClick={handleAdd}
-            disabled={!canAdd}
-          />
+          <div ref={addButtonRef} className="contents">
+            <AddRowButton
+              addButtonText={addButtonText}
+              onClick={handleAdd}
+              disabled={!canAdd}
+            />
+          </div>
         }
       >
         <div className={cn("space-y-2", className)}>
@@ -179,7 +231,9 @@ export const ArrayFieldManager = <
               ))}
               {/* Reserves the trailing ✕ column's width so labels line up
                   with their row controls, not the remove button. */}
-              {showRemoveButton && <span className="w-9" aria-hidden />}
+              {showRemoveButton && (
+                <span className="w-7 shrink-0" aria-hidden />
+              )}
             </div>
           )}
           {rows}
@@ -199,11 +253,13 @@ export const ArrayFieldManager = <
         >
           {title}
         </h3>
-        <AddRowButton
-          addButtonText={addButtonText}
-          onClick={handleAdd}
-          disabled={!canAdd}
-        />
+        <div ref={addButtonRef} className="contents">
+          <AddRowButton
+            addButtonText={addButtonText}
+            onClick={handleAdd}
+            disabled={!canAdd}
+          />
+        </div>
       </div>
       {fields.length === 0 && emptyLabel}
       {rows}

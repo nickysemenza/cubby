@@ -43,8 +43,11 @@ const DocumentViewer: FC<{
   // Scroll the viewer into view on each jump (nonce changes per click).
   useEffect(() => {
     if (active) {
+      const reduceMotion = window.matchMedia(
+        "(prefers-reduced-motion: reduce)",
+      ).matches;
       containerRef.current?.scrollIntoView({
-        behavior: "smooth",
+        behavior: reduceMotion ? "auto" : "smooth",
         block: "start",
       });
     }
@@ -79,12 +82,13 @@ const DocumentViewer: FC<{
           href={doc.url}
           target="_blank"
           rel="noopener noreferrer"
+          aria-label={`Open ${doc.filename} in new tab`}
           className={cn(
             buttonVariants({ variant: "outline", size: "sm" }),
             "shrink-0",
           )}
         >
-          <ArrowSquareOutIcon className="mr-1 size-3" />
+          <ArrowSquareOutIcon aria-hidden className="size-3" />
           Open
         </a>
       </Row>
@@ -94,7 +98,7 @@ const DocumentViewer: FC<{
         src={src}
         title={doc.filename}
         loading="lazy"
-        className="h-96 w-full border border-[var(--border)] bg-card sm:h-[44rem]"
+        className="h-96 w-full rounded-well border border-border bg-sheet sm:h-[44rem]"
       />
     </Stack>
   );

@@ -5,75 +5,79 @@
 [data-theme="light"] {
   --brand-foreground: #1a1916;
   --brand-foreground-secondary: #4d4a43;
-  --brand-graphite-secondary: #68635a;
+  --brand-graphite-secondary: #645f56;
   --brand-canvas: #f6f4ee;
   --brand-tray: #ece8df;
   --brand-surface: #ffffff;
   --brand-inset: #f3f0e8;
   --brand-hairline: #e1ddd3;
   --brand-hairline-strong: #cfcac0;
-  --brand-input-border: #8f897e;
+  --brand-input-border: #7c766b;
+  --brand-input-border-hover: #57534a;
+  --brand-menu-focus: #e6e2d8;
   --brand-interaction: #1b4332;
   --brand-interaction-hover: #143326;
   --brand-on-accent: #ffffff;
   --brand-link: #2952cc;
   --brand-link-surface: #ebf0fd;
+  --brand-proposal-border: #8aa899;
+  --brand-proposal-surface: #f1f6f3;
   --brand-signal: #ddf065;
   --brand-signal-ink: #1b2807;
-  --brand-urgency: #a8462f;
+  --brand-urgency: #b23e15;
   --brand-urgency-surface: #f9eae6;
-  --brand-positive: #1f7a53;
+  --brand-positive: #186e4a;
   --brand-positive-surface: #e6f4ed;
-  --brand-warning: #8f5a09;
-  --brand-warning-ink: #754a07;
+  --brand-warning: #866200;
+  --brand-warning-ink: #6e5000;
   --brand-warning-surface: #f8f0df;
-  --brand-destructive: #b9382c;
+  --brand-destructive: #ba2639;
   --brand-destructive-surface: #fbeae8;
   --brand-info: #0e6a86;
   --brand-info-surface: #e6f2f6;
   --brand-work-needs-ink: #1b2807;
   --brand-work-running: #0e6a86;
-  --brand-work-done: #1f7a53;
-  --brand-work-failed: #b9382c;
-  --brand-work-stalled: #8f5a09;
-  --brand-work-stalled-mark: #b97914;
-  --brand-work-queued: #8e877b;
-  --brand-work-paused: #857e72;
-  --brand-work-progress-done: #1b4332;
-  --brand-neutral-status: #8a8479;
-  --brand-slate: #6b665d;
-  --brand-action-create: #1b4332;
-  --brand-action-create-surface: #e7f0eb;
-  --brand-action-change: #8f5a09;
+  --brand-work-done: #186e4a;
+  --brand-work-failed: #ba2639;
+  --brand-work-stalled: #866200;
+  --brand-work-stalled-mark: #b07f08;
+  --brand-work-queued: #676158;
+  --brand-work-paused: #645f56;
+  --brand-work-progress-done: #186e4a;
+  --brand-neutral-status: #676158;
+  --brand-slate: #645f56;
+  --brand-action-create: #186e4a;
+  --brand-action-create-surface: #e6f4ed;
+  --brand-action-change: #866200;
   --brand-action-change-surface: #f8f0df;
   --brand-domain-plan: #6448bf;
-  --brand-domain-cook: #8f5812;
-  --brand-domain-pantry: #156d61;
-  --brand-domain-garden: #3f6a21;
-  --brand-domain-house: #9d472a;
+  --brand-domain-cook: #9b5218;
+  --brand-domain-pantry: #0e6e74;
+  --brand-domain-garden: #466e1b;
+  --brand-domain-house: #855c3e;
   --brand-domain-purchases: #a83b64;
-  --brand-domain-finance: #2853a1;
+  --brand-domain-finance: #1f5d8c;
   --brand-domain-plan-surface: #efebf9;
   --brand-domain-cook-surface: #f6efe4;
-  --brand-domain-pantry-surface: #e6f2f0;
+  --brand-domain-pantry-surface: #e6f2f2;
   --brand-domain-garden-surface: #ecf2e6;
-  --brand-domain-house-surface: #f6eae6;
+  --brand-domain-house-surface: #f5ece6;
   --brand-domain-purchases-surface: #f7e9ef;
-  --brand-domain-finance-surface: #e9eff9;
-  --brand-category-1: #1f8476;
-  --brand-category-2: #b87624;
-  --brand-category-3: #b85a3a;
-  --brand-category-4: #4e7f2c;
-  --brand-category-5: #c24d78;
-  --brand-category-6: #2f60b5;
-  --brand-category-7: #7a5ed6;
-  --brand-category-8: #7a756b;
-  --brand-radius-tray: 18px;
-  --brand-radius-sheet: 13px;
-  --brand-radius-well: 9px;
-  --brand-radius-control: 9px;
-  --brand-radius-panel: 13px;
-  --brand-radius-chip: 7px;
+  --brand-domain-finance-surface: #e8f0f7;
+  --brand-category-1: #157567;
+  --brand-category-2: #8e5c10;
+  --brand-category-3: #a4492b;
+  --brand-category-4: #427022;
+  --brand-category-5: #a83a63;
+  --brand-category-6: #2758ad;
+  --brand-category-7: #6a4ec7;
+  --brand-category-8: #645f56;
+  --brand-radius-tray: 10px;
+  --brand-radius-sheet: 8px;
+  --brand-radius-well: 6px;
+  --brand-radius-control: 6px;
+  --brand-radius-panel: 8px;
+  --brand-radius-chip: 5px;
   --brand-radius-pill: 999px;
   --brand-space-1: 4px;
   --brand-space-2: 8px;
@@ -95,17 +99,7 @@
     -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif;
   --brand-font-mono:
     "SF Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-  --brand-iridescent-border: conic-gradient(
-    from 120deg,
-    #f59e6b,
-    #f2d763,
-    #7edb8b,
-    #6ea8ff,
-    #c38bff,
-    #f59e6b
-  );
-  --brand-elevation-sheet:
-    0 1px 2px rgb(26 25 22 / 0.05), 0 4px 14px rgb(26 25 22 / 0.035);
+  --brand-elevation-sheet: none;
   --brand-elevation-popover:
     0 12px 36px rgb(20 18 14 / 0.16), 0 2px 8px rgb(20 18 14 / 0.08);
 }
@@ -114,61 +108,65 @@
 [data-theme="dark"] {
   --brand-foreground: #f2efe8;
   --brand-foreground-secondary: #b9b4aa;
-  --brand-graphite-secondary: #9e978b;
+  --brand-graphite-secondary: #a69f93;
   --brand-canvas: #131210;
   --brand-tray: #1b1a17;
   --brand-surface: #23211e;
   --brand-inset: #171613;
   --brand-hairline: #2f2d28;
   --brand-hairline-strong: #423f38;
-  --brand-input-border: #716b61;
-  --brand-interaction: #5fd39e;
-  --brand-interaction-hover: #76dfb0;
-  --brand-on-accent: #0b1f16;
+  --brand-input-border: #7c766c;
+  --brand-input-border-hover: #aaa397;
+  --brand-menu-focus: #33302b;
+  --brand-interaction: #efece4;
+  --brand-interaction-hover: #ddd8cc;
+  --brand-on-accent: #131210;
   --brand-link: #7da0ff;
   --brand-link-surface: #1e263d;
+  --brand-proposal-border: #4a6658;
+  --brand-proposal-surface: #1a231f;
   --brand-signal: #d9f05e;
   --brand-signal-ink: #131a07;
-  --brand-urgency: #ec7d5e;
+  --brand-urgency: #f5824e;
   --brand-urgency-surface: #3a221c;
-  --brand-positive: #52d19a;
+  --brand-positive: #4fd19a;
   --brand-positive-surface: #1a3328;
-  --brand-warning: #ebb85e;
-  --brand-warning-ink: #ebb85e;
+  --brand-warning: #ebc84b;
+  --brand-warning-ink: #ebc84b;
   --brand-warning-surface: #382e1c;
-  --brand-destructive: #f28073;
+  --brand-destructive: #f57386;
   --brand-destructive-surface: #3d211e;
   --brand-info: #6cc7e3;
   --brand-info-surface: #192e36;
   --brand-work-needs-ink: #131a07;
   --brand-work-running: #6cc7e3;
-  --brand-work-done: #52d19a;
-  --brand-work-failed: #f28073;
-  --brand-work-stalled: #ebb85e;
-  --brand-work-stalled-mark: #ebb85e;
-  --brand-work-queued: #9e978b;
-  --brand-work-paused: #968f83;
-  --brand-work-progress-done: #5fd39e;
-  --brand-neutral-status: #8f8a80;
+  --brand-work-done: #4fd19a;
+  --brand-work-failed: #f57386;
+  --brand-work-stalled: #ebc84b;
+  --brand-work-stalled-mark: #ebc84b;
+  --brand-work-queued: #a39c90;
+  --brand-work-paused: #9d968a;
+  --brand-work-progress-done: #4fd19a;
+  --brand-neutral-status: #a09a8e;
   --brand-slate: #ada79d;
-  --brand-action-create: #5fd39e;
+  --brand-action-create: #4fd19a;
   --brand-action-create-surface: #1a3328;
-  --brand-action-change: #ebb85e;
+  --brand-action-change: #ebc84b;
   --brand-action-change-surface: #382e1c;
   --brand-domain-plan: #b19bf0;
-  --brand-domain-cook: #e6b464;
-  --brand-domain-pantry: #4dd1b0;
-  --brand-domain-garden: #8ecf5f;
-  --brand-domain-house: #ec8e6d;
+  --brand-domain-cook: #eba05a;
+  --brand-domain-pantry: #45cdd4;
+  --brand-domain-garden: #94d454;
+  --brand-domain-house: #d6a884;
   --brand-domain-purchases: #f082aa;
-  --brand-domain-finance: #7ea5ec;
+  --brand-domain-finance: #68b2e8;
   --brand-domain-plan-surface: #2c273a;
   --brand-domain-cook-surface: #362e22;
-  --brand-domain-pantry-surface: #1d322f;
+  --brand-domain-pantry-surface: #1c3133;
   --brand-domain-garden-surface: #25311e;
-  --brand-domain-house-surface: #372620;
+  --brand-domain-house-surface: #362a22;
   --brand-domain-purchases-surface: #38242d;
-  --brand-domain-finance-surface: #212a3b;
+  --brand-domain-finance-surface: #1f2b38;
   --brand-category-1: #4dd1b0;
   --brand-category-2: #e6b464;
   --brand-category-3: #ec8e6d;
@@ -177,11 +175,9 @@
   --brand-category-6: #7ea5ec;
   --brand-category-7: #b19bf0;
   --brand-category-8: #a8a298;
-  --brand-elevation-sheet:
-    0 1px 2px rgb(0 0 0 / 0.35), 0 6px 18px rgb(0 0 0 / 0.25);
+  --brand-elevation-sheet: none;
   --brand-elevation-popover:
-    0 18px 46px rgb(0 0 0 / 0.55), 0 2px 10px rgb(0 0 0 / 0.35),
-    0 0 0 1px rgb(242 239 232 / 0.06);
+    0 18px 46px rgb(0 0 0 / 0.55), 0 2px 10px rgb(0 0 0 / 0.35);
 }
 
 /* Aliases resolve where they are declared, so each themed subtree redeclares
@@ -203,6 +199,10 @@
   --urgency-surface: var(--brand-urgency-surface);
   --signal-ink: var(--brand-signal-ink);
   --link-surface: var(--brand-link-surface);
+  --proposal-border: var(--brand-proposal-border);
+  --proposal-surface: var(--brand-proposal-surface);
+  --input-border-hover: var(--brand-input-border-hover);
+  --menu-focus: var(--brand-menu-focus);
   --category-1: var(--brand-category-1);
   --category-2: var(--brand-category-2);
   --category-3: var(--brand-category-3);

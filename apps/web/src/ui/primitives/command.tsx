@@ -22,7 +22,7 @@ function Command({
     <CommandPrimitive
       data-slot="command"
       className={cn(
-        "bg-popover text-popover-foreground flex size-full flex-col overflow-hidden rounded-lg p-1",
+        "bg-sheet text-foreground flex size-full flex-col overflow-hidden rounded-sheet p-1",
         className,
       )}
       {...props}
@@ -48,19 +48,19 @@ function CommandDialog({
 }) {
   return (
     <Dialog {...props}>
-      <DialogHeader className="sr-only">
-        <DialogTitle>{title}</DialogTitle>
-        <DialogDescription>{description}</DialogDescription>
-      </DialogHeader>
       <DialogContent
         instant
         className={cn(
           popoverElevationClassName,
-          "overflow-hidden rounded-lg! bg-popover p-0",
+          "overflow-hidden rounded-sheet bg-sheet p-0",
           className,
         )}
         showCloseButton={showCloseButton}
       >
+        <DialogHeader className="sr-only">
+          <DialogTitle>{title}</DialogTitle>
+          <DialogDescription>{description}</DialogDescription>
+        </DialogHeader>
         <Command shouldFilter={shouldFilter}>{children}</Command>
       </DialogContent>
     </Dialog>
@@ -153,7 +153,7 @@ function CommandItem({
     <CommandPrimitive.Item
       data-slot="command-item"
       className={cn(
-        "data-selected:bg-primary/10 data-selected:text-foreground data-selected:*:[svg]:text-foreground group/command-item relative flex min-h-8 in-data-[slot=dialog-content]:rounded-md cursor-default items-center gap-2 rounded-md px-2.5 py-1.5 text-sm outline-hidden transition-colors duration-100 select-none data-[disabled=true]:pointer-events-none data-[disabled=true]:opacity-50 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-3.5",
+        "data-selected:bg-menu-focus data-selected:text-foreground data-selected:*:[svg]:text-foreground group/command-item relative flex min-h-8 in-data-[slot=dialog-content]:rounded-control cursor-default items-center gap-2 rounded-control px-2.5 py-1.5 text-sm outline-hidden select-none data-[disabled=true]:pointer-events-none data-[disabled=true]:opacity-50 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-3.5",
         className,
       )}
       {...props}

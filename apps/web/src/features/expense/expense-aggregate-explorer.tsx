@@ -40,6 +40,7 @@ import type { PickerOption } from "~/ui/forms/picker-option";
 import { Button } from "~/ui/primitives/button";
 import { Description } from "~/ui/primitives/description";
 import { EmptyState } from "~/ui/primitives/empty-state";
+import { Skeleton } from "~/ui/primitives/skeleton";
 import { Switch } from "~/ui/primitives/switch";
 import { Row } from "~/ui/surfaces/row";
 import { Stack } from "~/ui/surfaces/stack";
@@ -145,10 +146,9 @@ function ExpenseAnalysisResult({
 }) {
   if (isLoading) {
     return (
-      <output
-        className="h-52 animate-pulse bg-muted"
-        aria-label="Loading analysis"
-      />
+      <output aria-label="Loading analysis" className="block">
+        <Skeleton className="h-52 w-full rounded-sheet" />
+      </output>
     );
   }
   if (isError) {

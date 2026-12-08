@@ -10,7 +10,7 @@ import type * as React from "react";
  * axis only (size).
  */
 const iconTileVariants = cva(
-  "inline-flex shrink-0 items-center justify-center rounded-sm bg-muted text-muted-foreground [&>svg]:shrink-0",
+  "inline-flex shrink-0 items-center justify-center rounded-chip bg-well text-muted-foreground [&>svg]:shrink-0",
   {
     variants: {
       size: {

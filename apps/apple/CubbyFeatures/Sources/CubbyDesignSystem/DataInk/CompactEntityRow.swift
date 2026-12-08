@@ -6,7 +6,7 @@ import SwiftUI
 /// the trailing rail, and wrapping geometry.
 ///
 /// The Sunroom compact two-line + data-ink row: iPhone rows are 56 points with a 40-point
-/// thumbnail (never below the 44-point touch target); Mac rows are 40 points with a 28-point
+/// thumbnail (never below the 44-point touch target); Mac rows are 34 points with a 24-point
 /// thumbnail for denser comparison beside native selection.
 package struct CompactEntityRow<Context: View, Rail: View, Supplement: View>: View {
     package let title: String
@@ -180,8 +180,8 @@ package enum RecordRowMetrics {
         package static let contextFont = Font.caption
         package static let titleLineLimit = 2
     #else
-        package static let thumbnail: CGFloat = 28
-        package static let minHeight: CGFloat = 40
+        package static let thumbnail: CGFloat = 24
+        package static let minHeight: CGFloat = 34
         package static let verticalPadding: CGFloat = 4
         package static let titleFont = Font.subheadline.weight(.medium)
         package static let contextFont = Font.caption
@@ -299,9 +299,9 @@ private struct RecordRowColumns: Layout {
     let spacing: CGFloat
     let minimumIdentityWidth: CGFloat
     private let lineSpacing: CGFloat = 1
-    /// The most the rail takes beside the title. Above the old 42% so a money column stays whole;
-    /// the identity column still keeps `minimumIdentityWidth` or the rail stacks.
-    private let railShare: CGFloat = 0.6
+    /// The most the rail takes beside the title: half the row (DESIGN.md). The identity column
+    /// still keeps `minimumIdentityWidth` or the rail stacks.
+    private let railShare: CGFloat = 0.5
 
     struct Cache {
         var identityIdeal: CGFloat

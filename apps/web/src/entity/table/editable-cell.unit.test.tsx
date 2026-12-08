@@ -253,7 +253,7 @@ describe("overlay behavior", () => {
     fireEvent.click(screen.getByRole("button"));
     fireEvent.click(await screen.findByRole("button", { name: "Save value" }));
     expect(await screen.findByRole("button", { name: "Retry" })).toBeVisible();
-    fireEvent.click(screen.getByRole("button", { name: "Dates" }));
+    fireEvent.click(screen.getByRole("button", { name: /^Dates\b/ }));
     fireEvent.click(await screen.findByRole("button", { name: "Clear dates" }));
     expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Done" }));

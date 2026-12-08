@@ -2,6 +2,7 @@ import { CaretDownIcon } from "@phosphor-icons/react/dist/csr/CaretDown";
 import { XIcon } from "@phosphor-icons/react/dist/csr/X";
 import type { RowData } from "@tanstack/react-table";
 
+import { formatCount } from "~/lib/number-format";
 import { CurrencyValue } from "~/ui/data-ink/currency-value";
 import { Button } from "~/ui/primitives/button";
 import {
@@ -60,7 +61,8 @@ const PRIMARY_ACTIONS = 3;
 /**
  * The Sunroom floating bulk action bar: an inverted ink pill that rises from
  * the bottom edge while rows are selected. Shows the mono selection count
- * (and money totals), its first verbs, More, and Clear. It never wraps, so
+ * (and money totals), its first verbs, More, and Clear. On a desktop it is
+ * one pill; on a phone it spans the gutters and wraps onto a second line, so
  * Delete under More stays reachable at every width.
  */
 export function BulkActionBar<TData extends RowData>({
@@ -129,10 +131,10 @@ export function BulkActionBar<TData extends RowData>({
           ? "Actions load complete records and check the whole selection before running."
           : undefined
       }
-      className="fixed bottom-[calc(var(--app-chrome-bottom,0px)+1.25rem)] left-1/2 z-50 max-w-[calc(100vw-2rem)] -translate-x-1/2 flex-nowrap rounded-full bg-foreground py-1.5 pr-1.5 pl-4 whitespace-nowrap text-background shadow-overlay transition-[opacity,translate] duration-(--brand-motion-standard) ease-cozy starting:translate-y-4 starting:opacity-0"
+      className="fixed bottom-[calc(var(--app-chrome-bottom,0px)+1.25rem)] left-1/2 z-50 max-w-[calc(100%-2rem)] -translate-x-1/2 flex-nowrap rounded-full bg-foreground py-1.5 pr-1.5 pl-4 whitespace-nowrap text-background shadow-overlay transition-[opacity,translate] duration-(--brand-motion-standard) ease-cozy max-sm:right-4 max-sm:left-4 max-sm:max-w-none max-sm:translate-x-0 max-sm:flex-wrap max-sm:gap-y-1.5 max-sm:rounded-sheet max-sm:py-2 max-sm:pl-3 starting:translate-y-4 starting:opacity-0"
     >
-      <span className="shrink-0 font-mono text-xs font-bold tabular-nums">
-        {selectedCount} selected
+      <span className="min-w-0 shrink font-mono text-xs font-normal tabular-nums max-sm:whitespace-normal">
+        {formatCount(selectedCount)} selected
         {moneyTotals?.map((total) => (
           <span key={total.columnId}>
             {" "}
@@ -157,11 +159,18 @@ export function BulkActionBar<TData extends RowData>({
           {selectAllMatching.isSelectingAll && (
             <Spinner className="mr-1 size-3" aria-hidden="true" />
           )}
-          Select all {selectAllMatching.totalCount ?? "matching"}
+          Select all{" "}
+          {selectAllMatching.totalCount == null
+            ? "matching"
+            : formatCount(selectAllMatching.totalCount)}
         </Button>
       )}
 
-      <LayoutRow align="center" gap="sm" className="flex-nowrap">
+      <LayoutRow
+        align="center"
+        gap="sm"
+        className="min-w-0 flex-nowrap max-sm:order-last max-sm:w-full max-sm:overflow-x-auto"
+      >
         {primary.map(({ action, availability }) => {
           const disabledReason =
             availability.status === "disabled"

@@ -75,18 +75,27 @@ function SunroomSpecimen() {
   const f = useFixture();
   return (
     <div className="space-y-4">
-      <Tray className="p-3">
-        <TrayHeader>
-          <TrayTitle>Pantry</TrayTitle>
-        </TrayHeader>
-        <SunroomSheet className="mt-2 p-4">
-          <p className="text-sm font-medium">{f.productName}</p>
-          <Well className="mt-3 p-3 text-xs text-muted-foreground">
-            {f.locationPath}
-          </Well>
-        </SunroomSheet>
-      </Tray>
-      <Demo label="DomainDot · MonogramTile">
+      <div className="grid min-w-0 gap-3 sm:grid-cols-[10rem_minmax(0,1fr)]">
+        <Demo label="Tray: edge chrome" stack>
+          <Tray className="p-3">
+            <TrayHeader>
+              <TrayTitle>Pantry</TrayTitle>
+            </TrayHeader>
+            <p className="mt-1 text-xs text-muted-foreground">
+              {f.count} items
+            </p>
+          </Tray>
+        </Demo>
+        <Demo label="SunroomSheet holding a Well" stack>
+          <SunroomSheet className="p-4">
+            <p className="text-sm font-medium break-words">{f.productName}</p>
+            <Well className="mt-3 p-3 text-xs break-words text-muted-foreground">
+              {f.locationPath}
+            </Well>
+          </SunroomSheet>
+        </Demo>
+      </div>
+      <Demo label="DomainDot and MonogramTile">
         {DOMAINS.map((domain) => (
           <span key={domain} className="inline-flex items-center gap-1.5">
             <DomainDot domain={domain} />
@@ -615,12 +624,12 @@ function NestedSheetSpecimen() {
     <OverlayDemo
       preview={
         <StaticOverlay
-          surface="tray"
           title={f.productName}
-          description="44% right slide-over with the editable overview."
+          description={`${f.vendorName}, bought Nov 2`}
           className="max-w-md"
         >
-          <p className="text-muted-foreground">{f.locationPath}</p>
+          <p className="text-muted-foreground">Stored in {f.locationPath}</p>
+          <p>{f.sentence}</p>
         </StaticOverlay>
       }
       trigger={
@@ -637,8 +646,11 @@ function NestedSheetSpecimen() {
             onOpenFull={() => setOpen(false)}
           >
             <Stack gap="md" className="p-4">
-              <p className="text-lg font-semibold">{f.productName}</p>
-              <p className="text-sm">{f.sentence}</p>
+              <p className="text-sm text-muted-foreground">
+                {f.vendorName}, bought Nov 2
+              </p>
+              <p className="text-sm break-words">Stored in {f.locationPath}</p>
+              <p className="text-sm break-words">{f.sentence}</p>
             </Stack>
           </NestedSheet>
         </>

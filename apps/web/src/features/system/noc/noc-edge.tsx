@@ -108,7 +108,7 @@ const NocFunnelEdge = memo(function NocFunnelEdge({
         <path
           d={edgePath}
           fill="none"
-          stroke="var(--running)"
+          stroke="var(--brand-work-running)"
           strokeWidth={Math.max(1.25, width / 2.5)}
           opacity={opacity}
           data-noc-active-edge={id}

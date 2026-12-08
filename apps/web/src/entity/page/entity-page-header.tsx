@@ -29,7 +29,6 @@ import { householdLocalDate } from "~/lib/household-date";
 import { formatCount } from "~/lib/number-format";
 import { useHouseholdToday } from "~/lib/use-household-today";
 import { CopyableShortcode } from "~/ui/data-ink/copyable-shortcode";
-import { DateDisplay } from "~/ui/data-ink/date-display";
 import {
   domainForEntity,
   domainWayfinding,
@@ -138,68 +137,86 @@ function DetailBreadcrumb({
   const leadingLabel =
     !hub && rawLeadingLabel === def.pluralLabel ? undefined : rawLeadingLabel;
   return (
-    <nav
-      aria-label="Breadcrumb"
-      className="flex flex-wrap items-center gap-x-1 gap-y-1"
-    >
-      {hub ? (
-        <Link
-          to={hub.tabs[0].to}
-          className={cn(
-            "hover:text-foreground",
-            listIsHubRoot && !heroNo
-              ? "text-foreground"
-              : "text-muted-foreground",
-          )}
-        >
-          {hub.label}
-        </Link>
-      ) : (
-        leadingLabel && <span>{leadingLabel}</span>
-      )}
-      {!listIsHubRoot && (
-        <>
-          {(hub || leadingLabel) && <Separator />}
-          <Link
-            to={def.routes.list}
-            className={cn(
-              "hover:text-foreground",
-              heroNo ? "text-muted-foreground" : "text-foreground",
-            )}
+    <nav aria-label="Breadcrumb">
+      <ol className="flex flex-wrap items-center gap-x-1 gap-y-1">
+        {hub ? (
+          <li className="inline-flex items-center">
+            <Link
+              to={hub.tabs[0].to}
+              aria-current={
+                listIsHubRoot && crumbs.length === 0 && !heroNo
+                  ? "page"
+                  : undefined
+              }
+              className={cn(
+                "hover:text-foreground",
+                listIsHubRoot && !heroNo
+                  ? "text-foreground"
+                  : "text-muted-foreground",
+              )}
+            >
+              {hub.label}
+            </Link>
+          </li>
+        ) : (
+          leadingLabel && (
+            <li className="inline-flex items-center">
+              <span>{leadingLabel}</span>
+            </li>
+          )
+        )}
+        {!listIsHubRoot && (
+          <li className="inline-flex items-center gap-x-1">
+            {(hub || leadingLabel) && <Separator />}
+            <Link
+              to={def.routes.list}
+              aria-current={crumbs.length === 0 && !heroNo ? "page" : undefined}
+              className={cn(
+                "hover:text-foreground",
+                heroNo ? "text-muted-foreground" : "text-foreground",
+              )}
+            >
+              {def.pluralLabel}
+            </Link>
+          </li>
+        )}
+        {crumbs.map((crumb, index) => {
+          const parsed = entitySchema.safeParse(crumb.entity);
+          const isLeaf = !heroNo && index === crumbs.length - 1;
+          return (
+            <li key={crumb.id} className="inline-flex items-center gap-x-1">
+              <Separator />
+              {parsed.success && isBrowserRoutedEntity(parsed.data) ? (
+                <EntityRouteLink
+                  to={entities[parsed.data].routes.detail}
+                  params={entityDetailParams(crumb.id)}
+                  tone="muted"
+                  className="font-normal"
+                  aria-current={isLeaf ? "page" : undefined}
+                >
+                  {crumb.name}
+                </EntityRouteLink>
+              ) : (
+                <span aria-current={isLeaf ? "page" : undefined}>
+                  {crumb.name}
+                </span>
+              )}
+            </li>
+          );
+        })}
+        {heroNo && (
+          <li
+            aria-current="page"
+            className="inline-flex items-center gap-x-1 max-md:hidden"
           >
-            {def.pluralLabel}
-          </Link>
-        </>
-      )}
-      {crumbs.map((crumb) => {
-        const parsed = entitySchema.safeParse(crumb.entity);
-        return (
-          <span key={crumb.id} className="inline-flex items-center gap-x-1">
             <Separator />
-            {parsed.success && isBrowserRoutedEntity(parsed.data) ? (
-              <EntityRouteLink
-                to={entities[parsed.data].routes.detail}
-                params={entityDetailParams(crumb.id)}
-                tone="muted"
-                className="font-normal"
-              >
-                {crumb.name}
-              </EntityRouteLink>
-            ) : (
-              <span>{crumb.name}</span>
-            )}
-          </span>
-        );
-      })}
-      {heroNo && (
-        <span className="inline-flex items-center gap-x-1 max-md:hidden">
-          <Separator />
-          <CopyableShortcode
-            code={heroNo}
-            className="min-h-11 font-mono text-muted-foreground md:min-h-0"
-          />
-        </span>
-      )}
+            <CopyableShortcode
+              code={heroNo}
+              className="min-h-11 font-mono text-muted-foreground md:min-h-0"
+            />
+          </li>
+        )}
+      </ol>
     </nav>
   );
 }
@@ -223,120 +240,16 @@ interface DetailPageHeaderProps {
   heroDisplayImage?: ImageUrlSummary | null;
 }
 
-/** A record's identity: breadcrumb, title, kind and state, actions, then its declared lines. */
-export function DetailPageHeader({
-  entity,
-  wayfinding,
-  title,
-  rawData,
-  heroNo,
-  status,
-  summary,
-  heroActions,
-  heroImages,
-  heroDisplayImage,
-}: DetailPageHeaderProps) {
-  useEntityMetadata(entity);
-  const parsedRawData = detailRawDataSchema.safeParse(rawData);
-  const createdAt = parsedRawData.success
-    ? parsedRawData.data.createdAt
-    : undefined;
-  const validCreatedAt =
-    createdAt !== undefined && !Number.isNaN(new Date(createdAt).getTime());
-  const when = useHeroWhen(
-    entity,
-    parsedRawData.success ? parsedRawData.data : null,
-  );
-  const cover = heroImages?.[0];
-  // One line with the trail: the code leads below `md`, where the trail hides
-  // it, and every later fact carries its own separator, so none can orphan one.
-  const crumbFacts = (
-    <>
-      {heroNo && (
-        <span className="md:hidden">
-          <CopyableShortcode
-            code={heroNo}
-            className="min-h-11 font-mono text-foreground md:min-h-0"
-          />
-        </span>
-      )}
-      {when && (
-        <span className="min-w-0 truncate md:before:me-1 md:before:content-['·']">
-          {when.label}{" "}
-          <strong className="font-semibold text-foreground">
-            {when.value}
-          </strong>
-        </span>
-      )}
-      {validCreatedAt && (
-        <span className="min-w-0 truncate md:before:me-1 md:before:content-['·']">
-          {when ? "added " : "Added "}
-          <DateDisplay timestamp={createdAt} />
-        </span>
-      )}
-    </>
-  );
-  const actions =
-    heroActions?.primary || heroActions?.secondary ? (
-      <>
-        {heroActions.primary}
-        {heroActions.secondary}
-      </>
-    ) : undefined;
+/**
+ * Unified detail header for form-mode detail pages (such as Recipe edit).
+ * Delegates directly to `RecordTitleBar` so toggling Edit never jumps the
+ * header layout or cover geometry.
+ */
+export function DetailPageHeader(props: DetailPageHeaderProps) {
   return (
-    <>
-      <PageHeader
-        layout="stacked"
-        data-testid="detail-spec-plate"
-        // The title row stays in view as a 40px band: the header sticks at minus
-        // its crumb row, which scrolls away. Portaled editors sit above z-20.
-        className={cn(
-          "-mx-2 bg-card px-2 pb-1.5 md:sticky md:top-[calc(var(--app-chrome-top)-var(--record-crumb-height))] md:z-20 md:-mx-4 md:px-4",
-          "border-b border-border",
-        )}
-        breadcrumb={
-          wayfinding !== false ? (
-            <span className="flex min-w-0 flex-wrap items-center gap-x-1 md:mb-1 md:h-(--record-crumb-height) md:flex-nowrap md:overflow-hidden md:whitespace-nowrap">
-              <DetailBreadcrumb
-                entity={entity}
-                heroNo={heroNo}
-                wayfinding={wayfinding}
-                crumbs={
-                  (parsedRawData.success && parsedRawData.data.breadcrumb) || []
-                }
-              />
-              {crumbFacts}
-            </span>
-          ) : (
-            <span className="flex min-w-0 flex-wrap items-center gap-x-1 md:mb-1 md:h-(--record-crumb-height)">
-              {crumbFacts}
-            </span>
-          )
-        }
-        media={
-          heroNo && (cover || heroDisplayImage) ? (
-            <ImageChainPopover entity={entity} id={heroNo}>
-              <EntityCover
-                images={
-                  heroImages?.length
-                    ? heroImages
-                    : heroDisplayImage
-                      ? [heroDisplayImage]
-                      : []
-                }
-                entity={entity}
-                alt="Record cover"
-                size={28}
-              />
-            </ImageChainPopover>
-          ) : undefined
-        }
-        title={title}
-        status={status}
-        actions={actions}
-      />
-      {summary}
-    </>
+    <div className="border-b border-border bg-card px-2 py-2 md:px-4">
+      <RecordTitleBar {...props} />
+    </div>
   );
 }
 
@@ -368,10 +281,10 @@ export function RecordTitleBar({
     <header
       data-slot="record-identity"
       data-testid="detail-spec-plate"
-      className="min-w-0 space-y-1.5"
+      className="min-w-0 space-y-1"
     >
       {wayfinding !== false || sequence ? (
-        <div className="flex min-h-6 min-w-0 items-center gap-2 text-xs/4 text-muted-foreground">
+        <div className="flex min-h-5 min-w-0 items-center gap-2 text-xs/4 text-muted-foreground">
           {wayfinding !== false ? (
             <div className="min-w-0 flex-1">
               <DetailBreadcrumb
@@ -422,20 +335,20 @@ export function RecordTitleBar({
                     : []
               }
               entity={entity}
-              alt="Record cover"
+              alt=""
               size={56}
             />
           </ImageChainPopover>
         ) : null}
-        <div className="min-w-0 flex-1 basis-64 space-y-1">
-          <div className="flex min-w-0 flex-wrap items-center gap-x-2.5 gap-y-1">
+        <div className="min-w-0 flex-1 basis-64 space-y-0.5">
+          <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
             <RecordTitle>{title}</RecordTitle>
             {heroNo || status ? (
               <div className="flex min-w-0 flex-wrap items-center gap-1.5 text-xs">
                 {heroNo ? (
                   <CopyableShortcode
                     code={heroNo}
-                    className="relative min-h-(--pill-height) rounded-full bg-muted px-2 font-mono text-muted-foreground after:absolute after:inset-x-0 after:-inset-y-2.5 after:content-['']"
+                    className="relative min-h-(--pill-height) rounded-full bg-muted px-2 font-mono text-muted-foreground max-md:after:absolute max-md:after:inset-x-0 max-md:after:-inset-y-2.5 max-md:after:content-[''] pointer-coarse:after:absolute pointer-coarse:after:inset-x-0 pointer-coarse:after:-inset-y-2.5 pointer-coarse:after:content-['']"
                   />
                 ) : null}
                 {status}
@@ -464,7 +377,7 @@ export function RecordTitleBar({
         {heroActions?.primary || heroActions?.secondary ? (
           <div
             data-record-commands
-            className="flex max-w-full flex-wrap items-center gap-1 print:hidden"
+            className="flex max-w-full shrink-0 flex-wrap items-center gap-1.5 print:hidden [&_a]:shrink-0 [&_a]:whitespace-nowrap [&_button]:shrink-0 [&_button]:whitespace-nowrap"
           >
             {heroActions.primary}
             {heroActions.secondary}
@@ -518,7 +431,9 @@ export function ListPageHeader({
     count !== undefined
       ? [
           <span key="count">
-            <strong>{formatCount(count)}</strong>
+            <span className="font-mono font-normal text-foreground tabular-nums">
+              {formatCount(count)}
+            </span>
             {entity && isBrowserRoutedEntity(entity)
               ? ` ${entities[entity].pluralLabel.toLocaleLowerCase()}`
               : null}
@@ -541,7 +456,7 @@ export function ListPageHeader({
       <div
         data-workbench-tabs
         className={cn(
-          "flex min-w-0 empty:hidden",
+          "flex max-w-full min-w-0 overflow-hidden empty:hidden",
           onHubTab ? "-my-2 self-stretch max-md:basis-full" : "-mb-2",
         )}
       />

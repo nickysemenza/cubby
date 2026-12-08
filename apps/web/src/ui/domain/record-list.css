@@ -83,7 +83,7 @@
   position: absolute;
   top: 0;
   bottom: 0;
-  left: calc(0.375rem - 0.5px);
+  inset-inline-start: calc(0.375rem - 0.5px);
   width: 1px;
   background: var(--border);
 }

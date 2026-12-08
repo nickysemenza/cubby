@@ -100,7 +100,7 @@
 /* A fact's record pill keeps one line and ends in an ellipsis; a narrow facts
    track wrapped its name over two or three lines. The link owning the pill
    names the record accessibly. */
-.ledger[data-ledger="facts"] [data-entity-pill] > span:last-child {
+.ledger[data-ledger="facts"] [data-entity-pill] [data-record-pill-name] {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -117,15 +117,16 @@
 }
 
 /* A wide fact list reflows into two columns read top-to-bottom; each row keeps
-   its own label track, so labels still align within a column. */
-@container ledger (min-width: 40rem) {
+   its own label track, so labels still align within a column. Require 56rem
+   so real product/brand/category pills never crush inside narrow half-columns. */
+@container ledger (min-width: 56rem) {
   .ledger[data-ledger="facts"] {
     display: block;
     columns: 2;
     column-gap: 2rem;
   }
-  /* Width is plentiful and height is not: wide fact lists run three columns. */
-  @container ledger (min-width: 60rem) {
+  /* Width is plentiful and height is not: ultrawide fact lists run three columns. */
+  @container ledger (min-width: 80rem) {
     :root:not([data-hosted-workspace]) .ledger[data-ledger="facts"] {
       columns: 3;
     }

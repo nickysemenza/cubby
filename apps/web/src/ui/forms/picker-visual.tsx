@@ -26,7 +26,7 @@ export function PickerVisual({
         style={{ width: size, height: size }}
         className={cn(
           "flex shrink-0 items-center justify-center overflow-hidden",
-          thumb.shape === "round" ? "rounded-full" : "rounded-[3px]",
+          thumb.shape === "round" ? "rounded-full" : "rounded-chip",
         )}
       >
         {thumb.imageUrl ? (
@@ -35,7 +35,7 @@ export function PickerVisual({
             alt=""
             displayWidth={size}
             fallback={thumb.fallback}
-            className="size-full object-cover outline outline-1 -outline-offset-1 outline-foreground/10"
+            className="size-full object-cover outline-1 -outline-offset-1 outline-(--thumbnail-ring-color)"
           />
         ) : (
           thumb.fallback

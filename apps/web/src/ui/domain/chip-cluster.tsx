@@ -7,7 +7,7 @@ import {
   PopoverTrigger,
 } from "~/ui/primitives/popover";
 
-const CLUSTER_MAX_HEIGHT = "max-h-[min(1.75rem,var(--table-row-height))]";
+const CLUSTER_MAX_HEIGHT = "max-h-(--table-row-height)";
 
 /**
  * One chip. `label` is its plain name for titles and the "+N" accessible
@@ -136,7 +136,8 @@ export function ChipCluster({
         chipHeight = Math.max(chipHeight, height);
       }
     }
-    // The painted budget (`CLUSTER_MAX_HEIGHT`): one line at 24px rows, two at 32px.
+    // The painted budget (`CLUSTER_MAX_HEIGHT`): one row height, so one chip
+    // line in 28px dense rows and two in 38px rows.
     const height = element.clientHeight;
     const allowed = chipLinesThatFit(chipHeight, lines, height);
     const available = element.clientWidth;
@@ -265,7 +266,8 @@ function OverflowCount({
             aria-label={spoken ? `${count} more: ${spoken}` : `${count} more`}
             // Rows open their preview on click; the list opens instead.
             onClick={(event) => event.stopPropagation()}
-            className="shrink-0 cursor-pointer rounded-chip bg-well px-1 py-0.5 font-mono text-xs leading-3 text-foreground-secondary tabular-nums outline-none hover:bg-tray hover:text-foreground focus-visible:ring-1 focus-visible:ring-ring"
+            // `::after` grows the 16px badge to a 24px desktop and 44px phone target.
+            className="relative shrink-0 cursor-pointer rounded-chip bg-well px-1 py-0.5 font-mono text-xs leading-3 text-foreground-secondary tabular-nums outline-none after:absolute after:-inset-1 hover:bg-tray hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring max-md:after:-inset-3.5"
           />
         }
       >

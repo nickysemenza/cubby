@@ -510,7 +510,7 @@ export function GenericEntityList({
       operations={operations}
     />
   );
-  if (density === "contact-sheet") return body("contact-sheet");
+  if (density === "contact-sheet" && !isMobile) return body("contact-sheet");
   if (pivot) return body(PIVOT_VIEW_ID);
   if (typeof view === "object" && view.kind === "board") {
     if (!isListEntity(entity))
@@ -831,7 +831,7 @@ function ServerListBody({
                   />
                 </div>
                 {dockedInspector && (
-                  <aside className="max-h-[calc(100vh-10rem)] overflow-y-auto border-l border-[var(--border)] transition-[opacity,translate] duration-(--brand-motion-standard) ease-cozy starting:translate-x-4 starting:opacity-0">
+                  <aside className="max-h-[calc(100dvh-10rem)] overflow-y-auto border-l border-border transition-[opacity,translate] duration-(--brand-motion-standard) ease-cozy starting:translate-x-4 starting:opacity-0">
                     {dockedInspector}
                   </aside>
                 )}
@@ -1005,9 +1005,9 @@ function ListFooterContent({
             failed={list.workbench.error !== null && !list.totalLabels}
             scopeLabel={
               showingUnresolved
-                ? "Unresolved records"
+                ? "Pending records"
                 : unresolved > 0
-                  ? "Known matches"
+                  ? "Matched records"
                   : undefined
             }
           />
@@ -1027,12 +1027,12 @@ function ListFooterContent({
         >
           <output
             className={
-              showingUnresolved ? undefined : "font-medium text-warning"
+              showingUnresolved ? undefined : "font-medium text-warning-ink"
             }
           >
             {showingUnresolved
-              ? "Showing unresolved"
-              : `${formatCount(unresolved)} unresolved`}
+              ? "Showing pending"
+              : `${formatCount(unresolved)} pending`}
           </output>
           <Button
             variant="link"
@@ -1043,7 +1043,7 @@ function ListFooterContent({
               )
             }
           >
-            {showingUnresolved ? "Show known matches" : "Show unresolved"}
+            {showingUnresolved ? "Show matched" : "Show pending"}
           </Button>
         </div>
       )}

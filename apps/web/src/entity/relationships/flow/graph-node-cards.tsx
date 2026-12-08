@@ -37,6 +37,7 @@ import { formatCompactRelative } from "~/lib/date-format";
 import { formatCurrency } from "~/lib/number-format";
 import { MeterBar } from "~/ui/data-ink/meter-bar";
 import { Image } from "~/ui/domain/image";
+import { Badge } from "~/ui/primitives/badge";
 import { Spinner } from "~/ui/primitives/spinner";
 
 import { useFlowZoomTier } from "./flow-studio-shell";
@@ -135,7 +136,7 @@ function GraphNodeHandles({
               : undefined
           }
           className={cn(
-            "!size-2 !rounded-full !border-[1.5px] !transition-all !duration-150",
+            "!size-2 !rounded-full !border-[1.5px] !transition-[opacity,transform,border-color,background-color] !duration-150",
             connectable ? "!cursor-crosshair" : "!pointer-events-none",
             active
               ? "!scale-110 !opacity-100"
@@ -315,9 +316,12 @@ function RecordLensOverlay({
     return (
       <div className={cn("space-y-1", compact ? "mt-1.5" : "mt-2")}>
         <div className="flex items-center justify-between gap-2">
-          <span className="inline-flex items-center rounded-md bg-primary/12 px-1.5 py-0.5 text-2xs font-semibold text-primary tabular-nums">
+          <Badge
+            variant="secondary"
+            className="bg-primary/12 px-1.5 py-0.5 text-2xs font-semibold text-primary tabular-nums"
+          >
             {formatCurrency(data.spendAmount)}
-          </span>
+          </Badge>
           {!compact && interaction.maxSpend > 0 ? (
             <span className="text-2xs text-muted-foreground tabular-nums">
               {Math.round(ratio)}% of peak
@@ -341,13 +345,9 @@ function RecordLensOverlay({
     const isCritical = data.healthStatus === "critical";
     return (
       <div className={cn("flex items-center", compact ? "mt-1.5" : "mt-2")}>
-        <span
-          className={cn(
-            "inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-2xs font-medium",
-            isCritical
-              ? "bg-destructive/15 text-destructive"
-              : "text-warning-foreground bg-warning/20",
-          )}
+        <Badge
+          variant={isCritical ? "destructive" : "warning"}
+          className="gap-1 px-1.5 py-0.5 text-2xs"
         >
           {isCritical ? (
             <WarningCircleIcon className="size-3 shrink-0" aria-hidden />
@@ -357,7 +357,7 @@ function RecordLensOverlay({
           <span className="truncate">
             {data.healthLabel ?? (isCritical ? "Critical" : "Needs attention")}
           </span>
-        </span>
+        </Badge>
       </div>
     );
   }
@@ -365,10 +365,13 @@ function RecordLensOverlay({
   if (interaction.lens === "recency" && data.recencyMs !== undefined) {
     return (
       <div className={cn("flex items-center", compact ? "mt-1.5" : "mt-2")}>
-        <span className="inline-flex items-center gap-1 rounded-md bg-muted px-1.5 py-0.5 text-2xs font-medium text-muted-foreground tabular-nums">
+        <Badge
+          variant="secondary"
+          className="gap-1 px-1.5 py-0.5 text-2xs text-muted-foreground tabular-nums"
+        >
           <ClockIcon className="size-3 shrink-0" aria-hidden />
           <span>{formatCompactRelative(data.recencyMs)}</span>
-        </span>
+        </Badge>
       </div>
     );
   }
@@ -479,9 +482,12 @@ function MacroRecordCard({
         {record.label}
       </span>
       {degreeText ? (
-        <span className="shrink-0 rounded-full border border-border/70 bg-card px-2 py-0.5 text-2xs font-semibold text-muted-foreground tabular-nums">
+        <Badge
+          variant="outline"
+          className="shrink-0 bg-card px-2 py-0.5 text-2xs font-semibold text-muted-foreground tabular-nums"
+        >
           {degreeText}
-        </span>
+        </Badge>
       ) : null}
     </div>
   );
@@ -606,16 +612,17 @@ const GraphRecordNode = memo(function GraphRecordNode({
                   <PushPinIcon className="size-3" weight="fill" aria-hidden />
                 </span>
               ) : null}
-              <span
+              <Badge
+                variant="secondary"
                 className={cn(
-                  "rounded-full px-1.5 py-0.5 text-2xs font-medium tabular-nums",
+                  "px-1.5 py-0.5 text-2xs font-medium tabular-nums",
                   data.isRoot || data.depth === 0
                     ? cn(color.bg, color.text)
-                    : "bg-muted text-muted-foreground",
+                    : "text-muted-foreground",
                 )}
               >
                 {depthPillText}
-              </span>
+              </Badge>
             </div>
           </div>
 
@@ -749,9 +756,12 @@ const GraphBranchNode = memo(function GraphBranchNode({
         {isBusy ? (
           <Spinner size="sm" className="shrink-0" />
         ) : (
-          <span className="shrink-0 rounded-full border border-border/70 bg-card px-1.5 py-0.5 text-2xs font-semibold text-muted-foreground tabular-nums">
+          <Badge
+            variant="outline"
+            className="shrink-0 bg-card px-1.5 py-0.5 text-2xs font-semibold text-muted-foreground tabular-nums"
+          >
             {branch.totalCount}
-          </span>
+          </Badge>
         )}
       </button>
 
@@ -838,13 +848,19 @@ const GraphGroupNode = memo(function GraphGroupNode({
         </div>
 
         <div className="flex shrink-0 items-center gap-1.5">
-          <span className="rounded-full border border-border/70 bg-card/90 px-2 py-0.5 text-2xs font-medium text-muted-foreground tabular-nums">
+          <Badge
+            variant="outline"
+            className="bg-card/90 px-2 py-0.5 text-2xs font-medium text-muted-foreground tabular-nums"
+          >
             {countLabel(data.memberCount, "record")}
-          </span>
+          </Badge>
           {data.spendTotal !== undefined && data.spendTotal > 0 ? (
-            <span className="rounded-full bg-primary/12 px-2 py-0.5 text-2xs font-semibold text-primary tabular-nums">
+            <Badge
+              variant="secondary"
+              className="bg-primary/12 px-2 py-0.5 text-2xs font-semibold text-primary tabular-nums"
+            >
               {formatCurrency(data.spendTotal)}
-            </span>
+            </Badge>
           ) : null}
         </div>
       </div>

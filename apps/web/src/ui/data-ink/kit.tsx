@@ -16,20 +16,23 @@ import { formatCurrency } from "~/lib/number-format";
 import { ChartTooltip } from "~/ui/data-ink/chart-tooltip";
 import {
   type ChartRowsDatum,
+  ChartSwatch,
   NivoChartCard,
+  negativeChartColor,
 } from "~/ui/data-ink/nivo-chart-card";
 import {
   ResponsiveBar,
   ResponsiveLine,
   ResponsivePie,
 } from "~/ui/data-ink/nivo-responsive";
+import type { ValuePolarity } from "~/ui/data-ink/spark-bars";
 import { Visualization } from "~/ui/data-ink/visualization";
 import { Button } from "~/ui/primitives/button";
 
 // Shared building blocks behind Sunroom charts: a horizontal bar primitive, a
 // "top-N by absolute value, signed color" bar breakdown, a center-labeled
 // donut, and a currency line trend. Each chart sits in a `NivoChartCard`, so
-// every one flips to its exact rows (`⇄ Rows`) and draws hatched series for
+// every one flips to its exact rows (the Rows/Chart toggle) and draws hatched series for
 // amounts that are not settled fact. Each call site keeps only its genuinely
 // custom bits (data prep, tick/label/tooltip renderers); sort/slice/color/
 // chrome live here once instead of per-chart.
@@ -90,8 +93,10 @@ export interface RankedBarBreakdownProps<T extends BarDatum> {
   rowHeight?: number;
   heightPadding?: number;
   margin?: { top: number; right: number; bottom: number; left: number };
-  /** Bar color per row; defaults to `value < 0 ? negative : chart-1`. */
+  /** Bar color per row; defaults to `value < 0 ? polarity color : chart-1`. */
   color?: (row: T) => string;
+  /** How a negative row reads: a credit (`expense`, default, green) or an outflow (`cashflow`, crimson). */
+  polarity?: ValuePolarity;
   /** Hatch a row that is projected, committed or unreconciled rather than settled. */
   pattern?: (row: T) => SunroomPattern | undefined;
   /** Card heading and meta, when the chart is not already under a section title. */
@@ -134,6 +139,7 @@ export function RankedBarBreakdown<T extends BarDatum>({
   heightPadding,
   margin = { top: 10, right: 40, bottom: 40, left: 160 },
   color,
+  polarity = "expense",
   pattern,
   title,
   meta,
@@ -177,7 +183,9 @@ export function RankedBarBreakdown<T extends BarDatum>({
   const colorFor =
     color ??
     ((row: T) =>
-      Number(row[valueKey]) < 0 ? "var(--chart-negative)" : "var(--chart-1)");
+      Number(row[valueKey]) < 0
+        ? negativeChartColor(polarity)
+        : "var(--chart-1)");
   const indexBy = idKey ?? labelKey;
 
   if (layout === "compact") {
@@ -315,14 +323,14 @@ export function RankedBarBreakdown<T extends BarDatum>({
         const row = d as T;
         if (tooltip) return <>{tooltip(row)}</>;
         return (
-          <ChartTooltip>
-            <strong>
+          <ChartTooltip className="flex items-center gap-2">
+            <ChartSwatch color={colorFor(row)} />
+            <span className="font-medium">
               {renderLabel ? renderLabel(row) : String(row[labelKey])}
-            </strong>{" "}
-            —{" "}
-            <span style={{ color: colorFor(row) }}>
-              {formatValue(Number(row[valueKey]))}
             </span>
+            <strong className="ml-auto pl-2">
+              {formatValue(Number(row[valueKey]))}
+            </strong>
           </ChartTooltip>
         );
       }}
@@ -337,6 +345,7 @@ export function RankedBarBreakdown<T extends BarDatum>({
       rows={chartRows}
       rowsLabel={summary ?? "Breakdown rows"}
       formatValue={formatValue}
+      polarity={polarity}
       totalLabel={
         data.length > rows.length
           ? `Top ${rows.length} of ${data.length}`
@@ -383,12 +392,43 @@ export interface CategoryDonutProps {
   meta?: ReactNode;
 }
 
+/** Categorical stops, in order, for slices that arrive without distinct hues. */
+const DONUT_PALETTE = [
+  "var(--chart-1)",
+  "var(--chart-2)",
+  "var(--chart-3)",
+  "var(--chart-4)",
+  "var(--chart-5)",
+  "var(--chart-6)",
+  "var(--chart-7)",
+  "var(--chart-8)",
+] as const;
+
+/**
+ * Keep caller hues when every slice has its own; otherwise (one color reused
+ * across slices, or missing) fall back to the categorical palette by rank so
+ * neighbouring slices never blur together.
+ */
+function distinctSliceColors(data: readonly CategoryDonutDatum[]): string[] {
+  const given = data.map((d) => d.color);
+  const distinct =
+    given.every((color) => Boolean(color)) &&
+    new Set(given).size === given.length;
+  if (distinct) return given;
+  return data.map(
+    (_, index) =>
+      DONUT_PALETTE[index % DONUT_PALETTE.length] ?? "var(--chart-1)",
+  );
+}
+
 /** Positive-arcs / net-center donut: the ring can only draw positive slices,
  * so the center label carries the true net across every bucket including
- * negative ones (refunds/credits) — see each caller for its own caption. */
+ * negative ones (refunds/credits) — see each caller for its own caption.
+ * A legend beside the ring states every slice's value and share, so the
+ * donut reads without hover; the ring itself never pops a slice out. */
 export function CategoryDonut({
-  data,
-  height = 300,
+  data: rawData,
+  height = 220,
   centerValue,
   centerLabel,
   selectedId,
@@ -399,6 +439,13 @@ export function CategoryDonut({
   title,
   meta,
 }: CategoryDonutProps) {
+  const data = useMemo(() => {
+    const colors = distinctSliceColors(rawData);
+    return rawData.map((d, index) => ({
+      ...d,
+      color: colors[index] ?? d.color,
+    }));
+  }, [rawData]);
   const total = useMemo(() => sumBy(data, (d) => d.value), [data]);
   const patterned = useMemo(
     () =>
@@ -424,6 +471,11 @@ export function CategoryDonut({
     selectedId != null ? data.find((d) => d.id === selectedId) : undefined;
   const centerText = selected ? selected.label : centerLabel;
   const shownCenterValue = selected?.value ?? centerValue;
+  const shareOf = (value: number) => (value / (total || 1)) * 100;
+  const sliceFill = (id: string, color: string) =>
+    selected && selected.id !== id
+      ? `color-mix(in oklab, ${color} 30%, var(--card))`
+      : color;
 
   const rows: ChartRowsDatum[] = data.map((d) => ({
     key: d.id,
@@ -431,9 +483,51 @@ export function CategoryDonut({
     value: d.value,
     color: d.color,
     pattern: d.pattern,
-    detail: `${((d.value / (total || 1)) * 100).toFixed(1)}% of the ring`,
+    detail: `${shareOf(d.value).toFixed(1)}% of the ring`,
     onSelect: onSelect ? () => onSelect(d.id) : undefined,
   }));
+
+  const legend = (
+    <ul
+      data-slot="donut-legend"
+      aria-label={`${centerLabel} by slice`}
+      className="flex min-w-0 flex-col gap-0.5 self-center"
+    >
+      {data.map((d) => {
+        const contents = (
+          <>
+            <ChartSwatch color={d.color} pattern={d.pattern} />
+            <span className="min-w-0 flex-1 truncate text-left">{d.label}</span>
+            <span className="font-mono text-xs text-foreground tabular-nums">
+              {formatCurrency(d.value)}
+            </span>
+            <span className="w-11 text-right font-mono text-2xs text-muted-foreground tabular-nums">
+              {Math.round(shareOf(d.value))}%
+            </span>
+          </>
+        );
+        const dimmed = selected != null && selected.id !== d.id;
+        return (
+          <li key={d.id} className={dimmed ? "opacity-55" : undefined}>
+            {onSelect ? (
+              <button
+                type="button"
+                aria-pressed={selected?.id === d.id}
+                onClick={() => onSelect(d.id)}
+                className="flex min-h-7 w-full items-center gap-2 rounded-control px-1.5 text-sm transition-colors hover:bg-well focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none aria-pressed:bg-well max-sm:min-h-11"
+              >
+                {contents}
+              </button>
+            ) : (
+              <div className="flex min-h-7 items-center gap-2 px-1.5 text-sm">
+                {contents}
+              </div>
+            )}
+          </li>
+        );
+      })}
+    </ul>
+  );
 
   return (
     <NivoChartCard
@@ -444,75 +538,77 @@ export function CategoryDonut({
       total={centerValue}
       totalLabel={centerLabel}
     >
-      <div
-        style={{ height }}
-        className={onSelect ? "[&_path]:cursor-pointer" : undefined}
-      >
-        <ResponsivePie
-          {...nivoMotion}
-          {...patterned}
-          theme={nivoChartTheme}
-          data={data}
-          colors={(d) => d.data.color}
-          onClick={onSelect ? (d) => onSelect(String(d.id)) : undefined}
-          // Controlled while a slice is drilled in — the selected arc stays
-          // popped out (activeOuterRadiusOffset). Uncontrolled hover otherwise.
-          activeId={selected ? selected.id : undefined}
-          margin={{ top: 30, right: 100, bottom: 30, left: 100 }}
-          innerRadius={0.62}
-          padAngle={1.2}
-          cornerRadius={2}
-          borderWidth={1}
-          borderColor="var(--card)"
-          activeOuterRadiusOffset={6}
-          arcLinkLabelsSkipAngle={10}
-          arcLinkLabelsTextColor="var(--foreground)"
-          arcLinkLabelsColor={{ from: "color" }}
-          arcLinkLabel={(d) => `${d.label} ${formatCurrency(d.value, 0)}`}
-          arcLabelsSkipAngle={20}
-          arcLabel={(d) => `${Math.round((d.value / total) * 100)}%`}
-          arcLabelsTextColor="var(--background)"
-          enableArcLabels
-          tooltip={({ datum }) => (
-            <ChartTooltip>
-              <span style={{ color: datum.color }}>{datum.label}</span>:{" "}
-              <strong>{formatCurrency(datum.value)}</strong> (
-              {((datum.value / total) * 100).toFixed(1)}%)
-              {renderTooltipExtra?.(String(datum.id))}
-            </ChartTooltip>
-          )}
-          layers={[
-            "arcs",
-            "arcLabels",
-            "arcLinkLabels",
-            "legends",
-            ({ centerX, centerY }) => (
-              <text
-                x={centerX}
-                y={centerY}
-                textAnchor="middle"
-                dominantBaseline="central"
-                style={{ fill: "var(--foreground)" }}
-              >
-                <tspan
+      <div className="grid min-w-0 items-center gap-3 sm:grid-cols-[minmax(10rem,15rem)_minmax(0,1fr)]">
+        <div
+          style={{ height }}
+          className={onSelect ? "min-w-0 [&_path]:cursor-pointer" : "min-w-0"}
+        >
+          <ResponsivePie
+            {...nivoMotion}
+            {...patterned}
+            theme={nivoChartTheme}
+            data={data}
+            colors={(d) => sliceFill(String(d.id), d.data.color)}
+            onClick={onSelect ? (d) => onSelect(String(d.id)) : undefined}
+            // Selection dims the other slices instead of popping one out, so
+            // no arc ever stays exploded after the pointer leaves.
+            activeOuterRadiusOffset={0}
+            activeInnerRadiusOffset={0}
+            margin={{ top: 12, right: 12, bottom: 12, left: 12 }}
+            innerRadius={0.64}
+            padAngle={1.2}
+            cornerRadius={2}
+            borderWidth={1}
+            borderColor="var(--card)"
+            enableArcLinkLabels={false}
+            enableArcLabels={false}
+            tooltip={({ datum }) => (
+              <ChartTooltip>
+                <div className="flex items-center gap-2">
+                  <ChartSwatch color={datum.data.color} />
+                  <span className="font-medium">{datum.label}</span>
+                  <strong className="ml-auto pl-2">
+                    {formatCurrency(datum.value)}
+                  </strong>
+                </div>
+                <div className="text-muted-foreground">
+                  {shareOf(datum.value).toFixed(1)}% of{" "}
+                  {centerLabel.toLowerCase()}
+                </div>
+                {renderTooltipExtra?.(String(datum.id))}
+              </ChartTooltip>
+            )}
+            layers={[
+              "arcs",
+              ({ centerX, centerY }) => (
+                <text
                   x={centerX}
-                  dy="-0.5em"
-                  className="font-mono text-xl tabular-nums"
+                  y={centerY}
+                  textAnchor="middle"
+                  dominantBaseline="central"
+                  style={{ fill: "var(--foreground-strong)" }}
                 >
-                  {formatCurrency(shownCenterValue)}
-                </tspan>
-                <tspan
-                  x={centerX}
-                  dy="1.4em"
-                  className="text-xs"
-                  style={{ fill: "var(--muted-foreground)" }}
-                >
-                  {centerText}
-                </tspan>
-              </text>
-            ),
-          ]}
-        />
+                  <tspan
+                    x={centerX}
+                    dy="-0.45em"
+                    className="font-mono text-lg tabular-nums"
+                  >
+                    {formatCurrency(shownCenterValue)}
+                  </tspan>
+                  <tspan
+                    x={centerX}
+                    dy="1.5em"
+                    className="font-sans text-2xs"
+                    style={{ fill: "var(--muted-foreground)" }}
+                  >
+                    {centerText}
+                  </tspan>
+                </text>
+              ),
+            ]}
+          />
+        </div>
+        {legend}
       </div>
     </NivoChartCard>
   );
@@ -540,7 +636,7 @@ interface SpendTrendProps extends Pick<
   /** Skip zero-value points in the per-series slice tooltip. */
   filterZeroValues?: boolean;
   seriesLabelClassName?: string;
-  /** The exact breakdown the `⇄ Rows` flip shows. */
+  /** The exact breakdown the Rows/Chart toggle shows. */
   rows: ChartRowsDatum[];
   rowsLabel: string;
   /** Defaults to the sum of the rows; null for a running total. */
@@ -599,7 +695,7 @@ export function SpendTrend({
                     <span className={seriesLabelClassName}>
                       {point.seriesId}
                     </span>
-                    <strong className="ml-auto">
+                    <strong className="ml-auto pl-2">
                       {formatCurrency(Number(point.data.y))}
                     </strong>
                   </div>

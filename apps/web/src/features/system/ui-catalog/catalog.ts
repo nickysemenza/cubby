@@ -14,49 +14,46 @@ export const UI_CATALOG_LAYERS = [
     id: "tokens",
     label: "Tokens & type",
     blurb:
-      "The concentric surface ladder, colour roles from tokens.json, radii, spacing and the type scale.",
+      "Surfaces, colour roles, radii, spacing, type and motion from tokens.json.",
   },
   {
     id: "primitives",
     label: "Primitives",
-    blurb:
-      "Layer 1 · ui/primitives — Base UI behaviour with owned Sunroom skins.",
+    blurb: "Base UI behaviour with Cubby's own skins, from ui/primitives.",
   },
   {
     id: "surfaces",
     label: "Surfaces",
-    blurb:
-      "Layer 2 · ui/surfaces — trays, sheets, overlays, page chrome and layouts.",
+    blurb: "Sheets, overlays, page chrome and layout, from ui/surfaces.",
   },
   {
     id: "data-ink",
-    label: "Data-Ink",
+    label: "Data ink",
     blurb:
-      "Layer 3 · ui/data-ink — the entity table, charts, money, dates and trees.",
+      "The entity table, charts, money, dates and trees, from ui/data-ink.",
   },
   {
     id: "machinery",
     label: "Machinery",
-    blurb:
-      "Layer 4 · ui/machinery — proposals, provenance, lifecycle and dispatch.",
+    blurb: "Proposals, provenance, lifecycle and dispatch, from ui/machinery.",
   },
   {
     id: "domain",
     label: "Domain",
     blurb:
-      "Layer 5 · ui/domain — record pills, state badges, lists, facts and media.",
+      "Record pills, state badges, lists, facts and media, from ui/domain.",
   },
   {
     id: "forms",
     label: "Forms",
     blurb:
-      "Layer 6 · ui/forms — fields, pickers, number and date inputs, file drop.",
+      "Fields, pickers, number and date inputs and file drop, from ui/forms.",
   },
   {
     id: "entity-chrome",
     label: "Entity chrome",
     blurb:
-      "Curated compositions from ~/entity: record links, covers and page headers on synthetic records.",
+      "Record links, covers and page headers from ~/entity, on synthetic records.",
   },
 ] as const;
 
@@ -90,9 +87,10 @@ type SpecimenSpec =
 
 const SPECIMEN_SPECS = {
   tokens: [
-    ["surface-ladder", "Concentric surface ladder"],
+    ["surface-ladder", "Surface ladder"],
+    ["contrast", "Contrast matrix"],
     ["color-roles", "Colour roles"],
-    "radii",
+    ["radii", "Radii"],
     ["spacing", "Spacing scale"],
     ["typography", "Type scale"],
     ["motion", "Motion tokens"],
@@ -101,8 +99,8 @@ const SPECIMEN_SPECS = {
     "button",
     "badge",
     "pill",
-    ["enum-pill", "EnumPill · BooleanValue"],
-    ["action-chip", "ActionChip · ActionGlyph"],
+    ["enum-pill", "EnumPill and BooleanValue"],
+    ["action-chip", "ActionChip and ActionGlyph"],
     "alert",
     "avatar",
     "breadcrumb",
@@ -127,7 +125,7 @@ const SPECIMEN_SPECS = {
     ["external-link", "External links"],
     "separator",
     "table",
-    ["code-block", "CodeBlock · PayloadBlock"],
+    ["code-block", "CodeBlock and PayloadBlock"],
     "json-renderer",
     "trace",
     ["format-amount", "Measure unit icons"],
@@ -147,7 +145,7 @@ const SPECIMEN_SPECS = {
     "query-refresh-status",
     [
       "background-refresh-status",
-      "BackgroundRefreshStatus · ShellStatusSlot",
+      "BackgroundRefreshStatus and ShellStatusSlot",
       {
         note: "Idle until a shell-badged query refetches; the slot reserves its space.",
       },
@@ -167,14 +165,14 @@ const SPECIMEN_SPECS = {
         note: "A catalog-scoped Toaster; the buttons raise toasts into it.",
       },
     ],
-    ["tooltip", "Tooltip · LazyTooltip", { overlay: true }],
-    ["popover", "Popover · LazyPopover", { overlay: true }],
+    ["tooltip", "Tooltip and LazyTooltip", { overlay: true }],
+    ["popover", "Popover and LazyPopover", { overlay: true }],
     ["hover-card", undefined, { overlay: true }],
     ["dropdown-menu", undefined, { overlay: true }],
     ["dialog", undefined, { overlay: true }],
     ["alert-dialog", undefined, { overlay: true }],
     ["sheet", undefined, { overlay: true }],
-    ["command", "Command · CommandDialog", { overlay: true }],
+    ["command", "Command and CommandDialog", { overlay: true }],
     [
       "error-details-dialog",
       "ErrorDetailsDialogHost",
@@ -185,7 +183,7 @@ const SPECIMEN_SPECS = {
     ],
   ],
   surfaces: [
-    ["sunroom", "Tray · SunroomSheet · Well · DomainDot · MonogramTile"],
+    ["sunroom", "Sunroom surfaces and marks"],
     "panel",
     "section",
     "disclosure",
@@ -197,7 +195,7 @@ const SPECIMEN_SPECS = {
     "page-wrapper",
     "route-tabs",
     "prev-next-buttons",
-    ["more-menu-trigger", "MoreMenuTrigger · LazyMoreMenu"],
+    ["more-menu-trigger", "MoreMenuTrigger and LazyMoreMenu"],
     [
       "user-avatar-dropdown",
       undefined,
@@ -225,7 +223,7 @@ const SPECIMEN_SPECS = {
           "ui/data-ink/table/virtual-body.tsx",
           "ui/data-ink/table/cell-frame.tsx",
         ],
-        note: "A local table through the real list engine: virtual body and cell frames. Toggle 30px density in the sandbox bar.",
+        note: "A local table through the real list engine. Switch density in the sandbox bar.",
       },
     ],
     [
@@ -235,7 +233,7 @@ const SPECIMEN_SPECS = {
     ],
     [
       "data-table-view-options",
-      "DataTableViewOptions · ColumnVisibilityList",
+      "DataTableViewOptions and ColumnVisibilityList",
       { files: ["ui/data-ink/table/data-table-view-options.tsx"] },
     ],
     [
@@ -265,7 +263,7 @@ const SPECIMEN_SPECS = {
     ],
     [
       "cell-visual",
-      "CellBar · CellMagnitudeBar",
+      "CellBar and CellMagnitudeBar",
       { files: ["ui/data-ink/table/visuals/cell-visual.tsx"] },
     ],
     [
@@ -304,12 +302,8 @@ const SPECIMEN_SPECS = {
       undefined,
       { files: ["ui/data-ink/table/debug-dialog.tsx"] },
     ],
-    ["nivo-chart-card", "NivoChartCard · ChartSwatch"],
-    [
-      "chart-kit",
-      "Chart kit: ranked bars, donut, trend, horizontal bars",
-      { files: ["ui/data-ink/kit.tsx"] },
-    ],
+    ["nivo-chart-card", "NivoChartCard and ChartSwatch"],
+    ["chart-kit", "Chart kit", { files: ["ui/data-ink/kit.tsx"] }],
     ["nivo-responsive", "Lazy Nivo responsive charts"],
     "chart-tooltip",
     ["visualization", "Visualization states"],
@@ -339,7 +333,7 @@ const SPECIMEN_SPECS = {
     ],
     "tree-outline",
     "tree-status-row",
-    ["currency-value", "CurrencyValue · CurrencyTooltip"],
+    ["currency-value", "CurrencyValue and CurrencyTooltip"],
     "source-money-subtext",
     "ai-cost",
     ["scalar-value", "Scalar values"],
@@ -358,7 +352,7 @@ const SPECIMEN_SPECS = {
       "iridescent-proposal-frame",
       undefined,
       {
-        note: "Reserved for unconfirmed proposals. Reduce motion stops any shimmer.",
+        note: "Reserved for unconfirmed proposals.",
       },
     ],
     "provenance-glyph",
@@ -370,13 +364,13 @@ const SPECIMEN_SPECS = {
     "machinery-panel",
     "agent-swimlane-board",
     "keyboard-triage-deck",
-    ["value-change", "ChangedValue · TrackedValue"],
+    ["value-change", "ChangedValue and TrackedValue"],
     ["value-mark", "FieldValueMark"],
     ["record-value", "FieldRecordValue"],
   ],
   domain: [
     "record-pill",
-    ["state-badge", "StateBadge · StageGlyph · StateMark"],
+    ["state-badge", "StateBadge, StageGlyph and StateMark"],
     "record-list",
     "ledger",
     "facts",
@@ -387,7 +381,7 @@ const SPECIMEN_SPECS = {
     "option-glyph",
     "icon-tile",
     "person-avatar",
-    ["image", "Image · ImagePreviewCard"],
+    ["image", "Image and ImagePreviewCard"],
     "media-cover",
     "tile-overlay",
     "decision-steps",

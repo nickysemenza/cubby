@@ -2,13 +2,14 @@ import type { Entity } from "@cubby/schemas/entity";
 import type { ListGroupBy } from "@cubby/schemas/pagination";
 import { countLabel } from "@cubby/shared/pluralize";
 import { BookmarkIcon } from "@phosphor-icons/react/dist/csr/Bookmark";
+import { CaretDownIcon } from "@phosphor-icons/react/dist/csr/CaretDown";
 import { CheckIcon } from "@phosphor-icons/react/dist/csr/Check";
 import { ListChecksIcon } from "@phosphor-icons/react/dist/csr/ListChecks";
 import { useQueryClient } from "@tanstack/react-query";
 import { Link, useNavigate } from "@tanstack/react-router";
 import type { RowData } from "@tanstack/react-table";
 import { cn } from "cn";
-import { Fragment, useState } from "react";
+import { Fragment, useEffect, useState } from "react";
 
 import type { ListSearch } from "~/entity/entity-list/list-slot-types";
 import { type ListEntity, listEntities } from "~/entity/model/list-contracts";
@@ -208,67 +209,118 @@ export function ViewTabs({
   const { containerRef, indicatorRef } = useSlidingIndicator<HTMLElement>(
     tabs.find((tab) => tab.active)?.key,
   );
+  const [overflows, setOverflows] = useState(false);
   useOverflowFade(containerRef);
+  useEffect(() => {
+    const node = containerRef.current;
+    if (!node) return;
+    const measure = () => setOverflows(node.scrollWidth > node.clientWidth + 2);
+    measure();
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(measure);
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [containerRef, tabs.length]);
   return (
-    <nav
-      aria-label={label}
-      onPointerEnter={onRequestCounts}
-      onPointerDown={onRequestCounts}
-      onFocusCapture={onRequestCounts}
-      ref={containerRef}
-      className={cn(
-        "relative flex min-w-0 [scrollbar-width:none] items-end gap-0.5 overflow-x-auto overscroll-x-contain",
-        OVERFLOW_FADE_X,
-      )}
-    >
-      {tabs.map((tab) => (
-        <button
-          key={tab.key}
-          type="button"
-          aria-pressed={tab.active}
-          title={
-            (tab.unresolvedCount ?? 0) > 0
-              ? `${tab.description ? `${tab.description}. ` : ""}Count incomplete: ${countLabel(tab.count ?? 0, "known match")}; ${countLabel(tab.unresolvedCount ?? 0, "unresolved record")}.`
-              : tab.description
-          }
-          data-indicator-active={tab.active ? "" : undefined}
-          onClick={tab.onSelect}
-          className={cn(
-            "-mb-px flex h-8 shrink-0 items-center gap-1.5 border-b-2 px-2.5 text-sm font-semibold outline-none focus-visible:ring-2 focus-visible:ring-ring max-md:h-11",
-            tab.active
-              ? "border-transparent text-foreground"
-              : "border-transparent text-muted-foreground hover:text-foreground",
-          )}
-        >
-          {tab.label}
-          {tab.count !== undefined && (
-            <span
-              className={cn(
-                "text-pill font-mono font-normal tabular-nums",
-                tab.tone === "destructive"
-                  ? "text-destructive"
-                  : tab.tone === "warning"
-                    ? "text-warning"
-                    : "text-muted-foreground",
-              )}
-            >
-              {formatCount(tab.count)}
-              {(tab.unresolvedCount ?? 0) > 0 && (
-                <span className="sr-only">
-                  ; count incomplete,{" "}
-                  {countLabel(tab.unresolvedCount ?? 0, "unresolved record")}
-                </span>
-              )}
-            </span>
-          )}
-        </button>
-      ))}
-      <span
-        ref={indicatorRef}
-        aria-hidden="true"
-        className="pointer-events-none absolute bottom-0 left-0 h-0.5 w-(--indicator-w) translate-x-(--indicator-x) bg-foreground data-armed:transition-[translate,width] data-armed:duration-(--brand-motion-standard) data-armed:ease-move"
-      />
-    </nav>
+    <div className="flex min-w-0 items-end gap-1">
+      <nav
+        aria-label={label}
+        onPointerEnter={onRequestCounts}
+        onPointerDown={onRequestCounts}
+        onFocusCapture={onRequestCounts}
+        ref={containerRef}
+        className={cn(
+          "relative flex min-w-0 flex-1 [scrollbar-width:none] items-end gap-0.5 overflow-x-auto overscroll-x-contain",
+          OVERFLOW_FADE_X,
+        )}
+      >
+        {tabs.map((tab) => (
+          <button
+            key={tab.key}
+            type="button"
+            aria-pressed={tab.active}
+            title={
+              (tab.unresolvedCount ?? 0) > 0
+                ? `${tab.description ? `${tab.description}. ` : ""}Count incomplete: ${countLabel(tab.count ?? 0, "matched record")}; ${countLabel(tab.unresolvedCount ?? 0, "pending record")}.`
+                : tab.description
+            }
+            data-indicator-active={tab.active ? "" : undefined}
+            onClick={tab.onSelect}
+            className={cn(
+              "-mb-px flex h-8 shrink-0 items-center gap-1.5 border-b-2 px-2.5 text-sm font-semibold outline-none focus-visible:ring-2 focus-visible:ring-ring max-md:h-11",
+              tab.active
+                ? "border-transparent text-foreground"
+                : "border-transparent text-muted-foreground hover:text-foreground",
+            )}
+          >
+            {tab.label}
+            {tab.count !== undefined && (
+              <span
+                className={cn(
+                  "text-pill font-mono font-normal tabular-nums",
+                  tab.tone === "destructive"
+                    ? "text-destructive"
+                    : tab.tone === "warning"
+                      ? "text-warning"
+                      : "text-muted-foreground",
+                )}
+              >
+                {formatCount(tab.count)}
+                {(tab.unresolvedCount ?? 0) > 0 && (
+                  <span className="sr-only">
+                    ; count incomplete,{" "}
+                    {countLabel(tab.unresolvedCount ?? 0, "pending record")}
+                  </span>
+                )}
+              </span>
+            )}
+          </button>
+        ))}
+        <span
+          ref={indicatorRef}
+          aria-hidden="true"
+          className="pointer-events-none absolute bottom-0 left-0 h-0.5 w-(--indicator-w) translate-x-(--indicator-x) bg-foreground data-armed:transition-[translate,width] data-armed:duration-(--brand-motion-standard) data-armed:ease-move"
+        />
+      </nav>
+      {overflows && tabs.length > 1 ? (
+        <DropdownMenu onOpenChange={(open) => open && onRequestCounts?.()}>
+          <DropdownMenuTrigger
+            render={
+              <Button
+                variant="ghost"
+                size="xs"
+                aria-label={`All ${label.toLowerCase()}`}
+                className="mb-1 shrink-0 gap-1 text-xs text-muted-foreground hover:text-foreground"
+              />
+            }
+          >
+            More
+            <CaretDownIcon className="size-3" aria-hidden="true" />
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="end" className="min-w-52">
+            <DropdownMenuGroup>
+              <DropdownMenuLabel>{label}</DropdownMenuLabel>
+              {tabs.map((tab) => (
+                <DropdownMenuItem key={tab.key} onClick={tab.onSelect}>
+                  <CheckIcon
+                    aria-hidden="true"
+                    className={
+                      tab.active ? "size-3.5" : "size-3.5 text-transparent"
+                    }
+                  />
+                  <span className="flex-1 truncate">{tab.label}</span>
+                  {tab.count !== undefined ? (
+                    <span className="font-mono text-2xs text-muted-foreground tabular-nums">
+                      {formatCount(tab.count)}
+                    </span>
+                  ) : null}
+                </DropdownMenuItem>
+              ))}
+            </DropdownMenuGroup>
+          </DropdownMenuContent>
+        </DropdownMenu>
+      ) : null}
+    </div>
   );
 }
 

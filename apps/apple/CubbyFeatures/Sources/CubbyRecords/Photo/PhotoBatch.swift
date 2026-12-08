@@ -250,7 +250,9 @@ package struct PhotoBatch: View {
                         PhotoAttachmentImage(photo: photo, renderedWidth: 160, contentMode: .fill)
                             .frame(maxWidth: .infinity).frame(height: 110)
                             .background(CubbyTokens.inset)
-                            .clipShape(RoundedRectangle(cornerRadius: CubbyTokens.radiusPanel))
+                            .clipShape(
+                                RoundedRectangle(cornerRadius: CubbyTokens.radiusPanel, style: .continuous)
+                            )
                             .overlay(alignment: .topLeading) {
                                 if photo.isCover {
                                     PhotoCornerPill(text: "Cover", prominent: true).padding(6)

@@ -2,7 +2,7 @@ import { type Entity, entitySchema } from "@cubby/schemas/entity";
 import { GROUP_ANSWER_FIELD } from "@cubby/schemas/kernel/stage";
 import type { KernelGapAction } from "@cubby/schemas/kernel/stage";
 import type { NeedsYouPage } from "@cubby/schemas/kernel/work";
-import { capitalize, sentenceCase } from "@cubby/shared/text-case";
+import { capitalize } from "@cubby/shared/text-case";
 import { useMutation } from "@tanstack/react-query";
 import { useState } from "react";
 
@@ -23,17 +23,6 @@ export function needsYouEntity(item: NeedsYouItem): Entity | undefined {
 /** The question as a sentence: gap inputs are stored lower-case. */
 export function needsYouQuestion(item: NeedsYouItem) {
   return capitalize(item.firstGap);
-}
-
-/** "Purchase event · Decision", from stored reconciler and gap keys. */
-export function needsYouSource(item: NeedsYouItem) {
-  return [
-    sentenceCase(item.reconciler),
-    sentenceCase(item.gapKind),
-    item.holdKind ? sentenceCase(item.holdKind) : null,
-  ]
-    .filter(Boolean)
-    .join(" · ");
 }
 
 /**

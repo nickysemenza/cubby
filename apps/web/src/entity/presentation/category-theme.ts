@@ -8,7 +8,7 @@ import { ForkKnifeIcon } from "@phosphor-icons/react/dist/csr/ForkKnife";
 import { GearIcon } from "@phosphor-icons/react/dist/csr/Gear";
 import { LightningIcon } from "@phosphor-icons/react/dist/csr/Lightning";
 import { PackageIcon } from "@phosphor-icons/react/dist/csr/Package";
-import { SparkleIcon } from "@phosphor-icons/react/dist/csr/Sparkle";
+import { ToolboxIcon } from "@phosphor-icons/react/dist/csr/Toolbox";
 import { TShirtIcon } from "@phosphor-icons/react/dist/csr/TShirt";
 import { WrenchIcon } from "@phosphor-icons/react/dist/csr/Wrench";
 import type { Icon } from "@phosphor-icons/react/lib";
@@ -26,7 +26,7 @@ const featureIcons = {
   software: PackageIcon,
   books: BookOpenIcon,
   household: CouchIcon,
-  supplies: SparkleIcon,
+  supplies: ToolboxIcon,
   apparel: TShirtIcon,
 } satisfies Record<string, Icon>;
 

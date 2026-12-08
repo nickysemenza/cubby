@@ -39,7 +39,10 @@ import { Demo, type SpecimenRenderers } from "./specimen-kit";
 
 function RecordPillSpecimen() {
   const f = useFixture();
-  const mark = <MonogramTile label={f.productName} domain="pantry" size="xs" />;
+  // Marks fill --record-pill-mark (16px); a larger tile would overflow it.
+  const mark = (
+    <PackageIcon aria-hidden className="size-4 text-domain-pantry" />
+  );
   return (
     <div className="space-y-3">
       <Demo label="Default host">
@@ -130,7 +133,11 @@ function RecordListSpecimen() {
     <div className="grid gap-6 lg:grid-cols-2">
       <RecordList
         aria-label="Pantry records"
-        footer={<p className="text-xs text-muted-foreground">Footer slot</p>}
+        footer={
+          <p className="text-xs text-muted-foreground">
+            Counted Saturday, Nov 2
+          </p>
+        }
       >
         <RecordHeading label="Low stock" count={3} />
         <RecordGroup
@@ -159,8 +166,8 @@ function RecordListSpecimen() {
             ]}
           />
         </RecordGroup>
-        <RecordDetail summary="Show the receipt diff">
-          <p className="text-sm">Line 3 · {f.productShort}</p>
+        <RecordDetail summary="Show the receipt line">
+          <p className="text-sm break-words">Line 3: {f.productShort}</p>
         </RecordDetail>
         <RecordTotal>
           Total <CurrencyValue value={f.amount * 3} />
@@ -212,7 +219,7 @@ function FactsSpecimen() {
     {
       id: "barcode",
       label: "Barcode",
-      value: <AddFactValue label="Add barcode" onAdd={() => {}} />,
+      value: <AddFactValue label="barcode" onAdd={() => {}} />,
     },
     {
       id: "stock",
@@ -331,7 +338,7 @@ function KindTagSpecimen() {
     <Demo label="Kinds">
       <KindTag option={{ label: "Receipt", glyph: { phosphor: "Info" } }} />
       <KindTag option={{ label: "Return", glyph: { phosphor: "Trash" } }} />
-      <KindTag option={{ label: "Plain" }} />
+      <KindTag option={{ label: "Gift" }} />
     </Demo>
   );
 }
@@ -375,9 +382,19 @@ function PersonAvatarSpecimen() {
   const f = useFixture();
   return (
     <Demo label="People">
-      <PersonAvatar id="person-a" name={f.personName} />
-      <PersonAvatar id="person-b" name="Jordan Rivera" />
-      <PersonAvatar id="person-c" name="李" />
+      {[
+        { id: "person-a", name: f.personName },
+        { id: "person-b", name: "Jordan Rivera" },
+        { id: "person-c", name: "李" },
+      ].map((person) => (
+        <span
+          key={person.id}
+          className="inline-flex min-w-0 items-center gap-1.5 text-sm"
+        >
+          <PersonAvatar id={person.id} name={person.name} />
+          <span className="min-w-0 break-words">{person.name}</span>
+        </span>
+      ))}
       <UnknownPersonValue />
     </Demo>
   );
@@ -396,7 +413,7 @@ function ImageSpecimen() {
         previewMeta={{ title: f.productName, subtitle: f.locationPath }}
       />
       <Image unoptimized alt="Missing photo" size={64} className="size-16" />
-      <div className="w-56">
+      <div className="w-64 max-w-full">
         <ImagePreviewCard
           src={SAMPLE_IMAGE_URL}
           alt={f.productShort}

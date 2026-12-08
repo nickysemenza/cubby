@@ -65,40 +65,51 @@ export function SearchField({
 }) {
   const inputRef = useRef<HTMLInputElement>(null);
   useSlashHotkey(inputRef, hotkey);
+  const clear = () => {
+    onClear();
+    inputRef.current?.focus();
+  };
   return (
     <div
       className={cn(
-        "relative flex h-(--input-height) min-w-40 items-center",
+        "relative flex h-(--input-height) min-w-40 items-center max-sm:h-11",
         className,
       )}
     >
       <MagnifyingGlassIcon
         aria-hidden
-        className="pointer-events-none absolute left-2 size-3.5 text-muted-foreground"
+        className="pointer-events-none absolute start-2 size-3.5 text-muted-foreground"
       />
       <Input
         ref={inputRef}
         value={value}
         onChange={(event) => onChange(event.target.value)}
         onKeyDown={(event) => {
-          if (event.key === "Escape") event.currentTarget.blur();
+          if (event.key !== "Escape") return;
+          // First Escape empties a non-empty query; the next one leaves.
+          if (value) {
+            event.preventDefault();
+            onClear();
+            return;
+          }
+          event.currentTarget.blur();
         }}
         placeholder={placeholder}
         aria-label={label}
         aria-keyshortcuts={hotkey ? "/" : undefined}
-        className="h-(--input-height) pr-7 pl-7 text-sm md:text-sm"
+        className="ps-7 pe-7"
       />
       {value ? (
         <RemoveButton
           type="button"
           aria-label="Clear search"
-          className="absolute right-1.5 text-muted-foreground"
-          onClick={onClear}
+          className="absolute end-1.5 text-muted-foreground"
+          onClick={clear}
         />
       ) : hotkey ? (
         <Kbd
           aria-hidden
-          className="pointer-events-none absolute right-1.5 flex h-4 min-w-4 items-center justify-center rounded-[3px] border border-border px-1 font-mono text-2xs text-muted-foreground"
+          className="pointer-events-none absolute end-1.5 flex h-4 min-w-4 items-center justify-center rounded-chip border border-border px-1 font-mono text-2xs text-muted-foreground max-sm:hidden"
         >
           /
         </Kbd>

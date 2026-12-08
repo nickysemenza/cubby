@@ -283,10 +283,8 @@ struct TodayView: View {
             }
         }
         #if os(iOS)
-            // The dawn/dusk header already says "Today" and the date; the bar keeps only its
-            // buttons. The title stays set for the back button and the tab's accessibility.
-            .toolbarTitleDisplayMode(.inline)
-            .toolbar(removing: .title)
+            // A large "Today" title with the household date as its subtitle leads the canvas.
+            .toolbarTitleDisplayMode(.large)
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
                     NavigationLink {
@@ -447,36 +445,31 @@ struct TodayContent: View {
                 #endif
             }
         }
-        #if os(macOS)
-            // iPhone and iPad already carry the date in the dawn/dusk header.
-            .navigationSubtitle(dateText)
-        #endif
+        .navigationSubtitle(dateText)
     }
 
     #if os(iOS)
-        /// The iPhone and iPad Today: the dawn/dusk header and KPI strip lead on the canvas, then
-        /// each section is a titled tray holding one sheet of hairline-parted rows.
+        /// The iPhone and iPad Today: each section is a titled group on the warm canvas holding one
+        /// flat sheet of hairline-parted rows. No tray wraps the sheets, so a section reads as one
+        /// card under a plain heading rather than a box nested in a box.
         private var iOSList: some View {
             ScrollView {
-                LazyVStack(alignment: .leading, spacing: CubbyTokens.Space.md) {
-                    todayHeader
-                    Group {
-                        if let needsYou { needsYouTray(needsYou) }
-                        TodayTray(section: .tasks, symbol: "checklist") { taskContent }
-                        TodayTray(section: .meals, symbol: "fork.knife") { mealContent }
-                        TodayTray(section: .nutrition, symbol: "chart.bar") { nutritionContent }
-                        if !browseEntities.isEmpty {
-                            TodayTray(section: .browse, symbol: "square.grid.2x2") { browseRecordsContent }
-                        }
-                        TodayTray(section: .changes, symbol: "clock") { recentChanges }
-                        if !pinned.isEmpty {
-                            TodayTray(section: .views, symbol: "pin") { pinnedViewLinks }
-                        }
-                        TodayTray(section: .work, symbol: "bolt") { workLinks }
+                LazyVStack(alignment: .leading, spacing: CubbyTokens.Space.xl) {
+                    if let needsYou { needsYouGroup(needsYou) }
+                    TodayGroup(section: .tasks) { taskContent }
+                    TodayGroup(section: .meals) { mealContent }
+                    TodayGroup(section: .nutrition) { nutritionContent }
+                    if !browseEntities.isEmpty {
+                        TodayGroup(section: .browse) { browseRecordsContent }
                     }
-                    .padding(.horizontal, CubbyTokens.Space.lg)
+                    TodayGroup(section: .changes) { recentChanges }
+                    if !pinned.isEmpty {
+                        TodayGroup(section: .views) { pinnedViewLinks }
+                    }
+                    TodayGroup(section: .work) { workLinks }
                 }
-                .padding(.top, CubbyTokens.Space.xs)
+                .padding(.horizontal, CubbyTokens.Space.lg)
+                .padding(.top, CubbyTokens.Space.sm)
                 .padding(.bottom, CubbyTokens.Space.lg)
                 .frame(maxWidth: horizontalSizeClass == .regular ? 760 : .infinity)
                 .frame(maxWidth: .infinity)
@@ -487,62 +480,16 @@ struct TodayContent: View {
             .accessibilityIdentifier("today.sections")
         }
 
-        /// The greeting and date lead the screen on the 16pt gutter; the KPI strip below runs
-        /// edge to edge so its capsules scroll out from under the screen edge, not a clipped inset.
-        private var todayHeader: some View {
-            VStack(alignment: .leading, spacing: CubbyTokens.Space.md) {
-                DawnDuskHeader(title: "Today", subtitle: dateText)
-                    .padding(.horizontal, CubbyTokens.Space.lg)
-                if !kpis.isEmpty {
-                    KPICapsuleStrip(capsules: kpis, onSelect: openKPI)
+        /// Needs you: one flat action card per cluster under the heading, which carries the one
+        /// live count in citron.
+        private func needsYouGroup(_ needsYou: TodayNeedsYouModel) -> some View {
+            VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
+                TodayGroupHeader(title: TodaySection.needsYou.rawValue) {
+                    if let count = needsYou.digest?.count, count > 0 {
+                        LiveCountBadge(count: count, attention: true)
+                    }
                 }
-            }
-        }
-
-        /// Needs you: one action card per cluster on the tray, with the live count in citron.
-        private func needsYouTray(_ needsYou: TodayNeedsYouModel) -> some View {
-            TrayContainer(TodaySection.needsYou.rawValue, symbol: "sparkles") {
                 TodayNeedsYouRows(model: needsYou, style: .cards)
-            } accessory: {
-                if let count = needsYou.digest?.count, count > 0 {
-                    LiveCountBadge(count: count, attention: true)
-                }
-            }
-        }
-
-        /// Today's headline figures: Needs You (citron), the briefing's own stats (Overdue reads
-        /// as urgency once above zero), and today's meals.
-        private var kpis: [KPICapsule] {
-            var capsules: [KPICapsule] = []
-            if let digest = needsYou?.digest {
-                capsules.append(
-                    KPICapsule(
-                        id: "needsYou", label: "Needs you", value: ValueFormat.count(Double(digest.count)),
-                        symbol: "sparkles", tone: digest.count > 0 ? .attention : .plain))
-            }
-            if case .loaded(let briefing) = tasks {
-                for figure in TodayBriefingPresentation(briefing).statFigures {
-                    let urgent = figure.tone == .destructive && (figure.value ?? 0) > 0
-                    capsules.append(
-                        KPICapsule(
-                            id: "task.\(figure.key ?? figure.label)", label: figure.label, value: figure.text,
-                            symbol: "checklist", tone: urgent ? .urgency : .plain))
-                }
-            }
-            if case .loaded(let rows) = meals {
-                capsules.append(
-                    KPICapsule(
-                        id: "meals", label: "Meals today", value: ValueFormat.count(Double(rows.count)),
-                        symbol: "fork.knife"))
-            }
-            return capsules
-        }
-
-        private func openKPI(_ capsule: KPICapsule) {
-            switch capsule.id {
-            case "needsYou": model.navigator.openActivity(nil)
-            case "meals": model.navigator.push(.entityList(.meal))
-            default: model.navigator.push(.entityList(.task))
             }
         }
     #endif
@@ -814,7 +761,7 @@ struct TodayContent: View {
 }
 
 /// A Today navigation row: glyph and title, then an optional count, then the trailing chevron a
-/// navigation row draws (Today's rows sit in trays and sheets, not a List, on every platform).
+/// navigation row draws (Today's rows sit in flat sheets, not a List, on every platform).
 private struct TodayLinkLabel: View {
     let title: String
     let symbol: String
@@ -860,15 +807,34 @@ extension View {
 }
 
 #if os(iOS)
-    /// One iPhone and iPad Today section: a titled tray holding a single zero-padding sheet whose
-    /// rows part on hairlines, so a section reads as one card rather than a stack of boxes.
-    private struct TodayTray<Content: View>: View {
+    /// One iPhone and iPad Today section heading: a plain title on the canvas with an optional
+    /// trailing count or action.
+    private struct TodayGroupHeader<Accessory: View>: View {
+        let title: String
+        @ViewBuilder var accessory: Accessory
+
+        var body: some View {
+            HStack(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.sm) {
+                Text(title)
+                    .font(.cubbyTitle)
+                    .foregroundStyle(CubbyTokens.foreground)
+                    .accessibilityAddTraits(.isHeader)
+                Spacer(minLength: CubbyTokens.Space.sm)
+                accessory
+            }
+            .padding(.horizontal, CubbyTokens.Space.xs)
+        }
+    }
+
+    /// One iPhone and iPad Today section: a plain heading over a single zero-padding sheet whose
+    /// rows part on hairlines, sitting directly on the canvas (no tray around the sheet).
+    private struct TodayGroup<Content: View>: View {
         let section: TodaySection
-        let symbol: String
         @ViewBuilder let content: Content
 
         var body: some View {
-            TrayContainer(section.rawValue, symbol: symbol) {
+            VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
+                TodayGroupHeader(title: section.rawValue) { EmptyView() }
                 SheetCard(padding: 0, spacing: 0) {
                     Group(subviews: content) { rows in
                         ForEach(Array(rows.enumerated()), id: \.element.id) { index, row in
@@ -915,11 +881,11 @@ extension View {
                 .padding(.vertical, CubbyTokens.Space.xs)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .background(
-                    RoundedRectangle(cornerRadius: CubbyTokens.radiusPanel).fill(
-                        CubbyTokens.surface)
+                    RoundedRectangle(cornerRadius: CubbyTokens.Radius.sheet, style: .continuous)
+                        .fill(CubbyTokens.surface)
                 )
                 .overlay(
-                    RoundedRectangle(cornerRadius: CubbyTokens.radiusPanel)
+                    RoundedRectangle(cornerRadius: CubbyTokens.Radius.sheet, style: .continuous)
                         .strokeBorder(CubbyTokens.hairline, lineWidth: CubbyTokens.hairlineWidth)
                 )
             }

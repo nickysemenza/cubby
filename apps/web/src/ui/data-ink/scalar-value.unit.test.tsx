@@ -17,11 +17,9 @@ describe("due dates", () => {
       </>,
     );
     const overdue = screen.getByTitle("Oct 17, 2026 · 2 days overdue");
-    expect(overdue).toHaveClass("text-destructive");
+    expect(overdue).toHaveClass("text-urgency");
     expect(overdue).toHaveAttribute("data-overdue");
-    expect(screen.getByTitle(/^Oct 12, 2026/)).not.toHaveClass(
-      "text-destructive",
-    );
+    expect(screen.getByTitle(/^Oct 12, 2026/)).not.toHaveClass("text-urgency");
     expect(screen.getByTitle(/^Oct 21, 2026/)).not.toHaveAttribute(
       "data-overdue",
     );

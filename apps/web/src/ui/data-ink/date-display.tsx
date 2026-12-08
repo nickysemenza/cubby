@@ -29,7 +29,7 @@ type DateDisplayProps = {
   clock?: "time" | "day";
   /**
    * The date is an open record's deadline: once its last day has passed it
-   * reads destructive and its distance says "overdue" instead of "ago".
+   * reads in urgency (terracotta) and its distance says "overdue" instead of "ago".
    */
   due?: boolean;
 } & (
@@ -60,7 +60,7 @@ function DateContents({
       <StackedValue
         primary={primary}
         secondary={secondary}
-        secondaryClassName={overdue ? "text-destructive" : undefined}
+        secondaryClassName={overdue ? "text-urgency" : undefined}
         suppressSecondaryHydrationWarning
       />
     );
@@ -69,7 +69,7 @@ function DateContents({
       <span className="tabular-nums">{primary}</span>
       {secondary && (
         <span
-          className={overdue ? "text-destructive" : "text-muted-foreground"}
+          className={overdue ? "text-urgency" : "text-muted-foreground"}
           suppressHydrationWarning
         >
           {" · "}
@@ -125,7 +125,7 @@ export function DateDisplay(props: DateDisplayProps) {
       overdue && full.relative ? overdueDistance(full.relative) : full.relative;
     return (
       <span
-        className={cn(overdue && "text-destructive", props.className)}
+        className={cn(overdue && "text-urgency", props.className)}
         data-overdue={overdue ? "" : undefined}
         title={relative ? `${full.label} · ${relative}` : full.label}
       >

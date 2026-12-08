@@ -16,7 +16,7 @@ package struct CurrentDeviceBadge: View {
             .padding(.horizontal, 6)
             .padding(.vertical, 2)
             .background(
-                RoundedRectangle(cornerRadius: CubbyTokens.radiusChip)
+                RoundedRectangle(cornerRadius: CubbyTokens.radiusChip, style: .continuous)
                     .fill(CubbyTokens.interaction.opacity(0.14))
             )
             .fixedSize()

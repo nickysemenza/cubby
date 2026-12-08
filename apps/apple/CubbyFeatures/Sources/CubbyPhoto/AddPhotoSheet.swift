@@ -103,7 +103,7 @@ package struct AddPhotoSheet: View {
                             }
                         }
                         if capture.entity == .location {
-                            Button("Find items in this photo", systemImage: "sparkle.magnifyingglass") {
+                            Button("Find items in this photo", systemImage: "text.viewfinder") {
                                 detection = LocationDetectionModel(
                                     client: appModel.client, locationID: LocationCode(capture.entityID),
                                     locationTitle: capture.entityTitle, imageID: imageID)
@@ -211,9 +211,9 @@ package struct AddPhotoSheet: View {
                     )
                     .frame(maxWidth: .infinity, maxHeight: 320)
                     .background(checkerboard)
-                    .clipShape(RoundedRectangle(cornerRadius: CubbyTokens.radiusPanel))
+                    .clipShape(RoundedRectangle(cornerRadius: CubbyTokens.radiusPanel, style: .continuous))
                     .overlay(
-                        RoundedRectangle(cornerRadius: CubbyTokens.radiusPanel)
+                        RoundedRectangle(cornerRadius: CubbyTokens.radiusPanel, style: .continuous)
                             .strokeBorder(
                                 CubbyTokens.hairline, lineWidth: CubbyTokens.hairlineWidth)
                     )

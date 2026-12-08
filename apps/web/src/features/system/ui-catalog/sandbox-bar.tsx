@@ -1,5 +1,14 @@
 import { ArrowsOutIcon } from "@phosphor-icons/react/dist/csr/ArrowsOut";
 import { PauseIcon } from "@phosphor-icons/react/dist/csr/Pause";
+import { SlidersHorizontalIcon } from "@phosphor-icons/react/dist/csr/SlidersHorizontal";
+import { cn } from "cn";
+import {
+  type MouseEvent,
+  type ReactNode,
+  type Ref,
+  useId,
+  useState,
+} from "react";
 
 import { formatCount } from "~/lib/number-format";
 import { Picker } from "~/ui/forms/picker";
@@ -20,8 +29,8 @@ const THEMES = [
 ] as const;
 
 const DENSITIES = [
-  { value: "comfortable", label: "46px" },
-  { value: "dense", label: "30px" },
+  { value: "comfortable", label: "38px" },
+  { value: "dense", label: "28px" },
 ] as const;
 
 const DATA = [
@@ -29,115 +38,206 @@ const DATA = [
   { value: "stress", label: "Worst-case" },
 ] as const;
 
-/** Sticky sandbox controls; every value lives in the URL. */
-export function SandboxBar({
-  search,
-  onSearchChange,
-}: {
-  search: UiCatalogSearch;
-  onSearchChange: Patch;
-}) {
+/** A visible caption beside a segmented control; the group keeps its own name. */
+function Labelled({ label, children }: { label: string; children: ReactNode }) {
   return (
-    <div
-      data-ui-catalog-bar
-      className="sticky top-0 z-30 -mx-1 flex flex-wrap items-center gap-x-4 gap-y-2 border-b border-border bg-background/95 px-1 py-2 backdrop-blur-sm"
-    >
-      <SearchField
-        label="Search components"
-        placeholder="Search components and files"
-        value={search.q ?? ""}
-        onChange={(value) => onSearchChange({ q: value || undefined })}
-        className="w-full sm:w-64"
-      />
-      <Picker
-        mode="segmented"
-        label="Theme"
-        options={THEMES}
-        value={search.theme ?? "app"}
-        onValueChange={(value) => {
-          const theme = THEMES.find((option) => option.value === value)?.value;
-          onSearchChange({ theme: theme === "app" ? undefined : theme });
-        }}
-      />
-      <Picker
-        mode="segmented"
-        label="Density"
-        options={DENSITIES}
-        value={search.density ?? "comfortable"}
-        onValueChange={(value) =>
-          onSearchChange({ density: value === "dense" ? "dense" : undefined })
-        }
-      />
-      <Picker
-        mode="segmented"
-        label="Data"
-        options={DATA}
-        value={search.stress ? "stress" : "normal"}
-        onValueChange={(value) =>
-          onSearchChange({ stress: value === "stress" ? true : undefined })
-        }
-      />
-      <Toggle
-        variant="outline"
-        size="sm"
-        pressed={search.motion === "reduced"}
-        onPressedChange={(pressed) =>
-          onSearchChange({ motion: pressed ? "reduced" : undefined })
-        }
-      >
-        <PauseIcon /> Reduce motion
-      </Toggle>
-      <Button
-        variant="outline"
-        size="sm"
-        onClick={() => onSearchChange({ capture: true })}
-      >
-        <ArrowsOutIcon /> Capture
-      </Button>
+    <div className="flex items-center gap-1.5">
+      <span aria-hidden className="text-2xs font-medium text-muted-foreground">
+        {label}
+      </span>
+      {children}
     </div>
   );
 }
 
-/** Jumps between layers; `All` keeps every layer on one long page. */
+/**
+ * Sticky sandbox controls; every value lives in the URL. Desktop keeps one
+ * row; phones keep search and fold the rest behind `Controls`.
+ */
+export function SandboxBar({
+  search,
+  onSearchChange,
+  barRef,
+}: {
+  search: UiCatalogSearch;
+  onSearchChange: Patch;
+  barRef?: Ref<HTMLDivElement>;
+}) {
+  const controlsId = useId();
+  const [open, setOpen] = useState(false);
+  const reduced = search.motion === "reduced";
+  return (
+    <div
+      ref={barRef}
+      data-ui-catalog-bar
+      className="sticky top-[var(--app-chrome-top,0px)] z-20 flex flex-wrap items-center gap-x-3 gap-y-2 border-b border-border bg-background/95 py-2 backdrop-blur-sm"
+    >
+      <div className="flex min-w-0 flex-1 items-center gap-2 md:max-w-56 md:flex-none lg:max-w-64">
+        <SearchField
+          label="Search components"
+          placeholder="Search components and files"
+          value={search.q ?? ""}
+          onChange={(value) => onSearchChange({ q: value || undefined })}
+          className="min-w-0 flex-1"
+        />
+        <Button
+          variant="outline"
+          size="sm"
+          className="md:hidden"
+          aria-expanded={open}
+          aria-controls={controlsId}
+          onClick={() => setOpen((value) => !value)}
+        >
+          <SlidersHorizontalIcon /> Controls
+        </Button>
+      </div>
+      <div
+        id={controlsId}
+        className={cn(
+          "min-w-0 basis-full flex-wrap items-center gap-x-3 gap-y-2 md:flex md:basis-auto",
+          open ? "flex" : "hidden",
+        )}
+      >
+        <Labelled label="Theme">
+          <Picker
+            mode="segmented"
+            label="Theme"
+            options={THEMES}
+            value={search.theme ?? "app"}
+            onValueChange={(value) => {
+              const theme = THEMES.find(
+                (option) => option.value === value,
+              )?.value;
+              onSearchChange({ theme: theme === "app" ? undefined : theme });
+            }}
+          />
+        </Labelled>
+        <Labelled label="Density">
+          <Picker
+            mode="segmented"
+            label="Density"
+            options={DENSITIES}
+            value={search.density ?? "comfortable"}
+            onValueChange={(value) =>
+              onSearchChange({
+                density: value === "dense" ? "dense" : undefined,
+              })
+            }
+          />
+        </Labelled>
+        <Labelled label="Data">
+          <Picker
+            mode="segmented"
+            label="Data"
+            options={DATA}
+            value={search.stress ? "stress" : "normal"}
+            onValueChange={(value) =>
+              onSearchChange({ stress: value === "stress" ? true : undefined })
+            }
+          />
+        </Labelled>
+        <div className="flex items-center gap-1.5">
+          <Toggle
+            variant="outline"
+            size="sm"
+            pressed={reduced}
+            title="Reduce motion"
+            onPressedChange={(pressed) =>
+              onSearchChange({ motion: pressed ? "reduced" : undefined })
+            }
+          >
+            <PauseIcon />
+            <span className="md:max-2xl:sr-only">Reduce motion</span>
+          </Toggle>
+          <Button
+            variant="outline"
+            size="sm"
+            title="Capture: hide the controls for screenshots"
+            onClick={() => onSearchChange({ capture: true })}
+          >
+            <ArrowsOutIcon />
+            <span className="md:max-2xl:sr-only">Capture</span>
+          </Button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+type RailItem = { id: UiCatalogView; label: string };
+
+const RAIL_ITEMS: readonly RailItem[] = [
+  { id: "all", label: "All" },
+  ...UI_CATALOG_LAYERS,
+  { id: "audit", label: "Completeness" },
+];
+
+/** The catalog URL for one view, keeping every other sandbox value. */
+function viewHref(search: UiCatalogSearch, view: UiCatalogView) {
+  const params = new URLSearchParams();
+  for (const [key, value] of Object.entries({
+    ...search,
+    layer: view === "all" ? undefined : view,
+  })) {
+    if (value !== undefined) params.set(key, String(value));
+  }
+  const query = params.toString();
+  return query ? `?${query}` : "?";
+}
+
+/** Links between layers; `All` keeps every layer on one long page. */
 export function LayerRail({
   view,
+  search,
   counts,
   onSelect,
 }: {
   view: UiCatalogView;
+  search: UiCatalogSearch;
   counts: ReadonlyMap<string, number>;
   onSelect: (view: UiCatalogView) => void;
 }) {
-  const items: readonly { id: UiCatalogView; label: string }[] = [
-    { id: "all", label: "All" },
-    ...UI_CATALOG_LAYERS,
-    { id: "audit", label: "Completeness" },
-  ];
   return (
     <nav
       aria-label="Design system layers"
-      className="flex flex-wrap gap-1 lg:sticky lg:top-16 lg:flex-col lg:self-start"
+      className="lg:sticky lg:top-[calc(var(--app-chrome-top,0px)+var(--sandbox-bar-height,48px)+12px)] lg:self-start"
     >
-      {items.map((item) => {
-        const count = counts.get(item.id);
-        return (
-          <Button
-            key={item.id}
-            size="sm"
-            variant={view === item.id ? "secondary" : "ghost"}
-            aria-current={view === item.id ? "true" : undefined}
-            className="justify-between gap-3 lg:w-full"
-            onClick={() => onSelect(item.id)}
-          >
-            {item.label}
-            {count !== undefined ? (
-              <span className="font-mono text-2xs text-muted-foreground tabular-nums">
-                {formatCount(count)}
-              </span>
-            ) : null}
-          </Button>
-        );
-      })}
+      <ul className="flex flex-wrap gap-1 lg:flex-col">
+        {RAIL_ITEMS.map((item) => {
+          const count = counts.get(item.id);
+          const current = view === item.id;
+          return (
+            <li key={item.id}>
+              <a
+                href={viewHref(search, item.id)}
+                aria-current={current ? "location" : undefined}
+                onClick={(event: MouseEvent<HTMLAnchorElement>) => {
+                  if (
+                    event.metaKey ||
+                    event.ctrlKey ||
+                    event.shiftKey ||
+                    event.button !== 0
+                  )
+                    return;
+                  event.preventDefault();
+                  onSelect(item.id);
+                }}
+                className={cn(
+                  "flex h-7 items-center justify-between gap-3 rounded-control px-2.5 text-sm text-foreground-secondary outline-none hover:bg-menu-focus hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring lg:w-full",
+                  current && "bg-menu-focus font-medium text-foreground-strong",
+                )}
+              >
+                {item.label}
+                {count !== undefined ? (
+                  <span className="font-mono text-2xs text-muted-foreground tabular-nums">
+                    {formatCount(count)}
+                  </span>
+                ) : null}
+              </a>
+            </li>
+          );
+        })}
+      </ul>
     </nav>
   );
 }

@@ -11,6 +11,7 @@ import { entityDetailFor } from "~/entity/entity-detail";
 import { GenericEntityDetail } from "~/entity/entity-detail/generic-entity-detail";
 import { ensureEntityMetadata } from "~/entity/metadata";
 import type { EntityDetailByEntity } from "~/entity/model/detail-contracts";
+import { rowDisplayCover } from "~/entity/model/row-display-cover";
 import { DetailPagePending } from "~/entity/navigation/route-pending";
 import { Page } from "~/entity/page/page";
 import { ensureDetailRecord } from "~/entity/routing/detail-loader";
@@ -62,6 +63,7 @@ function RecipeDetailBody({
       title={recipe.name}
       rawData={recipe}
       heroNo={recipe.id}
+      heroDisplayImage={rowDisplayCover(recipe).image ?? undefined}
       heroActions={{
         primary: (
           <Button onClick={stopEditing} variant="outline" size="sm">
@@ -71,7 +73,9 @@ function RecipeDetailBody({
         ),
       }}
     >
-      <EditRecipeForm recipe={recipe} onCancel={stopEditing} />
+      <div className="px-2 pb-6 md:px-4">
+        <EditRecipeForm recipe={recipe} onCancel={stopEditing} />
+      </div>
     </Page>
   );
 }

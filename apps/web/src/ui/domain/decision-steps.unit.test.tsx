@@ -46,7 +46,7 @@ it("opens one body, focuses it, and preserves drafts across disclosures", () => 
   fireEvent.click(screen.getByRole("button", { name: "Change Product" }));
   expect(screen.getByRole("textbox", { name: "Product draft" })).toHaveFocus();
   expect(draft).not.toBeVisible();
-  expect(screen.getByRole("button", { name: "Apply" })).toBeDisabled();
+  expect(screen.getByRole("button", { name: "Blocked: Apply" })).toBeDisabled();
   fireEvent.click(screen.getByRole("button", { name: "Open Right one?" }));
   expect(draft).toBeVisible();
   expect(draft).toHaveValue("Keep this answer");

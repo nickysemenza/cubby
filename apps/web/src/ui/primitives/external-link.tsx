@@ -39,7 +39,7 @@ export function ExternalLinkIcon({
       rel="noopener noreferrer"
       onClick={(e) => e.stopPropagation()}
       className={cn(
-        "shrink-0 text-muted-foreground transition-colors hover:text-primary",
+        "relative inline-flex shrink-0 items-center justify-center rounded-chip text-muted-foreground outline-none transition-colors after:absolute after:-inset-1.5 [@media(pointer:coarse)]:after:-inset-3.5 hover:text-primary focus-visible:ring-2 focus-visible:ring-ring",
         className,
       )}
     >

@@ -1,13 +1,49 @@
+import { CircleDashedIcon } from "@phosphor-icons/react/dist/csr/CircleDashed";
+import { ProhibitIcon } from "@phosphor-icons/react/dist/csr/Prohibit";
 import { XIcon } from "@phosphor-icons/react/dist/csr/X";
 import { cn } from "cn";
 import type { ReactNode } from "react";
 
-type SourceStatus = "deciding" | "skipped" | "blocked" | "gap" | "failed";
+type SourceStatus =
+  | "deciding"
+  | "skipped"
+  | "unconsulted"
+  | "blocked"
+  | "gap"
+  | "failed";
+
+/**
+ * Each status has its own shape, so none rests on color alone: a filled dot
+ * decides, a hollow dot was skipped, a small dash was never consulted, a
+ * dashed ring is a gap, a barred circle is blocked and a cross failed.
+ */
+function StatusMarker({ status }: { status: SourceStatus }) {
+  switch (status) {
+    case "deciding":
+      return <span className="size-2 rounded-full bg-foreground" />;
+    case "skipped":
+      return (
+        <span className="size-2 rounded-full border border-hairline-strong" />
+      );
+    case "unconsulted":
+      return <span className="h-px w-2 rounded-full bg-hairline-strong" />;
+    case "gap":
+      return (
+        <CircleDashedIcon weight="bold" className="size-3 text-foreground" />
+      );
+    case "blocked":
+      return <ProhibitIcon weight="bold" className="size-3 text-destructive" />;
+    case "failed":
+      return <XIcon weight="bold" className="size-2.5 text-destructive" />;
+  }
+}
 
 /**
  * One ordered evidence chain: Why this value's levels, the machinery panel's
  * gaps and inputs, and read-only image strips. `statusLabel` prints the row's
- * status as a visible word; without it the status is announced only.
+ * status as a quiet word before the source's name; without it the status is
+ * announced only. The rail runs between markers (never behind them), so it
+ * needs no surface color to hide it, and a lone row draws no rail at all.
  */
 export function SourceStack({
   rows,
@@ -28,37 +64,31 @@ export function SourceStack({
         <li
           key={row.key}
           data-source-status={row.status}
-          className="relative grid min-h-8 grid-cols-[12px_minmax(0,1fr)] gap-x-2 py-2 before:absolute before:inset-y-0 before:left-1 before:border-l before:border-border first:before:top-3 last:before:bottom-3"
-        >
-          {row.status === "failed" ? (
-            <XIcon
-              aria-hidden="true"
-              weight="bold"
-              className="relative mt-0.5 size-2.5 bg-popover text-destructive"
-            />
-          ) : (
-            <span
-              aria-hidden="true"
-              className={cn(
-                "relative mt-1 size-2 rounded-full border bg-popover",
-                row.status === "deciding" && "bg-foreground",
-                row.status === "blocked" && "border-destructive",
-                row.status === "gap" && "border-dashed border-foreground",
-              )}
-            />
+          className={cn(
+            "relative grid min-h-8 grid-cols-[12px_minmax(0,1fr)] gap-x-2 py-2",
+            // Rail into the marker (from the row's top) and out of it (to
+            // the row's bottom); the first row has no rail in, the last none out.
+            "before:absolute before:top-0 before:left-[5.5px] before:h-[10px] before:w-px before:bg-border first:before:hidden",
+            "after:absolute after:top-[22px] after:bottom-0 after:left-[5.5px] after:w-px after:bg-border last:after:hidden",
           )}
+        >
+          <span
+            aria-hidden="true"
+            className="mt-0.5 flex size-3 items-center justify-center"
+          >
+            <StatusMarker status={row.status} />
+          </span>
           <div className="grid min-w-0 gap-1">
             {row.title != null ? (
               <div
                 className={cn(
-                  "flex flex-wrap items-baseline gap-x-1.5 gap-y-0.5",
-                  row.status === "deciding" || row.status === "gap"
-                    ? "font-medium text-foreground"
-                    : "text-muted-foreground",
+                  "flex flex-wrap items-baseline gap-x-1.5 gap-y-0.5 text-foreground",
+                  (row.status === "deciding" || row.status === "gap") &&
+                    "font-medium",
                 )}
               >
                 {row.statusLabel ? (
-                  <span className="shrink-0 text-xs font-medium text-foreground">
+                  <span className="shrink-0 text-xs font-normal text-muted-foreground">
                     {row.statusLabel}
                   </span>
                 ) : null}

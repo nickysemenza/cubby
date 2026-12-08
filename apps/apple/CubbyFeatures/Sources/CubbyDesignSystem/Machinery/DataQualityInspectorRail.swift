@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// One actionable gap in the rail's `What needs to happen` tray.
+/// One actionable gap in the rail's `Gaps` tray.
 package struct InspectorGap: Identifiable, Hashable {
     package let id: String
     package let label: String
@@ -26,7 +26,7 @@ package struct InspectorFact: Identifiable, Hashable {
 }
 
 /// The validation and action rail beside a selected record: the live quality meter, the
-/// `What needs to happen` gap cards, pending proposals (iridescent, unconfirmed), and a provenance
+/// `Gaps` cards, pending `Suggested` proposals (quiet proposal border, unconfirmed), and a provenance
 /// summary. It is presentation only: the caller loads the record and supplies every value, so the
 /// same rail fills the Mac `.inspector` and a Dossier column.
 package struct DataQualityInspectorRail<Header: View>: View {
@@ -122,25 +122,23 @@ package struct DataQualityInspectorRail<Header: View>: View {
     }
 
     private var proposalsCard: some View {
-        SheetCard(spacing: CubbyTokens.Space.xs) {
-            HStack(spacing: CubbyTokens.Space.xs) {
-                Image(systemName: "sparkle")
-                    .font(.footnote.weight(.semibold))
-                    .foregroundStyle(CubbyTokens.info)
-                    .accessibilityHidden(true)
-                Text("\(pendingProposals) \(pendingProposals == 1 ? "proposal" : "proposals") to confirm")
-                    .font(.subheadline.weight(.semibold))
-            }
+        // A flat proposal panel: the quiet proposal tint and 1pt edge replace a sheet's own fill.
+        VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
+            Text("Suggested").cubbyEyebrow()
+            Text("\(pendingProposals) \(pendingProposals == 1 ? "proposal" : "proposals") to confirm")
+                .font(.subheadline.weight(.semibold))
             if let onReviewProposals {
                 Button("Review", action: onReviewProposals)
                     .buttonStyle(.cubbyQuiet)
             }
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(CubbyTokens.Space.md)
         .iridescentProposal()
     }
 
     private var gapsTray: some View {
-        TrayContainer("What needs to happen", symbol: "sparkle") {
+        TrayContainer("Gaps", symbol: "checklist") {
             if gaps.isEmpty {
                 Text(isLoading ? "Checking…" : "Nothing. This record is complete.")
                     .font(.subheadline)

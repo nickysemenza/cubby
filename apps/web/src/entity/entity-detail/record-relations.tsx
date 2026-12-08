@@ -5,12 +5,13 @@ import type {
 import type { Entity } from "@cubby/schemas/entity";
 import type { CompiledEntityPresentation } from "@cubby/schemas/entity-definitions/definition";
 import { embeddableEntitySchema } from "@cubby/schemas/search";
+import { countLabel } from "@cubby/shared/pluralize";
 import { ArrowDownIcon } from "@phosphor-icons/react/dist/csr/ArrowDown";
 import { ArrowUpRightIcon } from "@phosphor-icons/react/dist/csr/ArrowUpRight";
 import { type QueryClient, useQuery } from "@tanstack/react-query";
 import { Link, useNavigate } from "@tanstack/react-router";
 import { cn } from "cn";
-import { Fragment, lazy, Suspense } from "react";
+import { Fragment, lazy, Suspense, useId } from "react";
 
 import type { RelatednessInput } from "~/contracts/relatedness.contract";
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
@@ -475,11 +476,13 @@ export function connectionMapBand(
   };
 }
 
+/** Maximum linked records shown inline in the right rail before "All N →". */
+const RAIL_CONNECTED_LIMIT = 6;
+
 /**
- * The rail's Connected Records: every loaded connection as a pill, from the
- * same preview the Connections band reads (one request), with the full
- * count when more exist. Null on an entity outside the graph or with no
- * links.
+ * The rail's Connected section: top 6 linked records as pills from the same
+ * preview the Connections band reads (one request), with a clear count of
+ * linked types vs total graph records and an "All N →" link.
  */
 export function RecordConnectedPills({
   entity,
@@ -488,6 +491,7 @@ export function RecordConnectedPills({
   entity: GenericDetailEntity;
   recordId: string;
 }) {
+  const headingId = useId();
   const query = useQuery({
     ...connectionsPreviewOptions(entity, recordId),
     enabled: supportsEntityGraph(entity),
@@ -503,18 +507,28 @@ export function RecordConnectedPills({
       seen.add(key);
       return true;
     });
+  const visibleTargets = targets.slice(0, RAIL_CONNECTED_LIMIT);
   const total = views.reduce((sum, view) => sum + view.totalCount, 0);
   return (
-    <div data-connected-records className="grid min-w-0 gap-1.5">
+    <section
+      aria-labelledby={headingId}
+      data-connected-records
+      className="grid min-w-0 gap-1.5"
+    >
       <div className="flex items-baseline justify-between gap-2">
-        <span className="text-muted-foreground">Connected records</span>
-        <span className="font-mono text-xs font-semibold text-foreground-strong tabular-nums">
-          {formatCount(total)}
+        <h3
+          id={headingId}
+          className="text-xs font-semibold text-foreground-strong"
+        >
+          Connected
+        </h3>
+        <span className="font-mono text-2xs font-normal text-muted-foreground tabular-nums">
+          {formatCount(total)} · {countLabel(views.length, "type")}
         </span>
       </div>
       <RecordPillHost host="strip">
         <ul className="flex min-w-0 flex-wrap gap-1">
-          {targets.map((target) => (
+          {visibleTargets.map((target) => (
             <li
               key={`${target.entityKind}:${target.entityId}`}
               className="flex max-w-full min-w-0"
@@ -529,16 +543,16 @@ export function RecordConnectedPills({
           ))}
         </ul>
       </RecordPillHost>
-      {total > targets.length ? (
+      {total > visibleTargets.length ? (
         <Link
           to="/graph"
           search={{ source: entity, id: recordId }}
           className="w-fit text-xs text-link hover:underline"
         >
-          All {formatCount(total)} in the graph
+          All {formatCount(total)} →
         </Link>
       ) : null}
-    </div>
+    </section>
   );
 }
 

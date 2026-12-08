@@ -11,12 +11,6 @@ import {
 import { useScopedHotkeys } from "~/lib/hooks/use-scoped-hotkeys";
 import { formatCount } from "~/lib/number-format";
 import { Kbd } from "~/ui/primitives/kbd";
-import {
-  SunroomSheet,
-  Tray,
-  TrayHeader,
-  TrayTitle,
-} from "~/ui/surfaces/sunroom";
 
 import { SectionIndexRegistryContext } from "./detail-section-state";
 import {
@@ -290,9 +284,6 @@ function useTitleGone(title: RefObject<HTMLElement | null>, enabled: boolean) {
   return gone;
 }
 
-/** Stack order on a narrow pane: the strip, figures, Needs you, then bands. */
-const ORDER = { strip: 0, figures: 2, needs: 4, bands: 10 } as const;
-
 const OVERVIEW = "overview";
 const ACTIVITY = "activity";
 const ALL = "all";
@@ -386,7 +377,12 @@ function DossierTabs({
         >
           {tab.label}
           {tab.count !== undefined ? (
-            <span className="record-tab-count">{formatCount(tab.count)}</span>
+            <span
+              className="record-tab-count"
+              data-zero={tab.count === 0 ? "" : undefined}
+            >
+              {formatCount(tab.count)}
+            </span>
           ) : null}
         </button>
       ))}
@@ -561,31 +557,22 @@ export function RecordWorkspace({
           className="record-sheet"
           data-machinery={machinery != null || undefined}
         >
-          {strip != null ? (
-            <div className="record-strip" style={{ order: ORDER.strip }}>
-              {strip}
-            </div>
-          ) : null}
+          {strip != null ? <div className="record-strip">{strip}</div> : null}
           <div className="record-bands">
             {tabs ? (
-              <div className="record-tabs-slot" style={{ order: 1 }}>
+              <div className="record-tabs-slot">
                 <DossierTabs tabs={tabList} active={tab} onSelect={setTab} />
               </div>
             ) : null}
             {figures != null && overviewShown ? (
-              <div className="record-figures" style={{ order: ORDER.figures }}>
-                {figures}
-              </div>
+              <div className="record-figures">{figures}</div>
             ) : null}
             {needs != null && !railNeeds && overviewShown ? (
-              <div className="record-needs-slot" style={{ order: ORDER.needs }}>
-                {needs}
-              </div>
+              <div className="record-needs-slot">{needs}</div>
             ) : null}
             <SectionBands
               sections={bands}
               states={sectionStates}
-              order={(index) => ORDER.bands + index * 2}
               shown={tabs ? shown : undefined}
             />
             {activity != null ? (
@@ -597,7 +584,6 @@ export function RecordWorkspace({
                 data-section-title="Activity"
                 hidden={!activityShown}
                 className="record-band"
-                style={{ order: 9000 }}
               >
                 <header className="record-band-gutter">
                   <h2 className="record-band-title">Activity</h2>
@@ -606,33 +592,16 @@ export function RecordWorkspace({
               </section>
             ) : null}
             {footer != null ? (
-              <div className="record-footer" style={{ order: 9999 }}>
-                {footer}
-              </div>
+              <div className="record-footer">{footer}</div>
             ) : null}
           </div>
           {machinery != null ? (
             <aside
-              aria-label="Machinery"
+              aria-label="Record details"
               data-record-machinery
               className="record-machinery"
-              // On a narrow pane the machinery follows the last fact band.
-              style={{ order: ORDER.bands + facts.length * 2 - 1 }}
             >
-              {/* The validation & action rail leads with what needs to happen. */}
-              {railNeeds ? (
-                <Tray className="record-rail-needs">
-                  <TrayHeader>
-                    <TrayTitle>
-                      <span aria-hidden="true" className="text-link">
-                        ✦
-                      </span>
-                      What needs to happen
-                    </TrayTitle>
-                  </TrayHeader>
-                  <SunroomSheet>{needs}</SunroomSheet>
-                </Tray>
-              ) : null}
+              {railNeeds ? <div className="mb-4">{needs}</div> : null}
               {machinery}
             </aside>
           ) : null}

@@ -112,12 +112,14 @@ export function EntityIdentityMark({
       size={fluid ? undefined : pixels}
       fit={containedEntities.has(entity) ? "contain" : "cover"}
       fallback={
-        <span className="flex h-full w-full items-center justify-center bg-card">
+        <span className="flex h-full w-full items-center justify-center bg-sheet">
           {fallbackMark}
         </span>
       }
+      // A hairline ring inside the chip radius: a 0px-contrast border vanished
+      // against light photos.
       className={cn(
-        "border border-border bg-card",
+        "rounded-chip bg-sheet outline-1 -outline-offset-1 outline-(--thumbnail-ring-color)",
         fluid && "size-(--record-pill-mark)",
         className,
       )}

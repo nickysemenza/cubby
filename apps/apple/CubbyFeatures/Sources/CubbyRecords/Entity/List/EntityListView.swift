@@ -84,8 +84,10 @@ package struct EntityListView: View {
         @Environment(\.openWindow) private var openWindow
         /// Column hides, order and widths per entity, restored with the window.
         @SceneStorage private var columnCustomization: TableColumnCustomization<EntityRow>
-        /// The data-quality inspector beside the table, shared by every list in the window.
-        @SceneStorage("cubby.table.inspector") private var showsInspector = true
+        /// The data-quality inspector beside the table, shared by every list in the window. It
+        /// starts closed so switching to Table inside the three-column split never squeezes the
+        /// table unasked; ⌥⌘I opens it on demand.
+        @SceneStorage("cubby.table.inspector") private var showsInspector = false
     #endif
     @State private var rowActions = EntityRowActionRunner()
     @State private var selection = EntitySelectionController()
@@ -1398,7 +1400,7 @@ package struct EntityListView: View {
                             if let command = ActionPlacement(entity: descriptor, row: row).rowCommand {
                                 RowCommandButton(action: command, key: key, row: row, runner: rowActions)
                                     .controlSize(.small)
-                                    .frame(maxHeight: EntityTableLayout.cellContentHeight)
+                                    .frame(minHeight: EntityTableLayout.cellContentHeight)
                                     .environment(cellAppModel)
                             }
                         }
@@ -1518,14 +1520,16 @@ package struct EntityListView: View {
                 }
                 .toolbar {
                     ToolbarItem {
+                        // A distinct glyph and name from Detail's Properties (`sidebar.trailing`)
+                        // and the window's Show Detail (`sidebar.right`) toggles.
                         Button(
-                            showsInspector ? "Hide Inspector" : "Show Inspector",
-                            systemImage: "sidebar.trailing"
+                            showsInspector ? "Hide Table Inspector" : "Show Table Inspector",
+                            systemImage: "info.circle"
                         ) {
                             showsInspector.toggle()
                         }
                         .keyboardShortcut("i", modifiers: [.command, .option])
-                        .help("Show or hide the data-quality inspector (⌥⌘I)")
+                        .help("Toggle Table Inspector: data quality for the selected record (⌥⌘I)")
                     }
                 }
             #else

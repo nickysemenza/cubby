@@ -99,7 +99,7 @@ export function ConcentricInfluenceRings({
             x="150"
             y="160"
             textAnchor="middle"
-            fontSize="9.5"
+            fontSize="11"
             className="fill-muted-foreground"
           >
             facts live
@@ -109,7 +109,7 @@ export function ConcentricInfluenceRings({
           entity={graph.subject.entityKind}
           id={graph.subject.entityId}
         />
-        <p className="text-center text-[11px] text-muted-foreground">
+        <p className="text-center text-2xs text-muted-foreground">
           Click a ring to filter facts by influence tier
         </p>
       </div>
@@ -162,14 +162,14 @@ export function ConcentricInfluenceRings({
                     />
                     {ring.label}
                   </span>
-                  <Badge variant="secondary" className="font-mono text-[10px]">
+                  <Badge variant="secondary" className="font-mono text-2xs">
                     {ring.winningCount} won
                     {ring.fallbackCount > 0
                       ? ` · ${ring.fallbackCount} alt`
                       : ""}
                   </Badge>
                 </div>
-                <span className="text-[11px] text-muted-foreground">
+                <span className="text-2xs text-muted-foreground">
                   {ring.sourceCount}{" "}
                   {ring.sourceCount === 1 ? "source" : "sources"} ·{" "}
                   {Math.round(ring.weight * 100)}% influence
@@ -195,7 +195,7 @@ export function ConcentricInfluenceRings({
                 {selectedRing.sampleSources.map((src) => (
                   <span
                     key={`${src.tier}:${src.entityRef?.entityId ?? src.evidenceRef ?? src.label}`}
-                    className="inline-flex items-center gap-1 rounded-full border border-border bg-card px-2 py-0.5 text-[11px]"
+                    className="inline-flex items-center gap-1 rounded-full border border-border bg-card px-2 py-0.5 text-2xs"
                   >
                     {src.entityRef ? (
                       <EntityRefLink
@@ -214,7 +214,7 @@ export function ConcentricInfluenceRings({
         ) : null}
 
         {graph.summary.redactedSources > 0 ? (
-          <p className="text-[11px] text-muted-foreground">
+          <p className="text-2xs text-muted-foreground">
             {graph.summary.redactedSources} private mail{" "}
             {graph.summary.redactedSources === 1 ? "source" : "sources"}{" "}
             redacted for another household member.

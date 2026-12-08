@@ -30,6 +30,11 @@ const assetRoles = {
   Inset: "inset",
   Hairline: "hairline",
   HairlineStrong: "hairline-strong",
+  InputBorder: "input-border",
+  InputBorderHover: "input-border-hover",
+  MenuFocus: "menu-focus",
+  ProposalBorder: "proposal-border",
+  ProposalSurface: "proposal-surface",
   Positive: "positive",
   Warning: "warning",
   WarningInk: "warning-ink",
@@ -91,13 +96,13 @@ const TOKEN_COLOR_GROUPS: readonly TokenColorGroupDef[] = [
   {
     id: "surfaces",
     label: "Surface ladder",
-    rule: "Concentric Canvas → Tray → Sheet → Well.",
+    rule: "Flatter paper-and-hairline surfaces: Canvas, Tray (sidebar/edge), Sheet, Well.",
     roles: ["canvas", "tray", "surface", "inset"],
   },
   {
     id: "neutrals",
     label: "Neutrals and ink",
-    rule: "The paper ladder hairlines and its text.",
+    rule: "Hairlines, input borders, focus fills and text ink.",
     roles: [
       "foreground",
       "foreground-secondary",
@@ -105,6 +110,8 @@ const TOKEN_COLOR_GROUPS: readonly TokenColorGroupDef[] = [
       "hairline",
       "hairline-strong",
       "input-border",
+      "input-border-hover",
+      "menu-focus",
       "slate",
       "neutral-status",
     ],
@@ -160,14 +167,16 @@ const TOKEN_COLOR_GROUPS: readonly TokenColorGroupDef[] = [
   },
   {
     id: "interaction",
-    label: "Primary action and link",
-    rule: "One filled CTA per view; links are blue.",
+    label: "Primary action, links and proposals",
+    rule: "One filled CTA per view; links are blue; proposals use a quiet 1px tinted border.",
     roles: [
       "interaction",
       "interaction-hover",
       "on-accent",
       "link",
       "link-surface",
+      "proposal-border",
+      "proposal-surface",
       "action-create",
       "action-create-surface",
       "action-change",
@@ -301,9 +310,7 @@ export function renderCatalogJson(values: Record<string, string>) {
 export function renderBrandCss(
   roles: Record<string, ColorRole>,
   values: Record<string, string>,
-  iridescentCss: string,
 ) {
-  const iridFormatted = formatGradientCss(iridescentCss);
   const lines = [
     "/* Generated from tokens.json. Edit the source and run pnpm generate. */",
     "/* A nested data-theme subtree re-scopes either palette (the /system/ui",
@@ -319,8 +326,7 @@ export function renderBrandCss(
         ? `  --brand-${name}:\n${wrapList(`${value};`)}`
         : declaration;
     }),
-    `  --brand-iridescent-border: ${iridFormatted};`,
-    "  --brand-elevation-sheet:\n    0 1px 2px rgb(26 25 22 / 0.05), 0 4px 14px rgb(26 25 22 / 0.035);",
+    "  --brand-elevation-sheet: none;",
     "  --brand-elevation-popover:\n    0 12px 36px rgb(20 18 14 / 0.16), 0 2px 8px rgb(20 18 14 / 0.08);",
     "}",
     "",
@@ -329,8 +335,8 @@ export function renderBrandCss(
     ...Object.entries(roles).map(
       ([name, role]) => `  --brand-${name}: ${role.dark.toLowerCase()};`,
     ),
-    "  --brand-elevation-sheet:\n    0 1px 2px rgb(0 0 0 / 0.35), 0 6px 18px rgb(0 0 0 / 0.25);",
-    "  --brand-elevation-popover:\n    0 18px 46px rgb(0 0 0 / 0.55), 0 2px 10px rgb(0 0 0 / 0.35),\n    0 0 0 1px rgb(242 239 232 / 0.06);",
+    "  --brand-elevation-sheet: none;",
+    "  --brand-elevation-popover:\n    0 18px 46px rgb(0 0 0 / 0.55), 0 2px 10px rgb(0 0 0 / 0.35);",
     "}",
     "",
     "/* Aliases resolve where they are declared, so each themed subtree redeclares",
@@ -352,6 +358,10 @@ export function renderBrandCss(
     "  --urgency-surface: var(--brand-urgency-surface);",
     "  --signal-ink: var(--brand-signal-ink);",
     "  --link-surface: var(--brand-link-surface);",
+    "  --proposal-border: var(--brand-proposal-border);",
+    "  --proposal-surface: var(--brand-proposal-surface);",
+    "  --input-border-hover: var(--brand-input-border-hover);",
+    "  --menu-focus: var(--brand-menu-focus);",
     ...Array.from(
       { length: 8 },
       (_, index) =>
@@ -363,16 +373,6 @@ export function renderBrandCss(
     "",
   ];
   return lines.join("\n");
-}
-
-// Matches oxfmt's fill wrapping of long comma lists so `--check` agrees with
-// the committed (formatted) file.
-function formatGradientCss(css: string) {
-  const match = /^([a-z-]+)\((.+)\)$/i.exec(css.trim());
-  if (!match) return css.toLowerCase();
-  const [, fn, inner] = match;
-  const parts = inner!.split(",").map((part) => part.trim().toLowerCase());
-  return `${fn}(\n${parts.map((part) => `    ${part}`).join(",\n")}\n  )`;
 }
 
 function wrapList(value: string) {
@@ -429,18 +429,7 @@ export function renderColorAsset(role: ColorRole) {
   )}\n`;
 }
 
-function swiftHexLiteral(hex: string) {
-  if (!/^#[0-9A-Fa-f]{6}$/.test(hex)) throw new Error(`Invalid color ${hex}`);
-  const r = parseInt(hex.slice(1, 3), 16);
-  const g = parseInt(hex.slice(3, 5), 16);
-  const b = parseInt(hex.slice(5, 7), 16);
-  return `Color(.sRGB, red: ${r} / 255, green: ${g} / 255, blue: ${b} / 255)`;
-}
-
-export function renderMetricsSwift(
-  values: Record<string, string>,
-  swiftStops: readonly string[],
-) {
+export function renderMetricsSwift(values: Record<string, string>) {
   const names = [
     "radius-tray",
     "radius-sheet",
@@ -477,11 +466,6 @@ export function renderMetricsSwift(
     "",
     "enum CubbyMetrics {",
     ...declarations,
-    "",
-    "    /// Reserved exclusively for unconfirmed AI/machinery proposals.",
-    "    static let iridescentProposalStops: [Color] = [",
-    ...swiftStops.map((hex) => `        ${swiftHexLiteral(hex)},`),
-    "    ]",
     "",
     "    static func domainColor(_ domain: String) -> Color? {",
     "        switch domain {",
@@ -665,6 +649,21 @@ function assertContrastFloors(colors: Record<string, ColorRole>) {
     ["domain-finance", "domain-finance-surface", 4.5],
     // Non-text form control border contrast (WCAG 2.2 AA 1.4.11).
     ["input-border", "surface", 3.0],
+    ["input-border", "tray", 3.0],
+    ["input-border-hover", "surface", 4.5],
+    ["on-accent", "interaction-hover", 4.5],
+    ["positive", "tray", 4.5],
+    ["work-queued", "tray", 4.5],
+    ["work-paused", "tray", 4.5],
+    ["neutral-status", "tray", 4.5],
+    ["category-1", "surface", 4.5],
+    ["category-2", "surface", 4.5],
+    ["category-3", "surface", 4.5],
+    ["category-4", "surface", 4.5],
+    ["category-5", "surface", 4.5],
+    ["category-6", "surface", 4.5],
+    ["category-7", "surface", 4.5],
+    ["category-8", "surface", 4.5],
   ];
   for (const [fg, bg, minimum] of pairs) {
     const fgRole = colors[fg];
@@ -681,6 +680,21 @@ function assertContrastFloors(colors: Record<string, ColorRole>) {
       }
     }
   }
+  for (const scheme of ["light", "dark"] as const) {
+    const rest = contrastRatio(
+      colors["input-border"][scheme],
+      colors.surface[scheme],
+    );
+    const hover = contrastRatio(
+      colors["input-border-hover"][scheme],
+      colors.surface[scheme],
+    );
+    if (hover <= rest) {
+      throw new Error(
+        `Input border hover must strengthen (${scheme}): hover ${hover.toFixed(2)}:1 <= rest ${rest.toFixed(2)}:1`,
+      );
+    }
+  }
   if (
     colors.interaction?.dark.toLowerCase() === colors.signal?.dark.toLowerCase()
   ) {
@@ -688,16 +702,24 @@ function assertContrastFloors(colors: Record<string, ColorRole>) {
       "Warm Dark interaction CTA must stay distinct from Citron attention signal.",
     );
   }
+  if (
+    colors.interaction?.dark.toLowerCase() ===
+    colors.positive?.dark.toLowerCase()
+  ) {
+    throw new Error(
+      "Warm Dark interaction CTA must stay distinct from Positive state.",
+    );
+  }
 }
 
 function main() {
-  const { colors, values, iridescentProposalBorder } = tokens;
+  const { colors, values } = tokens;
   assertContrastFloors(colors);
   assertColorGroupsCoverAll(colors);
   const check = process.argv.includes("--check");
   sync(
     join(root, "packages/design-tokens/brand.css"),
-    renderBrandCss(colors, values, iridescentProposalBorder.css),
+    renderBrandCss(colors, values),
     check,
   );
   sync(
@@ -710,7 +732,7 @@ function main() {
       root,
       "apps/apple/CubbyFeatures/Sources/CubbyDesignSystem/Tokens/CubbyMetrics.swift",
     ),
-    renderMetricsSwift(values, iridescentProposalBorder.swiftStops),
+    renderMetricsSwift(values),
     check,
   );
   for (const [asset, role] of Object.entries(assetRoles)) {

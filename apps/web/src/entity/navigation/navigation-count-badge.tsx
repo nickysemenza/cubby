@@ -4,6 +4,7 @@ import {
 } from "@cubby/schemas/dashboard";
 import type { BrowserRoutedEntity } from "@cubby/schemas/entity-manifest";
 import { useQuery } from "@tanstack/react-query";
+import { cn } from "cn";
 import { useCallback } from "react";
 
 import { dashboard } from "~/integrations/tanstack-query/generated/domains/dashboard.gen";
@@ -11,7 +12,6 @@ import { dashboard } from "~/integrations/tanstack-query/generated/domains/dashb
 import {
   BadgeCount,
   BadgeLink,
-  BadgeWarning,
   useBadgeMayBeStale,
   type BadgeLinkProps,
 } from "./badge-link";
@@ -58,14 +58,27 @@ function CountBadgeLink({
       {...link}
       stale={stale}
       badge={
-        (count !== undefined || stale) && (
+        count !== undefined && (
           // Full-strength muted ink: at 80% it fell to 3.2–3.6:1 on the light
           // sidebar. Full strength is ≥4.7:1 on every light surface and both
           // dark sidebars; the dark domain-tinted current row only reaches
           // 4.0:1, so the current row's count takes the body ink.
-          <span className="ml-auto flex shrink-0 items-center gap-1 pl-1 font-mono text-xs text-muted-foreground tabular-nums in-[[aria-current=page]]:text-foreground">
-            {stale && <BadgeWarning />}
-            {count !== undefined && <BadgeCount count={count} noun="records" />}
+          //
+          // One `dashboard.counts` read feeds every row, and any member write
+          // marks it possibly stale until the post-write refresh lands. A
+          // warning glyph per row turned one routine refresh into a column of
+          // triangles, so a stale count only dims; the row's tooltip says
+          // why, and a failed read surfaces once in the sidebar footer.
+          <span
+            className={cn(
+              "ml-auto flex shrink-0 items-center pl-1 font-mono text-xs text-muted-foreground tabular-nums in-[[aria-current=page]]:text-foreground",
+              stale && "opacity-60",
+            )}
+          >
+            <BadgeCount count={count} noun="records" />
+            {stale ? (
+              <span className="sr-only">, may be out of date</span>
+            ) : null}
           </span>
         )
       }

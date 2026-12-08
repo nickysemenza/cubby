@@ -137,7 +137,7 @@ function TaskSpanFields({
 it("preserves mapped span values until an explicit change and submits a single date without a stale end", async () => {
   const save = vi.fn();
   render(<TaskSpanFields save={save} />, { wrapper: harness.wrapper });
-  fireEvent.click(screen.getByRole("button", { name: "Due" }));
+  fireEvent.click(screen.getByRole("button", { name: /^Due\b/ }));
   fireEvent.click(await screen.findByRole("button", { name: "Done" }));
   fireEvent.click(screen.getByRole("button", { name: "Save" }));
   await waitFor(() =>
@@ -146,7 +146,7 @@ it("preserves mapped span values until an explicit change and submits a single d
     }),
   );
 
-  fireEvent.click(screen.getByRole("button", { name: "Due" }));
+  fireEvent.click(screen.getByRole("button", { name: /^Due\b/ }));
   const start = await screen.findByRole("textbox", { name: "Due start" });
   fireEvent.change(start, { target: { value: "Oct 28, 2026" } });
   fireEvent.keyDown(start, { key: "Enter" });
@@ -159,7 +159,7 @@ it("preserves mapped span values until an explicit change and submits a single d
     }),
   );
 
-  fireEvent.click(screen.getByRole("button", { name: "Due" }));
+  fireEvent.click(screen.getByRole("button", { name: /^Due\b/ }));
   fireEvent.click(screen.getByRole("button", { name: "Clear dates" }));
   fireEvent.click(screen.getByRole("button", { name: "Done" }));
   fireEvent.click(screen.getByRole("button", { name: "Save" }));

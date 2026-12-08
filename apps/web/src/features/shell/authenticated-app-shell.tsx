@@ -25,7 +25,7 @@ import {
   type NavigationCountFor,
 } from "~/entity/navigation/navigation-count-badge";
 import { QuickActionsMenu } from "~/entity/navigation/quick-actions-menu";
-import { ShellDispatch } from "~/entity/navigation/work-nav-status";
+import { ShellWorkStatus } from "~/entity/navigation/work-nav-status";
 import { preloadCommandMenu } from "~/features/command-menu/command-menu-loader";
 import { MainNav } from "~/features/shell/main-nav";
 import { ShellCommandsProvider } from "~/features/shell/shell-commands";
@@ -338,15 +338,15 @@ function WorkspaceSidebar({
           />
         ))}
       </nav>
-      {/* Dispatch is pinned under the scrolling tree: live work is never
-          scrolled out of view. */}
-      <div className={cn("shrink-0 px-1.5 pt-1.5", expanded && "lg:px-2")}>
+      {/* Background work is pinned under the scrolling tree as one quiet
+          line, so it is never scrolled out of view; idle, it is absent. */}
+      <div className={cn("shrink-0 px-1.5", expanded && "lg:px-1.5")}>
         <div className={cn("flex", expanded && "lg:hidden")}>
-          <ShellDispatch variant="rail" />
+          <ShellWorkStatus variant="rail" />
         </div>
         {expanded && (
           <div className="hidden lg:block">
-            <ShellDispatch variant="card" />
+            <ShellWorkStatus variant="line" />
           </div>
         )}
       </div>
@@ -520,8 +520,9 @@ function SidebarExpandedDomainGroup({
         <span className="min-w-0 truncate">{group.label}</span>
         <CaretDownIcon
           className={cn(
-            "ml-auto size-2.5 opacity-0 group-hover/fold:opacity-100 group-focus-visible/fold:opacity-100",
-            folded && "-rotate-90 opacity-100",
+            // Visible at rest so foldability is discoverable; full on hover.
+            "ml-auto size-2.5 opacity-40 transition-opacity group-hover/fold:opacity-100 group-focus-visible/fold:opacity-100",
+            folded && "-rotate-90",
           )}
           aria-hidden="true"
         />
@@ -577,7 +578,7 @@ const SidebarFullLeaf = memo(function SidebarFullLeaf({
           className={cn(
             "flex h-(--nav-row-height) min-w-0 items-center gap-2 rounded-well px-2 text-sm text-foreground-secondary hover:bg-sidebar-accent hover:text-foreground-strong",
             active && [
-              "bg-card font-medium text-foreground-strong shadow-(--shadow-sheet)",
+              "bg-card font-medium text-foreground-strong",
               navActiveClass(item),
             ],
           )}

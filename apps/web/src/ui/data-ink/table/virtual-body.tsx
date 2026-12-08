@@ -105,6 +105,18 @@ export function VirtualTableBody<TItem extends RowData>({
     unpaintedColumns,
     columnsKey,
   } = controller;
+  // Dimming starts 120ms into a transition so a fast sort never flickers;
+  // `inert` waits for the same moment so a quick sort or filter never kicks
+  // keyboard focus out of the table to <body>.
+  const [dimmed, setDimmed] = useState(false);
+  useEffect(() => {
+    if (!isTransitioning) {
+      setDimmed(false);
+      return;
+    }
+    const timer = setTimeout(() => setDimmed(true), 120);
+    return () => clearTimeout(timer);
+  }, [isTransitioning]);
   const centerLayout = useMemo(() => {
     const painted = (column: { id: string }) =>
       !unpaintedColumns.has(column.id);
@@ -445,8 +457,8 @@ export function VirtualTableBody<TItem extends RowData>({
 
   return (
     <TableBody
-      inert={isTransitioning ? true : undefined}
-      aria-disabled={isTransitioning || undefined}
+      inert={dimmed ? true : undefined}
+      aria-disabled={dimmed || undefined}
       className={cn(
         "transition-opacity duration-(--brand-motion-fast) ease-cozy",
         // Delayed so a fast sort or filter never flickers.

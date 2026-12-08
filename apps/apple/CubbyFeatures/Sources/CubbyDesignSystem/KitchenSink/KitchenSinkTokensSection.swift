@@ -11,7 +11,7 @@ enum KitchenSinkTokensSection {
             title: "CubbyTokens: Colour Grammar, Geometry & Type",
             files: ["Tokens/CubbyTokens.swift"],
             summary:
-                "Generated colour groups, 7 AppDomains, spacing rhythm, radius ladder, and Dynamic Type styles from packages/design-tokens/tokens.json."
+                "Generated colour groups (including input, menu-focus and proposal edges), 7 AppDomains, spacing rhythm, the flat paper-and-hairline radius ladder, and Dynamic Type styles from packages/design-tokens/tokens.json."
         ) { KitchenSinkTokensSpecimen(config: $0) },
         .nonVisual(
             "cubbyMetrics",
@@ -82,7 +82,7 @@ private struct KitchenSinkTokensSpecimen: View {
                             Text(step.id)
                                 .font(.cubbyCode)
                                 .frame(width: 32, alignment: .leading)
-                            RoundedRectangle(cornerRadius: 3)
+                            RoundedRectangle(cornerRadius: 3, style: .continuous)
                                 .fill(CubbyTokens.cta)
                                 .frame(width: step.value * 4, height: 10)
                             Text("\(Int(step.value)) pt")

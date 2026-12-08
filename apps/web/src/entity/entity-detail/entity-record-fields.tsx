@@ -1,8 +1,13 @@
 import { classificationFieldRefusal } from "@cubby/schemas/classification-field-policy";
 import type { EntityFieldModel } from "@cubby/schemas/entity-fields";
+import type { ReportSlot } from "@cubby/schemas/entity-report";
 import { fieldDecisionOf } from "@cubby/schemas/field-envelope";
 import { PencilIcon } from "@phosphor-icons/react/dist/csr/Pencil";
-import { useQueryClient, type QueryClient } from "@tanstack/react-query";
+import {
+  useQuery,
+  useQueryClient,
+  type QueryClient,
+} from "@tanstack/react-query";
 import { type ReactNode, useMemo, useRef, useState } from "react";
 
 import { detailFieldRenderersFor } from "~/entity/display/detail-field-renderers";
@@ -22,6 +27,8 @@ import { isGeneratedBrowserCrudEntity } from "~/entity/entity-contracts";
 import { fieldResolutionFor } from "~/entity/fields/field-resolution";
 import { useEntityFieldSave } from "~/entity/hooks/use-update-mutation";
 import { entityMetadata, useEntityMetadata } from "~/entity/metadata";
+import { entityReport } from "~/integrations/tanstack-query/generated/domains/entityReport.gen";
+import { useHydrated } from "~/lib/hooks/use-hydrated";
 import { isReferencePickerEntity } from "~/ui/forms/reference-picker-entities";
 import { Button } from "~/ui/primitives/button";
 
@@ -277,6 +284,35 @@ function useDetailFieldOverrides<E extends GenericDetailEntity>(
   return overrides;
 }
 
+const RECIPE_SUMMARY_SLOTS: ReportSlot[] = [
+  "recipe.availability",
+  "recipe.costing-coverage",
+];
+
+/**
+ * Shares the exact same `entityReport.getMany` cache entry as `RecordGlance`
+ * so `Recipe → Totals` never contradicts the summary strip's `Estimated cost`.
+ */
+function useLiveRecipeCostText(entity: GenericDetailEntity, id: string) {
+  const hydrated = useHydrated();
+  const query = useQuery({
+    ...entityReport.getMany.queryOptions({ id, slots: RECIPE_SUMMARY_SLOTS }),
+    enabled: hydrated && entity === "recipe",
+  });
+  const report = query.data?.reports.find(
+    (entry) => entry.slot === "recipe.costing-coverage",
+  )?.report;
+  if (!report) return null;
+  for (const block of report.blocks) {
+    if (block.kind !== "stats") continue;
+    const figure = block.figures.find((item) => item.id === "estimatedCost");
+    if (figure?.format === "text" && figure.text && figure.text !== "—") {
+      return figure.text;
+    }
+  }
+  return null;
+}
+
 /**
  * A fact group: every named field as a row, an unrecorded one with its quiet
  * Add, so the same facts keep the same place on every record of the type.
@@ -290,12 +326,51 @@ export function EntityRecordFields<E extends GenericDetailEntity>({
   entity: E;
   record: DetailRecordOf<E>;
   fields: readonly string[];
-  /** The heading above: a lone prose field needn't say its name twice. */
+  /** The heading above: a lone field matching its band title needn't say its name twice. */
   sectionTitle?: string;
 }) {
-  const overrides = useDetailFieldOverrides(entity, record, fields);
+  const queryClient = useQueryClient();
+  const baseOverrides = useDetailFieldOverrides(entity, record, fields);
+  const liveRecipeCost = useLiveRecipeCostText(entity, record.id);
+  const model: readonly Field[] = entityMetadata(queryClient, entity).fields
+    .fields;
+  const singleMatchingLabel =
+    fields.length === 1 &&
+    sectionTitle !== undefined &&
+    model
+      .find((candidate) => candidate.key === fields[0])
+      ?.label.toLocaleLowerCase() === sectionTitle.toLocaleLowerCase();
+
+  const overrides = useMemo(() => {
+    if (entity !== "recipe" || !fields.includes("totals") || !liveRecipeCost) {
+      return baseOverrides;
+    }
+    return {
+      ...baseOverrides,
+      totals: (row: DetailRecordOf<E>) => {
+        const storedLabel = readPathValue(row, "totalsLabel");
+        if (typeof storedLabel === "string" && storedLabel.length > 0) {
+          // `totalsLabel` is `"<cost> · <kcal>"`; replace the stored cost
+          // portion with the live costing-coverage figure so both agree.
+          const kcalMatch = storedLabel.match(
+            /(\d[\d,.]*\s*kcal.*|N\/A|Pending)$/u,
+          );
+          const text = kcalMatch
+            ? `${liveRecipeCost} · ${kcalMatch[1]}`
+            : liveRecipeCost;
+          return { value: text };
+        }
+        return { value: liveRecipeCost };
+      },
+    };
+  }, [baseOverrides, entity, fields, liveRecipeCost]);
+
   return (
-    <div data-facts-group className="grid min-w-0 gap-1">
+    <div
+      data-facts-group
+      data-single-matching-label={singleMatchingLabel ? "" : undefined}
+      className="grid min-w-0 gap-1"
+    >
       {fields.length > 0 ? (
         <EntityBasicInfo
           entity={entity}

@@ -24,7 +24,7 @@ function AlertDialogOverlay({
     <AlertDialogPrimitive.Backdrop
       data-slot="alert-dialog-overlay"
       className={cn(
-        "data-open:animate-in data-closed:animate-out data-closed:fade-out-0 data-open:fade-in-0 bg-foreground/25 fixed inset-0 isolate z-50 duration-(--brand-motion-fast) ease-cozy data-closed:duration-(--brand-motion-exit)",
+        "bg-foreground/20 fixed inset-0 isolate z-50 backdrop-blur-[2px] transition-opacity duration-(--brand-motion-fast) ease-cozy data-starting-style:opacity-0 data-ending-style:opacity-0 data-ending-style:duration-(--brand-motion-exit)",
         className,
       )}
       {...props}
@@ -47,7 +47,8 @@ function AlertDialogContent({
         data-size={size}
         className={cn(
           popoverElevationClassName,
-          "data-open:zoom-in-[0.98] data-closed:zoom-out-[0.98] duration-(--brand-motion-slow) ease-cozy data-closed:duration-(--brand-motion-exit) data-open:animate-in data-closed:animate-out data-closed:fade-out-0 data-open:fade-in-0 bg-popover border-[var(--border)] group/alert-dialog-content fixed top-1/2 left-1/2 z-50 grid w-full -translate-x-1/2 -translate-y-1/2 gap-3 rounded-lg border p-4 outline-none data-[size=default]:max-w-xs data-[size=sm]:max-w-64 data-[size=default]:sm:max-w-sm",
+          "bg-sheet text-foreground border-border group/alert-dialog-content fixed top-1/2 left-1/2 z-50 grid w-full max-w-[calc(100%-2rem)] max-h-[90dvh] -translate-x-1/2 -translate-y-1/2 gap-3 overflow-y-auto overscroll-contain rounded-sheet border p-4 outline-none data-[size=default]:sm:max-w-sm data-[size=sm]:max-w-64",
+          "transition-[opacity,transform,scale] duration-(--brand-motion-standard) ease-cozy data-starting-style:opacity-0 data-starting-style:scale-[0.98] data-ending-style:opacity-0 data-ending-style:scale-[0.98] data-ending-style:duration-(--brand-motion-exit)",
           className,
         )}
         {...props}
@@ -80,7 +81,7 @@ function AlertDialogFooter({
     <div
       data-slot="alert-dialog-footer"
       className={cn(
-        "flex flex-col-reverse gap-2 group-data-[size=sm]/alert-dialog-content:grid group-data-[size=sm]/alert-dialog-content:grid-cols-2 sm:flex-row-reverse sm:justify-end [&_[data-slot=button]]:h-7.5 [&_[data-slot=button]]:max-md:min-h-11",
+        "flex flex-col-reverse gap-2 group-data-[size=sm]/alert-dialog-content:grid group-data-[size=sm]/alert-dialog-content:grid-cols-2 sm:flex-row sm:justify-end",
         className,
       )}
       {...props}

@@ -471,7 +471,7 @@ export function RecipeLineChoiceControls({
                 : `Changes update all ${subRecipePaths.length} occurrences — click for this line only`
             }
             className={cn(
-              "inline-flex cursor-pointer items-center rounded border px-1.5 py-0.5 font-mono text-[10px] leading-tight transition-colors",
+              "inline-flex cursor-pointer items-center rounded border px-1.5 py-0.5 font-mono text-2xs leading-tight transition-colors",
               singleOnly
                 ? "border-primary/50 bg-primary/10 text-primary"
                 : "border-border/70 text-muted-foreground hover:border-foreground/40 hover:text-foreground",
@@ -494,7 +494,7 @@ export function RecipeLineChoiceControls({
               : "Mark this sub-recipe as already made on hand"
           }
           className={cn(
-            "inline-flex cursor-pointer items-center gap-0.5 rounded border px-1.5 py-0.5 font-mono text-[10px] leading-tight transition-colors",
+            "inline-flex cursor-pointer items-center gap-0.5 rounded border px-1.5 py-0.5 font-mono text-2xs leading-tight transition-colors",
             isOnHand
               ? "border-positive/50 bg-positive/10 text-positive"
               : "border-border/70 text-muted-foreground hover:border-foreground/40 hover:text-foreground",

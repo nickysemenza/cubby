@@ -47,7 +47,14 @@ export function KeyboardTriageDeck({
   const [currentKey, setCurrentKey] = useState<string | null>(null);
   const queue = items.filter((item) => !skipped.has(item.key));
   const foundIndex = queue.findIndex((item) => item.key === currentKey);
-  const index = foundIndex === -1 ? 0 : foundIndex;
+  // When the current card leaves `items` (approved elsewhere), stay at its
+  // place in the queue rather than jumping back to the first card.
+  const lastIndex = useRef(0);
+  const index =
+    foundIndex === -1
+      ? Math.max(0, Math.min(lastIndex.current, queue.length - 1))
+      : foundIndex;
+  lastIndex.current = index;
   const current = queue[index];
 
   const move = (step: number) => {
@@ -130,15 +137,7 @@ export function KeyboardTriageDeck({
             <div className="text-xs text-muted-foreground">{current.meta}</div>
           ) : null}
           <div className="flex min-w-0 flex-wrap items-center gap-2 border-t border-hairline-soft pt-2 text-xs text-muted-foreground">
-            {current.approveLabel ? null : current.review}
-            {current.approveLabel ? (
-              <span className="min-w-0">
-                <Kbd>A</Kbd> {current.approveLabel}
-              </span>
-            ) : null}
-            {current.approveLabel ? (
-              <span className="ms-auto">{current.review}</span>
-            ) : null}
+            {current.review}
           </div>
         </IridescentProposalFrame>
       ) : (
@@ -162,7 +161,9 @@ export function KeyboardTriageDeck({
         <DeckKey shortcut="S" label="Skip" onClick={skip} disabled={!current} />
         <DeckKey
           shortcut="A"
-          label={pendingKey ? "Applying…" : "Approve"}
+          label={
+            pendingKey ? "Applying…" : (current?.approveLabel ?? "Approve")
+          }
           onClick={approve}
           primary
           disabled={!current?.approveLabel || pendingKey !== null}

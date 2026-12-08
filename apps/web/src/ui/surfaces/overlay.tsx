@@ -9,6 +9,7 @@ import {
 } from "react";
 
 import { useIsMobile } from "~/lib/hooks/use-mobile";
+import { Alert } from "~/ui/primitives/alert";
 import { Button } from "~/ui/primitives/button";
 import {
   Dialog,
@@ -103,6 +104,7 @@ export function Overlay({
     }
   };
   const phoneActions = isMobile && primary != null;
+  const isDesktopDialog = !isMobile && placement === "dialog";
   const submitLabel = busy
     ? (primary?.pendingLabel ?? "Saving…")
     : primary?.label;
@@ -132,9 +134,9 @@ export function Overlay({
         closeDisabled={busy}
         aria-busy={busy || undefined}
         className={cn(
-          "flex flex-col gap-0 overflow-hidden p-0",
+          "flex flex-col gap-0 overflow-visible p-0",
           isMobile &&
-            "data-[side=bottom]:overflow-hidden data-[side=bottom]:pb-0",
+            "data-[side=bottom]:overflow-visible data-[side=bottom]:pb-0",
           phoneActions &&
             "data-[side=bottom]:h-[var(--app-viewport-height,100dvh)] data-[side=bottom]:rounded-t-none data-[side=bottom]:border-t-0",
           placement === "panel" && "max-h-[90dvh] md:max-h-none",
@@ -162,7 +164,12 @@ export function Overlay({
             </button>
           </div>
         ) : (
-          <header className="shrink-0 space-y-1 border-b bg-muted/40 py-3 pr-16 pl-4">
+          <header
+            className={cn(
+              "shrink-0 space-y-1 border-b bg-muted/40 py-3 pr-16 pl-4",
+              isDesktopDialog && "rounded-t-sheet",
+            )}
+          >
             <DialogTitle>{title}</DialogTitle>
             {description && (
               <DialogDescription>{description}</DialogDescription>
@@ -189,37 +196,35 @@ export function Overlay({
             </div>
           )}
           {diagnostic && (
-            <div
-              role="alert"
-              // oxlint-disable-next-line jsx-a11y/no-noninteractive-tabindex -- Keyboard users must be able to focus and scroll the bounded raw diagnostic.
+            <Alert
+              variant="destructive"
               tabIndex={0}
               aria-label="Error details"
-              className="mx-4 my-2 max-h-[30dvh] shrink-0 overflow-y-auto overscroll-contain border-l-2 border-destructive bg-destructive/5 px-3 py-2 text-sm [overflow-wrap:anywhere] text-destructive focus-visible:outline-ring"
+              className="mx-4 my-2 max-h-[30dvh] w-auto shrink-0 overflow-y-auto overscroll-contain [overflow-wrap:anywhere] focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
             >
               {diagnostic}
-            </div>
+            </Alert>
           )}
         </div>
         {((primary && !phoneActions) || (!primary && cancelLabel)) && (
           <div
             data-slot="overlay-actions"
-            className="flex shrink-0 items-center justify-end gap-2 border-t bg-muted/30 px-4 py-3"
+            className={cn(
+              "flex shrink-0 items-center justify-end gap-2 border-t bg-muted/30 px-4 py-3",
+              isDesktopDialog && !footer && "rounded-b-sheet",
+            )}
           >
             <Button
               type="button"
               variant="outline"
+              size="sm"
               onClick={cancel}
               disabled={busy}
-              className="h-7.5 max-md:min-h-11"
             >
               {cancelLabel ?? "Cancel"}
             </Button>
             {primary && (
-              <Button
-                {...submitProps}
-                variant={primary.variant}
-                className="h-7.5 max-md:min-h-11"
-              >
+              <Button {...submitProps} variant={primary.variant} size="sm">
                 {busy && <Spinner size="sm" aria-hidden="true" />}
                 {submitLabel}
               </Button>

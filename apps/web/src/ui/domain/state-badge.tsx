@@ -3,6 +3,7 @@ import { describeRunWait, type RunWaitingOn } from "@cubby/schemas/execution";
 import { TARGETED_MAIL_SEARCH_WAIT_KIND } from "@cubby/schemas/execution";
 import { kernelStageLabel } from "@cubby/schemas/field-envelope-presentation";
 import type { KernelStage } from "@cubby/schemas/kernel/stage";
+import { countLabel } from "@cubby/shared/pluralize";
 import { PauseIcon } from "@phosphor-icons/react/dist/csr/Pause";
 import { WarningIcon } from "@phosphor-icons/react/dist/csr/Warning";
 import { XIcon } from "@phosphor-icons/react/dist/csr/X";
@@ -12,6 +13,7 @@ import { formatInstant } from "~/lib/date-format";
 import { useDisplayNow } from "~/lib/hooks/use-display-now";
 import { formatCount } from "~/lib/number-format";
 import { Pill } from "~/ui/primitives/pill";
+import { LazyTooltip } from "~/ui/primitives/tooltip";
 
 /**
  * How each kernel stage draws, everywhere it draws (ADR 0029 section 10). The
@@ -152,7 +154,7 @@ function useWaitText(wait: RunWaitingOn | undefined): string | null {
 function paceText(wait: RunWaitingOn): string | null {
   if (wait.kind === TARGETED_MAIL_SEARCH_WAIT_KIND) {
     const count = Math.round((wait.perMinute ?? 0) * wait.paceMinutes);
-    return `${formatCount(count)} targeted mail ${count === 1 ? "search" : "searches"} completed in the last ${wait.paceMinutes} minutes.`;
+    return `${countLabel(count, "targeted mail search", { formatted: true })} completed in the last ${wait.paceMinutes} minutes.`;
   }
   if (wait.position === null || wait.kind === null) return null;
   const kind = wait.kind;
@@ -231,7 +233,7 @@ export function StateBadge({
     header && "h-6 px-2 text-sm",
   );
   const pace = header && wait ? paceText(wait) : null;
-  const jobs = header && wait?.jobs ? `Live Jobs: ${wait.jobs}` : null;
+  const jobs = header && wait?.jobs ? `Live jobs: ${wait.jobs}` : null;
 
   const stage = role === "paused" ? "waiting" : role;
   const presentation = STAGE_PRESENTATION[stage];
@@ -252,7 +254,9 @@ export function StateBadge({
     ) : (
       <span
         className={cn(
-          "inline-flex min-w-0 shrink-0 items-center gap-1.5 text-sm font-medium whitespace-nowrap",
+          // Same type size as the filled pills beside it in a row.
+          "inline-flex min-w-0 shrink-0 items-center gap-1.5 font-medium whitespace-nowrap",
+          header ? "text-sm" : "text-(length:--pill-font-size)",
           presentation.tone,
         )}
       >
@@ -282,14 +286,22 @@ export function StateBadge({
       <span className="flex min-w-0 items-center gap-1.5">
         {main}
         {trailing ? (
-          <span
-            className={cn(
-              "min-w-0 text-sm text-muted-foreground",
-              header ? "break-words" : "truncate",
-            )}
-          >
-            {trailing}
-          </span>
+          header ? (
+            <span className="min-w-0 text-sm break-words text-muted-foreground">
+              {trailing}
+            </span>
+          ) : (
+            // A row truncates the reason; focus shows it whole, as hover does.
+            <LazyTooltip content={trailing}>
+              <span
+                // oxlint-disable-next-line jsx-a11y/no-noninteractive-tabindex -- the tooltip reveals the truncated reason to keyboard users.
+                tabIndex={0}
+                className="min-w-0 truncate rounded-chip text-(length:--pill-font-size) text-muted-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              >
+                {trailing}
+              </span>
+            </LazyTooltip>
+          )
         ) : null}
       </span>
       {pace ? (

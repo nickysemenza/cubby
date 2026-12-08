@@ -151,10 +151,12 @@ export function Image({
     [markLoaded],
   );
 
+  const squareStyle = size == null ? undefined : { width: size, height: size };
+
   if (!hasSrc || errored) {
     const accessibleAlt =
       typeof alt === "string" && alt.length > 0 ? alt : undefined;
-    return (
+    const placeholder = (
       <div
         className={cn(
           "flex items-center justify-center bg-muted/30",
@@ -172,6 +174,15 @@ export function Image({
           />
         )}
       </div>
+    );
+    // A sized image is `absolute inset-0`; it needs its square wrapper here
+    // too, or the placeholder escapes to the nearest positioned ancestor.
+    return size != null ? (
+      <span className="relative inline-flex shrink-0" style={squareStyle}>
+        {placeholder}
+      </span>
+    ) : (
+      placeholder
     );
   }
 
@@ -192,6 +203,8 @@ export function Image({
         setIsLoading(false);
       }}
       className={cn(
+        // A hairline ring keeps a white-edged photo off a white surface.
+        "outline-1 -outline-offset-1 outline-(--thumbnail-ring-color)",
         className,
         "transition-opacity duration-(--brand-motion-fast) ease-cozy",
         isLoading ? "opacity-0" : "opacity-100",
@@ -209,7 +222,6 @@ export function Image({
       {loadingFallback ?? <Skeleton className="size-full rounded-none" />}
     </div>
   ) : null;
-  const squareStyle = size == null ? undefined : { width: size, height: size };
   const trigger = to ? (
     <Link
       to={to}
@@ -262,7 +274,7 @@ const GENERIC_ALT_TEXT = new Set(["image", "photo", "thumbnail", "cover"]);
 
 /** Shared surface styling for rich image + metadata hover preview popups. */
 export const IMAGE_PREVIEW_POPUP_CLASS =
-  "pointer-events-none w-64 max-w-none overflow-hidden rounded-lg border border-hairline-strong bg-popover p-0 text-popover-foreground data-open:zoom-in-95 data-closed:zoom-out-95";
+  "pointer-events-none w-64 max-w-[calc(100vw-1rem)] overflow-hidden rounded-sheet border border-hairline-strong bg-sheet p-0 text-popover-foreground data-open:zoom-in-95 data-closed:zoom-out-95";
 
 export function ImagePreviewCard({
   src,
@@ -287,7 +299,10 @@ export function ImagePreviewCard({
   return (
     <>
       <div
-        className={cn("relative w-64 bg-muted/35", hasFooter ? "h-52" : "h-64")}
+        className={cn(
+          "relative w-full max-w-64 bg-well",
+          hasFooter ? "h-52" : "h-64",
+        )}
       >
         <div
           className={cn(
@@ -303,18 +318,20 @@ export function ImagePreviewCard({
             fit={fit}
             className={cn(
               "h-full w-full",
-              fit === "contain" ? "rounded-sm object-contain" : "object-cover",
+              fit === "contain"
+                ? "rounded-chip object-contain"
+                : "object-cover",
             )}
           />
         </div>
         {photoCount != null && photoCount > 1 && (
-          <span className="absolute right-2 bottom-2 rounded-sm bg-black/70 px-1.5 py-0.5 font-mono text-2xs font-medium text-white tabular-nums backdrop-blur-[2px]">
+          <span className="absolute end-2 bottom-2 rounded-chip bg-black/70 px-1.5 py-0.5 font-mono text-2xs font-medium text-white tabular-nums backdrop-blur-[2px]">
             1 / {photoCount}
           </span>
         )}
       </div>
       {hasFooter && (
-        <div className="space-y-1 border-t border-border/80 bg-card px-2.5 py-2 text-left">
+        <div className="space-y-1 border-t border-border bg-sheet px-2.5 py-2 text-start">
           {title && (
             <div className="line-clamp-2 text-xs leading-snug font-medium text-foreground">
               {title}

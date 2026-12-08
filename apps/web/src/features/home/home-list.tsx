@@ -6,7 +6,54 @@ import { SunroomSheet } from "~/ui/surfaces/sunroom";
 
 import "~/ui/data-ink/table/record-workspace.css";
 
-/** One Today sheet inside its tray: a section with its heading and link. */
+/**
+ * One Today section on the canvas: a plain title with an optional quiet link
+ * beside it, then hairline sheets. No tray wraps the sheets.
+ */
+export function TodaySection({
+  id,
+  title,
+  count,
+  action,
+  className,
+  children,
+}: {
+  id: string;
+  title: ReactNode;
+  /** A short badge or figure after the title. */
+  count?: ReactNode;
+  /** A quiet link to the full page, named for where it goes. */
+  action?: ReactNode;
+  className?: string;
+  children: ReactNode;
+}) {
+  return (
+    <section
+      aria-labelledby={id}
+      className={cn("flex min-w-0 flex-col gap-1.5", className)}
+    >
+      <div className="flex min-h-7 min-w-0 items-center justify-between gap-2 px-0.5">
+        <div className="flex min-w-0 items-center gap-2">
+          <h2
+            id={id}
+            className="truncate text-sm font-semibold tracking-[-0.01em] text-foreground-strong"
+          >
+            {title}
+          </h2>
+          {count}
+        </div>
+        {action ? (
+          <div className="flex shrink-0 items-center text-xs text-muted-foreground [&_a]:rounded-sm [&_a]:outline-none [&_a]:hover:text-foreground [&_a]:hover:underline [&_a]:focus-visible:ring-2 [&_a]:focus-visible:ring-ring max-md:[&_a]:inline-flex max-md:[&_a]:min-h-11 max-md:[&_a]:items-center">
+            {action}
+          </div>
+        ) : null}
+      </div>
+      {children}
+    </section>
+  );
+}
+
+/** One hairline Today sheet: a section with its heading and link. */
 export function HomeCard({
   className,
   children,

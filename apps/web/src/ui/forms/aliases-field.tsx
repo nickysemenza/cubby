@@ -35,14 +35,21 @@ export function AliasesField<TFieldValues extends FieldValues>({
           invalid={fieldState.invalid}
           error={fieldState.error}
         >
-          <ChipsInput
-            // SAFETY: `Array.isArray` above confirms the runtime shape; the
-            // `name` field is a caller-declared `string[]` path, but RHF's
-            // dynamic `name` cast (above) already erased that to `unknown`.
-            value={Array.isArray(field.value) ? (field.value as string[]) : []}
-            onChange={field.onChange}
-            placeholder={placeholder}
-          />
+          {({ controlId, describedBy }) => (
+            <ChipsInput
+              id={controlId}
+              aria-invalid={fieldState.invalid}
+              aria-describedby={describedBy}
+              // SAFETY: `Array.isArray` above confirms the runtime shape; the
+              // `name` field is a caller-declared `string[]` path, but RHF's
+              // dynamic `name` cast (above) already erased that to `unknown`.
+              value={
+                Array.isArray(field.value) ? (field.value as string[]) : []
+              }
+              onChange={field.onChange}
+              placeholder={placeholder}
+            />
+          )}
         </FormFieldGroup>
       )}
     />

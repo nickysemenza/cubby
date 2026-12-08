@@ -1,10 +1,11 @@
 import { cn } from "cn";
-import { type CSSProperties, Fragment, type ReactNode, useId } from "react";
+import { type CSSProperties, type ReactNode, useId } from "react";
 
 import { ChangedValue, type ValueChange } from "~/ui/machinery/value-change";
 import { Skeleton } from "~/ui/primitives/skeleton";
 
 import type { RecordTone } from "./record-list";
+import { StageGlyph } from "./state-badge";
 
 /** One key number: spend, on hand, a count. */
 export interface KeyNumber {
@@ -59,8 +60,9 @@ type KeyNumbersProps = {
 };
 
 /**
- * The one key-number component: a `section` named by `label` over a
- * `dl`, so each figure keeps its label for assistive tech in both layouts.
+ * The one key-number component: a `section` named by `label`. The strip is a
+ * `dl` (label above figure); inline and tallies read value-first, so they are
+ * lists whose DOM order is the visual order ("$2,481 this year").
  */
 export function KeyNumbers({
   items,
@@ -80,14 +82,15 @@ export function KeyNumbers({
         className={cn("min-w-0", className)}
         data-testid={testId}
       >
-        <dl className="flex min-w-0 flex-wrap items-baseline gap-x-1 text-sm/4.5 text-muted-foreground">
+        <ul className="flex min-w-0 flex-wrap items-baseline gap-x-1 text-sm/4.5 text-muted-foreground">
           {items.map((item, index) => (
-            <Fragment key={item.id ?? item.label}>
-              {index > 0 && <span aria-hidden>·</span>}
-              <InlineNumber item={item} />
-            </Fragment>
+            <InlineNumber
+              key={item.id ?? item.label}
+              item={item}
+              separated={index > 0}
+            />
           ))}
-        </dl>
+        </ul>
       </section>
     );
   }
@@ -96,14 +99,19 @@ export function KeyNumbers({
     return (
       <section
         aria-label={label}
-        className={cn("min-w-0 border-y border-border", className)}
+        className={cn(
+          "min-w-0 overflow-hidden border-y border-border",
+          className,
+        )}
         data-testid={testId}
       >
-        <dl className="flex min-w-0 flex-wrap">
+        {/* Every tally draws its start hairline; -1px hides the one that
+            starts each wrapped line. */}
+        <ul className="-ms-px flex min-w-0 flex-wrap">
           {items.map((item) => (
             <TallyNumber key={item.id ?? item.label} item={item} />
           ))}
-        </dl>
+        </ul>
       </section>
     );
   }
@@ -120,8 +128,8 @@ export function KeyNumbers({
       aria-label={label}
       aria-busy={placeholders > 0 || undefined}
       className={cn(
-        "min-w-0 overflow-hidden",
-        glance ? "@container/numbers" : "border-y border-border",
+        "@container/numbers min-w-0 overflow-hidden",
+        !glance && "border-y border-border",
         className,
       )}
       data-testid={testId}
@@ -130,7 +138,7 @@ export function KeyNumbers({
           outer ones so wrapped rows stay ruled at any width. */}
       <dl
         className={cn(
-          "-mt-px -ml-px grid",
+          "-ms-px -mt-px grid",
           glance
             ? "grid-cols-2 @min-[26rem]/numbers:grid-cols-3 @min-[52rem]/numbers:grid-cols-(--glance-columns)"
             : hasMoney
@@ -153,7 +161,15 @@ export function KeyNumbers({
           </div>
         ))}
         {chart != null && (
-          <div className={cn(CELL_CLASS, "col-span-2 min-w-0")}>{chart}</div>
+          // Two tracks only once two fit; a one-column strip keeps one.
+          <div
+            className={cn(
+              CELL_CLASS,
+              "min-w-0 @min-[21rem]/numbers:col-span-2",
+            )}
+          >
+            {chart}
+          </div>
         )}
       </dl>
     </section>
@@ -167,9 +183,9 @@ const TONE_TEXT = {
   muted: "text-muted-foreground",
 } as const satisfies Record<RecordTone, string>;
 
-const CELL_CLASS = "min-w-0 border-t border-l border-border px-3 py-2.5";
+const CELL_CLASS = "min-w-0 border-t border-s border-border px-3 py-2.5";
 const GLANCE_CELL_CLASS =
-  "min-w-0 border-t border-l border-border px-2.5 py-1.5";
+  "min-w-0 border-t border-s border-border px-2.5 py-1.5";
 
 /** One-line labels keep values aligned across a row; values and context wrap
  * so no figure or qualifier is hidden. */
@@ -181,9 +197,18 @@ function StripNumber({ item, glance }: { item: KeyNumber; glance: boolean }) {
         "@container/cell",
         glance ? GLANCE_CELL_CLASS : CELL_CLASS,
         (item.onSelect || item.interactive) && "relative hover:bg-well",
+        item.onSelect && "group/number cursor-pointer",
       )}
     >
-      <dt id={labelId} className="truncate text-xs/4.5 text-muted-foreground">
+      <dt
+        id={labelId}
+        className={cn(
+          "truncate text-xs/4.5 text-muted-foreground",
+          // A drill-through label carries a quiet dotted rule at rest.
+          item.onSelect &&
+            "underline decoration-muted-foreground/40 decoration-dotted underline-offset-2 group-hover/number:text-foreground",
+        )}
+      >
         {item.label}
       </dt>
       <dd
@@ -203,7 +228,7 @@ function StripNumber({ item, glance }: { item: KeyNumber; glance: boolean }) {
         )}
       >
         {item.spark != null ? (
-          <span className="flex min-w-0 items-end gap-2">
+          <span className="flex min-w-0 flex-wrap items-end gap-x-2">
             <span className="min-w-0">
               <Value item={item} labelId={labelId} />
             </span>
@@ -227,16 +252,14 @@ function StripNumber({ item, glance }: { item: KeyNumber; glance: boolean }) {
 function TallyNumber({ item }: { item: KeyNumber }) {
   const labelId = useId();
   return (
-    <div
+    <li
       className={cn(
-        "relative flex min-w-24 flex-col-reverse py-1.5 pr-4 not-first:border-l not-first:border-border/60 not-first:pl-4 max-md:min-w-20",
-        item.onSelect && "hover:[&_dt]:text-foreground hover:[&_dt]:underline",
+        "relative flex min-w-24 flex-col border-s border-border/60 py-1.5 ps-4 pe-4 max-md:min-w-20",
+        item.onSelect &&
+          "hover:[&_[data-tally-label]]:text-foreground hover:[&_[data-tally-label]]:underline",
       )}
     >
-      <dt id={labelId} className="text-xs/4 text-muted-foreground">
-        {item.label}
-      </dt>
-      <dd
+      <span
         className={cn(
           "flex items-center gap-1.5 font-mono text-sm/5.5 font-medium text-foreground-strong tabular-nums",
           item.tone && TONE_TEXT[item.tone],
@@ -244,27 +267,42 @@ function TallyNumber({ item }: { item: KeyNumber }) {
         )}
       >
         {item.attention ? (
-          <span aria-hidden className="h-3.5 w-0.75 rounded-xs bg-signal" />
+          // The Needs you square, named, not a bare signal-colour bar.
+          <>
+            <StageGlyph stage="needs_you" />
+            <span className="sr-only">Needs attention:</span>
+          </>
         ) : null}
         <Value item={item} labelId={labelId} />
-      </dd>
-    </div>
+      </span>
+      <span
+        id={labelId}
+        data-tally-label=""
+        className="text-xs/4 text-muted-foreground"
+      >
+        {item.label}
+      </span>
+    </li>
   );
 }
 
-function InlineNumber({ item }: { item: KeyNumber }) {
+function InlineNumber({
+  item,
+  separated,
+}: {
+  item: KeyNumber;
+  separated: boolean;
+}) {
   const labelId = useId();
   return (
-    <div
+    <li
       className={cn(
         "inline-flex items-baseline gap-1",
         item.onSelect && "relative hover:text-foreground",
       )}
     >
-      <dt id={labelId} className="order-last">
-        {item.label}
-      </dt>
-      <dd
+      {separated ? <span aria-hidden>·</span> : null}
+      <span
         className={cn(
           "font-semibold text-foreground tabular-nums [&_.money]:font-mono",
           item.money && "font-mono",
@@ -273,8 +311,9 @@ function InlineNumber({ item }: { item: KeyNumber }) {
         )}
       >
         <Value item={item} labelId={labelId} />
-      </dd>
-    </div>
+      </span>
+      <span id={labelId}>{item.label}</span>
+    </li>
   );
 }
 
@@ -299,7 +338,7 @@ function Value({ item, labelId }: { item: KeyNumber; labelId: string }) {
         onClick={item.onSelect}
         aria-pressed={item.active}
         aria-labelledby={`${labelId} ${valueId}`}
-        className="absolute inset-0 rounded-sm outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
+        className="absolute inset-0 rounded-chip outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
       />
     </>
   );

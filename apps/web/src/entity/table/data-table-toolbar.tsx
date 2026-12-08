@@ -164,15 +164,16 @@ function ActionsMenu<TData extends RowData>({
 function CopyViewLink() {
   return (
     <Button
-      variant="ghost"
-      size="sm"
-      className="h-(--input-height) shrink-0 text-sm"
+      variant="outline"
+      size="icon"
+      aria-label="Copy link"
+      title="Copy link"
+      className="size-(--input-height) shrink-0 text-muted-foreground hover:text-foreground"
       onClick={() =>
         void copyTextWithToast(window.location.href, "Link copied")
       }
     >
-      <LinkIcon />
-      Copy link
+      <LinkIcon aria-hidden="true" />
     </Button>
   );
 }

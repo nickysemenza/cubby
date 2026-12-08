@@ -77,12 +77,12 @@ package struct EntityRefPill: View {
             .padding(.vertical, 3)
             .frame(minHeight: CubbyTokens.hitTarget)
             .background(
-                RoundedRectangle(cornerRadius: CubbyTokens.radiusChip)
+                RoundedRectangle(cornerRadius: CubbyTokens.radiusChip, style: .continuous)
                     .fill(selected ? ink.opacity(0.12) : Color.clear)
                     .padding(.vertical, chipInset)
             )
             .overlay(
-                RoundedRectangle(cornerRadius: CubbyTokens.radiusChip)
+                RoundedRectangle(cornerRadius: CubbyTokens.radiusChip, style: .continuous)
                     .strokeBorder(
                         selected ? ink.opacity(0.5) : CubbyTokens.hairline,
                         lineWidth: CubbyTokens.hairlineWidth

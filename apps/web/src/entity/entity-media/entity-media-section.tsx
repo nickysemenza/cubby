@@ -47,7 +47,7 @@ export function PhotoCornerPill({
         : null;
   if (!label) return null;
   return (
-    <span className="pointer-events-none absolute top-1.5 left-1.5 z-10 inline-flex items-center gap-1 rounded-full bg-background/80 px-2 py-0.5 text-[10px] font-medium text-foreground shadow-xs backdrop-blur-sm">
+    <span className="pointer-events-none absolute top-1.5 left-1.5 z-10 inline-flex items-center gap-1 rounded-full bg-background/80 px-2 py-0.5 text-2xs font-medium text-foreground shadow-xs backdrop-blur-sm">
       {isCover || pinned ? (
         <StarIcon weight="fill" className="size-2.5 text-amber-500" />
       ) : null}
@@ -82,7 +82,7 @@ export function PhotoMetadataFooter({
   else if (caption && caption !== line1Label) line2Parts.push(caption);
 
   return (
-    <div className="mt-1.5 space-y-0.5 px-0.5 text-[11px] leading-snug">
+    <div className="mt-1.5 space-y-0.5 px-0.5 text-2xs leading-snug">
       <div className="flex items-center justify-between gap-1.5 truncate text-foreground/90">
         <span className="min-w-0 truncate font-medium">
           {ownerRef ? (
@@ -96,12 +96,12 @@ export function PhotoMetadataFooter({
           )}
         </span>
         {observedAt ? (
-          <span className="shrink-0 font-mono text-[10px] text-muted-foreground tabular-nums">
+          <span className="shrink-0 font-mono text-2xs text-muted-foreground tabular-nums">
             {observedAt}
           </span>
         ) : null}
       </div>
-      <div className="truncate text-[10px] text-muted-foreground">
+      <div className="truncate text-2xs text-muted-foreground">
         {line2Parts.join(" · ")}
       </div>
     </div>
@@ -222,12 +222,12 @@ export function BorrowedMediaGallery({
                   ) : (
                     <span className="truncate">{group.ownerLabel}</span>
                   )}
-                  <span className="text-[11px] font-normal text-muted-foreground">
+                  <span className="text-2xs font-normal text-muted-foreground">
                     · {SOURCE_CLASS_BADGE[group.sourceClass]}
                   </span>
                 </div>
                 {group.observedAt ? (
-                  <span className="shrink-0 font-mono text-[11px] text-muted-foreground tabular-nums">
+                  <span className="shrink-0 font-mono text-2xs text-muted-foreground tabular-nums">
                     {group.observedAt}
                   </span>
                 ) : null}
@@ -304,7 +304,7 @@ export function BorrowedMediaGallery({
                 {extraFallbacks.length === 1 ? "source" : "sources"})
               </span>
             </span>
-            <span className="truncate text-[11px]">
+            <span className="truncate text-2xs">
               {extraFallbacks[0]?.ownerLabel ?? ""}
             </span>
           </button>

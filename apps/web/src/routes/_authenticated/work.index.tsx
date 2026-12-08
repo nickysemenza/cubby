@@ -20,7 +20,7 @@ export const Route = createFileRoute("/_authenticated/work/")({
   loader: ({ context, deps }) => {
     if (!deps.cluster) void prefetchWorkPage(context.queryClient);
   },
-  head: () => ({ meta: [{ title: pageTitle("Needs you") }] }),
+  head: () => ({ meta: [{ title: pageTitle("Work") }] }),
   component: WorkRoute,
 });
 
@@ -29,14 +29,14 @@ function WorkRoute() {
   return (
     <Page
       variant="list"
-      title={cluster ? "Review group" : "Needs you"}
+      title={cluster ? "Review group" : "Work"}
       layout="full"
       bodyGutter="standard"
     >
       {cluster ? (
         <>
           <Link to="/work" search={{}} className="text-link hover:underline">
-            Everything that needs you
+            Back to Needs you
           </Link>
           <ClusterRecords key={cluster} cluster={cluster} />
         </>

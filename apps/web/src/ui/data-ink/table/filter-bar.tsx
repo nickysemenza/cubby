@@ -1035,7 +1035,7 @@ function PanelRow({
   const Label = triState ? "span" : "button";
   return (
     <div className="flex min-h-6.5 items-center gap-2 rounded-sm px-2 hover:bg-muted max-sm:min-h-11">
-      <span className="flex size-4.5 shrink-0 items-center justify-center rounded-[4px] bg-muted text-muted-foreground [&_svg]:size-3">
+      <span className="flex size-4.5 shrink-0 items-center justify-center rounded-chip bg-muted text-muted-foreground [&_svg]:size-3">
         <FilterTypeGlyph field={field} />
       </span>
       <Label
@@ -1265,7 +1265,7 @@ function FilterChip({
     else clear();
   };
   return (
-    <span className="text-pill inline-flex h-5 max-w-80 min-w-0 shrink-0 items-center rounded-[var(--brand-radius-chip)] border border-border bg-card">
+    <span className="text-pill inline-flex h-5 max-w-80 min-w-0 shrink-0 items-center rounded-chip border border-border bg-card">
       <Popover open={open} onOpenChange={onOpenChange}>
         <PopoverTrigger
           render={
@@ -1273,7 +1273,7 @@ function FilterChip({
               type="button"
               aria-label={name}
               title={field.unsupportedReason ?? name}
-              className="flex h-full min-w-0 items-center gap-1 rounded-l-[var(--brand-radius-chip)] pr-1 pl-1.5 outline-none hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring"
+              className="flex h-full min-w-0 items-center gap-1 rounded-l-chip pr-1 pl-1.5 outline-none hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring"
             />
           }
         >
@@ -1294,7 +1294,9 @@ function FilterChip({
       <RemoveButton
         type="button"
         aria-label={`Clear ${label} filter`}
-        className="flex size-4 shrink-0 items-center justify-center border-l border-hairline-soft text-muted-foreground outline-none hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring"
+        // A 20px chip keeps its height; the hit area extends to 24px on a
+        // fine pointer and 44px on touch without moving the layout.
+        className="relative flex h-full w-5 shrink-0 items-center justify-center rounded-r-chip border-l border-hairline-soft text-muted-foreground outline-none after:absolute after:-inset-0.5 after:content-[''] hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring pointer-coarse:after:-inset-3"
         onClick={clearSide}
       />
     </span>
@@ -1401,7 +1403,7 @@ function ActiveFilterChips({
                 variant="ghost"
                 size="sm"
                 aria-label="Add filter"
-                className="text-pill h-5 shrink-0 rounded-[var(--brand-radius-chip)] border border-dashed border-border px-1.5 text-muted-foreground"
+                className="text-pill h-5 shrink-0 rounded-chip border border-dashed border-border px-1.5 text-muted-foreground"
               />
             }
           >

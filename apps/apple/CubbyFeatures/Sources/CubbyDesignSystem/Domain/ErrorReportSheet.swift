@@ -108,7 +108,7 @@ package struct ErrorReportSheet: View {
             Text(pills[index])
                 .font(.caption2.monospaced())
                 .padding(.horizontal, 6).padding(.vertical, 3)
-                .background(CubbyTokens.inset, in: RoundedRectangle(cornerRadius: 4))
+                .background(CubbyTokens.inset, in: RoundedRectangle(cornerRadius: 4, style: .continuous))
         }
     }
 
@@ -244,8 +244,8 @@ package struct ErrorReportSheet: View {
             .textSelection(.enabled)
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(CubbyTokens.Space.sm)
-            .background(CubbyTokens.inset, in: RoundedRectangle(cornerRadius: 6))
-            .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(CubbyTokens.hairline))
+            .background(CubbyTokens.inset, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).strokeBorder(CubbyTokens.hairline))
     }
 }
 

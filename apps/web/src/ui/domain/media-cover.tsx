@@ -4,7 +4,7 @@ import {
   shouldContainImageFit,
   type ImageUrlSummary,
 } from "@cubby/schemas/image-summary";
-import { ImageBrokenIcon } from "@phosphor-icons/react/dist/csr/ImageBroken";
+import { ImageIcon } from "@phosphor-icons/react/dist/csr/Image";
 import { cn } from "cn";
 import type { ReactNode } from "react";
 
@@ -49,8 +49,9 @@ export function MediaCover({
   to,
   params,
 }: MediaCoverProps) {
+  // An empty cover is "no photo yet", not a broken one: a quiet photo glyph.
   const placeholderContent = fallback ?? (
-    <ImageBrokenIcon className="size-4 text-muted-foreground/40" aria-hidden />
+    <ImageIcon className="size-4 text-muted-foreground/60" aria-hidden />
   );
 
   if (images.length === 0 && placeholder === "none") return null;
@@ -58,7 +59,10 @@ export function MediaCover({
   const image = images[0];
   const style = size == null ? undefined : { width: size, height: size };
   const shellClassName = cn(
-    "relative aspect-square shrink-0 overflow-hidden bg-muted/30",
+    "relative aspect-square shrink-0 overflow-hidden bg-well",
+    // Row-height covers take the chip radius; larger ones the well radius.
+    size != null && size < 32 ? "rounded-chip" : "rounded-well",
+    "outline-1 -outline-offset-1 outline-(--thumbnail-ring-color)",
     className,
   );
 
@@ -74,7 +78,7 @@ export function MediaCover({
   }
 
   const mediaFallback = (
-    <div className="flex h-full w-full items-center justify-center bg-muted/30">
+    <div className="flex h-full w-full items-center justify-center bg-well">
       {placeholderContent}
     </div>
   );
@@ -118,9 +122,10 @@ export function MediaCover({
         fit={effectiveFit}
         // A contained mark (vendor logo, product cutout) sits on the logo
         // plate, which lightens in dark mode so black artwork stays visible.
+        // The shell draws the hairline ring; the image draws none of its own.
         className={cn(
-          "absolute inset-0 h-full w-full",
-          effectiveFit === "contain" ? "bg-logo-plate" : "bg-card",
+          "absolute inset-0 h-full w-full outline-none",
+          effectiveFit === "contain" ? "bg-logo-plate" : "bg-sheet",
         )}
       />
       {/* A row-height or inline cover has no room for "+N" beside the

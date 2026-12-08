@@ -44,7 +44,7 @@ export function SourceMoneySubtext({
   return (
     <span
       className={cn(
-        "font-mono text-[11px] text-muted-foreground tabular-nums",
+        "font-mono text-2xs text-muted-foreground tabular-nums",
         inline ? "inline-flex items-center gap-1" : "flex items-center gap-1",
         className,
       )}
@@ -52,7 +52,7 @@ export function SourceMoneySubtext({
       <span>{formatted}</span>
       {fxStatus === "estimated" ? (
         <span
-          className="rounded-sm bg-[var(--warning-surface,var(--muted))] px-1 py-px font-sans text-[10px] font-medium text-warning-ink"
+          className="rounded-sm bg-[var(--warning-surface,var(--muted))] px-1 py-px font-sans text-2xs font-medium text-warning-ink"
           title="Estimated USD from ECB daily exchange rate; auto-snaps when card or transfer posts"
         >
           Est.

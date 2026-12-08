@@ -7,12 +7,12 @@ import { Row } from "~/ui/surfaces/row";
 export function AppFooter({ metadata }: { metadata: BuildMetadata }) {
   const buildDate = metadata.date && formatBuildDate(metadata.date);
   return (
-    <footer className="safe-bottom border-t print:hidden">
+    <footer className="safe-bottom border-t border-hairline-soft print:hidden">
       <Row
         align="center"
         justify="between"
         gap="sm"
-        className="mx-auto w-full max-w-7xl px-4 py-2 font-mono text-2xs text-muted-foreground md:px-6"
+        className="mx-auto w-full max-w-7xl px-4 py-1.5 font-mono text-2xs text-muted-foreground md:px-6"
       >
         <Row align="center" gap="sm">
           <span data-testid="build-metadata">
@@ -48,15 +48,6 @@ export function AppFooter({ metadata }: { metadata: BuildMetadata }) {
           )}
         </Row>
         <Row align="center" gap="sm">
-          <span className="hidden text-muted-foreground sm:inline">
-            ⌘K to search
-          </span>
-          <span
-            aria-hidden="true"
-            className="hidden text-muted-foreground/40 sm:inline"
-          >
-            ·
-          </span>
           <a
             href="https://github.com/nickysemenza/cubby"
             target="_blank"

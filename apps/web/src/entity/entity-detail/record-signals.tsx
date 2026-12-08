@@ -34,7 +34,6 @@ import { suggestions } from "~/integrations/tanstack-query/generated/domains/sug
 import { useHydrated } from "~/lib/hooks/use-hydrated";
 import { formatCount, formatCurrency } from "~/lib/number-format";
 import { SparkBars } from "~/ui/data-ink/spark-bars";
-import { type KeyNumber, KeyNumbers } from "~/ui/domain/key-numbers";
 import { StateMark, StageGlyph, StateBadge } from "~/ui/domain/state-badge";
 import { IridescentProposalFrame } from "~/ui/machinery/iridescent-proposal-frame";
 import { ErrorDisplay } from "~/ui/primitives/error-display";
@@ -95,7 +94,7 @@ export function declaredNeedsOf<E extends GenericDetailEntity>(
  * Work queue rows), its pending Suggestions, then the failing quality checks no
  * queue row already names.
  */
-function useNeedsYou<E extends GenericDetailEntity>(
+export function useNeedsYou<E extends GenericDetailEntity>(
   entity: E,
   record: DetailRecordOf<E>,
 ) {
@@ -225,6 +224,41 @@ function useGlanceReport(id: string, slots: SlotOf<"report">["slot"][]) {
   });
 }
 
+/**
+ * Extract clean figure & context from a product.stock-summary report so the
+ * "On hand" stat never prints a location path ("Home › Cedar Pantry") as the
+ * quantity figure.
+ */
+function readProductStockSummary(
+  blocks: readonly { kind: string; [key: string]: unknown }[],
+) {
+  let units: number | null | undefined;
+  let placementPath: string | null = null;
+  let isService = false;
+  for (const block of blocks) {
+    if (block.kind === "stats" && Array.isArray(block.figures)) {
+      const unitsFig = block.figures.find(
+        (fig: { label?: unknown }) =>
+          typeof fig.label === "string" &&
+          fig.label.toLocaleLowerCase().includes("on hand"),
+      );
+      if (unitsFig && "value" in unitsFig) {
+        units = typeof unitsFig.value === "number" ? unitsFig.value : null;
+      }
+    } else if (block.kind === "note" && typeof block.text === "string") {
+      if (block.text.toLocaleLowerCase().includes("service")) {
+        isService = true;
+      } else if (
+        !block.text.toLocaleLowerCase().includes("approximate") &&
+        placementPath === null
+      ) {
+        placementPath = block.text;
+      }
+    }
+  }
+  return { units, placementPath, isService };
+}
+
 function ReportFigure({
   id,
   slot,
@@ -239,13 +273,47 @@ function ReportFigure({
   const query = useGlanceReport(id, slots);
   const entry = query.data?.reports.find((entry) => entry.slot === slot.slot);
   const report = entry?.report;
+  if (slot.slot === "product.stock-summary" && report) {
+    const stock = readProductStockSummary(report.blocks);
+    if (part === "context") {
+      return stock.units != null && stock.placementPath
+        ? stock.placementPath
+        : null;
+    }
+    if (stock.isService) return "Service";
+    if (stock.units != null) return formatCount(stock.units);
+    if (stock.placementPath) return stock.placementPath;
+    return "0";
+  }
   if (part === "context") return report?.context ?? null;
-  if (query.isPending) return <Skeleton className="h-6 w-16" />;
+  if (query.isPending) return <Skeleton className="h-5 w-14" />;
   return (
     report?.figure ??
     report?.digest ??
     (entry?.report.blocks.length ? "View" : "None")
   );
+}
+
+/** Label override when a Product's stock slot only has a location path (no quantity). */
+function ProductStockLabel({
+  id,
+  slots,
+  fallback,
+}: {
+  id: string;
+  slots: SlotOf<"report">["slot"][];
+  fallback: string;
+}) {
+  const query = useGlanceReport(id, slots);
+  const report = query.data?.reports.find(
+    (entry) => entry.slot === "product.stock-summary",
+  )?.report;
+  if (!report) return <>{fallback}</>;
+  const stock = readProductStockSummary(report.blocks);
+  if (stock.units == null && !stock.isService && stock.placementPath) {
+    return <>Location</>;
+  }
+  return <>{fallback}</>;
 }
 
 /**
@@ -400,11 +468,31 @@ export function RecordGlance<E extends GenericDetailEntity>({
   const reportSlots = slots.flatMap((slot) =>
     slot.kind === "report" ? [slot.slot] : [],
   );
-  const items = slots.map((slot): KeyNumber => {
+  type GlanceStat = {
+    id: string;
+    label: ReactNode;
+    labelText: string;
+    onSelect: (() => void) | undefined;
+    value: ReactNode;
+    spark?: ReactNode;
+    context?: ReactNode;
+  };
+  const items = slots.map((slot): GlanceStat => {
     const anchor = cellAnchor(queryClient, entity, record, slot);
+    const labelNode: ReactNode =
+      slot.kind === "report" && slot.slot === "product.stock-summary" ? (
+        <ProductStockLabel
+          id={record.id}
+          slots={reportSlots}
+          fallback={slot.title}
+        />
+      ) : (
+        slot.title
+      );
     const base = {
       id: slot.id,
-      label: slot.title,
+      label: labelNode,
+      labelText: slot.title,
       onSelect: anchor === undefined ? undefined : () => jump(anchor),
     };
     switch (slot.kind) {
@@ -488,7 +576,7 @@ export function RecordGlance<E extends GenericDetailEntity>({
               <Popover>
                 <PopoverTrigger
                   data-signal={slot.id}
-                  className="rounded-sm text-inherit outline-none after:absolute after:inset-0 after:content-[''] focus-visible:after:ring-2 focus-visible:after:ring-ring focus-visible:after:ring-inset"
+                  className="rounded-sm text-left text-inherit outline-none hover:text-link focus-visible:ring-2 focus-visible:ring-ring"
                 >
                   {figure}
                 </PopoverTrigger>
@@ -507,7 +595,6 @@ export function RecordGlance<E extends GenericDetailEntity>({
             ) : (
               figure
             ),
-          interactive: anchor === undefined,
           context: (
             <ReportFigure
               id={record.id}
@@ -521,14 +608,43 @@ export function RecordGlance<E extends GenericDetailEntity>({
     }
   });
   return (
-    <KeyNumbers
-      layout="strip"
-      glance
-      label="Key figures"
-      items={items}
-      className="record-card record-glance"
+    <section
+      aria-label="Key figures"
       data-testid="record-glance"
-    />
+      className="px-3 py-2.5"
+    >
+      <dl className="flex min-w-0 flex-wrap items-baseline gap-x-6 gap-y-2">
+        {items.map((item) => (
+          <div key={item.id} className="flex min-w-0 flex-col-reverse gap-0.5">
+            <dt className="text-2xs/4 text-muted-foreground">{item.label}</dt>
+            <dd className="flex min-w-0 items-baseline gap-2 font-mono text-base/5 font-normal tracking-[-0.02em] text-foreground-strong tabular-nums">
+              {item.onSelect ? (
+                <button
+                  type="button"
+                  onClick={item.onSelect}
+                  aria-label={item.labelText}
+                  className="rounded-sm text-left text-inherit outline-none hover:text-link focus-visible:ring-2 focus-visible:ring-ring"
+                >
+                  {item.value}
+                </button>
+              ) : (
+                <span className="min-w-0">{item.value}</span>
+              )}
+              {item.spark ? (
+                <span aria-hidden="true" className="shrink-0">
+                  {item.spark}
+                </span>
+              ) : null}
+              {item.context ? (
+                <span className="font-sans text-2xs font-normal tracking-normal text-muted-foreground">
+                  {item.context}
+                </span>
+              ) : null}
+            </dd>
+          </div>
+        ))}
+      </dl>
+    </section>
   );
 }
 

@@ -114,9 +114,12 @@ function useEntityHoverPreview<T extends HTMLElement>(
   };
 
   const triggerProps = {
+    // Only an open preview claims Escape; every other key (a table's J/K,
+    // Space, "/", a dialog's own Escape) keeps bubbling to its owner.
     onKeyDown: (event: React.KeyboardEvent<T>) => {
+      if (event.key !== "Escape" || !open) return;
       event.stopPropagation();
-      if (event.key === "Escape") close();
+      close();
     },
     onPointerEnter: (event: React.PointerEvent<T>) => {
       if (event.pointerType !== "mouse") return;
@@ -286,7 +289,7 @@ export function SelectableEntityChip({
         }}
         {...triggerProps}
         className={cn(
-          "inline-flex max-w-full min-w-0 cursor-pointer rounded-(--brand-radius-chip) align-middle outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-50",
+          "inline-flex max-w-full min-w-0 cursor-pointer rounded-chip align-middle outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-50",
           !selected && "text-muted-foreground",
           className,
         )}
@@ -320,7 +323,7 @@ export function SelectableEntityChip({
 // ── table ──────────────────────────────────────────────────────────────────
 
 const tableLinkVariants = cva(
-  "rounded-[2px] underline-offset-2 transition-colors outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring",
+  "rounded-chip underline-offset-2 transition-colors outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring",
   {
     variants: {
       tone: {
@@ -388,7 +391,7 @@ export function TableRefLink({
 }: { tone?: TableLinkRole } & TableLinkBase) {
   return (
     <Link
-      className={tableLinkVariants({ tone, className })}
+      className={cn(tableLinkVariants({ tone }), className)}
       to={to}
       params={params}
       state={state}
@@ -496,13 +499,13 @@ export function ChipRefLink({
       title={leaf}
       displayImage={displayImage ?? null}
       showIdentityMark={false}
-      className={tableLinkVariants({
-        tone: identity ? "identity" : undefined,
-        className: cn(
-          "inline-flex max-w-full min-w-0 items-center gap-1 align-middle",
-          className,
-        ),
-      })}
+      className={cn(
+        tableLinkVariants({ tone: identity ? "identity" : undefined }),
+        "inline-flex max-w-full min-w-0 items-center gap-1 align-middle",
+        // A pill is its own affordance: no underline under the chip.
+        !identity && "hover:no-underline",
+        className,
+      )}
       openInNewTab={openInNewTab}
       ariaLabel={!identity && (parent || qualifier) ? label : undefined}
     >
@@ -518,6 +521,7 @@ export function ChipRefLink({
       tone={identity ? "identity" : undefined}
       className={cn(
         "inline-flex max-w-full min-w-0 items-center gap-1 align-middle",
+        !identity && "hover:no-underline",
         className,
       )}
     >
@@ -588,7 +592,7 @@ export function AuditRefLink({
               displayImage={displayImage}
             />
           </RecordPillHost>
-          <span className="shrink-0 text-xs font-medium text-slate">
+          <span className="shrink-0 font-mono text-xs font-medium text-slate">
             {entityId}
           </span>
         </>
@@ -603,7 +607,7 @@ export function AuditRefLink({
   const className = cn(
     // Fills the ledger row's height on phones so the tap target is the row
     // the reader is aiming at, not the 20px of text inside it.
-    "inline-flex min-h-11 min-w-0 items-center gap-2 text-sm font-medium text-primary sm:min-h-0",
+    "inline-flex min-h-11 min-w-0 items-center gap-2 rounded-chip text-sm font-medium text-primary outline-none focus-visible:ring-2 focus-visible:ring-ring sm:min-h-0",
     compact && "max-w-48 sm:max-w-72",
     layout === "row" &&
       "grid w-full max-w-full grid-cols-1 justify-items-start gap-x-3 sm:grid-cols-[minmax(0,1fr)_7rem]",
@@ -680,11 +684,11 @@ export function FilterRefLink({
       {...linkProps}
       aria-label={label}
       className={cn(
-        "inline-flex size-10 shrink-0 items-center justify-center text-muted-foreground transition-colors hover:bg-muted hover:text-primary focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none sm:size-7",
+        "inline-flex size-11 shrink-0 items-center justify-center rounded-control text-muted-foreground transition-colors hover:bg-well hover:text-primary focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none sm:size-7",
         className,
       )}
     >
-      <FunnelIcon className="size-3.5" />
+      <FunnelIcon aria-hidden className="size-3.5" />
     </Link>
   );
 

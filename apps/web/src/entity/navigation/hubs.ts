@@ -1,6 +1,8 @@
 import type { BrowserRoutedEntity } from "@cubby/schemas/entity-manifest";
+import { BasketIcon } from "@phosphor-icons/react/dist/csr/Basket";
 import { BookOpenTextIcon } from "@phosphor-icons/react/dist/csr/BookOpenText";
 import { ChartLineIcon } from "@phosphor-icons/react/dist/csr/ChartLine";
+import { ChartPieSliceIcon } from "@phosphor-icons/react/dist/csr/ChartPieSlice";
 import { CpuIcon } from "@phosphor-icons/react/dist/csr/Cpu";
 import { FlowArrowIcon } from "@phosphor-icons/react/dist/csr/FlowArrow";
 import { GaugeIcon } from "@phosphor-icons/react/dist/csr/Gauge";
@@ -12,7 +14,6 @@ import { ReceiptIcon } from "@phosphor-icons/react/dist/csr/Receipt";
 import { ScalesIcon } from "@phosphor-icons/react/dist/csr/Scales";
 import { SealCheckIcon } from "@phosphor-icons/react/dist/csr/SealCheck";
 import { ShoppingCartIcon } from "@phosphor-icons/react/dist/csr/ShoppingCart";
-import { SparkleIcon } from "@phosphor-icons/react/dist/csr/Sparkle";
 import { SwatchesIcon } from "@phosphor-icons/react/dist/csr/Swatches";
 import { TrayArrowDownIcon } from "@phosphor-icons/react/dist/csr/TrayArrowDown";
 import { TreeStructureIcon } from "@phosphor-icons/react/dist/csr/TreeStructure";
@@ -70,7 +71,7 @@ function entityList(
 export const HUBS: readonly Hub[] = [
   {
     id: "work",
-    label: "Needs you",
+    label: "Work",
     prefix: "/work",
     tabs: [
       { to: "/work", label: "Needs you", name: "Needs you", icon: PulseIcon },
@@ -89,6 +90,21 @@ export const HUBS: readonly Hub[] = [
     ],
   },
   {
+    id: "inventory",
+    label: "Inventory",
+    prefix: "/inventory",
+    tabs: [
+      entityList("inventory", "/inventory"),
+      {
+        to: "/inventory/insights",
+        label: "Insights",
+        name: "Inventory insights",
+        icon: ChartPieSliceIcon,
+        aliases: ["Products by category", "Inventory by location"],
+      },
+    ],
+  },
+  {
     id: "meals",
     label: "Meals",
     prefix: "/meals",
@@ -98,7 +114,7 @@ export const HUBS: readonly Hub[] = [
         to: "/meals/suggestions",
         label: "What can I make?",
         name: "What can I make?",
-        icon: SparkleIcon,
+        icon: BasketIcon,
       },
       {
         to: "/meals/shopping-list",
@@ -125,6 +141,13 @@ export const HUBS: readonly Hub[] = [
         label: "Graph",
         name: "Recipe graph",
         icon: GraphIcon,
+      },
+      {
+        to: "/recipes/insights",
+        label: "Insights",
+        name: "Recipe insights",
+        icon: ChartPieSliceIcon,
+        aliases: ["Ingredient co-occurrence", "Ingredients by recipe"],
       },
     ],
   },

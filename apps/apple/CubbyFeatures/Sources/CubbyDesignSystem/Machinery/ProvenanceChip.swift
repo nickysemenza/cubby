@@ -1,7 +1,7 @@
 import SwiftUI
 
 /// Where a value came from, as an inline symbol beside the value: Inherited
-/// (`arrow.turn.down.right`), AI suggested (`sparkle`), Direct (`diamond.fill`), or Conflict
+/// (`arrow.turn.down.right`), Suggested (`circle.dashed`), Direct (`diamond.fill`), or Conflict
 /// (`exclamationmark.triangle.fill`). The symbol is decoration; the word carries the meaning. Tapping opens the What-If sheet with the inheritance chain, the
 /// source evidence, and what changing it would cascade to.
 package enum Provenance: Hashable, CaseIterable {
@@ -11,7 +11,7 @@ package enum Provenance: Hashable, CaseIterable {
     package var symbol: String {
         switch self {
         case .inherited: "arrow.turn.down.right"
-        case .aiSuggested: "sparkle"
+        case .aiSuggested: "circle.dashed"
         case .direct: "diamond.fill"
         case .conflict: "exclamationmark.triangle.fill"
         }
@@ -20,7 +20,7 @@ package enum Provenance: Hashable, CaseIterable {
     package var label: String {
         switch self {
         case .inherited: "Inherited"
-        case .aiSuggested: "AI suggested"
+        case .aiSuggested: "Suggested"
         case .direct: "Direct"
         case .conflict: "Conflict"
         }

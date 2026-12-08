@@ -163,7 +163,7 @@ function RecordListSkeleton({ rows }: { rows: number }) {
       {Array.from({ length: rows }, (_, index) => (
         <div
           key={index}
-          className="flex h-7 items-center gap-3 border-t border-border/60 first:border-t-0"
+          className="flex h-(--table-row-height) items-center gap-3 border-t border-border/60 first:border-t-0"
         >
           <Skeleton className="h-3 w-40" />
           <Skeleton className="h-3 flex-1" />
@@ -348,6 +348,7 @@ export function RecordMore({
         ) : (
           <button type="button" className={className} onClick={onClick}>
             {label}
+            <CaretRightIcon aria-hidden className="size-3" />
           </button>
         )}
       </LedgerCell>
@@ -355,11 +356,18 @@ export function RecordMore({
   );
 }
 
+// Shapes, not only colours, tell marks apart (WCAG 1.4.1): a circle is fine
+// or moving, a diamond warns, a square has failed, a hollow ring is skipped.
+const CIRCLE = "size-2 rounded-full";
+const DIAMOND = "size-[7px] rotate-45 rounded-[1px]";
+const SQUARE = "size-[7px] rounded-[1px]";
+const RING = "size-2 rounded-full border-[1.5px]";
+
 const TONE_DOT = {
-  positive: "bg-positive",
-  warning: "bg-warning",
-  destructive: "bg-destructive",
-  muted: "border-[1.5px] border-muted-foreground/60 bg-card",
+  positive: cn(CIRCLE, "bg-positive"),
+  warning: cn(DIAMOND, "bg-warning"),
+  destructive: cn(SQUARE, "bg-destructive"),
+  muted: cn(RING, "border-muted-foreground/60 bg-sheet"),
 } as const satisfies Record<RecordTone, string>;
 
 /** A row state plus `waiting`: work that holds its place without moving (a wait on capacity). */
@@ -368,16 +376,17 @@ export type RecordDotState = ReportRowState | "waiting";
 /**
  * Each state's mark. Skipped is a hollow ring and not-reached a faint point, so neither reads as a
  * loading spinner; running pulses (record-list.css) and holds a still halo under reduced motion.
- * Waiting is the running mark held still.
+ * Waiting is a half-filled ring: the running colour, held in place. Warning is a diamond and
+ * failed a square, so no two states differ by colour alone.
  */
 const STATE_DOT = {
-  done: "bg-positive",
-  running: "bg-primary",
-  waiting: "bg-primary",
-  warning: "bg-warning",
-  failed: "bg-destructive",
-  skipped: "border-[1.5px] border-muted-foreground/60 bg-card",
-  not_reached: "size-1.5 bg-muted-foreground/35",
+  done: cn(CIRCLE, "bg-positive"),
+  running: cn(CIRCLE, "bg-primary"),
+  waiting: cn(RING, "border-primary bg-primary/30"),
+  warning: cn(DIAMOND, "bg-warning"),
+  failed: cn(SQUARE, "bg-destructive"),
+  skipped: cn(RING, "border-muted-foreground/60 bg-sheet"),
+  not_reached: "size-1.5 rounded-full bg-muted-foreground/35",
 } as const satisfies Record<RecordDotState, string>;
 
 /**
@@ -409,14 +418,12 @@ export function RecordDot({
         aria-hidden
         data-record-mark
         className={cn(
-          "size-2 shrink-0 rounded-full",
+          "shrink-0",
           state
             ? STATE_DOT[state]
             : tone
               ? TONE_DOT[tone]
-              : color
-                ? undefined
-                : "bg-foreground/50",
+              : cn(CIRCLE, !color && "bg-foreground/50"),
         )}
         style={
           color && !state && !tone ? { backgroundColor: color } : undefined

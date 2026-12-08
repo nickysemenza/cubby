@@ -60,7 +60,7 @@ function PeopleAttributionStrip({
           className="flex flex-col justify-between gap-1.5 rounded-md border border-border bg-card p-3"
         >
           <div className="flex items-center justify-between gap-1">
-            <span className="text-[10px] font-semibold tracking-wide text-muted-foreground uppercase">
+            <span className="text-2xs font-semibold text-muted-foreground">
               {ROLE_ORDER_LABEL[role.role]}
             </span>
             {role.whyField ? (
@@ -76,7 +76,7 @@ function PeopleAttributionStrip({
             {role.summary}
           </div>
           {role.sourceLabel ? (
-            <div className="truncate text-[11px] text-muted-foreground">
+            <div className="truncate text-2xs text-muted-foreground">
               {role.sourceRef ? (
                 <EntityRefLink
                   entity={role.sourceRef.entityKind}
@@ -170,10 +170,10 @@ function FactDetailDrawer({
       ),
       children:
         candidate.reason || candidate.evidenceRef ? (
-          <div className="flex flex-wrap items-center gap-2 text-[11px] text-muted-foreground">
+          <div className="flex flex-wrap items-center gap-2 text-2xs text-muted-foreground">
             {candidate.reason ? <span>{candidate.reason}</span> : null}
             {candidate.evidenceRef ? (
-              <code className="rounded bg-secondary px-1 py-0.5 font-mono text-[10px]">
+              <code className="rounded bg-secondary px-1 py-0.5 font-mono text-2xs">
                 {candidate.evidenceRef}
               </code>
             ) : null}
@@ -286,7 +286,7 @@ export function LayerPeelXRay({
                   className={cn("size-2 rounded-full", visual.dotClass)}
                 />
                 <span>{layer.label}</span>
-                <span className="font-mono text-[10px] text-muted-foreground">
+                <span className="font-mono text-2xs text-muted-foreground">
                   {layer.activeCount}
                 </span>
               </button>
@@ -295,7 +295,7 @@ export function LayerPeelXRay({
         </fieldset>
 
         <div className="grid gap-0 divide-y divide-border/70 text-xs">
-          <div className="hidden grid-cols-[minmax(8rem,10rem)_minmax(9rem,12rem)_minmax(0,1fr)] gap-3 border-b border-border pb-2 text-[11px] font-medium text-muted-foreground md:grid">
+          <div className="hidden grid-cols-[minmax(8rem,10rem)_minmax(9rem,12rem)_minmax(0,1fr)] gap-3 border-b border-border pb-2 text-2xs font-medium text-muted-foreground md:grid">
             <span>Fact</span>
             <span>
               {peeledLayers.size > 0 ? "Simulated value" : "Effective value"}
@@ -341,11 +341,11 @@ export function LayerPeelXRay({
                       {peeledState.effectiveValue ?? "Not recorded"}
                     </span>
                     {peeledState.changedByPeel ? (
-                      <Badge variant="outline" className="w-fit text-[10px]">
+                      <Badge variant="outline" className="w-fit text-2xs">
                         Peeled fallback
                       </Badge>
                     ) : peeledState.effectiveCandidate ? (
-                      <span className="text-[10px] text-muted-foreground">
+                      <span className="text-2xs text-muted-foreground">
                         {
                           TIER_VISUALS[peeledState.effectiveCandidate.tier]
                             .shortLabel
@@ -368,7 +368,7 @@ export function LayerPeelXRay({
                               setExpandedFactId(expanded ? null : fact.id)
                             }
                             className={cn(
-                              "inline-flex items-center gap-1 rounded border px-2 py-0.5 text-[11px] transition-opacity",
+                              "inline-flex items-center gap-1 rounded border px-2 py-0.5 text-2xs transition-opacity",
                               isPeeled && "line-through opacity-25",
                               !isPeeled &&
                                 isEffectiveWinner &&

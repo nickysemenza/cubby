@@ -7,9 +7,12 @@ import {
   type PointerEvent,
   type ReactElement,
   type ReactNode,
+  useCallback,
   useContext,
+  useEffect,
   useId,
   useMemo,
+  useRef,
   useState,
 } from "react";
 
@@ -24,13 +27,15 @@ type TooltipLazyContextValue = {
 const TooltipLazyContext = createContext<TooltipLazyContextValue | null>(null);
 
 function TooltipProvider({
-  delay = 0,
+  delay = 400,
+  closeDelay = 100,
   ...props
 }: TooltipPrimitive.Provider.Props) {
   return (
     <TooltipPrimitive.Provider
       data-slot="tooltip-provider"
       delay={delay}
+      closeDelay={closeDelay}
       {...props}
     />
   );
@@ -58,15 +63,13 @@ function Tooltip({ lazy = true, onOpenChange, ...props }: TooltipProps) {
   };
 
   return (
-    <TooltipProvider>
-      <TooltipLazyContext.Provider value={contextValue}>
-        <TooltipPrimitive.Root
-          data-slot="tooltip"
-          onOpenChange={handleOpenChange}
-          {...props}
-        />
-      </TooltipLazyContext.Provider>
-    </TooltipProvider>
+    <TooltipLazyContext.Provider value={contextValue}>
+      <TooltipPrimitive.Root
+        data-slot="tooltip"
+        onOpenChange={handleOpenChange}
+        {...props}
+      />
+    </TooltipLazyContext.Provider>
   );
 }
 
@@ -88,7 +91,25 @@ function LazyTooltip({
 }) {
   const id = useId();
   const [anchor, setAnchor] = useState<HTMLElement | null>(null);
-  const close = () => setAnchor(null);
+  const closeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const clearCloseTimer = useCallback(() => {
+    if (closeTimerRef.current !== null) {
+      clearTimeout(closeTimerRef.current);
+      closeTimerRef.current = null;
+    }
+  }, []);
+  const closeNow = useCallback(() => {
+    clearCloseTimer();
+    setAnchor(null);
+  }, [clearCloseTimer]);
+  const scheduleClose = useCallback(() => {
+    clearCloseTimer();
+    closeTimerRef.current = setTimeout(() => {
+      closeTimerRef.current = null;
+      setAnchor(null);
+    }, 100);
+  }, [clearCloseTimer]);
+  useEffect(() => clearCloseTimer, [clearCloseTimer]);
   const trigger = useRender({
     render: children,
     props: {
@@ -96,17 +117,20 @@ function LazyTooltip({
       onPointerEnter(event: PointerEvent<HTMLElement>) {
         if (event.pointerType === "touch") return;
         if (event.currentTarget.closest("[data-table-scrolling]")) return;
+        clearCloseTimer();
         setAnchor(event.currentTarget);
       },
       onPointerLeave(event: PointerEvent<HTMLElement>) {
         if (!event.currentTarget.matches(":focus-visible, :has(:focus-visible)"))
-          close();
+          scheduleClose();
       },
       onFocus(event: FocusEvent<HTMLElement>) {
-        if (event.target.matches(":focus-visible"))
+        if (event.target.matches(":focus-visible")) {
+          clearCloseTimer();
           setAnchor(event.currentTarget);
+        }
       },
-      onBlur: close,
+      onBlur: closeNow,
     },
   });
   return (
@@ -117,7 +141,7 @@ function LazyTooltip({
           lazy={false}
           open
           onOpenChange={(open) => {
-            if (!open) close();
+            if (!open) closeNow();
           }}
         >
           <TooltipContent
@@ -127,6 +151,8 @@ function LazyTooltip({
             hideArrow={hideArrow}
             id={id}
             role="tooltip"
+            onPointerEnter={clearCloseTimer}
+            onPointerLeave={scheduleClose}
             className={className}
           >
             {typeof content === "function" ? content() : content}
@@ -186,14 +212,22 @@ function TooltipContent({
           data-slot="tooltip-content"
           className={cn(
             popoverElevationClassName,
-            "origin-(--transform-origin) duration-(--brand-motion-fast) ease-cozy data-closed:duration-(--brand-motion-exit) data-instant:animate-none data-open:animate-in data-open:fade-in-0 data-[state=delayed-open]:animate-in data-[state=delayed-open]:fade-in-0 data-closed:animate-out data-closed:fade-out-0 data-[side=bottom]:slide-in-from-top-1 data-[side=inline-end]:slide-in-from-left-1 data-[side=inline-start]:slide-in-from-right-1 data-[side=left]:slide-in-from-right-1 data-[side=right]:slide-in-from-left-1 data-[side=top]:slide-in-from-bottom-1 bg-foreground text-background z-50 w-fit max-w-xs origin-(--transform-origin) rounded-md px-2.5 py-1.5 text-xs **:data-[slot=kbd]:rounded-sm",
+            "origin-(--transform-origin) bg-foreground text-background z-50 w-fit max-w-xs rounded-control px-2.5 py-1.5 text-xs **:data-[slot=kbd]:rounded-chip",
+            "transition-[opacity,transform,scale,translate] duration-(--brand-motion-fast) ease-cozy data-ending-style:duration-(--brand-motion-exit) data-instant:transition-none",
+            "data-starting-style:opacity-0 data-starting-style:scale-[0.96] data-ending-style:opacity-0 data-ending-style:scale-[0.96]",
+            "data-[side=bottom]:data-starting-style:-translate-y-1 data-[side=bottom]:data-ending-style:-translate-y-1",
+            "data-[side=top]:data-starting-style:translate-y-1 data-[side=top]:data-ending-style:translate-y-1",
+            "data-[side=left]:data-starting-style:translate-x-1 data-[side=left]:data-ending-style:translate-x-1",
+            "data-[side=right]:data-starting-style:-translate-x-1 data-[side=right]:data-ending-style:-translate-x-1",
+            "data-[side=inline-start]:data-starting-style:translate-x-1 data-[side=inline-start]:data-ending-style:translate-x-1",
+            "data-[side=inline-end]:data-starting-style:-translate-x-1 data-[side=inline-end]:data-ending-style:-translate-x-1",
             className,
           )}
           {...props}
         >
           {children}
           {!hideArrow && (
-            <TooltipPrimitive.Arrow className="bg-foreground fill-foreground z-50 size-2.5 translate-y-[calc(-50%_-_2px)] rotate-45 rounded-sm data-[side=bottom]:top-1 data-[side=inline-end]:top-1/2! data-[side=inline-end]:-left-1 data-[side=inline-end]:-translate-y-1/2 data-[side=inline-start]:top-1/2! data-[side=inline-start]:-right-1 data-[side=inline-start]:-translate-y-1/2 data-[side=left]:top-1/2! data-[side=left]:-right-1 data-[side=left]:-translate-y-1/2 data-[side=right]:top-1/2! data-[side=right]:-left-1 data-[side=right]:-translate-y-1/2 data-[side=top]:-bottom-2.5" />
+            <TooltipPrimitive.Arrow className="bg-foreground fill-foreground z-50 size-2.5 translate-y-[calc(-50%_-_2px)] rotate-45 rounded-[2px] data-[side=bottom]:top-1 data-[side=inline-end]:top-1/2! data-[side=inline-end]:-left-1 data-[side=inline-end]:-translate-y-1/2 data-[side=inline-start]:top-1/2! data-[side=inline-start]:-right-1 data-[side=inline-start]:-translate-y-1/2 data-[side=left]:top-1/2! data-[side=left]:-right-1 data-[side=left]:-translate-y-1/2 data-[side=right]:top-1/2! data-[side=right]:-left-1 data-[side=right]:-translate-y-1/2 data-[side=top]:-bottom-2.5" />
           )}
         </TooltipPrimitive.Popup>
       </TooltipPrimitive.Positioner>

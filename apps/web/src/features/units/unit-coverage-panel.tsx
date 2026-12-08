@@ -6,6 +6,7 @@ import type { BaseKind } from "~/lib/conversion-coverage";
 import { unitKindOrNull } from "~/lib/wasm";
 import { Checkbox } from "~/ui/primitives/checkbox";
 import { Label } from "~/ui/primitives/label";
+import { Skeleton } from "~/ui/primitives/skeleton";
 import { Disclosure } from "~/ui/surfaces/disclosure";
 import { Row } from "~/ui/surfaces/row";
 import { Stack } from "~/ui/surfaces/stack";
@@ -107,9 +108,7 @@ export function UnitCoveragePanel({
             </Row>
           )}
           <Suspense
-            fallback={
-              <div className="h-[260px] animate-pulse border bg-muted/30" />
-            }
+            fallback={<Skeleton className="h-[260px] w-full rounded-sheet" />}
           >
             <UnitMappingGraph
               mappings={mappings}

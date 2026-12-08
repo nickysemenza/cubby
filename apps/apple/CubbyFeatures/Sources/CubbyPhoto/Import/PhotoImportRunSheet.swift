@@ -384,7 +384,7 @@ private struct RunningView: View {
                 if session.progress.analysisPending > 0,
                     session.progress.failedIDs.isEmpty
                 {
-                    Label("Photo details are still processing on this device.", systemImage: "sparkles")
+                    Label("Photo details are still processing on this device.", systemImage: "hourglass")
                         .foregroundStyle(CubbyTokens.graphiteSecondary)
                 }
                 Text("The agent will propose item groups for your review before products are created.")

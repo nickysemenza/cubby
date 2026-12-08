@@ -192,11 +192,11 @@ private struct FieldBox<Content: View>: View {
             .padding(.horizontal, CubbyTokens.Space.md)
             .frame(height: CubbyTokens.touchTarget)
             .background(
-                RoundedRectangle(cornerRadius: CubbyTokens.radiusControl)
+                RoundedRectangle(cornerRadius: CubbyTokens.radiusControl, style: .continuous)
                     .fill(CubbyTokens.surface)
             )
             .overlay(
-                RoundedRectangle(cornerRadius: CubbyTokens.radiusControl)
+                RoundedRectangle(cornerRadius: CubbyTokens.radiusControl, style: .continuous)
                     .strokeBorder(
                         focused ? CubbyTokens.interaction : CubbyTokens.hairline,
                         lineWidth: focused ? 2 : CubbyTokens.hairlineWidth

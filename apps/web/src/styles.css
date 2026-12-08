@@ -69,9 +69,7 @@
   --font-sans: var(--brand-font-sans);
   --font-mono: var(--brand-font-mono);
 
-  /* Sunroom Hybrid comfortable type scale (14px body, 12.5-13px dense controls, 11px floor). */
-  --text-3xs: 0.6875rem; /* 11px */
-  --text-3xs--line-height: 0.9375rem;
+  /* Flatter Paper & Hairline type scale (14px body, 13px dense controls, 11px floor). */
   --text-2xs: 0.6875rem; /* 11px */
   --text-2xs--line-height: 0.9375rem;
   --text-xs: 0.75rem; /* 12px */
@@ -86,6 +84,8 @@
   --text-lg--line-height: 1.375rem;
   --text-xl: 1.375rem; /* 22px */
   --text-xl--line-height: 1.75rem;
+  --text-hero: 2rem; /* 32px hero KPI figure */
+  --text-hero--line-height: 2.25rem;
 
   /* Motion tokens mirrored from @cubby/design-tokens. */
   --ease-cozy: var(--brand-ease-cozy);
@@ -128,7 +128,7 @@
     font-family: var(--font-heading);
   }
   h1 {
-    @apply scroll-m-20 font-display text-xl font-semibold tracking-[-0.025em] text-foreground-strong;
+    @apply scroll-m-20 font-display text-xl font-[650] tracking-[-0.025em] text-foreground-strong;
   }
   h2,
   h3,
@@ -142,10 +142,10 @@
     text-underline-offset: 3px;
   }
   code {
-    @apply relative rounded bg-well px-[0.3rem] py-[0.15rem] font-mono text-xs font-medium;
+    @apply relative rounded-chip bg-well px-[0.3rem] py-[0.15rem] font-mono text-xs font-medium;
   }
   * {
-    @apply border-border outline-ring/50;
+    @apply border-border outline-ring;
   }
   body {
     @apply bg-background font-sans text-base text-foreground antialiased;
@@ -156,12 +156,11 @@
     min-inline-size: 0;
   }
 
-  input:focus:not([cmdk-input]),
-  textarea:focus,
-  [data-slot="combobox-trigger"]:focus {
-    box-shadow:
-      0 0 0 1px var(--card),
-      0 0 0 3px oklch(from var(--ring) l c h / 0.4);
+  input:focus-visible:not([cmdk-input]):not([data-composite-input] input),
+  textarea:focus-visible:not([data-composite-input] textarea),
+  [data-slot="combobox-trigger"]:focus-visible {
+    outline: none;
+    box-shadow: var(--brand-focus-ring);
   }
 
   @media (prefers-reduced-motion: reduce) {
@@ -218,7 +217,11 @@
 }
 
 @utility eyebrow {
-  @apply font-sans text-2xs font-medium tracking-[0.02em] text-muted-foreground;
+  @apply font-sans text-2xs font-medium tracking-[0.01em] text-muted-foreground;
+}
+
+@utility heading-page {
+  @apply font-display text-xl font-[650] tracking-[-0.025em] text-foreground-strong;
 }
 
 /*
@@ -256,9 +259,13 @@
   --border: var(--brand-hairline);
   --input: var(--brand-hairline-strong);
   --input-border: var(--brand-input-border);
+  --input-border-hover: var(--brand-input-border-hover);
+  --menu-focus: var(--brand-menu-focus);
+  --proposal-border: var(--brand-proposal-border);
+  --proposal-surface: var(--brand-proposal-surface);
   --hairline-soft: color-mix(in srgb, var(--brand-hairline) 60%, transparent);
   --hairline-strong: var(--brand-hairline-strong);
-  --checkbox-border: var(--brand-hairline-strong);
+  --checkbox-border: var(--brand-input-border);
   --thumbnail-ring-color: rgb(0 0 0 / 0.1);
 
   /* CTA, Links, Selection, Attention, Urgency */
@@ -280,7 +287,7 @@
   );
   --row-current: color-mix(
     in srgb,
-    var(--brand-interaction) 8.5%,
+    var(--brand-interaction) 7%,
     var(--brand-surface)
   );
   --row-selected: color-mix(in oklab, var(--link) 9%, var(--brand-surface));
@@ -371,29 +378,39 @@
   --border-spine: 1px;
   --border-spine-card: 1px;
 
-  /* Geometry: Sunroom 46px Compact Two-Line + Data-Ink default / 30px Dense mode */
-  --table-row-height: 46px;
-  --table-row-height-dense: 30px;
-  --table-row-height-two-line: 46px;
-  --table-header-height: 32px;
-  --table-cell-leading: 1.25rem;
+  /* Geometry: Higher-density 38px default / 28px compact table mode */
+  --table-row-height: 38px;
+  --table-row-height-dense: 28px;
+  --table-row-height-two-line: 38px;
+  --table-header-height: 30px;
+  --table-cell-leading: 1.2rem;
   --table-checkbox-size: 1rem;
   --table-checkbox-glyph: 0.875rem;
-  --nav-row-height: 30px;
+  --nav-row-height: 28px;
   --pill-height: 22px;
   --pill-font-size: var(--text-2xs);
   --record-pill-height: 22px;
   --record-pill-mark: 16px;
-  --fact-row-height: 2rem;
+  --fact-row-height: 1.75rem;
   --control-height: 32px;
   --control-height-sm: 28px;
   --control-height-xs: 24px;
   --input-height: 32px;
-  --section-gap: 1.25rem;
+  --section-gap: 1rem;
+  --section-heading-pad: 0.375rem;
+  --section-body-gap: 0.5rem;
   --app-sidebar-expanded-width: 12.5rem;
   --app-sidebar-collapsed-width: 3rem;
   --app-sidebar-header-height: 3rem;
   --side-panel-width: 28rem;
+}
+
+@media (min-width: 48rem) and (hover: hover) and (pointer: fine) {
+  :root:not([data-hosted-workspace]) {
+    --section-heading-pad: 0.25rem;
+    --section-body-gap: 0.25rem;
+    --compact-fact-pad: 0.125rem;
+  }
 }
 
 :root[data-theme="dark"],
@@ -406,7 +423,7 @@
   );
   --row-current: color-mix(
     in srgb,
-    var(--brand-interaction) 11%,
+    var(--brand-interaction) 8%,
     var(--brand-surface)
   );
   --shadow-pin-start: 3px 0 4px -3px rgb(0 0 0 / 0.8);
@@ -477,6 +494,10 @@
   --color-border: var(--border);
   --color-input: var(--input);
   --color-input-border: var(--input-border);
+  --color-input-border-hover: var(--input-border-hover);
+  --color-menu-focus: var(--menu-focus);
+  --color-proposal-border: var(--proposal-border);
+  --color-proposal-surface: var(--proposal-surface);
   --color-checkbox-border: var(--checkbox-border);
   --color-ring: var(--ring);
   --color-row-current: var(--row-current);
@@ -597,7 +618,7 @@
   }
 
   .menu-item-base {
-    @apply relative flex cursor-default items-center gap-2 rounded-sm py-1.5 text-sm outline-hidden select-none focus:bg-accent focus:text-accent-foreground data-[disabled]:pointer-events-none data-[disabled]:opacity-50;
+    @apply relative flex cursor-default items-center gap-2 rounded-control py-1.5 text-sm outline-hidden select-none focus:bg-menu-focus focus:text-foreground data-[disabled]:pointer-events-none data-[disabled]:opacity-50;
   }
 
   .command-dialog-styles {
@@ -609,17 +630,15 @@
     box-shadow: var(--shadow-overlay) !important;
   }
 
-  /* Reserved EXCLUSIVELY for unconfirmed AI/machinery proposals. */
+  /* Quiet 1px tinted border + subtle fill reserved for unconfirmed proposals. */
   .iridescent-proposal-frame {
     position: relative;
-    padding: 1.5px;
-    border-radius: calc(var(--brand-radius-sheet) + 1.5px);
-    background: var(--brand-iridescent-border);
-    box-shadow: var(--shadow-sheet);
+    border-radius: var(--brand-radius-sheet);
+    border: 1px solid var(--proposal-border);
+    background: var(--proposal-surface);
   }
   .iridescent-proposal-inner {
-    border-radius: var(--brand-radius-sheet);
-    background: var(--card);
+    border-radius: calc(var(--brand-radius-sheet) - 1px);
   }
   @media (forced-colors: active) {
     .iridescent-proposal-frame {
@@ -627,7 +646,7 @@
     }
   }
 
-  /* Concentric Sunroom surfaces */
+  /* Flatter paper-and-hairline surfaces (shadows belong strictly to floating overlays) */
   .sunroom-tray {
     border-radius: var(--brand-radius-tray);
     background: var(--tray);
@@ -637,7 +656,6 @@
     border-radius: var(--brand-radius-sheet);
     background: var(--card);
     border: 1px solid var(--border);
-    box-shadow: var(--shadow-sheet);
   }
   .sunroom-well {
     border-radius: var(--brand-radius-well);
@@ -667,20 +685,24 @@
 
   /* Table row surfaces */
   .table-row-hover {
-    @apply transition-colors duration-100;
+    transition: background-color var(--brand-motion-fast) var(--brand-ease-cozy);
   }
-  .table-row-hover:hover {
-    background: var(--row-hover);
+  @media (hover: hover) and (pointer: fine) {
+    .table-row-hover:hover {
+      background: var(--row-hover);
+    }
   }
 
   .table-record-row {
     --table-row-surface: var(--card);
     background: var(--table-row-surface);
   }
-  .table-record-row:hover {
-    --table-row-surface: var(--row-hover);
-    background: var(--table-row-surface);
-    box-shadow: none;
+  @media (hover: hover) and (pointer: fine) {
+    .table-record-row:hover {
+      --table-row-surface: var(--row-hover);
+      background: var(--table-row-surface);
+      box-shadow: none;
+    }
   }
   .table-record-row[data-current="true"] {
     --table-row-surface: var(--row-current);
@@ -690,14 +712,18 @@
     --table-row-surface: var(--row-selected);
     background: var(--table-row-surface);
   }
-  .table-record-row[data-state="selected"]:hover {
-    --table-row-surface: var(--row-selected-hover);
+  @media (hover: hover) and (pointer: fine) {
+    .table-record-row[data-state="selected"]:hover {
+      --table-row-surface: var(--row-selected-hover);
+    }
   }
   .table-record-row[data-current="true"][data-state="selected"] {
     --table-row-surface: var(--row-current-selected);
   }
-  .table-record-row[data-current="true"][data-state="selected"]:hover {
-    --table-row-surface: var(--row-current-selected-hover);
+  @media (hover: hover) and (pointer: fine) {
+    .table-record-row[data-current="true"][data-state="selected"]:hover {
+      --table-row-surface: var(--row-current-selected-hover);
+    }
   }
   .table-record-row .table-pinned-cell {
     background: var(--table-row-surface);
@@ -712,11 +738,15 @@
     @apply absolute right-1 -bottom-0.5 left-1 h-px;
     background: var(--primary);
     transform: scaleX(0);
-    transition: transform 150ms ease-out;
+    transition: transform var(--brand-motion-fast) var(--brand-ease-cozy);
   }
-  .nav-link-animated:hover::after,
   .nav-link-animated[data-status="active"]::after {
     transform: scaleX(1);
+  }
+  @media (hover: hover) and (pointer: fine) {
+    .nav-link-animated:hover::after {
+      transform: scaleX(1);
+    }
   }
 
   .thumbnail-ring::after {
@@ -724,8 +754,10 @@
     box-shadow: inset 0 0 0 1px var(--thumbnail-ring-color);
     @apply pointer-events-none absolute inset-0 transition-shadow;
   }
-  .thumbnail-ring:hover::after {
-    @apply ring-2 ring-primary/30;
+  @media (hover: hover) and (pointer: fine) {
+    .thumbnail-ring:hover::after {
+      @apply ring-2 ring-primary/30;
+    }
   }
 
   @media print {
@@ -751,7 +783,6 @@
 
 @media (pointer: coarse) {
   :where(
-    [data-slot="button"],
     [data-slot="input"],
     [data-slot="tabs-trigger"],
     [data-slot="select-trigger"],

@@ -20,7 +20,9 @@ export function SectionPhaseMark({
       data-phase-mark={phase}
       className={cn(
         "grid size-2.25 shrink-0 place-items-center rounded-[2px]",
-        phase === "needs" && "bg-needs",
+        // Citron alone has no edge on a light sheet; an ink ring holds it.
+        phase === "needs" &&
+          "bg-needs ring-1 ring-needs-foreground/45 ring-inset",
         phase === "active" && "bg-running",
         phase === "finished" && "bg-positive",
       )}
@@ -115,8 +117,9 @@ export function SectionHeader({
           key={total.columnId}
           data-section-total={total.columnId}
           className={cn(
-            // Above the sticky label, so a money column near the start keeps its total.
-            "pointer-events-none absolute inset-y-0 z-20 flex items-center truncate px-1 text-xs tabular-nums",
+            // Beneath the sticky label and actions (z-10, opaque), so a total
+            // under a scrolled column never paints over the section's name.
+            "pointer-events-none absolute inset-y-0 z-0 flex items-center truncate px-1 text-xs tabular-nums",
             total.numeric && "justify-end",
           )}
           style={{ insetInlineStart: total.start, width: total.width }}

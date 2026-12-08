@@ -1,4 +1,5 @@
 import type { ExpenseMonthlyAggregate } from "@cubby/schemas/project";
+import { countLabel } from "@cubby/shared/pluralize";
 import { useSuspenseQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { cn } from "cn";
@@ -7,20 +8,14 @@ import { useMemo } from "react";
 
 import { expense } from "~/integrations/tanstack-query/generated/domains/expense.gen";
 import { formatCalendarDay } from "~/lib/date-format";
-import { formatCount, formatCurrency } from "~/lib/number-format";
-import { Button } from "~/ui/primitives/button";
+import { formatCurrency } from "~/lib/number-format";
+import { Badge } from "~/ui/primitives/badge";
 import { EmptyState } from "~/ui/primitives/empty-state";
 import { QuerySection } from "~/ui/primitives/query-section";
-import {
-  DomainDot,
-  SunroomSheet,
-  Tray,
-  TrayHeader,
-  TrayTitle,
-} from "~/ui/surfaces/sunroom";
+import { SunroomSheet } from "~/ui/surfaces/sunroom";
 
 import type { HomeAsOfWindow } from "./home-as-of-window";
-import { HomeRowsLoading } from "./home-list";
+import { HomeRowsLoading, TodaySection } from "./home-list";
 
 function fillRecordedSpendMonths(
   monthly: ExpenseMonthlyAggregate[],
@@ -43,8 +38,7 @@ function fillRecordedSpendMonths(
 /**
  * Six complete/current calendar months of recorded household spend. This is a
  * focused home read over the ledger's existing SQL aggregate, never a second
- * client-side total and never Purchase.statedTotal. The KPI strip and the
- * Monthly spend tray share it.
+ * client-side total and never Purchase.statedTotal.
  */
 function useRecordedSpend(asOf: HomeAsOfWindow) {
   const query = useSuspenseQuery(
@@ -80,24 +74,14 @@ function spendPace(monthly: ExpenseMonthlyAggregate[], today: string) {
   };
 }
 
-/** Home's Monthly spend tray: this month's net, its pace, and recent months. */
+/** Today's Monthly spend: this month's net, its pace, and recent months. */
 export function HomeMoney({ asOf }: { asOf: HomeAsOfWindow }) {
   return (
-    <Tray aria-labelledby="today-money">
-      <TrayHeader>
-        <TrayTitle id="today-money">
-          <DomainDot domain="finance" />
-          Monthly spend
-        </TrayTitle>
-        <Button
-          size="sm"
-          variant="ghost"
-          nativeButton={false}
-          render={<Link to="/finance/expenses" />}
-        >
-          Charts ⇄ Rows →
-        </Button>
-      </TrayHeader>
+    <TodaySection
+      id="today-money"
+      title="Monthly spend"
+      action={<Link to="/finance/expenses">Expenses</Link>}
+    >
       <SunroomSheet className="px-3.5 py-3">
         <QuerySection
           title="recorded spend"
@@ -106,7 +90,7 @@ export function HomeMoney({ asOf }: { asOf: HomeAsOfWindow }) {
           <RecordedSpend asOf={asOf} />
         </QuerySection>
       </SunroomSheet>
-    </Tray>
+    </TodaySection>
   );
 }
 
@@ -133,22 +117,18 @@ function RecordedSpend({ asOf }: { asOf: HomeAsOfWindow }) {
           </div>
           <div className="mt-1 text-xs text-muted-foreground">
             {formatCalendarDay(`${current.month}-01`, "monthShort")} to date ·{" "}
-            {formatCount(current.count)}{" "}
-            {current.count === 1 ? "expense" : "expenses"}
+            {countLabel(current.count, "expense", { formatted: true })}
           </div>
         </div>
         {pace ? (
-          <span
-            className={cn(
-              "rounded-full px-2 py-0.5 font-mono text-xs font-semibold tabular-nums",
-              ahead
-                ? "bg-urgency-surface text-urgency"
-                : "bg-positive-surface text-positive",
-            )}
+          <Badge
+            variant={ahead ? "urgency" : "positive"}
+            size="lg"
+            className="font-mono tabular-nums"
           >
             {ahead ? "+" : "−"}
             {Math.abs(Math.round(pace.delta * 100))}% vs pace
-          </span>
+          </Badge>
         ) : null}
       </div>
       {pace ? (
@@ -184,8 +164,8 @@ function RecordedSpend({ asOf }: { asOf: HomeAsOfWindow }) {
           <p className="flex flex-wrap justify-between gap-x-3 text-xs text-muted-foreground">
             <span>
               Pace {formatCurrency(pace.expected)} by today · average{" "}
-              {formatCurrency(pace.average)} over {pace.priorMonths}{" "}
-              {pace.priorMonths === 1 ? "month" : "months"}
+              {formatCurrency(pace.average)} over{" "}
+              {countLabel(pace.priorMonths, "month")}
             </span>
             {committed > 0 ? (
               <span className="font-mono tabular-nums">

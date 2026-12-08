@@ -682,6 +682,7 @@ export function useEntityPreview(
         <NestedSheet
           open={isInspectorOpen && level === "sheet"}
           title={`${entityLabel(preview.entityKind)} ${preview.id}`}
+          showCloseButton={false}
           onClose={closePreview}
           onOpenFull={canOpenFull ? openDossier : undefined}
         >

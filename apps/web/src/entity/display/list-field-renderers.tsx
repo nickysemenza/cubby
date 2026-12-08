@@ -139,10 +139,13 @@ export const createDataQualityColumn = <TRow extends object>(
       helper.accessor((row) => missingOf(row) ?? undefined, {
         id: "dataQuality",
         header: () => (
-          <SealCheckIcon
-            className="size-3.5 text-muted-foreground"
-            aria-hidden="true"
-          />
+          <span className="inline-flex items-center" title="Data quality">
+            <SealCheckIcon
+              className="size-3.5 text-muted-foreground"
+              aria-hidden="true"
+            />
+            <span className="sr-only">Quality</span>
+          </span>
         ),
         enableSorting: scored,
         sortDescFirst: false,

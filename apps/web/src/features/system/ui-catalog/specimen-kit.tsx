@@ -1,8 +1,6 @@
 import { cn } from "cn";
 import type { ComponentType, ReactNode } from "react";
 
-import { popoverElevationClassName } from "~/ui/surfaces/popover-elevation";
-
 import type { UiCatalogLayer, UiSpecimenId } from "./catalog";
 
 /** One renderer per catalogued specimen of a layer, enforced by the type. */
@@ -44,8 +42,9 @@ export function Demo({
 
 /**
  * The overlay's chrome drawn in place: the same Sheet surface, hairline,
- * radius and floating elevation the portalled layer uses, so the card shows
+ * radius and overlay shadow the portalled layer uses, so the specimen shows
  * what opens without covering the page. The live trigger sits beside it.
+ * The text stays selectable so copy can be lifted from the preview.
  */
 export function StaticOverlay({
   surface = "sheet",
@@ -67,21 +66,21 @@ export function StaticOverlay({
       aria-hidden
       data-static-overlay
       className={cn(
-        popoverElevationClassName,
-        "pointer-events-none grid w-full max-w-sm gap-3 border border-border bg-sheet text-sm text-foreground select-none",
-        surface === "tray" && "rounded-tray p-5",
-        surface === "sheet" && "rounded-sheet p-5",
-        surface === "menu" && "max-w-56 gap-0.5 rounded-sheet p-1",
+        "grid w-full max-w-sm min-w-0 gap-3 border border-border bg-sheet text-sm break-words text-foreground shadow-overlay [&_button]:pointer-events-none",
+        surface === "tray" ? "rounded-tray" : "rounded-sheet",
+        surface === "menu" ? "max-w-56 gap-0.5 p-1" : "p-4",
         className,
       )}
     >
       {title ? (
         <div className="flex flex-col gap-1">
-          <p className="font-heading text-lg/6 font-[650] tracking-[-0.02em] text-foreground-strong">
+          <p className="font-heading text-base font-semibold text-foreground-strong">
             {title}
           </p>
           {description ? (
-            <p className="text-sm text-muted-foreground">{description}</p>
+            <p className="text-xs/relaxed text-muted-foreground">
+              {description}
+            </p>
           ) : null}
         </div>
       ) : null}
@@ -93,7 +92,7 @@ export function StaticOverlay({
   );
 }
 
-/** A static menu row matching `menu-item-base`. */
+/** A static menu row matching `menu-item-base` and the live menu's sizing. */
 export function StaticMenuItem({
   children,
   active = false,
@@ -106,9 +105,9 @@ export function StaticMenuItem({
   return (
     <div
       className={cn(
-        "menu-item-base px-2",
-        active && "bg-accent text-accent-foreground",
-        destructive && "text-destructive",
+        "menu-item-base min-h-7 px-2 [&_svg]:size-4 [&_svg]:shrink-0",
+        active && "bg-menu-focus text-foreground",
+        destructive && "text-destructive [&_svg]:text-destructive",
       )}
     >
       {children}

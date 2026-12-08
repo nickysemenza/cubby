@@ -4,22 +4,20 @@ import CubbyRecords
 import SwiftUI
 
 struct TodayNeedsYouRows: View {
-    /// `rows` sit in a grouped section (Mac Today); `cards` draw each cluster as its own sheet on
-    /// a tray (iPhone and iPad Today), where a decision cluster's sheet wears the iridescent edge.
+    /// `rows` sit in a grouped section (Mac Today); `cards` draw each cluster as its own flat sheet
+    /// on the canvas (iPhone and iPad Today), where a decision cluster's sheet wears the quiet
+    /// proposal edge and tint.
     enum Style { case rows, cards }
 
     let model: TodayNeedsYouModel
     var style: Style = .rows
     @State private var destination: ReviewDestination?
 
-    /// A sheet's concentric corner one tray-padding step inside the tray.
-    private static let cardRadius = CubbyTokens.Radius.tray - CubbyTokens.Space.sm
-
     var body: some View {
         if let digest = model.digest {
             ForEach(digest.groups ?? [], id: \.key) { group in
                 // One grouped action card per cluster. A decision gap is an unconfirmed machinery
-                // proposal, the only thing that wears the iridescent border.
+                // proposal, the only thing that wears the proposal border.
                 let isProposal = group.gapKind == .decision
                 Button {
                     destination = ReviewDestination(cluster: group.key)
@@ -35,36 +33,37 @@ struct TodayNeedsYouRows: View {
                                 .font(.subheadline.weight(.medium))
                                 .foregroundStyle(CubbyTokens.foreground)
                             if let entity = EntityKey(rawValue: group.entity) {
-                                HStack(spacing: 3) {
-                                    if isProposal {
-                                        Image(systemName: "sparkle")
-                                            .imageScale(.small)
-                                            .accessibilityHidden(true)
-                                    }
-                                    Text(
-                                        isProposal
-                                            ? "\(EntityCatalog[entity].plural) · proposal"
-                                            : EntityCatalog[entity].plural
-                                    )
-                                }
+                                Text(
+                                    isProposal
+                                        ? "\(EntityCatalog[entity].plural) · Suggested"
+                                        : EntityCatalog[entity].plural
+                                )
                                 .font(.caption)
                                 .foregroundStyle(CubbyTokens.graphiteSecondary)
                             }
                         }
                         Spacer(minLength: CubbyTokens.Space.sm)
-                        LiveCountBadge(count: group.count, attention: true)
+                        // Cards sit under a heading that already carries the citron total, so each
+                        // cluster states its own count plainly rather than repeating the badge.
+                        if style == .cards {
+                            Text(group.count, format: .number)
+                                .font(.caption.weight(.semibold).monospacedDigit())
+                                .foregroundStyle(CubbyTokens.graphiteSecondary)
+                        } else {
+                            LiveCountBadge(count: group.count, attention: true)
+                        }
                         Text(isProposal ? "Review" : "Open")
                             .font(.caption.weight(.semibold))
                             .foregroundStyle(CubbyTokens.interaction)
                     }
-                    .modifier(ClusterFrame(style: style, isProposal: isProposal, cardRadius: Self.cardRadius))
+                    .modifier(ClusterFrame(style: style, isProposal: isProposal))
                 }
                 .buttonStyle(.plain)
                 .accessibilityIdentifier("today.needsYou.\(group.key)")
             }
             if digest.count == 0 {
                 Text("Nothing needs you.").foregroundStyle(.secondary)
-                    .modifier(ClusterFrame(style: style, isProposal: false, cardRadius: Self.cardRadius))
+                    .modifier(ClusterFrame(style: style, isProposal: false))
             }
             Button(digest.count == 0 ? "Open Work" : "Open Work · \(digest.count.formatted())") {
                 destination = ReviewDestination(cluster: nil)
@@ -102,7 +101,6 @@ struct TodayNeedsYouRows: View {
     private struct ClusterFrame: ViewModifier {
         let style: Style
         let isProposal: Bool
-        let cardRadius: CGFloat
 
         func body(content: Content) -> some View {
             switch style {
@@ -118,8 +116,10 @@ struct TodayNeedsYouRows: View {
                     .padding(.horizontal, CubbyTokens.Space.md)
                     .padding(.vertical, CubbyTokens.Space.xs)
                     .frame(maxWidth: .infinity, minHeight: CubbyTokens.touchTarget, alignment: .leading)
-                    .sunroomSurface(.sheet)
-                    .iridescentProposal(isProposal, cornerRadius: cardRadius)
+                    .sunroomSurface(
+                        .sheet, fill: isProposal ? CubbyTokens.proposalSurface : CubbyTokens.surface
+                    )
+                    .iridescentProposal(isProposal)
                     .contentShape(Rectangle())
             }
         }

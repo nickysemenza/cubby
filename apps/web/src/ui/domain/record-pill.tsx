@@ -117,15 +117,17 @@ export function RecordPill({
       className={cn(
         // Sunroom entity pill: a warm Well fill on the chip radius, led by the
         // record's domain mark, so a reference reads as a place, not a link.
-        "inline-flex min-h-(--record-pill-height) max-w-full min-w-0 items-center gap-1 overflow-hidden rounded-chip border border-border bg-well py-px pr-1.5 pl-0.5 align-middle text-xs leading-none font-normal text-foreground transition-colors duration-(--brand-motion-fast)",
+        "inline-flex min-h-(--record-pill-height) max-w-full min-w-0 items-center gap-1 overflow-hidden rounded-chip border border-border bg-well py-px ps-0.5 pe-1.5 align-middle text-xs leading-none font-normal text-foreground transition-colors duration-(--brand-motion-fast)",
         state === "deleted" &&
           "border-dashed bg-transparent text-muted-foreground",
         state === "current" && "border-hairline-strong bg-tray",
         state === "selected" &&
           "border-primary/50 bg-action-create-surface font-medium text-primary",
+        // Only a pill inside a link or button answers hover; a static pill
+        // must not promise a click it cannot take.
         state !== "current" &&
           state !== "selected" &&
-          "hover:border-hairline-strong hover:bg-tray",
+          "in-[a,button]:hover:border-hairline-strong in-[a,button]:hover:bg-tray",
       )}
     >
       <span className="flex size-(--record-pill-mark) shrink-0 items-center justify-center">
@@ -153,6 +155,7 @@ export function RecordPill({
           )}
         >
           <span
+            data-record-pill-name=""
             className={cn(
               "font-medium",
               state === "deleted" && "line-through",
@@ -173,6 +176,7 @@ export function RecordPill({
         </span>
       ) : (
         <span
+          data-record-pill-name=""
           className={cn(
             "min-w-0",
             state === "deleted" && "line-through",
@@ -185,7 +189,7 @@ export function RecordPill({
       {fact ? (
         <span
           className={cn(
-            "shrink-0 self-stretch border-l border-border pl-1.5 font-mono text-foreground-secondary tabular-nums",
+            "shrink-0 self-stretch border-s border-border ps-1.5 font-mono text-foreground-secondary tabular-nums",
             "flex items-center",
             fact.negative && "text-destructive",
           )}

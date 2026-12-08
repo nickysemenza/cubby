@@ -96,7 +96,7 @@ describe("FileDropField", () => {
       },
     });
     expect(
-      await screen.findByText("You can only upload a maximum of 1 files."),
+      await screen.findByText("You can upload up to 1 file at a time."),
     ).toBeInTheDocument();
   });
 

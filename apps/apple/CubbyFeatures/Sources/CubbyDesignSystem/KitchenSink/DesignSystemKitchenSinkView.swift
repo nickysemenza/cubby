@@ -142,9 +142,12 @@ package struct DesignSystemKitchenSinkView: View {
                 }
                 .padding(.horizontal, CubbyTokens.Space.sm)
                 .padding(.vertical, 6)
-                .background(CubbyTokens.well, in: RoundedRectangle(cornerRadius: CubbyTokens.Radius.control))
+                .background(
+                    CubbyTokens.well,
+                    in: RoundedRectangle(cornerRadius: CubbyTokens.Radius.control, style: .continuous)
+                )
                 .overlay(
-                    RoundedRectangle(cornerRadius: CubbyTokens.Radius.control)
+                    RoundedRectangle(cornerRadius: CubbyTokens.Radius.control, style: .continuous)
                         .strokeBorder(CubbyTokens.hairline, lineWidth: CubbyTokens.hairlineWidth)
                 )
             }

@@ -287,7 +287,7 @@ export function LocationVisual({
         <PrimaryImage location={location} displayWidth={size} />
         {showChildCount && visual.childCount > 0 && (
           <span
-            className="absolute right-0 bottom-0 flex min-w-4 items-center justify-center bg-foreground px-1 font-mono text-3xs text-background tabular-nums"
+            className="absolute right-0 bottom-0 flex min-w-4 items-center justify-center bg-foreground px-1 font-mono text-2xs text-background tabular-nums"
             title={`${visual.childCount} child ${visual.childCount === 1 ? "location" : "locations"}`}
           >
             {visual.childCount}

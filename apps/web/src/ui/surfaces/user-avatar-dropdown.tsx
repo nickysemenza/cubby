@@ -1,13 +1,10 @@
 import { useEffect, useState } from "react";
 
+import { Skeleton } from "~/ui/primitives/skeleton";
+
 /** The account trigger's footprint until the session and menu load. */
 export function AccountPlaceholder() {
-  return (
-    <div
-      className="size-10 rounded-full bg-muted/60 motion-safe:animate-pulse md:size-7"
-      aria-hidden
-    />
-  );
+  return <Skeleton className="size-10 rounded-full md:size-7" />;
 }
 
 type AccountMenu =

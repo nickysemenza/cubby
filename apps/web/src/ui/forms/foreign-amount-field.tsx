@@ -69,6 +69,9 @@ export function ForeignAmountInput({
   placeholder,
   ariaInvalid,
   ariaDescribedBy,
+  "aria-label": ariaLabel,
+  "aria-invalid": ariaInvalidAttr,
+  "aria-describedby": ariaDescribedByAttr,
 }: {
   id?: string;
   name?: string;
@@ -78,8 +81,13 @@ export function ForeignAmountInput({
   onBlur?: () => void;
   disabled?: boolean;
   placeholder?: string;
+  /** Alias of `aria-invalid`; the standard attribute wins when both are set. */
   ariaInvalid?: boolean;
+  /** Alias of `aria-describedby`; the standard attribute wins when both are set. */
   ariaDescribedBy?: string;
+  "aria-label"?: string;
+  "aria-invalid"?: boolean;
+  "aria-describedby"?: string;
 }) {
   const code = currency?.trim().toUpperCase() || null;
   const digits = code ? currencyMinorDigits(code) : 2;
@@ -94,48 +102,43 @@ export function ForeignAmountInput({
   }, [majorFromProp]);
 
   return (
-    <div className={prefix ? "relative [&_input]:pl-10" : undefined}>
-      {prefix ? (
-        <span className="pointer-events-none absolute top-1/2 left-3 -translate-y-1/2 font-mono text-xs text-muted-foreground">
-          {prefix}
-        </span>
-      ) : null}
-      <NumberInput
-        id={id}
-        name={name}
-        value={draftMajor}
-        disabled={disabled || !code}
-        step={step}
-        format={{
-          minimumFractionDigits: digits,
-          maximumFractionDigits: digits,
-        }}
-        placeholder={
-          placeholder ??
-          (!code
-            ? "Select currency first"
-            : digits === 0
-              ? "0"
-              : digits === 3
-                ? "0.000"
-                : "0.00")
+    <NumberInput
+      id={id}
+      name={name}
+      startAdornment={prefix}
+      value={draftMajor}
+      disabled={disabled || !code}
+      step={step}
+      format={{
+        minimumFractionDigits: digits,
+        maximumFractionDigits: digits,
+      }}
+      placeholder={
+        placeholder ??
+        (!code
+          ? "Select currency first"
+          : digits === 0
+            ? "0"
+            : digits === 3
+              ? "0.000"
+              : "0.00")
+      }
+      onBlur={onBlur}
+      onValueChange={(nextMajor) => {
+        setDraftMajor(nextMajor);
+        if (nextMajor == null || !code) {
+          onMinorChange(null);
+          return;
         }
-        onBlur={onBlur}
-        onValueChange={(nextMajor) => {
-          setDraftMajor(nextMajor);
-          if (nextMajor == null || !code) {
-            onMinorChange(null);
-            return;
-          }
-          try {
-            onMinorChange(sourceMajorToMinor(nextMajor, code));
-          } catch {
-            // SILENT: keep draft editable while the user types intermediate decimal precision.
-          }
-        }}
-        aria-invalid={ariaInvalid}
-        aria-describedby={ariaDescribedBy}
-      />
-    </div>
+        try {
+          onMinorChange(sourceMajorToMinor(nextMajor, code));
+        } catch {
+          // SILENT: keep draft editable while the user types intermediate decimal precision.
+        }
+      }}
+      aria-label={ariaLabel}
+      aria-invalid={ariaInvalidAttr ?? ariaInvalid}
+      aria-describedby={ariaDescribedByAttr ?? ariaDescribedBy}
+    />
   );
 }

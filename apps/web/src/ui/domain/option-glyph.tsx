@@ -31,13 +31,17 @@ function loadOptionGlyph(name: string): Promise<Icon | null> {
 }
 
 function useOptionGlyph(name: string): Icon | null {
-  const [icon, setIcon] = useState<Icon | null>(() => loaded.get(name) ?? null);
-  const current = loaded.get(name) ?? icon;
+  // Keyed by name: a changed `name` never shows the previous glyph while the
+  // new one loads.
+  const [state, setState] = useState<{ name: string; icon: Icon | null }>(
+    () => ({ name, icon: loaded.get(name) ?? null }),
+  );
+  const current = loaded.get(name) ?? (state.name === name ? state.icon : null);
   useEffect(() => {
     if (loaded.has(name)) return;
     let live = true;
-    void loadOptionGlyph(name).then((next) => {
-      if (live) setIcon(() => next);
+    void loadOptionGlyph(name).then((icon) => {
+      if (live) setState({ name, icon });
     });
     return () => {
       live = false;
@@ -78,6 +82,7 @@ export function OptionGlyph({
       weight={weight}
       className={box}
       style={color ? { color } : undefined}
+      role={label ? "img" : undefined}
       aria-hidden={label ? undefined : true}
       aria-label={label}
     />

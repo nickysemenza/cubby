@@ -12,14 +12,15 @@ export function TileOverlay({
   return (
     <>
       {count != null && count > 0 && (
-        <span className="absolute right-1.5 bottom-1.5 rounded-sm bg-black/65 px-1.5 py-0.5 font-mono text-2xs leading-none font-medium text-white tabular-nums backdrop-blur-[2px]">
+        <span className="absolute end-1.5 bottom-1.5 rounded-chip bg-black/65 px-1.5 py-0.5 font-mono text-2xs leading-none font-medium text-white tabular-nums backdrop-blur-[2px]">
           +{count}
         </span>
       )}
       {remove && (
         <RemoveButton
           {...remove}
-          className="absolute top-1 right-1 z-20 bg-background text-muted-foreground"
+          // A solid bordered plate so the button holds on a light photo too.
+          className="absolute end-1 top-1 z-20 border border-hairline-strong bg-sheet/95 text-foreground shadow-overlay hover:bg-sheet"
         />
       )}
     </>

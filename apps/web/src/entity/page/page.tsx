@@ -129,7 +129,7 @@ interface PageBareProps {
   variant: "bare";
   children: ReactNode;
   layout?: PageLayout;
-  /** Lay the page's white cards on the grey page canvas (Today). */
+  /** Render the page on the paper-canvas backdrop (`bg-page-canvas`). */
   canvas?: boolean;
 }
 
@@ -153,10 +153,7 @@ interface PageListProps extends PageBaseProps {
    * table renderers stay flush so their rules can reach the viewport edge.
    */
   bodyGutter?: "none" | "standard";
-  /**
-   * The page lays white cards on the grey page canvas (Settings, Account,
-   * Work queue) instead of sitting on the white surface.
-   */
+  /** Render the page on the paper-canvas backdrop (`bg-page-canvas`). */
   canvas?: boolean;
 }
 
@@ -224,7 +221,7 @@ function ListPageShell(props: PageListProps) {
       : null;
   const page = (
     <PageWrapper layout={layout}>
-      <div>
+      <div className="scroll-pt-[calc(var(--app-chrome-top)+3rem)]">
         <ListPageHeader
           title={title}
           eyebrow={eyebrow}
@@ -252,7 +249,7 @@ function ListPageShell(props: PageListProps) {
   return <PageCanvas canvas={props.canvas}>{page}</PageCanvas>;
 }
 
-/** The grey page canvas under a page's white cards, when it asks for one. */
+/** Paper-canvas backdrop under a page when it opts in. */
 function PageCanvas({
   canvas = false,
   children,
@@ -322,12 +319,10 @@ function DetailPageShell(props: PageDetailProps) {
     <PageWrapper layout={props.workspace ? "full" : props.layout}>
       <div
         data-record-page
-        // A header block's crumb row scrolls away; its 40px title band stays.
-        className={
-          props.workspace
-            ? undefined
-            : "space-y-2 [--record-crumb-height:1rem] md:[--record-title-height:2.5rem]"
-        }
+        className={cn(
+          "scroll-pt-[calc(var(--app-chrome-top)+3rem)]",
+          !props.workspace && "space-y-3",
+        )}
       >
         {props.workspace ? null : <DetailPageHeader {...header} />}
         <PageIdentityContext.Provider value={null}>

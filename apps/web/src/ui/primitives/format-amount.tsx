@@ -112,14 +112,23 @@ export const formatAmounts = (
 /**
  * Helper function for rendering a hoverable unit icon with tooltip
  */
-export const getHoverableMeasureUnitIcon = (x: string) => (
-  <LazyTooltip content={() => <p>{wasm.amount_kind({ unit: x, value: 1 })}</p>}>
-    <button type="button">
-      {wasm.is_valid_unit(x, []) ? (
-        <CheckIcon aria-label="Known unit" className="size-4 text-positive" />
-      ) : (
-        <XIcon aria-label="Unknown unit" className="size-4 text-destructive" />
-      )}
-    </button>
-  </LazyTooltip>
-);
+export const getHoverableMeasureUnitIcon = (x: string) => {
+  const valid = wasm.is_valid_unit(x, []);
+  return (
+    <LazyTooltip
+      content={() => <p>{wasm.amount_kind({ unit: x, value: 1 })}</p>}
+    >
+      <button
+        type="button"
+        aria-label={valid ? `Known unit: ${x}` : `Unknown unit: ${x}`}
+        className="inline-flex size-6 items-center justify-center rounded-control outline-none focus-visible:ring-2 focus-visible:ring-ring"
+      >
+        {valid ? (
+          <CheckIcon aria-hidden="true" className="size-4 text-positive" />
+        ) : (
+          <XIcon aria-hidden="true" className="size-4 text-destructive" />
+        )}
+      </button>
+    </LazyTooltip>
+  );
+};

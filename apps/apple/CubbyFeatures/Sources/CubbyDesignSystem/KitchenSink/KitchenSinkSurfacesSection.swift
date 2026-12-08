@@ -2,8 +2,7 @@ import CubbyKit
 import Foundation
 import SwiftUI
 
-/// Layer 3 — Surfaces specimens (`TrayContainer`, `SheetCard`, `WellInset`, `DawnDuskHeader`,
-/// `ScreenStyle`).
+/// Layer 3 — Surfaces specimens (`TrayContainer`, `SheetCard`, `WellInset`, `ScreenStyle`).
 enum KitchenSinkSurfacesSection {
     static let entries: [DesignSystemCatalogEntry] = [
         .rendered(
@@ -12,7 +11,7 @@ enum KitchenSinkSurfacesSection {
             title: "TrayContainer & LiveCountBadge",
             files: ["Surfaces/TrayContainer.swift"],
             summary:
-                "Warm 18pt concentric Tray container with optional header, domain tint, and plain or citron LiveCountBadge."
+                "Warm 10pt Tray for sidebar, inspector and edge panels with optional header, domain tint, and plain or citron LiveCountBadge."
         ) { TrayContainerSpecimen(config: $0) },
         .rendered(
             "sheetCard",
@@ -20,7 +19,7 @@ enum KitchenSinkSurfacesSection {
             title: "SheetCard, SheetCardDivider & SunroomSurface",
             files: ["Surfaces/SheetCard.swift"],
             summary:
-                "Concentric Canvas → Tray → Sheet → Well surface ladder, SheetCard rows with dividers, and .sunroomSurface(_:)."
+                "Flat paper-and-hairline sheets: titled groups of 8pt SheetCards on the canvas, rows parted by dividers, and .sunroomSurface(_:)."
         ) { SheetCardSpecimen(config: $0) },
         .rendered(
             "wellInset",
@@ -28,16 +27,8 @@ enum KitchenSinkSurfacesSection {
             title: "WellInset",
             files: ["Surfaces/WellInset.swift"],
             summary:
-                "Recessed 9pt Well container inside sheets for quoted evidence, payloads, and grouped facts."
+                "Recessed 6pt Well fill (no stroke) inside sheets for quoted evidence, payloads, and grouped facts."
         ) { WellInsetSpecimen(config: $0) },
-        .rendered(
-            "dawnDuskHeader",
-            layer: .surfaces,
-            title: "DawnDuskHeader & DayPhase",
-            files: ["Surfaces/DawnDuskHeader.swift"],
-            summary:
-                "3×3 MeshGradient Today header adapting across dawn, day, dusk, and night phases in Light and Warm Dark."
-        ) { DawnDuskHeaderSpecimen(config: $0) },
         .rendered(
             "screenStyle",
             layer: .surfaces,
@@ -92,25 +83,29 @@ private struct SheetCardSpecimen: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: CubbyTokens.Space.md) {
-            Text("Concentric ladder: Canvas → Tray (18pt) → Sheet (concentric) → Well (concentric)")
+            Text("Flat paper and hairline: Canvas → Sheet (8pt) → Well (6pt)")
                 .cubbyEyebrow()
             VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
-                Text("Canvas ground").font(.caption2).foregroundStyle(CubbyTokens.graphiteSecondary)
-                TrayContainer("Tray step", symbol: "rectangle.3.group") {
-                    SheetCard(padding: CubbyTokens.Space.sm, spacing: CubbyTokens.Space.sm) {
-                        Text("Sheet step").font(.subheadline.weight(.semibold))
-                        WellInset {
-                            Text("Well step — recessed, no border stroke")
-                                .font(.caption)
-                                .foregroundStyle(CubbyTokens.foregroundSecondary)
-                        }
+                Text("Titled group on the canvas")
+                    .font(.cubbyTitle)
+                    .foregroundStyle(CubbyTokens.foreground)
+                    .padding(.horizontal, CubbyTokens.Space.xs)
+                SheetCard(padding: CubbyTokens.Space.sm, spacing: CubbyTokens.Space.sm) {
+                    Text("Sheet step").font(.subheadline.weight(.semibold))
+                    WellInset {
+                        Text("Well step — recessed, no border stroke")
+                            .font(.caption)
+                            .foregroundStyle(CubbyTokens.foregroundSecondary)
                     }
                 }
             }
             .padding(CubbyTokens.Space.sm)
-            .background(CubbyTokens.canvas, in: RoundedRectangle(cornerRadius: CubbyTokens.Radius.tray))
+            .background(
+                CubbyTokens.canvas,
+                in: RoundedRectangle(cornerRadius: CubbyTokens.Radius.tray, style: .continuous)
+            )
             .overlay(
-                RoundedRectangle(cornerRadius: CubbyTokens.Radius.tray)
+                RoundedRectangle(cornerRadius: CubbyTokens.Radius.tray, style: .continuous)
                     .strokeBorder(CubbyTokens.hairline, lineWidth: CubbyTokens.hairlineWidth)
             )
 
@@ -159,72 +154,6 @@ private struct WellInsetSpecimen: View {
             WellInset(padding: CubbyTokens.Space.md) {
                 LabeledContent("Storage") { Text("Pantry Shelf B").font(.subheadline) }
                 LabeledContent("Par level") { Text("2 bottles").font(.subheadline).monospacedDigit() }
-            }
-        }
-    }
-}
-
-private struct DawnDuskHeaderSpecimen: View {
-    let config: KitchenSinkConfig
-    @State private var selectedHour = 7
-
-    private static let fixedCalendar: Calendar = {
-        var calendar = Calendar(identifier: .gregorian)
-        calendar.timeZone = TimeZone(secondsFromGMT: 0) ?? .current
-        return calendar
-    }()
-
-    private func date(hour: Int) -> Date {
-        Self.fixedCalendar.date(
-            from: DateComponents(year: 2026, month: 6, day: 15, hour: hour, minute: 30)
-        ) ?? .now
-    }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: CubbyTokens.Space.md) {
-            ChoiceStrip(
-                "Day phase",
-                selection: $selectedHour,
-                options: [
-                    (7, "Dawn"),
-                    (13, "Day"),
-                    (18, "Dusk"),
-                    (22, "Night"),
-                ]
-            )
-
-            DawnDuskHeader(
-                title: config.worstCase ? "Thursday, September 24 — Autumn Pantry Reset" : "Today",
-                subtitle: config.worstCase
-                    ? "14 tasks due · 3 meals planned · 7 proposals waiting"
-                    : "4 tasks · 2 meals planned",
-                date: date(hour: selectedHour)
-            ) {
-                LiveCountBadge(count: config.worstCase ? 19 : 3, attention: true)
-            }
-            .environment(\.calendar, Self.fixedCalendar)
-
-            Text("All four household phases").cubbyEyebrow()
-            LazyVGrid(
-                columns: [GridItem(.adaptive(minimum: 220), spacing: CubbyTokens.Space.sm)],
-                spacing: CubbyTokens.Space.sm
-            ) {
-                ForEach(
-                    [(7, "Dawn · 07:30"), (13, "Day · 13:30"), (18, "Dusk · 18:30"), (22, "Night · 22:30")],
-                    id: \.0
-                ) {
-                    hour, label in
-                    DawnDuskHeader(title: label, subtitle: "Sunroom mesh", date: date(hour: hour))
-                        .environment(\.calendar, Self.fixedCalendar)
-                }
-            }
-
-            if config.reduceMotion {
-                Text(
-                    "Reduce Motion active: DawnDuskHeader stays static and updates only on phase boundaries."
-                )
-                .font(.caption)
-                .foregroundStyle(CubbyTokens.graphiteSecondary)
             }
         }
     }

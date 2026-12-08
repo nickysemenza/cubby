@@ -7,9 +7,10 @@ import { SourceStack } from "./source-stack";
 export type DecisionLevel = "own" | "source" | "cubby" | "waiting" | "pending";
 
 /**
- * One chain in precedence order with the deciding level filled and the rest
- * muted. The rows never change between load states; only their words and the
- * deciding level fill in.
+ * One chain in precedence order with the deciding level filled. Levels above
+ * the decider were consulted and came up empty ("Skipped"); levels below it
+ * were never reached ("Not consulted"). The rows never change between load
+ * states; only their words and the deciding level fill in.
  */
 export function DecisionLevels({
   deciding,
@@ -22,10 +23,23 @@ export function DecisionLevels({
     children?: ReactNode;
   }[];
 }) {
+  const decidingAt =
+    deciding === undefined
+      ? -1
+      : rows.findIndex((row) => row.level === deciding);
   return (
     <SourceStack
-      label="Value decision chain"
-      rows={rows.map((row) => {
+      label="Where this value comes from"
+      rows={rows.map((row, index) => {
+        if (decidingAt >= 0 && index > decidingAt) {
+          return {
+            key: row.level,
+            status: "unconsulted",
+            statusLabel: "Not consulted",
+            title: row.title,
+            children: row.children,
+          };
+        }
         const status =
           row.level !== deciding
             ? "skipped"

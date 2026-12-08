@@ -440,7 +440,7 @@ function EntityTypesFilterSection({
                   type="button"
                   aria-label={`Isolate ${label}`}
                   onClick={() => onIsolateEntityKind(entityKind)}
-                  className="rounded-sm px-1 py-0.5 text-3xs font-medium text-muted-foreground opacity-0 transition-opacity group-hover/filter-row:opacity-100 hover:bg-muted hover:text-foreground focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+                  className="rounded-sm px-1 py-0.5 text-2xs font-medium text-muted-foreground opacity-0 transition-opacity group-hover/filter-row:opacity-100 hover:bg-muted hover:text-foreground focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
                 >
                   Only
                 </button>
@@ -502,7 +502,7 @@ function RelationshipTypesFilterSection({
               )}
             >
               <span className="truncate">{rel.label}</span>
-              <span className="font-mono text-3xs text-muted-foreground tabular-nums">
+              <span className="font-mono text-2xs text-muted-foreground tabular-nums">
                 {formatCount(rel.count)}
               </span>
             </button>

@@ -3,7 +3,7 @@ import Foundation
 import SwiftUI
 
 /// Layer 4 — DataInk specimens (`CompactEntityRow`, `ProgressMeter`, `StockBurnBar`,
-/// `KPICapsuleStrip`, `MonogramTile`, `DateDisplay`, `Thumb`, `WrappingFactsLayout`).
+/// `MonogramTile`, `DateDisplay`, `Thumb`, `WrappingFactsLayout`).
 enum KitchenSinkDataInkSection {
     static let entries: [DesignSystemCatalogEntry] = [
         .rendered(
@@ -30,14 +30,6 @@ enum KitchenSinkDataInkSection {
             summary:
                 "Inline remaining-stock bar with aligned days-left countdown and terracotta urgency below threshold."
         ) { StockBurnBarSpecimen(config: $0) },
-        .rendered(
-            "kpiCapsuleStrip",
-            layer: .dataInk,
-            title: "KPICapsuleStrip",
-            files: ["DataInk/KPICapsuleStrip.swift"],
-            summary:
-                "Horizontally snapping hero KPI capsules (plain, attention citron, urgency terracotta, positive) stacking at AX sizes."
-        ) { KPICapsuleStripSpecimen(config: $0) },
         .rendered(
             "monogramTile",
             layer: .dataInk,
@@ -211,63 +203,6 @@ private struct StockBurnBarSpecimen: View {
             Text(label).font(.subheadline)
             Spacer(minLength: CubbyTokens.Space.sm)
             StockBurnBar(fraction: fraction, daysLeft: daysLeft)
-        }
-    }
-}
-
-private struct KPICapsuleStripSpecimen: View {
-    let config: KitchenSinkConfig
-    @State private var lastTapped: String?
-
-    private var capsules: [KPICapsule] {
-        [
-            KPICapsule(
-                id: "needs",
-                label: "Needs you",
-                value: config.worstCase ? "148" : "3",
-                detail: config.worstCase ? "24 proposals · 124 matches" : "2 proposals",
-                symbol: "bolt.fill",
-                tone: .attention
-            ),
-            KPICapsule(
-                id: "overdue",
-                label: "Overdue",
-                value: config.worstCase ? "27" : "2",
-                detail: config.worstCase ? "Oldest 42 days past due" : "1 today",
-                symbol: "exclamationmark.triangle.fill",
-                tone: .urgency
-            ),
-            KPICapsule(
-                id: "stocked",
-                label: "Pantry health",
-                value: "94%",
-                detail: config.worstCase ? "382 of 406 staples above par" : "On par",
-                symbol: "checkmark.circle.fill",
-                tone: .positive
-            ),
-            KPICapsule(
-                id: "meals",
-                label: "Meals today",
-                value: "3",
-                detail: config.worstCase ? "1,940 kcal planned · 112 g protein" : "Dinner prepped",
-                symbol: "fork.knife",
-                tone: .plain
-            ),
-        ]
-    }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
-            KPICapsuleStrip(capsules: capsules) { tapped in
-                lastTapped = "\(tapped.label): \(tapped.value)"
-            }
-            .padding(.horizontal, -CubbyTokens.Space.md)
-
-            if let lastTapped {
-                Text("Tapped capsule: \(lastTapped)")
-                    .font(.caption)
-                    .foregroundStyle(CubbyTokens.graphiteSecondary)
-            }
         }
     }
 }

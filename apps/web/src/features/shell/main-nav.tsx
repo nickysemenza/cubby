@@ -34,8 +34,8 @@ export function MainNav({ className, onSearchClick, ...props }: MainNavProps) {
     >
       <Link to="/" className="flex min-h-11 shrink-0 items-center md:min-h-0">
         <Row align="center" gap="sm">
-          <img src={LOGO_SRC} alt="" className="size-6 sm:size-7" />
-          <span className="self-center font-heading text-lg font-bold tracking-tight whitespace-nowrap text-foreground sm:text-xl">
+          <img src={LOGO_SRC} alt="" className="size-5" />
+          <span className="self-center font-heading text-base font-semibold tracking-[-0.025em] whitespace-nowrap text-foreground-strong">
             Cubby
           </span>
         </Row>
