@@ -43,6 +43,7 @@ export function RowQuickAction<TRow extends { id: string | number }>({
       size="xs"
       disabled={pending}
       className={cn(
+        "shadow-[-10px_0_10px_-2px_var(--table-row-surface)]",
         !needs &&
           "opacity-0 group-hover/row:opacity-100 focus-visible:opacity-100",
       )}

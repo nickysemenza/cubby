@@ -520,21 +520,26 @@ function MachineryCounts({ read }: { read: Machinery }) {
     { label: "Cost", value: machineryCostLabel(read.totalCostMicros) },
   ];
   return (
-    <dl data-machinery-counts className="grid grid-cols-4">
-      {cells.map((cell) => (
-        <div
-          key={cell.label}
-          className="flex min-w-0 flex-col-reverse border-s border-hairline-soft ps-2 first:border-s-0 first:ps-0"
-        >
-          <dt className="truncate text-2xs text-muted-foreground">
-            {cell.label}
-          </dt>
-          <dd className="truncate font-mono text-sm font-semibold text-foreground-strong tabular-nums">
-            {cell.value}
-          </dd>
-        </div>
-      ))}
-    </dl>
+    <div className="@container/machinery-counts">
+      <dl
+        data-machinery-counts
+        className="grid grid-cols-2 gap-y-2 @min-[24rem]/machinery-counts:grid-cols-4 @min-[24rem]/machinery-counts:gap-y-0"
+      >
+        {cells.map((cell) => (
+          <div
+            key={cell.label}
+            className="flex min-w-0 flex-col-reverse border-s border-hairline-soft ps-2.5 nth-[2n+1]:border-s-0 nth-[2n+1]:ps-0 @min-[24rem]/machinery-counts:first:border-s-0 @min-[24rem]/machinery-counts:first:ps-0 @min-[24rem]/machinery-counts:nth-[2n+1]:border-s @min-[24rem]/machinery-counts:nth-[2n+1]:ps-2"
+          >
+            <dt className="truncate text-2xs text-muted-foreground">
+              {cell.label}
+            </dt>
+            <dd className="truncate font-mono text-sm font-semibold text-foreground-strong tabular-nums">
+              {cell.value}
+            </dd>
+          </div>
+        ))}
+      </dl>
+    </div>
   );
 }
 
