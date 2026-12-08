@@ -44,6 +44,8 @@ const datasetName = (options?: AnalyticsEngineSqlOptions): string => {
  * back: `"lifetime"` and `180` both mean "every retained call" (the last 90 days).
  */
 const ANALYTICS_ENGINE_RETENTION_DAYS = 90;
+/** A call's own row; `double5 = 1` marks a further entity's attribution row. */
+const CALL_ROWS = "double5 = 0";
 
 export function mcpUsageSince(window: McpUsageWindow): Date {
   const days =
@@ -244,6 +246,8 @@ export async function getMcpUsageAggregateData(
   const indexFilter = `index1 = ${sqlStringLiteral(TELEMETRY_EVENT_INDEX.mcpToolCall)}`;
   const since = mcpUsageSince(window);
   const periodWhere = `${indexFilter} AND timestamp >= ${sqlDateTimeLiteral(since)}`;
+  // A mixed-entity call's further entities count in the entity breakdown only.
+  const callsWhere = `${periodWhere} AND ${CALL_ROWS}`;
 
   const successLiteral = sqlStringLiteral(
     mcpToolCallOutcomeSchema.enum.success,
@@ -270,7 +274,7 @@ export async function getMcpUsageAggregateData(
         MIN(timestamp) AS firstUsedAt,
         MAX(timestamp) AS lastUsedAt
       FROM ${dataset}
-      WHERE ${indexFilter}
+      WHERE ${indexFilter} AND ${CALL_ROWS}
       GROUP BY toolName, release`,
       lifetimeToolRowSchema,
       options,
@@ -285,7 +289,7 @@ export async function getMcpUsageAggregateData(
         SUM(IF(blob4 = ${refusalLiteral}, _sample_interval, 0)) AS refusal,
         SUM(IF(blob4 = ${failureLiteral}, _sample_interval, 0)) AS failure
       FROM ${dataset}
-      WHERE ${periodWhere}
+      WHERE ${callsWhere}
       GROUP BY toolName`,
       periodToolRowSchema,
       options,
@@ -298,7 +302,7 @@ export async function getMcpUsageAggregateData(
         SUM(IF(blob3 = ${errorLiteral}, _sample_interval, 0)) AS error,
         SUM(_sample_interval) AS total
       FROM ${dataset}
-      WHERE ${periodWhere}
+      WHERE ${callsWhere}
       GROUP BY toolName, hourBucket
       ORDER BY hourBucket ASC`,
       hourlyRowSchema,
@@ -310,7 +314,7 @@ export async function getMcpUsageAggregateData(
         blob6 AS userId,
         SUM(_sample_interval) AS calls
       FROM ${dataset}
-      WHERE ${periodWhere}
+      WHERE ${callsWhere}
       GROUP BY toolName, userId`,
       toolUserRowSchema,
       options,
@@ -321,7 +325,7 @@ export async function getMcpUsageAggregateData(
         blob7 AS clientId,
         SUM(_sample_interval) AS calls
       FROM ${dataset}
-      WHERE ${periodWhere}
+      WHERE ${callsWhere}
       GROUP BY toolName, clientId`,
       toolClientRowSchema,
       options,
@@ -565,8 +569,11 @@ export async function listMcpUsageActivity(
   if (input.toolName) {
     conditions.push(`blob2 = ${sqlStringLiteral(input.toolName)}`);
   }
+  // An entity filter also finds the calls that touched it as a further entity.
   if (input.entity) {
     conditions.push(`blob8 = ${sqlStringLiteral(input.entity)}`);
+  } else {
+    conditions.push(CALL_ROWS);
   }
   if (input.userId) {
     conditions.push(`blob6 = ${sqlStringLiteral(userId.parse(input.userId))}`);

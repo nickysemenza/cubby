@@ -8,6 +8,7 @@ import { withErrorReporting } from "~/server/errors/report-error";
 
 import { callMcpTool, registerTestTool } from "../testing/mcp-test-utils";
 import { createMcpServer } from "./server";
+import { installToolCallTelemetryHandler } from "./tools/tool-call-telemetry";
 
 const itemInputSchema = z.object({
   id: z.string(),
@@ -145,6 +146,65 @@ describe("MCP batch actions", () => {
     expect(batchResultSchema.parse(response.structuredContent).summary).toEqual(
       { requested: 1, succeeded: 1, failed: 0 },
     );
+  });
+
+  it("attributes a mixed-entity attach batch to each entity while counting one call", async () => {
+    const server = new McpServer({ name: "batch-test", version: "1.0.0" });
+    const input = z.object({ entityId: z.string() });
+    registerTestTool(server, {
+      name: "attach_files",
+      kind: "mutation",
+      input,
+      output: itemOutputSchema,
+      spec: {
+        batch: { reference: (item) => itemOutputSchema.parse(item).id },
+        telemetryEntity: (item) =>
+          MCP_ACTION_OVERRIDES["image.attachFile"].telemetryEntity!(
+            input.parse(item),
+          ),
+      },
+      run: async (_context, item) => ({ id: item.entityId, value: 1 }),
+    });
+    installToolCallTelemetryHandler(server);
+    const emit = vi.fn((_event: McpToolCallEvent) => undefined);
+
+    await callMcpTool(
+      server,
+      "attach_files",
+      {
+        action: "run",
+        input: {
+          items: [
+            { entityId: "PRD-4K7M" },
+            { entityId: "LOC-4K7M" },
+            { entityId: "PRD-7QXR" },
+          ],
+        },
+      },
+      {},
+      {
+        telemetry: {
+          identity: {
+            userId: "user_1",
+            clientId: null,
+            surface: "external_mcp",
+          },
+          emit,
+        },
+      },
+    );
+
+    const [call, further, ...rest] = emit.mock.calls.map(([event]) => event);
+    expect(rest).toEqual([]);
+    expect(call).toMatchObject({ toolName: "attach_files", entity: "product" });
+    expect(call).not.toHaveProperty("attributionOnly");
+    expect(further).toMatchObject({
+      toolName: "attach_files",
+      entity: "location",
+      attributionOnly: true,
+    });
+    expect(further).not.toHaveProperty("durationMs");
+    expect(further?.eventId).not.toBe(call?.eventId);
   });
 
   it("preserves distinct capture references through the MCP batch output schema", async () => {

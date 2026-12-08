@@ -175,7 +175,7 @@ describe("Analytics Engine telemetry", () => {
         "abc1234",
         "11111111-1111-4111-8111-111111111111",
       ],
-      doubles: [1, 48, 1024, 4],
+      doubles: [1, 48, 1024, 4, 0],
     });
   });
 

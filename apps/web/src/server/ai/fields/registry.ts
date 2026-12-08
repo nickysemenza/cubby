@@ -523,6 +523,21 @@ const FIELD_SUGGEST_OVERRIDES = {
       });
     },
   } satisfies ArrayPruneSuggestSpec,
+  "location.tags": {
+    ...FIELD_SUGGEST_DECISIONS["location.tags"],
+    candidates: (_basis, raw) => pruneCandidates(raw, "tags"),
+    // The resolved basis holds the parent's label under `parentId`.
+    deterministic: async (basis, raw) =>
+      redundantTokens({
+        values: pruneCandidates(raw, "tags"),
+        restating: {
+          name: basis.name,
+          alias: parseJsonStringArray(basis.aliases),
+          type: basis.type,
+          parent: basis.parentId,
+        },
+      }),
+  } satisfies ArrayPruneSuggestSpec,
   "inventory.locationId": {
     ...FIELD_SUGGEST_DECISIONS["inventory.locationId"],
     roster: async (db, _basis, raw) => {
