@@ -333,8 +333,6 @@ export const productListOverride = defineListOverride<
               {
                 id: "cost",
                 header: () => "Cost",
-                size: 120,
-                minSize: 112,
                 meta: {
                   numeric: true,
                   valueKind: "money",

@@ -60,7 +60,7 @@ for (const { width, semantics } of [
       wrapper: harness.wrapper,
     });
     fireEvent.click(screen.getByRole("button", { name: /Oct/ }));
-    fireEvent.click(await screen.findByRole("button", { name: "Dates" }));
+    fireEvent.click(await screen.findByRole("button", { name: /^Dates\b/ }));
     const start = await screen.findByRole("textbox", { name: "Dates start" });
     fireEvent.change(start, { target: { value: "Oct 28, 2026" } });
     fireEvent.keyDown(start, { key: "Enter" });
@@ -75,7 +75,7 @@ for (const { width, semantics } of [
     );
     expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(width);
     fireEvent.click(screen.getByRole("button", { name: /Oct/ }));
-    fireEvent.click(await screen.findByRole("button", { name: "Dates" }));
+    fireEvent.click(await screen.findByRole("button", { name: /^Dates\b/ }));
     if (semantics === "deadline")
       fireEvent.click(screen.getByRole("button", { name: "Single date" }));
     else fireEvent.click(screen.getByRole("button", { name: "Clear dates" }));
@@ -83,7 +83,7 @@ for (const { width, semantics } of [
     fireEvent.click(screen.getByRole("button", { name: "Cancel editing" }));
     expect(save).toHaveBeenCalledTimes(1);
     fireEvent.click(screen.getByRole("button", { name: /Oct/ }));
-    fireEvent.click(await screen.findByRole("button", { name: "Dates" }));
+    fireEvent.click(await screen.findByRole("button", { name: /^Dates\b/ }));
     fireEvent.click(screen.getByRole("button", { name: "Clear dates" }));
     fireEvent.click(screen.getByRole("button", { name: "Done" }));
     fireEvent.click(screen.getByRole("button", { name: "Save value" }));

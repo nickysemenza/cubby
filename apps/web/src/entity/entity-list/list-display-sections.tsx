@@ -107,9 +107,7 @@ function ListViewMenu({ entity }: { entity: BrowserRoutedEntity }) {
     reason?: string | null;
   }[] = [
     ...declared,
-    ...(!isMobile
-      ? [{ value: "contact-sheet", label: "Contact sheet", icon: GridNineIcon }]
-      : []),
+    { value: "contact-sheet", label: "Contact sheet", icon: GridNineIcon },
     ...(pivot
       ? [
           {

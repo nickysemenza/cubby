@@ -2,19 +2,19 @@ import { createContext, useContext, useSyncExternalStore } from "react";
 
 // One fixed row height per table, chosen by the person's table density:
 //
-//   comfortable — Sunroom's default "Compact Two-Line + Data-Ink" row: 46px
-//                 rows (title over a mono/secondary subline) under a 32px head.
-//   dense       — the one-click "30px Ultra-Dense" row for bulk editing: 30px
+//   comfortable — Sunroom's default "Compact Two-Line + Data-Ink" row: 38px
+//                 rows (title over a mono/secondary subline) under a 30px head.
+//   dense       — the one-click "28px Ultra-Dense" row for bulk editing: 28px
 //                 single-line rows under a 28px head.
 //
-// styles.css owns the same numbers as `--table-row-height` (46px),
-// `--table-row-height-dense` (30px) and `--table-header-height` (32px), and
+// styles.css owns the same numbers as `--table-row-height` (38px),
+// `--table-row-height-dense` (28px) and `--table-header-height` (30px), and
 // `[data-table-density="dense"]` swaps them for the dense pair. `row` MUST
 // equal the painted row: the virtualizer's spacer math and the fast-scroll
 // ghost-row guides key off it, and a mismatch makes them drift from the rows.
 //
 // Phones, coarse pointers and hosted native workspaces always draw the
-// comfortable row: 30px is below a touch target.
+// comfortable row: 28px is below a touch target.
 //
 // A table cell grows to fit its content, so the class height is only a
 // minimum. `cellContentClass` holds every cell's content to the row height
@@ -28,8 +28,8 @@ export type TableDensity = "comfortable" | "dense";
 
 /** Row and head heights in px, mirrored by styles.css. */
 export const TABLE_GEOMETRY = {
-  comfortable: { row: 46, header: 32 },
-  dense: { row: 30, header: 28 },
+  comfortable: { row: 38, header: 30 },
+  dense: { row: 28, header: 28 },
 } as const satisfies Record<TableDensity, { row: number; header: number }>;
 
 const DESKTOP_QUERY =

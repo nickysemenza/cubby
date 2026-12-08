@@ -510,7 +510,7 @@ export function GenericEntityList({
       operations={operations}
     />
   );
-  if (density === "contact-sheet" && !isMobile) return body("contact-sheet");
+  if (density === "contact-sheet") return body("contact-sheet");
   if (pivot) return body(PIVOT_VIEW_ID);
   if (typeof view === "object" && view.kind === "board") {
     if (!isListEntity(entity))
