@@ -133,6 +133,24 @@ export function canonicalJson(value: unknown): string {
   return serializeCanonical(value, false);
 }
 
+const ARRAY_INDEX_KEY = /^(?:0|[1-9]\d*)$/;
+const isArrayIndexKey = (key: string) =>
+  ARRAY_INDEX_KEY.test(key) && Number(key) < 0xffff_ffff;
+
+/**
+ * Matches JS `Object.fromEntries` property enumeration order (array indices
+ * `< 2^32 - 1` first in numeric order, then string keys lexicographically) so
+ * single-pass serialization stays byte-for-byte identical to `JSON.stringify`
+ * over a rebuilt sorted object.
+ */
+const compareCanonicalKeys = (a: string, b: string) => {
+  const ai = isArrayIndexKey(a);
+  const bi = isArrayIndexKey(b);
+  if (ai && bi) return Number(a) - Number(b);
+  if (ai !== bi) return ai ? -1 : 1;
+  return a < b ? -1 : a > b ? 1 : 0;
+};
+
 /**
  * Single-pass canonical JSON serializer without intermediate object clones.
  * When `normalizeCollections` is true (used by `fingerprint`), `Map`, `Set`,
@@ -194,7 +212,7 @@ export function serializeCanonical(
   }
   if (type === "object") {
     const entries = Object.entries(value).sort(([a], [b]) =>
-      a < b ? -1 : a > b ? 1 : 0,
+      compareCanonicalKeys(a, b),
     );
     let out = "{";
     let first = true;

@@ -129,11 +129,14 @@ export async function handleBackgroundQueueBatch(
       }
       const remainingKernelBudgetMs = Math.max(0, sliceDeadline - Date.now());
       const kernelResult = shouldDrainScopes
-        ? passesRan > 0 && remainingKernelBudgetMs < MIN_KERNEL_REMAINDER_MS
+        ? dispatchPasses.length > 0 &&
+          remainingKernelBudgetMs < MIN_KERNEL_REMAINDER_MS
           ? { ran: 0, exhausted: true }
           : await runProductionKernel(db, {
               budgetMs:
-                passesRan > 0 ? remainingKernelBudgetMs : KERNEL_SLICE_MS,
+                dispatchPasses.length > 0
+                  ? remainingKernelBudgetMs
+                  : KERNEL_SLICE_MS,
               maxRounds: KERNEL_BACKGROUND_MAX_ROUNDS,
             })
         : { ran: 0, exhausted: false };

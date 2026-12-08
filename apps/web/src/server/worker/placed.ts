@@ -28,7 +28,7 @@ export const FORWARD_ID_HEADER = "x-cubby-forward-id";
 // derived from a secret both sides already hold.
 const forwardKey = (env: Env) =>
   createHmac("sha256", env.BETTER_AUTH_SECRET)
-    .update("cubby.background-forward.2")
+    .update("cubby.background-forward.3")
     .digest("hex");
 
 const placedQueueMessageSchema = z.object({
