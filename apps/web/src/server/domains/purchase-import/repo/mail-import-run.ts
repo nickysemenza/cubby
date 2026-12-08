@@ -970,6 +970,30 @@ async function admissionRevision(
     return sha256Hex(JSON.stringify(["importer", MAIL_IMPORT_SKILL_REVISION]));
 }
 
+/**
+ * A member's explicit selection never adopts an automatic Run through source
+ * ownership or replay identity: that Run keeps its own execution authority,
+ * frozen roster and discovery batch, so the selection is refused by its name.
+ */
+function refuseAutomaticHolders(
+  memberSelected: boolean,
+  holders: Iterable<typeof run.$inferSelect>,
+) {
+  if (!memberSelected) return;
+  for (const held of holders) {
+    if (
+      held.cause === "member_request" ||
+      held.trigger === "foreground" ||
+      held.trigger === "manual"
+    )
+      continue;
+    throw createAppError(
+      "MAIL_SOURCE_HELD_BY_RUN",
+      `Automatic Run ${held.shortcode} (${held.status.replaceAll("_", " ")}) already holds a selected Email. Open that Run to review, resume or retry it; selecting the Email again does not move it to a new Run.`,
+    );
+  }
+}
+
 export async function admitMailImport(
   db: Database,
   input: MailImportAdmission,
@@ -1193,6 +1217,7 @@ export async function admitMailImport(
         !input.automatic && !controlled,
         Boolean(input.waitRecheck),
       );
+      refuseAutomaticHolders(memberSelected, owners.values());
       const existing = [...owners.values()].map((row) => ({
         created: false,
         row,
@@ -1221,7 +1246,10 @@ export async function admitMailImport(
           .from(run)
           .where(eq(run.clientKey, clientKey))
           .limit(1);
-        if (replayed) return [{ created: false, row: replayed }];
+        if (replayed) {
+          refuseAutomaticHolders(memberSelected, [replayed]);
+          return [{ created: false, row: replayed }];
+        }
         const startedAt = new Date();
         const id = oldOrder
           ? (await freeOrderWaitRunIds(tx, startedAt))[0]

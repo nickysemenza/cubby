@@ -250,6 +250,9 @@ export const AppErrors = {
   // A live Purchase that may hold this order appeared since preparation; the
   // message names it. Review it as the target or in distinctFromPurchases.
   ORDER_IDENTITY_CANDIDATE: "CONFLICT",
+  // A primary document whose bytes are only an empty browser page; the image
+  // stays retained and the message names it. Recapture or omit the document.
+  ORDER_PRIMARY_DOCUMENT_BLANK: "BAD_REQUEST",
   // A replay id belongs to its exact stored request; a changed request needs a new id.
   RUN_OPERATION_REPLAY_CONFLICT: "CONFLICT",
   RUN_OPERATION_OUTCOME_UNCERTAIN: "CONFLICT",

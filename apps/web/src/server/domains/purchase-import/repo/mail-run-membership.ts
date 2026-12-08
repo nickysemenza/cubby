@@ -380,13 +380,15 @@ export async function admitSupportingMailSource(
     .for("update");
   if (
     owner?.purpose !== "mail_import" ||
-    owner.status !== "running" ||
-    owner.retiredAt ||
     owner.deletedAt ||
     owner.ledgerPartyId !== mail.ledgerPartyId
   )
-    throw new Error(
-      "Only a running Mail import Run of this member admits Email.",
+    throw new Error("Only a Mail import Run of this member admits Email.");
+  // A member can pause, stop or retire the Run while its coordinator is mid-turn.
+  if (owner.status !== "running" || owner.retiredAt)
+    throw createAppError(
+      "MAIL_SOURCE_ADMISSION_REFUSED",
+      `Run ${owner.shortcode} is ${owner.retiredAt ? "retired" : owner.status.replaceAll("_", " ")}; only a running Mail import admits another Email. Stop this turn; the Run's controls resume it.`,
     );
   const roster = mailResearchRunInput.parse(owner.input);
   if (roster.sources.some((source) => source.orderMailId === mail.id)) {

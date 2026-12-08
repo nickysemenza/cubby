@@ -4,14 +4,17 @@ import {
   type RetainedImportWriterInput,
 } from "@cubby/schemas/purchase-import";
 import { moneyToMinor } from "@cubby/shared";
+import { readResponseWithLimit } from "@cubby/shared/external-fetch";
 import { and, eq, or, inArray, isNull, sql, type SQL } from "drizzle-orm";
 
+import { getS3Object } from "~/server/clients/s3";
 import type { Database } from "~/server/db/database";
 import { entityIdentity } from "~/server/db/entity-identity-schema";
 import { requestedRows } from "~/server/db/helpers/requested";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import {
   email,
+  image,
   orderMail,
   sourceOrderObservation,
   purchasePaymentEvidence,
@@ -23,6 +26,10 @@ import {
 import { updateEmailStateWhere } from "~/server/domains/email/repo/email-state-mutations";
 import { paymentAmountKey } from "~/server/domains/financial-transaction/policy/payment-amount-key";
 import {
+  BLANK_CAPTURE_MAX_BYTES,
+  captureContent,
+} from "~/server/domains/image/policy/blank-capture";
+import {
   orderEventKey,
   orderPaymentKeys,
   sameOrderOriginal,
@@ -30,6 +37,7 @@ import {
 } from "~/server/domains/purchase-money/policy/payment-keys";
 import { resolveOrderScopeKeys } from "~/server/domains/purchase-money/repo/order-aliases";
 import { sourceObservationIdentitySql } from "~/server/domains/purchase-money/repo/source-observation-identity";
+import { createAppError } from "~/server/errors/app-error";
 import { append } from "~/server/kernel/api";
 import {
   defineEvidence,
@@ -370,10 +378,19 @@ async function appendOrderEvidenceInTransaction(
   const previous = await readCandidates();
   // Retained claim ownership is not another source observation. Reuse the
   // exact immutable fact before append, including after a Vendor merge.
-  await append(
-    db,
-    rows.filter(({ values }) => !previous.some((row) => matches(row, values))),
+  const appended = rows.filter(
+    ({ values }) => !previous.some((row) => matches(row, values)),
   );
+  // Only new facts are checked: an accepted fact replays as it was recorded.
+  await refuseBlankPrimaryDocuments(
+    db,
+    appended.flatMap(({ values }) =>
+      typeof values.primaryDocumentImageId === "string"
+        ? [values.primaryDocumentImageId]
+        : [],
+    ),
+  );
+  await append(db, appended);
   const candidates = await readCandidates();
   // A later repair of the same source and order is distinct accepted evidence;
   // callers must receive exactly the immutable facts they just supplied.
@@ -384,6 +401,65 @@ async function appendOrderEvidenceInTransaction(
   });
   await appendOrderPayments(db, observations);
   return observations;
+}
+
+const readCaptureBytes = async (key: string) => {
+  const response = await getS3Object(key);
+  if (!response.ok)
+    throw new Error(
+      `Primary document read failed: ${response.status} ${response.statusText}`,
+    );
+  return readResponseWithLimit(response, BLANK_CAPTURE_MAX_BYTES);
+};
+
+/**
+ * A browser capture can retain only an empty page. It is not the order's
+ * document, so it never counts as one: the capture stays retained with its
+ * history and the caller learns which document is missing. A usable
+ * replacement passes the same check before it counts.
+ */
+async function refuseBlankPrimaryDocuments(
+  db: Database,
+  imageIds: readonly string[],
+) {
+  if (!imageIds.length) return;
+  const captures = await repositoryQueries(db)
+    .select({
+      shortcode: image.shortcode,
+      key: image.key,
+      size: image.size,
+      contentType: image.contentType,
+    })
+    .from(image)
+    .where(
+      and(
+        inArray(
+          image.id,
+          imageIds.map((id) => parseEntityId("image", id)),
+        ),
+        eq(image.status, "UPLOADED"),
+        isNull(image.deletedAt),
+      ),
+    );
+  for (const capture of captures) {
+    if (capture.size > BLANK_CAPTURE_MAX_BYTES) continue;
+    let content;
+    try {
+      content = await captureContent(
+        await readCaptureBytes(capture.key),
+        capture.contentType,
+      );
+    } catch {
+      // SILENT: an unreadable original keeps its prior standing; storage
+      // verification owns missing bytes, and this check only demotes blanks.
+      continue;
+    }
+    if (content === "blank")
+      throw createAppError(
+        "ORDER_PRIMARY_DOCUMENT_BLANK",
+        `Primary document ${capture.shortcode} is a blank browser capture (an empty page), so it is not this order's document. It stays retained; recapture the order page and attach that, or prepare the order without primaryDocumentImageId.`,
+      );
+  }
 }
 
 /** Publish payment facts from already captured bytes without duplicating the capture. */

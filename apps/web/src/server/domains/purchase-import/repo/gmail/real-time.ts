@@ -31,6 +31,29 @@ import { recordEmailRetrievalFailure } from "./observations";
 import { gmailProviderForUser } from "./provider";
 import { mailReadContent } from "./read-content";
 
+/**
+ * Gmail answers 404 once the original left the mailbox (deleted, or purged
+ * from Trash). That is the caller's missing Email, not a server fault; the
+ * retained Email, its source and history stay as they were.
+ */
+export function missingGmailOriginal(error: unknown): unknown {
+  return error instanceof GmailApiError && error.status === 404
+    ? createAppError(
+        "EMAIL_NOT_FOUND",
+        "Gmail no longer has this original; it was deleted from the mailbox. The retained Email and its history are unchanged.",
+        error,
+      )
+    : error;
+}
+
+/** Spam and Trash stay excluded: a refusal the member can act on, not a fault. */
+export function excludedGmailOriginal(subject: string) {
+  return createAppError(
+    "MAIL_REQUEST_REFUSED",
+    `${subject} is in Spam or Trash, which Cubby never reads. Move it back to the inbox in Gmail first.`,
+  );
+}
+
 export async function exactMemberEmail(
   db: Database,
   input: MailReadInput,
@@ -180,7 +203,7 @@ export async function readEmailOriginalTransient(
         httpStatus: error instanceof GmailApiError ? error.status : null,
         error: error instanceof Error ? error.message : String(error),
       });
-      throw error;
+      throw missingGmailOriginal(error);
     }
   };
   const provider = await providerCall(() =>
@@ -197,20 +220,22 @@ export async function readEmailOriginalTransient(
       (label) => label === "SPAM" || label === "TRASH",
     )
   )
-    throw new Error("Gmail original is excluded in Spam or Trash.");
+    throw excludedGmailOriginal("This Gmail original");
   const requested = input.attachmentId
     ? normalized.attachments.find(
         (part) => part.attachmentId === input.attachmentId,
       )
     : undefined;
   if (input.attachmentId && !requested)
-    throw new Error(
-      "That attachment does not belong to this exact current Email.",
+    throw createAppError(
+      "MAIL_REQUEST_REFUSED",
+      "That attachment does not belong to this exact current Email; list its attachments with mail_read first.",
     );
   let originalAttachment: z.infer<typeof mailAttachmentOriginal> | undefined;
   if (requested) {
     if (requested.size > MAIL_ATTACHMENT_MAX_BYTES)
-      throw new Error(
+      throw createAppError(
+        "MAIL_REQUEST_REFUSED",
         "Gmail attachment original exceeds the 3 MiB byte limit.",
       );
     const payload = requested.dataBase64Url
