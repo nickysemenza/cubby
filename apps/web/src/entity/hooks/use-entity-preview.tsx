@@ -325,6 +325,7 @@ export function useEntityPreview(
   const renderInspector = options?.renderInspector ?? renderDefaultInspector;
   const continuum =
     (options?.continuum ?? false) &&
+    options?.renderInspector === undefined &&
     responsiveInspector &&
     presentation === "dock";
   const queryClient = useQueryClient();

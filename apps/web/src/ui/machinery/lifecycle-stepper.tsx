@@ -29,7 +29,7 @@ export function LifecycleStepper({
     <ol
       aria-label={label}
       data-lifecycle-stepper=""
-      className="sunroom-sheet flex min-w-0 items-center overflow-x-auto px-3.5 py-2.5"
+      className="sunroom-sheet relative flex min-w-0 items-center overflow-x-auto px-3.5 py-2.5"
     >
       {steps.map((step, index) => {
         const done = index < current || (finished && index === current);
