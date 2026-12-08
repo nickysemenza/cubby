@@ -7,6 +7,7 @@ import type { RecipeId } from "@cubby/schemas/identifiers";
  */
 import { toStoredTotals } from "@cubby/schemas/nutrition";
 import type { StoredRecipeTotals } from "@cubby/schemas/recipe-shared";
+import { retryWithBackoff } from "@cubby/shared/retry";
 import { and, count, eq, inArray, sql } from "drizzle-orm";
 
 import { type Database } from "~/server/db/database";
@@ -20,7 +21,21 @@ import {
 } from "~/server/db/repository-access.boundary";
 import { recipe } from "~/server/db/retained-tables";
 import { recordChange } from "~/server/generic/changes/repo/change";
+import { isPgDeadlock } from "~/server/kernel/gate";
 import { TraceNames, withTrace } from "~/server/observability/tracing";
+
+const retryTopLevelDeadlock = <T>(
+  db: Database | DrizzleTransaction,
+  run: () => Promise<T>,
+): Promise<T> => {
+  if ("rollback" in unwrapDb(db)) return run();
+  return retryWithBackoff(run, {
+    delayFor: (result, attempt) =>
+      !result.ok && isPgDeadlock(result.error) && attempt < 3
+        ? 25 + attempt * 50
+        : null,
+  });
+};
 
 const recipeTotalsAreStale = sql`(${recipe.totalsComputedAt} IS NULL OR ${recipe.totals} IS NULL)`;
 
@@ -55,6 +70,7 @@ const updateRecipeTotalsBatch = async (
       SELECT ${recipe.id} AS id, ${recipe.totals} AS totals,
         ${recipe.totalsComputedAt} IS NULL AS stale
       FROM ${recipe} JOIN input ON ${recipe.id} = input.id
+      ORDER BY ${recipe.id} ASC
       FOR NO KEY UPDATE OF ${recipe}
     )
     UPDATE ${recipe}
@@ -92,6 +108,7 @@ const markRecipeTotalsFresh = async (
       SELECT ${recipe.id} AS id, ${recipe.totalsComputedAt} IS NULL AS stale
       FROM ${recipe}
       WHERE ${recipe.id} = ANY(${uuidArrayParam(ids)})
+      ORDER BY ${recipe.id} ASC
       FOR NO KEY UPDATE OF ${recipe}
     )
     UPDATE ${recipe}
@@ -112,11 +129,24 @@ export const markRecipesStale = async (
   ids: RecipeId[],
 ): Promise<void> => {
   if (!ids.length) return;
-  await withTransactionOn(db, async (tx) => {
-    await unwrapDb(tx).execute(sql`UPDATE ${recipe} SET "totalsComputedAt"=NULL
-      WHERE ${inArray(recipe.id, ids)} AND ${notDeleted(recipe)}`);
-    await recordChange(tx, { kind: "source", categories: ["recipe"] });
-  });
+  await retryTopLevelDeadlock(db, () =>
+    withTransactionOn(db, async (tx) => {
+      await unwrapDb(tx).execute(sql`
+        WITH locked AS MATERIALIZED (
+          SELECT ${recipe.id} AS id
+          FROM ${recipe}
+          WHERE ${recipe.id} = ANY(${uuidArrayParam(ids)}) AND ${notDeleted(recipe)}
+          ORDER BY ${recipe.id} ASC
+          FOR NO KEY UPDATE OF ${recipe}
+        )
+        UPDATE ${recipe}
+        SET "totalsComputedAt" = NULL
+        FROM locked
+        WHERE ${recipe.id} = locked.id
+      `);
+      await recordChange(tx, { kind: "source", categories: ["recipe"] });
+    }),
+  );
 };
 
 /** Count active recipes whose derived totals are missing or stale. */
@@ -204,11 +234,28 @@ export const commitRecipeTotals = async (
     validateInputs?: (tx: DrizzleTransaction) => Promise<void>;
   },
 ): Promise<RecipeId[]> => {
-  return withTransaction(db, async (tx) => {
-    await input.validateInputs?.(tx);
-    const updated = await updateRecipeTotalsBatch(tx, input.updates);
-    const fresh = await markRecipeTotalsFresh(tx, input.freshOnlyIds);
-    // Timestamp-only recalculations must not keep cyclic dependencies dirty.
-    return [...new Set([...updated, ...fresh])];
-  });
+  return retryTopLevelDeadlock(db, () =>
+    withTransaction(db, async (tx) => {
+      await input.validateInputs?.(tx);
+      if (input.updates.length > 0 && input.freshOnlyIds.length > 0) {
+        const allIds = [
+          ...new Set([
+            ...input.updates.map((entry) => entry.id),
+            ...input.freshOnlyIds,
+          ]),
+        ];
+        await unwrapDb(tx).execute(sql`
+          SELECT ${recipe.id}
+          FROM ${recipe}
+          WHERE ${recipe.id} = ANY(${uuidArrayParam(allIds)})
+          ORDER BY ${recipe.id} ASC
+          FOR NO KEY UPDATE OF ${recipe}
+        `);
+      }
+      const updated = await updateRecipeTotalsBatch(tx, input.updates);
+      const fresh = await markRecipeTotalsFresh(tx, input.freshOnlyIds);
+      // Timestamp-only recalculations must not keep cyclic dependencies dirty.
+      return [...new Set([...updated, ...fresh])];
+    }),
+  );
 };

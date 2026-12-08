@@ -1,3 +1,5 @@
+import { EventEmitter } from "node:events";
+
 import { fromPartial } from "@total-typescript/shoehorn";
 import type pg from "pg";
 import { describe, expect, it, vi } from "vitest";
@@ -5,10 +7,12 @@ import { describe, expect, it, vi } from "vitest";
 import * as tracing from "../observability/tracing";
 import { withDatabaseOperationMetrics } from "./db-observability";
 import {
+  attachPoolErrorListener,
   tracePool,
   createObservedQuery,
   observePgPoolAndClientQueries,
   setOwnedWriteGuard,
+  shouldEvictClient,
   type PgPoolConnectImplementation,
   type PgQueryImplementation,
 } from "./db-pg-tracing";
@@ -326,5 +330,265 @@ describe("node-postgres tracing adapters", () => {
       "COMMIT",
     ]);
     expect(release).toHaveBeenCalledWith();
+  });
+
+  it("classifies broken connections, timeouts, and cancels for eviction without evicting normal SQL errors", () => {
+    expect(
+      shouldEvictClient(
+        Object.assign(new Error("Connection to the origin database was lost"), {
+          code: "08006",
+        }),
+      ),
+    ).toBe(true);
+    expect(
+      shouldEvictClient(
+        Object.assign(
+          new Error("terminating connection due to admin command"),
+          {
+            code: "57P01",
+          },
+        ),
+      ),
+    ).toBe(true);
+    expect(
+      shouldEvictClient(
+        Object.assign(
+          new Error("canceling statement due to statement timeout"),
+          {
+            code: "57014",
+          },
+        ),
+      ),
+    ).toBe(true);
+    expect(
+      shouldEvictClient(
+        Object.assign(new Error("Connection to the origin database was lost"), {
+          code: "58000",
+        }),
+      ),
+    ).toBe(true);
+    expect(
+      shouldEvictClient(
+        Object.assign(new Error("read ECONNRESET"), { code: "ECONNRESET" }),
+      ),
+    ).toBe(true);
+    expect(
+      shouldEvictClient(
+        new Error("Failed query", {
+          cause: Object.assign(new Error("connect ETIMEDOUT"), {
+            code: "ETIMEDOUT",
+          }),
+        }),
+      ),
+    ).toBe(true);
+    expect(
+      shouldEvictClient(new Error("Connection terminated unexpectedly")),
+    ).toBe(true);
+    expect(shouldEvictClient(new Error("Socket is closed"))).toBe(true);
+
+    expect(
+      shouldEvictClient(
+        Object.assign(new Error("duplicate key value"), { code: "23505" }),
+      ),
+    ).toBe(false);
+    expect(
+      shouldEvictClient(
+        Object.assign(new Error("deadlock detected"), { code: "40P01" }),
+      ),
+    ).toBe(false);
+    expect(
+      shouldEvictClient(
+        Object.assign(new Error("could not serialize access"), {
+          code: "40001",
+        }),
+      ),
+    ).toBe(false);
+    expect(shouldEvictClient(new Error("Account is closed"))).toBe(false);
+  });
+
+  it("evicts dead pg clients with release(true) so retries lease a fresh client, and tags db.pool.evicted", async () => {
+    const idle: pg.PoolClient[] = [];
+    const created: Array<{
+      id: number;
+      release: ReturnType<typeof vi.fn>;
+      client: pg.PoolClient;
+    }> = [];
+    let nextId = 0;
+
+    const makeClient = (queryImpl: () => Promise<pg.QueryResult>) => {
+      const id = ++nextId;
+      const emitter = new EventEmitter();
+      const release = vi.fn((destroy?: Error | boolean) => {
+        if (!destroy) idle.push(client);
+      });
+      const client = Object.assign(
+        emitter,
+        fromPartial<pg.PoolClient>({
+          query: vi.fn(queryImpl),
+          release,
+          getTransactionStatus: () => "I",
+        }),
+      );
+      created.push({ id, release, client });
+      return client;
+    };
+
+    const connect = vi.fn(async () => {
+      const reused = idle.pop();
+      if (reused) return reused;
+      if (nextId === 0) {
+        return makeClient(() =>
+          Promise.reject(
+            Object.assign(
+              new Error("Connection to the origin database was lost"),
+              { code: "08006" },
+            ),
+          ),
+        );
+      }
+      return makeClient(async () => queryResult());
+    });
+
+    const spanAttrs: Record<string, string | number | boolean | undefined>[] =
+      [];
+    const original = tracing.withTrace;
+    const spy = vi
+      .spyOn(tracing, "withTrace")
+      .mockImplementation((name, fn, attrs) =>
+        original(
+          name,
+          async (span) => {
+            if (!name.startsWith("db.")) return fn(span);
+            const values: Record<
+              string,
+              string | number | boolean | undefined
+            > = {};
+            spanAttrs.push(values);
+            const recording = {
+              ...span,
+              isRecording: true,
+              setAttribute: (
+                key: string,
+                value: string | number | boolean | undefined,
+              ) => {
+                values[key] = value;
+              },
+              setAttributes: (entries: typeof values) =>
+                Object.assign(values, entries),
+            };
+            return fn(recording);
+          },
+          attrs,
+        ),
+      );
+
+    try {
+      const pool = tracePool(
+        fromPartial<pg.Pool>({
+          query: vi.fn(),
+          connect,
+        }),
+        "strong",
+      );
+
+      await expect(pool.query("SELECT 1")).rejects.toMatchObject({
+        code: "08006",
+      });
+      expect(created).toHaveLength(1);
+      expect(created[0]?.release).toHaveBeenCalledWith(true);
+      expect(idle).toHaveLength(0);
+      expect(spanAttrs.some((attrs) => attrs["db.pool.evicted"] === true)).toBe(
+        true,
+      );
+
+      // Retry on the same pool must lease a fresh client instead of the poisoned one.
+      await expect(pool.query("SELECT 1")).resolves.toMatchObject({
+        command: "SELECT",
+      });
+      expect(created).toHaveLength(2);
+      expect(created[1]?.release).toHaveBeenCalledWith();
+      expect(idle).toHaveLength(1);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it("evicts checked-out clients on connection failure or client error even when released without arguments", async () => {
+    const rawRelease = vi.fn();
+    const emitter = new EventEmitter();
+    const rawClient = Object.assign(
+      emitter,
+      fromPartial<pg.PoolClient>({
+        query: vi
+          .fn()
+          .mockRejectedValueOnce(
+            new Error("Connection terminated unexpectedly"),
+          )
+          .mockRejectedValueOnce(
+            new Error(
+              "Client has encountered a connection error and is not queryable",
+            ),
+          ),
+        release: rawRelease,
+      }),
+    );
+    const pool = tracePool(
+      fromPartial<pg.Pool>({
+        query: vi.fn(),
+        connect: vi.fn(async () => rawClient),
+      }),
+      "strong",
+    );
+
+    const connection = await pool.connect();
+    await expect(connection.query("SELECT 1")).rejects.toThrow(
+      "Connection terminated unexpectedly",
+    );
+    // Mimics Drizzle's transaction catch block issuing ROLLBACK then calling release().
+    await expect(connection.query("ROLLBACK")).rejects.toThrow("not queryable");
+    connection.release();
+    expect(rawRelease).toHaveBeenCalledTimes(1);
+    expect(rawRelease).toHaveBeenCalledWith(true);
+
+    // Emitting an asynchronous error event on a checked-out client also forces eviction.
+    const asyncRelease = vi.fn();
+    const asyncClient = Object.assign(
+      new EventEmitter(),
+      fromPartial<pg.PoolClient>({
+        query: vi.fn(async () => queryResult()),
+        release: asyncRelease,
+      }),
+    );
+    const asyncPool = tracePool(
+      fromPartial<pg.Pool>({
+        query: vi.fn(),
+        connect: vi.fn(async () => asyncClient),
+      }),
+      "strong",
+    );
+    const checkedOut = await asyncPool.connect();
+    expect(() =>
+      asyncClient.emit("error", new Error("read ECONNRESET")),
+    ).not.toThrow();
+    checkedOut.release();
+    expect(asyncRelease).toHaveBeenCalledWith(true);
+  });
+
+  it("catches idle pool errors via pool.on('error') idempotently without unhandled crashes", () => {
+    const emitter = new EventEmitter();
+    const pool = Object.assign(
+      emitter,
+      fromPartial<pg.Pool>({
+        query: vi.fn(),
+        connect: vi.fn(),
+      }),
+    );
+    attachPoolErrorListener(pool, "strong");
+    tracePool(pool, "strong");
+
+    expect(emitter.listenerCount("error")).toBe(1);
+    expect(() =>
+      emitter.emit("error", new Error("Connection terminated unexpectedly")),
+    ).not.toThrow();
   });
 });

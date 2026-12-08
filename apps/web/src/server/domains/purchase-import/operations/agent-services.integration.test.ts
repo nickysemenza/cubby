@@ -21,7 +21,11 @@ import { run, aiUsage } from "~/server/db/schema";
 
 import { authorizePurchaseAgent } from "../repo/purchase-agent-workerd.fixtures";
 import { startAgentRunFixture } from "../service/import-run.fixtures";
-import { fenceDispatchOnDb, runServicesFor } from "./agent-services";
+import {
+  checkCoordinatorAndFenceDispatch,
+  fenceDispatchOnDb,
+  runServicesFor,
+} from "./agent-services";
 
 // Integration files share a worker's module graph, and the pricing client
 // caches its first catalog (or a failed fetch, as null) per instance. Load a
@@ -400,5 +404,62 @@ describe("non-agent host service authority", () => {
     await expect(
       host.recordAgentUsage(usageInput("synthetic-usage-3")),
     ).rejects.toThrow(/no (?:active|Run) claim/i);
+
+    // 6. checkCoordinatorAndFenceDispatch coalesces retirement + fence into one scope and one query.
+    const hostCtx = {
+      waitUntil: (promise: Promise<unknown>) => {
+        pendingBackground.push(promise);
+      },
+    };
+    const coalesced = await withDatabaseOperationMetrics(async (metrics) => {
+      const result = await checkCoordinatorAndFenceDispatch(
+        bgEnv,
+        hostCtx,
+        owned.id,
+        owned.dispatchEventId!,
+        owned.dispatchEventId!,
+      );
+      return {
+        result,
+        queries: metrics.queryCount,
+        acquires: metrics.acquireCount,
+      };
+    });
+    expect(coalesced).toEqual({
+      result: { retired: false },
+      queries: 1,
+      acquires: 1,
+    });
+    await expect(
+      checkCoordinatorAndFenceDispatch(
+        bgEnv,
+        hostCtx,
+        owned.id,
+        supersededToken,
+        supersededToken,
+      ),
+    ).rejects.toThrow(ClaimLapsedError);
+    expect(
+      await checkCoordinatorAndFenceDispatch(
+        bgEnv,
+        hostCtx,
+        crypto.randomUUID(),
+        owned.dispatchEventId!,
+        owned.dispatchEventId!,
+      ),
+    ).toEqual({ retired: true });
+    await getDb(ctx.db)
+      .update(run)
+      .set({ retiredAt: new Date() })
+      .where(eq(run.id, owned.id));
+    expect(
+      await checkCoordinatorAndFenceDispatch(
+        bgEnv,
+        hostCtx,
+        owned.id,
+        owned.dispatchEventId!,
+        owned.dispatchEventId!,
+      ),
+    ).toEqual({ retired: true });
   }, 60_000);
 });

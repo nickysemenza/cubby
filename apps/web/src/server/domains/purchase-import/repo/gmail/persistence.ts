@@ -509,6 +509,14 @@ export async function clearUnrelatedOriginal(
 ): Promise<{ orderMailId: string; checksum: string } | null> {
   return publicationTransaction(db, async (tx) => {
     await enterWriteTransaction(tx, { lane: "mail", mode: "member" });
+    // Lock Email before OrderMail to match upsertOrderMail and avoid ABBA deadlocks.
+    const [email] = await tx
+      .select({ id: emailTable.id })
+      .from(emailTable)
+      .where(and(messageWhere(input), notDeleted(emailTable)))
+      .for("update")
+      .limit(1);
+    if (!email) return null;
     const [original] = await readRetainedMailIdentity(
       tx,
       {

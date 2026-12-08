@@ -7,7 +7,10 @@ import { isAdmissionDatabaseFault } from "@cubby/schemas/purchase-agent-services
 import { DrizzleQueryError } from "drizzle-orm";
 import { describe, expect, it } from "vitest";
 
-import { admissionRead } from "./agent-services";
+import { createAppError } from "~/server/errors/app-error";
+import { ClaimLapsedError } from "~/server/kernel/claim";
+
+import { admissionRead, retryTransientHostRead } from "./agent-services";
 
 const queryFailure = (code: string, message: string) =>
   new Error('Failed query: select "purpose" from "Run"', {
@@ -60,5 +63,34 @@ describe("admissionRead", () => {
     }, noWait).catch((error: unknown) => error);
     expect(isAdmissionDatabaseFault(refusal)).toBe(false);
     expect(String(refusal)).toBe("Error: Run is no longer executable.");
+
+    // DATABASE_CONNECTION_TIMEOUT wraps a bare connect timeout: retries and surfaces as AdmissionDatabaseFault.
+    let timeoutCalls = 0;
+    const timeoutFault = await admissionRead(async () => {
+      timeoutCalls += 1;
+      throw createAppError(
+        "DATABASE_CONNECTION_TIMEOUT",
+        "Timed out acquiring a database connection.",
+        new Error("Connection terminated due to connection timeout"),
+      );
+    }, noWait).catch((error: unknown) => error);
+    expect(timeoutCalls).toBe(3);
+    expect(isAdmissionDatabaseFault(timeoutFault)).toBe(true);
+
+    // ClaimLapsedError stays a ClaimLapsedError without retries in host fence reads,
+    // while admissionRead still wraps WorkSupersededError for Pi as AdmissionDatabaseFault.
+    let lapsedCalls = 0;
+    const lapsed = await retryTransientHostRead(async () => {
+      lapsedCalls += 1;
+      throw new ClaimLapsedError();
+    }, noWait).catch((error: unknown) => error);
+    expect(lapsedCalls).toBe(1);
+    expect(lapsed).toBeInstanceOf(ClaimLapsedError);
+    expect(isAdmissionDatabaseFault(lapsed)).toBe(false);
+
+    const piLapsed = await admissionRead(async () => {
+      throw new ClaimLapsedError();
+    }, noWait).catch((error: unknown) => error);
+    expect(isAdmissionDatabaseFault(piLapsed)).toBe(true);
   });
 });
