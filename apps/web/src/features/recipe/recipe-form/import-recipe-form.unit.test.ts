@@ -4,6 +4,7 @@ import { testShortcode } from "@cubby/schemas/testing";
 import { describe, expect, it } from "vitest";
 
 import type { DetailRecordOf } from "~/entity/entity-detail/detail-record";
+import { trackedItemName } from "~/lib/parse-drift";
 import { wasm } from "~/lib/wasm";
 
 import {
@@ -13,6 +14,7 @@ import {
   recipeToFormValues,
 } from "./adapters";
 import {
+  compoundSplitItems,
   parsedIngredientToFormItem,
   parseIngredientLines,
   resolveParsedIngredientGroups,
@@ -450,6 +452,32 @@ describe("parsedIngredientToFormItem", () => {
       false,
     );
     expect(cleared?.data.defaultSubstituteIngredientId).toBeNull();
+  });
+});
+
+describe("compound ingredient split", () => {
+  const line = (raw: string) => ({ raw, parsed: wasm.parse_ingredient(raw) });
+
+  it("splits an amount-less compound line into one item per row", () => {
+    const children = compoundSplitItems(
+      line("salt and freshly ground black pepper"),
+    );
+    expect(
+      children.map((child) => [child.raw, child.parsed.items[0]?.name]),
+    ).toEqual([
+      ["salt and freshly ground black pepper", "salt"],
+      ["salt and freshly ground black pepper", "black pepper"],
+    ]);
+    // A split child tracks its own item, so it never reads as parser drift.
+    const fresh = wasm.parse_ingredient("salt and freshly ground black pepper");
+    expect(trackedItemName(fresh, ["Black pepper"])).toBe("black pepper");
+    expect(trackedItemName(fresh, ["salt and pepper"])).toBe("salt");
+  });
+
+  it("leaves shared quantities and single items whole", () => {
+    expect(compoundSplitItems(line("1 tsp salt and pepper"))).toEqual([]);
+    expect(compoundSplitItems(line("half and half"))).toEqual([]);
+    expect(compoundSplitItems(line("2 cups flour"))).toEqual([]);
   });
 });
 

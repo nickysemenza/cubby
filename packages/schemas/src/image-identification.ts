@@ -5,6 +5,39 @@ export const IMAGE_IDENTIFICATION_MODEL = "@cf/cloudflare/clef";
 export const IMAGE_IDENTIFICATION_PROMPT_REVISION = 3;
 export const IMAGE_IDENTIFICATION_RESULT_SCHEMA_REVISION = 3;
 
+/**
+ * Why a bounded Product search ended without a suggestion. The three stay
+ * distinct because each asks for a different next step:
+ * - `not_retrieved`: the bounded search returned no Product candidates.
+ * - `no_independent_reference`: candidates were retrieved, but none has a
+ *   reference image other than the source itself, so nothing was compared.
+ * - `compared_but_rejected`: candidates were compared and none was supported.
+ */
+const imageIdentificationCoverageState = z.enum([
+  "not_retrieved",
+  "no_independent_reference",
+  "compared_but_rejected",
+]);
+type ImageIdentificationCoverageState = z.infer<
+  typeof imageIdentificationCoverageState
+>;
+
+/**
+ * What the bounded search covered. Absent on observations retained before
+ * coverage was recorded; those keep their outcome and are never rewritten.
+ */
+const imageIdentificationCoverage = z.object({
+  /** Product candidates the bounded search retrieved. */
+  retrieved: z.int().nonnegative(),
+  /** Retrieved candidates with an independent reference image to compare. */
+  referenced: z.int().nonnegative(),
+  /** Set only when no suggestion survived the search. */
+  state: imageIdentificationCoverageState.optional(),
+});
+export type ImageIdentificationCoverage = z.infer<
+  typeof imageIdentificationCoverage
+>;
+
 export const imageIdentificationResult = z.object({
   subject: z.enum([
     "single_object",
@@ -36,10 +69,46 @@ export const imageIdentificationResult = z.object({
     .max(3),
   considered: z.int().nonnegative(),
   truncated: z.boolean(),
+  coverage: imageIdentificationCoverage.optional(),
 });
 export type ImageIdentificationResult = z.infer<
   typeof imageIdentificationResult
 >;
+
+const coverageReasons: Record<ImageIdentificationCoverageState, string> = {
+  not_retrieved: "The bounded search retrieved no Product candidates.",
+  no_independent_reference:
+    "Product candidates were retrieved, but none has an independent reference image to compare.",
+  compared_but_rejected:
+    "Product candidates were compared, and none was a supported match.",
+};
+
+/**
+ * The readable explanation of a retained identification's search, shared by
+ * the image panel and generic reports so both say what the retained coverage
+ * says: `reason` for an abstention the coverage explains (null otherwise), and
+ * `facts` naming the category hint, candidates retrieved and how many had an
+ * independent reference. Never implies the search was exhaustive.
+ */
+export function describeImageIdentificationCoverage(
+  result: ImageIdentificationResult,
+): { reason: string | null; facts: string | null } {
+  const { coverage } = result;
+  const facts = [
+    result.category ? `Category hint: ${result.category}` : null,
+    coverage
+      ? `${coverage.retrieved} ${coverage.retrieved === 1 ? "candidate" : "candidates"} retrieved`
+      : null,
+    coverage ? `${coverage.referenced} with an independent reference` : null,
+  ].filter((fact) => fact !== null);
+  return {
+    reason:
+      coverage?.state && result.outcome !== "suggestions"
+        ? coverageReasons[coverage.state]
+        : null,
+    facts: facts.length ? facts.join(" · ") : null,
+  };
+}
 
 /**
  * Condensed on-device/cloud analysis for one Image: top classifications, OCR

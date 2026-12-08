@@ -17,14 +17,21 @@ import {
   parseShortcodeFor,
   recipeShortcode,
 } from "@cubby/schemas/identifiers";
-import type { ImageIdentificationResult } from "@cubby/schemas/image-identification";
+import {
+  describeImageIdentificationCoverage,
+  type ImageIdentificationResult,
+} from "@cubby/schemas/image-identification";
 import { runPurpose } from "@cubby/schemas/run-fields";
 import { and, asc, eq } from "drizzle-orm";
 import type { PgTable } from "drizzle-orm/pg-core";
 
 import { operationCommandRequest } from "~/contracts/define";
 import { recipeContract } from "~/contracts/recipe.contract";
-import { computeParseDrift, driftAxes } from "~/lib/parse-drift";
+import {
+  computeParseDrift,
+  driftAxes,
+  trackedItemName,
+} from "~/lib/parse-drift";
 import { wasm } from "~/lib/wasm";
 import type { Database } from "~/server/db";
 import { getDb } from "~/server/db/helpers/core";
@@ -215,7 +222,7 @@ const driftExtras = async (
           modifier: usage.modifier ?? null,
         },
         {
-          name: parsed.items[0]?.name ?? "",
+          name: trackedItemName(parsed, knownNames),
           amounts: parsed.effective_amounts,
           modifier: parsed.modifier,
         },
@@ -326,6 +333,7 @@ export const imageIdentificationBlocks = (
     identification.outcome === "suggestions"
       ? identification.candidates
       : [];
+  const coverage = describeImageIdentificationCoverage(identification);
   const abstentionNotes = {
     suggestions: "No live Product suggestions remain from this identification.",
     no_candidates:
@@ -363,10 +371,15 @@ export const imageIdentificationBlocks = (
             identification.identityScope !== "single_identity" &&
             identification.subject !== "single_object"
               ? abstentionNotes.not_single_identity
-              : abstentionNotes[identification.outcome],
+              : coverage.reason
+                ? `Identification abstained. ${coverage.reason}`
+                : abstentionNotes[identification.outcome],
           tone: "muted",
         },
       ];
+  if (coverage.facts) {
+    blocks.push({ kind: "note", text: coverage.facts, tone: "muted" });
+  }
   if (candidates.length) {
     blocks.push({
       kind: "note",

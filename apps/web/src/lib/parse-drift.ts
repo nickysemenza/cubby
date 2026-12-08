@@ -16,6 +16,25 @@ export interface ParseDrift {
 const norm = (s: string) => s.trim().toLowerCase();
 
 /**
+ * The fresh item name a stored row tracks. A compound line ("Salt and pepper")
+ * splits into one row per item, each keeping the shared `rawLine`, so a row
+ * compares against the item it holds (matched by name or alias); anything else
+ * tracks the first item.
+ */
+export const trackedItemName = (
+  fresh: {
+    readonly items: readonly { readonly name: string }[];
+    readonly items_relation: string;
+  },
+  knownNames: readonly string[],
+): string => {
+  const first = fresh.items[0]?.name ?? "";
+  if (fresh.items_relation !== "compound") return first;
+  const known = new Set(knownNames.map(norm).filter(Boolean));
+  return fresh.items.find((item) => known.has(norm(item.name)))?.name ?? first;
+};
+
+/**
  * Structural amount equality per element in order: `value`, `unit`, and the range
  * upper bound.
  *

@@ -1,3 +1,4 @@
+import { generatedEntityListFields } from "@cubby/schemas/entity-list-fields";
 import { entityRoster } from "@cubby/schemas/entity-roster";
 import type {
   LocationShortcode,
@@ -6,6 +7,7 @@ import type {
 } from "@cubby/schemas/identifiers";
 import { useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { useInfiniteQuery } from "@tanstack/react-query";
+import { countBy } from "es-toolkit";
 import type { ReactNode } from "react";
 import { useCallback, useMemo } from "react";
 import { z } from "zod";
@@ -18,6 +20,7 @@ import { useEntityMetadata } from "~/entity/metadata";
 import { location } from "~/integrations/tanstack-query/generated/domains/location.gen";
 import { product } from "~/integrations/tanstack-query/generated/domains/product.gen";
 import type { ComboboxItem } from "~/ui/forms/combobox-types";
+import { treePickerItems } from "~/ui/forms/tree-items";
 
 import {
   buildLocationComboboxItem,
@@ -165,6 +168,47 @@ function manifestListSource<E extends ManifestPickerEntity>(entity: E) {
   };
 }
 
+const parentShortcode = z.string().nullish().catch(null);
+
+/**
+ * A parent-linked entity's blank roster (a Project or Task parent picker) as
+ * the grouped, indented tree `treePickerItems` draws: each subtree sits under
+ * its root's header, so same-named records in different branches stay
+ * distinguishable. A row whose parent is not in the loaded roster is its own
+ * root, and a root with no loaded children stays a plain row.
+ */
+function hierarchicalPickerItems<TId extends string>(
+  rows: readonly PickerRecord[],
+  hierarchy: { readonly parentField: string },
+  build: (row: PickerRecord) => ComboboxItem<TId>,
+): ComboboxItem<TId>[] {
+  const nodes = rows.map((row) => ({
+    id: row.id,
+    parentId: parentShortcode.parse(row[hierarchy.parentField]) ?? null,
+    item: build(row),
+  }));
+  const tree = treePickerItems(nodes, {
+    idOf: (node) => node.id,
+    parentIdOf: (node) => node.parentId,
+    labelOf: (node) => node.item.name,
+    itemOf: (node) => node.item,
+    // Keep the roster's own order rather than re-sorting roots by label.
+    rootOrder: () => 0,
+  });
+  const groupSizes = countBy(
+    tree,
+    (item) => item.presentation?.group?.id ?? "",
+  );
+  const built = new Map(nodes.map((node) => [node.id, node.item]));
+  // SAFETY: every tree item spreads a `build` result and keeps its id, a `TId`.
+  return tree.map((item) => {
+    const groupId = item.presentation?.group?.id;
+    return groupId && groupSizes[groupId] === 1
+      ? (built.get(item.id) ?? item)
+      : item;
+  }) as ComboboxItem<TId>[];
+}
+
 function manifestConfig<E extends ManifestPickerEntity>(
   queryClient: QueryClient,
   entity: E,
@@ -172,12 +216,16 @@ function manifestConfig<E extends ManifestPickerEntity>(
 ): UseEntitySearchConfig<ShortcodeFor<E>, PickerRecord, PickerRecord> {
   const build = (row: PickerRecord) =>
     buildRecordComboboxItem(queryClient, entity, row);
+  const hierarchy = generatedEntityListFields[entity].hierarchy;
   return {
     detailPlaceholder: detailPlaceholder(entity),
     splitBlankTyped: true,
     supportsGlobalSearch: entityRoster[entity].searchable,
     useListSource: manifestListSource(entity),
     build,
+    ...(hierarchy && {
+      buildBlank: (rows) => hierarchicalPickerItems(rows, hierarchy, build),
+    }),
     buildDetail: (detail) => buildPickerDetailItem(queryClient, entity, detail),
     // SAFETY: only queried when `supportsGlobalSearch` (the manifest's
     // `searchable` trait) holds, so `entity` is a `SearchableEntity` here.

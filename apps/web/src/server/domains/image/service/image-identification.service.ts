@@ -234,7 +234,9 @@ export async function identifyOriginalImage(
     if (visualWithImages.length > 0) {
       const match = await evaluateVisualProductCandidates({
         source: original.media,
-        candidates: visualWithImages,
+        // The whole roster, so coverage counts what was retrieved, not only
+        // what had a reference image.
+        candidates: visualRoster.candidates,
         decide,
         loadImage: async (url) =>
           (await readImageIdentificationRendition(url)).media,

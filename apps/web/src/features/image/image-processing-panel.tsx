@@ -1,5 +1,6 @@
 import { fieldValueOf } from "@cubby/schemas/field-envelope";
 import { imageShortcode } from "@cubby/schemas/identifiers";
+import { describeImageIdentificationCoverage } from "@cubby/schemas/image-identification";
 import {
   imageProcessingStatusOutput,
   scheduleImageProcessingInput,
@@ -193,12 +194,14 @@ function IdentificationSummary({ image }: { image: ImageWithEntity }) {
         </Description>
       </section>
     );
+  const coverage = describeImageIdentificationCoverage(identification);
   const reason =
     identification.outcome === "not_single_identity"
       ? "Multiple or unclear identities: no Product identity suggested."
-      : identification.outcome === "no_candidates"
-        ? "No live Product suggestions are available."
-        : "No confident Product match found.";
+      : (coverage.reason ??
+        (identification.outcome === "no_candidates"
+          ? "No live Product suggestions are available."
+          : "No confident Product match found."));
   return (
     <section className="space-y-2" aria-label="Product identification">
       <h4 className="text-sm font-medium">Product identification</h4>
@@ -206,6 +209,18 @@ function IdentificationSummary({ image }: { image: ImageWithEntity }) {
         Composition: {identification.subject.replaceAll("_", " ")} · Identity:{" "}
         {(identification.identityScope ?? "unclear").replaceAll("_", " ")}
       </p>
+      {coverage.facts || identification.truncated ? (
+        <p className="text-xs text-muted-foreground">
+          {[
+            coverage.facts,
+            identification.truncated
+              ? `Search limited to ${identification.considered} candidates; other Products were not considered`
+              : null,
+          ]
+            .filter(Boolean)
+            .join(" · ")}
+        </p>
+      ) : null}
       {identification.outcome === "suggestions" &&
       identification.candidates.length ? (
         <>

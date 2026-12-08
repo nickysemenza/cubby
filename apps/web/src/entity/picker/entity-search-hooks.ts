@@ -128,6 +128,9 @@ export interface UseEntitySearchConfig<TId extends string, TRow, TDetail> {
   useListSource: EntitySearchRowSource<TRow>;
   /** Maps a list/search row into a picker item. */
   build: (row: TRow) => ComboboxItem<TId>;
+  /** Builds the whole blank-query roster at once instead of row by row (a
+   * hierarchical entity arranges it as a tree). Defaults to mapping `build`. */
+  buildBlank?: (rows: readonly TRow[]) => ComboboxItem<TId>[];
   /** Maps an exact-code detail read into a picker item (may differ in shape
    * from `build`'s list rows — location's ancestor chain, for instance). */
   buildDetail: (row: TDetail) => ComboboxItem<TId>;
@@ -330,7 +333,12 @@ const buildSearchItems = <
     // TDetail is the smaller picker-facing structural shape that config needs.
     return [config.buildDetail(exactItem as TDetail)];
   }
-  if (useBlankPath) return stabilizeGroupOrder((rows ?? []).map(config.build));
+  if (useBlankPath)
+    return stabilizeGroupOrder(
+      config.buildBlank
+        ? config.buildBlank(rows ?? [])
+        : (rows ?? []).map(config.build),
+    );
   return (searchHits ?? []).map(config.buildSearchHit);
 };
 

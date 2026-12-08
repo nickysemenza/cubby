@@ -38,6 +38,28 @@ export const alternateIngredientNames = (
         .filter((name) => name.length > 0)
     : [];
 
+/**
+ * One parsed line per item of an amount-less compound line ("Salt and pepper"),
+ * each keeping the shared raw line. Empty for anything else: a quantity shared
+ * across the items ("1 tsp salt and pepper") has no per-item split.
+ */
+export const compoundSplitItems = (
+  line: ParsedIngredientLine,
+): ParsedIngredientLine[] => {
+  const { parsed } = line;
+  if (
+    parsed.items_relation !== "compound" ||
+    parsed.effective_amounts.length > 0
+  )
+    return [];
+  const items = parsed.items.filter((item) => item.name.trim().length > 0);
+  if (items.length < 2) return [];
+  return items.map((item) => ({
+    raw: line.raw,
+    parsed: { ...parsed, items: [item] },
+  }));
+};
+
 export const parseIngredientLines = (
   lines: readonly string[],
   options: ParseIngredientLinesOptions = {},

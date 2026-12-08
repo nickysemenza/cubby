@@ -1,10 +1,15 @@
 import type { Amount } from "@cubby/schemas/codec";
 import { ArrowClockwiseIcon } from "@phosphor-icons/react/dist/csr/ArrowClockwise";
+import { ArrowsSplitIcon } from "@phosphor-icons/react/dist/csr/ArrowsSplit";
 import { useState } from "react";
 import type { UseFormReturn } from "react-hook-form";
 import { toast } from "sonner";
 
-import { computeParseDrift, hasDrift } from "~/lib/parse-drift";
+import {
+  computeParseDrift,
+  hasDrift,
+  trackedItemName,
+} from "~/lib/parse-drift";
 import { wasm } from "~/lib/wasm";
 import { Button } from "~/ui/primitives/button";
 import { showErrorToast } from "~/ui/primitives/error-details";
@@ -17,6 +22,7 @@ import {
 } from "../use-resolve-ingredient-names";
 import {
   alternateIngredientNames,
+  compoundSplitItems,
   parsedIngredientToFormItem,
   primaryIngredientName,
 } from "./ingredient-line-utils";
@@ -26,14 +32,17 @@ import type { IngItem, RecipeFormValues } from "./types";
  * Per-row provenance + "re-parse this line" action in the recipe editor. Shows the
  * original import line (read-only), and when re-parsing it with the *current* parser
  * would change the row on any axis (name, amounts, or modifier), shows the per-axis
- * diff and a button to apply that fresh parse to the form row. The user still saves the
- * form to persist; this only restages the row.
+ * diff and a button to apply that fresh parse to the form row. An amount-less
+ * compound line ("Salt and pepper") also offers Split: one row per item, the first
+ * keeping this row's id. The user still saves the form to persist (the section's
+ * complete array goes through `handleSectionUpdates`); this only restages rows.
  */
 export function IngredientReparse({
   form,
   sectionIndex,
   ingredientIndex,
   onApply,
+  onSplit,
 }: {
   form: UseFormReturn<RecipeFormValues>;
   sectionIndex: number;
@@ -42,6 +51,8 @@ export function IngredientReparse({
   // amounts field array re-mounts with the fresh values (setValue on a field-array
   // path doesn't re-sync useFieldArray).
   onApply: (row: IngItem) => void;
+  // Replace this row with the first child and insert the rest after it.
+  onSplit: (rows: readonly [IngItem, ...IngItem[]]) => void;
 }) {
   const { resolveNames } = useResolveIngredientNames();
   const [applying, setApplying] = useState(false);
@@ -64,12 +75,16 @@ export function IngredientReparse({
   const modifier = form.watch(
     `sections.${sectionIndex}.ingredients.${ingredientIndex}.modifier`,
   );
+  const sectionRawLines = form
+    .watch(`sections.${sectionIndex}.ingredients`)
+    .map((row) => row.rawLine);
 
   // Only plain ingredient rows that carry an original line can be re-parsed.
   if (type !== "ingredient" || !rawLine) return null;
 
   const fresh = wasm.parse_ingredient(rawLine);
-  const freshName = primaryIngredientName(fresh);
+  const knownNames = [currentName ?? "", ...(aliases ?? [])];
+  const freshName = trackedItemName(fresh, knownNames);
   // Project the draft amounts to the persisted Amount shape (drop half-typed
   // rows), matching exactly what the apply/import path stores — including the
   // range upper bound so a ranged row doesn't read as perpetual drift.
@@ -83,7 +98,7 @@ export function IngredientReparse({
   // (current name + aliases) keeps an alias hit from reading as a false positive.
   const drift = computeParseDrift(
     {
-      knownNames: [currentName ?? "", ...(aliases ?? [])],
+      knownNames,
       amounts: persistedAmounts,
       modifier: modifier ?? null,
     },
@@ -94,6 +109,13 @@ export function IngredientReparse({
     },
   );
   const drifted = hasDrift(drift);
+  // Split children share the line's `rawLine`, so a sibling carrying the same
+  // line means this one was already split.
+  const splitItems =
+    persistedAmounts.length === 0 &&
+    sectionRawLines.filter((line) => line === rawLine).length === 1
+      ? compoundSplitItems({ raw: rawLine, parsed: fresh })
+      : [];
 
   const apply = async () => {
     setApplying(true);
@@ -140,6 +162,36 @@ export function IngredientReparse({
     }
   };
 
+  const split = async () => {
+    setApplying(true);
+    try {
+      const names = splitItems.map((item) =>
+        primaryIngredientName(item.parsed),
+      );
+      const matches = await resolveNames(names);
+      const rows = splitItems.map((item, index) => {
+        const resolved = matches.get(ingredientNameKey(names[index]!));
+        if (!resolved) {
+          throw new Error(`Failed to resolve ingredient: ${names[index]}`);
+        }
+        return parsedIngredientToFormItem(item, resolved);
+      });
+      const current = form.getValues(
+        `sections.${sectionIndex}.ingredients.${ingredientIndex}`,
+      );
+      const [first, ...rest] = rows;
+      if (!first) return;
+      // The existing row becomes the first child, so its id (and anything that
+      // points at it) carries over; the rest are new rows.
+      onSplit([{ ...first, id: current.id }, ...rest]);
+      toast.success(`Split into ${rows.length} ingredients`);
+    } catch (error) {
+      showErrorToast(error, "Split failed");
+    } finally {
+      setApplying(false);
+    }
+  };
+
   return (
     <div className="mt-1 flex flex-col gap-y-1 pl-6">
       <span
@@ -148,7 +200,8 @@ export function IngredientReparse({
       >
         from: {rawLine}
       </span>
-      {drifted && (
+      {/* Re-parsing a compound row would keep only one item; Split replaces it. */}
+      {drifted && splitItems.length < 2 && (
         <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs">
           {drift.name !== null && (
             <DriftIndicator
@@ -183,6 +236,27 @@ export function IngredientReparse({
           >
             <ArrowClockwiseIcon className="size-3" />
             Re-parse
+          </Button>
+        </div>
+      )}
+      {splitItems.length > 1 && (
+        <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs">
+          <span className="text-muted-foreground">
+            {splitItems.length} ingredients on one line
+          </span>
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            className="h-5 shrink-0 gap-1 px-1 text-xs"
+            disabled={applying}
+            onClick={split}
+            title={`Split into ${splitItems
+              .map((item) => primaryIngredientName(item.parsed))
+              .join(", ")}`}
+          >
+            <ArrowsSplitIcon className="size-3" />
+            Split
           </Button>
         </div>
       )}
