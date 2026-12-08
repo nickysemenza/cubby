@@ -143,7 +143,7 @@ export function hostedRunLive(live: ActiveRunSummary, now: Date): boolean {
 }
 
 /** Whether the outer Run has an active scope on a stuck Ask. */
-export function runHasStuckAskSql({
+function runHasStuckAskSql({
   population = false,
 }: { population?: boolean } = {}): SQL<boolean> {
   const id = outer(run.id);
@@ -164,9 +164,15 @@ export function runHasStuckAskSql({
 export function runStalledSql({
   now = new Date(Math.floor(Date.now() / 60_000) * 60_000),
   population = false,
-}: { now?: Date; population?: boolean } = {}): SQL<boolean> {
+  hasStuckAsk = runHasStuckAskSql({ population }),
+  hasActiveNonStuckAsk: precomputedActiveNonStuckAsk,
+}: {
+  now?: Date;
+  population?: boolean;
+  hasStuckAsk?: SQL<boolean>;
+  hasActiveNonStuckAsk?: SQL<boolean>;
+} = {}): SQL<boolean> {
   const id = outer(run.id);
-  const hasStuckAsk = runHasStuckAskSql({ population });
 
   const cutoff = new Date(now.getTime() - STALE_RUN_GRACE_MS);
   const morning = householdDateTime(
@@ -174,7 +180,9 @@ export function runStalledSql({
     QUIET_HOURS_END * 60,
   );
   const automaticHadTime = !quietHoursEnd(now) && cutoff >= morning;
-  const hasActiveNonStuckAsk = sql`EXISTS (
+  const hasActiveNonStuckAsk =
+    precomputedActiveNonStuckAsk ??
+    sql`EXISTS (
     SELECT 1 FROM "AskScope" s JOIN "Ask" a ON a.id = s."askId"
     WHERE s."runId" = ${id} AND s."cancelledAt" IS NULL
       AND ${openAskWorkWhere(sql`a.state`, sql`a."cancelledAt"`)}

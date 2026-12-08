@@ -5,7 +5,8 @@ import {
   searchContract,
   searchStreamsContract,
 } from "~/contracts/search.contract";
-import type { Database } from "~/server/db";
+import { STRONG_READ_HEADER } from "~/lib/read-consistency";
+import { boundedStaleDb, db, type Database } from "~/server/db";
 import { findSimilarEntitiesWorkflow } from "~/server/generic/embedding/service/semantic-similarity";
 import { searchDocumentPdfs } from "~/server/generic/search/service/document-search.service";
 import { searchPhotos } from "~/server/generic/search/service/photo-search";
@@ -46,11 +47,25 @@ export async function requestEmbeddingRefreshWorkflow(
   return { accepted: true as const };
 }
 
+const GLOBAL_RELATED_SEARCH_TIMEOUT_MS = 6_000;
+
+/**
+ * Only the root request handle has a cached peer; scoped transactions, test
+ * databases, and callers explicitly requesting strong consistency stay on
+ * `context.db`.
+ */
+const lexicalReadDb = (context: { db: Database; headers: Headers }) =>
+  context.db === db && context.headers.get(STRONG_READ_HEADER) !== "strong"
+    ? boundedStaleDb
+    : context.db;
+
 /**
  * Pure lexical, product-family, similarity, and PDF search reads ride the
  * read-only cached handle (`HYPERDRIVE_CACHED`). Query-embedding operations
  * (`related`, `relatedGrouped`, `photos`, `debug`, `global`) declare
- * `readPolicy: "strong"` because `embedQuery` files durable `Ask`/`Answer` rows.
+ * `readPolicy: "strong"` because `embedQuery` files durable `Ask`/`Answer` rows;
+ * `global` routes its lexical arm through `boundedStaleDb` and bounds its
+ * optional semantic arm so slow embeddings degrade gracefully.
  */
 export const searchHandlers = implementOperationDomain(searchContract, {
   find: (context, input) => findSearchHits(context.db, input),
@@ -79,15 +94,20 @@ export const searchHandlers = implementOperationDomain(searchContract, {
     requestEmbeddingRefreshWorkflow(context.db, input),
   global: async (context, input) => {
     const { includeRelated, ...query } = input;
+    const lexicalDb = lexicalReadDb(context);
     if (!includeRelated)
       return {
-        results: await findSearchHits(context.db, query),
+        results: await findSearchHits(lexicalDb, query),
         related: [],
         relatedStatus: "not_requested" as const,
       };
+    const relatedSignal = AbortSignal.any([
+      context.signal,
+      AbortSignal.timeout(GLOBAL_RELATED_SEARCH_TIMEOUT_MS),
+    ]);
     const [results, related] = await Promise.all([
-      findSearchHits(context.db, query),
-      findRelatedSearchHits(context.db, query),
+      findSearchHits(lexicalDb, query),
+      findRelatedSearchHits(context.db, query, undefined, relatedSignal),
     ]);
     const primaryKeys = new Set(
       results.map((result) => `${result.entityKind}:${result.id}`),
