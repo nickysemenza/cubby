@@ -145,7 +145,7 @@ export function AuthenticatedAppShell({
         <div className="flex min-h-dvh min-w-0 flex-1 flex-col">
           {/* Today owns the Cubby mark. Working routes use semantic local chrome
             so a deep link still says where it is and where Back will go. */}
-          <div className="safe-top sticky top-0 z-40 border-b border-border bg-sidebar md:hidden print:hidden">
+          <div className="safe-top sticky top-0 z-40 overflow-x-clip border-b border-border bg-sidebar md:hidden print:hidden">
             <MobileRouteBar pathname={pathname} onSearchClick={onSearchClick} />
             {navigationProgress}
           </div>
@@ -192,7 +192,7 @@ function MobileRouteBar({
   }
 
   return (
-    <div className="grid h-12 w-full grid-cols-[2.75rem_minmax(0,1fr)_auto] items-center px-1">
+    <div className="grid h-12 w-full grid-cols-[2.75rem_minmax(0,1fr)_auto] items-center pr-2 pl-1">
       <Button
         aria-label="Back"
         onClick={() => {

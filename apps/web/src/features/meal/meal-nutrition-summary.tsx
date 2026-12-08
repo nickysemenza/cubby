@@ -25,6 +25,7 @@ import {
   formatEstimate,
 } from "~/lib/nutrition-format";
 import { hasNutritionAffectingDecisions } from "~/lib/recipe-decisions";
+import { RecordList, RecordRow } from "~/ui/domain/record-list";
 import { Badge } from "~/ui/primitives/badge";
 import { Button } from "~/ui/primitives/button";
 import { Description } from "~/ui/primitives/description";
@@ -105,6 +106,115 @@ function sourceEstimateDescription(food: MealNutritionFood): string {
   }
 }
 
+/** Foods grouped under their meal, meals in first-listed order. */
+function mealGroupsOf(foods: readonly MealNutritionFood[]) {
+  const groups = new Map<
+    string,
+    { meal: MealNutritionFood["meal"]; foods: MealNutritionFood[] }
+  >();
+  for (const food of foods) {
+    const group = groups.get(food.meal.id);
+    if (group) group.foods.push(food);
+    else groups.set(food.meal.id, { meal: food.meal, foods: [food] });
+  }
+  return [...groups.values()];
+}
+
+/** A meal's name and its macros above that meal's foods. */
+function MealHeading({
+  meal: heading,
+  meals,
+}: {
+  meal: MealNutritionFood["meal"];
+  meals: MealNutritionPerson["meals"];
+}) {
+  const mealType = fieldValueOf(heading.fields.mealType);
+  return (
+    <div className="mb-2 border-b pb-3">
+      <h4 className="mb-2 text-sm font-semibold">
+        <EntityRefLink
+          entity="meal"
+          id={heading.id}
+          name={
+            heading.name ?? (mealType ? MEAL_TYPE_LABELS[mealType] : "Meal")
+          }
+          bare
+        />
+      </h4>
+      {meals
+        .filter((m) => m.meal.id === heading.id)
+        .map((m) => (
+          <Macros key={m.meal.id} totals={m.totals} />
+        ))}
+    </div>
+  );
+}
+
+/** A food row's macros, then its estimate evidence and portion commands. */
+function FoodDetail({
+  person,
+  food,
+  recipeEditingAvailable,
+  onEdit,
+  onRemove,
+}: {
+  person: MealNutritionPerson;
+  food: MealNutritionFood;
+  recipeEditingAvailable: boolean;
+  onEdit?: (person: MealNutritionPerson, food: MealNutritionFood) => void;
+  onRemove?: (
+    food: Exclude<MealNutritionFood, { sourceKind: "recipe" }>,
+  ) => void;
+}) {
+  return (
+    <div className="pb-2">
+      <Macros totals={food.totals} />
+      <Disclosure summary="Details and editing" className="mt-2 text-xs">
+        <Stack gap="md">
+          <Description size="xs">{sourceEstimateDescription(food)}</Description>
+          <MealNutritionEstimates totals={food.totals} />
+          <Row gap="sm">
+            {food.sourceKind === "recipe" && !recipeEditingAvailable ? (
+              <Link
+                {...entityDetailLink("meal", food.meal.id)}
+                className="py-3 hover:underline"
+              >
+                Edit portion in meal
+              </Link>
+            ) : (
+              onEdit && (
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() => onEdit(person, food)}
+                >
+                  <PencilIcon className="size-3.5" />
+                  Edit amount
+                </Button>
+              )
+            )}
+            {food.sourceKind !== "recipe" && onRemove && (
+              <Button variant="ghost" size="sm" onClick={() => onRemove(food)}>
+                <TrashIcon className="size-3.5" />
+                Remove food
+              </Button>
+            )}
+            {food.sourceKind === "recipe" &&
+              food.sourceMealId !== food.meal.id && (
+                <Link
+                  {...entityDetailLink("meal", food.sourceMealId)}
+                  className="py-3 hover:underline"
+                >
+                  Preparation meal
+                </Link>
+              )}
+          </Row>
+        </Stack>
+      </Disclosure>
+    </div>
+  );
+}
+
 function NutritionPeople({
   people,
   compact = false,
@@ -163,130 +273,60 @@ function NutritionPeople({
             </div>
             {!compact && (
               <>
-                <ol className="divide-y">
-                  {person.foods.map((food, index) => (
-                    <li
-                      key={
-                        food.sourceKind === "recipe"
-                          ? `${food.mealRecipeId}:${food.meal.id}`
-                          : food.id
-                      }
-                      className="py-3"
-                    >
-                      {showMeals &&
-                        person.foods[index - 1]?.meal.id !== food.meal.id && (
-                          <div className="mb-4 border-b pb-3">
-                            <h4 className="mb-2 text-sm font-semibold">
-                              <EntityRefLink
-                                entity="meal"
-                                id={food.meal.id}
-                                name={
-                                  food.meal.name ??
-                                  (fieldValueOf(food.meal.fields.mealType)
-                                    ? MEAL_TYPE_LABELS[
-                                        fieldValueOf(food.meal.fields.mealType)!
-                                      ]
-                                    : "Meal")
-                                }
-                                bare
-                              />
-                            </h4>
-                            {person.meals
-                              .filter((m) => m.meal.id === food.meal.id)
-                              .map((m) => (
-                                <Macros key={m.meal.id} totals={m.totals} />
-                              ))}
-                          </div>
-                        )}
-                      <Row
-                        justify="between"
-                        align="start"
-                        gap="sm"
-                        className="mb-2"
-                      >
-                        <div className="min-w-0 text-sm font-medium break-words">
-                          <FoodName food={food} />
-                          {food.sourceKind === "recipe" &&
-                          hasNutritionAffectingDecisions(
-                            decisionsByMealRecipeId?.get(food.mealRecipeId),
-                          ) ? (
-                            <Badge
-                              variant="secondary"
-                              size="xs"
-                              className="ml-1.5 align-middle font-sans tracking-normal normal-case"
-                            >
-                              Custom choices
-                            </Badge>
-                          ) : null}
-                        </div>
-                        <span className="shrink-0">
-                          <FoodAmountReadout
-                            amount={food.amount}
-                            estimate={food}
-                          />
-                        </span>
-                      </Row>
-                      <Macros totals={food.totals} />
-                      <Disclosure
-                        summary="Details and editing"
-                        className="mt-2 text-xs"
-                      >
-                        <Stack gap="md">
-                          <Description size="xs">
-                            {sourceEstimateDescription(food)}
-                          </Description>
-                          <MealNutritionEstimates totals={food.totals} />
-                          <Row gap="sm">
-                            {food.sourceKind === "recipe" &&
-                            !recipeEditingAvailable ? (
-                              <Link
-                                {...entityDetailLink("meal", food.meal.id)}
-                                className="py-3 hover:underline"
-                              >
-                                Edit portion in meal
-                              </Link>
-                            ) : (
-                              onEdit && (
-                                <Button
-                                  variant="outline"
-                                  size="sm"
-                                  className="min-h-11"
-                                  onClick={() => onEdit(person, food)}
+                {(showMeals
+                  ? mealGroupsOf(person.foods)
+                  : [{ meal: null, foods: person.foods }]
+                ).map((group) => (
+                  <div key={group.meal?.id ?? "all"} className="mt-3">
+                    {group.meal && (
+                      <MealHeading meal={group.meal} meals={person.meals} />
+                    )}
+                    <RecordList aria-label={`${person.eater.name} foods`}>
+                      {group.foods.map((food) => (
+                        <RecordRow
+                          key={
+                            food.sourceKind === "recipe"
+                              ? `${food.mealRecipeId}:${food.meal.id}`
+                              : food.id
+                          }
+                          clip={false}
+                          primary={
+                            <span className="min-w-0 font-medium break-words">
+                              <FoodName food={food} />
+                              {food.sourceKind === "recipe" &&
+                              hasNutritionAffectingDecisions(
+                                decisionsByMealRecipeId?.get(food.mealRecipeId),
+                              ) ? (
+                                <Badge
+                                  variant="secondary"
+                                  size="xs"
+                                  className="ml-1.5 align-middle font-sans tracking-normal normal-case"
                                 >
-                                  <PencilIcon className="size-3.5" />
-                                  Edit amount
-                                </Button>
-                              )
-                            )}
-                            {food.sourceKind !== "recipe" && onRemove && (
-                              <Button
-                                variant="ghost"
-                                size="sm"
-                                className="min-h-11"
-                                onClick={() => onRemove(food)}
-                              >
-                                <TrashIcon className="size-3.5" />
-                                Remove food
-                              </Button>
-                            )}
-                            {food.sourceKind === "recipe" &&
-                              food.sourceMealId !== food.meal.id && (
-                                <Link
-                                  {...entityDetailLink(
-                                    "meal",
-                                    food.sourceMealId,
-                                  )}
-                                  className="py-3 hover:underline"
-                                >
-                                  Preparation meal
-                                </Link>
-                              )}
-                          </Row>
-                        </Stack>
-                      </Disclosure>
-                    </li>
-                  ))}
-                </ol>
+                                  Custom choices
+                                </Badge>
+                              ) : null}
+                            </span>
+                          }
+                          trailing={
+                            <FoodAmountReadout
+                              amount={food.amount}
+                              estimate={food}
+                            />
+                          }
+                          detail={
+                            <FoodDetail
+                              person={person}
+                              food={food}
+                              recipeEditingAvailable={recipeEditingAvailable}
+                              onEdit={onEdit}
+                              onRemove={onRemove}
+                            />
+                          }
+                        />
+                      ))}
+                    </RecordList>
+                  </div>
+                ))}
                 <Disclosure
                   summary={`All nutrients for ${person.eater.name}`}
                   className="border-t pt-2 text-xs"

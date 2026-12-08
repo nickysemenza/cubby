@@ -74,15 +74,6 @@ const ExpenseCategoryField = lazy(() =>
     "ExpenseCategoryField",
   ),
 );
-const SourceAliasesField = lazy(() =>
-  named(
-    import("~/features/finance/financial-form-fields"),
-    "SourceAliasesField",
-  ),
-);
-const SourceRefsField = lazy(() =>
-  named(import("~/features/finance/financial-form-fields"), "SourceRefsField"),
-);
 const FinancialTransactionFormFields = lazy(() =>
   named(
     import("~/features/finance/financial-transaction-form"),
@@ -109,12 +100,6 @@ const ProductLabelNutritionField = lazy(() =>
 );
 const ProductTagsField = lazy(() =>
   named(import("~/features/product/product-editor-fields"), "ProductTagsField"),
-);
-const ProductUnitMappingsField = lazy(() =>
-  named(
-    import("~/features/product/product-editor-fields"),
-    "ProductUnitMappingsField",
-  ),
 );
 const ProductBarcodeField = lazy(() =>
   named(
@@ -739,25 +724,11 @@ export function installFeatures(): void {
       purchase: purchaseListRenderers,
     },
     controlRenderers: {
-      "unit-mappings": ProductUnitMappingsField,
       "label-nutrition": ProductLabelNutritionField,
       "external-ids": ProductExternalIdsField,
       "upc-lookup": ProductBarcodeField,
       "usda-food": ProductUsdaFoodField,
       "product-tags": ProductTagsField,
-      // `SourceAliasesField`/`SourceRefsField` already hardcode their own
-      // `name` (`sourceAliases`/`sourceRefs`), the only field key either
-      // renderer is ever declared against — no need to thread `field.key`.
-      "source-aliases": ({ form }) => (
-        <Suspense fallback={null}>
-          <SourceAliasesField form={form} />
-        </Suspense>
-      ),
-      "source-refs": ({ form }) => (
-        <Suspense fallback={null}>
-          <SourceRefsField form={form} />
-        </Suspense>
-      ),
     },
     productMedia,
     entityActions: featureEntityActions,

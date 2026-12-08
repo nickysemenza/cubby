@@ -1,4 +1,7 @@
-/* RecordList: compact read-only rows over the records Ledger. */
+/* RecordList: compact read-only rows over the records Ledger. The list owns
+   row geometry, so a Tailwind `min-h-*` on a row loses; a row opts into a
+   taller floor by setting `--record-row-height` on itself
+   (`className="[--record-row-height:2.75rem]"`), which phones keep too. */
 .ledger[data-record-list] > .ledger-row {
   min-height: var(--record-row-height, 1.75rem);
   padding-block: var(--record-row-pad, 0.1875rem);
@@ -123,7 +126,7 @@
 
 @media (max-width: 767px) {
   .ledger[data-record-list] > .ledger-row:has(a, button, input, summary) {
-    min-height: 2.75rem;
+    min-height: max(2.75rem, var(--record-row-height, 0px));
   }
 }
 

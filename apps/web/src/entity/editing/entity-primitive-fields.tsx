@@ -929,14 +929,14 @@ const buildControlRendererCoverage = () => {
     "image-order": ownedElsewhere,
     // Drawn from the field's generated `StructuredValueSchema`, the same description native draws.
     "structured-field": implemented(StructuredFieldRenderer),
-    "unit-mappings": implemented(controls["unit-mappings"]),
+    "unit-mappings": implemented(StructuredFieldRenderer),
     "label-nutrition": implemented(controls["label-nutrition"]),
     "external-ids": implemented(controls["external-ids"]),
     "upc-lookup": implemented(controls["upc-lookup"]),
     "usda-food": implemented(controls["usda-food"]),
     "product-tags": implemented(controls["product-tags"]),
-    "source-aliases": implemented(controls["source-aliases"]),
-    "source-refs": implemented(controls["source-refs"]),
+    "source-aliases": implemented(StructuredFieldRenderer),
+    "source-refs": implemented(StructuredFieldRenderer),
   } satisfies Readonly<
     Record<
       ControlRendererId,
@@ -945,16 +945,13 @@ const buildControlRendererCoverage = () => {
   >;
 };
 
-/** The specialized controls a feature owns (product editor fields, finance source fields). */
+/** The specialized controls a feature owns (product editor fields). */
 type FeatureControlRendererId =
-  | "unit-mappings"
   | "label-nutrition"
   | "external-ids"
   | "upc-lookup"
   | "usda-food"
-  | "product-tags"
-  | "source-aliases"
-  | "source-refs";
+  | "product-tags";
 export type FeatureControlRenderers = Readonly<
   Record<
     FeatureControlRendererId,

@@ -5,7 +5,6 @@ import {
 } from "@cubby/schemas/external-id";
 import { fieldValueOf } from "@cubby/schemas/field-envelope";
 import { partitionEntityFiles } from "@cubby/schemas/image";
-import type { UnitMappingInput } from "@cubby/schemas/unitmapping";
 import type { UsdaFoodListRow } from "@cubby/schemas/usda";
 import { redundantTokens } from "@cubby/shared/redundant-tokens";
 import { type NutrientKey, TIER1_NUTRIENTS } from "@cubby/usda";
@@ -32,11 +31,9 @@ import { UsdaFoodSearchField } from "~/entity/picker/with-usda-food-search";
 import { basisValueOf } from "~/entity/suggestions/field-suggestion";
 import { ExternalIdKindSuggestion } from "~/features/product/external-id-kind-suggestion";
 import { IdentifyProductButton } from "~/features/product/identify-product-with-ai";
-import { UnitMappingPairField } from "~/features/units/unit-mapping-pair-field";
 import { upc as upcLookup } from "~/integrations/tanstack-query/generated/domains/upc.gen";
 import { barcodeForLookup } from "~/lib/barcode";
 import { Image } from "~/ui/domain/image";
-import { ArrayFieldManager } from "~/ui/forms/array-field-manager";
 import { ChipsInput } from "~/ui/forms/chips-input";
 import { FormFieldGroup } from "~/ui/forms/form-field-group";
 import { NullableNumericField, UnifiedTextField } from "~/ui/forms/form-utils";
@@ -148,44 +145,6 @@ export function ProductTagsField({
         />
       </FormFieldGroup>
     </Stack>
-  );
-}
-
-/**
- * `product.unitMappings`: the "A = B" conversion/price-edge editor, ported
- * from the retired `ProductUnitMappings`. Row `id`s round-trip through
- * `FieldOptions.initial` (`definitions.ts`) so resending an untouched row
- * updates it in place instead of delete+recreate — the same MCP contract
- * `find/get/list` document for `unitMappings[].id`.
- */
-export function ProductUnitMappingsField({
-  form,
-  field,
-}: SpecializedIntentRendererProps) {
-  return (
-    <ArrayFieldManager<UnitMappingInput>
-      form={form}
-      name={field.key}
-      title="Unit conversions"
-      addButtonText="Add conversion"
-      emptyValue={{
-        a: { value: 1, unit: "" },
-        b: { value: 1, unit: "" },
-        source: null,
-      }}
-    >
-      {(_, index) => (
-        <UnitMappingPairField
-          form={form}
-          valueAPath={`${field.key}.${index}.a.value`}
-          unitAPath={`${field.key}.${index}.a.unit`}
-          valueBPath={`${field.key}.${index}.b.value`}
-          unitBPath={`${field.key}.${index}.b.unit`}
-          sourcePath={`${field.key}.${index}.source`}
-          showSource
-        />
-      )}
-    </ArrayFieldManager>
   );
 }
 

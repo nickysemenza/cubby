@@ -563,17 +563,6 @@
       }
     },
     {
-      "files": [
-        "apps/web/src/features/collection/collection-assignment-matrix.tsx",
-        "apps/web/src/features/meal/meal-nutrition-summary.tsx",
-        "apps/web/src/features/recipe/recipe-form/recipe-live-preview.tsx",
-        "apps/web/src/entity/navigation/application-directory.tsx"
-      ],
-      "rules": {
-        "cubby/no-hand-rolled-record-list": "off"
-      }
-    },
-    {
       // These sources were globally ignored; retain their other lint exclusions.
       "files": ["apps/web/src/ui/primitives/**"],
       "rules": {
