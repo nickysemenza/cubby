@@ -10,7 +10,7 @@ import { and, eq, exists, sql } from "drizzle-orm";
 import type { Database, DrizzleTransaction } from "~/server/db";
 import { actualExpense } from "~/server/db/computed/expense-aggregate-sql";
 import {
-  categoryStockTrackingSql,
+  categoryDecisionSql,
   categorySummarySql,
 } from "~/server/db/computed/product-category-sql";
 import {
@@ -21,7 +21,7 @@ import {
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { uuidArrayParam } from "~/server/db/helpers/query";
 import { expense, product } from "~/server/db/schema";
-import { resolveStockTrackingField } from "~/server/domains/inventory/repo/stock-tracking";
+import { resolveCategoryDecisionField } from "~/server/domains/inventory/repo/stock-tracking";
 import { deriveProductQuantitySummary } from "~/server/domains/product/repo/quantity-summary";
 import { loadStoredDerived } from "~/server/generic/derived/repo/read";
 
@@ -67,7 +67,8 @@ export const loadProductStockFacts = async (
       )}::double precision`,
       recordedDisposal: exists(recordedDisposal),
       category: categorySummarySql(sql`${product.categoryId}`),
-      categoryStockTracking: categoryStockTrackingSql(
+      categoryStockTracking: categoryDecisionSql(
+        "stockTracked",
         sql`${product.categoryId}`,
       ),
     })
@@ -91,7 +92,7 @@ export const loadProductStockFacts = async (
       if (!ownershipEvidence)
         throw new Error("Product stock facts omitted an admitted row");
       const inventory = inventories.get(row.id) ?? [];
-      const tracking = resolveStockTrackingField(
+      const tracking = resolveCategoryDecisionField(
         row.stockTracked,
         row.categoryStockTracking,
         "product decision",

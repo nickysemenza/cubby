@@ -22,6 +22,7 @@ import { sqlEnumConstant } from "~/server/db/sql-enum";
 import { readyCutoutWhere } from "~/server/domains/image-processing/repo/image-representations";
 import { compatibleSubjectLiftOutputs } from "~/server/domains/image-processing/repo/processor-policy";
 import { productHasDisplayableImageSql } from "~/server/domains/image/repo/image-displayability";
+import { commodityCategorySql } from "~/server/domains/product-category/repo/category-commodity";
 import {
   categoryFeatureInSql,
   categoryFeatureSql,
@@ -162,8 +163,11 @@ const CONSUMABLE_PRODUCT_FEATURES: readonly ProductCategoryFeature[] = [
 const isMiscCollection = (t: Product) =>
   sql<boolean>`lower(${t.name}) LIKE 'misc:%'`;
 const isService = (t: Product) => serviceCategorySql(outer(t.categoryId));
+// The Product's own flag, or a commodity category at or above its category.
+const isCommodity = (t: Product) =>
+  sql<boolean>`(${t.commodity} OR ${commodityCategorySql(outer(t.categoryId))})`;
 const catalogResearchDoesNotApply = (t: Product) =>
-  sql`${t.commodity} OR ${isMiscCollection(t)} OR ${isService(t)}`;
+  sql`${isCommodity(t)} OR ${isMiscCollection(t)} OR ${isService(t)}`;
 
 const isStockedOrTracked = (t: Product) =>
   sql<boolean>`(${hasInventory(t)} OR ${t.stockTracked} IS TRUE)`;
@@ -247,7 +251,7 @@ const liveChecks = (t: Product) => ({
     WHEN ${hasDisplayableImage(t)} THEN ${entityQualityCheckState.enum.pass}::text ELSE ${entityQualityCheckState.enum.gap}::text END`,
 });
 
-const PRODUCT_QUALITY_RULES_VERSION = 5;
+const PRODUCT_QUALITY_RULES_VERSION = 6;
 
 type ProductQualityRecord = Awaited<
   ReturnType<typeof loadProductQualityRecords>
@@ -320,7 +324,7 @@ async function loadProductQualityRecords(
       id: product.id,
       shortcode: product.shortcode,
       name: product.name,
-      commodity: product.commodity,
+      commodity: isCommodity(product),
       acquisitionOrigin: product.acquisitionOrigin,
       price: product.price,
       service: isService(product),

@@ -50,14 +50,17 @@ export const categorySummarySql = (categoryIdExpr: SQL) =>
     HAVING count(*) > 0
   )`;
 
-/** The category that supplies an effective stock-tracking decision. */
-const categoryStockTrackingSchema = z.object({
+/** The category that supplies an effective inherited boolean decision. */
+const categoryDecisionSchema = z.object({
   value: z.boolean().nullable(),
   id: z.string().nullable(),
   name: z.string().nullable(),
   evaluation: z.array(fieldResolutionEvaluationSchema).optional(),
 });
-export type CategoryStockTracking = z.infer<typeof categoryStockTrackingSchema>;
+export type CategoryDecision = z.infer<typeof categoryDecisionSchema>;
+
+/** The hierarchy-inherited boolean decisions a category declares. */
+type CategoryDecisionField = "stockTracked" | "commodity";
 
 /** The effective decision at or above a category, the category that made
  * it, and every category the chain reads, for page-bounded reads that
@@ -66,28 +69,25 @@ export type CategoryStockTracking = z.infer<typeof categoryStockTrackingSchema>;
  * category's own capped chain, so a category's provenance agrees with its
  * value. Inner aliases are `ih_`-prefixed so a caller's correlated
  * `categoryIdExpr` is never shadowed. */
-export const categoryStockTrackingSql = (
+export const categoryDecisionSql = (
+  field: CategoryDecisionField,
   categoryIdExpr: SQL,
   { inherited = false }: { inherited?: boolean } = {},
 ) => {
   const row = { id: categoryIdExpr };
   const source = inherited
-    ? inheritedSourceSql("productCategory", "stockTracked", row)
-    : effectiveSourceSql("productCategory", "stockTracked", row);
+    ? inheritedSourceSql("productCategory", field, row)
+    : effectiveSourceSql("productCategory", field, row);
   const value = inherited
-    ? inheritedFieldSql("productCategory", "stockTracked", row)
-    : effectiveFieldSql("productCategory", "stockTracked", row);
+    ? inheritedFieldSql("productCategory", field, row)
+    : effectiveFieldSql("productCategory", field, row);
   const minDepth = sql.raw(inherited ? "1" : "0");
-  const ladder = inheritanceLadderSql(
-    "productCategory",
-    "stockTracked",
-    categoryIdExpr,
-  );
+  const ladder = inheritanceLadderSql("productCategory", field, categoryIdExpr);
   // Keep the deciding source and evaluated ladder from being repeated per JSON field.
-  return sql<CategoryStockTracking | null>`(
-    WITH ih_stock_facts AS MATERIALIZED (
+  return sql<CategoryDecision | null>`(
+    WITH ih_decision_facts AS MATERIALIZED (
       SELECT ${value} AS value, ${source} AS source
-    ), ih_stock_ladder AS MATERIALIZED (
+    ), ih_decision_ladder AS MATERIALIZED (
       SELECT * FROM ${ladder} ih_l
     )
     SELECT jsonb_build_object(
@@ -95,10 +95,10 @@ export const categoryStockTrackingSql = (
       'id', ih_pd."shortcode",
       ${"name"}::text, ih_pd."name",
       ${"evaluation"}::text, (SELECT jsonb_agg(jsonb_build_object('entityKind', ${entitySchema.enum.productCategory}::text, 'entityId', ih_pc."shortcode", ${"name"}::text, ih_pc."name", 'value', ih_l."value", ${"assigned"}::text, ih_l."decides") ORDER BY ih_l."depth")
-        FROM ih_stock_ladder ih_l JOIN "ProductCategory" ih_pc ON ih_pc."id" = ih_l."id" WHERE ih_l."depth" >= ${minDepth})
+        FROM ih_decision_ladder ih_l JOIN "ProductCategory" ih_pc ON ih_pc."id" = ih_l."id" WHERE ih_l."depth" >= ${minDepth})
     )
-    FROM ih_stock_facts ih_facts
+    FROM ih_decision_facts ih_facts
     LEFT JOIN "ProductCategory" ih_pd ON ih_pd."id" = (ih_facts.source->>'id')::uuid
-    WHERE EXISTS (SELECT 1 FROM ih_stock_ladder ih_pe WHERE ih_pe."depth" >= ${minDepth})
+    WHERE EXISTS (SELECT 1 FROM ih_decision_ladder ih_pe WHERE ih_pe."depth" >= ${minDepth})
   )`;
 };
