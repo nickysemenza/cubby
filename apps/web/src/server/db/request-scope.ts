@@ -56,7 +56,7 @@ export const withRequestDb = async (
   } catch (error) {
     // A handler that failed may still have registered waitUntil tasks using
     // these pools: close after they settle, and surface the original error.
-    if (!afterExecutionTasks(Promise.resolve(), () => closeScope(holder)))
+    if (!afterExecutionTasks(undefined, () => closeScope(holder)))
       await closeScope(holder);
     throw error;
   }
@@ -99,7 +99,7 @@ export const withInvocationDb = async <T>(
   try {
     return await requestDbStore.run(holder, run);
   } finally {
-    if (!afterExecutionTasks(Promise.resolve(), () => closeScope(holder)))
+    if (!afterExecutionTasks(undefined, () => closeScope(holder)))
       await closeScope(holder);
   }
 };

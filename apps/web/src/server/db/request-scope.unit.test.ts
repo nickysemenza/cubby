@@ -33,6 +33,20 @@ describe("withInvocationDb", () => {
     expect(scope?.closed).toBe(true);
   });
 
+  it("closes the scope before returning when no waitUntil work was registered", async () => {
+    const waitUntil: Promise<unknown>[] = [];
+    let scope: ReturnType<typeof getRequestDbScope>;
+    await runWithExecutionCtx(
+      { waitUntil: (task) => waitUntil.push(task) },
+      () =>
+        withInvocationDb(connection, async () => {
+          scope = getRequestDbScope();
+        }),
+    );
+    expect(scope?.closed).toBe(true);
+    expect(waitUntil).toHaveLength(0);
+  });
+
   it("closes the scope before returning outside a Worker execution context", async () => {
     let scope: ReturnType<typeof getRequestDbScope>;
     await withInvocationDb(connection, async () => {

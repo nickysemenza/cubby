@@ -46,7 +46,16 @@ beforeEach(() => {
 // through the host adapter, even if a caller bypasses the tool registry.
 describe("non-agent host service authority", () => {
   const ctx = withTestDb();
-  afterEach(() => {
+  const pendingWaitUntil: Promise<unknown>[] = [];
+  const testExecutionCtx = {
+    waitUntil: (promise: Promise<unknown>) => {
+      pendingWaitUntil.push(promise);
+    },
+  };
+  afterEach(async () => {
+    if (pendingWaitUntil.length > 0) {
+      await Promise.allSettled(pendingWaitUntil.splice(0));
+    }
     setCfEnv(undefined);
     vi.unstubAllGlobals();
   });
@@ -77,7 +86,7 @@ describe("non-agent host service authority", () => {
       party,
       env,
       owned,
-      host: runServicesFor(env, { waitUntil: () => {} }, owned.id),
+      host: runServicesFor(env, testExecutionCtx, owned.id),
     };
   }
   it("rejects broad MCP on a non-agent Run before delegation or endpoint dispatch", async () => {
@@ -130,11 +139,7 @@ describe("non-agent host service authority", () => {
     const accounting = piTokenUsage(message);
     expect(accounting.standardCost).toBeGreaterThan(0);
     expect(accounting.chargedCost).toBe(0);
-    await runServicesFor(
-      env,
-      { waitUntil: () => {} },
-      owned.id,
-    ).recordAgentUsage({
+    await runServicesFor(env, testExecutionCtx, owned.id).recordAgentUsage({
       ...accounting,
       eventId: "synthetic-response",
       provider: "openai",
@@ -146,6 +151,7 @@ describe("non-agent host service authority", () => {
       status: "succeeded",
       transport: "chatgpt",
     });
+    await Promise.all(pendingWaitUntil.splice(0));
     const [recorded] = await getDb(ctx.db)
       .select()
       .from(aiUsage)
@@ -166,7 +172,7 @@ describe("non-agent host service authority", () => {
     const owned = await startAgentRunFixture(ctx.db, {
       ledgerPartyId: party.id,
     });
-    const host = runServicesFor(env, { waitUntil: () => {} }, owned.id);
+    const host = runServicesFor(env, testExecutionCtx, owned.id);
     const eventId = crypto.randomUUID();
     expect(
       await host.updateAgentProgress({
