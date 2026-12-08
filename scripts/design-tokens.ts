@@ -680,15 +680,17 @@ function assertContrastFloors(colors: Record<string, ColorRole>) {
       }
     }
   }
+  const inputBorder = colors["input-border"];
+  const inputBorderHover = colors["input-border-hover"];
+  const surface = colors.surface;
+  if (!inputBorder || !inputBorderHover || !surface) {
+    throw new Error(
+      "Missing input-border / input-border-hover / surface tokens.",
+    );
+  }
   for (const scheme of ["light", "dark"] as const) {
-    const rest = contrastRatio(
-      colors["input-border"][scheme],
-      colors.surface[scheme],
-    );
-    const hover = contrastRatio(
-      colors["input-border-hover"][scheme],
-      colors.surface[scheme],
-    );
+    const rest = contrastRatio(inputBorder[scheme], surface[scheme]);
+    const hover = contrastRatio(inputBorderHover[scheme], surface[scheme]);
     if (hover <= rest) {
       throw new Error(
         `Input border hover must strengthen (${scheme}): hover ${hover.toFixed(2)}:1 <= rest ${rest.toFixed(2)}:1`,
