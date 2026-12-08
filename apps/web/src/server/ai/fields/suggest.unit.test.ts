@@ -1169,7 +1169,6 @@ describe("location.tags deterministic prune", () => {
             "m18",
           ]),
         },
-        fakeDb,
       ),
     ).toEqual([
       { value: "tool-wall", reason: "name", matched: "Tool wall" },
