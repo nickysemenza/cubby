@@ -1,7 +1,10 @@
 # XcodeGen spec for the Cubby native app. `xcodegen generate --spec apps/apple/project.yml`
 # writes Cubby.xcodeproj (gitignored). Two app targets share one template: App/Shared is common,
 # App/iOS and App/macOS hold the platform chrome. All shared logic lives in the local CubbyKit
-# package; the app targets are chrome.
+# package; the app targets are chrome. Most shared UI lives in the local CubbyFeatures package
+# (CubbyDesignSystem → CubbyAppCore → CubbyRecords → CubbyPhoto); App/Shared keeps the shell and
+# the screens that compose them, so an edit in one feature module rebuilds only that module and
+# the ones above it.
 #
 # The targets are spelled out (not `platform: [iOS, macOS]`) because entitlements differ per
 # platform and must be hand-written files: the macOS sandbox keys are invalid on iOS, and an iOS
@@ -139,6 +142,8 @@ targetTemplates:
     dependencies:
       - package: CubbyKit
         product: CubbyKit
+      - package: CubbyFeatures
+        product: CubbyFeatures
       # App targets only: CubbyKit is a non-MainActor package that also builds the `cubby` CLI,
       # so it stays SDK-free. CubbyKit errors are reported at the app layer, where they are
       # already caught (`Diagnostics.report`).
@@ -157,6 +162,8 @@ targetTemplates:
         CODE_SIGN_ENTITLEMENTS: App/${plat}/Cubby.entitlements
         # App code is MainActor by default (Swift 6.2); CubbyKit deliberately is not.
         SWIFT_DEFAULT_ACTOR_ISOLATION: MainActor
+        # SwiftPM's package name for CubbyFeatures, so the app sees its `package` declarations.
+        SWIFT_PACKAGE_NAME: cubbyfeatures
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
         SUPPORTS_MACCATALYST: NO
@@ -279,6 +286,8 @@ targets:
       - path: App/LiveActivity
         excludes: ["LiveActivity.entitlements"]
       - path: App/Shared/Intents/ControlIntents.swift
+      # The image-queue Live Activity ID the app's activity center also uses.
+      - path: CubbyKit/Sources/CubbyKit/ImageProcessing/DeviceWorkIdentity.swift
       # The Household Pulse widget reads the snapshot the app stores. Compiled here instead of
       # linking CubbyKit, whose Rust FFI and GRDB do not fit a widget's memory budget.
       - path: CubbyKit/Sources/CubbyKit/Today/HouseholdPulseSnapshot.swift
@@ -314,8 +323,6 @@ targets:
     dependencies:
       - target: CubbyNotificationService-macOS
         embed: true
-    sources:
-      - path: App/LiveActivity/Shared/DeviceWorkAttributes.swift
     templateAttributes:
       plat: macOS
     platform: macOS
@@ -353,6 +360,7 @@ targets:
         COMPRESS_PNG_FILES: NO
         # Matches the host app: SearchModel/SearchContent/etc. assume MainActor by default.
         SWIFT_DEFAULT_ACTOR_ISOLATION: MainActor
+        SWIFT_PACKAGE_NAME: cubbyfeatures
         # XcodeGen's auto host-app wiring guesses the app binary is named after the target
         # ("Cubby-iOS"), but `CubbyApp`'s PRODUCT_NAME is "Cubby" for both platforms — override
         # both to the real bundle/executable name.
@@ -385,6 +393,7 @@ targets:
         GENERATE_INFOPLIST_FILE: YES
         PRODUCT_BUNDLE_IDENTIFIER: com.nickysemenza.cubby.mac-tests
         SWIFT_DEFAULT_ACTOR_ISOLATION: MainActor
+        SWIFT_PACKAGE_NAME: cubbyfeatures
         TEST_HOST: "$(BUILT_PRODUCTS_DIR)/$(CUBBY_APP_PRODUCT_NAME).app/Contents/MacOS/$(CUBBY_APP_PRODUCT_NAME)"
         BUNDLE_LOADER: "$(TEST_HOST)"
 

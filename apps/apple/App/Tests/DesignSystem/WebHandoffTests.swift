@@ -3,6 +3,8 @@ import Foundation
 import Testing
 
 @testable import Cubby
+@testable import CubbyAppCore
+@testable import CubbyDesignSystem
 
 @Suite("Web handoff destinations")
 struct WebHandoffTests {

@@ -3,6 +3,7 @@ import Foundation
 import Testing
 
 @testable import Cubby
+@testable import CubbyRecords
 
 @Suite("Entity field values")
 struct EntityFieldValueTests {

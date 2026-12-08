@@ -1,5 +1,8 @@
 import CryptoKit
+import CubbyAppCore
 import CubbyKit
+import CubbyPhoto
+import CubbyRecords
 import Foundation
 import Observation
 
@@ -17,24 +20,6 @@ enum LiveCamera {
             false
         #endif
     }
-}
-
-/// The running scanner's still capture, handed to the modes that take a photo.
-@Observable
-final class CameraShutter {
-    enum Failure: LocalizedError {
-        case notRunning, encoding
-
-        var errorDescription: String? {
-            switch self {
-            case .notRunning: "The camera is not running yet. Try again."
-            case .encoding: "The camera image could not be encoded. Retake the photo."
-            }
-        }
-    }
-
-    /// Set by the scanner while it is on screen; nil without a camera.
-    @ObservationIgnored var take: (() async throws -> Data)?
 }
 
 /// Screen state for Camera: the mode, the location every mode shares, and the per-mode owners.

@@ -1,4 +1,5 @@
 import ActivityKit
+import CubbyAppCore
 import CubbyKit
 import Foundation
 import Observation
@@ -8,7 +9,7 @@ import Observation
 /// replaces it. Activities are held by id and looked up off the main actor, as the device-work
 /// coordinator does, because `Activity` is not `Sendable`.
 @MainActor
-final class CookLiveActivity {
+final class CookLiveActivity: CookStepActivity {
     static let shared = CookLiveActivity()
     private var activityID: String?
     private var recipeID: String?

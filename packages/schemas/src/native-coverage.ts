@@ -364,7 +364,7 @@ export const nativeCoverage = {
   },
   /**
    * `implemented` slots are the generated `ImplementedDetailSlotID`, which `DetailSlotRegistry`
-   * (`apps/apple/App/Shared/Entity/Detail/DetailSlots.swift`) switches over exhaustively.
+   * (`apps/apple/CubbyFeatures/Sources/CubbyRecords/Entity/Detail/DetailSlots.swift`) switches over exhaustively.
    */
   detailSlot: {
     "device.notifications": handoff(
@@ -531,7 +531,7 @@ export const nativeCoverage = {
   },
   /**
    * `implemented` slots are the generated `ImplementedListSlotID`, which `ListSlotRegistry`
-   * (`apps/apple/App/Shared/Entity/List/SpecialistListViews.swift`) switches over; `ownedElsewhere` ones are
+   * (`apps/apple/CubbyFeatures/Sources/CubbyRecords/Entity/List/SpecialistListViews.swift`) switches over; `ownedElsewhere` ones are
    * covered by the generic list's own affordances and never selectable as a slot.
    */
   /** Structured-field editors stay on web; native retains their read-only summaries. */

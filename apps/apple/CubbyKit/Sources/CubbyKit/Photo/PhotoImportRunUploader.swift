@@ -104,7 +104,7 @@ public actor PhotoImportRunUploader {
     /// Polled before each analysis dispatch, never mid-flight — a bulk run is a bounded batch, not
     /// a continuous sweep, so this only delays starting the next photo. Defaults to
     /// `ProcessInfo` directly: the thermal/power gate protocols in `PhotoClassificationSweep`
-    /// (App/Shared/Photo/Library) are an App-target type CubbyKit cannot import, so this
+    /// (CubbyFeatures' CubbyAppCore) are app-layer types CubbyKit cannot import, so this
     /// reimplements the same two-condition check rather than sharing it across the module boundary.
     private let systemConditionsFavorable: @Sendable () -> Bool
 

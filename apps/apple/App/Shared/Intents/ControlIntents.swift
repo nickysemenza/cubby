@@ -2,6 +2,7 @@ import AppIntents
 import Foundation
 
 #if !CUBBY_CONTROL_EXTENSION
+    import CubbyAppCore
     import CubbyKit
 #endif
 

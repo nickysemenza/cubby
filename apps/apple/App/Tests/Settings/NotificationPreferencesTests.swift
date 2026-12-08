@@ -2,6 +2,7 @@ import Foundation
 import Testing
 
 @testable import Cubby
+@testable import CubbyAppCore
 
 @Suite("Notification preferences")
 @MainActor

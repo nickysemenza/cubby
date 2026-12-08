@@ -2,6 +2,8 @@
 packages:
   CubbyKit:
     path: CubbyKit
+  CubbyFeatures:
+    path: CubbyFeatures
   Sentry:
     url: https://github.com/getsentry/sentry-cocoa
     from: "9.30.2"

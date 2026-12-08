@@ -4,6 +4,7 @@ import Foundation
 import Testing
 
 @testable import Cubby
+@testable import CubbyAppCore
 
 @MainActor
 @Suite("Photo import preparation")

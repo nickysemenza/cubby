@@ -249,7 +249,10 @@ function main() {
     check,
   );
   sync(
-    join(root, "apps/apple/App/Shared/DesignSystem/FieldGuideMetrics.swift"),
+    join(
+      root,
+      "apps/apple/CubbyFeatures/Sources/CubbyDesignSystem/FieldGuideMetrics.swift",
+    ),
     renderMetricsSwift(values),
     check,
   );

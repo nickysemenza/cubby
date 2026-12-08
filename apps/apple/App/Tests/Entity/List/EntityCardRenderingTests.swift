@@ -4,6 +4,9 @@ import SwiftUI
 import Testing
 
 @testable import Cubby
+@testable import CubbyAppCore
+@testable import CubbyDesignSystem
+@testable import CubbyRecords
 
 @Suite("Entity card rendering")
 @MainActor

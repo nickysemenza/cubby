@@ -6,6 +6,7 @@ import Testing
 import UniformTypeIdentifiers
 
 @testable import Cubby
+@testable import CubbyPhoto
 
 @MainActor
 struct PhotoMatchExportTests {

@@ -3,6 +3,7 @@ import Foundation
 import Testing
 
 @testable import Cubby
+@testable import CubbyAppCore
 
 @MainActor
 @Suite("Audit intent surface", .serialized)
@@ -24,7 +25,7 @@ struct AuditIntentSurfaceTests {
     }
 
     @Test func cookIntentRejectsANonRecipe() async throws {
-        var intent = CookRecipeIntent()
+        let intent = CookRecipeIntent()
         intent.recipe = CubbyEntity(
             row: EntityRow(id: "PRD-2345", title: "Synthetic Jar", subtitle: nil, imageURL: nil, raw: .null),
             kind: .product)
@@ -40,22 +41,22 @@ struct AuditIntentSurfaceTests {
     }
 
     @Test func countRejectsANonLocationAndOpensTheGuardedRecountForALocation() async throws {
-        var wrongKind = CountIntent()
+        let wrongKind = CountIntent()
         wrongKind.location = entity("PRD-2345", .product)
         await #expect(throws: (any Error).self) { try await wrongKind.perform() }
 
-        var intent = CountIntent()
+        let intent = CountIntent()
         intent.location = entity("LOC-2345", .location)
         #expect(intent.link == .camera(mode: .count, locationId: LocationCode("LOC-2345")))
     }
 
     @Test func writeIntentsRefuseTheWrongKindBeforeAnyWrite() async throws {
-        var meal = LogMealIntent()
+        let meal = LogMealIntent()
         meal.recipe = nil
         meal.name = "  "
         await #expect(throws: (any Error).self) { try await meal.perform() }
 
-        var harvest = LogHarvestIntent()
+        let harvest = LogHarvestIntent()
         harvest.planting = entity("LOC-2345", .location)
         harvest.amount = "2 lb"
         await #expect(throws: (any Error).self) { try await harvest.perform() }

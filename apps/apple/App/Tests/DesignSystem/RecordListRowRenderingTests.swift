@@ -2,6 +2,7 @@ import SwiftUI
 import Testing
 
 @testable import Cubby
+@testable import CubbyDesignSystem
 
 @Suite("Record row geometry")
 @MainActor

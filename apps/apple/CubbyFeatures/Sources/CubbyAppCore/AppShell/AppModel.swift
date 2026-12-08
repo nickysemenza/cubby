@@ -1,0 +1,804 @@
+import CoreGraphics
+import CubbyDesignSystem
+import CubbyKit
+import Foundation
+import Nuke
+import Observation
+
+#if os(iOS)
+    import UIKit
+#endif
+
+/// A locally captured or picked photo currently uploading to an entity, rendered optimistically
+/// inside galleries and journal strips until the server write completes.
+package struct PendingLocalPhoto: Identifiable {
+    package let id: String
+    package let entity: EntityKey
+    package let entityID: String
+    package let image: CGImage
+    package var statusLabel: String
+
+    package init(id: String, entity: EntityKey, entityID: String, image: CGImage, statusLabel: String) {
+        self.id = id
+        self.entity = entity
+        self.entityID = entityID
+        self.image = image
+        self.statusLabel = statusLabel
+    }
+}
+
+package struct PresentedError: Identifiable {
+    package var id: UUID { diagnostic.id }
+    package let diagnostic: ErrorDiagnostic
+    package let retry: (@MainActor () async -> Void)?
+}
+
+/// Root app state: which server, whether we are signed in, and the clients bound to both.
+///
+/// Changing `baseURL` rebuilds the clients and re-reads the credential for that host, so a dev
+/// token for `localhost:3000` and a prod token coexist and switching never sends one to the other.
+@Observable
+package final class AppModel {
+    package enum Phase: Equatable {
+        case restoring
+        case signedOut
+        case signedIn
+    }
+
+    private static let baseURLKey = "cubby.baseURL"
+    /// Only a first-registration suggestion; Cubby's edited Device name is authoritative.
+    package static var suggestedDeviceName: String {
+        AppMachineIdentity.suggestedDeviceName
+    }
+    package static let productionBaseURL = URL(string: SharedConstants.appOrigin)!
+    package static let localBaseURL = URL(string: "http://localhost:3000")!
+    package static let defaultBaseURL = productionBaseURL
+
+    package private(set) var phase: Phase = .restoring
+    package private(set) var credential: CubbyCredential?
+    package private(set) var client: CubbyClient
+    package private(set) var auth: AuthFlow
+    package private(set) var credentials: CredentialProvider
+    /// This device's master "Automatic work on this device" switch, mirrored to its `DeviceInstall`
+    /// row. Loaded once at init; every change goes through `setParticipation(automaticWork:)`.
+    package private(set) var participation: DeviceParticipation
+    /// The server-resolved `Device` and `DeviceInstall` shortcodes for this app copy on the
+    /// active host, populated by `device.register` (`syncDeviceParticipation()`).
+    package private(set) var registeredDevice: DeviceRegisterOutput?
+
+    /// Returns `"This device"` for the matching `Device` row and `"This app"` for the matching
+    /// `DeviceInstall` row, or `nil` for every other record.
+    package func currentMarkerLabel(for key: EntityKey, row: EntityRow) -> String? {
+        switch key {
+        case .device:
+            return registeredDevice?.deviceId == row.id ? "This device" : nil
+        case .deviceInstall:
+            if registeredDevice?.deviceInstallId == row.id { return "This app" }
+            let localID = AppInstallationID.current.uuidString.lowercased()
+            if row.raw["installationId"]?.stringValue?.lowercased() == localID { return "This app" }
+            return nil
+        default:
+            return nil
+        }
+    }
+    package let navigator = Navigator()
+    package let recipeCooking = RecipeCookingState()
+    package let browseCounts = BrowseCountsModel()
+    package let spotlight = SpotlightIndexer()
+    /// One on-device index of product covers, shared by Identify and by Add photo (which indexes
+    /// a new photo the moment it lands, so it matches before the next rebuild).
+    package let featurePrints = FeaturePrintIndex()
+    package let photoMatches = PhotoMatchStore()
+    /// Browsing the system library is independent from Cubby's persisted analysis index. Keep it
+    /// available immediately so opening persistent state cannot block the Photos tab.
+    package let photoLibrary = PhotoLibraryStore()
+    /// The single register of device-local and companion work in progress, read by the iOS bottom
+    /// accessory, the macOS sidebar, and Activity's "This device" section (replaces the old
+    /// `localExecutionLabel`).
+    package let backgroundActivity = BackgroundActivityCenter()
+    package var photoImportFlows: [PhotoImportRunFlow] = []
+    // BackgroundActivityCenter holds sources weakly; this adapter lives as long as the model.
+    @ObservationIgnored private var companionActivitySource: CompanionActivitySource?
+    @ObservationIgnored private var companionImageWorker: CompanionImageWorker?
+    @ObservationIgnored private var companionImageWorkerGeneration = UUID()
+    package private(set) var companionImageActivity = CompanionImageWorkerActivity(phase: .stopped)
+    @ObservationIgnored private var companionSceneActive = false
+    @ObservationIgnored private var companionSystemAsleep = false
+    /// The SQLite cache opens away from the UI actor and attaches matching/classification once
+    /// available. Local photo browsing never waits for it.
+    @ObservationIgnored private var storedPhotoAnalysisStore: PhotoAnalysisStore?
+    @ObservationIgnored private var storedPhotoClassificationSweep: PhotoClassificationSweep?
+    // Not `@ObservationIgnored`: `LibraryMetadataSyncActivitySource`'s adapter closure below reads
+    // this property fresh on every access, so its assignment in `preparePhotoSubsystem()` (the
+    // first instance ever existing) and in `rebindClients()` (a host change) must invalidate any
+    // reader that observed this property while it was still `nil` — otherwise the sync's
+    // activities never appear until something unrelated re-triggers that reader.
+    private var storedLibraryMetadataSync: LibraryMetadataSync?
+    @ObservationIgnored private var photoSubsystemTask: Task<Void, Never>?
+    @ObservationIgnored private let automaticPhotoSession = UUID()
+    @ObservationIgnored private var automaticPhotoSessionActive = false
+    @ObservationIgnored private var automaticPhotoMonitor: Task<Void, Never>?
+    @ObservationIgnored private var automaticPhotoStartTask: Task<Void, Never>?
+    private static let photoMatchingPendingKey = "cubby.photoMatchingPending"
+
+    package var photoAnalysisStore: PhotoAnalysisStore? { storedPhotoAnalysisStore }
+    package var photoClassificationSweep: PhotoClassificationSweep? { storedPhotoClassificationSweep }
+    package var libraryMetadataSync: LibraryMetadataSync? { storedLibraryMetadataSync }
+
+    package func requestAutomaticPhotoMatching() {
+        guard phase == .signedIn, participation.automaticWork, automaticPhotoStartTask == nil else {
+            return
+        }
+        automaticPhotoStartTask = Task { [weak self] in
+            guard let self else { return }
+            await startAutomaticPhotoMatching()
+            automaticPhotoStartTask = nil
+        }
+    }
+
+    /// The app owns automatic matching; a Photos view is only another observer of the same
+    /// library. Keeping this session alive lets a scan continue when that view disappears.
+    package func startAutomaticPhotoMatching() async {
+        guard phase == .signedIn, participation.automaticWork else { return }
+        await preparePhotoSubsystem()
+        guard phase == .signedIn, participation.automaticWork, !Task.isCancelled else { return }
+        automaticPhotoSessionActive = true
+        await photoLibrary.activate(automaticPhotoSession, matches: photoMatches, client: client)
+        updatePhotoMatchingPending()
+        automaticPhotoMonitor?.cancel()
+        automaticPhotoMonitor = Task { [weak self] in
+            guard let self else { return }
+            await photoLibrary.waitForMatching()
+            guard !Task.isCancelled else { return }
+            updatePhotoMatchingPending()
+        }
+    }
+
+    private func updatePhotoMatchingPending() {
+        let pending = photoLibrary.hasPendingMatching
+        UserDefaults.standard.set(pending, forKey: Self.photoMatchingPendingKey)
+        #if os(iOS)
+            if !pending && !hasPendingPhotoImports { PhotoBackgroundProcessing.cancel() }
+        #endif
+    }
+
+    private func stopAutomaticPhotoMatching() {
+        automaticPhotoStartTask?.cancel()
+        automaticPhotoStartTask = nil
+        automaticPhotoMonitor?.cancel()
+        automaticPhotoMonitor = nil
+        if automaticPhotoSessionActive {
+            photoLibrary.deactivate(automaticPhotoSession)
+            automaticPhotoSessionActive = false
+        }
+    }
+
+    /// Opens the persisted SQLite index in the background after local browsing has started.
+    package func preparePhotoSubsystem() async {
+        if storedPhotoAnalysisStore != nil { return }
+        if let photoSubsystemTask {
+            await photoSubsystemTask.value
+            return
+        }
+        let task = Task { [weak self] in
+            let analysisStore = await Task.detached(priority: .userInitiated) {
+                Self.makeAnalysisStore()
+            }.value
+            guard let self else { return }
+            storedPhotoAnalysisStore = analysisStore
+            let sweep = makePhotoClassificationSweep()
+            storedPhotoClassificationSweep = sweep
+            backgroundActivity.register(sweep)
+            storedLibraryMetadataSync = makeLibraryMetadataSync(analysisStore: analysisStore)
+            photoLibrary.matchHost = host
+            photoLibrary.install(analysisStore: analysisStore)
+            photoSubsystemTask = nil
+        }
+        photoSubsystemTask = task
+        await task.value
+    }
+
+    private func makePhotoClassificationSweep() -> PhotoClassificationSweep {
+        let sweep = PhotoClassificationSweep(
+            analysisStore: storedPhotoAnalysisStore!, library: photoLibrary,
+            window: Self.persistedAnalysisWindow, paused: Self.persistedAnalysisPaused,
+            isParticipating: participation.automaticWork)
+        let matches = photoMatches
+        sweep.onClassified = { id, snapshot in matches.markAnalysis([id: snapshot]) }
+        return sweep
+    }
+
+    /// Registered once here (not rebuilt in `rebindClients()`) — `LibraryMetadataSyncActivitySource`
+    /// below reads `storedLibraryMetadataSync` fresh on every access, so replacing the instance on
+    /// a host change (`rebindClients()`) never leaves a stale registration behind. And because
+    /// `storedLibraryMetadataSync` itself is not `@ObservationIgnored`, this assignment (and the
+    /// first one, in `preparePhotoSubsystem()`) also invalidates any reader of the adapter's
+    /// `currentActivities` that observed the property while it was still `nil`.
+    private func makeLibraryMetadataSync(analysisStore: PhotoAnalysisStore) -> LibraryMetadataSync {
+        let sync = LibraryMetadataSync(
+            analysisStore: analysisStore, library: photoLibrary, matches: photoMatches, client: client,
+            host: host, installationID: AppInstallationID.current.uuidString.lowercased(),
+            isParticipating: participation.automaticWork, isSignedIn: phase == .signedIn,
+            deviceShortcodeProvider: { [weak self] in
+                guard let self else { return nil }
+                if let deviceID = self.registeredDevice?.deviceId { return deviceID }
+                return await self.syncDeviceParticipation()?.deviceId
+            })
+        // Unlike the sweep, there is no "Photos tab appeared" hook driving this — kick it once so
+        // any strong matches computed before this instance existed are not missed.
+        sync.reconcile()
+        return sync
+    }
+    /// Developer overlays: installed on every `CubbyClient` this model builds, so the
+    /// request-timing strip reflects requests made through any of them (the base client and, after
+    /// a base-URL change, its replacement).
+    package let requestTrace = RequestTrace()
+    package let nativeWorkspaces = NativeWorkspaceContext()
+    package var activeError: PresentedError?
+    package var canRetryLastError: Bool { activeError?.retry != nil }
+
+    package func dismissLastError() { activeError = nil }
+
+    package func dismissError(id: UUID) {
+        guard activeError?.id == id else { return }
+        activeError = nil
+    }
+
+    /// Consume before scheduling so alert dismissal cannot discard the requested retry.
+    @discardableResult
+    package func retryLastError() -> Task<Void, Never>? {
+        guard let id = activeError?.id else { return nil }
+        return retryError(id: id)
+    }
+
+    @discardableResult
+    package func retryError(id: UUID) -> Task<Void, Never>? {
+        guard let active = activeError, active.id == id, let retry = active.retry else { return nil }
+        activeError = nil
+        return Task { await retry() }
+    }
+    /// Bumped by every write the app makes to an entity; a list or detail showing one of
+    /// `entityMutationKeys` refreshes on the next revision (`.task(id:)` on the views).
+    package private(set) var entityMutationRevision = 0
+    package private(set) var entityMutationKeys: Set<EntityKey> = []
+
+    /// Locally captured photos currently uploading, keyed for optimistic tile rendering.
+    package private(set) var pendingLocalPhotos: [PendingLocalPhoto] = []
+
+    package func addPendingLocalPhoto(_ photo: PendingLocalPhoto) {
+        pendingLocalPhotos.removeAll { $0.id == photo.id }
+        pendingLocalPhotos.append(photo)
+    }
+
+    package func updatePendingLocalPhoto(id: String, statusLabel: String) {
+        guard let index = pendingLocalPhotos.firstIndex(where: { $0.id == id }) else { return }
+        pendingLocalPhotos[index].statusLabel = statusLabel
+    }
+
+    package func removePendingLocalPhoto(id: String) {
+        pendingLocalPhotos.removeAll { $0.id == id }
+    }
+
+    package func pendingLocalPhotos(for entity: EntityKey, id: String) -> [PendingLocalPhoto] {
+        pendingLocalPhotos.filter { $0.entity == entity && $0.entityID == id }
+    }
+
+    /// The app's model, for App Intents (which run in-process). Set once in `CubbyApp.init`.
+    package static weak var active: AppModel?
+
+    package var baseURL: URL {
+        didSet {
+            guard baseURL != oldValue else { return }
+            let previousClient = client
+            nativeWorkspaces.reset()
+            Self.persistBaseURL(baseURL)
+            Diagnostics.setBaseURL(baseURL)
+            rebindClients()
+            ImageCaches.reset()
+            Task {
+                await PhotoImportNotificationCoordinator.shared.stop(client: previousClient)
+                await spotlight.wipe()
+                await restoreSession()
+            }
+        }
+    }
+
+    private let store: any SessionTokenStore
+
+    /// The last-applied base URL, or the default. Readable before an `AppModel` exists so
+    /// `Diagnostics.start` can run first in `CubbyApp.init`.
+    package static var persistedBaseURL: URL {
+        UserDefaults.standard.string(forKey: baseURLKey).flatMap(URL.init(string:)) ?? defaultBaseURL
+    }
+
+    package static func persistBaseURL(_ url: URL) {
+        UserDefaults.standard.set(url.absoluteString, forKey: baseURLKey)
+    }
+
+    package init(store: any SessionTokenStore = KeychainSessionTokenStore(), baseURL: URL? = nil) {
+        self.store = store
+        let url = baseURL ?? Self.persistedBaseURL
+        self.baseURL = url
+        let credentials = CredentialProvider(host: CubbyBaseURL.host(of: url), store: store)
+        self.credentials = credentials
+        self.participation = DeviceParticipation.load(from: .standard)
+        self.client = CubbyClient(
+            baseURL: url, credentials: credentials, identity: Self.identity, requestObserver: requestTrace)
+        self.auth = AuthFlow(baseURL: url, credentials: credentials, identity: Self.identity)
+        configureCompanionImageWorker()
+        configureBackgroundActivitySources()
+        applyParticipationToGates()
+    }
+
+    /// This install's identity, sent as `User-Agent`/`X-Cubby-Device` on every REST request
+    /// (`NativeHTTPTransport`).
+    private static var identity: ClientIdentity {
+        ClientIdentity.currentApp(product: "cubby-apple", installationID: AppInstallationID.current)
+    }
+
+    /// Registers this model's long-lived activity sources once. `photoLibrary`/`photoMatches`
+    /// are `let` constants that outlive host switches and sign-out (they `reset()`
+    /// in place), so registering them here — rather than in `rebindClients()` — never produces a
+    /// stale or duplicate registration. The companion adapter closes over `self` weakly and reads
+    /// `companionImageActivity` fresh on every access, so it too survives `configureCompanionImageWorker()`
+    /// rebuilding the underlying worker.
+    private func configureBackgroundActivitySources() {
+        backgroundActivity.register(photoLibrary)
+        backgroundActivity.register(photoMatches)
+        let companionSource = CompanionActivitySource { [weak self] in
+            self?.companionImageActivity ?? .init(phase: .stopped)
+        }
+        companionActivitySource = companionSource
+        backgroundActivity.register(companionSource)
+        backgroundActivity.register(
+            LibraryMetadataSyncActivitySource { [weak self] in
+                self?.storedLibraryMetadataSync?.currentActivities ?? []
+            })
+        backgroundActivity.register(
+            cancel: { [weak self] in self?.storedLibraryMetadataSync?.cancel() },
+            for: "library-metadata-sync")
+    }
+
+    /// Opens the SQLite cache at `Application Support/Cubby/PhotoAnalysis.sqlite`, falling back
+    /// to an in-memory cache rather than making Photos unavailable if the file cannot be opened.
+    private nonisolated static func makeAnalysisStore() -> PhotoAnalysisStore {
+        do {
+            return try PhotoAnalysisStore.make()
+        } catch {
+            Diagnostics.report(error, context: "photos.analysisStore.container")
+            // An in-memory SQLite queue has no file-system failure mode to hit.
+            return try! PhotoAnalysisStore.make(inMemory: true)
+        }
+    }
+
+    private static var persistedAnalysisWindow: PhotoAnalysisWindow {
+        UserDefaults.standard.string(forKey: "photoAnalysisWindow").flatMap(
+            PhotoAnalysisWindow.init(rawValue:))
+            ?? .thisYear
+    }
+
+    private static var persistedAnalysisPaused: Bool {
+        UserDefaults.standard.bool(forKey: "photoAnalysisPaused")
+    }
+
+    /// Synchronous offline model for unit tests; never touches Keychain or the network.
+    package static func preview(
+        signedIn: Bool,
+        baseURL: URL = URL(string: "http://cubby.test.invalid")!,
+        store: (any SessionTokenStore)? = nil,
+        protocolClass: URLProtocol.Type = OfflineURLProtocol.self
+    ) -> AppModel {
+        let store = store ?? InMemorySessionTokenStore()
+        let credential = CubbyCredential.bearer("preview.token")
+        if signedIn { try? store.save(credential, for: CubbyBaseURL.host(of: baseURL)) }
+        let model = AppModel(store: store, baseURL: baseURL)
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [protocolClass]
+        model.client = CubbyClient(
+            baseURL: baseURL, credentials: model.credentials, identity: Self.identity,
+            session: URLSession(configuration: configuration), requestObserver: model.requestTrace)
+        model.configureCompanionImageWorker()
+        model.credential = signedIn ? credential : nil
+        model.phase = signedIn ? .signedIn : .signedOut
+        return model
+    }
+
+    package var host: String { CubbyBaseURL.host(of: baseURL) }
+
+    /// Re-reads the Keychain for the current host. Called at launch and after a base URL change.
+    package func restoreSession() async {
+        let provider = credentials
+        let current = await provider.current()
+        guard credentials === provider, !Task.isCancelled else { return }
+        credential = current
+        phase = current == nil ? .signedOut : .signedIn
+        if current != nil {
+            warmBrowseCounts()
+            recoverPhotoImports()
+            await companionImageWorker?.start()
+            await syncDeviceParticipation()
+            await PhotoImportNotificationCoordinator.shared.resumeRegistration()
+            storedLibraryMetadataSync?.setSignedIn(true)
+            if participation.automaticWork && UserDefaults.standard.bool(forKey: Self.photoMatchingPendingKey)
+            {
+                Task { await startAutomaticPhotoMatching() }
+            }
+        }
+    }
+
+    package func signIn(email: String, password: String) async {
+        dismissLastError()
+        let flow = auth
+        do {
+            let credential = try await flow.signIn(email: email, password: password)
+            guard auth === flow else { return }
+            await finishSignIn(with: credential)
+        } catch {
+            guard auth === flow, !error.isCancellation else { return }
+            handle(error, context: "auth.signIn")
+        }
+    }
+
+    #if DEBUG
+        package func signInForDevelopment() async {
+            dismissLastError()
+            let flow = auth
+            do {
+                let credential = try await flow.signInForDevelopment()
+                guard auth === flow else { return }
+                await finishSignIn(with: credential)
+            } catch {
+                guard auth === flow, !error.isCancellation else { return }
+                handle(error, context: "auth.developmentSignIn")
+            }
+        }
+    #endif
+
+    package func signInWithGoogle(
+        authenticate: @escaping AuthFlow.WebAuthenticationHandler
+    ) async {
+        dismissLastError()
+        let flow = auth
+        do {
+            let credential = try await flow.signInWithGoogle(authenticate: authenticate)
+            guard auth === flow else { return }
+            await finishSignIn(with: credential)
+        } catch {
+            guard auth === flow, !error.isCancellation else { return }
+            handle(error, context: "auth.googleSignIn")
+        }
+    }
+
+    /// The last `cubby auth login` handoff failure, shown once in an alert.
+    package var cliAuthNotice: String?
+
+    /// Sends this install's bearer token to a waiting CLI handoff listener. The CLI stores its own
+    /// copy, but the session stays shared: a later `cubby auth logout` revokes it server-side.
+    ///
+    /// The provider and origin are captured before the credential read and rechecked after: a
+    /// server switch mid-approval must never send one server's token labeled with another's
+    /// origin (`baseURL.didSet` rebinds `credentials` synchronously while this can suspend).
+    package func approveCliAuth(_ request: CliAuthRequest, session: URLSession = .shared) async {
+        let provider = credentials
+        guard let origin = CliAuthOrigin.of(baseURL), phase == .signedIn else {
+            cliAuthNotice = "Sign in to Cubby first, then approve the command line again."
+            return
+        }
+        guard case .bearer(let token) = await provider.current(), !token.isEmpty,
+            provider === credentials, CliAuthOrigin.of(baseURL) == origin, phase == .signedIn
+        else {
+            cliAuthNotice =
+                "The server changed during approval. Approve the command line again."
+            return
+        }
+        do {
+            try await CliAuthSender.post(
+                token: token, to: request.port, nonce: request.nonce, origin: origin,
+                session: session)
+        } catch {
+            guard !error.isCancellation else { return }
+            cliAuthNotice = "Could not reach the command line: \(error.userMessage)"
+            Diagnostics.report(error, context: "auth.cliHandoff")
+        }
+    }
+
+    private func finishSignIn(with credential: CubbyCredential) async {
+        dismissLastError()
+        self.credential = credential
+        phase = .signedIn
+        warmBrowseCounts()
+        recoverPhotoImports()
+        await companionImageWorker?.start()
+        await syncDeviceParticipation()
+        await PhotoImportNotificationCoordinator.shared.resumeRegistration()
+        storedLibraryMetadataSync?.setSignedIn(true)
+        if participation.automaticWork && UserDefaults.standard.bool(forKey: Self.photoMatchingPendingKey) {
+            Task { await startAutomaticPhotoMatching() }
+        }
+    }
+
+    package func signOut() async {
+        dismissLastError()
+        await PhotoImportNotificationCoordinator.shared.stop(client: client)
+        for flow in photoImportFlows { flow.interrupt() }
+        photoImportFlows.removeAll()
+        nativeWorkspaces.reset()
+        stopAutomaticPhotoMatching()
+        UserDefaults.standard.set(false, forKey: Self.photoMatchingPendingKey)
+        #if os(iOS)
+            PhotoBackgroundProcessing.cancel()
+        #endif
+        storedLibraryMetadataSync?.setSignedIn(false)
+        do {
+            try await companionImageWorker?.stopAndDiscardPendingResults()
+        } catch {
+            Diagnostics.report(error, context: "imageProcessing.outbox.signOut")
+        }
+        do {
+            try await auth.signOut()
+        } catch {
+            // The credential is cleared locally regardless; a failed server call is not a
+            // reason to stay signed in on the device.
+            if !error.isCancellation { handle(error, context: "auth.signOut") }
+        }
+        photoMatches.reset()
+        photoLibrary.reset()
+        registeredDevice = nil
+        credential = nil
+        phase = .signedOut
+        await spotlight.wipe()
+        ImageCaches.reset()
+    }
+
+    package func presentDiagnostic(_ diagnostic: ErrorDiagnostic, retry: (@MainActor () async -> Void)? = nil)
+    {
+        activeError = PresentedError(diagnostic: diagnostic, retry: retry)
+    }
+
+    package func handle(
+        _ error: any Error, context: String = "app.handle", retry: (@MainActor () async -> Void)? = nil
+    ) {
+        guard let diagnostic = handleInlineError(error, context: context),
+            (error as? CubbyAPIError)?.isUnauthorized != true
+        else { return }
+        presentDiagnostic(diagnostic, retry: retry)
+    }
+
+    @discardableResult
+    package func handleInlineError(_ error: any Error, context: String) -> ErrorDiagnostic? {
+        guard !error.isCancellation, let diagnostic = Diagnostics.report(error, context: context) else {
+            return nil
+        }
+        if (error as? CubbyAPIError)?.isUnauthorized == true {
+            stopAutomaticPhotoMatching()
+            UserDefaults.standard.set(false, forKey: Self.photoMatchingPendingKey)
+            #if os(iOS)
+                PhotoBackgroundProcessing.cancel()
+            #endif
+            storedLibraryMetadataSync?.setSignedIn(false)
+            photoMatches.reset()
+            photoLibrary.reset()
+            credential = nil
+            phase = .signedOut
+            Task { [companionImageWorker] in
+                try? await companionImageWorker?.stopAndDiscardPendingResults()
+            }
+            presentDiagnostic(diagnostic)
+        }
+        return diagnostic
+    }
+
+    /// Any screen that created, updated, or deleted an entity calls this with every entity kind
+    /// the write could have changed (a placement touches inventory, location, and product).
+    package func recordEntityMutation(keys: Set<EntityKey>) {
+        entityMutationKeys = keys
+        entityMutationRevision += 1
+        Task { await browseCounts.load(client: client, host: host, force: true) }
+    }
+
+    /// The master switch: persists, answers Photos' participation prompt if it hasn't been answered
+    /// yet, fans out to every gate (companion socket, library matching, background analysis), and
+    /// mirrors the change onto this install's `Device` row.
+    /// `photoAnalysisPaused` (Settings' "Pause analysis" toggle) is a separate, temporary pause
+    /// within library processing — this never touches it.
+    package func setParticipation(automaticWork: Bool) {
+        var next = participation
+        next.automaticWork = automaticWork
+        if next.answeredAt == nil { next.answeredAt = .now }
+        participation = next
+        participation.save(to: .standard)
+        applyParticipationToGates()
+        if automaticWork {
+            if photoLibrary.count > 0 || UserDefaults.standard.bool(forKey: Self.photoMatchingPendingKey) {
+                Task { await startAutomaticPhotoMatching() }
+            }
+        } else {
+            stopAutomaticPhotoMatching()
+            UserDefaults.standard.set(false, forKey: Self.photoMatchingPendingKey)
+            #if os(iOS)
+                if !hasPendingPhotoImports { PhotoBackgroundProcessing.cancel() }
+            #endif
+        }
+        Task { await syncDeviceParticipation() }
+    }
+
+    /// Applies `participation.automaticWork` to every gate it controls. Called once at init/rebind
+    /// (so a freshly loaded value takes effect immediately) and again from `setParticipation`.
+    private func applyParticipationToGates() {
+        let automaticWork = participation.automaticWork
+        backgroundActivity.participationEnabled = automaticWork
+        photoLibrary.setParticipating(automaticWork)
+        photoMatches.allowsRepair = automaticWork
+        storedPhotoClassificationSweep?.setParticipating(automaticWork)
+        storedLibraryMetadataSync?.setParticipating(automaticWork)
+        let worker = companionImageWorker
+        Task { await worker?.setParticipating(automaticWork) }
+    }
+
+    /// Registers or refreshes this install's `Device` and `DeviceInstall` rows via `device.register`.
+    /// Never blocks the UI: a failure is reported and otherwise ignored.
+    @discardableResult
+    package func syncDeviceParticipation() async -> DeviceRegisterOutput? {
+        guard phase == .signedIn else { return nil }
+        let currentClient = client
+        do {
+            let registered = try await DeviceRegistration.sync(
+                .init(
+                    installationID: AppInstallationID.current,
+                    name: Self.suggestedDeviceName,
+                    platform: DevicePlatform.current,
+                    machineKey: AppMachineIdentity.machineKey,
+                    bundle: AppMachineIdentity.bundle,
+                    appVersion: ClientIdentity.executableVersion,
+                    osVersion: ProcessInfo.processInfo.operatingSystemVersionString,
+                    automaticWork: participation.automaticWork,
+                    appleIntelligenceAvailable: FoundationModelsImageDescriber().availability() == .available
+                ),
+                client: currentClient
+            )
+            if client === currentClient && phase == .signedIn {
+                registeredDevice = registered
+            }
+            return registered
+        } catch {
+            Diagnostics.report(error, context: "device.participation.sync")
+            return nil
+        }
+    }
+
+    private func rebindClients() {
+        dismissLastError()
+        registeredDevice = nil
+        stopAutomaticPhotoMatching()
+        storedLibraryMetadataSync?.cancel()
+        photoMatches.reset()
+        photoLibrary.reset()
+        photoLibrary.matchHost = host
+        let credentials = CredentialProvider(host: host, store: store)
+        self.credentials = credentials
+        client = CubbyClient(
+            baseURL: baseURL, credentials: credentials, identity: Self.identity,
+            requestObserver: requestTrace)
+        auth = AuthFlow(baseURL: baseURL, credentials: credentials, identity: Self.identity)
+        configureCompanionImageWorker()
+        // A new host means a new `CubbyClient`/`host` pair — rebuild rather than reuse, same as
+        // `configureCompanionImageWorker()` above. Only when the photo subsystem has already
+        // opened (`storedPhotoAnalysisStore != nil`): before that, `preparePhotoSubsystem()` will
+        // build the first instance against whatever host is current by then.
+        if let analysisStore = storedPhotoAnalysisStore {
+            storedLibraryMetadataSync = makeLibraryMetadataSync(analysisStore: analysisStore)
+        }
+        applyParticipationToGates()
+        if phase == .signedIn && participation.automaticWork {
+            Task { await startAutomaticPhotoMatching() }
+        }
+    }
+
+    package func setCompanionSceneActive(_ active: Bool) {
+        companionSceneActive = active
+        Task { await companionImageWorker?.setForeground(active) }
+    }
+
+    /// macOS system sleep (`MacAppDelegate` observes `NSWorkspace`): the worker releases its
+    /// claims and stops pulling, then reconnects and pulls at once on wake.
+    package func setCompanionSystemAsleep(_ asleep: Bool) {
+        companionSystemAsleep = asleep
+        let worker = companionImageWorker
+        Task { await worker?.setSystemAsleep(asleep) }
+    }
+
+    /// Quitting (including an app update) hands every unrecorded claim back, bounded per claim,
+    /// before the process exits. Recorded results stay in the outbox for the next launch.
+    package func releaseCompanionClaimsForTermination() async {
+        await companionImageWorker?.stopAndReleaseClaims()
+    }
+
+    /// Applies Settings › Advanced image work (`CompanionImageConcurrency.defaultsKey`, stored per device)
+    /// to the running worker; it takes effect on the next pull, without a restart.
+    package func applyImageWorkConcurrency() {
+        let slots = CompanionImageConcurrency.slots(for: CompanionImageConcurrency.storedChoice())
+        let worker = companionImageWorker
+        Task { await worker?.setMaximumConcurrentCommands(slots) }
+    }
+
+    package func runCompanionJobsInBackground() async -> Bool {
+        guard phase == .signedIn, participation.automaticWork else { return false }
+        return await companionImageWorker?.runInBackground(client: client) ?? false
+    }
+
+    private func configureCompanionImageWorker() {
+        let previous = companionImageWorker
+        let generation = UUID()
+        companionImageWorkerGeneration = generation
+        companionImageActivity = .init(phase: .stopped)
+        do {
+            let outbox = try CompanionResultOutbox<ImageProcessingResult>.applicationSupport(
+                namespace: host)
+            companionImageWorker = CompanionImageWorker(
+                baseURL: baseURL,
+                credentials: credentials,
+                deviceID: AppInstallationID.current,
+                deviceName: Self.suggestedDeviceName,
+                machineKey: AppMachineIdentity.machineKey,
+                bundle: AppMachineIdentity.bundle,
+                foreground: companionSceneActive,
+                isParticipating: participation.automaticWork,
+                maximumConcurrentCommands: CompanionImageConcurrency.slots(
+                    for: CompanionImageConcurrency.storedChoice()),
+                outbox: outbox,
+                identity: Self.identity,
+                // A 426 from image work latches `UpdateAvailableBanner` like any other request.
+                requestObserver: requestTrace,
+                failureObserver: { error in
+                    Diagnostics.report(error, context: "imageProcessing.companion")
+                },
+                activityObserver: { [weak self] activity in
+                    Task { @MainActor [weak self] in
+                        guard let self, self.companionImageWorkerGeneration == generation else { return }
+                        let previous = self.companionImageActivity
+                        self.companionImageActivity = activity
+                        let finishedWork =
+                            (previous.phase == .processing && activity.phase != .processing)
+                            || (previous.processingCount > activity.processingCount)
+                        // Image work changes Images and the display image of the records they
+                        // attach to; every other screen stays put.
+                        if finishedWork {
+                            self.recordEntityMutation(keys: Self.imageWorkKeys)
+                        }
+                    }
+                })
+        } catch {
+            companionImageWorker = nil
+            Diagnostics.report(error, context: "imageProcessing.outbox")
+        }
+        if companionSystemAsleep, let worker = companionImageWorker {
+            Task { await worker.setSystemAsleep(true) }
+        }
+        if let previous { Task { await previous.stop() } }
+    }
+
+    /// What finished image work can change: Image rows and every record that shows one.
+    package static let imageWorkKeys: Set<EntityKey> = Set(EntityKey.allCases.filter(\.acceptsImageAttach))
+        .union([.image])
+
+    /// Starts the one cheap dashboard-count request without delaying authentication UI.
+    private func warmBrowseCounts() {
+        let client = client
+        let host = host
+        Task { await browseCounts.load(client: client, host: host) }
+    }
+}
+
+/// Fails requests locally so offline test `AppModel` instances never hit the network.
+nonisolated private final class OfflineURLProtocol: URLProtocol, @unchecked Sendable {
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func startLoading() {
+        client?.urlProtocol(self, didFailWithError: URLError(.resourceUnavailable))
+    }
+    override func stopLoading() {}
+}
+
+package extension AppModel {
+    var webHandoff: WebHandoff { WebHandoff(baseURL: baseURL) }
+}

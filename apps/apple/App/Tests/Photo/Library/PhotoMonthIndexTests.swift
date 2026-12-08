@@ -2,6 +2,7 @@ import Foundation
 import Testing
 
 @testable import Cubby
+@testable import CubbyAppCore
 
 private struct FakeAsset: PhotoMonthAsset, Equatable {
     let localIdentifier: String
