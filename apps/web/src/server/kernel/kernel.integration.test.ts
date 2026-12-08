@@ -5238,6 +5238,75 @@ describe("evidence-facts kernel", () => {
     ).toBe("SYNTHETIC SHOP 0");
   });
 
+  it("fingerprints each scope's own select of a shared owner key, so every batch-swept Drift approves alone", async () => {
+    // A and B each read C's RecordKeys under `owned:` beside their own, in a
+    // per-scope predicate; C is computed outside the batch under review.
+    const shared = "ORD-PEER-C";
+    const orders = ["ORD-PEER-A", "ORD-PEER-B"];
+    const ownerPeers = (order: string) => (order === shared ? [] : [shared]);
+    const { kernel: first } = kernelWith({ ownerPeers });
+    await first.append(
+      ctx.db,
+      [...orders, shared].flatMap((order, index) => [
+        charge(order, 1250 + index),
+        receipt(order, `Synthetic shop ${index}`),
+      ]),
+    );
+    await settle(first);
+    const { kernel } = kernelWith({ purchaseVersion: 2, ownerPeers });
+    const reconciler = kernel.registry.reconcilers.get(PURCHASE_SCOPE)!;
+    const scopes = orders.map((key) => ({ kind: PURCHASE_SCOPE, key }));
+    const q = repositoryQueries(ctx.db);
+    const mode = { locked: false, hideBaseline: false };
+    const batched = await computeBatch(
+      q,
+      kernel.registry,
+      reconciler,
+      scopes,
+      mode,
+    );
+    const sharedKey = scopeOwnerKey({ kind: PURCHASE_SCOPE, key: shared });
+    for (const [index, scope] of scopes.entries()) {
+      const [alone] = await computeBatch(
+        q,
+        kernel.registry,
+        reconciler,
+        [scope],
+        mode,
+      );
+      expect(alone!.keys.get(sharedKey)).toBeDefined();
+      expect(batched[index]!.keys.get(sharedKey)).toBe(
+        alone!.keys.get(sharedKey),
+      );
+      expect(batched[index]!.inputsHash).toBe(alone!.inputsHash);
+    }
+
+    // One sweep batch holds both proposals; each approves alone.
+    await kernel.reconcileNow(ctx.db, scopes, { sweep: true });
+    const held = await q
+      .select()
+      .from(drift)
+      .where(inArray(drift.scopeKey, orders))
+      .orderBy(drift.scopeKey);
+    expect(held.map((row) => row.scopeKey)).toEqual([...orders].sort());
+    for (const row of held)
+      expect(
+        await kernel.approveDrift(
+          ctx.db,
+          ctx.actor,
+          { kind: PURCHASE_SCOPE, key: row.scopeKey },
+          row.proposalHash,
+        ),
+      ).toMatchObject({ status: "applied" });
+    const merchants = new Map(
+      (await purchases(ctx.db)).map((row) => [row.orderRef, row.merchant]),
+    );
+    expect(orders.map((order) => merchants.get(order))).toEqual([
+      "SYNTHETIC SHOP 0",
+      "SYNTHETIC SHOP 1",
+    ]);
+  });
+
   it("lets Cubby approve a money-conserving rewrite and holds one whose money reads back changed", async () => {
     const state = async (key: string) =>
       (
