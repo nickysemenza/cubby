@@ -1,6 +1,7 @@
 import {
   emailImportOutcome,
   mailImportGapCategory,
+  mailImportQuestion,
   mailImportWaitingOnOut,
 } from "./email-fields";
 import { shipmentEvidence } from "./shipment-evidence";
@@ -798,8 +799,7 @@ const mailResolveDisposition = z.discriminatedUnion("kind", [
         .describe(
           "What an Evidence wait (missing_evidence) or a held source proves when it arrives, by public code: the bank charge (payment), the Purchase it would itemize or settle, the receipt identity, the order, or the Email. When omitted Cubby names the one order the Email prints; a missing_evidence wait that names nothing refuses.",
         ),
-      question: z
-        .enum(["purchaser", "purchase_link"])
+      question: mailImportQuestion
         .optional()
         .describe(
           "purchaser: with identity_ambiguity, asks which member bought it. purchase_link: asks whether a source belongs to an existing Purchase or is a distinct Purchase. These questions remain member-owned until explicitly answered.",

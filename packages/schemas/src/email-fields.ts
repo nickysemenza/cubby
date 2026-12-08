@@ -24,6 +24,9 @@ export const mailImportGapCategory = z.enum([
   "unknown",
 ]);
 
+/** A typed member question an unresolved mail outcome asks. */
+export const mailImportQuestion = z.enum(["purchaser", "purchase_link"]);
+
 /** Retained content never grants import authorization. Historical policy stays unknown. */
 export const emailExecutionPolicy = z.enum(["classification_only", "import"]);
 export type EmailExecutionPolicy = z.infer<typeof emailExecutionPolicy>;

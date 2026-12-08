@@ -4,6 +4,7 @@ import {
   type EmailLinkProposer,
   MAIL_IMPORT_GAP_EXECUTOR,
   MAIL_IMPORT_GAP_OUTCOME,
+  mailImportQuestion,
 } from "@cubby/schemas/email-fields";
 import {
   emailRelationshipResult,
@@ -1435,12 +1436,32 @@ const emailStateDependents: Dependents = {
         JOIN "OrderMail" original ON original.id = mail."orderMailId"
           AND original."vendorId"::text = split_part(substr(grouped.subject, length('emailLinkGroup:') + 1), '/', 2)`,
     },
-    // A standing purchaser for a party and Vendor: the party's mailbox.
+    // A standing purchaser for a party and Vendor reaches only the party's
+    // Emails with a purchaser outcome: its recorded group names the pair (the
+    // outcome-group lookup and the import question reason), or, with no
+    // recorded group, the question proves the pair from an original whose
+    // Vendor is unset or that Vendor (`purchaserQuestionActions`). The
+    // outcome filter matches `RunOperation_mail_purchaser_outcome_idx`.
     {
       family: `index:${standingPurchasers.name}:`,
       scopes: (values) => sql`
-        SELECT mail.id::text AS key FROM "Email" mail
-        WHERE mail."ledgerPartyId"::text = ANY(${textArrayParam(values.map((value) => value.split(":")[0]!))})`,
+        SELECT DISTINCT mail.id::text AS key
+        FROM unnest(${textArrayParam(values)}) AS changed(value)
+        CROSS JOIN "RunOperation" op
+        JOIN "Email" mail ON mail.id = CASE
+          WHEN pg_input_is_valid(op.result #>> '{target,entityId}', 'uuid')
+          THEN (op.result #>> '{target,entityId}')::uuid END
+        WHERE op.kind = 'target_outcome'
+          AND (op.result #> '{mailOutcome,purchaserGroup}' IS NOT NULL
+            OR op.result #>> '{mailOutcome,judgment,question}' = ${sqlEnumConstant(mailImportQuestion, "purchaser")})
+          AND mail."ledgerPartyId"::text = split_part(changed.value, ':', 1)
+          AND (
+            op.result #>> '{mailOutcome,purchaserGroup,vendorId}' = split_part(changed.value, ':', 2)
+            OR (op.result #> '{mailOutcome,purchaserGroup}' IS NULL AND EXISTS (
+              SELECT 1 FROM "OrderMail" original
+              WHERE original.id = mail."orderMailId"
+                AND (original."vendorId" IS NULL
+                  OR original."vendorId"::text = split_part(changed.value, ':', 2)))))`,
     },
     // A purchaser question reads the household's members and the Vendors a
     // sender names; members change rarely, so every pending question wakes.
