@@ -3,7 +3,7 @@ import { imagePolicyCatalog } from "@cubby/schemas/image-policy";
 import { hasFdcLink } from "@cubby/schemas/product-fields";
 
 import type { RippleKey } from "~/contracts/cache-policy";
-import { generatedRelationMutationTargets } from "~/entity/generated/entity-relation-lists.gen";
+import { generatedRelationMutationTargets } from "~/entity/generated/relation-mutation-targets.gen";
 import type { EntityBrowserMutationInput } from "~/server/entity-kernel/contracts";
 
 import type { OperationCacheTag } from "./operation-meta";

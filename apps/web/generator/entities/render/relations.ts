@@ -131,17 +131,6 @@ export const renderRelationArtifacts = (
               tsReference(name),
             ),
           },
-          {
-            // Client-safe: a relation write's cache ripple reads both ends
-            // from here instead of a hand-written table (#2275).
-            name: "generatedRelationMutationTargets",
-            value: Object.fromEntries(
-              relationMutations.map(({ entity, relation, target }) => [
-                `${entity}:${relation}`,
-                target,
-              ]),
-            ),
-          },
         ],
         bindings: [
           {
@@ -176,6 +165,25 @@ export const renderRelationArtifacts = (
             name: "GeneratedEntityRelationListCommand",
             target:
               "SchemaOutput<typeof generatedEntityRelationListCommandSchema>",
+          },
+        ],
+      }),
+    },
+    {
+      relativePath:
+        "apps/web/src/entity/generated/relation-mutation-targets.gen.ts",
+      source: tsModule({
+        consts: [
+          {
+            // Zero-import client-safe table so cache-tags.ts (in the root
+            // entry's static closure) never pulls lazy entity schemas.
+            name: "generatedRelationMutationTargets",
+            value: Object.fromEntries(
+              relationMutations.map(({ entity, relation, target }) => [
+                `${entity}:${relation}`,
+                target,
+              ]),
+            ),
           },
         ],
       }),
