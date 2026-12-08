@@ -14,10 +14,8 @@ import {
 import { and, eq, isNull, ne, sql } from "drizzle-orm";
 import { z } from "zod";
 
-import {
-  isPipeTableMetadata,
-  stripBakersPercentColumns,
-} from "~/lib/recipe-normalization";
+import { isPipeTableMetadata } from "~/lib/recipe-normalization";
+import { wasm } from "~/lib/wasm";
 import type { Database, DrizzleTransaction } from "~/server/db";
 import { productBrandNameSql } from "~/server/db/computed/product-brand-sql";
 import { unwrapDb } from "~/server/db/helpers/core";
@@ -249,7 +247,7 @@ export const findOrCreateIngredient = async (
 ) => {
   // Pipe-delimited cookbook table metadata (`Water | BAKER’S %: 85%`) is never
   // an ingredient name or alias.
-  const name = stripBakersPercentColumns(rawName).trim() || rawName;
+  const name = wasm.normalize_ingredient_line(rawName) || rawName;
   const aliases = rawAliases?.filter((alias) => !isPipeTableMetadata(alias));
   // Atomic find-or-create. The `Ingredient_name_key` unique index is on
   // lower(name) (partial, WHERE deletedAt IS NULL), so it agrees with the

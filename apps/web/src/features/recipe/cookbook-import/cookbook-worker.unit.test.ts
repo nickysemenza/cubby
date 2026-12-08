@@ -521,7 +521,7 @@ describe("CookbookExtractionWorker", () => {
 });
 
 describe("normalizeCookbookExtraction", () => {
-  it("re-cases recipe names, drops % header rows, and cleans raw lines", () => {
+  it("re-cases recipe names and leaves ingredient lines to the parser", () => {
     const line = (raw: string) => ({ raw, line: 0, parsed: { raw } });
     const extraction = fromPartial<Extraction>({
       cookbook: {
@@ -562,10 +562,9 @@ describe("normalizeCookbookExtraction", () => {
       name: "Apple-Walnut Tea Cake",
     });
     if (recipe?.kind !== "recipe") throw new Error("expected a recipe");
-    expect(recipe.sections[0]!.ingredients.map((l) => l.raw)).toEqual([
-      "WATER (850 g)",
-      "212 g/1 1/2 cups Kamut flour",
-    ]);
+    const source = extraction.cookbook.chapters[0]!.items[0]!;
+    if (source.kind !== "recipe") throw new Error("expected a recipe");
+    expect(recipe.sections).toBe(source.sections);
     expect(essay).toBe(extraction.cookbook.chapters[0]!.items[1]);
     expect(extraction.cookbook.chapters[0]!.items[0]).toMatchObject({
       name: "APPLE-WALNUT TEA CAKE",
