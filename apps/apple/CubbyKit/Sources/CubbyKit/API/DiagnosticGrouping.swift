@@ -24,6 +24,9 @@ public enum DiagnosticGrouping {
     public static func isExpected(_ error: any Error) -> Bool {
         // The server retired the attempt; the companion stops it, as designed.
         if let refusal = error as? CompanionLeaseRefused, refusal.reason == "job_obsolete" { return true }
+        // A stable doorbell subscription ended (server eviction, network change, suspension);
+        // the worker reconnects at once.
+        if let failure = error as? CompanionConnectionFailure, failure.routine { return true }
         let nsError = error as NSError
         return nsError.domain == NSURLErrorDomain && transientURLErrorCodes.contains(nsError.code)
     }
