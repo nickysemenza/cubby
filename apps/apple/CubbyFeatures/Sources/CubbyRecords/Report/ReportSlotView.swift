@@ -165,10 +165,9 @@ private struct ReportSlotContent: View {
             }
         }
         .onChange(of: model.failure) { _, failure in
-            if let failure {
-                Diagnostics.report(
-                    NSError(domain: "Cubby.Report", code: 0, userInfo: [NSLocalizedDescriptionKey: failure]),
-                    context: "detail.report")
+            // The read's own error, so the report groups and titles by its cause (CUBBY-APPLE-7A).
+            if failure != nil, let error = model.failureError {
+                Diagnostics.report(error, context: "detail.report")
             }
         }
         .onAppear { model.retain() }

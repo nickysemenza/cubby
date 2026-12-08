@@ -152,7 +152,11 @@ actor CompanionResultDelivery {
                     failures: failures, nextAttemptAt: attemptedAt + Self.retryDelay(failures: failures),
                     error: (error as? LocalizedError)?.errorDescription ?? String(describing: error))
                 latestErrorKey = key
-                if !AuthenticatedSocketSupport.isExpectedReconnectFailure(error) {
+                // A server-advised 503 is retried here on the backoff above; the Worker reports
+                // its cause, so the device does not report every busy-lock retry as well.
+                if !AuthenticatedSocketSupport.isExpectedReconnectFailure(error),
+                    (error as? CubbyAPIError)?.isServerAdvisedRetry != true
+                {
                     failureObserver?(error)
                 }
                 outcome = .setAside

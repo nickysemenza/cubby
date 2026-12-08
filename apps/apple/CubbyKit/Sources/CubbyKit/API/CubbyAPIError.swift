@@ -47,6 +47,13 @@ public struct CubbyAPIError: Error, LocalizedError, Sendable {
 
     public static let clientUpdateRequiredStatus = 426
 
+    /// The server asked for the unchanged operation again later: 503 `SERVICE_UNAVAILABLE` is a
+    /// busy write lock or a database timeout (`error-utils.ts`), and the Worker reports its cause.
+    /// A proxy's bare 503 carries no body and does not count.
+    public var isServerAdvisedRetry: Bool {
+        status == 503 && detail?.code == "SERVICE_UNAVAILABLE"
+    }
+
     /// The body's `reason`, when the server sent one.
     public var reason: String? { detail?.reason }
 

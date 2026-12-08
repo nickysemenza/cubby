@@ -1147,7 +1147,8 @@ public actor CompanionImageWorker {
         }
         guard !(error is CancellationError) else { return }
         lastError = Self.describe(error)
-        failureObserver?(error)
+        // The drain retries a server-advised 503 on its own; the Worker reports the cause.
+        if (error as? CubbyAPIError)?.isServerAdvisedRetry != true { failureObserver?(error) }
         reportActivity()
     }
 
