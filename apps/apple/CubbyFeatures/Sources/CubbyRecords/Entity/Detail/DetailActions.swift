@@ -306,11 +306,6 @@ struct DetailActionBar: View {
                     }
                 }
                 .frame(maxWidth: .infinity, minHeight: stacked ? 52 : CubbyTokens.touchTarget)
-                // The interaction ink flips to near-white in dark mode, so the filled label takes the
-                // canvas colour rather than the prominent style's fixed white.
-                .foregroundStyle(
-                    action.prominence == .filled
-                        ? AnyShapeStyle(CubbyTokens.canvas) : AnyShapeStyle(.tint))
             #endif
         }
         .opacity(action.enabled ? 1 : 0.45)
@@ -321,13 +316,43 @@ struct DetailActionBar: View {
         #if os(macOS)
             .help(action.reason ?? action.label)
         #endif
-        if action.prominence == .filled {
-            button.buttonStyle(.borderedProminent).tint(CubbyTokens.interaction)
-        } else {
-            button.buttonStyle(.bordered)
-        }
+        #if os(macOS)
+            if action.prominence == .filled {
+                button.buttonStyle(.borderedProminent).tint(CubbyTokens.interaction)
+            } else {
+                button.buttonStyle(.bordered)
+            }
+        #else
+            button.buttonStyle(DetailActionTileStyle(filled: action.prominence == .filled))
+        #endif
     }
 }
+
+#if os(iOS)
+    /// A Sunroom action tile: the filled verb is the pine (Warm Dark citron) call to action with
+    /// `onAccent` ink; tonal verbs are sheets with a hairline and link-blue glyphs. Both keep the
+    /// 44pt target on the control radius, so the bar reads as part of the record, not a banner.
+    private struct DetailActionTileStyle: ButtonStyle {
+        let filled: Bool
+
+        func makeBody(configuration: Configuration) -> some View {
+            let shape = RoundedRectangle(cornerRadius: CubbyTokens.Radius.control, style: .continuous)
+            configuration.label
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(filled ? CubbyTokens.onAccent : CubbyTokens.interaction)
+                .padding(.horizontal, CubbyTokens.Space.md)
+                .padding(.vertical, CubbyTokens.Space.xs)
+                .background(filled ? CubbyTokens.cta : CubbyTokens.surface, in: shape)
+                .overlay(
+                    shape.strokeBorder(
+                        filled ? Color.clear : CubbyTokens.hairline, lineWidth: CubbyTokens.hairlineWidth)
+                )
+                .contentShape(shape)
+                .opacity(configuration.isPressed ? 0.75 : 1)
+                .animation(.snappy(duration: 0.12), value: configuration.isPressed)
+        }
+    }
+#endif
 
 // MARK: - Menu items
 

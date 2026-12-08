@@ -50,6 +50,7 @@ package struct KPICapsuleStrip: View {
             VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
                 ForEach(capsules) { capsule($0) }
             }
+            .padding(.horizontal, Self.gutter)
         } else {
             ScrollView(.horizontal) {
                 LazyHStack(spacing: CubbyTokens.Space.sm) {
@@ -59,9 +60,13 @@ package struct KPICapsuleStrip: View {
             }
             .scrollTargetBehavior(.viewAligned)
             .scrollIndicators(.hidden)
-            .contentMargins(.horizontal, CubbyTokens.Space.md, for: .scrollContent)
+            // The strip spans the screen; its first capsule starts on the screen's 16pt gutter
+            // and later ones scroll out past the edge instead of being clipped by an inset.
+            .contentMargins(.horizontal, Self.gutter, for: .scrollContent)
         }
     }
+
+    private static let gutter = CubbyTokens.Space.lg
 
     @ViewBuilder private func capsule(_ kpi: KPICapsule) -> some View {
         let content = VStack(alignment: .leading, spacing: 2) {

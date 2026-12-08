@@ -168,6 +168,8 @@ const TONE_TEXT = {
 } as const satisfies Record<RecordTone, string>;
 
 const CELL_CLASS = "min-w-0 border-t border-l border-border px-3 py-2.5";
+const GLANCE_CELL_CLASS =
+  "min-w-0 border-t border-l border-border px-2.5 py-1.5";
 
 /** One-line labels keep values aligned across a row; values and context wrap
  * so no figure or qualifier is hidden. */
@@ -177,7 +179,7 @@ function StripNumber({ item, glance }: { item: KeyNumber; glance: boolean }) {
     <div
       className={cn(
         "@container/cell",
-        CELL_CLASS,
+        glance ? GLANCE_CELL_CLASS : CELL_CLASS,
         (item.onSelect || item.interactive) && "relative hover:bg-well",
       )}
     >
@@ -191,7 +193,11 @@ function StripNumber({ item, glance }: { item: KeyNumber; glance: boolean }) {
           // 6-7 figure currency amounts on one line inside dense strips.
           "min-w-0 font-mono font-normal tracking-[-0.02em] text-foreground-strong tabular-nums [&_*]:text-inherit",
           item.money ? "whitespace-nowrap" : "break-words",
-          glance ? "text-xl/7" : "text-[clamp(1.125rem,10.5cqi,1.75rem)]/9",
+          glance
+            ? item.money
+              ? "text-lg/6"
+              : "text-base/5.5"
+            : "text-[clamp(1.125rem,10.5cqi,1.75rem)]/9",
           item.tone && TONE_TEXT[item.tone],
           item.active && "text-link",
         )}

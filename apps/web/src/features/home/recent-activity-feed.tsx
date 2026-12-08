@@ -36,7 +36,7 @@ export interface RecentActivityFeedOperations {
 // Container queries, not viewport breakpoints: the feed sits in Home's narrow
 // right rail on wide screens, so its own width decides when the day gutter
 // and the per-change columns fit.
-const GUTTER = "grid grid-cols-1 gap-x-3 @md:grid-cols-[5rem_minmax(0,1fr)]";
+const GUTTER = "grid grid-cols-1 gap-x-2 @md:grid-cols-[4.25rem_minmax(0,1fr)]";
 
 /**
  * Home's "What changed": the latest recorded changes grouped by household
@@ -208,19 +208,20 @@ function ChangeLine({ group }: { group: AuditEntry[] }) {
     auditChangeFieldLabel(field.field),
   );
   return (
-    <li className="flex min-w-0 items-baseline justify-between gap-3 text-sm/4.5">
-      <span className="grid min-w-0 flex-1 grid-cols-1 items-center gap-x-3 @3xl:grid-cols-[minmax(0,1fr)_8rem_7rem]">
+    <li className="flex min-w-0 items-center justify-between gap-2 border-b border-hairline-soft py-1 text-sm/4.5 last:border-b-0">
+      <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-0.5 @lg:flex-nowrap">
         {entry.entityId ? (
           <EntityAuditLink
             entityKind={entry.entityKind}
             entityId={entry.entityId}
             name={entry.entityName}
             displayImage={null}
-            layout="row"
+            layout="inline"
+            className="min-w-0 shrink"
           />
         ) : null}
-        <span className="flex min-w-0 items-center gap-3 @3xl:contents">
-          <span className="min-w-0 truncate text-muted-foreground">
+        <span className="flex min-w-0 shrink-0 items-center gap-1.5 text-xs text-muted-foreground">
+          <span className="max-w-44 truncate">
             {action.toLocaleLowerCase()}
             {group.length > 1 ? ` ${group.length}×` : ""}
             {fields?.length
@@ -229,8 +230,8 @@ function ChangeLine({ group }: { group: AuditEntry[] }) {
           </span>
           <AuditOrigin entry={entry} />
         </span>
-      </span>
-      <span className="shrink-0 text-xs text-muted-foreground">
+      </div>
+      <span className="shrink-0 text-xs text-muted-foreground tabular-nums">
         <DateDisplay timestamp={entry.createdAt} clock="time" stacked={false} />
       </span>
     </li>

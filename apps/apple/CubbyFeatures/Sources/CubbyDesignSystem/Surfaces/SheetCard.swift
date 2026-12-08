@@ -135,4 +135,24 @@ package extension View {
     func sunroomRow() -> some View {
         listRowBackground(CubbyTokens.surface)
     }
+
+    /// A grouped iOS List on the Sunroom canvas: the system grouped ground (pure black in dark
+    /// mode) gives way to the warm canvas, and rows read as sheets through `sunroomRow()`. The Mac
+    /// keeps its native list surface.
+    func sunroomListCanvas() -> some View {
+        #if os(iOS)
+            scrollContentBackground(.hidden).background(CubbyTokens.canvas)
+        #else
+            self
+        #endif
+    }
+
+    /// `sunroomRow()` on iOS only, for lists whose Mac rows keep the native surface.
+    func sunroomRowOnPhone() -> some View {
+        #if os(iOS)
+            sunroomRow()
+        #else
+            self
+        #endif
+    }
 }

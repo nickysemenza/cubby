@@ -15,7 +15,7 @@ export function HomeCard({
   children: ReactNode;
 }) {
   return (
-    <SunroomSheet className={cn("px-3.5 py-3", className)}>
+    <SunroomSheet className={cn("px-3 py-2", className)}>
       {children}
     </SunroomSheet>
   );

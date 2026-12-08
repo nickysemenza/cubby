@@ -24,21 +24,27 @@ struct ActivityView: View {
 
     var body: some View {
         List {
-            localExecution()
-            runSection("In progress", phase: "active", model: inProgress)
-            runSection("Runs needing attention", phase: "needs", model: attention)
-            // Audit history lives here on every platform; household work continues on web.
-            Section {
-                activityDestination(.auditHistory) {
-                    Label("All changes", systemImage: "clock")
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .contentShape(Rectangle())
+            Group {
+                localExecution()
+                runSection("In progress", phase: "active", model: inProgress)
+                runSection("Runs needing attention", phase: "needs", model: attention)
+                // Audit history lives here on every platform; household work continues on web.
+                Section {
+                    activityDestination(.auditHistory) {
+                        Label("All changes", systemImage: "clock")
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .contentShape(Rectangle())
+                    }
+                    .accessibilityIdentifier("activity.changes")
+                    OpenOnWebButton(target: .route(path: "/work"), label: "Open Work on web")
                 }
-                .accessibilityIdentifier("activity.changes")
-                OpenOnWebButton(target: .route(path: "/work"), label: "Open Work on web")
             }
+            // Rows are sheets on the Sunroom canvas, as on Today and record detail.
+            .sunroomRowOnPhone()
         }
         .cubbySectionStyle()
+        .captureButtonClearance()
+        .sunroomListCanvas()
         .navigationTitle("Work")
         .refreshControl { await load() }
         .task(id: hasLocalWork) { await load() }

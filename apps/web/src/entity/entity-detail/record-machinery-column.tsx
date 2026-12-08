@@ -253,7 +253,7 @@ function RecordProvenance<E extends GenericDetailEntity>({
 
 /** One rail card; hidden while every part inside it has nothing to say. */
 const CARD =
-  "grid min-w-0 divide-y divide-hairline-soft px-3 empty:hidden [&>*]:py-2.5";
+  "grid min-w-0 divide-y divide-hairline-soft px-2.5 empty:hidden [&>*]:py-2";
 
 /**
  * The validation & action rail: one tray of cards. Its state and what it
@@ -288,11 +288,7 @@ export function RecordMachineryColumn<E extends GenericDetailEntity>({
       detail.activityRelations.length > 0);
   return (
     <Unfolded>
-      <Tray
-        data-machinery-column
-        aria-label="Validation and actions"
-        className="-mx-1 p-2"
-      >
+      <Tray data-machinery-column aria-label="Validation and actions">
         <TrayHeader>
           <TrayTitle className="text-xs">Validation &amp; actions</TrayTitle>
         </TrayHeader>

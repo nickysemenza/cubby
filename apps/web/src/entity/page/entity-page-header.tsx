@@ -130,11 +130,13 @@ function DetailBreadcrumb({
   // this list, that link is the list crumb too.
   const hub = hubForRoute(String(def.routes.list));
   const listIsHubRoot = hub?.tabs[0].to === def.routes.list;
-  const leadingLabel =
+  const rawLeadingLabel =
     wayfinding?.label ??
     (domain
       ? domainWayfinding(domain).label
       : getEntityNavGroup(entity)?.label);
+  const leadingLabel =
+    !hub && rawLeadingLabel === def.pluralLabel ? undefined : rawLeadingLabel;
   return (
     <nav
       aria-label="Breadcrumb"
@@ -433,7 +435,7 @@ export function RecordTitleBar({
                 {heroNo ? (
                   <CopyableShortcode
                     code={heroNo}
-                    className="min-h-11 rounded-full bg-muted px-2 font-mono text-muted-foreground md:min-h-(--pill-height)"
+                    className="relative min-h-(--pill-height) rounded-full bg-muted px-2 font-mono text-muted-foreground after:absolute after:inset-x-0 after:-inset-y-2.5 after:content-['']"
                   />
                 ) : null}
                 {status}

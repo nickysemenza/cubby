@@ -371,7 +371,7 @@
   --input-height: 32px;
   --section-gap: 1.25rem;
 
-  /* Sidebar: Everything-at-a-Glance ~232px expanded, 48px collapsed rail */
+  /* Sidebar: Everything-at-a-Glance ~200px expanded, 48px collapsed rail */
   --sidebar: var(--brand-tray);
   --sidebar-foreground: var(--brand-foreground);
   --sidebar-primary: var(--brand-interaction);
@@ -381,7 +381,7 @@
   --sidebar-border: var(--brand-hairline);
   --sidebar-ring: var(--brand-link);
   --logo-plate: var(--card);
-  --app-sidebar-expanded-width: 14.5rem;
+  --app-sidebar-expanded-width: 12.5rem;
   --app-sidebar-collapsed-width: 3rem;
   --app-sidebar-header-height: 3rem;
   --side-panel-width: 28rem;

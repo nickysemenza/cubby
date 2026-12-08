@@ -43,14 +43,14 @@ import { WorkStatusLine } from "./work-status-line";
 export function TodayPage({ asOf }: { asOf: HomeAsOfWindow }) {
   return (
     <Page variant="bare" layout="contained" canvas>
-      <header className="flex flex-col gap-3 pt-4 pb-1 md:pt-6">
-        <div className="flex min-w-0 flex-wrap items-end justify-between gap-x-6 gap-y-3">
+      <header className="flex flex-col gap-2 pt-2 pb-0.5 md:pt-3">
+        <div className="flex min-w-0 flex-wrap items-end justify-between gap-x-4 gap-y-2">
           <div className="min-w-0">
             <h1 className="font-heading text-[1.625rem] leading-tight font-[650] tracking-[-0.025em] text-foreground-strong">
               {/* The loader's household-local day, so SSR and hydration print one title. */}
               {formatCalendarDay(asOf.meals.from, "weekdayLongMonthDay")}
             </h1>
-            <div className="mt-1 text-sm text-muted-foreground">
+            <div className="mt-0.5 text-sm text-muted-foreground">
               <WorkStatusLine />
             </div>
           </div>
@@ -58,12 +58,12 @@ export function TodayPage({ asOf }: { asOf: HomeAsOfWindow }) {
         </div>
         <HouseholdVitals />
       </header>
-      <div className="mt-3">
+      <div className="mt-2">
         <UniversalComposerSlab today={asOf.meals.from} />
       </div>
-      <div className="@container/today mt-4 pb-8">
-        <div className="grid grid-cols-1 gap-4 @min-[1000px]/today:grid-cols-[minmax(0,1.6fr)_minmax(0,1fr)]">
-          <div className="flex min-w-0 flex-col gap-4">
+      <div className="@container/today mt-2.5 pb-6">
+        <div className="grid grid-cols-1 gap-2.5 @min-[1000px]/today:grid-cols-[minmax(0,1.6fr)_minmax(0,1fr)]">
+          <div className="flex min-w-0 flex-col gap-2.5">
             <NeedsYouDigest />
             <TodayMeals asOf={asOf} />
             <Tray aria-labelledby="today-river">
@@ -92,7 +92,7 @@ export function TodayPage({ asOf }: { asOf: HomeAsOfWindow }) {
           </div>
           <aside
             aria-label="Household context"
-            className="flex min-w-0 flex-col gap-4"
+            className="flex min-w-0 flex-col gap-2.5"
           >
             <HomePantry />
             <HomeMoney asOf={asOf} />
@@ -111,7 +111,7 @@ export function TodayPage({ asOf }: { asOf: HomeAsOfWindow }) {
               </HomeCard>
               <PinnedViews />
               <WhereIsMyUpdate />
-              <SunroomSheet className="px-3.5 py-3">
+              <SunroomSheet className="px-3 py-2">
                 <Section
                   headingAs="h2"
                   title="Browse records"

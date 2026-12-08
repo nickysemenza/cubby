@@ -25,6 +25,29 @@ package extension View {
     func cubbyIconSlot(width: CGFloat = 20, relativeTo textStyle: Font.TextStyle = .body) -> some View {
         modifier(IconSlot(width: width, textStyle: textStyle))
     }
+
+    /// Room at the foot of a compact iPhone scroll so the floating Capture button never sits on
+    /// the last row's trailing value. Regular widths (Capture in the toolbar) and Mac add nothing.
+    func captureButtonClearance() -> some View {
+        modifier(CaptureButtonClearance())
+    }
+}
+
+private struct CaptureButtonClearance: ViewModifier {
+    /// The 56pt Capture button plus its 8pt lift and a hairline of air.
+    static let height: CGFloat = 72
+
+    #if os(iOS)
+        @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    #endif
+
+    func body(content: Content) -> some View {
+        #if os(iOS)
+            content.safeAreaPadding(.bottom, horizontalSizeClass == .compact ? Self.height : 0)
+        #else
+            content
+        #endif
+    }
 }
 
 private struct IconSlot: ViewModifier {
