@@ -22,9 +22,17 @@ const account = fromPartial<Parameters<typeof recordedPurchaserIds>[1][number]>(
 describe("recordedPurchaserIds", () => {
   it("names every purchaser orderPurchaser can choose", () => {
     const purchases = [
-      { vendorId, vendorAccountId: account.id, purchaserOverrideId: null },
-      { vendorId, vendorAccountId: null, purchaserOverrideId: guest },
-    ] as const;
+      fromPartial<Parameters<typeof orderPurchaser>[1]>({
+        vendorId,
+        vendorAccountId: account.id,
+        purchaserOverrideId: null,
+      }),
+      fromPartial<Parameters<typeof orderPurchaser>[1]>({
+        vendorId,
+        vendorAccountId: null,
+        purchaserOverrideId: guest,
+      }),
+    ];
     const loaded = recordedPurchaserIds(purchases, [account]);
     for (const row of purchases)
       expect(loaded).toContain(
