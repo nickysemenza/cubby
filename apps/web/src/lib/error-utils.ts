@@ -44,22 +44,6 @@ export function isSupersededViewTransitionError(error: UnparsedError): boolean {
   );
 }
 
-/** Errors emitted by browsers/Vite when a build's lazy chunk no longer exists. */
-export function isDynamicImportError(error: UnparsedError): boolean {
-  const details = getNamedError(error);
-  if (!details) return false;
-  if (details.name === "ChunkLoadError") return true;
-
-  const message = details.message.toLowerCase();
-  return (
-    message.includes("failed to fetch dynamically imported module") ||
-    message.includes("importing a module script failed") ||
-    message.includes("error loading dynamically imported module") ||
-    message.includes("failed to load module script") ||
-    message.includes("unable to preload css for")
-  );
-}
-
 const validationIssueSchema = z.object({
   code: z.string(),
   path: z.array(z.union([z.string(), z.number()])),
