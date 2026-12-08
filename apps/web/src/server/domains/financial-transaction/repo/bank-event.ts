@@ -52,7 +52,7 @@ import {
 import { sourceOccurrenceReview } from "~/server/domains/transaction-import/policy/source-occurrence-review";
 import { ownAccountNameCandidates } from "~/server/domains/transaction-import/policy/statement-transaction-kind";
 import {
-  independentBankOccurrences,
+  independentBankEvents,
   statementEvidence,
 } from "~/server/domains/transaction-import/repo/statement-evidence";
 import {
@@ -88,7 +88,6 @@ import {
   type BankProblem,
 } from "./bank-event-problems";
 import {
-  independentBankHeads,
   loadBankPeersAndTargets,
   type BankInput,
 } from "./bank-event-transfers";
@@ -121,10 +120,10 @@ export function createBankEvent(
   const bankEvent = defineReconciler<BankInput | BankProblem>({
     scope: "bankEvent",
     lane: "money",
-    version: 15,
+    version: 16,
     causes: {
       "kernel.held-baseline": 3,
-      "bankEvent.whether-statement-charge-existing-transaction-same-dis": 2,
+      "bankEvent.whether-statement-charge-existing-transaction-same-dis": 3,
       "bankEvent.statement-transaction-kind-votes-counterparty-require": 2,
     },
     discover: discoverBankProblems,
@@ -551,23 +550,27 @@ export function createBankEvent(
                   .map((row) => String(row.acceptedTransactionId)),
               ),
               independentSourceTargets: new Set<string>(
-                accepted.flatMap((row) => {
-                  const other = row.currentObservationId
-                    ? postedHeads.get(row.currentObservationId)
-                    : undefined;
-                  return occurrence &&
-                    row.acceptedTransactionId &&
-                    !row.retiredAt &&
-                    !row.withdrawnAt &&
-                    !row.supersededByEventId &&
-                    !row.replacementObservationId &&
-                    row.disposition === "open" &&
-                    row.reviewState === "ready" &&
-                    independentBankHeads(current, other) &&
-                    independentBankOccurrences(occurrence, row)
+                accepted.flatMap((row) =>
+                  occurrence &&
+                  row.acceptedTransactionId &&
+                  !row.retiredAt &&
+                  !row.withdrawnAt &&
+                  !row.supersededByEventId &&
+                  !row.replacementObservationId &&
+                  row.disposition === "open" &&
+                  row.reviewState === "ready" &&
+                  independentBankEvents(
+                    { event: occurrence, head: current },
+                    {
+                      event: row,
+                      head: row.currentObservationId
+                        ? postedHeads.get(row.currentObservationId)
+                        : undefined,
+                    },
+                  )
                     ? [row.acceptedTransactionId]
-                    : [];
-                }),
+                    : [],
+                ),
               ),
               acceptedCandidates: new Set(
                 accepted

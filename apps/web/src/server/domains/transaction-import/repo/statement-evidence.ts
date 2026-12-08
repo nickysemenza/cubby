@@ -61,3 +61,45 @@ export function independentBankOccurrences(
         a.physicalPosition !== b.physicalPosition))
   );
 }
+
+type BankEventSide = {
+  event: OccurrenceIdentity;
+  head:
+    | Pick<
+        typeof sourceTransactionRecord.$inferSelect,
+        "batchId" | "accountDescriptor" | "providerStatus" | "deletedAt"
+      >
+    | undefined;
+};
+
+/**
+ * Two live posted statement events that cannot be one charge: a provider
+ * namespace or an immutable statement positions them apart, or one export
+ * lists both as separate rows under the same account. A renamed or respelled
+ * account within one export keeps its descriptors distinct, so it stays a
+ * possible re-export.
+ */
+export function independentBankEvents(
+  left: BankEventSide,
+  right: BankEventSide,
+): boolean {
+  const a = left.head;
+  const b = right.head;
+  if (
+    !a ||
+    !b ||
+    a.deletedAt ||
+    b.deletedAt ||
+    a.providerStatus === "pending" ||
+    b.providerStatus === "pending"
+  )
+    return false;
+  return (
+    independentBankOccurrences(left.event, right.event) ||
+    (left.event.id !== right.event.id &&
+      left.event.source === right.event.source &&
+      a.batchId === b.batchId &&
+      a.accountDescriptor.trim().length > 0 &&
+      a.accountDescriptor === b.accountDescriptor)
+  );
+}

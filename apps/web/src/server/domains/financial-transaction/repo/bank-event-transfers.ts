@@ -18,7 +18,7 @@ import {
   transactionImport,
 } from "~/server/db/schema";
 import { POSTING_WINDOW_DAYS } from "~/server/domains/financial-transaction/policy/settlement-window";
-import { independentBankOccurrences } from "~/server/domains/transaction-import/repo/statement-evidence";
+import { independentBankEvents } from "~/server/domains/transaction-import/repo/statement-evidence";
 import type { Reads } from "~/server/kernel/declare";
 import { rowKey, scopeOwnerKey } from "~/server/kernel/keys";
 
@@ -69,20 +69,6 @@ export type BankInput = {
 const isNonProviderKind = (kind: string | undefined | null) =>
   kind === sourceOccurrenceIdentityKind.enum.legacy ||
   kind === sourceOccurrenceIdentityKind.enum.positioned;
-
-export function independentBankHeads(
-  left: typeof sourceTransactionRecord.$inferSelect | undefined,
-  right: typeof sourceTransactionRecord.$inferSelect | undefined,
-) {
-  return (
-    !!left &&
-    !!right &&
-    !left.deletedAt &&
-    !right.deletedAt &&
-    left.providerStatus !== "pending" &&
-    right.providerStatus !== "pending"
-  );
-}
 
 async function loadStrictV1Pairs(
   reads: Reads,
@@ -355,13 +341,15 @@ export async function loadBankPeersAndTargets(
           !row.replacementObservationId &&
           row.disposition === "open" &&
           row.reviewState === "ready" &&
-          independentBankHeads(
-            head,
-            row.currentObservationId
-              ? linkedHeads.get(row.currentObservationId)
-              : undefined,
-          ) &&
-          independentBankOccurrences(own, row)
+          independentBankEvents(
+            { event: own, head },
+            {
+              event: row,
+              head: row.currentObservationId
+                ? linkedHeads.get(row.currentObservationId)
+                : undefined,
+            },
+          )
         )
           input.independentSourceTargets.add(link.entityId);
       }
