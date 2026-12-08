@@ -673,6 +673,23 @@ pub fn parse_ingredient(input: &str) -> WIngredient {
     parse_ingredient_str(input).into()
 }
 
+/// The line the parser actually reads: the authored line with extraction
+/// artifacts removed (trailing baker's-percentage table columns, EPUB-glued
+/// mixed fractions, bullets) and whitespace collapsed. `WIngredient.raw` stays
+/// the authored line; use this for a cleaned display or storage copy.
+#[cfg_attr(feature = "wasm", wasm_bindgen)]
+pub fn normalize_ingredient_line(input: &str) -> String {
+    ingredient::normalize_line(input)
+}
+
+/// Whether a line is a rendered cookbook table header row
+/// (`FLOUR | BAKER’S % | WEIGHT`) rather than an ingredient.
+/// [`parse_ingredient`] returns such a line with no items.
+#[cfg_attr(feature = "wasm", wasm_bindgen)]
+pub fn is_table_header_line(input: &str) -> bool {
+    ingredient::is_table_header_line(input)
+}
+
 /// Parses `input` once and returns both the structured result and the parser's own
 /// one-line rendering ("2 cups flour, sifted (optional)"). `cubby-ffi::parse_ingredient`
 /// wants both for every line, so no native consumer re-implements the formatter; the web
@@ -840,6 +857,78 @@ pub fn parse_rich_text(text: String, ingredient_names: Vec<String>) -> Result<WR
 mod tests {
     use super::*;
     use rstest::rstest;
+
+    fn effective(line: &str) -> Vec<(String, f64)> {
+        parse_ingredient(line)
+            .effective_amounts
+            .into_iter()
+            .map(|a| (a.unit, (a.value * 1000.0).round() / 1000.0))
+            .collect()
+    }
+
+    #[rstest]
+    #[case("WATER (850 g) | BAKER’S %: 85%", "WATER (850 g)", "WATER", 850.0)]
+    #[case(
+        "FINE SEA SALT (25 g) | BAKER'S %: 2.5%",
+        "FINE SEA SALT (25 g)",
+        "FINE SEA SALT",
+        25.0
+    )]
+    #[case("LEAVEN (500 g) | 50%", "LEAVEN (500 g)", "LEAVEN", 500.0)]
+    #[case("Yeast (2 g) | 0.2%", "Yeast (2 g)", "Yeast", 2.0)]
+    fn bakers_percent_columns(
+        #[case] line: &str,
+        #[case] normalized: &str,
+        #[case] name: &str,
+        #[case] grams: f64,
+    ) {
+        assert_eq!(normalize_ingredient_line(line), normalized);
+        assert!(!is_table_header_line(line));
+        let parsed = parse_ingredient(line);
+        assert_eq!(parsed.items.len(), 1);
+        assert_eq!(parsed.items[0].name, name);
+        assert_eq!(effective(line), vec![("g".to_string(), grams)]);
+    }
+
+    #[rstest]
+    #[case("BAKER’S % | WEIGHT")]
+    #[case("FLOUR | BAKER’S % | WEIGHT")]
+    #[case("ADDITIONS | BAKER'S % | WEIGHT")]
+    fn table_header_rows_parse_to_no_items(#[case] line: &str) {
+        assert!(is_table_header_line(line));
+        assert!(parse_ingredient(line).items.is_empty());
+    }
+
+    #[rstest]
+    #[case("212 g/11/2 cups Kamut flour", "212 g/1 1/2 cups Kamut flour", 1.5)]
+    #[case(
+        "272 g/21/3 cups whole-grain barley flour",
+        "272 g/2 1/3 cups whole-grain barley flour",
+        2.333
+    )]
+    #[case(
+        "680 g/43/4 cups whole-grain Kamut flour",
+        "680 g/4 3/4 cups whole-grain Kamut flour",
+        4.75
+    )]
+    fn glued_fractions_split(#[case] line: &str, #[case] normalized: &str, #[case] cups: f64) {
+        assert_eq!(normalize_ingredient_line(line), normalized);
+        let amounts = effective(line);
+        assert!(
+            amounts.contains(&("cup".to_string(), cups)),
+            "{line}: {amounts:?}"
+        );
+    }
+
+    #[rstest]
+    #[case("1 pound 90/10 ground beef")]
+    #[case("50/50 Sablé Cookies")]
+    #[case("1 cup 2% milk")]
+    #[case("Flour (500 g | 4 cups)")]
+    fn non_artifacts_left_alone(#[case] line: &str) {
+        assert_eq!(normalize_ingredient_line(line), line);
+        assert!(!is_table_header_line(line));
+    }
 
     fn amount(unit: &str, value: f64) -> WAmount {
         WAmount {

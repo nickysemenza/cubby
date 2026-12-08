@@ -9,10 +9,6 @@ import { getErrorMessage } from "@cubby/shared";
 import { createLogger } from "@cubby/worker-tracing";
 import type { ReadonlyDeep } from "type-fest";
 
-import {
-  normalizeIngredientLine,
-  stripBakersPercentColumns,
-} from "~/lib/recipe-normalization";
 import type { AiChatRequest } from "~/server/ai/policy/feature-identity";
 import { INGREDIENT_BATCH_PARSE_FEATURE } from "~/server/ai/policy/features";
 import {
@@ -44,6 +40,8 @@ export interface HybridIngredientParseOptions {
   parseLines?: (lines: string[]) => readonly ReadonlyDeep<WIngredient>[];
   /** Test seam for canonicalizing repaired item names. */
   canonicalizeName?: (input: string) => string;
+  /** Test seam for cleaning a line's extraction artifacts before parsing. */
+  normalizeLine?: (input: string) => string;
   /** Test seam for Pass B structured repair. */
   runBatchRepair?: (
     request: AiChatRequest,
@@ -59,6 +57,8 @@ const MULTI_ITEM_CUE_RE = /\b(?:or|and)\b/i;
  */
 export function needsHybridRepair(parsed: ReadonlyDeep<WIngredient>): boolean {
   if (!parsed.raw.trim()) return false;
+  // No items: a table header row the parser recognized, not a hard line.
+  if (parsed.items.length === 0) return false;
   const notes = parsed.parse_notes;
   if (
     notes.confidence !== "high" ||
@@ -345,16 +345,16 @@ function mergeRepairedLine(
   passA: ReadonlyDeep<WIngredient>,
   repaired: IngredientBatchLine,
   canonicalizeName: (input: string) => string,
+  normalizeLine: (input: string) => string,
 ): WIngredient {
   const items: IngredientItem[] = repaired.items
     .map((item) => {
       // Defense in depth: a model echoing a table row must not mint
       // `Water | BAKER’S %: 85%` as an ingredient name.
-      const name = stripBakersPercentColumns(item.name.trim()).trim();
+      const name = normalizeLine(item.name);
       if (!name) return null;
       const canonical = (
-        stripBakersPercentColumns(item.canonical_name?.trim() ?? "").trim() ||
-        canonicalizeName(name)
+        normalizeLine(item.canonical_name ?? "") || canonicalizeName(name)
       ).trim();
       const prep = item.prep?.map((p) => p.trim()).filter(Boolean);
       const entry: IngredientItem = {
@@ -499,10 +499,13 @@ export async function parseIngredientLinesHybrid(
   const canonicalizeName =
     options?.canonicalizeName ??
     ((input: string) => wasm.canonicalize_ingredient_name(input));
+  const normalizeLine =
+    options?.normalizeLine ??
+    ((input: string) => wasm.normalize_ingredient_line(input));
 
   // Both passes read the cleaned text (baker's-% columns stripped, EPUB-glued
   // fractions re-split), and `result.raw` carries it.
-  const passA = parseLines(rawLines.map(normalizeIngredientLine));
+  const passA = parseLines(rawLines.map(normalizeLine));
   const results = passA.map(cloneWIngredient);
 
   const ai = options?.ai;
@@ -555,6 +558,7 @@ export async function parseIngredientLinesHybrid(
           original,
           repaired,
           canonicalizeName,
+          normalizeLine,
         );
       }
     } catch (error) {

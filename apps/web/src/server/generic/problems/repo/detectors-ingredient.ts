@@ -11,7 +11,6 @@ import type { IngredientWithUnusedAliases } from "@cubby/schemas/problems-raw-re
 import { and, eq, isNotNull, isNull, sql } from "drizzle-orm";
 import type { PgTable } from "drizzle-orm/pg-core";
 
-import { normalizeIngredientLine } from "~/lib/recipe-normalization";
 import { wasm } from "~/lib/wasm";
 import type { Database } from "~/server/db";
 import { getDb, withTransaction } from "~/server/db/helpers/core";
@@ -96,9 +95,7 @@ export const findIngredientsWithUnusedAliases = async (
       const map = new Map<string, Set<string>>();
       for (const row of lineRows) {
         if (!row.rawLine) continue; // isNotNull already filtered; narrow the type
-        const fresh = wasm.parse_ingredient(
-          normalizeIngredientLine(row.rawLine),
-        );
+        const fresh = wasm.parse_ingredient(row.rawLine);
         const primary = fresh.items[0];
         const keys = [
           primary?.name?.trim().toLowerCase() ?? "",

@@ -143,44 +143,187 @@ describe("hybrid-ingredient-parser", () => {
     expect(parsed[4]?.effective_amounts).toEqual([{ unit: "tsp", value: 2 }]);
   });
 
-  it("parses Tartine glued fractions and baker's-% rows from cleaned text in Pass A", async () => {
-    const parsed = await parseIngredientLinesHybrid([
-      "212 g/11/2 cups Kamut flour",
-      "21/4 t baking powder",
-      "37 g/2 T plus 11/2 t Same-Day Poolish (page 58)",
-      "WATER (850 g) | BAKER’S %: 85%",
-      "Whole-grain Kamut flour | BAKER’S %: 60%",
-      "LEAVEN (500 g) | 50%",
-    ]);
+  const rounded = (line: WIngredient | undefined) =>
+    line?.effective_amounts.map(({ unit, value }) => ({
+      unit,
+      value: Math.round(value * 1000) / 1000,
+    }));
 
-    expect(parsed.map((line) => line.raw)).toEqual([
+  it.each<[string, string, string, { unit: string; value: number }[]]>([
+    [
+      "212 g/11/2 cups Kamut flour",
       "212 g/1 1/2 cups Kamut flour",
-      "2 1/4 t baking powder",
-      "37 g/2 T plus 1 1/2 t Same-Day Poolish (page 58)",
-      "WATER (850 g)",
-      "Whole-grain Kamut flour",
-      "LEAVEN (500 g)",
-    ]);
-    expect(parsed.map((line) => line.items[0]?.name)).toEqual([
       "Kamut flour",
+      [
+        { unit: "g", value: 212 },
+        { unit: "cup", value: 1.5 },
+      ],
+    ],
+    [
+      "272 g/21/3 cups whole-grain barley flour",
+      "272 g/2 1/3 cups whole-grain barley flour",
+      "whole-grain barley flour",
+      [
+        { unit: "g", value: 272 },
+        { unit: "cup", value: 2.333 },
+      ],
+    ],
+    [
+      "255 g/22/3 cups walnuts, toasted and finely chopped",
+      "255 g/2 2/3 cups walnuts, toasted and finely chopped",
+      "walnuts",
+      [
+        { unit: "g", value: 255 },
+        { unit: "cup", value: 2.667 },
+      ],
+    ],
+    [
+      "300 ml/11/3 cups water",
+      "300 ml/1 1/3 cups water",
+      "water",
+      [
+        { unit: "ml", value: 300 },
+        { unit: "cup", value: 1.333 },
+      ],
+    ],
+    [
+      "680 g/43/4 cups whole-grain Kamut flour",
+      "680 g/4 3/4 cups whole-grain Kamut flour",
+      "whole-grain Kamut flour",
+      [
+        { unit: "g", value: 680 },
+        { unit: "cup", value: 4.75 },
+      ],
+    ],
+    [
+      "21/4 t baking powder",
+      "2 1/4 t baking powder",
       "baking powder",
+      [{ unit: "tsp", value: 2.25 }],
+    ],
+    [
+      "11/4 t baking powder",
+      "1 1/4 t baking powder",
+      "baking powder",
+      [{ unit: "tsp", value: 1.25 }],
+    ],
+    [
+      "13/4 t fine sea salt",
+      "1 3/4 t fine sea salt",
+      "fine sea salt",
+      [{ unit: "tsp", value: 1.75 }],
+    ],
+    [
+      "11/2 t minced fresh thyme leaves",
+      "1 1/2 t minced fresh thyme leaves",
+      "thyme leaves",
+      [{ unit: "tsp", value: 1.5 }],
+    ],
+    [
+      "37 g/2 T plus 11/2 t Same-Day Poolish (page 58)",
+      "37 g/2 T plus 1 1/2 t Same-Day Poolish (page 58)",
       "Same-Day Poolish",
-      "WATER",
-      "Whole-grain Kamut flour",
-      "LEAVEN",
+      [
+        { unit: "g", value: 37 },
+        { unit: "tsp", value: 7.5 },
+      ],
+    ],
+    [
+      "226 g/13/4 cups plus 2 T raw pistachios",
+      "226 g/1 3/4 cups plus 2 T raw pistachios",
+      "raw pistachios",
+      [
+        { unit: "g", value: 226 },
+        { unit: "tsp", value: 90 },
+      ],
+    ],
+    [
+      "454 g/22/3 cups chopped bittersweet chocolate (70%), preferably Valrhona",
+      "454 g/2 2/3 cups chopped bittersweet chocolate (70%), preferably Valrhona",
+      "bittersweet chocolate",
+      [
+        { unit: "g", value: 454 },
+        { unit: "cup", value: 2.667 },
+      ],
+    ],
+  ])(
+    "Pass A splits the glued fraction in %j",
+    async (input, raw, name, amounts) => {
+      const [parsed] = await parseIngredientLinesHybrid([input]);
+      expect(parsed?.raw).toBe(raw);
+      expect(parsed?.items[0]?.name).toBe(name);
+      expect(rounded(parsed)).toEqual(amounts);
+    },
+  );
+
+  it.each<[string, string, string, number]>([
+    ["WATER (850 g) | BAKER’S %: 85%", "WATER (850 g)", "WATER", 850],
+    [
+      "FINE SEA SALT (25 g) | BAKER’S %: 2.5%",
+      "FINE SEA SALT (25 g)",
+      "FINE SEA SALT",
+      25,
+    ],
+    [
+      "Golden or brown flaxseeds (50 g) | BAKER’S %: 5%",
+      "Golden or brown flaxseeds (50 g)",
+      "Golden flaxseeds",
+      50,
+    ],
+    [
+      "Overnight poolish (see page 58) (250 g) | 25%",
+      "Overnight poolish (see page 58) (250 g)",
+      "Overnight poolish",
+      250,
+    ],
+    ["WATER (550 g) | 55%", "WATER (550 g)", "WATER", 550],
+    ["LEAVEN (500 g) | 50%", "LEAVEN (500 g)", "LEAVEN", 500],
+    ["Yeast (2 g) | 0.2%", "Yeast (2 g)", "Yeast", 2],
+  ])(
+    "Pass A strips the baker's-% column from %j",
+    async (input, raw, name, grams) => {
+      const [parsed] = await parseIngredientLinesHybrid([input]);
+      expect(parsed?.raw).toBe(raw);
+      expect(parsed?.items[0]?.name).toBe(name);
+      expect(rounded(parsed)).toEqual([{ unit: "g", value: grams }]);
+    },
+  );
+
+  it("strips a baker's-% column from a line with no weight", async () => {
+    const [parsed] = await parseIngredientLinesHybrid([
+      "Whole-grain Kamut flour | BAKER’S %: 60%",
     ]);
-    expect(parsed[0]?.effective_amounts).toEqual([
-      { unit: "g", value: 212 },
-      { unit: "cup", value: 1.5 },
-    ]);
-    expect(parsed[1]?.effective_amounts).toEqual([
-      { unit: "tsp", value: 2.25 },
-    ]);
-    expect(parsed[2]?.effective_amounts).toEqual([
-      { unit: "g", value: 37 },
-      { unit: "tsp", value: 7.5 },
-    ]);
-    expect(parsed[3]?.effective_amounts).toEqual([{ unit: "g", value: 850 }]);
+    expect(parsed?.raw).toBe("Whole-grain Kamut flour");
+    expect(parsed?.items[0]?.name).toBe("Whole-grain Kamut flour");
+  });
+
+  it("returns no items for table header rows without calling Pass B", async () => {
+    const runBatchRepair = vi.fn();
+    const parsed = await parseIngredientLinesHybrid(
+      [
+        "BAKER’S % | WEIGHT",
+        "FLOUR | BAKER’S % | WEIGHT",
+        "ADDITIONS | BAKER’S % | WEIGHT",
+      ],
+      { ai: mockAiCtx(true), runBatchRepair },
+    );
+
+    expect(parsed.map((line) => line.items)).toEqual([[], [], []]);
+    expect(parsed.some(needsHybridRepair)).toBe(false);
+    expect(runBatchRepair).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    "1 pound 90/10 ground beef",
+    "3 to 6 pounds fresh large shrimp in the shells (preferably 16/20 per pound)",
+    "50/50 Sablé Cookies",
+    "1 cup 2% milk",
+    "100 g chopped bittersweet chocolate (70%)",
+    "Flour (500 g | 4 cups)",
+  ])("leaves %j as written", async (input) => {
+    const [parsed] = await parseIngredientLinesHybrid([input]);
+    expect(parsed?.raw).toBe(input);
+    expect(parsed?.items.length).toBeGreaterThan(0);
   });
 
   it("sends cleaned text to Pass B and strips % columns from repaired names", async () => {
