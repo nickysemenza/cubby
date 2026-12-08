@@ -4,7 +4,7 @@ import { sql } from "drizzle-orm";
 import { and, eq, inArray } from "drizzle-orm";
 import { buildEntity } from "tooling/factories/build";
 import { createRepoIdentity } from "tooling/factories/repo";
-import { withTestDb } from "tooling/test-setup";
+import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vitest";
 
 import { getDb, withTransaction } from "~/server/db/helpers/core";

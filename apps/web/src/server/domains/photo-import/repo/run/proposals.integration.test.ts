@@ -4,7 +4,7 @@ import type { PhotoGroupProposalGroup } from "@cubby/schemas/photo-import-run";
 import { testUserId } from "@cubby/schemas/testing";
 import { and, desc, eq, ilike, sql } from "drizzle-orm";
 import { createRepoEntity } from "tooling/factories/repo";
-import { TEST_HOME_SHORTCODE, withTestDb } from "tooling/test-setup";
+import { TEST_HOME_SHORTCODE, withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vitest";
 
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";

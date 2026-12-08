@@ -23,7 +23,7 @@ Preconditions:
 - **Open a seeded product.** Navigate to `/products`, search or filter for `Cedar Cotton Field Shirt`, and open its link. Confirm the level 1 heading reads `Cedar Cotton Field Shirt`, its synthetic photo renders without broken-image errors, and the inventory placement link `Cedar Cotton Field Shirt · Cedar Wardrobe` is visible.
 - **Inspect nested location and garden bed.** Follow `Cedar Wardrobe` or open `/locations` and choose `Cedar Raised Beds`. Navigate to `#plantings` on `Cedar Raised Beds` and confirm both `#plantings` and `#garden-entries` render, with `Cedar Lettuce cultivar · Lettuce` linked inside `#plantings`.
 - **Run web household exploration proof.** Execute `pnpm test:e2e:household` (`apps/web/tests/e2e/household-exploration.spec.ts`) to assert the wardrobe product detail and garden bed plantings in an isolated Playwright run.
-- **Run macOS valuation and purchase-evidence proof.** Execute `pnpm --dir apps/web exec tsx tooling/mac-import-e2e.ts` to verify the macOS valuation explanation popover (`field.explanation.popover`) and product-to-purchase relation evidence.
+- **Run macOS valuation and purchase-evidence proof.** Execute `pnpm --dir apps/web exec tsx tooling/native/mac-import-e2e.ts` to verify the macOS valuation explanation popover (`field.explanation.popover`) and product-to-purchase relation evidence.
 - **Run iOS simulator product proof.** With `CUBBY_E2E_AGENT_DEVICE` set from `device_open`, run `pnpm test:e2e:sim -- --product-clarity` (or `pnpm test:e2e:sim` for search and detail smoke).
 - **Proof.** Save the product detail screenshot and location `#plantings` snapshot in `/tmp/cubby-verify/<run-id>/products-and-inventory/` (or inspect `apps/web/artifacts/<lane>/<run>/` for native runs).
 

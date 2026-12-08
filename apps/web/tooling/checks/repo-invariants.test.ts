@@ -354,7 +354,7 @@ test("apps/web/src/server non-schema modules have no static import cycles", () =
     );
     return (
       rel.startsWith("db/tables/") ||
-      rel === "db/generated/entity-table-definitions.gen.ts" ||
+      rel === "generated/entity-table-definitions.gen.ts" ||
       rel === "db/observability-schema.ts" ||
       rel === "db/retained-tables.ts"
     );

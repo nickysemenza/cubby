@@ -10,7 +10,7 @@ import { rawTransactionImportOut } from "@cubby/schemas/transaction-import-raw-r
 import { eq } from "drizzle-orm";
 import type { PgTable } from "drizzle-orm/pg-core";
 import { buildKernelContext } from "tooling/scenarios/context";
-import { TEST_ACTOR } from "tooling/test-setup";
+import { TEST_ACTOR } from "tooling/test/test-setup";
 
 import type { Database } from "~/server/db";
 import { relationalSql } from "~/server/db/helpers/relational-sql";

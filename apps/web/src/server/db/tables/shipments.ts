@@ -21,14 +21,15 @@ import {
   uuid,
 } from "drizzle-orm/pg-core";
 
-import { user } from "../auth.schema";
 import {
   email,
   expense,
   product,
   shipment,
   shopOrder,
-} from "../generated/entity-table-definitions.gen";
+} from "~/server/generated/entity-table-definitions.gen";
+
+import { user } from "../auth.schema";
 
 export const shipmentPackageObservation = pgTable(
   "ShipmentPackageObservation",

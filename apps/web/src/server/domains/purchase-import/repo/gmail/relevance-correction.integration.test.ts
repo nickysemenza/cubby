@@ -4,7 +4,7 @@ import { emailId } from "@cubby/schemas/identifiers";
 import { runEntityId } from "@cubby/schemas/identifiers";
 import { MAIL_ATTACHMENT_MAX_BYTES } from "@cubby/schemas/mailbox-research";
 import { eq, sql } from "drizzle-orm";
-import { withTestDb } from "tooling/test-setup";
+import { withTestDb } from "tooling/test/test-setup";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import * as choices from "~/server/ai/decision-model";

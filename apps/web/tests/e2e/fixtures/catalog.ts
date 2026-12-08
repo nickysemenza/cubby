@@ -1,7 +1,7 @@
 import { resolveProductBrandName } from "~/server/domains/vendor/repo/product-brand";
 
 import type { EntityOverrides } from "#web/tooling/factories/build.ts";
-import { taxonomyShortcode } from "#web/tooling/product-category-fixtures.ts";
+import { taxonomyShortcode } from "#web/tooling/test/product-category-fixtures.ts";
 import { type TaskStatus } from "@cubby/schemas/project";
 import type { Page } from "@playwright/test";
 

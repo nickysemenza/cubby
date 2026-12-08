@@ -1,6 +1,6 @@
 import type { LedgerPartyId, VendorId } from "@cubby/schemas/identifiers";
 import { eq } from "drizzle-orm";
-import { withTestDb } from "tooling/test-setup";
+import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vitest";
 
 import { insertFieldsFixture as insert } from "~/server/ai/fields/fields.fixtures";

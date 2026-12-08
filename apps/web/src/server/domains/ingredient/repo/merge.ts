@@ -16,7 +16,6 @@ import type { PgTable } from "drizzle-orm/pg-core";
 import { uniq } from "es-toolkit";
 
 import type { Database } from "~/server/db";
-import { DECLARED_EDGE_MERGE_POLICIES } from "~/server/db/generated/declared-edges.gen";
 import { getDb, withTransaction } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { relationalSql } from "~/server/db/helpers/relational-sql";
@@ -30,6 +29,7 @@ import {
   recipeSectionIngredientOption,
 } from "~/server/db/schema";
 import { createAppError } from "~/server/errors/app-error";
+import { DECLARED_EDGE_MERGE_POLICIES } from "~/server/generated/declared-edges.gen";
 import {
   finalizeMerge,
   resolveMergeTargets,

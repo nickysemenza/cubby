@@ -80,9 +80,9 @@ jobs:
           # skip the Apple lanes; the nightly run catches what that misses.
           filters: |
             rust: &rust
-              - 'recipebridge/**'
-              - 'cookbook-wasm/**'
-              - 'cubby-ffi/**'
+              - 'crates/recipebridge/**'
+              - 'crates/cookbook-wasm/**'
+              - 'crates/cubby-ffi/**'
               - 'Cargo.{toml,lock}'
               - 'rust-toolchain.toml'
               - '.cargo/**'
@@ -99,7 +99,7 @@ jobs:
               - 'scripts/{ensure,rust-fingerprint,apple-ffi}.ts'
               - 'scripts/lib/**'
               # File inputs of appleCommon in apps/apple/project.json.
-              - 'apps/web/tooling/{simulator-inventory-schema,mac-fixture-identity}.ts'
+              - 'apps/web/tooling/native/{simulator-inventory-schema,mac-fixture-identity}.ts'
               - 'apps/web/generator/artifacts.ts'
               - 'packages/shared/src/apple-{client-version,app-identity}.ts'
               # Generated native manifest and coverage inputs.
@@ -110,7 +110,7 @@ jobs:
               - 'apps/web/src/features/purchase/**'
               - 'apps/web/tests/e2e/purchase-import*'
               - 'apps/web/tests/e2e/fixtures/purchases*'
-              - 'apps/web/tooling/purchase-agent-*.ts'
+              - 'apps/web/tooling/e2e/purchase-agent-*.ts'
               - 'apps/web/tests/e2e/harness-services/purchase-*.ts'
               - 'apps/web/src/server/mcp/purchase-agent-protocol.ts'
               - '.agents/skills/purchase-import/**'

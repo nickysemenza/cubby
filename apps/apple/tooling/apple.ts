@@ -48,7 +48,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { localSimulatorServer } from "./lib/simulator-server.ts";
 import { selectIOSSimulator } from "./apple-simulator-selection.ts";
-import type { SimulatorInventory } from "../../web/tooling/simulator-inventory-schema.ts";
+import type { SimulatorInventory } from "../../web/tooling/native/simulator-inventory-schema.ts";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
 const APPLE = join(ROOT, "apps/apple");

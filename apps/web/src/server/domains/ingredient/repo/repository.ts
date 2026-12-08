@@ -6,12 +6,12 @@ import { rawIngredientOutput as ingredientOut } from "@cubby/schemas/ingredient-
 import { z } from "zod";
 
 import { ingredientSchemaBindings } from "~/entity/generated/entity-schema-bindings.ingredient.gen";
-import { DECLARED_EDGE_MERGE_POLICIES } from "~/server/db/generated/declared-edges.gen";
-import { DECLARED_EDGE_DELETE_POLICIES } from "~/server/db/generated/declared-edges.gen";
 import {
   asActor,
   defineRepository,
 } from "~/server/entity-kernel/repo/repository";
+import { DECLARED_EDGE_MERGE_POLICIES } from "~/server/generated/declared-edges.gen";
+import { DECLARED_EDGE_DELETE_POLICIES } from "~/server/generated/declared-edges.gen";
 import { recordChange } from "~/server/generic/changes/repo/change";
 import { bindShortcodeResolver } from "~/server/generic/shortcode/repo/shortcode-resolver";
 

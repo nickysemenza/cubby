@@ -6,13 +6,13 @@ import type {
 
 import { inventorySchemaBindings } from "~/entity/generated/entity-schema-bindings.inventory.gen";
 import type { Database } from "~/server/db";
-import { DECLARED_EDGE_DELETE_POLICIES } from "~/server/db/generated/declared-edges.gen";
 import type {
   EntityKernelContext,
   EntityRepository,
 } from "~/server/entity-kernel/adapter";
 import { defineRepository } from "~/server/entity-kernel/repo/repository";
 import { createAppError } from "~/server/errors/app-error";
+import { DECLARED_EDGE_DELETE_POLICIES } from "~/server/generated/declared-edges.gen";
 import { recordChange } from "~/server/generic/changes/repo/change";
 import { bindShortcodeResolver } from "~/server/generic/shortcode/repo/shortcode-resolver";
 

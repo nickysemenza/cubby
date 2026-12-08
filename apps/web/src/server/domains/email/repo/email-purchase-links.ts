@@ -30,10 +30,6 @@ import { z } from "zod";
 import { minorToDollarsSql } from "~/server/db/computed/money";
 import { type Database } from "~/server/db/database";
 import { declaredStoredSourceSql } from "~/server/db/derived-source-sql";
-import {
-  purchase,
-  vendorAccount,
-} from "~/server/db/generated/entity-table-definitions.gen";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import {
   householdDaySqlText,
@@ -51,6 +47,10 @@ import { normalizeOrderKey } from "~/server/domains/purchase-money/policy/order-
 import { acceptedOrdersBoundToSql } from "~/server/domains/purchase-money/repo/accepted-order-read";
 import { purchaseOwnerMatchesPartySql } from "~/server/domains/purchase-money/repo/fulfillment-owner-sql";
 import { matchingOrderIdSql } from "~/server/domains/purchase-money/repo/order-identity-sql";
+import {
+  purchase,
+  vendorAccount,
+} from "~/server/generated/entity-table-definitions.gen";
 import type { PageStoredMeta } from "~/server/generic/derived/repo/read-context";
 
 /**

@@ -81,6 +81,15 @@ import {
 import { z } from "zod";
 
 import { entityIdentity } from "~/server/db/entity-identity-schema";
+import {
+  device,
+  email,
+  expense,
+  image,
+  ledgerTransfer,
+  location,
+  run,
+} from "~/server/generated/entity-table-definitions.gen";
 
 import {
   account,
@@ -103,15 +112,6 @@ import {
   entityLinkNoSelfCheckSql,
   entityLinkQuantityCheckSql,
 } from "./entity-link-schema";
-import {
-  device,
-  email,
-  expense,
-  image,
-  ledgerTransfer,
-  location,
-  run,
-} from "./generated/entity-table-definitions.gen";
 import { sqlEnumConstant, sqlEnumList } from "./sql-enum";
 
 export type { Amount };
@@ -157,7 +157,7 @@ import {
 export { entityIdentity } from "~/server/db/entity-identity-schema";
 // Entity tables + relations are generated from their declarations
 // (`packages/schemas/src/entity-definitions/*.entity.ts`, `storage`).
-export * from "./generated/entity-table-definitions.gen";
+export * from "~/server/generated/entity-table-definitions.gen";
 export * from "./tables/device";
 export * from "./tables/finance";
 export * from "./tables/food";

@@ -1,14 +1,9 @@
-import { AuthView } from "@daveyplate/better-auth-ui";
 import { createFileRoute, stripSearchParams } from "@tanstack/react-router";
-import { cn } from "cn";
 import { z } from "zod";
 
-import { AuthEntryFrame } from "~/features/auth/auth-entry-frame";
-import { AuthUIProvider } from "~/features/auth/auth-ui-provider";
+import { AuthViewPage } from "~/features/auth/pages/auth-view-page";
 import { pageTitle } from "~/lib/page-title";
 import { urlStringParam } from "~/lib/search-params";
-import { Alert } from "~/ui/primitives/alert";
-import { buttonVariants } from "~/ui/primitives/button";
 
 // Deliberately NOT loose. The OAuth server appends a signed authorize query
 // here (`sig` + repeated `ba_param` names, whose signature covers the exact
@@ -32,47 +27,5 @@ export const Route = createFileRoute("/auth/$authView")({
   validateSearch: searchSchema,
   search: { middlewares: [stripSearchParams(searchDefaults)] },
   head: () => ({ meta: [{ title: pageTitle("Sign in") }] }),
-  component: AuthPage,
+  component: AuthViewPage,
 });
-
-function AuthPage() {
-  const { authView } = Route.useParams();
-  const { google_error: googleError, redirect } = Route.useSearch();
-
-  return (
-    <AuthEntryFrame>
-      {/* AuthView's card is a fixed max-w-sm without centering; share its
-          column so the alert aligns with the card's edges. */}
-      <div className="mx-auto w-full max-w-sm">
-        {googleError ? (
-          <Alert variant="destructive" className="mb-3">
-            Google sign-in requires read-only Gmail access. Try again and
-            approve the Gmail permission.
-          </Alert>
-        ) : null}
-        <AuthUIProvider>
-          <AuthView
-            pathname={authView}
-            cardFooter={
-              /* Statically false in every build, so the link never reaches a
-                 production bundle (enforced by tooling/checks/check-client-bundle.ts).
-                 The route itself exists only in tooling/dev/worker.ts. */
-              import.meta.env.DEV && authView === "sign-in" ? (
-                <a
-                  href={`/__dev/login?${new URLSearchParams({ next: redirect ?? "/" })}`}
-                  className={cn(
-                    buttonVariants({ variant: "outline" }),
-                    // Match better-auth-ui's h-9 text-sm card buttons.
-                    "h-9 w-full text-sm",
-                  )}
-                >
-                  Continue as local dev user
-                </a>
-              ) : undefined
-            }
-          />
-        </AuthUIProvider>
-      </div>
-    </AuthEntryFrame>
-  );
-}

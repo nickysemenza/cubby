@@ -63,7 +63,7 @@ const SANCTIONED_TARGETS: Record<string, ReadonlySet<string>> = {
     "~/server/machinery/client",
   ]),
   "apps/web/src/server/kernel/ports.ts": new Set([
-    "~/server/db/generated/declared-edges.gen",
+    "~/server/generated/declared-edges.gen",
     "~/server/generic/removal/repo/dispositions",
     "~/server/generated/entity-kernel-bindings.gen",
     "~/server/generic/merge/repo/core",

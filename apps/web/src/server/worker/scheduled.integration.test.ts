@@ -3,7 +3,7 @@ import { BACKGROUND_TASK_MESSAGE_VERSION } from "@cubby/schemas/queue-messages";
 import { fromPartial } from "@total-typescript/shoehorn";
 import { sql } from "drizzle-orm";
 import { buildKernelContext } from "tooling/scenarios/context";
-import { withTestDb } from "tooling/test-setup";
+import { withTestDb } from "tooling/test/test-setup";
 import { afterEach, expect, it, vi } from "vitest";
 
 import { quietHoursEnd } from "~/lib/household-date";

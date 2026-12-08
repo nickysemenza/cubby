@@ -2,7 +2,7 @@ import {
   processIdentity,
   processStatus,
 } from "../dev-services/process-identity.ts";
-import { createPostgresPool } from "../postgres-pool";
+import { createPostgresPool } from "../db/postgres-pool";
 import {
   devSessionSchema as sessionSchema,
   type DevSession as Session,

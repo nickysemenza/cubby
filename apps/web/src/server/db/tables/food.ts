@@ -44,7 +44,8 @@ import {
   meal,
   product,
   recipe,
-} from "../generated/entity-table-definitions.gen";
+} from "~/server/generated/entity-table-definitions.gen";
+
 import { sqlEnumConstant } from "../sql-enum";
 
 const mealFoodSourceKind = z.enum(["ingredient", "product", "manual"]);

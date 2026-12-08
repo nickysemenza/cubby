@@ -2,7 +2,7 @@ import { parseEntityId } from "@cubby/schemas/identifiers";
 import { testEntityId } from "@cubby/schemas/testing";
 import { count, eq } from "drizzle-orm";
 import type { PgTable } from "drizzle-orm/pg-core";
-import { raceUniqueInsert, withTestDb } from "tooling/test-setup";
+import { raceUniqueInsert, withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vitest";
 
 import { getDb, withTransaction } from "~/server/db/helpers/core";

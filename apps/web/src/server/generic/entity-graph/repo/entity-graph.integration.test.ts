@@ -2,7 +2,7 @@ import { entityGraphInputSchema } from "@cubby/schemas/entity-graph";
 import { testShortcode } from "@cubby/schemas/testing";
 import { and, eq } from "drizzle-orm";
 import { createRepoEntity } from "tooling/factories/repo";
-import { withTestDb } from "tooling/test-setup";
+import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vitest";
 
 import { getDb } from "~/server/db/helpers/core";

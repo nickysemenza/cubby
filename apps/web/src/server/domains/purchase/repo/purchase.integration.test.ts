@@ -11,8 +11,8 @@ import type { RawExpenseOut } from "@cubby/schemas/work-raw-read";
 import { and, eq, sql } from "drizzle-orm";
 import type { PgTable } from "drizzle-orm/pg-core";
 import { createRepoEntity } from "tooling/factories/repo";
-import { insertSettlementTransaction } from "tooling/settlement-fixtures";
-import { withTestDb } from "tooling/test-setup";
+import { insertSettlementTransaction } from "tooling/test/settlement-fixtures";
+import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vitest";
 import { z } from "zod";
 

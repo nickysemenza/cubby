@@ -8,7 +8,7 @@ import { join, resolve } from "node:path";
 import {
   repositoryOwners,
   repositoryPrograms,
-} from "../typecheck-repositories.ts";
+} from "./typecheck-repositories.ts";
 
 const sharedServerModules = new Set([
   "generated/entity-bindings.gen.ts",

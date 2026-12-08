@@ -3,8 +3,8 @@ import { parseShortcodeFor } from "@cubby/schemas/identifiers";
 import { testUserId } from "@cubby/schemas/testing";
 import { sha256Hex } from "@cubby/shared/sha256";
 import { eq } from "drizzle-orm";
-import { seedEmailLinkDecision } from "tooling/shared-suggestion-fixtures";
-import { withTestDb } from "tooling/test-setup";
+import { seedEmailLinkDecision } from "tooling/test/shared-suggestion-fixtures";
+import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vitest";
 
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";

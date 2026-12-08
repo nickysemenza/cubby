@@ -1,6 +1,6 @@
 import { request } from "@playwright/test";
 import { z } from "zod";
-import { createPostgresPool } from "#web/tooling/postgres-pool.ts";
+import { createPostgresPool } from "#web/tooling/db/postgres-pool.ts";
 import { seedCorpus } from "#web/tooling/scenarios/corpus.ts";
 import type { E2EWorkerRuntime } from "../support/e2e-worker-runtime";
 

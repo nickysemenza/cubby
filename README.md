@@ -137,11 +137,11 @@ Field-level vocabulary and inheritance rules live in [docs/guide/terminology.md]
 
 TanStack Start and React on Cloudflare Workers, Drizzle and PostgreSQL on Neon via Hyperdrive, R2, Rust compiled to WASM for ingredient parsing and unit conversion, and a SwiftUI app.
 
-| Path                                                                          | What                                                                        |
-| ----------------------------------------------------------------------------- | --------------------------------------------------------------------------- |
-| [apps/web](apps/web)                                                          | Web app, shared operation HTTP API, CalDAV, and MCP server (Worker `cubby`) |
-| [apps/apple](apps/apple)                                                      | Native iOS and macOS app, `CubbyKit`, and `cubby` CLI                       |
-| [packages/](packages), [recipebridge/](recipebridge), [cubby-ffi/](cubby-ffi) | Shared schemas, WASM, and Swift FFI                                         |
+| Path                                                                                                      | What                                                                        |
+| --------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------- |
+| [apps/web](apps/web)                                                                                      | Web app, shared operation HTTP API, CalDAV, and MCP server (Worker `cubby`) |
+| [apps/apple](apps/apple)                                                                                  | Native iOS and macOS app, `CubbyKit`, and `cubby` CLI                       |
+| [packages/](packages), [crates/recipebridge/](crates/recipebridge), [crates/cubby-ffi/](crates/cubby-ffi) | Shared schemas, WASM, and Swift FFI                                         |
 
 Every client and background job calls the same contracts, and every entity write goes through the entity kernel:
 

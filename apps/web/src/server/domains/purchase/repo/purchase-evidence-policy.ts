@@ -28,7 +28,6 @@ import { sql, type SQL } from "drizzle-orm";
 import { z } from "zod";
 
 import type { Database } from "~/server/db/database";
-import { expense } from "~/server/db/generated/entity-table-definitions.gen";
 import { notDeleted, actualExpenseSql } from "~/server/db/helpers/predicates";
 import { columnArrayParam } from "~/server/db/helpers/query";
 import { related } from "~/server/db/helpers/related";
@@ -44,6 +43,7 @@ import {
   foreignReceiptSourceSql,
   unpricedForeignExpenseSql,
 } from "~/server/domains/purchase-money/repo/writer-policy";
+import { expense } from "~/server/generated/entity-table-definitions.gen";
 import { resolveLiveShortcode } from "~/server/generic/shortcode/repo/shortcode-resolver";
 
 // Alias-qualified columns preserve correlation when Drizzle compiles a

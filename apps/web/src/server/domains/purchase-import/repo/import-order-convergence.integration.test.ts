@@ -5,6 +5,11 @@ import { parseShortcodeFor } from "@cubby/schemas/identifiers";
 import { recordSourceTransactionRecordsInput } from "@cubby/schemas/source-transaction-record";
 import { and, eq, inArray, isNull, like, or } from "drizzle-orm";
 import type { PgTable } from "drizzle-orm/pg-core";
+import { buildEntity } from "tooling/factories/build";
+import {
+  buildKernelContext,
+  createFixtureWithContext,
+} from "tooling/scenarios/context";
 import {
   completeDescribeImageJobs,
   convergenceNames,
@@ -18,13 +23,8 @@ import {
   sha256Hex,
   syntheticOrderIds,
   wardrobePhotos,
-} from "tooling/convergence-harness";
-import { buildEntity } from "tooling/factories/build";
-import {
-  buildKernelContext,
-  createFixtureWithContext,
-} from "tooling/scenarios/context";
-import { type TestDbContext, withTestDb } from "tooling/test-setup";
+} from "tooling/test/convergence-harness";
+import { type TestDbContext, withTestDb } from "tooling/test/test-setup";
 import { afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 
 import { insertFieldsFixture } from "~/server/ai/fields/fields.fixtures";

@@ -1,4 +1,4 @@
-import type { TestDbContext } from "tooling/test-setup";
+import type { TestDbContext } from "tooling/test/test-setup";
 
 import { entityKernelContextSchema } from "~/server/entity-kernel/adapter";
 import { createTestRequestContext } from "~/server/testing/request-context";

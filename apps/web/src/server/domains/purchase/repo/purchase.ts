@@ -78,12 +78,6 @@ import { getR2PublicUrl } from "~/server/clients/r2-public-url";
 import type { Database, DrizzleTransaction } from "~/server/db";
 import { minorToDollarsSql } from "~/server/db/computed/money";
 import { trimTextSql } from "~/server/db/computed/text-whitespace";
-import { DECLARED_EDGE_MERGE_POLICIES } from "~/server/db/generated/declared-edges.gen";
-import { DECLARED_EDGE_DELETE_POLICIES } from "~/server/db/generated/declared-edges.gen";
-import {
-  DECLARED_EDGE_MERGE_HOOKS,
-  DECLARED_EDGE_DELETE_HOOKS,
-} from "~/server/db/generated/declared-edges.gen";
 import {
   databaseForTransaction,
   getDb,
@@ -219,6 +213,12 @@ import {
   defineMutationWriter,
 } from "~/server/entity-kernel/repo/repository";
 import { createAppError } from "~/server/errors/app-error";
+import { DECLARED_EDGE_MERGE_POLICIES } from "~/server/generated/declared-edges.gen";
+import { DECLARED_EDGE_DELETE_POLICIES } from "~/server/generated/declared-edges.gen";
+import {
+  DECLARED_EDGE_MERGE_HOOKS,
+  DECLARED_EDGE_DELETE_HOOKS,
+} from "~/server/generated/declared-edges.gen";
 import {
   type AuditEntryInput,
   computeChanges,

@@ -2,7 +2,7 @@ import type { SearchableEntityRef } from "@cubby/schemas/search";
 import { fromPartial } from "@total-typescript/shoehorn";
 import { sql } from "drizzle-orm";
 import { createRepoEntity } from "tooling/factories/repo";
-import { withTestDb } from "tooling/test-setup";
+import { withTestDb } from "tooling/test/test-setup";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { withAiInputs } from "~/server/ai/evaluation-inputs";

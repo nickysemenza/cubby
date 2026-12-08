@@ -361,7 +361,7 @@ export const renderEntityTableDefinitionsArtifact = (
         definitionSource,
       ) +
       (identityExports.length
-        ? `import { ${identityExports.join(", ")} } from "~/server/db/generated/identity-storage-tables.gen";\nexport { ${identityExports.join(", ")} };\n`
+        ? `import { ${identityExports.join(", ")} } from "~/server/generated/identity-storage-tables.gen";\nexport { ${identityExports.join(", ")} };\n`
         : "") +
       "\n" +
       definitionSource +
@@ -412,12 +412,12 @@ export const renderEntityTableRelationsArtifact = (
     )
     .join(",\n");
   return {
-    relativePath: "apps/web/src/server/db/generated/entity-tables.gen.ts",
+    relativePath: "apps/web/src/server/generated/entity-tables.gen.ts",
     source: rawSource(
       generatedHeader +
-        'export * from "~/server/db/generated/entity-table-definitions.gen";\n' +
+        'export * from "~/server/generated/entity-table-definitions.gen";\n' +
         'import type { RelationsBuilder, ExtractTablesFromSchema } from "drizzle-orm";\n' +
-        'import * as definitions from "~/server/db/generated/entity-table-definitions.gen";\n' +
+        'import * as definitions from "~/server/generated/entity-table-definitions.gen";\n' +
         'import * as retained from "~/server/db/retained-tables";\n' +
         "export const relationTables = {...definitions, ...retained};\n" +
         "export const generatedRelations = (r: RelationsBuilder<ExtractTablesFromSchema<typeof relationTables>>) => ({\n" +

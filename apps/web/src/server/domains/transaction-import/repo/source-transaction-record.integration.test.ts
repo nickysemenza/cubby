@@ -17,12 +17,12 @@ import { drizzle } from "drizzle-orm/node-postgres";
 import { Pool } from "pg";
 import { createRepoEntity } from "tooling/factories/repo";
 import { buildKernelContext } from "tooling/scenarios/context";
-import { expectStatementBudget } from "tooling/statement-budget";
-import { withTestDb } from "tooling/test-setup";
+import { expectStatementBudget } from "tooling/test/statement-budget";
+import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vitest";
 import type { z } from "zod";
 
-import { createPostgresPool } from "#web/tooling/postgres-pool.ts";
+import { createPostgresPool } from "#web/tooling/db/postgres-pool.ts";
 import { sourceTransactionRecordRepositoryReadSchema } from "~/entity/generated/entity-schema-bindings.sourceTransactionRecord.gen";
 import { sourceHistoricalTransactionRows } from "~/server/db/computed/source-occurrence-history-sql";
 import type { Database } from "~/server/db/database";

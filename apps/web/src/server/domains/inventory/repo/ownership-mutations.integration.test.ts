@@ -11,7 +11,11 @@ import { moneyToMinor } from "@cubby/shared";
 import { and, eq } from "drizzle-orm";
 import type { PgTable } from "drizzle-orm/pg-core";
 import { buildEntity } from "tooling/factories/build";
-import { raceUniqueInsert, TEST_ACTOR, withTestDb } from "tooling/test-setup";
+import {
+  raceUniqueInsert,
+  TEST_ACTOR,
+  withTestDb,
+} from "tooling/test/test-setup";
 import { describe, expect, it } from "vitest";
 
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";

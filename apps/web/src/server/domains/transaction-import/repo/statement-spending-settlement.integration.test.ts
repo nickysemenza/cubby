@@ -8,8 +8,8 @@ import { statementDecisionInput } from "@cubby/schemas/statement-decision";
 import { and, eq, inArray, isNotNull, sql } from "drizzle-orm";
 import { createRepoIdentity } from "tooling/factories/repo";
 import { buildKernelContext } from "tooling/scenarios/context";
-import { expectStatementBudget } from "tooling/statement-budget";
-import { withTestDb } from "tooling/test-setup";
+import { expectStatementBudget } from "tooling/test/statement-budget";
+import { withTestDb } from "tooling/test/test-setup";
 import { afterEach, describe, expect, it } from "vitest";
 
 import { shiftPlainDate } from "~/lib/household-date";

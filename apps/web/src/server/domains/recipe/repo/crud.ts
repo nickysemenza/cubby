@@ -56,10 +56,6 @@ import { recipeOutSignature } from "~/lib/recipe-signature";
 import { normalizeSearchText } from "~/lib/search-normalization";
 import type { Database, DrizzleTransaction } from "~/server/db";
 import {
-  DECLARED_EDGE_DELETE_HOOKS,
-  DECLARED_EDGE_DELETE_POLICIES,
-} from "~/server/db/generated/declared-edges.gen";
-import {
   databaseForTransaction,
   unwrapDb,
   withTransaction,
@@ -126,6 +122,10 @@ import {
   isUniqueViolation,
   runWithConflictRecovery,
 } from "~/server/errors/db-errors";
+import {
+  DECLARED_EDGE_DELETE_HOOKS,
+  DECLARED_EDGE_DELETE_POLICIES,
+} from "~/server/generated/declared-edges.gen";
 import {
   computeChanges,
   logAuditEntry,

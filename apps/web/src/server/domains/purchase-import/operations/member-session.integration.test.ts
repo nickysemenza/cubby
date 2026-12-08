@@ -4,7 +4,7 @@ import { recordGapsPage } from "@cubby/schemas/kernel/work";
 import { importExtractionOutcome } from "@cubby/schemas/purchase-import";
 import { sql } from "drizzle-orm";
 import { createRepoIdentity } from "tooling/factories/repo";
-import { withTestDb } from "tooling/test-setup";
+import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vitest";
 import { z } from "zod";
 

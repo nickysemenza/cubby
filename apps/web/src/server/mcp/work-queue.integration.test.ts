@@ -15,7 +15,7 @@ import { testUserId } from "@cubby/schemas/testing";
 import { workCauseQueueOutput } from "@cubby/schemas/work-queue";
 import { fromPartial } from "@total-typescript/shoehorn";
 import { eq, sql } from "drizzle-orm";
-import { withTestDb } from "tooling/test-setup";
+import { withTestDb } from "tooling/test/test-setup";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { z } from "zod";
 

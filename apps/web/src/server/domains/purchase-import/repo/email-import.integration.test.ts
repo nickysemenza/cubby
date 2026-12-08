@@ -6,7 +6,7 @@ import { eq } from "drizzle-orm";
  * stale checksum, another member's Email or a duplicate must launch
  * nothing; a selection is one shared launch.
  */
-import { withTestDb } from "tooling/test-setup";
+import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it, vi } from "vitest";
 
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";

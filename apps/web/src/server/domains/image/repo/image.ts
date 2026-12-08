@@ -100,8 +100,6 @@ import {
   type IncomingEdge,
   type IncomingEdgeKey,
 } from "~/server/db/entity-incoming-edges";
-import { DECLARED_EDGE_DELETE_POLICIES } from "~/server/db/generated/declared-edges.gen";
-import { DECLARED_EDGE_DELETE_HOOKS } from "~/server/db/generated/declared-edges.gen";
 import { getDb, unwrapDb, withTransaction } from "~/server/db/helpers/core";
 import {
   associatePendingImages,
@@ -174,6 +172,8 @@ import {
   singularAttachmentImageIds,
 } from "~/server/entity-kernel/repo/singular-attachment";
 import { createAppError } from "~/server/errors/app-error";
+import { DECLARED_EDGE_DELETE_POLICIES } from "~/server/generated/declared-edges.gen";
+import { DECLARED_EDGE_DELETE_HOOKS } from "~/server/generated/declared-edges.gen";
 import { logAuditEntry } from "~/server/generic/audit-log/repo/audit-log";
 import { recordChange } from "~/server/generic/changes/repo/change";
 import { softDeleteEntitySearchArtifactsTx } from "~/server/generic/embedding/repo/entity-embedding-cleanup";

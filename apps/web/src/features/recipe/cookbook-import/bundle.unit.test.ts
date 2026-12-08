@@ -2,7 +2,7 @@ import {
   syntheticBundle,
   syntheticCookbookArchive,
   syntheticZip,
-} from "tooling/cookbook-bundle-fixture";
+} from "tooling/test/cookbook-bundle-fixture";
 import { describe, expect, it } from "vitest";
 
 import { openCookbookBundle } from "./bundle";

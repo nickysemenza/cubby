@@ -1,5 +1,5 @@
 import { testUserId } from "@cubby/schemas/testing";
-import { withTestDb } from "tooling/test-setup";
+import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vitest";
 
 import { getDb } from "~/server/db/helpers/core";

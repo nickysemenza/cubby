@@ -4,12 +4,12 @@ import { and, eq } from "drizzle-orm";
 import {
   type ScriptedScenario,
   scenarioControls,
-} from "tooling/purchase-agent-workerd-harness";
-import type { TestDbContext } from "tooling/test-setup";
+} from "tooling/e2e/purchase-agent-workerd-harness";
+import type { TestDbContext } from "tooling/test/test-setup";
 import {
   openWorkerdRuntime,
   type WorkerdRuntimeOptions,
-} from "tooling/workerd-runtime";
+} from "tooling/workerd/workerd-runtime";
 import type { TestHarness } from "wrangler";
 
 import { account } from "~/server/db/auth.schema";

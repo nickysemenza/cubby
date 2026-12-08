@@ -1,4 +1,4 @@
-import { prepareTemplate } from "#web/tooling/test-database-lease.ts";
+import { prepareTemplate } from "#web/tooling/test/test-database-lease.ts";
 
 /**
  * Prepare immutable inputs before Playwright starts isolated worker runtimes.

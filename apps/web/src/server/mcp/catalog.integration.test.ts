@@ -5,9 +5,9 @@ import { recordSourceTransactionRecordsInput } from "@cubby/schemas/source-trans
 import { eq, sql } from "drizzle-orm";
 import { StatusCodes } from "http-status-codes";
 import { createRepoEntity } from "tooling/factories/repo";
-import { taxonomyShortcode } from "tooling/product-category-fixtures";
-import { seedFieldSuggestion } from "tooling/shared-suggestion-fixtures";
-import { withTestDb } from "tooling/test-setup";
+import { taxonomyShortcode } from "tooling/test/product-category-fixtures";
+import { seedFieldSuggestion } from "tooling/test/shared-suggestion-fixtures";
+import { withTestDb } from "tooling/test/test-setup";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { z } from "zod";
 

@@ -20,12 +20,12 @@ import { parseEntityId, type ProductId } from "@cubby/schemas/identifiers";
 import { and, desc, eq, inArray, or, type SQL, sql } from "drizzle-orm";
 
 import { entityExternalId } from "~/server/db/external-identifier-tables";
-import { product } from "~/server/db/generated/identity-storage-tables.gen";
 import { ilikeContains, notDeleted } from "~/server/db/helpers/predicates";
 import {
   repositoryQueries,
   type RepositoryQueryInput,
 } from "~/server/db/repository-access.boundary";
+import { product } from "~/server/generated/identity-storage-tables.gen";
 import { listTermExpanders } from "~/server/generic/list/repo/terms";
 
 const liveGtinRows = (db: RepositoryQueryInput, ids: ProductId[]) =>

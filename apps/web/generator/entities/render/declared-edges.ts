@@ -259,10 +259,10 @@ export const renderDeclaredEdges = (
   };
   return [
     {
-      relativePath: "apps/web/src/server/db/generated/declared-edges.gen.ts",
+      relativePath: "apps/web/src/server/generated/declared-edges.gen.ts",
       source: rawSource(
         generatedHeader +
-          'import type {EntityEdgeOwner,NonEntityEdgeTable} from "../entity-edge-types";\n' +
+          'import type {EntityEdgeOwner,NonEntityEdgeTable} from "~/server/db/entity-edge-types";\n' +
           (deleteHooks.size || mergeHooks.size
             ? 'import type {DrizzleTransaction} from "~/server/db";\nimport type {EntityId} from "@cubby/schemas/identifiers";\n'
             : "") +

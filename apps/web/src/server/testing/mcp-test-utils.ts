@@ -12,7 +12,7 @@ import { fromAny } from "@total-typescript/shoehorn";
 import {
   mcpFixtureRoot,
   withMcpRequestDatabase,
-} from "tooling/mcp-request-database";
+} from "tooling/test/mcp-request-database";
 import { z } from "zod";
 
 import { mutation, query } from "~/contracts/define";

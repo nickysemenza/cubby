@@ -1,4 +1,4 @@
-import { syntheticCookbookArchive } from "../../tooling/cookbook-bundle-fixture";
+import { syntheticCookbookArchive } from "../../tooling/test/cookbook-bundle-fixture";
 import { BROWSER_OPERATION_PATH } from "~/lib/browser-operation-path";
 import { dispatchesOperation, unbatchFor } from "./support/dispatch-wire";
 import { gotoAuthenticatedPage } from "./support/e2e-helpers";

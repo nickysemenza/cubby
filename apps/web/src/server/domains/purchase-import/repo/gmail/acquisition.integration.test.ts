@@ -3,8 +3,8 @@
  * identities collide; provider/auth failures become negative classifications;
  * persisted classification-only retries escalate uncertainty to Luna or lose headers. */
 import { and, eq } from "drizzle-orm";
-import { seedEmailLinkDecision } from "tooling/shared-suggestion-fixtures";
-import { withTestDb } from "tooling/test-setup";
+import { seedEmailLinkDecision } from "tooling/test/shared-suggestion-fixtures";
+import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it, vi } from "vitest";
 
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";

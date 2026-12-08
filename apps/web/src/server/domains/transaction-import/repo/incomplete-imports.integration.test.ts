@@ -3,7 +3,7 @@ import {
   type SourceTransactionRecordInput,
   type TransactionImportInput,
 } from "@cubby/schemas/source-transaction-record";
-import { withTestDb } from "tooling/test-setup";
+import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vitest";
 
 import { findIncompleteTransactionImports } from "~/server/generic/problems/repo/detectors-financial";

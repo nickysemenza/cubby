@@ -3,7 +3,7 @@ import { statementDecisionInput } from "@cubby/schemas/statement-decision";
 import { and, eq, isNotNull, sql } from "drizzle-orm";
 import { createRepoIdentity } from "tooling/factories/repo";
 import { buildKernelContext } from "tooling/scenarios/context";
-import { withTestDb } from "tooling/test-setup";
+import { withTestDb } from "tooling/test/test-setup";
 import { afterEach, describe, expect, it } from "vitest";
 
 import { modelInput } from "~/server/ai/model-asks";

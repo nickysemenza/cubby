@@ -6,7 +6,7 @@ import { eq, inArray, isNotNull, sql } from "drizzle-orm";
 import { createEntity } from "tooling/factories/create";
 import { createRepoIdentity } from "tooling/factories/repo";
 import { buildKernelContext } from "tooling/scenarios/context";
-import type { TestDbContext } from "tooling/test-setup";
+import type { TestDbContext } from "tooling/test/test-setup";
 import { expect, vi } from "vitest";
 
 import { setCfEnv } from "~/server/cf-env";

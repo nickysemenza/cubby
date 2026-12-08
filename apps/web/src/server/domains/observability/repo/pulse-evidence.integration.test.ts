@@ -1,7 +1,7 @@
 import type { RunId } from "@cubby/schemas/identifiers";
 import { fromPartial } from "@total-typescript/shoehorn";
 import { eq } from "drizzle-orm";
-import { withTestDb } from "tooling/test-setup";
+import { withTestDb } from "tooling/test/test-setup";
 import { afterEach, expect, it } from "vitest";
 
 import { setCfEnv } from "~/server/cf-env";

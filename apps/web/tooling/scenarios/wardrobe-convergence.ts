@@ -2,7 +2,7 @@ import {
   sourceObservationColumns,
   sourceObservationFrom,
 } from "~/server/domains/transaction-import/repo/source-observation-state";
-import { createPostgresPool } from "../postgres-pool";
+import { createPostgresPool } from "../db/postgres-pool";
 import { makeMcpCaller } from "./mcp-caller";
 import { attachRecorder } from "playwright-recorder-plus";
 import { buildActorContext } from "@cubby/schemas/context";

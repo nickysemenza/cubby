@@ -30,7 +30,7 @@ Preservation is still required:
   member-requested work. Queued work whose only durable copy is a queue message
   needs a destination before its consumer changes.
 - Cover the migration with synthetic predecessor data before merge
-  (`apps/web/tooling/*-migration.integration.test.ts`).
+  (`apps/web/tooling/db/*-migration.integration.test.ts`).
 - After release, read back the transformed data and schema, and check that
   ordinary household writes work. A temporary failure during the switch does
   not justify skipping the read-back.
@@ -83,7 +83,7 @@ the pending chain names in an unqualified `LOCK TABLE`, `ALTER TABLE`, `DROP TAB
 `TRUNCATE` or `REFERENCES`, on the table of
 each early index drop, on the referenced table of each constraint it drops, and on
 the foreign-key partners of each table it drops (`lockPendingTables` in
-`tooling/db-migrate.ts`). An explicit `LOCK TABLE ... IN SHARE MODE` takes
+`tooling/db/db-migrate.ts`). An explicit `LOCK TABLE ... IN SHARE MODE` takes
 `SHARE` on source tables that the chain only reads. Index creation takes
 `SHARE`. Trigger creation takes `SHARE ROW EXCLUSIVE`. Use
 `LOCK TABLE ... IN SHARE ROW EXCLUSIVE MODE` for data changes that need

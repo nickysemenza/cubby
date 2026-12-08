@@ -1,4 +1,4 @@
-import { shopTestUpstream } from "./tooling/shop-test-upstream.ts";
+import { shopTestUpstream } from "./tooling/workerd/shop-test-upstream.ts";
 import { execFileSync } from "node:child_process";
 import { join } from "node:path";
 import { cloudflareTest } from "@cloudflare/vitest-plugin";
@@ -9,14 +9,14 @@ import type { HookHandler, Plugin } from "vite";
 import topLevelAwait from "vite-plugin-top-level-await";
 import wasm from "vite-plugin-wasm";
 import { defineConfig, type TestProjectConfiguration } from "vitest/config";
-import { readR2PublicUrl } from "./tooling/cloudflare-public-config.ts";
-import { testShuffleSeed } from "./tooling/test-seed.ts";
+import { readR2PublicUrl } from "./tooling/workerd/cloudflare-public-config.ts";
+import { testShuffleSeed } from "./tooling/test/test-seed.ts";
 import {
   BalancedShardSequencer,
   parseVitestShard,
   projectShardOwner,
-} from "./tooling/vitest-sequencer.ts";
-import { testWorker } from "./tooling/workers-test.cloudflare.config.ts";
+} from "./tooling/test/vitest-sequencer.ts";
+import { testWorker } from "./tooling/workerd/workers-test.cloudflare.config.ts";
 
 // Generated output and the @cubby/recipebridge WASM are never committed; bring
 // them current before any module graph (or TanStack's route scan) reads them.
@@ -147,7 +147,7 @@ function workersTestPluginOptions(): Parameters<typeof cloudflareTest>[0] {
     },
     config: join(
       import.meta.dirname,
-      "tooling/workers-test.cloudflare.config.ts",
+      "tooling/workerd/workers-test.cloudflare.config.ts",
     ),
   };
 }
@@ -212,11 +212,11 @@ const integrationTests = [
 const serviceRetry = process.env.CI ? 1 : 0;
 const integrationProject = {
   retry: serviceRetry,
-  globalSetup: ["./tooling/test-setup.ts"],
+  globalSetup: ["./tooling/test/test-setup.ts"],
   // File-scoped `afterAll` that returns this file's database to
   // IntegreSQL. Must be a setupFile, not something `withTestDb()`
-  // registers — see `closeTestDb` in tooling/test-setup.ts.
-  setupFiles: ["./tooling/integration-teardown.ts"],
+  // registers — see `closeTestDb` in tooling/test/test-setup.ts.
+  setupFiles: ["./tooling/test/integration-teardown.ts"],
   pool: "forks" as const,
   // The former per-file family resolver made 8 lumpy import-index
   // files carry 76 real contract files with an isolated fork each.
@@ -233,7 +233,7 @@ const integrationProject = {
   // Shared CI runners regularly push unrelated service-backed cases past 10 s.
   testTimeout: 30000,
   // First-test database provisioning is the long tail; resets use the
-  // full-table reset documented in tooling/test-setup.ts.
+  // full-table reset documented in tooling/test/test-setup.ts.
   hookTimeout: 30000,
 };
 // Web projects only: repository tooling tests assert that dev commands refuse
@@ -356,7 +356,7 @@ export default defineConfig({
             name: "ui",
             environment: "jsdom",
             include: ["**/*.unit.test.tsx"],
-            setupFiles: ["./tooling/ui-test-setup.ts"],
+            setupFiles: ["./tooling/test/ui-test-setup.ts"],
             // Global teardown restores DOM, storage, timers, mocks, globals,
             // and env between tests, so workers can share one jsdom graph.
             pool: "threads",
@@ -390,7 +390,7 @@ export default defineConfig({
                 alias: {
                   "@tanstack/start-storage-context": join(
                     import.meta.dirname,
-                    "tooling/preview-start-storage.fixtures.ts",
+                    "tooling/test/preview-start-storage.fixtures.ts",
                   ),
                 },
               },
@@ -448,7 +448,7 @@ export default defineConfig({
                   name === "preview" && !explicitlySelectsProject("preview")
                     ? requiredCapabilityTests
                     : [],
-                setupFiles: ["./tooling/preview-test-setup.ts"],
+                setupFiles: ["./tooling/test/preview-test-setup.ts"],
                 browser: {
                   enabled: true,
                   headless: true,
@@ -548,8 +548,8 @@ export default defineConfig({
           // database harness. Never part of test:postgres; select explicitly.
           extends: true,
           test: {
-            globalSetup: ["./tooling/test-setup.ts"],
-            setupFiles: ["./tooling/integration-teardown.ts"],
+            globalSetup: ["./tooling/test/test-setup.ts"],
+            setupFiles: ["./tooling/test/integration-teardown.ts"],
             name: "live-eval",
             include: ["src/**/*.live-eval.ts", "tooling/**/*.live-eval.ts"],
             pool: "forks",

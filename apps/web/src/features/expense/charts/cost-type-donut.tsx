@@ -6,7 +6,7 @@ import { sumBy } from "es-toolkit";
 import { useMemo } from "react";
 
 import { CategoryDonut } from "~/ui/data-ink/kit";
-import { getCostTypeColor } from "~/ui/data-ink/status-colors";
+import { getCostTypeColor } from "~/ui/data-ink/status-tone";
 
 /**
  * Cost-type breakdown donut sourced from `expense.analytics`'s `byCostType`
