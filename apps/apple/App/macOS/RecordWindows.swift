@@ -1,11 +1,14 @@
+import CubbyAppCore
+import CubbyDesignSystem
 import CubbyKit
+import CubbyRecords
 import SwiftUI
 
 /// One window per record, keyed by entity and id, so two products or two purchases sit side by
 /// side. SwiftUI restores these windows from their `RecordSelection` value at relaunch; each
 /// waits for the restored session the way the Connections window does.
 struct RecordWindowScene: Scene {
-    static let id = "record"
+    static let id = RecordSelection.windowID
     let model: AppModel
 
     var body: some Scene {
@@ -66,18 +69,6 @@ struct RecordWindow: View {
             }
         }
         .frame(minWidth: 480, minHeight: 480)
-    }
-}
-
-/// A record row's first context-menu item on Mac.
-struct OpenInNewWindowButton: View {
-    let record: RecordSelection
-    @Environment(\.openWindow) private var openWindow
-
-    var body: some View {
-        Button("Open in New Window", systemImage: "macwindow.badge.plus") {
-            openWindow(id: RecordWindowScene.id, value: record)
-        }
     }
 }
 

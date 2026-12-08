@@ -1,3 +1,5 @@
+@testable import CubbyAppCore
+
 #if targetEnvironment(simulator)
     import CubbyKit
     import Foundation

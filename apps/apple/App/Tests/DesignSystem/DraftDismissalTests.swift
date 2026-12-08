@@ -1,6 +1,7 @@
 import Testing
 
 @testable import Cubby
+@testable import CubbyDesignSystem
 
 @MainActor
 @Suite("Draft dismissal")

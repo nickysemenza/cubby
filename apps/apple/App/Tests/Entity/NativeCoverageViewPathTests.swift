@@ -3,6 +3,7 @@ import Foundation
 import Testing
 
 @testable import Cubby
+@testable import CubbyRecords
 
 /// The classification lives in `packages/schemas/src/native-coverage.ts`. The generated
 /// per-status id enums hold the view registries to it at compile time; these tests cover what

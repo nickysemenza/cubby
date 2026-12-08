@@ -5,6 +5,7 @@ import Synchronization
 import Testing
 
 @testable import Cubby
+@testable import CubbyAppCore
 
 nonisolated private final class TodayModelStub: URLProtocol, @unchecked Sendable {
     typealias Handler = @Sendable (URLRequest, TodayModelStub) -> Void

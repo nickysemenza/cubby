@@ -31,7 +31,7 @@ for entry in "$kit_dir"/*; do
   [ "$name" = "Generated" ] && continue
   targets+=("$entry")
 done
-targets+=(apps/apple/App apps/apple/CubbyKit/Sources/cubby apps/apple/CubbyKit/Sources/CubbyAPISupport apps/apple/CubbyKit/Tests)
+targets+=(apps/apple/App apps/apple/CubbyFeatures/Package.swift apps/apple/CubbyFeatures/Sources apps/apple/CubbyKit/Sources/cubby apps/apple/CubbyKit/Sources/CubbyAPISupport apps/apple/CubbyKit/Tests)
 swift format lint --parallel --strict --configuration apps/apple/.swift-format --recursive "${targets[@]}"
 
 # Generated id enums carry every manifest and wire vocabulary; a string compare on
@@ -46,8 +46,8 @@ if grep -rnE --include='*.swift' '^\s*import\s+XCTest\b' "${targets[@]}"; then
   exit 1
 fi
 
-if grep -rnE --include='*.swift' '^\s*import\s+Combine\b' apps/apple/App; then
-  echo "Use @Observable instead of Combine in apps/apple/App." >&2
+if grep -rnE --include='*.swift' '^\s*import\s+Combine\b' apps/apple/App apps/apple/CubbyFeatures/Sources; then
+  echo "Use @Observable instead of Combine in the app and CubbyFeatures." >&2
   exit 1
 fi
 

@@ -2,6 +2,7 @@ import CubbyKit
 import Testing
 
 @testable import Cubby
+@testable import CubbyAppCore
 
 @MainActor
 @Suite("Photo destination options")

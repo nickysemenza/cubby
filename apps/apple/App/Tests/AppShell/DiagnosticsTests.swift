@@ -4,6 +4,9 @@ import Sentry
 import Testing
 
 @testable import Cubby
+@testable import CubbyAppCore
+@testable import CubbyPhoto
+@testable import CubbyRecords
 
 @Suite("Test telemetry isolation")
 struct DiagnosticsTests {

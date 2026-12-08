@@ -7,6 +7,8 @@
       "cache": true,
       "inputs": [
         "{projectRoot}/App/**/*.swift",
+        "{projectRoot}/CubbyFeatures/Package.swift",
+        "{projectRoot}/CubbyFeatures/Sources/**/*.swift",
         "{projectRoot}/CubbyKit/Sources/CubbyKit/**/*.swift",
         "!{projectRoot}/CubbyKit/Sources/CubbyKit/Generated/**/*.swift",
         "{projectRoot}/CubbyKit/Sources/cubby/**/*.swift",

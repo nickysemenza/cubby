@@ -2,9 +2,9 @@ import CubbyAPI
 import Foundation
 
 /// One PhotoKit asset's metadata, captured once at import or backfill time. CubbyKit itself never
-/// imports Photos — `PHAsset` conforms to `LibraryAssetFacts` in the App target
-/// (`App/Shared/Photo/Library/PHAsset+LibraryAssetFacts.swift`); tests substitute a plain fixture
-/// struct with the same shape.
+/// imports Photos — `PHAsset` conforms to `LibraryAssetFacts` in CubbyFeatures' CubbyAppCore
+/// (`Photo/Library/PHAsset+LibraryAssetFacts.swift`); tests substitute a plain fixture struct
+/// with the same shape.
 public struct LibraryAssetMetadata: Codable, Hashable, Sendable {
     public struct Location: Codable, Hashable, Sendable {
         public let latitude: Double

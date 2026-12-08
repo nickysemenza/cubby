@@ -194,7 +194,7 @@ runs:
       id: packages
       if: inputs.build-cache == 'true'
       shell: bash
-      run: echo "hash=${{ hashFiles('apps/apple/packages.yml', 'apps/apple/CubbyKit/Package.swift', 'apps/apple/CubbyKit/Package.resolved', 'apps/apple/Package.resolved', 'apps/apple/CubbyKit/Frameworks/CubbyFFI.xcframework/*/Headers/*.h') }}" >> "$GITHUB_OUTPUT"
+      run: echo "hash=${{ hashFiles('apps/apple/packages.yml', 'apps/apple/CubbyKit/Package.swift', 'apps/apple/CubbyFeatures/Package.swift', 'apps/apple/CubbyKit/Package.resolved', 'apps/apple/Package.resolved', 'apps/apple/CubbyKit/Frameworks/CubbyFFI.xcframework/*/Headers/*.h') }}" >> "$GITHUB_OUTPUT"
     - name: Define shared cache paths
       id: paths
       if: inputs.build-cache == 'true'
@@ -214,7 +214,7 @@ runs:
         path: ${{ steps.paths.outputs.value }}
         # Generated host products are not simulator compilation inputs.
         # Only successful compiler cache entries cross runners.
-        key: xcode-dd-v8-${{ runner.os }}-${{ steps.toolchain.outputs.hash }}-${{ steps.packages.outputs.hash }}-${{ hashFiles('apps/apple/project.yml', 'apps/apple/App/**', 'apps/apple/CubbyKit/**', '!apps/apple/CubbyKit/.build/**') }}-${{ hashFiles('apps/apple/tooling/apple-check.sh', 'apps/apple/tooling/apple.ts') }}
+        key: xcode-dd-v8-${{ runner.os }}-${{ steps.toolchain.outputs.hash }}-${{ steps.packages.outputs.hash }}-${{ hashFiles('apps/apple/project.yml', 'apps/apple/App/**', 'apps/apple/CubbyFeatures/**', '!apps/apple/CubbyFeatures/.build/**', 'apps/apple/CubbyKit/**', '!apps/apple/CubbyKit/.build/**') }}-${{ hashFiles('apps/apple/tooling/apple-check.sh', 'apps/apple/tooling/apple.ts') }}
         # Keep incomplete entries from earlier generations out of the restore.
         restore-keys: |
           xcode-dd-v8-${{ runner.os }}-${{ steps.toolchain.outputs.hash }}-${{ steps.packages.outputs.hash }}-

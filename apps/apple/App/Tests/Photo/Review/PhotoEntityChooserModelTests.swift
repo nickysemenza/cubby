@@ -4,6 +4,7 @@ import Synchronization
 import Testing
 
 @testable import Cubby
+@testable import CubbyAppCore
 
 @MainActor
 @Suite("Photo entity chooser", .timeLimit(.minutes(1)))

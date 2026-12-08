@@ -4,6 +4,7 @@ import Synchronization
 import Testing
 
 @testable import Cubby
+@testable import CubbyAppCore
 @testable import CubbyKit
 
 @MainActor

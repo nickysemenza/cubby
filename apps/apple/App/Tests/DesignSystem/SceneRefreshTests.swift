@@ -2,6 +2,7 @@ import Foundation
 import Testing
 
 @testable import Cubby
+@testable import CubbyDesignSystem
 
 @MainActor
 @Suite("Scene refresh")

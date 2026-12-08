@@ -2,6 +2,8 @@ import Foundation
 import Testing
 
 @testable import Cubby
+@testable import CubbyAppCore
+@testable import CubbyPhoto
 
 /// `PhotoLibraryStatus.derive`'s precedence matrix (`PhotoLibraryHeader.swift`): every branch is
 /// exercised from plain `Inputs`, with no live `PhotoLibraryStore`/`PhotoMatchStore` — that is the

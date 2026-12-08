@@ -1,4 +1,7 @@
+import CubbyAppCore
 import CubbyKit
+import CubbyPhoto
+import CubbyRecords
 import SwiftUI
 
 /// Routes a top-level section to its screen and owns the shared `Route` destinations, so the
@@ -54,8 +57,9 @@ struct SectionView: View {
     }
 #endif
 
-/// Sheet-owned stacks need destinations for links followed from image associations too.
-struct RouteDestinationView: View {
+/// Every `Route`'s screen, installed as `AppHooks.routeDestination` so the modules below the app
+/// push screens they cannot import through `RouteDestinationView`.
+struct AppRouteDestinationView: View {
     let route: Route
     var body: some View {
         switch route {

@@ -1,0 +1,272 @@
+import CubbyKit
+import SwiftUI
+
+package struct ErrorReportSheet: View {
+    package let diagnostic: ErrorDiagnostic
+    package var onRetry: (() -> Void)?
+    package var onDismiss: (() -> Void)?
+    @Environment(\.dismiss) private var dismiss
+    @State private var rawExpanded: Bool
+
+    package init(diagnostic: ErrorDiagnostic, onRetry: (() -> Void)? = nil, onDismiss: (() -> Void)? = nil) {
+        self.diagnostic = diagnostic
+        self.onRetry = onRetry
+        self.onDismiss = onDismiss
+        _rawExpanded = State(
+            initialValue: diagnostic.validationIssues.isEmpty && diagnostic.causes.isEmpty
+                && diagnostic.httpFailure == nil)
+    }
+
+    package var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: FieldGuideTokens.Space.md) {
+                    header
+                    references
+                    validation
+                    causes
+                    upstream
+                    if let raw = diagnostic.rawDetails, !raw.isEmpty, raw != diagnostic.summary {
+                        Panel {
+                            DisclosureGroup("Raw details", isExpanded: $rawExpanded) {
+                                codeBox(raw)
+                            }
+                        }
+                    }
+                }
+                .padding()
+            }
+            .background(FieldGuideTokens.canvas)
+            .navigationTitle("Error report")
+            #if os(iOS)
+                .navigationBarTitleDisplayMode(.inline)
+            #endif
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Done", action: close).keyboardShortcut(.cancelAction)
+                }
+            }
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                HStack {
+                    DiagnosticCopyButton(title: "Copy details", text: diagnostic.copyableReport)
+                        .buttonStyle(.bordered)
+                    Spacer()
+                    if let onRetry {
+                        Button("Retry") {
+                            onRetry()
+                            close()
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .tint(FieldGuideTokens.interaction)
+                    }
+                }
+                .padding()
+                .background(.bar)
+            }
+        }
+    }
+
+    private func close() {
+        if let onDismiss { onDismiss() } else { dismiss() }
+    }
+
+    private var symbol: String {
+        switch diagnostic.title {
+        case "Offline": "wifi.slash"
+        case "Request timed out": "clock.badge.exclamationmark"
+        default: diagnostic.httpStatus == 426 ? "arrow.down.circle" : "exclamationmark.octagon.fill"
+        }
+    }
+
+    private var header: some View {
+        Panel {
+            Label {
+                Text(diagnostic.title).font(.headline)
+            } icon: {
+                Image(systemName: symbol)
+                    .foregroundStyle(
+                        diagnostic.title == "Offline" || diagnostic.title == "Request timed out"
+                            ? FieldGuideTokens.warning : FieldGuideTokens.destructive)
+            }
+            let pills = [diagnostic.httpStatus.map { "HTTP \($0)" }, diagnostic.code, diagnostic.reason]
+                .compactMap { $0 }
+            if !pills.isEmpty {
+                ViewThatFits(in: .horizontal) {
+                    HStack { badges(pills) }
+                    VStack(alignment: .leading) { badges(pills) }
+                }
+            }
+            Text(diagnostic.summary)
+                .font(.subheadline)
+                .fixedSize(horizontal: false, vertical: true)
+                .textSelection(.enabled)
+        }
+    }
+
+    private func badges(_ pills: [String]) -> some View {
+        ForEach(pills.indices, id: \.self) { index in
+            Text(pills[index])
+                .font(.caption2.monospaced())
+                .padding(.horizontal, 6).padding(.vertical, 3)
+                .background(FieldGuideTokens.inset, in: RoundedRectangle(cornerRadius: 4))
+        }
+    }
+
+    private var references: some View {
+        Panel(spacing: FieldGuideTokens.Space.sm) {
+            Text("Observability & references").font(.headline)
+            reference("Server Sentry", url: diagnostic.serverSentryURL, id: diagnostic.serverSentryEventId)
+            reference("Client Sentry", url: diagnostic.clientSentryURL, id: diagnostic.clientSentryEventId)
+            reference("Cloudflare Observability", url: diagnostic.cloudflareURL, id: diagnostic.cfRayId)
+            metadata("Request ID", diagnostic.requestId)
+            let operation = [diagnostic.operation, diagnostic.entity, diagnostic.module, diagnostic.stage]
+                .compactMap { $0 }.joined(separator: " · ")
+            metadata("Operation", operation)
+            metadata("Context", diagnostic.context)
+            metadata("URL", diagnostic.failingURL)
+            metadata("Error type", diagnostic.errorType)
+            metadata("Timestamp", diagnostic.timestamp.formatted(date: .abbreviated, time: .standard))
+        }
+    }
+
+    @ViewBuilder private func reference(_ label: String, url: URL?, id: String?) -> some View {
+        if url != nil || id != nil {
+            VStack(alignment: .leading, spacing: FieldGuideTokens.Space.xs) {
+                if let url {
+                    Link(destination: url) {
+                        Label(label, systemImage: "arrow.up.right.square")
+                    }
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(FieldGuideTokens.interaction)
+                } else {
+                    Text(label).font(.caption)
+                }
+                if let id {
+                    HStack(alignment: .firstTextBaseline, spacing: FieldGuideTokens.Space.xs) {
+                        Text(id)
+                            .font(.caption.monospaced())
+                            .textSelection(.enabled)
+                            .fixedSize(horizontal: false, vertical: true)
+                        DiagnosticCopyButton(title: "Copy \(label) ID", text: id)
+                            .labelStyle(.iconOnly)
+                            .buttonStyle(.borderless)
+                            .font(.caption)
+                    }
+                }
+            }
+        }
+    }
+
+    @ViewBuilder private func metadata(_ label: String, _ value: String?) -> some View {
+        if let value, !value.isEmpty {
+            if value.count > 20 || value.contains("\n") {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(label).font(.caption).foregroundStyle(.secondary)
+                    Text(value)
+                        .font(.caption.monospaced())
+                        .textSelection(.enabled)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            } else {
+                LabeledContent {
+                    Text(value)
+                        .font(.caption.monospaced())
+                        .textSelection(.enabled)
+                        .multilineTextAlignment(.trailing)
+                        .fixedSize(horizontal: false, vertical: true)
+                } label: {
+                    Text(label).font(.caption).foregroundStyle(.secondary)
+                }
+                .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
+
+    @ViewBuilder private var validation: some View {
+        if !diagnostic.validationIssues.isEmpty {
+            Panel {
+                Text("Validation issues").font(.headline)
+                ForEach(diagnostic.validationIssues.indices, id: \.self) { index in
+                    let issue = diagnostic.validationIssues[index]
+                    VStack(alignment: .leading) {
+                        Text("\(issue.path.joined(separator: ".")) [\(issue.code)]").font(
+                            .footnote.monospaced())
+                        Text(issue.message).font(.footnote)
+                    }
+                    .textSelection(.enabled)
+                }
+            }
+        }
+    }
+
+    @ViewBuilder private var causes: some View {
+        if !diagnostic.causes.isEmpty {
+            Panel {
+                Text("Causes & stack traces").font(.headline)
+                ForEach(diagnostic.causes.indices, id: \.self) { index in
+                    let cause = diagnostic.causes[index]
+                    let heading = [cause.name, cause.code.map { "(\($0))" }, cause.status.map { "[\($0)]" }]
+                        .compactMap { $0 }.joined(separator: " ")
+                    VStack(alignment: .leading) {
+                        Text(heading).font(.footnote.monospaced().weight(.semibold))
+                        Text(cause.message).font(.footnote)
+                        if let stack = cause.stack { codeBox(stack) }
+                    }
+                    .textSelection(.enabled)
+                }
+                if diagnostic.truncatedCauses {
+                    Text("Additional causes were omitted by the server.").font(.footnote).foregroundStyle(
+                        .secondary)
+                }
+            }
+        }
+    }
+
+    @ViewBuilder private var upstream: some View {
+        if let http = diagnostic.httpFailure {
+            Panel {
+                Text("Upstream HTTP failure").font(.headline)
+                metadata("URL", http.url)
+                metadata(
+                    "Status",
+                    [http.status.map(String.init), http.statusText].compactMap { $0 }.joined(separator: " "))
+                metadata("Content type", http.contentType)
+                metadata("Elapsed", "\(http.elapsedMs.formatted()) ms")
+                if let body = http.body, !body.isEmpty { codeBox(body) }
+            }
+        }
+    }
+
+    private func codeBox(_ text: String) -> some View {
+        Text(text)
+            .font(.caption2.monospaced())
+            .fixedSize(horizontal: false, vertical: true)
+            .textSelection(.enabled)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(FieldGuideTokens.Space.sm)
+            .background(FieldGuideTokens.inset, in: RoundedRectangle(cornerRadius: 6))
+            .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(FieldGuideTokens.hairline))
+    }
+}
+
+struct DiagnosticCopyButton: View {
+    let title: String
+    let text: String
+    @State private var copied = false
+
+    var body: some View {
+        Button {
+            Clipboard.copy(text)
+            copied = true
+        } label: {
+            Label(copied ? "Copied" : title, systemImage: copied ? "checkmark" : "document.on.document")
+        }
+        .task(id: copied) {
+            guard copied else { return }
+            do {
+                try await ContinuousClock().sleep(for: .seconds(2))
+                copied = false
+            } catch {}
+        }
+    }
+}

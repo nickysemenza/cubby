@@ -3,6 +3,7 @@ import Photos
 import Testing
 
 @testable import Cubby
+@testable import CubbyAppCore
 
 @Suite("Photo library failures")
 struct PhotoLibraryFailureTests {

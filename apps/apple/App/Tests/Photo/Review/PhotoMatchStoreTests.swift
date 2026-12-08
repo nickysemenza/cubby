@@ -5,6 +5,7 @@ import Synchronization
 import Testing
 
 @testable import Cubby
+@testable import CubbyAppCore
 
 @MainActor
 @Suite("Progressive photo matching", .timeLimit(.minutes(1)), .serialized)

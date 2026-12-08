@@ -3,6 +3,8 @@ import Foundation
 import Testing
 
 @testable import Cubby
+@testable import CubbyAppCore
+@testable import CubbyRecords
 
 @Suite("Entity row presentation")
 struct EntityRowPresentationTests {

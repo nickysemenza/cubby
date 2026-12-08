@@ -1,12 +1,7 @@
+import CubbyAppCore
 import CubbyKit
 import Foundation
 import Observation
-
-enum TodaySectionState<Value> {
-    case loading
-    case loaded(Value)
-    case failed(String)
-}
 
 /// The phone and readable-width Today reading order: Needs you, tasks, meals, nutrition, views,
 /// then Work (All work and Problems). The audit feed stays in Work › All changes there; only the

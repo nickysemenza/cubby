@@ -1,5 +1,7 @@
 import AppIntents
+import CubbyAppCore
 import CubbyKit
+import CubbyRecords
 import Foundation
 
 // Intent structs keep the app's MainActor default because `@Parameter` expands to stored `var`s,
