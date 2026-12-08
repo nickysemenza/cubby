@@ -1,4 +1,5 @@
 /** Synthetic Purchases: a charge's inherited purchaser is always loadable. */
+import { ENTITY_ID_SCHEMA } from "@cubby/schemas/identifiers";
 import { fromPartial } from "@total-typescript/shoehorn";
 import { describe, expect, it } from "vitest";
 
@@ -55,26 +56,29 @@ describe("retained", () => {
     kind: "purchaseEvent",
     key: "00000000-0000-4000-8000-0000000000e2",
   };
-  const occurrenceId = "00000000-0000-4000-8000-0000000000f1";
-  const observationId = "00000000-0000-4000-8000-0000000000f2";
-  const revisionId = "00000000-0000-4000-8000-0000000000f3";
-  const successorId = "00000000-0000-4000-8000-0000000000f4";
-  const successorObservationId = "00000000-0000-4000-8000-0000000000f5";
+  const strId = (value: string) =>
+    ENTITY_ID_SCHEMA.sourceTransactionRecord.parse(value);
+  const occurrenceId = strId("00000000-0000-4000-8000-0000000000f1");
+  const observationId = strId("00000000-0000-4000-8000-0000000000f2");
+  const revisionId = strId("00000000-0000-4000-8000-0000000000f3");
+  const successorId = strId("00000000-0000-4000-8000-0000000000f4");
+  const successorObservationId = strId("00000000-0000-4000-8000-0000000000f5");
   const statement = (id: string, basis: Binding["basis"] = "decision") => ({
     fact: { kind: "statementObservation", id },
     eventKey: purchaseId,
     basis,
     scope,
   });
+  type RetainedOccurrence = Parameters<typeof retained>[1][number];
   const occurrence = (
-    overrides: Partial<Parameters<typeof retained>[1][number]> = {},
-  ) => ({
+    overrides: Partial<RetainedOccurrence> = {},
+  ): RetainedOccurrence => ({
     id: occurrenceId,
     currentObservationId: observationId,
     deletedAt: null,
     retiredAt: null,
     withdrawnAt: null,
-    disposition: "open" as const,
+    disposition: "open",
     supersededByEventId: null,
     replacementObservationId: null,
     ...overrides,
@@ -85,11 +89,20 @@ describe("retained", () => {
   ) => {
     const binds: unknown[] = [];
     const kept: unknown[] = [];
+    const bind: Pure["bind"] = (fact, eventKey, basis) => {
+      binds.push([fact.id, eventKey, basis]);
+    };
+    const keepBaselineBinding: Pure["keepBaselineBinding"] = (
+      fact,
+      eventKey,
+    ) => {
+      kept.push([fact.id, eventKey]);
+    };
     retained(
       fromPartial<Pure>({
         existingBindings: () => stored,
-        bind: (fact, eventKey, basis) => binds.push([fact.id, eventKey, basis]),
-        keepBaselineBinding: (fact, eventKey) => kept.push([fact.id, eventKey]),
+        bind,
+        keepBaselineBinding,
         existing: () => [],
       }),
       occurrences,
