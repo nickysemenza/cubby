@@ -615,6 +615,9 @@ export const photoImportContract = defineContract(
     // and bounded writers.
     /** One bounded page of a run's photos in capture order, with owner and notes. */
     runContext: query({
+      // Remaining mode locks the Run row and pi agents record the offered
+      // page: both need the writable handle, not the SELECT-only cached one.
+      readPolicy: "strong",
       description:
         "One photo-inventory run's owner, notes, and one page of its photos in capture order (undated photos last) with their capture time, cloud descriptions and recognized text. Pass `nextCursor` back as `cursor` until it is null; an item photographed across a page boundary continues on the next page. Set `remaining: true` to resume from durable grouping progress: only uncovered photos are paged, and `boundaryGroup` carries the last mutable provisional item. After proposing a page, repeat remaining mode with no cursor; other proposals and member decisions stay assigned. Set `withImageUrls` only if you can open images; each photo then carries `viewUrl`, a JPEG bounded to 2048 px on both axes with HEIC converted and orientation applied, plus `originalUrl` and `cutoutUrl`. Read this before proposing groups.",
       input: z.object({
