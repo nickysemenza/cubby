@@ -327,6 +327,23 @@ function currentMailOutcomeDecision(
     : null;
 }
 
+/**
+ * An applied model reclassification to `unrelated` at or after the recorded
+ * `target_outcome` supersedes it; a later recorded outcome still wins.
+ */
+function reclassifiedUnrelatedSince(
+  classification: NonNullable<Input["row"]>["classification"],
+  prediction: Input["predictions"][number] | undefined,
+  operation: ReturnType<typeof latestMailOutcome>,
+) {
+  const recordedAt = operation?.operation.completedAt;
+  return (
+    classification === "unrelated" &&
+    prediction?.classification === "unrelated" &&
+    (!recordedAt || prediction.createdAt >= recordedAt)
+  );
+}
+
 function outcomeFor(
   input: Input,
   row: NonNullable<Input["row"]>,
@@ -335,6 +352,7 @@ function outcomeFor(
   classification: NonNullable<Input["row"]>["classification"],
   accepted: boolean,
   linked: boolean,
+  prediction: Input["predictions"][number] | undefined,
 ) {
   const operation = latestMailOutcome(input.operations, row);
   const selectedOutcome = currentMailOutcomeDecision(row, choices, operation);
@@ -347,6 +365,9 @@ function outcomeFor(
   );
   const held = holder && operation?.operation.runId !== holder.id;
   const active = holder && !holder.retiredAt && !runStatusEnded(holder.status);
+  const reclassifiedUnrelated =
+    !selectedOutcome?.success &&
+    reclassifiedUnrelatedSince(classification, prediction, operation);
   const outcomeKind = accepted
     ? "imported"
     : classification === "unrelated" && choices.has("classification")
@@ -358,15 +379,22 @@ function outcomeFor(
           : held && !selectedOutcome?.success
             ? "failed"
             : judgment?.kind === "unresolved"
-              ? MAIL_IMPORT_GAP_OUTCOME[
-                  MAIL_IMPORT_GAP_EXECUTOR[judgment.category]
-                ]
+              ? reclassifiedUnrelated
+                ? "unrelated"
+                : MAIL_IMPORT_GAP_OUTCOME[
+                    MAIL_IMPORT_GAP_EXECUTOR[judgment.category]
+                  ]
               : (judgment?.kind ??
                 (classification === "unrelated"
                   ? "unrelated"
                   : "not_imported"));
   const unresolved =
-    judgment?.kind === "unresolved" && !accepted && !linked ? judgment : null;
+    judgment?.kind === "unresolved" &&
+    !accepted &&
+    !linked &&
+    outcomeKind !== "unrelated"
+      ? judgment
+      : null;
   const waitingOn = resolveWaitingTarget(unresolved?.waitingOn ?? null, c);
   const missingTarget =
     outcomeKind === "waiting" &&
@@ -1453,11 +1481,11 @@ export const emailState = defineReconciler<Input>({
   scope: "emailState",
   lane: "money",
   writeGate: "mail",
-  version: 9,
+  version: 10,
   causes: {
-    "emailState.import-research": 2,
+    "emailState.import-research": 3,
     "emailState.recover-mail-import-ended-without-email-outcome": 2,
-    "emailState.unresolved-mail-import": 2,
+    "emailState.unresolved-mail-import": 3,
   },
   after: ["purchaseEvent", "shipment"],
   reads: [
@@ -2277,6 +2305,7 @@ export const emailState = defineReconciler<Input>({
       projected.classification,
       facts.some((value) => value.kind === "accepted"),
       links.some((value) => value.state === "linked"),
+      prediction,
     );
     const recovery = importRecoveryFor(input, row, computedOutcome, c);
     const outcome =
