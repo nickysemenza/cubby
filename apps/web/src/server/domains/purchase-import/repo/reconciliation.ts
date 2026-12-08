@@ -2471,7 +2471,7 @@ async function validateAcceptedPreparation(
         source.sourceExternalKey !== state.fact.sourceExternalKey ||
         source.orderKey !== state.fact.orderKey,
     );
-    const { order, lines } = await readAcceptedPreparation(
+    const preparations = await readAcceptedPreparation(
       tx,
       state.fact,
       {
@@ -2542,8 +2542,7 @@ async function validateAcceptedPreparation(
           line,
           state.vendorId,
           binding,
-          order,
-          lines,
+          preparations,
         ),
       );
     }

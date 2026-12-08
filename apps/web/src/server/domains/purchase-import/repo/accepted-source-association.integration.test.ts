@@ -1447,6 +1447,91 @@ describe("reviewed accepted source Product association", () => {
     expect(await w.snapshot()).toEqual(after);
   });
 
+  // Repeated identical preparations of one original are still that original,
+  // and a non-mail source may prepare from separate evidence when the retained
+  // document is the original's. A preparation that differs in what it offers
+  // for Product binding, such as its identifiers, leaves the original
+  // ambiguous.
+  it("repairs a new Product through equivalent repeated preparations of separate non-mail evidence", async () => {
+    const w = await world();
+    const [original, ...others] = await w.db.select().from(importPreparedOrder);
+    if (!original || others.length)
+      throw new Error("Synthetic accepted preparation missing");
+    const lines = await w.db
+      .select()
+      .from(importPreparedLine)
+      .where(eq(importPreparedLine.preparedOrderId, original.id));
+    let repeats = 0;
+    const repeat = async (identifiers?: Record<string, string>) => {
+      const { id: _id, createdAt, ...order } = original;
+      repeats++;
+      const [copy] = await w.db
+        .insert(importPreparedOrder)
+        .values({
+          ...order,
+          stableOrderId: `${order.stableOrderId}:repeat-${repeats}`,
+          itemOperationId: `${order.itemOperationId}:repeat-${repeats}`,
+          evidenceChecksum: "c".repeat(64),
+          createdAt: new Date(createdAt.getTime() + 1000),
+        })
+        .returning();
+      if (!copy) throw new Error("Synthetic repeated preparation missing");
+      await w.db.insert(importPreparedLine).values(
+        lines.map(({ id: _line, createdAt: _at, ...line }) => ({
+          ...line,
+          preparedOrderId: copy.id,
+          identifiers: identifiers ?? line.identifiers,
+        })),
+      );
+      return copy;
+    };
+    const prepare = () =>
+      prepareSourceOrderReconciliation(
+        ctx.db,
+        { sourceOrderId: w.association.id, resolution: w.newProductResolution },
+        ctx.actor,
+      );
+    const reviewed = await prepare();
+    const divergent = await repeat({ sku: "SYN-OTHER-ITEM" });
+    await expect(prepare()).rejects.toThrow(
+      /preparation is missing, changed or ambiguous/,
+    );
+    await w.db
+      .delete(importPreparedLine)
+      .where(eq(importPreparedLine.preparedOrderId, divergent.id));
+    await w.db
+      .delete(importPreparedOrder)
+      .where(eq(importPreparedOrder.id, divergent.id));
+    await repeat();
+    // The earlier review froze the first preparation; the equivalent repeat
+    // neither invalidates it nor changes what a fresh review freezes.
+    expect((await prepare()).resolution).toEqual(reviewed.resolution);
+    const before = await w.snapshot();
+    await commitAcceptedSourceOrderReconciliation(
+      ctx.db,
+      { sourceOrderId: w.association.id, resolution: reviewed.resolution },
+      ctx.actor,
+    );
+    const after = await w.snapshot();
+    expect(after.expenses.find((row) => row.id === w.item.id)?.productId).toBe(
+      (
+        await getRelationalDb(w.db).query.product.findFirst({
+          where: {
+            RAW: (table: PgTable) =>
+              relationalSql(
+                table,
+                eq(product.name, "Synthetic household item"),
+              ),
+          },
+        })
+      )?.id,
+    );
+    expect(after.payments).toEqual(before.payments);
+    expect(
+      after.observations.find((row) => row.id === before.observations[0]?.id),
+    ).toEqual(before.observations[0]);
+  });
+
   it("refuses a new Product request for an item already bound to an existing Product", async () => {
     const w = await world();
     await w.commit();

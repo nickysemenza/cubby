@@ -119,6 +119,50 @@ const mailRunEndedTransientlySql = sql`(${run.status} = ${"failed"} AND (
   OR (${run.failureCode} IS DISTINCT FROM ${agentFailureCode.enum.agent_aborted}
     AND coalesce(${run.dispatchError}, '') ~* ${TRANSIENT_FAILURE_DETAIL})))`;
 
+/**
+ * Automatic admission keeps one order's Emails in one Mail import. An Email
+ * printing an order key a live Mail import already researches waits for that
+ * Run to end. The rest are grouped by shared order keys, transitively, so
+ * each group is admitted into one Run. Groups keep first-appearance order.
+ */
+export function orderKeyAdmissionGroups<Row extends { id: string }>(
+  rows: readonly Row[],
+  keysOf: (row: Row) => readonly string[],
+  heldKeys: ReadonlySet<string>,
+): { deferred: Row[]; groups: Row[][] } {
+  const deferred: Row[] = [];
+  const admitted = rows.filter((row) => {
+    if (!keysOf(row).some((key) => heldKeys.has(key))) return true;
+    deferred.push(row);
+    return false;
+  });
+  const parent = admitted.map((_, index) => index);
+  const root = (index: number): number => {
+    while (parent[index] !== index)
+      index = parent[index] = parent[parent[index]!]!;
+    return index;
+  };
+  const owner = new Map<string, number>();
+  admitted.forEach((row, index) => {
+    for (const key of keysOf(row)) {
+      const first = owner.get(key);
+      if (first === undefined) owner.set(key, index);
+      else parent[root(index)] = root(first);
+    }
+  });
+  const groups = new Map<number, Row[]>();
+  admitted.forEach((row, index) => {
+    const group = root(index);
+    groups.set(group, [...(groups.get(group) ?? []), row]);
+  });
+  return {
+    deferred,
+    groups: [...groups.values()].sort(
+      (a, b) => admitted.indexOf(a[0]!) - admitted.indexOf(b[0]!),
+    ),
+  };
+}
+
 export const MAIL_SOURCE_TRANSFER_OPERATION = "mail_source_transfer";
 
 export const CLASSIFICATION_RUN_PURPOSES: readonly (typeof run.$inferSelect.purpose)[] =

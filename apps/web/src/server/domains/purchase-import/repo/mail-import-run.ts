@@ -70,7 +70,7 @@ import {
   withTransaction,
 } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
-import { uuidArrayParam } from "~/server/db/helpers/query";
+import { textArrayParam, uuidArrayParam } from "~/server/db/helpers/query";
 import { requestedRows } from "~/server/db/helpers/requested";
 import {
   ledgerParty,
@@ -111,6 +111,7 @@ import {
   mailSourceTransferReceipt,
   mailHolderColumns,
   MAIL_SOURCE_TRANSFER_OPERATION,
+  orderKeyAdmissionGroups,
 } from "~/server/domains/purchase-import/repo/mail-run-membership";
 import {
   assertMailSourceIdentityReady,
@@ -1676,6 +1677,71 @@ async function currentExactOrderWait(
   return Boolean(current);
 }
 
+/**
+ * Derives each pending Email's order keys before admission (storing keys a
+ * claim would otherwise derive later) and splits the Emails into admission
+ * groups: one group per order, without Emails whose order a live Mail import
+ * already researches. Those wait for it, so a shipping notice never searches
+ * for a confirmation another Run holds.
+ */
+async function orderKeyAdmission<
+  Row extends {
+    id: string;
+    checksum: string;
+    orderKeys: readonly string[] | null;
+    keysChecksum: string | null;
+  },
+>(
+  transaction: PassPageTransaction,
+  ledgerPartyId: string,
+  pending: readonly Row[],
+) {
+  const partyId = parseEntityId("ledgerParty", ledgerPartyId);
+  const stale = pending.filter(
+    (row) => !row.orderKeys || row.keysChecksum !== row.checksum,
+  );
+  const derived = new Map<string, readonly string[]>();
+  if (stale.length) {
+    const originals = await transaction((tx) =>
+      readRetainedMail(tx, {
+        ledgerPartyIds: [partyId],
+        orderMailIds: stale.map((row) => row.id),
+      }),
+    );
+    for (const [id, keys] of await transaction((tx) =>
+      readEmailMailKeysForMails(tx, originals),
+    ))
+      derived.set(id, keys.orderKeys);
+  }
+  const keysOf = (row: Row) =>
+    derived.get(row.id) ??
+    (row.keysChecksum === row.checksum ? (row.orderKeys ?? []) : []);
+  const printed = [...new Set(pending.flatMap(keysOf))];
+  const held = printed.length
+    ? await transaction((tx) =>
+        getDb(tx)
+          .select({ orderKeys: emailTable.orderKeys })
+          .from(emailTable)
+          .innerJoin(run, eq(run.id, emailTable.runId))
+          .where(
+            and(
+              eq(emailTable.ledgerPartyId, partyId),
+              eq(run.purpose, "mail_import"),
+              notInArray(run.status, [...ENDED_MAIL_IMPORT_STATUSES]),
+              notDeleted(run),
+              notDeleted(emailTable),
+              sql`${emailTable.orderKeys} ?| ${textArrayParam(printed)}`,
+            ),
+          ),
+      )
+    : [];
+  return orderKeyAdmissionGroups(
+    pending,
+    keysOf,
+    new Set(held.flatMap((row) => row.orderKeys ?? [])),
+  );
+}
+
 export const retainedAdmissionCursor = z.object({
   through: z.uuid(),
   mailbox: z.string().nullable(),
@@ -1756,40 +1822,60 @@ export async function importPendingEmails(
     if (code === "57014" || code === "57P05" || code === "25P04")
       timedOut.add(id);
   };
+  /**
+   * Admits rows in batches. Rows of one group share a batch whenever the
+   * group fits, and a failed batch retries group by group, then row by row.
+   */
   const admitBatch = async <Row extends { id: string }>(
     rows: readonly Row[],
     admitItems: (items: readonly Row[]) => Promise<object>,
     revision = "",
+    groupOf: (row: Row) => string = (row) => row.id,
   ) => {
     const key = (row: Row) => `${revision}:${row.id}`;
     const remaining = rows.filter(
       (row) => !timedOut.has(row.id) && !finished.has(key(row)),
     );
+    const groupsOf = (items: readonly Row[]) => {
+      const groups = new Map<string, Row[]>();
+      for (const row of items)
+        groups.set(groupOf(row), [...(groups.get(groupOf(row)) ?? []), row]);
+      return [...groups.values()];
+    };
     // A resumed page keeps its frozen boundary. Its individual publications
     // can still shrink without losing the unprocessed suffix.
     const batchSize = passPageLimit(50);
-    for (let start = 0; start < remaining.length; start += batchSize) {
-      const batch = remaining.slice(start, start + batchSize);
+    const batches: Row[][] = [];
+    let batch: Row[] = [];
+    for (const group of groupsOf(remaining))
+      for (let start = 0; start < group.length; start += batchSize) {
+        const part = group.slice(start, start + batchSize);
+        if (batch.length && batch.length + part.length > batchSize) {
+          batches.push(batch);
+          batch = [];
+        }
+        batch.push(...part);
+      }
+    if (batch.length) batches.push(batch);
+    const admitOrSplit = async (items: readonly Row[]): Promise<void> => {
       try {
-        await admitItems(batch);
-        for (const row of batch) finished.add(key(row));
+        await admitItems(items);
+        for (const row of items) finished.add(key(row));
       } catch (error) {
         rethrowPassPageControl(error);
-        if (batch.length === 1) {
-          recordItemError(batch[0]!.id, error);
-          finished.add(key(batch[0]!));
-          continue;
+        if (items.length === 1) {
+          recordItemError(items[0]!.id, error);
+          finished.add(key(items[0]!));
+          return;
         }
-        for (const row of batch) {
-          try {
-            await admitItems([row]);
-          } catch (itemError) {
-            recordItemError(row.id, itemError);
-          }
-          finished.add(key(row));
-        }
+        const groups = groupsOf(items);
+        for (const part of groups.length > 1
+          ? groups
+          : items.map((row) => [row]))
+          await admitOrSplit(part);
       }
-    }
+    };
+    for (const items of batches) await admitOrSplit(items);
   };
   const runStage = async (stage: number, work: () => Promise<void>) => {
     if (checkpoint.stage > stage) return;
@@ -1870,7 +1956,12 @@ export async function importPendingEmails(
       await runStage(0, async () => {
         const pending = await transaction((tx) =>
           getDb(tx)
-            .select({ id: orderMail.id })
+            .select({
+              id: orderMail.id,
+              checksum: orderMail.rawChecksum,
+              orderKeys: emailTable.orderKeys,
+              keysChecksum: emailTable.mailKeysChecksum,
+            })
             .from(emailTable)
             .innerJoin(
               orderMail,
@@ -1911,14 +2002,26 @@ export async function importPendingEmails(
             )
             .orderBy(asc(emailTable.createdAt), asc(emailTable.id)),
         );
-        await admitBatch(pending, (items) =>
-          admit({
-            ledgerPartyId: target.ledgerPartyId,
-            userId: actorId,
-            mailboxId: target.mailboxId,
-            automatic: true,
-            messageIds: items.map(({ id }) => id),
-          }),
+        const { groups } = await orderKeyAdmission(
+          transaction,
+          target.ledgerPartyId,
+          pending,
+        );
+        const groupOf = new Map(
+          groups.flatMap((group) => group.map((row) => [row.id, group[0]!.id])),
+        );
+        await admitBatch(
+          groups.flat(),
+          (items) =>
+            admit({
+              ledgerPartyId: target.ledgerPartyId,
+              userId: actorId,
+              mailboxId: target.mailboxId,
+              automatic: true,
+              messageIds: items.map(({ id }) => id),
+            }),
+          "",
+          (row) => groupOf.get(row.id) ?? row.id,
         );
       });
       await runStage(1, async () => {

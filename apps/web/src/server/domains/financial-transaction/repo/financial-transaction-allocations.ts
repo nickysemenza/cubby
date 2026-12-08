@@ -58,9 +58,9 @@ type AllocationRow = {
 /** Allocations per transaction, for the audit diff and the quality-target union. */
 export type AllocationSnapshot = Map<FinancialTransactionId, AllocationRow[]>;
 
-/** Stable, readable audit payload: `["PUR-TSTA:-10.00", "PUR-TSTB:-5.00"]`. */
-const allocationAuditRows = (rows: readonly AllocationRow[]) =>
-  rows.map((row) => `${row.purchaseShortcode}:${row.amount.toFixed(2)}`).sort();
+/** One slice in a stable, readable audit payload: `"PUR-TSTA:-10.00"`. */
+const allocationAuditSlice = (row: AllocationRow | undefined) =>
+  row && `${row.purchaseShortcode}:${row.amount.toFixed(2)}`;
 
 export async function readAllocations(
   tx: DrizzleTransaction,
@@ -188,7 +188,13 @@ export async function applyAllocationChanges(
   return { changedTransactionIds, affectedPurchaseIds };
 }
 
-/** The allocation audit each changed transaction owes, from its before and after sets. */
+/**
+ * The allocation audit each changed transaction owes, naming only the members
+ * that moved: `allocations` lists removed and changed slices as `from` and
+ * added and changed slices as `to`, and `merchantConfirmations` lists the
+ * Purchases whose confirmation flipped. Untouched members stay out of the
+ * entry, so its size follows the edit rather than the split.
+ */
 export function allocationChangeAudits(
   ids: readonly FinancialTransactionId[],
   before: AllocationSnapshot,
@@ -197,30 +203,61 @@ export function allocationChangeAudits(
   const changedTransactionIds: FinancialTransactionId[] = [];
   const audits: AuditEntryInput[] = [];
   for (const id of ids) {
-    const from = allocationAuditRows(before.get(id) ?? []);
-    const to = allocationAuditRows(after.get(id) ?? []);
-    const confirmedBefore = (before.get(id) ?? [])
-      .filter((row) => row.confirmsMerchant)
-      .map((row) => row.purchaseShortcode)
-      .sort();
-    const confirmedAfter = (after.get(id) ?? [])
-      .filter((row) => row.confirmsMerchant)
-      .map((row) => row.purchaseShortcode)
-      .sort();
-    if (
-      from.length === to.length &&
-      from.every((v, i) => v === to[i]) &&
-      JSON.stringify(confirmedBefore) === JSON.stringify(confirmedAfter)
-    )
-      continue;
+    const prior = new Map(
+      (before.get(id) ?? []).map((row) => [row.purchaseId, row]),
+    );
+    const next = new Map(
+      (after.get(id) ?? []).map((row) => [row.purchaseId, row]),
+    );
+    const members = uniq([...prior.keys(), ...next.keys()]);
+    const moved = members.filter(
+      (member) =>
+        allocationAuditSlice(prior.get(member)) !==
+        allocationAuditSlice(next.get(member)),
+    );
+    const confirmed = (row: AllocationRow | undefined) =>
+      row?.confirmsMerchant === true;
+    const flipped = members.filter(
+      (member) => confirmed(prior.get(member)) !== confirmed(next.get(member)),
+    );
+    if (moved.length === 0 && flipped.length === 0) continue;
+    const confirmedCodes = (rows: Map<PurchaseId, AllocationRow>) =>
+      flipped
+        .flatMap((member) => {
+          const row = rows.get(member);
+          return row && confirmed(row) ? [row.purchaseShortcode] : [];
+        })
+        .sort();
     changedTransactionIds.push(id);
     audits.push({
       entityKind: "financialTransaction",
       entityId: id,
       action: "update",
       changes: {
-        allocations: { from, to },
-        merchantConfirmations: { from: confirmedBefore, to: confirmedAfter },
+        ...(moved.length
+          ? {
+              allocations: {
+                from: moved
+                  .flatMap(
+                    (member) => allocationAuditSlice(prior.get(member)) ?? [],
+                  )
+                  .sort(),
+                to: moved
+                  .flatMap(
+                    (member) => allocationAuditSlice(next.get(member)) ?? [],
+                  )
+                  .sort(),
+              },
+            }
+          : {}),
+        ...(flipped.length
+          ? {
+              merchantConfirmations: {
+                from: confirmedCodes(prior),
+                to: confirmedCodes(next),
+              },
+            }
+          : {}),
       },
     });
   }
