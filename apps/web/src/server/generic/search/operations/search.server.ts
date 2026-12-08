@@ -20,6 +20,7 @@ import {
   findSearchHits,
 } from "~/server/generic/search/service/search.service";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
+import { selectOperationContext } from "~/server/http/request-context";
 import { implementOperationDomain } from "~/server/operation-runtime/operation-domain.server";
 import { implementSubscriptionDomain } from "~/server/operation-runtime/subscription-domain.server";
 import { publishBackgroundTasks } from "~/server/workflows/background-tasks/publish";
@@ -46,11 +47,17 @@ export async function requestEmbeddingRefreshWorkflow(
   return { accepted: true as const };
 }
 
+const GLOBAL_RELATED_SEARCH_TIMEOUT_MS = 6_000;
+
 /**
  * Pure lexical, product-family, similarity, and PDF search reads ride the
  * read-only cached handle (`HYPERDRIVE_CACHED`). Query-embedding operations
  * (`related`, `relatedGrouped`, `photos`, `debug`, `global`) declare
- * `readPolicy: "strong"` because `embedQuery` files durable `Ask`/`Answer` rows.
+ * `readPolicy: "strong"` because `embedQuery` files durable `Ask`/`Answer` rows;
+ * `global` routes its lexical arm through `selectOperationContext(..., "context")`
+ * so browser reads outside the fresh-after-write window use `HYPERDRIVE_CACHED`
+ * while MCP callers and fresh post-write reads stay strong, and bounds its
+ * optional semantic arm so slow embeddings degrade gracefully.
  */
 export const searchHandlers = implementOperationDomain(searchContract, {
   find: (context, input) => findSearchHits(context.db, input),
@@ -79,15 +86,20 @@ export const searchHandlers = implementOperationDomain(searchContract, {
     requestEmbeddingRefreshWorkflow(context.db, input),
   global: async (context, input) => {
     const { includeRelated, ...query } = input;
+    const { db: lexicalDb } = await selectOperationContext(context, "context");
     if (!includeRelated)
       return {
-        results: await findSearchHits(context.db, query),
+        results: await findSearchHits(lexicalDb, query),
         related: [],
         relatedStatus: "not_requested" as const,
       };
+    const relatedSignal = AbortSignal.any([
+      context.signal,
+      AbortSignal.timeout(GLOBAL_RELATED_SEARCH_TIMEOUT_MS),
+    ]);
     const [results, related] = await Promise.all([
-      findSearchHits(context.db, query),
-      findRelatedSearchHits(context.db, query),
+      findSearchHits(lexicalDb, query),
+      findRelatedSearchHits(context.db, query, undefined, relatedSignal),
     ]);
     const primaryKeys = new Set(
       results.map((result) => `${result.entityKind}:${result.id}`),

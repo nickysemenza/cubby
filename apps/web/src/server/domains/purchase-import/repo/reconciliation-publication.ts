@@ -122,6 +122,22 @@ const rememberedIdentity = (key: SQL, owner: SQL) => sql`
   LIMIT 1
 `;
 
+const rememberedIdentityKeysSql = (owner: SQL, gate: SQL) => sql`
+  SELECT DISTINCT d.slot, key.value AS "pairKey"
+  FROM "Decision" d
+  CROSS JOIN LATERAL jsonb_array_elements_text(
+    CASE
+      WHEN jsonb_typeof(d.value #> '{answers,0,metadata,retainedOrderIdentity}') = 'array'
+        THEN d.value #> '{answers,0,metadata,retainedOrderIdentity}'
+      ELSE '[]'::jsonb
+    END
+  ) AS key(value)
+  WHERE ${gate}
+    AND d.field = 'importReview'
+    AND (d.value #>> '{review,ledgerPartyId}') = (${owner})::text
+    AND d.value #> '{answers,0,metadata,retainedOrderIdentity}' IS NOT NULL
+`;
+
 const observationRivals = (target: SQL) => sql`
   SELECT p.id, p.shortcode,
     ${identityKey(stableObservationSource(sql`original`), target, sql`p.id`)} AS "pairKey"
@@ -129,11 +145,15 @@ const observationRivals = (target: SQL) => sql`
   WHERE p.id <> ${target}
 `;
 
-export const unresolvedRivals = (target: SQL) => sql`
+export const unresolvedRivals = (target: SQL, remembered?: SQL) => sql`
   SELECT jsonb_agg(p.id ORDER BY p.id) AS ids,
     jsonb_agg(jsonb_build_object('id', p.id, 'code', p.shortcode, 'pairKey', p."pairKey") ORDER BY p.id) AS choices
   FROM (${observationRivals(target)}) p
-  WHERE NOT EXISTS (${rememberedIdentity(sql`p."pairKey"`, sql`original."ledgerPartyId"`)})
+  WHERE NOT EXISTS (${
+    remembered
+      ? sql`SELECT 1 FROM ${remembered} r WHERE r."pairKey" = p."pairKey"`
+      : rememberedIdentity(sql`p."pairKey"`, sql`original."ledgerPartyId"`)
+  })
   HAVING count(*) > 0
 `;
 
@@ -144,13 +164,30 @@ async function rememberedObservationIdentity(
 ) {
   const target = sql`${purchaseId}::uuid`;
   const { rows: remembered } = await tx.execute<{ slot: string }>(sql`
-        SELECT stored.slot FROM "SourceOrderObservation" original
-        CROSS JOIN LATERAL (${observationRivals(target)}) rival
-        CROSS JOIN LATERAL (${rememberedIdentity(sql`rival."pairKey"`, sql`original."ledgerPartyId"`)}) stored
-        WHERE original.id = ${observationId}
-          AND NOT EXISTS (${unresolvedRivals(target)})
-        LIMIT 1
-      `);
+    WITH base AS MATERIALIZED (
+      SELECT original.* FROM "SourceOrderObservation" original
+      WHERE original.id = ${observationId}
+    ),
+    rivals AS MATERIALIZED (
+      SELECT rival."pairKey"
+      FROM base original
+      CROSS JOIN LATERAL (${observationRivals(target)}) rival
+    ),
+    remembered AS MATERIALIZED (
+      ${rememberedIdentityKeysSql(
+        sql`SELECT "ledgerPartyId" FROM base LIMIT 1`,
+        sql`EXISTS (SELECT 1 FROM rivals)`,
+      )}
+    )
+    SELECT stored.slot
+    FROM rivals rival
+    JOIN remembered stored ON stored."pairKey" = rival."pairKey"
+    WHERE NOT EXISTS (
+      SELECT 1 FROM rivals un
+      WHERE NOT EXISTS (SELECT 1 FROM remembered m WHERE m."pairKey" = un."pairKey")
+    )
+    LIMIT 1
+  `);
   return remembered[0]?.slot.slice("work:import-review:".length);
 }
 
@@ -181,25 +218,47 @@ async function identityFindings(db: Database, partyId: string) {
     firstOrder: boolean;
     choices: { id: string; code: string; pairKey: string }[];
   }>(sql`
-    SELECT review.id, target.shortcode, original.id AS observation,
-      review."evidenceFingerprint" AS fingerprint, rival.choices, basis.identity,
-      ${firstOrderItemisationSql(sql`target.id`)} AS "firstOrder",
-      to_char(review."createdAt", 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS since,
+    WITH active_reviews AS MATERIALIZED (
+      SELECT
+        review.id AS "reviewId",
+        target.id AS "targetId",
+        target.shortcode,
+        original.id,
+        original."ledgerPartyId",
+        original."vendorId",
+        original."emailId",
+        original."sourceKind",
+        original."sourceExternalKey",
+        original.extraction,
+        review."evidenceFingerprint" AS fingerprint,
+        review."createdAt"
+      FROM ${reviewRows}
+      JOIN "SourceOrderObservation" original
+        ON original.id = CASE WHEN pg_input_is_valid(review."proposedFix"->>'observationId', ${"uuid"})
+          THEN (review."proposedFix"->>'observationId')::uuid END
+        AND original."ledgerPartyId" = review."ledgerPartyId"
+        AND original.checksum = review."proposedFix"#>>'{source,checksum}'
+      JOIN "Purchase" target ON target.id = review."entityId" AND ${notDeleted("target")}
+      WHERE review.active AND review."ledgerPartyId" = ${partyId}::uuid
+        AND review."entityKind" = ${entitySchema.enum.purchase}
+        AND review."proposedFix"->>'kind' = 'reconcile_source_order'
+        AND (review."expiresAt" IS NULL OR review."expiresAt" > now() AT TIME ZONE 'UTC')
+    ),
+    remembered AS MATERIALIZED (
+      ${rememberedIdentityKeysSql(
+        sql`${partyId}::uuid`,
+        sql`EXISTS (SELECT 1 FROM active_reviews)`,
+      )}
+    )
+    SELECT original."reviewId" AS id, original.shortcode, original.id AS observation,
+      original.fingerprint, rival.choices, basis.identity,
+      ${firstOrderItemisationSql(sql`original."targetId"`)} AS "firstOrder",
+      to_char(original."createdAt", 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS since,
       concat('order:vendor:', original."vendorId", ':', ${normalizedOrderIdSql(sql`original.extraction#>>'{candidate,orderId}'`)}) AS scope
-    FROM ${reviewRows}
-    JOIN "SourceOrderObservation" original
-      ON original.id = CASE WHEN pg_input_is_valid(review."proposedFix"->>'observationId', ${"uuid"})
-        THEN (review."proposedFix"->>'observationId')::uuid END
-      AND original."ledgerPartyId" = review."ledgerPartyId"
-      AND original.checksum = review."proposedFix"#>>'{source,checksum}'
-    JOIN "Purchase" target ON target.id = review."entityId" AND ${notDeleted("target")}
-    CROSS JOIN LATERAL (${unresolvedRivals(sql`target.id`)}) rival
-    CROSS JOIN LATERAL (SELECT ${identityKey(stableObservationSource(sql`original`), sql`target.id`, sql`rival.ids`)} AS identity) basis
-    WHERE review.active AND review."ledgerPartyId" = ${partyId}::uuid
-      AND review."entityKind" = ${entitySchema.enum.purchase}
-      AND review."proposedFix"->>'kind' = 'reconcile_source_order'
-      AND (review."expiresAt" IS NULL OR review."expiresAt" > now() AT TIME ZONE 'UTC')
-    ORDER BY review."createdAt", review.id
+    FROM active_reviews original
+    CROSS JOIN LATERAL (${unresolvedRivals(sql`original."targetId"`, sql`remembered`)}) rival
+    CROSS JOIN LATERAL (SELECT ${identityKey(stableObservationSource(sql`original`), sql`original."targetId"`, sql`rival.ids`)} AS identity) basis
+    ORDER BY original."createdAt", original."reviewId"
   `);
   return rows;
 }

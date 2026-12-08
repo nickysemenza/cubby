@@ -24,6 +24,7 @@ import { householdLocalDate } from "~/lib/household-date";
 import type { Database } from "~/server/db/database";
 import { textArrayParam } from "~/server/db/helpers/array-param";
 import { notDeleted } from "~/server/db/helpers/predicates";
+import { openAskWorkWhere } from "~/server/db/kernel-schema";
 import { purchaseAssociatedEmailsSql } from "~/server/domains/email/repo/email-sql";
 import {
   reportRows,
@@ -32,10 +33,10 @@ import {
 import { readPhotoRunProgress } from "~/server/domains/photo-import/repo/run/lifecycle";
 import {
   hostedRunLive,
-  runHasStuckAskSql,
   runStalledSql,
 } from "~/server/domains/run/repo/run-rollup";
 import { resolveEntityDisplayCovers } from "~/server/entity-kernel/repo/entity-display-image";
+import { askStuckSql } from "~/server/kernel/ask-rejection";
 import { isoText } from "~/server/kernel/sql-time";
 import { passWork } from "~/server/kernel/work-state";
 import { retryDoCall } from "~/server/lib/do-retry";
@@ -90,9 +91,33 @@ export async function pulseFacts(
     reportRow(
       db,
       facts,
-      sql`WITH runs AS (
-      SELECT id::text AS id,${runStalledSql({ now, population: true })} AS stalled,${runHasStuckAskSql({ population: true })} AS "stuckAsk" FROM "Run" WHERE ${notDeleted("Run")} AND "retiredAt" IS NULL AND status=${runStatus.enum.running}
-      AND ("ledgerPartyId" IS NULL OR "ledgerPartyId"=${member}::uuid))
+      sql`WITH active_runs AS MATERIALIZED (
+      SELECT id, purpose, status, "failureCode", routine, "heartbeatAt", "updatedAt"
+      FROM "Run"
+      WHERE ${notDeleted("Run")} AND "retiredAt" IS NULL AND status=${runStatus.enum.running}
+        AND ("ledgerPartyId" IS NULL OR "ledgerPartyId"=${member}::uuid)
+      ),
+      run_ask_flags AS MATERIALIZED (
+      SELECT s."runId",
+        coalesce(bool_or(${askStuckSql(sql`a`)}), false) AS "hasStuckAsk",
+        coalesce(bool_or(NOT ${askStuckSql(sql`a`)}), false) AS "hasActiveNonStuckAsk"
+      FROM active_runs r
+      JOIN "AskScope" s ON s."runId" = r.id AND s."cancelledAt" IS NULL
+      JOIN "Ask" a ON a.id = s."askId"
+        AND ${openAskWorkWhere(sql`a.state`, sql`a."cancelledAt"`)}
+      GROUP BY s."runId"
+      ),
+      runs AS (
+      SELECT "Run".id::text AS id,
+        ${runStalledSql({
+          now,
+          hasStuckAsk: sql<boolean>`coalesce(f."hasStuckAsk", false)`,
+          hasActiveNonStuckAsk: sql<boolean>`coalesce(f."hasActiveNonStuckAsk", false)`,
+        })} AS stalled,
+        coalesce(f."hasStuckAsk", false) AS "stuckAsk"
+      FROM active_runs "Run"
+      LEFT JOIN run_ask_flags f ON f."runId" = "Run".id
+      )
       SELECT (SELECT ${isoText(sql`max("lastPolledAt")`)} FROM "MailboxCursor" WHERE provider=${emailProvider.enum.gmail} AND "ledgerPartyId"=${member}::uuid) AS gmail,
       (SELECT ${isoText(sql`max("createdAt")`)} FROM "Email" e WHERE ${notDeleted("e")} AND provider=${emailProvider.enum.inbound} AND "ledgerPartyId"=${member}::uuid) AS inbound,
       (SELECT ${isoText(sql`max("completedAt") AT TIME ZONE 'UTC'`)} FROM "ShopSyncWindowReceipt" WHERE "ledgerPartyId"=${member}::uuid) AS shop,
