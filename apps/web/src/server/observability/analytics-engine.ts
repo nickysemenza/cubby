@@ -34,6 +34,7 @@ export const TELEMETRY_DATASET = "cubby_telemetry";
  *    - `blob9`:   action (MCP action name or `""`)
  *    - `blob10`:  release (short commit sha or `"unknown"`)
  *    - `blob11`:  runId (UUID or `""`)
+ *    - `blob12`:  errorReason (public AppError reason code or `""`)
  *    - `double1`: registeredAtCall (`1` | `0`)
  *    - `double2`: durationMs
  *    - `double3`: resultBytes
@@ -104,6 +105,7 @@ export function recordMcpToolCall(
         event.action ?? "",
         event.release,
         event.runId ?? "",
+        event.errorReason ?? "",
       ],
       doubles: [
         event.registeredAtCall ? 1 : 0,

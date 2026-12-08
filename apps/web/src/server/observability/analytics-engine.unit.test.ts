@@ -145,6 +145,7 @@ describe("Analytics Engine telemetry", () => {
         toolName: "entity",
         outcome: "error",
         errorKind: "refusal",
+        errorReason: "IMAGE_PRECONDITION_FAILED",
         registeredAtCall: true,
         surface: "in_app_agent",
         userId: "user_1",
@@ -174,6 +175,7 @@ describe("Analytics Engine telemetry", () => {
         "commands",
         "abc1234",
         "11111111-1111-4111-8111-111111111111",
+        "IMAGE_PRECONDITION_FAILED",
       ],
       doubles: [1, 48, 1024, 4, 0],
     });

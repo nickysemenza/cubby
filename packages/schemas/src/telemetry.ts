@@ -52,6 +52,11 @@ export const mcpToolCallEventSchema = z.strictObject({
   runId: z.uuid().optional(),
   action: z.string().min(1).optional(),
   errorKind: mcpToolErrorKind.optional(),
+  /** The refusal's public reason code (`IMAGE_PRECONDITION_FAILED`), never its message. */
+  errorReason: z
+    .string()
+    .regex(/^[A-Z][A-Z0-9_]{0,63}$/u)
+    .optional(),
   durationMs: z.number().nonnegative().optional(),
   resultBytes: z.number().int().nonnegative().optional(),
   sqlStatements: z.number().int().nonnegative().optional(),

@@ -97,3 +97,34 @@ export function vendorPackageLink(href: string) {
     ? { order, shipmentId, index }
     : null;
 }
+
+// Importer spellings and service labels of one carrier family: legal names,
+// service tiers (SmartPost, Ground Economy, SurePost) and terse manifest codes.
+const CARRIER_FAMILIES: readonly [NonNullable<Carrier>, RegExp][] = [
+  ["FedEx", /^(?:fed ?ex|fedx|federal express|fdx[a-z]*)(?: |$)/u],
+  ["UPS", /^(?:ups|united parcel service)(?: |$)/u],
+  [
+    "USPS",
+    /^(?:usps|u ?s postal service|united states postal service)(?: |$)/u,
+  ],
+  ["OnTrac", /^on ?trac(?: |$)/u],
+];
+// Retail counters share a carrier's brand but never carry a parcel.
+const NOT_A_CARRIER = /\b(?:office|kinkos?|store|print)\b/u;
+
+/**
+ * The carrier family a literal carrier name spells, else null. Identity still
+ * belongs to Vendors: this only names which canonical Vendor to look up when
+ * the literal itself is not a known name or alias.
+ */
+export function carrierFamilyName(name: string): Carrier {
+  const words = name
+    .toLowerCase()
+    .replace(/[®™.,'()]/gu, "")
+    .replace(/[^a-z0-9&]+/gu, " ")
+    .trim();
+  if (!words || NOT_A_CARRIER.test(words)) return null;
+  return (
+    CARRIER_FAMILIES.find(([, pattern]) => pattern.test(words))?.[0] ?? null
+  );
+}

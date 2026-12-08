@@ -75,6 +75,49 @@ describe("photo product candidates", () => {
       decideProductVariantComparisons({ ...args, port }),
     );
 
+  // #2096: a descriptive brand/item query must recall what a narrow name lookup finds.
+  it("recalls a footwear variant from a descriptive brand and item query", async () => {
+    const brand = await insertWithShortcode(ctx.db, "vendor", {
+      name: "Synthetic Strider",
+    });
+    const trail = await createProductIdentityFixture(
+      ctx.db,
+      makeProductInput({
+        name: "Synthetic Strider Ridgeback Trail Shoe",
+        brandId: brand.id,
+      }),
+      ctx.actor,
+    );
+    await createProductIdentityFixture(
+      ctx.db,
+      makeProductInput({ name: "Synthetic Loafer Harbor Slip-On" }),
+      ctx.actor,
+    );
+    const found = async (input: { name: string; brandName?: string }) =>
+      (await findPhotoProductCandidates(ctx.db, input, ctx.actor)).map(
+        (candidate) => candidate.id,
+      );
+
+    expect(await found({ name: "Ridgeback Trail Shoe" })).toContain(trail.id);
+    // A typed brand name resolves to the Vendor, so the brand flag holds.
+    const typed = await findPhotoProductCandidates(
+      ctx.db,
+      {
+        name: "Synthetic Strider men's waterproof trail running shoes",
+        brandName: "synthetic strider",
+      },
+      ctx.actor,
+    );
+    expect(typed.map((candidate) => candidate.id)).toContain(trail.id);
+    expect(
+      typed.find((candidate) => candidate.id === trail.id)?.match.brandMatches,
+    ).toBe(true);
+    // Leading generic words no longer crowd out the distinctive ones.
+    expect(
+      await found({ name: "Men's waterproof Ridgeback trail running shoes" }),
+    ).toContain(trail.id);
+  });
+
   // A model budget cap or OCR-derived title silently leaves otherwise eligible candidates unchecked.
   it("checks every retrieved candidate concurrently using stable name and identifier inputs", async () => {
     const brand = await insertWithShortcode(ctx.db, "vendor", {

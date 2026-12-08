@@ -35,6 +35,7 @@ import {
   createUploadedImageRecord,
   deleteImages,
 } from "~/server/domains/image/repo/image";
+import { AppError } from "~/server/errors/app-error";
 import {
   reserveImageAnalysisInput,
   retainImageAnalysisInput,
@@ -97,6 +98,25 @@ describe("image execution history conservation", () => {
         osVersion: null,
       },
     });
+
+  // CUBBY-12Z: scheduling work for an unverified image is caller input, not a server fault.
+  it("refuses to schedule an unverified image with a typed precondition error", async () => {
+    const pending = await createUploadedImageRecord(ctx.db, {
+      key: `tests/${crypto.randomUUID()}.jpg`,
+      filename: "pending.jpg",
+      contentType: "image/jpeg",
+      size: 128,
+    });
+    const refusal = persistImageProcessingSubmission(ctx.db, {
+      id: pending.shortcode,
+      kinds: ["describe_image"],
+    });
+    await expect(refusal).rejects.toBeInstanceOf(AppError);
+    await expect(refusal).rejects.toMatchObject({
+      reason: "IMAGE_PRECONDITION_FAILED",
+      code: "PRECONDITION_FAILED",
+    });
+  });
 
   // Both native pulls and the cloud drain claim this one row;
   // history/processing payloads cannot retain an independent retry owner.

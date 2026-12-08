@@ -89,6 +89,7 @@ import {
   withoutDeliveryFieldCarrier,
 } from "~/server/domains/shipment/repo/carrier-evidence";
 import {
+  carrierFamilyName,
   normalizeTrackingNumber,
   trackingIdentityNumber,
   vendorPackageLink,
@@ -239,10 +240,14 @@ export async function carrierReference(
       .where(and(eq(vendor.shortcode, carrierCode), notDeleted(vendor)))
       .for("share");
     const literal = name.trim().toLowerCase();
+    const family = carrierFamilyName(literal);
+    // A service label ("FedEx SmartPost") agrees with its carrier family's Vendor.
     if (
       claimed &&
       ![claimed.name, ...claimed.aliases].some(
-        (alias) => alias.trim().toLowerCase() === literal,
+        (alias) =>
+          alias.trim().toLowerCase() === literal ||
+          (family !== null && carrierFamilyName(alias) === family),
       )
     )
       return constraintViolation(

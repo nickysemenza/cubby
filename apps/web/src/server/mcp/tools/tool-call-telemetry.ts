@@ -61,15 +61,31 @@ export function toolCallResultTraceAttributes(result: CallToolResult) {
   };
 }
 
-/** The one reader of a tool error's kind; a result with no detail is a server failure. */
-function toolErrorKind(result: CallToolResult): McpToolErrorKind {
+const PUBLIC_REASON = /^[A-Z][A-Z0-9_]{0,63}$/u;
+
+/**
+ * The one reader of a tool error's kind and public reason code; a result with
+ * no detail is a server failure. The reason attributes a refusal without
+ * retaining its message.
+ */
+function toolError(result: CallToolResult): {
+  kind: McpToolErrorKind;
+  reason?: string;
+} {
   const error = z
     .object({ code: z.string().optional(), reason: z.string().optional() })
     .safeParse(result._meta?.["cubby/error"]).data;
-  if (error?.reason === "INVALID_INPUT") return "input";
-  return !error || error.code === "INTERNAL_SERVER_ERROR"
-    ? "failure"
-    : "refusal";
+  const reason =
+    error?.reason && PUBLIC_REASON.test(error.reason)
+      ? error.reason
+      : undefined;
+  const kind: McpToolErrorKind =
+    error?.reason === "INVALID_INPUT"
+      ? "input"
+      : !error || error.code === "INTERNAL_SERVER_ERROR"
+        ? "failure"
+        : "refusal";
+  return reason ? { kind, reason } : { kind };
 }
 
 function observedToolName(request: CallToolRequest): string | undefined {
@@ -146,12 +162,14 @@ export function installToolCallTelemetryHandler(server: McpServer): void {
         let outcome: "success" | "error" = "error";
         // A dispatch that throws never produced a result to classify.
         let errorKind: McpToolErrorKind | undefined = "failure";
+        let errorReason: string | undefined;
         let resultBytes = 0;
         try {
           const result = await dispatch(request, extra);
           outcome = result.isError === true ? "error" : "success";
-          errorKind =
-            result.isError === true ? toolErrorKind(result) : undefined;
+          const error = result.isError === true ? toolError(result) : null;
+          errorKind = error?.kind;
+          errorReason = error?.reason;
           const resultAttrs = toolCallResultTraceAttributes(result);
           resultBytes = resultAttrs["mcp.result.serialized_bytes"] ?? 0;
           if (span.isRecording) {
@@ -181,6 +199,7 @@ export function installToolCallTelemetryHandler(server: McpServer): void {
                   ? { action: callName.slice(toolName.length + 1) }
                   : {}),
                 ...(errorKind ? { errorKind } : {}),
+                ...(errorReason ? { errorReason } : {}),
                 ...telemetry.data.identity,
               };
               const [entity, ...others] = toolCallEntities(

@@ -1,3 +1,4 @@
+import type { OptionalAiUnavailable } from "@cubby/schemas/ai";
 import type { ActorContext } from "@cubby/schemas/context";
 import {
   parseEntityId,
@@ -71,6 +72,7 @@ import {
 import { unknownProductVariantComparison } from "~/server/domains/product/repo/product-variant-comparison";
 import { loadProductQuantitySummaries } from "~/server/domains/product/repo/quantity-ledger";
 import { acceptedOrdersBoundTo } from "~/server/domains/purchase-money/repo/accepted-order-read";
+import { vendorNamedSql } from "~/server/domains/vendor/repo/vendor-name-match";
 import { publicFieldEnvelopeRows } from "~/server/generic/derived/repo/public-read";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
 import { liveAliasSqlText } from "~/server/lib/live-row";
@@ -415,12 +417,18 @@ export type ProductVariantComparator = (args: {
   usage: AiRunContext;
 }) => Promise<ProductVariantComparison[]>;
 
-/** Optional multimodal visual lookup supplied by the caller so this repo never calls Vectorize directly. */
+/**
+ * Optional multimodal visual lookup supplied by the caller so this repo never
+ * calls Vectorize directly. `unavailable` reports a failed lookup, which is
+ * not evidence that nothing looks alike.
+ */
 export type VisualProductMatchLookup = (
   imageShortcodes: readonly ImageShortcode[],
-) => Promise<ReadonlyMap<ProductId, number>>;
+) => Promise<{
+  matches: ReadonlyMap<ProductId, number>;
+  unavailable: OptionalAiUnavailable | null;
+}>;
 
-/** Bounded, read-only suggestions for one review group; every choice stays human-approved. */
 export async function photoProductCandidates(
   db: Database,
   proposal: PhotoGroupProposal,
@@ -429,13 +437,16 @@ export async function photoProductCandidates(
   compareVariants: ProductVariantComparator,
   excludedProductIds: readonly string[] = [],
   findVisualMatches?: VisualProductMatchLookup,
-): Promise<PhotoProductCandidate[]> {
+): Promise<{
+  candidates: PhotoProductCandidate[];
+  visualUnavailable: OptionalAiUnavailable | null;
+}> {
   const name =
     proposal.review?.observedName ??
     (proposal.product.kind === "create"
       ? proposal.product.create.name
       : (proposal.product.existing?.name ?? proposal.committedProduct?.name));
-  if (!name) return [];
+  if (!name) return { candidates: [], visualUnavailable: null };
   const existingCode =
     proposal.product.kind === "existing"
       ? (proposal.product.existing?.id ?? proposal.committedProduct?.id)
@@ -470,14 +481,14 @@ export async function photoProductCandidates(
         ? [{ source: "label_ocr" as const, text: image.recognizedText }]
         : []),
     ]);
-  const visualMatches = findVisualMatches
+  const visual = findVisualMatches
     ? await findVisualMatches(proposal.images.map((entry) => entry.id))
     : undefined;
   const fields =
     proposal.product.kind === "create"
       ? proposal.product.create
       : proposal.review?.productChanges;
-  return findPhotoProductCandidates(
+  const candidates = await findPhotoProductCandidates(
     db,
     {
       name,
@@ -491,11 +502,12 @@ export async function photoProductCandidates(
       excludeId: proposal.committedProduct?.id,
       excludedProductIds,
       evidenceTexts,
-      visualMatches,
+      visualMatches: visual?.matches,
     },
     actor,
     compareVariants,
   );
+  return { candidates, visualUnavailable: visual?.unavailable ?? null };
 }
 
 function photoCandidateIdentifiers(
@@ -567,6 +579,17 @@ export async function selectedPhotoProductComparison(
   };
 }
 
+async function vendorNamedOnce(db: Database, name: string | null | undefined) {
+  const trimmed = name?.trim();
+  if (!trimmed) return null;
+  const rows = await getDb(db)
+    .select({ id: vendor.id })
+    .from(vendor)
+    .where(and(notDeleted(vendor), vendorNamedSql(trimmed)))
+    .limit(2);
+  return rows.length === 1 ? rows[0]!.id : null;
+}
+
 export async function findPhotoProductCandidates(
   db: Database,
   input: {
@@ -591,9 +614,11 @@ export async function findPhotoProductCandidates(
   compareVariants: ProductVariantComparator,
 ): Promise<PhotoProductCandidate[]> {
   const { name } = input;
+  // A typed brand that names exactly one live Vendor is that brand: without
+  // it, the brand flag stays false and same-brand variants need two shared words.
   const brandId = input.brandId
     ? await resolveOrThrow(db, "vendor", input.brandId)
-    : null;
+    : await vendorNamedOnce(db, input.brandName);
   const categoryId = input.categoryId
     ? await resolveOrThrow(db, "productCategory", input.categoryId)
     : null;
@@ -611,7 +636,16 @@ export async function findPhotoProductCandidates(
   const descriptors = words
     .filter((word) => word.length > 3 && !brand?.toLowerCase().includes(word))
     .slice(0, 5);
-  const terms = brand ? [brand] : words.slice(0, 2);
+  // Leading generic words ("Men's waterproof …") must not stand in for the
+  // distinctive ones; the ranking's relevance gate still decides the match.
+  const distinctive = [...productDistinctiveWords(name)]
+    .filter((word) => word.length > 3)
+    .slice(0, 5);
+  const terms = brand
+    ? [brand]
+    : distinctive.length
+      ? distinctive
+      : words.slice(0, 2);
   const identifiers = photoCandidateIdentifiers(input.evidenceTexts ?? []);
   const exactRows = identifiers.length
     ? await getDb(db)

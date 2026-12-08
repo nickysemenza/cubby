@@ -678,6 +678,79 @@ describe("suggestFields", () => {
     expect(refinement.suggestions.categoryId?.value).toBe("CAT-BBBB");
   });
 
+  describe("gap-prone Ingredient vocabulary", () => {
+    interface Option {
+      id: string;
+      title: string;
+    }
+    // Synthetic roster that lacks the product's flavoured oil.
+    const roster: Option[] = [
+      { id: "ING-AAAA", title: "olive oil" },
+      { id: "ING-BBBB", title: "extra virgin olive oil" },
+    ];
+    const spec: ReferenceSuggestSpec<Option> = {
+      ...FIELD_SUGGEST_REGISTRY["product.ingredientId"],
+      roster: async () => roster,
+      idOf: (c) => c.id,
+      labelOf: (c) => c.title,
+      renderLine: (c) => c.title,
+    } as ReferenceSuggestSpec<Option>;
+    const suggest = (
+      probability: number,
+      choiceIndex: number,
+      current?: string,
+    ) =>
+      suggestFields(
+        fakeDb,
+        { runId: fixtureRunId },
+        {
+          entity: "product",
+          targets: ["ingredientId"],
+          basis: {
+            name: "Synthetic garlic-infused oil",
+            ...(current ? { ingredientId: current } : {}),
+          },
+          basisMode: current ? "provided" : "suggested",
+        },
+        {
+          decisionPort: decisionPortAt(choiceIndex, probability),
+          registry: { "product.ingredientId": spec },
+          // The synthetic Product is food; no category lookup is needed.
+          classification: async () => true,
+        },
+      );
+
+    it("abstains from a low-confidence near miss but keeps it ranked first", async () => {
+      const out = await suggest(0.5, 0);
+      expect(out.suggestions.ingredientId).toBeNull();
+      expect(out.outcomes?.ingredientId).toMatchObject({
+        kind: "evaluated",
+        answer: "none",
+        alternatives: [
+          expect.objectContaining({ value: "ING-AAAA", probability: 0.5 }),
+          expect.objectContaining({ value: "ING-BBBB" }),
+        ],
+      });
+    });
+
+    it("offers a medium-confidence pick for an empty field", async () => {
+      const out = await suggest(0.7, 0);
+      expect(out.suggestions.ingredientId).toMatchObject({
+        value: "ING-AAAA",
+        confidence: "medium",
+      });
+    });
+
+    it("keeps a saved Ingredient unless the replacement is high confidence", async () => {
+      expect(
+        (await suggest(0.7, 1, "ING-AAAA")).suggestions.ingredientId,
+      ).toBeNull();
+      expect(
+        (await suggest(0.9, 1, "ING-AAAA")).suggestions.ingredientId,
+      ).toMatchObject({ value: "ING-BBBB", confidence: "high" });
+    });
+  });
+
   it("rejects an unknown target without calling the model", async () => {
     const decisionPort = decisionPortPicking();
 

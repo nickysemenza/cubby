@@ -117,6 +117,7 @@ import {
 import { readConfirmedDescription } from "~/server/domains/image/repo/image-description-read";
 import { MAIL_UPLOAD_REASONS } from "~/server/domains/mail/repo/mail-attachment-uploads";
 import { advancePhotoRunsForImageWithRepair } from "~/server/domains/photo-import/repo/run/photo-run-advance";
+import { createAppError } from "~/server/errors/app-error";
 import { findPgError, isHouseholdGateRefusal } from "~/server/errors/db-errors";
 import { recordChange } from "~/server/generic/changes/repo/change";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
@@ -373,6 +374,14 @@ export function withImageProcessingTransaction<T>(
 }
 
 /** The source must be uploaded and verified before scheduling or analysis. */
+/** Expected refusal when work is requested for an image whose upload has not been verified. */
+export function imageNotProcessable(shortcode: string) {
+  return createAppError(
+    "IMAGE_PRECONDITION_FAILED",
+    `Image ${shortcode} must be uploaded and integrity-verified before processing can be scheduled.`,
+  );
+}
+
 export async function getUploadedImageProcessingSource(
   db: Database,
   imageId: ImageId,
@@ -2161,8 +2170,7 @@ async function schedulePhotoRunDescriptionsForAdvance(
         targetImageId,
         true,
       );
-      if (!source)
-        throw new Error("Image must be uploaded and integrity-verified first");
+      if (!source) throw imageNotProcessable(shortcode);
       const existingIds = await readImageSubmissionJobIds(tx, targetImageId);
       const jobIds: ImageJobId[] = [];
       for (const [kind, processorRevision] of [

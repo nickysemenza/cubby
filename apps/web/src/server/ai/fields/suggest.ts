@@ -608,6 +608,23 @@ async function resolveEnumOverflow(
   };
 }
 
+/**
+ * A gap-prone vocabulary's pick is offered only at medium confidence or better,
+ * and replaces a saved value only at high confidence.
+ */
+function abstainsAsNearMiss(pick: {
+  confidence: FieldSuggestion["confidence"];
+  value: string;
+  currentValue: string | null;
+}): boolean {
+  if (pick.confidence === "low") return true;
+  return (
+    pick.currentValue !== null &&
+    pick.currentValue !== pick.value &&
+    pick.confidence !== "high"
+  );
+}
+
 async function resolveReferenceTarget(
   db: Database,
   spec: Extract<FieldSuggestSpec, { kind: "reference" }>,
@@ -684,6 +701,25 @@ async function resolveReferenceTarget(
       return declined({ confidence: "low", probability: null, alternatives });
     }
     const value = spec.idOf(selected);
+    if (
+      spec.abstainOnNearMiss &&
+      abstainsAsNearMiss({ confidence, value, currentValue })
+    ) {
+      // A likely near miss abstains but stays the first ranked alternative.
+      return declined({
+        confidence: "low",
+        probability: null,
+        alternatives: [
+          ...mapAlternatives(
+            probability === null ? [] : [{ candidate: selected, probability }],
+            spec.idOf,
+            spec.labelOf,
+            spec.detailOf,
+          ),
+          ...alternatives,
+        ],
+      });
+    }
     return {
       suggestion: {
         value,

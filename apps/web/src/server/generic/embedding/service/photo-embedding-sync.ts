@@ -1,3 +1,4 @@
+import type { OptionalAiUnavailable } from "@cubby/schemas/ai";
 import type {
   ImageId,
   ImageShortcode,
@@ -29,6 +30,7 @@ import {
 import { getSemanticEmbeddingConfig } from "~/server/generic/embedding/service/semantic/config";
 import {
   embedImages,
+  optionalAiUnavailable,
   semanticEmbeddingsConfigured,
   type MultimodalImageInput,
 } from "~/server/generic/embedding/service/semantic/embeddings";
@@ -194,6 +196,12 @@ const productionVisualLookupPort: VisualLookupPort = {
   embedImages,
 };
 
+/** Matches, or why the lookup could not run: a failure is not "no match". */
+export type VisualProductLookup = {
+  matches: VisualProductMatch[];
+  unavailable: OptionalAiUnavailable | null;
+};
+
 /**
  * Find visually similar catalog Products for a subject image via `photo:<imageId>`
  * vectors in Vectorize, resolved against live Postgres `Image` + `Product` rows.
@@ -211,21 +219,28 @@ export async function findVisualProductMatches(
     minSimilarity?: number;
   },
   port: VisualLookupPort = productionVisualLookupPort,
-): Promise<VisualProductMatch[]> {
-  if (!port.configured()) return [];
+): Promise<VisualProductLookup> {
+  if (!port.configured()) return { matches: [], unavailable: null };
   const topK = Math.min(Math.max(input.topK ?? 20, 1), 40);
 
   try {
+    // A stored-vector query failure (for example a provider INVALID_ARGUMENT)
+    // stays the answer unless the embedded-bytes fallback runs.
+    let queryFailure: unknown = null;
     let rawMatches = input.imageId
       ? await port.vectorStore
           .queryById(photoVectorId(input.imageId), {
             entityKinds: ["photo"],
             topK,
           })
-          .catch(() => [])
+          .catch((error: unknown) => {
+            queryFailure = error;
+            return [];
+          })
       : [];
 
     if (rawMatches.length === 0 && input.media) {
+      queryFailure = null;
       const [vector] = await port.embedImages([input.media], {
         db,
         operation: "visualProductLookup",
@@ -239,21 +254,29 @@ export async function findVisualProductMatches(
       }
     }
 
-    if (rawMatches.length === 0) return [];
+    if (rawMatches.length === 0)
+      return {
+        matches: [],
+        unavailable:
+          queryFailure === null ? null : optionalAiUnavailable(queryFailure),
+      };
     const excludeImageIds: ImageId[] = [
       ...(input.imageId ? [input.imageId] : []),
       ...(input.excludeImageIds ?? []),
     ];
-    return resolveVisualProductMatches(db, rawMatches, {
-      excludeImageIds,
-      excludeSourceHashes: input.excludeSourceHashes,
-      minSimilarity: input.minSimilarity,
-    });
+    return {
+      matches: await resolveVisualProductMatches(db, rawMatches, {
+        excludeImageIds,
+        excludeSourceHashes: input.excludeSourceHashes,
+        minSimilarity: input.minSimilarity,
+      }),
+      unavailable: null,
+    };
   } catch (error) {
     log.warn("Visual photo lookup unavailable; falling back", {
       error: getErrorMessage(error),
     });
-    return [];
+    return { matches: [], unavailable: optionalAiUnavailable(error) };
   }
 }
 
@@ -268,10 +291,14 @@ export async function findVisualProductMatchesForShortcodes(
   db: Database,
   shortcodes: readonly ImageShortcode[],
   port: VisualLookupPort = productionVisualLookupPort,
-): Promise<ReadonlyMap<ProductId, number>> {
-  if (!port.configured() || shortcodes.length === 0) return new Map();
+): Promise<{
+  matches: ReadonlyMap<ProductId, number>;
+  unavailable: OptionalAiUnavailable | null;
+}> {
+  if (!port.configured() || shortcodes.length === 0)
+    return { matches: new Map(), unavailable: null };
   const images = await loadImagesForVisualLookup(db, shortcodes);
-  if (images.length === 0) return new Map();
+  if (images.length === 0) return { matches: new Map(), unavailable: null };
 
   const excludeImageIds = images.map((entry) => entry.id);
   const excludeSourceHashes = images
@@ -295,7 +322,7 @@ export async function findVisualProductMatchesForShortcodes(
   );
 
   const bestByProduct = new Map<ProductId, number>();
-  for (const matches of perImage) {
+  for (const { matches } of perImage) {
     for (const match of matches) {
       const existing = bestByProduct.get(match.productId);
       if (existing === undefined || match.similarity > existing) {
@@ -303,5 +330,9 @@ export async function findVisualProductMatchesForShortcodes(
       }
     }
   }
-  return bestByProduct;
+  return {
+    matches: bestByProduct,
+    unavailable:
+      perImage.find((lookup) => lookup.unavailable)?.unavailable ?? null,
+  };
 }

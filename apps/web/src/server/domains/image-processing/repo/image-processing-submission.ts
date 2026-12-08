@@ -24,6 +24,7 @@ import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolv
 import {
   getUploadedImageProcessingSource,
   createImageProcessingJob,
+  imageNotProcessable,
 } from "./image-processing";
 import {
   createImageProcessingSubmission,
@@ -164,8 +165,7 @@ async function withSubmissionSource<T>(
   return withTransactionDatabase(db, async (tx) => {
     const imageId = await resolveOrThrow(tx, "image", shortcode);
     const source = await getUploadedImageProcessingSource(tx, imageId, true);
-    if (!source)
-      throw new Error("Image must be uploaded and integrity-verified first");
+    if (!source) throw imageNotProcessable(shortcode);
     return schedule(tx, source, await readImageSubmissionJobIds(tx, imageId));
   });
 }
