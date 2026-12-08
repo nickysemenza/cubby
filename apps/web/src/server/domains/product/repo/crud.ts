@@ -140,6 +140,7 @@ import {
   task,
 } from "~/server/db/schema";
 import { sqlEnumConstant } from "~/server/db/sql-enum";
+import { emailProductLinesRows } from "~/server/domains/email/repo/email-purchase-lines";
 import { validateLiveInheritedPolicies } from "~/server/domains/expense/repo/inheritance-validation";
 import { loadImageAnalysisSummaries } from "~/server/domains/image/repo/image-analysis-summary";
 import { productHasDisplayableImageSql } from "~/server/domains/image/repo/image-displayability";
@@ -152,10 +153,7 @@ import {
   loadLocationAncestorsWithIds,
   locationBreadcrumb,
 } from "~/server/domains/location/repo/tree";
-import {
-  categoryFeatureInSql,
-  categoryFeatureSql,
-} from "~/server/domains/product-category/repo/category-feature";
+import { categoryFeatureInSql } from "~/server/domains/product-category/repo/category-feature";
 import {
   resolveProductCategory,
   loadCategorySummaries,
@@ -205,7 +203,6 @@ import {
   loadProductComponentEvidence,
   loadProductExpenseEvidence,
 } from "~/server/generic/field-explanation/repo/field-explanation-evidence";
-import { hierarchyDescendantsSql } from "~/server/generic/list/repo/hierarchy";
 import { listScaffold } from "~/server/generic/list/repo/list";
 import {
   expectedQuantityLabel,
@@ -214,7 +211,6 @@ import {
 } from "~/server/generic/list/repo/list-display-labels";
 import { deleteByPolicy } from "~/server/generic/removal/repo/dispositions";
 import {
-  resolveAllOrThrow,
   resolveAllPresent,
   resolveLiveShortcodes,
 } from "~/server/generic/shortcode/repo/shortcode-resolver";
@@ -380,6 +376,7 @@ export const productScaffold = listScaffold<
 >("product", product, {
   readSchema: productRepositoryReadSchema,
   rows: {
+    emailPurchaseLines: emailProductLinesRows,
     sellerMemberships: productSellerMembershipsSql,
     spendingEvidence: productSpendingEvidenceSql,
   },
@@ -1338,9 +1335,12 @@ export const productSearch = async (
   sorts: SortParams[],
   pagination: PaginationParams,
 ): Promise<{ data: RawProductPickerItem[]; count: number }> => {
-  const name = filters.nameFilter;
+  const { nameFilter: name, upcFilter, ...declared } = filters;
+  // Brand and category compile from the same declarations the list applies
+  // (#2276). Two picker exceptions stay: the name search also reads notes and
+  // aliases, and a UPC matches any GTIN-14 identifier, not only `gtin` ones.
   const whereClause = and(
-    notDeleted(product),
+    productScaffold.where(declared),
     name !== undefined && name.trim() !== ""
       ? or(
           formatSearchTerm(product.name, name),
@@ -1348,21 +1348,7 @@ export const productSearch = async (
           textArrayMatches(product.aliases, name),
         )
       : undefined,
-    filters.categoryFeatureFilter?.length
-      ? or(
-          ...(Array.isArray(filters.categoryFeatureFilter)
-            ? filters.categoryFeatureFilter
-            : [filters.categoryFeatureFilter]
-          ).map((feature) =>
-            categoryFeatureSql(sql`${product.categoryId}`, feature),
-          ),
-        )
-      : undefined,
-    formatSearchTerm(productBrandNameSql(product.brandId), filters.brandFilter),
-    filters.upcFilter ? productMatchesGtinTerm(filters.upcFilter) : undefined,
-    filters.categoryFilter?.length
-      ? sql`${product.categoryId} IN ${hierarchyDescendantsSql("productCategory", await resolveAllOrThrow(db, "productCategory", Array.isArray(filters.categoryFilter) ? filters.categoryFilter : [filters.categoryFilter]))}`
-      : undefined,
+    upcFilter ? productMatchesGtinTerm(upcFilter) : undefined,
   );
 
   const page = await productScaffold.raw(

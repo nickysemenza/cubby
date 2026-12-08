@@ -726,6 +726,15 @@ export const { definition, readSchemas } = defineEntityModel(
             relation: "plantings",
             filter: { descriptor: "sourceProductId" },
           },
+          {
+            kind: "relation",
+            id: "emails",
+            title: "Emails",
+            relation: "emails",
+            filter: { descriptor: "productId" },
+            columns: ["receivedAt", "sender", "linkState"],
+            sort: { field: "linkState", direction: "asc" },
+          },
           { kind: "slot", id: "labels", title: "Labels" },
           { kind: "slot", id: "nutrition", title: "Nutrition summary" },
           {
@@ -2771,6 +2780,11 @@ Rules:
             reimbursement: "boolean",
           },
         },
+        // The Emails associated with each line's Purchase (#2264).
+        emailPurchaseLines: {
+          label: "Email Purchase lines",
+          repository: { email: { reference: "email" } },
+        },
         sellerMemberships: {
           label: "Seller memberships",
           repository: { seller: { reference: "vendor" } },
@@ -3030,6 +3044,7 @@ Rules:
         // Both match on the same task, whose effective subject is the product.
         taskStatus: { via: "subjectTasks.status" },
         taskDue: { via: "subjectTasks.dueDate" },
+        emailId: { via: "emailPurchaseLines.email" },
       },
       sort: {
         fields: [
@@ -3279,6 +3294,14 @@ Rules:
         export: "productFilterFields",
       },
       descriptors: [
+        {
+          columnId: "emailId",
+          label: "Email",
+          kind: "idMulti",
+          placeholder: "Products on an Email's Purchases...",
+          brandRef: { entity: "email" },
+          deriveSchema: true,
+        },
         {
           columnId: "acquisitionOrigin",
           kind: "multiselect",
@@ -4347,6 +4370,18 @@ export default defineEntity(
       r.declare(
         r.field("brandId").named("brand", "Brand"),
         "vendor.branded-products",
+      ),
+      // The Emails behind the Purchases on this Product's lines (#2264).
+      r.declare(
+        r
+          .derived("email", "many", "productId", [
+            "ImportSourceOrder",
+            "Decision",
+            "OrderMailEvent",
+            "Expense",
+          ])
+          .named("emails", "Emails"),
+        "email.products",
       ),
       r.declare(
         r.field("categoryId").named("category", "Classification"),

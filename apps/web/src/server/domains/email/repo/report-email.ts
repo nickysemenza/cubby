@@ -70,12 +70,14 @@ import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolv
 /**
  * One count per association, then a ledger for each non-empty one; an empty association is only
  * its zero. Thread context never associates a Purchase; Purchase links have their own ledger.
+ * The Purchases' Expenses, Products and other Emails are declared derived relations, rendered as
+ * relation sections (#2264).
  */
 function emailAssociationBlocks(
   email: EmailRow,
   associations: Awaited<ReturnType<typeof readEmailAssociations>>,
 ): ReportBlock[] {
-  const emails = (rows: typeof associations.samePurchaseEmails) =>
+  const emails = (rows: typeof associations.threadEmails) =>
     rows.map((row): ReportRecordRow => ({
       entity: "email",
       id: row.shortcode,
@@ -155,31 +157,6 @@ function emailAssociationBlocks(
             : []),
         ],
       })),
-    ],
-    [
-      "Expenses",
-      "Purchase Expenses",
-      associations.expenses.map((row) => ({
-        entity: "expense",
-        id: row.shortcode,
-        title: row.name,
-        trailing: null,
-      })),
-    ],
-    [
-      "Products",
-      "Purchase Products",
-      associations.products.map((row) => ({
-        entity: "product",
-        id: row.shortcode,
-        title: row.name,
-        trailing: null,
-      })),
-    ],
-    [
-      "Same-Purchase Emails",
-      "Emails for the same Purchases",
-      emails(associations.samePurchaseEmails),
     ],
     [
       "Gmail thread",

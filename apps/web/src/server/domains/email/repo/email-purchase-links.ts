@@ -56,12 +56,20 @@ import type { PageStoredMeta } from "~/server/generic/derived/repo/read-context"
 /**
  * The record an Emails section or filter is scoped to. A Vendor scope also
  * keeps the Vendor's sender-proof mail with no Purchase match; an account
- * scope is its Vendor's scope narrowed to the account owner's mail.
+ * scope is its Vendor's scope narrowed to the account owner's mail. A
+ * Purchases scope is the Purchases behind a Product's or Expense's lines, or
+ * behind another Email, which it leaves out (#2264); its link state is the
+ * strongest pair among those Purchases.
  */
 export type EmailPurchaseScope =
   | { kind: "purchase"; purchaseId: PurchaseId }
   | { kind: "vendor"; vendorId: VendorId }
-  | { kind: "vendorAccount"; vendorId: VendorId; ownerId: LedgerPartyId };
+  | { kind: "vendorAccount"; vendorId: VendorId; ownerId: LedgerPartyId }
+  | {
+      kind: "purchases";
+      purchaseIds: readonly PurchaseId[];
+      excludeEmailId: EmailId | null;
+    };
 
 const LINK_GROUP_PREFIX = "emailLinkGroup:";
 
@@ -381,8 +389,18 @@ const inScope = (scope: EmailPurchaseScope, purchaseId: SQL): SQL => {
         WHERE scoped."id" = ${purchaseId} AND scoped."vendorId" = ${scope.vendorId}::uuid
           AND ${notDeleted("scoped")}
       )`;
+    case "purchases":
+      return sql`${purchaseId} = ANY(${uuidArrayParam(scope.purchaseIds)})`;
   }
 };
+
+/** The Purchases a scope's Email matches probe, one index probe each. */
+const scopedPurchasesSql = (
+  scope: Exclude<EmailPurchaseScope, { kind: "purchase" }>,
+): SQL =>
+  scope.kind === "purchases"
+    ? sql`p.id = ANY(${uuidArrayParam(scope.purchaseIds)})`
+    : sql`p."vendorId" = ${scope.vendorId}::uuid`;
 
 // The expression matches EmailReadSnapshot_facts_gin_idx. A scoped Purchase
 // probes the index with its id and kind in the same fact object.
@@ -425,7 +443,7 @@ function matchingRelationshipEmails(
       WHERE ${notDeleted(livePurchase)} AND ${
         scope.kind === "purchase"
           ? sql`p.id = ${scope.purchaseId}::uuid`
-          : sql`p."vendorId" = ${scope.vendorId}::uuid`
+          : scopedPurchasesSql(scope)
       }
     )`;
   }
@@ -481,6 +499,10 @@ export const emailInScopeSql = (scope: EmailPurchaseScope): SQL => {
       return sql`(${related} OR ${senderProofSql(scope.vendorId)})`;
     case "vendorAccount":
       return sql`("Email"."ledgerPartyId" = ${scope.ownerId}::uuid AND (${related} OR ${senderProofSql(scope.vendorId)}))`;
+    case "purchases":
+      return scope.excludeEmailId === null
+        ? related
+        : sql`CASE WHEN "Email".id = ${scope.excludeEmailId}::uuid THEN false ELSE ${related} END`;
   }
 };
 
@@ -702,7 +724,9 @@ const pairInScope = (
     if (!row) return false;
     return scope.kind === "purchase"
       ? row.purchaseId === scope.purchaseId
-      : row.vendorId === scope.vendorId;
+      : scope.kind === "purchases"
+        ? scope.purchaseIds.some((id) => id === row.purchaseId)
+        : row.vendorId === scope.vendorId;
   };
 };
 

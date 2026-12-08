@@ -288,8 +288,14 @@ or RunOperation receipts retain their original Run reference, even when no model
 call was billed. Daily pruning never deletes that immutable history.
 
 Addendum (Emails sections): the derived links are declared as `derived`
-relationships (Purchase, Vendor and Vendor Account `emails`) over Email list
-filters, still storing nothing of their own. Reviewed decisions record who
+relationships (Purchase, Vendor, Vendor Account, Product and Expense `emails`)
+over Email list filters, still storing nothing of their own. A Product's or
+Expense's Emails are those of the Purchases on its lines, and their link
+state is the strongest pair among those Purchases. The Email page's Purchase
+Expenses, Purchase Products and Emails for the same Purchases are `derived`
+relationships too (`email.expenses`, `email.products`,
+`email.samePurchaseEmails`), over Expense and Product `emailId` row sets and
+the Email `samePurchaseEmailId` scope, which leaves the Email itself out. Reviewed decisions record who
 proposed each link (`proposedBy`); that column describes the existing decision
 rows and adds no relationship. A member's Link marks the Email related as a
 member resolution, since a reviewed Purchase link is relevance evidence.
