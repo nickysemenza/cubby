@@ -51,7 +51,7 @@ async function linkedProductIngredientIds(db: Database, shortcodes: string[]) {
 }
 
 /**
- * Product writes own UPC image import and recipe re-costing. They receive the kernel's
+ * Product writes own catalog cover requests and recipe re-costing. They receive the kernel's
  * transaction-bound context, and publications wait for its commit.
  */
 export const productRepository = defineRepository("product", {
@@ -68,7 +68,6 @@ export const productRepository = defineRepository("product", {
         db: ctx.db,
         product: createProductWriteActions(ctx.db, ctx.usdaClient),
         recipeCosting: ctx.services.recipeCosting,
-        upcLookupClient: ctx.upcLookupClient,
       },
       data,
       ctx.actorContext,
@@ -85,7 +84,6 @@ export const productRepository = defineRepository("product", {
         db: ctx.db,
         product: createProductReceiptActions(ctx.db, ctx.usdaClient),
         recipeCosting: ctx.services.recipeCosting,
-        upcLookupClient: ctx.upcLookupClient,
       },
       data,
       ctx.actorContext,

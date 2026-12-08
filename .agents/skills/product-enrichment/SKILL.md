@@ -41,7 +41,10 @@ attachment count used by upload preconditions; `itemImageCount` and
 `labelImageCount` describe the split. A label-only Product still needs an item
 photo. Existing own photos or labels do not disqualify a Product from catalog
 enrichment. Inspect source, purpose, identity evidence, and current order before
-adding another image; skip redundant catalog views.
+adding another image; skip redundant catalog views. A new Product created
+with a barcode or ISBN gets its catalog cover in the background
+(`product.cover-lookup`), so it may have none at first; any gallery edit before
+the cover arrives cancels it.
 
 ## Research and identity
 

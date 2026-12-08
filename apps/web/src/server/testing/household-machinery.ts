@@ -1514,6 +1514,7 @@ export class HouseholdMachineryFake implements HouseholdMachineryRpc {
           "shop.discovery",
           "purchase.recorded-order-history",
           "oauth.prune",
+          "product.cover-lookup",
         ];
         for (const name of slotNames) {
           await this.schedulePass({

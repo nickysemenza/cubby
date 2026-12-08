@@ -4,6 +4,7 @@ import type {
   DeviceId,
   ImageId,
   LedgerPartyId,
+  ProductId,
 } from "@cubby/schemas/identifiers";
 import {
   imageDerivativePurpose,
@@ -434,5 +435,77 @@ export const imageSubject = pgTable(
       table.subjectEntityId,
       table.subjectEntityKind,
     ),
+  ],
+);
+
+export const productCoverLookupStatus = z.enum([
+  "pending",
+  "attached",
+  "no_image",
+  "failed",
+  "cancelled",
+]);
+export type ProductCoverLookupStatus = z.infer<typeof productCoverLookupStatus>;
+
+/**
+ * One automatic catalog cover request per Product, captured with the create
+ * that asked for it. The `product.cover-lookup` Pass owns the provider call,
+ * staging and publication; this row owns the durable intent, its input
+ * identity (catalog code and gallery fingerprint), bounded attempts and the
+ * raw last failure.
+ */
+export const productCoverLookup = pgTable(
+  "ProductCoverLookup",
+  {
+    productId: uuid("productId").primaryKey().$type<ProductId>(),
+    /** Replaced on every new request, so a late attempt cannot settle it. */
+    requestId: uuid("requestId")
+      .notNull()
+      .default(sql`gen_random_uuid()`),
+    /** The Product's primary GTIN-14 when the request was captured. */
+    gtin: text("gtin").notNull(),
+    /** The provider-facing code (UPC or ISBN-13). */
+    lookupCode: text("lookupCode").notNull(),
+    /** The Product's gallery state when the request was captured. */
+    galleryFingerprint: text("galleryFingerprint").notNull(),
+    status: text("status")
+      .notNull()
+      .default("pending")
+      .$type<ProductCoverLookupStatus>(),
+    attempts: integer("attempts").notNull().default(0),
+    nextAttemptAt: timestamp("nextAttemptAt", { mode: "date" }),
+    lastError: text("lastError"),
+    sourceUrl: text("sourceUrl"),
+    imageId: uuid("imageId").$type<ImageId>(),
+    requestedAt: timestamp("requestedAt", { mode: "date" })
+      .notNull()
+      .defaultNow(),
+    completedAt: timestamp("completedAt", { mode: "date" }),
+    updatedAt: timestamp("updatedAt", { mode: "date" })
+      .notNull()
+      .defaultNow()
+      .$onUpdate(() => new Date()),
+  },
+  (table): PgTableExtraConfigValue[] => [
+    foreignKey({
+      name: "ProductCoverLookup_productId_Entity_id_fk",
+      columns: [table.productId],
+      foreignColumns: [entityIdentity.id],
+    }).onDelete("cascade"),
+    foreignKey({
+      name: "ProductCoverLookup_imageId_Entity_id_fk",
+      columns: [table.imageId],
+      foreignColumns: [entityIdentity.id],
+    }).onDelete("set null"),
+    index("ProductCoverLookup_due_idx")
+      .on(table.nextAttemptAt)
+      .where(
+        sql`${table.status} = ${sqlEnumConstant(productCoverLookupStatus, "pending")}`,
+      ),
+    check(
+      "ProductCoverLookup_status_check",
+      sql`${table.status} IN (${sqlEnumList(productCoverLookupStatus)})`,
+    ),
+    check("ProductCoverLookup_attempts_check", sql`${table.attempts} >= 0`),
   ],
 );

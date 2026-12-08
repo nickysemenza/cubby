@@ -9,6 +9,11 @@ import {
  * Handles multi-step product workflows that go beyond simple CRUD:
  * - UPC cascade lookup (DB → USDA → UPC worker → create with defaults)
  * - Batch UPC image backfill
+ *
+ * Creates never wait for a catalog cover: they record a durable
+ * `ProductCoverLookup` request in their own transaction and the
+ * `product.cover-lookup` Pass fetches and publishes it later. Only the explicit
+ * "apply UPC data" action still imports a cover inline.
  */
 import { displayGtin } from "@cubby/schemas/external-id";
 import {
@@ -39,9 +44,11 @@ import { scrubErrorMessage } from "~/lib/error-diagnostics";
 import { wasm } from "~/lib/wasm";
 import type { UsdaFoodLookupPort } from "~/server/clients/usda";
 import type { Database } from "~/server/db";
+import { repositoryTransactionDatabase } from "~/server/db/repository-access.boundary";
 import { importImageFromUPC } from "~/server/domains/image/repo/image-import";
 import { findProductsWithNoImages } from "~/server/domains/product/repo/analytics";
 import { findUnbarcodedBookByTitle } from "~/server/domains/product/repo/book-title-match";
+import { requestProductCoverLookup } from "~/server/domains/product/repo/cover-lookup";
 import {
   readProduct,
   quickCreateProductRecord,
@@ -99,10 +106,26 @@ const resolveIngredientEntityId = async (
 };
 
 /**
- * A UPC/ISBN cover photo is best-effort: the product write has already
- * succeeded, so a failed import becomes a caller-visible warning (raw
- * diagnostics, credential-scrubbed) instead of failing the write. The
- * product-enrichment pass remains the repair path.
+ * A scan create commits its Product and, when the provider named an image,
+ * the cover request together; the image itself arrives in the background.
+ */
+const createWithCoverRequest = (
+  db: Database,
+  data: Parameters<typeof quickCreateProductRecord>[1],
+  coverLookupCode: string | null,
+  actor: ActorContext,
+) =>
+  repositoryTransactionDatabase(db, async (tx) => {
+    const created = await quickCreateProductRecord(tx, data, actor);
+    if (coverLookupCode)
+      await requestProductCoverLookup(tx, created.entityId, coverLookupCode);
+    return created;
+  });
+
+/**
+ * The explicit "apply UPC data" cover photo is best-effort: the product write
+ * has already succeeded, so a failed import becomes a caller-visible warning
+ * (raw diagnostics, credential-scrubbed) instead of failing the write.
  */
 async function importCoverPhoto(
   db: Database,
@@ -125,7 +148,7 @@ async function importCoverPhoto(
 }
 
 export const createProductWithSideEffects = (
-  services: ProductWriteServices & { upcLookupClient: UpcLookupPort },
+  services: ProductWriteServices,
   input: ProductCreateInput,
   actor: ActorContext,
 ): Promise<{ output: RawProductDetailWithSideEffects; entityId: ProductId }> =>
@@ -142,7 +165,7 @@ export const updateProductWithSideEffects = (
 export async function createProductWithReadSideEffects<
   TOutput extends ProductMutationSnapshot,
 >(
-  services: ProductWriteServices<TOutput> & { upcLookupClient: UpcLookupPort },
+  services: ProductWriteServices<TOutput>,
   input: ProductCreateInput,
   actor: ActorContext,
 ): Promise<{
@@ -154,15 +177,12 @@ export async function createProductWithReadSideEffects<
     actor,
   );
 
-  const warnings = input.barcode
-    ? await importCoverPhoto(
-        services.db,
-        services.upcLookupClient,
-        barcodeForLookup(input.barcode),
-        entityId,
-        "product.create",
-      )
-    : [];
+  if (input.barcode)
+    await requestProductCoverLookup(
+      services.db,
+      entityId,
+      barcodeForLookup(input.barcode),
+    );
 
   const ingredientId = product.ingredient?.id;
   if (ingredientId) {
@@ -176,10 +196,7 @@ export async function createProductWithReadSideEffects<
   }
 
   return {
-    output: {
-      ...product,
-      sideEffects: mutationSideEffectsWithWarnings(warnings),
-    },
+    output: { ...product, sideEffects: EMPTY_MUTATION_SIDE_EFFECTS },
     entityId,
   };
 }
@@ -409,16 +426,16 @@ export async function findOrCreateByUPC(
   const existing = await findProductByGtin(db, upc);
   if (existing) return matched(existing);
 
-  const emitCreated = async (
-    { output: product }: { output: RawProductOutput; entityId: ProductId },
-    warnings: readonly string[] = [],
-  ): Promise<FindOrCreateByUPCResult> => {
-    return {
-      product,
-      created: true,
-      sideEffects: mutationSideEffectsWithWarnings(warnings),
-    };
-  };
+  const emitCreated = async ({
+    output: product,
+  }: {
+    output: RawProductOutput;
+    entityId: ProductId;
+  }): Promise<FindOrCreateByUPCResult> => ({
+    product,
+    created: true,
+    sideEffects: EMPTY_MUTATION_SIDE_EFFECTS,
+  });
 
   // Cascade create with cross-request race recovery. Each quickCreateProduct is
   // a single product INSERT, so a concurrent creator of the same UPC makes the
@@ -455,33 +472,25 @@ export async function findOrCreateByUPC(
       const upcLookup = await upcLookupClient.lookup(upc);
 
       if (upcLookup) {
-        const newProduct = await quickCreateProductRecord(
+        const brandId = await resolveProductBrandName(
           db,
-          {
-            name: externalIdentity(upcLookup).name,
-            price: externalIdentity(upcLookup).price,
-            brandId: await resolveProductBrandName(
-              db,
-              externalIdentity(upcLookup).brandName,
-            ),
-            barcode: upc,
-            expectedQuantity: null,
-            model: null,
-          },
-          actor,
+          externalIdentity(upcLookup).brandName,
         );
-
-        const warnings = upcLookup.imageUrl
-          ? await importCoverPhoto(
-              db,
-              upcLookupClient,
-              upc,
-              newProduct.entityId,
-              "findOrCreateByUPC",
-            )
-          : [];
-
-        return await emitCreated(newProduct, warnings);
+        return await emitCreated(
+          await createWithCoverRequest(
+            db,
+            {
+              name: externalIdentity(upcLookup).name,
+              price: externalIdentity(upcLookup).price,
+              brandId,
+              barcode: upc,
+              expectedQuantity: null,
+              model: null,
+            },
+            upcLookup.imageUrl ? upc : null,
+            actor,
+          ),
+        );
       }
 
       // 4. Nothing found anywhere - create with defaults
@@ -532,16 +541,16 @@ async function findOrCreateByISBN(
   const existing = await findProductByGtin(db, canonicalGtin);
   if (existing) return matched(existing);
 
-  const emitCreated = async (
-    { output: product }: { output: RawProductOutput; entityId: ProductId },
-    warnings: readonly string[],
-  ): Promise<FindOrCreateByUPCResult> => {
-    return {
-      product,
-      created: true,
-      sideEffects: mutationSideEffectsWithWarnings(warnings),
-    };
-  };
+  const emitCreated = async ({
+    output: product,
+  }: {
+    output: RawProductOutput;
+    entityId: ProductId;
+  }): Promise<FindOrCreateByUPCResult> => ({
+    product,
+    created: true,
+    sideEffects: EMPTY_MUTATION_SIDE_EFFECTS,
+  });
 
   return runWithConflictRecovery(
     async () => {
@@ -563,7 +572,7 @@ async function findOrCreateByISBN(
         return matched(attached);
       }
       const identity = external ? externalIdentity(external) : null;
-      const product = await quickCreateProductRecord(
+      const product = await createWithCoverRequest(
         db,
         {
           ...(identity
@@ -580,20 +589,11 @@ async function findOrCreateByISBN(
           expectedQuantity: null,
           model: null,
         },
+        external?.imageUrl ? normalized.isbn13 : null,
         actor,
       );
 
-      const warnings = external?.imageUrl
-        ? await importCoverPhoto(
-            db,
-            upcLookupClient,
-            normalized.isbn13,
-            product.entityId,
-            "findOrCreateByISBN",
-          )
-        : [];
-
-      return await emitCreated(product, warnings);
+      return await emitCreated(product);
     },
     async (error) => {
       const winner = await findProductByGtin(db, canonicalGtin);
