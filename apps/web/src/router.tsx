@@ -7,7 +7,11 @@ import { setupRouterSsrQueryIntegration } from "@tanstack/react-router-ssr-query
 import { installEntityMetadataTransport } from "~/entity/metadata-transport";
 import { RoutePending } from "~/entity/navigation/route-pending";
 import { SENTRY_RELEASE_META } from "~/lib/build-metadata";
-import { installPreloadErrorRecovery } from "~/lib/deploy-recovery";
+import {
+  installStaleAssetRecovery,
+  isReportableAssetFailure,
+  recoverFromStaleAsset,
+} from "~/lib/deploy-recovery";
 import { isSupersededViewTransitionError } from "~/lib/error-utils";
 import { installJsProfiler } from "~/lib/perf/js-self-profile";
 import { installNavigationTracker } from "~/lib/perf/navigation-tracker";
@@ -61,15 +65,23 @@ export const getRouter = () => {
   // first paint, sign-in page included) — too steep for a single-user app.
   // Errors and tracing don't depend on it.
   if (!router.isServer) {
+    // Server-rendered by the root route from the Worker's release values.
+    const release = document.querySelector<HTMLMetaElement>(
+      `meta[name="${SENTRY_RELEASE_META}"]`,
+    )?.content;
+
     // Must be installed before a user can request a lazy route chunk. A tab
-    // left open across a deploy gets one guarded reload onto the new build.
-    installPreloadErrorRecovery((decision) => {
-      Sentry.addBreadcrumb({
-        category: "preload.recovery",
-        message: "Preload recovery decision",
-        level: "info",
-        data: { decision, online: navigator.onLine },
-      });
+    // left open across a deploy gets one reload per release onto the new build.
+    installStaleAssetRecovery({
+      release,
+      recordDecision: (decision) => {
+        Sentry.addBreadcrumb({
+          category: "stale-asset.recovery",
+          message: "Stale asset recovery decision",
+          level: "info",
+          data: { decision, online: navigator.onLine },
+        });
+      },
     });
 
     const isProd = import.meta.env.PROD;
@@ -83,10 +95,7 @@ export const getRouter = () => {
         (!import.meta.env.CUBBY_LOCAL_RUNTIME ||
           import.meta.env.CUBBY_LOCAL_TELEMETRY),
       dataCollection: SENTRY_DATA_COLLECTION,
-      // Server-rendered by the root route from the Worker's release values.
-      release: document.querySelector<HTMLMetaElement>(
-        `meta[name="${SENTRY_RELEASE_META}"]`,
-      )?.content,
+      release,
       environment: sentryEnvironment(
         window.location.origin,
         isProd ? "production" : "development",
@@ -99,6 +108,15 @@ export const getRouter = () => {
         // Historical Safari cancellation from the removed View Transitions
         // integration. Keep this exact; other AbortErrors stay actionable.
         if (isSupersededViewTransitionError(hint.originalException)) {
+          return null;
+        }
+        // A missing chunk, stylesheet or WASM module after a deploy is
+        // resolved by the pending reload, wherever the failure surfaced.
+        if (
+          !isReportableAssetFailure(
+            recoverFromStaleAsset(hint.originalException),
+          )
+        ) {
           return null;
         }
         return scrubSentryEvent(normalizeSentryFrames(event));

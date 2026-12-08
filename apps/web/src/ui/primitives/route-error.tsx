@@ -11,10 +11,15 @@ import {
 } from "@tanstack/react-router";
 import { useEffect, useState } from "react";
 
+import {
+  isReportableAssetFailure,
+  isStaleAssetError,
+  isStaleAssetRecovering,
+  recoverFromStaleAsset,
+} from "~/lib/deploy-recovery";
 import { sentryEventUrl } from "~/lib/error-diagnostics";
 import {
   getAppErrorDetails,
-  isDynamicImportError,
   isSupersededViewTransitionError,
   type UnparsedError,
 } from "~/lib/error-utils";
@@ -67,7 +72,7 @@ const categorizeError = (
     return "validation";
   }
 
-  if (isDynamicImportError(error)) return "staleBuild";
+  if (isStaleAssetError(error)) return "staleBuild";
   if (isSupersededViewTransitionError(error)) return "navigation";
 
   if (
@@ -99,6 +104,7 @@ const getIcon = (category: ErrorCategory) => {
 export function RouteErrorComponent({ error, reset }: ErrorComponentProps) {
   const router = useRouter();
   const [sentryEventId, setSentryEventId] = useState<string>();
+  const [updating, setUpdating] = useState(false);
 
   const { code, reason, message, diagnostics } = getAppErrorDetails(error);
   const rawMessage = getErrorMessage(error);
@@ -110,6 +116,13 @@ export function RouteErrorComponent({ error, reset }: ErrorComponentProps) {
   useEffect(() => {
     if (error instanceof OperationError || diagnostics?.origin === "server")
       return;
+    if (category === "staleBuild") {
+      // A missing build asset after a deploy reloads once onto the new
+      // release; only a failure that survives that reload is reported.
+      const decision = recoverFromStaleAsset(error);
+      setUpdating(isStaleAssetRecovering(decision));
+      if (!isReportableAssetFailure(decision)) return;
+    }
     if (
       category === "generic" ||
       category === "network" ||
@@ -132,13 +145,19 @@ export function RouteErrorComponent({ error, reset }: ErrorComponentProps) {
       <h2 className="text-xl font-semibold">
         {category === "notFound"
           ? "Not found"
-          : category === "staleBuild"
-            ? "App update required"
-            : "Something went wrong"}
+          : updating
+            ? "Updating Cubby"
+            : category === "staleBuild"
+              ? "App update required"
+              : "Something went wrong"}
       </h2>
 
       <p className="max-w-md text-center text-muted-foreground">
-        {diagnostics ? message : friendlyMessage}
+        {updating
+          ? "A new version of Cubby is available. Reloading…"
+          : diagnostics
+            ? message
+            : friendlyMessage}
       </p>
 
       {category === "auth" && (

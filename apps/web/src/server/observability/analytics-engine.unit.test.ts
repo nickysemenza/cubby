@@ -5,6 +5,7 @@ import { z } from "zod";
 import { withCfEnv } from "~/server/cf-env";
 
 import {
+  analyticsCountSchema,
   parseAnalyticsTimestamp,
   queryAnalyticsEngineSql,
   recordDbOperationMetric,
@@ -284,6 +285,48 @@ describe("Analytics Engine telemetry", () => {
         },
       ),
     ).toEqual([]);
+
+    fetchSpy.mockResolvedValueOnce(
+      new Response(
+        'Input was invalid: unable to find type of column: "blob1"',
+        { status: 422 },
+      ),
+    );
+    expect(
+      await queryAnalyticsEngineSql(
+        "SELECT blob1 FROM cubby_telemetry",
+        z.object({}),
+        { token: "synthetic-token", fetch: fetchSpy },
+      ),
+    ).toEqual([]);
+
+    fetchSpy.mockResolvedValueOnce(
+      new Response("Input was invalid: syntax error", { status: 422 }),
+    );
+    await expect(
+      queryAnalyticsEngineSql("SELECT", z.object({}), {
+        token: "synthetic-token",
+        fetch: fetchSpy,
+      }),
+    ).rejects.toThrow("Analytics Engine SQL query failed (422)");
+  });
+
+  it("drops rows that do not match the reader schema instead of failing the read", async () => {
+    const fetchSpy = vi.fn<typeof fetch>().mockResolvedValueOnce(
+      Response.json({
+        data: [
+          { lane: "money", count: "3" },
+          { lane: "retired_lane", count: "1" },
+        ],
+      }),
+    );
+    expect(
+      await queryAnalyticsEngineSql(
+        "SELECT blob1 AS lane, SUM(_sample_interval) AS count FROM cubby_telemetry",
+        z.object({ lane: z.enum(["money"]), count: analyticsCountSchema }),
+        { token: "synthetic-token", fetch: fetchSpy },
+      ),
+    ).toEqual([{ lane: "money", count: 3 }]);
   });
 
   it("escapes SQL literals and parses Analytics Engine timestamps", () => {
