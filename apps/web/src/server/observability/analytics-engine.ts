@@ -267,8 +267,14 @@ const analyticsEngineResponseSchema = z.object({
   data: z.array(z.unknown()),
 });
 
-const MISSING_DATASET_PATTERN =
-  /unknown table|doesn't exist|does not exist|table .* not found|no such table/iu;
+/**
+ * Analytics Engine answers a query over a dataset (or column) that has never
+ * received a data point with 400/404 "unknown table" or 422 "unable to find
+ * type of column": both mean "no rows yet", not a failed query.
+ */
+const EMPTY_DATASET_STATUSES = new Set([400, 404, 422]);
+const EMPTY_DATASET_PATTERN =
+  /unknown table|doesn't exist|does not exist|table .* not found|no such table|unable to find type of column/iu;
 
 /** Escape a string value for Cloudflare Analytics Engine SQL (ClickHouse dialect). */
 export function sqlStringLiteral(value: string): string {
@@ -320,7 +326,8 @@ export const analyticsCountSchema = z
  *
  * Returns `null` when no Cloudflare API token is configured (e.g. local dev
  * without `AI_GATEWAY_API_KEY`) so callers can degrade to an empty response,
- * and `[]` when the dataset has not yet received its first data point.
+ * and `[]` when the dataset or a queried column has not yet received its first
+ * data point. Rows that fail `rowSchema` are dropped with a warning.
  */
 export async function queryAnalyticsEngineSql<T extends z.ZodType>(
   query: string,
@@ -347,8 +354,8 @@ export async function queryAnalyticsEngineSql<T extends z.ZodType>(
   if (!response.ok) {
     const body = await response.text().catch(() => "");
     if (
-      (response.status === 400 || response.status === 404) &&
-      MISSING_DATASET_PATTERN.test(body)
+      EMPTY_DATASET_STATUSES.has(response.status) &&
+      EMPTY_DATASET_PATTERN.test(body)
     ) {
       return [];
     }
@@ -358,5 +365,24 @@ export async function queryAnalyticsEngineSql<T extends z.ZodType>(
   }
 
   const parsed = analyticsEngineResponseSchema.parse(await response.json());
-  return parsed.data.map((row) => rowSchema.parse(row));
+  // Telemetry is append-only: rows written by an older or newer release can
+  // carry a dimension this reader does not know yet. Drop those rows instead
+  // of failing the whole read.
+  const rows: z.output<T>[] = [];
+  let rejected: z.ZodError | undefined;
+  let rejectedCount = 0;
+  for (const row of parsed.data) {
+    const result = rowSchema.safeParse(row);
+    if (result.success) rows.push(result.data);
+    else {
+      rejected ??= result.error;
+      rejectedCount += 1;
+    }
+  }
+  if (rejected)
+    log.warn("dropped Analytics Engine rows that do not match the reader", {
+      rejectedCount,
+      issues: z.prettifyError(rejected).slice(0, 500),
+    });
+  return rows;
 }
