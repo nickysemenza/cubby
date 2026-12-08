@@ -52,6 +52,30 @@ struct CompanionImageWorkerTests {
         await worker.stop()
     }
 
+    /// CUBBY-APPLE-7G/7K: the streak never reset after a greeting, so each routine drop of a
+    /// healthy subscription was reported as attempt 1 and later drops backed off ever longer.
+    @Test func aStableSubscriptionsDropStartsAFreshStreakAsABreadcrumb() {
+        let start = ContinuousClock.now
+        let drop = POSIXError(.ENOTCONN)
+        var streak = CompanionReconnectStreak()
+        // Failures before any greeting: the first of the streak reports, a greeting timeout after
+        // it is rate-limited like any expected failure.
+        #expect(streak.record(URLError(.timedOut), greetedAt: nil, now: start) == .capture)
+        #expect(streak.record(CompanionOpenTimeout(limit: .seconds(15)), greetedAt: nil, now: start) == .none)
+        #expect(streak.attempt == 2)
+        // Greeted, served for an hour, then dropped: a breadcrumb, and the backoff starts over.
+        #expect(streak.record(drop, greetedAt: start, now: start + .seconds(3600)) == .breadcrumb)
+        #expect(streak.attempt == 1)
+        #expect(AuthenticatedSocketSupport.reconnectDelay(attempt: streak.attempt) == .seconds(1))
+        // Greeted, then dropped within the stable window: the streak continues and backs off.
+        #expect(streak.record(drop, greetedAt: start, now: start + .seconds(5)) == .none)
+        #expect(streak.attempt == 2)
+        // A defect after a stable subscription is still an error.
+        #expect(
+            streak.record(URLError(.badServerResponse), greetedAt: start, now: start + .seconds(3600))
+                == .capture)
+    }
+
     /// Field finding: the opening protocol ping's pong never arrived from the hibernating
     /// doorbell, leaving the connection in its opening state forever.
     /// The first frame (the server's greeting, a ring or `ready`) now confirms the open, within a

@@ -38,5 +38,10 @@ struct DiagnosticGroupingTests {
         for code in transient { #expect(DiagnosticGrouping.isExpected(URLError(code))) }
         #expect(!DiagnosticGrouping.isExpected(URLError(.badServerResponse)))
         #expect(!DiagnosticGrouping.isExpected(CubbyAPIError(status: 500, operationID: "x", detail: nil)))
+        let drop = CompanionConnectionFailure(step: "receive", attempt: 1, underlying: POSIXError(.ENOTCONN))
+        #expect(!DiagnosticGrouping.isExpected(drop))
+        var routineDrop = drop
+        routineDrop.routine = true
+        #expect(DiagnosticGrouping.isExpected(routineDrop))
     }
 }

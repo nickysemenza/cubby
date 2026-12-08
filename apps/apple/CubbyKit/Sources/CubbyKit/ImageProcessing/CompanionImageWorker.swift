@@ -217,6 +217,8 @@ public actor CompanionImageWorker {
     private var connectedAt: Date?
     /// The subscription step in progress, named in a failure.
     private var connectionStep = "sign-in"
+    /// When the current subscription's greeting arrived; `nil` until it does.
+    private var greetedAt: ContinuousClock.Instant?
     /// Shared with the charging window, so a result set aside by either path backs off in both.
     private let delivery: CompanionResultDelivery
     private var deliverySnapshot = CompanionResultDelivery.Snapshot()
@@ -557,29 +559,25 @@ public actor CompanionImageWorker {
     }
 
     private func runConnectionLoop(generation: Int) async {
-        var attempt = 0
+        var streak = CompanionReconnectStreak()
         while !Task.isCancelled, generation == connectionGeneration, shouldRun,
             platformAllowsConnection
         {
             do {
                 try await runOneConnection(generation: generation)
-                attempt = 0
+                streak = CompanionReconnectStreak()
             } catch is CancellationError {
                 break
             } catch {
                 guard generation == connectionGeneration else { break }
-                attempt += 1
+                let report = streak.record(error, greetedAt: greetedAt, now: now())
+                let attempt = streak.attempt
                 closeSocket(.abnormalClosure)
                 let failure = CompanionConnectionFailure(
-                    step: connectionStep, attempt: attempt, underlying: error)
+                    step: connectionStep, attempt: attempt, underlying: error,
+                    routine: report == .breadcrumb)
                 lastError = failure.errorDescription
-                // Expected reconnect failures still reach diagnostics, rate-limited: the first of
-                // a streak and every tenth, so a device that can never subscribe is visible.
-                if !AuthenticatedSocketSupport.isExpectedReconnectFailure(error)
-                    || attempt == 1 || attempt % 10 == 0
-                {
-                    failureObserver?(failure)
-                }
+                if report != .none { failureObserver?(failure) }
                 let delay = AuthenticatedSocketSupport.reconnectDelay(attempt: attempt)
                 connectionAttempt = attempt
                 nextConnectAt = Date.now.addingTimeInterval(
@@ -602,6 +600,7 @@ public actor CompanionImageWorker {
     }
 
     private func runOneConnection(generation: Int) async throws {
+        greetedAt = nil
         connectionStep = "sign-in"
         let token = try await credentials.bearerToken()
         connectionStep = "open"
@@ -629,6 +628,7 @@ public actor CompanionImageWorker {
             receive: { try await CompanionDoorbellFrame(socket.receive()) },
             cancel: { socket.cancel(with: .goingAway, reason: nil) })
         connectionStep = "receive"
+        greetedAt = now()
         openedSocket = socket
         connectionAttempt = 0
         nextConnectAt = nil
@@ -1326,11 +1326,58 @@ struct CompanionOpenTimeout: LocalizedError {
     }
 }
 
+/// The connection loop's failure streak: the attempt number its backoff reads, and whether
+/// diagnostics hear of each failure.
+///
+/// Field finding (CUBBY-APPLE-7G, 7K): the streak only reset when a subscription returned, which a
+/// greeted subscription never does, since it ends by throwing. So every routine drop of a healthy
+/// subscription (server eviction, a network change, an iOS suspension) was reported as "receive
+/// attempt 1", and each later drop backed off longer than the last, even after hours connected.
+struct CompanionReconnectStreak {
+    /// A greeted subscription that stayed up this long served normally: its drop starts a new
+    /// streak. A subscription that greets and then drops sooner continues the streak, so a
+    /// greet-then-drop loop still backs off.
+    static let stableSubscription = Duration.seconds(60)
+
+    enum Report: Equatable {
+        /// An error: a defect, or an expected failure that opens a streak or is its tenth.
+        case capture
+        /// The expected end of a stable subscription: kept beside later errors, not one itself.
+        case breadcrumb
+        /// An expected failure inside a streak already reported.
+        case none
+    }
+
+    private(set) var attempt = 0
+
+    mutating func record(
+        _ error: any Error, greetedAt: ContinuousClock.Instant?, now: ContinuousClock.Instant
+    ) -> Report {
+        let expected = Self.isExpected(error)
+        let stable = greetedAt.map { now - $0 >= Self.stableSubscription } ?? false
+        if stable { attempt = 0 }
+        attempt += 1
+        if stable, expected { return .breadcrumb }
+        // Expected failures stay visible, rate-limited: the first of a streak and every tenth,
+        // so a device that can never subscribe still reports.
+        return !expected || attempt == 1 || attempt % 10 == 0 ? .capture : .none
+    }
+
+    /// Failures the reconnect loop resolves by itself. A greeting that never arrives joins the
+    /// socket allowlist: the next attempt opens a fresh subscription, and the first of a streak
+    /// still reports it.
+    static func isExpected(_ error: any Error) -> Bool {
+        error is CompanionOpenTimeout || AuthenticatedSocketSupport.isExpectedReconnectFailure(error)
+    }
+}
+
 /// One failed subscription attempt: which step failed and why, for Activity and diagnostics.
 struct CompanionConnectionFailure: LocalizedError, CustomNSError {
     let step: String
     let attempt: Int
     let underlying: any Error
+    /// The expected end of a subscription that had stayed up; diagnostics keep it as a breadcrumb.
+    var routine = false
 
     var errorDescription: String? {
         let nsError = underlying as NSError
