@@ -1,6 +1,6 @@
-import { useQuery, useSuspenseQuery } from "@tanstack/react-query";
+import { countLabel } from "@cubby/shared/pluralize";
+import { useSuspenseQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
-import { cn } from "cn";
 import type { ReactNode } from "react";
 
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
@@ -9,7 +9,6 @@ import {
   type NeedsYouItem,
   needsYouEntity,
   needsYouQuestion,
-  needsYouSource,
   needsYouTriageQueryOptions,
   triageOffer,
   useNeedsYouDecision,
@@ -17,26 +16,20 @@ import {
 import { machinery } from "~/integrations/tanstack-query/generated/domains/machinery.gen";
 import { formatCount } from "~/lib/number-format";
 import { IridescentProposalFrame } from "~/ui/machinery/iridescent-proposal-frame";
+import { Badge } from "~/ui/primitives/badge";
 import { Button } from "~/ui/primitives/button";
 import { QuerySection } from "~/ui/primitives/query-section";
 import { Skeleton } from "~/ui/primitives/skeleton";
-import {
-  SunroomSheet,
-  Tray,
-  TrayHeader,
-  TrayTitle,
-} from "~/ui/surfaces/sunroom";
+import { SunroomSheet } from "~/ui/surfaces/sunroom";
+
+import { TodaySection } from "./home-list";
 
 const TODAY_ROWS = 4;
 
 const needsYouSummaryQueryOptions = () =>
   machinery.needsYou.queryOptions({ summary: true });
 
-export function useNeedsYou() {
-  return useQuery(needsYouSummaryQueryOptions());
-}
-
-function NeedsYouTray({
+function NeedsYouSection({
   count,
   children,
 }: {
@@ -44,30 +37,25 @@ function NeedsYouTray({
   children: ReactNode;
 }) {
   return (
-    <Tray aria-labelledby="today-needs-you">
-      <TrayHeader>
-        <TrayTitle id="today-needs-you">
-          Needs you
-          {count !== undefined && count > 0 ? (
-            <span className="rounded-full bg-signal px-2 font-mono text-xs leading-5 font-semibold text-signal-ink tabular-nums">
-              {formatCount(count)}
-            </span>
-          ) : null}
-          <span className="text-xs font-normal text-muted-foreground">
-            · Inline triage
-          </span>
-        </TrayTitle>
-        <Button
-          size="sm"
-          variant="ghost"
-          nativeButton={false}
-          render={<Link to="/work" />}
-        >
-          Open triage deck →
-        </Button>
-      </TrayHeader>
+    <TodaySection
+      id="today-needs-you"
+      title="Needs you"
+      count={
+        count !== undefined && count > 0 ? (
+          <Badge
+            variant="signal"
+            size="sm"
+            radius="full"
+            className="font-mono tabular-nums"
+          >
+            {formatCount(count)}
+          </Badge>
+        ) : null
+      }
+      action={<Link to="/work">Work</Link>}
+    >
       {children}
-    </Tray>
+    </TodaySection>
   );
 }
 
@@ -76,17 +64,17 @@ export function NeedsYouDigest() {
     <QuerySection
       title="Needs you"
       fallback={
-        <NeedsYouTray>
+        <NeedsYouSection>
           <output aria-label="Loading Needs you" className="grid gap-2">
             <Skeleton className="h-16 w-full rounded-sheet" />
             <Skeleton className="h-16 w-full rounded-sheet" />
           </output>
-        </NeedsYouTray>
+        </NeedsYouSection>
       }
       errorFallback={(display) => (
-        <NeedsYouTray>
+        <NeedsYouSection>
           <SunroomSheet className="p-3">{display}</SunroomSheet>
-        </NeedsYouTray>
+        </NeedsYouSection>
       )}
     >
       <NeedsYouRows />
@@ -103,17 +91,19 @@ function NeedsYouRows() {
   );
   const later = summary.clusterCount - data.items.length;
   return (
-    <NeedsYouTray count={summary.count}>
+    <NeedsYouSection count={summary.count}>
       {rows.length === 0 ? (
         <SunroomSheet className="px-3.5 py-3 text-sm text-muted-foreground">
           Nothing needs you. Cubby will ask here when it does.
         </SunroomSheet>
       ) : (
         <ul aria-label="Needs you" className="grid gap-2">
-          {rows.map((item) => (
+          {rows.map((item, index) => (
             <li key={item.cluster.key}>
               <NeedsYouRow
                 item={item}
+                // Today's one filled action: the oldest question's answer.
+                primary={index === 0}
                 pending={decision.pendingKey === item.cluster.key}
                 onApply={(action) => decision.apply(item, action)}
               />
@@ -126,23 +116,26 @@ function NeedsYouRows() {
           to="/work"
           className="px-1 text-xs text-muted-foreground hover:text-foreground hover:underline"
         >
-          {formatCount(later)} more waiting in Work
+          {formatCount(later)} more in Work
         </Link>
       ) : null}
-    </NeedsYouTray>
+    </NeedsYouSection>
   );
 }
 
 /**
  * One grouped inline-action row. Only an unconfirmed machinery proposal gets
- * the iridescent hairline; an open question is a plain sheet.
+ * the proposal border and a Suggested badge; an open question is a plain
+ * sheet.
  */
 function NeedsYouRow({
   item,
+  primary,
   pending,
   onApply,
 }: {
   item: NeedsYouItem;
+  primary: boolean;
   pending: boolean;
   onApply: (action: NeedsYouItem["actions"][number]) => void;
 }) {
@@ -157,9 +150,9 @@ function NeedsYouRow({
       <div className="min-w-0 flex-1 basis-64">
         <div className="flex min-w-0 flex-wrap items-center gap-1.5">
           {proposal ? (
-            <span className="rounded-full bg-link-surface px-1.5 text-2xs leading-4 font-semibold text-link">
-              <span aria-hidden="true">✦ </span>Cubby proposes
-            </span>
+            <Badge variant="info" size="sm">
+              Suggested
+            </Badge>
           ) : null}
           <strong className="min-w-0 text-sm font-semibold text-foreground-strong">
             {needsYouQuestion(item)}
@@ -170,11 +163,13 @@ function NeedsYouRow({
             <EntityRefLink entity={entity} id={item.shortcode} />
           ) : null}
           {item.cluster.count > 1 ? (
-            <span className="font-mono tabular-nums">
-              +{formatCount(item.cluster.count - 1)} like it
+            <span>
+              and{" "}
+              {countLabel(item.cluster.count - 1, "similar record", {
+                formatted: true,
+              })}
             </span>
           ) : null}
-          <span>{needsYouSource(item)}</span>
         </div>
       </div>
       <div className="flex max-w-full min-w-0 flex-wrap items-center gap-1.5">
@@ -182,7 +177,7 @@ function NeedsYouRow({
           <Button
             key={`${action.channel}:${action.kind}:${action.label}`}
             size="sm"
-            variant={index === 0 ? "default" : "outline"}
+            variant={primary && index === 0 ? "default" : "outline"}
             disabled={pending}
             onClick={() => onApply(action)}
           >
@@ -194,7 +189,6 @@ function NeedsYouRow({
           variant={offer.actions.length ? "ghost" : "outline"}
           nativeButton={false}
           render={<Link to="/work" search={{ cluster: item.cluster.key }} />}
-          className={cn(offer.actions.length === 0 && "font-semibold")}
         >
           {offer.approval
             ? "Review writes"

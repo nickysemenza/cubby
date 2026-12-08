@@ -4,6 +4,8 @@ import { PlusIcon } from "@phosphor-icons/react/dist/csr/Plus";
 import { cn } from "cn";
 import type * as React from "react";
 
+import { inputFrameClassName } from "./input-frame";
+
 type Props = Omit<
   React.ComponentProps<typeof NumberField.Input>,
   "value" | "onChange" | "size" | "min" | "max" | "step"
@@ -18,6 +20,8 @@ type Props = Omit<
   step?: number | "any";
   size?: "default" | "sm";
   stepButtons?: boolean;
+  /** A currency symbol or unit drawn inside the frame, before the digits. */
+  startAdornment?: React.ReactNode;
 };
 
 export function NumberInput({
@@ -36,10 +40,12 @@ export function NumberInput({
   id,
   inputMode = "decimal",
   format,
+  startAdornment,
   ...props
 }: Props) {
+  // Steppers draw at the control height but reach the 44px floor on phones.
   const buttonClass =
-    "flex shrink-0 items-center justify-center px-2 text-muted-foreground hover:text-foreground disabled:opacity-50";
+    "flex shrink-0 items-center justify-center px-2 text-muted-foreground hover:text-foreground disabled:opacity-50 max-sm:min-w-11";
   return (
     <NumberField.Root
       className={className}
@@ -56,28 +62,36 @@ export function NumberInput({
       id={id}
     >
       <NumberField.Group
+        data-composite-input=""
         className={cn(
-          "flex h-(--input-height) w-full min-w-0 rounded-sm border border-border bg-card transition-colors duration-150 focus-within:border-ring focus-within:ring-[2px] focus-within:ring-ring/30 has-disabled:bg-muted has-disabled:opacity-60 has-aria-invalid:border-destructive has-aria-invalid:ring-destructive/20 max-sm:h-11",
-          size === "sm" && "h-8",
+          inputFrameClassName,
+          "flex h-(--input-height) w-full min-w-0 has-disabled:opacity-60",
+          size === "sm" && "h-(--control-height-sm)",
         )}
       >
         {stepButtons && (
           <NumberField.Decrement aria-label="Decrease" className={buttonClass}>
-            <MinusIcon className="size-4" />
+            <MinusIcon aria-hidden className="size-4" />
           </NumberField.Decrement>
+        )}
+        {startAdornment != null && (
+          <span className="flex shrink-0 items-center ps-2.5 font-mono text-xs text-muted-foreground select-none">
+            {startAdornment}
+          </span>
         )}
         <NumberField.Input
           {...props}
+          data-slot="input"
           disabled={disabled}
           inputMode={inputMode}
           className={cn(
-            "w-full min-w-0 bg-transparent px-2.5 py-1 text-sm outline-none placeholder:text-muted-foreground disabled:cursor-not-allowed max-sm:text-base",
-            className,
+            "w-full min-w-0 bg-transparent px-2.5 py-1 font-mono text-sm tabular-nums outline-none placeholder:text-muted-foreground disabled:cursor-not-allowed max-sm:text-lg",
+            startAdornment != null && "ps-1.5",
           )}
         />
         {stepButtons && (
           <NumberField.Increment aria-label="Increase" className={buttonClass}>
-            <PlusIcon className="size-4" />
+            <PlusIcon aria-hidden className="size-4" />
           </NumberField.Increment>
         )}
       </NumberField.Group>

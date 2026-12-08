@@ -279,7 +279,7 @@ package enum KitchenSinkFixtures {
             : "Included in household budget."
         let recovery =
             worstCase
-            ? "Safe to retry at any time; dismissing a proposal leaves underlying records untouched and clears the iridescent highlight."
+            ? "Safe to retry at any time; dismissing a proposal leaves underlying records untouched and clears the quiet proposal border."
             : "Dismiss or retry without data loss."
         let payload: [String: String] = [
             "targets": targets,

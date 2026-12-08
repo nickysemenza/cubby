@@ -8,6 +8,7 @@ import {
   type ReactNode,
   useEffect,
   useMemo,
+  useRef,
 } from "react";
 
 import { ColorSchemeOverrideProvider } from "~/lib/hooks/use-appearance";
@@ -100,6 +101,38 @@ export function UiCatalogPage({
     [dense, onSearchChange],
   );
   const canvasTheme = theme === "light" || theme === "dark" ? theme : null;
+  const rootRef = useRef<HTMLDivElement>(null);
+  const barRef = useRef<HTMLDivElement>(null);
+
+  // The sticky bar's real height drives the rail's offset and every jump
+  // target's scroll margin, so neither slides under the bar when it wraps.
+  useEffect(() => {
+    const root = rootRef.current;
+    const bar = barRef.current;
+    if (!root) return;
+    if (!bar) {
+      root.style.setProperty("--sandbox-bar-height", "0px");
+      return;
+    }
+    const measure = () =>
+      root.style.setProperty(
+        "--sandbox-bar-height",
+        `${Math.ceil(bar.getBoundingClientRect().height)}px`,
+      );
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(bar);
+    return () => observer.disconnect();
+  }, [capture]);
+
+  // Portalled overlays (dialogs, popovers, sheets, tooltips) render outside
+  // the catalog, so Reduce motion is set on the document root.
+  useEffect(() => {
+    if (!reducedMotion) return;
+    const html = document.documentElement;
+    html.setAttribute("data-ui-catalog-motion", "reduced");
+    return () => html.removeAttribute("data-ui-catalog-motion");
+  }, [reducedMotion]);
 
   useEffect(() => {
     if (!capture) return;
@@ -137,9 +170,13 @@ export function UiCatalogPage({
 
   return (
     <SandboxProvider value={sandbox}>
-      <div data-ui-catalog className="space-y-4">
+      <div ref={rootRef} data-ui-catalog className="space-y-4">
         {capture ? null : (
-          <SandboxBar search={search} onSearchChange={onSearchChange} />
+          <SandboxBar
+            search={search}
+            onSearchChange={onSearchChange}
+            barRef={barRef}
+          />
         )}
         <div
           className={cn(
@@ -150,6 +187,7 @@ export function UiCatalogPage({
           {capture ? null : (
             <LayerRail
               view={view}
+              search={search}
               counts={counts}
               onSelect={(next) =>
                 onSearchChange({ layer: next === "all" ? undefined : next })
@@ -162,8 +200,11 @@ export function UiCatalogPage({
                 data-testid="ui-catalog-canvas"
                 data-theme={canvasTheme ?? undefined}
                 data-table-density={dense ? "dense" : undefined}
-                data-ui-catalog-motion={reducedMotion ? "reduced" : undefined}
-                className="min-w-0 space-y-12 rounded-tray bg-background p-1 text-foreground"
+                className={cn(
+                  "min-w-0 space-y-12 bg-background text-foreground",
+                  canvasTheme &&
+                    "rounded-sheet border border-border p-4 md:p-6",
+                )}
               >
                 {layers.map((layer) => (
                   <LayerSection
@@ -196,7 +237,7 @@ export function UiCatalogPage({
           <Button
             size="xs"
             variant="outline"
-            className="fixed right-4 bottom-4 z-50 shadow-[var(--shadow-overlay)] print:hidden"
+            className="fixed right-4 bottom-4 z-50 shadow-overlay print:hidden"
             onClick={() => onSearchChange({ capture: undefined })}
           >
             <XIcon /> Exit capture <Kbd>Esc</Kbd>
@@ -228,9 +269,8 @@ function LayerSection({
       headingAs="h2"
       count={specimens.length}
       caption={blurb}
-      className="scroll-mt-20"
     >
-      <div className="grid min-w-0 gap-4">
+      <div className="grid min-w-0 gap-8">
         {specimens.map((specimen) => (
           <SpecimenCard key={specimen.id} specimen={specimen} split={split} />
         ))}
@@ -253,16 +293,17 @@ function SpecimenCard({
       {createElement(render)}
     </SpecimenBoundary>
   );
+  const titleId = `${specimenAnchor(specimen.id)}-title`;
   return (
     <article
       id={specimenAnchor(specimen.id)}
       data-specimen={specimen.id}
-      aria-labelledby={`${specimenAnchor(specimen.id)}-title`}
-      className="min-w-0 scroll-mt-20 overflow-hidden rounded-sheet border border-border bg-sheet"
+      aria-labelledby={titleId}
+      className="min-w-0 border-t border-border pt-3"
     >
-      <header className="flex flex-wrap items-baseline gap-x-3 gap-y-1 border-b border-border px-4 py-2.5">
+      <header className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
         <h3
-          id={`${specimenAnchor(specimen.id)}-title`}
+          id={titleId}
           className="text-sm font-semibold text-foreground-strong"
         >
           {specimen.title}
@@ -273,9 +314,16 @@ function SpecimenCard({
           </Badge>
         ) : null}
         {specimen.files.length > 0 ? (
-          <ul className="flex min-w-0 flex-wrap gap-x-3 gap-y-0.5 font-mono text-2xs text-muted-foreground">
+          <ul
+            aria-label="Source files"
+            className="flex min-w-0 flex-wrap gap-x-3 gap-y-0.5 font-mono text-2xs text-muted-foreground sm:ml-auto"
+          >
             {specimen.files.map((file) => (
-              <li key={file} data-specimen-file={file} className="break-all">
+              <li
+                key={file}
+                data-specimen-file={file}
+                className="min-w-0 [overflow-wrap:anywhere]"
+              >
                 {file}
               </li>
             ))}
@@ -288,22 +336,27 @@ function SpecimenCard({
         ) : null}
       </header>
       {split ? (
-        <div className="grid min-w-0 md:grid-cols-2">
-          {(["light", "dark"] as const).map((pane) => (
-            <div
-              key={pane}
-              data-theme={pane}
-              data-ui-catalog-pane={pane}
-              className="min-w-0 overflow-x-auto bg-background p-4 text-foreground"
-            >
-              <ColorSchemeOverrideProvider value={pane}>
-                <PaneProvider value={pane}>{body}</PaneProvider>
-              </ColorSchemeOverrideProvider>
-            </div>
-          ))}
+        <div className="@container mt-3 min-w-0">
+          <div className="grid min-w-0 gap-3 @min-[48rem]:grid-cols-2">
+            {(["light", "dark"] as const).map((pane) => (
+              <div
+                key={pane}
+                data-theme={pane}
+                data-ui-catalog-pane={pane}
+                className="min-w-0 overflow-x-auto rounded-sheet border border-border bg-background p-4 text-foreground"
+              >
+                <p className="mb-3 text-2xs font-medium text-muted-foreground">
+                  {pane === "light" ? "Light" : "Warm Dark"}
+                </p>
+                <ColorSchemeOverrideProvider value={pane}>
+                  <PaneProvider value={pane}>{body}</PaneProvider>
+                </ColorSchemeOverrideProvider>
+              </div>
+            ))}
+          </div>
         </div>
       ) : (
-        <div className="min-w-0 overflow-x-auto bg-background p-4">{body}</div>
+        <div className="mt-3 min-w-0 overflow-x-auto">{body}</div>
       )}
     </article>
   );

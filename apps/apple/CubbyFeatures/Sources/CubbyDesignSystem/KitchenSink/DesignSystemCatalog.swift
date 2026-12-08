@@ -29,7 +29,7 @@ nonisolated package enum DesignSystemLayer: String, CaseIterable, Identifiable, 
         case .primitives: "square.on.circle"
         case .surfaces: "rectangle.3.group"
         case .dataInk: "chart.bar.xaxis"
-        case .machinery: "sparkles"
+        case .machinery: "gearshape.2"
         case .domain: "tag"
         }
     }

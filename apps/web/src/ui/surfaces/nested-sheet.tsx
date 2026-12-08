@@ -19,6 +19,7 @@ export function NestedSheet({
   onPrev,
   onNext,
   onOpenFull,
+  showCloseButton = true,
   children,
 }: {
   open: boolean;
@@ -29,6 +30,8 @@ export function NestedSheet({
   onNext?: () => void;
   /** Absent when the record has no dossier route. */
   onOpenFull?: () => void;
+  /** Defaults to true; pass false when the child renders its own close chrome (e.g. SidePanel). */
+  showCloseButton?: boolean;
   children: ReactNode;
 }) {
   const ref = useRef<HTMLDivElement>(null);
@@ -38,9 +41,10 @@ export function NestedSheet({
       <SheetContent
         ref={ref}
         side="right"
-        showCloseButton={false}
+        variant="floating"
+        showCloseButton={showCloseButton}
         data-nested-sheet=""
-        className="!top-3 !right-3 !bottom-3 !h-auto !w-[44vw] !max-w-[calc(100vw-1.5rem)] min-w-[min(22.5rem,calc(100vw-1.5rem))] overflow-hidden rounded-tray border border-hairline-strong p-0 shadow-overlay max-md:!inset-0 max-md:!w-screen max-md:!max-w-none max-md:rounded-none [&_[data-side-panel-resize]]:!hidden"
+        className="p-0 [&_[data-side-panel-resize]]:hidden"
       >
         <SheetTitle className="sr-only">{title}</SheetTitle>
         <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain">

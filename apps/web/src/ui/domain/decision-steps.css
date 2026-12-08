@@ -1,3 +1,7 @@
+.decision-steps-container {
+  min-width: 0;
+  container: decision-steps / inline-size;
+}
 .decision-steps {
   min-width: 0;
 }
@@ -56,7 +60,7 @@
 }
 [data-decision-body]:not([hidden]) {
   padding: var(--brand-space-3);
-  border-radius: var(--radius);
+  border-radius: var(--brand-radius-well);
   background: var(--muted);
 }
 .decision-steps-ledger.ledger[data-record-list] > .ledger-row {
@@ -72,6 +76,7 @@
   color: var(--action-create);
 }
 .decision-step-trigger {
+  cursor: pointer;
   min-height: 1.75rem;
   padding-inline: var(--brand-space-1);
   color: var(--muted-foreground);
@@ -80,13 +85,16 @@
   text-underline-offset: 2px;
 }
 .decision-step-trigger:disabled {
+  cursor: default;
   text-decoration: none;
 }
 .decision-step-trigger:focus-visible {
   outline: 2px solid var(--ring);
   outline-offset: 2px;
 }
-@media (max-width: 767px) {
+/* The container, not the viewport: a narrow side panel on a wide screen gets
+   the stacked layout and phone-sized targets too. */
+@container decision-steps (max-width: 767px) {
   .decision-steps[data-with-media] {
     grid-template-columns: minmax(0, 1fr);
   }
@@ -110,7 +118,7 @@
   }
 }
 
-@media (min-width: 768px) {
+@container decision-steps (min-width: 768px) {
   .decision-step-summary {
     -webkit-line-clamp: 1;
   }

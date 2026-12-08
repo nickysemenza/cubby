@@ -19,7 +19,7 @@ export type ProgressStepItem = {
 
 const STEP_PILL_CLASS: Record<ProgressStepState, string> = {
   pending: "border-border bg-muted/40 text-muted-foreground",
-  active: "border-warning/40 bg-warning-surface text-warning-ink",
+  active: "border-info/30 bg-info-surface text-info",
   completed: "border-positive/30 bg-positive-surface text-positive",
   error: "border-destructive/40 bg-destructive-surface text-destructive",
 };
@@ -50,7 +50,7 @@ export function ProgressStepStrip({
       gap="sm"
       wrap
       className={cn(
-        "border border-border bg-muted/20 px-2.5 py-1.5",
+        "rounded-well border border-border bg-muted/20 px-2.5 py-1.5",
         className,
       )}
       data-testid={testId}

@@ -287,7 +287,7 @@ function SlowTab({ snap }: { snap: PerfSnapshot }) {
           cellClassName: "py-0.5 pr-1 align-middle",
           cell: (e) => (
             <span
-              className="text-3xs font-semibold"
+              className="text-2xs font-semibold"
               style={{ color: `var(--chart-${SLOW_TONE[e.kind]})` }}
             >
               {SLOW_TAG[e.kind]}
@@ -347,7 +347,7 @@ function WasmTab({ snap }: { snap: PerfSnapshot }) {
                 {name}
                 {s.throws > 0 && (
                   <span
-                    className="ml-1 text-3xs text-destructive"
+                    className="ml-1 text-2xs text-destructive"
                     title={`${s.throws} executions threw (uncached, re-run each call)`}
                   >
                     ⚠{s.throws}
@@ -444,20 +444,20 @@ function QueriesTab({
                 }),
                 cell: ([, stat]) => (
                   <>
-                    <span className="mr-1 text-3xs font-medium text-muted-foreground">
+                    <span className="mr-1 text-2xs font-medium text-muted-foreground">
                       {stat.transport}
                     </span>
                     {stat.operation}
                     {stat.lastOperationId && (
                       <span
-                        className="ml-1 text-3xs text-muted-foreground"
+                        className="ml-1 text-2xs text-muted-foreground"
                         title="Most recent operation ID"
                       >
                         {stat.lastOperationId}
                       </span>
                     )}
                     {stat.fanout && (
-                      <span className="ml-1 rounded-sm bg-destructive/15 px-1 text-3xs text-destructive">
+                      <span className="ml-1 rounded-sm bg-destructive/15 px-1 text-2xs text-destructive">
                         N+1
                       </span>
                     )}
@@ -495,7 +495,7 @@ function QueriesTab({
               },
             ]}
           />
-          <div className="px-1 pt-1 text-3xs text-muted-foreground">
+          <div className="px-1 pt-1 text-2xs text-muted-foreground">
             Hydrated/cache baselines may predate this browser recorder. H ={" "}
             {rows.reduce((total, [, stat]) => total + stat.hydrated, 0)}.
           </div>
@@ -520,7 +520,7 @@ function QueriesTab({
                 }),
                 cell: (mutation) => (
                   <>
-                    <span className="mr-1 text-3xs font-medium text-muted-foreground">
+                    <span className="mr-1 text-2xs font-medium text-muted-foreground">
                       {mutation.transport}
                     </span>
                     {mutation.operation}
@@ -591,7 +591,7 @@ function RendersTab({ snap }: { snap: PerfSnapshot }) {
                   {s.lastPhase && (
                     <span
                       className={cn(
-                        "shrink-0 rounded-sm px-1 text-3xs",
+                        "shrink-0 rounded-sm px-1 text-2xs",
                         s.lastPhase === "nested-update"
                           ? "bg-destructive/15 text-destructive"
                           : "text-muted-foreground",
@@ -631,7 +631,7 @@ function RendersTab({ snap }: { snap: PerfSnapshot }) {
           },
         ]}
       />
-      <div className="px-1 pt-1 text-3xs text-muted-foreground">{caveat}</div>
+      <div className="px-1 pt-1 text-2xs text-muted-foreground">{caveat}</div>
     </div>
   );
 }

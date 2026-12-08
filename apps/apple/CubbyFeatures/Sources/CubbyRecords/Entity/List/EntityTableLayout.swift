@@ -33,26 +33,27 @@ package extension TableColumn {
     }
 }
 
-/// Mac table rows are 2-line figure rows, about 38 points: a 28-point monogram or thumbnail, the
-/// title over its mono shortcode and subline, and data-ink cells (bars, pills, two-line values).
-/// The system cell adds 4 points above and below its content, so a 30-point content frame lands
-/// every row at 38 points.
+/// Mac table rows are dense 34-point figure rows: a 24-point monogram or thumbnail, the title over
+/// its mono shortcode and subline, and data-ink cells (bars, pills, two-line values). The system
+/// cell adds 4 points above and below its content, so a 26-point content floor lands every row at
+/// 34 points. The floor is a minimum, never a clip: larger text sizes grow the row.
 enum EntityTableLayout {
-    static let rowHeight: CGFloat = 38
-    static let cellContentHeight: CGFloat = 30
-    static let thumbnailSize: CGFloat = 28
+    static let rowHeight: CGFloat = 34
+    static let cellContentHeight: CGFloat = 26
+    static let thumbnailSize: CGFloat = 24
 }
 
 extension View {
-    /// One Mac table cell: up to two lines, leading, inside the 38-point row.
+    /// One Mac table cell: up to two lines, leading, in the 34-point row. The content height is a
+    /// floor rather than a cap, so larger Dynamic Type grows the row instead of clipping it.
     func entityTableCell() -> some View {
         lineLimit(2)
-            .frame(maxWidth: .infinity, maxHeight: EntityTableLayout.cellContentHeight, alignment: .leading)
+            .frame(maxWidth: .infinity, minHeight: EntityTableLayout.cellContentHeight, alignment: .leading)
     }
 }
 
 /// The Mac table's title cell, a 2-line figure: the record image (else its emoji, else a
-/// domain-hued monogram) at 28 points, then the title over the mono shortcode and the declared
+/// domain-hued monogram) at 24 points, then the title over the mono shortcode and the declared
 /// `titleSubtitle` subline.
 struct EntityTableTitleCell: View {
     let title: String

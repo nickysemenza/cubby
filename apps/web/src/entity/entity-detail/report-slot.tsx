@@ -164,7 +164,7 @@ function Chart({ block }: { block: Extract<ReportBlock, { kind: "chart" }> }) {
             <div
               key={entry.label}
               className={cn(
-                "h-full transition-all",
+                "h-full transition-[width]",
                 TONE_FILL[entry.tone ?? "positive"],
               )}
               style={{ width: `${(entry.value / scaleMax) * 100}%` }}

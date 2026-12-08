@@ -8,9 +8,8 @@ import { displayItem } from "@cubby/schemas/entity-definitions/label-field";
 import type { EntityFieldModel } from "@cubby/schemas/entity-fields";
 import { runWaitingOn, type RunWaitingOn } from "@cubby/schemas/execution";
 import { kernelStage, type KernelStage } from "@cubby/schemas/kernel/stage";
-import { SparkleIcon } from "@phosphor-icons/react/dist/csr/Sparkle";
 import { useQueryClient, type QueryClient } from "@tanstack/react-query";
-import { type ReactNode, useState } from "react";
+import { type ReactNode, useLayoutEffect, useRef, useState } from "react";
 import { z } from "zod";
 
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
@@ -250,8 +249,9 @@ export function aiSummaryOf<E extends GenericDetailEntity>(
 }
 
 /**
- * The labelled AI-written summary, held to three lines until the member asks
- * for the rest.
+ * The labelled summary, held to three lines until the member asks for the
+ * rest. Only renders the expand toggle when the text actually overflows three
+ * lines.
  */
 export function RecordAiSummary({
   text,
@@ -261,20 +261,30 @@ export function RecordAiSummary({
   attribution: string;
 }) {
   const [open, setOpen] = useState(false);
+  const [overflows, setOverflows] = useState(false);
+  const bodyRef = useRef<HTMLParagraphElement>(null);
+
+  useLayoutEffect(() => {
+    const el = bodyRef.current;
+    if (!el || open) return;
+    const measure = () => {
+      setOverflows(el.scrollHeight > el.clientHeight + 1);
+    };
+    measure();
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(measure);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [text, open]);
+
   return (
     <section
-      aria-label="AI-written summary"
+      aria-label="Summary by Cubby"
       className="record-prose min-w-0 pt-1 text-sm"
     >
-      <p className="mb-0.5 flex items-start gap-1 text-xs text-muted-foreground">
-        <SparkleIcon
-          aria-hidden
-          weight="bold"
-          className="mt-0.5 size-3 shrink-0"
-        />
-        {attribution}
-      </p>
+      <p className="mb-0.5 text-xs text-muted-foreground">{attribution}</p>
       <p
+        ref={bodyRef}
         className={
           open
             ? "whitespace-pre-line text-foreground"
@@ -283,14 +293,16 @@ export function RecordAiSummary({
       >
         {text}
       </p>
-      <button
-        type="button"
-        aria-expanded={open}
-        onClick={() => setOpen((value) => !value)}
-        className="rounded-sm text-xs text-link outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring max-md:min-h-11"
-      >
-        {open ? "Less" : "More"}
-      </button>
+      {overflows || open ? (
+        <button
+          type="button"
+          aria-expanded={open}
+          onClick={() => setOpen((value) => !value)}
+          className="rounded-sm text-xs text-link outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring max-md:min-h-11"
+        >
+          {open ? "Show less" : "Show full summary"}
+        </button>
+      ) : null}
     </section>
   );
 }

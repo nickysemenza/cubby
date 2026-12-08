@@ -46,7 +46,7 @@ const FACET_COLUMN_IDS = {
 const rowClassName = (row: { original: ExpenseOut }) =>
   fieldDecisionOf(row.original.fields.projectId)?.provenance?.kind ===
   "allocated"
-    ? "bg-[var(--row-zebra)] text-muted-foreground"
+    ? "bg-well text-muted-foreground"
     : undefined;
 
 /**

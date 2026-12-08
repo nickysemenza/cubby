@@ -60,7 +60,7 @@ function TabsList({
 /**
  * A tab trigger. Pass `count` for Sunroom counted tabs
  * (`Overview · Recipes 12 · Purchases 4`): the figure renders in SF Mono
- * tabular numerals after the label, and `0` stays drawn (at full contrast)
+ * tabular numerals after the label, and `0` stays drawn (dimmed)
  * so the tab row never reflows as counts arrive. Leave `count` undefined for
  * uncounted tabs such as "Overview".
  */
@@ -74,7 +74,7 @@ function TabsTrigger({
     <TabsPrimitive.Tab
       data-slot="tabs-trigger"
       className={cn(
-        "relative inline-flex h-[calc(100%-1px)] min-h-11 min-w-11 flex-1 items-center justify-center gap-1.5 rounded-[calc(var(--brand-radius-control)-2px)] border border-transparent px-2.5 py-1 text-sm font-medium whitespace-nowrap text-foreground-secondary transition-colors duration-0 md:min-h-0 md:min-w-0 group-data-vertical/tabs:w-full group-data-vertical/tabs:justify-start group-data-vertical/tabs:py-[calc(--spacing(1.25))] hover:text-foreground focus-visible:border-ring focus-visible:ring-[2px] focus-visible:ring-ring/50 focus-visible:outline-1 focus-visible:outline-ring disabled:pointer-events-none disabled:opacity-50 has-data-[icon=inline-end]:pr-1 has-data-[icon=inline-start]:pl-1 aria-disabled:pointer-events-none aria-disabled:opacity-50 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-3.5",
+        "relative inline-flex h-[calc(100%-1px)] min-h-11 min-w-11 flex-1 items-center justify-center gap-1.5 rounded-[calc(var(--brand-radius-control)-2px)] border border-transparent px-2.5 py-1 text-sm font-medium whitespace-nowrap text-foreground-secondary transition-colors duration-0 outline-none md:min-h-0 md:min-w-0 group-data-vertical/tabs:w-full group-data-vertical/tabs:justify-start group-data-vertical/tabs:py-[calc(--spacing(1.25))] hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-50 has-data-[icon=inline-end]:pr-1 has-data-[icon=inline-start]:pl-1 aria-disabled:pointer-events-none aria-disabled:opacity-50 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-3.5",
         "group-data-[variant=line]/tabs-list:rounded-none group-data-[variant=line]/tabs-list:bg-transparent group-data-[variant=line]/tabs-list:data-active:border-transparent group-data-[variant=line]/tabs-list:data-active:bg-transparent group-data-[variant=line]/tabs-list:data-active:shadow-none",
         "data-active:border-border data-active:bg-sheet data-active:text-foreground-strong data-active:shadow-[var(--shadow-sheet)]",
         className
@@ -85,7 +85,10 @@ function TabsTrigger({
       {count !== undefined && (
         <span
           data-slot="tabs-count"
-          className="font-mono text-xs font-normal tabular-nums text-muted-foreground"
+          className={cn(
+            "font-mono text-xs font-normal tabular-nums text-muted-foreground",
+            count === 0 && "opacity-55"
+          )}
         >
           {count.toLocaleString()}
         </span>

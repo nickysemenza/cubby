@@ -1,7 +1,7 @@
 import CubbyKit
 import SwiftUI
 
-/// Layer 5 — Machinery specimens (`IridescentProposalModifier`, `ProvenanceChip` + `WhatIfSheet`,
+/// Layer 5 — Machinery specimens (`IridescentProposalModifier` quiet proposal edge, `ProvenanceChip` + `WhatIfSheet`,
 /// `DataQualityInspectorRail`, `LifecycleStepperView`, `CameraCaptureTrayView`,
 /// `StackedPhotoReviewDeckView`).
 enum KitchenSinkMachinerySection {
@@ -12,7 +12,7 @@ enum KitchenSinkMachinerySection {
             title: "IridescentProposalModifier",
             files: ["Machinery/IridescentProposalModifier.swift"],
             summary:
-                "Turning AngularGradient border reserved exclusively for unconfirmed AI/machinery proposals; stills under Reduce Motion."
+                "Quiet static 1pt proposalBorder with a subtle proposalSurface tint, reserved for unconfirmed proposals; no animation, no rainbow."
         ) { IridescentProposalSpecimen(config: $0) },
         .rendered(
             "provenanceChip",
@@ -20,7 +20,7 @@ enum KitchenSinkMachinerySection {
             title: "ProvenanceChip & WhatIfSheet",
             files: ["Machinery/ProvenanceChip.swift"],
             summary:
-                "Inherited, AI suggested, Direct, and Conflict chips opening the interactive WhatIfSheet cascade preview."
+                "Inherited, Suggested, Direct, and Conflict chips opening the interactive WhatIfSheet cascade preview."
         ) { ProvenanceChipSpecimen(config: $0) },
         .rendered(
             "dataQualityInspectorRail",
@@ -28,7 +28,7 @@ enum KitchenSinkMachinerySection {
             title: "DataQualityInspectorRail",
             files: ["Machinery/DataQualityInspectorRail.swift"],
             summary:
-                "Validation rail combining quality score meter, iridescent pending proposals, gap cards, provenance well, and dossier CTA."
+                "Validation rail combining quality score meter, quiet Suggested proposals, gap cards, provenance well, and dossier CTA."
         ) { DataQualityInspectorRailSpecimen(config: $0) },
         .rendered(
             "lifecycleStepper",
@@ -71,14 +71,12 @@ private struct IridescentProposalSpecimen: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: CubbyTokens.Space.md) {
-            SheetCard(spacing: CubbyTokens.Space.sm) {
-                HStack(spacing: CubbyTokens.Space.xs) {
-                    Image(systemName: "sparkle")
-                        .font(.footnote.weight(.semibold))
-                        .foregroundStyle(CubbyTokens.info)
-                    Text(isUnconfirmed ? "Proposed storage location" : "Confirmed storage location")
-                        .font(.cubbyTitle)
+            VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
+                if isUnconfirmed {
+                    Text("Suggested").cubbyEyebrow()
                 }
+                Text(isUnconfirmed ? "Proposed storage location" : "Confirmed storage location")
+                    .font(.cubbyTitle)
                 Text(
                     config.worstCase
                         ? "Move “Whole-Grain Rolled Oats (2.2 kg)” to Pantry Shelf B-14 based on 4 prior receipts."
@@ -100,15 +98,14 @@ private struct IridescentProposalSpecimen: View {
                     ActionChip(outcome: .change, text: "Set location")
                 }
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(CubbyTokens.Space.md)
+            .sunroomSurface(.sheet, fill: isUnconfirmed ? CubbyTokens.proposalSurface : CubbyTokens.surface)
             .iridescentProposal(isUnconfirmed)
 
-            Text(
-                config.reduceMotion
-                    ? "Reduce Motion active: iridescent border stays still."
-                    : "Border rotates slowly when unconfirmed and disappears upon confirmation."
-            )
-            .font(.caption)
-            .foregroundStyle(CubbyTokens.graphiteSecondary)
+            Text("The quiet proposal edge and tint stay still and disappear upon confirmation.")
+                .font(.caption)
+                .foregroundStyle(CubbyTokens.graphiteSecondary)
         }
     }
 }

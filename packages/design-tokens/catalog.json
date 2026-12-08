@@ -3,13 +3,13 @@
     {
       "id": "surfaces",
       "label": "Surface ladder",
-      "rule": "Concentric Canvas → Tray → Sheet → Well.",
+      "rule": "Flatter paper-and-hairline surfaces: Canvas, Tray (sidebar/edge), Sheet, Well.",
       "names": ["canvas", "tray", "surface", "inset"]
     },
     {
       "id": "neutrals",
       "label": "Neutrals and ink",
-      "rule": "The paper ladder hairlines and its text.",
+      "rule": "Hairlines, input borders, focus fills and text ink.",
       "names": [
         "foreground",
         "foreground-secondary",
@@ -17,6 +17,8 @@
         "hairline",
         "hairline-strong",
         "input-border",
+        "input-border-hover",
+        "menu-focus",
         "slate",
         "neutral-status"
       ]
@@ -72,14 +74,16 @@
     },
     {
       "id": "interaction",
-      "label": "Primary action and link",
-      "rule": "One filled CTA per view; links are blue.",
+      "label": "Primary action, links and proposals",
+      "rule": "One filled CTA per view; links are blue; proposals use a quiet 1px tinted border.",
       "names": [
         "interaction",
         "interaction-hover",
         "on-accent",
         "link",
         "link-surface",
+        "proposal-border",
+        "proposal-surface",
         "action-create",
         "action-create-surface",
         "action-change",
@@ -122,38 +126,38 @@
     {
       "name": "tray",
       "token": "radius-tray",
-      "value": "18px",
-      "px": 18
+      "value": "10px",
+      "px": 10
     },
     {
       "name": "sheet",
       "token": "radius-sheet",
-      "value": "13px",
-      "px": 13
+      "value": "8px",
+      "px": 8
     },
     {
       "name": "well",
       "token": "radius-well",
-      "value": "9px",
-      "px": 9
+      "value": "6px",
+      "px": 6
     },
     {
       "name": "control",
       "token": "radius-control",
-      "value": "9px",
-      "px": 9
+      "value": "6px",
+      "px": 6
     },
     {
       "name": "panel",
       "token": "radius-panel",
-      "value": "13px",
-      "px": 13
+      "value": "8px",
+      "px": 8
     },
     {
       "name": "chip",
       "token": "radius-chip",
-      "value": "7px",
-      "px": 7
+      "value": "5px",
+      "px": 5
     },
     {
       "name": "pill",

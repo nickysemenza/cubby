@@ -24,10 +24,12 @@ import type { KernelGapAction } from "@cubby/schemas/kernel/stage";
 import type { ReactNode } from "react";
 
 import { formatInstant } from "~/lib/date-format";
+import { formatCount } from "~/lib/number-format";
 import { DateDisplay } from "~/ui/data-ink/date-display";
 import { Facts } from "~/ui/domain/facts";
 import { Button } from "~/ui/primitives/button";
 import { PayloadBlock } from "~/ui/primitives/code-block";
+import { Disclosure } from "~/ui/surfaces/disclosure";
 
 import { SourceStack } from "./source-stack";
 
@@ -40,6 +42,27 @@ const SOURCE_STATUS = {
   blocked: "blocked",
   failed: "failed",
 } as const satisfies Record<MachineryRowStatus, string>;
+
+/**
+ * Hashes, keys, model and tier: real evidence, but not what a household reads
+ * first. Folded even on a record sheet (a trace).
+ */
+function TechnicalDetails({ children }: { children: ReactNode }) {
+  return (
+    <Disclosure
+      trace
+      summary="Technical details"
+      className="text-xs [&_[data-slot=disclosure-summary]]:text-xs [&_[data-slot=disclosure-summary]]:font-normal [&_[data-slot=disclosure-summary]]:text-muted-foreground"
+    >
+      <div className="grid min-w-0 gap-1.5">{children}</div>
+    </Disclosure>
+  );
+}
+
+/** A spend worth printing: zero and unknown cost say nothing to a household. */
+const costWorthShowing = (
+  micros: number | null | undefined,
+): micros is number => micros != null && micros > 0;
 
 /** An unknown paid call requires a member decision before another send. */
 const unknownCall = (gap: MachineryGap) => gap.askState === "unknown";
@@ -56,7 +79,7 @@ function Heading({
     <h3 className="flex flex-wrap items-baseline gap-x-2 text-xs font-medium">
       {children}
       <span className="font-mono font-normal text-muted-foreground tabular-nums">
-        {note ?? coverage.total}
+        {note ?? formatCount(coverage.total)}
       </span>
     </h3>
   );
@@ -117,7 +140,8 @@ function GapDetail({
       {explain && gap.declaredBy ? <GapExplanation gap={gap} /> : null}
       {gap.queue ? (
         <p className="tabular-nums">
-          {gap.queue.position} of {gap.queue.of} in line ·{" "}
+          {formatCount(gap.queue.position)} of {formatCount(gap.queue.of)} in
+          line ·{" "}
           {machineryEtaLabel(gap.queue.eta ? instant(gap.queue.eta) : null)}
         </p>
       ) : null}
@@ -226,26 +250,37 @@ function InputDetail({ input }: { input: MachineryInput }) {
       ) : null}
       {answer ? (
         <>
-          <Facts
-            layout="inline"
-            className="text-xs"
-            facts={[
-              { label: "Model", value: answer.model ?? "None" },
-              { label: "Tier", value: answer.tier ?? "None" },
-              {
-                label: "Cost",
-                value:
-                  answer.costMicros === null
-                    ? "None"
-                    : machineryCostLabel(answer.costMicros),
-                className: "font-mono tabular-nums",
-              },
-            ]}
-          />
-          <PayloadBlock label="Input hash" value={answer.inputHash} />
           {answer.rawError ? (
             <PayloadBlock label="Raw error" value={answer.rawError} />
           ) : null}
+          <TechnicalDetails>
+            {answer.model ||
+            answer.tier ||
+            costWorthShowing(answer.costMicros) ? (
+              <Facts
+                layout="inline"
+                className="text-xs"
+                facts={[
+                  ...(answer.model
+                    ? [{ label: "Model", value: answer.model }]
+                    : []),
+                  ...(answer.tier
+                    ? [{ label: "Tier", value: answer.tier }]
+                    : []),
+                  ...(costWorthShowing(answer.costMicros)
+                    ? [
+                        {
+                          label: "Cost",
+                          value: machineryCostLabel(answer.costMicros),
+                          className: "font-mono tabular-nums",
+                        },
+                      ]
+                    : []),
+                ]}
+              />
+            ) : null}
+            <PayloadBlock label="Input hash" value={answer.inputHash} />
+          </TechnicalDetails>
         </>
       ) : null}
     </>
@@ -268,11 +303,14 @@ function Drift({
     >
       <h3 className="text-xs font-medium">Proposed change</h3>
       <p className="text-xs tabular-nums">
-        New evidence or a Sweep proposed this change. Approving issues{" "}
-        {drift.askCount} {drift.askCount === 1 ? "ask" : "asks"}
+        New evidence or a routine check suggested this change. If you approve,
+        Cubby will run {formatCount(drift.askCount)} more{" "}
+        {drift.askCount === 1 ? "check" : "checks"}
         {drift.estimatedCostMicros === null
-          ? " of unknown cost"
-          : ` for about ${machineryCostLabel(drift.estimatedCostMicros)}`}
+          ? ", at a cost it can't estimate yet"
+          : costWorthShowing(drift.estimatedCostMicros)
+            ? `, costing about ${machineryCostLabel(drift.estimatedCostMicros)}`
+            : ""}
         .
       </p>
       <PayloadBlock
@@ -299,8 +337,10 @@ function Drift({
           </Button>
         </div>
       ) : null}
-      <PayloadBlock label="Proposal hash" value={drift.proposalHash} />
-      <PayloadBlock label="Inputs hash" value={drift.inputsHash} />
+      <TechnicalDetails>
+        <PayloadBlock label="Proposal hash" value={drift.proposalHash} />
+        <PayloadBlock label="Inputs hash" value={drift.inputsHash} />
+      </TechnicalDetails>
     </section>
   );
 }
@@ -309,8 +349,9 @@ function Drift({
  * Everything happening to one record or one field (ADR 0029 section 10):
  * every gap with its actions, every input in the order the reconciler used
  * it, then drift. Cubby's routine work sits here at the same weight as a
- * member's. Row status is always a visible word. Nothing folds: raw values,
- * hashes and errors print in place, each with Copy.
+ * member's. Row status is always a visible word. Errors print in place;
+ * hashes, keys, model and tier sit under a folded "Technical details", each
+ * with Copy.
  */
 export function MachineryPanel({
   read,
@@ -401,10 +442,12 @@ export function MachineryPanel({
                   null,
                 )}
               </p>
-              <PayloadBlock label="Pass key" value={pass.key} />
               {pass.lastError ? (
                 <PayloadBlock label="Error" value={pass.lastError} />
               ) : null}
+              <TechnicalDetails>
+                <PayloadBlock label="Pass key" value={pass.key} />
+              </TechnicalDetails>
             </div>
           ))}
         </section>
@@ -437,15 +480,24 @@ export function MachineryPanel({
           This read was cut at its size limit; later rows are not shown.
         </p>
       ) : null}
-      <p className="text-xs text-muted-foreground tabular-nums">
-        Total cost {machineryCostLabel(read.totalCostMicros)}
-        {read.computedAt ? (
-          <>
-            {" "}
-            · worked out <DateDisplay timestamp={read.computedAt} />
-          </>
-        ) : null}
-      </p>
+      {costWorthShowing(read.totalCostMicros) || read.computedAt ? (
+        <p className="text-xs text-muted-foreground tabular-nums">
+          {costWorthShowing(read.totalCostMicros)
+            ? `Total cost ${machineryCostLabel(read.totalCostMicros)}`
+            : null}
+          {costWorthShowing(read.totalCostMicros) && read.computedAt
+            ? " · "
+            : null}
+          {read.computedAt ? (
+            <>
+              {costWorthShowing(read.totalCostMicros)
+                ? "worked out "
+                : "Worked out "}
+              <DateDisplay timestamp={read.computedAt} />
+            </>
+          ) : null}
+        </p>
+      ) : null}
     </section>
   );
 }

@@ -3,12 +3,12 @@ import {
   type AiCacheStatus,
   type Confidence,
 } from "@cubby/schemas/ai";
-import { SparkleIcon } from "@phosphor-icons/react/dist/csr/Sparkle";
 import { cn } from "cn";
 import { type KeyboardEvent, type ReactNode, useEffect, useRef } from "react";
 
 import { DateDisplay } from "~/ui/data-ink/date-display";
 import { badgeToneTextClass, statusTone } from "~/ui/data-ink/status-tone";
+import { IridescentProposalFrame } from "~/ui/machinery/iridescent-proposal-frame";
 import { Button } from "~/ui/primitives/button";
 import { Description } from "~/ui/primitives/description";
 import { KeyHint } from "~/ui/primitives/key-hint";
@@ -120,7 +120,7 @@ export function AiTextDiff({
  * queue's USDA match, where the editor's own Apply is the acceptance).
  */
 export function AiProposalCard({
-  label = "AI suggestion",
+  label = "Suggested",
   confidence,
   reasoning,
   provenance,
@@ -173,11 +173,12 @@ export function AiProposalCard({
   };
 
   return (
-    <div className="border border-border bg-muted/30 p-2 text-sm">
+    // The quiet proposal frame marks an unconfirmed answer; the label says so
+    // in words, so the frame never carries the meaning alone.
+    <IridescentProposalFrame innerClassName="p-2 text-sm">
       <Stack gap="xs">
         <Row align="center" gap="sm" wrap>
-          <SparkleIcon className="size-3 text-muted-foreground" />
-          <span className="font-medium">{label}:</span>
+          <span className="font-medium">{label}</span>
           <span className={cn("tabular-nums", confidenceColor[confidence])}>
             {formatConfidence(probability, confidence)}
           </span>
@@ -224,7 +225,7 @@ export function AiProposalCard({
             <Row
               align="center"
               gap="sm"
-              className="ml-auto hidden text-2xs text-muted-foreground sm:flex"
+              className="ms-auto hidden text-2xs text-muted-foreground sm:flex"
             >
               {onAccept && <KeyHint keys={["↵"]}>{acceptLabel}</KeyHint>}
               {onDismiss && <KeyHint keys={["esc"]}>{dismissLabel}</KeyHint>}
@@ -232,6 +233,6 @@ export function AiProposalCard({
           </Row>
         )}
       </Stack>
-    </div>
+    </IridescentProposalFrame>
   );
 }

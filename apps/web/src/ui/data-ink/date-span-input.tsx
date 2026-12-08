@@ -77,17 +77,22 @@ export function DateSpanInput({
             ref={inputRef}
             id={id}
             variant="outline"
-            aria-label={label}
+            // The name keeps the visible summary (WCAG 2.5.3) so a screen
+            // reader hears the chosen range, not just the field label.
+            aria-label={`${label}: ${summary}`}
             aria-invalid={invalid || undefined}
             aria-describedby={describedBy}
-            className="w-full justify-start font-normal"
+            className="w-full justify-start border-input-border font-normal hover:border-input-border-hover"
           />
         }
       >
         <CalendarIcon aria-hidden className="size-3.5 text-muted-foreground" />
         {summary}
       </PopoverTrigger>
-      <PopoverContent align="start" className="w-auto max-w-[calc(100vw-2rem)]">
+      <PopoverContent
+        align="start"
+        className="w-auto max-w-[min(calc(100%-2rem),var(--available-width,100%))]"
+      >
         {semantics === "deadline" && (
           <Picker
             mode="segmented"

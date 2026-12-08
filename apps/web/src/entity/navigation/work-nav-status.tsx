@@ -1,15 +1,15 @@
 import { WarningIcon } from "@phosphor-icons/react/dist/csr/Warning";
 import { useQuery } from "@tanstack/react-query";
+import { Link } from "@tanstack/react-router";
+import { cn } from "cn";
 
 import { machinery } from "~/integrations/tanstack-query/generated/domains/machinery.gen";
 import { workQueue } from "~/integrations/tanstack-query/generated/domains/workQueue.gen";
 import { useHydrated } from "~/lib/hooks/use-hydrated";
 import { formatCount } from "~/lib/number-format";
-import {
-  type DispatchStatus,
-  DispatchWidget,
-} from "~/ui/machinery/dispatch-widget";
+import { RunningPulse } from "~/ui/machinery/running-pulse";
 import { BackgroundRefreshStatus } from "~/ui/primitives/background-refresh-status";
+import { Badge } from "~/ui/primitives/badge";
 
 import {
   BadgeCount,
@@ -47,15 +47,23 @@ function useWorkNavStatus() {
 /** Re-read live work only while something is running; idle, it never polls. */
 const RUNNING_REFRESH_MS = 20_000;
 
+type ShellWork = {
+  /** Background work items running right now; undefined until the read lands. */
+  running: number | undefined;
+  /** Ready or waiting items behind them. */
+  queued: number | undefined;
+  /** Work that cannot finish on its own. */
+  stuck: number;
+};
+
 /**
- * The sidebar Dispatch card's signals: running and queued background work
- * from `machinery.backgroundWork` (the same read System → Pipelines shows) and
- * the Needs-you and stuck counts from `workQueue.status`. While work is
- * running the read refreshes, since the database is awake anyway; once the
- * household is idle it stops, so the shell never keeps a scale-to-zero
- * database awake.
+ * Running and queued background work from `machinery.backgroundWork` (the
+ * same read System → Pipelines shows) and the stuck count from
+ * `workQueue.status`. While work is running the read refreshes, since the
+ * database is awake anyway; once the household is idle it stops, so the shell
+ * never keeps a scale-to-zero database awake.
  */
-function useDispatchStatus(): DispatchStatus {
+function useShellWork(): ShellWork {
   const hydrated = useHydrated();
   const nav = useWorkNavStatus();
   const work = useQuery({
@@ -77,58 +85,101 @@ function useDispatchStatus(): DispatchStatus {
       else queued += group.count;
     }
   }
-  return {
-    running,
-    queued,
-    needsYou: nav.needsYou,
-    stuck: nav.stuckCount,
-    behind: nav.behind || (hydrated && work.isError),
-  };
+  return { running, queued, stuck: nav.stuckCount };
 }
 
-/** The sidebar's pinned live-work card, or its rail mark when collapsed. */
-export function ShellDispatch({ variant }: { variant: "card" | "rail" }) {
-  const status = useDispatchStatus();
+function workPhrases({ running = 0, queued = 0, stuck }: ShellWork) {
+  return [
+    running > 0 ? `${formatCount(running)} running` : null,
+    queued > 0 ? `${formatCount(queued)} queued` : null,
+    stuck > 0 ? `${formatCount(stuck)} stuck` : null,
+  ].filter((phrase) => phrase !== null);
+}
+
+/**
+ * The sidebar's quiet background-work line, pinned under the scrolling tree:
+ * `● 1 running · 3 queued`, a stuck count in warning ink, and the shell's
+ * refresh status. Needs you lives on the Work row's own count, so this line
+ * never repeats it; when everything is idle it renders nothing. The rail
+ * variant keeps only the running dot.
+ */
+export function ShellWorkStatus({ variant }: { variant: "line" | "rail" }) {
+  const status = useShellWork();
+  const phrases = workPhrases(status);
+  const active = (status.running ?? 0) > 0;
+  const label = phrases.join(", ");
+  if (variant === "rail") {
+    if (phrases.length === 0) return null;
+    return (
+      <Link
+        to="/work"
+        aria-label={`Background work: ${label}`}
+        title={label}
+        className="mx-auto flex size-7 items-center justify-center rounded-well hover:bg-sidebar-accent"
+      >
+        {status.stuck > 0 && !active ? (
+          <WarningIcon aria-hidden className="size-3.5 text-warning-ink" />
+        ) : (
+          <RunningPulse active={active} animate={false} />
+        )}
+      </Link>
+    );
+  }
   return (
-    <DispatchWidget
-      variant={variant}
-      status={status}
-      refreshStatus={<BackgroundRefreshStatus compact />}
-    />
+    // Empty (idle, nothing refreshing) collapses to nothing.
+    <div className="flex min-h-7 min-w-0 items-center justify-between gap-2 px-2 text-xs text-muted-foreground empty:hidden">
+      {phrases.length > 0 ? (
+        <Link
+          to="/work"
+          aria-label={`Background work: ${label}`}
+          className="flex min-w-0 items-center gap-1.5 rounded-well font-mono tabular-nums hover:text-foreground"
+        >
+          <RunningPulse active={active} animate={false} />
+          <span className="min-w-0 truncate">
+            {workPhrases({ ...status, stuck: 0 }).join(" · ")}
+            {status.stuck > 0 ? (
+              <span className="text-warning-ink">
+                {(status.running ?? 0) + (status.queued ?? 0) > 0 ? " · " : ""}
+                {formatCount(status.stuck)} stuck
+              </span>
+            ) : null}
+          </span>
+        </Link>
+      ) : null}
+      <BackgroundRefreshStatus compact />
+    </div>
   );
 }
 
-/** The Needs-you row's trailing signal: the needs-you count, and a glyph while it may be stale. */
+/**
+ * The Work row's trailing signal: the Needs-you count as a citron badge with
+ * its own ink. A count that may be out of date dims quietly instead of
+ * growing a warning glyph; the row's tooltip says why.
+ */
 export function WorkBadgeLink(link: BadgeLinkProps) {
   const { needsYou, behind } = useWorkNavStatus();
   const badge =
-    needsYou || behind ? (
+    needsYou !== undefined && needsYou > 0 ? (
       <span
-        className={
+        className={cn(
           link.railLabel
-            ? "absolute -top-1 -right-1 flex items-center"
-            : "ml-auto flex shrink-0 items-center gap-1 pl-1 font-mono text-xs text-foreground-strong tabular-nums"
-        }
+            ? "absolute -top-1.5 -right-1.5 flex items-center"
+            : "ml-auto flex shrink-0 items-center pl-1",
+          behind && "opacity-60",
+        )}
       >
-        {behind && <BadgeWarning label="May be out of date" />}
-        {needsYou !== undefined &&
-          (needsYou > 0 || (behind && !link.railLabel)) &&
-          (link.railLabel ? (
-            <span className="size-2 rounded-full bg-signal ring-2 ring-sidebar">
-              <span className="sr-only">{formatCount(needsYou)} need you</span>
-            </span>
-          ) : (
-            // Attention is citron: the live Needs-you count, never a domain hue.
-            <span
-              className={
-                needsYou > 0
-                  ? "rounded-full bg-signal px-1.5 leading-4 font-semibold text-signal-ink"
-                  : undefined
-              }
-            >
-              <BadgeCount count={needsYou} noun="need you" />
-            </span>
-          ))}
+        {/* Attention is citron: the live Needs-you count, never a domain hue. */}
+        <Badge
+          variant="signal"
+          size={link.railLabel ? "xs" : "sm"}
+          radius="full"
+          className={cn(
+            "font-mono tabular-nums",
+            link.railLabel && "ring-2 ring-sidebar",
+          )}
+        >
+          <BadgeCount count={needsYou} noun="waiting on you" />
+        </Badge>
       </span>
     ) : null;
   return <BadgeLink {...link} badge={badge} stale={behind} />;
@@ -156,10 +207,15 @@ export function WorkTabStatus() {
   const { needsYou } = useWorkNavStatus();
   if (!needsYou) return null;
   return (
-    <span className="font-mono text-xs font-normal text-muted-foreground tabular-nums">
+    <Badge
+      variant="signal"
+      size="sm"
+      radius="full"
+      className="font-mono tabular-nums"
+    >
       <span aria-hidden="true">{formatCount(needsYou)}</span>
-      <span className="sr-only">, {formatCount(needsYou)} need you</span>
-    </span>
+      <span className="sr-only">, {formatCount(needsYou)} waiting on you</span>
+    </Badge>
   );
 }
 

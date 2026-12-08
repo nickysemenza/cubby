@@ -13,7 +13,8 @@ export function InlineEditActions({
   disabled?: boolean;
 }) {
   return (
-    <>
+    // Phones widen the gap so the two 44px touch targets never overlap.
+    <span className="inline-flex items-center gap-1 max-md:gap-3">
       <Button
         type="button"
         size="icon"
@@ -21,6 +22,7 @@ export function InlineEditActions({
         onClick={onSave}
         disabled={disabled}
         aria-label="Save value"
+        className="text-primary hover:bg-action-create-surface hover:text-primary"
       >
         <CheckIcon aria-hidden />
       </Button>
@@ -34,6 +36,6 @@ export function InlineEditActions({
       >
         <XIcon aria-hidden />
       </Button>
-    </>
+    </span>
   );
 }

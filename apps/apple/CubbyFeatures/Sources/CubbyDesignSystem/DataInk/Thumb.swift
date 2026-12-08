@@ -3,7 +3,7 @@ import Nuke
 import NukeUI
 import SwiftUI
 
-/// A cover image in a 6pt rounded rect with a hairline. A record's own emoji replaces any cover;
+/// A cover image in a `radiusControl` (6pt) continuous rounded rect with a hairline. A record's own emoji replaces any cover;
 /// otherwise the placeholder is inset tone plus the entity's own glyph, so a row without a photo
 /// still says what kind of record it is.
 ///
@@ -62,7 +62,7 @@ package struct Thumb: View {
     private var platePadding: CGFloat { plated ? min(frameWidth, frameHeight) * 0.1 : 0 }
 
     package var body: some View {
-        RoundedRectangle(cornerRadius: CubbyTokens.radiusControl)
+        RoundedRectangle(cornerRadius: CubbyTokens.radiusControl, style: .continuous)
             .fill(plated ? Self.plate : CubbyTokens.inset)
             .overlay {
                 if let emoji, !emoji.isEmpty {
@@ -107,14 +107,14 @@ package struct Thumb: View {
                 }
             }
             .overlay(
-                RoundedRectangle(cornerRadius: CubbyTokens.radiusControl)
+                RoundedRectangle(cornerRadius: CubbyTokens.radiusControl, style: .continuous)
                     .strokeBorder(
                         (url == nil && localImage == nil) || emoji?.isEmpty == false
                             ? CubbyTokens.hairline
                             : (colorScheme == .dark ? Color.white : Color.black).opacity(0.1),
                         lineWidth: 1 / displayScale)
             )
-            .clipShape(RoundedRectangle(cornerRadius: CubbyTokens.radiusControl))
+            .clipShape(RoundedRectangle(cornerRadius: CubbyTokens.radiusControl, style: .continuous))
             .frame(width: frameWidth, height: frameHeight)
             .accessibilityHidden(true)
             .onChange(of: url) {

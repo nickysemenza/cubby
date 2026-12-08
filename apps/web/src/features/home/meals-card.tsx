@@ -1,5 +1,6 @@
 import { fieldValueOf } from "@cubby/schemas/field-envelope";
 import { MEAL_TYPE_LABELS } from "@cubby/schemas/meal-classification";
+import { countLabel } from "@cubby/shared/pluralize";
 import { useSuspenseQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { cn } from "cn";
@@ -11,22 +12,17 @@ import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { EntityDisplayImagesProvider } from "~/entity/entity-media/entity-display-images";
 import { mealListLabel } from "~/features/meal/meal-format";
 import { meal } from "~/integrations/tanstack-query/generated/domains/meal.gen";
+import { formatCount } from "~/lib/number-format";
 import { DenseCellContext } from "~/ui/data-ink/stacked-value";
 import { FieldValueMark } from "~/ui/machinery/value-mark";
 import { Button } from "~/ui/primitives/button";
 import { EmptyState } from "~/ui/primitives/empty-state";
 import { ErrorDisplay } from "~/ui/primitives/error-display";
 import { QuerySection } from "~/ui/primitives/query-section";
-import {
-  DomainDot,
-  SunroomSheet,
-  Tray,
-  TrayHeader,
-  TrayTitle,
-} from "~/ui/surfaces/sunroom";
+import { SunroomSheet } from "~/ui/surfaces/sunroom";
 
 import type { HomeAsOfWindow } from "./home-as-of-window";
-import { HomeList, HomeRow, HomeRowsLoading } from "./home-list";
+import { HomeList, HomeRow, HomeRowsLoading, TodaySection } from "./home-list";
 
 interface TodayMealsOperations {
   upcomingSummary: typeof meal.upcomingSummary;
@@ -37,30 +33,20 @@ const MEAL_ROWS = 5;
 /** The recurring meal verbs: "What can I make?" and the shopping list. */
 const mealActions = actionsForSurface("home-quick");
 
-function TonightsTable({ children }: { children: ReactNode }) {
+function MealsSection({ children }: { children: ReactNode }) {
   return (
-    <Tray aria-labelledby="today-meals">
-      <TrayHeader>
-        <TrayTitle id="today-meals">
-          <DomainDot domain="cook" />
-          Tonight&rsquo;s table
-        </TrayTitle>
-        <Button
-          size="sm"
-          variant="ghost"
-          nativeButton={false}
-          render={<Link to="/meals" />}
-        >
-          Week plan →
-        </Button>
-      </TrayHeader>
+    <TodaySection
+      id="today-meals"
+      title="Meals"
+      action={<Link to="/meals">Week plan</Link>}
+    >
       <SunroomSheet className="px-3.5 py-3">{children}</SunroomSheet>
-    </Tray>
+    </TodaySection>
   );
 }
 
 /**
- * Home's Tonight's table: today's planned meals lead, then what's planned up
+ * Today's Meals: today's planned meals lead, then what's planned up
  * to a week out, read from a bounded projection over the calendar's canonical
  * date ordering.
  *
@@ -73,9 +59,9 @@ export function TodayMeals(props: Parameters<typeof TodayMealsContent>[0]) {
       title="meals"
       resetKey={props.asOf.meals.from}
       fallback={
-        <TonightsTable>
+        <MealsSection>
           <HomeRowsLoading label="Loading meals" rows={2} />
-        </TonightsTable>
+        </MealsSection>
       }
     >
       <TodayMealsContent {...props} />
@@ -97,7 +83,7 @@ function TodayMealsContent({
   const later = meals.length - MEAL_ROWS;
   const tonight = meals.filter((item) => item.date === asOf.meals.from);
   return (
-    <TonightsTable>
+    <MealsSection>
       {mealsQuery.isError ? (
         <ErrorDisplay
           error={mealsQuery.error}
@@ -121,9 +107,7 @@ function TodayMealsContent({
             <p className="mb-1.5 text-xs text-muted-foreground">
               {tonight.length === 0
                 ? "Nothing planned for today yet."
-                : tonight.length === 1
-                  ? "1 meal planned today"
-                  : `${tonight.length} meals planned today`}
+                : `${countLabel(tonight.length, "meal")} planned today`}
             </p>
             <HomeList label="Meals ahead">
               {meals.slice(0, MEAL_ROWS).map((item) => {
@@ -168,7 +152,9 @@ function TodayMealsContent({
         </EntityDisplayImagesProvider>
       )}
       <p className="mt-2 flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
-        {later > 0 && <span className="me-1">{later} more this week</span>}
+        {later > 0 && (
+          <span className="me-1">{formatCount(later)} more this week</span>
+        )}
         {mealActions.map((action) => (
           <Button
             key={action.id}
@@ -182,6 +168,6 @@ function TodayMealsContent({
           </Button>
         ))}
       </p>
-    </TonightsTable>
+    </MealsSection>
   );
 }

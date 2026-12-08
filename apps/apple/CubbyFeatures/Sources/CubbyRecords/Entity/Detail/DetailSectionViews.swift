@@ -144,7 +144,7 @@ struct EntityHeroView<Actions: View>: View {
                 }
             }
             .background(CubbyTokens.inset)
-            .clipShape(RoundedRectangle(cornerRadius: CubbyTokens.radiusControl))
+            .clipShape(RoundedRectangle(cornerRadius: CubbyTokens.radiusControl, style: .continuous))
             .clipped()
             .overlay(alignment: .topLeading) {
                 // The 56pt thumb is too small for a corner pill; its "Borrowed · …" caption says it.
@@ -153,7 +153,7 @@ struct EntityHeroView<Actions: View>: View {
                 }
             }
             .overlay {
-                RoundedRectangle(cornerRadius: CubbyTokens.radiusControl).strokeBorder(
+                RoundedRectangle(cornerRadius: CubbyTokens.radiusControl, style: .continuous).strokeBorder(
                     CubbyTokens.hairline, lineWidth: CubbyTokens.hairlineWidth)
             }
         }
@@ -206,12 +206,13 @@ struct EntityHeroView<Actions: View>: View {
                     .padding(.vertical, 3)
                     // A rounded rect, not a capsule, so a wrapped second line keeps its corners.
                     .background(
-                        RoundedRectangle(cornerRadius: CubbyTokens.radiusControl).fill(
+                        RoundedRectangle(cornerRadius: CubbyTokens.radiusControl, style: .continuous).fill(
                             CubbyTokens.inset)
                     )
                     .overlay(
-                        RoundedRectangle(cornerRadius: CubbyTokens.radiusControl).strokeBorder(
-                            CubbyTokens.hairline, lineWidth: CubbyTokens.hairlineWidth))
+                        RoundedRectangle(cornerRadius: CubbyTokens.radiusControl, style: .continuous)
+                            .strokeBorder(
+                                CubbyTokens.hairline, lineWidth: CubbyTokens.hairlineWidth))
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("Why this cover image")

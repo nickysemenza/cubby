@@ -48,7 +48,7 @@ export function ListTotalSummary({
   }));
   if (values.length === 0) return null;
   return (
-    <div className="flex min-w-0 flex-wrap items-baseline gap-x-2 text-xs [&_dd]:font-mono [&_dd]:font-semibold [&_dd]:text-foreground-strong [&_dl]:flex-wrap [&_dl]:text-xs">
+    <div className="flex min-w-0 flex-wrap items-baseline gap-x-2 text-xs [&_dd]:font-mono [&_dd]:font-normal [&_dd]:text-foreground-strong [&_dl]:flex-wrap [&_dl]:text-xs">
       {scopeLabel && (
         <span className="text-muted-foreground">{scopeLabel}</span>
       )}

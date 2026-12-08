@@ -20,6 +20,7 @@ import { readRecordField } from "~/entity/entity-references";
 import type { DetailEntity } from "~/entity/model/detail-contracts";
 import { useHydrated } from "~/lib/hooks/use-hydrated";
 import type { RecordPillFact } from "~/ui/domain/record-pill";
+import { Skeleton } from "~/ui/primitives/skeleton";
 
 import { recordFact, recordQualifier } from "../record-pill-identity";
 import { InlineRefLink } from "./inline";
@@ -236,10 +237,7 @@ export function ByIdRefLink({
         aria-busy="true"
         className={cn("inline-flex items-center", className)}
       >
-        <span
-          aria-hidden="true"
-          className="h-3.5 w-24 rounded-md bg-muted motion-safe:animate-pulse"
-        />
+        <Skeleton className="h-3.5 w-24 rounded-chip" />
         <span className="sr-only">Loading…</span>
       </output>
     );

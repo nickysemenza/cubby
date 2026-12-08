@@ -57,7 +57,7 @@ package struct ChoiceStrip<Value: Hashable>: View {
                                 isOn ? CubbyTokens.foreground : CubbyTokens.graphiteSecondary
                             )
                             .background(
-                                RoundedRectangle(cornerRadius: CubbyTokens.radiusControl)
+                                RoundedRectangle(cornerRadius: CubbyTokens.radiusControl, style: .continuous)
                                     .fill(isOn ? CubbyTokens.surface : Color.clear)
                             )
                             .contentShape(Rectangle())
@@ -68,7 +68,7 @@ package struct ChoiceStrip<Value: Hashable>: View {
             }
             .padding(2)
             .background(
-                RoundedRectangle(cornerRadius: CubbyTokens.radiusControl)
+                RoundedRectangle(cornerRadius: CubbyTokens.radiusControl, style: .continuous)
                     .fill(CubbyTokens.inset)
             )
             .fixedSize()

@@ -58,7 +58,10 @@ function LedgerRowsLoading({
   count?: number;
 }) {
   return (
-    <FlowContentStatus label={label} className="border border-border bg-card">
+    <FlowContentStatus
+      label={label}
+      className="overflow-hidden rounded-sheet border border-border bg-card"
+    >
       {/* Page renders the actual identity before this Suspense fallback. This
           band stands in for the list's toolbar instead of repeating a second
           title-shaped block beneath it. */}
@@ -92,23 +95,21 @@ export function DetailSpecPlateLoading({
   showHeading?: boolean;
 }) {
   return (
-    <FlowContentStatus label={label}>
+    <FlowContentStatus
+      label={label}
+      className="overflow-hidden rounded-sheet border border-border bg-card"
+    >
       {showHeading && (
-        <div className="border border-border bg-card px-4 py-3">
+        <div className="border-b border-border px-4 py-3">
           <p className="text-xs text-muted-foreground">{label}</p>
           <Skeleton className="mt-2 h-8 w-64 max-w-full" />
         </div>
       )}
-      <div
-        className={cn(
-          "grid border-border sm:grid-cols-2",
-          showHeading && "border-x",
-        )}
-      >
+      <div className="grid border-border sm:grid-cols-2">
         {Array.from({ length: 6 }, (_, index) => (
           <div
             key={index}
-            className="border-b border-border p-4 sm:odd:border-r"
+            className="border-b border-border p-4 last:border-b-0 sm:odd:border-r sm:nth-last-2:border-b-0"
           >
             <Skeleton className="mb-2 h-2.5 w-20" />
             <Skeleton className="h-4 w-3/5" />
@@ -128,11 +129,14 @@ export function DashboardSectionLoading({
   sections?: number;
 }) {
   return (
-    <FlowContentStatus label={label}>
-      <p className="border border-border bg-muted/40 px-4 py-2 text-xs text-muted-foreground">
+    <FlowContentStatus
+      label={label}
+      className="overflow-hidden rounded-sheet border border-border bg-card"
+    >
+      <p className="border-b border-border bg-muted/40 px-4 py-2 text-xs text-muted-foreground">
         {label}
       </p>
-      <div className="divide-y divide-border border-x border-b border-border">
+      <div className="divide-y divide-border">
         {Array.from({ length: sections }, (_, index) => (
           <section key={index} className="p-4" aria-hidden="true">
             <Skeleton className="mb-4 h-3 w-32" />

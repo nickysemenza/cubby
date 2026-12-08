@@ -18,7 +18,7 @@ function UiCatalogRoute() {
   const search = Route.useSearch();
   const navigate = Route.useNavigate();
   return (
-    <Page variant="list" listChrome="workbench" title="Design system">
+    <Page variant="list" title="Design system">
       <UiCatalogPage
         search={search}
         onSearchChange={(patch: Partial<UiCatalogSearch>) =>

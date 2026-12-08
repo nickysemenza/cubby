@@ -5,6 +5,7 @@ import {
 import type { BrowserRoutedEntity } from "@cubby/schemas/entity-manifest";
 import type { ListGroupBy } from "@cubby/schemas/pagination";
 import { CalendarCheckIcon } from "@phosphor-icons/react/dist/csr/CalendarCheck";
+import { CardsIcon } from "@phosphor-icons/react/dist/csr/Cards";
 import { CaretDownIcon } from "@phosphor-icons/react/dist/csr/CaretDown";
 import { CheckIcon } from "@phosphor-icons/react/dist/csr/Check";
 import { GridFourIcon } from "@phosphor-icons/react/dist/csr/GridFour";
@@ -94,7 +95,7 @@ function ListViewMenu({ entity }: { entity: BrowserRoutedEntity }) {
           {
             value: "compact",
             label: listPresentationLabel("compact") ?? "Compact",
-            icon: GridNineIcon,
+            icon: CardsIcon,
           },
         ]
       : [choice];
@@ -181,16 +182,19 @@ function ListViewMenu({ entity }: { entity: BrowserRoutedEntity }) {
               aria-label={`${option.label} view`}
               aria-current={option.value === selected ? "true" : undefined}
               disabled={Boolean(option.reason)}
-              title={option.reason ?? undefined}
               onClick={() => onValueChange(option.value)}
             >
-              {option.icon && <option.icon className="size-3.5" />}
-              {option.label}
-              {option.reason && (
-                <span className="sr-only">: {option.reason}</span>
-              )}
+              {option.icon && <option.icon className="size-3.5 shrink-0" />}
+              <span className="flex min-w-0 flex-col">
+                <span>{option.label}</span>
+                {option.reason && (
+                  <span className="max-w-56 text-xs whitespace-normal text-muted-foreground">
+                    {option.reason}
+                  </span>
+                )}
+              </span>
               {option.value === selected && (
-                <CheckIcon className="ml-auto size-3.5" />
+                <CheckIcon className="ml-auto size-3.5 shrink-0" />
               )}
             </DropdownMenuItem>
           ))}

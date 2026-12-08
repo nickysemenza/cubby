@@ -2,6 +2,7 @@ import type { DecisionStep } from "@cubby/schemas/decision-step";
 import { type ReactNode, useEffect, useId, useRef, useState } from "react";
 
 import { RecordDot, RecordList, RecordRow } from "./record-list";
+import { StageGlyph } from "./state-badge";
 
 import "./decision-steps.css";
 
@@ -61,107 +62,115 @@ export function DecisionSteps({
   }, [effectiveKey]);
 
   return (
-    <div
-      ref={root}
-      className="decision-steps"
-      data-with-media={media ? "" : undefined}
-    >
-      {media ? <div className="decision-steps-media">{media}</div> : null}
-      <RecordList
-        variant="timeline"
-        aria-label={label}
-        className="decision-steps-ledger"
-      >
-        {steps.map((step, index) => {
-          const expanded = effectiveKey === step.key;
-          const disabled =
-            step.status === "blocked" || step.status === "not_needed";
-          const bodyId = `${id}-body-${index}`;
-          const triggerId = `${id}-trigger-${index}`;
-          return (
-            <RecordRow
-              key={step.key}
-              leading={
-                <RecordDot
-                  label={statusLabel[step.status]}
-                  state={
-                    step.status === "done"
-                      ? "done"
-                      : step.status === "not_needed"
-                        ? "skipped"
-                        : step.status === "blocked"
-                          ? "not_reached"
+    // The outer box is the size container; the layout below queries it.
+    <div ref={root} className="decision-steps-container">
+      <div className="decision-steps" data-with-media={media ? "" : undefined}>
+        {media ? <div className="decision-steps-media">{media}</div> : null}
+        <RecordList
+          variant="timeline"
+          aria-label={label}
+          className="decision-steps-ledger"
+        >
+          {steps.map((step, index) => {
+            const expanded = effectiveKey === step.key;
+            const disabled =
+              step.status === "blocked" || step.status === "not_needed";
+            const bodyId = `${id}-body-${index}`;
+            const triggerId = `${id}-trigger-${index}`;
+            return (
+              <RecordRow
+                key={step.key}
+                leading={
+                  step.status === "needs_input" ? (
+                    // The Needs you square in its inked mark, not a bare
+                    // signal-colour dot that vanishes on a light surface.
+                    <span
+                      className="flex h-5 items-center justify-center"
+                      title={statusLabel.needs_input}
+                      data-record-dot="needs"
+                    >
+                      <StageGlyph stage="needs_you" />
+                      <span className="sr-only">{statusLabel.needs_input}</span>
+                    </span>
+                  ) : (
+                    <RecordDot
+                      label={statusLabel[step.status]}
+                      state={
+                        step.status === "done"
+                          ? "done"
+                          : step.status === "not_needed"
+                            ? "skipped"
+                            : "not_reached"
+                      }
+                    />
+                  )
+                }
+                primary={
+                  <>
+                    <span className="font-medium">{step.label}</span>
+                    <span
+                      className="decision-step-summary"
+                      data-create={
+                        step.key === "product" && step.action === "create"
+                          ? ""
                           : undefined
-                  }
-                  color={
-                    step.status === "needs_input" ? "var(--signal)" : undefined
-                  }
-                />
-              }
-              primary={
-                <>
-                  <span className="font-medium">{step.label}</span>
-                  <span
-                    className="decision-step-summary"
-                    data-create={
-                      step.key === "product" && step.action === "create"
-                        ? ""
-                        : undefined
-                    }
+                      }
+                    >
+                      {[step.summary, step.blockedReason]
+                        .filter(Boolean)
+                        .join(" · ")}
+                    </span>
+                  </>
+                }
+                actions={
+                  <>
+                    {renderAction?.(step)}
+                    <button
+                      type="button"
+                      id={triggerId}
+                      // Each name starts with the visible word (WCAG 2.5.3).
+                      aria-label={
+                        step.status === "done"
+                          ? `Change ${step.label}`
+                          : disabled
+                            ? `${statusLabel[step.status]}: ${step.label}`
+                            : `${expanded ? "Close" : "Open"} ${step.label}`
+                      }
+                      aria-expanded={expanded}
+                      aria-controls={bodyId}
+                      disabled={disabled}
+                      onClick={() => {
+                        setManuallyOpened(true);
+                        setOpenKey(expanded ? null : step.key);
+                      }}
+                      className="decision-step-trigger"
+                    >
+                      {disabled
+                        ? statusLabel[step.status]
+                        : step.status === "done"
+                          ? "Change"
+                          : expanded
+                            ? "Close"
+                            : "Open"}
+                    </button>
+                  </>
+                }
+                detail={
+                  <section
+                    id={bodyId}
+                    aria-labelledby={triggerId}
+                    tabIndex={-1}
+                    hidden={!expanded}
+                    data-decision-body
                   >
-                    {[step.summary, step.blockedReason]
-                      .filter(Boolean)
-                      .join(" · ")}
-                  </span>
-                </>
-              }
-              actions={
-                <>
-                  {renderAction?.(step)}
-                  <button
-                    type="button"
-                    id={triggerId}
-                    aria-label={
-                      step.status === "done"
-                        ? `Change ${step.label}`
-                        : disabled
-                          ? step.label
-                          : `${expanded ? "Close" : "Open"} ${step.label}`
-                    }
-                    aria-expanded={expanded}
-                    aria-controls={bodyId}
-                    disabled={disabled}
-                    onClick={() => {
-                      setManuallyOpened(true);
-                      setOpenKey(expanded ? null : step.key);
-                    }}
-                    className="decision-step-trigger"
-                  >
-                    {disabled
-                      ? statusLabel[step.status]
-                      : step.status === "done"
-                        ? "change"
-                        : expanded
-                          ? "close"
-                          : "open"}
-                  </button>
-                </>
-              }
-              detail={
-                <section
-                  id={bodyId}
-                  aria-labelledby={triggerId}
-                  tabIndex={-1}
-                  hidden={!expanded}
-                  data-decision-body
-                >
-                  {renderBody(step)}
-                </section>
-              }
-            />
-          );
-        })}
-      </RecordList>
+                    {renderBody(step)}
+                  </section>
+                }
+              />
+            );
+          })}
+        </RecordList>
+      </div>
     </div>
   );
 }

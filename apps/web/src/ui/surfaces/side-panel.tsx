@@ -33,6 +33,7 @@ export const SIDE_PANEL_WIDTH_VAR = "--side-panel-width";
 /** One width for every docked panel in the tab's session. */
 const SIDE_PANEL_WIDTH_KEY = "cubby.side-panel-width";
 const MIN_WIDTH_PX = 320;
+const DEFAULT_WIDTH_PX = 448;
 const MAX_WIDTH_PX = 720;
 /** Room the record list keeps beside the panel. */
 const MAX_VIEWPORT_SHARE = 0.6;
@@ -115,30 +116,67 @@ function useSidePanelWidth() {
   return { width, setWidth: writeWidth };
 }
 
+function findDragScope(handle: HTMLElement): HTMLElement | null {
+  const explicit = handle.closest<HTMLElement>("[data-side-panel-container]");
+  if (explicit) return explicit;
+  const panel = handle.closest<HTMLElement>("[data-side-panel]");
+  const wrapper = panel?.parentElement;
+  const candidate = wrapper?.parentElement ?? wrapper ?? panel ?? null;
+  return candidate && candidate !== document.documentElement ? candidate : null;
+}
+
 /**
  * The left-edge grip of a docked panel: drag, or focus and use the arrow
- * keys; double-click restores the default width.
+ * keys; double-click or Home/0 restores the default width.
  */
 function SidePanelResizeHandle() {
   const { width, setWidth } = useSidePanelWidth();
-  const drag = useRef<{ x: number; width: number } | null>(null);
+  const drag = useRef<{
+    x: number;
+    width: number;
+    scope: HTMLElement | null;
+    latest?: number;
+  } | null>(null);
   const onPointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
     if (event.button !== 0) return;
     event.preventDefault();
     event.currentTarget.setPointerCapture(event.pointerId);
-    drag.current = { x: event.clientX, width: measuredWidth() };
+    drag.current = {
+      x: event.clientX,
+      width: measuredWidth(),
+      scope: findDragScope(event.currentTarget),
+    };
   };
   const onPointerMove = (event: ReactPointerEvent<HTMLDivElement>) => {
     const start = drag.current;
     if (!start) return;
-    setWidth(start.width + (start.x - event.clientX));
+    const next = clampWidth(start.width + (start.x - event.clientX));
+    start.latest = next;
+    if (start.scope) {
+      start.scope.style.setProperty(SIDE_PANEL_WIDTH_VAR, `${next}px`);
+    } else {
+      setWidth(next);
+    }
+    event.currentTarget.setAttribute("aria-valuenow", String(next));
   };
   const onPointerUp = (event: ReactPointerEvent<HTMLDivElement>) => {
+    const start = drag.current;
     drag.current = null;
     if (event.currentTarget.hasPointerCapture(event.pointerId))
       event.currentTarget.releasePointerCapture(event.pointerId);
+    if (start?.scope) {
+      start.scope.style.removeProperty(SIDE_PANEL_WIDTH_VAR);
+    }
+    if (start?.latest !== undefined) {
+      setWidth(start.latest);
+    }
   };
   const onKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
+    if (event.key === "Home" || event.key === "0") {
+      event.preventDefault();
+      setWidth(null);
+      return;
+    }
     const step =
       event.key === "ArrowLeft"
         ? KEYBOARD_STEP_PX
@@ -155,11 +193,11 @@ function SidePanelResizeHandle() {
       role="separator"
       aria-orientation="vertical"
       aria-label="Resize panel"
-      aria-valuenow={width ?? undefined}
+      aria-valuenow={width ?? DEFAULT_WIDTH_PX}
       aria-valuemin={MIN_WIDTH_PX}
       aria-valuemax={MAX_WIDTH_PX}
       tabIndex={0}
-      title="Drag to resize · double-click to reset"
+      title="Drag to resize · double-click or Home/0 to reset"
       data-side-panel-resize=""
       onPointerDown={onPointerDown}
       onPointerMove={onPointerMove}
@@ -314,7 +352,7 @@ export function SidePanel({
       )}
     >
       {resizable ? <SidePanelResizeHandle /> : null}
-      <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
+      <div className="min-h-0 flex-1 scroll-pt-16 overflow-y-auto overscroll-contain">
         <header className="sticky top-0 z-20 border-b border-border bg-background px-4 py-2">
           <div className="flex items-start gap-2.5">
             {icon ? <div className="shrink-0">{icon}</div> : null}
@@ -342,7 +380,6 @@ export function SidePanel({
                 <Button
                   variant="ghost"
                   size="icon-xs"
-                  mobileSize="compact"
                   aria-label={closeLabel}
                   onClick={onClose}
                 >
@@ -462,6 +499,7 @@ export function SidePanelLayout({
   if (docked)
     return (
       <div
+        data-side-panel-container=""
         className={cn(
           "min-w-0",
           panel && "grid grid-cols-[minmax(0,1fr)_var(--side-panel-width)]",
@@ -469,7 +507,7 @@ export function SidePanelLayout({
       >
         <div className="min-w-0">{children}</div>
         {panel ? (
-          <div className="sticky top-0 h-[min(100dvh,100%)] max-h-dvh min-w-0 self-start border-l border-border transition-[opacity,translate] duration-(--brand-motion-standard) ease-cozy starting:translate-x-4 starting:opacity-0">
+          <div className="sticky top-0 h-[min(100dvh,100%)] max-h-dvh min-w-0 self-start border-l border-border transition-[translate] duration-(--brand-motion-fast) ease-cozy starting:translate-x-3">
             {panel}
           </div>
         ) : null}

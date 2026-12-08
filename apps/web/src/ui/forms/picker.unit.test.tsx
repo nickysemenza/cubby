@@ -133,12 +133,12 @@ describe("Picker records", () => {
     openPicker(input);
     fireEvent.change(input, { target: { value: "Cordless" } });
     expect(
-      screen.getByRole("button", { name: "Create product: Cordless" }),
+      screen.getByRole("option", { name: "Create product: Cordless" }),
     ).toBeInTheDocument();
 
     fireEvent.change(input, { target: { value: "CORDLESS DRILL" } });
     expect(
-      screen.queryByRole("button", { name: /Create product/ }),
+      screen.queryByRole("option", { name: /Create product/ }),
     ).not.toBeInTheDocument();
   });
 
@@ -165,7 +165,7 @@ describe("Picker records", () => {
     openPicker(input);
     fireEvent.change(input, { target: { value: "New Drill" } });
     fireEvent.click(
-      screen.getByRole("button", { name: "Create product: New Drill" }),
+      screen.getByRole("option", { name: "Create product: New Drill" }),
     );
 
     await waitFor(() => expect(create).toHaveBeenCalledWith("New Drill"));
@@ -194,7 +194,7 @@ describe("Picker records", () => {
     fireEvent.change(input, { target: { value: "loc-2abc" } });
     expect(screen.getByText("LOC-2ABC is not a PRD code.")).toBeInTheDocument();
     expect(
-      screen.queryByRole("button", { name: /Create product/ }),
+      screen.queryByRole("option", { name: /Create product/ }),
     ).not.toBeInTheDocument();
   });
 
@@ -218,7 +218,7 @@ describe("Picker records", () => {
       openPicker(input);
       fireEvent.change(input, { target: { value: name } });
       expect(
-        screen.getByRole("button", { name: `Create vendor: ${name}` }),
+        screen.getByRole("option", { name: `Create vendor: ${name}` }),
       ).toBeInTheDocument();
     },
   );
@@ -238,7 +238,7 @@ describe("Picker records", () => {
     openPicker(input);
     fireEvent.change(input, { target: { value: "VEN-not-a-code" } });
     expect(
-      screen.queryByRole("button", { name: /Create vendor/ }),
+      screen.queryByRole("option", { name: /Create vendor/ }),
     ).not.toBeInTheDocument();
   });
 

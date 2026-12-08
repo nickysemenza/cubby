@@ -648,7 +648,7 @@ private struct PhotoDestinationRow: View {
                 Button(action: onPreview) {
                     PhotoImportProgressiveImage(item: item, maxPixelSize: 320)
                         .frame(width: dynamicTypeSize.isAccessibilitySize ? 88 : 112, height: 112)
-                        .clipShape(RoundedRectangle(cornerRadius: 8))
+                        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
                 }
                 .buttonStyle(.borderless)
                 .accessibilityLabel("Preview photo")

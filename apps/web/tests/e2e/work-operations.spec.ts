@@ -69,7 +69,7 @@ test("understand maintenance, preview a manual recipe repair, and verify its sto
   ).toBeVisible();
   await expect(page.getByTestId("work-health")).toHaveCount(0);
   await expect(page.getByRole("tab")).toHaveCount(0);
-  const workPages = page.getByRole("navigation", { name: "Needs you pages" });
+  const workPages = page.getByRole("navigation", { name: "Work pages" });
   await expect(
     workPages.getByRole("link", { name: "Needs you" }),
   ).toBeVisible();
@@ -176,7 +176,7 @@ test("understand maintenance, preview a manual recipe repair, and verify its sto
   await expect(page).toHaveURL(/\/work\?from=jobs/);
   await expect(
     page.getByText(
-      "Open a record's machinery to inspect its scopes, Asks and Passes.",
+      "Jobs moved: each record now shows its own background work.",
     ),
   ).toBeVisible();
 

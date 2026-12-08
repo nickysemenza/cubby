@@ -14,7 +14,7 @@ export function KindTag({
   return (
     <Pill
       data-kind-tag=""
-      className="h-4.5 shrink-0 border-transparent bg-muted pr-1.5 pl-1.25 whitespace-nowrap text-foreground"
+      className="h-4.5 shrink-0 border-transparent bg-muted ps-1.25 pe-1.5 whitespace-nowrap text-foreground"
     >
       {option.glyph ? (
         <OptionGlyph

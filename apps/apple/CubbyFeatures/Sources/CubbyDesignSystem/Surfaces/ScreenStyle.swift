@@ -337,13 +337,14 @@ package struct ActionTile: View {
         .padding(CubbyTokens.Space.md)
         .frame(minHeight: minimumHeight, maxHeight: .infinity, alignment: .leading)
         .background(
-            RoundedRectangle(cornerRadius: CubbyTokens.radiusPanel).fill(CubbyTokens.surface)
+            RoundedRectangle(cornerRadius: CubbyTokens.radiusPanel, style: .continuous).fill(
+                CubbyTokens.surface)
         )
         .overlay(
-            RoundedRectangle(cornerRadius: CubbyTokens.radiusPanel)
+            RoundedRectangle(cornerRadius: CubbyTokens.radiusPanel, style: .continuous)
                 .strokeBorder(CubbyTokens.hairline, lineWidth: CubbyTokens.hairlineWidth)
         )
-        .contentShape(RoundedRectangle(cornerRadius: CubbyTokens.radiusPanel))
+        .contentShape(RoundedRectangle(cornerRadius: CubbyTokens.radiusPanel, style: .continuous))
     }
 
     private var minimumHeight: CGFloat {

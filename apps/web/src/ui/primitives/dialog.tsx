@@ -32,7 +32,7 @@ function DialogOverlay({
       className={cn(
         "bg-foreground/20 fixed inset-0 isolate z-50 backdrop-blur-[2px]",
         !instant &&
-          "data-open:animate-in data-closed:animate-out data-closed:fade-out-0 data-open:fade-in-0 duration-(--brand-motion-fast) ease-cozy data-closed:duration-(--brand-motion-exit)",
+          "transition-opacity duration-(--brand-motion-fast) ease-cozy data-starting-style:opacity-0 data-ending-style:opacity-0 data-ending-style:duration-(--brand-motion-exit)",
         className,
       )}
       {...props}
@@ -79,7 +79,7 @@ function DialogContent({
         className={cn(
           popoverElevationClassName,
           !instant &&
-            "data-open:zoom-in-[0.98] data-closed:zoom-out-[0.98] duration-(--brand-motion-slow) ease-cozy data-closed:duration-(--brand-motion-exit) data-open:animate-in data-closed:animate-out data-closed:fade-out-0 data-open:fade-in-0",
+            "transition-[opacity,transform,scale] duration-(--brand-motion-standard) ease-cozy data-starting-style:opacity-0 data-starting-style:scale-[0.98] data-ending-style:opacity-0 data-ending-style:scale-[0.98] data-ending-style:duration-(--brand-motion-exit)",
           "bg-sheet text-foreground border-border fixed top-1/2 left-1/2 z-50 grid w-full max-w-[calc(100%-2rem)] max-h-[90dvh] -translate-x-1/2 -translate-y-1/2 gap-4 overflow-y-auto overscroll-contain rounded-sheet border p-5 text-sm/relaxed outline-none",
           dialogSizes[size],
           className,
@@ -114,7 +114,7 @@ function DialogHeader({ className, ...props }: React.ComponentProps<"div">) {
   return (
     <div
       data-slot="dialog-header"
-      className={cn("flex flex-col gap-1", className)}
+      className={cn("flex flex-col gap-1 pr-9", className)}
       {...props}
     />
   );

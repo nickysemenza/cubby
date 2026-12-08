@@ -3,7 +3,7 @@ import type { ComponentPropsWithoutRef } from "react";
 
 /**
  * Sunroom Hybrid concentric surface primitives:
- * Canvas (page) -> Tray (18px grouped container) -> SunroomSheet (13px white/charcoal card) -> Well (9px inset).
+ * Canvas (page) -> Tray (10px grouped hairline container) -> SunroomSheet (8px flat paper card) -> Well (6px inset).
  */
 
 export function Tray({

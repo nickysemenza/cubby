@@ -9,6 +9,7 @@ import { CopyIcon } from "@phosphor-icons/react/dist/csr/Copy";
 import { FolderSimplePlusIcon } from "@phosphor-icons/react/dist/csr/FolderSimplePlus";
 import { HandCoinsIcon } from "@phosphor-icons/react/dist/csr/HandCoins";
 import { ImagesIcon } from "@phosphor-icons/react/dist/csr/Images";
+import { KanbanIcon } from "@phosphor-icons/react/dist/csr/Kanban";
 import { LinkSimpleIcon } from "@phosphor-icons/react/dist/csr/LinkSimple";
 import { LinkSimpleBreakIcon } from "@phosphor-icons/react/dist/csr/LinkSimpleBreak";
 import { ListChecksIcon } from "@phosphor-icons/react/dist/csr/ListChecks";
@@ -91,7 +92,7 @@ export const actionVerbs = {
   bulkEdit: { label: "Bulk edit...", icon: NotePencilIcon },
   createProjectFrom: {
     label: "Create project from selected...",
-    icon: SparkleIcon,
+    icon: KanbanIcon,
   },
   recordSale: { label: "Record sale...", icon: HandCoinsIcon },
   split: { label: "Split...", icon: ArrowsSplitIcon },

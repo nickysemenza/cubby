@@ -4,6 +4,8 @@ import { Fragment, type ReactNode } from "react";
 type PageHeaderProps = {
   /** Omitted only where the shell already names the page (a hub tab). */
   title?: ReactNode;
+  /** Heading element level; defaults to `h1`. Use `h3` inside specimens/previews. */
+  headingAs?: "h1" | "h2" | "h3";
   /**
    * `stacked`: facts on their own line under the title (record details, Home).
    * `inline`: facts beside the title on one row (list and tool pages).
@@ -42,6 +44,7 @@ type PageHeaderProps = {
  */
 export function PageHeader({
   title,
+  headingAs: Heading = "h1",
   layout,
   breadcrumb,
   media,
@@ -62,9 +65,7 @@ export function PageHeader({
     </div>
   );
   const heading = title != null && (
-    <h1 className="min-w-0 text-xl/7 font-semibold break-words text-foreground-strong">
-      {title}
-    </h1>
+    <Heading className="min-w-0 heading-page break-words">{title}</Heading>
   );
   if (layout === "inline") {
     return (
@@ -84,7 +85,7 @@ export function PageHeader({
           {(heading || status != null || factLine) && (
             <div
               data-slot="page-header-identity"
-              className="flex min-w-0 items-center gap-x-3"
+              className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1"
             >
               {heading}
               {status}
@@ -92,7 +93,7 @@ export function PageHeader({
             </div>
           )}
           {tools != null && (
-            <div className="flex min-w-0 flex-1 items-center gap-1.5 max-md:order-last max-md:basis-full md:min-w-64">
+            <div className="flex min-w-0 flex-1 items-center gap-1.5 max-md:basis-full md:min-w-64">
               {tools}
             </div>
           )}
@@ -115,10 +116,12 @@ export function PageHeader({
         )}
         {/* Identity has a minimum basis so actions wrap before the title. */}
         <div className="flex min-w-0 flex-wrap items-center justify-between gap-x-4 gap-y-2">
-          <div className="flex min-w-0 flex-[1_1_20rem] flex-wrap items-center gap-x-2 gap-y-1">
+          <div className="flex min-w-0 flex-[1_1_20rem] items-start gap-2.5">
             {media != null && <div className="shrink-0">{media}</div>}
-            {heading}
-            {status}
+            <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-1">
+              {heading}
+              {status}
+            </div>
           </div>
           {actionGroup && (
             <div className="max-sm:basis-full">{actionGroup}</div>

@@ -94,15 +94,20 @@
     transform 150ms ease;
 }
 
-.graph-map .react-flow__node:hover .react-flow__handle,
 .graph-map .react-flow__node.selected .react-flow__handle,
 .graph-map[data-path-mode="true"] .react-flow__handle {
   opacity: 0.7;
 }
 
-.graph-map .react-flow__handle:hover {
-  opacity: 1;
-  transform: scale(1.25);
+@media (hover: hover) {
+  .graph-map .react-flow__node:hover .react-flow__handle {
+    opacity: 0.7;
+  }
+
+  .graph-map .react-flow__handle:hover {
+    opacity: 1;
+    transform: scale(1.25);
+  }
 }
 
 @keyframes graph-edge-flow {

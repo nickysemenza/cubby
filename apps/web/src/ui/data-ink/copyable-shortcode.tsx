@@ -30,26 +30,32 @@ export function CopyableShortcode({
   const showIcon = !hoverIcon || hydrated || copied;
 
   return (
-    <button
-      type="button"
-      title="Copy shortcode"
-      className={cn(
-        "inline-flex items-center gap-1 font-mono transition-colors hover:text-primary",
-        hoverIcon && "[&_svg]:hidden hover:[&_svg]:inline",
-        className,
-      )}
-      onClick={async () => {
-        if (!(await copyShortcodes([code]))) return;
-        setCopied(true);
-      }}
-    >
-      {code}
-      {showIcon &&
-        (copied ? (
-          <CheckIcon className="size-3" />
-        ) : (
-          <ClipboardIcon className="size-3 opacity-60" />
-        ))}
-    </button>
+    <>
+      <button
+        type="button"
+        title="Copy shortcode"
+        className={cn(
+          "inline-flex items-center gap-1 font-mono transition-colors hover:text-foreground focus-visible:text-foreground",
+          hoverIcon &&
+            "[&_svg]:hidden hover:[&_svg]:inline focus-visible:[&_svg]:inline",
+          className,
+        )}
+        onClick={async () => {
+          if (!(await copyShortcodes([code]))) return;
+          setCopied(true);
+        }}
+      >
+        {code}
+        {showIcon &&
+          (copied ? (
+            <CheckIcon className="size-3" />
+          ) : (
+            <ClipboardIcon className="size-3 opacity-60" />
+          ))}
+      </button>
+      <span aria-live="polite" className="sr-only">
+        {copied ? "Copied" : ""}
+      </span>
+    </>
   );
 }

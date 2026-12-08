@@ -1,3 +1,5 @@
+import { CheckIcon } from "@phosphor-icons/react/dist/csr/Check";
+import { cn } from "cn";
 import type { ReactNode } from "react";
 
 import { Button } from "~/ui/primitives/button";
@@ -14,24 +16,30 @@ import { Row } from "~/ui/surfaces/row";
 
 interface ChipProps {
   label: string;
-  /** The filter group this chip belongs to (e.g. "Status", "Date") — folded
-   * into the accessible name so screen readers hear "Status: Planning,
-   * toggle button" rather than just "Planning". */
-  groupLabel: string;
   active: boolean;
   onClick: () => void;
 }
 
-function ToggleChip({ label, groupLabel, active, onClick }: ChipProps) {
+/**
+ * The visible label is the whole accessible name (WCAG 2.5.3); the group's
+ * `<legend>` supplies "Status" and `aria-pressed` the on/off state. An active
+ * chip carries a check as well as the link tint, so state never rests on
+ * colour alone.
+ */
+function ToggleChip({ label, active, onClick }: ChipProps) {
   return (
     <Button
       type="button"
       onClick={onClick}
       aria-pressed={active}
-      aria-label={`${groupLabel}: ${label}${active ? " (active)" : ""}`}
-      variant={active ? "secondary" : "outline"}
+      variant="outline"
       size="sm"
+      className={cn(
+        active &&
+          "border-link/40 bg-link-surface font-medium text-link hover:border-link/60 hover:bg-link-surface hover:text-link",
+      )}
     >
+      {active ? <CheckIcon aria-hidden className="size-3" /> : null}
       {label}
     </Button>
   );
@@ -71,7 +79,6 @@ export function FilterChipGroup<Value extends string>({
         <ToggleChip
           key={option}
           label={formatLabel(option)}
-          groupLabel={label}
           active={selected.has(option)}
           onClick={() => onToggle(option)}
         />

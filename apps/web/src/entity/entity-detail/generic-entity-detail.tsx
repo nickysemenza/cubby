@@ -64,6 +64,7 @@ import {
 import type { DetailHeroActions } from "~/entity/page/entity-page-header";
 import { Page } from "~/entity/page/page";
 import { entityGraph } from "~/integrations/tanstack-query/generated/domains/entityGraph.gen";
+import { formatInstant } from "~/lib/date-format";
 import { useHydrated } from "~/lib/hooks/use-hydrated";
 import type { IndexedSection } from "~/ui/data-ink/table/indexed-sections";
 import { focusFirstProperty } from "~/ui/data-ink/table/record-workspace";
@@ -823,6 +824,11 @@ export function RecordDetailBody<E extends GenericDetailEntity>({
     ...sections,
     ...(provenanceSection ? [provenanceSection] : []),
   ];
+  const reviewAnchor = detail.sections.some(
+    (section) => section.id === "suggestions",
+  )
+    ? "pending-suggestions"
+    : "suggestions";
   return (
     <FactsAddProvider onAdd={onEdit}>
       <RecordQualityProvider
@@ -840,22 +846,22 @@ export function RecordDetailBody<E extends GenericDetailEntity>({
           compact={compact}
           figures={<RecordGlance entity={entity} record={record} />}
           needs={
-            <RecordNeedsBar
-              entity={entity}
-              record={record}
-              // A declared section may already own the `suggestions` fragment.
-              reviewAnchor={
-                detail.sections.some((section) => section.id === "suggestions")
-                  ? "pending-suggestions"
-                  : "suggestions"
-              }
-            />
+            page ? undefined : (
+              <RecordNeedsBar
+                entity={entity}
+                record={record}
+                // A declared section may already own the `suggestions` fragment.
+                reviewAnchor={reviewAnchor}
+              />
+            )
           }
           machinery={
             <RecordMachineryColumn
               entity={entity}
               record={record}
               activity={!timeline}
+              includeNeeds={page}
+              reviewAnchor={reviewAnchor}
             />
           }
           lifecycle={
@@ -1020,7 +1026,11 @@ function FullEntityDetail<E extends GenericDetailEntity>({
               <div className="basis-full">
                 <RecordAiSummary
                   text={summary.text}
-                  attribution={`AI-written summary · ${summary.model}, after the ${singular.toLocaleLowerCase()} ended`}
+                  attribution={
+                    summary.writtenAt
+                      ? `Summary by Cubby · ${formatInstant(summary.writtenAt, "monthDay")}`
+                      : "Summary by Cubby"
+                  }
                 />
               </div>
             ) : null}

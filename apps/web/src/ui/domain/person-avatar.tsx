@@ -39,7 +39,8 @@ export function personInitials(name: string): string {
 }
 
 /**
- * A 16px initials disc before a person's name. Decorative: the name beside
+ * A 20px initials disc before a person's name — room for two capitals
+ * without clipping. Decorative: the name beside
  * it is the accessible label.
  */
 export function PersonAvatar({
@@ -54,13 +55,13 @@ export function PersonAvatar({
   return (
     <Avatar
       aria-hidden
-      className={cn("inline-flex size-4 rounded-full after:hidden", className)}
+      className={cn("inline-flex size-5 rounded-full after:hidden", className)}
     >
       <AvatarFallback
         aria-hidden
         data-person-avatar={avatarToneIndex(id) + 1}
         className={cn(
-          "rounded-full text-3xs leading-none font-semibold tracking-tight text-primary-foreground",
+          "rounded-full text-2xs leading-none font-semibold tracking-tight text-primary-foreground",
           AVATAR_TONES[avatarToneIndex(id)],
         )}
       >
@@ -79,10 +80,15 @@ export function UnknownPersonValue({ label = "Unknown" }: { label?: string }) {
   if (dense) {
     return (
       <LazyTooltip content={label}>
-        <span className="inline-flex items-center text-muted-foreground">
+        {/* Focusable so keyboard users can reach the tooltip's label too. */}
+        <span
+          // oxlint-disable-next-line jsx-a11y/no-noninteractive-tabindex -- a tooltip trigger must take focus; the sr-only label names it.
+          tabIndex={0}
+          className="inline-flex items-center rounded-full text-muted-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring"
+        >
           <span
             aria-hidden
-            className="inline-flex size-4 shrink-0 rounded-full border border-dashed border-hairline-strong"
+            className="inline-flex size-5 shrink-0 rounded-full border border-dashed border-hairline-strong"
           />
           <span className="sr-only">{label}</span>
         </span>
@@ -93,7 +99,7 @@ export function UnknownPersonValue({ label = "Unknown" }: { label?: string }) {
     <span className="inline-flex min-w-0 items-center gap-1 text-muted-foreground">
       <span
         aria-hidden
-        className="inline-flex size-4 shrink-0 rounded-full border border-dashed border-hairline-strong"
+        className="inline-flex size-5 shrink-0 rounded-full border border-dashed border-hairline-strong"
       />
       <span className="min-w-0 truncate">{label}</span>
     </span>

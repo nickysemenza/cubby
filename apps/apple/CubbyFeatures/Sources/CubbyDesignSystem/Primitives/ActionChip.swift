@@ -54,7 +54,9 @@ package struct ActionChip: View {
         .foregroundStyle(outcome.ink)
         .padding(.horizontal, CubbyTokens.Space.sm - 2)
         .padding(.vertical, 2)
-        .background(outcome.surface, in: RoundedRectangle(cornerRadius: CubbyTokens.radiusChip))
+        .background(
+            outcome.surface, in: RoundedRectangle(cornerRadius: CubbyTokens.radiusChip, style: .continuous)
+        )
         .fixedSize(horizontal: false, vertical: true)
         .accessibilityElement(children: .combine)
     }

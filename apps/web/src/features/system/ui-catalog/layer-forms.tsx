@@ -26,6 +26,7 @@ import { QuantityInput } from "~/ui/forms/quantity-input";
 import { RemoveButton } from "~/ui/forms/remove-button";
 import { SearchField } from "~/ui/forms/search-field";
 import { Input } from "~/ui/primitives/input";
+import { Label } from "~/ui/primitives/label";
 
 import { useFixture } from "./sandbox-context";
 import { Demo, type SpecimenRenderers } from "./specimen-kit";
@@ -50,6 +51,7 @@ const SHELF_OPTIONS = [
 function PickerSpecimen() {
   const f = useFixture();
   const [one, setOne] = useState<string | null>("b");
+  const [chosen, setChosen] = useState<string | null>("a");
   const [many, setMany] = useState<string[]>(["a"]);
   const [seg, setSeg] = useState<string | null>("week");
   const [suggest, setSuggest] = useState(f.productShort);
@@ -63,7 +65,16 @@ function PickerSpecimen() {
           onValueChange={setOne}
         />
       </Demo>
-      <Demo label="Choose (multiple)" stack>
+      <Demo label="Choose (single)" stack>
+        <Picker
+          mode="choose"
+          label="Home shelf"
+          options={SHELF_OPTIONS}
+          value={chosen}
+          onValueChange={setChosen}
+        />
+      </Demo>
+      <Demo label="Choose (multiple, searchable)" stack>
         <Picker
           mode="choose"
           multiple
@@ -161,51 +172,79 @@ function QuantityInputSpecimen() {
 }
 
 function ForeignAmountSpecimen() {
+  const id = useId();
   const [minor, setMinor] = useState<number | null>(129_900);
+  const [euros, setEuros] = useState<number | null>(1849);
   return (
     <Demo label="JPY and EUR">
-      <ForeignAmountInput
-        currency="JPY"
-        minorValue={minor}
-        onMinorChange={setMinor}
-      />
-      <ForeignAmountInput
-        currency="EUR"
-        minorValue={1849}
-        onMinorChange={() => {}}
-      />
+      <div className="grid gap-1.5">
+        <Label htmlFor={`${id}-jpy`}>Paid in yen</Label>
+        <ForeignAmountInput
+          id={`${id}-jpy`}
+          currency="JPY"
+          minorValue={minor}
+          onMinorChange={setMinor}
+        />
+      </div>
+      <div className="grid gap-1.5">
+        <Label htmlFor={`${id}-eur`}>Paid in euros</Label>
+        <ForeignAmountInput
+          id={`${id}-eur`}
+          currency="EUR"
+          minorValue={euros}
+          onMinorChange={setEuros}
+        />
+      </div>
     </Demo>
   );
 }
 
 function ChipsInputSpecimen() {
   const f = useFixture();
+  const id = useId();
   const [tags, setTags] = useState<string[]>([...f.tags]);
   return (
-    <div className="max-w-md">
-      <ChipsInput value={tags} onChange={setTags} placeholder="Add tag…" />
+    <div className="grid max-w-md gap-1.5">
+      <Label htmlFor={`${id}-tags`}>Tags</Label>
+      <ChipsInput
+        id={`${id}-tags`}
+        value={tags}
+        onChange={setTags}
+        placeholder="Add tag…"
+      />
     </div>
   );
 }
 
 function FormFieldGroupSpecimen() {
-  const id = useId();
   return (
     <div className="grid max-w-sm gap-4">
       <FormFieldGroup
-        htmlFor={`${id}-name`}
         label="Name"
         description="How the product appears in lists."
       >
-        <Input id={`${id}-name`} defaultValue="Olive oil" />
+        {({ controlId, describedBy }) => (
+          <Input
+            id={controlId}
+            aria-describedby={describedBy}
+            defaultValue="Olive oil"
+          />
+        )}
       </FormFieldGroup>
       <FormFieldGroup
-        htmlFor={`${id}-qty`}
         label="Quantity"
+        description="Bottles on the shelf now."
         invalid
         error={{ type: "min", message: "Quantity can't be negative." }}
       >
-        <Input id={`${id}-qty`} aria-invalid defaultValue="-2" />
+        {({ controlId, describedBy }) => (
+          <Input
+            id={controlId}
+            aria-invalid
+            aria-describedby={describedBy}
+            defaultValue="-2"
+          />
+        )}
       </FormFieldGroup>
     </div>
   );
@@ -310,10 +349,13 @@ function ArrayFieldManagerSpecimen() {
         name="steps"
         title="Steps"
         addButtonText="Add step"
+        itemLabel="Step"
+        itemClassName="items-center"
         emptyValue={{ text: "" }}
       >
         {(item, index) => (
           <Input
+            className="min-w-0 flex-1"
             aria-label={`Step ${index + 1}`}
             {...form.register(`steps.${index}.text`)}
             defaultValue={item.text}

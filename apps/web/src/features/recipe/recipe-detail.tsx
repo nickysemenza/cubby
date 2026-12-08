@@ -1,4 +1,5 @@
 import type { RecipeAvailability } from "@cubby/schemas/availability";
+import type { ReportSlot } from "@cubby/schemas/entity-report";
 import { fieldValueOf } from "@cubby/schemas/field-envelope";
 import type {
   IngredientShortcode,
@@ -24,10 +25,12 @@ import type { DetailRecordOf } from "~/entity/entity-detail/detail-record";
 import { MarkdownText } from "~/entity/prose/markdown";
 import { ripple } from "~/integrations/tanstack-query/cache-tags";
 import { entityMutation } from "~/integrations/tanstack-query/generated/domains/entityMutation.gen";
+import { entityReport } from "~/integrations/tanstack-query/generated/domains/entityReport.gen";
 import { recipe as recipeOperations } from "~/integrations/tanstack-query/generated/domains/recipe.gen";
 import { recipeAvailability } from "~/integrations/tanstack-query/generated/domains/recipeAvailability.gen";
 import { invalidateOperationTags } from "~/integrations/tanstack-query/operation-cache";
 import { useDebug } from "~/lib/hooks/use-debug";
+import { useHydrated } from "~/lib/hooks/use-hydrated";
 import { useWakeLock } from "~/lib/hooks/use-wake-lock";
 import { scaleNutrition } from "~/lib/nutrition-estimates";
 import { formatEstimate } from "~/lib/nutrition-format";
@@ -182,6 +185,7 @@ function RecipeViewContent({
   nutrition,
   nutritionBasisLabel,
   nutritionFactor,
+  useServerCost,
 }: {
   viewMode: RecipeViewMode;
   recipe: RecipeOut;
@@ -210,6 +214,7 @@ function RecipeViewContent({
   nutrition: React.ComponentProps<typeof NutritionLabel>["estimates"] | null;
   nutritionBasisLabel: string;
   nutritionFactor: number;
+  useServerCost: boolean;
 }) {
   if (viewMode === "prep") {
     if (!tree) return <LoadingRecipeView />;
@@ -245,6 +250,7 @@ function RecipeViewContent({
       nutrition={nutrition}
       nutritionBasisLabel={nutritionBasisLabel}
       nutritionFactor={nutritionFactor}
+      useServerCost={useServerCost}
     />
   );
 }
@@ -276,6 +282,7 @@ function RecipeStandardView({
   nutrition,
   nutritionBasisLabel,
   nutritionFactor,
+  useServerCost,
 }: {
   scaledRecipe: RecipeOut;
   totals: CalculateTotalsResult | null;
@@ -302,6 +309,7 @@ function RecipeStandardView({
   nutrition: React.ComponentProps<typeof NutritionLabel>["estimates"] | null;
   nutritionBasisLabel: string;
   nutritionFactor: number;
+  useServerCost: boolean;
 }) {
   return (
     <Stack gap="lg">
@@ -330,9 +338,11 @@ function RecipeStandardView({
         <RecipeInstructions recipe={scaledRecipe} />
       </Section>
       <RecipeSummary
+        recipeId={recipeShortcode}
         totals={totals}
         nutrition={nutrition}
         nutritionBasisLabel={nutritionBasisLabel}
+        useServerCost={useServerCost}
       />
       <RecipeDataCharts
         loading={costing === null}
@@ -351,26 +361,59 @@ function RecipeStandardView({
   );
 }
 
+const RECIPE_COSTING_SLOTS: ReportSlot[] = [
+  "recipe.availability",
+  "recipe.costing-coverage",
+];
+
 function RecipeSummary({
+  recipeId,
   totals,
   nutrition,
   nutritionBasisLabel,
+  useServerCost,
 }: {
+  recipeId: RecipeShortcode;
   totals: CalculateTotalsResult | null;
   nutrition: React.ComponentProps<typeof NutritionLabel>["estimates"] | null;
   nutritionBasisLabel: string;
+  useServerCost: boolean;
 }) {
+  const hydrated = useHydrated();
+  const reportQuery = useQuery({
+    ...entityReport.getMany.queryOptions({
+      id: recipeId,
+      slots: RECIPE_COSTING_SLOTS,
+    }),
+    enabled: hydrated && useServerCost,
+  });
   if (!totals) return null;
+  let serverCostText: string | null = null;
+  if (useServerCost) {
+    const report = reportQuery.data?.reports.find(
+      (entry) => entry.slot === "recipe.costing-coverage",
+    )?.report;
+    if (report) {
+      for (const block of report.blocks) {
+        if (block.kind !== "stats") continue;
+        const fig = block.figures.find((item) => item.id === "estimatedCost");
+        if (fig?.format === "text" && fig.text && fig.text !== "—") {
+          serverCostText = fig.text;
+          break;
+        }
+      }
+    }
+  }
   return (
     <Section headingAs="h2" title="Recipe summary">
       <div className="flex flex-wrap items-start gap-6">
         <div className="grid gap-1 text-sm">
-          <span>Cost: {formatEstimate(totals.estimates.cost, "cost")}</span>
-          <span>Weight: {Math.round(totals.weight)} g</span>
           <span>
-            {totals.totalIngredients}{" "}
-            {totals.totalIngredients === 1 ? "ingredient" : "ingredients"}
+            Cost:{" "}
+            {serverCostText ?? formatEstimate(totals.estimates.cost, "cost")}
           </span>
+          <span>Weight: {Math.round(totals.weight)} g</span>
+          <span>{countLabel(totals.totalIngredients, "ingredient")}</span>
         </div>
         {nutrition ? (
           <NutritionLabel
@@ -550,6 +593,7 @@ function RecipeWorkflowContent({
         nutritionFactor={
           getRecipeNutritionBasis(recipe, nutritionBasis, factor).factor
         }
+        useServerCost={factor === 1 && activeDecisionCount === 0}
       />
       <RecipeWorkflowSupplemental
         viewMode={viewMode}

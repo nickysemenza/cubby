@@ -114,10 +114,10 @@ struct DetailNeedsRow: View {
     }
 
     /// "Needs you" with its citron live count; pending field Suggestions are unconfirmed
-    /// proposals, so while any wait the row wears the iridescent hairline.
+    /// proposals, so while any wait the row wears the quiet proposal hairline.
     private var label: some View {
         HStack(alignment: .center, spacing: CubbyTokens.Space.sm) {
-            Image(systemName: pending.isEmpty ? "sparkles" : "sparkle")
+            Image(systemName: "checklist")
                 .font(.footnote.weight(.semibold))
                 .foregroundStyle(CubbyTokens.graphiteSecondary)
                 .cubbyIconSlot(relativeTo: .footnote)

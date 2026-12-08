@@ -97,7 +97,7 @@ export function ImageChain({
               ) : (
                 <span>{level.label}</span>
               )}
-              <Badge variant="outline" className="h-4 px-1 text-[10px]">
+              <Badge variant="outline" className="h-4 px-1 text-2xs">
                 {SOURCE_CLASS_LABEL[level.sourceClass ?? "own"]}
               </Badge>
             </span>
@@ -136,7 +136,7 @@ export function ImageChain({
                           image.hidden && "opacity-40 grayscale",
                         )}
                       />
-                      <figcaption className="mt-1 flex flex-col gap-0.5 text-[11px] leading-tight text-muted-foreground">
+                      <figcaption className="mt-1 flex flex-col gap-0.5 text-2xs leading-tight text-muted-foreground">
                         {image.pinned ? (
                           <span className="font-medium text-foreground">
                             Pinned

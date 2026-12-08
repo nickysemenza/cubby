@@ -103,7 +103,7 @@ const DateClearButton = ({
 export function DatePickerInput({
   value,
   onChange,
-  placeholder = "Type or select date…",
+  placeholder = "2026-12-08",
   clearable = false,
   focusOnMount = false,
   initialText,
@@ -239,7 +239,7 @@ export function DatePickerInput({
       >
         <div
           className={cn(
-            "flex h-8 w-full min-w-0 items-center rounded-sm border border-border bg-card transition-colors focus-within:border-ring focus-within:ring-[2px] focus-within:ring-ring/30 max-sm:h-11",
+            "flex h-8 w-full min-w-0 items-center rounded-control border border-input-border bg-sheet transition-colors focus-within:border-ring focus-within:ring-[2px] focus-within:ring-ring/30 hover:border-input-border-hover has-[input:disabled]:bg-well has-[input:disabled]:hover:border-input-border max-sm:min-h-11",
             invalid &&
               "border-destructive focus-within:border-destructive focus-within:ring-destructive/20",
           )}
@@ -253,11 +253,11 @@ export function DatePickerInput({
             value={draft}
             disabled={disabled}
             placeholder={placeholder}
-            aria-label={ariaLabel ?? (id ? undefined : placeholder)}
+            aria-label={ariaLabel ?? (id ? undefined : "Date")}
             aria-describedby={describedBy}
             aria-invalid={invalid}
             autoComplete="off"
-            className="h-full min-w-0 flex-1 bg-transparent px-2.5 py-1 text-sm tabular-nums outline-none placeholder:text-muted-foreground disabled:pointer-events-none disabled:cursor-not-allowed disabled:opacity-50 max-sm:text-base"
+            className="h-full min-w-0 flex-1 bg-transparent px-2.5 py-1 text-sm tabular-nums outline-none placeholder:text-muted-foreground disabled:pointer-events-none disabled:cursor-not-allowed disabled:opacity-50 max-sm:text-lg"
             onChange={(event) => {
               setDraft(event.target.value);
               clearError();
@@ -282,7 +282,7 @@ export function DatePickerInput({
           <PopoverTrigger
             aria-label="Open calendar"
             disabled={disabled}
-            className="inline-flex h-full w-7 shrink-0 items-center justify-center border-l border-border text-muted-foreground transition-colors hover:bg-input/40 hover:text-foreground focus-visible:ring-[2px] focus-visible:ring-ring/40 focus-visible:outline-none disabled:pointer-events-none disabled:opacity-50 max-sm:w-10"
+            className="inline-flex h-full w-7 shrink-0 items-center justify-center border-l border-input-border text-muted-foreground transition-colors hover:bg-input/40 hover:text-foreground focus-visible:ring-[2px] focus-visible:ring-ring/40 focus-visible:outline-none disabled:pointer-events-none disabled:opacity-50 max-sm:w-10"
           >
             <CalendarIcon className="size-3.5" />
           </PopoverTrigger>

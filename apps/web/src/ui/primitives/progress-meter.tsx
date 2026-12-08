@@ -3,7 +3,6 @@ import { cn } from "cn";
 import type { ReactNode } from "react";
 
 import { formatCount } from "~/lib/number-format";
-import { roundTo } from "~/lib/round-to";
 
 /** A total of this many units or fewer draws one segment per unit. */
 const SEGMENT_LIMIT = 12;
@@ -121,6 +120,8 @@ function Track({
       ["queued", value.queued],
     ] as const
   ).filter(([, count]) => count > 0);
+  const accounted = parts.reduce((sum, [, count]) => sum + count, 0);
+  const remainder = Math.max(0, total - accounted);
   return (
     <span
       {...a11y}
@@ -132,10 +133,17 @@ function Track({
       {parts.map(([state, count]) => (
         <span
           key={state}
-          className={cn("h-full shrink-0", drawClass(state, paused))}
-          style={{ width: `calc(${roundTo((100 * count) / total, 2)}% - 2px)` }}
+          className={cn("h-full min-w-0 basis-0", drawClass(state, paused))}
+          style={{ flexGrow: count }}
         />
       ))}
+      {remainder > 0 ? (
+        <span
+          aria-hidden="true"
+          className="h-full min-w-0 basis-0"
+          style={{ flexGrow: remainder }}
+        />
+      ) : null}
     </span>
   );
 }

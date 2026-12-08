@@ -349,12 +349,12 @@ function PhotoViewerHeader({
         <DialogTitle className="flex items-center gap-2 truncate text-sm font-semibold">
           <span className="truncate">{titleText}</span>
           {isCover ? (
-            <Badge variant="secondary" className="shrink-0 text-[11px]">
+            <Badge variant="secondary" className="shrink-0 text-2xs">
               {isPinned ? "Pinned cover" : "Cover"}
             </Badge>
           ) : null}
           {sourceClass && sourceClass !== "own" ? (
-            <Badge variant="outline" className="shrink-0 text-[11px]">
+            <Badge variant="outline" className="shrink-0 text-2xs">
               {SOURCE_CLASS_LABELS[sourceClass]}
             </Badge>
           ) : null}
@@ -644,7 +644,7 @@ function PhotoViewerFilmstrip<TImage extends PhotoGridImage>({
             aria-label={`View photo ${idx + 1}`}
             onClick={() => onIndexChange(idx)}
             className={cn(
-              "size-10 shrink-0 overflow-hidden rounded border transition-all",
+              "size-10 shrink-0 overflow-hidden rounded border transition-[opacity,border-color]",
               idx === currentIndex
                 ? "border-primary ring-2 ring-primary/40"
                 : "border-transparent opacity-65 hover:opacity-100",

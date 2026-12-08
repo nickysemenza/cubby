@@ -34,10 +34,11 @@ struct ChipChrome: ViewModifier {
             .padding(.horizontal, 6)
             .padding(.vertical, 2)
             .background(
-                RoundedRectangle(cornerRadius: CubbyTokens.radiusChip).fill(CubbyTokens.inset)
+                RoundedRectangle(cornerRadius: CubbyTokens.radiusChip, style: .continuous).fill(
+                    CubbyTokens.inset)
             )
             .overlay(
-                RoundedRectangle(cornerRadius: CubbyTokens.radiusChip)
+                RoundedRectangle(cornerRadius: CubbyTokens.radiusChip, style: .continuous)
                     .strokeBorder(CubbyTokens.hairline, lineWidth: CubbyTokens.hairlineWidth)
             )
     }

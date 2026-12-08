@@ -2,9 +2,15 @@ import type { NutritionEstimate } from "@cubby/schemas/nutrition";
 import { TIER1_NUTRIENT_KEYS } from "@cubby/usda";
 import { PackageIcon } from "@phosphor-icons/react/dist/csr/Package";
 import { PencilSimpleIcon } from "@phosphor-icons/react/dist/csr/PencilSimple";
-import { type CSSProperties, useId, useMemo, useState } from "react";
+import { useEffect, useId, useMemo, useState } from "react";
 
 import RTable from "~/entity/table/table";
+import { formatPlainDate } from "~/lib/date-format";
+import {
+  nivoBarChrome,
+  nivoChartTheme,
+  nivoCurrencyAxis,
+} from "~/lib/nivo-theme";
 import { AiCost } from "~/ui/data-ink/ai-cost";
 import { Calendar } from "~/ui/data-ink/calendar";
 import { ChartTooltip } from "~/ui/data-ink/chart-tooltip";
@@ -478,42 +484,59 @@ function TableCellWorkbenchSpecimen() {
 
 const done = async () => ({ success: true });
 
+const BULK_ACTIONS = [
+  { id: "move", label: "Move", onExecute: done },
+  {
+    id: "delete",
+    label: "Delete",
+    tone: "destructive" as const,
+    onExecute: done,
+  },
+] as const;
+
 function BulkActionBarSpecimen() {
   const { table } = useSampleTable();
   const rows = table.getRowModel().rows.slice(0, 2);
   const [selectedCount, setSelectedCount] = useState(rows.length);
-  const [busy, setBusy] = useState(false);
+  const [busy, setBusy] = useState<(typeof BULK_ACTIONS)[number] | null>(null);
+  // An action runs for a moment, then settles, so its busy state is visible.
+  useEffect(() => {
+    if (!busy) return;
+    const timer = window.setTimeout(() => setBusy(null), 1500);
+    return () => window.clearTimeout(timer);
+  }, [busy]);
   return (
-    <div className="relative flex min-h-24 [transform:translateZ(0)] items-center justify-center overflow-hidden rounded-well border border-border bg-well p-3 [--app-chrome-bottom:0px]">
-      {selectedCount === 0 ? (
-        <Button
-          size="xs"
-          variant="outline"
-          onClick={() => setSelectedCount(rows.length)}
-        >
-          Restore {rows.length} selected rows
-        </Button>
-      ) : null}
-      <BulkActionBar
-        selectedCount={selectedCount}
-        selectedRows={rows.slice(0, selectedCount)}
-        isExecuting={busy}
-        currentAction={null}
-        onClearSelection={() => setSelectedCount(0)}
-        onExecute={async () => {
-          setBusy(true);
-          setBusy(false);
-        }}
-        actions={[
-          { id: "move", label: "Move", onExecute: done },
-          {
-            id: "delete",
-            label: "Delete",
-            tone: "destructive",
-            onExecute: done,
-          },
-        ]}
-      />
+    <div className="space-y-2">
+      <Button
+        size="xs"
+        variant="outline"
+        aria-pressed={busy !== null}
+        onClick={() => setBusy((current) => (current ? null : BULK_ACTIONS[0]))}
+      >
+        {busy ? "Stop the busy state" : "Show the busy state"}
+      </Button>
+      <div className="relative flex min-h-24 [transform:translateZ(0)] items-center justify-center overflow-hidden rounded-well border border-border bg-well p-3 [--app-chrome-bottom:0px]">
+        {selectedCount === 0 ? (
+          <Button
+            size="xs"
+            variant="outline"
+            onClick={() => setSelectedCount(rows.length)}
+          >
+            Restore {rows.length} selected rows
+          </Button>
+        ) : null}
+        <BulkActionBar
+          selectedCount={selectedCount}
+          selectedRows={rows.slice(0, selectedCount)}
+          isExecuting={busy !== null}
+          currentAction={busy}
+          onClearSelection={() => setSelectedCount(0)}
+          onExecute={async (action) => {
+            setBusy(BULK_ACTIONS.find((each) => each.id === action.id) ?? null);
+          }}
+          actions={[...BULK_ACTIONS]}
+        />
+      </div>
     </div>
   );
 }
@@ -654,36 +677,89 @@ function chartRows(f: UiFixture): ChartRowsDatum[] {
   ];
 }
 
+const CHART_MONTHS = ["Sep", "Oct", "Nov"] as const;
+
+/** Spend by category per month, with a refund that pulls one month below zero. */
 function NivoChartCardSpecimen() {
   const f = useFixture();
-  const rows = chartRows(f);
+  const series = [
+    { key: "groceries", label: "Groceries", color: "var(--chart-1)" },
+    { key: "household", label: "Household", color: "var(--chart-2)" },
+    { key: "garden", label: "Garden", color: "var(--chart-3)" },
+    { key: "refunds", label: "Refunds", color: "var(--chart-4)" },
+  ] as const;
+  const months: Record<string, number | string>[] = [
+    { month: "Sep", groceries: 386.1, household: 92.4, garden: 41, refunds: 0 },
+    {
+      month: "Oct",
+      groceries: 351.8,
+      household: 140.2,
+      garden: 18.5,
+      refunds: 0,
+    },
+    {
+      month: "Nov",
+      groceries: 412.3,
+      household: 128.75,
+      garden: f.amount,
+      refunds: f.negativeAmount,
+    },
+  ];
+  const sum = (key: (typeof series)[number]["key"]) =>
+    months.reduce((total, month) => total + Number(month[key] ?? 0), 0);
+  const rows: ChartRowsDatum[] = series.map((each) => ({
+    key: each.key,
+    label: each.label,
+    value: sum(each.key),
+    color: each.color,
+    ...(each.key === "refunds" ? { detail: "1 return" } : {}),
+  }));
+  const colors: Record<string, string> = Object.fromEntries(
+    series.map((each) => [each.key, each.color]),
+  );
   return (
     <NivoChartCard
       title="Spend by category"
-      meta="November"
+      meta={`${CHART_MONTHS[0]} to ${CHART_MONTHS[2]}`}
       rows={rows}
       rowsLabel="Spend by category"
       legend={
-        <span className="inline-flex items-center gap-1.5 text-xs">
-          <ChartSwatch color="var(--chart-1)" /> Groceries
-        </span>
+        <ul className="flex flex-wrap gap-x-4 gap-y-1">
+          {series.map((each) => (
+            <li
+              key={each.key}
+              className="inline-flex items-center gap-1.5 text-xs"
+            >
+              <ChartSwatch color={each.color} /> {each.label}
+            </li>
+          ))}
+        </ul>
       }
     >
-      <div className="flex h-40 items-end gap-2">
-        {rows.map((row) => (
-          <span
-            key={row.key}
-            aria-hidden
-            className="w-10 rounded-t-chip bg-(--bar)"
-            // SAFETY: CSSProperties has no index signature for the --bar custom property.
-            style={
-              {
-                "--bar": row.color,
-                height: `${Math.min(100, Math.abs(row.value) / 5)}%`,
-              } as CSSProperties
-            }
-          />
-        ))}
+      <div className="h-56">
+        <ResponsiveBar
+          data={months}
+          keys={series.map((each) => each.key)}
+          indexBy="month"
+          groupMode="grouped"
+          colors={({ id }) => colors[String(id)] ?? "var(--chart-1)"}
+          margin={{ top: 8, right: 8, bottom: 28, left: 56 }}
+          padding={0.25}
+          innerPadding={2}
+          {...nivoBarChrome}
+          theme={nivoChartTheme}
+          enableLabel={false}
+          enableGridY
+          axisBottom={{ tickSize: 0, tickPadding: 8 }}
+          axisLeft={{ tickSize: 0, tickPadding: 6, ...nivoCurrencyAxis }}
+          markers={[
+            {
+              axis: "y",
+              value: 0,
+              lineStyle: { stroke: "var(--border)", strokeWidth: 1 },
+            },
+          ]}
+        />
       </div>
     </NivoChartCard>
   );
@@ -1196,13 +1272,20 @@ function DateSpanInputSpecimen() {
 }
 
 function DateRangeShortcutsSpecimen() {
-  const [picked, setPicked] = useState<string>("—");
+  const [picked, setPicked] = useState<{
+    dateFrom?: string;
+    dateTo?: string;
+  } | null>(null);
   return (
-    <div className="space-y-2">
-      <DateRangeShortcuts
-        onSelect={(bounds) => setPicked(JSON.stringify(bounds))}
-      />
-      <p className="font-mono text-2xs text-muted-foreground">{picked}</p>
+    <div className="flex flex-wrap items-center gap-3">
+      <DateRangeShortcuts onSelect={setPicked} />
+      <p className="text-sm text-muted-foreground" aria-live="polite">
+        {picked === null
+          ? "Pick a range."
+          : picked.dateFrom && picked.dateTo
+            ? `${formatPlainDate(picked.dateFrom)} to ${formatPlainDate(picked.dateTo)}`
+            : "All time"}
+      </p>
     </div>
   );
 }

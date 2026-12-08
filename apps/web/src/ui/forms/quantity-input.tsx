@@ -1,5 +1,5 @@
 import { cn } from "cn";
-import { type FC, type KeyboardEvent, useEffect, useState } from "react";
+import { type FC, type KeyboardEvent, useEffect, useId, useState } from "react";
 
 import { wasm } from "~/lib/wasm";
 import { Input } from "~/ui/primitives/input";
@@ -15,8 +15,17 @@ interface QuantityInputProps {
   /** Forwarded to the input so a `<label htmlFor>` can associate with it. */
   id?: string;
   "aria-label"?: string;
+  /** The field's own invalid state (e.g. a form error); a parse failure adds to it. */
+  "aria-invalid"?: boolean;
+  "aria-describedby"?: string;
   placeholder?: string;
+  disabled?: boolean;
+  readOnly?: boolean;
+  /** Fired after the blur commit, so a form can mark the field touched. */
+  onBlur?: () => void;
 }
+
+const PARSE_HINT = "Enter a number or fraction like 1.5 or 1/2";
 
 /**
  * A text quantity field that displays fractions and parses them back. The stored
@@ -36,8 +45,14 @@ export const QuantityInput: FC<QuantityInputProps> = ({
   className,
   id,
   "aria-label": ariaLabel,
+  "aria-invalid": ariaInvalid,
+  "aria-describedby": ariaDescribedBy,
   placeholder,
+  disabled,
+  readOnly,
+  onBlur,
 }) => {
+  const hintId = useId();
   const [text, setText] = useState(() =>
     value != null ? wasm.format_quantity(value) : "",
   );
@@ -72,33 +87,52 @@ export const QuantityInput: FC<QuantityInputProps> = ({
   };
 
   const handleKeyDown = (e: KeyboardEvent<HTMLInputElement>) => {
-    if (e.key === "Enter") {
+    if (e.key === "Enter" && !readOnly) {
       e.preventDefault();
       commit();
       onEnter?.();
     }
   };
 
+  const describedBy =
+    [ariaDescribedBy, invalid ? hintId : null].filter(Boolean).join(" ") ||
+    undefined;
+
   return (
-    <Input
-      type="text"
-      inputMode="text"
-      id={id}
-      aria-label={ariaLabel}
-      aria-invalid={invalid || undefined}
-      placeholder={placeholder}
-      className={cn("text-right font-mono tabular-nums", className)}
-      value={text}
-      onFocus={() => setFocused(true)}
-      onChange={(e) => {
-        setInvalid(false);
-        setText(e.target.value);
-      }}
-      onBlur={() => {
-        setFocused(false);
-        commit();
-      }}
-      onKeyDown={handleKeyDown}
-    />
+    <>
+      <Input
+        type="text"
+        inputMode="text"
+        id={id}
+        aria-label={ariaLabel}
+        aria-invalid={invalid || ariaInvalid || undefined}
+        aria-describedby={describedBy}
+        placeholder={placeholder}
+        disabled={disabled}
+        readOnly={readOnly}
+        className={cn("text-end font-mono tabular-nums", className)}
+        value={text}
+        onFocus={() => setFocused(true)}
+        onChange={(e) => {
+          setInvalid(false);
+          setText(e.target.value);
+        }}
+        onBlur={() => {
+          setFocused(false);
+          if (!readOnly) commit();
+          onBlur?.();
+        }}
+        onKeyDown={handleKeyDown}
+      />
+      {invalid ? (
+        // A full row of its own in the grid and flex rows QuantityInput sits in.
+        <p
+          id={hintId}
+          className="col-span-full basis-full text-xs text-destructive"
+        >
+          {PARSE_HINT}
+        </p>
+      ) : null}
+    </>
   );
 };

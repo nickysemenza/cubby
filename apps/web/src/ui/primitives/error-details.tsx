@@ -150,7 +150,7 @@ export function showErrorToast(error: UnparsedError, message?: string) {
   const title = message ?? detail.message;
   const id = errorToastId(error, message);
   if (!hasErrorDetails(error)) {
-    toast.error(title, { id });
+    toast.error(title, { id, duration: 8000 });
     return;
   }
   toast.error(
@@ -159,6 +159,7 @@ export function showErrorToast(error: UnparsedError, message?: string) {
     </span>,
     {
       id,
+      duration: 10000,
       action: {
         label: "Details",
         onClick: () => {

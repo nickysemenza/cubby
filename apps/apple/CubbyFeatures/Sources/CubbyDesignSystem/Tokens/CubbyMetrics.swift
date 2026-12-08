@@ -2,12 +2,12 @@
 import SwiftUI
 
 enum CubbyMetrics {
-    static let radiusTray: CGFloat = 18
-    static let radiusSheet: CGFloat = 13
-    static let radiusWell: CGFloat = 9
-    static let radiusControl: CGFloat = 9
-    static let radiusPanel: CGFloat = 13
-    static let radiusChip: CGFloat = 7
+    static let radiusTray: CGFloat = 10
+    static let radiusSheet: CGFloat = 8
+    static let radiusWell: CGFloat = 6
+    static let radiusControl: CGFloat = 6
+    static let radiusPanel: CGFloat = 8
+    static let radiusChip: CGFloat = 5
     static let radiusPill: CGFloat = 999
     static let space1: CGFloat = 4
     static let space2: CGFloat = 8
@@ -15,16 +15,6 @@ enum CubbyMetrics {
     static let space4: CGFloat = 16
     static let space5: CGFloat = 20
     static let space6: CGFloat = 24
-
-    /// Reserved exclusively for unconfirmed AI/machinery proposals.
-    static let iridescentProposalStops: [Color] = [
-        Color(.sRGB, red: 245 / 255, green: 158 / 255, blue: 107 / 255),
-        Color(.sRGB, red: 242 / 255, green: 215 / 255, blue: 99 / 255),
-        Color(.sRGB, red: 126 / 255, green: 219 / 255, blue: 139 / 255),
-        Color(.sRGB, red: 110 / 255, green: 168 / 255, blue: 255 / 255),
-        Color(.sRGB, red: 195 / 255, green: 139 / 255, blue: 255 / 255),
-        Color(.sRGB, red: 245 / 255, green: 158 / 255, blue: 107 / 255),
-    ]
 
     static func domainColor(_ domain: String) -> Color? {
         switch domain {
@@ -64,6 +54,11 @@ enum CubbyMetrics {
         case "var(--inset)", "var(--brand-inset)": Color("Inset")
         case "var(--hairline)", "var(--brand-hairline)": Color("Hairline")
         case "var(--hairline-strong)", "var(--brand-hairline-strong)": Color("HairlineStrong")
+        case "var(--input-border)", "var(--brand-input-border)": Color("InputBorder")
+        case "var(--input-border-hover)", "var(--brand-input-border-hover)": Color("InputBorderHover")
+        case "var(--menu-focus)", "var(--brand-menu-focus)": Color("MenuFocus")
+        case "var(--proposal-border)", "var(--brand-proposal-border)": Color("ProposalBorder")
+        case "var(--proposal-surface)", "var(--brand-proposal-surface)": Color("ProposalSurface")
         case "var(--positive)", "var(--brand-positive)": Color("Positive")
         case "var(--warning)", "var(--brand-warning)": Color("Warning")
         case "var(--destructive)", "var(--brand-destructive)": Color("Destructive")
@@ -107,7 +102,7 @@ enum CubbyMetrics {
         ColorGroupDescriptor(
             id: "surfaces",
             label: "Surface ladder",
-            rule: "Concentric Canvas → Tray → Sheet → Well.",
+            rule: "Flatter paper-and-hairline surfaces: Canvas, Tray (sidebar/edge), Sheet, Well.",
             roles: [
                 ColorRoleDescriptor(id: "canvas", assetName: "Canvas"),
                 ColorRoleDescriptor(id: "tray", assetName: "Tray"),
@@ -118,13 +113,16 @@ enum CubbyMetrics {
         ColorGroupDescriptor(
             id: "neutrals",
             label: "Neutrals and ink",
-            rule: "The paper ladder hairlines and its text.",
+            rule: "Hairlines, input borders, focus fills and text ink.",
             roles: [
                 ColorRoleDescriptor(id: "foreground", assetName: "Foreground"),
                 ColorRoleDescriptor(id: "foreground-secondary", assetName: "ForegroundSecondary"),
                 ColorRoleDescriptor(id: "graphite-secondary", assetName: "GraphiteSecondary"),
                 ColorRoleDescriptor(id: "hairline", assetName: "Hairline"),
                 ColorRoleDescriptor(id: "hairline-strong", assetName: "HairlineStrong"),
+                ColorRoleDescriptor(id: "input-border", assetName: "InputBorder"),
+                ColorRoleDescriptor(id: "input-border-hover", assetName: "InputBorderHover"),
+                ColorRoleDescriptor(id: "menu-focus", assetName: "MenuFocus"),
                 ColorRoleDescriptor(id: "slate", assetName: "Slate"),
                 ColorRoleDescriptor(id: "neutral-status", assetName: "NeutralStatus"),
             ]
@@ -186,13 +184,15 @@ enum CubbyMetrics {
         ),
         ColorGroupDescriptor(
             id: "interaction",
-            label: "Primary action and link",
-            rule: "One filled CTA per view; links are blue.",
+            label: "Primary action, links and proposals",
+            rule: "One filled CTA per view; links are blue; proposals use a quiet 1px tinted border.",
             roles: [
                 ColorRoleDescriptor(id: "interaction", assetName: "AccentColor"),
                 ColorRoleDescriptor(id: "on-accent", assetName: "OnAccent"),
                 ColorRoleDescriptor(id: "link", assetName: "Interaction"),
                 ColorRoleDescriptor(id: "link-surface", assetName: "LinkSurface"),
+                ColorRoleDescriptor(id: "proposal-border", assetName: "ProposalBorder"),
+                ColorRoleDescriptor(id: "proposal-surface", assetName: "ProposalSurface"),
                 ColorRoleDescriptor(id: "action-create", assetName: "ActionCreate"),
                 ColorRoleDescriptor(id: "action-create-surface", assetName: "ActionCreateSurface"),
                 ColorRoleDescriptor(id: "action-change", assetName: "ActionChange"),

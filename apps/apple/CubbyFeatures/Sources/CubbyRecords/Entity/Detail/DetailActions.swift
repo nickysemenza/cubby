@@ -318,7 +318,10 @@ struct DetailActionBar: View {
         #endif
         #if os(macOS)
             if action.prominence == .filled {
-                button.buttonStyle(.borderedProminent).tint(CubbyTokens.interaction)
+                // The filled verb is the CTA, as on iOS: forest in Light, Warm Bone in Warm Dark,
+                // with `onAccent` ink so the label keeps contrast on the light dark-mode fill.
+                button.buttonStyle(.borderedProminent).tint(CubbyTokens.cta)
+                    .foregroundStyle(CubbyTokens.onAccent)
             } else {
                 button.buttonStyle(.bordered)
             }
@@ -329,7 +332,7 @@ struct DetailActionBar: View {
 }
 
 #if os(iOS)
-    /// A Sunroom action tile: the filled verb is the pine (Warm Dark citron) call to action with
+    /// A Sunroom action tile: the filled verb is the forest (Warm Dark Warm Bone) call to action with
     /// `onAccent` ink; tonal verbs are sheets with a hairline and link-blue glyphs. Both keep the
     /// 44pt target on the control radius, so the bar reads as part of the record, not a banner.
     private struct DetailActionTileStyle: ButtonStyle {

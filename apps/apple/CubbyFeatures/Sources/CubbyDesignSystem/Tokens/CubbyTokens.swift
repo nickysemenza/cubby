@@ -11,20 +11,30 @@ import SwiftUI
 /// `packages/design-tokens/tokens.json`; geometry comes from the generated `CubbyMetrics`. Web and
 /// Apple read the same values, so there is no cool-vs-warm split between platforms.
 package enum CubbyTokens {
-    // MARK: Concentric surface ladder: Canvas → Tray → Sheet → Well.
+    // MARK: Flatter paper-and-hairline surfaces: Canvas, Tray (sidebar/edge), Sheet, Well.
 
     /// The window and screen ground.
     package static let canvas = Color("Canvas")
-    /// A grouped region sitting on the canvas (18pt radius).
+    /// A sidebar or edge region on the canvas (10pt radius). Never wraps inline sheets.
     package static let tray = Color("Tray")
-    /// A sheet or card inside a tray (13pt radius).
+    /// A flat sheet or card on the canvas, edged by a 1pt hairline (8pt radius).
     package static let surface = Color("Surface")
-    /// A recessed well inside a sheet (9pt radius).
+    /// A recessed well inside a sheet, a fill with no stroke (6pt radius).
     package static let well = Color("Inset")
     /// The same well, under its older name for list and field backgrounds.
     package static let inset = well
     package static let hairline = Color("Hairline")
     package static let hairlineStrong = Color("HairlineStrong")
+    /// The resting 1pt edge of text fields, pickers and other input controls.
+    package static let inputBorder = Color("InputBorder")
+    /// The input edge under a hovering pointer.
+    package static let inputBorderHover = Color("InputBorderHover")
+    /// The fill behind the focused or highlighted row of a menu or picker.
+    package static let menuFocus = Color("MenuFocus")
+    /// The quiet 1pt edge of an unconfirmed proposal (`.iridescentProposal(_:)`).
+    package static let proposalBorder = Color("ProposalBorder")
+    /// The subtle tint behind an unconfirmed proposal.
+    package static let proposalSurface = Color("ProposalSurface")
 
     // MARK: Ink.
 
@@ -38,9 +48,9 @@ package enum CubbyTokens {
     /// Links, selection and inline interaction: the shared link blue.
     package static let interaction = Color("Interaction")
     package static let linkSurface = Color("LinkSurface")
-    /// Primary calls to action: pine in light, citron in Warm Dark.
+    /// Primary calls to action: Botanica forest in Light, Warm Bone in Warm Dark.
     package static let cta = Color("AccentColor")
-    /// Text and glyphs on a `cta` fill.
+    /// Text and glyphs on a `cta` fill: white on forest, near-black on Warm Bone.
     package static let onAccent = Color("OnAccent")
     /// Text and glyphs on an `interaction` fill. The Warm Dark link is a light blue, so dark mode
     /// flips to black for contrast; light mode stays white.

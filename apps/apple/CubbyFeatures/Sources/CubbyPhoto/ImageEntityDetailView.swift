@@ -532,7 +532,7 @@ private struct ProvenanceBadge: View {
             .padding(.horizontal, CubbyTokens.Space.sm)
             .padding(.vertical, 2)
             .background(
-                RoundedRectangle(cornerRadius: CubbyTokens.radiusChip)
+                RoundedRectangle(cornerRadius: CubbyTokens.radiusChip, style: .continuous)
                     .fill(CubbyTokens.inset)
             )
             .foregroundStyle(CubbyTokens.graphiteSecondary)
@@ -557,7 +557,7 @@ private struct ProvenanceMapRow: View {
             }
             .allowsHitTesting(false)
             .frame(height: 110)
-            .clipShape(RoundedRectangle(cornerRadius: CubbyTokens.radiusPanel))
+            .clipShape(RoundedRectangle(cornerRadius: CubbyTokens.radiusPanel, style: .continuous))
             .contentShape(.rect)
         }
         .buttonStyle(.plain)

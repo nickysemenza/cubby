@@ -1,6 +1,7 @@
 import { XIcon } from "@phosphor-icons/react/dist/csr/X";
 import { type ReactNode, type RefObject, useEffect, useRef } from "react";
 
+import { useMediaQuery } from "~/lib/hooks/use-media-query";
 import { useScopedHotkeys } from "~/lib/hooks/use-scoped-hotkeys";
 import { Button } from "~/ui/primitives/button";
 import { Kbd } from "~/ui/primitives/kbd";
@@ -58,17 +59,27 @@ export function useContinuumKeys(
   );
 }
 
+const PEEK_DESKTOP_QUERY = "(min-width: 768px)";
+
 /**
- * Hands focus back to whatever held it when the surface opened, once the
- * surface closes, unless the member has already moved focus elsewhere.
+ * Moves focus into the dialog on open (when desktop-visible) and hands focus
+ * back to whatever held it when the surface closes, unless the member has
+ * already moved focus elsewhere.
  */
-function useRestoreFocus(surface: RefObject<HTMLElement | null>) {
+function useDialogFocus(
+  surface: RefObject<HTMLElement | null>,
+  visible: boolean,
+) {
   useEffect(() => {
+    if (!visible) return;
     const opener =
       document.activeElement instanceof HTMLElement
         ? document.activeElement
         : null;
     const element = surface.current;
+    if (element && !element.contains(document.activeElement)) {
+      element.focus({ preventScroll: true });
+    }
     return () => {
       const active = document.activeElement;
       const stranded =
@@ -78,7 +89,7 @@ function useRestoreFocus(surface: RefObject<HTMLElement | null>) {
       if (stranded && opener?.isConnected)
         opener.focus({ preventScroll: true });
     };
-  }, [surface]);
+  }, [surface, visible]);
 }
 
 /**
@@ -115,22 +126,24 @@ export function PeekPopover({
   children?: ReactNode;
 }) {
   const ref = useRef<HTMLDialogElement>(null);
-  useContinuumKeys(ref, true, {
+  const isDesktop = useMediaQuery(PEEK_DESKTOP_QUERY, false);
+  useContinuumKeys(ref, isDesktop, {
     onPrev,
     onNext,
     onClose,
     onExpand,
     onOpenFull,
   });
-  useRestoreFocus(ref);
+  useDialogFocus(ref, isDesktop);
   return (
     // A non-modal <dialog open>: the list under it stays live.
     <dialog
       open
       ref={ref}
+      tabIndex={-1}
       aria-label={label}
       data-peek-popover=""
-      className="fixed top-27 right-7 left-auto z-40 m-0 flex max-h-[calc(100dvh-8rem)] w-95 max-w-[calc(100vw-2rem)] origin-top-right flex-col gap-2.5 overflow-hidden rounded-tray border border-hairline-strong bg-card p-3.5 text-sm text-foreground shadow-overlay transition-[opacity,translate,scale] duration-(--brand-motion-standard) ease-cozy max-md:hidden starting:translate-y-1.5 starting:scale-[0.985] starting:opacity-0"
+      className="fixed top-27 right-7 left-auto z-40 m-0 flex max-h-[calc(100dvh-8rem)] w-95 max-w-[calc(100vw-2rem)] origin-top-right flex-col gap-2.5 overflow-hidden rounded-tray border border-hairline-strong bg-card p-3.5 text-sm text-foreground shadow-overlay transition-[opacity,transform,translate,scale] transition-discrete duration-(--brand-motion-standard) ease-cozy outline-none max-md:hidden starting:translate-y-1.5 starting:scale-[0.985] starting:opacity-0"
     >
       <header className="flex min-w-0 items-center gap-2.5">
         {leading ? <div className="shrink-0">{leading}</div> : null}

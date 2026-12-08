@@ -3,6 +3,7 @@ import { type CSSProperties, type ReactNode, useId, useState } from "react";
 
 import type { SunroomPattern } from "~/lib/nivo-theme";
 import { formatCurrency } from "~/lib/number-format";
+import type { ValuePolarity } from "~/ui/data-ink/spark-bars";
 import { Button } from "~/ui/primitives/button";
 import { SunroomSheet } from "~/ui/surfaces/sunroom";
 
@@ -59,10 +60,16 @@ export function ChartSwatch({
   );
 }
 
+/** Ink for a negative figure under a polarity: a credit reads green, an outflow crimson. */
+export function negativeChartColor(polarity: ValuePolarity): string {
+  return polarity === "cashflow" ? "var(--destructive)" : "var(--positive)";
+}
+
 /**
  * The exact breakdown behind a chart: label, a pure-CSS bar scaled to the
  * largest absolute value, the formatted figure, and a total line. Semantic
- * list rows rather than a table, so a long label wraps beside its bar.
+ * list rows rather than a table, so a long label wraps beside its bar. When
+ * the rows carry both signs, every bar hangs off one shared zero line.
  */
 function ChartRows({
   rows,
@@ -70,14 +77,22 @@ function ChartRows({
   formatValue,
   total,
   totalLabel,
+  polarity,
 }: {
   rows: readonly ChartRowsDatum[];
   label: string;
   formatValue: (value: number) => string;
   total: number | null;
   totalLabel: string;
+  polarity: ValuePolarity;
 }) {
   const maximum = Math.max(1, ...rows.map((row) => Math.abs(row.value)));
+  const mostPositive = Math.max(0, ...rows.map((row) => row.value));
+  const mostNegative = Math.max(0, ...rows.map((row) => -row.value));
+  const mixed = mostPositive > 0 && mostNegative > 0;
+  // Zero line as a share of the track from the left, for mixed-sign rows.
+  const zero = mixed ? (mostNegative / (mostNegative + mostPositive)) * 100 : 0;
+  const span = mixed ? mostNegative + mostPositive : maximum;
   const grid =
     "grid min-h-9 grid-cols-[minmax(0,1.6fr)_minmax(3rem,1fr)_auto] items-center gap-x-3 px-2.5";
   if (rows.length === 0) {
@@ -91,9 +106,12 @@ function ChartRows({
     <div className="min-w-0">
       <ul aria-label={label} className="min-w-0">
         {rows.map((row) => {
-          const color = row.color ?? "var(--chart-1)";
-          const width = `${Math.max(1.5, (Math.abs(row.value) / maximum) * 100)}%`;
           const negative = row.value < 0;
+          const color =
+            row.color ??
+            (negative ? negativeChartColor(polarity) : "var(--chart-1)");
+          const share = (Math.abs(row.value) / span) * 100;
+          const width = `${row.value === 0 ? 0 : Math.max(1.5, share)}%`;
           const contents = (
             <>
               <span className="flex min-w-0 items-start gap-2 text-left">
@@ -113,22 +131,49 @@ function ChartRows({
                   ) : null}
                 </span>
               </span>
-              <span
-                aria-hidden="true"
-                className={cn(
-                  "flex h-2 min-w-0 overflow-hidden rounded-full bg-well",
-                  negative && "justify-end",
-                )}
-              >
+              {mixed ? (
                 <span
-                  className="block h-full rounded-full"
-                  style={{ width, ...patternFill(color, row.pattern) }}
-                />
-              </span>
+                  aria-hidden="true"
+                  className="relative block h-2 min-w-0 overflow-hidden rounded-full bg-well"
+                >
+                  <span
+                    className="absolute inset-y-0 block"
+                    style={{
+                      ...(negative
+                        ? { right: `${100 - zero}%` }
+                        : { left: `${zero}%` }),
+                      width,
+                      ...patternFill(color, row.pattern),
+                    }}
+                  />
+                  <span
+                    data-slot="chart-rows-zero"
+                    className="absolute -inset-y-px w-px bg-hairline-strong"
+                    style={{ left: `${zero}%` }}
+                  />
+                </span>
+              ) : (
+                <span
+                  aria-hidden="true"
+                  className={cn(
+                    "flex h-2 min-w-0 overflow-hidden rounded-full bg-well",
+                    negative && "justify-end",
+                  )}
+                >
+                  <span
+                    className="block h-full rounded-full"
+                    style={{ width, ...patternFill(color, row.pattern) }}
+                  />
+                </span>
+              )}
               <span
                 className={cn(
                   "text-right font-mono text-sm tabular-nums",
-                  negative ? "text-chart-negative" : "text-foreground",
+                  negative
+                    ? polarity === "cashflow"
+                      ? "text-destructive"
+                      : "text-positive"
+                    : "text-foreground",
                 )}
               >
                 {formatValue(row.value)}
@@ -167,7 +212,7 @@ function ChartRows({
         >
           <span>{totalLabel}</span>
           <span aria-hidden="true" />
-          <span className="text-right font-mono tabular-nums">
+          <span className="text-right font-mono font-normal tabular-nums">
             {formatValue(total)}
           </span>
         </p>
@@ -178,7 +223,7 @@ function ChartRows({
 
 /**
  * Sunroom chart card: a sheet with a header (title, meta, controls) and the
- * universal `⇄ Rows` flip, which swaps the nivo chart for its exact tabular
+ * universal Rows/Chart flip, which swaps the nivo chart for its exact tabular
  * breakdown with a total. The chart stays the default; the rows view is the
  * accessible, copyable twin, not a summary.
  */
@@ -192,6 +237,7 @@ export function NivoChartCard({
   total,
   totalLabel = "Total",
   legend,
+  polarity = "expense",
   children,
   className,
 }: {
@@ -208,6 +254,8 @@ export function NivoChartCard({
   totalLabel?: string;
   /** A swatch legend under the chart; the rows view carries its own swatches. */
   legend?: ReactNode;
+  /** How a negative row reads: a credit (`expense`, default) or an outflow (`cashflow`). */
+  polarity?: ValuePolarity;
   children: ReactNode;
   className?: string;
 }) {
@@ -238,20 +286,21 @@ export function NivoChartCard({
         )}
         <div className="flex shrink-0 flex-wrap items-center gap-1.5">
           {controls}
-          {/* A toggle keeps one name; `aria-pressed` carries the state. */}
+          {/* The button names the view it switches to. */}
           <Button
             type="button"
             size="xs"
             variant="outline"
-            aria-label="Show rows"
-            aria-pressed={view === "rows"}
             aria-controls={panelId}
             onClick={() => setView(view === "chart" ? "rows" : "chart")}
-            className="rounded-full px-2 font-mono aria-pressed:bg-foreground aria-pressed:text-background"
-            title="Show the exact rows behind this chart"
+            className="px-2 font-sans"
+            title={
+              view === "chart"
+                ? "Show the exact rows behind this chart"
+                : "Show the chart"
+            }
           >
-            <span aria-hidden="true">⇄</span>
-            Rows
+            {view === "chart" ? "Rows" : "Chart"}
           </Button>
         </div>
       </div>
@@ -268,6 +317,7 @@ export function NivoChartCard({
             formatValue={formatValue}
             total={shownTotal}
             totalLabel={totalLabel}
+            polarity={polarity}
           />
         )}
       </div>

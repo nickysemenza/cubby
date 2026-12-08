@@ -471,7 +471,7 @@ function BoardGroup({
     <section
       ref={drop.setNodeRef}
       aria-label={group.label}
-      className="w-60 shrink-0 rounded-[var(--brand-radius-panel)] bg-muted/50 p-1"
+      className="w-60 shrink-0 rounded-sheet border border-border bg-tray p-1.5"
     >
       <h2 className="flex h-(--table-row-height) items-center justify-between gap-2 px-1 text-xs font-medium">
         <GroupValueLabel depth={0} value={group.key} label={group.label} />

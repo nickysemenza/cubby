@@ -40,6 +40,8 @@ const STATUS_TONES: Record<string, string> = {
   "var(--destructive)": "bg-destructive-surface text-destructive",
   "var(--positive)": "bg-positive-surface text-positive",
   "var(--info)": "bg-info-surface text-info",
+  "var(--signal)": "bg-signal text-signal-ink",
+  "var(--urgency)": "bg-urgency-surface text-urgency",
   "var(--neutral-status)": STAGE_PRESENTATION.waiting.tone,
 };
 

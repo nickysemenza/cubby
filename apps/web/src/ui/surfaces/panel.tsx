@@ -13,9 +13,9 @@ type PanelTone = "default" | "muted" | "warning" | "record";
 
 const TONE_CLASS = {
   default:
-    "rounded-sm border border-border bg-card text-sm text-card-foreground",
-  muted: "rounded-sm bg-muted text-sm",
-  warning: "rounded-sm bg-warning-panel text-sm text-warning-ink",
+    "rounded-sheet border border-border bg-card text-sm text-card-foreground",
+  muted: "rounded-well bg-muted text-sm",
+  warning: "rounded-sheet bg-warning-panel text-sm text-warning-ink",
   record: "record-card",
 } as const satisfies Record<PanelTone, string>;
 

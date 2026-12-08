@@ -53,15 +53,17 @@ export function DetailActionTarget<E extends GenericDetailEntity>({
   const customRecord = record as never;
   return (
     <DetailActionContext.Provider value={false}>
-      <fieldset
+      <div
+        // oxlint-disable-next-line jsx-a11y/prefer-tag-over-role -- action button group, not a form fieldset
+        role="group"
         aria-label="Entity actions"
-        className="flex min-w-0 flex-wrap items-center gap-2 empty:hidden"
+        className="flex min-w-0 flex-wrap items-center gap-2 empty:hidden in-[[data-slot=popover-content]]:flex-col in-[[data-slot=popover-content]]:items-stretch"
       >
         <Suspense fallback={null}>
           {Custom ? <Custom record={customRecord} /> : null}
           <ReportCollectionActions entity={entity} record={record} />
         </Suspense>
-      </fieldset>
+      </div>
     </DetailActionContext.Provider>
   );
 }

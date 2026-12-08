@@ -42,7 +42,9 @@ export function semanticChangeValue(
 
 /**
  * Remounts establish a quiet baseline; only changes observed while mounted
- * flash. Text is read only when the tracked value changes.
+ * flash. Text is read only when the tracked value changes. The flash is a
+ * tinted layer behind the text whose opacity fades out (compositor-only, no
+ * paint per frame); under reduced motion nothing flashes.
  */
 export function ChangedValue({
   change,
@@ -64,6 +66,7 @@ export function TrackedValue({
   children,
 }: ValueChange & { children: ReactNode }) {
   const element = useRef<HTMLSpanElement>(null);
+  const flash = useRef<HTMLSpanElement>(null);
   const baseline = useRef<(ValueChange & { text?: string }) | undefined>(
     undefined,
   );
@@ -85,18 +88,20 @@ export function TrackedValue({
     )
       return;
     if (window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) return;
-    const animation = element.current?.animate?.(
-      [
-        { backgroundColor: "var(--brand-info-surface)", offset: 0 },
-        { backgroundColor: "var(--brand-info-surface)", offset: 0.75 },
-        { backgroundColor: "transparent", offset: 1 },
-      ],
-      { duration: 2000, easing: "ease-out" },
+    const animation = flash.current?.animate?.(
+      [{ opacity: 1 }, { opacity: 0 }],
+      { duration: 600, easing: "cubic-bezier(0.23, 1, 0.32, 1)" },
     );
     if (animation) return () => animation.cancel();
   }, [identity, value]);
   return (
-    <span ref={element} className="rounded-sm">
+    <span ref={element} className="relative isolate rounded-sm">
+      <span
+        ref={flash}
+        aria-hidden="true"
+        data-value-flash=""
+        className="pointer-events-none absolute inset-0 -z-10 rounded-sm bg-[var(--brand-info-surface)] opacity-0"
+      />
       {children}
     </span>
   );

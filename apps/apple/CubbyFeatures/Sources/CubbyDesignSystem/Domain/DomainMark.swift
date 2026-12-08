@@ -49,7 +49,7 @@ package struct DomainMark: View {
                 .foregroundStyle(hued ? AnyShapeStyle(domain.color) : AnyShapeStyle(.secondary))
                 .accessibilityHidden(true)
         case .chip:
-            RoundedRectangle(cornerRadius: 2)
+            RoundedRectangle(cornerRadius: 2, style: .continuous)
                 .fill(domain.color)
                 .frame(width: size, height: size)
                 .accessibilityHidden(true)

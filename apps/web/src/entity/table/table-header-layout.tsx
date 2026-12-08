@@ -437,7 +437,7 @@ function HeaderTitle<TData extends RowData>({
       )}
       {sortIcon(sortDirection, styles)}
       {sortDirection && table.state.sorting.length > 1 && (
-        <span className="text-3xs text-muted-foreground tabular-nums">
+        <span className="text-2xs text-muted-foreground tabular-nums">
           {header.column.getSortIndex() + 1}
         </span>
       )}
@@ -655,6 +655,8 @@ function SortableHeader<TData extends RowData>({
             <ColumnResizeHandle
               dragging={deltaOffset !== null}
               deltaOffset={deltaOffset ?? 0}
+              size={header.column.getSize()}
+              label={headerLabel}
               onResizeStart={(event) => {
                 // A flexible column paints wider than its configured size (it
                 // shares pane slack). Seed the painted width first so the drag
@@ -670,6 +672,20 @@ function SortableHeader<TData extends RowData>({
                   }));
                 }
                 header.getResizeHandler()(event);
+              }}
+              onResizeBy={(delta, paintedWidth) => {
+                const base =
+                  paintedWidth > 0 ? paintedWidth : header.column.getSize();
+                const min = header.column.columnDef.minSize ?? 48;
+                const max = header.column.columnDef.maxSize ?? 960;
+                const next = Math.min(
+                  max,
+                  Math.max(min, Math.round(base + delta)),
+                );
+                table.setColumnSizing((sizing) => ({
+                  ...sizing,
+                  [header.column.id]: next,
+                }));
               }}
               onReset={() => header.column.resetSize()}
             />

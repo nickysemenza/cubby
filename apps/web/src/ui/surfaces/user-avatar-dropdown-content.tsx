@@ -31,7 +31,7 @@ export function UserAvatarMenu({
   return (
     <DropdownMenu>
       <DropdownMenuTrigger
-        className="flex size-10 items-center justify-center focus:outline-none md:size-7"
+        className="flex size-10 items-center justify-center rounded-control border border-border bg-sheet transition-colors outline-none hover:bg-well focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background md:size-7"
         aria-label="Account menu"
       >
         <Avatar size="sm">

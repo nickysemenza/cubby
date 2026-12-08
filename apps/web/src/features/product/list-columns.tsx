@@ -109,11 +109,16 @@ const STOCK_TRACKED_OPTIONS = booleanCellOptions({
 const columnHelper = createCubbyColumnHelper<ProductTreeRow>();
 
 // `components` is the one relation column outside the field model; every
-// declared column hides itself through `display.listHidden`.
+// declared column hides itself through `display.listHidden`. Hide
+// near-always-empty columns (`primaryGtin`, `ingredient`) by default so real
+// columns (`Product`, `Locations`, `Owner`, `Cost`) have room to breathe;
+// both remain toggleable in Display.
 // A function, not a module-level const: entity-display imports the list renderers
 // that import this module, so evaluating it at load hits the import cycle.
 const productInitialColumnVisibility = (queryClient: QueryClient) => ({
   components: false,
+  primaryGtin: false,
+  ingredient: false,
   ...entityListHiddenColumns(queryClient, "product"),
 });
 
@@ -330,7 +335,9 @@ export const productListOverride = defineListOverride<
                 header: () => "Cost",
                 meta: {
                   numeric: true,
-                  className: "w-32",
+                  valueKind: "money",
+                  widthKind: "money",
+                  className: "w-32 pe-3 whitespace-nowrap",
                 },
                 footer: (info) => {
                   const total =
@@ -448,6 +455,7 @@ export const productListOverride = defineListOverride<
               {
                 id: "location",
                 columnGroup: "Stock",
+                className: "min-w-48 w-56 max-w-72",
                 context: (product) => fieldValueOf(product.fields.stockStatus),
                 explanation: {
                   entity: "product",
@@ -565,6 +573,7 @@ export const productListOverride = defineListOverride<
       () => ({
         deletable: true as const,
         filterOptions,
+        nameClassName: "w-72",
         nameEditable,
         initialColumnVisibility: productInitialColumnVisibility(queryClient),
       }),

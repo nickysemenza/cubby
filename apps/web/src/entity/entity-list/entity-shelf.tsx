@@ -114,7 +114,9 @@ export function EntityShelf<TRow extends ShelfRow>({
               { value: "fill", label: "Fill" },
             ]}
           />
-          <span>{countLabel(omitted, "loaded record")} without images</span>
+          {omitted > 0 && (
+            <span>{countLabel(omitted, "loaded record")} without images</span>
+          )}
           {!isLoading && items.length > 0 && omitted === items.length && (
             <span>No images in the loaded records.</span>
           )}

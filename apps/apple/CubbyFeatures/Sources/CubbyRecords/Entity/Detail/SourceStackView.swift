@@ -197,8 +197,10 @@ struct SourceStackImageStrip: View {
                                     }
                                     .overlay {
                                         if image.chosen {
-                                            RoundedRectangle(cornerRadius: CubbyTokens.radiusControl)
-                                                .strokeBorder(CubbyTokens.info, lineWidth: 2)
+                                            RoundedRectangle(
+                                                cornerRadius: CubbyTokens.radiusControl, style: .continuous
+                                            )
+                                            .strokeBorder(CubbyTokens.info, lineWidth: 2)
                                         }
                                     }
                                 PhotoMetadataFooter(primary: primaryLine, secondary: secondaryLine)

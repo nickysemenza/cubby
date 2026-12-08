@@ -101,7 +101,7 @@ export function CubbyHandled() {
         <HomeRowsLoading label="Loading what Cubby handled" rows={2} />
       ) : !digest ? (
         <p className="text-sm text-muted-foreground">
-          Receipts return when Cubby wakes.
+          Not available right now.
         </p>
       ) : digest.items.length === 0 ? (
         <p className="text-sm text-muted-foreground">

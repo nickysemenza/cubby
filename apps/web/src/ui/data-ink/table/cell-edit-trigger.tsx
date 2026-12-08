@@ -25,7 +25,7 @@ interface CellEditTriggerProps extends React.ButtonHTMLAttributes<HTMLButtonElem
 }
 
 const triggerVariants = cva(
-  "group relative inline-flex max-w-full min-w-0 items-center gap-1 rounded-sm select-none",
+  "group relative inline-flex max-w-full min-w-0 items-center gap-1 rounded-sm",
   {
     variants: {
       surface: {
@@ -34,7 +34,8 @@ const triggerVariants = cva(
         // A table shows no hover box; the pencil reveal marks the cell.
         table: "",
       },
-      content: { value: "text-left", icon: "" },
+      // A value stays selectable so it can be copied out of the cell.
+      content: { value: "text-left", icon: "select-none" },
     },
     // A value starts on the same edge as the plain values and links beside
     // it, so the trigger's own padding is pulled back out.
@@ -67,8 +68,9 @@ const valueVariants = cva("min-w-0", {
 
 /**
  * The hover pencil of a value trigger: a sibling after the value, except in a
- * table cell, where it overlays the value's trailing edge on hover. Touch has
- * no hover, so there it is always shown in flow.
+ * table cell, where it overlays the value's trailing edge on hover on a sheet
+ * backing so it never collides with truncated text. Touch has no hover, so
+ * there it is always shown in flow.
  */
 const pencilVariants = cva(
   "pointer-events-none flex size-5 shrink-0 items-center justify-center rounded-sm opacity-0 transition-opacity group-hover:opacity-100 group-focus-visible:opacity-100 pointer-coarse:opacity-100",
@@ -77,7 +79,8 @@ const pencilVariants = cva(
       surface: {
         inline: "",
         ledger: "",
-        table: "absolute inset-y-0 right-0.5 my-auto pointer-coarse:static",
+        table:
+          "absolute inset-y-0 right-0.5 my-auto bg-sheet/95 pointer-coarse:static pointer-coarse:bg-transparent",
       },
     },
   },

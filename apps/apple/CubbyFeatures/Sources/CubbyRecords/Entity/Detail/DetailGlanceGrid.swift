@@ -47,18 +47,22 @@ struct DetailGlanceGrid: View {
         Group {
             if dynamicTypeSize.isAccessibilitySize {
                 VStack(alignment: .leading, spacing: Self.spacing) {
-                    ForEach(cells) { cell($0) }
+                    ForEach(Array(cells.enumerated()), id: \.element.id) { index, slot in
+                        if index > 0 { Self.rowDivider }
+                        cell(slot)
+                    }
                 }
             } else {
                 Grid(
                     alignment: .topLeading, horizontalSpacing: Self.spacing,
                     verticalSpacing: Self.spacing
                 ) {
-                    ForEach(rows(cells), id: \.first?.id) { pair in
+                    ForEach(Array(rows(cells).enumerated()), id: \.element.first?.id) { index, pair in
+                        if index > 0 { Self.rowDivider.gridCellUnsizedAxes(.horizontal) }
                         if pair.count == 2 {
                             GridRow {
                                 cell(pair[0])
-                                cell(pair[1])
+                                cell(pair[1]).glanceColumnRule(spacing: Self.spacing)
                             }
                         } else if let only = pair.first {
                             GridRow { cell(only).gridCellColumns(2) }
@@ -71,13 +75,18 @@ struct DetailGlanceGrid: View {
         .onPreferenceChange(GlanceCellWide.self) { wide = $0 }
     }
 
-    /// iPhone and iPad tile the cells as recessed wells inside the glance sheet, so the gap between
-    /// them is the 8pt step; the Mac keeps its open 12pt grid.
-    private static var spacing: CGFloat {
+    /// The glance is flat on every platform: open cells on a 12pt grid. On iPhone and iPad the
+    /// cells sit inside the grouped List's own sheet, so they part on hairlines rather than drawing
+    /// nested rounded wells inside that rounded sheet.
+    private static let spacing = CubbyTokens.Space.md
+
+    /// The hairline between glance rows on iPhone and iPad; the Mac keeps open rows.
+    @ViewBuilder private static var rowDivider: some View {
         #if os(iOS)
-            CubbyTokens.Space.sm
-        #else
-            CubbyTokens.Space.md
+            Rectangle()
+                .fill(CubbyTokens.hairline)
+                .frame(height: CubbyTokens.hairlineWidth)
+                .accessibilityHidden(true)
         #endif
     }
 
@@ -161,16 +170,24 @@ struct GlanceCellWide: PreferenceKey {
 }
 
 extension View {
-    /// One glance cell's frame. On iPhone and iPad each cell is a Well inside the glance sheet,
-    /// filling its grid row so a pair of stats reads as one even band; the Mac keeps open cells.
+    /// One glance cell's frame: an open, flat cell that fills its grid row so a pair of stats
+    /// reads as one even band. No well, no rounded tile.
     fileprivate func glanceTile() -> some View {
+        frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+    }
+
+    /// The hairline between a pair of glance cells on iPhone and iPad, centred in the column gap.
+    @ViewBuilder fileprivate func glanceColumnRule(spacing: CGFloat) -> some View {
         #if os(iOS)
-            padding(.horizontal, CubbyTokens.Space.sm + 2)
-                .padding(.vertical, CubbyTokens.Space.sm)
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-                .sunroomSurface(.well)
+            overlay(alignment: .leading) {
+                Rectangle()
+                    .fill(CubbyTokens.hairline)
+                    .frame(width: CubbyTokens.hairlineWidth)
+                    .offset(x: -spacing / 2)
+                    .accessibilityHidden(true)
+            }
         #else
-            frame(maxWidth: .infinity, alignment: .topLeading)
+            self
         #endif
     }
 }

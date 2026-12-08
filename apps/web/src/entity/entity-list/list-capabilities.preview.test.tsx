@@ -494,8 +494,8 @@ it("fits populated declared money, count, date and identifier columns", async ()
     // One line in either density at the Sunroom type scale across macOS and
     // Linux font metrics: "Sep 3 · ’25 · 1y ago".
     expect(width("purchaseDate")).toBeLessThanOrEqual(140);
-    expect(width("primaryGtin")).toBeLessThanOrEqual(96);
   });
+  expect(row?.querySelector('[data-column-id="primaryGtin"]')).toBeNull();
   const dateLines = row?.querySelectorAll(
     '[data-column-id="purchaseDate"] [data-stacked-line]',
   );
@@ -507,15 +507,21 @@ it("fits populated declared money, count, date and identifier columns", async ()
   expect(row?.querySelector('[data-column-id="cost"]')).toHaveTextContent(
     "$12.00",
   );
+  fireEvent.click(screen.getByRole("button", { name: "Display" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Columns…" }));
+  const columns = await screen.findByRole("dialog", { name: "Columns" });
+  fireEvent.click(
+    within(columns).getByRole("checkbox", { name: "Show Primary GTIN" }),
+  );
+  await waitFor(() => {
+    expect(width("primaryGtin")).toBeLessThanOrEqual(96);
+  });
   expect(
     row?.querySelector('[data-column-id="primaryGtin"]'),
   ).toHaveTextContent("0123");
   expect(
     row?.querySelector('[data-column-id="primaryGtin"]'),
   ).toHaveTextContent("8905");
-  fireEvent.click(screen.getByRole("button", { name: "Display" }));
-  fireEvent.click(await screen.findByRole("button", { name: "Columns…" }));
-  const columns = await screen.findByRole("dialog", { name: "Columns" });
   fireEvent.click(within(columns).getByRole("checkbox", { name: "Hide Cost" }));
   await waitFor(() =>
     expect(row?.querySelector('[data-column-id="cost"]')).toBeNull(),

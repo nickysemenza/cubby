@@ -1,10 +1,13 @@
 /* oxlint-disable cubby/no-ordinary-dialog-bypass, cubby/no-raw-value-control -- The design-system catalog draws the raw Dialog, Sheet and ToggleGroup primitives it documents; product code still reaches them through Overlay and Picker. */
 import { BellIcon } from "@phosphor-icons/react/dist/csr/Bell";
+import { CheckCircleIcon } from "@phosphor-icons/react/dist/csr/CheckCircle";
 import { CopyIcon } from "@phosphor-icons/react/dist/csr/Copy";
+import { InfoIcon } from "@phosphor-icons/react/dist/csr/Info";
 import { MagnifyingGlassIcon } from "@phosphor-icons/react/dist/csr/MagnifyingGlass";
 import { PackageIcon } from "@phosphor-icons/react/dist/csr/Package";
 import { PencilSimpleIcon } from "@phosphor-icons/react/dist/csr/PencilSimple";
 import { TrashIcon } from "@phosphor-icons/react/dist/csr/Trash";
+import { WarningCircleIcon } from "@phosphor-icons/react/dist/csr/WarningCircle";
 import { use, useId, useState } from "react";
 import { toast } from "sonner";
 
@@ -113,7 +116,6 @@ import {
   FieldLegend,
   FieldSeparator,
   FieldSet,
-  FieldTitle,
 } from "~/ui/primitives/field";
 import {
   getHoverableMeasureUnitIcon,
@@ -246,13 +248,21 @@ const BADGE_VARIANTS = [
   "signal",
   "urgency",
 ] as const;
-const ALERT_VARIANTS = [
-  "default",
-  "info",
-  "success",
-  "warning",
-  "destructive",
-  "signal",
+const ALERTS = [
+  {
+    variant: "default",
+    icon: InfoIcon,
+    title: "Pantry count is a week old",
+  },
+  { variant: "info", icon: InfoIcon, title: "Prices update overnight" },
+  { variant: "success", icon: CheckCircleIcon, title: "Receipt filed" },
+  { variant: "warning", icon: WarningCircleIcon, title: "Running low" },
+  {
+    variant: "destructive",
+    icon: WarningCircleIcon,
+    title: "Couldn't sync the receipt",
+  },
+  { variant: "signal", icon: BellIcon, title: "Needs you" },
 ] as const;
 
 function ButtonSpecimen() {
@@ -333,6 +343,17 @@ function PillSpecimen() {
   );
 }
 
+const CATEGORIES = [
+  "Produce",
+  "Dairy",
+  "Pantry",
+  "Bakery",
+  "Household",
+  "Hardware",
+  "Garden",
+  "Other",
+] as const;
+
 function EnumPillSpecimen() {
   return (
     <div className="space-y-4">
@@ -346,20 +367,25 @@ function EnumPillSpecimen() {
         ))}
       </Demo>
       <Demo label="Categories">
-        {[1, 2, 3, 4, 5, 6, 7, 8].map((index) => (
+        {CATEGORIES.map((category, index) => (
           <EnumPill
-            key={index}
-            color={`var(--category-${index})`}
-            description={`Category ${index}`}
+            key={category}
+            color={`var(--category-${index + 1})`}
+            description={`${category} aisle`}
           >
-            Category {index}
+            {category}
           </EnumPill>
         ))}
       </Demo>
-      <Demo label="BooleanValue">
+      <Demo label="BooleanValue: default and custom labels">
         <BooleanValue value />
         <BooleanValue value={false} />
-        <BooleanValue value trueLabel="In stock" falseLabel="Out" />
+        <BooleanValue value trueLabel="In stock" falseLabel="Out of stock" />
+        <BooleanValue
+          value={false}
+          trueLabel="In stock"
+          falseLabel="Out of stock"
+        />
       </Demo>
     </div>
   );
@@ -381,13 +407,14 @@ function ActionChipSpecimen() {
 function AlertSpecimen() {
   const f = useFixture();
   return (
-    <Demo label="Variants" stack>
-      {ALERT_VARIANTS.map((variant) => (
-        <Alert key={variant} variant={variant}>
-          <AlertTitle>
-            {variant === "signal" ? "Needs you" : `A ${variant} alert`}
-          </AlertTitle>
-          <AlertDescription>{f.sentence}</AlertDescription>
+    <Demo label="Variants, with icons" stack>
+      {ALERTS.map(({ variant, icon: Icon, title }) => (
+        <Alert key={variant} variant={variant} className="min-w-0">
+          <Icon />
+          <AlertTitle className="break-words">{title}</AlertTitle>
+          <AlertDescription className="[overflow-wrap:anywhere]">
+            {f.sentence}
+          </AlertDescription>
           {variant === "signal" ? (
             <AlertAction>
               <Button size="sm" variant="outline">
@@ -646,10 +673,16 @@ function FieldSpecimen() {
           <FieldError errors={[{ message: "Quantity can't be negative." }]} />
         </Field>
         <Field orientation="horizontal">
-          <Checkbox id={`${id}-check`} defaultChecked />
+          <Checkbox
+            id={`${id}-check`}
+            defaultChecked
+            aria-describedby={`${id}-check-description`}
+          />
           <FieldContent>
-            <FieldTitle>Track expiry</FieldTitle>
-            <FieldDescription>Remind before it lapses.</FieldDescription>
+            <FieldLabel htmlFor={`${id}-check`}>Track expiry</FieldLabel>
+            <FieldDescription id={`${id}-check-description`}>
+              Remind before it lapses.
+            </FieldDescription>
           </FieldContent>
         </Field>
       </FieldGroup>
@@ -694,7 +727,7 @@ function EyebrowSpecimen() {
 function DescriptionSpecimen() {
   const f = useFixture();
   return (
-    <Demo label="Sizes" stack>
+    <Demo label="Sizes" stack className="[overflow-wrap:anywhere]">
       <Description>{f.sentence}</Description>
       <Description size="xs">{f.sentence}</Description>
     </Demo>
@@ -753,7 +786,7 @@ function ExternalLinkSpecimen() {
     <Demo label="Icon and text">
       <ExternalLinkIcon href={f.url} label="Open product page" />
       <ExternalLinkText href={f.url}>Product page</ExternalLinkText>
-      <span className="max-w-64">
+      <span className="max-w-64 min-w-0">
         <ExternalLinkText href={f.url} truncate>
           {f.url}
         </ExternalLinkText>
@@ -879,15 +912,11 @@ function TraceSpecimen() {
 function FormatAmountSpecimen() {
   return (
     <Demo label="Known and unknown units">
-      <span className="inline-flex items-center gap-1 text-sm">
-        g {getHoverableMeasureUnitIcon("g")}
-      </span>
-      <span className="inline-flex items-center gap-1 text-sm">
-        cup {getHoverableMeasureUnitIcon("cup")}
-      </span>
-      <span className="inline-flex items-center gap-1 text-sm">
-        glorp {getHoverableMeasureUnitIcon("glorp")}
-      </span>
+      {["g", "cup", "glorp"].map((unit) => (
+        <span key={unit} className="inline-flex items-center gap-1 text-sm">
+          {unit} {getHoverableMeasureUnitIcon(unit)}
+        </span>
+      ))}
       <span className="font-mono text-sm">
         {tryFormatAmount({ value: 1.5, unit: "cup" })}
       </span>
@@ -1218,9 +1247,9 @@ function HoverCardSpecimen() {
   return (
     <OverlayDemo
       preview={
-        <StaticOverlay>
+        <StaticOverlay className="max-w-80 gap-1 p-3 text-xs">
           <p className="font-medium">{f.vendorName}</p>
-          <p className="text-muted-foreground">12 orders · last in October</p>
+          <p className="text-muted-foreground">12 orders, last in October</p>
         </StaticOverlay>
       }
       trigger={
@@ -1234,7 +1263,7 @@ function HoverCardSpecimen() {
           <HoverCardContent>
             <p className="font-medium">{f.vendorName}</p>
             <p className="text-sm text-muted-foreground">
-              12 orders · last in October
+              12 orders, last in October
             </p>
           </HoverCardContent>
         </HoverCard>
@@ -1250,15 +1279,19 @@ function DropdownMenuSpecimen() {
     <OverlayDemo
       preview={
         <StaticOverlay surface="menu">
+          <p className="px-2 py-1 text-2xs font-medium text-muted-foreground">
+            Product
+          </p>
           <StaticMenuItem active>
-            <PencilSimpleIcon className="size-4" /> Rename
+            <PencilSimpleIcon /> Rename
+            <Kbd className="ml-auto">R</Kbd>
           </StaticMenuItem>
           <StaticMenuItem>
-            <CopyIcon className="size-4" /> Duplicate
+            <CopyIcon /> Duplicate
           </StaticMenuItem>
-          <Separator className="my-1" />
+          <Separator className="-mx-1 my-1 w-auto" />
           <StaticMenuItem destructive>
-            <TrashIcon className="size-4" /> Delete
+            <TrashIcon /> Delete
           </StaticMenuItem>
         </StaticOverlay>
       }
@@ -1357,6 +1390,7 @@ function AlertDialogSpecimen() {
     <OverlayDemo
       preview={
         <StaticOverlay
+          className="max-w-sm"
           title="Delete this shelf?"
           description="Its 12 items move to the parent location."
           footer={
@@ -1402,12 +1436,11 @@ function SheetSpecimen() {
     <OverlayDemo
       preview={
         <StaticOverlay
-          surface="tray"
           title="Filters"
           description="Narrow the pantry list."
           className="max-w-72"
         >
-          <p className="text-muted-foreground">Location · {f.locationPath}</p>
+          <p className="text-muted-foreground">Location: {f.locationPath}</p>
         </StaticOverlay>
       }
       trigger={
@@ -1420,7 +1453,9 @@ function SheetSpecimen() {
               <SheetTitle>Filters</SheetTitle>
               <SheetDescription>Narrow the pantry list.</SheetDescription>
             </SheetHeader>
-            <p className="px-4 text-sm">Location · {f.locationPath}</p>
+            <p className="px-4 text-sm break-words">
+              Location: {f.locationPath}
+            </p>
             <SheetFooter>
               <Button>Apply</Button>
             </SheetFooter>

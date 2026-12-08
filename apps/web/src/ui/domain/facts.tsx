@@ -116,17 +116,19 @@ export function AddFactValue({
   label: string;
   onAdd: () => void;
 }) {
+  // Callers pass either the field ("barcode") or the action ("Add barcode").
+  const name = /^add\s/i.test(label) ? label : `Add ${label}`;
   return (
     <button
       type="button"
-      aria-label={`Add ${label}`}
+      aria-label={name}
       onClick={onAdd}
-      className="group/add inline-flex items-center gap-1.5 rounded-sm text-muted-foreground outline-none hover:text-foreground-strong focus-visible:ring-2 focus-visible:ring-ring"
+      className="group/add inline-flex cursor-pointer items-center gap-1.5 rounded-chip text-muted-foreground outline-none hover:text-foreground-strong focus-visible:ring-2 focus-visible:ring-ring"
     >
       Not recorded
-      {/* Add is one hover away; touch and keyboard have no hover to wait for. */}
-      <span className="underline opacity-0 group-hover/add:opacity-100 group-focus-visible/add:opacity-100 pointer-coarse:opacity-100">
-        Add
+      {/* Visible at rest: touch and keyboard have no hover to reveal it. */}
+      <span className="text-muted-foreground/80 underline-offset-2 group-hover/add:text-foreground-strong group-hover/add:underline">
+        <span aria-hidden>+ </span>Add
       </span>
     </button>
   );
@@ -254,9 +256,9 @@ function FactRow({ fact }: { fact: Fact }) {
                     />
                   }
                 >
-                  <InfoIcon className="size-3.5" />
+                  <InfoIcon aria-hidden className="size-3.5" />
                 </PopoverTrigger>
-                <PopoverContent className="max-h-[min(42rem,85dvh,var(--available-height))] w-[min(25rem,calc(100vw-1rem))] overflow-y-auto p-0">
+                <PopoverContent className="max-h-[min(42rem,85dvh,var(--available-height))] w-100 max-w-(--available-width) overflow-y-auto overscroll-contain p-0">
                   {fact.explanation}
                 </PopoverContent>
               </Popover>

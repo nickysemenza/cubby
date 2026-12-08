@@ -336,7 +336,7 @@
 
         var body: some View {
             HStack(spacing: CubbyTokens.Space.sm) {
-                RoundedRectangle(cornerRadius: 1).fill(tone).frame(width: 3)
+                RoundedRectangle(cornerRadius: 1, style: .continuous).fill(tone).frame(width: 3)
                 VStack(alignment: .leading, spacing: 1) {
                     Text(annotation.title).font(.cubbyLabel).foregroundStyle(CubbyTokens.foreground)
                         .lineLimit(1)
@@ -350,10 +350,10 @@
             .frame(maxWidth: 220, alignment: .leading)
             .background(
                 CubbyTokens.surface.opacity(0.94),
-                in: RoundedRectangle(cornerRadius: CubbyTokens.radiusChip)
+                in: RoundedRectangle(cornerRadius: CubbyTokens.radiusChip, style: .continuous)
             )
             .overlay(
-                RoundedRectangle(cornerRadius: CubbyTokens.radiusChip)
+                RoundedRectangle(cornerRadius: CubbyTokens.radiusChip, style: .continuous)
                     .strokeBorder(CubbyTokens.hairline, lineWidth: CubbyTokens.hairlineWidth)
             )
             .fixedSize()

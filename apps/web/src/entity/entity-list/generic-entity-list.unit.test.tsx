@@ -137,15 +137,15 @@ describe("listPage", () => {
       [],
       operation,
     );
-    expect(await screen.findByText("1 unresolved")).toBeVisible();
-    fireEvent.click(screen.getByRole("button", { name: "Show unresolved" }));
+    expect(await screen.findByText("1 pending")).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "Show pending" }));
     expect(await screen.findByText("Synthetic unresolved party")).toBeVisible();
-    expect(screen.getByText("Showing unresolved")).toBeVisible();
-    fireEvent.click(screen.getByRole("button", { name: "Show known matches" }));
+    expect(screen.getByText("Showing pending")).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "Show matched" }));
     await waitFor(() =>
       expect(screen.queryByText("Synthetic unresolved party")).toBeNull(),
     );
-    expect(screen.getByText("1 unresolved")).toBeVisible();
+    expect(screen.getByText("1 pending")).toBeVisible();
   });
 
   it("renders declared header links and groups recipes by Tags", async () => {

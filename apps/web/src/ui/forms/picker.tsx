@@ -7,6 +7,7 @@ import { parseShortcode } from "@cubby/shared";
 import { CaretDownIcon } from "@phosphor-icons/react/dist/csr/CaretDown";
 import { CheckIcon } from "@phosphor-icons/react/dist/csr/Check";
 import { MagnifyingGlassIcon } from "@phosphor-icons/react/dist/csr/MagnifyingGlass";
+import { PlusIcon } from "@phosphor-icons/react/dist/csr/Plus";
 import { XIcon } from "@phosphor-icons/react/dist/csr/X";
 import { useDebouncedValue } from "@tanstack/react-pacer";
 import { cn } from "cn";
@@ -24,6 +25,7 @@ import { ToggleGroup, ToggleGroupItem } from "~/ui/primitives/toggle-group";
 import { popoverElevationClassName } from "~/ui/surfaces/popover-elevation";
 
 import type { ComboboxItem, PickerChip, PickerTone } from "./combobox-types";
+import { compositeInputProps, inputFrameClassName } from "./input-frame";
 import { type PickerOption, pickerOptionItem } from "./picker-option";
 import { PickerVisual } from "./picker-visual";
 
@@ -49,6 +51,8 @@ interface PickerCommonProps<TId extends string> {
    * trigger, or the first segment) so a form can focus it on an error. */
   inputRef?: (element: HTMLElement | null) => void;
   "aria-describedby"?: string;
+  /** Marks the control invalid; the field frame draws the destructive border. */
+  "aria-invalid"?: boolean;
   /** Record pickers: what is picked. `entity/picker/picker.tsx` supplies it from an entity key. */
   records?: PickerRecordSource;
   /**
@@ -313,8 +317,10 @@ function SuggestPicker({
         ref={setInputRef}
         aria-label={label}
         required={required}
+        data-composite-input=""
         className={cn(
-          "h-(--input-height) w-full min-w-0 rounded-sm border border-border bg-card px-2.5 py-1 text-sm outline-none placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-[2px] focus-visible:ring-ring/30 disabled:cursor-not-allowed disabled:bg-muted disabled:opacity-60 aria-invalid:border-destructive aria-invalid:ring-[2px] aria-invalid:ring-destructive/20 max-sm:h-11 max-sm:text-base",
+          inputFrameClassName,
+          "h-(--input-height) w-full min-w-0 px-2.5 py-1 text-sm outline-none placeholder:text-muted-foreground disabled:cursor-not-allowed disabled:opacity-60 max-sm:h-11",
           className,
         )}
       />
@@ -326,7 +332,7 @@ function SuggestPicker({
         >
           <AutocompletePrimitive.Popup
             className={cn(
-              "max-h-64 w-(--anchor-width) overflow-auto rounded-sm border bg-popover p-1 text-popover-foreground",
+              "max-h-64 w-(--anchor-width) origin-(--transform-origin) overflow-auto overscroll-contain rounded-sheet border border-border bg-sheet p-1 text-popover-foreground",
               popoverElevationClassName,
             )}
           >
@@ -335,7 +341,7 @@ function SuggestPicker({
                 <AutocompletePrimitive.Item
                   key={item}
                   value={item}
-                  className="cursor-default rounded-sm px-2 py-1.5 text-sm data-highlighted:bg-accent"
+                  className="cursor-default rounded-control px-2 py-1.5 text-sm data-highlighted:bg-menu-focus"
                 >
                   {item}
                 </AutocompletePrimitive.Item>
@@ -492,9 +498,7 @@ function pickerNaming(
     ariaLabel: label ?? entityName ?? "",
     noun,
     clearLabel: `Clear ${label ?? entityNoun ?? "value"}`,
-    placeholderDefault: entityNoun
-      ? `Choose ${/^[aeiou]/i.test(entityNoun) ? "an" : "a"} ${entityNoun}…`
-      : "Choose…",
+    placeholderDefault: entityNoun ? `Choose ${entityNoun}…` : "Choose…",
   };
 }
 
@@ -509,12 +513,10 @@ function selectedLabelOf(value: ComboboxItem | undefined) {
 
 const fieldFrameClass = (compact: boolean | undefined) =>
   cn(
-    "flex w-full min-w-0 items-center gap-1.5 overflow-hidden rounded-sm border border-border bg-card pl-2 transition-colors",
-    "focus-within:border-ring focus-within:ring-[2px] focus-within:ring-ring/30",
+    inputFrameClassName,
+    "relative flex min-h-(--input-height) w-full min-w-0 items-center gap-1.5 overflow-hidden ps-2",
     "has-[:disabled]:cursor-not-allowed has-[:disabled]:opacity-50",
-    compact
-      ? "min-h-(--input-height) text-md max-sm:min-h-11 max-sm:text-base"
-      : "min-h-(--input-height) text-sm max-sm:min-h-11 max-sm:text-base",
+    compact ? "text-md" : "text-sm",
   );
 
 /**
@@ -523,18 +525,18 @@ const fieldFrameClass = (compact: boolean | undefined) =>
  */
 const popupClass = cn(
   popoverElevationClassName,
-  "flex max-h-[min(var(--available-height),calc(var(--app-viewport-height,100dvh)_-_env(safe-area-inset-top)_-_env(safe-area-inset-bottom)_-_1rem),28rem)] origin-(--transform-origin) flex-col overflow-hidden rounded-md border border-[var(--border)] bg-popover text-popover-foreground outline-none",
+  "flex max-h-[min(var(--available-height),calc(var(--app-viewport-height,100dvh)_-_env(safe-area-inset-top)_-_env(safe-area-inset-bottom)_-_1rem),28rem)] origin-(--transform-origin) flex-col overflow-hidden overscroll-contain rounded-sheet border border-border bg-sheet text-popover-foreground outline-none",
 );
 
 const popupWidthClass = (records: boolean, layout: PickerRowLayout) =>
   records
-    ? "w-[max(var(--anchor-width),36rem)] max-w-[min(var(--available-width),calc(100vw-16px))]"
+    ? "w-[max(var(--anchor-width),36rem)] max-w-(--available-width)"
     : // Secondary/trailing columns can take 7.5rem; under the 16rem cap a
       // counted roster (a compact quick filter's accounts) wrapped its labels
       // one word per line.
       layout.secondary || layout.trailing > 0
-      ? "w-max max-w-[min(max(var(--anchor-width),28rem),var(--available-width),calc(100vw-16px))] min-w-(--anchor-width)"
-      : "w-max max-w-[min(max(var(--anchor-width),16rem),var(--available-width),calc(100vw-16px))] min-w-(--anchor-width)";
+      ? "w-max max-w-[min(max(var(--anchor-width),28rem),var(--available-width))] min-w-(--anchor-width)"
+      : "w-max max-w-[min(max(var(--anchor-width),16rem),var(--available-width))] min-w-(--anchor-width)";
 
 function pickerRowLayout(items: ComboboxItem[]) {
   return {
@@ -555,10 +557,10 @@ const listClass =
 
 const rowClass = (meta: boolean, custom: boolean) =>
   cn(
-    "relative flex min-h-(--control-height-sm) cursor-default items-center gap-2 rounded-sm px-1.5 py-0.5 text-left text-sm outline-none select-none max-sm:min-h-11",
+    "relative flex min-h-(--control-height-sm) cursor-default items-center gap-2 rounded-control px-1.5 py-0.5 text-start text-sm outline-none select-none max-sm:min-h-11",
     // Highlight (pointer or arrow keys) owns the fill; selection is the check
     // and a heavier name, so the two never read alike on the same row.
-    "data-highlighted:bg-accent data-highlighted:text-accent-foreground [&[data-selected]_[data-picker-name]]:font-medium",
+    "data-highlighted:bg-menu-focus data-highlighted:text-foreground [&[data-selected]_[data-picker-name]]:font-medium",
     "data-disabled:cursor-not-allowed data-disabled:text-muted-foreground",
     meta &&
       "min-h-(--control-height-sm) text-xs font-medium text-muted-foreground max-sm:min-h-11",
@@ -566,17 +568,17 @@ const rowClass = (meta: boolean, custom: boolean) =>
   );
 
 const chipToneClass = {
-  neutral: "bg-muted text-foreground",
-  positive: "bg-positive/10 text-positive",
-  warning: "bg-warning/15 text-warning-ink",
-  destructive: "bg-destructive/10 text-destructive",
+  neutral: "bg-well text-foreground",
+  positive: "bg-positive-surface text-positive",
+  warning: "bg-warning-surface text-warning-ink",
+  destructive: "bg-destructive-surface text-destructive",
 } satisfies Record<PickerTone, string>;
 
 function PickerChipView({ chip }: { chip: PickerChip }) {
   return (
     <span
       className={cn(
-        "h-5 max-w-30 min-w-0 shrink truncate rounded-[3px] px-1.5 font-mono text-xs leading-5 tabular-nums",
+        "h-5 max-w-30 min-w-0 shrink truncate rounded-chip px-1.5 font-mono text-xs leading-5 tabular-nums",
         chipToneClass[chip.tone ?? "neutral"],
       )}
     >
@@ -706,7 +708,7 @@ function PickerRowPreamble({
 
 function rowStyle(item: ComboboxItem) {
   const depth = item.presentation?.depth ?? 0;
-  return depth > 0 ? { paddingLeft: 6 + depth * 12 } : undefined;
+  return depth > 0 ? { paddingInlineStart: 6 + depth * 12 } : undefined;
 }
 
 function CaretGlyph({ open }: { open: boolean }) {
@@ -721,11 +723,11 @@ function CaretGlyph({ open }: { open: boolean }) {
 /** A record popup's keyboard contract, for pointer users learning it.
  * Decorative: the combobox roles already announce it. */
 function PickerKeyHints({ multiple }: { multiple: boolean }) {
-  const key = "h-4 min-w-4 rounded-[4px] px-1 font-mono";
+  const key = "h-4 min-w-4 rounded-chip px-1 font-mono";
   return (
     <div
       aria-hidden
-      className="flex shrink-0 items-center gap-3 border-t border-[var(--border)] px-2.5 py-1 text-2xs text-muted-foreground max-sm:hidden"
+      className="flex shrink-0 items-center gap-3 border-t border-border px-2.5 py-1 text-2xs text-muted-foreground max-sm:hidden"
     >
       <span className="inline-flex items-center gap-1">
         <Kbd className={key}>↑</Kbd>
@@ -778,9 +780,15 @@ function sortByGroup<TId extends string>(items: ComboboxItem<TId>[]) {
 // Search mode (single or multiple)
 // ---------------------------------------------------------------------------
 
+/** The Create row's value: a real list item, so arrows and Enter reach it. */
+const CREATE_ROW_ID = "__picker-create__";
+const isCreateRow = (item: ComboboxItem | null | undefined) =>
+  item?.id === CREATE_ROW_ID;
+
 type CreatePickerItem<TId extends string> = {
   name: string;
-  onCreate: (name: string) => Promise<ComboboxItem<TId>>;
+  /** The list row standing in for "Create <name>". */
+  row: ComboboxItem<TId>;
 };
 
 /** Only scroll events request another page; mounting a short list never drains it. */
@@ -858,7 +866,7 @@ function PickerRosterStatus({
   )
     return null;
   const actionClass =
-    "min-h-(--control-height-sm) rounded-sm px-1.5 text-sm underline underline-offset-2 hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring max-sm:min-h-11 max-sm:min-w-11";
+    "min-h-(--control-height-sm) rounded-control px-1.5 text-sm underline underline-offset-2 hover:bg-menu-focus focus-visible:outline-2 focus-visible:outline-ring max-sm:min-h-11 max-sm:min-w-11";
   return (
     <div className="flex shrink-0 flex-wrap items-center gap-2 border-t border-border px-1.5 py-1 text-sm">
       {error ? (
@@ -900,7 +908,6 @@ function SearchPickerPopup<TId extends string>({
   noun,
   clearLabel,
   clear,
-  addCreated,
   setQuery,
   changeOpen,
   isLoading,
@@ -911,6 +918,7 @@ function SearchPickerPopup<TId extends string>({
   onRetry,
   emptyMessage,
   create,
+  isCreating,
   header,
   footer,
   restingId,
@@ -930,7 +938,6 @@ function SearchPickerPopup<TId extends string>({
   noun: string;
   clearLabel: string;
   clear: () => void;
-  addCreated: (item: ComboboxItem<TId>) => void;
   setQuery: (query: string) => void;
   changeOpen: (open: boolean) => void;
   isLoading?: boolean;
@@ -942,6 +949,7 @@ function SearchPickerPopup<TId extends string>({
 
   emptyMessage: string;
   create: CreatePickerItem<TId> | null;
+  isCreating: boolean;
   header?: React.ReactNode;
   footer?: React.ReactNode;
 }) {
@@ -968,30 +976,6 @@ function SearchPickerPopup<TId extends string>({
     });
     return () => cancelAnimationFrame(frame);
   }, [open, query, isLoading, selectedId, orderedItems]);
-  const [isCreating, setIsCreating] = React.useState(false);
-  const handleCreate = async (event: React.MouseEvent<HTMLButtonElement>) => {
-    if (!create) return;
-    event.preventDefault();
-    event.stopPropagation();
-    setIsCreating(true);
-    changeOpen(false);
-    try {
-      await new Promise<void>((resolve) =>
-        requestAnimationFrame(() => resolve()),
-      );
-      addCreated(await create.onCreate(create.name));
-      setQuery("");
-    } catch {
-      // SILENT: every `onCreate` implementation (useEntityCommands.create's
-      // mutateAsync, or the vendor picker's local echo) already surfaces its
-      // own failure toast; this catch only reopens the combobox with the
-      // typed name so the person can retry.
-      changeOpen(true);
-      setQuery(create.name);
-    } finally {
-      setIsCreating(false);
-    }
-  };
   const paging = usePickerPaging({
     hasNextPage,
     isFetchingNextPage,
@@ -1019,7 +1003,7 @@ function SearchPickerPopup<TId extends string>({
           className={cn(popupClass, popupWidthClass(records, layout))}
         >
           {header ? (
-            <div className="flex shrink-0 flex-col gap-1.5 border-b border-[var(--border)] px-1.5 py-1.5">
+            <div className="flex shrink-0 flex-col gap-1.5 border-b border-border px-1.5 py-1.5">
               {header}
             </div>
           ) : null}
@@ -1027,7 +1011,7 @@ function SearchPickerPopup<TId extends string>({
             <button
               type="button"
               aria-label={clearLabel}
-              className="flex min-h-7.5 w-full shrink-0 items-center gap-2 border-b border-[var(--border)] px-2.5 text-left text-sm text-muted-foreground hover:bg-accent hover:text-foreground max-sm:min-h-11"
+              className="flex min-h-7.5 w-full shrink-0 items-center gap-2 border-b border-border px-2.5 text-start text-sm text-muted-foreground hover:bg-menu-focus hover:text-foreground max-sm:min-h-11"
               onClick={(event) => {
                 event.preventDefault();
                 event.stopPropagation();
@@ -1036,7 +1020,7 @@ function SearchPickerPopup<TId extends string>({
                 changeOpen(false);
               }}
             >
-              <XIcon className="size-3.5" />
+              <XIcon aria-hidden className="size-3.5" />
               {clearLabel}
             </button>
           ) : null}
@@ -1061,7 +1045,7 @@ function SearchPickerPopup<TId extends string>({
                       renderItem != null,
                     ),
                     // Enter picks this row; it reads active, never selected.
-                    item.id === restingId && "bg-accent text-accent-foreground",
+                    item.id === restingId && "bg-menu-focus text-foreground",
                   )}
                   style={rowStyle(item)}
                 >
@@ -1082,6 +1066,26 @@ function SearchPickerPopup<TId extends string>({
                 </ComboboxPrimitive.Item>
               </React.Fragment>
             ))}
+            {create ? (
+              <ComboboxPrimitive.Item
+                value={create.row}
+                disabled={isCreating}
+                aria-label={`Create ${noun}: ${create.name}`}
+                className={cn(
+                  rowClass(false, false),
+                  orderedItems.length > 0 && "mt-1",
+                )}
+              >
+                <span className="flex w-5 shrink-0 items-center justify-center">
+                  <PlusIcon aria-hidden className="size-3.5" />
+                </span>
+                <span className="min-w-0 flex-1 break-words whitespace-normal">
+                  {isCreating
+                    ? `Creating ${noun}…`
+                    : `Create ${noun}: ${create.name}`}
+                </span>
+              </ComboboxPrimitive.Item>
+            ) : null}
           </ComboboxPrimitive.List>
           <PickerRosterStatus
             isLoading={isLoading}
@@ -1094,26 +1098,18 @@ function SearchPickerPopup<TId extends string>({
           {/* The mounted `Combobox.Empty` part registers the popup's empty
               state; a plain element lets Escape close the parent dialog. */}
           <ComboboxPrimitive.Empty>
-            {!isLoading && !isFetchingNextPage && !hasNextPage && !error ? (
-              <div className="shrink-0 border-t border-[var(--border)] px-2.5 py-2 text-sm text-muted-foreground">
+            {!isLoading &&
+            !isFetchingNextPage &&
+            !hasNextPage &&
+            !error &&
+            !create ? (
+              <div className="shrink-0 border-t border-border px-2.5 py-2 text-sm text-muted-foreground">
                 {emptyMessage}
               </div>
             ) : null}
           </ComboboxPrimitive.Empty>
-          {create ? (
-            <button
-              type="button"
-              disabled={isCreating}
-              className="flex min-h-7.5 w-full shrink-0 items-center border-t border-[var(--border)] px-2.5 text-left text-sm hover:bg-accent disabled:opacity-50 max-sm:min-h-11"
-              onClick={handleCreate}
-            >
-              {isCreating
-                ? `Creating ${noun}…`
-                : `Create ${noun}: ${create.name}`}
-            </button>
-          ) : null}
           {footer ? (
-            <div className="flex shrink-0 items-center justify-between gap-2 border-t border-[var(--border)] px-1.5 py-1">
+            <div className="flex shrink-0 items-center justify-between gap-2 border-t border-border px-1.5 py-1">
               {footer}
             </div>
           ) : records && orderedItems.length > 0 ? (
@@ -1137,15 +1133,15 @@ const pickerItemsEqual = (item: ComboboxItem, selected: ComboboxItem) =>
 function SelectionChip({ item }: { item: ComboboxItem }) {
   const name = item.pending ? "Loading…" : item.name;
   return (
-    <ComboboxPrimitive.Chip className="inline-flex h-5 max-w-40 shrink-0 items-center gap-1 rounded-[3px] bg-muted pr-0.5 pl-1 text-xs outline-none data-highlighted:bg-accent">
+    <ComboboxPrimitive.Chip className="inline-flex h-5 max-w-40 shrink-0 items-center gap-1 rounded-chip bg-well ps-1 pe-0.5 text-xs outline-none data-highlighted:bg-menu-focus">
       <PickerVisual item={item} size={16} />
       <span className="min-w-0 truncate">{name}</span>
       <ComboboxPrimitive.ChipRemove
         aria-label={`Remove ${item.pending ? "selection" : item.name}`}
-        // 16px glyph; a 44px phone target around it.
-        className="relative flex size-4 items-center justify-center rounded-[2px] text-muted-foreground hover:bg-background hover:text-foreground max-sm:before:absolute max-sm:before:-inset-[14px] max-sm:before:content-['']"
+        // 16px glyph; a 24px desktop and 44px phone target around it.
+        className="relative flex size-4 items-center justify-center rounded-chip text-muted-foreground before:absolute before:-inset-1 before:content-[''] hover:bg-sheet hover:text-foreground max-sm:before:-inset-[14px]"
       >
-        <XIcon className="size-3" />
+        <XIcon aria-hidden className="size-3" />
       </ComboboxPrimitive.ChipRemove>
     </ComboboxPrimitive.Chip>
   );
@@ -1160,6 +1156,7 @@ function SearchPicker<TId extends string>({
   inputId,
   inputRef: fieldRef,
   "aria-describedby": ariaDescribedBy,
+  "aria-invalid": ariaInvalid,
   records,
   label,
   multiple,
@@ -1296,6 +1293,45 @@ function SearchPicker<TId extends string>({
   const addCreated = (item: ComboboxItem<TId>) =>
     setValues(multiple ? [...values, item] : [item]);
 
+  const create = React.useMemo<CreatePickerItem<TId> | null>(
+    () =>
+      canCreate
+        ? {
+            name: normalizedQuery,
+            // SAFETY: the sentinel id never leaves the picker; selecting it
+            // runs `runCreate` instead of reaching `setValues`.
+            row: { id: CREATE_ROW_ID as TId, name: normalizedQuery },
+          }
+        : null,
+    [canCreate, normalizedQuery],
+  );
+  const listItems = React.useMemo(
+    () => (create ? [...orderedItems, create.row] : orderedItems),
+    [create, orderedItems],
+  );
+  const [isCreating, setIsCreating] = React.useState(false);
+  const runCreate = async (name: string) => {
+    if (!onCreateNew || isCreating) return;
+    setIsCreating(true);
+    changeOpen(false);
+    try {
+      await new Promise<void>((resolve) =>
+        requestAnimationFrame(() => resolve()),
+      );
+      addCreated(await onCreateNew(name));
+      setQuery("");
+    } catch {
+      // SILENT: every `onCreate` implementation (useEntityCommands.create's
+      // mutateAsync, or the vendor picker's local echo) already surfaces its
+      // own failure toast; this catch only reopens the combobox with the
+      // typed name so the person can retry.
+      changeOpen(true);
+      setQuery(name);
+    } finally {
+      setIsCreating(false);
+    }
+  };
+
   const input = (
     <ComboboxPrimitive.Input
       id={inputId}
@@ -1318,6 +1354,7 @@ function SearchPicker<TId extends string>({
       }}
       aria-label={ariaLabel}
       aria-describedby={ariaDescribedBy}
+      aria-invalid={ariaInvalid || undefined}
       placeholder={
         single?.pending
           ? "Loading…"
@@ -1337,6 +1374,7 @@ function SearchPicker<TId extends string>({
   const field = (
     <ComboboxPrimitive.InputGroup
       ref={anchorRef}
+      {...compositeInputProps}
       className={cn(fieldFrameClass(compact), multiple && "flex-wrap py-0.5")}
     >
       {multiple ? (
@@ -1356,8 +1394,9 @@ function SearchPicker<TId extends string>({
       {clearable && values.length > 0 ? (
         <ComboboxPrimitive.Clear
           aria-label={clearLabel}
-          // Shrinks away in a squeezed field; the popup keeps its Clear row.
-          className="flex h-full min-w-0 shrink items-center justify-center overflow-hidden px-1 text-muted-foreground transition-colors hover:text-foreground max-sm:min-h-11 max-sm:min-w-11"
+          // 24px wide like the caret; shrinks away in a squeezed field, where
+          // the popup keeps its Clear row.
+          className="flex h-full w-6 min-w-0 shrink items-center justify-center overflow-hidden text-muted-foreground transition-colors hover:text-foreground max-sm:min-h-11 max-sm:w-11"
           onMouseDown={(event) => event.preventDefault()}
           onClick={(event) => {
             event.stopPropagation();
@@ -1365,7 +1404,7 @@ function SearchPicker<TId extends string>({
             setQuery("");
           }}
         >
-          <XIcon className="size-3.5" />
+          <XIcon aria-hidden className="size-3.5" />
         </ComboboxPrimitive.Clear>
       ) : null}
       <ComboboxPrimitive.Trigger
@@ -1400,7 +1439,6 @@ function SearchPicker<TId extends string>({
       noun={noun}
       clearLabel={clearLabel}
       clear={clear}
-      addCreated={addCreated}
       setQuery={setQuery}
       changeOpen={changeOpen}
       isLoading={isLoading}
@@ -1410,23 +1448,20 @@ function SearchPicker<TId extends string>({
       onLoadMore={onLoadMore}
       onRetry={onRetry}
       emptyMessage={emptyMessage}
-      create={
-        canCreate && onCreateNew
-          ? { name: normalizedQuery, onCreate: onCreateNew }
-          : null
-      }
+      create={create}
+      isCreating={isCreating}
       header={header}
       footer={footer}
     />
   );
 
   const shared = {
-    items: orderedItems,
-    filteredItems: orderedItems,
+    items: listItems,
+    filteredItems: listItems,
     filter: null,
     inputValue,
     onInputValueChange: (nextQuery: string) => {
-      if (!open && !multiple) return;
+      if (isCreating || (!open && !multiple)) return;
       setQuery(nextQuery);
     },
     itemToStringLabel: pickerItemLabel,
@@ -1450,6 +1485,10 @@ function SearchPicker<TId extends string>({
           multiple
           value={values}
           onValueChange={(next) => {
+            if (next.some(isCreateRow)) {
+              if (create) void runCreate(create.name);
+              return;
+            }
             setValues(next);
             setQuery("");
           }}
@@ -1462,6 +1501,10 @@ function SearchPicker<TId extends string>({
           {...shared}
           value={single ?? null}
           onValueChange={(next) => {
+            if (isCreateRow(next)) {
+              if (create) void runCreate(create.name);
+              return;
+            }
             setValues(next ? [next] : []);
             setQuery("");
             changeOpen(false);
@@ -1577,7 +1620,7 @@ function InlinePicker<TId extends string>({
         <div className="relative flex items-center pb-1">
           <MagnifyingGlassIcon
             aria-hidden
-            className="pointer-events-none absolute left-2 size-3.5 text-muted-foreground"
+            className="pointer-events-none absolute start-2 size-3.5 text-muted-foreground"
           />
           <ComboboxPrimitive.Input
             id={inputId}
@@ -1587,7 +1630,7 @@ function InlinePicker<TId extends string>({
             placeholder={`Search ${noun}…`}
             className={cn(
               fieldFrameClass(true),
-              "h-7 pl-7 outline-none placeholder:text-muted-foreground",
+              "h-7 ps-7 outline-none placeholder:text-muted-foreground",
             )}
           />
         </div>
@@ -1606,7 +1649,7 @@ function InlinePicker<TId extends string>({
       )}
       <ComboboxPrimitive.List
         onScroll={paging.onScroll}
-        className="max-h-64 overflow-y-auto overscroll-contain rounded-sm outline-none [input:focus-visible+&]:ring-2 [input:focus-visible+&]:ring-ring"
+        className="max-h-64 overflow-y-auto overscroll-contain rounded-control outline-none [input:focus-visible+&]:ring-2 [input:focus-visible+&]:ring-ring"
       >
         {orderedItems.map((item, index) => (
           <React.Fragment key={item.id}>
@@ -1624,7 +1667,7 @@ function InlinePicker<TId extends string>({
               {checklist && (
                 <span
                   aria-hidden
-                  className="flex size-3.5 shrink-0 items-center justify-center rounded-[3px] border border-hairline-strong in-aria-selected:border-foreground in-aria-selected:bg-foreground in-aria-selected:text-background"
+                  className="flex size-3.5 shrink-0 items-center justify-center rounded-chip border border-input-border in-aria-selected:border-foreground in-aria-selected:bg-foreground in-aria-selected:text-background"
                 >
                   <ComboboxPrimitive.ItemIndicator>
                     <CheckIcon className="size-3" />
@@ -1720,6 +1763,7 @@ function ChoosePicker<TId extends string>({
   inputId,
   inputRef,
   "aria-describedby": ariaDescribedBy,
+  "aria-invalid": ariaInvalid,
   records,
   label,
   items,
@@ -1767,13 +1811,18 @@ function ChoosePicker<TId extends string>({
         modal={false}
         disabled={disabled}
       >
-        <div ref={anchorRef} className={fieldFrameClass(compact)}>
+        <div
+          ref={anchorRef}
+          {...compositeInputProps}
+          className={fieldFrameClass(compact)}
+        >
           <SelectPrimitive.Trigger
             id={inputId}
             ref={inputRef}
             aria-label={ariaLabel}
             aria-describedby={ariaDescribedBy}
-            className="flex min-w-0 flex-1 items-center gap-1.5 self-stretch text-left outline-none"
+            aria-invalid={ariaInvalid || undefined}
+            className="flex min-w-0 flex-1 items-center gap-1.5 self-stretch text-start outline-none"
           >
             <SelectedLead value={value} />
             <span
@@ -1789,6 +1838,11 @@ function ChoosePicker<TId extends string>({
                   : (placeholder ?? placeholderDefault)}
             </span>
             <SelectedTrailing value={value} />
+            {/* Room for the Clear button, which sits over the trigger's end
+                just before the caret, as in the search field. */}
+            {clearable && value ? (
+              <span aria-hidden className="w-6 shrink-0 max-sm:w-11" />
+            ) : null}
             <span className="flex h-full min-w-6 shrink-0 items-center justify-center max-sm:min-w-11">
               <CaretGlyph open={open} />
             </span>
@@ -1798,10 +1852,10 @@ function ChoosePicker<TId extends string>({
               type="button"
               aria-label={clearLabel}
               disabled={disabled}
-              className="flex h-full shrink-0 items-center justify-center px-1.5 text-muted-foreground transition-colors hover:text-foreground max-sm:min-h-11 max-sm:min-w-11"
+              className="absolute inset-y-0 end-6 flex w-6 items-center justify-center text-muted-foreground transition-colors hover:text-foreground max-sm:end-11 max-sm:w-11"
               onClick={() => setValues([])}
             >
-              <XIcon className="size-3.5" />
+              <XIcon aria-hidden className="size-3.5" />
             </button>
           ) : null}
         </div>
@@ -1823,7 +1877,7 @@ function ChoosePicker<TId extends string>({
               )}
             >
               {header ? (
-                <div className="flex shrink-0 flex-col gap-1.5 border-b border-[var(--border)] px-1.5 py-1.5">
+                <div className="flex shrink-0 flex-col gap-1.5 border-b border-border px-1.5 py-1.5">
                   {header}
                 </div>
               ) : null}
@@ -1863,7 +1917,7 @@ function ChoosePicker<TId extends string>({
                 ))}
               </SelectPrimitive.List>
               {footer ? (
-                <div className="flex shrink-0 items-center justify-between gap-2 border-t border-[var(--border)] px-1.5 py-1">
+                <div className="flex shrink-0 items-center justify-between gap-2 border-t border-border px-1.5 py-1">
                   {footer}
                 </div>
               ) : null}
@@ -1885,7 +1939,10 @@ function ChoosePicker<TId extends string>({
  * between segments; a segment is never deselected.
  */
 function SegmentedPicker<TId extends string>({
+  inputId,
   inputRef,
+  "aria-describedby": ariaDescribedBy,
+  "aria-invalid": ariaInvalid,
   records,
   label,
   items,
@@ -1900,7 +1957,13 @@ function SegmentedPicker<TId extends string>({
   return (
     <ToggleGroup
       aria-label={ariaLabel}
-      className={cn("w-fit", className)}
+      aria-describedby={ariaDescribedBy}
+      aria-invalid={ariaInvalid || undefined}
+      className={cn(
+        "w-fit",
+        ariaInvalid && "rounded-control ring-1 ring-destructive",
+        className,
+      )}
       variant="outline"
       size="sm"
       value={value ? [value.id] : []}
@@ -1913,6 +1976,9 @@ function SegmentedPicker<TId extends string>({
       {items.map((item, index) => (
         <ToggleGroupItem
           key={item.id}
+          // The first segment takes the field's id so a `<label htmlFor>` and
+          // form error focus land on the group's entry point.
+          id={index === 0 ? inputId : undefined}
           ref={index === 0 ? inputRef : undefined}
           value={item.id}
           aria-label={rowAriaLabel(item)}

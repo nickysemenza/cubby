@@ -26,7 +26,7 @@ struct RunPhotoProgressSection: View {
                         Button {
                             Task { await session.startGrouping(runID: runID, client: appModel.client) }
                         } label: {
-                            Label("Start grouping", systemImage: "sparkles")
+                            Label("Start grouping", systemImage: "square.stack.3d.up")
                         }
                         .disabled(session.busy)
                     case .descriptionsMissing(let ids):
@@ -57,7 +57,7 @@ struct RunPhotoProgressSection: View {
             )
             .foregroundStyle(.secondary)
         case .grouping:
-            Label("Grouping photos", systemImage: "sparkles")
+            Label("Grouping photos", systemImage: "square.stack.3d.up")
         case .readyForHandoff:
             Text("Photo descriptions are ready for Claude or Codex.")
             Button("Copy agent prompt", systemImage: "doc.on.doc") {

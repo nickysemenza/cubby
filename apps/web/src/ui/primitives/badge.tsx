@@ -9,7 +9,7 @@ import { pillVariants } from "~/ui/primitives/pill"
 const badgeVariants = cva(
   [
     pillVariants({ mode: "value" }),
-    "transition-[color,background-color,border-color,box-shadow] duration-150 has-data-[icon=inline-end]:pr-1 has-data-[icon=inline-start]:pl-1 [&>svg]:size-2.5! relative inline-flex shrink-0 items-center justify-center w-fit border border-transparent font-medium whitespace-nowrap outline-none",
+    "transition-[color,background-color,border-color,box-shadow] duration-(--brand-motion-fast) ease-cozy has-data-[icon=inline-end]:pr-1 has-data-[icon=inline-start]:pl-1 relative inline-flex shrink-0 items-center justify-center w-fit border border-transparent font-medium whitespace-nowrap outline-none",
     "focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:ring-offset-background disabled:pointer-events-none disabled:opacity-50",
     "[&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*=size-])]:size-3",
   ],
@@ -33,11 +33,11 @@ const badgeVariants = cva(
         urgency: "border-urgency/25 bg-urgency-surface text-urgency [a]:hover:border-urgency/45",
       },
       size: {
-        xs: "px-1 py-0.25 text-3xs leading-none h-4 min-w-4 gap-1",
-        sm: "px-1 py-0.25 text-2xs leading-none h-4.5 min-w-4.5 gap-1",
+        xs: "px-1 py-0.25 text-2xs leading-none h-4 min-w-4 gap-1 [&_svg:not([class*=size-])]:size-2.5",
+        sm: "px-1 py-0.25 text-2xs leading-none h-4.5 min-w-4.5 gap-1 [&_svg:not([class*=size-])]:size-2.5",
         default: "",
-        lg: "px-1.5 py-0.5 text-xs h-5.5 min-w-5.5 gap-1",
-        xl: "px-2 py-0.75 text-sm h-6 min-w-6 gap-1.5",
+        lg: "px-1.5 py-0.5 text-xs h-5.5 min-w-5.5 gap-1 [&_svg:not([class*=size-])]:size-3",
+        xl: "px-2 py-0.75 text-sm h-6 min-w-6 gap-1.5 [&_svg:not([class*=size-])]:size-3.5",
       },
       /** `default`: active style radius. `full`: pill radius. */
       radius: {
@@ -87,9 +87,12 @@ export type BadgeVariant =
   | "destructive"
   | "positive"
   | "warning"
+  | "info"
   | "plum"
   | "slate"
-  | "outline";
+  | "outline"
+  | "signal"
+  | "urgency";
 
 /**
  * The same tone, as the tint for `<EnumPill color>`.
@@ -109,9 +112,12 @@ export const badgeVariantColor: Record<BadgeVariant, string> = {
   destructive: "var(--destructive)",
   positive: "var(--positive)",
   warning: "var(--warning)",
+  info: "var(--info)",
   plum: "var(--plum)",
   slate: "var(--slate)",
   outline: "var(--slate)",
+  signal: "var(--signal)",
+  urgency: "var(--urgency)",
 };
 
 

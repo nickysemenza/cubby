@@ -16,7 +16,9 @@ import {
   useCategoryHierarchy,
 } from "~/features/product-category/use-category-hierarchy";
 import { nivoChartTheme, nivoMotion } from "~/lib/nivo-theme";
+import { formatCount } from "~/lib/number-format";
 import { ChartTooltip } from "~/ui/data-ink/chart-tooltip";
+import { ChartSwatch } from "~/ui/data-ink/nivo-chart-card";
 import {
   ResponsiveSunburst,
   ResponsiveTree,
@@ -26,6 +28,20 @@ import { Disclosure } from "~/ui/surfaces/disclosure";
 import { Grid } from "~/ui/surfaces/grid";
 
 export type HierarchyEntity = "location" | "productCategory";
+
+const NEUTRAL_INK = "var(--chart-neutral)";
+
+/** Categorical stops for branches that declare no ink of their own. */
+const BRANCH_PALETTE = [
+  "var(--chart-1)",
+  "var(--chart-2)",
+  "var(--chart-3)",
+  "var(--chart-4)",
+  "var(--chart-5)",
+  "var(--chart-6)",
+  "var(--chart-7)",
+  "var(--chart-8)",
+] as const;
 
 /** One node of any parent-linked entity's rolled-up count tree. */
 interface HierarchyNode {
@@ -42,14 +58,20 @@ interface HierarchyNode {
   children?: HierarchyNode[];
 }
 
+/** A category's feature ink, or null when it has none and takes its branch hue. */
+function declaredCategoryColor(node: CategoryHierarchyNode): string | null {
+  if (node.id === CATEGORY_HIERARCHY_ROOT_ID) return null;
+  const color = categoryNodeColor(node);
+  return color === NEUTRAL_INK ? null : color;
+}
+
 const fromCategory = (node: CategoryHierarchyNode): HierarchyNode => ({
   id: node.id,
   name: node.name,
   linked: node.id !== CATEGORY_HIERARCHY_ROOT_ID,
   own: node.directCount,
   total: node.totalCount,
-  color:
-    node.id === CATEGORY_HIERARCHY_ROOT_ID ? null : categoryNodeColor(node),
+  color: declaredCategoryColor(node),
   children: node.children?.map(fromCategory),
 });
 
@@ -131,7 +153,60 @@ function HierarchyResult({
   );
 }
 
-const hierarchyColor = (node: HierarchyNode) => node.color ?? "var(--chart-3)";
+const hierarchyColor = (node: HierarchyNode) => node.color ?? NEUTRAL_INK;
+
+/**
+ * The first level that actually branches: a single household root (or a
+ * synthetic "all" root over one top place) would otherwise paint every arc
+ * one hue.
+ */
+function branchingLevel(root: HierarchyNode): HierarchyNode {
+  let node = root;
+  while (node.children?.length === 1 && node.children[0])
+    node = node.children[0];
+  return node;
+}
+
+/**
+ * Gives each top branch its own categorical hue, inherited by its
+ * descendants, unless a node declares its own ink. Neighbouring slices never
+ * share one monochrome ramp, and the legend names each hue.
+ */
+function withBranchHues(root: HierarchyNode): {
+  data: HierarchyNode;
+  branches: HierarchyNode[];
+} {
+  const level = branchingLevel(root);
+  const ranked = [...(level.children ?? [])].sort((a, b) => b.total - a.total);
+  const hues = new Map(
+    ranked.map((child, index) => [
+      child.id,
+      BRANCH_PALETTE[index % BRANCH_PALETTE.length],
+    ]),
+  );
+  const paint = (
+    node: HierarchyNode,
+    inherited: string | null,
+  ): HierarchyNode => {
+    const color = node.color ?? hues.get(node.id) ?? inherited;
+    return {
+      ...node,
+      color,
+      children: node.children?.map((child) => paint(child, color)),
+    };
+  };
+  const data = paint(root, null);
+  const painted = new Map<string, HierarchyNode>();
+  const collect = (node: HierarchyNode) => {
+    if (hues.has(node.id)) painted.set(node.id, node);
+    node.children?.forEach(collect);
+  };
+  collect(data);
+  return {
+    data,
+    branches: ranked.flatMap((child) => painted.get(child.id) ?? []),
+  };
+}
 
 interface HierarchyTreeDatum extends HierarchyNode {
   entity: HierarchyEntity;
@@ -261,12 +336,13 @@ export function HierarchySunburst({ entity }: { entity: HierarchyEntity }) {
 }
 
 function Sunburst({
-  data,
+  data: raw,
   entity,
 }: {
   data: HierarchyNode;
   entity: HierarchyEntity;
 }) {
+  const { data, branches } = useMemo(() => withBranchHues(raw), [raw]);
   return (
     <div>
       <div style={{ height: 360 }}>
@@ -292,6 +368,28 @@ function Sunburst({
         {data.name}: {data.total} {UNIT[entity]}. Each ring shows a deeper
         level. Expand counts and record links for a text alternative.
       </p>
+      {branches.filter((branch) => branch.total > 0).length > 1 ? (
+        <ul
+          data-slot="sunburst-legend"
+          aria-label={`${data.name} by top level`}
+          className="grid grid-cols-1 gap-x-4 gap-y-0.5 px-2 pb-2 text-sm sm:grid-cols-2"
+        >
+          {branches
+            .filter((branch) => branch.total > 0)
+            .map((branch) => (
+              <li
+                key={branch.id}
+                className="flex min-h-7 min-w-0 items-center gap-2"
+              >
+                <ChartSwatch color={hierarchyColor(branch)} />
+                <span className="min-w-0 flex-1 truncate">{branch.name}</span>
+                <span className="font-mono text-xs text-muted-foreground tabular-nums">
+                  {formatCount(branch.total)}
+                </span>
+              </li>
+            ))}
+        </ul>
+      ) : null}
       <Disclosure
         summary="Counts and record links"
         className="border-t border-border p-2"

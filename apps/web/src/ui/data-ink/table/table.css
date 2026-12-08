@@ -40,14 +40,17 @@
   background-repeat: no-repeat;
 }
 
-/* DateDisplay owns deadline status, including household midnight and settled work. */
+/*
+  DateDisplay owns deadline status, including household midnight and settled
+  work. Overdue reads in urgency (terracotta) on its soft urgency tint.
+*/
 [data-slot="table"] tr[data-cell-row] > td:has([data-overdue]) {
-  color: var(--destructive);
-  border-inline-start: 2px solid var(--destructive);
+  color: var(--urgency);
+  background-color: var(--urgency-surface);
 }
 
 /*
-  The dense grid: 24px rows on a fine-pointer desktop. Everything here matches the
+  The dense grid: 28px dense rows on a fine-pointer desktop. Everything here matches the
   density block in styles.css, so 32px surfaces (coarse pointers, hosted native
   workspaces) and phone cards keep their shipped geometry.
 */
@@ -112,26 +115,28 @@
       border-color: transparent;
       transition: border-color var(--brand-motion-fast);
     }
-    [data-slot="table"]
-      tr[data-cell-row]:is(:hover, :focus-within)
-      [data-entity-pill] {
+    [data-slot="table"] tr[data-cell-row]:focus-within [data-entity-pill] {
       border-color: var(--border);
+    }
+    @media (hover: hover) and (pointer: fine) {
+      [data-slot="table"] tr[data-cell-row]:hover [data-entity-pill] {
+        border-color: var(--border);
+      }
     }
   }
 }
 
 /*
   Pinned boundaries appear only while something scrolls beneath them, and the
-  edge shadow is the scroller's cue that more columns sit that way. The pane sets
-  these attributes from its own scroll position (`useScrollEdges`).
+  warm edge shadow is the scroller's one cue that more columns sit that way.
+  The pane sets these attributes from its own scroll position
+  (`useScrollEdges`).
 */
 [data-scroll-edge-start] .table-pinned-boundary-start {
-  border-inline-end: 1px solid var(--brand-hairline);
-  box-shadow: 4px 0 8px -8px rgb(23 26 33 / 0.32);
+  box-shadow: var(--shadow-pin-start);
 }
 [data-scroll-edge-end] .table-pinned-boundary-end {
-  border-inline-start: 1px solid var(--brand-hairline);
-  box-shadow: -4px 0 8px -8px rgb(23 26 33 / 0.32);
+  box-shadow: var(--shadow-pin-end);
 }
 
 /* A transition keeps the prior rows and totals, dimmed, until the next arrive. */
@@ -143,9 +148,9 @@
   --table-header-surface: var(--card);
 }
 [data-slot="table"] th[data-sorted] {
-  --table-header-surface: color-mix(in srgb, var(--link) 6%, var(--card));
-  background: color-mix(in srgb, var(--link) 6%, var(--card));
-  color: var(--foreground);
+  --table-header-surface: color-mix(in srgb, var(--foreground) 4%, var(--card));
+  background: var(--table-header-surface);
+  color: var(--foreground-strong);
 }
 /* Columns have no vertical rules: the resize guide shows on its header only. */
 .table-resize-handle::after {
@@ -158,15 +163,21 @@
   transition-property: background-color;
   transition-duration: var(--brand-motion-fast);
 }
-th:hover > .table-resize-handle::after {
-  background: var(--hairline-soft);
+@media (hover: hover) and (pointer: fine) {
+  th:hover > .table-resize-handle::after {
+    background: var(--hairline-soft);
+  }
+  .table-resize-handle:hover::after {
+    background: var(--hairline-strong);
+  }
 }
-.table-resize-handle:hover::after,
-.table-resize-handle[data-dragging]::after {
-  background: var(--link);
+.table-resize-handle:focus-visible::after {
+  width: 2px;
+  background: var(--ring);
 }
 .table-resize-handle[data-dragging]::after {
-  height: 100vh;
+  background: var(--hairline-strong);
+  height: var(--table-pane-height, 100%);
   transform: translateX(var(--resize-delta));
 }
 [data-scroll-top] thead th {
@@ -197,7 +208,14 @@ th:hover > .table-resize-handle::after {
 [data-scroll-edge-end]::after {
   opacity: 1;
 }
+/* A pinned column already casts the edge shadow; no second fade over it. */
+[data-slot="table-pane"]:has(.table-pinned-boundary-start)::before,
+[data-slot="table-pane"]:has(.table-pinned-boundary-end)::after {
+  display: none;
+}
 
-[data-slot="table"] tr:not([data-cell-row]):hover {
-  background-color: inherit;
+@media (hover: hover) and (pointer: fine) {
+  [data-slot="table"] tr:not([data-cell-row]):hover {
+    background-color: inherit;
+  }
 }

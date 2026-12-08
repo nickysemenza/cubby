@@ -1,10 +1,26 @@
-/* Reduce motion (sandbox bar): freeze every animation and transition inside
-   the preview canvas, including the proposal frame and running pulses.
-   Portalled overlays render outside the canvas and keep the app's motion. */
-[data-ui-catalog-motion="reduced"] *,
-[data-ui-catalog-motion="reduced"] *::before,
-[data-ui-catalog-motion="reduced"] *::after {
-  animation: none !important;
-  transition: none !important;
+/* Jump targets (rail, completeness links, URL hashes) land below the app's
+   fixed phone bar and the sticky sandbox bar, whose measured height the page
+   writes to --sandbox-bar-height. */
+[data-ui-catalog]
+  :is([data-ui-catalog-layer], [data-specimen], #ui-completeness) {
+  scroll-margin-top: calc(
+    var(--app-chrome-top, 0px) + var(--sandbox-bar-height, 48px) + 16px
+  );
+}
+
+/* Reduce motion (sandbox bar): the page sets the flag on <html> so portalled
+   overlays (Dialog, Popover, Sheet, Tooltip, menus, toasts) freeze too, not
+   only the specimens inside the catalog. */
+:root[data-ui-catalog-motion="reduced"] {
+  scroll-behavior: auto !important;
+}
+:root[data-ui-catalog-motion="reduced"] *,
+:root[data-ui-catalog-motion="reduced"] *::before,
+:root[data-ui-catalog-motion="reduced"] *::after {
+  animation-duration: 0s !important;
+  animation-delay: 0s !important;
+  animation-iteration-count: 1 !important;
+  transition-duration: 0s !important;
+  transition-delay: 0s !important;
   scroll-behavior: auto !important;
 }

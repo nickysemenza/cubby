@@ -52,6 +52,9 @@ export const badgeToneTextClass = {
   plum: "text-plum",
   slate: "text-slate",
   outline: "text-muted-foreground",
+  info: "text-info",
+  signal: "text-signal-ink",
+  urgency: "text-urgency",
 } satisfies Record<BadgeVariant, string>;
 
 interface StatusBadgeProps {

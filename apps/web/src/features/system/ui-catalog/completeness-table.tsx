@@ -62,10 +62,9 @@ export function CompletenessTable({
       count={formatCount(ROWS.length)}
       caption={
         <span data-testid="ui-catalog-completeness-summary">
-          {formatCount(ROWS.length)} registered ui/ files · {formatCount(DRAWN)}{" "}
-          drawn by {formatCount(DRAWING_SPECIMENS)} specimens ·{" "}
-          {formatCount(NON_VISUAL_UI_FILES.length)} non-visual. The completeness
-          unit test fails when a ui/ file is missing here.
+          Every ui/ file and where it is drawn: {formatCount(DRAWN)} by{" "}
+          {formatCount(DRAWING_SPECIMENS)} specimens,{" "}
+          {formatCount(NON_VISUAL_UI_FILES.length)} with nothing to draw.
         </span>
       }
     >
@@ -80,7 +79,7 @@ export function CompletenessTable({
             id: "file",
             header: "File",
             rowHeader: true,
-            cellClassName: "font-mono text-xs break-all",
+            cellClassName: "font-mono text-xs [overflow-wrap:anywhere]",
             cell: (row) => row.file,
           },
           {
@@ -104,7 +103,7 @@ export function CompletenessTable({
                     event.preventDefault();
                     onJumpToSpecimen(row.specimen.id);
                   }}
-                  className="text-link underline-offset-2 hover:underline"
+                  className="text-link underline decoration-link/40 underline-offset-2 hover:decoration-link"
                 >
                   {row.specimen.title}
                 </a>

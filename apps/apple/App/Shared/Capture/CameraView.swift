@@ -444,11 +444,11 @@ struct CodeEntryField: View {
                 .padding(.horizontal, CubbyTokens.Space.md)
                 .frame(minHeight: CubbyTokens.touchTarget)
                 .background(
-                    RoundedRectangle(cornerRadius: CubbyTokens.radiusControl)
+                    RoundedRectangle(cornerRadius: CubbyTokens.radiusControl, style: .continuous)
                         .fill(CubbyTokens.surface)
                 )
                 .overlay(
-                    RoundedRectangle(cornerRadius: CubbyTokens.radiusControl)
+                    RoundedRectangle(cornerRadius: CubbyTokens.radiusControl, style: .continuous)
                         .strokeBorder(CubbyTokens.hairline, lineWidth: CubbyTokens.hairlineWidth)
                 )
             Button(actionTitle, action: submit)

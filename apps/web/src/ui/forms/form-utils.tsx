@@ -136,13 +136,42 @@ function useSubmitSuccessToast(
   }, [isPending, failed, successMessage]);
 }
 
+// Every footer reads `[Cancel] [Submit]`, right-aligned, in DOM and visual
+// order alike; phones stack the same order full-width.
 const FORM_FOOTER_CLASS = {
   sticky:
-    "sticky bottom-[calc(var(--app-chrome-bottom)+0.5rem)] z-20 flex items-center gap-2 border border-[var(--border)] bg-card px-2 py-2 md:bottom-4",
+    "sticky bottom-[calc(var(--app-chrome-bottom)+0.5rem)] z-20 flex items-center gap-2 rounded-sheet border border-border bg-sheet px-2 py-2 shadow-overlay md:bottom-4",
   dialog:
-    "flex shrink-0 flex-col-reverse gap-2 border-t bg-popover px-4 pt-3 pb-[calc(0.75rem+env(safe-area-inset-bottom))] sm:flex-row-reverse sm:justify-end sm:pb-3",
-  inline: "flex flex-col-reverse gap-2 sm:flex-row sm:justify-end",
+    "flex shrink-0 flex-col gap-2 border-t bg-sheet px-4 pt-3 pb-[calc(0.75rem+env(safe-area-inset-bottom))] sm:flex-row sm:justify-end sm:pb-3",
+  inline: "flex flex-col gap-2 sm:flex-row sm:justify-end",
 } as const;
+
+const FOCUSABLE_SELECTOR =
+  'input:not([type="hidden"]), textarea, select, button, [role="combobox"], [tabindex]:not([tabindex="-1"])';
+
+/** The first invalid control in the form, or the focusable inside an invalid wrapper. */
+function firstInvalidControl(form: HTMLElement): HTMLElement | null {
+  const invalid = form.querySelector<HTMLElement>('[aria-invalid="true"]');
+  if (!invalid) return null;
+  if (invalid.matches(FOCUSABLE_SELECTOR)) return invalid;
+  return invalid.querySelector<HTMLElement>(FOCUSABLE_SELECTOR) ?? invalid;
+}
+
+/** Leaf errors in an RHF `FieldErrors` tree (nested objects and field arrays). */
+function countFieldErrors(errors: unknown): number {
+  if (!errors || typeof errors !== "object") return 0;
+  if ("type" in errors && typeof errors.type === "string") return 1;
+  return Object.values(errors).reduce<number>(
+    (total, nested) => total + countFieldErrors(nested),
+    0,
+  );
+}
+
+function invalidSubmitMessage(count: number): string {
+  if (count === 1) return "1 field needs attention before you can save.";
+  if (count > 1) return `${count} fields need attention before you can save.`;
+  return "Some fields need attention before you can save.";
+}
 
 function formFooterClassName(
   stickyFooter: boolean,
@@ -259,13 +288,13 @@ export function FormWrapper<TFieldValues extends FieldValues = FieldValues>({
           onSubmittingChange?.(true);
           setSubmitError(undefined);
           void form
-            .handleSubmit(onSubmit, () => {
-              toast.error("Some fields need attention before you can save.");
+            .handleSubmit(onSubmit, (errors) => {
+              toast.error(invalidSubmitMessage(countFieldErrors(errors)));
               // aria-invalid lands with the next render.
               requestAnimationFrame(() => {
-                formElement
-                  .querySelector('[aria-invalid="true"]')
-                  ?.scrollIntoView({ block: "center", behavior: "auto" });
+                const target = firstInvalidControl(formElement);
+                target?.scrollIntoView({ block: "center", behavior: "auto" });
+                target?.focus({ preventScroll: true });
               });
             })(e)
             .catch((failure: unknown) => {
@@ -313,34 +342,32 @@ export function FormWrapper<TFieldValues extends FieldValues = FieldValues>({
             )}
             <div
               className={cn(
-                stickyFooter
-                  ? "flex shrink-0 flex-row-reverse items-center gap-2"
-                  : "contents",
+                stickyFooter ? "flex shrink-0 items-center gap-2" : "contents",
               )}
             >
-              <Button
-                type="submit"
-                disabled={isPending}
-                variant={submitButtonVariant}
-                className={cn(
-                  "h-7.5 max-sm:h-11",
-                  !stickyFooter && "w-full sm:w-auto",
-                )}
-              >
-                {isPending && <Spinner size="sm" aria-hidden="true" />}
-                {submitText}
-              </Button>
               <Button
                 type="button"
                 variant={stickyFooter ? "ghost" : "outline"}
                 onClick={onCancel}
                 disabled={isPending}
                 className={cn(
-                  "h-7.5 max-sm:h-11",
+                  "max-sm:h-11",
                   !stickyFooter && "w-full sm:w-auto",
                 )}
               >
                 Cancel
+              </Button>
+              <Button
+                type="submit"
+                disabled={isPending}
+                variant={submitButtonVariant}
+                className={cn(
+                  "max-sm:h-11",
+                  !stickyFooter && "w-full sm:w-auto",
+                )}
+              >
+                {isPending && <Spinner size="sm" aria-hidden="true" />}
+                {submitText}
               </Button>
             </div>
           </div>
@@ -349,9 +376,6 @@ export function FormWrapper<TFieldValues extends FieldValues = FieldValues>({
     </FormProvider>
   );
 }
-
-const describedBy = (ids: Array<string | null>) =>
-  ids.filter(Boolean).join(" ") || undefined;
 
 /**
  * The one textarea field primitive. `nullable` maps an emptied box to `null`;
@@ -374,42 +398,36 @@ export function TextareaField<TFieldValues extends FieldValues = FieldValues>({
   rows?: number;
   nullable?: boolean;
 }) {
-  const descriptionId = `${name}-description`;
-  const errorId = `${name}-error`;
   return (
     <Controller
       control={form.control}
       name={name}
       render={({ field, fieldState }) => (
         <FormFieldGroup
-          htmlFor={name}
-          descriptionId={descriptionId}
-          errorId={errorId}
           label={label}
           description={description}
           invalid={fieldState.invalid}
           error={fieldState.error}
         >
-          <Textarea
-            id={name}
-            {...field}
-            value={field.value ?? ""}
-            placeholder={placeholder}
-            className="min-h-0 px-2 py-1"
-            rows={rows}
-            onChange={(event) =>
-              field.onChange(
-                event.target.value === "" && nullable
-                  ? null
-                  : event.target.value,
-              )
-            }
-            aria-invalid={fieldState.invalid}
-            aria-describedby={describedBy([
-              description ? descriptionId : null,
-              fieldState.error ? errorId : null,
-            ])}
-          />
+          {({ controlId, describedBy }) => (
+            <Textarea
+              {...field}
+              id={controlId}
+              value={field.value ?? ""}
+              placeholder={placeholder}
+              className="min-h-0 px-2 py-1"
+              rows={rows}
+              onChange={(event) =>
+                field.onChange(
+                  event.target.value === "" && nullable
+                    ? null
+                    : event.target.value,
+                )
+              }
+              aria-invalid={fieldState.invalid}
+              aria-describedby={describedBy}
+            />
+          )}
         </FormFieldGroup>
       )}
     />
@@ -444,50 +462,48 @@ export function PlainDateField<TFieldValues extends FieldValues = FieldValues>({
   namedClear?: boolean;
   showClearAction?: boolean;
 }) {
-  const controlId = useId();
-  const descriptionId = `${controlId}-description`;
   return (
     <Controller
       control={form.control}
       name={name}
       render={({ field, fieldState }) => (
         <FormFieldGroup
-          htmlFor={controlId}
           label={label}
           description={description}
-          descriptionId={descriptionId}
           invalid={fieldState.invalid}
           error={fieldState.error}
         >
-          <Stack gap="xs">
-            <DatePickerInput
-              id={controlId}
-              name={name}
-              value={field.value ?? null}
-              onChange={(v) => field.onChange(v)}
-              onBlur={field.onBlur}
-              clearable={clearable}
-              required={!clearable}
-              aria-label={label}
-              aria-invalid={fieldState.invalid}
-              aria-describedby={description ? descriptionId : undefined}
-            />
-            {clearable && showClearAction && namedClear ? (
-              <Button
-                type="button"
-                variant="ghost"
-                size="sm"
-                className="self-start"
-                onClick={() => field.onChange(null)}
-              >
-                {clearLabel}
-              </Button>
-            ) : showClearAction && clearDisabledReason ? (
-              <span className="text-xs text-muted-foreground">
-                {clearDisabledReason}
-              </span>
-            ) : null}
-          </Stack>
+          {({ controlId, describedBy }) => (
+            <Stack gap="xs">
+              <DatePickerInput
+                id={controlId}
+                name={name}
+                value={field.value ?? null}
+                onChange={(v) => field.onChange(v)}
+                onBlur={field.onBlur}
+                clearable={clearable}
+                required={!clearable}
+                aria-label={label}
+                aria-invalid={fieldState.invalid}
+                aria-describedby={describedBy}
+              />
+              {clearable && showClearAction && namedClear ? (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  className="self-start"
+                  onClick={() => field.onChange(null)}
+                >
+                  {clearLabel}
+                </Button>
+              ) : showClearAction && clearDisabledReason ? (
+                <span className="text-xs text-muted-foreground">
+                  {clearDisabledReason}
+                </span>
+              ) : null}
+            </Stack>
+          )}
         </FormFieldGroup>
       )}
     />
@@ -511,6 +527,7 @@ export function NullableNumericField<
   label: string;
   placeholder: string;
   step?: string;
+  /** A currency symbol or unit drawn inside the field's frame. */
   prefix?: string;
   /**
    * Render the fraction-aware {@link QuantityInput} instead of a raw number
@@ -526,59 +543,41 @@ export function NullableNumericField<
       // SAFETY: this nullable field's unknown value is null; RHF's generic
       // path lookup cannot carry that constraint into its defaultValue type.
       defaultValue={null as FieldPathValue<TFieldValues, typeof name>}
-      render={({ field, fieldState }) => {
-        if (fraction) {
-          return (
-            <FormFieldGroup
-              htmlFor={name}
-              label={label}
-              invalid={fieldState.invalid}
-              error={fieldState.error}
-            >
+      render={({ field, fieldState }) => (
+        <FormFieldGroup
+          label={label}
+          invalid={fieldState.invalid}
+          error={fieldState.error}
+        >
+          {({ controlId, describedBy }) =>
+            fraction ? (
               <QuantityInput
-                id={name}
-                aria-label={label}
+                id={controlId}
                 placeholder={placeholder}
                 value={field.value ?? null}
                 onChange={(value) => field.onChange(value)}
+                onBlur={field.onBlur}
+                aria-invalid={fieldState.invalid}
+                aria-describedby={describedBy}
               />
-            </FormFieldGroup>
-          );
-        }
-
-        const input = (
-          <NumberInput
-            id={name}
-            name={field.name}
-            ref={field.ref}
-            onBlur={field.onBlur}
-            step={step === "any" ? "any" : Number(step)}
-            placeholder={placeholder}
-            value={field.value ?? null}
-            onValueChange={field.onChange}
-            aria-invalid={fieldState.invalid}
-          />
-        );
-        return (
-          <FormFieldGroup
-            htmlFor={name}
-            label={label}
-            invalid={fieldState.invalid}
-            error={fieldState.error}
-          >
-            {prefix ? (
-              <div className="relative [&_input]:pl-7">
-                <span className="absolute top-1/2 left-3 -translate-y-1/2 text-muted-foreground">
-                  {prefix}
-                </span>
-                {input}
-              </div>
             ) : (
-              input
-            )}
-          </FormFieldGroup>
-        );
-      }}
+              <NumberInput
+                id={controlId}
+                name={field.name}
+                ref={field.ref}
+                onBlur={field.onBlur}
+                step={step === "any" ? "any" : Number(step)}
+                placeholder={placeholder}
+                startAdornment={prefix}
+                value={field.value ?? null}
+                onValueChange={field.onChange}
+                aria-invalid={fieldState.invalid}
+                aria-describedby={describedBy}
+              />
+            )
+          }
+        </FormFieldGroup>
+      )}
     />
   );
 }
@@ -620,12 +619,13 @@ export function SideBySideFields({
   return (
     <div
       data-slot="side-by-side-fields"
-      className={cn(
-        "flex flex-col space-y-2 sm:flex-row sm:space-y-0 sm:space-x-2",
-        className,
-      )}
+      className={cn("flex flex-col gap-2 sm:flex-row", className)}
     >
-      <div className={narrowFirst ? "w-16 shrink-0" : "flex-1"}>
+      <div
+        className={
+          narrowFirst ? "min-w-0 sm:w-20 sm:shrink-0" : "min-w-0 flex-1"
+        }
+      >
         {Array.isArray(children) ? children[0] : children}
       </div>
       <div className="min-w-0 flex-1">
@@ -663,7 +663,6 @@ export function UnifiedTextField<
   /** Rendered under the input — an entity field's AI suggestion slot. */
   suggestion?: ReactNode;
 }) {
-  const descriptionId = useId();
   return (
     <Controller
       control={form.control}
@@ -673,40 +672,44 @@ export function UnifiedTextField<
         const icon = getIcon ? getIcon(field.value ?? null) : null;
         return (
           <FormFieldGroup
-            htmlFor={name}
             label={label}
             hideLabel={hideLabel}
             description={description}
-            descriptionId={descriptionId}
             invalid={fieldState.invalid}
             error={fieldState.error}
           >
-            <div className="relative">
-              {/* oxlint-disable jsx-a11y/no-autofocus -- Quick-add dialogs intentionally focus their primary field when requested. */}
-              <Input
-                id={name}
-                placeholder={placeholder}
-                {...field}
-                value={value}
-                onChange={(e) => {
-                  const v = e.target.value;
-                  field.onChange(nullable ? (v === "" ? null : v) : v);
-                }}
-                className={
-                  icon ? "pr-10" /* tight: clears absolute icon */ : undefined
-                }
-                aria-invalid={fieldState.invalid}
-                aria-describedby={description ? descriptionId : undefined}
-                autoFocus={focusOnMount}
-              />
-              {/* oxlint-enable jsx-a11y/no-autofocus */}
-              {icon && (
-                <span className="absolute inset-y-0 right-3 flex items-center">
-                  {icon}
-                </span>
-              )}
-            </div>
-            {suggestion}
+            {({ controlId, describedBy }) => (
+              <>
+                <div className="relative">
+                  {/* oxlint-disable jsx-a11y/no-autofocus -- Quick-add dialogs intentionally focus their primary field when requested. */}
+                  <Input
+                    placeholder={placeholder}
+                    {...field}
+                    id={controlId}
+                    value={value}
+                    onChange={(e) => {
+                      const v = e.target.value;
+                      field.onChange(nullable ? (v === "" ? null : v) : v);
+                    }}
+                    className={
+                      icon
+                        ? "pe-10" /* tight: clears absolute icon */
+                        : undefined
+                    }
+                    aria-invalid={fieldState.invalid}
+                    aria-describedby={describedBy}
+                    autoFocus={focusOnMount}
+                  />
+                  {/* oxlint-enable jsx-a11y/no-autofocus */}
+                  {icon && (
+                    <span className="absolute inset-y-0 end-3 flex items-center">
+                      {icon}
+                    </span>
+                  )}
+                </div>
+                {suggestion}
+              </>
+            )}
           </FormFieldGroup>
         );
       }}

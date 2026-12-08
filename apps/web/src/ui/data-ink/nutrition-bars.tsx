@@ -173,7 +173,9 @@ export default function NutritionBars({
         {geometryKcal > 0 ? (
           <>
             <div
-              className="mt-2 flex h-7 overflow-hidden border border-[var(--border)] bg-card"
+              // oxlint-disable-next-line jsx-a11y/prefer-tag-over-role -- A <fieldset> implies form controls; this groups read-only meters.
+              role="group"
+              className="mt-2 flex h-7 overflow-hidden rounded-well border border-border bg-card"
               aria-label="Known calorie contributions by ingredient"
             >
               {calorieRows.map((row, index) => {
@@ -181,12 +183,19 @@ export default function NutritionBars({
                   ? row.estimate.lower
                   : 0;
                 const label = `${row.name}: ${formatKcal(row.estimate)}`;
+                const share = Math.round((amount / geometryKcal) * 100);
                 return (
                   <div
                     key={row.key}
+                    // oxlint-disable-next-line jsx-a11y/prefer-tag-over-role -- A native <meter> cannot be a flex segment with a series fill across browsers.
+                    role="meter"
                     aria-label={label}
+                    aria-valuenow={share}
+                    aria-valuemin={0}
+                    aria-valuemax={100}
+                    aria-valuetext={`${share}% of known calories`}
                     title={label}
-                    className="h-full border-r border-[var(--border)] last:border-r-0"
+                    className="h-full border-r border-card last:border-r-0"
                     style={{
                       width: `${(amount / geometryKcal) * 100}%`,
                       backgroundColor:
@@ -200,10 +209,11 @@ export default function NutritionBars({
               {calorieRows.map((row, index) => (
                 <span
                   key={row.key}
-                  className="inline-flex items-center gap-2 font-mono text-2xs text-muted-foreground"
+                  className="inline-flex items-center gap-2 font-sans text-2xs text-muted-foreground"
                 >
                   <span
-                    className="size-2 rounded-full border border-[var(--border)]"
+                    aria-hidden="true"
+                    className="size-2 rounded-full border border-border"
                     style={{
                       backgroundColor:
                         SEGMENT_COLORS[index % SEGMENT_COLORS.length],
@@ -214,14 +224,14 @@ export default function NutritionBars({
               ))}
             </div>
             {usesKnownGeometry && (
-              <p className="mt-2 font-mono text-2xs text-muted-foreground">
+              <p className="mt-2 font-sans text-2xs text-muted-foreground">
                 Bar widths use known subtotals and lower range bounds; labels
                 preserve coverage and ranges.
               </p>
             )}
           </>
         ) : (
-          <div className="mt-2 flex min-h-16 items-center border border-[var(--border)] px-3 font-mono text-xs text-muted-foreground">
+          <div className="mt-2 flex min-h-16 items-center rounded-well border border-border px-3 font-sans text-xs text-muted-foreground">
             {noCalorieGeometryMessage(calorieTotal)}
           </div>
         )}
@@ -236,6 +246,10 @@ export default function NutritionBars({
               estimate != null && hasKnownEstimate(estimate)
                 ? estimate.lower
                 : null;
+            const macroShare =
+              knownAmount == null
+                ? 0
+                : Math.round(Math.min(100, (knownAmount / maxMacro) * 100));
             return (
               <section key={macro.key} aria-label={macro.label}>
                 <div className="mb-1 flex justify-between text-xs font-medium text-muted-foreground">
@@ -251,13 +265,23 @@ export default function NutritionBars({
                     {estimate == null ? <NoneValue /> : formatGrams(estimate)}
                   </span>
                 </div>
-                <div className="h-3.5 overflow-hidden border-[1.5px] border-[var(--border)] bg-card">
+                <div
+                  // oxlint-disable-next-line jsx-a11y/prefer-tag-over-role -- A native <meter> cannot carry the macro's series fill across browsers.
+                  role="meter"
+                  aria-label={`${macro.label}, relative to the largest macro`}
+                  aria-valuenow={macroShare}
+                  aria-valuemin={0}
+                  aria-valuemax={100}
+                  aria-valuetext={
+                    estimate == null ? "Not available" : formatGrams(estimate)
+                  }
+                  className="h-3.5 overflow-hidden rounded-well border border-border bg-card"
+                >
                   <div
-                    className="h-full border-r-[1.5px] border-[var(--border)]"
+                    className="h-full"
                     style={{
-                      width: `${knownAmount == null ? 0 : Math.min(100, (knownAmount / maxMacro) * 100)}%`,
+                      width: `${macroShare}%`,
                       backgroundColor: macro.color,
-                      borderRightWidth: knownAmount == null ? 0 : undefined,
                     }}
                   />
                 </div>
@@ -266,7 +290,7 @@ export default function NutritionBars({
           })}
         </div>
         {macroUsesKnownGeometry && (
-          <p className="mt-2 font-mono text-2xs text-muted-foreground">
+          <p className="mt-2 font-sans text-2xs text-muted-foreground">
             Bar lengths use known subtotals and lower range bounds.
           </p>
         )}

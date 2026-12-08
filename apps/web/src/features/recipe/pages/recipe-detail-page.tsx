@@ -4,6 +4,7 @@ import { getRouteApi, useNavigate } from "@tanstack/react-router";
 import { entityDetailFor } from "~/entity/entity-detail";
 import { GenericEntityDetail } from "~/entity/entity-detail/generic-entity-detail";
 import type { EntityDetailByEntity } from "~/entity/model/detail-contracts";
+import { rowDisplayCover } from "~/entity/model/row-display-cover";
 import { Page } from "~/entity/page/page";
 import { detailPage, notFoundPage } from "~/entity/routing/detail-page";
 import EditRecipeForm from "~/features/recipe/edit-recipe";
@@ -30,6 +31,7 @@ function RecipeDetailBody({
       title={recipe.name}
       rawData={recipe}
       heroNo={recipe.id}
+      heroDisplayImage={rowDisplayCover(recipe).image ?? undefined}
       heroActions={{
         primary: (
           <Button onClick={stopEditing} variant="outline" size="sm">
@@ -39,7 +41,9 @@ function RecipeDetailBody({
         ),
       }}
     >
-      <EditRecipeForm recipe={recipe} onCancel={stopEditing} />
+      <div className="px-2 pb-6 md:px-4">
+        <EditRecipeForm recipe={recipe} onCancel={stopEditing} />
+      </div>
     </Page>
   );
 }

@@ -2,13 +2,11 @@ import { type Entity, entitySchema } from "@cubby/schemas/entity";
 import { kernelStageLabel } from "@cubby/schemas/field-envelope-presentation";
 import { GROUP_ANSWER_FIELD } from "@cubby/schemas/kernel/stage";
 import type { NeedsYouPage } from "@cubby/schemas/kernel/work";
-import { capitalize, sentenceCase } from "@cubby/shared/text-case";
-import { useMutation, useQuery, useSuspenseQuery } from "@tanstack/react-query";
+import { useMutation, useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
-import { startTransition, useState } from "react";
+import { useState } from "react";
 
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
-import { entityLabel, entityPluralLabel } from "~/entity/entities";
 import {
   RecordMachinery,
   useMachineryActions,
@@ -20,7 +18,6 @@ import {
 import { Picker } from "~/entity/picker/picker";
 import { machinery } from "~/integrations/tanstack-query/generated/domains/machinery.gen";
 import { formatCount } from "~/lib/number-format";
-import { DateDisplay } from "~/ui/data-ink/date-display";
 import {
   StaticTable,
   type StaticTableColumn,
@@ -29,27 +26,14 @@ import { Button } from "~/ui/primitives/button";
 import { Checkbox } from "~/ui/primitives/checkbox";
 import { EmptyState } from "~/ui/primitives/empty-state";
 import { ErrorDisplay } from "~/ui/primitives/error-display";
-import { QuerySection } from "~/ui/primitives/query-section";
 import { Skeleton } from "~/ui/primitives/skeleton";
 import { Disclosure } from "~/ui/surfaces/disclosure";
 import { Row } from "~/ui/surfaces/row";
-import { Section } from "~/ui/surfaces/section";
 import { Stack } from "~/ui/surfaces/stack";
 
 const PAGE_SIZE = 50;
 
 type NeedsYouItem = NeedsYouPage["items"][number];
-
-type GapGroup = NonNullable<NeedsYouPage["groups"]>[number];
-
-function kindCount(group: GapGroup, entity: Entity | undefined) {
-  const label = entity
-    ? group.count === 1
-      ? entityLabel(entity)
-      : entityPluralLabel(entity)
-    : group.entity;
-  return `${formatCount(group.count)} ${label}`;
-}
 
 // Discard a draft answer when refreshed evidence changes the displayed question.
 function questionKey(item: NeedsYouItem) {
@@ -494,94 +478,5 @@ export function ClusterRecords({ cluster }: { cluster: string }) {
   );
 }
 
-function GapLine({ group }: { group: GapGroup }) {
-  const entity = entitySchema.safeParse(group.entity).data;
-  return (
-    <li className="border-b border-hairline-soft py-1.5 last:border-b-0">
-      <Disclosure
-        summary={capitalize(group.firstGap)}
-        meta={
-          <>
-            {/* Reconciler and gap kinds are stored keys (`purchaseEvent`). */}
-            {kindCount(group, entity)} · {sentenceCase(group.reconciler)} ·{" "}
-            {sentenceCase(group.gapKind)}
-            {group.holdKind ? ` · ${sentenceCase(group.holdKind)}` : null}
-            {" · Since "}
-            <DateDisplay timestamp={group.since} clock="day" />
-          </>
-        }
-      >
-        <ClusterRecords cluster={group.key} />
-      </Disclosure>
-    </li>
-  );
-}
-
 export const needsYouSummaryQueryOptions = () =>
   machinery.needsYou.queryOptions({ summary: true });
-
-export function NeedsYou() {
-  return (
-    <QuerySection
-      title="Needs you"
-      fallback={
-        <Section headingAs="h2" title="Needs you">
-          <Stack gap="xs" aria-busy="true" aria-label="Loading Needs you">
-            <Skeleton className="h-7 w-full" />
-            <Skeleton className="h-7 w-full" />
-            <Skeleton className="h-7 w-2/3" />
-          </Stack>
-        </Section>
-      }
-    >
-      <NeedsYouGroups />
-    </QuerySection>
-  );
-}
-
-function NeedsYouGroups() {
-  const [offset, setOffset] = useState(0);
-  // A transition keeps the shown groups while the next page loads.
-  const page = (next: number) => startTransition(() => setOffset(next));
-  const { data } = useSuspenseQuery(
-    machinery.needsYou.queryOptions({
-      summary: true,
-      ...(offset > 0 && { offset }),
-    }),
-  );
-  return (
-    <Section headingAs="h2" title="Needs you" count={formatCount(data.count)}>
-      {data.count === 0 ? (
-        <EmptyState size="inline">Nothing needs you.</EmptyState>
-      ) : (
-        <Stack gap="xs">
-          <ul>
-            {data.groups?.map((group) => (
-              <GapLine key={group.key} group={group} />
-            ))}
-          </ul>
-          {data.clusterCount > 5 || offset > 0 ? (
-            <Row gap="sm">
-              <Button
-                size="xs"
-                variant="outline"
-                disabled={offset === 0}
-                onClick={() => page(Math.max(0, offset - 5))}
-              >
-                Previous groups
-              </Button>
-              <Button
-                size="xs"
-                variant="outline"
-                disabled={offset + 5 >= data.clusterCount}
-                onClick={() => page(offset + 5)}
-              >
-                Next groups
-              </Button>
-            </Row>
-          ) : null}
-        </Stack>
-      )}
-    </Section>
-  );
-}

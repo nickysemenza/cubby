@@ -28,7 +28,7 @@ function Host() {
   );
 }
 
-it("draws every specimen, then holds up side-by-side, worst-case and 30px density", async () => {
+it("draws every specimen, then holds up side-by-side, worst-case and 28px density", async () => {
   const errors: unknown[] = [];
   const consoleError = vi
     .spyOn(console, "error")
@@ -90,7 +90,7 @@ it("draws every specimen, then holds up side-by-side, worst-case and 30px densit
     );
     const density = screen.getByRole("group", { name: "Density" });
     await userEvent.click(
-      within(density).getByRole("button", { name: "30px" }),
+      within(density).getByRole("button", { name: "28px" }),
     );
     await waitFor(() =>
       expect(canvas.getAttribute("data-table-density")).toBe("dense"),

@@ -7,11 +7,18 @@ import { CircleNotchIcon } from "@phosphor-icons/react/dist/csr/CircleNotch";
 
 import { useColorScheme } from "~/lib/hooks/use-appearance";
 
-const Toaster = ({ ...props }: ToasterProps) => {
+const Toaster = ({
+  duration = 5000,
+  closeButton = true,
+  toastOptions,
+  ...props
+}: ToasterProps) => {
   const colorScheme = useColorScheme();
   return (
     <Sonner
       theme={colorScheme}
+      duration={duration}
+      closeButton={closeButton}
       className="toaster group"
       icons={{
         success: <CheckCircleIcon className="size-4" />,
@@ -29,8 +36,10 @@ const Toaster = ({ ...props }: ToasterProps) => {
         } as React.CSSProperties
       }
       toastOptions={{
+        ...toastOptions,
         classNames: {
           toast: "cn-toast",
+          ...toastOptions?.classNames,
         },
       }}
       {...props}

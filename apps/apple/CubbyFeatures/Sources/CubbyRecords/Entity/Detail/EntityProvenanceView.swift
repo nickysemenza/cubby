@@ -282,14 +282,14 @@ private struct ConcentricRingsHeroCard: View {
                             .padding(.horizontal, 8)
                             .padding(.vertical, 5)
                             .background(
-                                RoundedRectangle(cornerRadius: 8)
+                                RoundedRectangle(cornerRadius: 8, style: .continuous)
                                     .fill(
                                         isSelected
                                             ? Color.accentColor.opacity(0.12)
                                             : Color.secondary.opacity(0.06))
                             )
                             .overlay(
-                                RoundedRectangle(cornerRadius: 8)
+                                RoundedRectangle(cornerRadius: 8, style: .continuous)
                                     .strokeBorder(
                                         isSelected ? Color.accentColor : Color.clear,
                                         lineWidth: 1)
@@ -312,7 +312,7 @@ private struct ConcentricRingsHeroCard: View {
         }
         .padding(CubbyTokens.Space.sm)
         .background(
-            RoundedRectangle(cornerRadius: 12)
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
                 .fill(Color.secondary.opacity(0.05))
         )
     }
@@ -411,7 +411,7 @@ private struct ProvenanceRolesStrip: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(8)
                 .background(
-                    RoundedRectangle(cornerRadius: 8)
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
                         .fill(Color.secondary.opacity(0.06))
                 )
             }
@@ -463,14 +463,14 @@ private struct ProvenanceFactRowView: View {
                                 .padding(.horizontal, 6)
                                 .padding(.vertical, 3)
                                 .background(
-                                    RoundedRectangle(cornerRadius: 5)
+                                    RoundedRectangle(cornerRadius: 5, style: .continuous)
                                         .fill(
                                             isWinner && !isPeeled
                                                 ? Color.accentColor.opacity(0.14)
                                                 : Color.secondary.opacity(0.08))
                                 )
                                 .overlay(
-                                    RoundedRectangle(cornerRadius: 5)
+                                    RoundedRectangle(cornerRadius: 5, style: .continuous)
                                         .strokeBorder(
                                             isWinner && !isPeeled
                                                 ? Color.accentColor
@@ -528,7 +528,7 @@ private struct ProvenanceFactRowView: View {
                 }
                 .padding(8)
                 .background(
-                    RoundedRectangle(cornerRadius: 8)
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
                         .fill(Color.secondary.opacity(0.05))
                 )
             }

@@ -588,8 +588,7 @@
         "**/*.test.tsx",
         "**/*.spec.ts",
         "**/*.spec.tsx",
-        "**/*.live-eval.ts",
-        "apps/web/src/ui/primitives/**"
+        "**/*.live-eval.ts"
       ],
       "rules": {
         "cubby/no-dark-variant": "error",

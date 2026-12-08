@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// The Well step of the concentric ladder: a recessed 9pt region inside a sheet for quoted
+/// The Well step of the flat surface ladder: a recessed 6pt fill, without a stroke, inside a sheet for quoted
 /// evidence, raw payloads, inline steppers, and grouped facts.
 package struct WellInset<Content: View>: View {
     private let padding: CGFloat

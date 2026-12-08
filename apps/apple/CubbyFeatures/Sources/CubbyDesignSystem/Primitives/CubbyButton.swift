@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// Sunroom button roles. Primary is the pine (Warm Dark citron) call to action with `onAccent`
+/// Sunroom button roles. Primary is the Botanica forest (Warm Dark Warm Bone) call to action with `onAccent`
 /// ink; secondary is a sheet-filled outline; quiet is a well-filled inline action. Each keeps the
 /// platform hit target: 44pt on iPhone, 24pt on Mac.
 package struct CubbyButtonStyle: ButtonStyle {

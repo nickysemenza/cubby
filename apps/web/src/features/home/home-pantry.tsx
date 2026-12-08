@@ -3,25 +3,18 @@ import { Link } from "@tanstack/react-router";
 
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { location } from "~/integrations/tanstack-query/generated/domains/location.gen";
-import { formatCurrency } from "~/lib/number-format";
+import { formatCount, formatCurrency } from "~/lib/number-format";
 import { CurrencyValue } from "~/ui/data-ink/currency-value";
-import { Button } from "~/ui/primitives/button";
 import { EmptyState } from "~/ui/primitives/empty-state";
 import { QuerySection } from "~/ui/primitives/query-section";
-import {
-  DomainDot,
-  SunroomSheet,
-  Tray,
-  TrayHeader,
-  TrayTitle,
-} from "~/ui/surfaces/sunroom";
+import { SunroomSheet } from "~/ui/surfaces/sunroom";
 
-import { HomeRowsLoading } from "./home-list";
+import { HomeRowsLoading, TodaySection } from "./home-list";
 
 /**
- * Where pantry value is stored: the top locations by persisted direct
+ * Where inventory value is stored: the top locations by persisted direct
  * valuation. Tree structure, inventory relations, products and images stay
- * off this path; the KPI strip shows the total from the same read.
+ * off this path.
  */
 function usePantryValue() {
   return useSuspenseQuery(location.valuationSummary.queryOptions());
@@ -29,30 +22,20 @@ function usePantryValue() {
 
 export function HomePantry() {
   return (
-    <Tray aria-labelledby="today-pantry">
-      <TrayHeader>
-        <TrayTitle id="today-pantry">
-          <DomainDot domain="pantry" />
-          Pantry by location
-        </TrayTitle>
-        <Button
-          size="sm"
-          variant="ghost"
-          nativeButton={false}
-          render={<Link to="/inventory" />}
-        >
-          Inventory →
-        </Button>
-      </TrayHeader>
+    <TodaySection
+      id="today-inventory"
+      title="Inventory by location"
+      action={<Link to="/inventory">Inventory</Link>}
+    >
       <SunroomSheet className="overflow-hidden">
         <QuerySection
-          title="pantry value"
-          fallback={<HomeRowsLoading label="Loading pantry value" />}
+          title="inventory value"
+          fallback={<HomeRowsLoading label="Loading inventory value" />}
         >
           <PantryLocations />
         </QuerySection>
       </SunroomSheet>
-    </Tray>
+    </TodaySection>
   );
 }
 
@@ -66,8 +49,18 @@ function PantryLocations() {
       </EmptyState>
     );
   const largest = Math.max(1, ...locations.map((item) => item.value));
+  const shown = locations.reduce((sum, item) => sum + item.value, 0);
+  // The read returns the top locations only; say so, so the shares (which
+  // are of the whole recorded value) never look like they should sum to 100.
+  const partial = total > 0 && shown < total;
   return (
     <>
+      {partial ? (
+        <p className="border-b border-hairline-soft px-3 py-1.5 text-xs text-muted-foreground">
+          Top {formatCount(locations.length)} locations ·{" "}
+          {Math.round((shown / total) * 100)}% of recorded value
+        </p>
+      ) : null}
       <ul aria-label="Inventory value by location">
         {locations.map((item) => {
           const share = total > 0 ? item.value / total : 0;
@@ -114,7 +107,7 @@ function PantryLocations() {
       </ul>
       <p className="flex items-center justify-between gap-3 border-t border-hairline-soft bg-well px-3 py-2 text-xs text-muted-foreground">
         <span>Recorded value on hand</span>
-        <span className="font-mono text-sm font-semibold text-foreground tabular-nums">
+        <span className="font-mono text-sm font-normal text-foreground tabular-nums">
           {formatCurrency(total)}
         </span>
       </p>

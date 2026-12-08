@@ -287,7 +287,7 @@ describe("Today household refresh", () => {
     expect(await screen.findByTestId("caught-up-line")).toHaveTextContent(
       "Quiet hours · Cubby catches up at 7:00 AM PT",
     );
-    expect(screen.getByText("Receipts return when Cubby wakes.")).toBeVisible();
+    expect(screen.getByText("Not available right now.")).toBeVisible();
     expect(screen.queryByRole("navigation")).toBeNull();
     expect(screen.queryByText("Arriving")).toBeNull();
   });

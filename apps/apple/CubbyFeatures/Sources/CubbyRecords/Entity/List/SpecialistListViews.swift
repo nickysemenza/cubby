@@ -281,7 +281,7 @@ struct MealCalendarListView: View {
                             .background(
                                 day == selectedDay ? CubbyTokens.interaction.opacity(0.15) : .clear
                             )
-                            .clipShape(RoundedRectangle(cornerRadius: 8))
+                            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
                         }
                         .buttonStyle(.plain)
                         .accessibilityLabel("\(day), \(number) meals")

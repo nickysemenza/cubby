@@ -115,7 +115,7 @@ struct CommandPalette: View {
         // The field keeps keyboard focus, so the List draws its selection unemphasized (nearly
         // invisible); the row Return opens is marked here instead.
         .listRowBackground(
-            RoundedRectangle(cornerRadius: CubbyTokens.radiusControl)
+            RoundedRectangle(cornerRadius: CubbyTokens.radiusControl, style: .continuous)
                 .fill(item.id == selectedItem?.id ? CubbyTokens.interaction.opacity(0.18) : .clear)
                 .padding(.horizontal, CubbyTokens.Space.xs)
         )

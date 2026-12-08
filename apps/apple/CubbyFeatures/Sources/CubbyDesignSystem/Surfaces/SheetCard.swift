@@ -1,8 +1,10 @@
 import SwiftUI
 
-/// The Sheet step of the concentric ladder (Canvas → Tray → Sheet → Well): a white (Warm Dark
-/// `#23211E`) card with a hairline, for content that does not fit a List or Form. It takes a 13pt
-/// radius on the canvas and a concentric one inside a tray.
+/// The Sheet step of the flat paper-and-hairline surfaces (Canvas, Tray, Sheet, Well): a white
+/// (Warm Dark `#23211E`) card with a 1pt hairline, for content that does not fit a List or Form.
+/// Sheets sit directly on the canvas with an 8pt continuous radius; group them under a plain title
+/// rather than wrapping them in a Tray. Inside a sidebar or inspector tray they take a concentric
+/// radius instead.
 package struct SheetCard<Content: View>: View {
     private let padding: CGFloat
     private let spacing: CGFloat
@@ -46,8 +48,8 @@ package struct SheetCardDivider: View {
     }
 }
 
-/// One step of the concentric surface ladder. Each step nests inside the previous one with a
-/// smaller radius, so corners stay concentric.
+/// One step of the flat surface ladder: Tray (10pt, sidebar/edge only), Sheet (8pt, hairline) and
+/// Well (6pt, recessed fill without a stroke).
 package enum SunroomSurface {
     case tray, sheet, well
 
@@ -88,8 +90,7 @@ extension EnvironmentValues {
 
 /// A tray publishes its rounded rectangle as the container shape. A sheet or well inside one draws
 /// a `ConcentricRectangle`: its corners follow the tray's radius minus the inset, never below the
-/// step's floor, so a sheet 8pt inside an 18pt tray gets 10pt corners rather than a token 13pt
-/// that bulges past the tray's curve. Outside a tray every step keeps its token radius.
+/// step's floor, so a sheet inset inside a tray never bulges past the tray's curve. Outside a tray every step keeps its token radius.
 private struct SunroomSurfaceModifier<Fill: ShapeStyle>: ViewModifier {
     let step: SunroomSurface
     let fill: Fill

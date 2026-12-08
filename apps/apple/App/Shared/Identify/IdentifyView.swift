@@ -118,9 +118,11 @@ struct IdentifyResultsSection: View {
                         .resizable()
                         .scaledToFill()
                         .frame(width: 88, height: 88)
-                        .clipShape(RoundedRectangle(cornerRadius: CubbyTokens.radiusPanel))
+                        .clipShape(
+                            RoundedRectangle(cornerRadius: CubbyTokens.radiusPanel, style: .continuous)
+                        )
                         .overlay(
-                            RoundedRectangle(cornerRadius: CubbyTokens.radiusPanel)
+                            RoundedRectangle(cornerRadius: CubbyTokens.radiusPanel, style: .continuous)
                                 .strokeBorder(
                                     CubbyTokens.hairline,
                                     lineWidth: CubbyTokens.hairlineWidth

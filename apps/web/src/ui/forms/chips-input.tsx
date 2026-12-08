@@ -6,6 +6,7 @@ import {
   type KeyboardEvent,
   type ReactNode,
   useEffect,
+  useId,
   useRef,
   useState,
 } from "react";
@@ -23,6 +24,10 @@ export interface ChipsInputProps {
   onChange: (values: string[]) => void;
   className?: string;
   placeholder?: string;
+  disabled?: boolean;
+  "aria-label"?: string;
+  "aria-invalid"?: boolean;
+  "aria-describedby"?: string;
   /** Focus the text input on mount. Opt-in — used by the inline cell editor so
    * it opens ready to type; the recipe form leaves it off. */
   focusOnMount?: boolean;
@@ -75,7 +80,8 @@ function isDomNode(value: EventTarget | null): value is Node {
 
 /**
  * Theme-agnostic chips (tag-pills) input: type + Enter/comma/button to add, x
- * to remove, optional filtered suggestions dropdown. Owns state/keyboard/
+ * to remove, optional filtered suggestions listbox. Owns state, keyboard
+ * (Arrow keys walk suggestions, Enter picks, Escape closes), and
  * outside-click behavior; visuals (chip content, suggestion rows) and the
  * suggestion corpus are fully injectable so themed wrappers (recipe's
  * prefix-colored `TagInput`) and plain ones (project `locations`) share one
@@ -87,6 +93,10 @@ export const ChipsInput: FC<ChipsInputProps> = ({
   onChange,
   className,
   placeholder = "Add value...",
+  disabled,
+  "aria-label": ariaLabel,
+  "aria-invalid": ariaInvalid,
+  "aria-describedby": ariaDescribedBy,
   focusOnMount,
   initialInputValue,
   onEmptyEnter,
@@ -101,8 +111,11 @@ export const ChipsInput: FC<ChipsInputProps> = ({
   const tags = value ?? [];
   const [inputValue, setInputValue] = useState(initialInputValue ?? "");
   const [showSuggestions, setShowSuggestions] = useState(false);
+  const [activeIndex, setActiveIndex] = useState(-1);
   const inputRef = useRef<HTMLInputElement>(null);
   const containerRef = useRef<HTMLElement>(null);
+  const listboxId = useId();
+  const optionId = (index: number) => `${listboxId}-option-${index}`;
 
   useEffect(() => {
     if (focusOnMount) inputRef.current?.focus();
@@ -122,47 +135,120 @@ export const ChipsInput: FC<ChipsInputProps> = ({
     return () => document.removeEventListener("mousedown", handleClickOutside);
   }, []);
 
-  const addTag = (raw: string) => {
-    const normalized = normalize(raw);
-    if (normalized && !tags.includes(normalized)) {
-      onChange([...tags, normalized]);
-    }
-    setInputValue("");
-    setShowSuggestions(false);
-    inputRef.current?.focus();
-  };
-
-  const removeTag = (tagToRemove: string) => {
-    onChange(tags.filter((t) => t !== tagToRemove));
-  };
-
-  const handleKeyDown = (e: KeyboardEvent<HTMLInputElement>) => {
-    if (e.key === "Enter") {
-      e.preventDefault();
-      if (inputValue.trim()) addTag(inputValue);
-      else onEmptyEnter?.();
-    } else if (e.key === "Backspace" && !inputValue && tags.length > 0) {
-      removeTag(tags[tags.length - 1]!);
-    } else if (e.key === "Escape") {
-      setShowSuggestions(false);
-    }
-  };
-
   const suggestions = (getSuggestions?.(inputValue) ?? []).filter(
     (s) => !tags.includes(s),
   );
+  const listOpen = showSuggestions && suggestions.length > 0 && !disabled;
+  const activeSuggestion = listOpen ? suggestions[activeIndex] : undefined;
+
+  useEffect(() => {
+    if (activeIndex < 0) return;
+    document
+      .getElementById(`${listboxId}-option-${activeIndex}`)
+      ?.scrollIntoView({ block: "nearest" });
+  }, [activeIndex, listboxId]);
+
+  const closeSuggestions = () => {
+    setShowSuggestions(false);
+    setActiveIndex(-1);
+  };
+
+  const addTags = (raws: readonly string[]) => {
+    const next = [...tags];
+    for (const raw of raws) {
+      const normalized = normalize(raw);
+      if (normalized && !next.includes(normalized)) next.push(normalized);
+    }
+    if (next.length !== tags.length) onChange(next);
+  };
+
+  const addTag = (raw: string) => {
+    addTags([raw]);
+    setInputValue("");
+    closeSuggestions();
+    inputRef.current?.focus();
+  };
+
+  const chooseSuggestion = (suggestion: string) => {
+    const handled = onSuggestionClick?.(suggestion, {
+      setInputValue: (v) => {
+        setInputValue(v);
+        setActiveIndex(-1);
+        inputRef.current?.focus();
+      },
+      addTag,
+    });
+    if (!handled) addTag(suggestion);
+  };
+
+  const removeTag = (index: number) => {
+    onChange(tags.filter((_, i) => i !== index));
+    // Focus the chip that slid into this slot, else the one before, else the input.
+    const remaining = tags.length - 1;
+    requestAnimationFrame(() => {
+      const removeButtons =
+        containerRef.current?.querySelectorAll<HTMLElement>(
+          "[data-chip-remove]",
+        );
+      const target =
+        remaining > 0 ? removeButtons?.[Math.min(index, remaining - 1)] : null;
+      (target ?? inputRef.current)?.focus();
+    });
+  };
+
+  const handleInputChange = (raw: string) => {
+    // A typed or pasted comma commits everything before it as chips.
+    if (raw.includes(",")) {
+      const parts = raw.split(",");
+      const rest = parts.pop() ?? "";
+      addTags(parts);
+      setInputValue(rest.trimStart());
+    } else {
+      setInputValue(raw);
+    }
+    setShowSuggestions(true);
+    setActiveIndex(-1);
+  };
+
+  const handleKeyDown = (e: KeyboardEvent<HTMLInputElement>) => {
+    if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+      if (suggestions.length === 0) return;
+      e.preventDefault();
+      setShowSuggestions(true);
+      const step = e.key === "ArrowDown" ? 1 : -1;
+      setActiveIndex((current) =>
+        current < 0 && step < 0
+          ? suggestions.length - 1
+          : (current + step + suggestions.length) % suggestions.length,
+      );
+    } else if (e.key === "Enter") {
+      e.preventDefault();
+      if (activeSuggestion !== undefined) chooseSuggestion(activeSuggestion);
+      else if (inputValue.trim()) addTag(inputValue);
+      else onEmptyEnter?.();
+    } else if (e.key === "Backspace" && !inputValue && tags.length > 0) {
+      removeTag(tags.length - 1);
+    } else if (e.key === "Escape" && listOpen) {
+      // Close the list only; a surrounding dialog keeps its own Escape.
+      e.preventDefault();
+      e.stopPropagation();
+      closeSuggestions();
+    } else if (e.key === "Tab") {
+      closeSuggestions();
+    }
+  };
 
   return (
     <Stack ref={containerRef} gap="sm" className={className}>
       {tags.length > 0 && (
         <Row wrap gap="xs">
-          {tags.map((tag) => (
+          {tags.map((tag, index) => (
             <Badge
               key={tag}
               variant="outline"
               className={cn(
                 // Free-form user-entered chips — opt out of the mono-uppercase stamp.
-                "gap-1 pr-1 font-sans font-normal tracking-normal normal-case",
+                "gap-1 pe-0.5 font-sans font-normal tracking-normal normal-case",
                 chipClassName?.(tag),
               )}
               style={chipStyle?.(tag)}
@@ -170,9 +256,14 @@ export const ChipsInput: FC<ChipsInputProps> = ({
               {renderChip ? renderChip(tag) : <span>{tag}</span>}
               <RemoveButton
                 type="button"
+                data-chip-remove=""
                 aria-label={`Remove ${tag}`}
-                onClick={() => removeTag(tag)}
-                className="ml-1 rounded hover:bg-muted"
+                disabled={disabled}
+                onClick={() => removeTag(index)}
+                // Drawn at 16px so it fits the 22px chip; `::after` grows the
+                // hit target to 24px on desktop and 44px on phones.
+                mobileSize="compact"
+                className="relative size-4 rounded-chip after:absolute after:-inset-1 hover:bg-well max-md:after:-inset-3.5 [&_svg]:size-2.5"
               />
             </Badge>
           ))}
@@ -185,13 +276,26 @@ export const ChipsInput: FC<ChipsInputProps> = ({
             id={id}
             ref={inputRef}
             value={inputValue}
-            onChange={(e) => {
-              setInputValue(e.target.value);
-              setShowSuggestions(true);
-            }}
+            disabled={disabled}
+            onChange={(e) => handleInputChange(e.target.value)}
             onFocus={() => setShowSuggestions(true)}
             onKeyDown={handleKeyDown}
             placeholder={placeholder}
+            aria-label={ariaLabel}
+            aria-invalid={ariaInvalid || undefined}
+            aria-describedby={ariaDescribedBy}
+            {...(getSuggestions
+              ? {
+                  role: "combobox",
+                  "aria-autocomplete": "list" as const,
+                  "aria-expanded": listOpen,
+                  "aria-controls": listboxId,
+                  "aria-activedescendant":
+                    activeSuggestion !== undefined
+                      ? optionId(activeIndex)
+                      : undefined,
+                }
+              : {})}
             className="flex-1"
           />
           <Button
@@ -200,42 +304,45 @@ export const ChipsInput: FC<ChipsInputProps> = ({
             variant="outline"
             size="icon"
             onClick={() => inputValue.trim() && addTag(inputValue)}
-            disabled={!inputValue.trim()}
+            disabled={disabled || !inputValue.trim()}
           >
-            <PlusIcon className="size-4" />
+            <PlusIcon aria-hidden className="size-4" />
           </Button>
         </Row>
 
-        {showSuggestions && suggestions.length > 0 && (
-          <div className="absolute z-50 mt-1 w-full border bg-popover p-1">
-            {suggestions.map((suggestion) => (
-              <Row
-                as="button"
-                key={suggestion}
-                type="button"
-                align="center"
-                gap="sm"
-                onClick={() => {
-                  const handled = onSuggestionClick?.(suggestion, {
-                    setInputValue: (v) => {
-                      setInputValue(v);
-                      inputRef.current?.focus();
-                    },
-                    addTag,
-                  });
-                  if (!handled) addTag(suggestion);
-                }}
-                className="w-full rounded px-2 py-2 text-left text-sm hover:bg-accent"
-              >
-                {renderSuggestion ? (
-                  renderSuggestion(suggestion)
-                ) : (
-                  <span>{suggestion}</span>
-                )}
-              </Row>
-            ))}
+        {getSuggestions ? (
+          /* oxlint-disable jsx-a11y/prefer-tag-over-role, jsx-a11y/interactive-supports-focus, jsx-a11y/click-events-have-key-events -- ARIA combobox pattern: focus stays in the input, which drives the options through aria-activedescendant; native <select>/<datalist> cannot render custom rows. */
+          <div
+            id={listboxId}
+            role="listbox"
+            aria-label={ariaLabel ? `${ariaLabel} suggestions` : "Suggestions"}
+            hidden={!listOpen}
+            className="absolute z-50 mt-1 max-h-60 w-full overflow-y-auto overscroll-contain rounded-sheet border border-border bg-sheet p-1 shadow-overlay"
+          >
+            {listOpen
+              ? suggestions.map((suggestion, index) => (
+                  <div
+                    id={optionId(index)}
+                    key={suggestion}
+                    role="option"
+                    aria-selected={index === activeIndex}
+                    // Keep focus in the input so typing and arrows continue.
+                    onMouseDown={(event) => event.preventDefault()}
+                    onMouseEnter={() => setActiveIndex(index)}
+                    onClick={() => chooseSuggestion(suggestion)}
+                    className="flex w-full cursor-default items-center gap-2 rounded-control px-2 py-1.5 text-start text-sm aria-selected:bg-menu-focus"
+                  >
+                    {renderSuggestion ? (
+                      renderSuggestion(suggestion)
+                    ) : (
+                      <span>{suggestion}</span>
+                    )}
+                  </div>
+                ))
+              : null}
           </div>
-        )}
+        ) : /* oxlint-enable jsx-a11y/prefer-tag-over-role, jsx-a11y/interactive-supports-focus, jsx-a11y/click-events-have-key-events */
+        null}
       </div>
     </Stack>
   );
