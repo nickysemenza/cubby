@@ -42,6 +42,28 @@ describe("detailPage", () => {
       client.clear();
     }
   });
+  it("sends another entity's shortcode to its own page before querying", async () => {
+    const client = new QueryClient();
+    const queryFn = async () => {
+      throw new Error("the purchase query must not see a Shop Order code");
+    };
+    const options = { queryKey: ["synthetic-purchase"], queryFn };
+    const outcome = await ensureDetailRecord(client, options, {
+      entity: "purchase",
+      shortcode: "SHO-XKPEC",
+      href: "/purchases/SHO-XKPEC?tab=lines#top",
+    }).catch((error: unknown) => error);
+    expect(outcome).toMatchObject({
+      options: { href: "/SHO-XKPEC?tab=lines#top", replace: true },
+    });
+    expect(
+      await ensureDetailRecord(client, options, {
+        entity: "purchase",
+        shortcode: "PUR-TOOLONG7",
+        href: "/purchases/PUR-TOOLONG7",
+      }).catch((error: unknown) => error),
+    ).toMatchObject({ isNotFound: true });
+  });
   it("transitions a refetched missing record into route not-found", async () => {
     const Detail = detailPage({
       query: () => ({

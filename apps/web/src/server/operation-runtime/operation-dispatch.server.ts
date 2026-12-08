@@ -11,6 +11,7 @@ import {
   type OperationWireValue,
   operationWireValueSchema,
 } from "~/lib/operation-result";
+import { getExecutionCtx } from "~/server/cf-env";
 import { createAppError } from "~/server/errors/app-error";
 import {
   API_AUTH,
@@ -285,23 +286,42 @@ export function createOperationDispatch(
         stage = "dispatch";
         const { readable, writable } = new TransformStream<BatchLine>();
         const writer = writable.getWriter();
-        void settleConcurrently(
+        // A reader that cancels the body (a superseded query) stops the items
+        // still queued behind the concurrency limit.
+        const cancelled = new AbortController();
+        const signal = AbortSignal.any([request.signal, cancelled.signal]);
+        writer.closed.catch(() => cancelled.abort());
+        const settled = settleConcurrently(
           batch,
           4,
           async (item) => {
+            signal.throwIfAborted();
             const dispatched = await dispatchOperation(
               principal,
-              { ...call, operation: item.operation, input: item.input },
+              { ...call, signal, operation: item.operation, input: item.input },
               ["query"],
             );
             if ("result" in dispatched) return dispatched.result;
             throw new Error(`${item.operation} is not a query`);
           },
-          (i, r) => void writer.write({ i, r }),
-        ).then(
-          () => writer.close(),
-          (error: Error) => writer.abort(error),
-        );
+          (i, r) => {
+            if (signal.aborted) return;
+            writer.write({ i, r }).catch(() => {
+              // SILENT: the reader cancelled mid-write; `signal` stops the rest.
+            });
+          },
+        )
+          .then(
+            () => writer.close(),
+            (error: Error) => writer.abort(error),
+          )
+          .catch(() => {
+            // SILENT: the reader already cancelled; its stream owns that outcome.
+          });
+        // The request's database scope closes after its body finishes and its
+        // waitUntil work settles; items still running after a cancelled body
+        // would otherwise query a closed pool.
+        getExecutionCtx()?.waitUntil(settled);
         return ndjsonResponse(readable, authHeaders);
       }
 

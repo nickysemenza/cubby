@@ -126,7 +126,7 @@ const runTitleSizeProposals = async (
             id: row.shortcode,
             name: row.name,
             brandName: row.brandName,
-            category:
+            categoryPath:
               row.category?.path.map((node) => node.name).join(" > ") ?? null,
             proposed: proposal.amount,
             token: proposal.token,

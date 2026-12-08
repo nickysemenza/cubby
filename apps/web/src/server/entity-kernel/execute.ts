@@ -102,6 +102,14 @@ const executeMerge = async (
       `${ENTITY_LABEL[binding.entity]} does not support merge`,
     );
   }
+  // Refuse a malformed plan before the write opens, as caller input rather
+  // than a contract failure inside the transaction.
+  const plan = mergePlanSchema.safeParse(input.data);
+  if (!plan.success)
+    throw createAppError(
+      "CONSTRAINT_VIOLATION",
+      `entity.merge takes data: { keepId, mergeIds: [...] }. ${z.prettifyError(plan.error)}`,
+    );
   const merged = await householdWrite(context.db, async (db) => {
     const writeContext = {
       ...context,
@@ -113,7 +121,7 @@ const executeMerge = async (
     };
     const survivor =
       input.survivorValues && Object.keys(input.survivorValues).length > 0
-        ? mergePlanSchema.parse(input.data)
+        ? plan.data
         : null;
     // Checked against the live candidates before the merge removes them.
     const survivorValues =
