@@ -360,6 +360,23 @@ export function isUniqueViolation(
   return constraint ? pg.constraint === constraint : true;
 }
 
+/**
+ * True if `error` (or its cause chain) is an integrity-constraint violation
+ * (SQLSTATE class 23). A deferred constraint or constraint trigger raises it at
+ * `COMMIT` — Drizzle wraps it as "Failed query: commit" — after every savepoint
+ * inside the transaction succeeded. It fails identically on retry until the
+ * inputs change, so callers settle it rather than retrying.
+ */
+export function isIntegrityViolation(error: UnparsedDatabaseError): boolean {
+  return findPgError(error)?.code.startsWith("23") ?? false;
+}
+
+/**
+ * The deferred constraint trigger that admits one live Purchase per Vendor and
+ * normalized printed order ID unless a Member ruled the pair distinct.
+ */
+const PURCHASE_ORDER_IDENTITY_CONSTRAINT = "Purchase_vendor_order_identity";
+
 /** True when Postgres cancelled the statement (`statement_timeout`). */
 export function isStatementTimeout(error: UnparsedDatabaseError): boolean {
   return findPgError(error)?.code === "57014";
@@ -425,6 +442,14 @@ export function translateDatabaseError(
     return createAppError(
       "CONSTRAINT_VIOLATION",
       pg.message ?? "Shipment tracking identity needs review.",
+      error,
+    );
+  // Raised by a constraint trigger, so Postgres reports no table or key
+  // detail; the generic duplicate text would name only "a record".
+  if (pg.constraint === PURCHASE_ORDER_IDENTITY_CONSTRAINT)
+    return createAppError(
+      "ORDER_IDENTITY_CANDIDATE",
+      "This Vendor and printed order ID already have a Purchase. Use that Purchase as the target, or have a Member rule the two orders distinct.",
       error,
     );
 

@@ -18,6 +18,7 @@ import {
 } from "~/server/db/repository-access.boundary";
 import {
   findPgError,
+  isIntegrityViolation,
   isTransactionTimeout,
   isTransientConnectionError,
 } from "~/server/errors/db-errors";
@@ -707,7 +708,7 @@ async function approveOne(
     }
     // Deferrable integrity constraints (e.g. Purchase_vendor_order_identity)
     // fire at outer COMMIT after applyComputed's savepoint has succeeded.
-    if (isCommitConstraintViolation(error)) {
+    if (isIntegrityViolation(error)) {
       return {
         ...of,
         status: "refused",
@@ -718,9 +719,6 @@ async function approveOne(
     throw error;
   }
 }
-
-const isCommitConstraintViolation = (error: unknown) =>
-  (findPgError(error)?.code ?? "").startsWith("23");
 
 /** The rule a Cubby approval cites on its Decision, by the proof it rests on. */
 const PROOF_RULE = {
@@ -1446,7 +1444,7 @@ export async function approveReviewedDrift(
       } catch (error) {
         if (
           !(error instanceof BatchFallbackError) &&
-          !isCommitConstraintViolation(error)
+          !isIntegrityViolation(error)
         )
           throw error;
       }

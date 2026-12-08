@@ -1,6 +1,12 @@
+import { DrizzleQueryError } from "drizzle-orm";
+import { DatabaseError } from "pg";
 import { describe, expect, it } from "vitest";
 
+import { isDeterministicPgError } from "~/server/kernel/claim";
+import { classifyWorkFailure } from "~/server/kernel/failure";
+
 import {
+  isIntegrityViolation,
   isTransactionTimeout,
   isTransientConnectionError,
   isUniqueViolation,
@@ -225,5 +231,56 @@ describe("translateDatabaseError", () => {
       });
       expect(translateDatabaseError(error)).toMatchObject({ message });
     }
+  });
+});
+
+// The order-identity constraint trigger fires at COMMIT: node-postgres raises a
+// DatabaseError with no table or key detail, and Drizzle wraps it as
+// "Failed query: commit".
+const commitOrderIdentityViolation = () =>
+  new DrizzleQueryError(
+    "commit",
+    [],
+    Object.assign(
+      new DatabaseError(
+        "This Vendor and printed order ID already have a Purchase",
+        0,
+        "error",
+      ),
+      {
+        severity: "ERROR",
+        code: "23505",
+        constraint: "Purchase_vendor_order_identity",
+      },
+    ),
+  );
+
+describe("COMMIT-time order identity violation", () => {
+  it("translates to a typed order identity conflict", () => {
+    const error = commitOrderIdentityViolation();
+    expect(isUniqueViolation(error, "Purchase_vendor_order_identity")).toBe(
+      true,
+    );
+    expect(translateDatabaseError(error)).toMatchObject({
+      code: "CONFLICT",
+      reason: "ORDER_IDENTITY_CANDIDATE",
+      message: expect.stringContaining(
+        "This Vendor and printed order ID already have a Purchase",
+      ),
+    });
+  });
+
+  it("is a deterministic integrity violation, never a retryable write failure", () => {
+    const error = commitOrderIdentityViolation();
+    expect(isIntegrityViolation(error)).toBe(true);
+    expect(isTransientConnectionError(error)).toBe(false);
+    expect(translateDatabaseWriteFailure(error)).toBeNull();
+    // Claimed work parks it instead of backing off and retrying.
+    expect(isDeterministicPgError(error)).toBe(true);
+    expect(classifyWorkFailure(error)).toEqual({ kind: "failed" });
+    expect(classifyWorkFailure(error, { publication: true })).toEqual({
+      kind: "isolated",
+    });
+    expect(isIntegrityViolation(failedQuery(new Error("boom")))).toBe(false);
   });
 });
