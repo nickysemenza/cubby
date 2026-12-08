@@ -55,15 +55,15 @@ export async function verifySessionStatement(
   const source = input.import.source;
   const { rows } = await q.execute<{ owner: string }>(sql`
     SELECT o.id::text AS owner
-    FROM "SourceOccurrence" o JOIN "SourceTransactionRecord" r ON r.id=o."currentObservationId"
+    FROM "SourceTransactionRecord" o JOIN "SourceTransactionRecord" r ON r.id=o."currentObservationId"
     JOIN "TransactionImport" prior ON prior.id=r."batchId"
     JOIN "FinancialTransaction" f ON f.id=${target}::uuid AND ${notDeleted("f")}
     JOIN "FinancialAccount" a ON a.id=f."accountId" AND ${notDeleted("a")}
     JOIN "LedgerParty" holder ON holder.id=a."ledgerPartyId" AND ${notDeleted("holder")}
-    WHERE o.source=${source} AND o."identityKind"=${sourceOccurrenceIdentityKind.enum.provider} AND o."providerIdentity"=${row.providerTransactionId}
-      AND ${notDeleted("o")} AND o."withdrawnAt" IS NULL AND o."supersededByOccurrenceId" IS NULL
+    WHERE o.id=o."eventId" AND o."retiredAt" IS NULL AND o.source=${source} AND o."identityKind"=${sourceOccurrenceIdentityKind.enum.provider} AND o."providerIdentity"=${row.providerTransactionId}
+      AND o."withdrawnAt" IS NULL AND o."supersededByEventId" IS NULL
       AND o."replacementObservationId" IS NULL AND o.disposition=${sourceTransactionRecordDisposition.enum.open} AND o."reviewState"=${sourceOccurrenceReviewState.enum.ready}
-      AND ${notDeleted("r")} AND r."occurrenceId"=o.id
+      AND ${notDeleted("r")} AND r."eventId"=o.id
       AND holder."userId"=${actor.userId} AND f."ledgerTransferId" IS NULL
       AND f.kind=${financialTransactionKind.enum.purchase}
       AND r."providerAccountId"=${row.providerAccountId} AND r."statementDate"=${row.statementDate}::date
@@ -103,7 +103,7 @@ export async function retainSessionStatementReceipt(
 ) {
   const [head] = (
     await repositoryQueries(db).execute<{ id: string }>(sql`
-    SELECT statement.id::text FROM "SourceOccurrence" occurrence
+    SELECT statement.id::text FROM "SourceTransactionRecord" occurrence
     JOIN "SourceTransactionRecord" statement ON statement.id=occurrence."currentObservationId"
     JOIN "TransactionImportRecord" membership ON membership."statementRowId"=statement.id
     JOIN "TransactionImport" batch ON batch.id=membership."importId"

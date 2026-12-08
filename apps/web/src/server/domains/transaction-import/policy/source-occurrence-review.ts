@@ -1,10 +1,7 @@
-import type {
-  sourceOccurrence,
-  sourceTransactionRecord,
-} from "~/server/db/retained-tables";
+import type { sourceTransactionRecord } from "~/server/db/retained-tables";
 
 type Occurrence = Pick<
-  typeof sourceOccurrence.$inferSelect,
+  typeof sourceTransactionRecord.$inferSelect,
   "shortcode" | "reviewState" | "currentObservationId"
 >;
 type Observation = Pick<

@@ -27,7 +27,7 @@ import {
   orderMailEvent,
   purchase,
   expense,
-  sourceOccurrence,
+  sourceTransactionRecord,
 } from "~/server/db/schema";
 import { publishEmailLinkDecision } from "~/server/domains/email/repo/email-link-write";
 import { paymentAmountKey } from "~/server/domains/financial-transaction/policy/payment-amount-key";
@@ -167,8 +167,9 @@ describe("settlement from retained order evidence", () => {
       provenOrderSettlement(ctx.db, scope, row, false),
     ).resolves.toBeNull();
     await database
-      .update(sourceOccurrence)
-      .set({ acceptedTransactionId: bank.id });
+      .update(sourceTransactionRecord)
+      .set({ acceptedTransactionId: bank.id })
+      .where(eq(sourceTransactionRecord.id, sourceTransactionRecord.eventId));
     expect(
       await provenOrderSettlement(ctx.db, scope, row, false),
     ).not.toBeNull();

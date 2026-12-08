@@ -96,7 +96,6 @@ export type TaskId = EntityId<"task">;
 export type ExpenseId = EntityId<"expense">;
 export type SourceTransactionRecordId = EntityId<"sourceTransactionRecord">;
 export type ShopOrderId = EntityId<"shopOrder">;
-export type SourceOccurrenceId = EntityId<"sourceOccurrence">;
 export type TransactionImportId = EntityId<"transactionImport">;
 export type FinancialAccountId = EntityId<"financialAccount">;
 export type FinancialTransactionId = EntityId<"financialTransaction">;

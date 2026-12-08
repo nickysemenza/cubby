@@ -31,7 +31,6 @@ import {
   type RepositoryQueryTransaction,
 } from "~/server/db/repository-access.boundary";
 import {
-  sourceOccurrence,
   sourceTransactionRecord,
   financialEvidenceAlias,
   financialTransaction,
@@ -56,7 +55,7 @@ export const observedReferenceKey = (source: string, value: string) =>
 type SourceRef = FinancialTransactionSourceRef;
 const refKey = (ref: SourceRef) => JSON.stringify([ref.source, ref.externalId]);
 const occurrenceCode = (ref: SourceRef) =>
-  shortcodeSchema("sourceOccurrence").safeParse(ref.externalId);
+  shortcodeSchema("sourceTransactionRecord").safeParse(ref.externalId);
 export const refuseFinancialSource = (message: string): never => {
   throw createAppError("FINANCIAL_TRANSACTION_SOURCE_REF_CONFLICT", message);
 };
@@ -67,19 +66,20 @@ const UNRESOLVED_HISTORY =
   "Unresolved historical bindings require an explicit ownership review before accepting this source occurrence.";
 
 function occurrenceRefusal(
-  owner: typeof sourceOccurrence.$inferSelect | undefined,
+  owner: typeof sourceTransactionRecord.$inferSelect | undefined,
   ref: SourceRef,
   held: boolean | undefined,
   exceptTransactionId?: string,
 ): string | null {
   if (
     !owner ||
+    owner.id !== owner.eventId ||
     owner.source !== ref.source ||
-    owner.deletedAt !== null ||
+    owner.retiredAt !== null ||
     owner.reviewState !== "ready" ||
     owner.currentObservationId === null ||
     owner.withdrawnAt !== null ||
-    owner.supersededByOccurrenceId !== null ||
+    owner.supersededByEventId !== null ||
     owner.replacementObservationId !== null ||
     (owner.acceptedTransactionId !== null &&
       owner.acceptedTransactionId !== exceptTransactionId)
@@ -103,13 +103,13 @@ const occurrenceCodes = (refs: readonly SourceRef[]) =>
  * its reserved bank key.
  */
 export const financialSourceReferenceRows = sql`(
-  -- includes-deleted: occurrence reservations and accepted history survive source tombstones.
+  -- includes-deleted: event reservations and accepted history survive source tombstones.
   SELECT occurrence."acceptedTransactionId" AS owner,occurrence.source,occurrence.shortcode AS "externalId"
-  FROM "SourceOccurrence" occurrence
+  FROM "SourceTransactionRecord" occurrence
   WHERE occurrence."acceptedTransactionId" IS NOT NULL
   UNION ALL
   SELECT bank."entityId",occurrence.source,occurrence.shortcode
-  FROM "RecordKey" bank JOIN "SourceOccurrence" occurrence
+  FROM "RecordKey" bank JOIN "SourceTransactionRecord" occurrence
     ON occurrence.id = CASE WHEN pg_input_is_valid(bank."scopeKey", ${"uuid"}) THEN bank."scopeKey"::uuid END
     AND occurrence.id::text = bank."scopeKey" AND occurrence."acceptedTransactionId" IS NULL
   WHERE bank."scopeKind" = 'bankEvent' AND bank.entity = ${sqlEnumConstant(entitySchema, entitySchema.enum.financialTransaction)}
@@ -119,7 +119,7 @@ export const financialSourceReferenceRows = sql`(
   WHERE alias."historicalTransactionId" IS NOT NULL AND ${notDeleted("alias")}
 )`;
 
-/** Existing sourceRefs remain readable provenance. Only an SOC handle addresses an accepted owner. */
+/** Existing sourceRefs remain readable provenance. Only an event STR handle addresses an accepted owner. */
 export async function financialSourceRefsFor(
   db: RepositoryQueryInput,
   transactionIds: readonly string[],
@@ -130,7 +130,7 @@ export async function financialSourceRefsFor(
     parseEntityId("financialTransaction", id),
   );
   // Accepted owners and reserved bank keys are read through their own
-  // indexes; a coalesce over the join would scan every occurrence.
+  // indexes; a coalesce over the join would scan every record.
   const occurrences = (
     await repositoryQueries(db).execute<{
       transactionId: string;
@@ -138,12 +138,12 @@ export async function financialSourceRefsFor(
       externalId: string;
     }>(sql`
       SELECT occurrence."acceptedTransactionId" AS "transactionId", occurrence.source, occurrence.shortcode AS "externalId"
-      FROM ${sourceOccurrence} occurrence
+      FROM ${sourceTransactionRecord} occurrence
       WHERE occurrence."acceptedTransactionId" = ANY(${uuidArrayParam(ids)})
       UNION ALL
       SELECT bank."entityId", occurrence.source, occurrence.shortcode
       FROM ${recordKey} bank
-      JOIN ${sourceOccurrence} occurrence
+      JOIN ${sourceTransactionRecord} occurrence
         ON occurrence.id = CASE WHEN pg_input_is_valid(bank."scopeKey", ${"uuid"}) THEN bank."scopeKey"::uuid END
         AND occurrence.id::text = bank."scopeKey" AND occurrence."acceptedTransactionId" IS NULL
       WHERE bank.entity = ${sqlEnumConstant(entitySchema, entitySchema.enum.financialTransaction)}
@@ -203,10 +203,12 @@ export async function lockFinancialSourceOccurrences(
     return code.success ? [code.data] : [];
   });
   const where = or(
-    codes.length ? inArray(sourceOccurrence.shortcode, codes) : undefined,
+    codes.length
+      ? inArray(sourceTransactionRecord.shortcode, codes)
+      : undefined,
     transactionIds.length
       ? inArray(
-          sourceOccurrence.acceptedTransactionId,
+          sourceTransactionRecord.acceptedTransactionId,
           transactionIds.map((id) => parseEntityId("financialTransaction", id)),
         )
       : undefined,
@@ -214,9 +216,9 @@ export async function lockFinancialSourceOccurrences(
   if (!where) return [];
   return repositoryQueries(tx)
     .select()
-    .from(sourceOccurrence)
+    .from(sourceTransactionRecord)
     .where(where)
-    .orderBy(asc(sourceOccurrence.id))
+    .orderBy(asc(sourceTransactionRecord.id))
     .for("update");
 }
 
@@ -252,8 +254,8 @@ export async function assertFinancialSourceRefsAvailableFor(
     (codes.length
       ? await query
           .select()
-          .from(sourceOccurrence)
-          .where(inArray(sourceOccurrence.shortcode, codes))
+          .from(sourceTransactionRecord)
+          .where(inArray(sourceTransactionRecord.shortcode, codes))
       : []
     ).map((owner) => [owner.shortcode, owner]),
   );
@@ -344,8 +346,8 @@ export async function assertFinancialSourceRefsAvailableFor(
 
 type AcceptedSourceChanges = {
   aliasIds: string[];
-  before: (typeof sourceOccurrence.$inferSelect)[];
-  after: (typeof sourceOccurrence.$inferSelect)[];
+  before: (typeof sourceTransactionRecord.$inferSelect)[];
+  after: (typeof sourceTransactionRecord.$inferSelect)[];
 };
 
 /**
@@ -404,8 +406,8 @@ export async function replaceFinancialSourceRefsFor(
   const owners = ownerOf.size
     ? await query
         .select()
-        .from(sourceOccurrence)
-        .where(inArray(sourceOccurrence.shortcode, [...ownerOf.keys()]))
+        .from(sourceTransactionRecord)
+        .where(inArray(sourceTransactionRecord.shortcode, [...ownerOf.keys()]))
     : [];
   const addedOwners = owners.filter(
     (owner) => owner.acceptedTransactionId !== ownerOf.get(owner.shortcode),
@@ -452,8 +454,8 @@ export async function replaceFinancialSourceRefsFor(
   );
   const previousOwners = await query
     .select()
-    .from(sourceOccurrence)
-    .where(inArray(sourceOccurrence.acceptedTransactionId, ids));
+    .from(sourceTransactionRecord)
+    .where(inArray(sourceTransactionRecord.acceptedTransactionId, ids));
   const removedOwners = previousOwners.filter(
     (owner) =>
       !codesByEntry[ids.indexOf(owner.acceptedTransactionId!)]!.has(
@@ -470,36 +472,36 @@ export async function replaceFinancialSourceRefsFor(
   );
   const released = removedOwners.length
     ? await query
-        .update(sourceOccurrence)
+        .update(sourceTransactionRecord)
         .set({
           acceptedTransactionId: null,
-          version: sql`${sourceOccurrence.version}+1`,
+          version: sql`${sourceTransactionRecord.version}+1`,
         })
         .where(
-          sql`(${sourceOccurrence.id}, ${sourceOccurrence.acceptedTransactionId}) IN (SELECT ${releasing.col("id")}, ${releasing.col("accepted")} FROM ${releasing.from})`,
+          sql`(${sourceTransactionRecord.id}, ${sourceTransactionRecord.acceptedTransactionId}) IN (SELECT ${releasing.col("id")}, ${releasing.col("accepted")} FROM ${releasing.from})`,
         )
         .returning()
     : [];
   const admitted = addedOwners.length
     ? await query
-        .update(sourceOccurrence)
+        .update(sourceTransactionRecord)
         .set({
-          acceptedTransactionId: sql`CASE ${sourceOccurrence.id} ${sql.join(
+          acceptedTransactionId: sql`CASE ${sourceTransactionRecord.id} ${sql.join(
             addedOwners.map(
               (owner) =>
                 sql`WHEN ${owner.id}::uuid THEN ${ownerOf.get(owner.shortcode)!}::uuid`,
             ),
             sql` `,
           )} END`,
-          version: sql`${sourceOccurrence.version}+1`,
+          version: sql`${sourceTransactionRecord.version}+1`,
         })
         .where(
           and(
             inArray(
-              sourceOccurrence.id,
+              sourceTransactionRecord.id,
               addedOwners.map((owner) => owner.id),
             ),
-            isNull(sourceOccurrence.acceptedTransactionId),
+            isNull(sourceTransactionRecord.acceptedTransactionId),
           ),
         )
         .returning()
@@ -626,13 +628,13 @@ export async function lockFreshFinancialSources(
   const locked = codes.length
     ? await repositoryQueries(tx)
         .select({
-          occurrence: sourceOccurrence,
-          held: sql<boolean>`${sourceOccurrenceHasUnresolvedHistory(sql`${sourceOccurrence.id}`, sql`${sourceOccurrence.acceptedTransactionId}`)}`,
+          occurrence: sourceTransactionRecord,
+          held: sql<boolean>`${sourceOccurrenceHasUnresolvedHistory(sql`${sourceTransactionRecord.id}`, sql`${sourceTransactionRecord.acceptedTransactionId}`)}`,
         })
-        .from(sourceOccurrence)
-        .where(inArray(sourceOccurrence.shortcode, codes))
-        .orderBy(asc(sourceOccurrence.id))
-        .for("update", { of: sourceOccurrence })
+        .from(sourceTransactionRecord)
+        .where(inArray(sourceTransactionRecord.shortcode, codes))
+        .orderBy(asc(sourceTransactionRecord.id))
+        .for("update", { of: sourceTransactionRecord })
     : [];
   // Removal takes the occurrence first. Read and lock live heads in a fresh snapshot after that wait.
   const liveHeads = locked.length
@@ -733,24 +735,24 @@ export async function acceptFreshFinancialSources(
   );
   const admitted = accepting.length
     ? await repositoryQueries(tx)
-        .update(sourceOccurrence)
+        .update(sourceTransactionRecord)
         .set({
-          acceptedTransactionId: sql`CASE ${sourceOccurrence.id} ${sql.join(
+          acceptedTransactionId: sql`CASE ${sourceTransactionRecord.id} ${sql.join(
             accepting.map(
               ({ owner, transactionId }) =>
                 sql`WHEN ${owner.id}::uuid THEN ${transactionId}::uuid`,
             ),
             sql` `,
           )} END`,
-          version: sql`${sourceOccurrence.version}+1`,
+          version: sql`${sourceTransactionRecord.version}+1`,
         })
         .where(
           and(
             inArray(
-              sourceOccurrence.id,
+              sourceTransactionRecord.id,
               accepting.map(({ owner }) => owner.id),
             ),
-            isNull(sourceOccurrence.acceptedTransactionId),
+            isNull(sourceTransactionRecord.acceptedTransactionId),
           ),
         )
         .returning()

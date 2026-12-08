@@ -197,7 +197,7 @@ describe("entity display image resolver", () => {
           kind: "legacyReference",
           value: retainedKey,
           observationId: historical.id,
-          occurrenceId: historical.occurrenceId,
+          eventId: historical.eventId,
           provenanceKey: `${retainedKey}-observation`,
           provenance: { kind: "retained_legacy_binding" },
           scopeEvidence: {},
@@ -323,7 +323,7 @@ describe("entity display image resolver", () => {
       history.map((transaction) => ({
         channel: "identity",
         kind: "distinct",
-        subject: `bank:${record.occurrenceId}`,
+        subject: `bank:${record.eventId}`,
         field: recordSubject("financialTransaction", transaction.id),
       })),
     );

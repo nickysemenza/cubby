@@ -3,7 +3,6 @@ import { moneyToMinor } from "@cubby/shared";
 import { z } from "zod";
 
 import type {
-  sourceOccurrence,
   sourceTransactionRecord,
   transactionImport,
   transactionImportRecord,
@@ -94,7 +93,7 @@ export function resolveRawDescription({
  * and reads nothing else. Rows the database has not minted yet are named by
  * reference and resolved while the writes run.
  */
-type Owner = typeof sourceOccurrence.$inferSelect;
+type Owner = typeof sourceTransactionRecord.$inferSelect;
 type Observation = typeof sourceTransactionRecord.$inferSelect;
 type Batch = typeof transactionImport.$inferSelect;
 type Member = {
@@ -152,23 +151,32 @@ type BatchValues = Omit<
   observedAt: Date;
   coverage: RecordSourceTransactionRecordsInput["import"]["coverage"] | null;
 };
-type OccurrenceValues = Omit<
-  typeof sourceOccurrence.$inferInsert,
-  "shortcode" | "physicalImportId"
+type AnchorValues = Pick<
+  typeof sourceTransactionRecord.$inferInsert,
+  | "accountId"
+  | "identityKind"
+  | "identityScope"
+  | "providerIdentity"
+  | "physicalPosition"
+  | "identityProof"
+  | "reviewState"
+  | "version"
+  | "lastObservedAt"
 >;
 type ObservationValues = Omit<
   typeof sourceTransactionRecord.$inferInsert,
-  "shortcode" | "batchId" | "occurrenceId"
+  "shortcode" | "batchId" | "eventId"
 >;
 
-type MintedOccurrence = {
+type MintedAnchor = {
   key: string;
-  /** A positioned occurrence is physically owned by the batch that carries it. */
+  /** A positioned event is physically owned by the batch that carries it. */
   positionedInBatch: boolean;
-  values: OccurrenceValues;
+  values: AnchorValues;
 };
 type MintedObservation = {
   owner: OwnerRef;
+  anchor?: MintedAnchor;
   factFingerprint: string;
   values: ObservationValues;
   aliases: {
@@ -194,7 +202,6 @@ type PlannedMembership = {
 type SourceIntakeWrite =
   | { kind: "ensure_source"; source: string }
   | { kind: "insert_batch"; values: BatchValues }
-  | { kind: "insert_occurrences"; rows: MintedOccurrence[] }
   | { kind: "insert_observations"; rows: MintedObservation[] }
   | { kind: "update_heads"; changes: HeadChange[] }
   | { kind: "upsert_memberships"; rows: PlannedMembership[] }
@@ -300,7 +307,7 @@ function chooseRows(
       };
     }
     const owner = byKey.get(incoming.key);
-    if (owner?.deletedAt)
+    if (owner?.retiredAt)
       constraintViolation(
         "A tombstoned source identity remains reserved and cannot be silently revived.",
       );
@@ -312,7 +319,7 @@ function chooseRows(
               member.membership.rowPosition === incoming.row.rowPosition,
           );
     const providerMember = owner
-      ? members.find((member) => member.observation.occurrenceId === owner.id)
+      ? members.find((member) => member.observation.eventId === owner.id)
       : undefined;
     const member = positionMember ?? providerMember;
     if (
@@ -321,7 +328,7 @@ function chooseRows(
         (member.membership.requestFingerprint !== null &&
           member.membership.requestFingerprint !==
             incoming.requestFingerprint) ||
-        member.observation.occurrenceId !== (owner?.id ?? null) ||
+        member.observation.eventId !== (owner?.id ?? null) ||
         !owner ||
         (member.membership.rowPosition !== null &&
           incoming.row.rowPosition !== undefined &&
@@ -336,7 +343,7 @@ function chooseRows(
       );
     if (member)
       return { incoming, owner, observation: member.observation, member };
-    if (owner?.supersededByOccurrenceId)
+    if (owner?.supersededByEventId)
       constraintViolation(
         "New collection evidence cannot revive a replaced source occurrence.",
       );
@@ -358,7 +365,7 @@ function chooseRows(
         (owner
           ? retained.find(
               (saved) =>
-                saved.occurrenceId === owner.id &&
+                saved.eventId === owner.id &&
                 saved.factFingerprint === incoming.factFingerprint &&
                 saved.deletedAt === null,
             )
@@ -368,7 +375,7 @@ function chooseRows(
       owner.identityScope === incoming.identity.scope &&
       retained.some(
         (saved) =>
-          saved.occurrenceId === owner.id &&
+          saved.eventId === owner.id &&
           saved.factFingerprint !== incoming.factFingerprint,
       )
     )
@@ -502,7 +509,7 @@ function planHeads(
         (account != null &&
           retained.some(
             (saved) =>
-              saved.occurrenceId === owner.id &&
+              saved.eventId === owner.id &&
               [
                 saved.providerAccountId,
                 ...providerIdentityClaims(z.json().parse(saved.providerData))
@@ -691,56 +698,13 @@ export function planSourceIntake(
         coverage: input.import.coverage ?? null,
       },
     });
-  const fresh = chosen.filter(
-    (row) => !row.owner && row.incoming.identity !== null,
-  );
-  if (fresh.length)
-    writes.push({
-      kind: "insert_occurrences",
-      rows: fresh.map(({ incoming }) => {
-        const identity = incoming.identity!;
-        return {
-          key: incoming.key,
-          positionedInBatch: identity.kind === "positioned",
-          values: {
-            source,
-            accountId: resolveIntakeAccountId(
-              source,
-              incoming.row,
-              loaded.accounts,
-            ),
-            identityKind: identity.kind,
-            identityScope: identity.scope,
-            providerIdentity: identity.providerId,
-            physicalPosition: identity.position,
-            identityProof:
-              identity.kind === "provider"
-                ? {
-                    kind: "raw_provider_ids",
-                    source,
-                    account: incoming.row.providerAccountId ?? null,
-                    provider: identity.providerId!,
-                  }
-                : {
-                    kind: "original_collection_position",
-                    source,
-                    fingerprint: input.import.fingerprint,
-                    position: identity.position!,
-                  },
-            reviewState: "ready",
-            version: 1,
-            lastObservedAt: observedAt,
-          },
-        };
-      }),
-    });
   if (novel.length)
     writes.push({
       kind: "insert_observations",
       rows: novel.map((row) => {
         const { incoming } = row;
         const owner = requiredOwner(row);
-        // Every observation of one occurrence and fact set shares the first prepared row's aliases.
+        // Every observation of one event and fact set shares the first prepared row's aliases.
         const aliasSource =
           prepared.find(
             (candidate) =>
@@ -752,8 +716,44 @@ export function planSourceIntake(
           constraintViolation(
             "A new observation requires proven source identity.",
           );
+        const anchor: MintedAnchor | undefined =
+          !row.owner && incoming.identity !== null
+            ? {
+                key: incoming.key,
+                positionedInBatch: incoming.identity.kind === "positioned",
+                values: {
+                  accountId: resolveIntakeAccountId(
+                    source,
+                    incoming.row,
+                    loaded.accounts,
+                  ),
+                  identityKind: incoming.identity.kind,
+                  identityScope: incoming.identity.scope,
+                  providerIdentity: incoming.identity.providerId,
+                  physicalPosition: incoming.identity.position,
+                  identityProof:
+                    incoming.identity.kind === "provider"
+                      ? {
+                          kind: "raw_provider_ids",
+                          source,
+                          account: incoming.row.providerAccountId ?? null,
+                          provider: incoming.identity.providerId!,
+                        }
+                      : {
+                          kind: "original_collection_position",
+                          source,
+                          fingerprint: input.import.fingerprint,
+                          position: incoming.identity.position!,
+                        },
+                  reviewState: "ready",
+                  version: 1,
+                  lastObservedAt: observedAt,
+                },
+              }
+            : undefined;
         return {
           owner,
+          anchor,
           factFingerprint: incoming.factFingerprint,
           values: {
             ...incoming.row,

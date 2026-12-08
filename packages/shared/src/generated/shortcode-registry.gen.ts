@@ -34,7 +34,6 @@ export const ENTITY_KEYS = [
   "sourceTransactionRecord",
   "transactionImport",
   "shipment",
-  "sourceOccurrence",
   "shopOrder",
 ] as const;
 export const SHORTCODE_PREFIX = {
@@ -69,7 +68,6 @@ export const SHORTCODE_PREFIX = {
   sourceTransactionRecord: "STR-",
   transactionImport: "TIM-",
   shipment: "SHIP-",
-  sourceOccurrence: "SOC-",
   shopOrder: "SHO-",
 } as const;
 export type ShortcodeType = RecordKey<typeof SHORTCODE_PREFIX>;

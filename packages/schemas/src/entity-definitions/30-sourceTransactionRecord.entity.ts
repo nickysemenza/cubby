@@ -1,6 +1,10 @@
 import { presenceOptions } from "./filter-helpers";
 import { fkEdge } from "./edges";
-import { sourceIdentityResolution } from "../source-occurrence-fields";
+import {
+  sourceIdentityResolution,
+  sourceOccurrenceIdentityKind,
+  sourceOccurrenceReviewState,
+} from "../source-occurrence-fields";
 import { readField, readOnly, timestampField } from "./field-policy";
 import { capitalize } from "@cubby/shared/text-case";
 import { z } from "zod";
@@ -15,16 +19,56 @@ import {
   sourceTransactionRecordProviderStatus,
   sourceTransactionRecordMatchState,
 } from "../source-transaction-record-fields";
+const enumPresentation = (values: readonly string[], quiet?: string) => ({
+  display: {
+    optionRole: "status" as const,
+    optionColor: "neutral-status" as const,
+    optionGlyph: { phosphor: "Info", sfSymbol: "info.circle" },
+  },
+  control: {
+    kind: "select" as const,
+    options: values.map((value) => ({
+      value,
+      label: value.replaceAll("_", " "),
+      color: "neutral-status" as const,
+      glyph: { phosphor: "Info", sfSymbol: "info.circle" },
+      ...(value === quiet ? { quiet: true as const } : {}),
+    })),
+  },
+});
+
 export const { definition, readSchemas } = defineEntityModel({
   key: "sourceTransactionRecord",
   edges: [
     fkEdge({
-      column: "SourceOccurrence.currentObservationId",
-      from: "sourceOccurrence",
+      column: "SourceTransactionRecord.eventId",
+      from: "sourceTransactionRecord",
       to: "sourceTransactionRecord",
       toEnd: {
         role: "history",
-        label: "occurrence frontier",
+        label: "source observations",
+        description: "Immutable observations keep their proven event identity.",
+        liveness: {
+          kind: "allow-target-deleted",
+          reason:
+            "Retiring an identity never rewrites the observations that reserved it.",
+        },
+      },
+      order: 0,
+      onDelete: {
+        code: "retain-event-membership",
+        effect: "preserve",
+        description:
+          "Event membership evidence remains reserved through an observation tombstone.",
+      },
+    }),
+    fkEdge({
+      column: "SourceTransactionRecord.currentObservationId",
+      from: "sourceTransactionRecord",
+      to: "sourceTransactionRecord",
+      toEnd: {
+        role: "history",
+        label: "event frontier",
         description:
           "Retain the selected frontier after observation deletion; never promote an older version.",
         liveness: {
@@ -33,12 +77,12 @@ export const { definition, readSchemas } = defineEntityModel({
             "A tombstoned frontier reserves source identity without authorizing automatic money.",
         },
       },
-      order: 0,
+      order: 1,
       onDelete: {
         code: "retain-occurrence-head",
         effect: "preserve",
         description:
-          "Occurrence head evidence remains reserved through an observation tombstone.",
+          "Event head evidence remains reserved through an observation tombstone.",
         before: {
           module:
             "~/server/domains/transaction-import/repo/source-transaction-record-lifecycle",
@@ -52,8 +96,31 @@ export const { definition, readSchemas } = defineEntityModel({
       },
     }),
     fkEdge({
-      column: "SourceOccurrence.replacementObservationId",
-      from: "sourceOccurrence",
+      column: "SourceTransactionRecord.supersededByEventId",
+      from: "sourceTransactionRecord",
+      to: "sourceTransactionRecord",
+      toEnd: {
+        role: "history",
+        label: "reviewed replacements",
+        description:
+          "An explicit replacement keeps naming its reserved target identity.",
+        liveness: {
+          kind: "allow-target-deleted",
+          reason:
+            "Source lifecycle history never releases or silently reassigns replacement identity.",
+        },
+      },
+      order: 2,
+      onDelete: {
+        code: "retain-replacement-event",
+        effect: "preserve",
+        description:
+          "Source lifecycle history keeps naming its reserved target identity.",
+      },
+    }),
+    fkEdge({
+      column: "SourceTransactionRecord.replacementObservationId",
+      from: "sourceTransactionRecord",
       to: "sourceTransactionRecord",
       toEnd: {
         role: "history",
@@ -66,7 +133,7 @@ export const { definition, readSchemas } = defineEntityModel({
             "The deletion hook protects live replacement decisions while history remains retained.",
         },
       },
-      order: 1,
+      order: 3,
       onDelete: {
         code: "retain-replacement-proof",
         effect: "block",
@@ -102,6 +169,30 @@ export const { definition, readSchemas } = defineEntityModel({
       },
     }),
     fkEdge({
+      column: "FinancialEvidenceAlias.eventId",
+      from: "row:FinancialEvidenceAlias",
+      to: "sourceTransactionRecord",
+      ownership: {
+        kind: "excluded",
+        reason: "Retained financial provenance, never current ownership.",
+      },
+      toEnd: {
+        role: "history",
+        label: "source event aliases",
+        description: "Alias provenance keeps its original proven source event.",
+        liveness: {
+          kind: "allow-target-deleted",
+          reason: "Evidence is retained through event retirement.",
+        },
+      },
+      order: 5,
+      onDelete: {
+        code: "retain-event-aliases",
+        effect: "preserve",
+        description: "Alias provenance keeps its original proven source event.",
+      },
+    }),
+    fkEdge({
       column: "TransactionImportRecord.statementRowId",
       from: "row:TransactionImportRecord",
       to: "sourceTransactionRecord",
@@ -117,7 +208,7 @@ export const { definition, readSchemas } = defineEntityModel({
             "Intake history retains the original record identity through deletion.",
         },
       },
-      order: 5,
+      order: 6,
       onDelete: {
         code: "retain-import-membership",
         effect: "preserve",
@@ -222,7 +313,7 @@ export const { definition, readSchemas } = defineEntityModel({
           fields: [
             "id",
             "displayName",
-            "occurrenceId",
+            "eventId",
             "factFingerprint",
             "batchId",
             "source",
@@ -256,6 +347,10 @@ export const { definition, readSchemas } = defineEntityModel({
           ],
         },
       ],
+      omitRelations: {
+        "source-transaction-records":
+          "Self-referencing event/replacement edges are internal storage links; observations are grouped via eventId and supersededByRowId.",
+      },
     },
     edit: {
       sections: [
@@ -288,16 +383,106 @@ export const { definition, readSchemas } = defineEntityModel({
         },
       },
       {
-        key: "occurrenceId",
+        key: "eventId",
         kind: "identifier",
-        reference: { entity: "sourceOccurrence" },
+        reference: { entity: "sourceTransactionRecord" },
         display: { list: false },
         validation: {
-          read: shortcodeSchema("sourceOccurrence"),
+          read: shortcodeSchema("sourceTransactionRecord"),
           create: null,
           update: null,
         },
       },
+      {
+        key: "identityKind",
+        kind: "enum",
+        output: false,
+        nullable: true,
+        ...enumPresentation(sourceOccurrenceIdentityKind.options),
+        validation: readOnly(sourceOccurrenceIdentityKind.nullable()),
+      },
+      readField("identityScope", "text", z.string().nullable(), {
+        output: false,
+        nullable: true,
+      }),
+      readField("providerIdentity", "text", z.string().nullable(), {
+        output: false,
+        nullable: true,
+      }),
+      readField(
+        "physicalImportId",
+        "identifier",
+        shortcodeSchema("transactionImport").nullable(),
+        {
+          output: false,
+          nullable: true,
+          reference: { entity: "transactionImport" },
+        },
+      ),
+      readField(
+        "physicalPosition",
+        "number",
+        z.number().int().positive().nullable(),
+        { output: false, nullable: true },
+      ),
+      readField(
+        "currentObservationId",
+        "identifier",
+        shortcodeSchema("sourceTransactionRecord").nullable(),
+        {
+          output: false,
+          nullable: true,
+          reference: { entity: "sourceTransactionRecord" },
+        },
+      ),
+      readField(
+        "supersededByEventId",
+        "identifier",
+        shortcodeSchema("sourceTransactionRecord").nullable(),
+        {
+          output: false,
+          nullable: true,
+          reference: { entity: "sourceTransactionRecord" },
+        },
+      ),
+      readField(
+        "replacementObservationId",
+        "identifier",
+        shortcodeSchema("sourceTransactionRecord").nullable(),
+        {
+          output: false,
+          nullable: true,
+          reference: { entity: "sourceTransactionRecord" },
+        },
+      ),
+      readField(
+        "acceptedTransactionId",
+        "identifier",
+        shortcodeSchema("financialTransaction").nullable(),
+        {
+          output: false,
+          nullable: true,
+          reference: { entity: "financialTransaction" },
+        },
+      ),
+      {
+        key: "reviewState",
+        kind: "enum",
+        output: false,
+        ...enumPresentation(sourceOccurrenceReviewState.options, "ready"),
+        validation: readOnly(sourceOccurrenceReviewState),
+      },
+      readField("version", "number", z.number().int().positive(), {
+        output: false,
+      }),
+      readField("identityProof", "json", z.json().nullable(), {
+        output: false,
+        nullable: true,
+      }),
+      readField("retiredAt", "timestamp", dateTime.nullable(), {
+        output: false,
+        nullable: true,
+      }),
       {
         key: "factFingerprint",
         kind: "text",
@@ -814,7 +999,7 @@ export const { definition, readSchemas } = defineEntityModel({
     storage: [
       { key: "id", specialized: "primary-key:SourceTransactionRecordId" },
       { key: "shortcode", specialized: "shortcode" },
-      "occurrenceId",
+      "eventId",
       "factFingerprint",
       "batchId",
       {
@@ -835,8 +1020,29 @@ export const { definition, readSchemas } = defineEntityModel({
       { key: "sourceCategory" },
       { key: "providerStatus" },
       { key: "providerNotes" },
+      "identityKind",
+      "identityScope",
+      "providerIdentity",
+      "physicalImportId",
+      "physicalPosition",
+      "currentObservationId",
+      "accountId",
+      { key: "disposition", defaultValue: "open" },
+      "dispositionReason",
+      "dispositionNote",
+      "supersededByEventId",
+      "replacementObservationId",
+      "withdrawnAt",
+      "withdrawalImportId",
+      { key: "lastObservedAt", defaultOverride: "now" },
+      "acceptedTransactionId",
+      { key: "reviewState", defaultValue: "ready" },
+      { key: "version", defaultValue: 1 },
+      "identityProof",
       { key: "createdAt" },
+      { key: "updatedAt", specialized: "updated-at" },
       { key: "deletedAt" },
+      "retiredAt",
     ],
 
     rows: {
@@ -920,14 +1126,55 @@ export const { definition, readSchemas } = defineEntityModel({
   storage: {
     uniqueKeys: [
       {
-        name: "SourceTransactionRecord_id_occurrence_key",
-        columns: ["id", "occurrenceId"],
+        name: "SourceTransactionRecord_id_event_key",
+        columns: ["id", "eventId"],
+      },
+    ],
+    foreignKeys: [
+      {
+        name: "SourceTransactionRecord_head_membership_fk",
+        columns: ["currentObservationId", "id"],
+        table: "sourceTransactionRecord",
+        references: ["id", "eventId"],
+      },
+      {
+        name: "SourceTransactionRecord_replacement_membership_fk",
+        columns: ["replacementObservationId", "supersededByEventId"],
+        table: "sourceTransactionRecord",
+        references: ["id", "eventId"],
       },
     ],
     indexes: [
       {
-        name: "SourceTransactionRecord_occurrence_facts_idx",
-        on: ["occurrenceId", "factFingerprint"],
+        name: "SourceTransactionRecord_event_facts_idx",
+        on: ["eventId", "factFingerprint"],
+      },
+      {
+        name: "SourceTransactionRecord_provider_key",
+        unique: true,
+        on: ["source", "identityScope", "providerIdentity"],
+        where: "{identityKind} = 'provider'",
+      },
+      {
+        name: "SourceTransactionRecord_position_key",
+        unique: true,
+        on: ["physicalImportId", "physicalPosition"],
+        where: "{identityKind} = 'positioned'",
+      },
+      {
+        name: "SourceTransactionRecord_account_review_idx",
+        on: ["accountId", "reviewState", "lastObservedAt"],
+        where: "{id} = {eventId}",
+      },
+      {
+        name: "SourceTransactionRecord_source_review_idx",
+        on: ["source", "reviewState"],
+        where: "{id} = {eventId}",
+      },
+      {
+        name: "SourceTransactionRecord_acceptedTransactionId_idx",
+        on: ["acceptedTransactionId"],
+        where: "{acceptedTransactionId} IS NOT NULL",
       },
       {
         name: "SourceTransactionRecord_batch_position_key",
@@ -978,6 +1225,26 @@ export const { definition, readSchemas } = defineEntityModel({
         sql: "abs({providerAmount}) <= 100000000000000",
       },
       { column: "providerStatus", nullClause: true },
+      { column: "identityKind", nullClause: true },
+      { column: "reviewState" },
+      { column: "disposition" },
+      { column: "dispositionReason", nullClause: true },
+      {
+        name: "SourceTransactionRecord_identity_check",
+        sql: "(({id} = {eventId} OR {retiredAt} IS NOT NULL) AND {identityScope} IS NOT NULL AND (({identityKind} = 'provider' AND {providerIdentity} IS NOT NULL AND {physicalImportId} IS NULL AND {physicalPosition} IS NULL) OR ({identityKind} = 'positioned' AND {providerIdentity} IS NULL AND {physicalImportId} IS NOT NULL AND {physicalPosition} > 0) OR ({identityKind} IN ('reviewed', 'legacy') AND {providerIdentity} IS NULL AND {physicalImportId} IS NULL AND {physicalPosition} IS NULL))) OR ({id} <> {eventId} AND {retiredAt} IS NULL AND {identityKind} IS NULL AND {identityScope} IS NULL AND {providerIdentity} IS NULL AND {physicalImportId} IS NULL AND {physicalPosition} IS NULL AND {currentObservationId} IS NULL AND {accountId} IS NULL AND {acceptedTransactionId} IS NULL AND {supersededByEventId} IS NULL AND {replacementObservationId} IS NULL AND {withdrawnAt} IS NULL AND {withdrawalImportId} IS NULL)",
+      },
+      {
+        name: "SourceTransactionRecord_version_check",
+        sql: "{version} > 0",
+      },
+      {
+        name: "SourceTransactionRecord_supersession_check",
+        sql: "{supersededByEventId} IS NULL OR {supersededByEventId} <> {id}",
+      },
+      {
+        name: "SourceTransactionRecord_disposition_state_check",
+        sql: "({disposition} = 'open' AND {dispositionReason} IS NULL AND {dispositionNote} IS NULL) OR ({disposition} = 'ignored' AND {dispositionReason} IS NOT NULL AND {dispositionNote} IS NOT NULL)",
+      },
     ],
   },
   filters: {
@@ -1181,8 +1448,69 @@ export default defineEntity(
   (r) => ({
     edges: [
       r.declare(
-        r.field("occurrenceId").named("occurrence", "Source occurrence"),
-        "sourceOccurrence.source-transaction-records",
+        r.field("eventId").named("event", "Source event"),
+        "sourceTransactionRecord.event-observations",
+      ),
+      r.declare(
+        r
+          .field("physicalImportId")
+          .named("physicalImport", "Original physical collection", {
+            inverseOmit:
+              "A collection reaches statement records through its received records and first-import relations.",
+          }),
+        "transactionImport.sourceTransactionRecord.physicalImport",
+      ),
+      r.declare(
+        r
+          .field("currentObservationId")
+          .named("currentObservation", "Current observation", {
+            inverseOmit:
+              "An observation reaches its event anchor via the event relationship.",
+          }),
+        "sourceTransactionRecord.sourceTransactionRecord.currentObservation",
+      ),
+      r.declare(
+        r.field("accountId").named("eventAccount", "Resolved account", {
+          inverseOmit:
+            "Financial accounts reach statement observations via the account relationship.",
+        }),
+        "financialAccount.sourceTransactionRecord.eventAccount",
+      ),
+      r.declare(
+        r
+          .field("supersededByEventId")
+          .named("replacementEvent", "Replacement event", {
+            inverseOmit:
+              "Superseded records are reached via the predecessors relationship.",
+          }),
+        "sourceTransactionRecord.sourceTransactionRecord.replacementEvent",
+      ),
+      r.declare(
+        r
+          .field("replacementObservationId")
+          .named("replacementObservation", "Reviewed replacement observation", {
+            inverseOmit:
+              "The source observation reaches its event anchor; replacement evidence is read on that anchor.",
+          }),
+        "sourceTransactionRecord.sourceTransactionRecord.replacementObservation",
+      ),
+      r.declare(
+        r
+          .field("withdrawalImportId")
+          .named("eventWithdrawalProof", "Event withdrawal proof", {
+            inverseOmit:
+              "A collection reaches statement records through its original physical relation and observation memberships.",
+          }),
+        "transactionImport.sourceTransactionRecord.eventWithdrawalProof",
+      ),
+      r.declare(
+        r
+          .field("acceptedTransactionId")
+          .named("acceptedTransaction", "Accepted transaction", {
+            inverseOmit:
+              "Financial transactions reach accepted statement records via sourceRecords.",
+          }),
+        "financialTransaction.sourceTransactionRecord.acceptedTransaction",
       ),
       r.declare(
         r.query("sourceObservationAccount", "one").named("account", "Account"),
@@ -1229,8 +1557,8 @@ export default defineEntity(
             "many",
             "sourceTransactionRecordId",
             [
-              "SourceTransactionRecord.occurrenceId",
-              "SourceOccurrence.acceptedTransactionId",
+              "SourceTransactionRecord.eventId",
+              "SourceTransactionRecord.acceptedTransactionId",
             ],
           )
           .named("transactions", "Transactions", {

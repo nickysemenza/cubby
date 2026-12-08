@@ -94,7 +94,7 @@ describe("finance.record evidence admission", () => {
       ctx.actor,
     );
     await getDb(ctx.db).execute(
-      sql`UPDATE "SourceOccurrence" SET "acceptedTransactionId"=${chargeId}::uuid,"accountId"=${accountId}::uuid WHERE "providerIdentity"='synthetic-transaction'`,
+      sql`UPDATE "SourceTransactionRecord" SET "acceptedTransactionId"=${chargeId}::uuid,"accountId"=${accountId}::uuid WHERE "providerIdentity"='synthetic-transaction'`,
       "objects",
     );
     const session = await startMemberSession(ctx.db, ctx.actor, [
@@ -302,7 +302,7 @@ describe("finance.record evidence admission", () => {
       (SELECT count(*)::int FROM "TransactionImport") AS imports,
       (SELECT count(*)::int FROM "TransactionImportRecord") AS memberships,
       (SELECT count(*)::int FROM "SourceTransactionRecord") AS observations,
-      (SELECT count(*)::int FROM "SourceOccurrence") AS occurrences,
+      (SELECT count(*)::int FROM "SourceTransactionRecord" WHERE id = "eventId" AND "retiredAt" IS NULL) AS occurrences,
       (SELECT count(*)::int FROM "ScopeDirty" WHERE "scopeKind"='bankEvent') AS bank_scopes,
       (SELECT count(*)::int FROM "Expense") AS expenses`,
         "objects",

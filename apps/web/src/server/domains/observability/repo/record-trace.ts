@@ -26,11 +26,6 @@ const vocabulary = [
     traceStages.evidence,
     "Statement row in import",
   ],
-  [
-    kind.sourceOccurrence,
-    traceStages.evidence,
-    "Transaction observed on statement",
-  ],
   [kind.email, traceStages.evidence, "Order email"],
   [kind.shopOrder, traceStages.evidence, "Shop order"],
   [kind.run, traceStages.run, "Processing run"],
@@ -81,18 +76,18 @@ export async function readRecordTrace(
       SELECT m.id FROM "Email" m JOIN root r ON r.id=m."runId" WHERE ${notDeleted("m")} AND m."ledgerPartyId"=${member}::uuid
     ),
     seed_rows AS (
-      SELECT r.id, r."occurrenceId" FROM "SourceTransactionRecord" r JOIN root rt ON rt.id=r.id WHERE ${notDeleted("r")}
+      SELECT r.id, r."eventId" FROM "SourceTransactionRecord" r JOIN root rt ON rt.id=r.id WHERE ${notDeleted("r")}
       UNION
-      SELECT r.id, r."occurrenceId" FROM "SourceTransactionRecord" r JOIN root rt ON rt.id=r."batchId" WHERE ${notDeleted("r")}
+      SELECT r.id, r."eventId" FROM "SourceTransactionRecord" r JOIN root rt ON rt.id=r."batchId" WHERE ${notDeleted("r")}
       UNION
-      SELECT r.id, r."occurrenceId" FROM "SourceTransactionRecord" r
+      SELECT r.id, r."eventId" FROM "SourceTransactionRecord" r
       JOIN "TransactionImportRecord" tir ON tir."statementRowId"=r.id
       JOIN root rt ON rt.id=tir."importId" WHERE ${notDeleted("r")}
     ),
     seed_occ AS (
-      SELECT o.id, o."acceptedTransactionId" FROM "SourceOccurrence" o JOIN root r ON r.id=o.id WHERE ${notDeleted("o")}
+      SELECT o.id, o."acceptedTransactionId" FROM "SourceTransactionRecord" o JOIN root r ON r.id=o.id WHERE o.id=o."eventId" AND o."retiredAt" IS NULL
       UNION
-      SELECT o.id, o."acceptedTransactionId" FROM "SourceOccurrence" o JOIN seed_rows sr ON sr."occurrenceId"=o.id WHERE ${notDeleted("o")}
+      SELECT o.id, o."acceptedTransactionId" FROM "SourceTransactionRecord" o JOIN seed_rows sr ON sr."eventId"=o.id WHERE o.id=o."eventId" AND o."retiredAt" IS NULL
     ),
     seed_tx AS (
       SELECT t.id FROM "FinancialTransaction" t JOIN root r ON r.id=t.id WHERE ${notDeleted("t")}
@@ -133,11 +128,11 @@ export async function readRecordTrace(
     ),
     charges AS (SELECT id FROM seed_tx UNION SELECT "transactionId" FROM "FinancialTransactionAllocation" a WHERE ${notDeleted("a")} AND a."purchaseId" IN (SELECT id FROM orders)
       UNION SELECT t.id FROM "FinancialTransaction" t JOIN "Expense" e ON e."bookingTransactionCode"=t.shortcode WHERE ${notDeleted("t")} AND ${notDeleted("e")} AND e.id IN (SELECT id FROM root)),
-    occ AS (SELECT id FROM seed_occ UNION SELECT id FROM "SourceOccurrence" o WHERE ${notDeleted("o")} AND o."acceptedTransactionId" IN (SELECT id FROM charges)),
+    occ AS (SELECT id FROM seed_occ UNION SELECT id FROM "SourceTransactionRecord" o WHERE o.id=o."eventId" AND o."retiredAt" IS NULL AND o."acceptedTransactionId" IN (SELECT id FROM charges)),
     observations AS (
       SELECT r.id, r."batchId" FROM "SourceTransactionRecord" r JOIN seed_rows sr ON sr.id=r.id WHERE ${notDeleted("r")}
       UNION
-      SELECT r.id, r."batchId" FROM "SourceTransactionRecord" r JOIN occ o ON o.id=r."occurrenceId" WHERE ${notDeleted("r")}
+      SELECT r.id, r."batchId" FROM "SourceTransactionRecord" r JOIN occ o ON o.id=r."eventId" WHERE ${notDeleted("r")}
     ),
     lines AS (
       SELECT e.id, e."productId" FROM "Expense" e JOIN orders o ON o.id=e."purchaseId" WHERE ${notDeleted("e")}

@@ -130,8 +130,10 @@ export async function loadAccountAliasClaims(
     CROSS JOIN LATERAL (
       SELECT count(*)::int AS count FROM "FinancialTransaction" ft
       WHERE ft."accountId" = claim.id::uuid AND ${notDeleted("ft")}
-        AND (EXISTS (SELECT 1 FROM "SourceOccurrence" o
-          WHERE o."acceptedTransactionId" = ft.id AND ${notDeleted("o")})
+        -- includes-deleted: anchor event lifecycle uses retiredAt
+        AND (EXISTS (
+          SELECT 1 FROM "SourceTransactionRecord" o
+          WHERE o.id = o."eventId" AND o."retiredAt" IS NULL AND o."acceptedTransactionId" = ft.id)
           OR EXISTS (SELECT 1 FROM "RecordKey" r
             WHERE r.entity = ${entitySchema.enum.financialTransaction} AND r."scopeKind" = 'bankEvent'
               AND r."entityId" = ft.id AND r."scopeKey" NOT LIKE 'manual:%'

@@ -37,7 +37,7 @@ const historyDates = {
   from: z.iso.date().optional(),
   to: z.iso.date().optional(),
   preview: z.boolean().optional(),
-  previewAfter: shortcodeSchema("sourceOccurrence").optional(),
+  previewAfter: shortcodeSchema("sourceTransactionRecord").optional(),
 };
 export const statementHistorySelector = z
   .union([
@@ -78,7 +78,7 @@ export const statementHistoryOut = z.object({
           waitingForEvidence: z.int(),
         }),
       ),
-      nextAfter: shortcodeSchema("sourceOccurrence").nullable(),
+      nextAfter: shortcodeSchema("sourceTransactionRecord").nullable(),
     })
     .optional(),
 });

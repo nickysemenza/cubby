@@ -21,7 +21,7 @@ test("generic-paths derives entity route and id catalogs from schema metadata", 
   assert.equal(ENTITY_HREF_RE.test("/finance/expenses/EXP-1234"), true);
   assert.equal(RAW_SHORTCODE_IDENT_RE.test("financialAccountId"), true);
   assert.equal(RAW_SHORTCODE_IDENT_RE.test("financialTransactionId"), true);
-  assert.equal(RAW_SHORTCODE_IDENT_RE.test("sourceOccurrenceId"), true);
+  assert.equal(RAW_SHORTCODE_IDENT_RE.test("sourceTransactionRecordId"), true);
   assert.equal(RAW_SHORTCODE_IDENT_RE.test("entityId"), true);
   assert.equal(RAW_SHORTCODE_IDENT_RE.test("recordId"), true);
   assert.equal(RAW_SHORTCODE_IDENT_RE.test("targetEntityId"), true);

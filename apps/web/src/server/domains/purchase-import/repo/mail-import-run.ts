@@ -1580,7 +1580,7 @@ const waitedSourceSettledSql = sql`SELECT at, evidence FROM (
   UNION ALL
   SELECT greatest(t."createdAt", observation."createdAt"), 'transaction:' || t.id::text || ':' || coalesce(o."currentObservationId"::text, '')
   FROM "FinancialTransaction" t
-  JOIN "SourceOccurrence" o ON o."acceptedTransactionId" = t.id AND o."withdrawnAt" IS NULL AND ${notDeleted("o")}
+  JOIN "SourceTransactionRecord" o ON o.id = o."eventId" AND o."retiredAt" IS NULL AND o."acceptedTransactionId" = t.id AND o."withdrawnAt" IS NULL
   LEFT JOIN "SourceTransactionRecord" observation ON observation.id = o."currentObservationId"
   WHERE ${waitingOn("kind")} = ${"payment"}
     AND ${notDeleted("t")}

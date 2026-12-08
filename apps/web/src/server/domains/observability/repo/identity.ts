@@ -50,7 +50,9 @@ export async function readIdentity(db: Database) {
     sql`SELECT ${evidence.gmail}::text AS kind,${entitySchema.enum.email}::text AS "entityType",count(*) FILTER(WHERE provider=${emailProvider.enum.gmail} AND "messageId" IS NOT NULL)::int AS "coveredEntities",count(*)::int AS "eligibleEntities" FROM "Email" WHERE ${notDeleted("Email")}
  UNION ALL SELECT ${evidence.shop_order},${entitySchema.enum.purchase},count(*) FILTER(WHERE EXISTS(SELECT FROM "ShopOrder" s WHERE s."linkedPurchaseId"=p.id AND ${notDeleted("s")}))::int,count(*)::int FROM "Purchase" p WHERE ${notDeleted("p")}
  UNION ALL SELECT ${evidence.usda_fdc},${entitySchema.enum.product},count(fdc_id)::int,count(*)::int FROM "Product" WHERE ${notDeleted("Product")}
- UNION ALL SELECT ${evidence.bank_statement},${entitySchema.enum.financialTransaction},count(*) FILTER(WHERE EXISTS(SELECT FROM "SourceOccurrence" o WHERE o."acceptedTransactionId"=t.id AND ${notDeleted("o")}))::int,count(*)::int FROM "FinancialTransaction" t WHERE ${notDeleted("t")}
+ -- includes-deleted: anchor event lifecycle uses retiredAt
+ UNION ALL SELECT ${evidence.bank_statement},${entitySchema.enum.financialTransaction},count(*) FILTER(WHERE EXISTS(
+   SELECT FROM "SourceTransactionRecord" o WHERE o.id=o."eventId" AND o."retiredAt" IS NULL AND o."acceptedTransactionId"=t.id))::int,count(*)::int FROM "FinancialTransaction" t WHERE ${notDeleted("t")}
  UNION ALL SELECT ${evidence.shipment_tracking},${entitySchema.enum.shipment},count(*) FILTER(WHERE nullif("trackingNumber",'') IS NOT NULL OR jsonb_array_length(coalesce("extraTrackingNumbers",'[]'))>0)::int,count(*)::int FROM "Shipment" WHERE ${notDeleted("Shipment")}`,
   );
   return { externalIdMatrix, identityDisagreements, typedEvidence };

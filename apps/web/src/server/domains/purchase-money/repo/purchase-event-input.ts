@@ -8,7 +8,7 @@ import type {
   ledgerParty,
   purchase,
   purchasePaymentEvidence,
-  sourceOccurrence,
+  sourceTransactionRecord,
   spendingCategory,
   vendor,
 } from "~/server/db/schema";
@@ -40,7 +40,7 @@ export type Input = {
   vendors: (typeof vendor.$inferSelect)[];
   categories: (typeof spendingCategory.$inferSelect)[];
   payments: (typeof purchasePaymentEvidence.$inferSelect)[];
-  occurrences: (typeof sourceOccurrence.$inferSelect)[];
+  occurrences: (typeof sourceTransactionRecord.$inferSelect)[];
   manuals: (typeof manualEntry.$inferSelect)[];
 };
 

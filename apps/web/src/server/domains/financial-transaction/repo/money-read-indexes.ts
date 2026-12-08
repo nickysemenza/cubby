@@ -13,7 +13,7 @@ import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import {
   financialAccount,
   financialTransaction,
-  sourceOccurrence,
+  sourceTransactionRecord,
   financialTransactionAllocation,
   expense,
   expenseAttribution,
@@ -125,12 +125,12 @@ export const bookingExpenses = defineReadIndex(expense, {
   where: (values) =>
     sql`${expense.bookingTransactionCode} = ANY(${textArrayParam(values)})`,
 });
-export const acceptedOccurrences = defineReadIndex(sourceOccurrence, {
+export const acceptedOccurrences = defineReadIndex(sourceTransactionRecord, {
   name: "occurrence.transaction",
   values: (row) =>
     row.acceptedTransactionId ? [row.acceptedTransactionId] : [],
   where: (values) =>
-    sql`${sourceOccurrence.acceptedTransactionId} = ANY(${columnArrayParam(values)})`,
+    sql`${sourceTransactionRecord.acceptedTransactionId} = ANY(${columnArrayParam(values)})`,
 });
 export const transactionAllocations = defineReadIndex(
   financialTransactionAllocation,

@@ -421,8 +421,8 @@ const selectorConditions = (selector: SourceTransactionRecordSelector): SQL => {
       sql`${sourceObservationColumns.id} IN (
         ${externalObservationIds(selector.source, selector.externalIds)}
         UNION
-        SELECT owner."currentObservationId" FROM "SourceOccurrence" owner
-        WHERE ${inArray(sql`owner.shortcode`, selector.externalIds)}
+        SELECT owner."currentObservationId" FROM "SourceTransactionRecord" owner
+        WHERE owner.id = owner."eventId" AND ${inArray(sql`owner.shortcode`, selector.externalIds)}
       )`,
     )!;
   const conditions = buildConditions(selector.filter);

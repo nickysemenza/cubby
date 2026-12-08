@@ -14,7 +14,6 @@ import type { DrizzleTransaction } from "~/server/db";
 import { databaseForTransaction, unwrapDb } from "~/server/db/helpers/core";
 import { uuidArrayParam } from "~/server/db/helpers/query";
 import {
-  sourceOccurrence,
   sourceTransactionRecord,
   financialTransaction,
   financialAccount,
@@ -50,17 +49,17 @@ async function replacementDecisionClosure(
   if (!ids.length) return [];
   const rows = await unwrapDb(tx).execute<{
     id: SourceTransactionRecordId;
-    occurrenceId: string | null;
+    eventId: string | null;
   }>(
     sql`
     WITH RECURSIVE decisions AS (
-      SELECT r.id, r."occurrenceId", r."supersededByRowId", ARRAY[r.id] AS visited FROM ${sourceObservationFacts} r
+      SELECT r.id, r."eventId", r."supersededByRowId", ARRAY[r.id] AS visited FROM ${sourceObservationFacts} r
       WHERE r.id = ANY(${uuidArrayParam(ids)})
       UNION ALL
-      SELECT r.id, r."occurrenceId", r."supersededByRowId", decisions.visited || r.id
+      SELECT r.id, r."eventId", r."supersededByRowId", decisions.visited || r.id
       FROM decisions JOIN ${sourceObservationFacts} r ON r.id = decisions."supersededByRowId"
       WHERE NOT r.id = ANY(decisions.visited)
-    ) SELECT DISTINCT id, "occurrenceId" FROM decisions`,
+    ) SELECT DISTINCT id, "eventId" FROM decisions`,
     "objects",
   );
   return rows;
@@ -93,10 +92,10 @@ export async function updateSourceObservationJudgments(
       );
     const owners = await q
       .select()
-      .from(sourceOccurrence)
+      .from(sourceTransactionRecord)
       .where(
-        inArray(sourceOccurrence.id, [
-          ...new Set(selected.map((row) => row.occurrenceId)),
+        inArray(sourceTransactionRecord.id, [
+          ...new Set(selected.map((row) => row.eventId)),
         ]),
       );
     const [successor] = patch.supersededByRowId
@@ -171,7 +170,7 @@ export async function updateSourceObservationJudgments(
         dispositionReason: patch.dispositionReason,
         dispositionNote: patch.dispositionNote,
         ...(patch.supersededByRowId !== undefined
-          ? successor?.occurrenceId === owner.id
+          ? successor?.eventId === owner.id
             ? {
                 currentObservationId: successor.id,
                 reviewState:
@@ -203,7 +202,7 @@ export async function updateSourceObservationJudgments(
           field: "notes",
           value: patch.notes,
         });
-      if (successor?.occurrenceId === row.occurrenceId)
+      if (successor?.eventId === row.eventId)
         decisions.push({
           channel: "assignment",
           kind: "set",
@@ -215,7 +214,7 @@ export async function updateSourceObservationJudgments(
     await decide(database, actor, decisions);
     const resolutions = owners
       .map((owner) => {
-        const same = successor?.occurrenceId === owner.id;
+        const same = successor?.eventId === owner.id;
         const values = {
           accountId: patch.accountId,
           disposition: patch.disposition,
@@ -231,7 +230,7 @@ export async function updateSourceObservationJudgments(
                       : undefined,
                 }
               : {
-                  supersededByOccurrenceId: successor?.occurrenceId ?? null,
+                  supersededByEventId: successor?.eventId ?? null,
                   replacementObservationId: successor?.id ?? null,
                 }
             : {}),
@@ -249,12 +248,12 @@ export async function updateSourceObservationJudgments(
       });
     for (const { owner, set } of resolutions)
       await q
-        .update(sourceOccurrence)
+        .update(sourceTransactionRecord)
         .set({ ...set, version: owner.version + 1 })
-        .where(eq(sourceOccurrence.id, owner.id));
+        .where(eq(sourceTransactionRecord.id, owner.id));
     if (resolutions.length) {
       await changed(database, {
-        table: sourceOccurrence,
+        table: sourceTransactionRecord,
         ids: resolutions.map((row) => row.owner.id),
         columns: [
           ...new Set(resolutions.flatMap((row) => Object.keys(row.set))),

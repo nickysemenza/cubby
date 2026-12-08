@@ -144,7 +144,7 @@ const NON_GRAPH_ENTITY_FK_EXEMPTIONS = {
     reason:
       "evidence aliases are scoped child evidence of an immutable observation",
   },
-  "FinancialEvidenceAlias.occurrenceId": {
+  "FinancialEvidenceAlias.eventId": {
     classification: "metadata",
     reason:
       "scopes retained alias evidence without establishing accepted financial ownership",

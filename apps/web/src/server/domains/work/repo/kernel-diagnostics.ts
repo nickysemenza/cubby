@@ -34,7 +34,6 @@ import {
   UNREGISTERED_RECONCILER,
 } from "~/server/kernel/claim";
 import { machineryErrorText } from "~/server/kernel/error-presentation";
-import { householdGateLock } from "~/server/kernel/gate";
 import { productionKernel } from "~/server/kernel/kernel";
 import type { KernelRegistry } from "~/server/kernel/registry";
 import { isoText } from "~/server/kernel/sql-time";
@@ -382,54 +381,34 @@ export async function readKernelDiagnostics(
   const q = repositoryQueries(db);
   const kernel = await productionKernel();
   const work = await workQueueSql(kernel.registry);
-  const [
-    groups,
-    failures,
-    finished,
-    writeFailures,
-    gate,
-    machinery,
-    integrity,
-  ] = await Promise.all([
-    q.execute<z.infer<typeof workDiagnostics>["groups"][number]>(
-      sql`WITH work AS (${work}) ${stuckGroups} ORDER BY type, kind, reason`,
-    ),
-    q.execute<
-      z.infer<typeof workDiagnostics>["failures"][number]
-    >(sql`WITH work AS (${work}) SELECT
+  const [groups, failures, finished, writeFailures, machinery, integrity] =
+    await Promise.all([
+      q.execute<z.infer<typeof workDiagnostics>["groups"][number]>(
+        sql`WITH work AS (${work}) ${stuckGroups} ORDER BY type, kind, reason`,
+      ),
+      q.execute<
+        z.infer<typeof workDiagnostics>["failures"][number]
+      >(sql`WITH work AS (${work}) SELECT
         CASE WHEN type=${"ask"} THEN jsonb_build_object('type',type,'id',id)
           ELSE jsonb_build_object('type',type,${"kind"}::text,kind,'key',key) END AS target,
         kind, ${stuckReason} AS reason, unknown, coalesce(${retainedWriteFailureClass}, (SELECT "errorClass" FROM "ScopeState" s
           WHERE work.type=${"scope"} AND s."scopeKind"=work.kind AND s."scopeKey"=work.key)) AS "failureClass",
         coalesce("lastError", CASE WHEN unknown THEN 'Execution outcome is unknown' ELSE 'Attempt limit reached' END) AS error, ${isoText(sql`"updatedAt"`)} AS at
         FROM work WHERE ${stuck} ORDER BY "updatedAt" LIMIT 100`),
-    q.execute<{ at: string | null }>(
-      sql`SELECT ${isoText(lastFinished)} AS at`,
-    ),
-    q.execute<
-      z.infer<typeof workDiagnostics>["retainedWriteFailures"][number]
-    >(sql`WITH failures AS (
+      q.execute<{ at: string | null }>(
+        sql`SELECT ${isoText(lastFinished)} AS at`,
+      ),
+      q.execute<
+        z.infer<typeof workDiagnostics>["retainedWriteFailures"][number]
+      >(sql`WITH failures AS (
         SELECT ${retainedWriteFailureClass} AS class
         FROM (${work}) work
         WHERE "lastError" LIKE '{"writeFailure":%'
       ) SELECT class AS "failureClass", count(*)::int AS count FROM failures
         WHERE class IS NOT NULL GROUP BY class ORDER BY class`),
-    q.execute<
-      Omit<z.infer<typeof workDiagnostics>["writeGate"], "retainedRefusalCount">
-    >(sql`
-        SELECT ${isoText(sql`statement_timestamp() AT TIME ZONE 'UTC'`)} AS "observedAt",
-          count(*) FILTER (WHERE NOT l.granted)::int AS waiting,
-          round(extract(epoch FROM max(clock_timestamp() - l.waitstart)
-            FILTER (WHERE NOT l.granted)) * 1000)::int AS "longestCurrentWaitMs",
-          round(extract(epoch FROM max(clock_timestamp() - a.xact_start)
-            FILTER (WHERE l.granted)) * 1000)::int AS "holderTransactionAgeMs",
-          NULL AS "refusalCount"
-        FROM pg_locks l LEFT JOIN pg_stat_activity a USING (pid)
-        WHERE ${householdGateLock}
-          AND l.database = (SELECT oid FROM pg_database WHERE datname = current_database())`),
-    readMachineryDiagnostics(),
-    readIntegrityGroups(db),
-  ]);
+      readMachineryDiagnostics(),
+      readIntegrityGroups(db),
+    ]);
 
   const safeFailures = await Promise.all(
     failures.rows.map(async (row) => {
@@ -549,7 +528,14 @@ export async function readKernelDiagnostics(
 
   return workDiagnostics.parse({
     groups: mergedGroups,
-    writeGate: { ...gate.rows[0], retainedRefusalCount },
+    writeGate: {
+      observedAt: new Date().toISOString(),
+      waiting: 0,
+      longestCurrentWaitMs: null,
+      holderTransactionAgeMs: null,
+      refusalCount: null,
+      retainedRefusalCount,
+    },
     lastFinishedAt,
     failures: mergedFailures,
     retainedWriteFailures: mergedWriteFailures,

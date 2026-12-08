@@ -10,7 +10,7 @@ import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import {
   financialAccount,
   financialTransaction,
-  sourceOccurrence,
+  sourceTransactionRecord,
 } from "~/server/db/schema";
 import { financialFieldAssignments } from "~/server/domains/financial-transaction/repo/event-assignments";
 import { createAppError } from "~/server/errors/app-error";
@@ -61,10 +61,10 @@ export async function createBankTransactions(
         ),
       q
         .select()
-        .from(sourceOccurrence)
+        .from(sourceTransactionRecord)
         .where(
           inArray(
-            sourceOccurrence.shortcode,
+            sourceTransactionRecord.shortcode,
             inputs.flatMap((item) =>
               item.data.sourceRefs.map((ref) => ref.externalId),
             ),

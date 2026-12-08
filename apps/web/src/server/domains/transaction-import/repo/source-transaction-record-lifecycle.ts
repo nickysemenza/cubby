@@ -1,15 +1,13 @@
 import type { ActorContext } from "@cubby/schemas/context";
 import type { SourceTransactionRecordId } from "@cubby/schemas/identifiers";
 import { decisionChannel, decisionKind } from "@cubby/schemas/kernel/stage";
-import { and, eq, inArray } from "drizzle-orm";
-import { sql } from "drizzle-orm";
+import { and, eq, inArray, isNull, sql } from "drizzle-orm";
 
 import type { Database, DrizzleTransaction } from "~/server/db";
 import { isTransaction, unwrapDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { uuidArrayParam } from "~/server/db/helpers/query";
-import { sourceOccurrence, sourceTransactionRecord } from "~/server/db/schema";
-import { tombstoneEntityIdentities } from "~/server/entity-kernel/repo/entity-identity-writer";
+import { sourceTransactionRecord } from "~/server/db/schema";
 import { createAppError } from "~/server/errors/app-error";
 import { enterHouseholdGate } from "~/server/kernel/gate";
 
@@ -25,22 +23,22 @@ export async function assertSourceTransactionRecordDeletionAllowed(
     sql`
     -- includes-deleted: retained source evidence protects its accepted and replacement history.
     SELECT EXISTS (
-      SELECT 1 FROM "SourceOccurrence" owner
-      WHERE ${notDeleted("owner")} AND (
+      SELECT 1 FROM "SourceTransactionRecord" owner
+      WHERE owner.id = owner."eventId" AND owner."retiredAt" IS NULL AND (
         owner."replacementObservationId" = ANY(${uuidArrayParam(ids)})
         -- includes-deleted: an accepted reservation protects every retained observation.
         OR (owner."acceptedTransactionId" IS NOT NULL
           AND EXISTS(SELECT 1 FROM "FinancialTransaction" accepted WHERE accepted.id=owner."acceptedTransactionId" AND ${notDeleted("accepted")})
           -- includes-deleted: an accepted reservation protects the original retained observation.
           AND EXISTS (SELECT 1 FROM "SourceTransactionRecord" observation
-          WHERE observation."occurrenceId" = owner.id AND observation.id = ANY(${uuidArrayParam(ids)}))))
+          WHERE observation."eventId" = owner.id AND observation.id = ANY(${uuidArrayParam(ids)}))))
       UNION ALL
       SELECT 1 FROM (
         SELECT DISTINCT ON (subject,slot) subject,field,value,kind FROM "Decision"
         WHERE channel=${decisionChannel.enum.assignment} AND field IN ('supersededByObservationId','supersededByRowId','currentObservationId')
         ORDER BY subject,slot,at DESC,id DESC
       ) choice JOIN "SourceTransactionRecord" predecessor ON choice.subject='sourceObservation:' || predecessor.id
-        OR choice.subject='bank:' || predecessor."occurrenceId"
+        OR choice.subject='bank:' || predecessor."eventId"
       WHERE choice.kind=${decisionKind.enum.set} AND choice.value #>> '{}' = ANY(${uuidArrayParam(ids)}::text[])
         AND predecessor.id <> ALL(${uuidArrayParam(ids)}) AND ${notDeleted("predecessor")}
       UNION ALL
@@ -59,7 +57,7 @@ export async function assertSourceTransactionRecordDeletionAllowed(
     );
 }
 
-/** Source command reservations and occurrences precede the generic observation row lock. */
+/** Source command reservations and event anchors precede the generic observation row lock. */
 export async function lockSourceObservationRemoval(
   tx: DrizzleTransaction,
   ids: readonly SourceTransactionRecordId[],
@@ -69,23 +67,23 @@ export async function lockSourceObservationRemoval(
   const observations = await db
     .select({
       source: sourceTransactionRecord.source,
-      occurrenceId: sourceTransactionRecord.occurrenceId,
+      eventId: sourceTransactionRecord.eventId,
     })
     .from(sourceTransactionRecord)
     .where(inArray(sourceTransactionRecord.id, [...ids]));
   await enterHouseholdGate(tx);
-  const ownerIds = observations.map((row) => row.occurrenceId);
+  const ownerIds = [...new Set(observations.map((row) => row.eventId))];
   if (!ownerIds.length) return;
   const before = await db
     .select()
-    .from(sourceOccurrence)
-    .where(inArray(sourceOccurrence.id, ownerIds));
+    .from(sourceTransactionRecord)
+    .where(inArray(sourceTransactionRecord.id, ownerIds));
   await enterHouseholdGate(tx);
   const locked = await db
     .select()
-    .from(sourceOccurrence)
-    .where(inArray(sourceOccurrence.id, ownerIds))
-    .orderBy(sourceOccurrence.id)
+    .from(sourceTransactionRecord)
+    .where(inArray(sourceTransactionRecord.id, ownerIds))
+    .orderBy(sourceTransactionRecord.id)
     .for("update");
   if (
     locked.some(
@@ -113,33 +111,33 @@ export async function retireDeletedLegacyOwners(
       "Legacy owner retirement must share the bank-record deletion transaction.",
     );
   const selected = await query
-    .select({ id: sourceTransactionRecord.occurrenceId })
+    .select({ id: sourceTransactionRecord.eventId })
     .from(sourceTransactionRecord)
     .where(inArray(sourceTransactionRecord.id, [...ids]));
   if (!selected.length) return;
   const candidates = await query
     .select()
-    .from(sourceOccurrence)
-    .where(
-      and(
-        inArray(
-          sourceOccurrence.id,
-          selected.map((row) => row.id),
-        ),
-        eq(sourceOccurrence.identityKind, "legacy"),
-        notDeleted(sourceOccurrence),
-      ),
-    )
-    .orderBy(sourceOccurrence.id)
-    .for("update");
-  if (!candidates.length) return;
-  const live = await query
-    .select({ id: sourceTransactionRecord.occurrenceId })
     .from(sourceTransactionRecord)
     .where(
       and(
         inArray(
-          sourceTransactionRecord.occurrenceId,
+          sourceTransactionRecord.id,
+          selected.map((row) => row.id),
+        ),
+        eq(sourceTransactionRecord.identityKind, "legacy"),
+        isNull(sourceTransactionRecord.retiredAt),
+      ),
+    )
+    .orderBy(sourceTransactionRecord.id)
+    .for("update");
+  if (!candidates.length) return;
+  const live = await query
+    .select({ id: sourceTransactionRecord.eventId })
+    .from(sourceTransactionRecord)
+    .where(
+      and(
+        inArray(
+          sourceTransactionRecord.eventId,
           candidates.map((owner) => owner.id),
         ),
         notDeleted(sourceTransactionRecord),
@@ -150,23 +148,24 @@ export async function retireDeletedLegacyOwners(
   if (!owners.length) return;
   const at = new Date();
   const retired = await query
-    .update(sourceOccurrence)
+    .update(sourceTransactionRecord)
     .set({
-      deletedAt: at,
+      retiredAt: at,
       updatedAt: at,
-      version: sql`${sourceOccurrence.version}+1`,
+      version: sql`${sourceTransactionRecord.version}+1`,
     })
     .where(
       inArray(
-        sourceOccurrence.id,
+        sourceTransactionRecord.id,
         owners.map((owner) => owner.id),
       ),
     )
     .returning();
-  await tombstoneEntityIdentities(
-    query,
-    owners.map((owner) => owner.id),
-    at,
+  await auditEvidenceRows(
+    db,
+    actor,
+    "sourceTransactionRecord",
+    owners,
+    retired,
   );
-  await auditEvidenceRows(db, actor, "sourceOccurrence", owners, retired);
 }

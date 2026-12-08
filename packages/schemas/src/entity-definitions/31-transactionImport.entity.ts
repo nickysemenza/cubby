@@ -21,14 +21,14 @@ export const { definition, readSchemas } = defineEntityModel({
       },
     }),
     fkEdge({
-      column: "SourceOccurrence.physicalImportId",
-      from: "sourceOccurrence",
+      column: "SourceTransactionRecord.physicalImportId",
+      from: "sourceTransactionRecord",
       to: "transactionImport",
       toEnd: {
         role: "history",
         label: "physical source identities",
         description:
-          "The original physical collection reserves each positioned occurrence.",
+          "The original physical collection reserves each positioned event.",
         liveness: {
           kind: "allow-target-deleted",
           reason:
@@ -37,8 +37,8 @@ export const { definition, readSchemas } = defineEntityModel({
       },
     }),
     fkEdge({
-      column: "SourceOccurrence.withdrawalImportId",
-      from: "sourceOccurrence",
+      column: "SourceTransactionRecord.withdrawalImportId",
+      from: "sourceTransactionRecord",
       to: "transactionImport",
       toEnd: {
         role: "history",

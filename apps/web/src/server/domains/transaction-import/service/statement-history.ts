@@ -82,7 +82,7 @@ async function settleScope(
     await withAsk(db, call.kind, call.input, {
       waitForUnknown: true,
       pass: { name: CLASSIFY_HISTORY, key: cursor.selection },
-      record: { entity: "sourceOccurrence", id: occurrenceId },
+      record: { entity: "sourceTransactionRecord", id: occurrenceId },
     });
   }
 }
@@ -225,7 +225,7 @@ export const historyPasses = [
               if (
                 (await registerUnknownAskWait(tx, error.inputHash, {
                   pass: { name: CLASSIFY_HISTORY, key: cursor.selection },
-                  record: { entity: "sourceOccurrence", id },
+                  record: { entity: "sourceTransactionRecord", id },
                 })) === "settled"
               )
                 settledWait = true;

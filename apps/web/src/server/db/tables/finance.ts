@@ -5,7 +5,6 @@ import type {
   FinancialTransactionId,
   LedgerPartyId,
   PurchaseId,
-  SourceOccurrenceId,
   SourceTransactionRecordId,
 } from "@cubby/schemas/identifiers";
 import type { ContributionRole } from "@cubby/schemas/ledger-party";
@@ -34,7 +33,6 @@ import {
   financialTransaction,
   ledgerParty,
   purchase,
-  sourceOccurrence,
   sourceTransactionRecord,
   transactionImport,
 } from "../generated/entity-table-definitions.gen";
@@ -180,7 +178,7 @@ export const financialEvidenceAlias = pgTable(
     kind: text("kind").notNull(),
     value: text("value").notNull(),
     observationId: uuid("observationId").$type<SourceTransactionRecordId>(),
-    occurrenceId: uuid("occurrenceId").$type<SourceOccurrenceId>(),
+    eventId: uuid("eventId").$type<SourceTransactionRecordId>(),
     historicalTransactionId: uuid(
       "historicalTransactionId",
     ).$type<FinancialTransactionId>(),
@@ -220,15 +218,15 @@ export const financialEvidenceAlias = pgTable(
     foreignKey({
       name: [
         "FinancialEvidenceAlias",
-        "occurrenceId",
-        getTableName(sourceOccurrence),
+        "eventId",
+        getTableName(sourceTransactionRecord),
         "id",
         "fk",
       ]
         .join("_")
         .slice(0, 63),
-      columns: [table.occurrenceId],
-      foreignColumns: [sourceOccurrence.id],
+      columns: [table.eventId],
+      foreignColumns: [sourceTransactionRecord.id],
     }),
     foreignKey({
       name: [
@@ -258,7 +256,7 @@ export const financialEvidenceAlias = pgTable(
       .where(
         sql`${table.kind} IN ('externalId', 'legacyExternalId', 'legacyReference', 'chargeKey')`,
       ),
-    index("FinancialEvidenceAlias_occurrence_idx").on(table.occurrenceId),
+    index("FinancialEvidenceAlias_event_idx").on(table.eventId),
     index("FinancialEvidenceAlias_historical_transaction_idx").on(
       table.historicalTransactionId,
     ),

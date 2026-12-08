@@ -22,8 +22,8 @@ export const sourceOccurrenceHasUnresolvedHistory = (
   SELECT 1 FROM "FinancialEvidenceAlias" observed
   JOIN "FinancialEvidenceAlias" binding ON binding.source=observed.source AND binding.value=observed.value
   JOIN "FinancialTransaction" historical ON historical.id=binding."historicalTransactionId" AND ${notDeleted("historical")}
-  JOIN "SourceOccurrence" owner ON owner.id=observed."occurrenceId"
-  WHERE observed."occurrenceId"=${id} AND ${notDeleted("binding")}
+  JOIN "SourceTransactionRecord" owner ON owner.id=observed."eventId"
+  WHERE observed."eventId"=${id} AND ${notDeleted("binding")}
     AND ${unresolvedOwnership(sql`binding."historicalTransactionId"`, acceptedId, sql`owner."identityProof"`)}
 )`;
 
@@ -40,11 +40,11 @@ export const sourceHistoricalTransactionRows = (
   JOIN LATERAL (
     SELECT source, value FROM "FinancialEvidenceAlias" WHERE "observationId"=sibling."observationId"
     UNION ALL
-    SELECT source, value FROM "FinancialEvidenceAlias" WHERE "occurrenceId"=sibling."occurrenceId"
+    SELECT source, value FROM "FinancialEvidenceAlias" WHERE "eventId"=sibling."eventId"
   ) evidence ON true
   JOIN "FinancialEvidenceAlias" binding ON binding.source=evidence.source AND binding.value=evidence.value AND ${notDeleted("binding")}
   JOIN "FinancialTransaction" historical ON historical.id=binding."historicalTransactionId" AND ${notDeleted("historical")}
-  WHERE observed."observationId"=${observationId} OR observed."occurrenceId" = ANY(${occurrenceIds})`;
+  WHERE observed."observationId"=${observationId} OR observed."eventId" = ANY(${occurrenceIds})`;
 
 /* oxlint-enable anti-slop/no-unsafe-sql-array-interpolation */
 
@@ -52,7 +52,7 @@ const ALIASES = sql`"FinancialEvidenceAlias"`;
 
 /** Live binding edges, materialized before sibling expansion by the read projection. */
 const directHistoricalEvidence = (aliases: SQL) => sql`
-  SELECT DISTINCT evidence."observationId", evidence."occurrenceId",
+  SELECT DISTINCT evidence."observationId", evidence."eventId",
     binding."historicalTransactionId", historical.shortcode AS code
   FROM ${aliases} evidence
   JOIN ${aliases} binding ON binding.source=evidence.source AND binding.value=evidence.value AND ${notDeleted("binding")}
@@ -66,7 +66,7 @@ const directHistoricalEvidence = (aliases: SQL) => sql`
 const unresolvedFrom = (evidence: SQL): SQL => sql`(
   SELECT DISTINCT owner.id
   FROM (${evidence}) evidence
-  JOIN "SourceOccurrence" owner ON owner.id=evidence."occurrenceId"
+  JOIN "SourceTransactionRecord" owner ON owner.id=evidence."eventId"
   WHERE ${unresolvedOwnership(sql`evidence."historicalTransactionId"`, sql`owner."acceptedTransactionId"`, sql`owner."identityProof"`)}
 )`;
 
@@ -83,8 +83,8 @@ const siblingHistoryKeys = (columns: SQL) => sql`
     UNION
     SELECT sibling.source, sibling.value${columns}
     FROM source_aliases sibling
-    JOIN source_evidence_history evidence ON evidence."occurrenceId"=sibling."occurrenceId"
-    WHERE sibling."observationId" IS NOT NULL AND sibling."occurrenceId" IS NOT NULL
+    JOIN source_evidence_history evidence ON evidence."eventId"=sibling."eventId"
+    WHERE sibling."observationId" IS NOT NULL AND sibling."eventId" IS NOT NULL
 `;
 
 const observationsForHistoryKeys = (columns: SQL) => sql`
@@ -96,7 +96,7 @@ const observationsForHistoryKeys = (columns: SQL) => sql`
     UNION
     SELECT record.id${columns}
     FROM source_records record
-    JOIN source_aliases observed ON observed."occurrenceId"=record."occurrenceId"
+    JOIN source_aliases observed ON observed."eventId"=record."eventId"
     JOIN history_keys keys ON keys.source=observed.source AND keys.value=observed.value
 `;
 
@@ -133,11 +133,11 @@ export const sourcePopulationHistory = (
 ): SourcePageHistory => ({
   relations: sql`WITH source_aliases AS MATERIALIZED (
     -- includes-deleted: tombstoned aliases stay presentation bridges; bindings filter their own.
-    SELECT source, value, "observationId", "occurrenceId", "historicalTransactionId", "deletedAt"
+    SELECT source, value, "observationId", "eventId", "historicalTransactionId", "deletedAt"
     FROM "FinancialEvidenceAlias"
   ), source_records AS MATERIALIZED (
-    -- includes-deleted: tombstoned observations keep their occurrence keys in presentation history.
-    SELECT id, "occurrenceId" FROM "SourceTransactionRecord"
+    -- includes-deleted: tombstoned observations keep their event keys in presentation history.
+    SELECT id, "eventId" FROM "SourceTransactionRecord"
   ), source_evidence_history AS MATERIALIZED (${directHistoricalEvidence(sql`source_aliases`)})`,
   unresolved: unresolvedFrom(sql`SELECT * FROM source_evidence_history`),
   links: presence ? historicalLinkPresence : historicalLinks,
@@ -150,47 +150,47 @@ interface SourcePageHistory {
   readonly links: SQL;
 }
 
-/** Reach one sibling hop from the page; the occurrence fence stays direct.
+/** Reach one sibling hop from the page; the event fence stays direct.
  * Unlike settlement media, these reads must exclude tombstoned bindings. */
 export const sourcePageHistory = (
   observationIds: readonly SourceTransactionRecordId[],
 ): SourcePageHistory => ({
   relations: sql`WITH source_page AS MATERIALIZED (
     -- includes-deleted: requested roots and alias bridges preserve retained historical evidence.
-    SELECT id, "occurrenceId" FROM "SourceTransactionRecord"
+    SELECT id, "eventId" FROM "SourceTransactionRecord"
     WHERE id=ANY(${uuidArrayParam(observationIds)})
   ), source_page_keys AS MATERIALIZED (
     SELECT page.id AS root, observed.source, observed.value
     FROM source_page page JOIN "FinancialEvidenceAlias" observed ON observed."observationId"=page.id
     UNION
     SELECT page.id, observed.source, observed.value
-    FROM source_page page JOIN "FinancialEvidenceAlias" observed ON observed."occurrenceId"=page."occurrenceId"
+    FROM source_page page JOIN "FinancialEvidenceAlias" observed ON observed."eventId"=page."eventId"
   ), source_siblings AS MATERIALIZED (
-    SELECT DISTINCT sibling.source, sibling.value, sibling."observationId", sibling."occurrenceId"
+    SELECT DISTINCT sibling.source, sibling.value, sibling."observationId", sibling."eventId"
     FROM "FinancialEvidenceAlias" sibling
     JOIN (SELECT DISTINCT source, value FROM source_page_keys) keys ON keys.source=sibling.source AND keys.value=sibling.value
     WHERE sibling."observationId" IS NOT NULL
   ), source_evidence AS MATERIALIZED (
-    SELECT evidence.source, evidence.value, evidence."observationId", evidence."occurrenceId"
+    SELECT evidence.source, evidence.value, evidence."observationId", evidence."eventId"
     FROM "FinancialEvidenceAlias" evidence
     JOIN (SELECT DISTINCT "observationId" FROM source_siblings) sibling ON evidence."observationId"=sibling."observationId"
     UNION
-    SELECT evidence.source, evidence.value, evidence."observationId", evidence."occurrenceId"
+    SELECT evidence.source, evidence.value, evidence."observationId", evidence."eventId"
     FROM "FinancialEvidenceAlias" evidence
-    JOIN (SELECT DISTINCT "occurrenceId" FROM source_siblings WHERE "occurrenceId" IS NOT NULL) sibling ON evidence."occurrenceId"=sibling."occurrenceId"
+    JOIN (SELECT DISTINCT "eventId" FROM source_siblings WHERE "eventId" IS NOT NULL) sibling ON evidence."eventId"=sibling."eventId"
   ), source_live_bindings AS MATERIALIZED (
     SELECT DISTINCT binding.source, binding.value, binding."historicalTransactionId", historical.shortcode AS code
     FROM (
       SELECT source, value FROM source_evidence
       UNION
       SELECT evidence.source, evidence.value FROM "FinancialEvidenceAlias" evidence
-      JOIN source_page page ON evidence."occurrenceId"=page."occurrenceId"
+      JOIN source_page page ON evidence."eventId"=page."eventId"
     ) keys
     JOIN "FinancialEvidenceAlias" binding ON binding.source=keys.source AND binding.value=keys.value
     JOIN "FinancialTransaction" historical ON historical.id=binding."historicalTransactionId" AND ${notDeleted("historical")}
     WHERE ${notDeleted("binding")} AND binding."historicalTransactionId" IS NOT NULL
   ), source_evidence_history AS MATERIALIZED (
-    SELECT DISTINCT evidence."observationId", evidence."occurrenceId", binding."historicalTransactionId", binding.code
+    SELECT DISTINCT evidence."observationId", evidence."eventId", binding."historicalTransactionId", binding.code
     FROM source_evidence evidence JOIN source_live_bindings binding ON binding.source=evidence.source AND binding.value=evidence.value
   ), source_key_history AS MATERIALIZED (
     -- includes-deleted: retained alias tombstones remain presentation bridges.
@@ -200,16 +200,16 @@ export const sourcePageHistory = (
     WHERE sibling."observationId" IS NOT NULL AND (sibling.source, sibling.value) IN (SELECT source, value FROM source_page_keys)
     UNION
     SELECT sibling.source, sibling.value, evidence."historicalTransactionId", evidence.code
-    FROM "FinancialEvidenceAlias" sibling JOIN source_evidence_history evidence ON evidence."occurrenceId"=sibling."occurrenceId"
-    WHERE sibling."observationId" IS NOT NULL AND sibling."occurrenceId" IS NOT NULL
+    FROM "FinancialEvidenceAlias" sibling JOIN source_evidence_history evidence ON evidence."eventId"=sibling."eventId"
+    WHERE sibling."observationId" IS NOT NULL AND sibling."eventId" IS NOT NULL
       AND (sibling.source, sibling.value) IN (SELECT source, value FROM source_page_keys)
   )`,
-  // A fence-only occurrence need not have an observation sibling on its key.
+  // A fence-only event need not have an observation sibling on its key.
   unresolved: unresolvedFrom(sql`
-    SELECT DISTINCT evidence."occurrenceId", binding."historicalTransactionId"
+    SELECT DISTINCT evidence."eventId", binding."historicalTransactionId"
     FROM "FinancialEvidenceAlias" evidence
     JOIN source_live_bindings binding ON binding.source=evidence.source AND binding.value=evidence.value
-    WHERE evidence."occurrenceId" IN (SELECT "occurrenceId" FROM source_page)
+    WHERE evidence."eventId" IN (SELECT "eventId" FROM source_page)
   `),
   links: sql`(
     SELECT history.root AS "observationId", array_agg(history.code ORDER BY history.code) AS codes

@@ -592,7 +592,7 @@ const ofPayments = (ids: SQL) => sql`
 /** Movements an occurrence (a `SELECT` of uuid) is accepted into or owned as. */
 // includes-merged-record-key -- dependent invalidation follows occurrence ownership across merged keys
 const occurrenceTransactions = (occurrences: SQL) => sql`
-  SELECT occurrence."acceptedTransactionId" FROM "SourceOccurrence" occurrence
+  SELECT occurrence."acceptedTransactionId" FROM "SourceTransactionRecord" occurrence
   WHERE occurrence.id IN ${select(occurrences)} AND occurrence."acceptedTransactionId" IS NOT NULL
   UNION
   SELECT owner."entityId" FROM "RecordKey" owner
@@ -777,13 +777,12 @@ export const purchaseEventDependents: Dependents = {
           sql`SELECT booked.id FROM "FinancialTransaction" booked WHERE booked.shortcode = ANY(${textArrayParam(codes)})`,
         ),
     },
-    idRule("row:SourceOccurrence:", (ids) =>
-      scopesOfTransactions(occurrenceTransactions(ids)),
-    ),
     idRule("row:SourceTransactionRecord:", (ids) =>
       scopesOfTransactions(
         occurrenceTransactions(
-          sql`SELECT observation."occurrenceId" FROM "SourceTransactionRecord" observation WHERE observation.id IN ${select(ids)}`,
+          sql`SELECT observation."eventId" FROM "SourceTransactionRecord" observation WHERE observation.id IN ${select(ids)}
+            UNION
+            SELECT id FROM ${select(ids)} AS row_id(id)`,
         ),
       ),
     ),

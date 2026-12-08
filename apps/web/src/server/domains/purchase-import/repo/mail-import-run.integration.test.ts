@@ -1072,8 +1072,28 @@ describe("mail research admission", () => {
     const { ensureExternalSources } =
       await import("~/server/generic/entity-links/repo/entity-external-ids");
     await ensureExternalSources(ctx.db, ["synthetic-statement"]);
-    await insertWithShortcode(ctx.db, "sourceOccurrence", {
+    const batch = await insertWithShortcode(ctx.db, "transactionImport", {
       source: "synthetic-statement",
+      label: "Synthetic wait statement",
+      fingerprint: "synthetic-wait-batch",
+      dateKind: "posted",
+      observedAt: new Date("2026-09-04T00:00:00Z"),
+    });
+    const eventId = parseEntityId(
+      "sourceTransactionRecord",
+      crypto.randomUUID(),
+    );
+    await insertWithShortcode(ctx.db, "sourceTransactionRecord", {
+      id: eventId,
+      eventId,
+      batchId: batch.id,
+      factFingerprint: "synthetic-wait-fact",
+      source: "synthetic-statement",
+      accountDescriptor: "Synthetic card",
+      statementDate: "2026-09-04",
+      amount: 4217n,
+      providerAmount: -4217n,
+      rawDescription: "Synthetic wait merchant",
       identityKind: "legacy",
       identityScope: "synthetic-wait",
       identityProof: {},

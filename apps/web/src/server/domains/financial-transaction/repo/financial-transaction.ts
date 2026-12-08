@@ -50,7 +50,7 @@ import {
   financialTransaction,
   financialTransactionAllocation,
   purchase,
-  sourceOccurrence,
+  sourceTransactionRecord,
 } from "~/server/db/schema";
 import {
   emptySpendingCategorySummary,
@@ -541,7 +541,7 @@ export async function insertFreshFinancialTransactions(
     });
   layer.audit(actor, [
     ...evidenceAuditEntries(
-      "sourceOccurrence",
+      "sourceTransactionRecord",
       acceptedSourceChanges.before,
       acceptedSourceChanges.after,
     ),
@@ -1046,9 +1046,9 @@ export async function updateFinancialTransactions(
       .orderBy(financialTransaction.id)
       .for("update");
     const currentSourceOwners = await tx
-      .select({ id: sourceOccurrence.id })
-      .from(sourceOccurrence)
-      .where(inArray(sourceOccurrence.acceptedTransactionId, ids));
+      .select({ id: sourceTransactionRecord.id })
+      .from(sourceTransactionRecord)
+      .where(inArray(sourceTransactionRecord.acceptedTransactionId, ids));
     if (
       currentSourceOwners.some(
         (owner) => !sourceOwners.some((locked) => locked.id === owner.id),
@@ -1222,7 +1222,7 @@ export async function updateFinancialTransactions(
         columns: [],
       });
     const audits = evidenceAuditEntries(
-      "sourceOccurrence",
+      "sourceTransactionRecord",
       acceptedSourceChanges.before,
       acceptedSourceChanges.after,
     );
@@ -1398,9 +1398,9 @@ export const lockFinancialTransactionDeletion = async (
       .map((ref) => JSON.stringify([ref.source, ref.externalId])),
   );
   await tx
-    .select({ id: sourceOccurrence.id })
-    .from(sourceOccurrence)
-    .where(inArray(sourceOccurrence.acceptedTransactionId, ids))
-    .orderBy(sourceOccurrence.id)
+    .select({ id: sourceTransactionRecord.id })
+    .from(sourceTransactionRecord)
+    .where(inArray(sourceTransactionRecord.acceptedTransactionId, ids))
+    .orderBy(sourceTransactionRecord.id)
     .for("update");
 };

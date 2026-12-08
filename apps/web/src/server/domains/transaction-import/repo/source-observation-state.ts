@@ -72,11 +72,13 @@ const observationFacts = (
   recordIds?: SQL,
 ) => sql`(
   -- includes-deleted: immutable observations and original aliases retain tombstone evidence.
-  SELECT r.id, r.shortcode, r."batchId", r.source, r."occurrenceId", r."factFingerprint",
+  SELECT r.id, r.shortcode, r."batchId", r.source, r."eventId", r."factFingerprint",
     r."rowPosition", r."providerTransactionId", r."providerAccountId", r."providerData",
     r."accountDescriptor", r."statementDate", r."amountMinor", r."providerAmountMinor",
     ${minorToDollarsSql(sql`r."amountMinor"`, "numeric")} AS amount, ${minorToDollarsSql(sql`r."providerAmountMinor"`, "numeric")} AS "providerAmount", r.merchant,
     r."rawDescription", r."sourceCategory", r."providerStatus", r."providerNotes", r."createdAt", r."deletedAt",
+    o."identityKind", o."identityScope", o."providerIdentity", o."physicalImportId", o."physicalPosition",
+    o."currentObservationId", o."supersededByEventId", o."replacementObservationId", o.version, o."identityProof", o."retiredAt",
     own.value AS "externalId", legacy.value AS "legacyExternalId", reference.value AS "legacyReference",
     o.shortcode AS "chargeKey",
     COALESCE(coalesce((judgments.values->>'currentObservationId')::uuid,o."currentObservationId") = r.id, false) AS current,
@@ -94,7 +96,7 @@ const observationFacts = (
     a.notes, CASE WHEN o."reviewState" IN (${sqlEnumConstant(sourceOccurrenceReviewState, sourceOccurrenceReviewState.enum.identity_conflict)},${sqlEnumConstant(sourceOccurrenceReviewState, sourceOccurrenceReviewState.enum.ownership_conflict)}) THEN o."reviewState" ELSE coalesce(judgments.values->>'reviewState',o."reviewState") END AS "storedReviewState", o.version AS "occurrenceVersion", o."acceptedTransactionId",
     ft.shortcode AS "transactionShortcode"
   FROM "SourceTransactionRecord" r
-  JOIN "SourceOccurrence" o ON o.id = r."occurrenceId"
+  JOIN "SourceTransactionRecord" o ON o.id = r."eventId"
   ${assignmentChoices(scope, "sourceObservation:", sql`r.id`, "annotations")}
   LEFT JOIN LATERAL (SELECT (annotations.values->>'supersededByObservationId')::uuid AS "supersededByObservationId",
     annotations.values->>'notes' AS notes, annotations."updatedAt") a ON true
@@ -120,7 +122,7 @@ export const sourceObservationPopulationFacts = observationFacts("population");
 export const sourceObservationIdentities = sql`(
   -- includes-deleted: physical memberships and reserved identities retain tombstone evidence.
   SELECT r.*, o.shortcode AS "chargeKey"
-  FROM "SourceTransactionRecord" r JOIN "SourceOccurrence" o ON o.id=r."occurrenceId"
+  FROM "SourceTransactionRecord" r JOIN "SourceTransactionRecord" o ON o.id=r."eventId"
 )`;
 
 const sourceObservationRead = (
@@ -149,7 +151,7 @@ const sourceObservationRead = (
         THEN ${sqlEnumConstant(sourceOccurrenceReviewState, sourceOccurrenceReviewState.enum.ownership_conflict)} ELSE facts."storedReviewState" END AS "reviewState",
       ${evidence}
     FROM ${observationIds === undefined ? observationFacts("population") : sourceObservationFacts} facts
-    LEFT JOIN ${history.unresolved} unresolved ON unresolved.id=facts."occurrenceId"
+    LEFT JOIN ${history.unresolved} unresolved ON unresolved.id=facts."eventId"
     LEFT JOIN ${history.links} history ON history."observationId"=facts.id
     ${observationIds === undefined ? sql`` : sql`WHERE facts.id=ANY(${uuidArrayParam(observationIds)})`}
   ) observation)`;
@@ -167,17 +169,17 @@ export const sourceObservationsForPage = (
 
 const occurrenceStateColumns = (
   unresolved: SQL,
-) => sql`o.source, o.shortcode AS "chargeKey", o.id AS "occurrenceId", CASE WHEN o."reviewState"=${sqlEnumConstant(sourceOccurrenceReviewState, sourceOccurrenceReviewState.enum.ready)} AND ${unresolved} THEN ${sqlEnumConstant(sourceOccurrenceReviewState, sourceOccurrenceReviewState.enum.ownership_conflict)} ELSE o."reviewState" END AS "reviewState", o.version, o."acceptedTransactionId",
-    o.disposition = ${sqlEnumConstant(sourceTransactionRecordDisposition, sourceTransactionRecordDisposition.enum.ignored)} AS ignored, (o."supersededByOccurrenceId" IS NOT NULL OR o."replacementObservationId" IS NOT NULL) AS superseded,
+) => sql`o.source, o.shortcode AS "chargeKey", o.id AS "eventId", CASE WHEN o."reviewState"=${sqlEnumConstant(sourceOccurrenceReviewState, sourceOccurrenceReviewState.enum.ready)} AND ${unresolved} THEN ${sqlEnumConstant(sourceOccurrenceReviewState, sourceOccurrenceReviewState.enum.ownership_conflict)} ELSE o."reviewState" END AS "reviewState", o.version, o."acceptedTransactionId",
+    o.disposition = ${sqlEnumConstant(sourceTransactionRecordDisposition, sourceTransactionRecordDisposition.enum.ignored)} AS ignored, (o."supersededByEventId" IS NOT NULL OR o."replacementObservationId" IS NOT NULL) AS superseded,
     ft.shortcode`;
 
 /** One row per explicit owner; there is no alias lookup or observation-state fold. */
 export const sourceOccurrenceStates = sql`(
   SELECT ${occurrenceStateColumns(sql`unresolved.id IS NOT NULL`)}
-  FROM "SourceOccurrence" o
+  FROM "SourceTransactionRecord" o
   LEFT JOIN ${sourceOccurrencesWithUnresolvedHistory} unresolved ON unresolved.id=o.id
   LEFT JOIN "FinancialTransaction" ft ON ft.id = o."acceptedTransactionId" AND ${notDeleted("ft")}
-  WHERE ${notDeleted("o")}
+  WHERE o.id = o."eventId" AND o."retiredAt" IS NULL
 )`;
 
 const projected = <Value>(key: string) =>
@@ -251,8 +253,8 @@ export const sourceObservationField = (
       WHEN facts."supersededByRowId" IS NOT NULL THEN ${sqlEnumConstant(sourceTransactionRecordMatchState, sourceTransactionRecordMatchState.enum.superseded)}
       WHEN facts."transactionShortcode" IS NULL AND (
         facts."storedReviewState" <> ${sqlEnumConstant(sourceOccurrenceReviewState, sourceOccurrenceReviewState.enum.ready)}
-        OR ${sourceOccurrenceHasUnresolvedHistory(sql`facts."occurrenceId"`, sql`facts."acceptedTransactionId"`)}
-        OR EXISTS (${sourceHistoricalTransactionRows(sql`facts.id`, sql`ARRAY[facts."occurrenceId"]`)})
+        OR ${sourceOccurrenceHasUnresolvedHistory(sql`facts."eventId"`, sql`facts."acceptedTransactionId"`)}
+        OR EXISTS (${sourceHistoricalTransactionRows(sql`facts.id`, sql`ARRAY[facts."eventId"]`)})
         OR facts."acceptedTransactionId" IS NOT NULL
       ) THEN ${sqlEnumConstant(sourceTransactionRecordMatchState, sourceTransactionRecordMatchState.enum.held)}
       WHEN facts."transactionShortcode" IS NOT NULL THEN ${sqlEnumConstant(sourceTransactionRecordMatchState, sourceTransactionRecordMatchState.enum.matched)}
@@ -262,7 +264,7 @@ export const sourceObservationField = (
   if (key === "reviewState") {
     // Same effective state as the projection: a bank judgment applies before the fence.
     return sql`(SELECT CASE WHEN facts."storedReviewState"=${sqlEnumConstant(sourceOccurrenceReviewState, sourceOccurrenceReviewState.enum.ready)}
-      AND ${sourceOccurrenceHasUnresolvedHistory(sql`facts."occurrenceId"`, sql`facts."acceptedTransactionId"`)}
+      AND ${sourceOccurrenceHasUnresolvedHistory(sql`facts."eventId"`, sql`facts."acceptedTransactionId"`)}
       THEN ${sqlEnumConstant(sourceOccurrenceReviewState, sourceOccurrenceReviewState.enum.ownership_conflict)} ELSE facts."storedReviewState" END
       FROM ${sourceObservationFacts} facts WHERE facts.id=${id})`;
   }
@@ -271,7 +273,7 @@ export const sourceObservationField = (
     return sql`coalesce((
       SELECT array_agg(history.code ORDER BY history.code)
       FROM "SourceTransactionRecord" point_record
-      CROSS JOIN LATERAL (${sourceHistoricalTransactionRows(sql`point_record.id`, sql`ARRAY[point_record."occurrenceId"]::uuid[]`)}) history
+      CROSS JOIN LATERAL (${sourceHistoricalTransactionRows(sql`point_record.id`, sql`ARRAY[point_record."eventId"]::uuid[]`)}) history
       WHERE point_record.id=${id}
     ), ARRAY[]::text[])`;
   }

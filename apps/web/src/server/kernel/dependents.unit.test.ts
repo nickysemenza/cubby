@@ -212,7 +212,7 @@ describe("domain families", () => {
     );
     expect(
       render(bank, [`row:SourceTransactionRecord:${SYNTHETIC_ID}`])!.sql,
-    ).toContain('"occurrenceId"');
+    ).toContain('"eventId"');
   });
 
   it("routes a fields record row to its `<entity>:<id>` scope", () => {

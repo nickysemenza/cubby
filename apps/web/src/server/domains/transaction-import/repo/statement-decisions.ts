@@ -13,7 +13,6 @@ import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import {
   financialTransaction,
   financialTransactionAllocation,
-  sourceOccurrence,
   sourceTransactionRecord,
   transactionImport,
 } from "~/server/db/schema";
@@ -73,10 +72,10 @@ export async function decideStatement(
     const [occurrence] = observation
       ? await q
           .select()
-          .from(sourceOccurrence)
-          .where(eq(sourceOccurrence.id, observation.occurrenceId))
+          .from(sourceTransactionRecord)
+          .where(eq(sourceTransactionRecord.id, observation.eventId))
       : [];
-    if (!observation || !occurrence || occurrence.deletedAt)
+    if (!observation || !occurrence || occurrence.retiredAt)
       throw createAppError(
         "CONSTRAINT_VIOLATION",
         "The source observation has no live occurrence to apply.",
@@ -89,7 +88,7 @@ export async function decideStatement(
           await q
             .select()
             .from(sourceTransactionRecord)
-            .where(eq(sourceTransactionRecord.occurrenceId, occurrence.id)),
+            .where(eq(sourceTransactionRecord.eventId, occurrence.id)),
           observation,
         ),
       );
@@ -141,18 +140,22 @@ export async function decideStatement(
       const [attached, coOwned] = recorded
         ? await Promise.all([
             q
-              .select({ id: sourceOccurrence.id })
-              .from(sourceOccurrence)
+              .select({ id: sourceTransactionRecord.id })
+              .from(sourceTransactionRecord)
               .where(
                 and(
                   eq(
-                    sourceOccurrence.acceptedTransactionId,
+                    sourceTransactionRecord.acceptedTransactionId,
                     parseEntityId("financialTransaction", recorded.id),
                   ),
-                  ne(sourceOccurrence.id, occurrence.id),
-                  isNull(sourceOccurrence.deletedAt),
-                  isNull(sourceOccurrence.withdrawnAt),
-                  isNull(sourceOccurrence.supersededByOccurrenceId),
+                  eq(
+                    sourceTransactionRecord.id,
+                    sourceTransactionRecord.eventId,
+                  ),
+                  ne(sourceTransactionRecord.id, occurrence.id),
+                  isNull(sourceTransactionRecord.retiredAt),
+                  isNull(sourceTransactionRecord.withdrawnAt),
+                  isNull(sourceTransactionRecord.supersededByEventId),
                 ),
               ),
             q
@@ -257,16 +260,16 @@ export async function decideStatement(
           },
         ]);
         await q
-          .update(sourceOccurrence)
+          .update(sourceTransactionRecord)
           .set({
             acceptedTransactionId: parseEntityId(
               "financialTransaction",
               target.id,
             ),
           })
-          .where(eq(sourceOccurrence.id, occurrence.id));
+          .where(eq(sourceTransactionRecord.id, occurrence.id));
         await changed(tx, {
-          table: sourceOccurrence,
+          table: sourceTransactionRecord,
           ids: [occurrence.id],
           columns: ["acceptedTransactionId"],
         });
@@ -388,14 +391,14 @@ export async function decideStatement(
         actor,
       );
     await q
-      .update(sourceOccurrence)
+      .update(sourceTransactionRecord)
       .set({
         acceptedTransactionId: id,
-        accountId: sql`COALESCE(${sourceOccurrence.accountId}, (SELECT "accountId" FROM "FinancialTransaction" WHERE id = ${id}))`,
+        accountId: sql`COALESCE(${sourceTransactionRecord.accountId}, (SELECT "accountId" FROM "FinancialTransaction" WHERE id = ${id}))`,
       })
-      .where(eq(sourceOccurrence.id, occurrence.id));
+      .where(eq(sourceTransactionRecord.id, occurrence.id));
     await changed(tx, {
-      table: sourceOccurrence,
+      table: sourceTransactionRecord,
       ids: [occurrence.id],
       columns: ["acceptedTransactionId"],
     });
