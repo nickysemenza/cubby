@@ -124,24 +124,49 @@ function summarizeLiveRunActor(summary: ActiveRunSummary): {
   return null;
 }
 
-export function runStalledSql({
-  now = new Date(Math.floor(Date.now() / 60_000) * 60_000),
+/**
+ * A hosted Run HouseholdMachinery reports as explicitly waiting, or running
+ * with a fresh update, is live work even when Neon's heartbeat is stale.
+ * A stuck Ask still stalls the Run; callers check that first.
+ */
+export function hostedRunLive(live: ActiveRunSummary, now: Date): boolean {
+  if (live.finishedAt !== null) return false;
+  const cutoffMs = now.getTime() - STALE_RUN_GRACE_MS;
+  const explicitWait =
+    live.yieldedToDaylight ||
+    (live.waitingCause !== null &&
+      (live.retryAt === null || Date.parse(live.retryAt) > cutoffMs));
+  return (
+    explicitWait ||
+    (live.status === "running" && Date.parse(live.updatedAt) > cutoffMs)
+  );
+}
+
+/** Whether the outer Run has an active scope on a stuck Ask. */
+export function runHasStuckAskSql({
   population = false,
-}: { now?: Date; population?: boolean } = {}): SQL<boolean> {
+}: { population?: boolean } = {}): SQL<boolean> {
   const id = outer(run.id);
   const activeScope = sql`s."runId" IS NOT NULL AND s."cancelledAt" IS NULL`;
-  const stuck = sql`FROM "Ask" a JOIN "AskScope" s ON s."askId" = a.id
-    WHERE ${activeScope} AND ${askStuckSql(sql`a`)}`;
   // The planner overestimates exhausted Asks. Keep the scope lookup keyed by
   // each actual stuck id so a population read cannot scan the waiter table.
-  const hasStuckAsk = population
-    ? sql`${id} IN (
+  return population
+    ? sql<boolean>`${id} IN (
       WITH stuck_asks AS MATERIALIZED (SELECT a.id FROM "Ask" a WHERE ${askStuckSql(sql`a`)})
       SELECT scope."runId" FROM stuck_asks a CROSS JOIN LATERAL (
         SELECT s."runId" FROM "AskScope" s WHERE s."askId" = a.id AND ${activeScope} OFFSET 0
       ) scope
     )`
-    : sql`EXISTS (SELECT 1 ${stuck} AND s."runId" = ${id})`;
+    : sql<boolean>`EXISTS (SELECT 1 FROM "Ask" a JOIN "AskScope" s ON s."askId" = a.id
+      WHERE ${activeScope} AND ${askStuckSql(sql`a`)} AND s."runId" = ${id})`;
+}
+
+export function runStalledSql({
+  now = new Date(Math.floor(Date.now() / 60_000) * 60_000),
+  population = false,
+}: { now?: Date; population?: boolean } = {}): SQL<boolean> {
+  const id = outer(run.id);
+  const hasStuckAsk = runHasStuckAskSql({ population });
 
   const cutoff = new Date(now.getTime() - STALE_RUN_GRACE_MS);
   const morning = householdDateTime(
@@ -209,8 +234,6 @@ export async function readRunRollups(
       WHERE s."runId" = ANY(${textArrayParam(ids)}::uuid[]) AND s."cancelledAt" IS NULL
         AND ${openAskWorkWhere(sql`a.state`, sql`a."cancelledAt"`)}`),
   ]);
-  const cutoffMs = now.getTime() - STALE_RUN_GRACE_MS;
-
   return owners.map((owner) => {
     const live = liveRuns.get(owner.id);
     const actorRollup = live ? summarizeLiveRunActor(live) : null;
@@ -234,17 +257,8 @@ export async function readRunRollups(
     }
     if (owner.status === "paused") counts.paused = 1;
 
-    let stalled = owner.stalled;
-    if (live && live.finishedAt === null && !hasStuckAsk) {
-      const updatedFresh = Date.parse(live.updatedAt) > cutoffMs;
-      const explicitWait =
-        live.yieldedToDaylight ||
-        (live.waitingCause !== null &&
-          (live.retryAt === null || Date.parse(live.retryAt) > cutoffMs));
-      if (explicitWait || (live.status === "running" && updatedFresh)) {
-        stalled = false;
-      }
-    }
+    const stalled =
+      owner.stalled && (hasStuckAsk || !live || !hostedRunLive(live, now));
 
     return {
       runId: owner.code,
