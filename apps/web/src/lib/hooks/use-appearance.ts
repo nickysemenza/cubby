@@ -1,4 +1,9 @@
-import { useEffect, useSyncExternalStore } from "react";
+import {
+  createContext,
+  useContext,
+  useEffect,
+  useSyncExternalStore,
+} from "react";
 import { z } from "zod";
 
 import { useLocalStorage } from "./use-local-storage";
@@ -10,6 +15,11 @@ const appearanceKey = "cubby.appearance";
 const appearanceSetting = z.enum(["system", "light", "dark"]);
 export type AppearanceSetting = z.infer<typeof appearanceSetting>;
 type ColorScheme = "light" | "dark";
+
+const ColorSchemeOverrideContext = createContext<ColorScheme | null>(null);
+
+/** Override the scheme `useColorScheme()` reports inside a scoped preview pane. */
+export const ColorSchemeOverrideProvider = ColorSchemeOverrideContext.Provider;
 
 const darkQuery = "(prefers-color-scheme: dark)";
 
@@ -66,11 +76,13 @@ export function useAppearanceSetting() {
 
 /** The scheme in effect, for libraries that take a theme prop. */
 export function useColorScheme(): ColorScheme {
-  return useSyncExternalStore(
+  const override = useContext(ColorSchemeOverrideContext);
+  const scheme = useSyncExternalStore(
     subscribe,
     resolveColorScheme,
     () => "light" as const,
   );
+  return override ?? scheme;
 }
 
 function suppressTransitionsForFrame() {

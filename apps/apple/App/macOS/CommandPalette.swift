@@ -17,11 +17,13 @@ struct CommandPalette: View {
 
     enum Item: Identifiable, Hashable {
         case go(label: String, symbol: String, destination: SidebarDestination)
+        case designSystem
         case record(RecordSelection, title: String, context: String?)
 
         var id: String {
             switch self {
             case .go(let label, _, _): "go:\(label)"
+            case .designSystem: "action:designSystem"
             case .record(let record, _, _): "record:\(record.id)"
             }
         }
@@ -94,6 +96,8 @@ struct CommandPalette: View {
             switch item {
             case .go(let label, let symbol, _):
                 Label(label, systemImage: symbol)
+            case .designSystem:
+                Label("Design System", systemImage: "paintpalette")
             case .record(let record, let title, let context):
                 Label {
                     VStack(alignment: .leading, spacing: 2) {
@@ -139,12 +143,20 @@ struct CommandPalette: View {
             }
             return section.label.isEmpty ? rows + native : rows
         }
-        let all = SidebarManifest.sections.contains { $0.label.isEmpty } ? ordered : ordered + native
+        let all =
+            (SidebarManifest.sections.contains { $0.label.isEmpty } ? ordered : ordered + native)
+            + [.designSystem]
         let needle = query.trimmingCharacters(in: .whitespaces)
         guard !needle.isEmpty else { return all }
         return all.filter {
-            if case .go(let label, _, _) = $0 { return label.localizedCaseInsensitiveContains(needle) }
-            return false
+            switch $0 {
+            case .go(let label, _, _):
+                return label.localizedCaseInsensitiveContains(needle)
+            case .designSystem:
+                return "Design System Kitchen Sink UI".localizedCaseInsensitiveContains(needle)
+            case .record:
+                return false
+            }
         }
     }
 
@@ -181,6 +193,8 @@ struct CommandPalette: View {
         switch item {
         case .go(_, _, let destination):
             model.navigator.macDestination = destination
+        case .designSystem:
+            model.navigator.openDesignSystem()
         case .record(let record, _, _):
             if inNewWindow {
                 openWindow(id: RecordWindowScene.id, value: record)

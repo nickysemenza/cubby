@@ -1,0 +1,203 @@
+{
+  "colorGroups": [
+    {
+      "id": "surfaces",
+      "label": "Surface ladder",
+      "rule": "Concentric Canvas → Tray → Sheet → Well.",
+      "names": ["canvas", "tray", "surface", "inset"]
+    },
+    {
+      "id": "neutrals",
+      "label": "Neutrals and ink",
+      "rule": "The paper ladder hairlines and its text.",
+      "names": [
+        "foreground",
+        "foreground-secondary",
+        "graphite-secondary",
+        "hairline",
+        "hairline-strong",
+        "input-border",
+        "slate",
+        "neutral-status"
+      ]
+    },
+    {
+      "id": "domains",
+      "label": "Domain = Place",
+      "rule": "A record's home area. Never encodes condition.",
+      "names": [
+        "domain-plan",
+        "domain-cook",
+        "domain-pantry",
+        "domain-garden",
+        "domain-house",
+        "domain-purchases",
+        "domain-finance",
+        "domain-plan-surface",
+        "domain-cook-surface",
+        "domain-pantry-surface",
+        "domain-garden-surface",
+        "domain-house-surface",
+        "domain-purchases-surface",
+        "domain-finance-surface"
+      ]
+    },
+    {
+      "id": "conditions",
+      "label": "Condition = State",
+      "rule": "Always a glyph plus a label, never colour alone.",
+      "names": [
+        "positive",
+        "positive-surface",
+        "warning",
+        "warning-ink",
+        "warning-surface",
+        "destructive",
+        "destructive-surface",
+        "info",
+        "info-surface"
+      ]
+    },
+    {
+      "id": "attention",
+      "label": "Attention = Citron",
+      "rule": "Needs You badges and live counts only.",
+      "names": ["signal", "signal-ink"]
+    },
+    {
+      "id": "urgency",
+      "label": "Urgency = Terracotta",
+      "rule": "Low stock, overdue, the telemetry now line.",
+      "names": ["urgency", "urgency-surface"]
+    },
+    {
+      "id": "interaction",
+      "label": "Primary action and link",
+      "rule": "One filled CTA per view; links are blue.",
+      "names": [
+        "interaction",
+        "interaction-hover",
+        "on-accent",
+        "link",
+        "link-surface",
+        "action-create",
+        "action-create-surface",
+        "action-change",
+        "action-change-surface"
+      ]
+    },
+    {
+      "id": "work",
+      "label": "Work states",
+      "rule": "Dispatch, runs and progress meters.",
+      "names": [
+        "work-needs-ink",
+        "work-running",
+        "work-done",
+        "work-failed",
+        "work-stalled",
+        "work-stalled-mark",
+        "work-queued",
+        "work-paused",
+        "work-progress-done"
+      ]
+    },
+    {
+      "id": "categories",
+      "label": "Categories",
+      "rule": "Chart series and category tints, in order.",
+      "names": [
+        "category-1",
+        "category-2",
+        "category-3",
+        "category-4",
+        "category-5",
+        "category-6",
+        "category-7",
+        "category-8"
+      ]
+    }
+  ],
+  "radii": [
+    {
+      "name": "tray",
+      "token": "radius-tray",
+      "value": "18px",
+      "px": 18
+    },
+    {
+      "name": "sheet",
+      "token": "radius-sheet",
+      "value": "13px",
+      "px": 13
+    },
+    {
+      "name": "well",
+      "token": "radius-well",
+      "value": "9px",
+      "px": 9
+    },
+    {
+      "name": "control",
+      "token": "radius-control",
+      "value": "9px",
+      "px": 9
+    },
+    {
+      "name": "panel",
+      "token": "radius-panel",
+      "value": "13px",
+      "px": 13
+    },
+    {
+      "name": "chip",
+      "token": "radius-chip",
+      "value": "7px",
+      "px": 7
+    },
+    {
+      "name": "pill",
+      "token": "radius-pill",
+      "value": "999px",
+      "px": 999
+    }
+  ],
+  "spaces": [
+    {
+      "name": "xs",
+      "token": "space-1",
+      "value": "4px",
+      "px": 4
+    },
+    {
+      "name": "sm",
+      "token": "space-2",
+      "value": "8px",
+      "px": 8
+    },
+    {
+      "name": "md",
+      "token": "space-3",
+      "value": "12px",
+      "px": 12
+    },
+    {
+      "name": "lg",
+      "token": "space-4",
+      "value": "16px",
+      "px": 16
+    },
+    {
+      "name": "xl",
+      "token": "space-5",
+      "value": "20px",
+      "px": 20
+    },
+    {
+      "name": "xxl",
+      "token": "space-6",
+      "value": "24px",
+      "px": 24
+    }
+  ]
+}

@@ -393,12 +393,20 @@ package extension EnvironmentValues {
     /// Captures the app root's system color scheme so sheets and popovers presented from dark
     /// overlays (such as the live camera surface) restore the active Light/Dark appearance.
     @Entry var presentationColorScheme: ColorScheme?
+    /// Simulates Reduce Motion inside design-system previews without requiring a system toggle.
+    @Entry var previewReduceMotion = false
 }
 
 package extension View {
     /// Keeps live camera chrome dark over video without leaking dark mode into presented sheets.
     func darkChromeOverMedia() -> some View {
         environment(\.colorScheme, .dark)
+    }
+
+    /// Overrides the active Light / Warm Dark appearance for design-system previews. Passes through
+    /// unchanged when `scheme` is nil so the enclosing app appearance wins.
+    func previewAppearance(_ scheme: ColorScheme?) -> some View {
+        modifier(PreviewAppearance(scheme: scheme))
     }
 
     /// Restores the root presentation color scheme on sheets, full-screen covers, and popovers.
@@ -408,6 +416,18 @@ package extension View {
 
     func nativeSheet(_ purpose: NativeSheetPurpose) -> some View {
         modifier(NativeSheetPresentation(purpose: purpose))
+    }
+}
+
+private struct PreviewAppearance: ViewModifier {
+    let scheme: ColorScheme?
+    @Environment(\.colorScheme) private var envColorScheme
+    @Environment(\.presentationColorScheme) private var envPresentationColorScheme
+
+    func body(content: Content) -> some View {
+        content
+            .environment(\.colorScheme, scheme ?? envColorScheme)
+            .environment(\.presentationColorScheme, scheme ?? envPresentationColorScheme)
     }
 }
 

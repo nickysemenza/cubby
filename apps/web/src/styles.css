@@ -5,8 +5,9 @@
    Unified Light + Warm Dark palette shared 1:1 between Web and Apple OS 27. */
 @import "@cubby/design-tokens/brand.css";
 
-/* `data-theme` on <html> holds the resolved scheme (lib/hooks/use-appearance). */
-@custom-variant dark (&:where([data-theme="dark"], [data-theme="dark"] *));
+/* `data-theme` on <html> (or a scoped preview pane) holds the resolved scheme.
+   Exclude light panes nested inside a dark root so `dark:` utilities don't leak. */
+@custom-variant dark (&:where([data-theme="dark"], [data-theme="dark"] *):not(:where([data-theme="dark"] [data-theme="light"], [data-theme="dark"] [data-theme="light"] *)));
 
 /* Owned headless state variants for @base-ui/react primitives (replaces shadcn/tailwind.css). */
 @custom-variant data-open {
@@ -222,9 +223,12 @@
 
 /*
   Sunroom Hybrid (Botanica) — Semantic Runtime Variables
-  All palette values flow from @cubby/design-tokens/brand.css (:root and :root[data-theme="dark"]).
+  All palette values flow from @cubby/design-tokens/brand.css. Roles resolve on
+  every [data-theme] subtree as well as :root, so a nested Light or Warm Dark
+  pane (the /system/ui side-by-side view) renders its own scheme authentically.
 */
-:root {
+:root,
+[data-theme] {
   color-scheme: light;
 
   /* Concentric Surface Ladder: Canvas -> Tray -> Sheet -> Well */
@@ -347,29 +351,7 @@
   --shadow-scan-scrim: 0 0 0 9999px oklch(0 0 0 / 0.55);
   --shadow-scan-flash: 0 0 0 9999px oklch(0 0 0 / 0.55);
   --text-shadow-chart: none;
-  --border-spine: 1px;
-  --border-spine-card: 1px;
-
-  /* Geometry: Sunroom 46px Compact Two-Line + Data-Ink default / 30px Dense mode */
-  --table-row-height: 46px;
-  --table-row-height-dense: 30px;
-  --table-row-height-two-line: 46px;
-  --table-header-height: 32px;
-  --table-cell-leading: 1.25rem;
-  --table-checkbox-size: 1rem;
-  --table-checkbox-glyph: 0.875rem;
   --table-section-surface: var(--tray);
-  --nav-row-height: 30px;
-  --pill-height: 22px;
-  --pill-font-size: var(--text-2xs);
-  --record-pill-height: 22px;
-  --record-pill-mark: 16px;
-  --fact-row-height: 2rem;
-  --control-height: 32px;
-  --control-height-sm: 28px;
-  --control-height-xs: 24px;
-  --input-height: 32px;
-  --section-gap: 1.25rem;
 
   /* Sidebar: Everything-at-a-Glance ~200px expanded, 48px collapsed rail */
   --sidebar: var(--brand-tray);
@@ -381,13 +363,41 @@
   --sidebar-border: var(--brand-hairline);
   --sidebar-ring: var(--brand-link);
   --logo-plate: var(--card);
+}
+
+/* Geometry stays on :root only, so a themed subtree never resets the density
+   or coarse-pointer sizes an ancestor chose. */
+:root {
+  --border-spine: 1px;
+  --border-spine-card: 1px;
+
+  /* Geometry: Sunroom 46px Compact Two-Line + Data-Ink default / 30px Dense mode */
+  --table-row-height: 46px;
+  --table-row-height-dense: 30px;
+  --table-row-height-two-line: 46px;
+  --table-header-height: 32px;
+  --table-cell-leading: 1.25rem;
+  --table-checkbox-size: 1rem;
+  --table-checkbox-glyph: 0.875rem;
+  --nav-row-height: 30px;
+  --pill-height: 22px;
+  --pill-font-size: var(--text-2xs);
+  --record-pill-height: 22px;
+  --record-pill-mark: 16px;
+  --fact-row-height: 2rem;
+  --control-height: 32px;
+  --control-height-sm: 28px;
+  --control-height-xs: 24px;
+  --input-height: 32px;
+  --section-gap: 1.25rem;
   --app-sidebar-expanded-width: 12.5rem;
   --app-sidebar-collapsed-width: 3rem;
   --app-sidebar-header-height: 3rem;
   --side-panel-width: 28rem;
 }
 
-:root[data-theme="dark"] {
+:root[data-theme="dark"],
+[data-theme="dark"] {
   color-scheme: dark;
   --row-hover: color-mix(
     in srgb,

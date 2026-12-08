@@ -1,0 +1,1254 @@
+import type { NutritionEstimate } from "@cubby/schemas/nutrition";
+import { TIER1_NUTRIENT_KEYS } from "@cubby/usda";
+import { PackageIcon } from "@phosphor-icons/react/dist/csr/Package";
+import { PencilSimpleIcon } from "@phosphor-icons/react/dist/csr/PencilSimple";
+import { type CSSProperties, useId, useMemo, useState } from "react";
+
+import RTable from "~/entity/table/table";
+import { AiCost } from "~/ui/data-ink/ai-cost";
+import { Calendar } from "~/ui/data-ink/calendar";
+import { ChartTooltip } from "~/ui/data-ink/chart-tooltip";
+import { CopyableShortcode } from "~/ui/data-ink/copyable-shortcode";
+import { CrossTabTable } from "~/ui/data-ink/cross-tab-table";
+import { CurrencyTooltip, CurrencyValue } from "~/ui/data-ink/currency-value";
+import { DateDisplay } from "~/ui/data-ink/date-display";
+import { DatePickerInput } from "~/ui/data-ink/date-picker-input";
+import { DateRangeShortcuts } from "~/ui/data-ink/date-range-shortcuts";
+import { DateSpanInput } from "~/ui/data-ink/date-span-input";
+import type {
+  GraphData,
+  GraphFilters,
+} from "~/ui/data-ink/dependency-graph-model";
+import { DependencyGraphViewer } from "~/ui/data-ink/dependency-graph-viewer";
+import { InspectableValue } from "~/ui/data-ink/inspectable-value";
+import {
+  CategoryDonut,
+  RankedBarBreakdown,
+  SpendTrend,
+} from "~/ui/data-ink/kit";
+import { MeterBar } from "~/ui/data-ink/meter-bar";
+import { MiddleTruncate } from "~/ui/data-ink/middle-truncate";
+import { NetworkChart } from "~/ui/data-ink/network-chart";
+import {
+  type ChartRowsDatum,
+  ChartSwatch,
+  NivoChartCard,
+} from "~/ui/data-ink/nivo-chart-card";
+import { ResponsiveBar } from "~/ui/data-ink/nivo-responsive";
+import NutritionBars from "~/ui/data-ink/nutrition-bars";
+import { NumberValue, renderScalarValue } from "~/ui/data-ink/scalar-value";
+import { SourceMoneySubtext } from "~/ui/data-ink/source-money-subtext";
+import { SparkBars } from "~/ui/data-ink/spark-bars";
+import { StackedValue } from "~/ui/data-ink/stacked-value";
+import { BulkActionBar } from "~/ui/data-ink/table/bulk/bulk-action-bar";
+import { CellEditTrigger } from "~/ui/data-ink/table/cell-edit-trigger";
+import { CellEditorOverlay } from "~/ui/data-ink/table/cell-editor-overlay";
+import { CellFrame } from "~/ui/data-ink/table/cell-frame";
+import {
+  ColumnEntityMark,
+  ListFieldTypeMark,
+} from "~/ui/data-ink/table/column-presentation";
+import { ColumnResizeHandle } from "~/ui/data-ink/table/column-resize-handle";
+import { DataTablePagination } from "~/ui/data-ink/table/data-table-pagination";
+import {
+  ColumnVisibilityList,
+  DataTableViewOptions,
+} from "~/ui/data-ink/table/data-table-view-options";
+import { DebugDialog } from "~/ui/data-ink/table/debug-dialog";
+import { TableDensityToggle } from "~/ui/data-ink/table/density-toggle";
+import { FilterBar } from "~/ui/data-ink/table/filter-bar";
+import type {
+  Filter,
+  FilterBarField,
+} from "~/ui/data-ink/table/filter-bar-core";
+import {
+  type IndexedSection,
+  IndexedSections,
+} from "~/ui/data-ink/table/indexed-sections";
+import { RecordWorkspace } from "~/ui/data-ink/table/record-workspace";
+import {
+  SectionHeader,
+  SectionPhaseMark,
+} from "~/ui/data-ink/table/section-header";
+import { StaticTable } from "~/ui/data-ink/table/static-table";
+import { TableCellWorkbench } from "~/ui/data-ink/table/table-cell-workbench";
+import {
+  createCubbyColumnCollection,
+  createCubbyColumnHelper,
+} from "~/ui/data-ink/table/table-features";
+import { attachCubbyColumnMeta } from "~/ui/data-ink/table/table-meta";
+import { useLocalTable } from "~/ui/data-ink/table/use-local-table";
+import {
+  CellBar,
+  CellMagnitudeBar,
+} from "~/ui/data-ink/table/visuals/cell-visual";
+import { TreeOutline } from "~/ui/data-ink/tree-outline";
+import { TreeStatusRow } from "~/ui/data-ink/tree-status-row";
+import { Visualization } from "~/ui/data-ink/visualization";
+import { Button } from "~/ui/primitives/button";
+import { Input } from "~/ui/primitives/input";
+
+import { type UiFixture, useFixture } from "./sandbox-context";
+import { Demo, type SpecimenRenderers } from "./specimen-kit";
+
+type SampleRow = {
+  id: string;
+  name: string;
+  shelf: string;
+  qty: number;
+  price: number;
+  bought: string;
+};
+
+function sampleRows(f: UiFixture): SampleRow[] {
+  return [
+    {
+      id: "r1",
+      name: f.productName,
+      shelf: f.locationPath,
+      qty: f.count,
+      price: f.amount,
+      bought: "2026-11-02",
+    },
+    {
+      id: "r2",
+      name: "Oat milk",
+      shelf: "Fridge door",
+      qty: 2,
+      price: 4.29,
+      bought: "2026-11-18",
+    },
+    {
+      id: "r3",
+      name: "Basmati rice",
+      shelf: "Pantry · Shelf B",
+      qty: 1,
+      price: 11.5,
+      bought: "2026-10-04",
+    },
+    {
+      id: "r4",
+      name: "Dish soap refill",
+      shelf: "Under sink",
+      qty: 0,
+      price: -3.2,
+      bought: "2026-09-21",
+    },
+  ];
+}
+
+const helper = createCubbyColumnHelper<SampleRow>();
+
+function useSampleTable() {
+  const f = useFixture();
+  const rows = useMemo(() => sampleRows(f), [f]);
+  const columns = useMemo(
+    () =>
+      createCubbyColumnCollection<SampleRow>((add) => {
+        add(
+          helper.accessor("name", {
+            header: "Name",
+            size: 240,
+            meta: attachCubbyColumnMeta<SampleRow>({}),
+            cell: ({ getValue }) => (
+              <span className="block truncate">{getValue()}</span>
+            ),
+          }),
+        );
+        add(
+          helper.accessor("shelf", {
+            header: "Shelf",
+            size: 200,
+            meta: attachCubbyColumnMeta<SampleRow>({}),
+            cell: ({ getValue }) => (
+              <span className="block truncate">{getValue()}</span>
+            ),
+          }),
+        );
+        add(
+          helper.accessor("qty", {
+            header: "Qty",
+            size: 90,
+            meta: attachCubbyColumnMeta<SampleRow>({ numeric: true }),
+            cell: ({ getValue }) => <NumberValue value={getValue()} />,
+          }),
+        );
+        add(
+          helper.accessor("price", {
+            header: "Price",
+            size: 120,
+            meta: attachCubbyColumnMeta<SampleRow>({ numeric: true }),
+            cell: ({ getValue }) => <CurrencyValue value={getValue()} />,
+          }),
+        );
+        add(
+          helper.accessor("bought", {
+            header: "Bought",
+            size: 140,
+            meta: attachCubbyColumnMeta<SampleRow>({}),
+            cell: ({ getValue }) => <DateDisplay start={getValue()} />,
+          }),
+        );
+      }),
+    [],
+  );
+  const table = useLocalTable({
+    rows,
+    columns,
+    getRowId: (row) => row.id,
+  });
+  return { table, rows };
+}
+
+function EntityTableSpecimen() {
+  const { table } = useSampleTable();
+  const f = useFixture();
+  return (
+    <div className="grid gap-4">
+      <RTable
+        table={table}
+        embedded
+        ariaLabel="Sample pantry rows"
+        withoutImages="Synthetic catalog rows carry no photos."
+      />
+      <Demo label="CellFrame with a trailing rail">
+        <div className="w-64 rounded-well border border-border">
+          <CellFrame
+            trailing={
+              <Button size="icon-xs" variant="ghost" aria-label="Edit">
+                <PencilSimpleIcon />
+              </Button>
+            }
+          >
+            <span className="truncate px-2">{f.productName}</span>
+          </CellFrame>
+        </div>
+      </Demo>
+    </div>
+  );
+}
+
+function DataTablePaginationSpecimen() {
+  const { table } = useSampleTable();
+  return (
+    <div className="grid gap-3">
+      <DataTablePagination table={table} />
+      <DataTablePagination table={table} variant="embedded" />
+    </div>
+  );
+}
+
+function DataTableViewOptionsSpecimen() {
+  const { table } = useSampleTable();
+  return (
+    <div className="grid gap-3 md:grid-cols-[auto_16rem]">
+      <div>
+        <DataTableViewOptions table={table} />
+      </div>
+      <div className="rounded-well border border-border p-2">
+        <ColumnVisibilityList table={table} />
+      </div>
+    </div>
+  );
+}
+
+function DensityToggleSpecimen() {
+  return (
+    <div className="space-y-2">
+      <TableDensityToggle />
+      <p className="text-xs text-muted-foreground">
+        Synced to the sandbox density bar here without touching your saved
+        browser density. Hidden below desktop pointer widths.
+      </p>
+    </div>
+  );
+}
+
+function ColumnPresentationSpecimen() {
+  const types = [
+    "record",
+    "text",
+    "choice",
+    "boolean",
+    "date",
+    "number",
+    "money",
+    "count",
+    "structured",
+    "images",
+  ] as const;
+  return (
+    <div className="grid gap-3">
+      <Demo label="Field type marks">
+        {types.map((valueType) => (
+          <span
+            key={valueType}
+            className="inline-flex items-center gap-1 text-xs text-muted-foreground"
+          >
+            <ListFieldTypeMark valueType={valueType} />
+            {valueType}
+          </span>
+        ))}
+      </Demo>
+      <Demo label="Entity marks">
+        {(["product", "recipe", "vendor", "location"] as const).map(
+          (entity) => (
+            <span
+              key={entity}
+              className="inline-flex items-center gap-1 text-xs text-muted-foreground"
+            >
+              <ColumnEntityMark meta={{ headerEntity: entity }} />
+              {entity}
+            </span>
+          ),
+        )}
+      </Demo>
+    </div>
+  );
+}
+
+function ColumnResizeHandleSpecimen() {
+  return (
+    <Demo label="Idle and dragging">
+      {[false, true].map((dragging) => (
+        <div
+          key={String(dragging)}
+          className="relative h-9 w-40 rounded-well border border-border bg-sheet px-2 text-xs leading-9"
+        >
+          Column {dragging ? "(dragging)" : ""}
+          <ColumnResizeHandle
+            dragging={dragging}
+            deltaOffset={dragging ? 12 : 0}
+            onResizeStart={() => {}}
+            onReset={() => {}}
+          />
+        </div>
+      ))}
+    </Demo>
+  );
+}
+
+function SectionHeaderSpecimen() {
+  const f = useFixture();
+  const [collapsed, setCollapsed] = useState(false);
+  return (
+    <div className="grid gap-2">
+      <SectionHeader
+        title={f.locationPath}
+        count={f.count}
+        collapsed={collapsed}
+        onToggle={() => setCollapsed((value) => !value)}
+      />
+      <SectionHeader title="Fridge door" count={2} depth={1} />
+      <Demo label="Phase marks">
+        {(["needs", "active", "finished"] as const).map((phase) => (
+          <span key={phase} className="inline-flex items-center gap-1 text-xs">
+            <SectionPhaseMark phase={phase} /> {phase}
+          </span>
+        ))}
+      </Demo>
+    </div>
+  );
+}
+
+const NO_ROWS: readonly SampleRow[] = [];
+
+function StaticTableSpecimen() {
+  const f = useFixture();
+  const rows = sampleRows(f);
+  return (
+    <div className="grid gap-3">
+      <StaticTable
+        rows={rows}
+        rowKey={(row) => row.id}
+        columns={[
+          {
+            id: "name",
+            header: "Name",
+            cell: (row) => row.name,
+            rowHeader: true,
+          },
+          {
+            id: "qty",
+            header: "Qty",
+            cell: (row) => <NumberValue value={row.qty} />,
+            cellClassName: "text-right",
+            headClassName: "text-right",
+          },
+          {
+            id: "price",
+            header: "Price",
+            cell: (row) => <CurrencyValue value={row.price} />,
+            cellClassName: "text-right",
+            headClassName: "text-right",
+          },
+        ]}
+      />
+      <StaticTable
+        rows={NO_ROWS}
+        rowKey={(row) => row.id}
+        columns={[{ id: "name", header: "Name", cell: (row) => row.name }]}
+        emptyMessage="Nothing recorded yet."
+      />
+    </div>
+  );
+}
+
+function CellVisualSpecimen() {
+  return (
+    <div className="grid max-w-sm gap-2">
+      <CellBar value={72} maximum={100} label="72% of budget">
+        <span className="font-mono text-sm tabular-nums">72%</span>
+      </CellBar>
+      <CellBar value={null} maximum={100} label="No budget">
+        <span className="text-sm text-muted-foreground">—</span>
+      </CellBar>
+      <CellMagnitudeBar value={-40} maximum={120}>
+        <CurrencyValue value={-40} />
+      </CellMagnitudeBar>
+      <CellMagnitudeBar value={120} maximum={120}>
+        <CurrencyValue value={120} />
+      </CellMagnitudeBar>
+    </div>
+  );
+}
+
+function CellEditTriggerSpecimen() {
+  const f = useFixture();
+  const [edits, setEdits] = useState(0);
+  return (
+    <Demo label="Text and icon-only">
+      <CellEditTrigger onStartEdit={() => setEdits((value) => value + 1)}>
+        {f.productShort}
+      </CellEditTrigger>
+      <CellEditTrigger
+        hidePencilIcon
+        aria-label="Edit quantity"
+        onStartEdit={() => setEdits((value) => value + 1)}
+      >
+        <PencilSimpleIcon />
+      </CellEditTrigger>
+      <span className="text-xs text-muted-foreground">Opened {edits}×</span>
+    </Demo>
+  );
+}
+
+function CellEditorOverlaySpecimen() {
+  const [anchor, setAnchor] = useState<HTMLElement | null>(null);
+  const [open, setOpen] = useState(false);
+  return (
+    <div className="space-y-2">
+      <button
+        type="button"
+        ref={setAnchor}
+        className="h-9 w-48 rounded-well border border-border bg-sheet px-2 text-left text-sm"
+        onClick={() => setOpen(true)}
+      >
+        Click to edit
+      </button>
+      {open ? (
+        <CellEditorOverlay
+          anchorEl={anchor}
+          onRequestCancel={() => setOpen(false)}
+        >
+          <div className="flex items-center gap-2 p-2">
+            <Input aria-label="Cell value" defaultValue="Click to edit" />
+            <Button size="sm" onClick={() => setOpen(false)}>
+              Done
+            </Button>
+          </div>
+        </CellEditorOverlay>
+      ) : null}
+    </div>
+  );
+}
+
+function TableCellWorkbenchSpecimen() {
+  const f = useFixture();
+  return (
+    <TableCellWorkbench
+      title="Unit price"
+      description="Where this price came from."
+      summary={<CurrencyValue value={f.amount} interactive={false} />}
+    >
+      <p className="text-sm">Receipt from Corner Market, line 3.</p>
+    </TableCellWorkbench>
+  );
+}
+
+const done = async () => ({ success: true });
+
+function BulkActionBarSpecimen() {
+  const { table } = useSampleTable();
+  const rows = table.getRowModel().rows.slice(0, 2);
+  const [selectedCount, setSelectedCount] = useState(rows.length);
+  const [busy, setBusy] = useState(false);
+  return (
+    <div className="relative flex min-h-24 [transform:translateZ(0)] items-center justify-center overflow-hidden rounded-well border border-border bg-well p-3 [--app-chrome-bottom:0px]">
+      {selectedCount === 0 ? (
+        <Button
+          size="xs"
+          variant="outline"
+          onClick={() => setSelectedCount(rows.length)}
+        >
+          Restore {rows.length} selected rows
+        </Button>
+      ) : null}
+      <BulkActionBar
+        selectedCount={selectedCount}
+        selectedRows={rows.slice(0, selectedCount)}
+        isExecuting={busy}
+        currentAction={null}
+        onClearSelection={() => setSelectedCount(0)}
+        onExecute={async () => {
+          setBusy(true);
+          setBusy(false);
+        }}
+        actions={[
+          { id: "move", label: "Move", onExecute: done },
+          {
+            id: "delete",
+            label: "Delete",
+            tone: "destructive",
+            onExecute: done,
+          },
+        ]}
+      />
+    </div>
+  );
+}
+
+const FILTER_FIELDS: FilterBarField[] = [
+  { key: "name", label: "Name", type: "text" },
+  {
+    key: "shelf",
+    label: "Shelf",
+    type: "select",
+    options: [
+      { value: "a", label: "Shelf A" },
+      { value: "b", label: "Shelf B" },
+    ],
+  },
+  {
+    key: "tags",
+    label: "Tags",
+    type: "multiselect",
+    options: [
+      { value: "bulk", label: "Bulk" },
+      { value: "organic", label: "Organic" },
+    ],
+  },
+];
+
+function FilterBarSpecimen() {
+  const [filters, setFilters] = useState<Filter[]>([
+    { id: "f1", field: "shelf", operator: "is", values: ["b"] },
+  ]);
+  return (
+    <FilterBar
+      filters={filters}
+      fields={FILTER_FIELDS}
+      onChange={setFilters}
+      searchKey="name"
+      searchPlaceholder="Search pantry"
+      resultCount={{ matching: 12, total: 48, noun: "products" }}
+    />
+  );
+}
+
+function sampleSections(f: UiFixture, prefix: string): IndexedSection[] {
+  return [
+    {
+      id: `${prefix}-stock`,
+      title: "Stock",
+      content: (
+        <p className="text-sm">
+          {f.count} on hand in {f.locationPath}.
+        </p>
+      ),
+    },
+    {
+      id: `${prefix}-notes`,
+      title: "Notes",
+      content: <p className="text-sm">{f.sentence}</p>,
+    },
+    {
+      id: `${prefix}-empty`,
+      title: "Recipes",
+      content: null,
+      empty: true,
+    },
+  ];
+}
+
+function IndexedSectionsSpecimen() {
+  const f = useFixture();
+  const id = useId();
+  return (
+    <IndexedSections
+      groups={[
+        {
+          id: `${id}-group`,
+          title: "Details",
+          sections: sampleSections(f, id),
+        },
+      ]}
+    />
+  );
+}
+
+function RecordWorkspaceSpecimen() {
+  const f = useFixture();
+  const id = useId();
+  const sections = sampleSections(f, `${id}-ws`);
+  return (
+    <RecordWorkspace
+      title={<p className="text-lg font-semibold">{f.productName}</p>}
+      figures={
+        <p className="font-mono text-sm tabular-nums">
+          <CurrencyValue value={f.amount} /> · {f.count} on hand
+        </p>
+      }
+      facts={sections.slice(0, 1)}
+      sections={sections.slice(1)}
+    />
+  );
+}
+
+function DebugDialogSpecimen() {
+  const f = useFixture();
+  return (
+    <DebugDialog
+      title="Row data"
+      data={sampleRows(f)[0]}
+      trigger={
+        <Button size="sm" variant="outline">
+          Inspect row JSON
+        </Button>
+      }
+    />
+  );
+}
+
+function chartRows(f: UiFixture): ChartRowsDatum[] {
+  return [
+    {
+      key: "groceries",
+      label: "Groceries",
+      value: 412.3,
+      color: "var(--chart-1)",
+    },
+    {
+      key: "household",
+      label: "Household",
+      value: 128.75,
+      color: "var(--chart-2)",
+    },
+    {
+      key: "garden",
+      label: f.vendorName,
+      value: f.amount,
+      color: "var(--chart-3)",
+      detail: "6 purchases",
+    },
+  ];
+}
+
+function NivoChartCardSpecimen() {
+  const f = useFixture();
+  const rows = chartRows(f);
+  return (
+    <NivoChartCard
+      title="Spend by category"
+      meta="November"
+      rows={rows}
+      rowsLabel="Spend by category"
+      legend={
+        <span className="inline-flex items-center gap-1.5 text-xs">
+          <ChartSwatch color="var(--chart-1)" /> Groceries
+        </span>
+      }
+    >
+      <div className="flex h-40 items-end gap-2">
+        {rows.map((row) => (
+          <span
+            key={row.key}
+            aria-hidden
+            className="w-10 rounded-t-chip bg-(--bar)"
+            // SAFETY: CSSProperties has no index signature for the --bar custom property.
+            style={
+              {
+                "--bar": row.color,
+                height: `${Math.min(100, Math.abs(row.value) / 5)}%`,
+              } as CSSProperties
+            }
+          />
+        ))}
+      </div>
+    </NivoChartCard>
+  );
+}
+
+function ChartKitSpecimen() {
+  const f = useFixture();
+  const rows = chartRows(f);
+  return (
+    <div className="grid gap-4 lg:grid-cols-2">
+      <CategoryDonut
+        title="Category donut"
+        data={rows.map((row) => ({
+          id: row.key,
+          label: String(row.label),
+          value: row.value,
+          color: row.color ?? "var(--chart-1)",
+        }))}
+        centerValue={rows.reduce((sum, row) => sum + row.value, 0)}
+        centerLabel="Total"
+        emptyIcon={PackageIcon}
+        emptyTitle="No spend"
+      />
+      <RankedBarBreakdown
+        title="Ranked bars"
+        data={rows.map((row) => ({
+          name: String(row.label),
+          total: row.value,
+        }))}
+        valueKey="total"
+        labelKey="name"
+        emptyIcon={PackageIcon}
+        emptyTitle="No spend"
+      />
+      <div className="lg:col-span-2">
+        <SpendTrend
+          title="Spend trend"
+          rows={rows}
+          rowsLabel="Spend by month"
+          data={[
+            {
+              id: "spend",
+              data: [
+                { x: "Aug", y: 380 },
+                { x: "Sep", y: 512 },
+                { x: "Oct", y: 441 },
+                { x: "Nov", y: 598 },
+              ],
+            },
+          ]}
+        />
+      </div>
+    </div>
+  );
+}
+
+function NivoResponsiveSpecimen() {
+  return (
+    <div className="h-48">
+      <ResponsiveBar
+        data={[
+          { month: "Sep", spend: 512 },
+          { month: "Oct", spend: 441 },
+          { month: "Nov", spend: 598 },
+        ]}
+        keys={["spend"]}
+        indexBy="month"
+        margin={{ top: 8, right: 8, bottom: 24, left: 40 }}
+        colors={["var(--chart-1)"]}
+        enableLabel={false}
+      />
+    </div>
+  );
+}
+
+function ChartTooltipSpecimen() {
+  return (
+    <ChartTooltip>
+      <p className="font-medium">Groceries</p>
+      <p className="font-mono tabular-nums">$412.30 · 64%</p>
+    </ChartTooltip>
+  );
+}
+
+function VisualizationSpecimen() {
+  return (
+    <div className="grid gap-3 md:grid-cols-2">
+      <Visualization
+        state={{ status: "loading" }}
+        title="Loading"
+        height={120}
+      />
+      <Visualization
+        state={{ status: "empty" }}
+        title="Empty"
+        message="No spend this month"
+        height={120}
+        icon={PackageIcon}
+      />
+      <Visualization
+        state={{
+          status: "error",
+          error: new Error("The chart request timed out"),
+          onRetry: () => {},
+        }}
+        title="Error"
+        height={120}
+      />
+      <Visualization state={{ status: "ready" }} title="Ready" height={120}>
+        <SparkBars values={[3, 5, 2, 8, 6, 9, 4]} />
+      </Visualization>
+    </div>
+  );
+}
+
+function SparkBarsSpecimen() {
+  return (
+    <Demo label="Weekly, flat and empty">
+      <SparkBars values={[3, 5, 2, 8, 6, 9, 4]} />
+      <SparkBars values={[2, 2, 2, 2]} />
+      <SparkBars values={[]} />
+    </Demo>
+  );
+}
+
+function MeterBarSpecimen() {
+  return (
+    <div className="grid max-w-xs gap-3">
+      <MeterBar value={3} max={10} />
+      <MeterBar value={7} max={10} size="xs" />
+      <MeterBar value={10} max={10} color="var(--chart-3)" />
+      <MeterBar value={0} max={0} />
+    </div>
+  );
+}
+
+function nutrition(kcal: number): NutritionEstimate {
+  const unavailable = { status: "unavailable", reason: "no_data" } as const;
+  const known = (value: number) =>
+    ({
+      status: "complete",
+      lower: value,
+      upper: value,
+      coverage: { covered: 3, total: 3 },
+    }) as const;
+  // SAFETY: TIER1_NUTRIENT_KEYS enumerates every NutritionEstimate key; fromEntries widens to string keys.
+  return {
+    ...Object.fromEntries(TIER1_NUTRIENT_KEYS.map((key) => [key, unavailable])),
+    kcal: known(kcal),
+    fat: known(18),
+    carbs: known(64),
+    protein: known(22),
+  } as NutritionEstimate;
+}
+
+function NutritionBarsSpecimen() {
+  return (
+    <div className="grid gap-4 md:grid-cols-2">
+      <NutritionBars
+        ingredients={[]}
+        nutrition={nutrition(520)}
+        basisLabel="per serving"
+      />
+      <NutritionBars
+        ingredients={[]}
+        nutrition={null}
+        basisLabel="per serving"
+      />
+    </div>
+  );
+}
+
+const MONTHS = ["Sep", "Oct", "Nov"].map((month) => ({
+  key: month,
+  data: month,
+}));
+const CATEGORY_ROWS = [
+  { key: "groceries", data: { label: "Groceries", values: [380, 412, 455] } },
+  { key: "household", data: { label: "Household", values: [96, null, 128] } },
+];
+
+function CrossTabTableSpecimen() {
+  return (
+    <CrossTabTable
+      cornerLabel="Category"
+      caption="Spend by month"
+      columns={MONTHS}
+      rows={CATEGORY_ROWS}
+      renderColumnHeader={(column) => column.data}
+      renderRowHeader={(row) => row.data.label}
+      renderCell={(row, column) => {
+        const value = row.data.values[MONTHS.indexOf(column)];
+        return value == null ? null : <CurrencyValue value={value} />;
+      }}
+    />
+  );
+}
+
+const GRAPH: GraphData = {
+  nodes: [
+    { id: "PRJ-2K8D", name: "Spring garden", kind: "project" },
+    { id: "TSK-4M7Q", name: "Order seeds", kind: "task" },
+    { id: "TSK-9H3W", name: "Prep raised bed", kind: "task" },
+    { id: "TSK-6R2B", name: "Plant tomatoes", kind: "task" },
+  ],
+  edges: [
+    { source: "PRJ-2K8D", target: "TSK-4M7Q", kind: "hierarchy" },
+    { source: "PRJ-2K8D", target: "TSK-9H3W", kind: "hierarchy" },
+    { source: "TSK-4M7Q", target: "TSK-6R2B", kind: "dependency" },
+    { source: "TSK-9H3W", target: "TSK-6R2B", kind: "dependency" },
+  ],
+};
+
+const GRAPH_FILTERS: GraphFilters = {
+  direction: "all",
+  hideCompleted: false,
+  hideUnconnected: false,
+  reduceEdges: false,
+  grouped: false,
+};
+
+function DependencyGraphSpecimen() {
+  return (
+    <div className="h-112 overflow-hidden rounded-well border border-border">
+      <DependencyGraphViewer data={GRAPH} filters={GRAPH_FILTERS} />
+    </div>
+  );
+}
+
+function NetworkChartSpecimen() {
+  return (
+    <NetworkChart
+      height={260}
+      summary="Three vendors linked by shared products."
+      data={{
+        nodes: [
+          {
+            id: "a",
+            label: "Corner Market",
+            color: "var(--chart-1)",
+            size: 24,
+          },
+          {
+            id: "b",
+            label: "Hill Hardware",
+            color: "var(--chart-2)",
+            size: 16,
+          },
+          { id: "c", label: "Seed Co-op", color: "var(--chart-3)", size: 12 },
+        ],
+        links: [
+          { source: "a", target: "b", weight: 2 },
+          { source: "a", target: "c", weight: 1 },
+        ],
+      }}
+    />
+  );
+}
+
+type Place = { kind: "room" | "shelf" };
+
+function TreeOutlineSpecimen() {
+  const f = useFixture();
+  const [expanded, setExpanded] = useState<ReadonlySet<string>>(
+    () => new Set(["kitchen"]),
+  );
+  const [selected, setSelected] = useState<string | undefined>("shelf-b");
+  return (
+    <TreeOutline<Place>
+      label="Locations"
+      nodes={[
+        {
+          id: "kitchen",
+          name: "Kitchen",
+          data: { kind: "room" },
+          children: [
+            { id: "shelf-a", name: "Shelf A", data: { kind: "shelf" } },
+            { id: "shelf-b", name: f.locationPath, data: { kind: "shelf" } },
+          ],
+        },
+        {
+          id: "garage",
+          name: "Garage",
+          data: { kind: "room" },
+          children: [
+            { id: "freezer", name: "Freezer drawer", data: { kind: "shelf" } },
+          ],
+        },
+      ]}
+      expandedIds={expanded}
+      onToggle={(id) =>
+        setExpanded((current) => {
+          const next = new Set(current);
+          if (next.has(id)) next.delete(id);
+          else next.add(id);
+          return next;
+        })
+      }
+      selectedId={selected}
+      onSelect={setSelected}
+    />
+  );
+}
+
+function TreeStatusRowSpecimen() {
+  return (
+    <div className="grid max-w-sm gap-1" role="tree" aria-label="Status rows">
+      <TreeStatusRow status={{ kind: "loading" }} />
+      <TreeStatusRow
+        status={{
+          kind: "more",
+          remaining: 14,
+          loading: false,
+          loadMore: () => {},
+        }}
+      />
+      <TreeStatusRow
+        status={{
+          kind: "error",
+          error: new Error("Children failed to load"),
+          retry: () => {},
+        }}
+      />
+    </div>
+  );
+}
+
+function CurrencyValueSpecimen() {
+  const f = useFixture();
+  return (
+    <div className="grid gap-3">
+      <Demo label="Credit, debit, zero, untoned">
+        <CurrencyValue value={f.amount} />
+        <CurrencyValue value={-42.5} />
+        <CurrencyValue value={0} />
+        <CurrencyValue value={f.amount} tone={false} />
+        <CurrencyValue value={0.0042} decimals={4} />
+      </Demo>
+      <Demo label="CurrencyTooltip">
+        <CurrencyTooltip
+          label="Net spend"
+          details="$18.49 before a $2.00 refund"
+        >
+          <span className="font-mono tabular-nums underline decoration-dotted">
+            $16.49
+          </span>
+        </CurrencyTooltip>
+      </Demo>
+    </div>
+  );
+}
+
+function SourceMoneySubtextSpecimen() {
+  return (
+    <Demo label="Estimated, settled and inline" stack>
+      <SourceMoneySubtext
+        sourceCurrency="JPY"
+        sourceMinor={129_900}
+        fxStatus="estimated"
+        fxRate={0.0067}
+        showRate
+      />
+      <SourceMoneySubtext
+        sourceCurrency="EUR"
+        sourceMinor={1849}
+        fxStatus="settled"
+        fxRate={1.08}
+      />
+      <SourceMoneySubtext
+        sourceCurrency="GBP"
+        sourceMinor={2500}
+        fxStatus="manual"
+        fxRate={1.27}
+        inline
+      />
+    </Demo>
+  );
+}
+
+function AiCostSpecimen() {
+  return (
+    <Demo label="Charged below standard, unpriced">
+      <AiCost cost={{ standardCost: 0.0184, chargedCost: 0.0092 }} />
+      <AiCost
+        cost={{ standardCost: null, chargedCost: null }}
+        note="Model not priced"
+      />
+    </Demo>
+  );
+}
+
+function ScalarValueSpecimen() {
+  return (
+    <Demo label="Number and rendered scalars">
+      <NumberValue value={1_280} />
+      <NumberValue value={-4.2} />
+      <span>{renderScalarValue({ kind: "boolean", raw: true })}</span>
+      <span>
+        {renderScalarValue({ kind: "date", raw: "2026-11-30", due: true })}
+      </span>
+      <span>{renderScalarValue({ kind: "empty", raw: null }, "detail")}</span>
+    </Demo>
+  );
+}
+
+function StackedValueSpecimen() {
+  const f = useFixture();
+  return (
+    <div className="w-56">
+      <StackedValue primary={f.productName} secondary={f.locationPath} />
+    </div>
+  );
+}
+
+function InspectableValueSpecimen() {
+  return (
+    <InspectableValue value="0.3333333333">
+      <span className="font-mono tabular-nums">0.33</span>
+    </InspectableValue>
+  );
+}
+
+function CopyableShortcodeSpecimen() {
+  const f = useFixture();
+  return (
+    <Demo label="Product and recipe codes">
+      <CopyableShortcode code={f.productCode} />
+      <CopyableShortcode code={f.recipeCode} />
+    </Demo>
+  );
+}
+
+function MiddleTruncateSpecimen() {
+  const f = useFixture();
+  return (
+    <div className="grid w-56 gap-2">
+      <MiddleTruncate text={f.productName} />
+      <MiddleTruncate text="0 12345 67890 5" code />
+      <MiddleTruncate text="ORDER-112-4839201-7730041" code />
+    </div>
+  );
+}
+
+function DateDisplaySpecimen() {
+  return (
+    <Demo label="Timestamp, span, due, stacked" stack>
+      <DateDisplay timestamp="2026-11-02T15:04:00Z" />
+      <DateDisplay start="2026-12-01" end="2026-12-14" />
+      <DateDisplay start="2026-10-01" due />
+      <DateDisplay timestamp="2026-11-02T15:04:00Z" stacked clock="day" />
+    </Demo>
+  );
+}
+
+function CalendarSpecimen() {
+  const [selected, setSelected] = useState<Date | undefined>(
+    () => new Date(2026, 11, 8),
+  );
+  return (
+    <Calendar
+      mode="single"
+      selected={selected}
+      onSelect={setSelected}
+      defaultMonth={new Date(2026, 11, 1)}
+      className="w-fit rounded-sheet border border-border"
+    />
+  );
+}
+
+function DatePickerInputSpecimen() {
+  const [value, setValue] = useState<string | null>("2026-12-08");
+  return (
+    <div className="grid max-w-xs gap-2">
+      <DatePickerInput
+        aria-label="Bought on"
+        value={value}
+        onChange={setValue}
+        clearable
+      />
+      <DatePickerInput
+        aria-label="Disabled date"
+        value={null}
+        onChange={() => {}}
+        disabled
+      />
+    </div>
+  );
+}
+
+function DateSpanInputSpecimen() {
+  const id = useId();
+  const [span, setSpan] = useState<{
+    start: string | null;
+    end: string | null;
+  }>({
+    start: "2026-12-01",
+    end: "2026-12-14",
+  });
+  return (
+    <div className="max-w-xs">
+      <DateSpanInput
+        id={id}
+        label="Due"
+        start={span.start}
+        end={span.end}
+        onChange={setSpan}
+      />
+    </div>
+  );
+}
+
+function DateRangeShortcutsSpecimen() {
+  const [picked, setPicked] = useState<string>("—");
+  return (
+    <div className="space-y-2">
+      <DateRangeShortcuts
+        onSelect={(bounds) => setPicked(JSON.stringify(bounds))}
+      />
+      <p className="font-mono text-2xs text-muted-foreground">{picked}</p>
+    </div>
+  );
+}
+
+export const dataInkSpecimens: SpecimenRenderers<"data-ink"> = {
+  "entity-table": EntityTableSpecimen,
+  "data-table-pagination": DataTablePaginationSpecimen,
+  "data-table-view-options": DataTableViewOptionsSpecimen,
+  "density-toggle": DensityToggleSpecimen,
+  "column-presentation": ColumnPresentationSpecimen,
+  "column-resize-handle": ColumnResizeHandleSpecimen,
+  "section-header": SectionHeaderSpecimen,
+  "static-table": StaticTableSpecimen,
+  "cell-visual": CellVisualSpecimen,
+  "cell-edit-trigger": CellEditTriggerSpecimen,
+  "cell-editor-overlay": CellEditorOverlaySpecimen,
+  "table-cell-workbench": TableCellWorkbenchSpecimen,
+  "bulk-action-bar": BulkActionBarSpecimen,
+  "filter-bar": FilterBarSpecimen,
+  "indexed-sections": IndexedSectionsSpecimen,
+  "record-workspace": RecordWorkspaceSpecimen,
+  "debug-dialog": DebugDialogSpecimen,
+  "nivo-chart-card": NivoChartCardSpecimen,
+  "chart-kit": ChartKitSpecimen,
+  "nivo-responsive": NivoResponsiveSpecimen,
+  "chart-tooltip": ChartTooltipSpecimen,
+  visualization: VisualizationSpecimen,
+  "spark-bars": SparkBarsSpecimen,
+  "meter-bar": MeterBarSpecimen,
+  "nutrition-bars": NutritionBarsSpecimen,
+  "cross-tab-table": CrossTabTableSpecimen,
+  "dependency-graph": DependencyGraphSpecimen,
+  "network-chart": NetworkChartSpecimen,
+  "tree-outline": TreeOutlineSpecimen,
+  "tree-status-row": TreeStatusRowSpecimen,
+  "currency-value": CurrencyValueSpecimen,
+  "source-money-subtext": SourceMoneySubtextSpecimen,
+  "ai-cost": AiCostSpecimen,
+  "scalar-value": ScalarValueSpecimen,
+  "stacked-value": StackedValueSpecimen,
+  "inspectable-value": InspectableValueSpecimen,
+  "copyable-shortcode": CopyableShortcodeSpecimen,
+  "middle-truncate": MiddleTruncateSpecimen,
+  "date-display": DateDisplaySpecimen,
+  calendar: CalendarSpecimen,
+  "date-picker-input": DatePickerInputSpecimen,
+  "date-span-input": DateSpanInputSpecimen,
+  "date-range-shortcuts": DateRangeShortcutsSpecimen,
+};

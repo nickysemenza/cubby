@@ -446,9 +446,10 @@ schemes:
         CUBBY_TEST_HOST: "1"
       targets:
         - Cubby-iOS-Tests
-        # XcodeGen's local-package syntax keeps CubbyKit tests in simulator
+        # XcodeGen's local-package syntax keeps CubbyKit and CubbyDesignSystem tests in simulator
         # runs. Hosted CI runs package tests in the separate macOS host job.
         - package: CubbyKit/CubbyKitTests
+        - package: CubbyFeatures/CubbyDesignSystemTests
     run:
       config: Debug
   # Used by `pnpm apple check app` / CI simulator build-for-testing: compiles the iOS app,
@@ -484,6 +485,7 @@ schemes:
         CUBBY_TEST_HOST: "1"
       targets:
         - Cubby-macOS-Tests
+        - package: CubbyFeatures/CubbyDesignSystemTests
     run:
       config: Debug
   # Launching under LLDB indexes the generated client and shows a 10-30s white

@@ -7,23 +7,45 @@ import SwiftUI
 /// name in a chip that shows whether it is the chosen one. Selected reads as an interaction-tinted
 /// fill and border with the `isSelected` trait; unselected is a quiet outlined chip. The tap only
 /// chooses — opening the record is its context menu, so choosing never navigates away.
-struct EntityRefPill: View {
-    let reference: RecordReference
-    let selected: Bool
+package struct EntityRefPill: View {
+    package let reference: RecordReference
+    package let selected: Bool
     /// The type prefix ("RCP", "ING") for option groups that mix entity kinds.
-    var showsTypeCode = false
+    package var showsTypeCode = false
     /// A trailing quantity or value ("2 tsp").
-    var fact: String? = nil
+    package var fact: String? = nil
     /// A trailing tag ("default").
-    var badge: String? = nil
-    var disabled = false
-    let onSelect: () -> Void
+    package var badge: String? = nil
+    package var disabled = false
+    /// Set to `false` in preview sandboxes so synthetic refs don't push live API detail routes.
+    package var allowsOpenRecord = true
+    package let onSelect: () -> Void
+
+    package init(
+        reference: RecordReference,
+        selected: Bool,
+        showsTypeCode: Bool = false,
+        fact: String? = nil,
+        badge: String? = nil,
+        disabled: Bool = false,
+        allowsOpenRecord: Bool = true,
+        onSelect: @escaping () -> Void
+    ) {
+        self.reference = reference
+        self.selected = selected
+        self.showsTypeCode = showsTypeCode
+        self.fact = fact
+        self.badge = badge
+        self.disabled = disabled
+        self.allowsOpenRecord = allowsOpenRecord
+        self.onSelect = onSelect
+    }
 
     @Environment(AppModel.self) private var appModel
 
     private var title: String { reference.title ?? EntityCatalog[reference.entity].linkedRecordLabel }
 
-    var body: some View {
+    package var body: some View {
         Button(action: onSelect) {
             HStack(spacing: 4) {
                 RecordMark(ref: reference, size: 16)
@@ -73,7 +95,7 @@ struct EntityRefPill: View {
         .disabled(disabled)
         .opacity(disabled ? 0.5 : 1)
         .contextMenu {
-            if reference.opens {
+            if allowsOpenRecord && reference.opens {
                 Button("Open \(EntityCatalog[reference.entity].singular)", systemImage: "arrow.up.right") {
                     appModel.navigator.push(reference.route)
                 }

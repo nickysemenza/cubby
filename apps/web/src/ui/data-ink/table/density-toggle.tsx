@@ -1,6 +1,12 @@
+import { useContext } from "react";
+
 import { Picker } from "~/ui/forms/picker";
 
-import { setTableDensity, useRowDensity } from "./density";
+import {
+  setTableDensity,
+  TableDensityOverrideContext,
+  useRowDensity,
+} from "./density";
 
 const DENSITY_OPTIONS = [
   { value: "comfortable", label: "Comfortable" },
@@ -13,6 +19,7 @@ const DENSITY_OPTIONS = [
  * comfortable row, so the switch is not drawn there.
  */
 export function TableDensityToggle() {
+  const override = useContext(TableDensityOverrideContext);
   const { density } = useRowDensity({});
   return (
     <Picker
@@ -22,7 +29,9 @@ export function TableDensityToggle() {
       options={DENSITY_OPTIONS}
       value={density}
       onValueChange={(next) => {
-        if (next === "comfortable" || next === "dense") setTableDensity(next);
+        if (next === "comfortable" || next === "dense") {
+          (override?.setDensity ?? setTableDensity)(next);
+        }
       }}
     />
   );

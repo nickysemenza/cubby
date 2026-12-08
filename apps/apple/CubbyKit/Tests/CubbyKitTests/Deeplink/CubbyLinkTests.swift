@@ -38,6 +38,12 @@ struct CubbyLinkTests {
         #expect(link("cubby://today") == .today)
         #expect(link("cubby://search") == .search)
         #expect(link("cubby://dev") == .dev)
+        #expect(link("cubby://ui") == .designSystem(layer: nil))
+        #expect(link("cubby://ui?layer=tokens") == .designSystem(layer: "tokens"))
+        #expect(link("cubby://ui?layer=data-ink") == .designSystem(layer: "data-ink"))
+        #expect(link("cubby://ui/extra") == nil)
+        #expect(link("cubby://ui?layer=") == nil)
+        #expect(link("cubby://ui?layer=bad%20space") == nil)
     }
 
     @Test func activityOpensTheListOrOneRun() {
@@ -114,6 +120,8 @@ struct CubbyLinkTests {
             .today,
             .search,
             .dev,
+            .designSystem(layer: nil),
+            .designSystem(layer: "machinery"),
             .activity(run: nil),
             .activity(run: "RUN-EXAMPLE"),
             .activity(run: "IPR-EXAMPLE"),
@@ -124,5 +132,7 @@ struct CubbyLinkTests {
             #expect(CubbyLink(url: original.url) == original)
         }
         #expect(CubbyLink.entity(.product, id: "PRD-2345").url.absoluteString == "cubby://entity/PRD-2345")
+        #expect(CubbyLink.designSystem(layer: nil).url.absoluteString == "cubby://ui")
+        #expect(CubbyLink.designSystem(layer: "tokens").url.absoluteString == "cubby://ui?layer=tokens")
     }
 }

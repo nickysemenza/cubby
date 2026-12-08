@@ -1,0 +1,494 @@
+/**
+ * The `/system/ui` registry: every non-test `apps/web/src/ui/**\/*.tsx` file is
+ * either drawn by a specimen (`files`) or named in `NON_VISUAL_UI_FILES` with
+ * the reason it has nothing to draw. `catalog-completeness.unit.test.ts`
+ * holds the registry to the folder, so a new `ui/` file fails CI until it is
+ * catalogued. Paths are relative to `apps/web/src`.
+ *
+ * This module stays data-only: the completeness test and the route's search
+ * schema read it without loading any component.
+ */
+
+export const UI_CATALOG_LAYERS = [
+  {
+    id: "tokens",
+    label: "Tokens & type",
+    blurb:
+      "The concentric surface ladder, colour roles from tokens.json, radii, spacing and the type scale.",
+  },
+  {
+    id: "primitives",
+    label: "Primitives",
+    blurb:
+      "Layer 1 · ui/primitives — Base UI behaviour with owned Sunroom skins.",
+  },
+  {
+    id: "surfaces",
+    label: "Surfaces",
+    blurb:
+      "Layer 2 · ui/surfaces — trays, sheets, overlays, page chrome and layouts.",
+  },
+  {
+    id: "data-ink",
+    label: "Data-Ink",
+    blurb:
+      "Layer 3 · ui/data-ink — the entity table, charts, money, dates and trees.",
+  },
+  {
+    id: "machinery",
+    label: "Machinery",
+    blurb:
+      "Layer 4 · ui/machinery — proposals, provenance, lifecycle and dispatch.",
+  },
+  {
+    id: "domain",
+    label: "Domain",
+    blurb:
+      "Layer 5 · ui/domain — record pills, state badges, lists, facts and media.",
+  },
+  {
+    id: "forms",
+    label: "Forms",
+    blurb:
+      "Layer 6 · ui/forms — fields, pickers, number and date inputs, file drop.",
+  },
+  {
+    id: "entity-chrome",
+    label: "Entity chrome",
+    blurb:
+      "Curated compositions from ~/entity: record links, covers and page headers on synthetic records.",
+  },
+] as const;
+
+export type UiCatalogLayer = (typeof UI_CATALOG_LAYERS)[number]["id"];
+
+export interface UiSpecimenMeta {
+  readonly id: UiSpecimenId;
+  readonly layer: UiCatalogLayer;
+  readonly title: string;
+  /** Every `ui/` file this specimen draws; empty for tokens and entity chrome. */
+  readonly files: readonly string[];
+  /** An overlay: the card shows a static chrome preview and a live trigger. */
+  readonly overlay?: boolean;
+  /** One line on how to read the specimen, or a caveat. */
+  readonly note?: string;
+}
+
+type SpecimenExtras = {
+  readonly files?: readonly string[];
+  readonly overlay?: true;
+  readonly note?: string;
+};
+
+/**
+ * Compact specimen spec: a bare `id` derives PascalCase title and `ui/<layer>/<id>.tsx`;
+ * tuples override title and/or `{ files, overlay, note }`.
+ */
+type SpecimenSpec =
+  | string
+  | readonly [id: string, title: string | undefined, extra?: SpecimenExtras];
+
+const SPECIMEN_SPECS = {
+  tokens: [
+    ["surface-ladder", "Concentric surface ladder"],
+    ["color-roles", "Colour roles"],
+    "radii",
+    ["spacing", "Spacing scale"],
+    ["typography", "Type scale"],
+    ["motion", "Motion tokens"],
+  ],
+  primitives: [
+    "button",
+    "badge",
+    "pill",
+    ["enum-pill", "EnumPill · BooleanValue"],
+    ["action-chip", "ActionChip · ActionGlyph"],
+    "alert",
+    "avatar",
+    "breadcrumb",
+    ["tabs", "Tabs (counted)"],
+    "toggle",
+    "toggle-group",
+    "switch",
+    "checkbox",
+    "label",
+    "input",
+    "input-group",
+    "textarea",
+    "field",
+    "kbd",
+    "key-hint",
+    "eyebrow",
+    "description",
+    "status-text",
+    "none-value",
+    "highlight-match",
+    "inline-text-diff",
+    ["external-link", "External links"],
+    "separator",
+    "table",
+    ["code-block", "CodeBlock · PayloadBlock"],
+    "json-renderer",
+    "trace",
+    ["format-amount", "Measure unit icons"],
+    ["cloudflare-icon", undefined, { files: ["ui/primitives/cloudflare.tsx"] }],
+    "spinner",
+    "skeleton",
+    "loading-line",
+    ["loading-skeletons", "Loading skeletons"],
+    "progress-meter",
+    "progress-step-strip",
+    "empty-state",
+    "error-display",
+    ["load-failure", "Load and action failures"],
+    "error-details",
+    ["route-error", "RouteErrorComponent"],
+    "route-not-found",
+    "query-refresh-status",
+    [
+      "background-refresh-status",
+      "BackgroundRefreshStatus · ShellStatusSlot",
+      {
+        note: "Idle until a shell-badged query refetches; the slot reserves its space.",
+      },
+    ],
+    [
+      "query-section",
+      undefined,
+      {
+        note: "A child that never resolves, so the section holds its fallback.",
+      },
+    ],
+    [
+      "toaster",
+      "Toaster (Sonner)",
+      {
+        files: ["ui/primitives/sonner.tsx"],
+        note: "A catalog-scoped Toaster; the buttons raise toasts into it.",
+      },
+    ],
+    ["tooltip", "Tooltip · LazyTooltip", { overlay: true }],
+    ["popover", "Popover · LazyPopover", { overlay: true }],
+    ["hover-card", undefined, { overlay: true }],
+    ["dropdown-menu", undefined, { overlay: true }],
+    ["dialog", undefined, { overlay: true }],
+    ["alert-dialog", undefined, { overlay: true }],
+    ["sheet", undefined, { overlay: true }],
+    ["command", "Command · CommandDialog", { overlay: true }],
+    [
+      "error-details-dialog",
+      "ErrorDetailsDialogHost",
+      {
+        overlay: true,
+        note: "The trigger opens the host mounted once at the app root.",
+      },
+    ],
+  ],
+  surfaces: [
+    ["sunroom", "Tray · SunroomSheet · Well · DomainDot · MonogramTile"],
+    "panel",
+    "section",
+    "disclosure",
+    "stack",
+    "row",
+    "grid",
+    "toolbar",
+    "page-header",
+    "page-wrapper",
+    "route-tabs",
+    "prev-next-buttons",
+    ["more-menu-trigger", "MoreMenuTrigger · LazyMoreMenu"],
+    [
+      "user-avatar-dropdown",
+      undefined,
+      {
+        files: [
+          "ui/surfaces/user-avatar-dropdown.tsx",
+          "ui/surfaces/user-avatar-dropdown-content.tsx",
+        ],
+        note: "The trigger lazy-loads its menu content and reads the signed-in session.",
+      },
+    ],
+    ["overlay", undefined, { overlay: true }],
+    ["confirm-dialog", undefined, { overlay: true }],
+    ["bulk-action-dialog", undefined, { overlay: true }],
+    ["peek-popover", undefined, { overlay: true }],
+    ["nested-sheet", undefined, { overlay: true }],
+    ["side-panel", undefined, { overlay: true }],
+  ],
+  "data-ink": [
+    [
+      "entity-table",
+      "Entity table engine (RTable)",
+      {
+        files: [
+          "ui/data-ink/table/virtual-body.tsx",
+          "ui/data-ink/table/cell-frame.tsx",
+        ],
+        note: "A local table through the real list engine: virtual body and cell frames. Toggle 30px density in the sandbox bar.",
+      },
+    ],
+    [
+      "data-table-pagination",
+      undefined,
+      { files: ["ui/data-ink/table/data-table-pagination.tsx"] },
+    ],
+    [
+      "data-table-view-options",
+      "DataTableViewOptions · ColumnVisibilityList",
+      { files: ["ui/data-ink/table/data-table-view-options.tsx"] },
+    ],
+    [
+      "density-toggle",
+      "TableDensityToggle",
+      { files: ["ui/data-ink/table/density-toggle.tsx"] },
+    ],
+    [
+      "column-presentation",
+      "Column type marks",
+      { files: ["ui/data-ink/table/column-presentation.tsx"] },
+    ],
+    [
+      "column-resize-handle",
+      undefined,
+      { files: ["ui/data-ink/table/column-resize-handle.tsx"] },
+    ],
+    [
+      "section-header",
+      undefined,
+      { files: ["ui/data-ink/table/section-header.tsx"] },
+    ],
+    [
+      "static-table",
+      undefined,
+      { files: ["ui/data-ink/table/static-table.tsx"] },
+    ],
+    [
+      "cell-visual",
+      "CellBar · CellMagnitudeBar",
+      { files: ["ui/data-ink/table/visuals/cell-visual.tsx"] },
+    ],
+    [
+      "cell-edit-trigger",
+      undefined,
+      { files: ["ui/data-ink/table/cell-edit-trigger.tsx"] },
+    ],
+    [
+      "cell-editor-overlay",
+      undefined,
+      { files: ["ui/data-ink/table/cell-editor-overlay.tsx"] },
+    ],
+    [
+      "table-cell-workbench",
+      undefined,
+      { files: ["ui/data-ink/table/table-cell-workbench.tsx"] },
+    ],
+    [
+      "bulk-action-bar",
+      undefined,
+      { files: ["ui/data-ink/table/bulk/bulk-action-bar.tsx"] },
+    ],
+    ["filter-bar", undefined, { files: ["ui/data-ink/table/filter-bar.tsx"] }],
+    [
+      "indexed-sections",
+      undefined,
+      { files: ["ui/data-ink/table/indexed-sections.tsx"] },
+    ],
+    [
+      "record-workspace",
+      undefined,
+      { files: ["ui/data-ink/table/record-workspace.tsx"] },
+    ],
+    [
+      "debug-dialog",
+      undefined,
+      { files: ["ui/data-ink/table/debug-dialog.tsx"] },
+    ],
+    ["nivo-chart-card", "NivoChartCard · ChartSwatch"],
+    [
+      "chart-kit",
+      "Chart kit: ranked bars, donut, trend, horizontal bars",
+      { files: ["ui/data-ink/kit.tsx"] },
+    ],
+    ["nivo-responsive", "Lazy Nivo responsive charts"],
+    "chart-tooltip",
+    ["visualization", "Visualization states"],
+    "spark-bars",
+    "meter-bar",
+    "nutrition-bars",
+    "cross-tab-table",
+    [
+      "dependency-graph",
+      "Dependency graph",
+      {
+        files: [
+          "ui/data-ink/dependency-graph-viewer.tsx",
+          "ui/data-ink/dependency-graph-canvas.tsx",
+        ],
+      },
+    ],
+    [
+      "network-chart",
+      "Network chart",
+      {
+        files: [
+          "ui/data-ink/network-chart.tsx",
+          "ui/data-ink/network-flow-canvas.tsx",
+        ],
+      },
+    ],
+    "tree-outline",
+    "tree-status-row",
+    ["currency-value", "CurrencyValue · CurrencyTooltip"],
+    "source-money-subtext",
+    "ai-cost",
+    ["scalar-value", "Scalar values"],
+    "stacked-value",
+    "inspectable-value",
+    "copyable-shortcode",
+    "middle-truncate",
+    "date-display",
+    "calendar",
+    "date-picker-input",
+    "date-span-input",
+    "date-range-shortcuts",
+  ],
+  machinery: [
+    [
+      "iridescent-proposal-frame",
+      undefined,
+      {
+        note: "Reserved for unconfirmed proposals. Reduce motion stops any shimmer.",
+      },
+    ],
+    "provenance-glyph",
+    "lifecycle-stepper",
+    "dispatch-widget",
+    "running-pulse",
+    "decision-levels",
+    "source-stack",
+    "machinery-panel",
+    "agent-swimlane-board",
+    "keyboard-triage-deck",
+    ["value-change", "ChangedValue · TrackedValue"],
+    ["value-mark", "FieldValueMark"],
+    ["record-value", "FieldRecordValue"],
+  ],
+  domain: [
+    "record-pill",
+    ["state-badge", "StateBadge · StageGlyph · StateMark"],
+    "record-list",
+    "ledger",
+    "facts",
+    "key-numbers",
+    "chip-cluster",
+    ["filter-chips", "FilterChipGroup"],
+    "kind-tag",
+    "option-glyph",
+    "icon-tile",
+    "person-avatar",
+    ["image", "Image · ImagePreviewCard"],
+    "media-cover",
+    "tile-overlay",
+    "decision-steps",
+    "document-viewer-list",
+  ],
+  forms: [
+    "search-field",
+    "picker",
+    "picker-visual",
+    "number-input",
+    "quantity-input",
+    ["foreign-amount-field", "ForeignAmountInput"],
+    "chips-input",
+    "form-field-group",
+    ["form-utils", "FormWrapper and form fields"],
+    ["date-span-field", "DateRangeField"],
+    "aliases-field",
+    "array-field-manager",
+    "file-drop-field",
+    "inline-edit-actions",
+    "remove-button",
+    "drag-preview-frame",
+  ],
+  "entity-chrome": [
+    "entity-ref-link",
+    "entity-cover",
+    ["page-header-chrome", "Page header chrome"],
+  ],
+} as const satisfies Record<UiCatalogLayer, readonly SpecimenSpec[]>;
+
+type EntryId<T> = T extends string
+  ? T
+  : T extends readonly [infer Id extends string, ...unknown[]]
+    ? Id
+    : never;
+
+export type UiSpecimenId<Layer extends UiCatalogLayer = UiCatalogLayer> =
+  EntryId<(typeof SPECIMEN_SPECS)[Layer][number]>;
+
+function titleFromId(id: string) {
+  return id
+    .split("-")
+    .map((part) => (part[0]?.toUpperCase() ?? "") + part.slice(1))
+    .join("");
+}
+
+function expandSpec(
+  layer: UiCatalogLayer,
+  spec: (typeof SPECIMEN_SPECS)[UiCatalogLayer][number],
+): UiSpecimenMeta {
+  const id: UiSpecimenId = typeof spec === "string" ? spec : spec[0];
+  const title = typeof spec === "string" ? undefined : spec[1];
+  const extra: SpecimenExtras | undefined =
+    typeof spec === "string" ? undefined : spec[2];
+  const defaultFiles =
+    layer === "tokens" || layer === "entity-chrome"
+      ? []
+      : [`ui/${layer}/${id}.tsx`];
+  return {
+    id,
+    layer,
+    title: title ?? titleFromId(id),
+    files: extra?.files ?? defaultFiles,
+    ...(extra?.overlay ? { overlay: true } : {}),
+    ...(extra?.note ? { note: extra.note } : {}),
+  };
+}
+
+export const UI_SPECIMENS: readonly UiSpecimenMeta[] =
+  UI_CATALOG_LAYERS.flatMap(({ id: layer }) =>
+    SPECIMEN_SPECS[layer].map((spec) => expandSpec(layer, spec)),
+  );
+
+/** Files with nothing of their own to draw. Each reason says why. */
+export const NON_VISUAL_UI_FILES = [
+  {
+    file: "ui/primitives/browser-only-lazy.tsx",
+    reason:
+      "Lazy-loader factory; it draws whatever component it wraps (the dependency graph uses it).",
+  },
+  {
+    file: "ui/data-ink/table/detail-section-state.tsx",
+    reason:
+      "React contexts for section counts, totals and band state; no markup.",
+  },
+  {
+    file: "ui/data-ink/table/row-activity.tsx",
+    reason:
+      "Row activity store, providers and hooks the table engine reads; no markup.",
+  },
+  {
+    file: "ui/data-ink/table/row-selection.tsx",
+    reason:
+      "Selection reconciler and select-column factory; the table engine draws the checkboxes.",
+  },
+] as const satisfies readonly { file: string; reason: string }[];
+
+export function specimenAnchor(id: string) {
+  return `ui-specimen-${id}`;
+}
+
+export function layerAnchor(layer: UiCatalogLayer) {
+  return `ui-layer-${layer}`;
+}

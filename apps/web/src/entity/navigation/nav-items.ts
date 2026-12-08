@@ -161,6 +161,7 @@ export const hubPageLeaves: NavItem[] = HUBS.flatMap((hub) => {
     domain,
     hub: hub.id,
     ...(tab.entity ? { entity: tab.entity } : {}),
+    ...(tab.aliases ? { aliases: tab.aliases } : {}),
   }));
 });
 /** Rows native keeps and the web reaches from System, record links and search. */

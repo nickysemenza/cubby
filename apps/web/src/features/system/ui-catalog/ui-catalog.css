@@ -1,0 +1,10 @@
+/* Reduce motion (sandbox bar): freeze every animation and transition inside
+   the preview canvas, including the proposal frame and running pulses.
+   Portalled overlays render outside the canvas and keep the app's motion. */
+[data-ui-catalog-motion="reduced"] *,
+[data-ui-catalog-motion="reduced"] *::before,
+[data-ui-catalog-motion="reduced"] *::after {
+  animation: none !important;
+  transition: none !important;
+  scroll-behavior: auto !important;
+}

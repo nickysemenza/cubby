@@ -18,17 +18,16 @@ import {
 } from "~/ui/primitives/dropdown-menu";
 import { AccountPlaceholder } from "~/ui/surfaces/user-avatar-dropdown";
 
-export const UserAvatarMenuContent = () => {
-  const hydrated = useHydrated();
-  const session = authClient.useSession();
-  const user = session.data?.user;
-
-  // The better-auth session store can resolve *before* React hydrates, so the
-  // real avatar trigger would render on the first client pass while SSR emitted
-  // the placeholder → hydration mismatch (CUBBY-2). Gate on useHydrated() so the
-  // first client render is byte-identical to SSR (always the placeholder).
-  if (!hydrated || !user) return <AccountPlaceholder />;
-
+export function UserAvatarMenu({
+  user,
+  onSignOut,
+  onSettings,
+}: {
+  user: { name?: string | null; email?: string | null; image?: string | null };
+  onSignOut: () => void;
+  /** Optional click handler for preview sandboxes that shouldn't navigate to `/settings`. */
+  onSettings?: () => void;
+}) {
   return (
     <DropdownMenu>
       <DropdownMenuTrigger
@@ -50,20 +49,40 @@ export const UserAvatarMenuContent = () => {
               </Description>
             </div>
           </DropdownMenuLabel>
-          <DropdownMenuItem render={<Link to="/settings" />}>
-            <GearIcon />
-            <span>Settings</span>
-          </DropdownMenuItem>
+          {onSettings ? (
+            <DropdownMenuItem onClick={onSettings}>
+              <GearIcon />
+              <span>Settings</span>
+            </DropdownMenuItem>
+          ) : (
+            <DropdownMenuItem render={<Link to="/settings" />}>
+              <GearIcon />
+              <span>Settings</span>
+            </DropdownMenuItem>
+          )}
         </DropdownMenuGroup>
         <DropdownMenuSeparator />
-        <DropdownMenuItem
-          onClick={() => authClient.signOut()}
-          variant="destructive"
-        >
+        <DropdownMenuItem onClick={onSignOut} variant="destructive">
           <SignOutIcon />
           <span>Sign out</span>
         </DropdownMenuItem>
       </DropdownMenuContent>
     </DropdownMenu>
+  );
+}
+
+export const UserAvatarMenuContent = () => {
+  const hydrated = useHydrated();
+  const session = authClient.useSession();
+  const user = session.data?.user;
+
+  // The better-auth session store can resolve *before* React hydrates, so the
+  // real avatar trigger would render on the first client pass while SSR emitted
+  // the placeholder → hydration mismatch (CUBBY-2). Gate on useHydrated() so the
+  // first client render is byte-identical to SSR (always the placeholder).
+  if (!hydrated || !user) return <AccountPlaceholder />;
+
+  return (
+    <UserAvatarMenu user={user} onSignOut={() => void authClient.signOut()} />
   );
 };

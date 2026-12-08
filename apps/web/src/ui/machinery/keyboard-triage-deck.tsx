@@ -35,10 +35,13 @@ export function KeyboardTriageDeck({
   items,
   pendingKey,
   onApprove,
+  hotkeyScope = "page",
 }: {
   items: readonly TriageDeckItem[];
   pendingKey: string | null;
   onApprove: (key: string) => void;
+  /** `"deck"` restricts J/K to when focus is inside the deck (for embedded previews). */
+  hotkeyScope?: "page" | "deck";
 }) {
   const [skipped, setSkipped] = useState<ReadonlySet<string>>(new Set());
   const [currentKey, setCurrentKey] = useState<string | null>(null);
@@ -76,7 +79,7 @@ export function KeyboardTriageDeck({
           ?.focus({ preventScroll: true });
       return true;
     },
-    { ownerRef: deckRef },
+    hotkeyScope === "deck" ? { scopeRef: deckRef } : { ownerRef: deckRef },
   );
   useScopedHotkeys(
     (event) => {

@@ -245,6 +245,8 @@ package final class Navigator {
             paths[.search] = []
         case .dev:
             openDev()
+        case .designSystem(let layer):
+            openDesignSystem(layer: layer)
         case .activity(let run):
             openActivity(run.map { .serverRun($0) })
         case .localActivity(let id):
@@ -264,6 +266,22 @@ package final class Navigator {
         #else
             section = .dev
             paths[.dev] = []
+        #endif
+    }
+
+    /// Opens the Design System kitchen sink on the active iOS tab stack, or inside the main Mac
+    /// window's Dev stack (where detail collapses so the kitchen sink takes the full width).
+    package func openDesignSystem(layer: String? = nil) {
+        #if os(iOS)
+            let root = phoneTab.rootSection
+            if case .designSystem = paths[root]?.last {
+                paths[root]?[paths[root]!.count - 1] = .designSystem(layer: layer)
+            } else {
+                paths[root, default: []].append(.designSystem(layer: layer))
+            }
+        #else
+            section = .dev
+            paths[.dev] = [.designSystem(layer: layer)]
         #endif
     }
 

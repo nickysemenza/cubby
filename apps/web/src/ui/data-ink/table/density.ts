@@ -1,4 +1,4 @@
-import { createContext, useSyncExternalStore } from "react";
+import { createContext, useContext, useSyncExternalStore } from "react";
 
 // One fixed row height per table, chosen by the person's table density:
 //
@@ -145,6 +145,15 @@ function subscribe(onChange: () => void) {
   };
 }
 
+export interface TableDensityOverride {
+  density: TableDensity;
+  setDensity?: (next: TableDensity) => void;
+}
+
+/** Scoped override for preview sandboxes so they don't touch localStorage. */
+export const TableDensityOverrideContext =
+  createContext<TableDensityOverride | null>(null);
+
 /**
  * `rowDensity` that re-reads when a window crosses the density breakpoint or
  * the person flips the toolbar toggle. The hydrating render keeps the
@@ -152,6 +161,7 @@ function subscribe(onChange: () => void) {
  * geometry the server laid out; the stored choice applies next render.
  */
 export function useRowDensity(options: { embedded?: boolean }): RowDensity {
+  const override = useContext(TableDensityOverrideContext);
   const profile = useSyncExternalStore(
     subscribe,
     densityProfile,
@@ -162,7 +172,7 @@ export function useRowDensity(options: { embedded?: boolean }): RowDensity {
     readChosenDensity,
     (): TableDensity => "comfortable",
   );
-  return rowDensity(options, profile, chosen);
+  return rowDensity(options, profile, override?.density ?? chosen);
 }
 
 /**
