@@ -550,3 +550,16 @@ export function translateDatabaseError(
       return null;
   }
 }
+
+export function isPgDeadlock(error: unknown): boolean {
+  if (
+    error &&
+    typeof error === "object" &&
+    "afterCommitFailure" in error &&
+    error.afterCommitFailure === true
+  ) {
+    return false;
+  }
+  const code = findPgError(error)?.code;
+  return code === "40P01" || code === "40001";
+}

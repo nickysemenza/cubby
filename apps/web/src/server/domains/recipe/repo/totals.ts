@@ -20,8 +20,8 @@ import {
   repositoryTransactionOn as withTransactionOn,
 } from "~/server/db/repository-access.boundary";
 import { recipe } from "~/server/db/retained-tables";
+import { isPgDeadlock } from "~/server/errors/db-errors";
 import { recordChange } from "~/server/generic/changes/repo/change";
-import { isPgDeadlock } from "~/server/kernel/gate";
 import { TraceNames, withTrace } from "~/server/observability/tracing";
 
 const retryTopLevelDeadlock = <T>(

@@ -55,6 +55,7 @@ import { loadEntityReadBinding } from "~/server/entity-kernel/read-binding";
 import { resolveEntityDisplayImages } from "~/server/entity-kernel/repo/entity-display-image";
 import { loadRecordEmojiReferences } from "~/server/entity-kernel/repo/entity-emoji";
 import { loadKernelScaffoldLookup } from "~/server/entity-kernel/scaffold-loader";
+import { isPgDeadlock } from "~/server/errors/db-errors";
 import { recordChange } from "~/server/generic/changes/repo/change";
 import {
   publicFieldEnvelopeRows,
@@ -71,7 +72,6 @@ import type {
   SearchHitRef,
   SearchableEntityText,
 } from "~/server/generic/search/repo/search-read-port";
-import { isPgDeadlock } from "~/server/kernel/gate";
 import { liveAliasSql, liveColumnSql } from "~/server/lib/live-row";
 
 export type { SearchableEntityText } from "~/server/generic/search/repo/search-read-port";
