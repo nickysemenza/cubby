@@ -2,6 +2,7 @@ import type { ActorContext } from "@cubby/schemas/context";
 import type {
   ImageId,
   ImageShortcode,
+  ProductId,
   PurchaseId,
 } from "@cubby/schemas/identifiers";
 import {
@@ -52,8 +53,10 @@ import {
 } from "~/server/clients/s3";
 import type { Database } from "~/server/db";
 import { boundTransaction } from "~/server/db/helpers/core";
+import { scheduleAutomaticSubjectLiftIfEligible } from "~/server/domains/image-processing/repo/image-processing-submission";
 import {
   assertAttachableEntityExists,
+  attachExistingImageToProduct,
   createOrReuseAttachedImage,
   createPendingImageRecord,
   createUploadedImageRecord,
@@ -175,7 +178,7 @@ export interface ImageStoragePorts<TDatabase> {
   };
 }
 
-const productionImageStoragePorts = {
+export const productionImageStoragePorts = {
   repository: {
     assertAttachableEntityExists,
     createOrReuseAttachedImage,
@@ -644,7 +647,7 @@ type AttachmentSource = {
 
 const readUrlAttachmentSource = async <TDatabase>(
   ports: ImageStoragePorts<TDatabase>,
-  input: McpAttachFileInput,
+  input: Pick<McpAttachFileInput, "url" | "contentType">,
 ): Promise<AttachmentSource> => {
   try {
     const url = ports.externalFetch.validateUrl(input.url ?? "");
@@ -926,6 +929,120 @@ export async function linkStagedPurchaseAttachment(
 }
 
 /**
+ * A catalog cover ready for publication. `existing` names an Image already in
+ * our bucket: it is shared, so publication only adds an owner and discard never
+ * deletes it. `staged` is a PENDING row plus the object this attempt uploaded;
+ * the attempt owns both until publication promotes them.
+ */
+export type StagedCatalogImage =
+  | { kind: "existing"; imageId: ImageId; sourceUrl: string }
+  | { kind: "staged"; record: PreparedFileAttachment; sourceUrl: string };
+
+const discardStagedCatalogImageWithPorts = async <TDatabase>(
+  ports: ImageStoragePorts<TDatabase>,
+  db: TDatabase,
+  staged: StagedCatalogImage,
+): Promise<void> => {
+  if (staged.kind !== "staged") return;
+  try {
+    await ports.objectStorage.deleteObject(staged.record.key);
+    await ports.repository.deleteImages(db, [staged.record.pendingImageId]);
+  } catch (error) {
+    // SILENT: the PENDING row stays unassociated, so the pending-image cull
+    // (daily maintenance, presign, `image.cullPendingImages`) reaps the row
+    // and its object; a failed discard must not mask the refusal behind it.
+    log.error("Failed to discard staged catalog image", { error });
+  }
+};
+
+/**
+ * Fetch a catalog image and stage it outside any transaction, reusing an
+ * Image our bucket already holds. Validation, key allocation and the PENDING
+ * registration are the attachment pipeline's own, so an interrupted attempt is
+ * what the pending-image cull already sweeps.
+ */
+const stageCatalogImageWithPorts = async <TDatabase>(
+  ports: ImageStoragePorts<TDatabase>,
+  db: TDatabase,
+  input: { sourceUrl: string; filename: string },
+): Promise<StagedCatalogImage> => {
+  const { sourceUrl } = input;
+  if (ports.objectStorage.isOurBucketUrl(sourceUrl)) {
+    const key = ports.objectStorage.extractKeyFromUrl(sourceUrl);
+    const existing = key ? await ports.repository.getImageByKey(db, key) : null;
+    const imageId = existing
+      ? await ports.shortcode.resolveLive(db, existing.shortcode, "image")
+      : null;
+    if (imageId)
+      return {
+        kind: "existing",
+        imageId: parseEntityId("image", imageId),
+        sourceUrl,
+      };
+  }
+  const source = await readUrlAttachmentSource(ports, { url: sourceUrl });
+  const record = await reserveAttachmentFile(
+    ports,
+    db,
+    { entityKind: "product", url: sourceUrl, filename: input.filename },
+    source,
+    "catalog",
+  );
+  const staged: StagedCatalogImage = { kind: "staged", record, sourceUrl };
+  if (record.contentType === PDF_CONTENT_TYPE) {
+    await discardStagedCatalogImageWithPorts(ports, db, staged);
+    throw createAppError(
+      "IMAGE_ATTACH_FAILED",
+      "The catalog cover is a document, not an image",
+    );
+  }
+  try {
+    await ports.objectStorage.upload({
+      key: record.key,
+      body: source.bytes,
+      contentType: record.contentType,
+    });
+  } catch (error) {
+    await discardStagedCatalogImageWithPorts(ports, db, staged);
+    throw error;
+  }
+  return staged;
+};
+
+/**
+ * Publish a staged catalog image to a Product's gallery under the caller's
+ * transaction: promotion, association, audit and change capture commit
+ * together with whatever the caller records beside them.
+ */
+export async function linkStagedCatalogImageToProduct(
+  db: Database,
+  staged: StagedCatalogImage,
+  productId: ProductId,
+  actor: ActorContext,
+): Promise<ImageId> {
+  if (staged.kind === "existing") {
+    await attachExistingImageToProduct(db, productId, staged.imageId, actor);
+    return staged.imageId;
+  }
+  const attached = await createOrReuseAttachedImage(
+    db,
+    { ...staged.record, purpose: "item" },
+    parseEntityRef("product", productId),
+    undefined,
+    actor,
+  );
+  const imageId = parseEntityId("image", attached.row.id);
+  await publishImageMetadataExtraction(
+    db,
+    imageId,
+    staged.record.contentType,
+    "product.coverLookup",
+  );
+  await scheduleAutomaticSubjectLiftIfEligible(db, [imageId]);
+  return imageId;
+}
+
+/**
  * Store a file in R2 and associate it with a product / recipe / location /
  * project / purchase. Three input modes — base64 bytes, a URL the server
  * fetches, or a `uploadId` from {@link createFileUpload} that the client already
@@ -1167,6 +1284,14 @@ export function createImageStorageService<TDatabase>(
     ) => attachFileToEntityWithPorts(ports, database, input, actor),
     cullPendingImageStorage: (database: TDatabase, olderThanHours: number) =>
       cullPendingImageStorageWithPorts(ports, database, olderThanHours),
+    stageCatalogImage: (
+      database: TDatabase,
+      input: { sourceUrl: string; filename: string },
+    ) => stageCatalogImageWithPorts(ports, database, input),
+    discardStagedCatalogImage: (
+      database: TDatabase,
+      staged: StagedCatalogImage,
+    ) => discardStagedCatalogImageWithPorts(ports, database, staged),
     createFileUpload: (database: TDatabase, input: CreateFileUploadInput) =>
       createFileUploadWithPorts(ports, database, input, shouldCullPending),
     deleteStoredObjects: (keys: string[]) =>
@@ -1222,6 +1347,15 @@ export const validateStagedImageUpload =
   productionImageStorage.validateStagedImageUpload;
 export const createFileUpload = productionImageStorage.createFileUpload;
 export const importImageFromUrl = productionImageStorage.importImageFromUrl;
+export const stageCatalogImage = (
+  db: Database,
+  input: { sourceUrl: string; filename: string },
+): Promise<StagedCatalogImage> => {
+  assertImageIoOutsideTransaction(db);
+  return productionImageStorage.stageCatalogImage(db, input);
+};
+export const discardStagedCatalogImage =
+  productionImageStorage.discardStagedCatalogImage;
 export const initiateDocumentUpload =
   productionImageStorage.initiateDocumentUpload;
 export const initiateImageUploadWithoutEntity =

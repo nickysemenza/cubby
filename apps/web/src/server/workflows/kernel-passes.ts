@@ -1,3 +1,4 @@
+import { productCoverLookupPass } from "~/server/domains/product/service/cover-lookup";
 import { agentTurnAsk } from "~/server/domains/purchase-import/operations/agent-turn-ask";
 import { mailAdmissionReleasePass } from "~/server/domains/purchase-import/repo/gmail/mail-admission-release";
 import { shopSyncPass } from "~/server/domains/shop/operations/sync";
@@ -9,7 +10,8 @@ import { derivedSnapshotPass } from "./derived-snapshot-pass";
 import { drainPass } from "./drain-pass";
 /**
  * The workflow module's passes: retention, purchase admission, scheduled
- * daytime actions, snapshot maintenance, and hosted turn retirement.
+ * daytime actions, snapshot maintenance, automatic Product covers, and hosted
+ * turn retirement.
  */
 import { locationInventoryPass } from "./location-inventory-pass";
 import {
@@ -29,6 +31,7 @@ import {
 const WORKFLOW_PASSES: readonly Pass[] = [
   shopSyncPass,
   locationInventoryPass,
+  productCoverLookupPass,
   derivedCatchUpPass,
   derivedSnapshotPass,
   drainPass,

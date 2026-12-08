@@ -120,6 +120,18 @@ export const LIVE_SCHEDULED_JOB_DESCRIPTORS: readonly ScheduledJobDescriptor[] =
       revive: true,
     },
     {
+      key: "product-cover-lookup",
+      label: "Product cover lookup",
+      description:
+        "Fetches automatic catalog covers requested by Product creates, retrying failures a bounded number of times; repairs lost save-time wakes.",
+      cadence: "twice_daily",
+      carrier: "pass",
+      schedule: SCHEDULE_LABELS.twiceDaily,
+      quietHoursGated: true,
+      passName: "product.cover-lookup",
+      revive: true,
+    },
+    {
       key: "daily-maintenance",
       label: "Daily maintenance",
       description: "Runs the household maintenance Run once a day.",

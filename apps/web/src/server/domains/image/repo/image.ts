@@ -17,7 +17,11 @@ import type {
   ProjectId,
   RecipeId,
 } from "@cubby/schemas/identifiers";
-import { parseEntityId, parseShortcodeFor } from "@cubby/schemas/identifiers";
+import {
+  parseEntityId,
+  parseEntityRef,
+  parseShortcodeFor,
+} from "@cubby/schemas/identifiers";
 import {
   type AttachableImageEntity,
   type ImageAssociation,
@@ -157,6 +161,7 @@ import { displayableImageWhere } from "~/server/domains/image/repo/image-display
 import { imageSearch } from "~/server/domains/image/repo/search-read-image";
 import { persistVerifiedUpload } from "~/server/domains/image/repo/verified-upload";
 import { photoRunImageOrder } from "~/server/domains/photo-import/repo/photo-import";
+import { cancelCoverLookupsForDeletedImages } from "~/server/domains/product/repo/cover-lookup-intent";
 import { provenanceEvidenceLabel } from "~/server/entity-kernel/repo/detail-display-labels";
 import { tombstoneEntityIdentities } from "~/server/entity-kernel/repo/entity-identity-writer";
 import {
@@ -1952,6 +1957,7 @@ const deleteImagesTx = async (
   if (rows.length === 0) return noDeletedImages();
 
   const ids = rows.map((row) => row.id);
+  await cancelCoverLookupsForDeletedImages(tx, ids);
   const { rows: retiredAsks } = await tx.execute<{
     id: string;
     state: string;
@@ -2835,6 +2841,43 @@ export const createOrReuseAttachedImage = async (
     return { row, reused: false, detachedImageKeys: detached.deletedKeys };
   });
   return attached;
+};
+
+/**
+ * Add a shared, already-stored Image to a Product's gallery under the
+ * caller's transaction, with the same lock, audit and change capture as an
+ * upload. The Image keeps its other owners; nothing here can reap it.
+ */
+export const attachExistingImageToProduct = async (
+  db: Database,
+  productId: ProductId,
+  imageId: ImageId,
+  actor: ActorContext,
+): Promise<void> => {
+  await withTransaction(db, async (tx) => {
+    const entity = parseEntityRef("product", productId);
+    await lockAttachableEntity(tx, entity);
+    const binding = galleryBinding("product");
+    await associatePendingImages(
+      tx,
+      binding,
+      productId,
+      [imageId],
+      await nextImageSortOrder(tx, binding, productId),
+    );
+    await touchAttachableEntity(tx, entity, new Date());
+    await logAuditEntry(tx, actor, {
+      entityKind: "product",
+      entityId: productId,
+      action: "update",
+      changes: { images: { from: [], to: [imageId] } },
+    });
+    await recordChange(tx, {
+      kind: "source",
+      categories: ["image", "relatedData"],
+    });
+    await scheduleAutomaticSubjectLiftIfEligible(tx, [imageId]);
+  });
 };
 
 export const getImagesByProjectIds = async (

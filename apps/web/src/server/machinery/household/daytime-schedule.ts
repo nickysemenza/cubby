@@ -315,6 +315,14 @@ export class HouseholdDaytimeSchedule {
           revive: true,
           now,
         },
+        // Repairs lost save-time wakes for automatic Product cover requests.
+        {
+          name: "product.cover-lookup",
+          key: "default",
+          routine: true,
+          revive: true,
+          now,
+        },
       ];
       for (const spec of slotPasses) {
         await this.callbacks.schedulePass(spec);
