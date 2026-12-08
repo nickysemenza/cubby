@@ -3955,7 +3955,7 @@ export function createPurchaseEvent({
   >({
     scope: purchaseEvent.scope,
     lane: purchaseEvent.lane,
-    version: 25,
+    version: 26,
     causes: {
       "kernel.disagreement": 1,
       "kernel.held-baseline": 3,
