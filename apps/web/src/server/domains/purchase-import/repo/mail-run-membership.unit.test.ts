@@ -1,6 +1,9 @@
 import { describe, expect, it } from "vitest";
 
-import { mailRunEndedTransiently } from "./mail-run-membership";
+import {
+  mailRunEndedTransiently,
+  orderKeyAdmissionGroups,
+} from "./mail-run-membership";
 
 const failed = (failureCode: string | null, dispatchError: string | null) => ({
   status: "failed",
@@ -38,5 +41,74 @@ describe("mailRunEndedTransiently", () => {
       },
     ])
       expect(mailRunEndedTransiently(ended)).toBe(false);
+  });
+});
+
+describe("orderKeyAdmissionGroups", () => {
+  const email = (id: string, ...keys: string[]) => ({ id, keys });
+  const admit = (
+    rows: ReturnType<typeof email>[],
+    held: readonly string[] = [],
+  ) => {
+    const { deferred, groups } = orderKeyAdmissionGroups(
+      rows,
+      (row) => row.keys,
+      new Set(held),
+    );
+    return {
+      deferred: deferred.map((row) => row.id),
+      groups: groups.map((group) => group.map((row) => row.id)),
+    };
+  };
+
+  it("admits one order's confirmation and shipping notice together", () => {
+    expect(
+      admit([
+        email("ship-a", "SYN-100"),
+        email("other", "SYN-200"),
+        email("confirm-a", "SYN-100"),
+        email("unkeyed"),
+      ]),
+    ).toEqual({
+      deferred: [],
+      groups: [["ship-a", "confirm-a"], ["other"], ["unkeyed"]],
+    });
+  });
+
+  it("joins orders an Email prints together, transitively", () => {
+    expect(
+      admit([
+        email("a", "SYN-1"),
+        email("b", "SYN-2"),
+        email("both", "SYN-2", "SYN-1"),
+        email("c", "SYN-3"),
+      ]).groups,
+    ).toEqual([["a", "b", "both"], ["c"]]);
+  });
+
+  it("defers an Email whose order a live Mail import is researching", () => {
+    expect(
+      admit(
+        [email("ship", "SYN-100"), email("refund", "SYN-300", "SYN-100")],
+        ["SYN-100"],
+      ),
+    ).toEqual({ deferred: ["ship", "refund"], groups: [] });
+  });
+
+  it("defers every Email joined to a held order, transitively", () => {
+    expect(
+      admit(
+        [
+          email("confirm", "SYN-5"),
+          email("other", "SYN-7"),
+          email("bridge", "SYN-5", "SYN-6"),
+          email("ship", "SYN-6", "SYN-100"),
+        ],
+        ["SYN-100"],
+      ),
+    ).toEqual({
+      deferred: ["confirm", "bridge", "ship"],
+      groups: [["other"]],
+    });
   });
 });

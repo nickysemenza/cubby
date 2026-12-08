@@ -47,6 +47,8 @@ export const bindingEventKey = (eventKey: string): Key =>
   `binding:event:${eventKey}`;
 export const bindingFactKey = (fact: FactRef): Key =>
   `binding:fact:${fact.kind}:${fact.id}`;
+export const bindingScopeKey = (scope: ScopeRef): Key =>
+  `binding:scope:${scope.kind}:${scope.key}`;
 
 /**
  * The scopes that own one record: raised whenever a `RecordKey` row naming it

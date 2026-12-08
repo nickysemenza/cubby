@@ -52,6 +52,7 @@ import {
   canonicalJson,
   bindingEventKey,
   bindingFactKey,
+  bindingScopeKey,
   decisionKey,
   ownerKey,
   scopeOwnerKey,
@@ -453,6 +454,7 @@ export interface ScopeReads {
   bindings(by: {
     events?: readonly string[];
     facts?: readonly FactRef[];
+    own?: boolean;
     accepted?: boolean;
   }): Promise<Binding[]>;
   /**
@@ -941,11 +943,27 @@ export function createReads(
         factsByKind.set(kind, ids);
       }
     }
+    const scopesByKind = new Map<string, string[]>();
+    for (const key of keys) {
+      if (!key.startsWith("binding:scope:")) continue;
+      const scope = key.slice("binding:scope:".length);
+      const i = scope.indexOf(":");
+      if (i === -1) continue;
+      const kind = scope.slice(0, i);
+      const scopeKeys = scopesByKind.get(kind) ?? [];
+      scopeKeys.push(scope.slice(i + 1));
+      scopesByKind.set(kind, scopeKeys);
+    }
     const predicates = [...factsByKind].map(
       ([kind, ids]) =>
         sql`(${evidenceBinding.factKind} = ${kind}
           AND ${evidenceBinding.factId} = ANY(${textArrayParam(ids)}))`,
     );
+    for (const [kind, scopeKeys] of scopesByKind)
+      predicates.push(
+        sql`(${evidenceBinding.scopeKind} = ${kind}
+          AND ${evidenceBinding.scopeKey} = ANY(${textArrayParam(scopeKeys)}))`,
+      );
     if (events.length)
       predicates.push(
         sql`${evidenceBinding.eventKey} = ANY(${textArrayParam(events)})`,
@@ -969,6 +987,7 @@ export function createReads(
       for (const key of [
         bindingEventKey(binding.eventKey),
         bindingFactKey(binding.fact),
+        bindingScopeKey(binding.scope),
       ])
         matching.get(key)?.push(print);
     }
@@ -988,7 +1007,8 @@ export function createReads(
         return bindings.filter(
           (binding) =>
             wanted.has(bindingEventKey(binding.eventKey)) ||
-            wanted.has(bindingFactKey(binding.fact)),
+            wanted.has(bindingFactKey(binding.fact)) ||
+            wanted.has(bindingScopeKey(binding.scope)),
         );
       },
     };
@@ -1245,6 +1265,11 @@ export function createReads(
       const keys = [
         ...(by.events ?? []).map(bindingEventKey),
         ...(by.facts ?? []).map(bindingFactKey),
+        ...(by.own
+          ? scopes.map((scope) =>
+              bindingScopeKey({ kind: reconciler.scope, key: scope }),
+            )
+          : []),
       ];
       if (single) ledger.recordLocal(scopes, keys);
       const bindings = await bindingReader(scopes, keys);

@@ -17,6 +17,8 @@ import { project, wireValue } from "~/entity/editing/structured-value";
 import { readPathValue } from "~/entity/read-path";
 import { isShortcodeEntity } from "~/server/entity-kernel/repo/entity-identity";
 import { createAppError } from "~/server/errors/app-error";
+import { selectedListProjection } from "~/server/generic/list/repo/list-projection";
+import { validateListReadRows } from "~/server/generic/list/repo/list-read-schema";
 import { resolveLiveShortcode } from "~/server/generic/shortcode/repo/shortcode-resolver";
 import { canonicalJson, jsonSnapshot } from "~/server/lib/canonical-json";
 
@@ -138,6 +140,76 @@ function applyBulkCollectionPatch(
   return result;
 }
 
+type DeclaredField = EntityFieldModel["fields"][number];
+
+const unreadableCollection = (entity: Entity, field: DeclaredField) =>
+  createAppError(
+    "CONSTRAINT_VIOLATION",
+    `Cannot patch ${entity}.${field.key}: its authoritative collection read is unavailable.`,
+  );
+
+const collectionReadPath = (field: DeclaredField) =>
+  field.collection?.readPath ??
+  field.readKey ??
+  field.display.readPath ??
+  field.key;
+
+/**
+ * The authoritative current value of only the patched collections, so a
+ * patch's read scales with the collections it names, not the record's whole
+ * detail. Stored columns read their own SQL; other collections read the
+ * repository projection of their read paths' root keys. A collection the
+ * read schema does not publish (a write-only gallery input) is absent from
+ * the full detail too, so it is refused before any read.
+ */
+async function readPatchedCollections<
+  E extends EntityKernelEntity,
+  S extends EntityBindingSchemas,
+>(
+  context: EntityKernelContext,
+  binding: EntityKernelCoreBinding<E, S>,
+  id: z.output<S["id"]>,
+  fields: readonly DeclaredField[],
+): Promise<unknown> {
+  const stored = fields.every(
+    (field) =>
+      !field.reference?.multiple &&
+      entityFieldModels[binding.entity].storage.some(
+        (column) => column.key === field.key,
+      ),
+  );
+  if (stored && isShortcodeEntity(binding.entity)) {
+    const storedId = await resolveLiveShortcode(
+      context.db,
+      z.string().parse(id),
+      binding.entity,
+    );
+    return storedId
+      ? (
+          await readMutationReceiptFields(
+            context.db,
+            binding.entity,
+            storedId,
+            fields.map((field) => field.key),
+            { includeStoredCollections: true },
+          )
+        ).item
+      : null;
+  }
+  const read = binding.repository.scaffold.readSchema;
+  const roots = fields.map((field) => {
+    const root = /^[A-Za-z_]\w*/u.exec(collectionReadPath(field))?.[0];
+    if (root === undefined || !(root in read.schema.shape))
+      throw unreadableCollection(binding.entity, field);
+    return root;
+  });
+  const projection = selectedListProjection(read, roots);
+  const [row] = (await binding.repository.read(context, [id], projection)).data;
+  return row === undefined
+    ? null
+    : (validateListReadRows(read, [row], projection)[0] ?? null);
+}
+
 /**
  * Resolve bulk list patches and normal value-list patches from authoritative
  * reads in the write transaction. Structured reads project through the normal
@@ -165,51 +237,13 @@ export async function resolveCollectionPatches<
   );
   const resolved = new Map<string, z.infer<ReturnType<typeof z.json>>[]>();
   if (fields.length === 0) return resolved;
-  const stored = fields.every(
-    (field) =>
-      !field.reference?.multiple &&
-      entityFieldModels[binding.entity].storage.some(
-        (column) => column.key === field.key,
-      ),
-  );
-  const storedId =
-    stored && isShortcodeEntity(binding.entity)
-      ? await resolveLiveShortcode(
-          context.db,
-          z.string().parse(id),
-          binding.entity,
-        )
-      : null;
-  const found =
-    stored && isShortcodeEntity(binding.entity)
-      ? storedId
-        ? (
-            await readMutationReceiptFields(
-              context.db,
-              binding.entity,
-              storedId,
-              fields.map((field) => field.key),
-              { includeStoredCollections: true },
-            )
-          ).item
-        : null
-      : await binding.repository.get(context, id);
+  const found = await readPatchedCollections(context, binding, id, fields);
   // A missing record is the repository's refusal to report.
   if (found === null) return resolved;
   const detail = record.parse(found);
   for (const field of fields) {
-    const value = readPathValue(
-      detail,
-      field.collection?.readPath ??
-        field.readKey ??
-        field.display.readPath ??
-        field.key,
-    );
-    if (value === undefined)
-      throw createAppError(
-        "CONSTRAINT_VIOLATION",
-        `Cannot patch ${binding.entity}.${field.key}: its authoritative collection read is unavailable.`,
-      );
+    const value = readPathValue(detail, collectionReadPath(field));
+    if (value === undefined) throw unreadableCollection(binding.entity, field);
     if (options.bulk) {
       const schema = Object.entries(structuredValueSchemas).find(
         ([key]) => key === `${binding.entity}.${field.key}`,

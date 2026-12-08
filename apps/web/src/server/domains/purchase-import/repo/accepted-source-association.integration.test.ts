@@ -52,6 +52,7 @@ import { isLiveSourceOrder } from "~/server/domains/purchase-money/repo/source-c
 import { mergePurchases } from "~/server/domains/purchase/repo/purchase";
 import { mergeVendors } from "~/server/domains/vendor/repo/vendor";
 import {
+  createImageFixture,
   createProductFixture,
   createProductIdentityFixture,
   makeProductInput,
@@ -1446,6 +1447,134 @@ describe("reviewed accepted source Product association", () => {
     await expect(w.commit()).rejects.toThrow(/Product/);
     expect(await w.snapshot()).toEqual(after);
   });
+
+  // Give the accepted observation and its original preparation one real
+  // retained document, so image equality is evidence rather than null = null.
+  const retainImage = async (w: Awaited<ReturnType<typeof world>>) => {
+    const image = await createImageFixture(ctx.db, "synthetic-receipt");
+    await w.db
+      .update(sourceOrderObservation)
+      .set({ primaryDocumentImageId: image.id });
+    await w.db
+      .update(importPreparedOrder)
+      .set({ primaryDocumentImageId: image.id });
+    return image;
+  };
+  const prepareNewProduct = (w: Awaited<ReturnType<typeof world>>) =>
+    prepareSourceOrderReconciliation(
+      ctx.db,
+      { sourceOrderId: w.association.id, resolution: w.newProductResolution },
+      ctx.actor,
+    );
+  const stale = /preparation is missing, changed or ambiguous/;
+
+  // Repeated identical preparations of one original are still that original,
+  // and a non-mail source may prepare from separate evidence when the retained
+  // document is the original's. A preparation that differs in what it offers
+  // for Product binding, such as its identifiers, leaves the original
+  // ambiguous.
+  it("repairs a new Product through equivalent repeated preparations of separate non-mail evidence", async () => {
+    const w = await world();
+    await retainImage(w);
+    const [original, ...others] = await w.db.select().from(importPreparedOrder);
+    if (!original || others.length)
+      throw new Error("Synthetic accepted preparation missing");
+    const lines = await w.db
+      .select()
+      .from(importPreparedLine)
+      .where(eq(importPreparedLine.preparedOrderId, original.id));
+    let repeats = 0;
+    const repeat = async (identifiers?: Record<string, string>) => {
+      const { id: _id, createdAt, ...order } = original;
+      repeats++;
+      const [copy] = await w.db
+        .insert(importPreparedOrder)
+        .values({
+          ...order,
+          stableOrderId: `${order.stableOrderId}:repeat-${repeats}`,
+          itemOperationId: `${order.itemOperationId}:repeat-${repeats}`,
+          evidenceChecksum: "c".repeat(64),
+          createdAt: new Date(createdAt.getTime() + 1000),
+        })
+        .returning();
+      if (!copy) throw new Error("Synthetic repeated preparation missing");
+      await w.db.insert(importPreparedLine).values(
+        lines.map(({ id: _line, createdAt: _at, ...line }) => ({
+          ...line,
+          preparedOrderId: copy.id,
+          identifiers: identifiers ?? line.identifiers,
+        })),
+      );
+      return copy;
+    };
+    const prepare = () => prepareNewProduct(w);
+    const reviewed = await prepare();
+    const divergent = await repeat({ sku: "SYN-OTHER-ITEM" });
+    await expect(prepare()).rejects.toThrow(stale);
+    await w.db
+      .delete(importPreparedLine)
+      .where(eq(importPreparedLine.preparedOrderId, divergent.id));
+    await w.db
+      .delete(importPreparedOrder)
+      .where(eq(importPreparedOrder.id, divergent.id));
+    await repeat();
+    // The earlier review froze the first preparation; the equivalent repeat
+    // neither invalidates it nor changes what a fresh review freezes.
+    expect((await prepare()).resolution).toEqual(reviewed.resolution);
+    const before = await w.snapshot();
+    await commitAcceptedSourceOrderReconciliation(
+      ctx.db,
+      { sourceOrderId: w.association.id, resolution: reviewed.resolution },
+      ctx.actor,
+    );
+    const after = await w.snapshot();
+    expect(after.expenses.find((row) => row.id === w.item.id)?.productId).toBe(
+      (
+        await getRelationalDb(w.db).query.product.findFirst({
+          where: {
+            RAW: (table: PgTable) =>
+              relationalSql(
+                table,
+                eq(product.name, "Synthetic household item"),
+              ),
+          },
+        })
+      )?.id,
+    );
+    expect(after.payments).toEqual(before.payments);
+    expect(
+      after.observations.find((row) => row.id === before.observations[0]?.id),
+    ).toEqual(before.observations[0]);
+  });
+
+  // Without a retained document or screenshot, a non-mail preparation from
+  // other evidence has nothing tying it to the accepted original.
+  it("refuses an un-imaged non-mail preparation of separate evidence", async () => {
+    const w = await world();
+    await prepareNewProduct(w);
+    await w.db
+      .update(importPreparedOrder)
+      .set({ evidenceChecksum: "c".repeat(64) });
+    await expect(prepareNewProduct(w)).rejects.toThrow(stale);
+  });
+
+  // Mail evidence is the message itself, attachments included: matching
+  // retained images never substitute for the message checksum.
+  it.each(["mail_message", "mail_attachment"] as const)(
+    "refuses a %s preparation whose evidence checksum differs",
+    async (kind) => {
+      const w = await world();
+      await retainImage(w);
+      await w.db.update(importSourceClaim).set({ kind });
+      await w.db.update(sourceOrderObservation).set({ sourceKind: kind });
+      await w.db.update(importPreparedOrder).set({ sourceKind: kind });
+      await prepareNewProduct(w);
+      await w.db
+        .update(importPreparedOrder)
+        .set({ evidenceChecksum: "c".repeat(64) });
+      await expect(prepareNewProduct(w)).rejects.toThrow(stale);
+    },
+  );
 
   it("refuses a new Product request for an item already bound to an existing Product", async () => {
     const w = await world();
