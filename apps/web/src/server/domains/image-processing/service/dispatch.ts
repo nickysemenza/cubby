@@ -123,7 +123,6 @@ export async function dispatchImageProcessingWakeup(
   const requester = async () => readImageWorkRequester(db, claimed.runId);
   let funding: InferenceFunding | null = null;
   let meteredSent = false;
-  let providerRequested = false;
   let anyProviderCallReturned = false;
   const fence = {
     check: () => assertImageLeaseHeld(db, claimed),
@@ -169,7 +168,6 @@ export async function dispatchImageProcessingWakeup(
         },
       );
       if (unavailableRoute) throw unavailableRoute;
-      providerRequested = true;
       if (claimed.kind === "describe_image" && !workersAi) {
         meteredSent = true;
       }
@@ -281,8 +279,12 @@ export async function dispatchImageProcessingWakeup(
           ));
       // Never release an attempt whose provider call returned (including a
       // partly successful identification or adoption failure after a paid
-      // result), nor an uncertain send without a definite funding refusal.
-      if (anyProviderCallReturned || (providerRequested && !refusal))
+      // result), nor a metered describe send without a definite funding refusal.
+      if (
+        meteredSent
+          ? anyProviderCallReturned || !refusal
+          : anyProviderCallReturned
+      )
         return "failed";
       if (
         error instanceof WorkSupersededError ||

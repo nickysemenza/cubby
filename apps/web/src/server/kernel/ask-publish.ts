@@ -901,7 +901,6 @@ export async function publishAnswer(
   mode: WriteMode,
 ): Promise<Json> {
   const deadline = Date.now() + HOSTED_PUBLISH_BUDGET_MS;
-  let retry = false;
   for (let delay = 250; ; delay = Math.min(delay * 2, 4_000)) {
     try {
       const published = await commitAnswer(
@@ -913,7 +912,7 @@ export async function publishAnswer(
         runId,
         kind.hosted ? "background" : mode,
         ask.token,
-        retry,
+        true,
       );
       if (published) return published.output;
       throw new ClaimLapsedError();
@@ -939,7 +938,6 @@ export async function publishAnswer(
         ) AS owned`)
         .catch(() => ({ rows: [] }));
       if (!rows[0]?.owned) throw error;
-      retry = true;
       await new Promise((resolve) => setTimeout(resolve, delay));
       if (Date.now() >= deadline) throw error;
     }
