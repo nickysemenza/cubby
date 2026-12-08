@@ -6,7 +6,7 @@ import {
 } from "@cubby/schemas/statement-answers";
 import { statementDecisionInput } from "@cubby/schemas/statement-decision";
 import { fromPartial } from "@total-typescript/shoehorn";
-import { eq, inArray, sql } from "drizzle-orm";
+import { and, eq, inArray, isNotNull, sql } from "drizzle-orm";
 import { createEntity } from "tooling/factories/create";
 import { createRepoIdentity } from "tooling/factories/repo";
 import { buildKernelContext } from "tooling/scenarios/context";
@@ -53,7 +53,6 @@ import {
   purchase as purchaseTable,
   purchasePaymentEvidence,
   sourceTransactionRecord,
-  sourceOccurrence,
   vendor as vendorTable,
 } from "~/server/db/schema";
 import { updateExpense } from "~/server/domains/expense/repo/crud";
@@ -317,7 +316,7 @@ describe("statement spending review and re-import", () => {
         ...independentDates,
       });
       const withIndependentDates = await transactions();
-      const scope = { kind: "bankEvent", key: observation!.occurrenceId };
+      const scope = { kind: "bankEvent", key: observation!.eventId };
       if (dateKind === "unknown") {
         await decide(ctx.db, ctx.actor, [
           {
@@ -356,7 +355,7 @@ describe("statement spending review and re-import", () => {
     );
     const db = getDb(ctx.db);
     const [original] = await db.select().from(sourceTransactionRecord);
-    const scope = { kind: "bankEvent", key: original!.occurrenceId };
+    const scope = { kind: "bankEvent", key: original!.eventId };
     await decideStatement(
       ctx.db,
       ctx.actor,
@@ -464,7 +463,7 @@ describe("statement spending review and re-import", () => {
       "financialTransaction",
       first!.shortcode,
     );
-    const scope = { kind: "bankEvent", key: original!.occurrenceId };
+    const scope = { kind: "bankEvent", key: original!.eventId };
     await updateFinancialTransaction(
       ctx.db,
       transactionId,
@@ -694,7 +693,10 @@ describe("statement spending review and re-import", () => {
   });
   it("files statement and merchant Asks and keeps abstentions and peer transfers unbooked", async () => {
     const setup = await fixture("synthetic-producer", "member", 42.5, false);
-    const [occurrence] = await getDb(ctx.db).select().from(sourceOccurrence);
+    const [occurrence] = await getDb(ctx.db)
+      .select()
+      .from(sourceTransactionRecord)
+      .where(isNotNull(sourceTransactionRecord.identityKind));
     const scope = { kind: "bankEvent", key: occurrence!.id };
     await decide(ctx.db, ctx.actor, [
       {
@@ -783,8 +785,13 @@ describe("statement spending review and re-import", () => {
     await recordSourceTransactionRecords(ctx.db, peerInput, ctx.actor);
     const [peer] = await getDb(ctx.db)
       .select()
-      .from(sourceOccurrence)
-      .where(eq(sourceOccurrence.providerIdentity, "synthetic-peer"));
+      .from(sourceTransactionRecord)
+      .where(
+        and(
+          isNotNull(sourceTransactionRecord.identityKind),
+          eq(sourceTransactionRecord.providerIdentity, "synthetic-peer"),
+        ),
+      );
     const peerScope = { kind: "bankEvent", key: peer!.id };
     await decide(ctx.db, ctx.actor, [
       {
@@ -864,7 +871,12 @@ describe("statement spending review and re-import", () => {
       await decide(
         ctx.db,
         ctx.actor,
-        (await getDb(ctx.db).select().from(sourceOccurrence)).map((row) => ({
+        (
+          await getDb(ctx.db)
+            .select()
+            .from(sourceTransactionRecord)
+            .where(isNotNull(sourceTransactionRecord.identityKind))
+        ).map((row) => ({
           channel: "assignment",
           kind: "set",
           subject: `bank:${row.id}`,
@@ -891,7 +903,10 @@ describe("statement spending review and re-import", () => {
         },
         ctx.actor,
       );
-    const rows = await getDb(ctx.db).select().from(sourceOccurrence);
+    const rows = await getDb(ctx.db)
+      .select()
+      .from(sourceTransactionRecord)
+      .where(isNotNull(sourceTransactionRecord.identityKind));
     await getDb(ctx.db)
       .insert(evidenceBinding)
       .values(
@@ -1032,14 +1047,14 @@ describe("statement spending review and re-import", () => {
         await q.execute<{
           found: number;
         }>(sql`SELECT 1 AS found FROM "AskScope" WHERE "askId"=${sent!.id}::uuid AND "scopeKind"=${"record"}
-      AND "scopeKey"=${"sourceOccurrence:" + first.id} AND "cancelledAt" IS NULL`)
+      AND "scopeKey"=${"sourceTransactionRecord:" + first.id} AND "cancelledAt" IS NULL`)
       ).rows,
     ).toHaveLength(1);
     expect(
       (await readAskRetryWork(ctx.db, registry, undefined)).automatic,
     ).toContainEqual(
       expect.objectContaining({
-        entity: "sourceOccurrence",
+        entity: "sourceTransactionRecord",
         shortcode: first.shortcode,
       }),
     );
@@ -1062,7 +1077,7 @@ describe("statement spending review and re-import", () => {
     const [observation] = await q
       .select()
       .from(sourceTransactionRecord)
-      .where(eq(sourceTransactionRecord.occurrenceId, other.id));
+      .where(eq(sourceTransactionRecord.eventId, other.id));
     await createRepoIdentity(ctx, "financialTransaction", {
       accountId: history.setup.account.output.id,
       amount: Math.abs(Number(observation!.providerAmount)) / 100,
@@ -1164,7 +1179,7 @@ describe("statement spending review and re-import", () => {
           samples: [
             expect.objectContaining({
               record: {
-                entity: "sourceOccurrence",
+                entity: "sourceTransactionRecord",
                 id: expect.stringMatching(/^.+$/),
               },
             }),
@@ -1214,11 +1229,11 @@ describe("statement spending review and re-import", () => {
       expect(call).toHaveBeenCalledOnce();
       expect((await ledgerRows()).transactions).toHaveLength(0);
       await getDb(ctx.db)
-        .update(sourceOccurrence)
+        .update(sourceTransactionRecord)
         .set({ currentObservationId: null })
-        .where(eq(sourceOccurrence.id, history.rows[0]!.id));
+        .where(eq(sourceTransactionRecord.id, history.rows[0]!.id));
       await changed(ctx.db, {
-        table: sourceOccurrence,
+        table: sourceTransactionRecord,
         ids: [history.rows[0]!.id],
         columns: ["currentObservationId"],
       });
@@ -1235,7 +1250,7 @@ describe("statement spending review and re-import", () => {
           samples: [
             expect.objectContaining({
               record: {
-                entity: "sourceOccurrence",
+                entity: "sourceTransactionRecord",
                 id: history.rows[0]!.shortcode,
               },
             }),
@@ -1267,9 +1282,7 @@ describe("statement spending review and re-import", () => {
       const [prior] = await getDb(ctx.db)
         .select()
         .from(sourceTransactionRecord)
-        .where(
-          eq(sourceTransactionRecord.occurrenceId, history.rows.at(-1)!.id),
-        );
+        .where(eq(sourceTransactionRecord.eventId, history.rows.at(-1)!.id));
       const question = JSON.stringify({
         descriptor: prior!.rawDescription,
         merchant: prior!.merchant,
@@ -1362,7 +1375,10 @@ describe("statement spending review and re-import", () => {
           reason: expect.stringContaining("synthetic_history_row"),
           samples: [
             expect.objectContaining({
-              record: { entity: "sourceOccurrence", id: failed.shortcode },
+              record: {
+                entity: "sourceTransactionRecord",
+                id: failed.shortcode,
+              },
             }),
           ],
         }),
@@ -1453,7 +1469,7 @@ describe("statement spending review and re-import", () => {
         samples: expect.arrayContaining(
           ordered.slice(5).map(({ shortcode }) =>
             expect.objectContaining({
-              record: { entity: "sourceOccurrence", id: shortcode },
+              record: { entity: "sourceTransactionRecord", id: shortcode },
             }),
           ),
         ),
@@ -1719,8 +1735,8 @@ describe("statement spending review and re-import", () => {
           factId: crypto.randomUUID(),
           basis: "baseline" as const,
           scopeKind: "bankEvent",
-          scopeKey: row.occurrenceId,
-          eventKey: `baseline:empty:bankEvent:${row.occurrenceId}`,
+          scopeKey: row.eventId,
+          eventKey: `baseline:empty:bankEvent:${row.eventId}`,
         })),
       );
     await decide(
@@ -1729,7 +1745,7 @@ describe("statement spending review and re-import", () => {
       other.map((row) => ({
         channel: "assignment",
         kind: "set",
-        subject: `bank:${row.occurrenceId}`,
+        subject: `bank:${row.eventId}`,
         field: "accountId",
         value: setup.account.output.id,
       })),
@@ -1760,17 +1776,17 @@ describe("statement spending review and re-import", () => {
     });
     const [sameDay] = await getDb(ctx.db)
       .select()
-      .from(sourceOccurrence)
+      .from(sourceTransactionRecord)
       .where(
         eq(
-          sourceOccurrence.id,
-          other.find((row) => row.statementDate === select.to)!.occurrenceId,
+          sourceTransactionRecord.id,
+          other.find((row) => row.statementDate === select.to)!.eventId,
         ),
       );
     const [after] = [rows[0]!.shortcode, sameDay!.shortcode].sort();
     const page = await acceptStatementHistory(ctx.db, ctx.actor, {
       ...select,
-      previewAfter: parseShortcodeFor("sourceOccurrence", after!),
+      previewAfter: parseShortcodeFor("sourceTransactionRecord", after!),
     });
     expect(page.preview?.accounts[setup.account.output.id]).toMatchObject({
       wouldAccept: 1,
@@ -1882,7 +1898,7 @@ describe("statement spending review and re-import", () => {
         .select()
         .from(sourceTransactionRecord)
         .where(eq(sourceTransactionRecord.statementDate, "2026-05-08"));
-      const key = repeat!.occurrenceId;
+      const key = repeat!.eventId;
       await getDb(ctx.db)
         .insert(evidenceBinding)
         .values({
@@ -1967,9 +1983,9 @@ describe("statement spending review and re-import", () => {
         .where(eq(sourceTransactionRecord.providerAmount, -9900n));
       // A synthetic provider revision selects the new immutable head on the same occurrence.
       await getDb(ctx.db)
-        .update(sourceOccurrence)
+        .update(sourceTransactionRecord)
         .set({ currentObservationId: revision!.id, reviewState: "ready" })
-        .where(eq(sourceOccurrence.id, history.rows[0]!.id));
+        .where(eq(sourceTransactionRecord.id, history.rows[0]!.id));
       await reconcileNow(ctx.db, [scope]);
       expect(
         (await ledgerRows()).transactions.find((t) => t.id === first.id)
@@ -2165,7 +2181,7 @@ describe("statement spending review and re-import", () => {
     );
     expect(result.status).toBe("rejected");
     await reconcileNow(ctx.db, [
-      { kind: "bankEvent", key: observation!.occurrenceId },
+      { kind: "bankEvent", key: observation!.eventId },
     ]);
     expect(await ledgerRows()).toEqual({
       transactions: [],
@@ -2210,7 +2226,10 @@ describe("statement spending review and re-import", () => {
     );
     expect(live).toHaveLength(1);
     expect(live[0]?.shortcode).toBe(target.output.id);
-    const [first] = await getDb(ctx.db).select().from(sourceOccurrence);
+    const [first] = await getDb(ctx.db)
+      .select()
+      .from(sourceTransactionRecord)
+      .where(isNotNull(sourceTransactionRecord.identityKind));
     const secondInput = {
       ...setup.input,
       import: {
@@ -2222,19 +2241,24 @@ describe("statement spending review and re-import", () => {
     await recordSourceTransactionRecords(ctx.db, secondInput, ctx.actor);
     const [other] = await getDb(ctx.db)
       .select()
-      .from(sourceOccurrence)
-      .where(eq(sourceOccurrence.source, "mint"));
+      .from(sourceTransactionRecord)
+      .where(
+        and(
+          isNotNull(sourceTransactionRecord.identityKind),
+          eq(sourceTransactionRecord.source, "mint"),
+        ),
+      );
     const second = other!.id;
     await getDb(ctx.db)
-      .update(sourceOccurrence)
+      .update(sourceTransactionRecord)
       .set({
         acceptedTransactionId: live[0]!.id,
         accountId: live[0]!.accountId,
         reviewState: "ready",
       })
-      .where(eq(sourceOccurrence.id, second));
+      .where(eq(sourceTransactionRecord.id, second));
     await changed(ctx.db, {
-      table: sourceOccurrence,
+      table: sourceTransactionRecord,
       ids: [second],
       columns: ["acceptedTransactionId", "accountId", "reviewState"],
     });
@@ -2251,8 +2275,12 @@ describe("statement spending review and re-import", () => {
     expect(after.expenses.filter((row) => !row.deletedAt)).toHaveLength(1);
 
     expect(
-      (await getDb(ctx.db).select().from(sourceOccurrence))[0]
-        ?.acceptedTransactionId,
+      (
+        await getDb(ctx.db)
+          .select()
+          .from(sourceTransactionRecord)
+          .where(isNotNull(sourceTransactionRecord.identityKind))
+      )[0]?.acceptedTransactionId,
     ).toBe(live[0]?.id);
     await expectFixedPoint();
   });
@@ -2332,7 +2360,10 @@ describe("statement spending review and re-import", () => {
     await reconcileNow(ctx.db, [
       { kind: "purchaseEvent", key: manualTransaction!.id },
     ]);
-    const [occurrence] = await getDb(ctx.db).select().from(sourceOccurrence);
+    const [occurrence] = await getDb(ctx.db)
+      .select()
+      .from(sourceTransactionRecord)
+      .where(isNotNull(sourceTransactionRecord.identityKind));
     await decide(ctx.db, ctx.actor, [
       {
         channel: "assignment",
@@ -2413,7 +2444,10 @@ describe("statement spending review and re-import", () => {
       }),
       ctx.actor,
     );
-    const occurrences = await getDb(ctx.db).select().from(sourceOccurrence);
+    const occurrences = await getDb(ctx.db)
+      .select()
+      .from(sourceTransactionRecord)
+      .where(isNotNull(sourceTransactionRecord.identityKind));
     const first = occurrences.find(
       (row) => row.providerIdentity === "synthetic-alias-first",
     )!;
@@ -2455,7 +2489,7 @@ describe("statement spending review and re-import", () => {
     const observation = await getRelationalDb(
       db,
     ).query.sourceTransactionRecord.findFirst({
-      where: { occurrenceId: first.id },
+      where: { eventId: first.id },
     });
     const accepted = await decideStatement(
       ctx.db,
@@ -2582,10 +2616,10 @@ describe("statement spending review and re-import", () => {
     );
     const [occurrence] = (
       await repositoryQueries(ctx.db).execute<{ id: string }>(sql`
-        SELECT o.id FROM "SourceOccurrence" o
+        SELECT o.id FROM "SourceTransactionRecord" o
         JOIN "SourceTransactionRecord" r ON r.id = o."currentObservationId"
         JOIN "TransactionImport" i ON i.id = r."batchId"
-        WHERE i.fingerprint = ${fingerprint}`)
+        WHERE o.id = o."eventId" AND i.fingerprint = ${fingerprint}`)
     ).rows;
     return occurrence!;
   };
@@ -2663,7 +2697,10 @@ describe("statement spending review and re-import", () => {
 
   it("dirties a bank event when a matching transaction appears on another day of its posting window", async () => {
     const setup = await fixture("window-candidate");
-    const [occurrence] = await getDb(ctx.db).select().from(sourceOccurrence);
+    const [occurrence] = await getDb(ctx.db)
+      .select()
+      .from(sourceTransactionRecord)
+      .where(isNotNull(sourceTransactionRecord.identityKind));
     await reconcileNow(ctx.db, [{ kind: "bankEvent", key: occurrence!.id }]);
     const transaction = {
       accountId: setup.account.output.id,
@@ -2690,7 +2727,10 @@ describe("statement spending review and re-import", () => {
 
   it("loads and invalidates manual history across merchant whitespace variants", async () => {
     const setup = await fixture("merchant-history");
-    const [occurrence] = await getDb(ctx.db).select().from(sourceOccurrence);
+    const [occurrence] = await getDb(ctx.db)
+      .select()
+      .from(sourceTransactionRecord)
+      .where(isNotNull(sourceTransactionRecord.identityKind));
     await reconcileNow(ctx.db, [{ kind: "bankEvent", key: occurrence!.id }]);
     const settled = await bankEventSeq(occurrence!.id);
     await createRepoIdentity(ctx, "financialTransaction", {
@@ -3288,12 +3328,15 @@ describe("statement spending review and re-import", () => {
     const setup = await fixture("kernel-baseline");
     await applyKernelCharge(setup);
     const initial = await ledgerRows();
-    const [occurrence] = await getDb(ctx.db).select().from(sourceOccurrence);
+    const [occurrence] = await getDb(ctx.db)
+      .select()
+      .from(sourceTransactionRecord)
+      .where(isNotNull(sourceTransactionRecord.identityKind));
     await getDb(ctx.db)
       .insert(evidenceBinding)
       .values([
         {
-          factKind: "sourceOccurrence",
+          factKind: "sourceEvent",
           factId: occurrence!.id,
           eventKey: initial.transactions[0]!.id,
           basis: "baseline",
@@ -3311,14 +3354,14 @@ describe("statement spending review and re-import", () => {
       ]);
     await householdWrite(ctx.db, async (tx) => {
       await getDb(tx)
-        .update(sourceOccurrence)
+        .update(sourceTransactionRecord)
         .set({
           acceptedTransactionId: initial.transactions[0]!.id,
           accountId: null,
         })
-        .where(eq(sourceOccurrence.id, occurrence!.id));
+        .where(eq(sourceTransactionRecord.id, occurrence!.id));
       await changed(tx, {
-        table: sourceOccurrence,
+        table: sourceTransactionRecord,
         ids: [occurrence!.id],
         columns: ["acceptedTransactionId", "accountId"],
       });
@@ -3379,9 +3422,9 @@ describe("statement spending review and re-import", () => {
       .from(sourceTransactionRecord)
       .where(sql`${sourceTransactionRecord.providerStatus} IS NULL`);
     await getDb(ctx.db)
-      .update(sourceOccurrence)
+      .update(sourceTransactionRecord)
       .set({ currentObservationId: statusRevision!.id, reviewState: "ready" })
-      .where(eq(sourceOccurrence.id, occurrence!.id));
+      .where(eq(sourceTransactionRecord.id, occurrence!.id));
     const [statusMissing] = await reconcileNow(ctx.db, [bankScope], {
       sweep: true,
     });
@@ -3431,11 +3474,11 @@ describe("statement spending review and re-import", () => {
       .from(sourceTransactionRecord);
     const revision = revisions.find((row) => row.providerAmount === -5000n)!;
     await getDb(ctx.db)
-      .update(sourceOccurrence)
+      .update(sourceTransactionRecord)
       .set({ currentObservationId: revision.id, reviewState: "ready" })
-      .where(eq(sourceOccurrence.id, occurrence!.id));
+      .where(eq(sourceTransactionRecord.id, occurrence!.id));
     await changed(ctx.db, {
-      table: sourceOccurrence,
+      table: sourceTransactionRecord,
       ids: [occurrence!.id],
       columns: ["currentObservationId", "reviewState"],
     });
@@ -3500,7 +3543,12 @@ describe("statement spending review and re-import", () => {
   /** A rerun over unchanged inputs is a fixed point: it writes and proposes nothing. */
   const expectFixedPoint = async () => {
     const scopes = [
-      ...(await getDb(ctx.db).select().from(sourceOccurrence)).map((row) => ({
+      ...(
+        await getDb(ctx.db)
+          .select()
+          .from(sourceTransactionRecord)
+          .where(isNotNull(sourceTransactionRecord.identityKind))
+      ).map((row) => ({
         kind: "bankEvent",
         key: row.id,
       })),
@@ -3727,8 +3775,13 @@ describe("statement spending review and re-import", () => {
     );
     const owners = await getDb(ctx.db)
       .select()
-      .from(sourceOccurrence)
-      .where(inArray(sourceOccurrence.providerIdentity, sourceIds));
+      .from(sourceTransactionRecord)
+      .where(
+        and(
+          isNotNull(sourceTransactionRecord.identityKind),
+          inArray(sourceTransactionRecord.providerIdentity, sourceIds),
+        ),
+      );
     // Install the accepted statement heads and predecessor charge scopes.
     const movements: Awaited<ReturnType<typeof seedBankTransaction>>[] = [];
     for (const [index, date] of dates.entries()) {
@@ -3747,7 +3800,7 @@ describe("statement spending review and re-import", () => {
       await householdWrite(ctx.db, (tx) =>
         withKernelApply(null, async () => {
           await repositoryQueries(tx).execute(sql`
-            UPDATE "SourceOccurrence" SET "acceptedTransactionId" = ${charge.id}::uuid,
+            UPDATE "SourceTransactionRecord" SET "acceptedTransactionId" = ${charge.id}::uuid,
               "accountId" = ${card.id}::uuid WHERE id = ${owner.id}::uuid
           `);
           await repositoryQueries(tx)
@@ -4035,8 +4088,8 @@ describe("statement spending review and re-import", () => {
       { sourceAliases: [] },
       ctx.actor,
     );
-    await emptyBaseline("bankEvent", observation!.occurrenceId);
-    const bankScope = { kind: "bankEvent", key: observation!.occurrenceId };
+    await emptyBaseline("bankEvent", observation!.eventId);
+    const bankScope = { kind: "bankEvent", key: observation!.eventId };
     await decide(ctx.db, ctx.actor, [
       {
         channel: "assignment",
@@ -4155,13 +4208,13 @@ describe("statement spending review and re-import", () => {
       await householdWrite(ctx.db, (tx) =>
         withKernelApply(null, async () => {
           await repositoryQueries(tx).execute(sql`
-          UPDATE "SourceOccurrence" SET "acceptedTransactionId" = ${charge.id}::uuid,
-            "accountId" = ${setup.account.entityId}::uuid WHERE id = ${evidence!.occurrenceId}::uuid`);
+          UPDATE "SourceTransactionRecord" SET "acceptedTransactionId" = ${charge.id}::uuid,
+            "accountId" = ${setup.account.entityId}::uuid WHERE id = ${evidence!.eventId}::uuid`);
           await repositoryQueries(tx)
             .insert(recordKey)
             .values({
               scopeKind: "bankEvent",
-              scopeKey: evidence!.occurrenceId,
+              scopeKey: evidence!.eventId,
               entity: "financialTransaction",
               entityId: charge.id,
               naturalKey: `accepted:${charge.id}`,
@@ -4333,7 +4386,7 @@ describe("statement spending review and re-import", () => {
       .select()
       .from(sourceTransactionRecord)
       .where(sql`${sourceTransactionRecord.providerTransactionId} is null`);
-    const scope = { kind: "bankEvent", key: overlap!.occurrenceId };
+    const scope = { kind: "bankEvent", key: overlap!.eventId };
     await getDb(ctx.db)
       .insert(evidenceBinding)
       .values({
@@ -4412,7 +4465,10 @@ describe("statement spending review and re-import", () => {
       .select()
       .from(financialTransaction);
     const [booked] = (await ledgerRows()).purchases;
-    const [occurrence] = await getDb(ctx.db).select().from(sourceOccurrence);
+    const [occurrence] = await getDb(ctx.db)
+      .select()
+      .from(sourceTransactionRecord)
+      .where(isNotNull(sourceTransactionRecord.identityKind));
     await getDb(ctx.db).insert(evidenceBinding).values({
       factKind: "statementObservation",
       factId: occurrence!.currentObservationId!,
@@ -4467,17 +4523,17 @@ describe("statement spending review and re-import", () => {
     const [stale] = await getDb(ctx.db).select().from(financialTransaction);
     const posted = await recordRow("posted-charge", "2026-05-05", 48);
     await getDb(ctx.db)
-      .update(sourceOccurrence)
-      .set({ supersededByOccurrenceId: posted.occurrenceId })
-      .where(eq(sourceOccurrence.id, pending!.occurrenceId));
+      .update(sourceTransactionRecord)
+      .set({ supersededByEventId: posted.eventId })
+      .where(eq(sourceTransactionRecord.id, pending!.eventId));
     await changed(ctx.db, {
-      table: sourceOccurrence,
-      ids: [pending!.occurrenceId],
-      columns: ["supersededByOccurrenceId"],
+      table: sourceTransactionRecord,
+      ids: [pending!.eventId],
+      columns: ["supersededByEventId"],
     });
     await decideObservation(setup, posted.shortcode, "book");
     const outcomes = await reconcileNow(ctx.db, [
-      { kind: "bankEvent", key: pending!.occurrenceId },
+      { kind: "bankEvent", key: pending!.eventId },
       { kind: "purchaseEvent", key: stale!.id },
     ]);
     expect(outcomes.some((outcome) => outcome.error)).toBe(false);
@@ -4535,7 +4591,10 @@ describe("statement spending review and re-import", () => {
       costType: "materials",
       trade: "other",
     });
-    const [occurrence] = await getDb(ctx.db).select().from(sourceOccurrence);
+    const [occurrence] = await getDb(ctx.db)
+      .select()
+      .from(sourceTransactionRecord)
+      .where(isNotNull(sourceTransactionRecord.identityKind));
     await recordSourceTransactionRecords(
       ctx.db,
       recordSourceTransactionRecordsInput.parse({
@@ -4553,11 +4612,11 @@ describe("statement spending review and re-import", () => {
       await getDb(ctx.db).select().from(sourceTransactionRecord)
     ).find((row) => row.providerAmount === -4300n)!;
     await getDb(ctx.db)
-      .update(sourceOccurrence)
+      .update(sourceTransactionRecord)
       .set({ currentObservationId: revision.id, reviewState: "ready" })
-      .where(eq(sourceOccurrence.id, occurrence!.id));
+      .where(eq(sourceTransactionRecord.id, occurrence!.id));
     await changed(ctx.db, {
-      table: sourceOccurrence,
+      table: sourceTransactionRecord,
       ids: [occurrence!.id],
       columns: ["currentObservationId", "reviewState"],
     });
@@ -4756,7 +4815,10 @@ describe("statement spending review and re-import", () => {
             ctx.actor,
           ),
         );
-        const occurrences = await getDb(ctx.db).select().from(sourceOccurrence);
+        const occurrences = await getDb(ctx.db)
+          .select()
+          .from(sourceTransactionRecord)
+          .where(isNotNull(sourceTransactionRecord.identityKind));
         await withDatabaseOperationPhase("review", () =>
           decide(
             ctx.db,
@@ -4883,7 +4945,7 @@ describe("statement spending review and re-import", () => {
       (SELECT count(*)::int FROM "Purchase" WHERE "deletedAt" IS NULL) purchases,
       (SELECT count(*)::int FROM "Expense" WHERE "deletedAt" IS NULL) expenses,
       (SELECT count(*)::int FROM "FinancialTransactionAllocation" WHERE "deletedAt" IS NULL) allocations,
-      (SELECT count(*)::int FROM "EvidenceBinding" WHERE "factKind"=${"sourceOccurrence"}) bindings,
+      (SELECT count(*)::int FROM "EvidenceBinding" WHERE "scopeKind"='purchaseEvent' AND "factKind"=${"statementObservation"}) bindings,
       (SELECT sum("costMinor")::text FROM "Expense" WHERE "deletedAt" IS NULL) cost,
       (SELECT sum("amountMinor")::text FROM "FinancialTransactionAllocation" WHERE "deletedAt" IS NULL) allocated`);
     expect(totals.rows[0]).toEqual({

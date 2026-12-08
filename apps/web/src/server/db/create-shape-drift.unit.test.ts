@@ -67,7 +67,7 @@ const VIRTUAL_CREATE_INPUTS: EntityFieldNotes = {
       "settlement link lives on FinancialTransactionAllocation, not the row",
     allocations: "writes FinancialTransactionAllocation rows",
     sourceRefs:
-      "assigns SourceOccurrence acceptance or appends evidence aliases",
+      "assigns SourceTransactionRecord event acceptance or appends evidence aliases",
   },
   ledgerTransfer: {
     sourceClaims: "writes LedgerSourceClaim provenance rows",

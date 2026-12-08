@@ -101,7 +101,7 @@ export type WorkItemScopeRef = {
  * pass `workItemConsumers(registry)` instead.
  */
 const PRODUCTION_WORK_CONSUMERS: readonly WorkItemConsumer[] = [
-  { entity: "sourceOccurrence", kind: "bankEvent" },
+  { entity: "sourceTransactionRecord", kind: "bankEvent" },
   { entity: "financialTransaction", kind: "purchaseEvent" },
   { entity: entitySchema.enum.email, kind: "emailState" },
   { entity: entitySchema.enum.run, kind: PREPARED_IMPORT_SCOPE },
@@ -267,7 +267,7 @@ function projectWorkItemsSql(
         AND ${notDeleted(publicEntity)} AND e."mergedIntoId" IS NULL
       ORDER BY ref."scopeKind", ref."scopeKey", ref."preferPurchase", ref.related,
         (ref."preferPurchase" AND e.kind = ${entitySchema.enum.purchase}) DESC,
-        (e.kind = 'sourceOccurrence'), e.kind, e.shortcode
+        (e.kind = 'sourceTransactionRecord'), e.kind, e.shortcode
     )
     SELECT
       m."scopeKind",

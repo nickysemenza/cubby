@@ -43,8 +43,8 @@ export const { definition, readSchemas } = defineEntityModel(
     key: "financialTransaction",
     edges: [
       fkEdge({
-        column: "SourceOccurrence.acceptedTransactionId",
-        from: "sourceOccurrence",
+        column: "SourceTransactionRecord.acceptedTransactionId",
+        from: "sourceTransactionRecord",
         to: "financialTransaction",
         toEnd: {
           role: "history",
@@ -1580,7 +1580,10 @@ export const { definition, readSchemas } = defineEntityModel(
           table: "FinancialEvidenceAlias",
           match: { historicalTransactionId: "id" },
         },
-        { table: "SourceOccurrence", match: { acceptedTransactionId: "id" } },
+        {
+          table: "SourceTransactionRecord",
+          match: { acceptedTransactionId: "id" },
+        },
         { table: "FinancialAccount", match: { id: "accountId" } },
       ],
     },
@@ -1635,7 +1638,10 @@ export const { definition, readSchemas } = defineEntityModel(
       merge: false,
       dataQuality: {
         inputs: [
-          { table: "SourceOccurrence", match: { acceptedTransactionId: "id" } },
+          {
+            table: "SourceTransactionRecord",
+            match: { acceptedTransactionId: "id" },
+          },
           {
             table: "FinancialEvidenceAlias",
             match: { historicalTransactionId: "id" },
@@ -2022,8 +2028,8 @@ export default defineEntity(
       r.declare(
         r
           .derived("sourceTransactionRecord", "many", "transactionId", [
-            "SourceOccurrence.acceptedTransactionId",
-            "SourceTransactionRecord.occurrenceId",
+            "SourceTransactionRecord.acceptedTransactionId",
+            "SourceTransactionRecord.eventId",
           ])
           .named("sourceRecords", "Source transaction records", {
             sources: [

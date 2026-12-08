@@ -405,15 +405,6 @@ const EVIDENCE_OBSERVATIONS = new Map<string, readonly string[] | "*">(
     Decision: "*",
     PhotoInventoryEvidence: "*",
     ImageEvidence: "*",
-    SourceOccurrence: [
-      "source",
-      "identityKind",
-      "identityScope",
-      "providerIdentity",
-      "physicalImportId",
-      "physicalPosition",
-      "createdAt",
-    ],
     SourceTransactionRecord: [
       "factFingerprint",
       "batchId",
@@ -431,6 +422,11 @@ const EVIDENCE_OBSERVATIONS = new Map<string, readonly string[] | "*">(
       "sourceCategory",
       "providerStatus",
       "providerNotes",
+      "identityKind",
+      "identityScope",
+      "providerIdentity",
+      "physicalImportId",
+      "physicalPosition",
       "createdAt",
     ],
     Email: [

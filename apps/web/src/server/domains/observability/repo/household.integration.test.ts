@@ -266,11 +266,10 @@ it("traces an import receipt through the retained statement row to its occurrenc
   expect(trace.steps.map((s) => s.entity)).toEqual([
     "transactionImport",
     "sourceTransactionRecord",
-    "sourceOccurrence",
   ]);
   const reverse = await readRecordTrace(
     ctx.db,
-    trace.steps[2]!.shortcode,
+    trace.steps[1]!.shortcode,
     party.id,
   );
   expect(reverse.steps.map((s) => s.shortcode)).toEqual(

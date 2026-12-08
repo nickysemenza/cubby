@@ -75,6 +75,7 @@ function charge(
   return {
     occurrence: fromPartial<Occurrence>({
       id: occurrenceId,
+      eventId: occurrenceId,
       source,
       identityKind,
       reviewState: "ready",
@@ -83,13 +84,14 @@ function charge(
       currentObservationId: observationId,
       acceptedTransactionId: null,
       deletedAt: null,
+      retiredAt: null,
       withdrawnAt: null,
-      supersededByOccurrenceId: null,
+      supersededByEventId: null,
       replacementObservationId: null,
     }),
     observation: fromPartial<Observation>({
       id: observationId,
-      occurrenceId,
+      eventId: occurrenceId,
       source,
       batchId: nextId(),
       statementDate: "2026-03-14",

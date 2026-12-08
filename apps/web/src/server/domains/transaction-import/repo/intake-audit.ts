@@ -28,10 +28,7 @@ function evidenceChanges<T extends object>(
 
 /** Audit entries for evidence rows whose stored values changed, in `after` order. */
 export function evidenceAuditEntries<T extends { id: string }>(
-  entityKind:
-    | "sourceTransactionRecord"
-    | "transactionImport"
-    | "sourceOccurrence",
+  entityKind: "sourceTransactionRecord" | "transactionImport",
   before: readonly T[],
   after: readonly T[],
 ): AuditEntryInput[] {
@@ -54,10 +51,7 @@ export function evidenceAuditEntries<T extends { id: string }>(
 export async function auditEvidenceRows<T extends { id: string }>(
   db: Database | DrizzleTransaction,
   actor: ActorContext,
-  entityKind:
-    | "sourceTransactionRecord"
-    | "transactionImport"
-    | "sourceOccurrence",
+  entityKind: "sourceTransactionRecord" | "transactionImport",
   before: readonly T[],
   after: readonly T[],
 ) {

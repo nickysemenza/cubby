@@ -39,7 +39,6 @@ const MONEY_GATE_ENTITIES = new Set<string>([
   "financialAccount",
   "ledgerTransfer",
   "sourceTransactionRecord",
-  "sourceOccurrence",
   "transactionImport",
   "spendingCategory",
   "vendorAccount",

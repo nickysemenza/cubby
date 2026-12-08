@@ -14,7 +14,6 @@ import { activeRecordKeySql } from "~/server/db/helpers/record-key";
 import { manualEntry, recordKey } from "~/server/db/kernel-schema";
 import {
   financialTransaction,
-  sourceOccurrence,
   sourceTransactionRecord,
   transactionImport,
 } from "~/server/db/schema";
@@ -35,7 +34,7 @@ import { amountDayValue } from "./money-read-indexes";
 
 export type BankInput = {
   key: string;
-  occurrence: typeof sourceOccurrence.$inferSelect | null;
+  occurrence: typeof sourceTransactionRecord.$inferSelect | null;
   observations: (typeof sourceTransactionRecord.$inferSelect)[];
   manual: typeof manualEntry.$inferSelect | null;
   accounts: Account[];
@@ -55,7 +54,7 @@ export type BankInput = {
   pendingAcceptances: ReadonlySet<string>;
   peers: {
     inBatch: boolean;
-    owner: typeof sourceOccurrence.$inferSelect;
+    owner: typeof sourceTransactionRecord.$inferSelect;
     observation: typeof sourceTransactionRecord.$inferSelect;
     transactionId: string | null;
     deferredToProviderId: string | null;
@@ -113,28 +112,28 @@ async function loadStrictV1Pairs(
       unbookedReady.map(({ key, input }) => [
         key,
         [
-          rowKey("SourceOccurrence", key),
+          rowKey("SourceTransactionRecord", key),
           ...input.peers
             .filter((p) => isNonProviderKind(p.owner.identityKind))
-            .map((p) => rowKey("SourceOccurrence", p.owner.id)),
+            .map((p) => rowKey("SourceTransactionRecord", p.owner.id)),
         ],
       ]),
     ),
     sql`
       WITH target_obs AS (
-        SELECT r."occurrenceId", r.id AS "observationId"
+        SELECT r."eventId", r.id AS "observationId"
         FROM "SourceTransactionRecord" r
-        WHERE r."occurrenceId" = ANY(${uuidArrayParam(v1CheckIds)})
+        WHERE r."eventId" = ANY(${uuidArrayParam(v1CheckIds)})
           AND ${notDeleted("r")}
       ),
       target_v1 AS (
-        SELECT a."occurrenceId", a.source, a.value
+        SELECT a."eventId", a.source, a.value
         FROM "FinancialEvidenceAlias" a
-        WHERE a."occurrenceId" = ANY(${uuidArrayParam(v1CheckIds)})
+        WHERE a."eventId" = ANY(${uuidArrayParam(v1CheckIds)})
           AND ${notDeleted("a")}
           AND a.value LIKE 'v1:%'
         UNION
-        SELECT COALESCE(a."occurrenceId", t."occurrenceId") AS "occurrenceId", a.source, a.value
+        SELECT COALESCE(a."eventId", t."eventId") AS "eventId", a.source, a.value
         FROM target_obs t
         JOIN "FinancialEvidenceAlias" a ON a."observationId" = t."observationId"
         WHERE ${notDeleted("a")}
@@ -160,12 +159,13 @@ async function loadStrictV1Pairs(
         LEFT JOIN "SourceTransactionRecord" r
           ON r.id = a."observationId"
          AND ${notDeleted("r")}
-        JOIN "SourceOccurrence" o
-          ON o.id = COALESCE(a."occurrenceId", r."occurrenceId")
+        JOIN "SourceTransactionRecord" o
+          ON o.id = COALESCE(a."eventId", r."eventId")
+         AND o.id = o."eventId"
          AND o.source = k.source
-         AND ${notDeleted("o")}
+         AND o."retiredAt" IS NULL
          AND o."withdrawnAt" IS NULL
-         AND o."supersededByOccurrenceId" IS NULL
+         AND o."supersededByEventId" IS NULL
          AND o.disposition = ${sourceTransactionRecordDisposition.enum.open}
         JOIN "SourceTransactionRecord" head
           ON head.id = o."currentObservationId"
@@ -325,7 +325,7 @@ export async function loadBankPeersAndTargets(
         (row) => linksByTarget[row.id] ?? [],
       );
       const linked = await scoped.rows(
-        sourceOccurrence,
+        sourceTransactionRecord,
         occurrenceLinks.map((link) => link.scopeKey),
       );
       const linkedHeads = await scoped.rows(
@@ -340,18 +340,18 @@ export async function loadBankPeersAndTargets(
         if (
           row &&
           row.source === head.source &&
-          !row.deletedAt &&
+          !row.retiredAt &&
           !row.withdrawnAt &&
-          !row.supersededByOccurrenceId
+          !row.supersededByEventId
         )
           input.sameSourceTargets.add(link.entityId);
         const own = input.occurrence;
         if (
           own &&
           row &&
-          !row.deletedAt &&
+          !row.retiredAt &&
           !row.withdrawnAt &&
-          !row.supersededByOccurrenceId &&
+          !row.supersededByEventId &&
           !row.replacementObservationId &&
           row.disposition === "open" &&
           row.reviewState === "ready" &&
@@ -376,7 +376,7 @@ export async function loadBankPeersAndTargets(
         ),
       );
       const otherNearby = nearby.filter(
-        (row) => row.occurrenceId !== key && !row.deletedAt,
+        (row) => row.eventId !== key && !row.deletedAt,
       );
       if (
         !input.candidates.length &&
@@ -389,25 +389,28 @@ export async function loadBankPeersAndTargets(
         return {
           key,
           input,
-          owners: new Map<string, typeof sourceOccurrence.$inferSelect>(),
+          owners: new Map<
+            string,
+            typeof sourceTransactionRecord.$inferSelect
+          >(),
           others: [],
         };
       const owners = otherNearby.length
         ? await scoped.rows(
-            sourceOccurrence,
-            otherNearby.map((row) => row.occurrenceId),
+            sourceTransactionRecord,
+            otherNearby.map((row) => row.eventId),
           )
-        : new Map<string, typeof sourceOccurrence.$inferSelect>();
+        : new Map<string, typeof sourceTransactionRecord.$inferSelect>();
       const others = otherNearby.filter(
-        (row) => owners.get(row.occurrenceId)?.currentObservationId === row.id,
+        (row) => owners.get(row.eventId)?.currentObservationId === row.id,
       );
       const hasCrossSource = others.some(
-        (row) => owners.get(row.occurrenceId)?.source !== head.source,
+        (row) => owners.get(row.eventId)?.source !== head.source,
       );
       const hasNonProvider =
         isNonProviderKind(input.occurrence?.identityKind) ||
         others.some((row) =>
-          isNonProviderKind(owners.get(row.occurrenceId)?.identityKind),
+          isNonProviderKind(owners.get(row.eventId)?.identityKind),
         );
       if (!input.candidates.length && !hasCrossSource && !hasNonProvider)
         return { key, input, owners, others: [] };
@@ -432,8 +435,7 @@ export async function loadBankPeersAndTargets(
     peerSets
       .filter(({ others }) => others.length > 0)
       .map(
-        ({ key, others }) =>
-          [key, others.map((row) => row.occurrenceId)] as const,
+        ({ key, others }) => [key, others.map((row) => row.eventId)] as const,
       ),
   );
   const allPeerIds = uniq([...peersByScope.values()].flat());
@@ -452,11 +454,11 @@ export async function loadBankPeersAndTargets(
   const bookedByScope = groupBy(booked, (row) => row.scopeKey);
   for (const { input, owners, others } of peerSets) {
     for (const row of others) {
-      const owner = owners.get(row.occurrenceId)!;
+      const owner = owners.get(row.eventId)!;
       if (
-        !owner.deletedAt &&
+        !owner.retiredAt &&
         !owner.withdrawnAt &&
-        !owner.supersededByOccurrenceId &&
+        !owner.supersededByEventId &&
         owner.disposition !== "ignored"
       )
         input.peers.push({
@@ -494,7 +496,7 @@ export async function loadBankPeersAndTargets(
         unbookedWithCandidates.map(({ key, input }) => [
           key,
           [
-            rowKey("SourceOccurrence", key),
+            rowKey("SourceTransactionRecord", key),
             ...input.candidates.map((row) =>
               rowKey("FinancialTransaction", row.id),
             ),
@@ -503,23 +505,23 @@ export async function loadBankPeersAndTargets(
       ),
       sql`
         WITH scope_obs AS (
-          SELECT r."occurrenceId", r.id AS "observationId"
+          SELECT r."eventId", r.id AS "observationId"
           FROM "SourceTransactionRecord" r
-          WHERE r."occurrenceId" = ANY(${uuidArrayParam(scopeIds)})
+          WHERE r."eventId" = ANY(${uuidArrayParam(scopeIds)})
             AND ${notDeleted("r")}
         ),
         evidence AS (
-          SELECT a."occurrenceId", a.source, a.value
+          SELECT a."eventId", a.source, a.value
           FROM "FinancialEvidenceAlias" a
-          WHERE a."occurrenceId" = ANY(${uuidArrayParam(scopeIds)})
+          WHERE a."eventId" = ANY(${uuidArrayParam(scopeIds)})
             AND ${notDeleted("a")}
           UNION
-          SELECT COALESCE(a."occurrenceId", s."occurrenceId") AS "occurrenceId", a.source, a.value
+          SELECT COALESCE(a."eventId", s."eventId") AS "eventId", a.source, a.value
           FROM scope_obs s
           JOIN "FinancialEvidenceAlias" a ON a."observationId" = s."observationId"
           WHERE ${notDeleted("a")}
         )
-        SELECT DISTINCT e."occurrenceId"::text AS "occurrenceId",
+        SELECT DISTINCT e."eventId"::text AS "occurrenceId",
           b."historicalTransactionId"::text AS "transactionId"
         FROM evidence e
         JOIN "FinancialEvidenceAlias" b

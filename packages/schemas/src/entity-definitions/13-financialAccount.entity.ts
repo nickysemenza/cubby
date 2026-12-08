@@ -59,15 +59,15 @@ export const { definition, readSchemas } = defineEntityModel({
       },
     }),
     fkEdge({
-      column: "SourceOccurrence.accountId",
-      from: "sourceOccurrence",
+      column: "SourceTransactionRecord.accountId",
+      from: "sourceTransactionRecord",
       to: "financialAccount",
       ordinary: true,
       toEnd: {
         role: "reference",
-        label: "Source occurrences",
+        label: "Source transaction records",
         description:
-          "Source occurrence accountId references Financial Account.",
+          "Source transaction record accountId references Financial Account.",
       },
       order: 3,
       onDelete: {

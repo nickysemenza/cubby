@@ -376,8 +376,11 @@ export const settlementReferencePredicate = (
          WHERE settlement_ref."historicalTransactionId" = ${ftxAlias}."id"
            AND ${liveAliasSqlText("settlement_ref")}
        )
-       OR EXISTS (SELECT 1 FROM "SourceOccurrence" source_occurrence
-         WHERE source_occurrence."acceptedTransactionId"=${ftxAlias}."id" AND ${liveAliasSqlText("source_occurrence")})
+       -- includes-deleted: anchor event lifecycle uses retiredAt
+       OR EXISTS (
+         SELECT 1 FROM "SourceTransactionRecord" source_occurrence
+         WHERE source_occurrence.id=source_occurrence."eventId" AND source_occurrence."retiredAt" IS NULL
+           AND source_occurrence."acceptedTransactionId"=${ftxAlias}."id")
        OR ${accountAlias}."identity"->>'kind' = 'cash'
      )`;
 

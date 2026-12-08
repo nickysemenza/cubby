@@ -60,10 +60,8 @@ async function buildEntityRecordsQuery(
       if (!table)
         throw new Error(`Shortcode entity ${kind} has no payload table`);
       const payload = sql.identifier(table);
-      // An immutable payload has no update clock; its creation is its latest fact change.
       const columns = getTableColumns(SHORTCODE_TABLE[kind]);
-      const updatedAt =
-        "updatedAt" in columns ? columns.updatedAt : columns.createdAt;
+      const updatedAt = columns.updatedAt;
       const id = sql`${payload}."id"`;
       const fields = {
         name: sql`${await labelSql(kind, `"${table}"`)} AS name`,

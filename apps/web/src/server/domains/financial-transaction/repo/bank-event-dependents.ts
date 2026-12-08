@@ -34,9 +34,9 @@ import {
   transactionCandidates,
 } from "./money-read-indexes";
 
-/** Statement scopes (occurrence ids) and manual scopes accepting `ids`. */
+/** Statement scopes (event ids) and manual scopes accepting `ids`. */
 const acceptingScopes = (ids: readonly string[]) => sql`
-  SELECT occurrence.id::text AS key FROM "SourceOccurrence" occurrence
+  SELECT occurrence.id::text AS key FROM "SourceTransactionRecord" occurrence
   WHERE occurrence."acceptedTransactionId" = ANY(${uuidArrayParam(ids)})
   UNION
   SELECT 'manual:' || entry.id::text AS key FROM "ManualEntry" entry
@@ -59,7 +59,7 @@ const amountDays = (values: readonly string[]) => sql`
  */
 // includes-merged-record-key -- dependent invalidation treats any booked or merged bankEvent as already booked
 const statementsNear = (pairs: SQL) => sql`
-  SELECT DISTINCT observation."occurrenceId"::text AS key FROM (${pairs}) near
+  SELECT DISTINCT observation."eventId"::text AS key FROM (${pairs}) near
   CROSS JOIN generate_series(${-POSTING_WINDOW_DAYS}::integer, ${POSTING_WINDOW_DAYS}::integer) AS shift(days)
   JOIN "SourceTransactionRecord" observation
     ON observation."statementDate" = near.day + shift.days
@@ -67,7 +67,7 @@ const statementsNear = (pairs: SQL) => sql`
   WHERE NOT EXISTS (
     SELECT 1 FROM "RecordKey" owner
     WHERE owner."scopeKind" = 'bankEvent'
-      AND owner."scopeKey" = observation."occurrenceId"::text
+      AND owner."scopeKey" = observation."eventId"::text
       AND owner.entity = ${"financialTransaction"}
   )`;
 
@@ -75,29 +75,6 @@ const statementsNear = (pairs: SQL) => sql`
 const transactionDays = (transactions: SQL) => sql`
   SELECT abs(moved."amountMinor") AS amount, coalesce(moved."transactionDate", moved."postedDate") AS day
   FROM "FinancialTransaction" moved WHERE moved.id IN (${transactions})`;
-
-/**
- * Statement scopes that can read the occurrences `ids` as a peer or linked
- * occurrence, or read their heads as the posted head of a candidate: every
- * scope near one of their observations or of a transaction they accept or own.
- */
-const statementsReadingOccurrences = (ids: readonly string[]) => sql`
-  SELECT unnest(${textArrayParam(ids)}) AS key
-  UNION
-  ${statementsNear(sql`
-    SELECT abs(observation."providerAmountMinor") AS amount, observation."statementDate" AS day
-    FROM "SourceTransactionRecord" observation WHERE observation."occurrenceId" = ANY(${uuidArrayParam(ids)})
-    UNION
-    ${transactionDays(
-      // includes-merged-record-key -- dependent invalidation follows occurrence ownership across merged keys
-      sql`
-      SELECT occurrence."acceptedTransactionId" FROM "SourceOccurrence" occurrence
-      WHERE occurrence.id = ANY(${uuidArrayParam(ids)})
-      UNION
-      SELECT owner."entityId" FROM "RecordKey" owner
-      WHERE owner."scopeKind" = 'bankEvent' AND owner.entity = ${"financialTransaction"}
-        AND owner."scopeKey" = ANY(${textArrayParam(ids)})`,
-    )}`)}`;
 
 /** Every known payment-notice scope. */
 const noticeScopes = sql`
@@ -136,12 +113,12 @@ const scopesOfAccounts = (accounts: SQL) => sql`
     WHERE owner."scopeKind" = 'bankEvent' AND owner.entity = ${"financialTransaction"}
     UNION
     SELECT occurrence.id::text AS key
-    FROM "SourceOccurrence" occurrence
+    FROM "SourceTransactionRecord" occurrence
     JOIN "FinancialTransaction" ft ON ft.id = occurrence."acceptedTransactionId"
     JOIN account ON account.id = ft."accountId"
     UNION
     SELECT occurrence.id::text AS key
-    FROM "SourceOccurrence" occurrence
+    FROM "SourceTransactionRecord" occurrence
     JOIN account ON account.id = occurrence."accountId"
     UNION
     SELECT substring(d.subject FROM 6) AS key
@@ -174,29 +151,37 @@ export const bankEventDependents = (
 ): Dependents => ({
   rules: [
     { family: "occurrence:", scopes: valuesAsScopeKeys },
-    rowRule("row:SourceOccurrence:", statementsReadingOccurrences),
     rowRule(
       "row:SourceTransactionRecord:",
       (ids) => sql`
           WITH occurrence AS (
-            SELECT observation."occurrenceId"::text AS id FROM "SourceTransactionRecord" observation
+            SELECT observation."eventId"::text AS id FROM "SourceTransactionRecord" observation
             WHERE observation.id = ANY(${uuidArrayParam(ids)})
+            UNION
+            SELECT unnest(${textArrayParam(ids)}) AS id
           )
           SELECT id AS key FROM occurrence
           UNION
           ${statementsNear(sql`
             SELECT abs(observation."providerAmountMinor") AS amount, observation."statementDate" AS day
             FROM "SourceTransactionRecord" observation
-            WHERE observation."occurrenceId"::text IN (SELECT id FROM occurrence)
+            WHERE observation."eventId"::text IN (SELECT id FROM occurrence)
             UNION
-            ${transactionDays(sql`
-              SELECT accepted."acceptedTransactionId" FROM "SourceOccurrence" accepted
-              WHERE accepted.id::text IN (SELECT id FROM occurrence)`)}`)}`,
+            ${transactionDays(
+              // includes-merged-record-key -- dependent invalidation follows event ownership across merged keys
+              sql`
+              SELECT accepted."acceptedTransactionId" FROM "SourceTransactionRecord" accepted
+              WHERE accepted.id::text IN (SELECT id FROM occurrence)
+              UNION
+              SELECT owner."entityId" FROM "RecordKey" owner
+              WHERE owner."scopeKind" = 'bankEvent' AND owner.entity = ${"financialTransaction"}
+                AND owner."scopeKey" IN (SELECT id FROM occurrence)`,
+            )}`)}`,
     ),
     rowRule(
       "row:TransactionImport:",
       (ids) => sql`
-        SELECT observation."occurrenceId"::text AS key FROM "SourceTransactionRecord" observation
+        SELECT observation."eventId"::text AS key FROM "SourceTransactionRecord" observation
         WHERE observation."batchId" = ANY(${uuidArrayParam(ids)})`,
     ),
     rowRule("manual:", acceptingScopes),
@@ -215,7 +200,7 @@ export const bankEventDependents = (
     rowRule("decision:purchaseEvent:", (ids) =>
       recordOwners("bankEvent", "financialTransaction", ids),
     ),
-    rowRule("decision:sourceOccurrence:", valuesAsScopeKeys),
+    rowRule("decision:sourceTransactionRecord:", valuesAsScopeKeys),
     {
       family: "record:financialTransaction:",
       scopes: (ids) =>
@@ -246,7 +231,7 @@ export const bankEventDependents = (
     {
       family: `index:${manualHistory.name}:`,
       scopes: (merchants) => sql`
-        SELECT observation."occurrenceId"::text AS key FROM "SourceTransactionRecord" observation
+        SELECT observation."eventId"::text AS key FROM "SourceTransactionRecord" observation
         WHERE lower(regexp_replace(observation.merchant, '\\s', '', 'g')) = ANY(${textArrayParam(
           merchants.map((merchant) =>
             merchant.replace(/\s/gu, "").toLowerCase(),
@@ -308,27 +293,27 @@ export const bankEventDependents = (
         if (externals.length)
           // includes-merged-record-key -- dependent invalidation treats any booked or merged bankEvent as already booked
           parts.push(sql`
-            SELECT observation."occurrenceId"::text AS key
+            SELECT observation."eventId"::text AS key
             FROM "SourceTransactionRecord" observation
             JOIN "TransactionImport" batch ON batch.id = observation."batchId"
             WHERE (batch.source || chr(31) || coalesce(observation."providerAccountId", '')) = ANY(${textArrayParam(externals)})
               AND NOT EXISTS (
                 SELECT 1 FROM "RecordKey" owner
                 WHERE owner."scopeKind" = 'bankEvent'
-                  AND owner."scopeKey" = observation."occurrenceId"::text
+                  AND owner."scopeKey" = observation."eventId"::text
                   AND owner.entity = ${"financialTransaction"}
               )`);
         if (descriptors.length)
           // includes-merged-record-key -- dependent invalidation treats any booked or merged bankEvent as already booked
           parts.push(sql`
-            SELECT observation."occurrenceId"::text AS key
+            SELECT observation."eventId"::text AS key
             FROM "SourceTransactionRecord" observation
             JOIN "TransactionImport" batch ON batch.id = observation."batchId"
             WHERE (batch.source || chr(31) || lower(regexp_replace(trim(coalesce(observation."accountDescriptor", '')), '\\s+', ' ', 'g'))) = ANY(${textArrayParam(descriptors)})
               AND NOT EXISTS (
                 SELECT 1 FROM "RecordKey" owner
                 WHERE owner."scopeKind" = 'bankEvent'
-                  AND owner."scopeKey" = observation."occurrenceId"::text
+                  AND owner."scopeKey" = observation."eventId"::text
                   AND owner.entity = ${"financialTransaction"}
               )`);
         return parts.length ? sql.join(parts, sql` UNION `) : noScopes;
@@ -342,7 +327,7 @@ export const bankEventDependents = (
         if (!lastFours.length) return noScopes;
         // includes-merged-record-key -- dependent invalidation treats any booked or merged bankEvent as already booked
         return sql`
-          SELECT observation."occurrenceId"::text AS key
+          SELECT observation."eventId"::text AS key
           FROM "SourceTransactionRecord" observation
           WHERE EXISTS (
             SELECT 1 FROM unnest(${textArrayParam(lastFours)}) AS d(last4)
@@ -351,7 +336,7 @@ export const bankEventDependents = (
             AND NOT EXISTS (
               SELECT 1 FROM "RecordKey" owner
               WHERE owner."scopeKind" = 'bankEvent'
-                AND owner."scopeKey" = observation."occurrenceId"::text
+                AND owner."scopeKey" = observation."eventId"::text
                 AND owner.entity = ${"financialTransaction"}
             )`;
       },

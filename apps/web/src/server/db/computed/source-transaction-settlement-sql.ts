@@ -21,7 +21,7 @@ function settlementRows(recordIds?: SQL, transactionIds?: SQL): SQL {
           UNION
           SELECT observed.source, observed.value
           FROM "SourceTransactionRecord" record
-          JOIN "FinancialEvidenceAlias" observed ON observed."occurrenceId" = record."occurrenceId"
+          JOIN "FinancialEvidenceAlias" observed ON observed."eventId" = record."eventId"
           WHERE ${notDeleted("record")} ${roots}
         ) requested
         JOIN "FinancialEvidenceAlias" binding
@@ -37,8 +37,8 @@ function settlementRows(recordIds?: SQL, transactionIds?: SQL): SQL {
   return sql`${history}
   SELECT record.id AS "record", ft.id AS "transaction"
   FROM "SourceTransactionRecord" record
-  JOIN "SourceOccurrence" occurrence ON occurrence.id = record."occurrenceId"
-  JOIN "FinancialTransaction" ft ON ft.id = occurrence."acceptedTransactionId" AND ${notDeleted("ft")}
+  JOIN "SourceTransactionRecord" owner ON owner.id = record."eventId"
+  JOIN "FinancialTransaction" ft ON ft.id = owner."acceptedTransactionId" AND ${notDeleted("ft")}
   WHERE ${notDeleted("record")} ${roots}
     ${transactionIds ? sql`AND ft.id IN (${transactionIds})` : sql``}
   UNION
@@ -50,7 +50,7 @@ function settlementRows(recordIds?: SQL, transactionIds?: SQL): SQL {
     ${transactionIds ? sql`AND historical.id IN (${transactionIds})` : sql``}
   UNION
   SELECT record.id, historical.id FROM "SourceTransactionRecord" record
-  JOIN "FinancialEvidenceAlias" observed ON observed."occurrenceId" = record."occurrenceId"
+  JOIN "FinancialEvidenceAlias" observed ON observed."eventId" = record."eventId"
   ${historical}
   WHERE ${notDeleted("record")} ${roots}
     ${transactionIds ? sql`AND historical.id IN (${transactionIds})` : sql``}`;

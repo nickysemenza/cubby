@@ -33,6 +33,7 @@ import {
   statementSellerSubject,
 } from "@cubby/schemas/statement-answers";
 import { and, eq, inArray, isNull, sql } from "drizzle-orm";
+import { alias } from "drizzle-orm/pg-core";
 import { z } from "zod";
 
 import type { Database } from "~/server/db/database";
@@ -42,7 +43,6 @@ import {
   financialAccount,
   financialTransaction,
   ledgerParty,
-  sourceOccurrence,
   sourceTransactionRecord,
   vendor,
 } from "~/server/db/schema";
@@ -246,6 +246,7 @@ async function recordAccountAlias(
   answer: GroupAnswer,
 ): Promise<Saved> {
   const q = getDb(db);
+  const owner = alias(sourceTransactionRecord, "owner");
   const [head] = await q
     .select({
       id: sourceTransactionRecord.id,
@@ -255,18 +256,19 @@ async function recordAccountAlias(
       providerData: sourceTransactionRecord.providerData,
       date: sourceTransactionRecord.statementDate,
     })
-    .from(sourceOccurrence)
+    .from(owner)
     .innerJoin(
       sourceTransactionRecord,
-      eq(sourceTransactionRecord.id, sourceOccurrence.currentObservationId),
+      eq(sourceTransactionRecord.id, owner.currentObservationId),
     )
     .where(
       and(
-        sql`${sourceOccurrence.id} = ${answerUuid(occurrenceId)}::uuid`,
-        notDeleted(sourceOccurrence),
+        sql`${owner.id} = ${answerUuid(occurrenceId)}::uuid`,
+        eq(owner.id, owner.eventId),
+        isNull(owner.retiredAt),
         notDeleted(sourceTransactionRecord),
-        sql`${sourceOccurrence.reviewState} = ${"ready"} AND ${sourceOccurrence.disposition} <> ${"ignored"}
-        AND ${sourceOccurrence.withdrawnAt} IS NULL AND ${sourceOccurrence.supersededByOccurrenceId} IS NULL`,
+        sql`${owner.reviewState} = ${"ready"} AND ${owner.disposition} <> ${"ignored"}
+        AND ${owner.withdrawnAt} IS NULL AND ${owner.supersededByEventId} IS NULL`,
       ),
     )
     .limit(1);
@@ -324,7 +326,7 @@ async function recordAccountAlias(
       SELECT DISTINCT coalesce(r."providerAccountId",
         CASE WHEN r.source = ${"monarch"} THEN coalesce(r."providerData"->>'account_id', r."providerData"#>>'{account,id}', r."providerData"#>>'{transaction,account_id}') END
       ) AS provider, coalesce(t."accountId", o."accountId")::text AS account
-      FROM "SourceTransactionRecord" r LEFT JOIN "SourceOccurrence" o ON o.id = r."occurrenceId" AND ${notDeleted("o")}
+      FROM "SourceTransactionRecord" r LEFT JOIN "SourceTransactionRecord" o ON o.id = r."eventId" AND o."retiredAt" IS NULL
       LEFT JOIN "RecordKey" k ON k."scopeKind" = 'bankEvent' AND k."scopeKey" = o.id::text
         AND k.entity = ${"financialTransaction"} AND k."mergedAt" IS NULL AND k."rejectedAt" IS NULL
       LEFT JOIN "FinancialTransaction" t ON t.id = coalesce(o."acceptedTransactionId", k."entityId") AND ${notDeleted("t")}

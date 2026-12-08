@@ -2,9 +2,14 @@ import { createHash } from "node:crypto";
 
 import { z } from "zod";
 
-/** Normalize dates and optional properties before hashing persisted JSON inputs. */
+/** Normalize dates, bigints, and optional properties before hashing persisted JSON inputs. */
 export const jsonSnapshot = z.preprocess(
-  (value) => JSON.parse(JSON.stringify(value ?? null)),
+  (value) =>
+    JSON.parse(
+      JSON.stringify(value ?? null, (_, item) =>
+        typeof item === "bigint" ? item.toString() : item,
+      ),
+    ),
   z.json(),
 );
 

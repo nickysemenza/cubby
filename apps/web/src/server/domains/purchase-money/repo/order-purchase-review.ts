@@ -408,11 +408,13 @@ async function readWokenOrderTargets(
               AND account."ledgerPartyId" <> ${exactOrder.ledgerPartyId}))`
         : sql`
       (wait.on_->>'kind' = ${"purchase"} AND p.id::text = wait.on_->>'purchaseId')
+      -- includes-deleted: anchor event lifecycle uses retiredAt
       OR (wait.on_->>'kind' = ${"payment"} AND EXISTS (
         SELECT 1 FROM ${financialTransactionAllocation} allocation
         JOIN "FinancialTransaction" t ON t.id = allocation."transactionId" AND ${notDeleted("t")}
-        JOIN "SourceOccurrence" occurrence ON occurrence."acceptedTransactionId" = t.id
-          AND occurrence."withdrawnAt" IS NULL AND ${notDeleted("occurrence")}
+        JOIN "SourceTransactionRecord" occurrence ON occurrence.id = occurrence."eventId"
+          AND occurrence."acceptedTransactionId" = t.id
+          AND occurrence."withdrawnAt" IS NULL AND occurrence."retiredAt" IS NULL
         WHERE allocation."purchaseId" = p.id AND ${notDeleted("allocation")}
           AND t."amountMinor" = (wait.on_->>'amountMinor')::bigint
           AND coalesce(t."postedDate", t."transactionDate")

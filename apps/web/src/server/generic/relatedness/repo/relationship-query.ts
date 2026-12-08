@@ -111,9 +111,9 @@ export function relationshipQueryTargets(
   ) {
     if (!outgoing && query.kind === "sourceObservationWithdrawal") {
       return sql`SELECT candidate.*
-        FROM "SourceOccurrence" o
-        JOIN "SourceTransactionRecord" candidate ON candidate."occurrenceId" = o.id
-        WHERE o."withdrawalImportId" = ${sourceId}`;
+        FROM "SourceTransactionRecord" o
+        JOIN "SourceTransactionRecord" candidate ON candidate."eventId" = o.id
+        WHERE o.id = o."eventId" AND o."withdrawalImportId" = ${sourceId}`;
     }
     if (!outgoing && query.kind === "sourceObservationAccount") {
       const accountKind = sqlEnumConstant(
@@ -135,7 +135,7 @@ export function relationshipQueryTargets(
         ),
         latest_account_decisions AS MATERIALIZED (
           SELECT DISTINCT ON (d.subject)
-            substring(d.subject FROM 6)::uuid AS "occurrenceId",
+            substring(d.subject FROM 6)::uuid AS "eventId",
             d.value #>> '{}' AS val
           FROM "Decision" d
           WHERE d.subject LIKE 'bank:%'
@@ -146,17 +146,17 @@ export function relationshipQueryTargets(
         ),
         matching_occurrences AS (
           SELECT o.id
-          FROM "SourceOccurrence" o
-          LEFT JOIN latest_account_decisions d ON d."occurrenceId" = o.id
-          WHERE o."accountId" = ${sourceId} AND d."occurrenceId" IS NULL
+          FROM "SourceTransactionRecord" o
+          LEFT JOIN latest_account_decisions d ON d."eventId" = o.id
+          WHERE o.id = o."eventId" AND o."accountId" = ${sourceId} AND d."eventId" IS NULL
           UNION
-          SELECT d."occurrenceId" AS id
+          SELECT d."eventId" AS id
           FROM latest_account_decisions d
           JOIN target_refs tr ON tr.ref = d.val OR tr.ref = upper(btrim(d.val))
         )
         SELECT candidate.*
         FROM matching_occurrences m
-        JOIN "SourceTransactionRecord" candidate ON candidate."occurrenceId" = m.id`;
+        JOIN "SourceTransactionRecord" candidate ON candidate."eventId" = m.id`;
     }
     const field = sql.identifier(
       query.kind === "sourceObservationAccount"

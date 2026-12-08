@@ -69,7 +69,7 @@ const sourceRead = {
   media: true,
   references: {
     source: { kind: "public" },
-    occurrenceId: { kind: "lookup", missing: "null", includeDeleted: true },
+    eventId: { kind: "lookup", missing: "null", includeDeleted: true },
     accountId: { kind: "public" },
     batchId: { kind: "lookup", missing: "error", includeDeleted: true },
     withdrawalImportId: {

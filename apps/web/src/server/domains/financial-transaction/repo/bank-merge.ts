@@ -6,7 +6,7 @@ import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import {
   financialTransaction,
   financialTransactionAllocation,
-  sourceOccurrence,
+  sourceTransactionRecord,
 } from "~/server/db/schema";
 import { createAppError } from "~/server/errors/app-error";
 import { finalizeMerge } from "~/server/generic/merge/repo/core";
@@ -65,17 +65,17 @@ export const mergeBankEvents: MergePort = async (
     toId: keep.id,
   });
   const moved = await q
-    .update(sourceOccurrence)
+    .update(sourceTransactionRecord)
     .set({ acceptedTransactionId: keep.id })
     .where(
       inArray(
-        sourceOccurrence.acceptedTransactionId,
+        sourceTransactionRecord.acceptedTransactionId,
         loserIds.map((id) => parseEntityId("financialTransaction", id)),
       ),
     )
-    .returning({ id: sourceOccurrence.id });
+    .returning({ id: sourceTransactionRecord.id });
   await changed(db, {
-    table: sourceOccurrence,
+    table: sourceTransactionRecord,
     ids: moved.map((row) => row.id),
     columns: ["acceptedTransactionId"],
   });

@@ -376,7 +376,7 @@ function buildScheduledPassRows(
     const canRunNow = viewerCanRunNow && scheduledPassCanRunNow(pass, nowMs);
     const record: BackgroundWorkItem["record"] =
       pass.name === CLASSIFY_HISTORY && historyTarget?.shortcode
-        ? { entity: "sourceOccurrence", id: historyTarget.shortcode }
+        ? { entity: "sourceTransactionRecord", id: historyTarget.shortcode }
         : null;
 
     rows.push({
@@ -704,7 +704,7 @@ export async function readBackgroundWork(
     ),
   );
   const consumerScopes = [
-    { kind: "bankEvent", entity: "sourceOccurrence" },
+    { kind: "bankEvent", entity: "sourceTransactionRecord" },
     ...capabilityScopes,
     ...[...kernel.registry.reconcilers.values()].flatMap((reconciler) =>
       reconciler.writes.flatMap((target) => {
@@ -772,9 +772,9 @@ export async function readBackgroundWork(
             ELSE stored.gap->>'input' END AS reason
         FROM "ScopeState" s
         JOIN LATERAL (
-          SELECT 1 FROM "SourceOccurrence" o
+          SELECT 1 FROM "SourceTransactionRecord" o
           WHERE o.id = CASE WHEN pg_input_is_valid(s."scopeKey", ${"uuid"}) THEN s."scopeKey"::uuid END
-            AND ${notDeleted("o")} AND o."withdrawnAt" IS NULL AND o."supersededByOccurrenceId" IS NULL
+            AND o.id = o."eventId" AND o."retiredAt" IS NULL AND o."withdrawnAt" IS NULL AND o."supersededByEventId" IS NULL
             AND o.disposition = ${"open"} OFFSET 0
         ) live ON true CROSS JOIN LATERAL jsonb_array_elements(s.gaps) stored(gap)
         WHERE ${openScopeWorkWhere(sql`s.gaps`, sql`s."mergedIntoKey"`)}
@@ -1119,7 +1119,7 @@ export async function readBackgroundWork(
           FROM "StatementHistorySelection" s
           LEFT JOIN "Entity" e
             ON e.id = CASE WHEN pg_input_is_valid(s.cursor->>'active', ${"uuid"}::text) THEN (s.cursor->>'active')::uuid END
-            AND e.kind = ${"sourceOccurrence"}::text
+            AND e.kind = ${"sourceTransactionRecord"}::text
             AND ${notDeleted("e")}
             AND e."mergedIntoId" IS NULL
           WHERE s."doneAt" IS NULL

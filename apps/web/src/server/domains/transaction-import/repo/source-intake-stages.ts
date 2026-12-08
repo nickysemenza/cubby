@@ -4,7 +4,7 @@ import { sourceOccurrenceIdentityKind } from "@cubby/schemas/source-occurrence-f
 import type { RecordSourceTransactionRecordsInput } from "@cubby/schemas/source-transaction-record";
 import { moneyToMinor } from "@cubby/shared";
 import { sha256Hex } from "@cubby/shared/sha256";
-import { and, eq, inArray, or, sql } from "drizzle-orm";
+import { and, eq, inArray, isNotNull, or, sql } from "drizzle-orm";
 import { z } from "zod";
 
 import type { DrizzleTransaction } from "~/server/db";
@@ -13,7 +13,6 @@ import { notDeleted } from "~/server/db/helpers/predicates";
 import { uuidArrayParam } from "~/server/db/helpers/query";
 import { requestedRows } from "~/server/db/helpers/requested";
 import {
-  sourceOccurrence,
   sourceTransactionRecord,
   transactionImport,
   transactionImportRecord,
@@ -52,7 +51,7 @@ import { canonicalJson, jsonSnapshot } from "~/server/lib/canonical-json";
 
 import { evidenceAuditEntries } from "./intake-audit";
 import { dirtySourceOccurrences } from "./source-event-dirty";
-import { occurrenceEvidence, statementEvidence } from "./statement-evidence";
+import { statementEvidence } from "./statement-evidence";
 
 const consolidatedProof = z.object({ kind: z.literal("consolidated") });
 
@@ -68,9 +67,11 @@ const identityKey = (identity: {
     identity.providerId,
     identity.position,
   ]);
-const storedIdentity = (owner: typeof sourceOccurrence.$inferSelect) => ({
-  kind: owner.identityKind,
-  scope: owner.identityScope,
+const storedIdentity = (
+  owner: typeof sourceTransactionRecord.$inferSelect,
+) => ({
+  kind: owner.identityKind!,
+  scope: owner.identityScope!,
   providerId: owner.providerIdentity,
   position: owner.physicalPosition,
 });
@@ -172,14 +173,10 @@ export async function prepareRows(
 }
 
 /**
- * New occurrences and their observations in one kernel append. Occurrences
- * carry their minted ids and insert first, so observations can name them.
+ * New observations (including fresh anchor rows with minted ids) in one kernel append.
  */
 async function appendIntake(
   tx: DrizzleTransaction,
-  occurrences: (Omit<typeof sourceOccurrence.$inferInsert, "shortcode"> & {
-    id: (typeof sourceOccurrence.$inferSelect)["id"];
-  })[],
   observations: Omit<
     typeof sourceTransactionRecord.$inferInsert,
     "shortcode"
@@ -187,37 +184,22 @@ async function appendIntake(
   changedKeys: readonly string[],
 ) {
   const query = unwrapDb(tx);
-  const facts =
-    occurrences.length || observations.length
-      ? await append(
-          databaseForTransaction(tx),
-          [
-            ...occurrences.map((row) => evidenceRow(occurrenceEvidence, row)),
-            ...observations.map((row) => evidenceRow(statementEvidence, row)),
-          ],
-          { changedKeys },
-        )
-      : [];
-  const idsOf = (kind: string) =>
-    facts.filter((fact) => fact.kind === kind).map((fact) => fact.id);
-  return {
-    occurrences: occurrences.length
-      ? await query
-          .select()
-          .from(sourceOccurrence)
-          .where(
-            sql`${sourceOccurrence.id} = ANY(${uuidArrayParam(idsOf(occurrenceEvidence.kind))})`,
-          )
-      : [],
-    observations: observations.length
-      ? await query
-          .select()
-          .from(sourceTransactionRecord)
-          .where(
-            sql`${sourceTransactionRecord.id} = ANY(${uuidArrayParam(idsOf(statementEvidence.kind))})`,
-          )
-      : [],
-  };
+  const facts = observations.length
+    ? await append(
+        databaseForTransaction(tx),
+        observations.map((row) => evidenceRow(statementEvidence, row)),
+        { changedKeys },
+      )
+    : [];
+  const ids = facts
+    .filter((fact) => fact.kind === statementEvidence.kind)
+    .map((fact) => fact.id);
+  return observations.length
+    ? await query
+        .select()
+        .from(sourceTransactionRecord)
+        .where(sql`${sourceTransactionRecord.id} = ANY(${uuidArrayParam(ids)})`)
+    : [];
 }
 
 /** Intake changes evidence/head state only. Unknown revision order never changes accepted money. */
@@ -312,8 +294,8 @@ export async function lockAndLoadSourceIntake(
       SELECT i.key, o.id AS owner FROM unique_incoming i
       JOIN "FinancialEvidenceAlias" a ON a.source=${source} AND a.value=i.reference
       JOIN "SourceTransactionRecord" r ON r.id=a."observationId" AND ${notDeleted("r")}
-      JOIN "SourceOccurrence" o ON o.id=r."occurrenceId" AND ${notDeleted("o")}
-        AND o."withdrawnAt" IS NULL AND o."supersededByOccurrenceId" IS NULL
+      JOIN "SourceTransactionRecord" o ON o.id=r."eventId" AND o."retiredAt" IS NULL
+        AND o."withdrawnAt" IS NULL AND o."supersededByEventId" IS NULL
       WHERE r."batchId" IS DISTINCT FROM ${existingBatch?.id ?? null}::uuid
       GROUP BY i.key, o.id
     )
@@ -322,40 +304,39 @@ export async function lockAndLoadSourceIntake(
       ).rows
     : [];
   const aliasOwnerIds = aliasMatches.map((match) => match.owner);
-  const memberOwnerIds = members.map(
-    (member) => member.observation.occurrenceId,
-  );
+  const memberOwnerIds = members.map((member) => member.observation.eventId);
   const possibleOwners = await query
     .select()
-    .from(sourceOccurrence)
+    .from(sourceTransactionRecord)
     .where(
       and(
-        eq(sourceOccurrence.source, source),
+        eq(sourceTransactionRecord.source, source),
+        isNotNull(sourceTransactionRecord.identityKind),
         or(
           aliasOwnerIds.length || memberOwnerIds.length
-            ? sql`${sourceOccurrence.id} = ANY(${uuidArrayParam([...aliasOwnerIds, ...memberOwnerIds])})`
+            ? sql`${sourceTransactionRecord.id} = ANY(${uuidArrayParam([...aliasOwnerIds, ...memberOwnerIds])})`
             : undefined,
           scopes.length
-            ? inArray(sourceOccurrence.identityScope, scopes)
+            ? inArray(sourceTransactionRecord.identityScope, scopes)
             : undefined,
           providerIds.length
-            ? inArray(sourceOccurrence.providerIdentity, providerIds)
+            ? inArray(sourceTransactionRecord.providerIdentity, providerIds)
             : undefined,
         ) ?? sql`false`,
       ),
     );
   const redirectIds = possibleOwners.flatMap((owner) =>
     consolidatedProof.safeParse(owner.identityProof).success &&
-    owner.supersededByOccurrenceId
-      ? [owner.supersededByOccurrenceId]
+    owner.supersededByEventId
+      ? [owner.supersededByEventId]
       : [],
   );
   if (redirectIds.length)
     possibleOwners.push(
       ...(await query
         .select()
-        .from(sourceOccurrence)
-        .where(inArray(sourceOccurrence.id, redirectIds))),
+        .from(sourceTransactionRecord)
+        .where(inArray(sourceTransactionRecord.id, redirectIds))),
     );
   const byKey = new Map(
     possibleOwners.map((owner) => [identityKey(storedIdentity(owner)), owner]),
@@ -379,19 +360,25 @@ export async function lockAndLoadSourceIntake(
   const locked = relevant.length
     ? await query
         .select()
-        .from(sourceOccurrence)
+        .from(sourceTransactionRecord)
         .where(
-          or(
-            inArray(
-              sourceOccurrence.id,
-              relevant.map((owner) => owner.id),
+          and(
+            isNotNull(sourceTransactionRecord.identityKind),
+            or(
+              inArray(
+                sourceTransactionRecord.id,
+                relevant.map((owner) => owner.id),
+              ),
+              targetIds.length
+                ? inArray(
+                    sourceTransactionRecord.acceptedTransactionId,
+                    targetIds,
+                  )
+                : undefined,
             ),
-            targetIds.length
-              ? inArray(sourceOccurrence.acceptedTransactionId, targetIds)
-              : undefined,
           ),
         )
-        .orderBy(sourceOccurrence.id)
+        .orderBy(sourceTransactionRecord.id)
         .for("update")
     : [];
   for (const owner of locked) {
@@ -411,13 +398,13 @@ export async function lockAndLoadSourceIntake(
   for (const reservation of locked) {
     if (consolidatedProof.safeParse(reservation.identityProof).success) {
       const survivor = locked.find(
-        (owner) => owner.id === reservation.supersededByOccurrenceId,
+        (owner) => owner.id === reservation.supersededByEventId,
       );
       if (!survivor)
         return constraintViolation(
           "A consolidated source reservation has no survivor.",
         );
-      if (survivor.deletedAt || survivor.source !== reservation.source)
+      if (survivor.retiredAt || survivor.source !== reservation.source)
         constraintViolation(
           "A consolidated source reservation has no current survivor.",
         );
@@ -431,9 +418,7 @@ export async function lockAndLoadSourceIntake(
     );
     const owner =
       member &&
-      locked.find(
-        (candidate) => candidate.id === member.observation.occurrenceId,
-      );
+      locked.find((candidate) => candidate.id === member.observation.eventId);
     if (owner) byKey.set(incoming.key, owner);
   }
   for (const match of aliasMatches) {
@@ -441,9 +426,9 @@ export async function lockAndLoadSourceIntake(
     if (
       !byKey.has(match.key) &&
       owner &&
-      !owner.deletedAt &&
+      !owner.retiredAt &&
       !owner.withdrawnAt &&
-      !owner.supersededByOccurrenceId
+      !owner.supersededByEventId
     )
       byKey.set(match.key, owner);
   }
@@ -458,7 +443,7 @@ export async function lockAndLoadSourceIntake(
     ? await query
         .select()
         .from(sourceTransactionRecord)
-        .where(inArray(sourceTransactionRecord.occurrenceId, ownerIds))
+        .where(inArray(sourceTransactionRecord.eventId, ownerIds))
         .orderBy(sourceTransactionRecord.createdAt, sourceTransactionRecord.id)
     : [];
   return {
@@ -480,28 +465,19 @@ export async function applySourceIntake(
 ) {
   const query = unwrapDb(tx);
   let batchId = plan.receipt.batchId;
-  const mintedOwners = new Map<string, typeof sourceOccurrence.$inferSelect>();
+  const mintedOwners = new Map<
+    string,
+    typeof sourceTransactionRecord.$inferSelect
+  >();
   let createdObservations: (typeof sourceTransactionRecord.$inferSelect)[] = [];
-  let afterOwners: (typeof sourceOccurrence.$inferSelect)[] = [];
+  let afterOwners: (typeof sourceTransactionRecord.$inferSelect)[] = [];
   let memberships: (typeof transactionImportRecord.$inferInsert)[] = [];
   // One audit insert for the whole intake.
   const audits: AuditEntryInput[] = [];
-  // New occurrences wait for their observations to share one append.
-  let staged: Parameters<typeof appendIntake>[1] = [];
   const mintedIds = new Map<
     string,
-    (typeof sourceOccurrence.$inferSelect)["id"]
+    (typeof sourceTransactionRecord.$inferSelect)["id"]
   >();
-  const flush = async (
-    observations: Parameters<typeof appendIntake>[2] = [],
-    changedKeys: readonly string[] = [],
-  ) => {
-    const appended = await appendIntake(tx, staged, observations, changedKeys);
-    staged = [];
-    for (const minted of appended.occurrences)
-      mintedOwners.set(identityKey(storedIdentity(minted)), minted);
-    return appended.observations;
-  };
   const requireBatch = () =>
     batchId ?? constraintViolation("The collection batch is missing.");
   const ownerId = (ref: OwnerRef) =>
@@ -513,16 +489,10 @@ export async function applySourceIntake(
       ? ref.id
       : createdObservations.find(
           (saved) =>
-            saved.occurrenceId === ownerId(ref.minted.owner) &&
+            saved.eventId === ownerId(ref.minted.owner) &&
             saved.factFingerprint === ref.minted.factFingerprint,
         )!.id;
   for (const write of plan.writes) {
-    if (
-      staged.length &&
-      write.kind !== "insert_observations" &&
-      write.kind !== "insert_occurrences"
-    )
-      await flush();
     switch (write.kind) {
       case "ensure_source":
         await ensureExternalSources(tx, [write.source]);
@@ -532,36 +502,52 @@ export async function applySourceIntake(
           await insertWithShortcode(tx, "transactionImport", write.values)
         ).id;
         break;
-      case "insert_occurrences":
-        for (const { key, values, positionedInBatch } of write.rows) {
-          const id = parseEntityId("sourceOccurrence", crypto.randomUUID());
-          mintedIds.set(key, id);
-          staged.push({
-            ...values,
-            id,
-            physicalImportId: positionedInBatch ? requireBatch() : null,
-          });
-        }
-        break;
       case "insert_observations": {
-        createdObservations = await flush(
-          write.rows.map(({ owner: ref, values }) => ({
-            ...values,
-            batchId: requireBatch(),
-            occurrenceId: ownerId(ref),
-          })),
+        const rowsToInsert = write.rows.map(
+          ({ owner: ref, anchor, values }) => {
+            if (anchor) {
+              const id = parseEntityId(
+                "sourceTransactionRecord",
+                crypto.randomUUID(),
+              );
+              mintedIds.set(anchor.key, id);
+              return {
+                ...values,
+                ...anchor.values,
+                id,
+                eventId: id,
+                batchId: requireBatch(),
+                physicalImportId: anchor.positionedInBatch
+                  ? requireBatch()
+                  : null,
+              };
+            }
+            return {
+              ...values,
+              batchId: requireBatch(),
+              eventId: ownerId(ref),
+            };
+          },
+        );
+        createdObservations = await appendIntake(
+          tx,
+          rowsToInsert,
           write.rows.flatMap(({ values, aliases }) =>
             [aliases.externalId, aliases.legacyExternalId].map((value) =>
               observedReferenceKey(values.source, value),
             ),
           ),
         );
+        for (const created of createdObservations) {
+          if (created.id === created.eventId && created.identityKind)
+            mintedOwners.set(identityKey(storedIdentity(created)), created);
+        }
         if (createdObservations.length) {
           await query.insert(financialEvidenceAlias).values(
             createdObservations.flatMap((observation) => {
               const planned = write.rows.find(
                 (row) =>
-                  ownerId(row.owner) === observation.occurrenceId &&
+                  ownerId(row.owner) === observation.eventId &&
                   row.factFingerprint === observation.factFingerprint,
               )!;
               return [
@@ -574,7 +560,7 @@ export async function applySourceIntake(
                 ...alias,
                 source: planned.values.source,
                 observationId: observation.id,
-                occurrenceId: observation.occurrenceId,
+                eventId: observation.eventId,
                 provenanceKey: `observation:${observation.id}:${alias.kind}`,
                 provenance: { kind: "source_observation" },
                 scopeEvidence: planned.aliases.scopeEvidence,
@@ -605,16 +591,16 @@ export async function applySourceIntake(
           "change",
         );
         afterOwners = await query
-          .update(sourceOccurrence)
+          .update(sourceTransactionRecord)
           .set({
             currentObservationId: sql`change.head`,
-            accountId: sql`COALESCE(${sourceOccurrence.accountId}, change.account_id)`,
+            accountId: sql`COALESCE(${sourceTransactionRecord.accountId}, change.account_id)`,
             reviewState: sql`change.state`,
             lastObservedAt: sql`change.observed::timestamp`,
             version: sql`change.version`,
           })
           .from(requestedChanges.from)
-          .where(eq(sourceOccurrence.id, sql`change.id`))
+          .where(eq(sourceTransactionRecord.id, sql`change.id`))
           .returning();
         await dirtySourceOccurrences(
           tx,
@@ -649,15 +635,17 @@ export async function applySourceIntake(
           });
         break;
       }
-      case "audit_occurrences":
+      case "audit_occurrences": {
+        const beforeIds = new Set(write.before.map((row) => row.id));
         audits.push(
           ...evidenceAuditEntries(
-            "sourceOccurrence",
+            "sourceTransactionRecord",
             write.before,
-            afterOwners,
+            afterOwners.filter((row) => beforeIds.has(row.id)),
           ),
         );
         break;
+      }
       case "audit_new_observations": {
         const newIds = createdObservations.map((row) => row.id);
         if (newIds.length)
@@ -682,17 +670,21 @@ export async function applySourceIntake(
         break;
       case "withdraw_occurrence": {
         const updated = await query
-          .update(sourceOccurrence)
+          .update(sourceTransactionRecord)
           .set({
             withdrawnAt: write.at,
             withdrawalImportId: requireBatch(),
             lastObservedAt: write.at,
-            version: sql`${sourceOccurrence.version} + 1`,
+            version: sql`${sourceTransactionRecord.version} + 1`,
           })
-          .where(eq(sourceOccurrence.id, write.owner.id))
+          .where(eq(sourceTransactionRecord.id, write.owner.id))
           .returning();
         audits.push(
-          ...evidenceAuditEntries("sourceOccurrence", [write.owner], updated),
+          ...evidenceAuditEntries(
+            "sourceTransactionRecord",
+            [write.owner],
+            updated,
+          ),
         );
         await dirtySourceOccurrences(
           tx,
@@ -743,7 +735,6 @@ export async function applySourceIntake(
       }
     }
   }
-  if (staged.length) await flush();
   await logAuditEntries(tx, actor, audits);
   const { outcome } = plan;
   return {

@@ -17,7 +17,6 @@ import {
   financialAccount,
   financialEvidenceAlias,
   financialTransaction,
-  sourceOccurrence,
   sourceTransactionRecord,
 } from "~/server/db/schema";
 import { sqlEnumConstant } from "~/server/db/sql-enum";
@@ -60,12 +59,12 @@ export async function lockAndLoadSourceIdentity(
   await enterHouseholdGate(tx);
   const initialOwners = await db
     .select()
-    .from(sourceOccurrence)
+    .from(sourceTransactionRecord)
     .where(
       or(
-        eq(sourceOccurrence.id, initial.occurrenceId),
+        eq(sourceTransactionRecord.id, initial.eventId),
         input.decision === "assign"
-          ? eq(sourceOccurrence.shortcode, input.occurrenceId)
+          ? eq(sourceTransactionRecord.shortcode, input.eventId)
           : undefined,
       ) ?? sql`false`,
     );
@@ -81,14 +80,14 @@ export async function lockAndLoadSourceIdentity(
   const owners = initialOwners.length
     ? await db
         .select()
-        .from(sourceOccurrence)
+        .from(sourceTransactionRecord)
         .where(
           inArray(
-            sourceOccurrence.id,
+            sourceTransactionRecord.id,
             initialOwners.map((owner) => owner.id),
           ),
         )
-        .orderBy(asc(sourceOccurrence.id))
+        .orderBy(asc(sourceTransactionRecord.id))
         .for("update")
     : [];
   const [lockedObservation] = await db
@@ -177,7 +176,7 @@ export async function lockAndLoadSourceIdentity(
   const closure = await db
     .select()
     .from(sourceTransactionRecord)
-    .where(eq(sourceTransactionRecord.occurrenceId, originalOwner.id))
+    .where(eq(sourceTransactionRecord.eventId, originalOwner.id))
     .orderBy(sourceTransactionRecord.id)
     .for("update");
   const [head] = owner.currentObservationId
@@ -212,12 +211,12 @@ export async function lockAndLoadSourceIdentity(
         "Consolidation needs equal amounts, compatible provider identity and live evidence across the complete closure.",
       );
     const replacements = await db
-      .select({ id: sourceOccurrence.id })
-      .from(sourceOccurrence)
+      .select({ id: sourceTransactionRecord.id })
+      .from(sourceTransactionRecord)
       .where(
         and(
-          eq(sourceOccurrence.supersededByOccurrenceId, originalOwner.id),
-          isNotNull(sourceOccurrence.replacementObservationId),
+          eq(sourceTransactionRecord.supersededByEventId, originalOwner.id),
+          isNotNull(sourceTransactionRecord.replacementObservationId),
         ),
       );
     if (replacements.length)
@@ -277,7 +276,7 @@ export async function lockAndLoadSourceIdentity(
       SELECT 1 FROM "FinancialEvidenceAlias" evidence
       JOIN "FinancialEvidenceAlias" binding ON binding.source=evidence.source AND binding.value=evidence.value AND ${notDeleted("binding")}
       JOIN "FinancialTransaction" money ON money.id=binding."historicalTransactionId" AND ${notDeleted("money")}
-      WHERE evidence."occurrenceId" IN (${originalOwner.id}::uuid, ${owner.id}::uuid)
+      WHERE evidence."eventId" IN (${originalOwner.id}::uuid, ${owner.id}::uuid)
         AND money.id IS DISTINCT FROM ${target?.id ?? null}::uuid LIMIT 1`,
       "objects",
     );
@@ -309,7 +308,7 @@ export async function loadSourceIdentityAliases(
     .from(financialEvidenceAlias)
     .where(
       inArray(
-        financialEvidenceAlias.occurrenceId,
+        financialEvidenceAlias.eventId,
         owners.map((item) => item.id),
       ),
     );
@@ -322,8 +321,8 @@ export async function applySourceIdentity(
   plan: SourceIdentityPlan,
 ) {
   const db = unwrapDb(tx);
-  let retired: typeof sourceOccurrence.$inferSelect | undefined;
-  let updatedOwner: typeof sourceOccurrence.$inferSelect | undefined;
+  let retired: typeof sourceTransactionRecord.$inferSelect | undefined;
+  let updatedOwner: typeof sourceTransactionRecord.$inferSelect | undefined;
   for (const write of plan.writes) {
     switch (write.kind) {
       case "release_accepted_owner": {
@@ -341,9 +340,9 @@ export async function applySourceIdentity(
       }
       case "retire_owner": {
         [retired] = await db
-          .update(sourceOccurrence)
+          .update(sourceTransactionRecord)
           .set(write.set)
-          .where(eq(sourceOccurrence.id, write.id))
+          .where(eq(sourceTransactionRecord.id, write.id))
           .returning();
         if (!retired)
           return constraintViolation("The retired owner disappeared.");
@@ -352,18 +351,25 @@ export async function applySourceIdentity(
       case "move_evidence": {
         const moved = await db
           .update(sourceTransactionRecord)
-          .set({ occurrenceId: write.to })
-          .where(eq(sourceTransactionRecord.occurrenceId, write.from))
+          .set({ eventId: write.to })
+          .where(eq(sourceTransactionRecord.eventId, write.from))
           .returning({ id: sourceTransactionRecord.id });
-        await changed(databaseForTransaction(tx), {
-          table: sourceTransactionRecord,
-          ids: moved.map((row) => row.id),
-          columns: ["occurrenceId"],
-        });
+        const movedIds = [
+          ...new Set([
+            ...moved.map((row) => row.id),
+            ...(retired ? [retired.id] : []),
+          ]),
+        ];
+        if (movedIds.length)
+          await changed(databaseForTransaction(tx), {
+            table: sourceTransactionRecord,
+            ids: movedIds,
+            columns: ["eventId"],
+          });
         await db
           .update(financialEvidenceAlias)
-          .set({ occurrenceId: write.to })
-          .where(eq(financialEvidenceAlias.occurrenceId, write.from));
+          .set({ eventId: write.to })
+          .where(eq(financialEvidenceAlias.eventId, write.from));
         break;
       }
       case "set_owner": {
@@ -374,31 +380,31 @@ export async function applySourceIdentity(
               }>(sql`-- includes-deleted: retained legacy records and identity reservations still fence duplicate acceptance.
         SELECT EXISTS (
         SELECT 1 FROM "SourceTransactionRecord" record
-        JOIN "SourceOccurrence" other ON other.id=record."occurrenceId"
+        JOIN "SourceTransactionRecord" other ON other.id=record."eventId"
         WHERE record.source=${write.overlap.source} AND record."providerTransactionId"=${write.overlap.providerIdentity}
-          AND record."occurrenceId"<>${write.id}::uuid AND other."identityKind"<>${sqlEnumConstant(sourceOccurrenceIdentityKind, sourceOccurrenceIdentityKind.enum.provider)}
+          AND record."eventId"<>${write.id}::uuid AND other."identityKind"<>${sqlEnumConstant(sourceOccurrenceIdentityKind, sourceOccurrenceIdentityKind.enum.provider)}
       ) OR
         -- includes-deleted: retained alias overlaps still fence unresolved identities after tombstoning.
       EXISTS (
         SELECT 1 FROM "FinancialEvidenceAlias" own
         JOIN "FinancialEvidenceAlias" sibling ON sibling.source=own.source AND sibling.value=own.value
         JOIN "SourceTransactionRecord" record ON record.id=sibling."observationId"
-        JOIN "SourceOccurrence" other ON other.id=record."occurrenceId"
-        WHERE own."occurrenceId"=${write.id}::uuid AND record."occurrenceId"<>${write.id}::uuid
+        JOIN "SourceTransactionRecord" other ON other.id=record."eventId"
+        WHERE own."eventId"=${write.id}::uuid AND record."eventId"<>${write.id}::uuid
           AND other."identityKind"<>${sqlEnumConstant(sourceOccurrenceIdentityKind, sourceOccurrenceIdentityKind.enum.provider)}
       ) AS remaining`)
             ).rows
           : [];
         [updatedOwner] = await db
-          .update(sourceOccurrence)
+          .update(sourceTransactionRecord)
           .set({
             ...write.set,
             reviewState: overlaps[0]?.remaining ? "identity_conflict" : "ready",
           })
-          .where(eq(sourceOccurrence.id, write.id))
+          .where(eq(sourceTransactionRecord.id, write.id))
           .returning();
         await changed(databaseForTransaction(tx), {
-          table: sourceOccurrence,
+          table: sourceTransactionRecord,
           ids: [write.id],
           columns: [
             "acceptedTransactionId",
@@ -422,7 +428,7 @@ export async function applySourceIdentity(
         const afterAliases = await db
           .select()
           .from(financialEvidenceAlias)
-          .where(inArray(financialEvidenceAlias.occurrenceId, write.ownerIds));
+          .where(inArray(financialEvidenceAlias.eventId, write.ownerIds));
         if (
           !updatedOwner ||
           updatedObservations.length !== write.closure.length
@@ -431,16 +437,16 @@ export async function applySourceIdentity(
             "Source resolution did not retain its evidence rows.",
           );
         const ownerSnapshot = (
-          item: typeof sourceOccurrence.$inferSelect,
+          item: typeof sourceTransactionRecord.$inferSelect,
           aliases: typeof afterAliases,
         ) => ({
           ...item,
-          aliases: aliases.filter((alias) => alias.occurrenceId === item.id),
+          aliases: aliases.filter((alias) => alias.eventId === item.id),
         });
         await auditEvidenceRows(
           tx,
           actor,
-          "sourceOccurrence",
+          "sourceTransactionRecord",
           write.beforeOwners.map((item) =>
             ownerSnapshot(item, write.beforeAliases),
           ),
@@ -448,24 +454,25 @@ export async function applySourceIdentity(
             (item) => ownerSnapshot(item, afterAliases),
           ),
         );
+        const ownerIdSet = new Set(write.ownerIds);
         const recordSnapshot = (
           record: typeof sourceTransactionRecord.$inferSelect,
           aliases: typeof afterAliases,
         ) => ({
           id: record.id,
-          occurrenceId: record.occurrenceId,
+          eventId: record.eventId,
           aliases: aliases.filter((alias) => alias.observationId === record.id),
         });
         await auditEvidenceRows(
           tx,
           actor,
           "sourceTransactionRecord",
-          write.closure.map((record) =>
-            recordSnapshot(record, write.beforeAliases),
-          ),
-          updatedObservations.map((record) =>
-            recordSnapshot(record, afterAliases),
-          ),
+          write.closure
+            .filter((record) => !ownerIdSet.has(record.id))
+            .map((record) => recordSnapshot(record, write.beforeAliases)),
+          updatedObservations
+            .filter((record) => !ownerIdSet.has(record.id))
+            .map((record) => recordSnapshot(record, afterAliases)),
         );
         break;
       }

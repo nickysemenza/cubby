@@ -50,13 +50,13 @@ export function readBankBalanceSheet(db: Database) {
     db,
     shape.bankBalanceSheet,
     sql`WITH occurrence AS (
-    SELECT o.*,t.id AS accepted FROM "SourceOccurrence" o LEFT JOIN "FinancialTransaction" t ON t.id=o."acceptedTransactionId" AND ${notDeleted("t")} WHERE ${notDeleted("o")}
+    SELECT o.*,t.id AS accepted FROM "SourceTransactionRecord" o LEFT JOIN "FinancialTransaction" t ON t.id=o."acceptedTransactionId" AND ${notDeleted("t")} WHERE o.id=o."eventId" AND o."retiredAt" IS NULL
   ) SELECT (SELECT coalesce(sum("rowCountDeclared"),0)::int FROM "TransactionImport" WHERE ${notDeleted("TransactionImport")}) AS "declaredRows",
     (SELECT count(*)::int FROM "TransactionImportRecord" m JOIN "TransactionImport" i ON i.id=m."importId" AND ${notDeleted("i")}) AS "retainedMemberships",
     count(*)::int AS "uniqueOccurrences",count(DISTINCT accepted)::int AS "acceptedTransactions",
     (SELECT count(DISTINCT a."purchaseId")::int FROM "FinancialTransactionAllocation" a JOIN occurrence o ON o.accepted=a."transactionId" JOIN "Purchase" p ON p.id=a."purchaseId" AND ${notDeleted("p")} WHERE ${notDeleted("a")}) AS "allocatedPurchases",
     count(*) FILTER (WHERE "reviewState"<>${sourceOccurrenceReviewState.enum.ready} OR disposition=${sourceTransactionRecordDisposition.enum.ignored})::int AS "heldOrReviewCount",
-    count(*) FILTER (WHERE accepted IS NULL AND "reviewState"=${sourceOccurrenceReviewState.enum.ready} AND disposition=${sourceTransactionRecordDisposition.enum.open} AND "withdrawnAt" IS NULL AND "supersededByOccurrenceId" IS NULL)::int AS "unmatchedCount" FROM occurrence`,
+    count(*) FILTER (WHERE accepted IS NULL AND "reviewState"=${sourceOccurrenceReviewState.enum.ready} AND disposition=${sourceTransactionRecordDisposition.enum.open} AND "withdrawnAt" IS NULL AND "supersededByEventId" IS NULL)::int AS "unmatchedCount" FROM occurrence`,
   );
 }
 

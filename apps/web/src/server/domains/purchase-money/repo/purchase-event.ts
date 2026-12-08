@@ -49,7 +49,6 @@ import {
   entityExternalId,
   entityLink,
   shipment,
-  sourceOccurrence,
   sourceOrderObservation,
   sourceTransactionRecord,
   spendingCategory,
@@ -212,7 +211,7 @@ type ChargeRoutingInput = Input & {
   reviewPurchaseIds: ReadonlySet<string>;
   sourcesByTransaction: ReadonlyMap<
     string,
-    readonly (typeof sourceOccurrence.$inferSelect)[]
+    readonly (typeof sourceTransactionRecord.$inferSelect)[]
   >;
   vendorAccounts: readonly (typeof vendorAccount.$inferSelect)[];
   peerCharges: readonly (typeof financialTransaction.$inferSelect)[];
@@ -220,7 +219,7 @@ type ChargeRoutingInput = Input & {
   peerPurchaseOwners: ReadonlySet<string>;
   bookedExpenses: readonly (typeof expense.$inferSelect)[];
   statementHeads: readonly (typeof sourceTransactionRecord.$inferSelect)[];
-  statementOwners: readonly (typeof sourceOccurrence.$inferSelect)[];
+  statementOwners: readonly (typeof sourceTransactionRecord.$inferSelect)[];
 };
 
 function uniqueSellerCandidates(input: ChargeRoutingInput, c: Pure) {
@@ -251,16 +250,34 @@ const tableReads = [
     ["ledgerTransferId"],
   ),
   source.table(financialAccount, accountCoreColumns, [accountCore]),
-  source.table(sourceTransactionRecord, [
-    "occurrenceId",
-    "providerStatus",
-    "providerTransactionId",
-    "providerAccountId",
-    "source",
-    "amount",
-    "statementDate",
-    "deletedAt",
-  ]),
+  source.table(
+    sourceTransactionRecord,
+    [
+      "eventId",
+      "providerStatus",
+      "providerTransactionId",
+      "providerAccountId",
+      "source",
+      "amount",
+      "statementDate",
+      "deletedAt",
+      "acceptedTransactionId",
+      "accountId",
+      "currentObservationId",
+      "identityKind",
+      "identityScope",
+      "providerIdentity",
+      "physicalImportId",
+      "physicalPosition",
+      "disposition",
+      "supersededByEventId",
+      "withdrawnAt",
+      "replacementObservationId",
+      "reviewState",
+      "retiredAt",
+    ],
+    [acceptedOccurrences],
+  ),
   source.table(
     ledgerParty,
     ["kind", "userId", "deletedAt"],
@@ -322,27 +339,6 @@ const tableReads = [
     purchasePaymentEvidence,
     ["purchaseId", "amountMinor", "chargedAt", "tender", "cardLastFour"],
     [amountPayments, purchasePayments, orderPayments],
-  ),
-  source.table(
-    sourceOccurrence,
-    [
-      "acceptedTransactionId",
-      "accountId",
-      "currentObservationId",
-      "source",
-      "identityKind",
-      "identityScope",
-      "providerIdentity",
-      "physicalImportId",
-      "physicalPosition",
-      "disposition",
-      "supersededByOccurrenceId",
-      "withdrawnAt",
-      "replacementObservationId",
-      "reviewState",
-      "deletedAt",
-    ],
-    [acceptedOccurrences],
   ),
   source.table(
     recordKey,
@@ -486,9 +482,9 @@ function statementHeadProof(
       : (input.sourcesByTransaction.get(charge.id) ?? []);
   const liveHeads = owners.filter(
     (owner) =>
-      !owner.deletedAt &&
+      !owner.retiredAt &&
       !owner.withdrawnAt &&
-      !owner.supersededByOccurrenceId &&
+      !owner.supersededByEventId &&
       !owner.replacementObservationId &&
       owner.disposition !== "ignored",
   );
@@ -2217,10 +2213,14 @@ export function createPurchaseEvent({
               const [ownedOccurrences, acceptingOccurrences] =
                 await Promise.all([
                   scoped.rows(
-                    sourceOccurrence,
+                    sourceTransactionRecord,
                     links.map((row) => row.scopeKey),
                   ),
-                  scoped.lookup(sourceOccurrence, acceptedOccurrences, ids),
+                  scoped.lookup(
+                    sourceTransactionRecord,
+                    acceptedOccurrences,
+                    ids,
+                  ),
                 ]);
               const sourcesByTransaction = new Map(
                 ids.map((id) => [
@@ -2237,8 +2237,8 @@ export function createPurchaseEvent({
                     ),
                   ]).filter(
                     (row) =>
-                      !row.deletedAt &&
-                      !row.supersededByOccurrenceId &&
+                      !row.retiredAt &&
+                      !row.supersededByEventId &&
                       row.disposition !== "ignored" &&
                       !row.withdrawnAt &&
                       !row.replacementObservationId,
@@ -3912,16 +3912,14 @@ export function createPurchaseEvent({
               { decision: moves },
             );
       for (const occurrence of sources) {
-        c.bind(
-          { kind: "sourceOccurrence", id: occurrence.id },
-          purchaseId,
-          existingTarget || authority ? "decision" : "proven",
-        );
+        const factIds = new Set<string>([occurrence.id]);
         if (occurrence.currentObservationId)
+          factIds.add(occurrence.currentObservationId);
+        for (const factId of factIds)
           c.bind(
             {
               kind: "statementObservation",
-              id: occurrence.currentObservationId,
+              id: factId,
             },
             purchaseId,
             existingTarget || authority ? "decision" : "proven",
@@ -3975,9 +3973,7 @@ export function createPurchaseEvent({
             reviewed.bindingsAdd
               .filter(
                 ({ fact, basis }) =>
-                  basis === "proven" &&
-                  (fact.kind === "sourceOccurrence" ||
-                    fact.kind === "statementObservation"),
+                  basis === "proven" && fact.kind === "statementObservation",
               )
               .map(bindingKey),
           );

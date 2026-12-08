@@ -6,13 +6,12 @@ import type {
   financialAccount,
   financialEvidenceAlias,
   financialTransaction,
-  sourceOccurrence,
   sourceTransactionRecord,
 } from "~/server/db/retained-tables";
 import { constraintViolation } from "~/server/errors/app-error";
 import { jsonSnapshot } from "~/server/lib/canonical-json";
 
-type Owner = typeof sourceOccurrence.$inferSelect;
+type Owner = typeof sourceTransactionRecord.$inferSelect;
 type Observation = typeof sourceTransactionRecord.$inferSelect;
 type Alias = typeof financialEvidenceAlias.$inferSelect;
 
@@ -45,7 +44,7 @@ export function checkLockedIdentity(
   if (
     !lockedObservation ||
     lockedObservation.deletedAt ||
-    lockedObservation.occurrenceId !== initial.occurrenceId ||
+    lockedObservation.eventId !== initial.eventId ||
     lockedObservation.factFingerprint !== input.expectedFactFingerprint
   )
     return constraintViolation(
@@ -53,7 +52,7 @@ export function checkLockedIdentity(
     );
   const observation = lockedObservation;
   const originalOwner = owners.find(
-    (owner) => owner.id === observation.occurrenceId,
+    (owner) => owner.id === observation.eventId,
   );
   if (!originalOwner)
     return constraintViolation("Every bank record must have a judgment owner.");
@@ -81,13 +80,13 @@ export function selectIdentityOwner(
     return constraintViolation(
       "The accepted transaction changed after review.",
     );
-  if (originalOwner.deletedAt || originalOwner.supersededByOccurrenceId)
+  if (originalOwner.retiredAt || originalOwner.supersededByEventId)
     return constraintViolation(
       "Retired or replaced source identity must retain its reservation.",
     );
   const owner =
     input.decision === "assign"
-      ? owners.find((candidate) => candidate.shortcode === input.occurrenceId)
+      ? owners.find((candidate) => candidate.shortcode === input.eventId)
       : originalOwner;
   if (
     input.decision === "assign" &&
@@ -95,6 +94,7 @@ export function selectIdentityOwner(
       !owner ||
       owner.identityKind !== "provider" ||
       !owner.currentObservationId ||
+      !originalOwner.identityKind ||
       !["legacy", "positioned", "reviewed"].includes(
         originalOwner.identityKind,
       ) ||
@@ -104,9 +104,9 @@ export function selectIdentityOwner(
       owner.source !== observation.source ||
       owner.version !== input.expectedTargetVersion ||
       !["ready", "identity_conflict"].includes(owner.reviewState) ||
-      owner.deletedAt ||
+      owner.retiredAt ||
       owner.withdrawnAt ||
-      owner.supersededByOccurrenceId)
+      owner.supersededByEventId)
   )
     return constraintViolation(
       "Consolidate only a legacy, positioned or reviewed owner into a current provider occurrence from the same source.",
@@ -127,13 +127,13 @@ type SourceIdentityWrite =
   | {
       kind: "retire_owner";
       id: Owner["id"];
-      set: Partial<typeof sourceOccurrence.$inferInsert>;
+      set: Partial<typeof sourceTransactionRecord.$inferInsert>;
     }
   | { kind: "move_evidence"; from: Owner["id"]; to: Owner["id"] }
   | {
       kind: "set_owner";
       id: Owner["id"];
-      set: Partial<typeof sourceOccurrence.$inferInsert>;
+      set: Partial<typeof sourceTransactionRecord.$inferInsert>;
       /**
        * A consolidation does not waive other overlaps or unlock a conflicted
        * provider. The overlap is read after the evidence moved, so the write
@@ -215,7 +215,7 @@ export function planSourceIdentity(
         kind: "transaction_ref",
         value: originalOwner.shortcode,
         observationId: originalOwner.currentObservationId,
-        occurrenceId: originalOwner.id,
+        eventId: originalOwner.id,
         historicalTransactionId: originalOwner.acceptedTransactionId,
         provenanceKey: `reviewed-owner-release:${originalOwner.id}:${originalOwner.version}`,
         provenance: jsonSnapshot.parse({
@@ -238,10 +238,12 @@ export function planSourceIdentity(
         kind: "retire_owner",
         id: originalOwner.id,
         set: {
+          eventId: owner.id,
+          retiredAt: now,
           currentObservationId: null,
           accountId: null,
           acceptedTransactionId: null,
-          supersededByOccurrenceId: owner.id,
+          supersededByEventId: owner.id,
           replacementObservationId: null,
           identityProof: jsonSnapshot.parse({
             kind: "consolidated",

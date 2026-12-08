@@ -509,7 +509,7 @@ export async function findDuplicateSettledMoney(
           ft.id AS "transactionUuid",
           ft.shortcode AS "transactionShortcode",
           ft."amountMinor"
-        FROM "SourceOccurrence" o
+        FROM "SourceTransactionRecord" o
         LEFT JOIN "RecordKey" rk
           ON rk."scopeKind" = 'bankEvent'
          AND rk."scopeKey" = o.id::text
@@ -519,11 +519,12 @@ export async function findDuplicateSettledMoney(
           ON ft.id = coalesce(o."acceptedTransactionId", rk."entityId")
          AND ${notDeleted("ft")}
          AND ft.status <> ${financialTransactionStatus.enum.void}
-        WHERE ${notDeleted("o")}
+        WHERE o.id = o."eventId"
+          AND o."retiredAt" IS NULL
           AND o."identityKind" = ${sourceOccurrenceIdentityKind.enum.provider}
           AND o."providerIdentity" IS NOT NULL
           AND o."withdrawnAt" IS NULL
-          AND o."supersededByOccurrenceId" IS NULL
+          AND o."supersededByEventId" IS NULL
           AND o.disposition <> ${sourceTransactionRecordDisposition.enum.ignored}
       )
       SELECT
@@ -627,11 +628,12 @@ export async function findRecordKeyLivenessViolations(
       rk."naturalKey",
       rk."entityId"::text AS "entityId"
     FROM "RecordKey" rk
-    JOIN "SourceOccurrence" o
+    JOIN "SourceTransactionRecord" o
       ON o.id::text = rk."scopeKey"
-     AND ${notDeleted("o")}
+     AND o.id = o."eventId"
+     AND o."retiredAt" IS NULL
      AND o."withdrawnAt" IS NULL
-     AND o."supersededByOccurrenceId" IS NULL
+     AND o."supersededByEventId" IS NULL
      AND o.disposition <> ${sourceTransactionRecordDisposition.enum.ignored}
      AND o."acceptedTransactionId" IS NULL
     LEFT JOIN "FinancialTransaction" ft ON ft.id = rk."entityId"

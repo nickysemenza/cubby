@@ -75,17 +75,19 @@ export const provenOrderSettlement: NonNullable<
       AND ordered."eventKey" = ${scope.key} AND ordered."scopeKind" = paid."scopeKind"
       AND ordered."scopeKey" = paid."scopeKey"
     JOIN LATERAL (
-      SELECT occurrence.id FROM "SourceOccurrence" occurrence
-      WHERE occurrence."acceptedTransactionId" = charge.id
+      SELECT occurrence.id FROM "SourceTransactionRecord" occurrence
+      WHERE occurrence.id = occurrence."eventId"
+        AND occurrence."acceptedTransactionId" = charge.id
       UNION
-      SELECT occurrence.id FROM "RecordKey" k JOIN "SourceOccurrence" occurrence
+      SELECT occurrence.id FROM "RecordKey" k JOIN "SourceTransactionRecord" occurrence
         ON occurrence.id = CASE WHEN pg_input_is_valid(k."scopeKey", ${"uuid"}) THEN k."scopeKey"::uuid END
+       AND occurrence.id = occurrence."eventId"
       WHERE k."scopeKind" = 'bankEvent' AND k.entity = ${"financialTransaction"}
         AND k."entityId" = charge.id AND k."rejectedAt" IS NULL AND k."mergedAt" IS NULL
     ) ownership ON true
-    JOIN "SourceOccurrence" source ON source.id = ownership.id
+    JOIN "SourceTransactionRecord" source ON source.id = ownership.id
     JOIN "SourceTransactionRecord" statement ON statement.id = source."currentObservationId"
-      AND statement."occurrenceId" = source.id AND ${notDeleted("statement")}
+      AND statement."eventId" = source.id AND ${notDeleted("statement")}
       AND statement.source = source.source
       AND statement."providerStatus" = ${financialTransactionProviderStatus.enum.posted}
       AND statement."providerAmountMinor" = -charge."amountMinor"
@@ -117,8 +119,8 @@ export const provenOrderSettlement: NonNullable<
         CROSS JOIN LATERAL unnest(array_prepend(other.name, other.aliases)) alias
         WHERE other.id <> merchant.id AND ${notDeleted("other")}
           AND lower(regexp_replace(btrim(alias), '[[:space:]]+', ' ', 'g')) = bank_merchant.name)
-      AND ${notDeleted("source")} AND source."withdrawnAt" IS NULL
-      AND source."supersededByOccurrenceId" IS NULL AND source."replacementObservationId" IS NULL
+      AND source."retiredAt" IS NULL AND source."withdrawnAt" IS NULL
+      AND source."supersededByEventId" IS NULL AND source."replacementObservationId" IS NULL
       AND source.disposition = ${sourceTransactionRecordDisposition.enum.open} AND source."reviewState" = ${sourceOccurrenceReviewState.enum.ready}
       -- The occurrence is already bound to this charge by the ownership join.
       AND (source."acceptedTransactionId" IS NULL OR source."acceptedTransactionId" = charge.id)

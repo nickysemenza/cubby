@@ -1,6 +1,6 @@
 import type { DrizzleTransaction } from "~/server/db";
 import { databaseForTransaction } from "~/server/db/helpers/core";
-import { sourceOccurrence } from "~/server/db/schema";
+import { sourceTransactionRecord } from "~/server/db/schema";
 import { changed } from "~/server/kernel/api";
 
 export function dirtySourceOccurrences(
@@ -9,7 +9,7 @@ export function dirtySourceOccurrences(
 ): Promise<number> {
   if (!ids.length) return Promise.resolve(0);
   return changed(databaseForTransaction(tx), {
-    table: sourceOccurrence,
+    table: sourceTransactionRecord,
     ids,
     columns: [
       "currentObservationId",
@@ -18,7 +18,7 @@ export function dirtySourceOccurrences(
       "disposition",
       "withdrawnAt",
       "acceptedTransactionId",
-      "supersededByOccurrenceId",
+      "supersededByEventId",
     ],
     discovers: ids.map((key) => ({ kind: "bankEvent", key })),
   });

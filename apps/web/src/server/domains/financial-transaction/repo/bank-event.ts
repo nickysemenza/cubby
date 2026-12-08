@@ -21,7 +21,6 @@ import {
   financialTransaction,
   ledgerParty,
   ledgerTransfer,
-  sourceOccurrence,
   sourceTransactionRecord,
   transactionImport,
   vendor,
@@ -54,7 +53,6 @@ import { sourceOccurrenceReview } from "~/server/domains/transaction-import/poli
 import { ownAccountNameCandidates } from "~/server/domains/transaction-import/policy/statement-transaction-kind";
 import {
   independentBankOccurrences,
-  occurrenceEvidence,
   statementEvidence,
 } from "~/server/domains/transaction-import/repo/statement-evidence";
 import {
@@ -147,7 +145,6 @@ export function createBankEvent(
       keyedMatch: keyedHistoricalAttachment,
     },
     reads: [
-      source.evidence(occurrenceEvidence),
       source.evidence(statementEvidence),
       source.table(transactionImport, ["dateKind"]),
       source.evidence(manualTransactionEvidence),
@@ -175,25 +172,6 @@ export function createBankEvent(
         ],
       ),
       source.table(
-        sourceOccurrence,
-        [
-          "currentObservationId",
-          "accountId",
-          "reviewState",
-          "disposition",
-          "withdrawnAt",
-          "acceptedTransactionId",
-          "supersededByOccurrenceId",
-          "identityKind",
-          "identityScope",
-          "providerIdentity",
-          "physicalImportId",
-          "physicalPosition",
-          "replacementObservationId",
-        ],
-        [acceptedOccurrences],
-      ),
-      source.table(
         financialAccount,
         [...accountCoreColumns, "sourceAliases"],
         [
@@ -204,7 +182,26 @@ export function createBankEvent(
           ...notices.accountIndexes,
         ],
       ),
-      source.table(sourceTransactionRecord, [], [observationAmounts]),
+      source.table(
+        sourceTransactionRecord,
+        [
+          "currentObservationId",
+          "accountId",
+          "reviewState",
+          "disposition",
+          "withdrawnAt",
+          "acceptedTransactionId",
+          "supersededByEventId",
+          "identityKind",
+          "identityScope",
+          "providerIdentity",
+          "physicalImportId",
+          "physicalPosition",
+          "replacementObservationId",
+          "retiredAt",
+        ],
+        [acceptedOccurrences, observationAmounts],
+      ),
       source.table(ledgerParty, ["kind", "userId", "deletedAt"]),
       source.table(ledgerTransfer, ["deletedAt"]),
       source.table(
@@ -282,7 +279,9 @@ export function createBankEvent(
             ((s."doneAt" IS NULL OR s.cursor ? 'stoppedError')
             AND s.cursor->>'active' IS DISTINCT FROM substr(${decision.subject},6)
             AND substr(${decision.subject},6)>coalesce(s.cursor->>'drained',''))))
-          OR EXISTS (SELECT 1 FROM "SourceOccurrence" o WHERE ${notDeleted("o")} AND 'bank:' || o.id=${decision.subject}
+          -- includes-deleted: anchor event lifecycle uses retiredAt
+          OR EXISTS (
+            SELECT 1 FROM "SourceTransactionRecord" o WHERE o.id=o."eventId" AND o."retiredAt" IS NULL AND 'bank:' || o.id=${decision.subject}
             AND (o.disposition<>${"open"} OR o."replacementObservationId" IS NOT NULL OR
               ${sourceOccurrenceHasUnresolvedHistory(sql`o.id`, sql`o."acceptedTransactionId"`)})))`,
         ),
@@ -298,7 +297,7 @@ export function createBankEvent(
             [
               `bank:${key}`,
               ...(!key.startsWith("manual:")
-                ? [recordSubject("sourceOccurrence", key)]
+                ? [recordSubject("sourceTransactionRecord", key)]
                 : []),
               ...(own ? [recordSubject("financialTransaction", own)] : []),
             ],
@@ -327,7 +326,7 @@ export function createBankEvent(
               ownIds.map((id) => `record:financialTransaction:${id}`),
               sql`${recordKey.scopeKind}='bankEvent' AND ${recordKey.entity}=${"financialTransaction"} AND ${recordKey.entityId}=ANY(${textArrayParam(ownIds)}::uuid[]) AND ${activeRecordKeySql()}`,
             ),
-            reads.lookup(sourceOccurrence, acceptedOccurrences, ownIds),
+            reads.lookup(sourceTransactionRecord, acceptedOccurrences, ownIds),
           ])
         : [[], []];
       const loaded = await Promise.all(
@@ -335,7 +334,8 @@ export function createBankEvent(
           const scoped = reads.for(key);
           const occurrence = key.startsWith("manual:")
             ? null
-            : ((await scoped.rows(sourceOccurrence, [key])).get(key) ?? null);
+            : ((await scoped.rows(sourceTransactionRecord, [key])).get(key) ??
+              null);
           const manualId = key.startsWith("manual:")
             ? key.slice(7)
             : occurrence?.acceptedTransactionId;
@@ -367,19 +367,20 @@ export function createBankEvent(
                   occurrence.disposition,
                   occurrence.withdrawnAt?.toISOString() ?? null,
                   occurrence.acceptedTransactionId,
-                  occurrence.supersededByOccurrenceId,
+                  occurrence.supersededByEventId,
                   occurrence.identityKind,
                   occurrence.identityScope,
                   occurrence.providerIdentity,
                   occurrence.physicalImportId,
                   occurrence.physicalPosition,
                   occurrence.replacementObservationId,
+                  occurrence.retiredAt?.toISOString() ?? null,
                   current ? statementEvidence.content!(current) : null,
                   batch?.dateKind ?? "unknown",
                 ]
               : null;
             scoped.acceptedContent(
-              rowKey("SourceOccurrence", key),
+              rowKey("SourceTransactionRecord", key),
               1,
               acceptedSource,
             );
@@ -471,7 +472,7 @@ export function createBankEvent(
                 : [];
             });
           const accepted = await scoped.lookup(
-            sourceOccurrence,
+            sourceTransactionRecord,
             acceptedOccurrences,
             candidates.map((row) => row.id),
           );
@@ -526,9 +527,9 @@ export function createBankEvent(
                     (row) =>
                       row.acceptedTransactionId === own &&
                       row.id !== key &&
-                      !row.deletedAt &&
+                      !row.retiredAt &&
                       !row.withdrawnAt &&
-                      !row.supersededByOccurrenceId,
+                      !row.supersededByEventId,
                   )),
               candidates: candidates.filter((row) =>
                 liveAccounts.has(row.accountId),
@@ -543,9 +544,9 @@ export function createBankEvent(
                   .filter(
                     (row) =>
                       row.source === occurrence?.source &&
-                      !row.deletedAt &&
+                      !row.retiredAt &&
                       !row.withdrawnAt &&
-                      !row.supersededByOccurrenceId,
+                      !row.supersededByEventId,
                   )
                   .map((row) => String(row.acceptedTransactionId)),
               ),
@@ -556,9 +557,9 @@ export function createBankEvent(
                     : undefined;
                   return occurrence &&
                     row.acceptedTransactionId &&
-                    !row.deletedAt &&
+                    !row.retiredAt &&
                     !row.withdrawnAt &&
-                    !row.supersededByOccurrenceId &&
+                    !row.supersededByEventId &&
                     !row.replacementObservationId &&
                     row.disposition === "open" &&
                     row.reviewState === "ready" &&
@@ -570,7 +571,7 @@ export function createBankEvent(
               ),
               acceptedCandidates: new Set(
                 accepted
-                  .filter((row) => !row.deletedAt)
+                  .filter((row) => !row.retiredAt)
                   .map((row) => String(row.acceptedTransactionId)),
               ),
               statementTargets: new Set<string>(),
@@ -613,9 +614,9 @@ export function createBankEvent(
         return retained(c);
       if (
         owner &&
-        (owner.deletedAt ||
+        (owner.retiredAt ||
           owner.withdrawnAt ||
-          owner.supersededByOccurrenceId ||
+          owner.supersededByEventId ||
           owner.disposition === "ignored")
       ) {
         // A confirmed withdrawal or supersession removes the transaction this
@@ -630,7 +631,7 @@ export function createBankEvent(
         if (
           existing &&
           naturalKey === "transaction" &&
-          !owner.deletedAt &&
+          !owner.retiredAt &&
           owner.disposition !== "ignored" &&
           !input.shared &&
           !decided
@@ -694,7 +695,9 @@ export function createBankEvent(
         const decisions = [
           record,
           subject,
-          ...(owner ? [recordSubject("sourceOccurrence", owner.id)] : []),
+          ...(owner
+            ? [recordSubject("sourceTransactionRecord", owner.id)]
+            : []),
         ].flatMap((identity) => {
           const decision = c.decision("assignment", identity, field);
           return decision ? [decision] : [];
@@ -1003,7 +1006,7 @@ export function createBankEvent(
         const peerRejected = (p: (typeof peers)[number]) =>
           c.decision("rejection", `bank:${p.owner.id}`)?.kind === "reject";
         const asCopy = (
-          occurrence: typeof sourceOccurrence.$inferSelect,
+          occurrence: typeof sourceTransactionRecord.$inferSelect,
           row: typeof sourceTransactionRecord.$inferSelect,
           accepted: boolean,
           transactionId: string | null,

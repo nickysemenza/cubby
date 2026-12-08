@@ -430,13 +430,13 @@ export const keyedHistoricalAttachment: NonNullable<
       WITH scope_obs AS (
         SELECT r.id AS "observationId"
         FROM "SourceTransactionRecord" r
-        WHERE r."occurrenceId" = ${occurrenceId}::uuid
+        WHERE r."eventId" = ${occurrenceId}::uuid
           AND ${notDeleted("r")}
       ),
       evidence AS (
         SELECT a.source, a.value
         FROM "FinancialEvidenceAlias" a
-        WHERE a."occurrenceId" = ${occurrenceId}::uuid
+        WHERE a."eventId" = ${occurrenceId}::uuid
           AND ${notDeleted("a")}
         UNION
         SELECT a.source, a.value
@@ -479,12 +479,13 @@ export const keyedHistoricalAttachment: NonNullable<
         LEFT JOIN "SourceTransactionRecord" r
           ON r.id = a."observationId"
          AND ${notDeleted("r")}
-        JOIN "SourceOccurrence" m
-          ON m.id = COALESCE(a."occurrenceId", r."occurrenceId")
+        JOIN "SourceTransactionRecord" m
+          ON m.id = COALESCE(a."eventId", r."eventId")
+         AND m.id = m."eventId"
          AND m.source = k.source
-         AND ${notDeleted("m")}
+         AND m."retiredAt" IS NULL
          AND m."withdrawnAt" IS NULL
-         AND m."supersededByOccurrenceId" IS NULL
+         AND m."supersededByEventId" IS NULL
          AND m.disposition = ${sourceTransactionRecordDisposition.enum.open}
         JOIN "SourceTransactionRecord" m_head
           ON m_head.id = m."currentObservationId"
@@ -512,14 +513,15 @@ export const keyedHistoricalAttachment: NonNullable<
           other_head."batchId",
           other_head."accountDescriptor",
           other_head."rawDescription"
-        FROM "SourceOccurrence" other
+        FROM "SourceTransactionRecord" other
         JOIN "SourceTransactionRecord" other_head
           ON other_head.id = other."currentObservationId"
          AND ${notDeleted("other_head")}
-        WHERE other.id <> ${occurrenceId}::uuid
-          AND ${notDeleted("other")}
+        WHERE other.id = other."eventId"
+          AND other.id <> ${occurrenceId}::uuid
+          AND other."retiredAt" IS NULL
           AND other."withdrawnAt" IS NULL
-          AND other."supersededByOccurrenceId" IS NULL
+          AND other."supersededByEventId" IS NULL
           AND (
             other."acceptedTransactionId" = ${transactionId}::uuid
             OR EXISTS (
@@ -575,18 +577,20 @@ export const keyedHistoricalAttachment: NonNullable<
             AND t."accountDescriptor" IS DISTINCT FROM head."accountDescriptor"
           LIMIT 1
         ) AS "renamedReexportRawDescription",
+        -- includes-deleted: anchor event lifecycle uses retiredAt
         EXISTS (
           SELECT 1
-          FROM "SourceOccurrence" other
+          FROM "SourceTransactionRecord" other
           JOIN "SourceTransactionRecord" other_head
             ON other_head.id = other."currentObservationId"
            AND ${notDeleted("other_head")}
-          WHERE other.id <> o.id
+          WHERE other.id = other."eventId"
+            AND other.id <> o.id
             AND other.id NOT IN (SELECT t.id FROM tx_owners t WHERE t.source = o.source)
             AND other.source = o.source
-            AND ${notDeleted("other")}
+            AND other."retiredAt" IS NULL
             AND other."withdrawnAt" IS NULL
-            AND other."supersededByOccurrenceId" IS NULL
+            AND other."supersededByEventId" IS NULL
             AND other.disposition <> ${sourceTransactionRecordDisposition.enum.ignored}
             AND other_head."amountMinor" = head."amountMinor"
             AND other_head."statementDate" = head."statementDate"
@@ -616,15 +620,16 @@ export const keyedHistoricalAttachment: NonNullable<
             'accountDescriptor', other_head."accountDescriptor",
             'rawDescription', other_head."rawDescription"
           )), '[]'::jsonb)::text
-          FROM "SourceOccurrence" other
+          FROM "SourceTransactionRecord" other
           JOIN "SourceTransactionRecord" other_head
             ON other_head.id = other."currentObservationId"
            AND ${notDeleted("other_head")}
-          WHERE other.id <> o.id
+          WHERE other.id = other."eventId"
+            AND other.id <> o.id
             AND other.source = o.source
-            AND ${notDeleted("other")}
+            AND other."retiredAt" IS NULL
             AND other."withdrawnAt" IS NULL
-            AND other."supersededByOccurrenceId" IS NULL
+            AND other."supersededByEventId" IS NULL
             AND other.disposition <> ${sourceTransactionRecordDisposition.enum.ignored}
             AND other_head."amountMinor" = head."amountMinor"
             AND other_head."statementDate" = head."statementDate"
@@ -637,17 +642,19 @@ export const keyedHistoricalAttachment: NonNullable<
             AND t.disposition = ${sourceTransactionRecordDisposition.enum.open}
             AND t."amountMinor" = ft."amountMinor"
         ) AS "crossSourceOwnerCount",
+        -- includes-deleted: anchor event lifecycle uses retiredAt
         EXISTS (
           SELECT 1
-          FROM "SourceOccurrence" other
+          FROM "SourceTransactionRecord" other
           JOIN "SourceTransactionRecord" other_head
             ON other_head.id = other."currentObservationId"
            AND ${notDeleted("other_head")}
-          WHERE other.id <> o.id
+          WHERE other.id = other."eventId"
+            AND other.id <> o.id
             AND other.source = o.source
-            AND ${notDeleted("other")}
+            AND other."retiredAt" IS NULL
             AND other."withdrawnAt" IS NULL
-            AND other."supersededByOccurrenceId" IS NULL
+            AND other."supersededByEventId" IS NULL
             AND other.disposition <> ${sourceTransactionRecordDisposition.enum.ignored}
             AND other_head."amountMinor" = head."amountMinor"
             AND abs(other_head."statementDate"::date - head."statementDate"::date) <= ${POSTING_WINDOW_DAYS}
@@ -682,11 +689,13 @@ export const keyedHistoricalAttachment: NonNullable<
               AND rk."mergedAt" IS NULL
               AND rk."rejectedAt" IS NULL
           )
+          -- includes-deleted: anchor event lifecycle uses retiredAt
           OR EXISTS (
-            SELECT 1 FROM "SourceOccurrence" accepting
-            WHERE accepting."acceptedTransactionId" = ft.id
+            SELECT 1 FROM "SourceTransactionRecord" accepting
+            WHERE accepting.id = accepting."eventId"
+              AND accepting."acceptedTransactionId" = ft.id
               AND accepting.id <> o.id
-              AND ${notDeleted("accepting")}
+              AND accepting."retiredAt" IS NULL
           )
         ) AS "statementOwned",
         (
@@ -707,7 +716,7 @@ export const keyedHistoricalAttachment: NonNullable<
               OR abs(twin."postedDate" - head."statementDate") <= 1
             )
         ) AS "twinCandidates"
-      FROM "SourceOccurrence" o
+      FROM "SourceTransactionRecord" o
       JOIN "SourceTransactionRecord" head
         ON head.id = o."currentObservationId"
        AND ${notDeleted("head")}
@@ -715,9 +724,10 @@ export const keyedHistoricalAttachment: NonNullable<
         ON ft.id = ${transactionId}::uuid
        AND ${notDeleted("ft")}
       WHERE o.id = ${occurrenceId}::uuid
-        AND ${notDeleted("o")}
+        AND o.id = o."eventId"
+        AND o."retiredAt" IS NULL
         AND o."withdrawnAt" IS NULL
-        AND o."supersededByOccurrenceId" IS NULL
+        AND o."supersededByEventId" IS NULL
         AND o."acceptedTransactionId" IS NULL
         AND o."reviewState" = ${sourceOccurrenceReviewState.enum.ready}
         AND o.disposition = ${sourceTransactionRecordDisposition.enum.open}

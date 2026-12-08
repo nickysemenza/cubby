@@ -55,7 +55,7 @@ export const historyCursor = z.object({
   failed: z.record(z.string(), z.string()).optional(),
   evidenceWait: z.boolean().optional(),
   evidenceWaitUntil: z.iso.datetime().optional(),
-  after: shortcodeSchema("sourceOccurrence").nullable(),
+  after: shortcodeSchema("sourceTransactionRecord").nullable(),
   totals: statementHistoryOut.omit({ continuation: true, preview: true }),
   through: z.string(),
   member: userId,
@@ -105,7 +105,7 @@ export async function acceptPage(
       account.id IS NOT NULL AS assigned, accepted.value->>'accountId' AS "acceptedAccount",
       (o."acceptedTransactionId" IS NOT NULL OR EXISTS(SELECT 1 FROM "RecordKey" rk WHERE rk."scopeKind"='bankEvent' AND rk."scopeKey"=o.id::text AND rk.entity=${"financialTransaction"})) AS booked,
       CASE WHEN o."withdrawnAt" IS NOT NULL THEN 'withdrawn'
-        WHEN o."supersededByOccurrenceId" IS NOT NULL OR o."replacementObservationId" IS NOT NULL THEN ${"superseded"}
+        WHEN o."supersededByEventId" IS NOT NULL OR o."replacementObservationId" IS NOT NULL THEN ${"superseded"}
         WHEN o.disposition <> ${"open"} THEN o.disposition
         WHEN o."reviewState" <> ${"ready"} THEN o."reviewState"
         WHEN r.id IS NULL THEN 'no_current_observation'
@@ -116,14 +116,14 @@ export async function acceptPage(
           AND b."eventKey"='baseline:empty:bankEvent:' || o.id) THEN 'not_deferred_history'
         WHEN accepted.kind=${"set"} AND (accepted.value='true'::jsonb OR accepted.value->>'observationId'=r.id::text) THEN 'already_accepted'
         END AS reason
-    FROM "SourceOccurrence" o LEFT JOIN "SourceTransactionRecord" r ON r.id=o."currentObservationId" AND r."occurrenceId"=o.id AND ${notDeleted("r")}
+    FROM "SourceTransactionRecord" o LEFT JOIN "SourceTransactionRecord" r ON r.id=o."currentObservationId" AND r."eventId"=o.id AND ${notDeleted("r")}
     LEFT JOIN LATERAL (SELECT d.kind, d.value FROM "Decision" d WHERE d.subject='bank:' || o.id
       AND d.channel=${"assignment"} AND d.slot=${"accept"} ORDER BY d.at DESC,d.id DESC LIMIT 1) accepted ON true
     LEFT JOIN "StatementHistorySelection" p
       ON p.selection = CASE WHEN pg_input_is_valid(accepted.value->>'selection', 'uuid') THEN (accepted.value->>'selection')::uuid END
-    LEFT JOIN LATERAL (SELECT d.id,d.value,d.kind FROM "Decision" d WHERE d.subject IN ('bank:' || o.id,'sourceOccurrence:' || o.id)
+    LEFT JOIN LATERAL (SELECT d.id,d.value,d.kind FROM "Decision" d WHERE d.subject IN ('bank:' || o.id,'sourceTransactionRecord:' || o.id)
        AND d.channel=${"assignment"} AND d.slot='accountId' ORDER BY d.at DESC,d.id DESC LIMIT 1) account ON account.kind <> ${"release"}
-    WHERE ${notDeleted("o")} AND o."createdAt" <= ${through}::timestamp AND (r.id IS NULL OR r."createdAt" <= ${through}::timestamp)
+    WHERE o.id=o."eventId" AND o."retiredAt" IS NULL AND o."createdAt" <= ${through}::timestamp AND (r.id IS NULL OR r."createdAt" <= ${through}::timestamp)
     ${filter}`);
   const rows =
     await readRows(sql`AND (${selectedDates}) ${after ? sql`AND o.shortcode > ${after}` : sql``}
@@ -235,7 +235,7 @@ export async function acceptPage(
   }
   const next =
     rows.rows.length > PAGE_SIZE
-      ? parseShortcodeFor("sourceOccurrence", page.at(-1)!.shortcode)
+      ? parseShortcodeFor("sourceTransactionRecord", page.at(-1)!.shortcode)
       : null;
   if (history.preview) {
     // Kind cannot change duplicate identity. Supply it only to the read-only
@@ -282,13 +282,15 @@ export async function acceptPage(
     // A booked peer may lie outside the selector's date range or have a different
     // statement date than the transaction it owns. Compare the live ledger date.
     const booked = await q.execute<{ id: string }>(sql`
+      -- includes-deleted: anchor event lifecycle uses retiredAt
       SELECT h."occurrenceId" AS id FROM ${previewHeads} WHERE EXISTS (
         SELECT 1 FROM "FinancialTransaction" t
         WHERE ${notDeleted("t")} AND t."accountId"=h."accountId" AND t."amountMinor" IN (h.amount,-h.amount)
           AND abs(coalesce(t."transactionDate",t."postedDate")-h.date) BETWEEN 4 AND 7
+          -- includes-deleted: anchor event lifecycle uses retiredAt
           AND EXISTS (
-            SELECT 1 FROM "SourceOccurrence" o WHERE ${notDeleted("o")}
-              AND o."withdrawnAt" IS NULL AND o."supersededByOccurrenceId" IS NULL
+            SELECT 1 FROM "SourceTransactionRecord" o WHERE o.id=o."eventId" AND o."retiredAt" IS NULL
+              AND o."withdrawnAt" IS NULL AND o."supersededByEventId" IS NULL
               AND o.source<>h.source AND (o."acceptedTransactionId"=t.id OR EXISTS (
                 SELECT 1 FROM "RecordKey" k WHERE k."scopeKind"='bankEvent' AND k."scopeKey"=o.id::text
                   AND k.entity=${"financialTransaction"} AND k."entityId"=t.id
@@ -578,13 +580,13 @@ export async function nextHistoryOccurrence(db: Database, cursor: Scan) {
  * the set once per window without re-claiming individual held occurrences. */
 const openHistoryWork = (cursor: Scan) => sql`
     SELECT o.id,k."entityId" AS charge FROM "Decision" d
-    JOIN "SourceOccurrence" o ON d.subject='bank:' || o.id AND ${notDeleted("o")}
+    JOIN "SourceTransactionRecord" o ON d.subject='bank:' || o.id AND o.id=o."eventId" AND o."retiredAt" IS NULL
     LEFT JOIN "RecordKey" k ON k."scopeKind"='bankEvent' AND k."scopeKey"=o.id::text AND k.entity=${"financialTransaction"}
     LEFT JOIN "ScopeState" s ON s."scopeKind"='purchaseEvent' AND s."scopeKey"=k."entityId"::text
     WHERE d.channel=${"assignment"} AND d.slot=${"accept"} AND d.value->>'selection'=${cursor.selection}
       AND NOT (${JSON.stringify(cursor.failed ?? {})}::jsonb ? o.id::text)
       AND d.value->>'observationId'=o."currentObservationId"::text AND o."withdrawnAt" IS NULL
-      AND o."supersededByOccurrenceId" IS NULL AND o.disposition=${"open"}
+      AND o."supersededByEventId" IS NULL AND o.disposition=${"open"}
       AND NOT EXISTS (SELECT 1 FROM "Decision" newer WHERE newer.subject=d.subject AND newer.channel=d.channel
         AND newer.slot=d.slot AND (newer.at,newer.id)>(d.at,d.id))
       AND ((k."entityId" IS NULL AND o."acceptedTransactionId" IS NULL)
@@ -621,7 +623,7 @@ export async function historyBooking(db: Database, occurrenceId: string) {
     SELECT CASE WHEN k.minted AND k."mergedAt" IS NULL AND k."rejectedAt" IS NULL
       AND (s."scopeKey" IS NULL OR s."firstGap"=${FUNDED_STATEMENT_SPENDING})
       THEN k."entityId" END AS charge
-    FROM "SourceOccurrence" o LEFT JOIN "RecordKey" k ON k."scopeKind"='bankEvent'
+    FROM "SourceTransactionRecord" o LEFT JOIN "RecordKey" k ON k."scopeKind"='bankEvent'
       AND k."scopeKey"=o.id::text AND k.entity=${"financialTransaction"}
     LEFT JOIN "ScopeState" s ON s."scopeKind"='purchaseEvent' AND s."scopeKey"=k."entityId"::text
     WHERE o.id=${occurrenceId}::uuid AND (o."acceptedTransactionId" IS NOT NULL OR k."entityId" IS NOT NULL)`);
@@ -640,8 +642,8 @@ export async function publishHistoryFailures(db: Database, cursor: Scan) {
         coalesce(s.cursor->'failed'->>o.id::text, s.cursor->>'stoppedError') AS reason
       FROM selections s
       JOIN "Decision" d ON d.value->>'selection' = s.key AND d.slot = ${"accept"} AND d.channel = ${"assignment"}
-      JOIN "SourceOccurrence" o ON d.subject = 'bank:' || o.id
-      WHERE ${notDeleted("o")} AND o."withdrawnAt" IS NULL AND o."supersededByOccurrenceId" IS NULL
+      JOIN "SourceTransactionRecord" o ON d.subject = 'bank:' || o.id
+      WHERE o.id=o."eventId" AND o."retiredAt" IS NULL AND o."withdrawnAt" IS NULL AND o."supersededByEventId" IS NULL
         AND o.disposition = ${"open"}
         AND NOT EXISTS (SELECT FROM "Decision" n WHERE n.subject=d.subject AND n.slot=d.slot
           AND n.channel=d.channel AND (n.at,n.id)>(d.at,d.id))
@@ -714,7 +716,7 @@ export async function resumeInterruptedHistory(
       SELECT s.selection, candidate.id, candidate.error
       FROM "StatementHistorySelection" s CROSS JOIN LATERAL (
         SELECT f.key AS id, f.value AS error FROM jsonb_each_text(s.cursor->'failed') f
-        JOIN "SourceOccurrence" o ON o.id = CASE WHEN pg_input_is_valid(f.key, ${"uuid"}) THEN f.key::uuid END AND ${notDeleted("o")}
+        JOIN "SourceTransactionRecord" o ON o.id = CASE WHEN pg_input_is_valid(f.key, ${"uuid"}) THEN f.key::uuid END AND o.id = o."eventId" AND o."retiredAt" IS NULL
         JOIN "Ask" a ON a."inputHash" = split_part(f.value, ' ', 5)
         JOIN "AskScope" sc ON sc."askId" = a.id AND sc."scopeKind" = ${"pass"}
           AND sc."scopeKey" = ${CLASSIFY_HISTORY} || ':' || s.selection::text
@@ -724,7 +726,7 @@ export async function resumeInterruptedHistory(
           AND accepted.value->>'observationId' = o."currentObservationId"::text
         WHERE f.value IN ('The ' || a.feature || ' call for ' || a."inputHash" || ' went out and its outcome is unknown.',
           'The ' || a.feature || ' call for ' || a."inputHash" || ' went out and its outcome is unknown; it is not sent again automatically.')
-          AND o.disposition = ${"open"} AND o."withdrawnAt" IS NULL AND o."supersededByOccurrenceId" IS NULL
+          AND o.disposition = ${"open"} AND o."withdrawnAt" IS NULL AND o."supersededByEventId" IS NULL
           AND o."replacementObservationId" IS NULL AND o."acceptedTransactionId" IS NULL
           AND NOT EXISTS (SELECT FROM "RecordKey" k WHERE k."scopeKind"='bankEvent' AND k."scopeKey"=f.key AND k.entity=${"financialTransaction"})
         ORDER BY f.key LIMIT 1

@@ -363,7 +363,7 @@ function isolatedFailuresBranchSql(
       ) ref
       JOIN "Entity" e ON e.id = ref.id AND e.kind = ref.kind
         AND ${notDeleted(publicEntity)} AND e."mergedIntoId" IS NULL AND e.shortcode IS NOT NULL
-      ORDER BY (e.kind = 'sourceOccurrence'), e.kind, e.shortcode
+      ORDER BY (e.kind = 'sourceTransactionRecord'), e.kind, e.shortcode
       LIMIT 1
     ) subject ON true
     WHERE (

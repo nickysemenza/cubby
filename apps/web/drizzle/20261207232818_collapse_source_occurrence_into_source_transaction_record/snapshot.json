@@ -1,0 +1,2656 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "69b62de7-3f56-4771-b209-2eba0376df30",
+  "prevIds": [
+    "73082ded-5729-41a7-b907-5f0a0ca5479f"
+  ],
+  "footprints": [
+    {
+      "statementType": "drop_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "SourceTransactionRecord"
+      ],
+      "writes": [
+        "s|fk|public.SourceTransactionRecord.SourceTransactionRecord_occurrenceId_SourceOccurrence_id_fk",
+        "n|fk|public.SourceTransactionRecord.SourceTransactionRecord_occurrenceId_SourceOccurrence_id_fk",
+        "e|fk|public.SourceTransactionRecord.SourceTransactionRecord_occurrenceId_SourceOccurrence_id_fk",
+        "n|con|public.SourceTransactionRecord.SourceTransactionRecord_occurrenceId_SourceOccurrence_id_fk"
+      ],
+      "reads": [
+        "n|tbl|public.SourceTransactionRecord",
+        "n|sch|public",
+        "e|col|public.SourceTransactionRecord.occurrenceId"
+      ]
+    },
+    {
+      "statementType": "drop_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "FinancialEvidenceAlias"
+      ],
+      "writes": [
+        "s|fk|public.FinancialEvidenceAlias.FinancialEvidenceAlias_occurrenceId_SourceOccurrence_id_fk",
+        "n|fk|public.FinancialEvidenceAlias.FinancialEvidenceAlias_occurrenceId_SourceOccurrence_id_fk",
+        "e|fk|public.FinancialEvidenceAlias.FinancialEvidenceAlias_occurrenceId_SourceOccurrence_id_fk",
+        "n|con|public.FinancialEvidenceAlias.FinancialEvidenceAlias_occurrenceId_SourceOccurrence_id_fk"
+      ],
+      "reads": [
+        "n|tbl|public.FinancialEvidenceAlias",
+        "n|sch|public",
+        "e|col|public.FinancialEvidenceAlias.occurrenceId"
+      ]
+    },
+    {
+      "statementType": "drop_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "SourceOccurrence"
+      ],
+      "writes": [
+        "s|tbl|public.SourceOccurrence",
+        "n|tbl|public.SourceOccurrence",
+        "e|tbl|public.SourceOccurrence",
+        "n|rel|public.SourceOccurrence",
+        "n|type|public.SourceOccurrence"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "drop_unique",
+      "statementTarget": [
+        "table",
+        "public",
+        "SourceTransactionRecord"
+      ],
+      "writes": [
+        "s|uq|public.SourceTransactionRecord.SourceTransactionRecord_id_occurrence_key",
+        "n|uq|public.SourceTransactionRecord.SourceTransactionRecord_id_occurrence_key",
+        "e|uq|public.SourceTransactionRecord.SourceTransactionRecord_id_occurrence_key",
+        "n|con|public.SourceTransactionRecord.SourceTransactionRecord_id_occurrence_key",
+        "n|rel|public.SourceTransactionRecord_id_occurrence_key"
+      ],
+      "reads": [
+        "n|tbl|public.SourceTransactionRecord",
+        "n|sch|public",
+        "e|col|public.SourceTransactionRecord.id",
+        "e|col|public.SourceTransactionRecord.occurrenceId"
+      ],
+      "sharedWrites": [
+        "e|uniqueness|public.SourceTransactionRecord.id.occurrenceId"
+      ]
+    },
+    {
+      "statementType": "drop_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "SourceTransactionRecord",
+        "SourceTransactionRecord_occurrence_facts_idx"
+      ],
+      "writes": [
+        "s|idx|public.SourceTransactionRecord_occurrence_facts_idx",
+        "n|idx|public.SourceTransactionRecord_occurrence_facts_idx",
+        "e|idx|public.SourceTransactionRecord_occurrence_facts_idx",
+        "n|rel|public.SourceTransactionRecord_occurrence_facts_idx"
+      ],
+      "reads": [
+        "e|tbl|public.SourceTransactionRecord",
+        "n|sch|public",
+        "e|col|public.SourceTransactionRecord.occurrenceId",
+        "e|col|public.SourceTransactionRecord.factFingerprint"
+      ],
+      "sharedWrites": []
+    },
+    {
+      "statementType": "drop_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "FinancialEvidenceAlias",
+        "FinancialEvidenceAlias_occurrence_idx"
+      ],
+      "writes": [
+        "s|idx|public.FinancialEvidenceAlias_occurrence_idx",
+        "n|idx|public.FinancialEvidenceAlias_occurrence_idx",
+        "e|idx|public.FinancialEvidenceAlias_occurrence_idx",
+        "n|rel|public.FinancialEvidenceAlias_occurrence_idx"
+      ],
+      "reads": [
+        "e|tbl|public.FinancialEvidenceAlias",
+        "n|sch|public",
+        "e|col|public.FinancialEvidenceAlias.occurrenceId"
+      ],
+      "sharedWrites": []
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "SourceTransactionRecord",
+        "eventId"
+      ],
+      "writes": [
+        "s|col|public.SourceTransactionRecord.eventId",
+        "n|col|public.SourceTransactionRecord.eventId",
+        "e|col|public.SourceTransactionRecord.eventId"
+      ],
+      "reads": [
+        "n|tbl|public.SourceTransactionRecord",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "SourceTransactionRecord",
+        "identityKind"
+      ],
+      "writes": [
+        "s|col|public.SourceTransactionRecord.identityKind",
+        "n|col|public.SourceTransactionRecord.identityKind",
+        "e|col|public.SourceTransactionRecord.identityKind"
+      ],
+      "reads": [
+        "n|tbl|public.SourceTransactionRecord",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "SourceTransactionRecord",
+        "identityScope"
+      ],
+      "writes": [
+        "s|col|public.SourceTransactionRecord.identityScope",
+        "n|col|public.SourceTransactionRecord.identityScope",
+        "e|col|public.SourceTransactionRecord.identityScope"
+      ],
+      "reads": [
+        "n|tbl|public.SourceTransactionRecord",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "SourceTransactionRecord",
+        "providerIdentity"
+      ],
+      "writes": [
+        "s|col|public.SourceTransactionRecord.providerIdentity",
+        "n|col|public.SourceTransactionRecord.providerIdentity",
+        "e|col|public.SourceTransactionRecord.providerIdentity"
+      ],
+      "reads": [
+        "n|tbl|public.SourceTransactionRecord",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "SourceTransactionRecord",
+        "physicalImportId"
+      ],
+      "writes": [
+        "s|col|public.SourceTransactionRecord.physicalImportId",
+        "n|col|public.SourceTransactionRecord.physicalImportId",
+        "e|col|public.SourceTransactionRecord.physicalImportId"
+      ],
+      "reads": [
+        "n|tbl|public.SourceTransactionRecord",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "SourceTransactionRecord",
+        "physicalPosition"
+      ],
+      "writes": [
+        "s|col|public.SourceTransactionRecord.physicalPosition",
+        "n|col|public.SourceTransactionRecord.physicalPosition",
+        "e|col|public.SourceTransactionRecord.physicalPosition"
+      ],
+      "reads": [
+        "n|tbl|public.SourceTransactionRecord",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "SourceTransactionRecord",
+        "currentObservationId"
+      ],
+      "writes": [
+        "s|col|public.SourceTransactionRecord.currentObservationId",
+        "n|col|public.SourceTransactionRecord.currentObservationId",
+        "e|col|public.SourceTransactionRecord.currentObservationId"
+      ],
+      "reads": [
+        "n|tbl|public.SourceTransactionRecord",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "SourceTransactionRecord",
+        "accountId"
+      ],
+      "writes": [
+        "s|col|public.SourceTransactionRecord.accountId",
+        "n|col|public.SourceTransactionRecord.accountId",
+        "e|col|public.SourceTransactionRecord.accountId"
+      ],
+      "reads": [
+        "n|tbl|public.SourceTransactionRecord",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "SourceTransactionRecord",
+        "disposition"
+      ],
+      "writes": [
+        "s|col|public.SourceTransactionRecord.disposition",
+        "n|col|public.SourceTransactionRecord.disposition",
+        "e|col|public.SourceTransactionRecord.disposition"
+      ],
+      "reads": [
+        "n|tbl|public.SourceTransactionRecord",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "SourceTransactionRecord",
+        "dispositionReason"
+      ],
+      "writes": [
+        "s|col|public.SourceTransactionRecord.dispositionReason",
+        "n|col|public.SourceTransactionRecord.dispositionReason",
+        "e|col|public.SourceTransactionRecord.dispositionReason"
+      ],
+      "reads": [
+        "n|tbl|public.SourceTransactionRecord",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "SourceTransactionRecord",
+        "dispositionNote"
+      ],
+      "writes": [
+        "s|col|public.SourceTransactionRecord.dispositionNote",
+        "n|col|public.SourceTransactionRecord.dispositionNote",
+        "e|col|public.SourceTransactionRecord.dispositionNote"
+      ],
+      "reads": [
+        "n|tbl|public.SourceTransactionRecord",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "SourceTransactionRecord",
+        "supersededByEventId"
+      ],
+      "writes": [
+        "s|col|public.SourceTransactionRecord.supersededByEventId",
+        "n|col|public.SourceTransactionRecord.supersededByEventId",
+        "e|col|public.SourceTransactionRecord.supersededByEventId"
+      ],
+      "reads": [
+        "n|tbl|public.SourceTransactionRecord",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "SourceTransactionRecord",
+        "replacementObservationId"
+      ],
+      "writes": [
+        "s|col|public.SourceTransactionRecord.replacementObservationId",
+        "n|col|public.SourceTransactionRecord.replacementObservationId",
+        "e|col|public.SourceTransactionRecord.replacementObservationId"
+      ],
+      "reads": [
+        "n|tbl|public.SourceTransactionRecord",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "SourceTransactionRecord",
+        "withdrawnAt"
+      ],
+      "writes": [
+        "s|col|public.SourceTransactionRecord.withdrawnAt",
+        "n|col|public.SourceTransactionRecord.withdrawnAt",
+        "e|col|public.SourceTransactionRecord.withdrawnAt"
+      ],
+      "reads": [
+        "n|tbl|public.SourceTransactionRecord",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "SourceTransactionRecord",
+        "withdrawalImportId"
+      ],
+      "writes": [
+        "s|col|public.SourceTransactionRecord.withdrawalImportId",
+        "n|col|public.SourceTransactionRecord.withdrawalImportId",
+        "e|col|public.SourceTransactionRecord.withdrawalImportId"
+      ],
+      "reads": [
+        "n|tbl|public.SourceTransactionRecord",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "SourceTransactionRecord",
+        "lastObservedAt"
+      ],
+      "writes": [
+        "s|col|public.SourceTransactionRecord.lastObservedAt",
+        "n|col|public.SourceTransactionRecord.lastObservedAt",
+        "e|col|public.SourceTransactionRecord.lastObservedAt"
+      ],
+      "reads": [
+        "n|tbl|public.SourceTransactionRecord",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "SourceTransactionRecord",
+        "acceptedTransactionId"
+      ],
+      "writes": [
+        "s|col|public.SourceTransactionRecord.acceptedTransactionId",
+        "n|col|public.SourceTransactionRecord.acceptedTransactionId",
+        "e|col|public.SourceTransactionRecord.acceptedTransactionId"
+      ],
+      "reads": [
+        "n|tbl|public.SourceTransactionRecord",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "SourceTransactionRecord",
+        "reviewState"
+      ],
+      "writes": [
+        "s|col|public.SourceTransactionRecord.reviewState",
+        "n|col|public.SourceTransactionRecord.reviewState",
+        "e|col|public.SourceTransactionRecord.reviewState"
+      ],
+      "reads": [
+        "n|tbl|public.SourceTransactionRecord",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "SourceTransactionRecord",
+        "version"
+      ],
+      "writes": [
+        "s|col|public.SourceTransactionRecord.version",
+        "n|col|public.SourceTransactionRecord.version",
+        "e|col|public.SourceTransactionRecord.version"
+      ],
+      "reads": [
+        "n|tbl|public.SourceTransactionRecord",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "SourceTransactionRecord",
+        "identityProof"
+      ],
+      "writes": [
+        "s|col|public.SourceTransactionRecord.identityProof",
+        "n|col|public.SourceTransactionRecord.identityProof",
+        "e|col|public.SourceTransactionRecord.identityProof"
+      ],
+      "reads": [
+        "n|tbl|public.SourceTransactionRecord",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "SourceTransactionRecord",
+        "updatedAt"
+      ],
+      "writes": [
+        "s|col|public.SourceTransactionRecord.updatedAt",
+        "n|col|public.SourceTransactionRecord.updatedAt",
+        "e|col|public.SourceTransactionRecord.updatedAt"
+      ],
+      "reads": [
+        "n|tbl|public.SourceTransactionRecord",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "SourceTransactionRecord",
+        "retiredAt"
+      ],
+      "writes": [
+        "s|col|public.SourceTransactionRecord.retiredAt",
+        "n|col|public.SourceTransactionRecord.retiredAt",
+        "e|col|public.SourceTransactionRecord.retiredAt"
+      ],
+      "reads": [
+        "n|tbl|public.SourceTransactionRecord",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "FinancialEvidenceAlias",
+        "eventId"
+      ],
+      "writes": [
+        "s|col|public.FinancialEvidenceAlias.eventId",
+        "n|col|public.FinancialEvidenceAlias.eventId",
+        "e|col|public.FinancialEvidenceAlias.eventId"
+      ],
+      "reads": [
+        "n|tbl|public.FinancialEvidenceAlias",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "drop_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "SourceTransactionRecord",
+        "occurrenceId"
+      ],
+      "writes": [
+        "s|col|public.SourceTransactionRecord.occurrenceId",
+        "n|col|public.SourceTransactionRecord.occurrenceId",
+        "e|col|public.SourceTransactionRecord.occurrenceId"
+      ],
+      "reads": [
+        "n|tbl|public.SourceTransactionRecord",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "drop_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "FinancialEvidenceAlias",
+        "occurrenceId"
+      ],
+      "writes": [
+        "s|col|public.FinancialEvidenceAlias.occurrenceId",
+        "n|col|public.FinancialEvidenceAlias.occurrenceId",
+        "e|col|public.FinancialEvidenceAlias.occurrenceId"
+      ],
+      "reads": [
+        "n|tbl|public.FinancialEvidenceAlias",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_unique",
+      "statementTarget": [
+        "table",
+        "public",
+        "SourceTransactionRecord"
+      ],
+      "writes": [
+        "s|uq|public.SourceTransactionRecord.SourceTransactionRecord_id_event_key",
+        "n|uq|public.SourceTransactionRecord.SourceTransactionRecord_id_event_key",
+        "e|uq|public.SourceTransactionRecord.SourceTransactionRecord_id_event_key",
+        "n|con|public.SourceTransactionRecord.SourceTransactionRecord_id_event_key",
+        "n|rel|public.SourceTransactionRecord_id_event_key"
+      ],
+      "reads": [
+        "n|tbl|public.SourceTransactionRecord",
+        "n|sch|public",
+        "n|col|public.SourceTransactionRecord.id",
+        "n|col|public.SourceTransactionRecord.eventId"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "SourceTransactionRecord",
+        "SourceTransactionRecord_event_facts_idx"
+      ],
+      "writes": [
+        "s|idx|public.SourceTransactionRecord_event_facts_idx",
+        "n|idx|public.SourceTransactionRecord_event_facts_idx",
+        "e|idx|public.SourceTransactionRecord_event_facts_idx",
+        "n|rel|public.SourceTransactionRecord_event_facts_idx"
+      ],
+      "reads": [
+        "n|tbl|public.SourceTransactionRecord",
+        "n|sch|public",
+        "n|col|public.SourceTransactionRecord.eventId",
+        "n|col|public.SourceTransactionRecord.factFingerprint"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "SourceTransactionRecord",
+        "SourceTransactionRecord_provider_key"
+      ],
+      "writes": [
+        "s|idx|public.SourceTransactionRecord_provider_key",
+        "n|idx|public.SourceTransactionRecord_provider_key",
+        "e|idx|public.SourceTransactionRecord_provider_key",
+        "n|rel|public.SourceTransactionRecord_provider_key"
+      ],
+      "reads": [
+        "n|tbl|public.SourceTransactionRecord",
+        "n|sch|public",
+        "n|col|public.SourceTransactionRecord.source",
+        "n|col|public.SourceTransactionRecord.identityScope",
+        "n|col|public.SourceTransactionRecord.providerIdentity"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "SourceTransactionRecord",
+        "SourceTransactionRecord_position_key"
+      ],
+      "writes": [
+        "s|idx|public.SourceTransactionRecord_position_key",
+        "n|idx|public.SourceTransactionRecord_position_key",
+        "e|idx|public.SourceTransactionRecord_position_key",
+        "n|rel|public.SourceTransactionRecord_position_key"
+      ],
+      "reads": [
+        "n|tbl|public.SourceTransactionRecord",
+        "n|sch|public",
+        "n|col|public.SourceTransactionRecord.physicalImportId",
+        "n|col|public.SourceTransactionRecord.physicalPosition"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "SourceTransactionRecord",
+        "SourceTransactionRecord_account_review_idx"
+      ],
+      "writes": [
+        "s|idx|public.SourceTransactionRecord_account_review_idx",
+        "n|idx|public.SourceTransactionRecord_account_review_idx",
+        "e|idx|public.SourceTransactionRecord_account_review_idx",
+        "n|rel|public.SourceTransactionRecord_account_review_idx"
+      ],
+      "reads": [
+        "n|tbl|public.SourceTransactionRecord",
+        "n|sch|public",
+        "n|col|public.SourceTransactionRecord.accountId",
+        "n|col|public.SourceTransactionRecord.reviewState",
+        "n|col|public.SourceTransactionRecord.lastObservedAt"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "SourceTransactionRecord",
+        "SourceTransactionRecord_source_review_idx"
+      ],
+      "writes": [
+        "s|idx|public.SourceTransactionRecord_source_review_idx",
+        "n|idx|public.SourceTransactionRecord_source_review_idx",
+        "e|idx|public.SourceTransactionRecord_source_review_idx",
+        "n|rel|public.SourceTransactionRecord_source_review_idx"
+      ],
+      "reads": [
+        "n|tbl|public.SourceTransactionRecord",
+        "n|sch|public",
+        "n|col|public.SourceTransactionRecord.source",
+        "n|col|public.SourceTransactionRecord.reviewState"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "SourceTransactionRecord",
+        "SourceTransactionRecord_acceptedTransactionId_idx"
+      ],
+      "writes": [
+        "s|idx|public.SourceTransactionRecord_acceptedTransactionId_idx",
+        "n|idx|public.SourceTransactionRecord_acceptedTransactionId_idx",
+        "e|idx|public.SourceTransactionRecord_acceptedTransactionId_idx",
+        "n|rel|public.SourceTransactionRecord_acceptedTransactionId_idx"
+      ],
+      "reads": [
+        "n|tbl|public.SourceTransactionRecord",
+        "n|sch|public",
+        "n|col|public.SourceTransactionRecord.acceptedTransactionId"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "SourceTransactionRecord",
+        "SourceTransactionRecord_physicalImportId_idx"
+      ],
+      "writes": [
+        "s|idx|public.SourceTransactionRecord_physicalImportId_idx",
+        "n|idx|public.SourceTransactionRecord_physicalImportId_idx",
+        "e|idx|public.SourceTransactionRecord_physicalImportId_idx",
+        "n|rel|public.SourceTransactionRecord_physicalImportId_idx"
+      ],
+      "reads": [
+        "n|tbl|public.SourceTransactionRecord",
+        "n|sch|public",
+        "n|col|public.SourceTransactionRecord.physicalImportId"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "SourceTransactionRecord",
+        "SourceTransactionRecord_currentObservationId_idx"
+      ],
+      "writes": [
+        "s|idx|public.SourceTransactionRecord_currentObservationId_idx",
+        "n|idx|public.SourceTransactionRecord_currentObservationId_idx",
+        "e|idx|public.SourceTransactionRecord_currentObservationId_idx",
+        "n|rel|public.SourceTransactionRecord_currentObservationId_idx"
+      ],
+      "reads": [
+        "n|tbl|public.SourceTransactionRecord",
+        "n|sch|public",
+        "n|col|public.SourceTransactionRecord.currentObservationId"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "SourceTransactionRecord",
+        "SourceTransactionRecord_accountId_idx"
+      ],
+      "writes": [
+        "s|idx|public.SourceTransactionRecord_accountId_idx",
+        "n|idx|public.SourceTransactionRecord_accountId_idx",
+        "e|idx|public.SourceTransactionRecord_accountId_idx",
+        "n|rel|public.SourceTransactionRecord_accountId_idx"
+      ],
+      "reads": [
+        "n|tbl|public.SourceTransactionRecord",
+        "n|sch|public",
+        "n|col|public.SourceTransactionRecord.accountId"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "SourceTransactionRecord",
+        "SourceTransactionRecord_supersededByEventId_idx"
+      ],
+      "writes": [
+        "s|idx|public.SourceTransactionRecord_supersededByEventId_idx",
+        "n|idx|public.SourceTransactionRecord_supersededByEventId_idx",
+        "e|idx|public.SourceTransactionRecord_supersededByEventId_idx",
+        "n|rel|public.SourceTransactionRecord_supersededByEventId_idx"
+      ],
+      "reads": [
+        "n|tbl|public.SourceTransactionRecord",
+        "n|sch|public",
+        "n|col|public.SourceTransactionRecord.supersededByEventId"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "SourceTransactionRecord",
+        "SourceTransactionRecord_replacementObservationId_idx"
+      ],
+      "writes": [
+        "s|idx|public.SourceTransactionRecord_replacementObservationId_idx",
+        "n|idx|public.SourceTransactionRecord_replacementObservationId_idx",
+        "e|idx|public.SourceTransactionRecord_replacementObservationId_idx",
+        "n|rel|public.SourceTransactionRecord_replacementObservationId_idx"
+      ],
+      "reads": [
+        "n|tbl|public.SourceTransactionRecord",
+        "n|sch|public",
+        "n|col|public.SourceTransactionRecord.replacementObservationId"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "SourceTransactionRecord",
+        "SourceTransactionRecord_withdrawalImportId_idx"
+      ],
+      "writes": [
+        "s|idx|public.SourceTransactionRecord_withdrawalImportId_idx",
+        "n|idx|public.SourceTransactionRecord_withdrawalImportId_idx",
+        "e|idx|public.SourceTransactionRecord_withdrawalImportId_idx",
+        "n|rel|public.SourceTransactionRecord_withdrawalImportId_idx"
+      ],
+      "reads": [
+        "n|tbl|public.SourceTransactionRecord",
+        "n|sch|public",
+        "n|col|public.SourceTransactionRecord.withdrawalImportId"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "FinancialEvidenceAlias",
+        "FinancialEvidenceAlias_event_idx"
+      ],
+      "writes": [
+        "s|idx|public.FinancialEvidenceAlias_event_idx",
+        "n|idx|public.FinancialEvidenceAlias_event_idx",
+        "e|idx|public.FinancialEvidenceAlias_event_idx",
+        "n|rel|public.FinancialEvidenceAlias_event_idx"
+      ],
+      "reads": [
+        "n|tbl|public.FinancialEvidenceAlias",
+        "n|sch|public",
+        "n|col|public.FinancialEvidenceAlias.eventId"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "SourceTransactionRecord"
+      ],
+      "writes": [
+        "s|fk|public.SourceTransactionRecord.SourceTransactionRecord_eventId_SourceTransactionRecord_id_fk",
+        "n|fk|public.SourceTransactionRecord.SourceTransactionRecord_eventId_SourceTransactionRecord_id_fk",
+        "e|fk|public.SourceTransactionRecord.SourceTransactionRecord_eventId_SourceTransactionRecord_id_fk",
+        "n|con|public.SourceTransactionRecord.SourceTransactionRecord_eventId_SourceTransactionRecord_id_fk"
+      ],
+      "reads": [
+        "n|tbl|public.SourceTransactionRecord",
+        "n|sch|public",
+        "n|tbl|public.SourceTransactionRecord",
+        "n|sch|public",
+        "n|col|public.SourceTransactionRecord.eventId",
+        "n|col|public.SourceTransactionRecord.id",
+        "e|uniqueness|public.SourceTransactionRecord.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "SourceTransactionRecord"
+      ],
+      "writes": [
+        "s|fk|public.SourceTransactionRecord.SourceTransactionRecord_physicalImportId_TransactionImport_id_f",
+        "n|fk|public.SourceTransactionRecord.SourceTransactionRecord_physicalImportId_TransactionImport_id_f",
+        "e|fk|public.SourceTransactionRecord.SourceTransactionRecord_physicalImportId_TransactionImport_id_f",
+        "n|con|public.SourceTransactionRecord.SourceTransactionRecord_physicalImportId_TransactionImport_id_f"
+      ],
+      "reads": [
+        "n|tbl|public.SourceTransactionRecord",
+        "n|sch|public",
+        "n|tbl|public.TransactionImport",
+        "n|sch|public",
+        "n|col|public.SourceTransactionRecord.physicalImportId",
+        "n|col|public.TransactionImport.id",
+        "e|uniqueness|public.TransactionImport.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "SourceTransactionRecord"
+      ],
+      "writes": [
+        "s|fk|public.SourceTransactionRecord.SourceTransactionRecord_currentObservationId_SourceTransactionR",
+        "n|fk|public.SourceTransactionRecord.SourceTransactionRecord_currentObservationId_SourceTransactionR",
+        "e|fk|public.SourceTransactionRecord.SourceTransactionRecord_currentObservationId_SourceTransactionR",
+        "n|con|public.SourceTransactionRecord.SourceTransactionRecord_currentObservationId_SourceTransactionR"
+      ],
+      "reads": [
+        "n|tbl|public.SourceTransactionRecord",
+        "n|sch|public",
+        "n|tbl|public.SourceTransactionRecord",
+        "n|sch|public",
+        "n|col|public.SourceTransactionRecord.currentObservationId",
+        "n|col|public.SourceTransactionRecord.id",
+        "e|uniqueness|public.SourceTransactionRecord.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "SourceTransactionRecord"
+      ],
+      "writes": [
+        "s|fk|public.SourceTransactionRecord.SourceTransactionRecord_accountId_FinancialAccount_id_fk",
+        "n|fk|public.SourceTransactionRecord.SourceTransactionRecord_accountId_FinancialAccount_id_fk",
+        "e|fk|public.SourceTransactionRecord.SourceTransactionRecord_accountId_FinancialAccount_id_fk",
+        "n|con|public.SourceTransactionRecord.SourceTransactionRecord_accountId_FinancialAccount_id_fk"
+      ],
+      "reads": [
+        "n|tbl|public.SourceTransactionRecord",
+        "n|sch|public",
+        "n|tbl|public.FinancialAccount",
+        "n|sch|public",
+        "n|col|public.SourceTransactionRecord.accountId",
+        "n|col|public.FinancialAccount.id",
+        "e|uniqueness|public.FinancialAccount.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "SourceTransactionRecord"
+      ],
+      "writes": [
+        "s|fk|public.SourceTransactionRecord.SourceTransactionRecord_supersededByEventId_SourceTransactionRe",
+        "n|fk|public.SourceTransactionRecord.SourceTransactionRecord_supersededByEventId_SourceTransactionRe",
+        "e|fk|public.SourceTransactionRecord.SourceTransactionRecord_supersededByEventId_SourceTransactionRe",
+        "n|con|public.SourceTransactionRecord.SourceTransactionRecord_supersededByEventId_SourceTransactionRe"
+      ],
+      "reads": [
+        "n|tbl|public.SourceTransactionRecord",
+        "n|sch|public",
+        "n|tbl|public.SourceTransactionRecord",
+        "n|sch|public",
+        "n|col|public.SourceTransactionRecord.supersededByEventId",
+        "n|col|public.SourceTransactionRecord.id",
+        "e|uniqueness|public.SourceTransactionRecord.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "SourceTransactionRecord"
+      ],
+      "writes": [
+        "s|fk|public.SourceTransactionRecord.SourceTransactionRecord_replacementObservationId_SourceTransact",
+        "n|fk|public.SourceTransactionRecord.SourceTransactionRecord_replacementObservationId_SourceTransact",
+        "e|fk|public.SourceTransactionRecord.SourceTransactionRecord_replacementObservationId_SourceTransact",
+        "n|con|public.SourceTransactionRecord.SourceTransactionRecord_replacementObservationId_SourceTransact"
+      ],
+      "reads": [
+        "n|tbl|public.SourceTransactionRecord",
+        "n|sch|public",
+        "n|tbl|public.SourceTransactionRecord",
+        "n|sch|public",
+        "n|col|public.SourceTransactionRecord.replacementObservationId",
+        "n|col|public.SourceTransactionRecord.id",
+        "e|uniqueness|public.SourceTransactionRecord.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "SourceTransactionRecord"
+      ],
+      "writes": [
+        "s|fk|public.SourceTransactionRecord.SourceTransactionRecord_withdrawalImportId_TransactionImport_id",
+        "n|fk|public.SourceTransactionRecord.SourceTransactionRecord_withdrawalImportId_TransactionImport_id",
+        "e|fk|public.SourceTransactionRecord.SourceTransactionRecord_withdrawalImportId_TransactionImport_id",
+        "n|con|public.SourceTransactionRecord.SourceTransactionRecord_withdrawalImportId_TransactionImport_id"
+      ],
+      "reads": [
+        "n|tbl|public.SourceTransactionRecord",
+        "n|sch|public",
+        "n|tbl|public.TransactionImport",
+        "n|sch|public",
+        "n|col|public.SourceTransactionRecord.withdrawalImportId",
+        "n|col|public.TransactionImport.id",
+        "e|uniqueness|public.TransactionImport.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "SourceTransactionRecord"
+      ],
+      "writes": [
+        "s|fk|public.SourceTransactionRecord.SourceTransactionRecord_acceptedTransactionId_FinancialTransact",
+        "n|fk|public.SourceTransactionRecord.SourceTransactionRecord_acceptedTransactionId_FinancialTransact",
+        "e|fk|public.SourceTransactionRecord.SourceTransactionRecord_acceptedTransactionId_FinancialTransact",
+        "n|con|public.SourceTransactionRecord.SourceTransactionRecord_acceptedTransactionId_FinancialTransact"
+      ],
+      "reads": [
+        "n|tbl|public.SourceTransactionRecord",
+        "n|sch|public",
+        "n|tbl|public.FinancialTransaction",
+        "n|sch|public",
+        "n|col|public.SourceTransactionRecord.acceptedTransactionId",
+        "n|col|public.FinancialTransaction.id",
+        "e|uniqueness|public.FinancialTransaction.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "SourceTransactionRecord"
+      ],
+      "writes": [
+        "s|fk|public.SourceTransactionRecord.SourceTransactionRecord_head_membership_fk",
+        "n|fk|public.SourceTransactionRecord.SourceTransactionRecord_head_membership_fk",
+        "e|fk|public.SourceTransactionRecord.SourceTransactionRecord_head_membership_fk",
+        "n|con|public.SourceTransactionRecord.SourceTransactionRecord_head_membership_fk"
+      ],
+      "reads": [
+        "n|tbl|public.SourceTransactionRecord",
+        "n|sch|public",
+        "n|tbl|public.SourceTransactionRecord",
+        "n|sch|public",
+        "n|col|public.SourceTransactionRecord.currentObservationId",
+        "n|col|public.SourceTransactionRecord.id",
+        "n|col|public.SourceTransactionRecord.id",
+        "n|col|public.SourceTransactionRecord.eventId",
+        "e|uniqueness|public.SourceTransactionRecord.eventId.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "SourceTransactionRecord"
+      ],
+      "writes": [
+        "s|fk|public.SourceTransactionRecord.SourceTransactionRecord_replacement_membership_fk",
+        "n|fk|public.SourceTransactionRecord.SourceTransactionRecord_replacement_membership_fk",
+        "e|fk|public.SourceTransactionRecord.SourceTransactionRecord_replacement_membership_fk",
+        "n|con|public.SourceTransactionRecord.SourceTransactionRecord_replacement_membership_fk"
+      ],
+      "reads": [
+        "n|tbl|public.SourceTransactionRecord",
+        "n|sch|public",
+        "n|tbl|public.SourceTransactionRecord",
+        "n|sch|public",
+        "n|col|public.SourceTransactionRecord.replacementObservationId",
+        "n|col|public.SourceTransactionRecord.supersededByEventId",
+        "n|col|public.SourceTransactionRecord.id",
+        "n|col|public.SourceTransactionRecord.eventId",
+        "e|uniqueness|public.SourceTransactionRecord.eventId.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "FinancialEvidenceAlias"
+      ],
+      "writes": [
+        "s|fk|public.FinancialEvidenceAlias.FinancialEvidenceAlias_eventId_SourceTransactionRecord_id_fk",
+        "n|fk|public.FinancialEvidenceAlias.FinancialEvidenceAlias_eventId_SourceTransactionRecord_id_fk",
+        "e|fk|public.FinancialEvidenceAlias.FinancialEvidenceAlias_eventId_SourceTransactionRecord_id_fk",
+        "n|con|public.FinancialEvidenceAlias.FinancialEvidenceAlias_eventId_SourceTransactionRecord_id_fk"
+      ],
+      "reads": [
+        "n|tbl|public.FinancialEvidenceAlias",
+        "n|sch|public",
+        "n|tbl|public.SourceTransactionRecord",
+        "n|sch|public",
+        "n|col|public.FinancialEvidenceAlias.eventId",
+        "n|col|public.SourceTransactionRecord.id",
+        "e|uniqueness|public.SourceTransactionRecord.id"
+      ]
+    },
+    {
+      "statementType": "add_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "SourceTransactionRecord"
+      ],
+      "writes": [
+        "s|ck|public.SourceTransactionRecord.SourceTransactionRecord_identityKind_check",
+        "n|ck|public.SourceTransactionRecord.SourceTransactionRecord_identityKind_check",
+        "e|ck|public.SourceTransactionRecord.SourceTransactionRecord_identityKind_check",
+        "n|con|public.SourceTransactionRecord.SourceTransactionRecord_identityKind_check"
+      ],
+      "reads": [
+        "n|tbl|public.SourceTransactionRecord",
+        "n|sch|public",
+        "n|col|public.SourceTransactionRecord.identityKind"
+      ]
+    },
+    {
+      "statementType": "add_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "SourceTransactionRecord"
+      ],
+      "writes": [
+        "s|ck|public.SourceTransactionRecord.SourceTransactionRecord_reviewState_check",
+        "n|ck|public.SourceTransactionRecord.SourceTransactionRecord_reviewState_check",
+        "e|ck|public.SourceTransactionRecord.SourceTransactionRecord_reviewState_check",
+        "n|con|public.SourceTransactionRecord.SourceTransactionRecord_reviewState_check"
+      ],
+      "reads": [
+        "n|tbl|public.SourceTransactionRecord",
+        "n|sch|public",
+        "n|col|public.SourceTransactionRecord.reviewState"
+      ]
+    },
+    {
+      "statementType": "add_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "SourceTransactionRecord"
+      ],
+      "writes": [
+        "s|ck|public.SourceTransactionRecord.SourceTransactionRecord_disposition_check",
+        "n|ck|public.SourceTransactionRecord.SourceTransactionRecord_disposition_check",
+        "e|ck|public.SourceTransactionRecord.SourceTransactionRecord_disposition_check",
+        "n|con|public.SourceTransactionRecord.SourceTransactionRecord_disposition_check"
+      ],
+      "reads": [
+        "n|tbl|public.SourceTransactionRecord",
+        "n|sch|public",
+        "n|col|public.SourceTransactionRecord.disposition"
+      ]
+    },
+    {
+      "statementType": "add_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "SourceTransactionRecord"
+      ],
+      "writes": [
+        "s|ck|public.SourceTransactionRecord.SourceTransactionRecord_dispositionReason_check",
+        "n|ck|public.SourceTransactionRecord.SourceTransactionRecord_dispositionReason_check",
+        "e|ck|public.SourceTransactionRecord.SourceTransactionRecord_dispositionReason_check",
+        "n|con|public.SourceTransactionRecord.SourceTransactionRecord_dispositionReason_check"
+      ],
+      "reads": [
+        "n|tbl|public.SourceTransactionRecord",
+        "n|sch|public",
+        "n|col|public.SourceTransactionRecord.dispositionReason"
+      ]
+    },
+    {
+      "statementType": "add_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "SourceTransactionRecord"
+      ],
+      "writes": [
+        "s|ck|public.SourceTransactionRecord.SourceTransactionRecord_identity_check",
+        "n|ck|public.SourceTransactionRecord.SourceTransactionRecord_identity_check",
+        "e|ck|public.SourceTransactionRecord.SourceTransactionRecord_identity_check",
+        "n|con|public.SourceTransactionRecord.SourceTransactionRecord_identity_check"
+      ],
+      "reads": [
+        "n|tbl|public.SourceTransactionRecord",
+        "n|sch|public",
+        "n|col|public.SourceTransactionRecord.id",
+        "n|col|public.SourceTransactionRecord.eventId",
+        "n|col|public.SourceTransactionRecord.retiredAt",
+        "n|col|public.SourceTransactionRecord.identityScope",
+        "n|col|public.SourceTransactionRecord.identityKind",
+        "n|col|public.SourceTransactionRecord.providerIdentity",
+        "n|col|public.SourceTransactionRecord.physicalImportId",
+        "n|col|public.SourceTransactionRecord.physicalPosition",
+        "n|col|public.SourceTransactionRecord.currentObservationId",
+        "n|col|public.SourceTransactionRecord.accountId",
+        "n|col|public.SourceTransactionRecord.acceptedTransactionId",
+        "n|col|public.SourceTransactionRecord.supersededByEventId",
+        "n|col|public.SourceTransactionRecord.replacementObservationId",
+        "n|col|public.SourceTransactionRecord.withdrawnAt",
+        "n|col|public.SourceTransactionRecord.withdrawalImportId"
+      ]
+    },
+    {
+      "statementType": "add_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "SourceTransactionRecord"
+      ],
+      "writes": [
+        "s|ck|public.SourceTransactionRecord.SourceTransactionRecord_version_check",
+        "n|ck|public.SourceTransactionRecord.SourceTransactionRecord_version_check",
+        "e|ck|public.SourceTransactionRecord.SourceTransactionRecord_version_check",
+        "n|con|public.SourceTransactionRecord.SourceTransactionRecord_version_check"
+      ],
+      "reads": [
+        "n|tbl|public.SourceTransactionRecord",
+        "n|sch|public",
+        "n|col|public.SourceTransactionRecord.version"
+      ]
+    },
+    {
+      "statementType": "add_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "SourceTransactionRecord"
+      ],
+      "writes": [
+        "s|ck|public.SourceTransactionRecord.SourceTransactionRecord_supersession_check",
+        "n|ck|public.SourceTransactionRecord.SourceTransactionRecord_supersession_check",
+        "e|ck|public.SourceTransactionRecord.SourceTransactionRecord_supersession_check",
+        "n|con|public.SourceTransactionRecord.SourceTransactionRecord_supersession_check"
+      ],
+      "reads": [
+        "n|tbl|public.SourceTransactionRecord",
+        "n|sch|public",
+        "n|col|public.SourceTransactionRecord.supersededByEventId",
+        "n|col|public.SourceTransactionRecord.id"
+      ]
+    },
+    {
+      "statementType": "add_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "SourceTransactionRecord"
+      ],
+      "writes": [
+        "s|ck|public.SourceTransactionRecord.SourceTransactionRecord_disposition_state_check",
+        "n|ck|public.SourceTransactionRecord.SourceTransactionRecord_disposition_state_check",
+        "e|ck|public.SourceTransactionRecord.SourceTransactionRecord_disposition_state_check",
+        "n|con|public.SourceTransactionRecord.SourceTransactionRecord_disposition_state_check"
+      ],
+      "reads": [
+        "n|tbl|public.SourceTransactionRecord",
+        "n|sch|public",
+        "n|col|public.SourceTransactionRecord.disposition",
+        "n|col|public.SourceTransactionRecord.dispositionReason",
+        "n|col|public.SourceTransactionRecord.dispositionNote"
+      ]
+    },
+    {
+      "statementType": "alter_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "Entity"
+      ],
+      "writes": [
+        "s|ck|public.Entity.Entity_kind_check"
+      ],
+      "reads": [
+        "n|tbl|public.Entity",
+        "n|sch|public",
+        "n|col|public.Entity.kind",
+        "e|col|public.Entity.kind"
+      ],
+      "sqlHash": "6a0199087cbffd6d"
+    },
+    {
+      "statementType": "alter_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "Entity"
+      ],
+      "writes": [
+        "s|ck|public.Entity.Entity_shortcode_prefix_check"
+      ],
+      "reads": [
+        "n|tbl|public.Entity",
+        "n|sch|public",
+        "n|col|public.Entity.shortcode",
+        "n|col|public.Entity.kind",
+        "e|col|public.Entity.shortcode",
+        "e|col|public.Entity.kind"
+      ],
+      "sqlHash": "895bda5ed7315790"
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "SourceTransactionRecord",
+        "name": "eventId",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "SourceTransactionRecord",
+        "name": "identityKind",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "SourceTransactionRecord",
+        "name": "identityScope",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "SourceTransactionRecord",
+        "name": "providerIdentity",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "SourceTransactionRecord",
+        "name": "physicalImportId",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "SourceTransactionRecord",
+        "name": "physicalPosition",
+        "type": "integer",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "SourceTransactionRecord",
+        "name": "currentObservationId",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "SourceTransactionRecord",
+        "name": "accountId",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "SourceTransactionRecord",
+        "name": "disposition",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "'open'",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "SourceTransactionRecord",
+        "name": "dispositionReason",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "SourceTransactionRecord",
+        "name": "dispositionNote",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "SourceTransactionRecord",
+        "name": "supersededByEventId",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "SourceTransactionRecord",
+        "name": "replacementObservationId",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "SourceTransactionRecord",
+        "name": "withdrawnAt",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "SourceTransactionRecord",
+        "name": "withdrawalImportId",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "SourceTransactionRecord",
+        "name": "lastObservedAt",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "SourceTransactionRecord",
+        "name": "acceptedTransactionId",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "SourceTransactionRecord",
+        "name": "reviewState",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "'ready'",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "SourceTransactionRecord",
+        "name": "version",
+        "type": "integer",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "1",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "SourceTransactionRecord",
+        "name": "identityProof",
+        "type": "jsonb",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "SourceTransactionRecord",
+        "name": "updatedAt",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "SourceTransactionRecord",
+        "name": "retiredAt",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "FinancialEvidenceAlias",
+        "name": "eventId",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "SourceTransactionRecord",
+        "name": "SourceTransactionRecord_event_facts_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "eventId",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "factFingerprint",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "SourceTransactionRecord",
+        "name": "SourceTransactionRecord_provider_key",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "source",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "identityScope",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "providerIdentity",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": true,
+        "where": "\"identityKind\" = 'provider'",
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "SourceTransactionRecord",
+        "name": "SourceTransactionRecord_position_key",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "physicalImportId",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "physicalPosition",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": true,
+        "where": "\"identityKind\" = 'positioned'",
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "SourceTransactionRecord",
+        "name": "SourceTransactionRecord_account_review_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "accountId",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "reviewState",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "lastObservedAt",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": "\"id\" = \"eventId\"",
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "SourceTransactionRecord",
+        "name": "SourceTransactionRecord_source_review_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "source",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "reviewState",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": "\"id\" = \"eventId\"",
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "SourceTransactionRecord",
+        "name": "SourceTransactionRecord_acceptedTransactionId_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "acceptedTransactionId",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": "\"acceptedTransactionId\" IS NOT NULL",
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "SourceTransactionRecord",
+        "name": "SourceTransactionRecord_physicalImportId_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "physicalImportId",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "SourceTransactionRecord",
+        "name": "SourceTransactionRecord_currentObservationId_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "currentObservationId",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "SourceTransactionRecord",
+        "name": "SourceTransactionRecord_accountId_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "accountId",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "SourceTransactionRecord",
+        "name": "SourceTransactionRecord_supersededByEventId_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "supersededByEventId",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "SourceTransactionRecord",
+        "name": "SourceTransactionRecord_replacementObservationId_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "replacementObservationId",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "SourceTransactionRecord",
+        "name": "SourceTransactionRecord_withdrawalImportId_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "withdrawalImportId",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "FinancialEvidenceAlias",
+        "name": "FinancialEvidenceAlias_event_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "eventId",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "SourceTransactionRecord",
+        "name": "SourceTransactionRecord_eventId_SourceTransactionRecord_id_fk",
+        "nameExplicit": true,
+        "columns": [
+          "eventId"
+        ],
+        "schemaTo": "public",
+        "tableTo": "SourceTransactionRecord",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "NO ACTION",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "SourceTransactionRecord",
+        "name": "SourceTransactionRecord_physicalImportId_TransactionImport_id_f",
+        "nameExplicit": true,
+        "columns": [
+          "physicalImportId"
+        ],
+        "schemaTo": "public",
+        "tableTo": "TransactionImport",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "NO ACTION",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "SourceTransactionRecord",
+        "name": "SourceTransactionRecord_currentObservationId_SourceTransactionR",
+        "nameExplicit": true,
+        "columns": [
+          "currentObservationId"
+        ],
+        "schemaTo": "public",
+        "tableTo": "SourceTransactionRecord",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "NO ACTION",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "SourceTransactionRecord",
+        "name": "SourceTransactionRecord_accountId_FinancialAccount_id_fk",
+        "nameExplicit": true,
+        "columns": [
+          "accountId"
+        ],
+        "schemaTo": "public",
+        "tableTo": "FinancialAccount",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "NO ACTION",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "SourceTransactionRecord",
+        "name": "SourceTransactionRecord_supersededByEventId_SourceTransactionRe",
+        "nameExplicit": true,
+        "columns": [
+          "supersededByEventId"
+        ],
+        "schemaTo": "public",
+        "tableTo": "SourceTransactionRecord",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "NO ACTION",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "SourceTransactionRecord",
+        "name": "SourceTransactionRecord_replacementObservationId_SourceTransact",
+        "nameExplicit": true,
+        "columns": [
+          "replacementObservationId"
+        ],
+        "schemaTo": "public",
+        "tableTo": "SourceTransactionRecord",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "NO ACTION",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "SourceTransactionRecord",
+        "name": "SourceTransactionRecord_withdrawalImportId_TransactionImport_id",
+        "nameExplicit": true,
+        "columns": [
+          "withdrawalImportId"
+        ],
+        "schemaTo": "public",
+        "tableTo": "TransactionImport",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "NO ACTION",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "SourceTransactionRecord",
+        "name": "SourceTransactionRecord_acceptedTransactionId_FinancialTransact",
+        "nameExplicit": true,
+        "columns": [
+          "acceptedTransactionId"
+        ],
+        "schemaTo": "public",
+        "tableTo": "FinancialTransaction",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "NO ACTION",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "SourceTransactionRecord",
+        "name": "SourceTransactionRecord_head_membership_fk",
+        "nameExplicit": true,
+        "columns": [
+          "currentObservationId",
+          "id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "SourceTransactionRecord",
+        "columnsTo": [
+          "id",
+          "eventId"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "NO ACTION",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "SourceTransactionRecord",
+        "name": "SourceTransactionRecord_replacement_membership_fk",
+        "nameExplicit": true,
+        "columns": [
+          "replacementObservationId",
+          "supersededByEventId"
+        ],
+        "schemaTo": "public",
+        "tableTo": "SourceTransactionRecord",
+        "columnsTo": [
+          "id",
+          "eventId"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "NO ACTION",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "FinancialEvidenceAlias",
+        "name": "FinancialEvidenceAlias_eventId_SourceTransactionRecord_id_fk",
+        "nameExplicit": true,
+        "columns": [
+          "eventId"
+        ],
+        "schemaTo": "public",
+        "tableTo": "SourceTransactionRecord",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "NO ACTION",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "SourceTransactionRecord",
+        "name": "SourceTransactionRecord_id_event_key",
+        "nameExplicit": true,
+        "columns": [
+          "id",
+          "eventId"
+        ],
+        "nullsNotDistinct": false,
+        "entityType": "uniques"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "SourceTransactionRecord",
+        "name": "SourceTransactionRecord_identityKind_check",
+        "value": "\"identityKind\" IS NULL OR \"identityKind\" IN ('legacy', 'provider', 'positioned', 'reviewed')",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "SourceTransactionRecord",
+        "name": "SourceTransactionRecord_reviewState_check",
+        "value": "\"reviewState\" IN ('ready', 'identity_conflict', 'judgment_conflict', 'ownership_conflict', 'revision_order_unknown', 'reappeared')",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "SourceTransactionRecord",
+        "name": "SourceTransactionRecord_disposition_check",
+        "value": "\"disposition\" IN ('open', 'ignored')",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "SourceTransactionRecord",
+        "name": "SourceTransactionRecord_dispositionReason_check",
+        "value": "\"dispositionReason\" IS NULL OR \"dispositionReason\" IN ('not_modeled', 'not_a_purchase', 'duplicate_of_other_source', 'pre_cubby', 'other')",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "SourceTransactionRecord",
+        "name": "SourceTransactionRecord_identity_check",
+        "value": "((\"id\" = \"eventId\" OR \"retiredAt\" IS NOT NULL) AND \"identityScope\" IS NOT NULL AND ((\"identityKind\" = 'provider' AND \"providerIdentity\" IS NOT NULL AND \"physicalImportId\" IS NULL AND \"physicalPosition\" IS NULL) OR (\"identityKind\" = 'positioned' AND \"providerIdentity\" IS NULL AND \"physicalImportId\" IS NOT NULL AND \"physicalPosition\" > 0) OR (\"identityKind\" IN ('reviewed', 'legacy') AND \"providerIdentity\" IS NULL AND \"physicalImportId\" IS NULL AND \"physicalPosition\" IS NULL))) OR (\"id\" <> \"eventId\" AND \"retiredAt\" IS NULL AND \"identityKind\" IS NULL AND \"identityScope\" IS NULL AND \"providerIdentity\" IS NULL AND \"physicalImportId\" IS NULL AND \"physicalPosition\" IS NULL AND \"currentObservationId\" IS NULL AND \"accountId\" IS NULL AND \"acceptedTransactionId\" IS NULL AND \"supersededByEventId\" IS NULL AND \"replacementObservationId\" IS NULL AND \"withdrawnAt\" IS NULL AND \"withdrawalImportId\" IS NULL)",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "SourceTransactionRecord",
+        "name": "SourceTransactionRecord_version_check",
+        "value": "\"version\" > 0",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "SourceTransactionRecord",
+        "name": "SourceTransactionRecord_supersession_check",
+        "value": "\"supersededByEventId\" IS NULL OR \"supersededByEventId\" <> \"id\"",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "SourceTransactionRecord",
+        "name": "SourceTransactionRecord_disposition_state_check",
+        "value": "(\"disposition\" = 'open' AND \"dispositionReason\" IS NULL AND \"dispositionNote\" IS NULL) OR (\"disposition\" = 'ignored' AND \"dispositionReason\" IS NOT NULL AND \"dispositionNote\" IS NOT NULL)",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "drop",
+      "key": "tables\u0000[\"public\",\"SourceOccurrence\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"SourceOccurrence\",\"id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"SourceOccurrence\",\"shortcode\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"SourceOccurrence\",\"source\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"SourceOccurrence\",\"identityKind\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"SourceOccurrence\",\"identityScope\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"SourceOccurrence\",\"providerIdentity\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"SourceOccurrence\",\"physicalImportId\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"SourceOccurrence\",\"physicalPosition\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"SourceOccurrence\",\"currentObservationId\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"SourceOccurrence\",\"accountId\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"SourceOccurrence\",\"disposition\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"SourceOccurrence\",\"dispositionReason\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"SourceOccurrence\",\"dispositionNote\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"SourceOccurrence\",\"supersededByOccurrenceId\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"SourceOccurrence\",\"replacementObservationId\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"SourceOccurrence\",\"withdrawnAt\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"SourceOccurrence\",\"withdrawalImportId\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"SourceOccurrence\",\"lastObservedAt\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"SourceOccurrence\",\"acceptedTransactionId\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"SourceOccurrence\",\"reviewState\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"SourceOccurrence\",\"version\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"SourceOccurrence\",\"identityProof\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"SourceOccurrence\",\"createdAt\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"SourceOccurrence\",\"updatedAt\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"SourceOccurrence\",\"deletedAt\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"SourceTransactionRecord\",\"occurrenceId\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"FinancialEvidenceAlias\",\"occurrenceId\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"SourceOccurrence_shortcode_unique\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"SourceOccurrence_provider_key\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"SourceOccurrence_position_key\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"SourceOccurrence_account_review_idx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"SourceOccurrence_source_review_idx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"SourceOccurrence_physicalImportId_idx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"SourceOccurrence_currentObservationId_idx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"SourceOccurrence_supersededByOccurrenceId_idx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"SourceOccurrence_replacementObservationId_idx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"SourceOccurrence_withdrawalImportId_idx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"SourceOccurrence_acceptedTransactionId_idx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"SourceTransactionRecord_occurrence_facts_idx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"FinancialEvidenceAlias_occurrence_idx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "fks\u0000[\"public\",\"SourceOccurrence\",\"SourceOccurrence_source_ExternalSource_slug_fk\"]"
+    },
+    {
+      "op": "drop",
+      "key": "fks\u0000[\"public\",\"SourceOccurrence\",\"SourceOccurrence_physicalImportId_TransactionImport_id_fk\"]"
+    },
+    {
+      "op": "drop",
+      "key": "fks\u0000[\"public\",\"SourceOccurrence\",\"SourceOccurrence_currentObservationId_SourceTransactionRecord_i\"]"
+    },
+    {
+      "op": "drop",
+      "key": "fks\u0000[\"public\",\"SourceOccurrence\",\"SourceOccurrence_accountId_FinancialAccount_id_fk\"]"
+    },
+    {
+      "op": "drop",
+      "key": "fks\u0000[\"public\",\"SourceOccurrence\",\"SourceOccurrence_supersededByOccurrenceId_SourceOccurrence_id_f\"]"
+    },
+    {
+      "op": "drop",
+      "key": "fks\u0000[\"public\",\"SourceOccurrence\",\"SourceOccurrence_replacementObservationId_SourceTransactionReco\"]"
+    },
+    {
+      "op": "drop",
+      "key": "fks\u0000[\"public\",\"SourceOccurrence\",\"SourceOccurrence_withdrawalImportId_TransactionImport_id_fk\"]"
+    },
+    {
+      "op": "drop",
+      "key": "fks\u0000[\"public\",\"SourceOccurrence\",\"SourceOccurrence_acceptedTransactionId_FinancialTransaction_id_\"]"
+    },
+    {
+      "op": "drop",
+      "key": "fks\u0000[\"public\",\"SourceOccurrence\",\"SourceOccurrence_entity_identity_fk\"]"
+    },
+    {
+      "op": "drop",
+      "key": "fks\u0000[\"public\",\"SourceOccurrence\",\"SourceOccurrence_head_membership_fk\"]"
+    },
+    {
+      "op": "drop",
+      "key": "fks\u0000[\"public\",\"SourceOccurrence\",\"SourceOccurrence_replacement_membership_fk\"]"
+    },
+    {
+      "op": "drop",
+      "key": "fks\u0000[\"public\",\"SourceTransactionRecord\",\"SourceTransactionRecord_occurrenceId_SourceOccurrence_id_fk\"]"
+    },
+    {
+      "op": "drop",
+      "key": "fks\u0000[\"public\",\"FinancialEvidenceAlias\",\"FinancialEvidenceAlias_occurrenceId_SourceOccurrence_id_fk\"]"
+    },
+    {
+      "op": "drop",
+      "key": "pks\u0000[\"public\",\"SourceOccurrence\",\"SourceOccurrence_pkey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "uniques\u0000[\"public\",\"SourceTransactionRecord\",\"SourceTransactionRecord_id_occurrence_key\"]"
+    },
+    {
+      "op": "drop",
+      "key": "checks\u0000[\"public\",\"SourceOccurrence\",\"SourceOccurrence_identityKind_check\"]"
+    },
+    {
+      "op": "drop",
+      "key": "checks\u0000[\"public\",\"SourceOccurrence\",\"SourceOccurrence_reviewState_check\"]"
+    },
+    {
+      "op": "drop",
+      "key": "checks\u0000[\"public\",\"SourceOccurrence\",\"SourceOccurrence_disposition_check\"]"
+    },
+    {
+      "op": "drop",
+      "key": "checks\u0000[\"public\",\"SourceOccurrence\",\"SourceOccurrence_dispositionReason_check\"]"
+    },
+    {
+      "op": "drop",
+      "key": "checks\u0000[\"public\",\"SourceOccurrence\",\"SourceOccurrence_identity_check\"]"
+    },
+    {
+      "op": "drop",
+      "key": "checks\u0000[\"public\",\"SourceOccurrence\",\"SourceOccurrence_version_check\"]"
+    },
+    {
+      "op": "drop",
+      "key": "checks\u0000[\"public\",\"SourceOccurrence\",\"SourceOccurrence_supersession_check\"]"
+    },
+    {
+      "op": "drop",
+      "key": "checks\u0000[\"public\",\"SourceOccurrence\",\"SourceOccurrence_disposition_state_check\"]"
+    },
+    {
+      "op": "alter",
+      "key": "checks\u0000[\"public\",\"Entity\",\"Entity_kind_check\"]",
+      "set": {
+        "value": "\"kind\" IN ('product', 'recipe', 'ingredient', 'cookbook', 'location', 'inventory', 'meal', 'ledgerParty', 'ledgerTransfer', 'project', 'task', 'vendor', 'purchase', 'financialAccount', 'financialTransaction', 'expense', 'image', 'planting', 'gardenEntry', 'vendorAccount', 'productCategory', 'run', 'device', 'deviceInstall', 'plant', 'spendingCategory', 'email', 'imageJob', 'sourceTransactionRecord', 'transactionImport', 'shipment', 'shopOrder')"
+      }
+    },
+    {
+      "op": "alter",
+      "key": "checks\u0000[\"public\",\"Entity\",\"Entity_shortcode_prefix_check\"]",
+      "set": {
+        "value": "\"shortcode\" IS NULL OR CASE \"kind\" WHEN 'product' THEN \"shortcode\" LIKE 'PRD-%' WHEN 'recipe' THEN \"shortcode\" LIKE 'RCP-%' WHEN 'ingredient' THEN \"shortcode\" LIKE 'ING-%' WHEN 'cookbook' THEN \"shortcode\" LIKE 'CKB-%' WHEN 'location' THEN \"shortcode\" LIKE 'LOC-%' WHEN 'inventory' THEN \"shortcode\" LIKE 'INV-%' WHEN 'meal' THEN \"shortcode\" LIKE 'MEL-%' WHEN 'ledgerParty' THEN \"shortcode\" LIKE 'LPY-%' WHEN 'ledgerTransfer' THEN \"shortcode\" LIKE 'LTR-%' WHEN 'project' THEN \"shortcode\" LIKE 'PRJ-%' WHEN 'task' THEN \"shortcode\" LIKE 'TSK-%' WHEN 'vendor' THEN \"shortcode\" LIKE 'VEN-%' WHEN 'purchase' THEN \"shortcode\" LIKE 'PUR-%' WHEN 'financialAccount' THEN \"shortcode\" LIKE 'FAC-%' WHEN 'financialTransaction' THEN \"shortcode\" LIKE 'FTX-%' WHEN 'expense' THEN \"shortcode\" LIKE 'EXP-%' WHEN 'image' THEN \"shortcode\" LIKE 'IMG-%' WHEN 'planting' THEN \"shortcode\" LIKE 'PLT-%' WHEN 'gardenEntry' THEN \"shortcode\" LIKE 'GDE-%' WHEN 'vendorAccount' THEN \"shortcode\" LIKE 'VACCT-%' WHEN 'productCategory' THEN \"shortcode\" LIKE 'CAT-%' WHEN 'run' THEN \"shortcode\" LIKE 'RUN-%' WHEN 'device' THEN \"shortcode\" LIKE 'DEV-%' WHEN 'deviceInstall' THEN \"shortcode\" LIKE 'DVI-%' WHEN 'plant' THEN \"shortcode\" LIKE 'PLANT-%' WHEN 'spendingCategory' THEN \"shortcode\" LIKE 'SPC-%' WHEN 'email' THEN \"shortcode\" LIKE 'EML-%' WHEN 'imageJob' THEN \"shortcode\" LIKE 'IPR-%' WHEN 'sourceTransactionRecord' THEN \"shortcode\" LIKE 'STR-%' WHEN 'transactionImport' THEN \"shortcode\" LIKE 'TIM-%' WHEN 'shipment' THEN \"shortcode\" LIKE 'SHIP-%' WHEN 'shopOrder' THEN \"shortcode\" LIKE 'SHO-%' ELSE false END"
+      }
+    }
+  ]
+}

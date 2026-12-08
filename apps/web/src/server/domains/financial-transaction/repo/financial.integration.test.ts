@@ -939,8 +939,11 @@ describe("financial repositories — critical invariants", () => {
   it("auto-attaches a bankEvent occurrence when FinancialEvidenceAlias holds a unique historicalTransactionId, and holds on conflicts or unlinked matches", async () => {
     const { evidenceBinding, recordKey, scopeState } =
       await import("~/server/db/kernel-schema");
-    const { financialEvidenceAlias, financialTransaction, sourceOccurrence } =
-      await import("~/server/db/schema");
+    const {
+      financialEvidenceAlias,
+      financialTransaction,
+      sourceTransactionRecord,
+    } = await import("~/server/db/schema");
     const { decide, reconcileNow } = await import("~/server/kernel/api");
 
     const card = (
@@ -1014,7 +1017,10 @@ describe("financial repositories — critical invariants", () => {
     );
 
     const db = getDb(ctx.db);
-    const occRows = await db.select().from(sourceOccurrence);
+    const occRows = await db
+      .select()
+      .from(sourceTransactionRecord)
+      .where(eq(sourceTransactionRecord.id, sourceTransactionRecord.eventId));
     const occByProviderId = new Map(
       occRows.map((row) => [row.providerIdentity, row]),
     );
@@ -1036,7 +1042,7 @@ describe("financial repositories — critical invariants", () => {
       [occAuto, occConflict, occUnlinked].map((occ) => ({
         scopeKind: "bankEvent",
         scopeKey: occ.id,
-        factKind: "sourceOccurrence",
+        factKind: "statementObservation",
         factId: occ.id,
         eventKey: `baseline:empty:${occ.id}`,
         basis: "baseline" as const,
@@ -1200,7 +1206,7 @@ describe("financial repositories — critical invariants", () => {
   it("serializes and auto-attaches same-source legacy/provider v1 pairs and 1-to-1 cross-source copies without collapsing repeated same-day charges", async () => {
     const { drift, evidenceBinding, recordKey, scopeState } =
       await import("~/server/db/kernel-schema");
-    const { financialTransaction, sourceOccurrence } =
+    const { financialTransaction, sourceTransactionRecord } =
       await import("~/server/db/schema");
     const { decide, reconcileNow } = await import("~/server/kernel/api");
 
@@ -1345,7 +1351,10 @@ describe("financial repositories — critical invariants", () => {
     );
 
     const db = getDb(ctx.db);
-    const allOccs = await db.select().from(sourceOccurrence);
+    const allOccs = await db
+      .select()
+      .from(sourceTransactionRecord)
+      .where(eq(sourceTransactionRecord.id, sourceTransactionRecord.eventId));
     const monarchNonProvider = allOccs.filter(
       (row) => row.source === "monarch" && row.identityKind === "positioned",
     );
@@ -1372,7 +1381,7 @@ describe("financial repositories — critical invariants", () => {
       allOccs.map((occ) => ({
         scopeKind: "bankEvent",
         scopeKey: occ.id,
-        factKind: "sourceOccurrence",
+        factKind: "statementObservation",
         factId: occ.id,
         eventKey: `baseline:empty:${occ.id}`,
         basis: "baseline" as const,
@@ -1486,7 +1495,7 @@ describe("financial repositories — critical invariants", () => {
   it("auto-attaches provider occurrences to already-booked same-source v1 twins and same-source renamed-card re-exports", async () => {
     const { evidenceBinding, recordKey, scopeState } =
       await import("~/server/db/kernel-schema");
-    const { financialTransaction, sourceOccurrence } =
+    const { financialTransaction, sourceTransactionRecord } =
       await import("~/server/db/schema");
     const { decide, reconcileNow } = await import("~/server/kernel/api");
 
@@ -1566,7 +1575,10 @@ describe("financial repositories — critical invariants", () => {
     );
 
     const db = getDb(ctx.db);
-    const initialOccs = await db.select().from(sourceOccurrence);
+    const initialOccs = await db
+      .select()
+      .from(sourceTransactionRecord)
+      .where(eq(sourceTransactionRecord.id, sourceTransactionRecord.eventId));
     expect(initialOccs).toHaveLength(2);
     await decide(
       ctx.db,
@@ -1645,7 +1657,10 @@ describe("financial repositories — critical invariants", () => {
       ctx.actor,
     );
 
-    const allOccs = await db.select().from(sourceOccurrence);
+    const allOccs = await db
+      .select()
+      .from(sourceTransactionRecord)
+      .where(eq(sourceTransactionRecord.id, sourceTransactionRecord.eventId));
     const initialIds = new Set<string>(initialOccs.map((occ) => occ.id));
     const lateOccs = allOccs.filter((occ) => !initialIds.has(occ.id));
     expect(lateOccs).toHaveLength(2);
@@ -1654,7 +1669,7 @@ describe("financial repositories — critical invariants", () => {
       lateOccs.map((occ) => ({
         scopeKind: "bankEvent",
         scopeKey: occ.id,
-        factKind: "sourceOccurrence",
+        factKind: "statementObservation",
         factId: occ.id,
         eventKey: `baseline:empty:${occ.id}`,
         basis: "baseline" as const,
