@@ -920,6 +920,82 @@ describe("bankEvent kind review", () => {
   });
 });
 
+describe("bankEvent merchant history votes", () => {
+  type History = BankInput["history"][number];
+  const past = (kind: string, direction: History["direction"]): History => ({
+    id: nextId(),
+    kind,
+    direction,
+  });
+  const KIND_REVIEW =
+    "bankEvent.statement-transaction-kind-votes-counterparty-require";
+  const withHistory = (self: Charge, history: History[]): BankInput => ({
+    ...bankInput(self),
+    history,
+  });
+
+  it("reads a past purchase and refund at one merchant as purchase history for a new charge", () => {
+    const history = [past("purchase", "outflow"), past("refund", "inflow")];
+
+    const result = reconcile(withHistory(charge("monarch"), history));
+
+    expect(result.gaps).toEqual([]);
+    expect(result.records).toMatchObject([{ values: { kind: "purchase" } }]);
+  });
+
+  it("reads the same history as refund history for a new credit", () => {
+    const history = [past("purchase", "outflow"), past("refund", "inflow")];
+    const credit = charge("monarch", { providerAmount: 4250n });
+
+    const result = reconcile(withHistory(credit, history), { kind: "refund" });
+
+    expect(result.gaps).toEqual([]);
+    expect(result.records).toMatchObject([
+      { values: { kind: "refund", amount: -4250n } },
+    ]);
+  });
+
+  it("keeps a business counterparty learned from a refund for a later charge", () => {
+    const refund = past("refund", "inflow");
+    const history = [past("purchase", "outflow"), refund];
+    const storedValue = {
+      ...account,
+      identity: { kind: "stored_value" as const },
+    };
+    const input = {
+      ...withHistory(charge("monarch"), history),
+      accounts: [fromPartial<BankInput["accounts"][number]>(storedValue)],
+    };
+    const advice = {
+      channel: "assignment",
+      subject: `purchaseEvent:${refund.id}`,
+      slot: "advice",
+      kind: "set",
+      value: { counterparty: "business" },
+    };
+
+    expect(reconcile(input).gaps.map((gap) => gap.cause)).toEqual([
+      KIND_REVIEW,
+    ]);
+    const result = reconcile(input, { decisions: [advice] });
+    expect(result.gaps).toEqual([]);
+    expect(result.records).toMatchObject([{ values: { kind: "purchase" } }]);
+  });
+
+  it("still holds a charge whose same-direction history disagrees", () => {
+    const history = [
+      past("purchase", "outflow"),
+      past("account_transfer", "outflow"),
+      past("refund", "inflow"),
+    ];
+
+    const result = reconcile(withHistory(charge("monarch"), history));
+
+    expect(result.records).toEqual([]);
+    expect(result.gaps.map((gap) => gap.cause)).toEqual([KIND_REVIEW]);
+  });
+});
+
 describe("bankEvent durable accountId backfill and rawDescription fallback", () => {
   it("patches SourceOccurrence.accountId when null and resolved via Monarch descriptor alias", () => {
     const self = charge("monarch", {
